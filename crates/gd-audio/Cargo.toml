@@ -1,0 +1,31 @@
+lints.workspace = true
+
+[package]
+name = "gd-audio"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's sound on Bevy: area music and ambience, sound paks, emitters, voices and the port's own mixer"
+license = "MIT"
+
+[features]
+# Dev builds: the memory audit's sound footprint (`Sounds::footprint`).
+dev = []
+
+[dependencies]
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ["multi_threaded"] }
+bevy_tasks = { workspace = true, features = ["multi_threaded"] }
+bevy_utils.workspace = true
+bevy_platform = { workspace = true, features = ["alloc"] }
+gd-scene = { path = "../gd-scene" }
+gd-formats = { path = "../gd-formats" }
+gd-game = { path = "../gd-game" }
+gd-game-core = { path = "../gd-game-core" }
+gd-sim = { path = "../gd-sim" }
+gd-story = { path = "../gd-story" }
+gd-platform = { path = "../gd-platform" }
+log.workspace = true
+# Ogg Vorbis decoding (`decode`); WAVs are read by `gd_formats::wav`.
+lewton.workspace = true
+# Ogg container (`decode`).
+ogg_nrp.workspace = true

@@ -1,0 +1,38 @@
+lints.workspace = true
+
+[package]
+name = "grimdawn"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn reimplementation on Bevy: UI, input, audio and world streaming over gd-game and gd-render"
+license = "MIT"
+
+[features]
+# Component / resource names for the session audit.
+audit = ["bevy_ecs/debug", "dev"]
+# The `GD_*` hooks, dev tools and scripted test systems.
+dev = ["gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
+
+[dependencies]
+anyhow.workspace = true
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ['multi_threaded'] }
+bevy_platform = { workspace = true, features = ["alloc"] }
+bevy_utils.workspace = true
+bevy_tasks = { workspace = true, features = ['multi_threaded'] }
+gd-audio = { path = "../gd-audio" }
+gd-formats = { path = "../gd-formats" }
+gd-platform = { path = "../gd-platform" }
+gd-window = { path = "../gd-window" }
+gd-scene = { path = "../gd-scene" }
+gd-game = { path = "../gd-game" }
+gd-game-core = { path = "../gd-game-core" }
+gd-render = { path = "../gd-render" }
+gd-rules = { path = "../gd-rules" }
+gd-sim = { path = "../gd-sim" }
+gd-story = { path = "../gd-story" }
+gd-ui = { path = "../gd-ui" }
+gd-ui-kit = { path = "../gd-ui-kit" }
+gd-world = { path = "../gd-world" }
+libc.workspace = true
+log.workspace = true

@@ -1,0 +1,27 @@
+lints.workspace = true
+
+[package]
+name = "gd-world"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn world streaming on Bevy: levels parsed in the background and spawned a slice per frame, decoration animation"
+license = "MIT"
+
+[features]
+dev = ["gd-game-core/dev"]
+
+[dependencies]
+anyhow.workspace = true
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ["multi_threaded"] }
+bevy_tasks = { workspace = true, features = ["multi_threaded"] }
+bevy_utils.workspace = true
+bevy_platform = { workspace = true, features = ["alloc"] }
+gd-platform = { path = "../gd-platform" }
+gd-scene = { path = "../gd-scene" }
+gd-formats = { path = "../gd-formats" }
+gd-game = { path = "../gd-game" }
+gd-game-core = { path = "../gd-game-core" }
+gd-render = { path = "../gd-render" }
+gd-sim = { path = "../gd-sim" }
+log.workspace = true

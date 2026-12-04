@@ -1,0 +1,27 @@
+lints.workspace = true
+
+[package]
+name = "gd-formats"
+version.workspace = true
+edition = "2024"
+description = "Readers for Grim Dawn data formats"
+license = "MIT"
+
+[features]
+# Test support (`testdata`): data-test paths and temp dirs; std-free, never in a runtime build.
+testdata = []
+
+[dependencies]
+anyhow.workspace = true
+foldhash.workspace = true
+gd-platform = { path = "../gd-platform" }
+hashbrown = { workspace = true, features = ["inline-more"] }
+lewton.workspace = true
+theora_nrp.workspace = true
+# Single-player, trusted install data: the unsafe fast encode/decode paths, no frame format.
+lz4_flex = { workspace = true, features = ["alloc"] }
+spin = { workspace = true, features = ["once", "lazylock", "spin_mutex"] }
+texture2ddecoder.workspace = true
+
+[dev-dependencies]
+gd-formats = { path = ".", features = ["testdata"] }

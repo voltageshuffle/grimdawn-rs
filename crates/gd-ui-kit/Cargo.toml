@@ -1,0 +1,25 @@
+lints.workspace = true
+
+[package]
+name = "gd-ui-kit"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's shared UI kit: the record-driven widget builder, fonts, chrome, scroll bars, confirm boxes, key bindings and the additive / masked UI materials over gd-game-core and gd-render"
+license = "MIT"
+
+[dependencies]
+# No gd-game: the kit compiles in parallel with the gameplay systems.
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ['multi_threaded'] }
+bevy_platform = { workspace = true, features = ["alloc"] }
+bevy_utils.workspace = true
+log.workspace = true
+gd-scene = { path = "../gd-scene" }
+gd-formats = { path = "../gd-formats" }
+gd-game-core = { path = "../gd-game-core" }
+gd-render = { path = "../gd-render" }
+gd-sim = { path = "../gd-sim" }
+# TrueType outlines and metrics for the FNTD (ja/ko/zh/vi) fonts.
+owned_ttf_parser.workspace = true
+spin = { workspace = true, features = ["rwlock"] }
+gd-platform = { path = "../gd-platform" }

@@ -1,0 +1,30 @@
+lints.workspace = true
+
+[package]
+name = "gd-ui"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's in-game UI windows and HUD over gd-ui-kit, gd-game and gd-render: the record-driven window clusters, the rebuild hub, the Esc dispatcher and the presentation state the binary's input systems share"
+license = "MIT"
+
+[features]
+dev = ["gd-game-core/dev"]
+
+[dependencies]
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ['multi_threaded'] }
+bevy_platform = { workspace = true, features = ["alloc"] }
+bevy_utils.workspace = true
+log.workspace = true
+bevy_tasks = { workspace = true, features = ['multi_threaded'] }
+gd-platform = { path = "../gd-platform" }
+gd-scene = { path = "../gd-scene" }
+gd-formats = { path = "../gd-formats" }
+gd-game = { path = "../gd-game" }
+gd-game-core = { path = "../gd-game-core" }
+gd-render = { path = "../gd-render" }
+gd-rules = { path = "../gd-rules" }
+gd-sim = { path = "../gd-sim" }
+gd-story = { path = "../gd-story" }
+gd-ui-kit = { path = "../gd-ui-kit" }
+libc.workspace = true

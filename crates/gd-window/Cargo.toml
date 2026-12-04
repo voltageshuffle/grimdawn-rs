@@ -1,0 +1,14 @@
+lints.workspace = true
+
+[package]
+name = "gd-window"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's window layer: one window on Wayland, X11 or Win32, its input events, monitors and cursors"
+license = "MIT"
+
+[dependencies]
+gd-platform = { path = "../gd-platform" }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

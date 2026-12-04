@@ -1,0 +1,22 @@
+lints.workspace = true
+
+[package]
+name = "gd-sim"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn game rules, independent of rendering and Bevy: stats, combat, skills, items, nav"
+license = "MIT"
+
+[features]
+# Data-test fixtures (`testdata`), for this crate's and dependents' tests.
+testdata = ["gd-formats/testdata"]
+
+[dependencies]
+anyhow.workspace = true
+gd-formats = { path = "../gd-formats" }
+gd-rules = { path = "../gd-rules" }
+gd-platform = { path = "../gd-platform" }
+spin = { workspace = true, features = ["once", "lazylock"] }
+
+[dev-dependencies]
+gd-sim = { path = ".", features = ["testdata"] }

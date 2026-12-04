@@ -1,0 +1,833 @@
+//! Values, registry-ref handles and the conversion traits between Rust and Lua.
+use super::callback;
+use super::ffi::*;
+use super::{Error, Inner, Lua, Result, take_error};
+use crate::prelude::*;
+use alloc::rc::{Rc, Weak};
+use core::ffi::c_int;
+use core::ops::Deref;
+use core::slice;
+
+/// The string on the stack at `idx` as bytes; `None` when it is not a string (a number would be converted in place,
+/// which allocates).
+///
+/// # Safety
+/// `l` must be live and `idx` valid. The bytes live as long as the string stays reachable: the caller picks `'a`.
+pub(crate) unsafe fn string_at<'a>(l: *mut lua_State, idx: c_int) -> Option<&'a [u8]> {
+    // SAFETY: the type is checked first, so `lua_tolstring` only reads; the pointer/length pair is the string body.
+    unsafe {
+        if lua_type(l, idx) != LUA_TSTRING {
+            return None;
+        }
+        let mut len = 0;
+        let p = lua_tolstring(l, idx, &mut len);
+        Some(slice::from_raw_parts(p.cast(), len))
+    }
+}
+
+/// # Safety
+/// `l` must be live.
+pub(crate) unsafe fn ensure(l: *mut lua_State, n: c_int) -> Result<()> {
+    // SAFETY: `l` is live; growing the stack allocates within the slack.
+    if unsafe { lua_checkstack(l, n) } == 0 {
+        Err(Error::runtime("stack overflow"))
+    } else {
+        Ok(())
+    }
+}
+
+/// A value kept alive by a slot in the registry. Holds the VM weakly: after the [`Lua`] is dropped it is inert.
+pub(crate) struct Handle {
+    lua: Weak<Inner>,
+    r: c_int,
+}
+
+impl Handle {
+    /// # Safety
+    /// `l` must be a live thread of `lua` with a non-nil value on top.
+    unsafe fn pop(lua: &Lua, l: *mut lua_State) -> Self {
+        // SAFETY: per the contract; `luaL_ref` pops the value.
+        let r = unsafe { luaL_ref(l, LUA_REGISTRYINDEX) };
+        Self {
+            lua: Rc::downgrade(&lua.0),
+            r,
+        }
+    }
+
+    /// # Safety
+    /// `l` must be a live thread of the VM with a free slot, and the VM must be alive.
+    pub(crate) unsafe fn push(&self, l: *mut lua_State) {
+        // SAFETY: per the contract.
+        unsafe { lua_rawgeti(l, LUA_REGISTRYINDEX, self.r) };
+    }
+
+    pub(crate) fn lua(&self) -> Result<Lua> {
+        self.lua
+            .upgrade()
+            .map(Lua)
+            .ok_or_else(|| Error::runtime("the Lua state is closed"))
+    }
+}
+
+impl Clone for Handle {
+    fn clone(&self) -> Self {
+        let Some(inner) = self.lua.upgrade() else {
+            return Self {
+                lua: self.lua.clone(),
+                r: self.r,
+            };
+        };
+        let lua = Lua(inner);
+        let l = lua.state();
+        // SAFETY: the state is live; the value is copied into a second registry slot.
+        unsafe {
+            lua_checkstack(l, 2);
+            self.push(l);
+            Self::pop(&lua, l)
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Some(inner) = self.lua.upgrade() {
+            // SAFETY: the VM is alive; freeing a registry slot stores into an existing key.
+            unsafe { luaL_unref(inner.state.get(), LUA_REGISTRYINDEX, self.r) };
+        }
+    }
+}
+
+macro_rules! handle {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name(Handle);
+
+        impl $name {
+            /// # Safety
+            /// As [`Handle::pop`].
+            pub(crate) unsafe fn pop(lua: &Lua, l: *mut lua_State) -> Self {
+                // SAFETY: per the contract.
+                Self(unsafe { Handle::pop(lua, l) })
+            }
+        }
+    };
+}
+
+handle!(Table);
+handle!(Function);
+handle!(LuaString);
+handle!(AnyUserData);
+
+/// `get` on a table that has a metatable runs under `lua_pcall`: a metamethod may raise.
+unsafe extern "C" fn protected_get(l: *mut lua_State) -> c_int {
+    // SAFETY: called by `lua_pcall` with the table at 1 and the key at 2.
+    unsafe { lua_gettable(l, 1) };
+    1
+}
+
+/// `set` always runs under `lua_pcall`: a bad key or a metamethod raises.
+unsafe extern "C" fn protected_set(l: *mut lua_State) -> c_int {
+    // SAFETY: called by `lua_pcall` with the table at 1, the key at 2 and the value at 3.
+    unsafe { lua_settable(l, 1) };
+    0
+}
+
+impl Table {
+    /// Whether the table has a metatable (an access may then run Lua code).
+    ///
+    /// # Safety
+    /// `l` must be a live thread of the VM with a free slot.
+    unsafe fn has_metatable(&self, l: *mut lua_State) -> bool {
+        // SAFETY: per the contract; the stack is restored.
+        unsafe {
+            self.0.push(l);
+            let has = lua_getmetatable(l, -1) != 0;
+            lua_settop(l, if has { -3 } else { -2 });
+            has
+        }
+    }
+
+    /// `self[key]` converted to `V` (`__index` runs).
+    pub fn get<V: FromLua>(&self, key: impl IntoLua) -> Result<V> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the stack is restored before returning.
+        let v = unsafe {
+            ensure(l, 5)?;
+            let top = lua_gettop(l);
+            let protected = self.has_metatable(l);
+            if protected {
+                lua_pushcclosure(l, protected_get, 0);
+            }
+            self.0.push(l);
+            let r = match key.push_lua(&lua, l) {
+                Err(e) => Err(e),
+                Ok(()) if protected => match lua.in_lua(|| lua_pcall(l, 2, 1, 0)) {
+                    0 => Ok(Value::pop(&lua, l)),
+                    status => Err(take_error(l, status)),
+                },
+                Ok(()) => {
+                    lua_gettable(l, top + 1);
+                    Ok(Value::pop(&lua, l))
+                }
+            };
+            lua_settop(l, top);
+            r?
+        };
+        V::from_lua(v, &lua)
+    }
+
+    /// `self[key] = value` (`__newindex` runs).
+    pub fn set(&self, key: impl IntoLua, value: impl IntoLua) -> Result<()> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the stack is restored before returning.
+        unsafe {
+            ensure(l, 5)?;
+            let top = lua_gettop(l);
+            // Without a metatable only a bad key (`nil`, NaN) raises, and no Lua code can run.
+            let runs_lua = self.has_metatable(l);
+            lua_pushcclosure(l, protected_set, 0);
+            self.0.push(l);
+            let r = match key.push_lua(&lua, l).and_then(|()| value.push_lua(&lua, l)) {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    let status = if runs_lua {
+                        lua.in_lua(|| lua_pcall(l, 3, 0, 0))
+                    } else {
+                        lua_pcall(l, 3, 0, 0)
+                    };
+                    if status == 0 {
+                        Ok(())
+                    } else {
+                        Err(take_error(l, status))
+                    }
+                }
+            };
+            lua_settop(l, top);
+            r
+        }
+    }
+
+    /// Replaces (or with `None` removes) the metatable.
+    pub fn set_metatable(&self, mt: Option<Table>) -> Result<()> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; `lua_setmetatable` pops the metatable, and the table is popped after.
+        unsafe {
+            ensure(l, 3)?;
+            self.0.push(l);
+            match &mt {
+                Some(m) => m.0.push(l),
+                None => lua_pushnil(l),
+            }
+            lua_setmetatable(l, -2);
+            lua_settop(l, -2);
+        }
+        Ok(())
+    }
+}
+
+impl Function {
+    /// Calls the function under `lua_pcall` and converts its results.
+    pub fn call<R: FromLuaMulti>(&self, args: impl IntoLuaMulti) -> Result<R> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the stack is restored before returning.
+        unsafe {
+            ensure(l, 2)?;
+            let top = lua_gettop(l);
+            self.0.push(l);
+            let n = match args.push_multi(&lua, l) {
+                Ok(n) => n,
+                Err(e) => {
+                    lua_settop(l, top);
+                    return Err(e);
+                }
+            };
+            let status = lua.in_lua(|| lua_pcall(l, n, LUA_MULTRET, 0));
+            if status != 0 {
+                let e = take_error(l, status);
+                lua_settop(l, top);
+                return Err(e);
+            }
+            let r = R::from_stack(&lua, l, top + 1, lua_gettop(l) - top);
+            lua_settop(l, top);
+            r
+        }
+    }
+}
+
+impl LuaString {
+    /// Runs `f` on the string's bytes (alive as long as the registry ref).
+    fn with_bytes<'a, R>(&'a self, f: impl FnOnce(&'a [u8]) -> R) -> Result<R> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the string stays reachable through the registry slot `self` owns, so its body
+        // is valid for `'a` (Lua strings do not move).
+        unsafe {
+            ensure(l, 1)?;
+            self.0.push(l);
+            let b = string_at::<'a>(l, -1);
+            lua_settop(l, -2);
+            Ok(f(b.unwrap_or_default()))
+        }
+    }
+
+    pub fn to_bytes(&self) -> Result<&[u8]> {
+        self.with_bytes(|b| b)
+    }
+
+    /// The text, or an error when it is not valid UTF-8.
+    pub fn to_str(&self) -> Result<&str> {
+        core::str::from_utf8(self.to_bytes()?)
+            .map_err(|_utf8| Error::runtime("string is not valid UTF-8"))
+    }
+
+    pub fn to_string_lossy(&self) -> String {
+        self.to_bytes()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The number Lua's own coercion makes of the string (`"10"`, `"0x1p4"`), if any.
+    fn to_number(&self) -> Option<f64> {
+        let lua = self.0.lua().ok()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the coercion reads a copy and the stack is restored.
+        unsafe {
+            ensure(l, 1).ok()?;
+            self.0.push(l);
+            let n = (lua_isnumber(l, -1) != 0).then(|| lua_tonumber(l, -1));
+            lua_settop(l, -2);
+            n
+        }
+    }
+}
+
+impl AnyUserData {
+    pub fn borrow<T: 'static>(&self) -> Result<&T> {
+        let lua = self.0.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; the userdata stays reachable through the registry slot `self` owns, so the
+        // value is valid for the borrow of `self`.
+        unsafe {
+            ensure(l, 1)?;
+            self.0.push(l);
+            let r = callback::userdata_ref::<T>(l, -1);
+            lua_settop(l, -2);
+            r.ok_or_else(|| Error::runtime("userdata is of another type"))
+        }
+    }
+}
+
+/// A Lua value. Lua 5.1 has one number type; threads and light userdata read as `Nil`.
+#[derive(Clone)]
+pub enum Value {
+    Nil,
+    Boolean(bool),
+    Number(f64),
+    String(LuaString),
+    Table(Table),
+    Function(Function),
+    UserData(AnyUserData),
+}
+
+fn fmt_number(n: f64) -> String {
+    if n.is_nan() {
+        "nan".into()
+    } else if n.is_infinite() {
+        if n > 0.0 { "inf" } else { "-inf" }.into()
+    } else if n == n.trunc() && n.abs() < 1e15 {
+        (n as i64).to_string()
+    } else {
+        n.to_string()
+    }
+}
+
+impl Value {
+    /// # Safety
+    /// `l` must be a live thread of `lua` with a free slot.
+    pub(crate) unsafe fn from_stack(lua: &Lua, l: *mut lua_State, idx: c_int) -> Self {
+        // SAFETY: per the contract; reference types are copied to the top and moved into the registry.
+        unsafe {
+            match lua_type(l, idx) {
+                LUA_TBOOLEAN => Self::Boolean(lua_toboolean(l, idx) != 0),
+                LUA_TNUMBER => Self::Number(lua_tonumber(l, idx)),
+                t @ (LUA_TSTRING | LUA_TTABLE | LUA_TFUNCTION | LUA_TUSERDATA) => {
+                    lua_pushvalue(l, idx);
+                    Self::pop_ref(lua, l, t)
+                }
+                _ => Self::Nil,
+            }
+        }
+    }
+
+    /// # Safety
+    /// `l` must be a live thread of `lua` with a value on top.
+    pub(crate) unsafe fn pop(lua: &Lua, l: *mut lua_State) -> Self {
+        // SAFETY: per the contract.
+        unsafe {
+            match lua_type(l, -1) {
+                t @ (LUA_TSTRING | LUA_TTABLE | LUA_TFUNCTION | LUA_TUSERDATA) => {
+                    Self::pop_ref(lua, l, t)
+                }
+                _ => {
+                    let v = Self::from_stack(lua, l, -1);
+                    lua_settop(l, -2);
+                    v
+                }
+            }
+        }
+    }
+
+    unsafe fn pop_ref(lua: &Lua, l: *mut lua_State, t: c_int) -> Self {
+        // SAFETY: per the contract of the callers: a value of type `t` is on top.
+        unsafe {
+            match t {
+                LUA_TSTRING => Self::String(LuaString::pop(lua, l)),
+                LUA_TTABLE => Self::Table(Table::pop(lua, l)),
+                LUA_TFUNCTION => Self::Function(Function::pop(lua, l)),
+                _ => Self::UserData(AnyUserData::pop(lua, l)),
+            }
+        }
+    }
+
+    /// # Safety
+    /// `l` must be a live thread of the VM with a free slot.
+    pub(crate) unsafe fn push(&self, l: *mut lua_State) {
+        // SAFETY: per the contract.
+        unsafe {
+            match self {
+                Self::Nil => lua_pushnil(l),
+                Self::Boolean(b) => lua_pushboolean(l, *b as c_int),
+                Self::Number(n) => lua_pushnumber(l, *n),
+                Self::String(h) => h.0.push(l),
+                Self::Table(h) => h.0.push(l),
+                Self::Function(h) => h.0.push(l),
+                Self::UserData(h) => h.0.push(l),
+            }
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Nil => "nil",
+            Self::Boolean(_) => "boolean",
+            Self::Number(_) => "number",
+            Self::String(_) => "string",
+            Self::Table(_) => "table",
+            Self::Function(_) => "function",
+            Self::UserData(_) => "userdata",
+        }
+    }
+
+    pub fn as_table(&self) -> Option<&Table> {
+        match self {
+            Self::Table(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Lua's `tostring` of the value (`__tostring` runs).
+    pub fn to_string(&self) -> Result<String> {
+        let handle = match self {
+            Self::Nil => return Ok("nil".into()),
+            Self::Boolean(b) => return Ok(b.to_string()),
+            Self::Number(n) => return Ok(fmt_number(*n)),
+            Self::String(s) => return Ok(s.to_string_lossy()),
+            Self::Table(Table(h))
+            | Self::Function(Function(h))
+            | Self::UserData(AnyUserData(h)) => h,
+        };
+        let lua = handle.lua()?;
+        let l = lua.state();
+        // SAFETY: the state is live; `tostring` runs under `lua_pcall` and the stack is restored.
+        unsafe {
+            ensure(l, 3)?;
+            let top = lua_gettop(l);
+            lua_rawgeti(l, LUA_REGISTRYINDEX, lua.0.tostring.get());
+            self.push(l);
+            let r = match lua.in_lua(|| lua_pcall(l, 1, 1, 0)) {
+                0 => Ok(string_at(l, -1)
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .unwrap_or_default()),
+                status => Err(take_error(l, status)),
+            };
+            lua_settop(l, top);
+            r
+        }
+    }
+}
+
+/// The values of one call, in order.
+#[derive(Clone, Default)]
+pub struct MultiValue(Vec<Value>);
+
+impl MultiValue {
+    pub fn from_vec(v: Vec<Value>) -> Self {
+        Self(v)
+    }
+
+    pub fn front(&self) -> Option<&Value> {
+        self.0.first()
+    }
+}
+
+impl Deref for MultiValue {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl IntoIterator for MultiValue {
+    type Item = Value;
+    type IntoIter = alloc::vec::IntoIter<Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// A call's remaining arguments (or results), each converted to `T`.
+pub struct Variadic<T>(pub Vec<T>);
+
+impl<T> Deref for Variadic<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+fn arg_error(i: usize, e: Error) -> Error {
+    match e {
+        Error::Runtime(m) => Error::Runtime(format!("bad argument #{i} ({m})")),
+        e => e,
+    }
+}
+
+pub trait FromLua: Sized {
+    fn from_lua(value: Value, lua: &Lua) -> Result<Self>;
+}
+
+pub trait IntoLua: Sized {
+    /// # Safety
+    /// `l` must be a live thread of `lua`, with room for a few slots (see `ensure`).
+    unsafe fn push_lua(self, lua: &Lua, l: *mut lua_State) -> Result<()>;
+
+    fn into_lua(self, lua: &Lua) -> Result<Value> {
+        let l = lua.state();
+        // SAFETY: the state is live; the pushed value is popped into a `Value` at once.
+        unsafe {
+            ensure(l, 4)?;
+            self.push_lua(lua, l)?;
+            Ok(Value::pop(lua, l))
+        }
+    }
+}
+
+pub trait FromLuaMulti: Sized {
+    /// Reads the `n` values at stack indexes `base..base + n`.
+    ///
+    /// # Safety
+    /// `l` must be a live thread of `lua`, with a few free slots, holding those `n` values.
+    unsafe fn from_stack(lua: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self>;
+}
+
+pub trait IntoLuaMulti {
+    /// # Safety
+    /// As [`IntoLua::push_lua`].
+    unsafe fn push_multi(self, lua: &Lua, l: *mut lua_State) -> Result<c_int>;
+}
+
+impl<T: FromLua> FromLuaMulti for T {
+    unsafe fn from_stack(lua: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self> {
+        let v = if n > 0 {
+            // SAFETY: per the contract.
+            unsafe { Value::from_stack(lua, l, base) }
+        } else {
+            Value::Nil
+        };
+        T::from_lua(v, lua).map_err(|e| arg_error(1, e))
+    }
+}
+
+impl<T: IntoLua> IntoLuaMulti for T {
+    unsafe fn push_multi(self, lua: &Lua, l: *mut lua_State) -> Result<c_int> {
+        // SAFETY: per the contract.
+        unsafe { self.push_lua(lua, l) }?;
+        Ok(1)
+    }
+}
+
+impl FromLuaMulti for () {
+    unsafe fn from_stack(_: &Lua, _: *mut lua_State, _: c_int, _: c_int) -> Result<Self> {
+        Ok(())
+    }
+}
+
+impl IntoLuaMulti for () {
+    unsafe fn push_multi(self, _: &Lua, _: *mut lua_State) -> Result<c_int> {
+        Ok(0)
+    }
+}
+
+impl FromLuaMulti for MultiValue {
+    unsafe fn from_stack(lua: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self> {
+        // SAFETY: per the contract.
+        Ok(Self(
+            (0..n)
+                .map(|i| unsafe { Value::from_stack(lua, l, base + i) })
+                .collect(),
+        ))
+    }
+}
+
+impl IntoLuaMulti for MultiValue {
+    unsafe fn push_multi(self, _: &Lua, l: *mut lua_State) -> Result<c_int> {
+        let n = self.0.len() as c_int;
+        // SAFETY: per the contract.
+        unsafe {
+            ensure(l, n.saturating_add(1))?;
+            for v in &self.0 {
+                v.push(l);
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl<T: FromLua> FromLuaMulti for Variadic<T> {
+    unsafe fn from_stack(lua: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self> {
+        (0..n)
+            .map(|i| {
+                // SAFETY: per the contract.
+                let v = unsafe { Value::from_stack(lua, l, base + i) };
+                T::from_lua(v, lua).map_err(|e| arg_error(i as usize + 1, e))
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Self)
+    }
+}
+
+impl<T: IntoLua> IntoLuaMulti for Variadic<T> {
+    unsafe fn push_multi(self, lua: &Lua, l: *mut lua_State) -> Result<c_int> {
+        let n = self.0.len() as c_int;
+        // SAFETY: per the contract.
+        unsafe {
+            ensure(l, n.saturating_add(1))?;
+            for v in self.0 {
+                v.push_lua(lua, l)?;
+            }
+        }
+        Ok(n)
+    }
+}
+
+macro_rules! tuples {
+    ($($t:ident $v:ident $i:tt),+) => {
+        impl<$($t: FromLua),+> FromLuaMulti for ($($t,)+) {
+            unsafe fn from_stack(lua: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self> {
+                Ok(($({
+                    let v = if $i < n {
+                        // SAFETY: per the contract.
+                        unsafe { Value::from_stack(lua, l, base + $i) }
+                    } else {
+                        Value::Nil
+                    };
+                    $t::from_lua(v, lua).map_err(|e| arg_error($i + 1, e))?
+                },)+))
+            }
+        }
+
+        impl<$($t: IntoLua),+> IntoLuaMulti for ($($t,)+) {
+            unsafe fn push_multi(self, lua: &Lua, l: *mut lua_State) -> Result<c_int> {
+                let ($($v,)+) = self;
+                let mut n = 0;
+                // SAFETY: per the contract.
+                unsafe {
+                    ensure(l, 8)?;
+                    $( $v.push_lua(lua, l)?; n += 1; )+
+                }
+                Ok(n)
+            }
+        }
+    };
+}
+
+tuples!(A a 0);
+tuples!(A a 0, B b 1);
+tuples!(A a 0, B b 1, C c 2);
+tuples!(A a 0, B b 1, C c 2, D d 3);
+
+impl FromLua for Value {
+    fn from_lua(value: Value, _: &Lua) -> Result<Self> {
+        Ok(value)
+    }
+}
+
+impl IntoLua for Value {
+    unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { self.push(l) };
+        Ok(())
+    }
+}
+
+impl IntoLua for &Value {
+    unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { self.push(l) };
+        Ok(())
+    }
+}
+
+macro_rules! handle_conversions {
+    ($($t:ident $variant:ident $what:literal),+) => {$(
+        impl FromLua for $t {
+            fn from_lua(value: Value, _: &Lua) -> Result<Self> {
+                match value {
+                    Value::$variant(h) => Ok(h),
+                    v => Err(Error::Runtime(format!(concat!($what, " expected, got {}"), v.type_name()))),
+                }
+            }
+        }
+
+        impl IntoLua for $t {
+            unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+                // SAFETY: per the contract.
+                unsafe { self.0.push(l) };
+                Ok(())
+            }
+        }
+
+        impl IntoLua for &$t {
+            unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+                // SAFETY: per the contract.
+                unsafe { self.0.push(l) };
+                Ok(())
+            }
+        }
+    )+};
+}
+
+handle_conversions!(Table Table "table", Function Function "function", LuaString String "string", AnyUserData UserData "userdata");
+
+impl FromLua for bool {
+    /// Lua truthiness: everything but `nil` and `false`.
+    fn from_lua(value: Value, _: &Lua) -> Result<Self> {
+        Ok(!matches!(value, Value::Nil | Value::Boolean(false)))
+    }
+}
+
+impl IntoLua for bool {
+    unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { lua_pushboolean(l, self as c_int) };
+        Ok(())
+    }
+}
+
+impl FromLua for f64 {
+    /// A number, or a string Lua's coercion reads as one.
+    fn from_lua(value: Value, _: &Lua) -> Result<Self> {
+        match &value {
+            Value::Number(n) => Ok(*n),
+            Value::String(s) => s
+                .to_number()
+                .ok_or_else(|| Error::runtime("number expected, got string")),
+            v => Err(Error::Runtime(format!(
+                "number expected, got {}",
+                v.type_name()
+            ))),
+        }
+    }
+}
+
+impl IntoLua for f64 {
+    unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { lua_pushnumber(l, self) };
+        Ok(())
+    }
+}
+
+macro_rules! numbers {
+    ($($t:ty),+) => {$(
+        impl FromLua for $t {
+            fn from_lua(value: Value, lua: &Lua) -> Result<Self> {
+                Ok(f64::from_lua(value, lua)? as $t)
+            }
+        }
+
+        impl IntoLua for $t {
+            unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+                // SAFETY: per the contract.
+                unsafe { lua_pushnumber(l, self as f64) };
+                Ok(())
+            }
+        }
+    )+};
+}
+
+numbers!(f32, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+impl FromLua for String {
+    /// A string, or a number (as Lua's coercion prints it).
+    fn from_lua(value: Value, _: &Lua) -> Result<Self> {
+        match &value {
+            Value::String(s) => Ok(s.to_string_lossy()),
+            Value::Number(n) => Ok(fmt_number(*n)),
+            v => Err(Error::Runtime(format!(
+                "string expected, got {}",
+                v.type_name()
+            ))),
+        }
+    }
+}
+
+impl IntoLua for &str {
+    unsafe fn push_lua(self, _: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { lua_pushlstring(l, self.as_ptr().cast(), self.len()) };
+        Ok(())
+    }
+}
+
+impl IntoLua for String {
+    unsafe fn push_lua(self, lua: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { self.as_str().push_lua(lua, l) }
+    }
+}
+
+impl IntoLua for &String {
+    unsafe fn push_lua(self, lua: &Lua, l: *mut lua_State) -> Result<()> {
+        // SAFETY: per the contract.
+        unsafe { self.as_str().push_lua(lua, l) }
+    }
+}
+
+impl<T: FromLua> FromLua for Option<T> {
+    fn from_lua(value: Value, lua: &Lua) -> Result<Self> {
+        match value {
+            Value::Nil => Ok(None),
+            v => T::from_lua(v, lua).map(Some),
+        }
+    }
+}
+
+impl<T: IntoLua> IntoLua for Option<T> {
+    unsafe fn push_lua(self, lua: &Lua, l: *mut lua_State) -> Result<()> {
+        match self {
+            // SAFETY: per the contract.
+            Some(v) => unsafe { v.push_lua(lua, l) },
+            None => {
+                // SAFETY: per the contract.
+                unsafe { lua_pushnil(l) };
+                Ok(())
+            }
+        }
+    }
+}

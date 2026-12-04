@@ -1,0 +1,29 @@
+lints.workspace = true
+
+[package]
+name = "gd-game-core"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's gameplay data leaf: components, resources, messages, pure resolvers and system sets shared by gd-game and gd-render"
+license = "MIT"
+
+[features]
+# The `hooks` module (`GD_*` test hooks).
+dev = []
+
+[dependencies]
+anyhow.workspace = true
+bevy_app.workspace = true
+bevy_ecs = { workspace = true, features = ["multi_threaded"] }
+bevy_platform = { workspace = true, features = ["alloc"] }
+bevy_utils.workspace = true
+bevy_tasks = { workspace = true, features = ["multi_threaded"] }
+fastrand.workspace = true
+gd-formats = { path = "../gd-formats" }
+gd-platform = { path = "../gd-platform" }
+gd-rules = { path = "../gd-rules" }
+gd-scene = { path = "../gd-scene" }
+gd-sim = { path = "../gd-sim" }
+gd-story = { path = "../gd-story" }
+log.workspace = true
+spin = { workspace = true, features = ["once"] }

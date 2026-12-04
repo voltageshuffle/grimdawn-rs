@@ -1,0 +1,695 @@
+//! Weather rendering: Engine.dll's `WeatherManager`, drawn from the rules in `gd_sim::weather`.
+//!
+//! Each frame ([`simulate_weather`]): the sector type 6 ("climate") cell under the camera focus names a climate set
+//! record (`WeatherManager::Update` / `ChangeClimate`); `gd_sim::weather::Weather` picks / re-rolls / moves the
+//! particle systems. [`draw_weather`] draws them, [`weather_flash`] makes the lightning flash a point light of the
+//! lighting environment, [`weather_sounds`] loops the template `sound` and the manager's `windSound` as 2D
+//! ambient sounds. The climate's ambience adjustments go into `render::env`'s ambiance
+//! (`AmbianceManager::SetWeatherAdjustments`: the darkness comes off the sky and ground ambient only, the sun colour
+//! and the shadows are untouched; fog density / colour added, the distance moves the depth fog start).
+//!
+//! Drawing (`WeatherSystem::Render`, `RainSystem::Render`, the `weatherparticle*.ssh` programs):
+//! one quad per particle of side = the particle size (template `particleSize` x the
+//! spawn phase), white vertex colour with the alpha of [`alpha`], the texture as is. Rain and Snow
+//! use the directional program (a square along the velocity, sideways = velocity x camera direction: no stretch by
+//! speed); the others a vertical billboard facing the camera horizontally, turned by the spin. Mist, Fog and GroundFog
+//! use the soft variants when `softParticles` is on (`GetShader`). Texture flipbook frame 0 only. Pass states: Combine
+//! SrcAlpha / InvSrcAlpha, Additive SrcAlpha / One, no depth or alpha write, sort 6200.
+//! The CPU simulation writes particle storage buffers and [`WeatherMaterial`] data for the gfx
+//! weather drawer. Soft variants fade against the gfx renderer's own scene-depth copy.
+//!
+//! Options (`WeatherManager::SetEnabled`): `weatherEnabled` off removes every system and the update returns at
+//! once; `weatherQuality` (0..3) sets the spawn delay factor 3 / 2 / 1 / 1
+//! (`gd_sim::weather::quality_factor`), re-applied when it changes.
+//!
+//! The day / night filter reads `day_clock::IsDay` (`AmbianceManager::GetIsDay`). The main menu
+//! scene weathers from its own map's climate sector layer and clock. Quality 3 rain ends at the terrain
+//! (`RainSystem::SpawnParticle`: the life is cut to the ground ray's hit, [`Floor`]). Above quality 1 a drop
+//! that dies asks for a water ripple where it ends (`RainSystem::OnParticleDeath`,
+//! `Water::CreateRipple(pos, 0.5, 5.0)`). At quality 2 and 3 (`advancedWind`) strong wind blows gusts
+//! (`gd_sim::weather::Weather::winds`): each push may ripple the water there (`World::CreateDirectionalWind`, only at
+//! strength >= 1) and bends the grass (`Terrain::CreateGrassWind`). The `windSound` loop plays while
+//! the wind factor is above 1.25 at `min(gusts, 3) * 0.1 + (factor - 1) * 0.35` (`Update`).
+//!
+//! Looping sounds are 2D at the pak's volume times the system's particle share (`WeatherSystem::Update`,
+//! `SoundPak::Play2D`); a destroyed system's sound fades out over 3 s.
+use crate::prelude::*;
+use gd_audio::{BaseVolume, ENGINE_HZ, Fade, SoundClass, spawn_2d};
+use gd_game_core::camera::GameCamera;
+use gd_game_core::options::GameOptions;
+use gd_render::fx::{FxAssets, render};
+use gd_render::gfx::buffer::ShaderBuffer;
+use gd_render::gfx::weather_ribbon::WeatherMaterial;
+use gd_render::render::weather::WeatherState;
+use gd_scene::light::NotShadowCaster;
+use gd_scene::visibility::NoFrustumCulling;
+use gd_sim::weather::{ClimateSet, Kind, Particle, Weather};
+use gd_ui::state::session::AppState;
+
+const FADE_MS: f32 = 3000.0;
+
+pub struct WeatherPlugin;
+
+impl Plugin for WeatherPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_assets::<WeatherMaterial>()
+            .init_default::<WeatherRuntime>()
+            .init_default::<WeatherState>()
+            .add_systems(
+                Update,
+                weather_step
+                    .in_set(gd_render::render::weather::WeatherSet)
+                    .run_if(in_game_or_menu_scene)
+                    .run_if(resource_exists::<FxAssets>),
+            );
+    }
+}
+
+fn in_game_or_menu_scene(
+    state: Res<State<AppState>>,
+    menu: Option<Res<crate::menu_scene::MenuScene>>,
+) -> bool {
+    *state.get() == AppState::InGame || menu.is_some()
+}
+
+#[derive(Component)]
+struct WeatherDraw {
+    system: u32,
+    buffer: Handle<ShaderBuffer>,
+    mesh: Handle<Mesh>,
+    mat: Handle<WeatherMaterial>,
+    cap: usize,
+}
+
+#[derive(Component)]
+struct WeatherLoop(String);
+
+#[derive(Clone, Copy, PartialEq)]
+struct WeatherOptions {
+    enabled: bool,
+    quality: u8,
+    soft: bool,
+}
+
+impl WeatherOptions {
+    fn read(options: &GameOptions) -> Self {
+        WeatherOptions {
+            enabled: options.flag("weatherEnabled"),
+            quality: match options.get("weatherQuality") {
+                Some(gd_formats::options::Value::Quality(q)) => gd_sim::weather::quality_index(q),
+                _ => 0,
+            },
+            soft: options.flag("softParticles"),
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct WeatherRuntime {
+    /// The map's climate sector entries (GUID, set record).
+    table: Option<Vec<([i32; 4], String)>>,
+    /// The map the table and the state belong to (identity only).
+    map: alloc::sync::Weak<gd_formats::map::MapFile>,
+    flash: Option<Entity>,
+    options: Option<WeatherOptions>,
+    quality: Option<u8>,
+    menu: bool,
+    picks: u32,
+    scratch: Vec<[f32; 4]>,
+}
+
+/// The program of a system type: (directional, soft-capable), as the constructors' `GetShader` requests.
+fn program(kind: Kind) -> (bool, bool) {
+    match kind {
+        Kind::Rain | Kind::Snow => (true, false),
+        Kind::Mist | Kind::Fog | Kind::GroundFog => (false, true),
+        Kind::Leaves | Kind::WindParticle | Kind::Lightning => (false, false),
+    }
+}
+
+/// A particle's vertex alpha (the colour is always white). Rain / Snow / Mist keep 1; Fog
+/// (`FogSystem::MoveParticle`) fades out over its last 500 ms; GroundFog (`GroundFogSystem::MoveParticle`) fades
+/// in over the first and out over the last 1000 ms; Leaves / WindParticle (`LeavesSystem::SpawnParticle`) spawn
+/// at 0 and fade in / out over 500 ms. PORT: `WeatherSystem.systemAlpha` is always 1.0 (the engine uses 0.5
+/// without soft-particle hardware).
+fn alpha(kind: Kind, p: &Particle) -> f32 {
+    let age = p.total_ms - p.life_ms;
+    let ramp = |ms: f32| ((age / ms).min(p.life_ms / ms)).clamp(0.0, 1.0);
+    match kind {
+        Kind::Fog => (p.life_ms * 0.002).clamp(0.0, 1.0),
+        Kind::GroundFog => ramp(1000.0),
+        Kind::Leaves | Kind::WindParticle => ramp(500.0),
+        Kind::Rain | Kind::Snow | Kind::Mist | Kind::Lightning => 1.0,
+    }
+}
+
+const VEC4S: usize = 3;
+
+fn buffer_bytes(cap: usize) -> u64 {
+    ((1 + cap * VEC4S) * 16) as u64
+}
+
+#[inline(never)]
+fn weather_step(
+    mut rt: ResMut<WeatherRuntime>,
+    mut state: ResMut<WeatherState>,
+    a: (
+        Option<Res<gd_world::StreamedMap>>,
+        Res<gd_game_core::levels::Levels>,
+        Res<gd_game_core::data::GameData>,
+        Res<GameOptions>,
+        Res<Time>,
+        (
+            Res<gd_game_core::day_clock::TimeOfDay>,
+            Option<Res<gd_game_core::day_clock::IsDay>>,
+            Option<Res<crate::menu_scene::MenuScene>>,
+            Option<Res<gd_game_core::backdrop::MenuBackdrop>>,
+            Option<Res<crate::collision::WorldCollision>>,
+        ),
+        Query<&GameCamera>,
+        Option<NonSend<gd_game_core::story::StoryRuntime>>,
+        Owned,
+        Commands,
+    ),
+    b: (
+        Res<gd_game_core::data::GameData>,
+        ResMut<FxAssets>,
+        (
+            ResMut<Assets<Image>>,
+            ResMut<Assets<Mesh>>,
+            ResMut<Assets<WeatherMaterial>>,
+            ResMut<Assets<ShaderBuffer>>,
+        ),
+        Query<(Entity, &mut WeatherDraw)>,
+        Commands,
+    ),
+    c: (
+        Query<&GameCamera>,
+        Query<(&mut PointLight, &mut Transform)>,
+        Commands,
+    ),
+    d: (
+        Res<gd_game_core::data::GameData>,
+        ResMut<gd_audio::Sounds>,
+        Query<(Entity, &WeatherLoop, &mut BaseVolume), Without<Fade>>,
+        Commands,
+    ),
+    #[cfg(feature = "dev")] a_dev0: Res<gd_game_core::hooks::Hooks>,
+) {
+    #[cfg(feature = "dev")]
+    simulate_weather(
+        &mut rt, &mut state, a.0, a.1, a.2, a.3, a_dev0, a.4, a.5, a.6, a.7, a.8, a.9,
+    );
+    #[cfg(not(feature = "dev"))]
+    simulate_weather(
+        &mut rt, &mut state, a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8, a.9,
+    );
+    draw_weather(&mut rt, &state, b.0, b.1, b.2, b.3, b.4);
+    weather_flash(&mut rt, &state, c.0, c.1, c.2);
+    weather_sounds(&state, d.0, d.1, d.2, d.3);
+}
+
+/// The weather simulation: the options, the climate under the focus, the systems' update, the rain's ripples
+/// and the gusts' pushes.
+#[allow(clippy::too_many_arguments)]
+fn simulate_weather(
+    rt: &mut WeatherRuntime,
+    state: &mut WeatherState,
+    world: Option<Res<gd_world::StreamedMap>>,
+    levels: Res<gd_game_core::levels::Levels>,
+    data: Res<gd_game_core::data::GameData>,
+    options: Res<GameOptions>,
+    #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
+    time: Res<Time>,
+    (tod, is_day, menu, backdrop, coll): (
+        Res<gd_game_core::day_clock::TimeOfDay>,
+        Option<Res<gd_game_core::day_clock::IsDay>>,
+        Option<Res<crate::menu_scene::MenuScene>>,
+        Option<Res<gd_game_core::backdrop::MenuBackdrop>>,
+        Option<Res<crate::collision::WorldCollision>>,
+    ),
+    cams: Query<&GameCamera>,
+    story: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    owned: Owned,
+    mut commands: Commands,
+) {
+    if options.is_changed() || rt.options.is_none() {
+        rt.options = Some(WeatherOptions::read(&options));
+    }
+    let Some(opts) = rt.options else {
+        return;
+    };
+    let Some(cam) = cams.iter().next() else {
+        return;
+    };
+    // The world and the menu scene never mix.
+    if rt.menu != menu.is_some() {
+        clear_all(rt, state, &owned, &mut commands);
+        state.weather = None;
+        rt.table = None;
+        rt.menu = menu.is_some();
+    }
+    let map = match &backdrop {
+        Some(b) => b.map.as_ref(),
+        None => world.as_ref().map(|w| &w.map),
+    };
+    let Some(map) = map else {
+        return;
+    };
+    if !core::ptr::eq(rt.map.as_ptr(), alloc::sync::Arc::as_ptr(map)) {
+        clear_all(rt, state, &owned, &mut commands);
+        state.weather = None;
+        rt.table = None;
+        rt.map = alloc::sync::Arc::downgrade(map);
+    }
+    let sector_data = &map.sector_data;
+    let levels = backdrop.as_ref().map_or(&*levels, |b| &b.levels);
+    if !opts.enabled {
+        if state.weather.is_some() {
+            clear_all(rt, state, &owned, &mut commands);
+            state.weather = None;
+        }
+        return;
+    }
+    let quality = opts.quality;
+    if rt.table.is_none() {
+        rt.table = Some(
+            sector_data
+                .tail_layers()
+                .map(|t| {
+                    t.later
+                        .climate
+                        .into_iter()
+                        .map(|c| (c.base.ints, c.record))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+    }
+    let weather = state.weather.get_or_insert_with(|| {
+        let now = gd_platform::time::unix_now();
+        let seed = now.subsec_nanos() ^ now.as_secs() as u32;
+        Weather::new(seed, gd_sim::weather::Templates::load(&data.db))
+    });
+    // `AmbianceManager::GetIsDay`; before the first compute, the default cycle at the clock.
+    let day = is_day.map_or_else(
+        || {
+            let c = gd_game_core::day_clock::DayNightCycle::default();
+            gd_sim::jukebox::is_day(
+                backdrop.as_ref().map_or(tod.0, |b| b.time),
+                c.sunrise,
+                c.sunset,
+            )
+        },
+        |d| d.day,
+    );
+    if rt.quality != Some(quality) {
+        weather.refresh_quality(quality);
+        rt.quality = Some(quality);
+    }
+
+    // `GetTargetId` type 6 + `GetSectorData`; `ChangeClimate` is a no-op for the same name.
+    let table = rt.table.as_ref();
+    let sector_climate = || {
+        let focus = backdrop
+            .as_ref()
+            .map_or(cam.target, |b| b.view.player.translation);
+        // In the game the sector of the player's own region (`Player::UpdateSelf`; the Shattered Realm's
+        // regions overlap main-world ground). PORT: the engine's climate sector source is not traced.
+        let region =
+            gd_game_core::riftgates::player_region(story.as_deref()).filter(|_| menu.is_none());
+        let guid = match region {
+            Some(r) => levels.sector_guid_in(r, focus, 6),
+            None => levels.sector_guid(focus, 6),
+        };
+        let name = guid
+            .and_then(|g| table?.iter().find(|(id, _)| *id == g))
+            .map_or("", |(_, r)| r.as_str());
+        let set = if name != weather.set_name && !name.is_empty() {
+            ClimateSet::load(&data.db, name)
+        } else {
+            None
+        };
+        (name, set)
+    };
+    #[cfg(feature = "dev")]
+    let forced: alloc::borrow::Cow<str>;
+    #[cfg(feature = "dev")]
+    let (name, set) = match hooks.render.weather.as_deref() {
+        Some(f) => {
+            forced = if f.contains('/') {
+                f.into()
+            } else {
+                format!("records/fx/climate_weather/{f}.dbr").into()
+            };
+            let set = (*forced != weather.set_name)
+                .then(|| ClimateSet::single(&data.db, &forced))
+                .flatten();
+            (&*forced, set)
+        }
+        None => sector_climate(),
+    };
+    #[cfg(not(feature = "dev"))]
+    let (name, set) = sector_climate();
+    weather.change_climate(name, set, day, quality);
+    let dt_ms = time.delta_secs() * 1000.0;
+    // The menu scene has no collision world.
+    let floor = coll.as_deref().map(|c| Floor(c, cam.target.y));
+    let ground: Option<&dyn gd_sim::weather::Ground> = match (&floor, &menu) {
+        (Some(f), None) => Some(f),
+        _ => None,
+    };
+    weather.update(
+        backdrop
+            .as_ref()
+            .map_or(cam.target, |b| b.view.player.translation)
+            .to_array(),
+        dt_ms,
+        day,
+        quality,
+        ground,
+    );
+
+    // `RainSystem::OnParticleDeath`: above `weatherQuality` 1, `Water::CreateRipple(pos, 0.5, 5.0, 0)`.
+    if quality > 1 {
+        for s in weather
+            .systems
+            .iter()
+            .filter(|s| s.template.kind == Kind::Rain)
+        {
+            state
+                .ripples
+                .requests
+                .extend(s.died.iter().map(|p| (Vec3::from_array(*p), 0.5, 5.0)));
+        }
+    }
+    // `World::CreateDirectionalWind` / `Terrain::CreateGrassWind`.
+    state.ripples.requests.extend(
+        weather
+            .winds
+            .iter()
+            .map(|w| (Vec3::from_array(w.pos), w.radius, w.strength)),
+    );
+    state.grass_winds.extend(weather.winds.iter().map(|w| {
+        gd_render::render::grass::GrassWindPush {
+            pos: Vec3::from_array(w.pos),
+            dir: Vec3::new(w.dir[0], 0.0, w.dir[1]),
+            radius: w.radius,
+            strength: w.strength,
+            falloff: true,
+        }
+    }));
+
+    if rt.picks != weather.picks {
+        rt.picks = weather.picks;
+        debug!(
+            "weather: set '{}' day {day} quality {quality}: {:?}",
+            weather.set_name, weather.used
+        );
+    }
+}
+
+fn draw_weather(
+    rt: &mut WeatherRuntime,
+    state: &WeatherState,
+    data: Res<gd_game_core::data::GameData>,
+    mut assets: ResMut<FxAssets>,
+    mut res: (
+        ResMut<Assets<Image>>,
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<WeatherMaterial>>,
+        ResMut<Assets<ShaderBuffer>>,
+    ),
+    mut draws: Query<(Entity, &mut WeatherDraw)>,
+    mut commands: Commands,
+) {
+    let (images, meshes, mats, buffers) = &mut res;
+    let WeatherRuntime {
+        scratch, options, ..
+    } = &mut *rt;
+    let soft = options.is_some_and(|o| o.soft);
+    let systems = state.weather.as_ref().map_or(&[][..], |w| &w.systems[..]);
+    for (e, d) in &draws {
+        if !systems.iter().any(|s| s.id == d.system) {
+            commands.entity(e).try_despawn();
+        }
+    }
+    for s in systems {
+        let kind = s.template.kind;
+        let (directional, soft_kind) = program(kind);
+        let params = Vec4::new(
+            directional as u8 as f32,
+            (soft_kind && soft) as u8 as f32,
+            0.0,
+            0.0,
+        );
+        let mut created = None;
+        let (entity, d): (Entity, &mut WeatherDraw) =
+            match draws.iter_mut().find(|(_, d)| d.system == s.id) {
+                Some((e, d)) => (e, d.into_inner()),
+                None => {
+                    let Some((img, _)) = assets.texture(&data, &s.template.texture, images) else {
+                        continue;
+                    };
+                    let cap = render::MIN_CAPACITY;
+                    let mut buf = ShaderBuffer::new(vec![[0.0f32; 4]]);
+                    buf.resize_buffer(buffer_bytes(cap));
+                    let buffer = buffers.add(buf);
+                    let mat = mats.add(WeatherMaterial {
+                        params,
+                        texture: img,
+                        particles: buffer.clone(),
+                        additive: s.template.additive,
+                        order: s.id,
+                    });
+                    let mesh = assets.quads(cap, meshes);
+                    let entity = commands
+                        .spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::IDENTITY,
+                            Visibility::Visible,
+                            NoFrustumCulling,
+                            NotShadowCaster,
+                            Name::new("weather"),
+                        ))
+                        .id();
+                    let (e, d) = created.insert((
+                        entity,
+                        WeatherDraw {
+                            system: s.id,
+                            buffer,
+                            mesh,
+                            mat,
+                            cap,
+                        },
+                    ));
+                    (*e, d)
+                }
+            };
+        if let Some(m) = mats.get(&d.mat)
+            && m.params != params
+            && let Some(m) = mats.get_mut(&d.mat)
+        {
+            m.params = params;
+        }
+        let n = s.particles.len();
+        if n > d.cap {
+            d.cap = n.next_power_of_two();
+            d.mesh = assets.quads(d.cap, meshes);
+            commands.entity(entity).insert(Mesh3d(d.mesh.clone()));
+        }
+        // `WeatherSystem::Render` / `RainSystem::Render` vertex data: the centre, the colour, (u, v, size, spin)
+        // and the velocity (Rain) / the base wind tilt (the others).
+        scratch.clear();
+        scratch.push([f32::from_bits(n as u32), 0.0, 0.0, 0.0]);
+        for p in &s.particles {
+            scratch.push([p.pos[0], p.pos[1], p.pos[2], p.size]);
+            scratch.push([p.vel[0], p.vel[1], p.vel[2], p.spin]);
+            scratch.push([1.0, 1.0, 1.0, alpha(kind, p)]);
+        }
+        // The header's count is the number of 3-row particles that follow, and fits the capacity the shader draws.
+        debug_assert!(scratch.len() == 1 + 3 * n && n <= d.cap);
+        if let Some(b) = buffers.get_mut(&d.buffer) {
+            b.clear();
+            b.extend_from_slice(&scratch[..]);
+            b.resize_buffer(buffer_bytes(d.cap));
+        }
+        if let Some((e, d)) = created {
+            commands.entity(e).put(d);
+        }
+    }
+}
+
+/// Lightning: a white light (range 100) near the camera while a flash is on.
+fn weather_flash(
+    rt: &mut WeatherRuntime,
+    state: &WeatherState,
+    cams: Query<&GameCamera>,
+    mut lights: Query<(&mut PointLight, &mut Transform)>,
+    mut commands: Commands,
+) {
+    let (Some(weather), Some(cam)) = (state.weather.as_ref(), cams.iter().next()) else {
+        return;
+    };
+    let flash_on = weather.lightning.is_on();
+    let at = Vec3::from(cam.target.to_array()) + Vec3::from(weather.lightning.offset);
+    let intensity = if flash_on {
+        40_000.0 * gd_sim::weather::Lightning::RANGE
+    } else {
+        0.0
+    };
+    match rt.flash.and_then(|e| lights.get_mut(e).ok()) {
+        Some((mut l, mut t)) => {
+            if l.intensity != intensity {
+                l.intensity = intensity;
+            }
+            if flash_on {
+                t.translation = at;
+            }
+        }
+        None if weather.lightning_intensity() > 0.0 => {
+            rt.flash = Some(
+                commands
+                    .spawn((
+                        PointLight {
+                            color: Color::WHITE,
+                            intensity,
+                            range: gd_sim::weather::Lightning::RANGE,
+                        },
+                        Transform::from_translation(at),
+                        // Hidden: render::env gathers the light into its own buffer.
+                        Visibility::Hidden,
+                        Name::new("lightning"),
+                    ))
+                    .id(),
+            );
+        }
+        None => {}
+    }
+}
+
+/// The volume factor `pak` should loop at: the manager's `windSound` while on (`wind`), else the loudest system whose
+/// template `sound` it is; `None`: not wanted.
+fn wanted(weather: &Weather, wind: Option<f32>, pak: &str) -> Option<f32> {
+    if pak == weather.templates.wind_sound
+        && let Some(v) = wind
+    {
+        return Some(v);
+    }
+    weather
+        .systems
+        .iter()
+        .filter(|s| s.template.sound == pak)
+        .map(|s| s.volume())
+        .reduce(f32::max)
+}
+
+/// The looping sounds: each system's template `sound` and the manager's `windSound` (stopped at once below
+/// 1.25). A destroyed system's sound fades out over 3000 ms (`SoundManager::FadeSound`, linear: [`Fade`]).
+fn weather_sounds(
+    state: &WeatherState,
+    data: Res<gd_game_core::data::GameData>,
+    mut sounds: ResMut<gd_audio::Sounds>,
+    mut loops: Query<(Entity, &WeatherLoop, &mut BaseVolume), Without<Fade>>,
+    mut commands: Commands,
+) {
+    let Some(weather) = state.weather.as_ref() else {
+        return;
+    };
+    let wind_pak = weather.templates.wind_sound.as_str();
+    let wind = (!wind_pak.is_empty() && weather.wind_sound_on()).then(|| weather.wind_volume());
+    for (e, l, mut b) in &mut loops {
+        match wanted(weather, wind, &l.0) {
+            Some(v) => {
+                let Some(info) = sounds.pak(&data, &l.0) else {
+                    continue;
+                };
+                let volume = info.volume * v;
+                if (b.0 - volume).abs() > 0.005 {
+                    b.0 = volume;
+                }
+            }
+            None if l.0 == wind_pak => commands.entity(e).try_despawn(),
+            None => {
+                commands.entity(e).try_put(Fade::out(b.0, FADE_MS));
+            }
+        }
+    }
+    let systems = &weather.systems;
+    let paks = systems
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, s.template.sound.as_str()))
+        .filter(|(i, p)| !p.is_empty() && !systems[..*i].iter().any(|o| o.template.sound == *p))
+        .map(|(_, p)| p)
+        .chain(
+            wind.filter(|_| !systems.iter().any(|s| s.template.sound == wind_pak))
+                .map(|_| wind_pak),
+        );
+    for pak in paks {
+        let Some(v) = wanted(weather, wind, pak).filter(|v| *v > 0.0) else {
+            continue;
+        };
+        if loops.iter().any(|(_, l, _)| l.0 == pak) {
+            continue;
+        }
+        let Some(info) = sounds.pak(&data, pak) else {
+            continue;
+        };
+        // Fetched in the background: the loop starts on a later frame.
+        let Some(file) = info
+            .names
+            .first()
+            .and_then(|f| sounds.file_or_fetch(&data, f).ok())
+        else {
+            continue;
+        };
+        let speed = file.speed(ENGINE_HZ);
+        let e = spawn_2d(
+            &mut commands,
+            SoundClass::Ambient,
+            info.volume * v,
+            speed,
+            file,
+            true,
+        );
+        commands
+            .entity(e)
+            .insert((WeatherLoop(pak.to_owned()), Name::new("weather sound")));
+    }
+}
+
+struct Floor<'a>(&'a crate::collision::WorldCollision, f32);
+
+impl gd_sim::weather::Ground for Floor<'_> {
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        self.0.terrain_ground(Vec3::new(x, self.1, z))
+    }
+
+    fn ray(&self, origin: [f32; 3], dir: [f32; 3], len: f32) -> Option<f32> {
+        let a = Vec3::from_array(origin);
+        let (hit, _) = self.0.segment_hit(a, a + Vec3::from_array(dir) * len)?;
+        Some(hit.distance(a))
+    }
+}
+
+type Owned<'w, 's> = (
+    Query<'w, 's, Entity, With<WeatherDraw>>,
+    Query<'w, 's, Entity, With<WeatherLoop>>,
+);
+
+fn clear_all(
+    rt: &mut WeatherRuntime,
+    state: &mut WeatherState,
+    (draws, loops): &Owned,
+    commands: &mut Commands,
+) {
+    for e in draws.iter().chain(loops.iter()) {
+        commands.entity(e).try_despawn();
+    }
+    if let Some(e) = rt.flash.take() {
+        commands.entity(e).try_despawn();
+    }
+    state.ripples.clear(commands);
+}

@@ -1,0 +1,85 @@
+cargo-features = ["panic-immediate-abort"]
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Vendored Bevy crates (patched, see `// GD-PATCH:`) are path dependencies, not members.
+exclude = ["vendor/*"]
+
+# One version for every crate; the release tag is `v<version>`.
+[workspace.package]
+version = "1.0.0"
+
+# The Grim Dawn version the port targets (release notes, README). Bump both on a game update (docs/updating.md).
+[workspace.metadata.grimdawn]
+game-version = "1.3.1.2"
+
+# Every external crate is declared here once, with its default features off; a crate lists the features it needs.
+[workspace.dependencies]
+anyhow = { version = "1.0.104", default-features = false }
+# Only Bevy's no_std-capable crates (AGENTS.md); `bevy_state`, `bevy_diagnostic` and `bevy_derive` are our own code.
+bevy_app = { version = "0.20", default-features = false }
+bevy_ecs = { version = "0.20", default-features = false }
+bevy_platform = { version = "0.20", default-features = false }
+bevy_tasks = { version = "0.20", default-features = false }
+bevy_utils = { version = "0.20", default-features = false }
+bytemuck = { version = "1", default-features = false, features = ["derive"] }
+clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context"] }
+fastrand = { version = "2.5.0", default-features = false }
+foldhash = { version = "0.2", default-features = false }
+# Vectors, matrices and quaternions (`gd_scene::math`); libm and the integer / f64 types are picked by gd-scene.
+glam = { version = "0.34", default-features = false }
+hashbrown = { version = "0.17", default-features = false }
+lewton = { version = "0.10", default-features = false }
+libc = "0.2"
+libm = "0.2"
+log = { version = "0.4", default-features = false, features = ["max_level_debug", "release_max_level_off"] }
+# Build-time only: compiles the Lua 5.1 C sources `gd-story`'s `vm` links (`gd-story/build.rs`).
+lua-src = "551"
+lz4_flex = { version = "0.14.0", default-features = false }
+ogg_nrp = { version = "0.3", default-features = false }
+owned_ttf_parser = { version = "0.25", default-features = false, features = ["no-std-float"] }
+png = { version = "0.18.1", default-features = false }
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+# Build-time only: parses slangc's reflection (`gd-render/build.rs`).
+serde_json = { version = "1", default-features = false, features = ["std"] }
+spin = { version = "0.12", default-features = false }
+texture2ddecoder = { version = "0.1.2", default-features = false, features = ["alloc"] }
+theora_nrp = { version = "0.3", default-features = false }
+
+[workspace.lints.clippy]
+std_instead_of_core = "warn"
+std_instead_of_alloc = "warn"
+alloc_instead_of_core = "warn"
+let_underscore_future = "warn"
+let_underscore_must_use = "warn"
+unused_result_ok = "warn"
+map_err_ignore = "warn"
+assertions_on_result_states = "warn"
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+large_futures = "warn"
+mem_forget = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_safety_comment = "warn"
+invalid_upcast_comparisons = "warn"
+unchecked_time_subtraction = "warn"
+rc_mutex = "warn"
+debug_assert_with_mut_call = "warn"
+iter_not_returning_iterator = "warn"
+expl_impl_clone_on_copy = "warn"
+infallible_try_from = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+
+# Bevy's no_std-capable crates, patched so the multi-threaded executor and the platform pieces work without `std`
+# (futex locks, our own task executor, OS threads): every change is marked `GD-PATCH` in `vendor/`.
+[patch.crates-io]
+bevy_platform = { path = "vendor/bevy_platform" }
+bevy_tasks = { path = "vendor/bevy_tasks" }
+bevy_ecs = { path = "vendor/bevy_ecs" }
+# no_std Vorbis decoding (only the packet API; `// GD-PATCH:` marks every change).
+lewton = { path = "vendor/lewton" }

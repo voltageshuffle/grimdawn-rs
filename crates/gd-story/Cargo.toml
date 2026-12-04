@@ -1,0 +1,22 @@
+lints.workspace = true
+
+[package]
+name = "gd-story"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn story layer: quests, conversations, area triggers, the Lua 5.1 script host and Shattered Realm generation"
+license = "MIT"
+
+[dependencies]
+anyhow.workspace = true
+gd-formats = { path = "../gd-formats" }
+gd-platform = { path = "../gd-platform" }
+gd-rules = { path = "../gd-rules" }
+log.workspace = true
+
+[build-dependencies]
+lua-src.workspace = true
+
+[dev-dependencies]
+# The story data test resolves item footprints with gd-sim's item rules.
+gd-sim = { path = "../gd-sim", features = ["testdata"] }

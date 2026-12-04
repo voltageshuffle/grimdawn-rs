@@ -1,0 +1,77 @@
+[alias]
+dev = "run -p grimdawn --features dev"
+dev-build = "build -p grimdawn --features dev"
+
+# The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+),
+# which every GPU with Vulkan 1.3 drivers outlives in practice. One binary, so float results match on every machine.
+# `RUSTFLAGS` replaces these: the release workflow repeats the flag.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
+
+# rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.gd-formats]
+opt-level = 3
+
+[profile.dev.package.gd-sim]
+opt-level = 3
+
+[profile.dev.package.gd-rules]
+opt-level = 3
+
+[profile.dev.package.gd-audio]
+opt-level = 3
+
+[profile.dev.package.gd-render]
+opt-level = 3
+
+[profile.dev.package.log]
+debug-assertions = true
+
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+# One unit lets the compiler share the many identical generic instantiations (bevy_ecs systems) across the binary.
+codegen-units = 1
+panic = "abort"
+
+[profile.agents]
+inherits = "release"
+incremental = true
+codegen-units = 256
+
+# `perf record` build: release code and flags (what players run), symbols kept; 16 units keep rebuilds quick.
+[profile.profiling]
+inherits = "release"
+codegen-units = 16
+strip = "none"
+debug = "line-tables-only"
+
+# Logs on in profiling builds: `log`'s `release_max_level_off` keys on its own debug-assertions (the dev
+# profile's trick). GD_FPS / GD_GPU_TIMES only report through the log.
+[profile.profiling.package.log]
+debug-assertions = true
+
+# Build scripts and proc macros (the shader build's slangc driver and layout check) run on every shader or macro change.
+[profile.dev.build-override]
+opt-level = 3
+debug = false
+
+[profile.release.build-override]
+opt-level = 3
+debug = false

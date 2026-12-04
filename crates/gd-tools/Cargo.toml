@@ -1,0 +1,66 @@
+lints.workspace = true
+
+[package]
+name = "gd-tools"
+version.workspace = true
+edition = "2024"
+description = "Command-line tools to list, extract and inspect Grim Dawn archives, records, maps, meshes and saves"
+license = "MIT"
+
+[[bin]]
+name = "gd-tools"
+path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "gd-map"
+path = "src/bin/gd-map.rs"
+test = false
+
+[[bin]]
+name = "gd-mesh"
+path = "src/bin/gd-mesh.rs"
+test = false
+
+[[bin]]
+name = "gd-nav"
+path = "src/bin/gd-nav.rs"
+test = false
+
+[[bin]]
+name = "gd-pfx"
+path = "src/bin/gd-pfx.rs"
+test = false
+
+[[bin]]
+name = "gd-save"
+path = "src/bin/gd-save.rs"
+test = false
+
+[[bin]]
+name = "gd-rec"
+path = "src/bin/gd-rec.rs"
+test = false
+
+[[bin]]
+name = "gd-vkgen"
+path = "src/bin/gd-vkgen.rs"
+test = false
+
+[[bin]]
+name = "gd-story"
+path = "src/bin/gd-story.rs"
+test = false
+
+[[bin]]
+name = "gd-tex"
+path = "src/bin/gd-tex.rs"
+test = false
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+gd-formats = { path = "../gd-formats" }
+gd-sim = { path = "../gd-sim" }
+png.workspace = true
+roxmltree.workspace = true

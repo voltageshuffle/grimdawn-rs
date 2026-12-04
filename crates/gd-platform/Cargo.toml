@@ -1,0 +1,13 @@
+lints.workspace = true
+
+[package]
+name = "gd-platform"
+version.workspace = true
+edition = "2024"
+description = "Grim Dawn's OS primitives without std: files, paths, environment, time, threads, futex locks, per-thread slots, dynamic libraries, the allocator and float maths"
+license = "MIT"
+
+# libc is the C runtime on Windows too (msvcrt: malloc, the Lua C code).
+[dependencies]
+libc.workspace = true
+libm.workspace = true

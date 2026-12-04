@@ -1,0 +1,114 @@
+# Builds x86-64 Linux and Windows and publishes a GitHub release when a `v*` tag is pushed; titled and described
+# by scripts/release-notes.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: grimdawn-rs-linux-x86_64.tar.gz
+            target: x86_64-unknown-linux-gnu
+            rustflags: >-
+              -Ctarget-cpu=x86-64-v3 -Zthreads=8 -Zlocation-detail=none -Zfmt-debug=none
+              -Cforce-unwind-tables=no
+              -Zmerge-functions=aliases -Crelocation-model=static
+              -Clink-arg=-fuse-ld=mold -Clink-arg=-no-pie -Clink-arg=-Wl,-z,pack-relative-relocs
+              -Clink-arg=-Wl,--no-eh-frame-hdr -Clink-arg=-Wl,--icf=all -Clink-arg=-Wl,-z,norelro
+              -Clink-arg=-Wl,--build-id=none -Clink-arg=-Wl,--hash-style=gnu
+          - os: windows-latest
+            archive: grimdawn-rs-windows-x86_64.zip
+            target: x86_64-pc-windows-msvc
+            rustflags: -Ctarget-cpu=x86-64-v3 -Zthreads=8 -Zlocation-detail=none -Zfmt-debug=none
+    runs-on: ${{ matrix.os }}
+    env:
+      # `--target` keeps these flags off build scripts and proc macros (the shader compiler formats with `{:?}`).
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      # Every panic aborts the process at once, no message (needs the rebuilt core / alloc of -Zbuild-std).
+      CARGO_PROFILE_RELEASE_PANIC: immediate-abort
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linker
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold
+
+      - name: Toolchain
+        run: |
+          # rust-src: the minimal profile lacks it and -Zbuild-std rebuilds core / alloc from it.
+          rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
+          rustup default nightly
+
+      # The shader build runs slangc (2026.18 or newer; build.rs checks the version).
+      - name: Slang
+        shell: pwsh
+        run: |
+          $v = "2026.23.1"
+          $asset = if ($IsWindows) { "slang-$v-windows-x86_64.zip" } else { "slang-$v-linux-x86_64.tar.gz" }
+          Invoke-WebRequest "https://github.com/shader-slang/slang/releases/download/v$v/$asset" -OutFile $asset
+          New-Item -ItemType Directory slang | Out-Null
+          if ($IsWindows) { Expand-Archive $asset slang } else { tar -xzf $asset -C slang }
+          $exe = if ($IsWindows) { 'slangc.exe' } else { 'slangc' }
+          $slangc = (Get-ChildItem slang -Recurse -Filter $exe | Select-Object -First 1).FullName
+          "SLANGC=$slangc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build
+        run: >-
+          cargo build -p grimdawn --release --locked -Zembed-metadata=no
+          --target ${{ matrix.target }} "-Zbuild-std=core,alloc,compiler_builtins" -Zunstable-options
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/release/grimdawn README.md LICENSE dist/
+          tar -czf ${{ matrix.archive }} -C dist .
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/grimdawn.exe, README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Publish
+        run: |
+          scripts/release-notes "$GITHUB_REF_NAME" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" grimdawn-rs-*.tar.gz grimdawn-rs-*.zip \
+            --title "$(scripts/release-notes --title "$GITHUB_REF_NAME")" --notes-file release-notes.md

@@ -1,0 +1,311 @@
+//! What gameplay asks the presentation to show or play: plain data components and
+//! messages that grimdawn dresses with meshes, particles and sounds. Headless, inert.
+use crate::prelude::*;
+use alloc::sync::Arc;
+
+/// What to play; the game resolves it into a running particle effect.
+#[derive(Component, Clone, Debug)]
+#[component(clone_behavior = Ignore)]
+pub struct EffectSpec {
+    pub source: EffectSource,
+    /// Remove the entity once every emitter has finished (`EffectEntity` self-delete).
+    pub despawn_when_complete: bool,
+    pub scale: f32,
+    /// `DisableLooping`: looping emitters end after one cycle.
+    pub no_loop: bool,
+}
+
+/// `EffectEntity::SetAnchored(true)` with `SetAnchor1` / `SetAnchor2`: the effect's two
+/// world anchor points, kept current by gameplay; emitters emit along the band between them.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[component(clone_behavior = Ignore)]
+pub struct EffectAnchors(pub Vec3, pub Vec3);
+
+/// `EffectEntity::StopEmitting`: every emitter stops; live particles finish. One that isn't
+/// simulated (far away / hidden) is removed at once when self-deleting.
+#[derive(Component)]
+pub struct StopEmitting;
+
+/// `TrailEffect::StartPulse`: the trail's segments pulse their alpha (`pulseAlphaMin` ↔
+/// `pulseAlphaMax` every `pulseAlphaCycleTime` s).
+#[derive(Component)]
+pub struct StartPulse;
+
+/// The character is not drawn: `Actor::SetVisibility(false)`. Neither the mesh, its
+/// attachments nor its directional shadow; separate entities (effects, pets, UI) stay.
+#[derive(Component)]
+pub struct Hidden;
+
+#[derive(Component)]
+pub struct Restart(pub EffectSpec);
+
+#[derive(Clone, Debug)]
+pub enum EffectSource {
+    Pfx(String),
+    Record(String),
+}
+
+impl EffectSpec {
+    pub fn pfx(path: impl Into<String>) -> Self {
+        Self {
+            source: EffectSource::Pfx(path.into()),
+            despawn_when_complete: false,
+            scale: 1.0,
+            no_loop: false,
+        }
+    }
+    pub fn record(record: impl Into<String>) -> Self {
+        Self {
+            source: EffectSource::Record(record.into()),
+            ..Self::pfx("")
+        }
+    }
+}
+
+/// An `EffectEntity` record whose `decal` the presentation places at this entity's transform.
+#[derive(Component)]
+pub struct PendingDecal(pub String);
+
+/// A dying particle's ground decal (a `DecalType` record) to place at this
+/// transform (`sim::EmitterState::dropped`): the blood splatters of the
+/// death / gib blood clouds.
+#[derive(Component)]
+pub struct DropDecal(pub Arc<str>);
+
+#[derive(Component)]
+pub struct FxMeshRequest(pub String);
+
+/// A plain story object's model: the presentation builds the record's `mesh`, its
+/// `CreateEntity` attachments and lights (`Actor::CreateAttachmentsFromMesh`) and animations.
+#[derive(Component, Clone, Debug)]
+#[component(clone_behavior = Ignore)]
+pub struct DecorationRequest {
+    pub record: String,
+    pub mesh: String,
+}
+
+/// A lightning bolt: `record` from `from` (ignored with `fromSky`) to `to`.
+#[derive(Component)]
+pub struct PendingBolt {
+    pub record: String,
+    pub from: Vec3,
+    pub to: Vec3,
+}
+
+/// A ribbon trail to attach to `owner` (a projectile): `record`, fallback
+/// width, and the owner-local anchor points of its edges.
+#[derive(Component, Clone)]
+#[component(clone_behavior = Ignore)]
+pub struct TrailRequest {
+    pub owner: Entity,
+    pub record: String,
+    pub width: f32,
+    pub anchors: Option<(Vec3, Vec3)>,
+}
+
+#[derive(Component)]
+pub struct ProjectileMesh(pub String, pub f32, pub Option<String>);
+
+#[derive(Component)]
+pub struct ProjectileModelOf(pub Entity);
+
+/// A buff's character effect on `owner` (a child of it), removed with the buff
+/// (`Character::AddParticleEffect`); moves with [`BuffFx::point`]'s bone.
+#[derive(Component)]
+pub struct BuffFx {
+    pub owner: Entity,
+    pub skill: gd_formats::sym::Sym,
+    /// From a toggled skill (`Skill::IsAutoToggle`): the `toggledAurasSelf` option hides it
+    /// on the player.
+    pub toggled: bool,
+    /// The mesh attach point it rides (`Actor::Attach`); `None`: the character's origin.
+    pub point: Option<String>,
+}
+
+/// A looping `SoundPak` for as long as this entity lives: at the [`on`](Self::on) entity
+/// (`SoundPak::Track`), else at [`at`](Self::at); when the entity goes it fades out over
+/// [`fade`](Self::fade) seconds (`SoundPak::FadeLastPlayedSound`).
+#[derive(Component, Clone, Debug)]
+#[component(clone_behavior = Ignore)]
+pub struct SoundLoop {
+    pub pak: String,
+    pub on: Option<Entity>,
+    pub at: Vec3,
+    pub fade: f32,
+}
+
+/// `CharFxPak::Stop`'s `stopSound`: played at `on` when the carrying entity goes.
+#[derive(Component, Clone, Debug)]
+#[component(clone_behavior = Ignore)]
+pub struct StopSound {
+    pub pak: String,
+    pub on: Entity,
+}
+
+/// A camera shake (`FxPak::OnAddToLevel`: `cameraShakeDuration`, `cameraShakeAmplitude`).
+/// `own`: the player's own shake, always applied; else only a position in view shakes.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct CameraShake {
+    pub ms: f32,
+    pub amp: f32,
+    pub at: Vec3,
+    pub own: bool,
+}
+
+/// `World::CreatePointDisturbance`: pushes the grass aside and ripples the water. `splash`:
+/// the water type's splash effect (0 none, 1 only when the point is under the surface, 2, 3).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct PointDisturbance {
+    pub pos: Vec3,
+    pub radius: f32,
+    pub strength: f32,
+    pub falloff: bool,
+    pub splash: u8,
+}
+
+/// `World::CreateLineDisturbance`: with L = |to − from|, a [`PointDisturbance`] of radius
+/// 1, falloff, at `Lerp(from, to, i / L)` for i in 0..int(L).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct LineDisturbance {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub strength: f32,
+    pub splash: u8,
+}
+
+impl LineDisturbance {
+    /// The point disturbances it makes (1 m apart from `from`; none under 1 m).
+    pub fn points(&self) -> impl Iterator<Item = PointDisturbance> + '_ {
+        let len = self.from.distance(self.to);
+        let step = 1.0 / len;
+        (0..len as i32).map(move |i| PointDisturbance {
+            pos: self.from.lerp(self.to, i as f32 * step),
+            radius: 1.0,
+            strength: self.strength,
+            falloff: true,
+            splash: self.splash,
+        })
+    }
+}
+
+#[derive(Message, Clone, Debug)]
+pub struct PlaySound {
+    pub pak: String,
+    pub at: Option<Vec3>,
+}
+
+/// Play one variant of a `SoundPak` record at an entity, tracking it while it lives
+/// (`SoundPak::Track`).
+#[derive(Message, Clone, Debug)]
+pub struct PlaySoundOn {
+    pub pak: String,
+    pub on: Entity,
+    pub at: Vec3,
+}
+
+/// When the first effect matching `GD_SHOT_ON` played.
+#[cfg(feature = "dev")]
+#[derive(Resource, Default)]
+pub struct ShotTrigger(pub Option<gd_platform::time::Instant>);
+
+/// Starts the screenshot timer ([`ShotTrigger`]) for a record matching `GD_SHOT_ON`. Queued.
+#[cfg(feature = "dev")]
+pub fn notify(commands: &mut Commands, record: &str) {
+    let record = record.to_owned();
+    commands.queue(move |world: &mut World| notify_world(world, &record));
+}
+
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn notify(_commands: &mut Commands, _record: &str) {}
+
+#[cfg(feature = "dev")]
+pub fn notify_world(world: &mut World, record: &str) {
+    let Some(want) = world.resource::<crate::hooks::Hooks>().shot.on.clone() else {
+        return;
+    };
+    let mut trigger = world.get_resource_or_insert_with(ShotTrigger::default);
+    if trigger.0.is_none()
+        && record
+            .to_ascii_lowercase()
+            .contains(&want.to_ascii_lowercase())
+    {
+        info!("GD_SHOT_ON: {record}");
+        trigger.0 = Some(gd_platform::time::Instant::now());
+    }
+}
+
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn notify_world(_world: &mut World, _record: &str) {}
+
+pub fn spawn_fx(
+    commands: &mut Commands,
+    data: &crate::data::GameData,
+    record: &str,
+    tf: Transform,
+) -> Option<Entity> {
+    notify(commands, record);
+    let rec = data.db.get(record)?;
+    // FX paks: `FxPak` records and the class-less `charfxpak.tpl` ones.
+    if rec.class == "FxPak" || rec.get("particleEffectNames").is_some() {
+        if let Some(pak) = crate::combat_sounds::fx_pak_sound(rec) {
+            commands.write_message(PlaySound {
+                pak,
+                at: Some(tf.translation),
+            });
+        }
+        // `FxPak::OnAddToLevel`: a pak with a shake duration and amplitude shakes the camera once.
+        let (secs, amp) = (
+            rec.f32("cameraShakeDuration").unwrap_or(0.0),
+            rec.f32("cameraShakeAmplitude").unwrap_or(0.0),
+        );
+        if secs > 0.0001 && amp > 0.0001 {
+            commands.write_message(CameraShake {
+                ms: secs * 1000.0,
+                amp,
+                at: tf.translation,
+                own: false,
+            });
+        }
+        // A `disturbanceRadius` above 0.0001: strength 5, falloff, no splash.
+        let radius = rec.f32("disturbanceRadius").unwrap_or(0.0);
+        if radius > 0.0001 {
+            commands.write_message(PointDisturbance {
+                pos: tf.translation,
+                radius,
+                strength: 5.0,
+                falloff: true,
+                splash: 0,
+            });
+        }
+        for m in rec.strs_iter("meshEffectNames") {
+            commands.spawn((FxMeshRequest(m.to_owned()), tf));
+        }
+        let mut first = None;
+        for e in rec.strs_iter("particleEffectNames") {
+            let id = spawn_fx(commands, data, e, tf);
+            first = first.or(id);
+        }
+        return first;
+    }
+    if rec.str("decal").is_some() {
+        commands.spawn((PendingDecal(record.to_owned()), tf));
+    }
+    let mut spec = EffectSpec::record(record);
+    spec.despawn_when_complete = true;
+    spec.no_loop = true;
+    Some(commands.spawn((spec, tf)).id())
+}
+
+/// A mesh's trail anchors (`Anchor1`/`Anchor2`, or `Anchor3`/`Anchor4` for
+/// `second`) in mesh space, bind pose; `None` without the first one.
+pub fn anchors_of(msh: &gd_formats::msh::Mesh, second: bool) -> Option<(Vec3, Vec3)> {
+    let (a, b) = if second {
+        ("Anchor3", "Anchor4")
+    } else {
+        ("Anchor1", "Anchor2")
+    };
+    let at = |name| crate::casting::attach_point_bind(msh, name);
+    Some((at(a)?, at(b).unwrap_or(Vec3::ZERO)))
+}

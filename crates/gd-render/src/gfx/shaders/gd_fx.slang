@@ -1,0 +1,196 @@
+// The port's FX drawer: the engine's particle billboards (particleadditive / particlecombine) on
+// the gfx view module, gamma-space, raw UNORM sampling. The beams / lightning / trails
+// ribbons share the fragment path (trailadditive / trailcombine = texture x vertex colour).
+//
+// The vertex port of particle.wesl: the game builds the billboard in object space,
+// C = camera direction (or +Y with orientVertically), A = D' x C (or +X), B = normalize(A x C),
+//   U = B·sin θ − Â·cos θ,  V = (B·sin(θ+1.57) − Â·cos(θ+1.57))·(1 + stretch·speed)
+//   pos = centre + (U·(u−½) + V·(v−½))·2·size
+// with D' = D through the inverse object rotation (three dp3 of particle*.ssh's vertex D with
+// the invObjectToWorldMatrix rows). Slots past the buffer header's count collapse to a point.
+//
+// PORT: soft edges — the soft fragment entry fades against a copy of the scene depth over
+// params.w view metres (the engine's soft particles; a drawer that samples the depth
+// attachment itself is invalid, so the soft variant reads a depth copy).
+import gd_bindless;
+import gd_view;
+
+struct FxRecord {
+    float4x4 world_from_local;
+    // x = orientVertically (bools[10]), y = uv scroll u/s, z = uv scroll v/s,
+    // w = soft-edge fade distance in view metres.
+    float4 params;
+    // Header vec4 (x = particle count as u32 bits), then 4 vec4 per particle:
+    // [centre, half-size], [dir, stretch], [rotation, speed, frame, 0], [colour]. Ribbons: null (the mesh entries never read it).
+    float4* particles;
+    uint tex;
+    uint smp;
+};
+
+struct FxPush {
+    View* view;
+    Globals* globals;
+    FxRecord* draws;
+    // The scene depth copy (reverse Z: near->1, far->0), for the soft-edge fade.
+    uint scene_depth;
+    uint _pad;
+};
+[[vk::push_constant]] ConstantBuffer<FxPush> pc;
+
+struct Vertex {
+    [[vk::location(0)]] float3 position;
+    // x = particle index, y = corner 0..3 (the mesh positions are all zero).
+    [[vk::location(2)]] float2 slot;
+};
+
+struct Out {
+    float4 clip : SV_Position;
+    float2 uv : TEXCOORD0;
+    float4 color : TEXCOORD1;
+    nointerpolation uint layer : TEXCOORD2;
+    float view_z : TEXCOORD3;
+    nointerpolation uint draw : TEXCOORD4;
+};
+
+[shader("vertex")]
+Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+{
+    FxRecord d = pc.draws[instance];
+    uint index = uint(v.slot.x);
+    Out o;
+    o.draw = instance;
+    if (index >= asuint(d.particles[0].x)) {
+        // Unused slot of the capacity-sized mesh: collapse to a point.
+        o.clip = float4(0.0, 0.0, 0.0, 1.0);
+        o.uv = float2(0.0);
+        o.color = float4(0.0);
+        o.layer = 0u;
+        o.view_z = 0.0;
+        return o;
+    }
+    uint base = 1u + index * 4u;
+    float4 p0 = d.particles[base];
+    float4 p1 = d.particles[base + 1u];
+    float4 p2 = d.particles[base + 2u];
+    uint corner = uint(v.slot.y);
+    float2 uv = float2(float(corner == 1u || corner == 2u), float(corner >= 2u));
+    float4x4 m = d.world_from_local;
+    float3x3 rot = float3x3(m);
+    // Camera forward in object space (invObjectToWorldMatrix · cameraDirection).
+    float3 fwd = -col(pc.view->world_from_view, 2).xyz;
+    float3 c0 = normalize(mul(transpose(rot), fwd));
+    float ov = d.params.x;
+    float ow = 1.0 - ov;
+    float3 c = c0 * ow + float3(0.0, 1.0, 0.0) * ov;
+    float3 dd = mul(transpose(rot), p1.xyz);
+    float3 a = cross(dd, c) * ow + float3(1.0, 0.0, 0.0) * ov;
+    float3 b = normalize(cross(a, c));
+    float3 an = normalize(a);
+    float th = p2.x;
+    float3 vax = (b * sin(th + 1.57) - an * cos(th + 1.57)) * (p1.w * p2.y + 1.0) * (uv.y - 0.5);
+    float3 uax = (b * sin(th) - an * cos(th)) * (uv.x - 0.5);
+    float s2 = p0.w + p0.w;
+    float3 p = p0.xyz + uax * s2 + vax * s2;
+    float4 world = mul(m, float4(p, 1.0));
+    o.clip = position_world_to_clip(pc.view, world.xyz);
+    o.view_z = -mul(pc.view->view_from_world, world).z;
+    o.uv = uv;
+    o.color = d.particles[base + 3u];
+    o.layer = uint(p2.z);
+    return o;
+}
+
+// PS: texture (emissive scroll) x particle colour, blended on the gamma-space target.
+[shader("fragment")]
+float4 fragment(Out i)
+    : SV_Target0
+{
+    // Particles are forward-drawn after the opaque passes and are not part of the G-buffer glow:
+    // skip the port's doll/glow views (marked by exposure, as in gd_world).
+    if (pc.view->color_grading.exposure > 0.5) {
+        discard;
+    }
+    FxRecord d = pc.draws[i.draw];
+    float2 uv = i.uv + d.params.yz * pc.globals->time;
+    float4 c = g_tex2d_array[d.tex].Sample(g_samplers[d.smp], float3(uv, float(i.layer))) * i.color;
+    // Both blends weigh the colour by its alpha (SrcAlpha/One, SrcAlpha/InvSrcAlpha): a fragment
+    // below 1/1024 changes no 8-bit channel, so it is dropped before the blend.
+    if (c.a < 1.0 / 1024.0) {
+        discard;
+    }
+    return c;
+}
+
+// The soft-edge fragment: like `fragment`, fading over the scene depth behind the pixel.
+[shader("fragment")]
+float4 fragment_soft(Out i)
+    : SV_Target0
+{
+    if (pc.view->color_grading.exposure > 0.5) {
+        discard;
+    }
+    FxRecord d = pc.draws[i.draw];
+    float2 uv = i.uv + d.params.yz * pc.globals->time;
+    float4 c = g_tex2d_array[d.tex].Sample(g_samplers[d.smp], float3(uv, float(i.layer))) * i.color;
+    Texture2D depth = g_tex2d[pc.scene_depth];
+    int2 size = int2(dims2d(depth));
+    int2 px = int2(clamp(i.clip.xy, float2(0.0), float2(size) - float2(1.0)));
+    // Solve for forward view-space distance. Infinite-far clear depth has no finite
+    // solution and leaves the particle unfaded.
+    float sd = depth.Load(int3(px, 0)).r;
+    float4x4 p = pc.view->clip_from_view;
+    float4 p2 = col(p, 2);
+    float4 p3 = col(p, 3);
+    float denominator = p2.z - sd * p2.w;
+    if (abs(denominator) > 1e-8) {
+        float scene_z = (p3.z - sd * p3.w) / denominator;
+        c.a *= saturate((scene_z - i.view_z) / max(d.params.w, 1e-3));
+    }
+    if (c.a < 1.0 / 1024.0) {
+        discard;
+    }
+    return c;
+}
+
+struct MeshVertex {
+    [[vk::location(0)]] float3 position;
+    [[vk::location(2)]] float2 uv;
+    [[vk::location(5)]] float4 color;
+};
+
+struct MeshOut {
+    float4 clip : SV_Position;
+    float2 uv : TEXCOORD0;
+    float4 color : TEXCOORD1;
+    nointerpolation uint draw : TEXCOORD2;
+};
+
+// The ribbon path (beams / lightning / trails): the CPU mesh carries the ribbon's uv (the scroll
+// baked into v) and colour (endAlpha at the ends); texture x colour, additive or alpha blended.
+[shader("vertex")]
+MeshOut mesh_vertex(MeshVertex v, uint instance : SV_VulkanInstanceID)
+{
+    float4 world = mul(pc.draws[instance].world_from_local, float4(v.position, 1.0));
+    MeshOut o;
+    o.clip = position_world_to_clip(pc.view, world.xyz);
+    o.uv = v.uv;
+    o.color = v.color;
+    o.draw = instance;
+    return o;
+}
+
+[shader("fragment")]
+float4 mesh_fragment(MeshOut i)
+    : SV_Target0
+{
+    if (pc.view->color_grading.exposure > 0.5) {
+        discard;
+    }
+    FxRecord d = pc.draws[i.draw];
+    float2 uv = i.uv + d.params.yz * pc.globals->time;
+    float4 c = g_tex2d_array[d.tex].Sample(g_samplers[d.smp], float3(uv, 0.0)) * i.color;
+    if (c.a < 1.0 / 1024.0) {
+        discard;
+    }
+    return c;
+}

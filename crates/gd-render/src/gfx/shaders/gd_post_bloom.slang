@@ -1,0 +1,152 @@
+// The post chain's bloom (GraphicsCanvas::HotBlurFrameBuffer, render/post.rs
+// section doc): filter.ssh extractHot from the tone-mapped frame into 256²,
+// then GraphicsCanvas_Blur8Tap vertical into 256 × 128, horizontal into 128².
+// The composite (One / One) lives in gd_post_finish's graded().
+// PORT: the engine's 512² frame copy is skipped — the 4 extract taps sample the
+// full-size frame at the same points with the same bilinear filter.
+import gd_bindless;
+import gd_post_common;
+
+[[vk::push_constant]] ConstantBuffer<PostPush> pc;
+
+[shader("vertex")]
+FullscreenOut vertex(uint i : SV_VulkanVertexID)
+{
+    return fullscreen_vertex(i);
+}
+
+float3 src_sample(float2 uv)
+{
+    return g_tex2d[pc.src].Sample(g_samplers[pc.smp], uv).rgb;
+}
+
+// filter.ssh psExtractHot: 4 taps at ±½ texel of the 512² frame copy.
+[shader("fragment")]
+float4 extract_hot(FullscreenOut i) : SV_Target0
+{
+    float2 o = float2(0.5 / 512.0);
+    float3 avg = 0.25 * (src_sample(i.uv + float2(-o.x, -o.y))
+        + src_sample(i.uv + float2(o.x, -o.y))
+        + src_sample(i.uv + float2(-o.x, o.y))
+        + src_sample(i.uv + float2(o.x, o.y)));
+    float3 h = saturate(avg - float3(pc.settings->bloom.x)) * pc.settings->bloom.y;
+    float3 r = h + h;
+    float m = dot(r, float3(0.333333));
+    return float4(m + pc.settings->bloom.z * (r - float3(m)), 1.0);
+}
+
+// `GraphicsCanvas_Blur8Tap`: gain · {.10,.11,.14,.15,.15,.14,.11,.10} at ±{0.5..3.5}
+// source texels.
+float4 blur(float2 uv, float2 step, float gain)
+{
+    static const float w[8] = { 0.10, 0.11, 0.14, 0.15, 0.15, 0.14, 0.11, 0.10 };
+    float3 c = float3(0.0);
+    for (int i = 0; i < 8; i++) {
+        c += w[i] * src_sample(uv + step * (float(i) - 3.5));
+    }
+    return float4(c * gain, 1.0);
+}
+
+[shader("fragment")]
+float4 blur_v(FullscreenOut i) : SV_Target0
+{
+    float2 step = float2(0.0, 1.0 / float(dims2d(g_tex2d[pc.src]).y));
+    return blur(i.uv, step, pc.settings->bloom_gain.x);
+}
+
+[shader("fragment")]
+float4 blur_h(FullscreenOut i) : SV_Target0
+{
+    float2 step = float2(1.0 / float(dims2d(g_tex2d[pc.src]).x), 0.0);
+    return blur(i.uv, step, pc.settings->bloom_gain.x);
+}
+
+// Deferred fog and SSAO run in the HDR scene, before the tonemap: `pc.depth` is the scene depth, `pc.scene` the
+// SceneEffects.
+float depth_at(float2 uv)
+{
+    int2 size = int2(dims2d(g_tex2d[pc.depth]));
+    return g_tex2d[pc.depth].Load(int3(clamp(int2(uv * float2(size)), int2(0), size - 1), 0)).r;
+}
+
+[shader("fragment")]
+float4 fog(FullscreenOut i) : SV_Target0
+{
+    float d = depth_at(i.uv);
+    if (d <= 0.0) { discard; }
+    float4 w = mul(pc.scene->world_from_clip, float4(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, d, 1.0));
+    float z = pc.scene->depth_scale.x / d;
+    float df = saturate((z - pc.scene->depth_fog.x) * pc.scene->depth_fog.y) * pc.scene->depth_fog.z;
+    float hf = saturate((w.y / w.w - pc.scene->height_fog.x) * pc.scene->height_fog.y) * pc.scene->height_fog.z;
+    return float4(pc.scene->fog_color.rgb, max(df, hf));
+}
+
+static const float3 AO_KERNEL[8] = {
+    float3(0.527837, -0.085868, 0.527837), float3(-0.040088, 0.536087, -0.040088),
+    float3(-0.670445, -0.179949, -0.670445), float3(-0.419418, -0.616039, -0.419418),
+    float3(0.440453, -0.639399, 0.440453), float3(-0.757088, 0.349334, -0.757088),
+    float3(0.574619, 0.685879, 0.574619), float3(0.038510, -0.939059, 0.038510),
+};
+static const float3 AO_ROTATION[16] = {
+    float3(-0.850980, 0.105882, -0.521569), float3(0.960784, 0.262745, -0.066667),
+    float3(-0.286275, 0.741176, 0.600000), float3(0.450980, -0.600000, 0.654902),
+    float3(0.725490, 0.043137, -0.686275), float3(-0.749020, -0.631373, -0.215686),
+    float3(-0.513725, -0.490196, 0.701961), float3(-0.090196, -0.607843, -0.796078),
+    float3(-0.968627, -0.247059, 0.058824), float3(0.427451, 0.615686, 0.647059),
+    float3(-0.898039, 0.427451, -0.137255), float3(-0.309804, -0.929412, 0.223529),
+    float3(0.678431, 0.725490, 0.043137), float3(-0.411765, 0.780392, 0.466667),
+    float3(0.725490, 0.678431, 0.058824), float3(-0.803922, -0.090196, -0.600000),
+};
+
+float ao_depth(float2 uv)
+{
+    Texture2D t = g_tex2d[pc.depth];
+    int2 size = int2(dims2d(t));
+    float2 p = uv * float2(size) - float2(0.5);
+    float2 b = floor(p);
+    float2 f = p - b;
+    int2 i = int2(b);
+    int2 hi = size - int2(1);
+    float a = t.Load(int3(clamp(i, int2(0), hi), 0)).r;
+    float b0 = t.Load(int3(clamp(i + int2(1, 0), int2(0), hi), 0)).r;
+    float c = t.Load(int3(clamp(i + int2(0, 1), int2(0), hi), 0)).r;
+    float d = t.Load(int3(clamp(i + int2(1, 1), int2(0), hi), 0)).r;
+    float depth = lerp(lerp(a, b0, f.x), lerp(c, d, f.x), f.y);
+    if (depth <= 0.0) { return 1.0; }
+    return min(pc.scene->depth_scale.x / depth, pc.scene->ao.w) / pc.scene->ao.w;
+}
+
+[shader("fragment")]
+float4 ao_create(FullscreenOut i) : SV_Target0
+{
+    uint2 px = uint2(i.pos.xy) % uint2(4u);
+    float3 r = AO_ROTATION[px.y * 4u + px.x];
+    float c = ao_depth(i.uv);
+    float sum = 0.0;
+    for (int n = 0; n < 8; n++) {
+        float3 k = AO_KERNEL[n];
+        float2 o = k.xy - r.xy * (2.0 * dot(k, r));
+        float s = ao_depth(o * pc.scene->ao.z + i.uv);
+        if (c < s) { sum += 1.0 - min(abs(s - c) * 12.0, 1.0); }
+    }
+    float occ = min(sum * 0.25, 1.0);
+    return float4(float3(occ * (1.0 - pc.scene->ao.y) + pc.scene->ao.y), 1.0);
+}
+
+[shader("fragment")]
+float4 ao_blur_v(FullscreenOut i) : SV_Target0
+{
+    return blur(i.uv, float2(0.0, 0.5 / float(dims2d(g_tex2d[pc.src]).y)), 1.0);
+}
+
+[shader("fragment")]
+float4 ao_blur_h(FullscreenOut i) : SV_Target0
+{
+    return blur(i.uv, float2(0.5 / float(dims2d(g_tex2d[pc.src]).x), 0.0), 1.0);
+}
+
+[shader("fragment")]
+float4 ao_apply(FullscreenOut i) : SV_Target0
+{
+    return float4(src_sample(i.uv), 1.0);
+}
