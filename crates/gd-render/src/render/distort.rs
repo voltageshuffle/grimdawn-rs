@@ -37,6 +37,7 @@
 //! tag; the gfx distortion drawer (`crate::gfx::distort`) reads them, copies
 //! the frame per style group (entities with [`PostObjectStyle`] first) and
 //! draws each group over its copy. The glow view never draws them.
+//! The `*skinned*.ssh` programs (the Crucible's ghost merchants) skin the vertices by the skeleton's palette.
 use super::material::PassStates;
 use crate::prelude::*;
 

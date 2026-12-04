@@ -51,7 +51,8 @@ impl<'w> BundleInserter<'w> {
     /// # Safety
     /// - `bundle_id` must correspond to an existing bundle in `world`.
     /// - `archetype_id` must correspond to a valid archetype in `world`.
-    #[inline]
+    // GD-PATCH: shared by every bundle type's `new` (binary size).
+    #[inline(never)]
     pub(crate) unsafe fn new_with_id(
         world: &'w mut World,
         archetype_id: ArchetypeId,
@@ -133,7 +134,8 @@ impl<'w> BundleInserter<'w> {
     // A non-generic prelude to insert used to minimize duplicated monomorphized code.
     // In combination with after_insert, this can reduce compile time of bevy by 10%.
     // We inline in release to avoid a minor perf loss.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    // GD-PATCH: one shared copy instead of one per bundle type (binary size).
+    #[inline(never)]
     unsafe fn before_insert<'a>(
         entity: Entity,
         location: EntityLocation,
@@ -442,7 +444,8 @@ impl<'w> BundleInserter<'w> {
     // A non-generic postlude to insert used to minimize duplicated monomorphized code.
     // In combination with before_insert, this can reduce compile time of bevy by 10%.
     // We inline in release to avoid a minor perf loss.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    // GD-PATCH: one shared copy instead of one per bundle type (binary size).
+    #[inline(never)]
     fn after_insert(
         entity: Entity,
         insert_mode: InsertMode,

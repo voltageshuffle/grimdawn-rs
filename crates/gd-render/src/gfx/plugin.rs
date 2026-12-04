@@ -27,7 +27,6 @@ use gd_scene::window::{PresentMode, Window};
 use super::buffer::ShaderBuffer;
 use super::decal::DecalDraw;
 use super::device::GfxDevice;
-use super::distort::DistortDraw;
 use super::driver::{
     GfxRenderer, WorldCollect, collect_decal_draws, collect_draws, collect_fx_draws,
     collect_terrain_draws, collect_water_draws, visible_on_main_layer as visible,
@@ -175,7 +174,7 @@ struct FrameDraws {
     weather_ribbon: Vec<WeatherRibbonDraw>,
     ripple: Vec<AssetId<RippleMaterial>>,
     composite: Vec<CompositeDraw>,
-    distort: Vec<DistortDraw>,
+    distort: super::distort::DistortFrame,
     collect: WorldCollect,
 }
 
@@ -350,6 +349,8 @@ fn drive_main_window(
             &MeshMaterial3d<DistortMaterial>,
             Option<&Visibility>,
             Option<&InheritedVisibility>,
+            Option<&RenderLayers>,
+            Option<&SkinnedMesh>,
             Has<PostObjectStyle>,
         )>,
         Query<(
@@ -621,6 +622,7 @@ fn drive_main_window(
         &off_cams,
         &off_meshes,
         &off_fx_meshes,
+        &distort_meshes,
         &composites,
         &joints,
         &skin_palettes,
@@ -648,6 +650,9 @@ fn drive_main_window(
         &distort_meshes,
         &distort_fx,
         &fx_material_assets,
+        &skin_palettes,
+        &joints,
+        &bindposes,
         distort_draws,
     );
     let size = Vec2::new(w as f32, h as f32);

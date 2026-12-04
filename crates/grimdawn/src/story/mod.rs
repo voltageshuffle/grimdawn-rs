@@ -82,19 +82,12 @@ struct DecorationPending;
 /// their service through `crate::trade` instead, and talk here only with a speech (`NpcMerchant::Converse`), as
 /// do non-`Npc` story actors. PORT: `Npc::Converse`'s 1 s talk cooldown is not kept.
 fn can_talk(db: &gd_formats::vfs::Database, story: &Story, id: u32) -> bool {
-    story.entities.get(id).is_some_and(|o| {
-        o.in_world
-            && o.available_for_conversation
-            && (has_speech(story, id) || db.get(&o.record).is_some_and(|r| r.class == "Npc"))
-    })
-}
-
-fn has_speech(story: &Story, id: u32) -> bool {
-    story
-        .entities
-        .cold(id)
-        .and_then(|o| o.conversation.as_ref())
-        .is_some_and(|c| story.has_speech(c))
+    story.npc_available(id)
+        && (story.npc_has_speech(id)
+            || story
+                .entities
+                .get(id)
+                .is_some_and(|o| db.get(&o.record).is_some_and(|r| r.class == "Npc")))
 }
 
 /// A story NPC's `Actor::GetRadius` (`gd_game_core::combat::get_radius`), the radius `NearTarget` and the walk use.
@@ -283,7 +276,7 @@ fn test_talk(
                         .1
                         .is_none_or(|(id, t)| id != a.0 || time.elapsed_secs() - t > 2.0)
                     && can_talk(&data.db, &story, a.0)
-                    && has_speech(&story, a.0)
+                    && story.npc_has_speech(a.0)
                     && gt.translation().distance(ptf.translation) < talk_range
                     && talk_rank(a.0).is_some()
             })
@@ -323,7 +316,7 @@ fn test_talk(
     let nearest = actors
         .iter()
         .filter(|(_, a, gt)| {
-            can_talk(&data.db, &story, a.0) && has_speech(&story, a.0) && in_range(a.0, gt)
+            can_talk(&data.db, &story, a.0) && story.npc_has_speech(a.0) && in_range(a.0, gt)
         })
         .min_by(|a, b| {
             a.2.translation()

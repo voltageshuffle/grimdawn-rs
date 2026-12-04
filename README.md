@@ -4,7 +4,7 @@ A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Ru
 Vulkan 1.3 renderer, window, audio and Lua host, with Bevy ECS only. It runs on the data from your own copy of
 the game; the repo holds no assets.
 
-**1.0.0** — the first stable release.
+**1.0.1** — bug fixes and a smaller binary.
 Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and rules, and may not work.
 
 ## Goals
@@ -15,7 +15,7 @@ Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and r
 ## Status
 Playable single-player end to end: campaign, all three expansions, the Crucible and the Shattered Realm, custom games (mods), quests and story through the Lua host, saving and loading.
 Out of scope: gamepad, multiplayer, voice chat, Steam achievements, cloud saves.
-Saves use the original encodings (`.gdc`, `.gdd`, `.fow`, `.gst`, `map.dat`), so characters move between the port and the real game. Exceptions: the Crucible leaderboard (`leaderboard.brd`) is the port's own encoding, and `playmenu.cpn` is partially inferred.
+Saves use the original encodings (`.gdc`, `.gdd`, `.fow`, `.gst`, `map.dat`), so characters move between the port and the real game.
 
 ## Features beyond the engine
 - `showFPS` overlay and `maxFPS` frame limiter.

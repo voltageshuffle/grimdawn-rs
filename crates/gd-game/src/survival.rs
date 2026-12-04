@@ -10,6 +10,8 @@
 //! SuperBoss `bossBonus` again; anything else is Common.
 //! `Game.SaveSurvivalScore` writes the leaderboard ([`save_score`]); the greatest difficulty / wave / score
 //! are merged into `player.gdc` on save. `Game.ResetSurvivalEvent` autosaves first ([`autosave`]).
+//! `Game.UnlockNextSurvivalDifficulty` below the top difficulty shows the cinematic `tagDifficultyUnlocked`
+//! ([`unlock_message`]).
 //!
 //! A failed event (`events/survivalevent.lua`, `survival/eventcontrol.lua`): during a wave respawn is
 //! disabled, so a dead player stays down ([`respawn_control`]) and the event's next update finds
@@ -415,7 +417,6 @@ fn score_saves(
     mut s: ParamSet<(
         (
             MessageReader<StoryEffect>,
-            Option<NonSend<StoryRuntime>>,
             Option<Res<gd_game_core::session::LoadedCharacter>>,
             Res<gd_game_core::session::Choice>,
             Res<gd_game_core::session::GameMode>,
@@ -427,31 +428,48 @@ fn score_saves(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5) = s.p0();
-    save_score(a0, a1, a2, a3, a4, a5);
+    let (a0, a1, a2, a3, a4) = s.p0();
+    save_score(a0, a1, a2, a3, a4);
     let (a0, a1) = s.p1();
     autosave(a0, a1);
 }
 
-/// `Game.SaveSurvivalScore`: the run goes to the leaderboard.
+/// `Game.SaveSurvivalScore`: the run goes to the leaderboard with the score the script locked.
 pub fn save_score(
     mut events: MessageReader<StoryEffect>,
-    rt: Option<NonSend<StoryRuntime>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
     choice: Res<gd_game_core::session::Choice>,
     mode: Res<gd_game_core::session::GameMode>,
     dir: Res<gd_game_core::session::SaveDir>,
 ) {
-    if !events
-        .read()
-        .any(|e| matches!(e.0, Effect::SaveSurvivalScore))
-    {
-        return;
-    }
-    let Some(rt) = rt else { return };
-    let score = rt.story.borrow().game.survival.score;
     let name = loaded.as_ref().map_or(&choice.name, |l| &l.0.header.name);
-    record_score(&dir.0, name, mode.0.difficulty as u32, score);
+    for e in events.read() {
+        if let Effect::SaveSurvivalScore(score) = e.0 {
+            record_score(&dir.0, name, mode.0.difficulty as u32, score);
+        }
+    }
+}
+
+/// `GameEngine::CompleteSurvivalDifficulty`: the cinematic text of the difficulty the run unlocked
+/// (`tagGameSDifficultySetting0{d + 2}`, `d` the session difficulty).
+fn unlock_message(
+    mut events: MessageReader<StoryEffect>,
+    mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
+) {
+    for e in events.read() {
+        if let Effect::CompleteSurvivalDifficulty(next) = e.0 {
+            cinematic.write(gd_game_core::story::CinematicText {
+                head: "tagDifficultyUnlocked".to_owned(),
+                sub: "tagDifficultyLevelUnlocked".to_owned(),
+                sub_args: vec![gd_game_core::floating::TextArg::Tag(format!(
+                    "tagGameSDifficultySetting0{}",
+                    next + 1
+                ))],
+                kind: 7,
+                front: false,
+            });
+        }
+    }
 }
 
 /// A monster `Game.KillAllMonsters` killed: a death without a killer, which scores nothing.
@@ -473,6 +491,7 @@ impl Plugin for SurvivalPlugin {
                     .after(gd_game_core::story::StoryStage::Tick)
                     .before(crate::story_world::sync_actors),
                 score_saves.run_if(resource_exists::<gd_game_core::session::SaveDir>),
+                unlock_message,
                 score_kills.run_if(resource_exists::<GameData>),
                 // Before the scoring, so its `ScriptKilled` marks are in.
                 kill_all_monsters

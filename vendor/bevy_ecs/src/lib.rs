@@ -1,6 +1,9 @@
 //! GD-PATCH (vendored from bevy_ecs 0.20.1): the multi-threaded executor, non-send thread checks and the entity
 //! allocator work without the `std` feature, on `gd_platform` (futex mutex, thread ids, yield) and
-//! `bevy_platform`'s mutex; `catch_unwind` / `resume_unwind` paths are gone (every profile aborts on panic).
+//! `bevy_platform`'s mutex; `catch_unwind` / `resume_unwind` paths are gone (every profile aborts on panic); cold
+//! registration paths (system-param init, command flush and error report, required components, query access setup,
+//! the bundle insert / spawn / remove set-up and the insert pre- / postlude) are shared `#[inline(never)]` functions
+//! instead of copies per type (binary size).
 #![doc = include_str!("../README.md")]
 #![cfg_attr(
     any(docsrs, docsrs_dep),

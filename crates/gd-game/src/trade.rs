@@ -659,11 +659,13 @@ pub fn run_services(
     #[cfg(feature = "dev")] mut scratch: Local<gd_sim::nav::PathScratch>,
     mut answers: MessageWriter<ServiceAnswer>,
     mut visit: ResMut<ServiceVisit>,
-    (mut markets, mut timers, time, session): (
+    (mut markets, mut timers, time, session, rt, actors): (
         ResMut<Markets>,
         ResMut<MarketTimers>,
         Res<Time>,
         crate::session::Session,
+        Option<NonSend<gd_game_core::story::StoryRuntime>>,
+        Query<&gd_game_core::story::StoryActor>,
     ),
     data: Res<gd_game_core::data::GameData>,
     mut inv: ResMut<Inventory>,
@@ -766,6 +768,14 @@ pub fn run_services(
     // A plain NPC is `talk_input`'s.
     if service_of(&data.db, &ch.record).is_none() {
         return;
+    }
+    // A service NPC with a speech talks (`NpcMerchant::Converse`): `talk_input` takes it, in range or at
+    // the walk's end, so the service does not depend on the click distance.
+    if let (Some(rt), Ok(actor)) = (&rt, actors.get(e)) {
+        let s = rt.story.borrow();
+        if s.npc_available(actor.0) && s.npc_has_speech(actor.0) {
+            return;
+        }
     }
     // `DefaultRequestNpcAction`: open at once within reach (3D), else at the walk's end
     // (`ControllerPlayerStateMoveToNpc::EndOfPathReached`).

@@ -8,7 +8,7 @@ use crate::options::GameOptions;
 use crate::prelude::*;
 use crate::visuals::BuffFx;
 use crate::weapon_pool::SkillLinks;
-use gd_formats::arz::{RawValue, Record};
+use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
@@ -32,11 +32,7 @@ impl WeaponEnchantments {
 pub struct ToggleFx(pub Vec<String>);
 
 pub fn level_str(rec: &Record, key: &str, li: usize) -> Option<String> {
-    let v = rec.get(key)?;
-    match v.get(li.min(v.len().checked_sub(1)?))? {
-        RawValue::Str(s) if !s.is_empty() => Some(s.to_string()),
-        _ => None,
-    }
+    gd_sim::stats::level_str(rec, key, li).map(str::to_string)
 }
 
 /// A skill's target effect pak (`Skill::GetTargetFX`): the modifiers' `targetFxPakOverride` (per level, module-doc

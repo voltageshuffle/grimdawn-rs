@@ -243,6 +243,10 @@ impl Vfs {
     /// (a typo'd name must not mount the install as a "mod"); the expansion packs of the
     /// Crucible stay optional.
     pub fn initialize_mod(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
+            "bad mod name {name}"
+        );
         let layers = mod_layers(name);
         let dir = path::join(&self.root, &layers[0]);
         anyhow::ensure!(gd_platform::fs::is_dir(&dir), "mod folder not found: {dir}");
@@ -388,6 +392,10 @@ impl Database {
     /// error. Returns the `.arz` files of the mod's database folders that were not loaded (a
     /// misnamed mod database), for the caller to warn about; only on the mod's first mount.
     pub fn initialize_mod(&self, root: &str, name: &str) -> Result<Vec<String>> {
+        anyhow::ensure!(
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
+            "bad mod name {name}"
+        );
         let layers = mod_layers(name);
         let dir = path::join(root, &layers[0]);
         anyhow::ensure!(gd_platform::fs::is_dir(&dir), "mod folder not found: {dir}");

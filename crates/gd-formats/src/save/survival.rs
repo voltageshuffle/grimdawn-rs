@@ -2,15 +2,14 @@
 //!
 //! `GameEngine::SaveSurvivalScore` / `LoadSurvivalScore`:
 //! entries of (player name, difficulty, score), at most
-//! 15; a score of 0 or an empty name is not stored; with 15 entries the lowest is replaced if the
+//! 15 on save; a score of 0 or an empty name is not stored; with 15 entries the lowest is replaced if the
 //! new score is higher, else dropped. The file is a shared save, `save\leaderboard.brd` (per
-//! `GameEngine::GetSharedSavePath` case 3: the save root, no mod folder or hardcore twin):
-//! `u32 count`, then per entry `u32 len`, the name as UTF-16 code
-//! units, `u32 difficulty`, `u32 score`. PORT: whether `len` counts code units (assumed) or bytes, the
-//! plain (uncompressed, unciphered) encoding and the highest-first order are not traced.
+//! `GameEngine::GetSharedSavePath` case 3: the save root, no mod folder or hardcore twin), written plain
+//! (`SaveManager::DirectWrite`, no cipher): `u32 count`, then per entry `u32 len` (UTF-16 code units),
+//! the name as UTF-16 code units, `u32 difficulty`, `u32 score`, highest first.
 use crate::util::Reader;
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 pub const MAX_ENTRIES: usize = 15;
 
@@ -27,6 +26,9 @@ pub struct Leaderboard {
 }
 
 impl Leaderboard {
+    /// `GameEngine::SaveSurvivalScore`: the list is sorted highest first (stable); with 15 or more entries the
+    /// score must beat one of them, goes in before the first lower score and the last entry drops; below that
+    /// it joins and the list is sorted (a tie ranks after the earlier scores).
     pub fn add(&mut self, name: &str, difficulty: u32, score: u32) {
         if score == 0 || name.is_empty() {
             return;
@@ -37,15 +39,16 @@ impl Leaderboard {
             score,
         };
         if self.entries.len() >= MAX_ENTRIES {
-            self.entries.sort_by_key(|e| e.score);
-            match self.entries.iter().position(|e| e.score < score) {
-                Some(i) => self.entries[i] = new,
-                None => return,
-            }
+            self.entries.sort_by_key(|e| core::cmp::Reverse(e.score));
+            let Some(i) = self.entries.iter().position(|e| score > e.score) else {
+                return;
+            };
+            self.entries.insert(i, new);
+            self.entries.pop();
         } else {
             self.entries.push(new);
+            self.entries.sort_by_key(|e| core::cmp::Reverse(e.score));
         }
-        self.entries.sort_by_key(|e| core::cmp::Reverse(e.score));
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -62,13 +65,16 @@ impl Leaderboard {
         out
     }
 
+    /// `GameEngine::LoadSurvivalScore`: entries with an empty name, a score of 0 or a difficulty above 2 are
+    /// dropped, the file's order is kept and the count is not capped. An empty file is an empty board; a count
+    /// or name that runs past the end (where the engine reads out of bounds) is an error.
     pub fn parse(b: &[u8]) -> Result<Self> {
+        if b.is_empty() {
+            return Ok(Self::default());
+        }
         let mut r = Reader::new(b);
         let n = r.u32().context("leaderboard: truncated")? as usize;
-        if n > MAX_ENTRIES {
-            bail!("leaderboard: {n} entries");
-        }
-        let mut entries = Vec::with_capacity(n);
+        let mut entries = Vec::with_capacity(n.min(b.len() / 12));
         for _ in 0..n {
             let len = r.u32().context("leaderboard: truncated")? as usize;
             let raw = r
@@ -80,11 +86,15 @@ impl Leaderboard {
                 .iter()
                 .map(|c| u16::from_le_bytes(*c))
                 .collect();
-            entries.push(Entry {
-                name: String::from_utf16_lossy(&units),
-                difficulty: r.u32().context("leaderboard: truncated")?,
-                score: r.u32().context("leaderboard: truncated")?,
-            });
+            let difficulty = r.u32().context("leaderboard: truncated")?;
+            let score = r.u32().context("leaderboard: truncated")?;
+            if !units.is_empty() && score != 0 && difficulty <= 2 {
+                entries.push(Entry {
+                    name: String::from_utf16_lossy(&units),
+                    difficulty,
+                    score,
+                });
+            }
         }
         Ok(Self { entries })
     }

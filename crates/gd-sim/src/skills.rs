@@ -237,22 +237,38 @@ pub fn spawn_picks_weighted(class: &str) -> bool {
 ///   its entry at the level (the last past the end): the legendary pet
 ///   variants (Mortar Trap b, Thermite Mine c, ...).
 ///
-/// PORT: the `GetSpawnObject{,2,3,4}` overrides of learned `Skill_Modifier`s
-/// (`modSpawnObjects*`) are not applied here.
+/// Every list name is `Skill::GetSpawnObject{,2,3,4}`: the skill's entry,
+/// then each enabled modifier's `modSpawnObjects{,2,3,4}` at the skill's level
+/// (`Skill_Modifier::GetModifierSpawnObject1`…`4`), learned ones before gear
+/// ones, the last non-empty one winning. `mods` is `SkillLinks::mods_of`.
 pub fn spawn_object(
     db: &Database,
     skill: &Record,
     level_index: usize,
+    mods: &[(Sym, usize)],
     secondaries: &[Sym],
     item_secondaries: &[Sym],
     roll: impl FnOnce(u32) -> u32,
 ) -> Option<String> {
+    const MOD_KEYS: [[&str; 2]; 4] = [
+        ["spawnObjects", "modSpawnObjects"],
+        ["spawnObjects2", "modSpawnObjects2"],
+        ["spawnObjects3", "modSpawnObjects3"],
+        ["spawnObjects4", "modSpawnObjects4"],
+    ];
     let at = |k: &str| {
-        skill
-            .strs_iter(k)
-            .nth(level_index)
-            .or_else(|| skill.strs_iter(k).last())
-            .map(|s| s.to_string())
+        let mut name = crate::stats::level_str(skill, k, level_index).map(str::to_string);
+        if let Some([_, mk]) = MOD_KEYS.iter().find(|p| p[0] == k) {
+            for (m, _) in mods {
+                let Some(r) = db.get(m.as_str()) else {
+                    continue;
+                };
+                if let Some(s) = crate::stats::level_str(r, mk, level_index) {
+                    name = Some(s.to_string());
+                }
+            }
+        }
+        name
     };
     let mut pick = None;
     if spawn_picks_weighted(&skill.class) {

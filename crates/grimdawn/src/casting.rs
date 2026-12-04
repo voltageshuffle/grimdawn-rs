@@ -411,16 +411,22 @@ fn hot_slot_keys(
     dialog: Res<gd_game::conversation::Conversation>,
     mut pressed: Local<[Option<usize>; 10]>,
     mut out: MessageWriter<gd_game::hotbar::HotSlotKey>,
-    (mut move_held, casters, row): (
+    (mut move_held, casters, row, mut fresh): (
         ResMut<MoveKeyHeld>,
         Query<&Caster, With<Player>>,
         Res<gd_ui::hud::HotbarRow>,
+        gd_game_core::session::NewSession,
     ),
 ) {
-    for i in 0..10 {
-        if bindings.just_released(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys)
-            && let Some(slot) = pressed[i].take()
+    if fresh.begun() {
+        *pressed = [None; 10];
+    }
+    // Held state, not `just_released`: a key-swallowing window resets `pressed` without a release edge.
+    for (i, p) in pressed.iter_mut().enumerate() {
+        if let Some(slot) = *p
+            && !bindings.pressed(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys)
         {
+            *p = None;
             out.write(gd_game::hotbar::HotSlotKey { slot, down: false });
         }
     }

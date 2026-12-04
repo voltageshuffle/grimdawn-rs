@@ -269,18 +269,13 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         let mut filter_component_access = FilteredAccess::default();
         F::update_component_access(&filter_state, &mut filter_component_access);
 
-        // Merge the temporary filter access with the main access. This ensures that filter access is
-        // properly considered in a global "cross-query" context (both within systems and across systems).
-        component_access.extend(&filter_component_access);
-
-        // For queries without dynamic filters the dense-ness of the query is equal to the dense-ness
-        // of its static type parameters.
-        let mut is_dense = D::IS_DENSE && F::IS_DENSE;
-
-        if let Some(default_filters) = world.get_resource::<DefaultQueryFilters>() {
-            default_filters.modify_access(&mut component_access);
-            is_dense &= default_filters.is_dense(world.components());
-        }
+        // GD-PATCH: the type-independent rest of the access setup is shared (`merge_filter_access`).
+        let is_dense = merge_filter_access(
+            world,
+            &mut component_access,
+            &filter_component_access,
+            D::IS_DENSE && F::IS_DENSE,
+        );
 
         // SAFETY: Caller ensures `init_access` is called
         Self {
@@ -2102,6 +2097,24 @@ impl<D: QueryData, F: QueryFilter> From<QueryBuilder<'_, D, F>> for QueryState<D
     fn from(mut value: QueryBuilder<D, F>) -> Self {
         QueryState::from_builder(&mut value)
     }
+}
+
+// GD-PATCH: the non-generic tail of `QueryState::from_states_uninitialized`, one copy instead of one per query type.
+// Merges the filter access into the query's (filters count in the cross-query conflict check) and applies the
+// world's default query filters; returns whether the query stays dense.
+#[inline(never)]
+fn merge_filter_access(
+    world: &World,
+    component_access: &mut FilteredAccess,
+    filter_component_access: &FilteredAccess,
+    mut is_dense: bool,
+) -> bool {
+    component_access.extend(filter_component_access);
+    if let Some(default_filters) = world.get_resource::<DefaultQueryFilters>() {
+        default_filters.modify_access(component_access);
+        is_dense &= default_filters.is_dense(world.components());
+    }
+    is_dense
 }
 
 #[cfg(test)]

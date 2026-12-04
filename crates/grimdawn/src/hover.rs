@@ -470,10 +470,13 @@ fn pick(
     let story = rt.as_ref().map(|rt| rt.story.borrow());
     // `Npc::IsAvailableForConversations` / `IsOfInterest` of a story NPC.
     let npc_state = |a: Option<&gd_game_core::story::StoryActor>| -> (bool, bool) {
-        let Some(o) = a.and_then(|a| story.as_ref()?.entities.get(a.0)) else {
+        let Some((s, o, id)) = a.and_then(|a| {
+            let s = story.as_ref()?;
+            Some((s, s.entities.get(a.0)?, a.0))
+        }) else {
             return (true, false);
         };
-        let available = o.in_world && o.available_for_conversation;
+        let available = s.npc_available(id);
         (available, available && o.conversation.is_some())
     };
     #[cfg(feature = "dev")]

@@ -20,6 +20,13 @@ use crate::{
     world::{FromWorld, SpawnBatchIter, World},
 };
 
+// GD-PATCH: the failure tail of `Command::handle_error`, one copy instead of one per command type (binary size).
+#[cold]
+#[inline(never)]
+fn report_command_error(world: &mut World, error: BevyError, name: DebugName) {
+    world.fallback_error_handler()(error, ErrorContext::Command { name });
+}
+
 /// A [`World`] mutation.
 ///
 /// Should be used with [`Commands::queue`](crate::system::Commands::queue).
@@ -92,12 +99,7 @@ pub trait Command: Send + 'static {
     {
         move |world: &mut World| {
             if let Some(error) = self.apply(world).to_err() {
-                world.fallback_error_handler()(
-                    error,
-                    ErrorContext::Command {
-                        name: DebugName::type_name::<Self>(),
-                    },
-                );
+                report_command_error(world, error, DebugName::type_name::<Self>());
             }
         }
     }

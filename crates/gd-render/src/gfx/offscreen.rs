@@ -17,6 +17,9 @@
 //! - Each view owns a `Depth32Float` texture sized to its target (recreated on resize). The
 //!   target is cleared by an explicit pass first (a doll with no draws still clears to
 //!   transparent); the world pass then loads colour and re-clears depth, the FX pass loads both.
+//! - Distortion (`distort*.ssh` meshes, `particledistort*` emitters) is drawn after the view's glow
+//!   composite, as the engine's `RenderFinalScene` → `RenderPostObjects`: the view's frame is copied,
+//!   refracted into a second copy, and copied back into the target.
 //! - The portrait glow view (layer 25) renders here too: the emissive-only branch keys
 //!   on the camera's `Exposure` (ev100 0 → 0.83, `gd_world.slang`), and the glow composite
 //!   (a `GlowComposite` triangle on layer 26) is held out of the draw list — the host
@@ -39,6 +42,7 @@ use gd_scene::transform::GlobalTransform;
 use gd_scene::visibility::{InheritedVisibility, RenderLayers};
 
 use super::device::GfxDevice;
+use super::distort::{DistortDraw, DistortKind};
 use super::fx::{FxDraw, FxFrame, FxPipelines};
 use super::gpu;
 use super::mesh::GpuMeshes;
@@ -49,7 +53,10 @@ use super::world::{DrawPalette, WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
 use crate::model::SkinPalette;
 use crate::prelude::Visibility;
+use crate::render::distort::{DistortMaterial, PostObjectStyle};
 use crate::render::material::GdMaterial;
+use gd_formats::pfx::Blend;
+use gd_scene::math::Mat4;
 
 /// The layers whose image-target cameras render offscreen: the dolls (gd-game-core
 /// `DollView::layer`) and the portrait base + glow + composite (gd-ui `PORTRAIT_LAYER`
@@ -81,6 +88,11 @@ pub struct OffscreenView<'a> {
     /// The glow target whose `GlowComposite` this view draws (layer 26): the host blurs
     /// it and adds the composite over this view's finished target (`gfx::glow`).
     pub composite_glow: Option<AssetId<Image>>,
+    /// The distortion drawn after the view's glow composite (`RenderFinalScene` → `RenderPostObjects`):
+    /// the distort meshes (post-object style first) then the `particledistort*` emitters, with the
+    /// skinned meshes' palettes in `distort_bones`.
+    pub distort: Vec<DistortDraw>,
+    pub distort_bones: Vec<Mat4>,
 }
 
 /// Collect the offscreen views + their draws; runs after `PostUpdate` (`pose_bodies` has written the palettes).
@@ -115,6 +127,17 @@ pub fn collect<'a>(
         Option<&Visibility>,
         Option<&InheritedVisibility>,
         Option<&RenderLayers>,
+    )>,
+    distort_meshes: &Query<(
+        Entity,
+        &Mesh3d,
+        &GlobalTransform,
+        &MeshMaterial3d<DistortMaterial>,
+        Option<&Visibility>,
+        Option<&InheritedVisibility>,
+        Option<&RenderLayers>,
+        Option<&SkinnedMesh>,
+        Has<PostObjectStyle>,
     )>,
     composites: &Query<(
         &MeshMaterial3d<crate::render::post::GlowComposite>,
@@ -172,6 +195,8 @@ pub fn collect<'a>(
                 skins: Vec::new(),
                 fx: Vec::new(),
                 composite_glow: None,
+                distort: Vec::new(),
+                distort_bones: Vec::new(),
             },
             layers,
         ));
@@ -241,6 +266,24 @@ pub fn collect<'a>(
         if !layers.intersects(&mask) {
             continue;
         }
+        if fx_materials
+            .get(mat.0.id())
+            .is_some_and(|m| m.blend == Blend::Distort)
+        {
+            // `particledistort*` emitters refract the finished view (`FxFrame` skips them).
+            for (v, vl) in &mut views {
+                if vl.intersects(&layers) {
+                    v.distort.push(DistortDraw {
+                        mesh: mesh3d.0.id(),
+                        world_from_local: gt.to_matrix(),
+                        kind: DistortKind::Particles(mat.0.id()),
+                        post_object: false,
+                        bones: None,
+                    });
+                }
+            }
+            continue;
+        }
         let draw = FxDraw {
             mesh: mesh3d.0.id(),
             material: mat.0.id(),
@@ -258,8 +301,46 @@ pub fn collect<'a>(
             }
         }
     }
+    // The distort meshes: `postObjectRenderStyle` first, as the window view (`distort::collect`).
+    for (_e, mesh3d, gt, mat, vis, ivis, layers, skin, post_object) in distort_meshes.iter() {
+        if !visible(vis, ivis) {
+            continue;
+        }
+        let layers = layers.cloned().unwrap_or_default();
+        if !layers.intersects(&mask) {
+            continue;
+        }
+        let world_from_local = gt.to_matrix();
+        let palette = skin.map(|s| palette_of(s, palettes, joints, bindposes));
+        // A skinned mesh never draws with a partial palette.
+        if matches!(palette, Some(None)) {
+            continue;
+        }
+        for (v, vl) in &mut views {
+            if !vl.intersects(&layers) {
+                continue;
+            }
+            let bones = palette.as_ref().and_then(Option::as_ref).map(|p| {
+                let range = (v.distort_bones.len() as u32, p.len() as u32);
+                v.distort_bones.extend_from_slice(p);
+                range
+            });
+            v.distort.push(DistortDraw {
+                mesh: mesh3d.0.id(),
+                world_from_local,
+                kind: DistortKind::Mesh(mat.0.id()),
+                post_object,
+                bones,
+            });
+        }
+    }
     for (v, _) in &mut views {
         v.fx.sort_by_key(|d| d.queue);
+        // Meshes first, then the emitters by shader queue order (as `distort::collect`).
+        v.distort.sort_by_key(|d| match d.kind {
+            DistortKind::Mesh(_) => None,
+            DistortKind::Particles(id) => Some(fx_materials.get(id).map(|m| (m.sort, m.order))),
+        });
     }
     views.into_iter().map(|(v, _)| v).collect()
 }
@@ -311,6 +392,8 @@ struct Drawer {
     /// `None` when the FX shader family failed to build for this format — FX is skipped.
     fx_pipelines: Option<FxPipelines>,
     fx_frame: FxFrame,
+    /// The distortion pass of this format (its pipelines and frame copies are built for one format).
+    distort: super::distort::DistortPass,
 }
 
 struct DepthTarget {
@@ -320,6 +403,75 @@ struct DepthTarget {
 }
 
 impl OffscreenViews {
+    /// Draw each view's distortion over its finished target (after the portrait's glow composite):
+    /// the pass refracts and resolves into its own frame copy, which is copied back into the target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn distort(
+        &mut self,
+        gfx: &GfxDevice,
+        meshes: &GpuMeshes,
+        textures: &GpuTextures,
+        defaults: &crate::render::GdDefaults,
+        views: &[OffscreenView],
+        time: f32,
+        frame_count: u32,
+        distort_materials: &Assets<DistortMaterial>,
+        fx_material_assets: &Assets<ParticleMaterial>,
+        buffer_assets: &Assets<ShaderBuffer>,
+        arena: &mut gpu::FrameArena,
+        shader_buffers: &mut ShaderBufferFrame,
+        default_bones: &gpu::Buffer,
+        encoder: &mut gpu::CommandEncoder,
+    ) {
+        for v in views {
+            if v.distort.is_empty() {
+                continue;
+            }
+            let (Some(target), Some(depth)) = (textures.get(v.target), self.depths.get(&v.target))
+            else {
+                continue;
+            };
+            let Some(drawer) = self.drawers.get_mut(&target.format) else {
+                continue;
+            };
+            let addrs = ViewAddrs::push(arena, &v.view.uniform, &Globals::new(time, frame_count));
+            let drawn = drawer
+                .distort
+                .record(
+                    gfx,
+                    meshes,
+                    textures,
+                    defaults,
+                    &v.view.uniform,
+                    addrs,
+                    &v.distort,
+                    &v.distort_bones,
+                    distort_materials,
+                    fx_material_assets,
+                    buffer_assets,
+                    arena,
+                    shader_buffers,
+                    default_bones,
+                    &target.texture,
+                    &depth.view,
+                    encoder,
+                )
+                .is_some();
+            if drawn && let Some(resolved) = drawer.distort.resolved() {
+                encoder.copy_texture(
+                    resolved,
+                    &target.texture,
+                    0,
+                    gpu::Extent3d {
+                        width: target.size.width,
+                        height: target.size.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+    }
+
     /// Upload the bone palettes and record every view into the frame's encoder (before the
     /// window passes). `views` comes from [`collect`] this frame; the texture cache must have
     /// run (`GpuTextures::update`) so the targets exist.
@@ -365,6 +517,7 @@ impl OffscreenViews {
                         shadow_views: super::shadow::ShadowViews::null(gfx),
                         fx_pipelines,
                         fx_frame: FxFrame::default(),
+                        distort: super::distort::DistortPass::default(),
                     },
                 );
             }

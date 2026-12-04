@@ -12,6 +12,9 @@
 //! PORT: the refracted frame is the producer's own HDR copy, drawn into directly (the resolved-frame contract
 //! `gfx::post` takes), so the chain needs no second pass.
 //!
+//! Skinned distort meshes (`*skinned*.ssh`, e.g. the Crucible's ghost merchants) are drawn with their
+//! skeleton's palette (the `SKINNED` variant of `gd_distort_mesh`); [`DistortFrame`] holds the palettes.
+//!
 //! Bindless: both programs take a `DistortPush` (view, globals, the frame's per-draw record array,
 //! the mesh material record, the frame copy's texture index). Mesh draws are `DrawData` records and
 //! persistent per-material `DistortMeshMaterial` buffers (rewritten on change, holding the views they
@@ -44,6 +47,8 @@ pub struct DistortDraw {
     pub kind: DistortKind,
     /// The `postObjectRenderStyle` group (drawn first, over its own frame copy).
     pub post_object: bool,
+    /// A skinned mesh: (first matrix, count) of its palette in the caller's bone slice.
+    pub bones: Option<(u32, u32)>,
 }
 
 pub enum DistortKind {
@@ -51,11 +56,20 @@ pub enum DistortKind {
     Particles(AssetId<ParticleMaterial>),
 }
 
+/// The window view's distortion draws with the bone palettes of its skinned meshes, rebuilt in place every frame.
+#[derive(Default)]
+pub struct DistortFrame {
+    pub draws: Vec<DistortDraw>,
+    pub bones: Vec<Mat4>,
+    /// Skeleton (first joint) → its range in `bones`: the parts of one skeleton share a palette.
+    skeletons: HashMap<Entity, (u32, u32)>,
+}
+
 /// Collect the scene's distortion draws: the `DistortMaterial` meshes (split by
 /// [`PostObjectStyle`], as `hold_distortion`) and the `Blend::Distort` emitters
 /// (`postRenderStyle`). Meshes keep their query order (the engine's sorted phase);
 /// emitters follow, sorted by shader queue order then emitter index.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn collect(
     meshes: &Query<(
         Entity,
@@ -64,6 +78,8 @@ pub fn collect(
         &MeshMaterial3d<DistortMaterial>,
         Option<&crate::prelude::Visibility>,
         Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&gd_scene::visibility::RenderLayers>,
+        Option<&gd_scene::skin::SkinnedMesh>,
         Has<PostObjectStyle>,
     )>,
     fx_meshes: &Query<(
@@ -74,24 +90,50 @@ pub fn collect(
         Option<&gd_scene::visibility::InheritedVisibility>,
     )>,
     fx_materials: &Assets<ParticleMaterial>,
-    out: &mut Vec<DistortDraw>,
+    palettes: &Query<&crate::model::SkinPalette>,
+    joints: &Query<&GlobalTransform>,
+    bindposes: &Assets<gd_scene::skin::SkinnedMeshInverseBindposes>,
+    out: &mut DistortFrame,
 ) {
-    let visible = |vis, ivis| super::driver::visible_on_main_layer(vis, ivis, None);
-    out.clear();
-    for (_e, mesh3d, gt, mat, vis, ivis, post_object) in meshes.iter() {
-        if !visible(vis, ivis) {
+    out.draws.clear();
+    out.bones.clear();
+    out.skeletons.clear();
+    for (_e, mesh3d, gt, mat, vis, ivis, layers, skin, post_object) in meshes.iter() {
+        if !super::driver::visible_on_main_layer(vis, ivis, layers) {
             continue;
         }
-        out.push(DistortDraw {
+        let bones = match skin {
+            None => None,
+            // A skinned mesh never draws with a partial palette.
+            Some(skin) => {
+                let Some(&key) = skin.joints.first() else {
+                    continue;
+                };
+                if let Some(&range) = out.skeletons.get(&key) {
+                    Some(range)
+                } else {
+                    let Some(p) = super::palette::palette_of(skin, palettes, joints, bindposes)
+                    else {
+                        continue;
+                    };
+                    let range = (out.bones.len() as u32, p.len() as u32);
+                    out.bones.extend_from_slice(&p);
+                    out.skeletons.insert(key, range);
+                    Some(range)
+                }
+            }
+        };
+        out.draws.push(DistortDraw {
             mesh: mesh3d.0.id(),
             world_from_local: gt.to_matrix(),
             kind: DistortKind::Mesh(mat.0.id()),
             post_object,
+            bones,
         });
     }
-    let emitters = out.len();
+    let emitters = out.draws.len();
     for (mesh3d, gt, mat, vis, ivis) in fx_meshes.iter() {
-        if !visible(vis, ivis) {
+        if !super::driver::visible_on_main_layer(vis, ivis, None) {
             continue;
         }
         let Some(m) = fx_materials.get(&mat.0) else {
@@ -100,14 +142,15 @@ pub fn collect(
         if m.blend != Blend::Distort {
             continue;
         }
-        out.push(DistortDraw {
+        out.draws.push(DistortDraw {
             mesh: mesh3d.0.id(),
             world_from_local: gt.to_matrix(),
             kind: DistortKind::Particles(mat.0.id()),
             post_object: false,
+            bones: None,
         });
     }
-    out[emitters..].sort_by_key(|d| match d.kind {
+    out.draws[emitters..].sort_by_key(|d| match d.kind {
         DistortKind::Particles(id) => fx_materials.get(id).map(|m| (m.sort, m.order)),
         DistortKind::Mesh(_) => None,
     });
@@ -118,6 +161,7 @@ struct MeshVariant {
     states: crate::render::material::PassStates,
     wind: bool,
     tangents: bool,
+    skinned: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +256,11 @@ struct MeshSlot {
 }
 
 impl DistortPass {
+    /// The resolved frame copy the last [`record`](Self::record) drew into.
+    pub fn resolved(&self) -> Option<&gpu::Texture> {
+        self.frame.as_ref().map(|f| &f.target.texture)
+    }
+
     /// Record `RenderPostObjects`: per non-empty style group, copy the frame and draw the group over the copy.
     /// Returns the resolved copy's view for [`PostChain::record_distort`](super::post::PostChain::record_distort),
     /// or `None` when nothing refracts. `depth` is the scene depth (tested, never written).
@@ -225,6 +274,7 @@ impl DistortPass {
         view: &ViewUniform,
         addrs: ViewAddrs,
         draws: &[DistortDraw],
+        bones: &[Mat4],
         mesh_materials: &Assets<DistortMaterial>,
         fx_materials: &Assets<ParticleMaterial>,
         buffers: &Assets<super::buffer::ShaderBuffer>,
@@ -287,6 +337,11 @@ impl DistortPass {
         }
         self.mesh_records.clear();
         self.particle_records.clear();
+        let bone_base = if bones.is_empty() {
+            0
+        } else {
+            arena.push_slice(bones).address
+        };
         let mut used = 0;
         for draw in draws {
             if meshes.get(draw.mesh).is_none() {
@@ -312,16 +367,8 @@ impl DistortPass {
                         states: mat.states,
                         wind: mat.params.wind.y != 0.0,
                         tangents: mat.params.flags.z != 0,
+                        skinned: false,
                     };
-                    if !self.mesh_variants.contains_key(&variant) {
-                        let Ok(p) = self.build_mesh(gfx, hdr.format(), depth_compare, variant)
-                        else {
-                            continue;
-                        };
-                        self.mesh_variants
-                            .insert(variant, self.pipelines.len() as u32);
-                        self.pipelines.push(p);
-                    }
                     let record = DistortMeshMaterial {
                         params: MeshParams {
                             scroll: mat.params.scroll,
@@ -363,12 +410,31 @@ impl DistortPass {
                             address
                         }
                     };
+                    let (bone_address, bone_count, skinned) = match draw.bones {
+                        Some((first, count)) => (
+                            bone_base + first as u64 * size_of::<Mat4>() as u64,
+                            count,
+                            true,
+                        ),
+                        None => (default_bones.address(), 1, false),
+                    };
                     self.mesh_records.push(DrawData {
                         world_from_local: draw.world_from_local,
-                        bones: default_bones.address(),
+                        bones: bone_address,
                         tag: u32::MAX,
-                        bone_count: 1,
+                        bone_count,
                     });
+                    let variant = MeshVariant { skinned, ..variant };
+                    if !self.mesh_variants.contains_key(&variant) {
+                        let Ok(p) = self.build_mesh(gfx, hdr.format(), depth_compare, variant)
+                        else {
+                            self.mesh_records.pop();
+                            continue;
+                        };
+                        self.mesh_variants
+                            .insert(variant, self.pipelines.len() as u32);
+                        self.pipelines.push(p);
+                    }
                     let pipeline = self.mesh_variants[&variant];
                     (pipeline, false, self.mesh_records.len() as u32 - 1, address)
                 }
@@ -522,7 +588,11 @@ impl DistortPass {
         depth_compare: gpu::vk::CompareOp,
         v: MeshVariant,
     ) -> Result<gpu::RenderPipeline, alloc::string::String> {
-        let defs = [("GD_WIND", v.wind), ("GD_TANGENTS", v.tangents)];
+        let defs = [
+            ("GD_WIND", v.wind),
+            ("GD_TANGENTS", v.tangents),
+            ("SKINNED", v.skinned),
+        ];
         let shader = super::shader::get("gd_distort_mesh", &defs)?;
         let (src, dst) = v.states.blend.unwrap_or((0, 8));
         let target = [Some(gpu::ColorTargetState {

@@ -18,8 +18,8 @@
 //!   key 37 is held. Its callers: the world mouse handler `InGameUI::HandleMouseEvent` (cursor pick,
 //!   `grimdawn::loot`), the HUD's Pickup key `UIPlayerHud::PickUpNearest` ([`PickUpNearest`]) and the controller
 //!   targeting of `InGameUI::Update` (stored in `InGameUI.controllerTarget` for
-//!   `InGameUI::CollectEnemyCandidates`; PORT: the port has no
-//!   controller targeting).
+//!   `InGameUI::CollectEnemyCandidates`; PORT: the port's controller targeting (grimdawn `controller_target`)
+//!   skips `Unpickable` items and does not read the pick mode).
 //!
 //! [`PickUpNearest`], key action 55 "Pickup" (`tagPickup`, no default key), GrimDawn.exe
 //! `UIPlayerHud::PickUpNearest` (HUD key handler `UIPlayerHud::HandleKeyAction`): of the items within the 10 m

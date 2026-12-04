@@ -207,6 +207,26 @@ impl RequiredComponents {
         components: &Components,
         constructor: impl FnOnce() -> RequiredComponentConstructor,
     ) {
+        // GD-PATCH: the generic part only builds the constructor; the registration is shared by every caller.
+        // SAFETY: forwarded from this function's own contract (same `component_id`, `components`, constructor).
+        unsafe { self.register_constructed(component_id, components, constructor()) };
+    }
+
+    /// The body of [`Self::register_dynamic_with`] once the constructor exists.
+    ///
+    /// # Safety
+    ///
+    /// - `component_id` must be a valid component in `components`;
+    /// - all other components in `self` must have been registered in `components`;
+    /// - `constructor` must construct a valid instance for the component with ID `component_id`.
+    // GD-PATCH: the body of register_dynamic_with, one copy instead of one per constructor closure.
+    #[inline(never)]
+    unsafe fn register_constructed(
+        &mut self,
+        component_id: ComponentId,
+        components: &Components,
+        constructor: RequiredComponentConstructor,
+    ) {
         // If already registered as a direct required component then bail.
         let entry = match self.direct.entry(component_id) {
             indexmap::map::Entry::Vacant(entry) => entry,
@@ -215,7 +235,6 @@ impl RequiredComponents {
         };
 
         // Insert into `direct`.
-        let constructor = constructor();
         let required_component = RequiredComponent { constructor };
         entry.insert(required_component.clone());
 

@@ -23,7 +23,7 @@ struct Swing {
     fwd: Vec3,
     is_monster: bool,
     left: bool,
-    primary: (Entity, Vec3, f32),
+    primary: Option<(Entity, Vec3, f32)>,
 }
 
 /// The record `s` names, looked up once per run.
@@ -154,7 +154,7 @@ pub(super) fn apply_hits(
             {
                 continue;
             }
-            let Ok((atf, acb, _, amon, _, _, _, aside, _)) = q.get(ev.entity) else {
+            let Ok((atf, acb, _, amon, _, aaff, _, aside, _)) = q.get(ev.entity) else {
                 continue;
             };
             // A skill cast's hit point is the callback's own identity, not the live state: the same step's "End" may
@@ -162,9 +162,25 @@ pub(super) fn apply_hits(
             if ev.cast {
                 continue;
             }
-            let Some(target) = acb.target else { continue };
-            let Ok((ttf, tcb, ..)) = q.get(target) else {
-                continue;
+            // A confused monster's swing has no target: it hits whatever its cone catches.
+            let primary = match acb.target {
+                Some(target) => {
+                    let Ok((ttf, tcb, ..)) = q.get(target) else {
+                        continue;
+                    };
+                    Some((target, ttf.translation, tcb.radius))
+                }
+                None => {
+                    if !aaff.is_some_and(|a| {
+                        matches!(
+                            a.cc_state(),
+                            Some(gd_sim::attributes::CombatType::Confusion)
+                        )
+                    }) {
+                        continue;
+                    }
+                    None
+                }
             };
             swings.push(Swing {
                 attacker: ev.entity,
@@ -174,7 +190,7 @@ pub(super) fn apply_hits(
                 fwd: gd_game_core::character::facing_flat(atf),
                 is_monster: amon.is_some(),
                 left: ev.name == Callback::LeftHandHit,
-                primary: (target, ttf.translation, tcb.radius),
+                primary,
             });
         }
     }
@@ -184,8 +200,9 @@ pub(super) fn apply_hits(
     {
         let victims = qs.p1();
         for s in swings.drain(..) {
-            let (t, ttf, tr) = s.primary;
-            let (target, hit_at) = if crate::combat::in_melee_reach(s.at, ttf, s.radius + tr, mtd) {
+            let (target, hit_at) = if let Some((t, ttf, tr)) = s.primary
+                && crate::combat::in_melee_reach(s.at, ttf, s.radius + tr, mtd)
+            {
                 (t, ttf)
             } else {
                 let cone = crate::combat::target_in_cone(

@@ -2919,7 +2919,7 @@ pub fn attack_linked(
     };
     let mut d = defender(rules, def, *life, def_debuffs);
     if let Some(e) = def_energy {
-        d.energy = e.clamp(0.0, d.energy_max);
+        d.energy = e.min(d.energy_max).max(0.0);
     }
     sc.absorb.clear();
     sc.absorb.extend_from_slice(absorb);

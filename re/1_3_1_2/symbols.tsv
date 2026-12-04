@@ -1,8 +1,19 @@
 # name	kind	module	value	origin
 AlphaMode::Blend	extern	Bevy		extern
+ControllerMonster::IsSkillInProperRange	fn	Game.dll	0x180137630	export
+ControllerMonsterStateConfused::OnUpdate	fn	Game.dll	0x180149d30	export
+ControllerMonsterStateUseSkillOnPoint::OnBegin	fn	Game.dll	0x18014b540	export
 Display::None	extern	Bevy		extern
 Msaa::Off	extern	Bevy		extern
 PlaybackMode::Despawn	extern	Bevy		extern
+Skill::GetSpawnObject	fn	Game.dll	0x180491ed0	export
+Skill::GetSpawnObject2	fn	Game.dll	0x180492100	export
+Skill::GetSpawnObject3	fn	Game.dll	0x180492330	export
+Skill::GetSpawnObject4	fn	Game.dll	0x180492560	export
+Skill_Modifier::GetModifierSpawnObject1	fn	Game.dll	0x1804fc300	export
+Skill_Modifier::GetModifierSpawnObject2	fn	Game.dll	0x1804fc350	export
+Skill_Modifier::GetModifierSpawnObject3	fn	Game.dll	0x1804fc3a0	export
+Skill_Modifier::GetModifierSpawnObject4	fn	Game.dll	0x1804fc3f0	export
 Tonemapping::None	extern	Bevy		extern
 DS8SoundBuffer::SetMinDistance	fn	DS8Sound.dll	?	ours
 DS8SoundBuffer::SetPosition	fn	DS8Sound.dll	?	ours

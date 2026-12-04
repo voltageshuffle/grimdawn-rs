@@ -286,7 +286,7 @@ impl UserData for Obj {
         m.add_method("AdjustMoney", |_, o, n: f64| {
             let n = n as i32 as i64;
             let mut s = o.ctx.story.borrow_mut();
-            s.player.money = (s.player.money as i64 + n).max(0) as u32;
+            s.player.money = (s.player.money as i64 + n).clamp(0, u32::MAX as i64) as u32;
             if n != 0 {
                 s.effects.push(Effect::GiveMoney(n));
             }

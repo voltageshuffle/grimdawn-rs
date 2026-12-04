@@ -108,6 +108,15 @@ pub fn level_value(rec: &Record, field: &str, level_index: usize) -> Option<f32>
     last
 }
 
+/// A per-level string field at `level_index` (the last entry past the end); empty is `None`.
+pub fn level_str<'r>(rec: &'r Record, field: &str, level_index: usize) -> Option<&'r str> {
+    let v = rec.get(field)?;
+    match v.get(level_index).or_else(|| v.last())? {
+        RawValue::Str(s) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
 /// Per-record parsed field equations ([`Record::derived`] slot 2); a parse failure is cached as
 /// `None`.
 #[derive(Default)]
@@ -187,8 +196,8 @@ pub struct LevelTable {
     pub mana_increment: i32,
     /// Attribute points per level (`characterModifierPoints`).
     pub attribute_points_per_level: i32,
-    /// Skill points granted on reaching level `i + 2` (`skillModifierPoints[i]`). PORT: the
-    /// indexing is inferred from the data, not read off the engine's level-up code.
+    /// Skill points granted on reaching level `i + 2` (`skillModifierPoints[i]`)
+    /// (`ExperienceLevelControl::AddExperience`: index `min(level − 2, len − 1)`, the running total floored at 0).
     pub skill_points: Vec<i32>,
     pub max_devotion_points: i32,
     pub max_level: i32,

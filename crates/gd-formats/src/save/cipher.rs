@@ -158,10 +158,7 @@ impl<'a> Decoder<'a> {
             let hi = self.u8()? as u16;
             u.push(lo | (hi << 8));
         }
-        match String::from_utf16(&u) {
-            Ok(s) => Ok(s),
-            Err(_) => bail!("invalid UTF-16 in wide string at {:#x}", self.pos),
-        }
+        Ok(String::from_utf16_lossy(&u))
     }
 
     pub fn raw_u32(&mut self) -> Result<u32> {

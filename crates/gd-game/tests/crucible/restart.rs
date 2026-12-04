@@ -150,7 +150,10 @@ fn a_failed_event_restarts_at_the_checkpoint() {
             .any(|e| sound(e, "records/sounds/spak_eventfail.dbr")),
         "{seen:?}"
     );
-    assert!(seen.iter().any(|e| matches!(e, Effect::SaveSurvivalScore)));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, Effect::SaveSurvivalScore(_)))
+    );
     assert!(
         seen.iter().any(|e| matches!(e, Effect::KillAllMonsters)),
         "killed on the respawn"

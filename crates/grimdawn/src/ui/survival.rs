@@ -410,7 +410,7 @@ fn build_panes(
         Res<GameData>,
         Res<SurvivalView>,
         Roots,
-        Local<Option<(UVec4, SurvivalView)>>,
+        Local<Option<(UVec4, u64, SurvivalView)>>,
         Option<Res<gd_game::compass::CompassMode>>,
     ),
     b: (
@@ -490,7 +490,7 @@ fn build_pane(
     data: Res<GameData>,
     view: Res<SurvivalView>,
     roots: Roots,
-    mut built: Local<Option<(UVec4, SurvivalView)>>,
+    mut built: Local<Option<(UVec4, u64, SurvivalView)>>,
     assets: &mut UiAssets,
     zones: &mut PaneRollovers,
     // Option: created once the player is in.
@@ -505,16 +505,25 @@ fn build_pane(
     let sk = size
         .extend(mode as u32)
         .extend(assets.scale(size).to_bits());
-    if !view.is_changed() && built.as_ref().is_some_and(|(s, _)| *s == sk) {
+    let generation = assets.fonts.generation;
+    if !view.is_changed()
+        && built
+            .as_ref()
+            .is_some_and(|(s, g, _)| *s == sk && *g == generation)
+    {
         return;
     }
     let mut key = view.clone();
     key.counters = [0; 4];
     key.objectives.clear();
-    if size.x == 0 || built.as_ref().is_some_and(|(s, v)| *s == sk && *v == key) {
+    if size.x == 0
+        || built
+            .as_ref()
+            .is_some_and(|(s, g, v)| *s == sk && *g == generation && *v == key)
+    {
         return;
     }
-    *built = Some((sk, key));
+    *built = Some((sk, generation, key));
     zones.crucible.clear();
     roots.despawn(&mut commands, PANE_ROOT);
     if !view.active {

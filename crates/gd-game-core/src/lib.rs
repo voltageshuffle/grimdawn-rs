@@ -7,7 +7,8 @@
 //! large body carries `#[inline(never)]`: bevy inlines a system into both `run_unsafe` and
 //! `run_without_applying_deferred`, which would duplicate the body.
 //! A single component goes onto an entity with [`EntityPut`] (`put` / `try_put` / `try_strip`), not `insert::<C>`: bevy
-//! instantiates the whole archetype move for every bundle type.
+//! instantiates the whole archetype move for every bundle type. `add_msg` checks and inserts through shared
+//! type-erased helpers (`has_resource`, `insert_resource_ptr`); only the registration and the value's move are per type.
 // Bevy system parameters are long by nature.
 #![allow(clippy::type_complexity)]
 #![no_std]
@@ -53,16 +54,9 @@ impl AddMsg for bevy_app::App {
     #[inline(never)]
     fn add_msg<T: bevy_ecs::message::Message>(&mut self) -> &mut Self {
         use bevy_ecs::message::Messages;
-        if !self.world().contains_resource::<Messages<T>>() {
-            let world = self.world_mut();
-            let id = world.register_component::<Messages<T>>();
-            world.insert_resource(Messages::<T>::default());
-            let entry = MsgEntry {
-                id,
-                previously_updated: false,
-                update: swap_buffers::<T>,
-            };
-            msg_registry(self).0.push(entry);
+        if !has_resource(self.world(), core::any::TypeId::of::<Messages<T>>()) {
+            let id = insert_value(self.world_mut(), Messages::<T>::default());
+            push_msg_entry(self, id, swap_buffers::<T>);
         }
         self
     }
@@ -148,6 +142,34 @@ impl<C: bevy_ecs::component::Component> bevy_ecs::system::Command for Strip<C> {
     }
 }
 
+/// Whether a resource of type `type_id` exists (`contains_resource` without a copy per type).
+#[inline(never)]
+fn has_resource(world: &bevy_ecs::world::World, type_id: core::any::TypeId) -> bool {
+    world.components().get_valid_id(type_id).is_some_and(|id| world.contains_resource_by_id(id))
+}
+
+/// `insert_resource` with only the registration and the move per type; returns the resource's id.
+#[inline(always)]
+fn insert_value<T: bevy_ecs::resource::Resource>(
+    world: &mut bevy_ecs::world::World,
+    value: T,
+) -> bevy_ecs::component::ComponentId {
+    let id = world.register_component::<T>();
+    bevy_ecs::ptr::OwningPtr::make(value, |ptr| insert_resource_ptr(world, id, ptr));
+    id
+}
+
+/// `ptr` points at a value of the resource type `id` was registered for.
+#[inline(never)]
+fn insert_resource_ptr(
+    world: &mut bevy_ecs::world::World,
+    id: bevy_ecs::component::ComponentId,
+    ptr: bevy_ecs::ptr::OwningPtr<'_>,
+) {
+    // SAFETY: `ptr` is a value of the resource type `id` was registered for, handed over by `insert_value`.
+    unsafe { world.insert_resource_by_id(id, ptr, bevy_ecs::change_detection::MaybeLocation::caller()) };
+}
+
 #[inline(never)]
 fn alive(world: &bevy_ecs::world::World, entity: bevy_ecs::entity::Entity) -> bool {
     world.get_entity(entity).is_ok()
@@ -200,6 +222,15 @@ unsafe fn swap_buffers<T: bevy_ecs::message::Message>(
     unsafe { queue.with_type::<bevy_ecs::message::Messages<T>>() }
         .bypass_change_detection()
         .update();
+}
+
+#[inline(never)]
+fn push_msg_entry(
+    app: &mut bevy_app::App,
+    id: bevy_ecs::component::ComponentId,
+    update: unsafe fn(bevy_ecs::change_detection::MutUntyped<'_>),
+) {
+    msg_registry(app).0.push(MsgEntry { id, previously_updated: false, update });
 }
 
 #[inline(never)]

@@ -45,7 +45,8 @@ debug-assertions = true
 
 [profile.release]
 strip = "symbols"
-lto = "thin"
+# Fat LTO: one module, so identical generic copies from different crates merge and dead code goes (~1.2 MB less than thin, no slower).
+lto = "fat"
 # One unit lets the compiler share the many identical generic instantiations (bevy_ecs systems) across the binary.
 codegen-units = 1
 panic = "abort"
@@ -54,6 +55,7 @@ panic = "abort"
 inherits = "release"
 incremental = true
 codegen-units = 256
+lto = "thin"
 
 # `perf record` build: release code and flags (what players run), symbols kept; 16 units keep rebuilds quick.
 [profile.profiling]

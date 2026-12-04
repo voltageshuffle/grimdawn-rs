@@ -32,7 +32,7 @@ lz4_flex = { workspace = true, features = ["alloc"] }
 bytemuck.workspace = true
 
 [build-dependencies]
-# Build-time LZ4 for the shader table.
-lz4_flex = { workspace = true, features = ["alloc"] }
+# Build-time LZ4-HC for the shader table.
+lz4-sys.workspace = true
 # Build-time: slangc's reflection JSON (the layout check).
 serde_json.workspace = true

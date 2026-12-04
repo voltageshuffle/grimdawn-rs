@@ -24,7 +24,7 @@ use crate::util::Reader;
 use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec, vec::Vec};
 use anyhow::{Context, Result, bail};
 use gd_platform::fs::File;
-use spin::Mutex;
+use gd_platform::sync::Mutex;
 
 pub use level::Level;
 

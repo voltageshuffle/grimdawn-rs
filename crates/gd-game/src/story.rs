@@ -715,8 +715,8 @@ pub fn tick_story(
             | Effect::RemoveEndlessShrineBuffs
             | Effect::FullscreenGlow
             | Effect::SurvivalAutosave
-            | Effect::SaveSurvivalScore
-            | Effect::CompleteSurvivalDifficulty
+            | Effect::SaveSurvivalScore(_)
+            | Effect::CompleteSurvivalDifficulty(_)
             | Effect::GiveDevotion(_)
             | Effect::UnlockNextDifficulty
             | Effect::PlaySound { .. }

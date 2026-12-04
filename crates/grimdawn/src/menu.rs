@@ -52,17 +52,19 @@
 //! PORT: the custom maps' list scrolls by the mouse wheel (the engine's listbox has a scroll control,
 //! not drawn); the picked map is kept in view.
 //!
-//! Characters (`Game::ListCharacters`): `main/` and `user/`. Start in the
-//! campaign with a character not in the main quest is refused
-//! (`Game::CreatePlayer` / `Game::LoadCharacter`; the Crucible's `modName` is
-//! `survivalmode`, `MainMenu::SetMapData`).
+//! Characters (`Game::ListCharacters`): `main/` and `user/`. `Game::CreatePlayer` loads the character from
+//! the mode's folder (`GameEngine::GetPlayerFolder`): `main/` for the campaign and the Crucible, `user/` for
+//! a custom game, so Start ([`MainMenu::can_start`]) offers only the characters of that folder, and the
+//! campaign also refuses one not in the main quest (`Game::LoadCharacter`; the Crucible's `modName` is
+//! `survivalmode`, `MainMenu::SetMapData`, so a Crucible character is saved in `main/` outside the main quest).
 //!
 //! Remembered menu (`playmenu.cpn`, `MainMenu::ReadPlayMenu` /
 //! `MainMenu::WritePlayMenu`): selected character, game mode, difficulty option
 //! and Veteran, Crucible arena. Read when the menu opens, written when one
-//! changes. PORT: the file is `<save dir>/playmenu.cpn`; other fields of an
-//! existing file are kept; Random arena is stored as "none"; mode 2 stores
-//! `mod_name` / `level_name2`, and an unlisted custom map opens as the campaign.
+//! changes. The Crucible arena is its position in the arena list (Random is -1). PORT: the file is
+//! `<save dir>/playmenu.cpn`; other fields of an existing file are kept; Random keeps the stored level names
+//! (the engine stores the arena it rolled); a Crucible file without an arena index opens Random; an
+//! unlisted custom map opens as the campaign.
 //! A hook that sets the menu neither reads nor writes the file.
 use crate::prelude::*;
 use crate::session::begin;
@@ -101,6 +103,16 @@ impl Plugin for MenuPlugin {
 pub struct Entry {
     pub path: String,
     pub gdc: Gdc,
+}
+
+impl Entry {
+    /// Saved under `user/` (a custom game's character) rather than `main/`
+    /// (`<save>/<main|user>/_<name>/player.gdc`).
+    fn in_user_folder(&self) -> bool {
+        path::parent(&self.path)
+            .and_then(path::parent)
+            .is_some_and(|d| path::file_name(d).eq_ignore_ascii_case("user"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,10 +275,21 @@ impl MainMenu {
         self.entries.get(self.selected)
     }
 
-    /// A character is selected and it is not a dead hardcore one; the one rule for Start and Enter.
+    /// A character is selected, it is not a dead hardcore one and the mode can load it; the one rule for
+    /// Start and Enter. `Game::CreatePlayer` loads `player.gdc` from the mode's folder
+    /// (`GameEngine::GetPlayerFolder`): `user/` for a custom game, else `main/`, and the campaign also
+    /// needs the character in the main quest.
     pub fn can_start(&self) -> bool {
-        self.current()
-            .is_some_and(|e| !gd_game_core::session::is_dead(&e.gdc))
+        self.current().is_some_and(|e| {
+            !gd_game_core::session::is_dead(&e.gdc)
+                && if self.crucible {
+                    !e.in_user_folder()
+                } else if self.custom.is_some() {
+                    e.in_user_folder()
+                } else {
+                    !e.in_user_folder() && e.gdc.info.is_in_main_quest != 0
+                }
+        })
     }
 
     fn select(&mut self, i: usize, max_rows: usize) {
@@ -372,19 +395,37 @@ impl MainMenu {
         let (d, vet) = self.option.mode();
         base.difficulty = d as u32;
         base.challenge = vet as u32;
-        base.mode = match (self.crucible, &self.custom) {
-            (true, _) => 1,
-            (false, Some(c)) => {
-                // The reader matches mode 2 by these two (`MainMenu::ReadPlayMenu`).
-                (base.mod_name, base.level_name2) = (c.module.clone(), c.level.clone());
-                2
+        // The names `MainMenu::SetMapData` gives `GameInfo` (the writer stores them): `level_name` and
+        // `level_name2` are both the level; the reader matches mode 2 by `mod_name` and `level_name2`.
+        match (self.crucible, &self.custom) {
+            (true, _) => {
+                base.mode = 1;
+                base.mod_name = "survivalmode".into();
+                // PORT: Random keeps the names (the engine stores the arena it rolled).
+                if let Some(i) = self.arena.checked_sub(1).and_then(|n| offered.get(n)) {
+                    base.level_name =
+                        gd_game_core::session::arena_map(gd_game_core::session::ARENAS[*i].1);
+                    base.level_name2.clone_from(&base.level_name);
+                }
             }
-            _ => 0,
-        };
-        // PORT: Random is stored as no arena.
+            (false, Some(c)) => {
+                base.mode = 2;
+                base.mod_name = c.module.clone();
+                base.level_name = c.level.clone();
+                base.level_name2 = c.level.clone();
+            }
+            _ => {
+                base.mode = 0;
+                base.mod_name.clear();
+                base.level_name = "levels/world001.map".into();
+                base.level_name2.clone_from(&base.level_name);
+            }
+        }
+        // The index is the position in the menu's arena list (`GameModeWindow::Accept`: the combo row - 1,
+        // Random is -1).
         base.survival_index = match self.arena {
             0 => u32::MAX,
-            n => offered.get(n - 1).map_or(u32::MAX, |i| *i as u32),
+            n => (n - 1) as u32,
         };
         base
     }
@@ -407,10 +448,11 @@ impl MainMenu {
                     .cloned()
             })
             .flatten();
-        self.arena = offered
-            .iter()
-            .position(|i| *i as u32 == pm.survival_index)
-            .map_or(0, |p| p + 1);
+        // The index is the position in the menu's arena list; -1 (Random) or past the list rolls one.
+        self.arena = match pm.survival_index as usize {
+            i if i < offered.len() => i + 1,
+            _ => 0,
+        };
         if let Some(i) = self
             .entries
             .iter()
@@ -713,11 +755,12 @@ fn run_menu(
             } else if enter || hit == Some(Hit::Accept) {
                 // `GameModeWindow::AcceptCustom` / `GameModeWindow::Accept`: Custom with an empty list falls back
                 // to the campaign; leaving a mode other than Custom re-applies the character, picking Custom does not.
+                // Entering the Crucible always re-applies it: the Crucible has no challenge (`SetChallenge(0)`).
                 let was_custom = m.custom.is_some();
                 let offered = gd_game_core::session::available_arenas(data.root());
                 (m.crucible, m.arena) = (g.crucible, g.arena.min(offered.len()));
                 m.custom = g.custom.then(|| g.maps.get(g.pick).cloned()).flatten();
-                if m.custom.is_none() && !was_custom {
+                if m.custom.is_none() && (!was_custom || m.crucible) {
                     let gdc = m.entries.get(m.selected).map(|e| &e.gdc);
                     m.option = m.option.clamp(gdc, m.crucible);
                 }
@@ -833,7 +876,6 @@ fn run_menu(
             if (enter || hit == Some(Hit::Start) || pick)
                 && m.can_start()
                 && let Some(e) = m.current()
-                && (m.crucible || m.custom.is_some() || e.gdc.info.is_in_main_quest != 0)
             {
                 let crucible = m.crucible;
                 let choice = Choice {

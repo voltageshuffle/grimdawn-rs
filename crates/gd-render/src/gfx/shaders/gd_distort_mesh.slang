@@ -73,9 +73,17 @@ Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     p += wind_offset(p, v.color, col(d.world_from_local, 3).xyz);
 #endif
     Out o;
+#if SKINNED
+    float4x4 world_from_local = skin_model(d, v.joint_indices, v.joint_weights);
+    float4x4 first_bone = skin_first_bone(d, v.joint_indices);
+    o.world_position = mul(world_from_local, float4(p, 1.0));
+    o.world_normal = normalize(mul(first_bone, float4(v.normal, 0.0)).xyz);
+    o.world_tangent = mesh_tangent_local_to_world(first_bone, v.tangent);
+#else
     o.world_position = mul(d.world_from_local, float4(p, 1.0));
     o.world_normal = mesh_normal_local_to_world(d, v.normal);
     o.world_tangent = mesh_tangent_local_to_world(d.world_from_local, v.tangent);
+#endif
     o.uv = v.uv;
     o.clip = position_world_to_clip(pc.view, o.world_position.xyz);
     return o;

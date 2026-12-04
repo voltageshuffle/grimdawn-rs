@@ -11,7 +11,7 @@ holding `database/database.arz`). Then either `source local.env`, or prefix comm
   and the hot crates (gd-formats, gd-sim, gd-rules, gd-audio, gd-render) are built at opt-level 3.
 - Profiling: `cargo build -p grimdawn --profile profiling --features dev`, then `perf record -F 999 --call-graph dwarf -o perf.data -- target/profiling/grimdawn` with `GD_SHOT` to end the run; frame times `GD_FPS=1`.
   Profile on the real display and in the real world (`GD_SAVE=<player.gdc>` in Devil's Crossing), never `scripts/headless-run.sh` or `GD_TESTWORLD`. Stress: `GD_SPAWN_MONSTER`, `GD_FX` + `GD_FX_GRID`, `GD_GOD GD_AUTO_FIGHT`.
-- Shipped build: `cargo build -p grimdawn --release` (thin LTO, stripped, `x86-64-v3`). Needs `slangc` 2026.18+ (on `PATH` or `SLANGC`) and nightly
+- Shipped build: `cargo build -p grimdawn --release` (fat LTO, stripped, `x86-64-v3`). Needs `slangc` 2026.18+ (on `PATH` or `SLANGC`) and nightly
   (the root `Cargo.toml` enables `panic-immediate-abort`). CI additionally passes `-Zbuild-std=core,alloc,compiler_builtins`
   and `panic = immediate-abort` (every panic aborts at once, no message): see `.github/workflows/release.yml`.
   Linux (Wayland and X11) and Windows x86-64.

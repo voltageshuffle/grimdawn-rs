@@ -585,7 +585,8 @@ macro_rules! impl_param_set {
                 reason = "Certain variable names are provided by the caller, not by us."
             )]
             fn init_state(world: &mut World) -> Self::State {
-                ($($param::init_state(world),)*)
+                // GD-PATCH: init through the shared per-type copies.
+                ($(init_state_outlined::<$param>(world),)*)
             }
 
             #[expect(
@@ -601,13 +602,15 @@ macro_rules! impl_param_set {
                 $(
                     // Call `init_access` on a clone of the original access set to check for conflicts
                     let system_access_clone = &mut system_access.clone();
-                    $param::init_access($param, system_meta, system_access_clone, world);
+                    // GD-PATCH: init through the shared per-type copies.
+                    init_access_outlined::<$param>($param, system_meta, system_access_clone, world);
                 )*
                 $(
                     // Pretend to add the param to the system alone to gather the new access,
                     // then merge its access into the system.
                     let mut param_access = SystemAccess::default();
-                    $param::init_access($param, system_meta, &mut param_access, world);
+                    // GD-PATCH: init through the shared per-type copies.
+                    init_access_outlined::<$param>($param, system_meta, &mut param_access, world);
                     system_access.extend(param_access);
                 )*
             }
@@ -2066,12 +2069,14 @@ macro_rules! impl_system_param_tuple {
             #[inline]
             #[track_caller]
             fn init_state(world: &mut World) -> Self::State {
-                ($($param::init_state(world),)*)
+                // GD-PATCH: init through the shared per-type copies.
+                ($(init_state_outlined::<$param>(world),)*)
             }
 
             fn init_access(state: &Self::State, _system_meta: &mut SystemMeta, _system_access: &mut SystemAccess, _world: &mut World) {
                 let ($($param,)*) = state;
-                $($param::init_access($param, _system_meta, _system_access, _world);)*
+                // GD-PATCH: init through the shared per-type copies.
+                $(init_access_outlined::<$param>($param, _system_meta, _system_access, _world);)*
             }
 
 
@@ -2114,6 +2119,23 @@ macro_rules! impl_system_param_tuple {
             }
         }
     };
+}
+
+// GD-PATCH: one shared copy of each param type's initialisation instead of one inlined into every system.
+#[inline(never)]
+fn init_state_outlined<P: SystemParam>(world: &mut World) -> P::State {
+    P::init_state(world)
+}
+
+// GD-PATCH: see `init_state_outlined`.
+#[inline(never)]
+fn init_access_outlined<P: SystemParam>(
+    state: &P::State,
+    system_meta: &mut SystemMeta,
+    system_access: &mut SystemAccess,
+    world: &mut World,
+) {
+    P::init_access(state, system_meta, system_access, world);
 }
 
 all_tuples!(

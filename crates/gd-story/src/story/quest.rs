@@ -1208,7 +1208,7 @@ impl Story {
         quests: &[&str],
     ) -> (Vec<usize>, u32, u32) {
         let mut skipped = Vec::new();
-        if unlocked == 1 || (unlocked == 2 && !self.skipped(0)) {
+        if (unlocked == 1 || unlocked == 2) && !self.skipped(0) {
             skipped.push(0);
             self.player.difficulty_skip |= 1;
         }

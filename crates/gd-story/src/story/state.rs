@@ -279,7 +279,7 @@ pub struct Survival {
     pub respawn: bool,
     /// `EnableRespawn` was called: a one-shot respawn request the host consumes.
     pub respawn_requested: bool,
-    /// `AllowNpcTalk` (`GameEngine.npcTalkAllowed`).
+    /// `AllowNpcTalk` (`GameEngine.npcTalkAllowed`), read by `Story::npc_available`.
     pub npc_talk: bool,
     /// `KillAllMonstersOnNextRespawn` (`GameEngine.killAllMonstersOnNextRespawn`).
     pub kill_on_respawn: bool,
@@ -460,9 +460,10 @@ impl Survival {
         }
     }
 
-    /// `ResetSurvivalEvent` after its autosave: `ResetSurvivalMode` (score, multiplier,
-    /// timer, wave tier), clear the mutators, ramp 0. Restarts stay.
+    /// `ResetSurvivalEvent`: the run's records are merged first (the engine autosaves before it resets), then
+    /// `ResetSurvivalMode` (score, multiplier, timer, wave tier), clear the mutators, ramp 0. Restarts stay.
     pub fn reset_event(&mut self) {
+        self.merge_records();
         self.event_in_progress = false;
         self.score = 0;
         self.score_locked = false;
@@ -858,11 +859,14 @@ pub enum Effect {
     /// `DispelEndlessSoulBuffs`): the host removes those buffs from the player and the pets.
     RemoveEndlessShrineBuffs,
     RemoveEndlessSoulBuffs,
-    /// `Game.ResetSurvivalEvent` (autosave first) / `Game.SaveSurvivalScore`.
+    /// `Game.ResetSurvivalEvent` (autosave first).
     SurvivalAutosave,
-    SaveSurvivalScore,
-    /// `Game.UnlockNextSurvivalDifficulty` (`CompleteSurvivalDifficulty`).
-    CompleteSurvivalDifficulty,
+    /// `Game.SaveSurvivalScore`: the leaderboard gets the locked score (read when the script ran, a reset may
+    /// follow before the host consumes the effect).
+    SaveSurvivalScore(u32),
+    /// `Game.UnlockNextSurvivalDifficulty` (`CompleteSurvivalDifficulty`) below the top difficulty: the newly
+    /// stored greatest difficulty, for the cinematic `tagDifficultyLevelUnlocked`.
+    CompleteSurvivalDifficulty(u8),
     PlaySound {
         record: String,
         at: Option<u32>,

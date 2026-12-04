@@ -37,7 +37,8 @@ impl<'w> BundleSpawner<'w> {
     ///
     /// # Safety
     /// Caller must ensure that `bundle_id` exists in `world.bundles`
-    #[inline]
+    // GD-PATCH: shared by every bundle type's `new` (binary size).
+    #[inline(never)]
     pub(crate) unsafe fn new_with_id(
         world: &'w mut World,
         bundle_id: BundleId,

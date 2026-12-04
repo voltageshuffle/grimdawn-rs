@@ -155,7 +155,10 @@ fn camera_input(
                 press(&mut cam, action, None);
             }
         }
-        if bindings.just_released(27, &keys) || bindings.just_released(28, &keys) {
+        // Held state, not `just_released`: the game menu resets input without a release edge.
+        if (cam.rotation > 0 && !bindings.pressed(27, &keys))
+            || (cam.rotation < 0 && !bindings.pressed(28, &keys))
+        {
             cam.rotation = 0;
         }
         if let Some(want) = cam.zoom {

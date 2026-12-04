@@ -13,7 +13,6 @@ use gd_scene::transform::GlobalTransform;
 
 use super::buffer::ShaderBufferFrame;
 use super::device::{GfxDevice, GfxSurface};
-use super::distort::DistortDraw;
 use super::glow::{CompositeDraw, SceneGlow};
 use super::gpu;
 use super::mesh::GpuMeshes;
@@ -388,7 +387,7 @@ impl GfxRenderer {
         offscreen: &mut [super::offscreen::OffscreenView],
         scene_glow: Option<&mut SceneGlow>,
         composites: &[CompositeDraw],
-        distort_draws: &[DistortDraw],
+        distort: &super::distort::DistortFrame,
         distort_materials: &Assets<crate::render::distort::DistortMaterial>,
         defaults: &crate::render::GdDefaults,
         post_settings: &super::post::PostSettings,
@@ -700,6 +699,23 @@ impl GfxRenderer {
                 &mut frame.encoder,
             );
         }
+        // The portrait view's distortion (`RenderFinalScene` → `RenderPostObjects`), after its glow composite.
+        self.offscreen.distort(
+            &self.gfx,
+            &self.meshes,
+            &self.textures,
+            defaults,
+            offscreen,
+            time,
+            frame_count,
+            distort_materials,
+            fx_material_assets,
+            buffer_assets,
+            &mut frame.arena,
+            &mut self.shader_buffers,
+            &self.default_bones,
+            &mut frame.encoder,
+        );
         self.gpu_mark(&mut frame.encoder, "glow_portrait");
         // The offscreen, portrait-glow and water-noise targets are sampled below (UI, water) by drawers that do
         // not list them in their `reads`: move them all to the sampled layout once.
@@ -866,7 +882,8 @@ impl GfxRenderer {
             defaults,
             &view.uniform,
             main_addrs,
-            distort_draws,
+            &distort.draws,
+            &distort.bones,
             distort_materials,
             fx_material_assets,
             buffer_assets,

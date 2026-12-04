@@ -261,8 +261,12 @@ fn targeting(
     let mut fact = |rec: &str| rec_facts(&data, &fonts, &mut facts, rec);
     let story = rt.as_ref().map(|rt| rt.story.borrow());
     let available = |a: Option<&gd_game_core::story::StoryActor>| {
-        a.and_then(|a| story.as_ref()?.entities.get(a.0))
-            .is_none_or(|o| o.in_world && o.available_for_conversation)
+        a.and_then(|a| {
+            let s = story.as_ref()?;
+            s.entities.get(a.0)?;
+            Some(s.npc_available(a.0))
+        })
+        .unwrap_or(true)
     };
     // The marker's facts are built for the pick only.
     let mut list: Vec<(Candidate, &str, f32)> = Vec::new();

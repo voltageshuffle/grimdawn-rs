@@ -30,7 +30,7 @@
 //! pair when they end, hit or not; other projectile classes never do. The Primary pair runs at the
 //! cast of [`primary_activates`] parents; [`primary_only`] ones run nothing else.
 //! `SkillSecondary_BuffRadius` buffs the caster only and keeps its own duration (no stock record
-//! uses the class). `AttackInfo.replica` skips a `Skill_AttackWeapon`'s ordinary activation; the
+//! uses it or `SkillSecondary_Bonus`). `AttackInfo.replica` skips a `Skill_AttackWeapon`'s ordinary activation; the
 //! port's weapon splashes are plain [`SkillHit`](gd_game_core::casting::SkillHit)s outside the
 //! cast's target list, so a splash starts no secondaries and no second splash. PORT: the splash's
 //! target effect is not told apart. Cadence's ordinary attacks run none.
@@ -210,7 +210,8 @@ impl Activate {
 }
 
 /// How a secondary class acts (`None`: not activated by its parent). `Bonus` buffs its validated
-/// target (PORT: the caster); `BuffRadius` everyone friendly in radius (PORT: the caster only);
+/// target (PORT: the caster); `BuffRadius` everyone friendly in radius (PORT: the caster only; no stock
+/// record uses either class);
 /// `AttackProjectileDrop` drops from above as `Skill_AttackProjectileDrop`. `BuffAttackRadiusDrop`
 /// (the Fangs undead nemesis' rock rain) keeps the activation point on the floor and rains around
 /// it like `Skill_BuffAttackRadiusDrop`. PORT: that point is not pulled into line of sight / onto

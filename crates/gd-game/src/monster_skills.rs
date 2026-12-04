@@ -187,7 +187,7 @@ pub(crate) fn behaviour(s: Option<&str>, default: u8) -> u8 {
 
 /// The skill the monster is going for (`ChooseBestSkill`'s result, or the berserk skill).
 #[derive(Clone, Debug)]
-enum Pick {
+pub(crate) enum Pick {
     /// `attackSkillName`, else the plain swing.
     Attack,
     /// The plain swing though an attack skill is set: the form's set gate bars the attack skill.
@@ -750,11 +750,13 @@ impl MonsterSkills {
         }
     }
 
-    /// `IsSkillInProperRange` for a gap (centre distance − radii).
-    fn in_band(&self, band: usize, gap: f32) -> bool {
+    /// `ControllerMonster::IsSkillInProperRange` for a gap (centre distance − radii); `None`: no target, only
+    /// band 0 passes.
+    fn in_band(&self, band: usize, gap: Option<f32>) -> bool {
         if band == 0 {
             return true;
         }
+        let Some(gap) = gap else { return false };
         let (lo, hi) = self.bands[band - 1];
         let g = gap.max(0.5);
         g > lo && g < hi
@@ -762,7 +764,7 @@ impl MonsterSkills {
 
     /// `ChooseBestSkill`. In a form the set gate bars specials and the attack skill: then the plain swing when
     /// allowed, else nothing.
-    fn choose(&self, data: &GameData, gap: f32) -> Pick {
+    pub(crate) fn choose(&self, data: &GameData, gap: Option<f32>) -> Pick {
         let barred = |s: Sym| self.barred(data, s);
         (0..self.specials.len())
             .find(|&i| {
@@ -1135,7 +1137,11 @@ fn use_self_buff(
 }
 
 /// The chosen skill with its `Skill::GetRange`; `None` for the plain swing.
-fn skill_of(data: &GameData, ms: &MonsterSkills, pick: &Pick) -> Option<(Sym, usize, Kind, f32)> {
+pub(crate) fn skill_of(
+    data: &GameData,
+    ms: &MonsterSkills,
+    pick: &Pick,
+) -> Option<(Sym, usize, Kind, f32)> {
     match pick {
         Pick::Attack => ms.attack.as_ref().map(|a| (a.0, a.1, a.2, a.3)),
         Pick::Plain | Pick::Nothing => None,
@@ -1438,7 +1444,7 @@ pub(crate) fn choose_skills(
             })
         };
         if ms.pick.is_none() || (ms.repick <= 0.0 && pursuing(&ms)) {
-            let p = ms.choose(&data, gap);
+            let p = ms.choose(&data, Some(gap));
             ms.pick = Some(p);
             ms.repick = PURSUE_REPICK;
         } else if ms.repick <= 0.0 {
@@ -2433,12 +2439,18 @@ fn spawn_minions(
             }
         }
         for at in spots {
-            // `SpawnPet` per point (a monster's skills have no modifiers, so no `petChanges`).
-            let rec_name =
-                gd_sim::skills::spawn_object(&assets.data.db, rec, ev.level_index, &[], &[], |n| {
-                    gd_game_core::rng::u32(0..n)
-                })
-                .unwrap_or_else(|| base_name.clone());
+            // `SpawnPet` per point (a monster's skills have no modifiers, so no `modSpawnObjects`
+            // overrides and no `petChanges`).
+            let rec_name = gd_sim::skills::spawn_object(
+                &assets.data.db,
+                rec,
+                ev.level_index,
+                &[],
+                &[],
+                &[],
+                |n| gd_game_core::rng::u32(0..n),
+            )
+            .unwrap_or_else(|| base_name.clone());
             // `KillExtraPets`: the oldest beyond the limit die through `KillMe(overkillOnDismiss)`.
             while !generator && limit > 0 && mine.len() >= limit {
                 let (old, _) = mine.remove(0);

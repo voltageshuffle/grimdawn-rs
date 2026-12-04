@@ -82,7 +82,7 @@ impl ScriptHost {
                         return Ok(());
                     }
                     let period = period.unwrap_or(0.0) as i32;
-                    u.push(UpdateReg { id, function: f.into(), func, period, timer: 0 });
+                    u.push(UpdateReg { id, function: f.into(), func: Rc::new(func), period, timer: 0 });
                     Ok(())
                 })?,
             )?;
@@ -438,13 +438,17 @@ impl ScriptHost {
             });
             surv!("UnlockNextSurvivalDifficulty", |st, _a| {
                 let d = st.game.difficulty;
-                st.game.survival.complete_difficulty(d);
-                st.effects.push(Effect::CompleteSurvivalDifficulty);
+                // The top difficulty stores silently; below it the engine shows `tagDifficultyUnlocked`.
+                if st.game.survival.complete_difficulty(d) && d < 2 {
+                    let next = st.game.survival.greatest_difficulty;
+                    st.effects.push(Effect::CompleteSurvivalDifficulty(next));
+                }
                 0.0
             });
             surv!("SaveSurvivalScore", |st, _a| {
                 st.game.survival.lock_score();
-                st.effects.push(Effect::SaveSurvivalScore);
+                let score = st.game.survival.score;
+                st.effects.push(Effect::SaveSurvivalScore(score));
                 0.0
             });
             // Enable does nothing in hardcore.

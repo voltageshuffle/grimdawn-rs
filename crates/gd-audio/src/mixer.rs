@@ -379,7 +379,13 @@ impl Pump {
             if self.at == self.out.len() {
                 let mut s = self.state.lock();
                 s.mix_block();
-                self.out.copy_from_slice(&s.out);
+                for (d, v) in self.out.iter_mut().zip(s.out.iter()) {
+                    // max/min, not clamp: a NaN sample becomes -1.0 instead of reaching the device.
+                    #[allow(clippy::manual_clamp)]
+                    {
+                        *d = v.max(-1.0).min(1.0);
+                    }
+                }
                 self.at = 0;
             }
             let n = (out.len() - done).min(self.out.len() - self.at);

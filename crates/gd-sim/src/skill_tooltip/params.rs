@@ -237,8 +237,9 @@ pub(super) fn param_lines(
     // item skill or a potion. `Skill::GetTotalSkillAttribute` is the skill's own plus its
     // `SkillManager`'s total ([`Profile::skill_attribute`]); a skill outside the player's manager
     // (an unlearned devotion star, `reduce` false) gets none of the manager's. The energy cost is
-    // [`crate::actor::skill_energy_cost`] without the chance part. PORT: the skill's own
-    // `skillCooldownReduction` is not added, and a modifier's cooldown reads unreduced.
+    // [`crate::actor::skill_energy_cost`] without the chance part. The skill's own part is
+    // `Skill::GetTotalSkillAttribute`'s own sum without the `skillCooldownReductionChance` roll.
+    // PORT: a modifier's cooldown reads unreduced.
     let cdr = ctx.player.filter(|_| reduce).map_or(0.0, |(_, p)| {
         p.skill_attribute(crate::actor::SkillAttr::CooldownReduction) * 0.01
     });
@@ -263,7 +264,11 @@ pub(super) fn param_lines(
     // A listed value at a level, reduced as above.
     let value = |field: &str, lv: u32| match field {
         "skillManaCost" => energy(lv),
-        "skillCooldownTime" if !is_mod => sum(field, lv) * (1.0 - cdr).max(0.0),
+        "skillCooldownTime" if !is_mod => {
+            let own = sum("skillCooldownReduction", lv);
+            let own = own + own.abs() * sum("skillCooldownReductionModifier", lv) * 0.01;
+            sum(field, lv) * (1.0 - cdr - own * 0.01).max(0.0)
+        }
         _ => sum(field, lv),
     };
     let period = cost_period(ctx, rec, prof);

@@ -7,7 +7,7 @@ exclude = ["vendor/*"]
 
 # One version for every crate; the release tag is `v<version>`.
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 
 # The Grim Dawn version the port targets (release notes, README). Bump both on a game update (docs/updating.md).
 [workspace.metadata.grimdawn]
@@ -36,6 +36,8 @@ log = { version = "0.4", default-features = false, features = ["max_level_debug"
 # Build-time only: compiles the Lua 5.1 C sources `gd-story`'s `vm` links (`gd-story/build.rs`).
 lua-src = "551"
 lz4_flex = { version = "0.14.0", default-features = false }
+# Build-time only: LZ4-HC for the shader table (`gd-render/build.rs`); the game decodes with lz4_flex.
+lz4-sys = "1.11"
 ogg_nrp = { version = "0.3", default-features = false }
 owned_ttf_parser = { version = "0.25", default-features = false, features = ["no-std-float"] }
 png = { version = "0.18.1", default-features = false }

@@ -352,6 +352,24 @@ impl Story {
         self.first_speech(conv, &conv.root).is_some()
     }
 
+    /// `Npc::IsAvailableForConversations` (without the per-player list): in the world, its own flag
+    /// (`SetAvailableForConversations`) and `GameEngine.npcTalkAllowed` (`Game.AllowNpcTalk`).
+    pub fn npc_available(&self, id: u32) -> bool {
+        self.game.survival.npc_talk
+            && self
+                .entities
+                .get(id)
+                .is_some_and(|o| o.in_world && o.available_for_conversation)
+    }
+
+    /// The NPC's conversation has a speech now.
+    pub fn npc_has_speech(&self, id: u32) -> bool {
+        self.entities
+            .cold(id)
+            .and_then(|o| o.conversation.as_ref())
+            .is_some_and(|c| self.has_speech(c))
+    }
+
     /// `ConversationWindow::BeginConversation`: nothing happens unless the root's
     /// conditions hold; the root's actions run after its speech is shown (also when
     /// none was and the window closes).

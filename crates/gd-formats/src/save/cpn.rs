@@ -4,32 +4,34 @@
 //! `MainMenu::ReadPlayMenu` (called from the menu's init `MainMenu::Initialize`), both through
 //! `GameEngine::GetSharedSavePath` case 2
 //! (SaveManager::DirectWrite, optionally cloud-synced). Little endian:
-//! `u32 0xFFFFFFFF` marker (a file whose first dword is not -1 is version 0, whose strings differ: not read),
-//! `u32 version` (3), `u32` `PlayMenu.savedWord0` (default 0), `u32` `PlayMenu.savedWord1` (default 1), then
-//! `wstring player name`, `wstring game name`, `wstring host name` (version >= 2), `string level name`,
+//! `u32 0xFFFFFFFF` marker (a file whose first dword is not -1 is version 0: no marker or version, the game name is
+//! a `string`), `u32 version` (the writer always writes 3), `u32` word 0 and `u32` word 1 (the writer stores the
+//! menu's `MainMenu.savedWord0` / `savedWord1`, which are only ever 0 and 1; the reader skips both), then
+//! `wstring player name`, `string` (version 0) or `wstring` (version >= 1) `game name`, `wstring host name`
+//! (version >= 2), `string level name`,
 //! `u32 max players` (the reader clamps to [2, global max]), `u32 level range` (>= 0), `u32 difficulty` (clamped 0..2),
 //! `u32 challenge` (> 0 is true), `u32 mode` (0 campaign, 1 Crucible, 2 Custom, clamped 0..2; 2 becomes 0 when there is
 //! no custom-mod list), `string mod name`, `string level name 2`, `u32 auto party`, `u32 pvp`, `u32 instanced loot`,
 //! `wstring password`, `u32 is backup`, `u32 survival index`. `wstring` = `u32 char count` + UTF-16 units, `string` =
-//! `u32 byte count` + bytes. Every field after the header is guarded by "bytes left" (shorter old files load; the
-//! missing fields keep [`PlayMenu::default`]'s values, which are the reader's pre-read defaults).
-//! What it remembers: the mode, the difficulty, Veteran (`challenge`), the Crucible arena (`survival_index` into the
-//! menu's arena list, plus the level / mod names), the Custom mod (matched by mod name and level name in the menu's
-//! mod list; not found keeps mode 2 without a selection), the selected character and the multiplayer settings.
-//! Unknown: what the two menu words mean, whether the Random arena is stored as its resolved index (it is read
-//! back by `survival_index` only).
+//! `u32 byte count` + bytes (a count over 1 MiB or past the file's end is read as an empty string and consumes only the
+//! count). The reader starts every field after the player name only while bytes are left (shorter old files load; the
+//! missing fields keep [`PlayMenu::default`]'s values, which are the reader's pre-read defaults); the player name is
+//! read when two dwords follow the words. Integer fields are read signed for the clamps and the booleans are `!= 0`.
+//! What it remembers: the mode, the difficulty, Veteran (`challenge`), the Crucible arena (`survival_index`: the
+//! position in the menu's arena list, -1 for Random, which `MainMenu::SetMapData` resolves by `rand()`), the Custom mod
+//! (matched by `mod name` and `level name 2` in the menu's mod list; not found keeps mode 2 without a selection),
+//! the selected character and the multiplayer settings. The writer stores `GameInfo`'s names, which
+//! `MainMenu::SetMapData` sets to the campaign (`""`, `levels/world001.map`), the Crucible (`survivalmode`, the arena
+//! map) or the Custom mod (its module and level); `level name` and `level name 2` are both that level.
+//! Not ported: a Crucible file without a `survival index` selects the arena by `level name 2`; max players is not
+//! clamped above (the global maximum is a runtime value).
 use super::cipher::{bytes_to_string, string_to_bytes};
 use crate::util::Reader;
 use alloc::{string::String, vec::Vec};
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayMenu {
-    pub marker: u32,
-    pub version: u32,
-    /// `PlayMenu.savedWord0` / `PlayMenu.savedWord1` (meaning unknown).
-    pub unk0: u32,
-    pub unk1: u32,
     pub character: String,
     pub game_name: String,
     pub host_name: String,
@@ -51,13 +53,10 @@ pub struct PlayMenu {
 }
 
 impl Default for PlayMenu {
-    /// The reader's values before it reads (difficulty 0, level range 200, mode 0, auto party, instanced loot).
+    /// The reader's values before it reads (difficulty 0, level range 200, mode 0, auto party, instanced loot;
+    /// max players the engine's global maximum, 4 here).
     fn default() -> Self {
         Self {
-            marker: 0xFFFF_FFFF,
-            version: 3,
-            unk0: 0,
-            unk1: 1,
             character: String::new(),
             game_name: String::new(),
             host_name: String::new(),
@@ -79,24 +78,28 @@ impl Default for PlayMenu {
     }
 }
 
+/// A UTF-16 string (the engine keeps lone surrogates; a `String` cannot, so they become U+FFFD).
 fn wstr(r: &mut Reader) -> Result<String> {
     let n = r.u32()? as usize;
-    let b = r.bytes(n * 2)?;
+    let b = r.bytes(n.saturating_mul(2))?;
     let u: Vec<u16> = b
         .as_chunks::<2>()
         .0
         .iter()
         .map(|c| u16::from_le_bytes(*c))
         .collect();
-    match String::from_utf16(&u) {
-        Ok(s) => Ok(s),
-        Err(_) => bail!("invalid UTF-16 in playmenu.cpn"),
-    }
+    Ok(String::from_utf16_lossy(&u))
 }
 
-fn bstr(r: &mut Reader) -> Result<String> {
+/// A byte string as the reader takes it: a length over 1 MiB or past the end of the file leaves the string
+/// empty and consumes only the length.
+fn bstr_guarded(r: &mut Reader) -> Result<String> {
     let n = r.u32()? as usize;
-    Ok(bytes_to_string(r.bytes(n)?))
+    if n <= 0x10_0000 && n <= r.remaining() {
+        Ok(bytes_to_string(r.bytes(n)?))
+    } else {
+        Ok(String::new())
+    }
 }
 
 fn put_w(o: &mut Vec<u8>, s: &str) {
@@ -115,58 +118,88 @@ fn put_b(o: &mut Vec<u8>, s: &str) -> Result<()> {
 }
 
 impl PlayMenu {
+    /// `MainMenu::ReadPlayMenu`. Never fails on a short file: every field is read only while bytes are left and
+    /// the rest keep [`PlayMenu::default`]; an empty file is the default. Only a count that runs past the end of
+    /// the file (where the engine reads out of bounds) is an error.
     pub fn parse(d: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(d);
-        let mut m = Self {
-            marker: r.u32()?,
-            ..Self::default()
-        };
-        if m.marker != 0xFFFF_FFFF {
-            bail!("playmenu.cpn version 0 is not supported");
+        let mut m = Self::default();
+        if d.is_empty() {
+            return Ok(m);
         }
-        m.version = r.u32()?;
-        m.unk0 = r.u32()?;
-        m.unk1 = r.u32()?;
+        let mut r = Reader::new(d);
+        // Version 0 has no marker and starts at the two words.
+        let version = if d.len() >= 8 && d[..4] == [0xFF; 4] {
+            r.u32()?;
+            r.u32()?
+        } else {
+            0
+        };
+        // The two menu words are skipped (the reader resets them to 0 / 1), each only while bytes are left after it.
+        for _ in 0..2 {
+            if r.remaining() < 4 {
+                return Ok(m);
+            }
+            r.u32()?;
+            if r.remaining() == 0 {
+                return Ok(m);
+            }
+        }
         m.character = wstr(&mut r)?;
-        m.game_name = wstr(&mut r)?;
-        if m.version >= 2 {
+        if r.remaining() == 0 {
+            return Ok(m);
+        }
+        // Version 0's game name is a byte string (kept as the level name when that one is not read).
+        if version != 0 {
+            m.game_name = wstr(&mut r)?;
+        } else {
+            m.game_name = bstr_guarded(&mut r)?;
+            m.level_name.clone_from(&m.game_name);
+        }
+        if version >= 2 {
             m.host_name = wstr(&mut r)?;
         }
-        m.level_name = bstr(&mut r)?;
         // Each field is read only while bytes are left (the engine's guard).
         macro_rules! field {
             ($f:ident, $read:expr) => {
-                if r.remaining() > 0 {
-                    m.$f = $read;
+                if r.remaining() == 0 {
+                    return Ok(m);
                 }
+                m.$f = $read;
             };
         }
-        field!(max_players, r.u32()?);
-        field!(level_range, r.u32()?);
-        field!(difficulty, r.u32()?);
-        field!(challenge, r.u32()?);
-        field!(mode, r.u32()?);
-        field!(mod_name, bstr(&mut r)?);
-        field!(level_name2, bstr(&mut r)?);
-        field!(auto_party, r.u32()?);
-        field!(pvp, r.u32()?);
-        field!(instanced_loot, r.u32()?);
+        field!(level_name, {
+            let s = bstr_guarded(&mut r)?;
+            if s.is_empty() {
+                core::mem::take(&mut m.level_name)
+            } else {
+                s
+            }
+        });
+        field!(max_players, (r.u32()? as i32).max(2) as u32);
+        field!(level_range, (r.u32()? as i32).max(0) as u32);
+        field!(difficulty, (r.u32()? as i32).clamp(0, 2) as u32);
+        field!(challenge, (r.u32()? as i32 > 0) as u32);
+        field!(mode, (r.u32()? as i32).clamp(0, 2) as u32);
+        field!(mod_name, bstr_guarded(&mut r)?);
+        field!(level_name2, bstr_guarded(&mut r)?);
+        field!(auto_party, (r.u32()? != 0) as u32);
+        field!(pvp, (r.u32()? != 0) as u32);
+        field!(instanced_loot, (r.u32()? != 0) as u32);
         field!(password, wstr(&mut r)?);
-        field!(is_backup, r.u32()?);
+        field!(is_backup, (r.u32()? != 0) as u32);
         field!(survival_index, r.u32()?);
         Ok(m)
     }
 
+    /// `MainMenu::WritePlayMenu`: always the current layout (marker, version 3, the words 0 and 1).
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut o = Vec::new();
-        for v in [self.marker, self.version, self.unk0, self.unk1] {
+        for v in [0xFFFF_FFFF_u32, 3, 0, 1] {
             o.extend_from_slice(&v.to_le_bytes());
         }
         put_w(&mut o, &self.character);
         put_w(&mut o, &self.game_name);
-        if self.version >= 2 {
-            put_w(&mut o, &self.host_name);
-        }
+        put_w(&mut o, &self.host_name);
         put_b(&mut o, &self.level_name)?;
         for v in [
             self.max_players,

@@ -6,7 +6,8 @@
 //! (`gd_bindless`, `gd_view`, `gd_mesh`, `gd_shadow`, `gd_post_common`) are only imported. The code carries no
 //! bounds clamps: the host guarantees its indices, and shaders clamp only indices that come from file data.
 //!
-//! Identical modules are stored once, LZ4-compressed. `$OUT_DIR/shaders.lz4` holds the compressed modules and
+//! Identical modules are stored once, LZ4-compressed at the highest HC level (lz4-sys at build time; the game decodes
+//! with lz4_flex); release-profile builds drop the SPIR-V debug names first. `$OUT_DIR/shaders.lz4` holds the compressed modules and
 //! `$OUT_DIR/shaders.rs` the `(module, flags)` table of entry points that `gfx::shader` looks up at run time. A
 //! shader error therefore fails the build, and the game ships no shader compiler.
 //!
@@ -102,7 +103,7 @@ const fn entry(name: &'static str, flags: &'static [&'static str]) -> Entry {
 
 const ENTRY_MODULES: &[Entry] = &[
     entry("gd_decal", &[]),
-    entry("gd_distort_mesh", &["GD_WIND", "GD_TANGENTS"]),
+    entry("gd_distort_mesh", &["GD_WIND", "GD_TANGENTS", "SKINNED"]),
     entry("gd_distort_particles", &[]),
     entry("gd_envmap", &[]),
     entry("gd_fx", &[]),
@@ -227,6 +228,8 @@ fn run_job(slangc: &Path, dir: &Path, spv_dir: &Path, job: &Job) -> Built {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
+    // Release builds drop the debug names (`OpName` / `OpMemberName` / `OpSource`); dev builds keep them for validation messages.
+    let words = if env::var("PROFILE").as_deref() == Ok("release") { strip_debug(&words) } else { words };
     let text = fs::read_to_string(&json).unwrap_or_else(|e| panic!("{}: {e}", json.display()));
     let reflection: serde_json::Value =
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", json.display()));
@@ -435,7 +438,7 @@ fn main() {
         let (start, end) = *stored.entry(&b.words).or_insert_with(|| {
             let le: Vec<u8> = b.words.iter().flat_map(|word| word.to_le_bytes()).collect();
             let start = blob.len();
-            blob.extend_from_slice(&lz4_flex::block::compress(&le));
+            blob.extend_from_slice(&compress_hc(&le));
             (start, blob.len())
         });
         writeln!(
@@ -451,4 +454,33 @@ fn main() {
     table.push_str("];\n");
     fs::write(out.join("shaders.lz4"), blob).expect("write shader words");
     fs::write(out.join("shaders.rs"), table).expect("write shader table");
+}
+
+/// Drops the debug-only instructions: `OpSource` (3), `OpName` (5), `OpMemberName` (6). slangc `-g0` emits no
+/// `OpString` / `OpLine` / NonSemantic debug info, so nothing references them.
+fn strip_debug(words: &[u32]) -> Vec<u32> {
+    let mut out = words[..5].to_vec();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        assert!(n > 0 && i + n <= words.len(), "malformed SPIR-V");
+        if !matches!(words[i] & 0xffff, 3 | 5 | 6) {
+            out.extend_from_slice(&words[i..i + n]);
+        }
+        i += n;
+    }
+    out
+}
+
+/// LZ4 block format at the highest HC level: smaller than lz4_flex's fast compressor, and decodes faster.
+fn compress_hc(src: &[u8]) -> Vec<u8> {
+    let len = i32::try_from(src.len()).expect("shader under 2 GiB");
+    // SAFETY: a pure function of its argument.
+    let cap = unsafe { lz4_sys::LZ4_compressBound(len) };
+    let mut dst = vec![0u8; cap as usize];
+    // SAFETY: `src` holds `len` bytes and `dst` holds `cap` = `LZ4_compressBound(len)` bytes.
+    let n = unsafe { lz4_sys::LZ4_compress_HC(src.as_ptr().cast(), dst.as_mut_ptr().cast(), len, cap, 12) };
+    assert!(n > 0, "LZ4_compress_HC failed");
+    dst.truncate(n as usize);
+    dst
 }

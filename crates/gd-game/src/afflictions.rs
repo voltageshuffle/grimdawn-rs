@@ -27,8 +27,7 @@
 //!   random attack at a point 2 r..5 m from home) and `ControllerMonster::ScareMe` (`PickRunToPoint`:
 //!   `max(fleeDistance, 5)` m from the last attacker, ±1 m jitter, re-picked every 1–2 s and on the
 //!   path's end). [`crate::combat::cc_states`] drives both for monsters. The player's controller
-//!   ignores both. PORT: Pet-class pets keep their own AI, and a confused monster's random attack is a
-//!   plain swing at a random nearby character (the engine uses its best skill at a random point).
+//!   ignores both. PORT: Pet-class pets keep their own AI.
 //! - Speed debuffs (`TotalSpeed` + the specific one) scale the run/attack/cast animations:
 //!   `Character::GetRunSpeed` / `GetAttackSpeed` / `GetSpellCastSpeed` multiply (1 - slow %) into the
 //!   uncapped speed before the `Cap*Speed` clamp (floor `*SpeedCapMin` % of the base speed;

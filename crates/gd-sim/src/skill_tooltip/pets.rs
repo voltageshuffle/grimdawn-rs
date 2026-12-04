@@ -2,19 +2,15 @@
 //! (`Skill::CreateUIPetText`).
 use super::*;
 
-/// `spawnObjects` record of a summon at `level`, a learned
-/// `Skill_SpawnPetTransmuter`'s `modSpawnObjects` replacing it
-/// (`Skill_SpawnPetTransmuter::PreLoadPet`; `spawnObjects`
-/// holds its last entry for later levels).
+/// `spawnObjects` record of a summon at `level`, replaced by the last
+/// modifier's non-empty `modSpawnObjects` (`Skill::GetSpawnObject`,
+/// `Skill_Modifier::GetModifierSpawnObject1`; the last entry holds for later levels).
 fn spawn_record(prof: &Record, mods: &[(Record, usize)], level: u32) -> Option<String> {
     let pick = |r: &Record, f: &str| {
-        let v = r.strs(f);
-        v.get((level.max(1) as usize - 1).min(v.len().saturating_sub(1)))
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+        crate::stats::level_str(r, f, level.max(1) as usize - 1).map(str::to_string)
     };
     mods.iter()
-        .filter(|(m, _)| m.class == "Skill_SpawnPetTransmuter")
+        .rev()
         .find_map(|(m, _)| pick(m, "modSpawnObjects"))
         .or_else(|| pick(prof, "spawnObjects"))
 }

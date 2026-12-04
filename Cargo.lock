@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "gd-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "gd-formats"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "foldhash",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_app",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_app",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "gd-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "libm",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "gd-render"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_app",
@@ -563,13 +563,14 @@ dependencies = [
  "gd-vk",
  "gd-window",
  "log",
+ "lz4-sys",
  "lz4_flex",
  "serde_json",
 ]
 
 [[package]]
 name = "gd-rules"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "gd-formats",
@@ -578,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "gd-scene"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -589,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "gd-sim"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "gd-formats",
@@ -601,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "gd-story"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "gd-formats",
@@ -614,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "gd-tools"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -626,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -649,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui-kit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -668,11 +669,11 @@ dependencies = [
 
 [[package]]
 name = "gd-vk"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "gd-window"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gd-platform",
  "libc",
@@ -680,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "gd-world"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_app",
@@ -710,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "grimdawn"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_app",
@@ -837,6 +838,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "lz4-sys"
+version = "1.11.1+lz4-1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bd8c0d6c6ed0cd30b3652886bb8711dc4bb01d637a68105a3d5158039b418e6"
+dependencies = [
+ "cc",
+ "libc",
 ]
 
 [[package]]

@@ -196,6 +196,7 @@ pub(super) fn spawn_pets(
                 &assets.data.db,
                 rec,
                 ev.level_index,
+                links.map_or(&[][..], |l| l.mods_of(ev.skill)),
                 &learned,
                 &gear,
                 |n| gd_game_core::rng::u32(0..n),

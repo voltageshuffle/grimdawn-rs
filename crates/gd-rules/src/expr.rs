@@ -7,8 +7,6 @@
 //!   (`-2^2` = -4); unary `+` is skipped;
 //! - arithmetic is f32 (`powf` for `^`); unresolved variables read as 0.
 //!
-//! PORT: the token set, precedence and associativity are not individually
-//! confirmed against `Equation::Parse`.
 //! PORT: the engine builds an RPN list and evaluates it iteratively; the port
 //! builds a tree evaluated recursively, so [`Expr::parse`] rejects trees deeper
 //! than [`MAX_DEPTH`].

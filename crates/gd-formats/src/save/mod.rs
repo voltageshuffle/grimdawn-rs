@@ -8,8 +8,8 @@
 //! | `.../<Difficulty>/map.dat` | [`map_dat`] | IOStream key/value |
 //! | `formulas.gst` | [`tagged`] | IOStream key/value |
 //! | `transfer.gst`, `transmutes.gst`, `reagents.gst` | [`gst`] | cipher |
-//! | `leaderboard.brd` | [`survival`] | plain (PORT encoding) |
-//! | `playmenu.cpn` | [`cpn`] | plain (partially inferred) |
+//! | `leaderboard.brd` | [`survival`] | plain |
+//! | `playmenu.cpn` | [`cpn`] | plain |
 //!
 //! The account-wide files have a hardcore twin ending `.gsh` ([`Shared::file_name`]).
 pub mod cipher;

@@ -127,7 +127,7 @@ impl CommandQueue {
                             // The command may have queued up world commands, which we flush here to ensure they are also picked up.
                             // If the current command queue already the World Command queue, this will still behave appropriately because the global cursor
                             // is still at the current `stop`, ensuring only the newly queued Commands will be applied.
-                            world.flush();
+                            flush_after_command(world);
                         }
                         // ...or discard it.
                         None => drop(command),
@@ -662,4 +662,10 @@ mod test {
         queue.push(CommandWithPadding(0, 0));
         let _ = format!("{:?}", queue.bytes);
     }
+}
+
+// GD-PATCH: the flush after each command, shared instead of inlined into every command type's apply closure.
+#[inline(never)]
+fn flush_after_command(world: &mut World) {
+    world.flush();
 }

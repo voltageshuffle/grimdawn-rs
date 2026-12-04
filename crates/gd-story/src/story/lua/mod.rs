@@ -29,7 +29,9 @@
 //!
 //! PORT: the VM is sandboxed (`ScriptHost::new`): no `os` / `io` / `package`
 //! and no `dofile` / `loadfile` / `require`, a memory limit, and an instruction
-//! budget per top-level call, script load or frame (`update` / `run_queued`).
+//! budget per top-level call, script load or frame (`update` / `run_queued`). Precompiled chunks load like in
+//! the real game (stock Lua 5.1 `luaL_loadbuffer`, `loadstring` and `string.dump` kept), so the sandbox does
+//! not protect against crafted bytecode in a user mod.
 //!
 //! Coords are plain tables `{origin = Vec, xAxis, yAxis, zAxis}` and `Vec` is a small
 //! Lua class (the scripts' `libs/vector.lua` adds methods to it).
@@ -88,7 +90,7 @@ struct Ctx {
     budget: Cell<u32>,
     depth: Cell<u32>,
     /// [`ScriptHost::update`]'s due registrations (reused): id, name, resolved function.
-    due: RefCell<Vec<(u32, Rc<str>, Function)>>,
+    due: RefCell<Vec<DueUpdate>>,
     calls: RefCell<Vec<TriggerCall>>,
     /// [`ScriptHost::eval_lua_conds`]'s scratch: dedup set and condition list (reused).
     conds: RefCell<(HashSet<u64>, Vec<alloc::sync::Arc<LuaCond>>)>,
@@ -128,11 +130,14 @@ impl Ctx {
     }
 }
 
+/// A due `RegisterForUpdate` callback: id, name, resolved function.
+type DueUpdate = (u32, Rc<str>, Rc<Function>);
+
 struct UpdateReg {
     id: u32,
     function: Rc<str>,
     /// The function resolved at registration (PORT, module doc).
-    func: Function,
+    func: Rc<Function>,
     period: i32,
     timer: i32,
 }

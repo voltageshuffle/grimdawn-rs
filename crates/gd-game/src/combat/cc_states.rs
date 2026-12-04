@@ -3,7 +3,9 @@
 //!
 //! - Confusion: `ControllerMonster::Confuse` → `ControllerMonsterStateConfused`: walks to a random point
 //!   2 r..7 m from home (`ControllerMonster::FindRandomPoint`), and every `rand() % 2000 + 1000` ms attacks
-//!   at random (`UseSkillOnPoint` with the best skill at a point 2 r..5 m from home, friend or foe).
+//!   at random: `UseSkillOnPoint` with `ControllerMonster::ChooseBestSkill` (no target: only band-0 specials,
+//!   then the attack skill, `ControllerMonster::IsSkillInProperRange`) at a point 2 r..5 m from home, used at
+//!   once without walking there (`ControllerMonsterStateUseSkillOnPoint::OnBegin`). No target is set.
 //! - Fear: `ControllerMonster::ScareMe` → `ControllerMonsterStateScared`: runs `max(fleeDistance, 5)` m
 //!   directly away from the last attacker ([`Attackers::last`]) with ±1 m jitter, re-picking every 1–2 s and
 //!   on the path's end / failure; an invalid enemy stops the flee. No roar, no flee count.
@@ -11,20 +13,20 @@
 //! Both run only for monsters; the player's controller ignores them.
 //!
 //! PORT: [`crate::afflictions::tick`] marks a feared / confused monster `Stunned` but not `Rooted`, and this
-//! system drives it through `MonsterAi::path` + [`advance_steered`]; a failed path re-picks the point. A
-//! confused monster's random attack is a plain swing at a random nearby character of any side within its
-//! view distance, approached on foot (a ranged monster swings melee too). Pet-class pets and the player keep
-//! acting: their entries show on the HUD only. Scripted / patrolling / spirit states are left alone.
+//! system drives it through `MonsterAi::path` + [`advance_steered`]; a failed path re-picks the point.
+//! Pet-class pets and the player keep acting: their entries show on the HUD only. Scripted / patrolling /
+//! spirit states are left alone.
 
 use crate::afflictions::Afflictions;
 use crate::combat::{HiddenFromCombat, MonsterAi, QuestMove, advance_steered, run_speed};
+use crate::monster_skills::{MonsterSkills, Pick, skill_of, start};
 use crate::movement::{CrowdAgent, Rooted, crowd_update};
 use crate::nav::Nav;
 use crate::prelude::*;
 use gd_game_core::afflictions::AfflictionStage;
 use gd_game_core::character::{CharState, Character};
-use gd_game_core::combat::MELEE_RANGE;
 use gd_game_core::combat::{Attackers, CombatSet, Combatant};
+use gd_game_core::data::GameData;
 use gd_sim::attributes::CombatType as T;
 
 pub struct CcStatesPlugin;
@@ -49,8 +51,22 @@ struct CcControl {
     repick: f32,
 }
 
-/// `ControllerMonster::FindRandomPoint`: up to 5 tries at a random point 2 r..7 m from home, on the
-/// navmesh and more than 1 m from the monster; the path to it (empty: none found).
+/// One try of `ControllerMonster::FindRandomPoint`: a random point `min..max` m from home, on the navmesh
+/// and more than 1 m from the monster.
+fn one_point(nav: &Nav, me: Vec3, home: Vec3, min: f32, max: f32) -> Option<Vec3> {
+    let dist = min + gd_game_core::rng::f32() * (max - min);
+    let angle = gd_game_core::rng::f32() * core::f32::consts::TAU;
+    let mut p = home + Vec3::new(angle.sin() * dist, 0.0, angle.cos() * dist);
+    p.y = nav.0.ground([p.x, home.y + 0.5, p.z])?;
+    ((p - me).length() > 1.0).then_some(p)
+}
+
+/// `ControllerMonster::FindRandomPoint`: up to 5 tries of [`one_point`].
+fn random_point(nav: &Nav, me: Vec3, home: Vec3, min: f32, max: f32) -> Option<Vec3> {
+    (0..5).find_map(|_| one_point(nav, me, home, min, max))
+}
+
+/// A path to a random point 2 r..7 m from home (empty: none found; a point without a path tries the next).
 fn wander_path(
     nav: &Nav,
     scratch: &mut gd_sim::nav::PathScratch,
@@ -59,16 +75,9 @@ fn wander_path(
     radius: f32,
 ) -> Vec<Vec3> {
     for _ in 0..5 {
-        let dist = 2.0 * radius + gd_game_core::rng::f32() * (7.0 - 2.0 * radius);
-        let angle = gd_game_core::rng::f32() * core::f32::consts::TAU;
-        let mut p = home + Vec3::new(angle.sin() * dist, 0.0, angle.cos() * dist);
-        let Some(g) = nav.0.ground([p.x, home.y + 0.5, p.z]) else {
+        let Some(p) = one_point(nav, me, home, 2.0 * radius, 7.0) else {
             continue;
         };
-        p.y = g;
-        if (p - me).length() <= 1.0 {
-            continue;
-        }
         if let Some(path) = nav.0.find_path(
             scratch,
             me.to_array(),
@@ -99,6 +108,7 @@ fn cc_states(
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
     time: Res<Time>,
+    data: Res<GameData>,
     nav: Res<Nav>,
     // The driven monsters mutably, every attackable character read-only: a snapshot first.
     mut set: ParamSet<(
@@ -122,6 +132,7 @@ fn cc_states(
                 &Attackers,
                 Option<&mut CcControl>,
                 Has<Rooted>,
+                Option<&mut MonsterSkills>,
             ),
             (
                 Without<gd_game_core::combat::Dead>,
@@ -140,18 +151,18 @@ fn cc_states(
 ) {
     let dt = time.delta_secs();
     // Nobody feared / confused nor handing back: no snapshot.
-    if !set.p1().iter().any(|(.., aff, _, ctl, _)| {
+    if !set.p1().iter().any(|(.., aff, _, ctl, _, _)| {
         ctl.is_some() || matches!(aff.cc_state(), Some(T::Fear | T::Confusion))
     }) {
         return;
     }
-    // A confused monster's random target is any of them, friend or foe.
+    // Fear's last attacker: a snapshot of every attackable character.
     let all: Vec<(Entity, Vec3, f32)> = set
         .p0()
         .iter()
         .map(|(e, tf, cb)| (e, tf.translation, cb.radius))
         .collect();
-    for (e, mut tf, mut ai, mut cb, mut ch, aff, attackers, ctl, rooted) in &mut set.p1() {
+    for (e, mut tf, mut ai, mut cb, mut ch, aff, attackers, ctl, rooted, mut ms) in &mut set.p1() {
         let cc = aff.cc_state();
         if !matches!(cc, Some(T::Fear | T::Confusion)) {
             // The effect ended (or a hard crowd control took over): back to the normal AI.
@@ -181,6 +192,7 @@ fn cc_states(
         let mut repick = ctl.as_ref().map_or(0.0, |c| c.repick);
         let mut moving = false;
         let mut swinging = false;
+        let mut casting = false;
         match cc {
             Some(T::Fear) => {
                 // An invalid enemy stops the flee.
@@ -209,52 +221,52 @@ fn cc_states(
                 }
             }
             Some(T::Confusion) => {
+                if cb.target.is_some() {
+                    cb.target = None;
+                }
                 attack -= dt;
                 if attack <= 0.0 {
                     attack = 1.0 + gd_game_core::rng::f32() * 2.0;
-                    let candidates: Vec<Entity> = all
-                        .iter()
-                        .filter(|(oe, op, or)| {
-                            *oe != e && (*op - me).with_y(0.0).length() <= ai.view + cb.radius + or
-                        })
-                        .map(|(oe, ..)| *oe)
-                        .collect();
-                    cb.target = (!candidates.is_empty())
-                        .then(|| candidates[gd_game_core::rng::usize(..candidates.len())]);
-                    ai.path.clear();
-                }
-                if let Some(te) = cb.target {
-                    if let Some((_, tp, tr)) = all.iter().find(|(oe, ..)| *oe == te) {
-                        let d = (*tp - me).with_y(0.0).length();
-                        if d <= cb.radius + tr + MELEE_RANGE {
-                            ai.path.clear();
-                            if cb.cooldown <= 0.0 {
-                                ch.begin_swing(&tf, Some((te, *tp)), *tp);
-                                cb.cooldown = ai.swing_pause.0
-                                    + gd_game_core::rng::f32()
-                                        * (ai.swing_pause.1 - ai.swing_pause.0).max(0.0);
+                    // `ControllerMonsterStateConfused::OnUpdate` → `UseSkillOnPoint`: the best targetless skill
+                    // at a point 2 r..5 m from home, used at once.
+                    if let Some(point) = random_point(&nav, me, ai.home, 2.0 * cb.radius, 5.0) {
+                        let pick = ms.as_deref().map_or(Pick::Plain, |m| m.choose(&data, None));
+                        let chosen = ms.as_deref().and_then(|m| skill_of(&data, m, &pick));
+                        match (chosen, ms.as_deref_mut()) {
+                            (Some((skill, li, kind, _)), Some(m)) => {
+                                if m.ready(skill) {
+                                    if let Pick::Special(i) = pick {
+                                        m.specials[i].delay_left = m.specials[i].delay;
+                                    }
+                                    m.used(&data, &cb, skill, li);
+                                    ai.path.clear();
+                                    start(
+                                        &mut commands,
+                                        &data,
+                                        e,
+                                        &mut tf,
+                                        &mut ch,
+                                        skill,
+                                        li,
+                                        kind,
+                                        point,
+                                        None,
+                                    );
+                                    casting = true;
+                                }
+                            }
+                            _ if !matches!(pick, Pick::Nothing) => {
+                                ai.path.clear();
+                                ch.begin_swing(&tf, None, point);
                                 ch.state = CharState::Attack;
                                 swinging = true;
                             }
-                        } else if can_move {
-                            if ai.path.is_empty() || failed {
-                                ai.path = path_to(&nav, &mut scratch, me, *tp);
-                            }
-                            moving = advance_steered(
-                                &mut tf,
-                                &mut ai.path,
-                                run_speed(&ch),
-                                dt,
-                                &mut ch.turn,
-                                agent.as_deref_mut(),
-                            );
+                            _ => {}
                         }
-                    } else {
-                        cb.target = None;
                     }
                 }
-                // No target: wander (`WalkRandomly`).
-                if cb.target.is_none() && can_move {
+                // Meanwhile it wanders (`WalkRandomly`).
+                if can_move && !swinging && !casting {
                     if ai.path.is_empty() || failed {
                         ai.path = wander_path(&nav, &mut scratch, me, ai.home, cb.radius);
                     }
@@ -283,7 +295,7 @@ fn cc_states(
         } else {
             CharState::Idle
         };
-        if ch.state != want {
+        if !casting && ch.state != want {
             ch.state = want;
         }
         if let Some(mut c) = ctl {

@@ -397,7 +397,7 @@ impl DifficultyOption {
 
 impl Choice {
     /// The per-map save folder name under `_<Name>/` (`GameEngine::GetDifficultyFolder`): the map path with
-    /// `/` and `\` turned into `_`. Holds `map.dat` and `<Normal|Elite|Ultimate>/{quests.gdd,
+    /// `/` and `\` turned into `_`. Holds `<Normal|Elite|Ultimate>/{map.dat, quests.gdd,
     /// conversations.gdd, map.fow}`.
     pub fn map_folder(&self) -> String {
         self.map_path().replace(['/', '\\'], "_")
