@@ -392,6 +392,7 @@ impl GfxRenderer {
         defaults: &crate::render::GdDefaults,
         post_settings: &super::post::PostSettings,
         scene_effects: &super::post::SceneEffects,
+        hdr_lighting: bool,
         fxaa: bool,
         #[cfg(feature = "dev")] readback: bool,
     ) -> Option<FrameDone> {
@@ -897,10 +898,14 @@ impl GfxRenderer {
         self.post
             .record_distort(&mut frame.encoder, distort_view, &self.hdr_view);
         self.gpu_mark(&mut frame.encoder, "distort");
-        self.tonemap
-            .record(&mut frame.encoder, &self.hdr_view, &frame.view);
+        self.tonemap.record(
+            &mut frame.encoder,
+            &self.hdr_view,
+            &frame.view,
+            hdr_lighting,
+        );
         self.gpu_mark(&mut frame.encoder, "tonemap");
-        // The engine's post chain on the tonemapped back buffer (bloom → enhance → DoF → FXAA),
+        // The engine's post chain on the finished back buffer (bloom → enhance → DoF → FXAA),
         // before the UI: the extractHot threshold and FXAA's gamma luma need the 8-bit frame.
         self.post.record(
             &self.gfx,

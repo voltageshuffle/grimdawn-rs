@@ -118,6 +118,7 @@ pub(super) fn path_charges(
                     {
                         c.path.3.push(t);
                         hits.write(SkillHit {
+                            left_hand: false,
                             attacker: e,
                             target: t,
                             skill: c.skill,
@@ -161,6 +162,7 @@ pub(super) fn path_charges(
             if c.radius > 0.0 && t != e && side.hits(&v) && cb.in_radius(&gt.affine(), at, c.radius)
             {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: e,
                     target: t,
                     skill: c.skill,

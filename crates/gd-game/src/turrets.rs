@@ -179,6 +179,7 @@ fn command(
                 );
             } else {
                 procs.write(ProcCast {
+                    left_hand: false,
                     caster: t,
                     cast: Casting {
                         skill: *skill,

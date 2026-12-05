@@ -110,9 +110,21 @@ pub fn energy_potion() -> Sym {
 #[derive(Component, Clone, Debug)]
 pub struct RangedWeapon {
     pub projectile: String,
+    /// The off-hand pistol's projectile, when a second ranged weapon is equipped.
+    pub off_projectile: Option<String>,
     /// The Long range profile (`GetWeaponRangeProfile`): `longRange` + the 0.5 tolerance; the game adds both
     /// radii on top (`Character::GetTargetDistance`).
     pub reach: f32,
+}
+
+impl RangedWeapon {
+    pub fn projectile_for(&self, left_hand: bool) -> &str {
+        if left_hand {
+            self.off_projectile.as_deref().unwrap_or(&self.projectile)
+        } else {
+            &self.projectile
+        }
+    }
 }
 
 #[derive(Message, Clone, Debug)]
@@ -123,6 +135,8 @@ pub struct SkillHit {
     pub level_index: usize,
     pub parent: Option<(Sym, usize)>,
     pub scale: f32,
+    /// The attack was launched by the left-hand weapon callback.
+    pub left_hand: bool,
     /// `TakeAttack` style 2: projectile block, deflect.
     pub projectile: bool,
 }
@@ -478,6 +492,8 @@ impl Caster {
 pub struct ProcCast {
     pub caster: Entity,
     pub cast: Casting,
+    /// The weapon-pool callback that triggered this proc used the left hand.
+    pub left_hand: bool,
 }
 
 #[derive(Component, Clone)]
@@ -1525,6 +1541,7 @@ pub fn ranged_weapon(data: &GameData, weapon: &str) -> Option<RangedWeapon> {
     let long = data.engine().long_range();
     Some(RangedWeapon {
         projectile: p,
+        off_projectile: None,
         reach: long + 0.5,
     })
 }

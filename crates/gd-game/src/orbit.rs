@@ -331,6 +331,7 @@ fn spawn_one(
         l.explosion,
         false,
         &l.mods,
+        false,
     );
     commands.entity(proj).put(Orbiting {
         center,

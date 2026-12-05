@@ -16,7 +16,7 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anvil-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-base",
  "anvil-ecs",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-base"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -105,21 +105,20 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "foldhash",
  "hashbrown",
  "libc",
- "libm",
 ]
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -129,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -137,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -146,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-base",
  "anvil-platform",
@@ -157,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -165,11 +164,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "anvil-window"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anvil-platform",
  "libc",
@@ -412,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "gd-audio"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -433,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "gd-formats"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -448,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -471,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -493,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "gd-render"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -515,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "gd-rules"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -524,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "gd-sim"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -536,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "gd-story"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -549,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "gd-tools"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -561,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -586,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui-kit"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -607,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "gd-world"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -629,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "grimdawn"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -690,7 +689,6 @@ name = "lewton"
 version = "0.10.2"
 dependencies = [
  "anvil-platform",
- "libm",
  "tinyvec",
 ]
 

@@ -979,7 +979,8 @@ pub struct LevelPopulated;
 /// ([`SetPieceStates`]; their creatures and proxies join the level's proxies), proxies roll their
 /// monsters and accessory chests once a session ([`ProxyStates`]), ambushes wait for the player,
 /// the living monsters queue on the root ([`PendingMonsters`]); patrol points, nav blockers and
-/// plain NPCs spawn.
+/// plain NPCs spawn. Ordinary proxies use the current area's day/night cycle when first rolled;
+/// their session composition is retained when the level reloads.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn run_proxies(
@@ -999,11 +1000,37 @@ pub fn run_proxies(
         ResMut<UnifiedPools>,
         crate::unique::UniqueEntities,
     ),
+    (is_day, tod, clock, options): (
+        Option<Res<gd_game_core::day_clock::IsDay>>,
+        Option<Res<gd_game_core::day_clock::TimeOfDay>>,
+        Res<gd_game_core::day_clock::DayClock>,
+        Res<gd_game_core::options::GameOptions>,
+    ),
     mut bosses: ResMut<HeroBosses>,
 ) {
     let player_level = current_player_level(progress.as_deref(), loaded.as_deref());
     let (mode, asc) = (session.mode(), session.ascendant());
     let difficulty = mode.difficulty;
+    if levels.is_empty() {
+        return;
+    }
+    // Rendering publishes the target cell's cycle; headless and initial frames use the default.
+    let is_day = is_day.as_ref().map_or_else(
+        || {
+            let hour = tod.as_ref().map_or_else(
+                || {
+                    if options.flag("dayNightCycle") {
+                        clock.0
+                    } else {
+                        12.0
+                    }
+                },
+                |tod| tod.0,
+            );
+            gd_game_core::day_clock::DayNightCycle::default().is_day(hour)
+        },
+        |day| day.day,
+    );
     for (root, lp) in &levels {
         commands.entity(root).put(LevelPopulated);
         let mut pending: Vec<PendingSpawn> = Vec::new();
@@ -1164,7 +1191,7 @@ pub fn run_proxies(
                         area,
                         mode,
                         gd_sim::ascendant::trove_chance(&assets.data.db, asc, mode),
-                        true,
+                        is_day,
                         &mut pick,
                         &bosses.0,
                         false,

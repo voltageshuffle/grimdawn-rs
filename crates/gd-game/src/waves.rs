@@ -511,6 +511,7 @@ fn travel(
             for &t in &struck {
                 w.hit.push(t);
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: w.caster,
                     target: t,
                     skill: w.skill,

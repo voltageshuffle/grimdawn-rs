@@ -850,6 +850,7 @@ pub(crate) fn trigger_autocasts(
             }
             debug!("autocast {} ({:?})", a.skill, t);
             procs.write(ProcCast {
+                left_hand: false,
                 caster: me,
                 cast: Casting {
                     skill: a.skill,
@@ -1081,6 +1082,7 @@ pub(crate) fn trigger_skill_autocasts(
                 auto.cooldowns.start(a.skill, cd, charges);
                 debug!("{me}: skill autocast {} ({t:?}, {parent})", a.skill);
                 procs.write(ProcCast {
+                    left_hand: false,
                     caster: me,
                     cast: Casting {
                         skill: a.skill,

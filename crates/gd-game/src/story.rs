@@ -289,6 +289,7 @@ pub fn cast_story_skills(
         }
         info!("story: cast {skill}");
         procs.write(gd_game_core::casting::ProcCast {
+            left_hand: false,
             caster: player,
             cast: gd_game_core::casting::Casting {
                 skill: sym,

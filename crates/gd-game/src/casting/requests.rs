@@ -651,6 +651,7 @@ pub(crate) fn try_cast(
             commands.entity(player).try_strip::<CastWrapper>();
         }
         commands.write_message(ProcCast {
+            left_hand: false,
             caster: player,
             cast: Casting {
                 skill: data_name,
@@ -992,6 +993,7 @@ pub fn channels(
     };
     for &m in &targets {
         hits.write(SkillHit {
+            left_hand: false,
             attacker: e,
             target: m,
             skill: ch.skill,

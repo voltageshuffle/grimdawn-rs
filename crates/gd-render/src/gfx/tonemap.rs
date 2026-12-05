@@ -1,8 +1,7 @@
-//! The HDR finish pass: the float scene target ([`HDR_FORMAT`]) tonemapped onto the UNORM
+//! The HDR finish pass: the float scene target ([`HDR_FORMAT`]) copied onto the UNORM
 //! swapchain. The drawers light in gamma space with values above 1 (env[4].x clamps at 65504,
-//! the float16 max); a UNORM target would clamp them to white. This pass applies the engine's
-//! tonemapPS curve (gd_tonemap.slang `tonemap`, hdrLighting) and writes the gamma bytes the
-//! engine's back buffer holds. Bloom / enhancement run after it, in [`post`](super::post).
+//! the float16 max). With `hdrLighting` on, the engine's tonemapPS curve is applied; otherwise
+//! the copy clamps to the UNORM range. Bloom / enhancement run after it, in [`post`](super::post).
 //!
 //! One fullscreen triangle, no vertex buffers; the HDR texture is read through its bindless index (`TonemapPush`).
 
@@ -18,6 +17,7 @@ pub const HDR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 pub(super) struct TonemapPush {
     pub(super) hdr: u32,
     pub(super) smp: u32,
+    pub(super) enabled: u32,
 }
 
 pub struct TonemapPass {
@@ -58,6 +58,7 @@ impl TonemapPass {
         encoder: &mut gpu::CommandEncoder,
         hdr_view: &gpu::TextureView,
         swapchain_view: &gpu::TextureView,
+        enabled: bool,
     ) {
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[hdr_view.texture()],
@@ -74,6 +75,7 @@ impl TonemapPass {
             &TonemapPush {
                 hdr: hdr_view.index(),
                 smp: gpu::SAMPLER_LINEAR_CLAMP,
+                enabled: u32::from(enabled),
             },
         );
         pass.draw(0..3, 0..1);

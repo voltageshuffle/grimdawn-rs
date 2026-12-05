@@ -25,6 +25,7 @@ fn game() -> Option<(TestGame, Entity, Entity)> {
 fn curse(g: &mut TestGame, z: Entity, p: Entity, level_index: usize) {
     let point = g.get::<Transform>(p).translation;
     g.app.world_mut().write_message(ProcCast {
+        left_hand: false,
         caster: z,
         cast: Casting {
             skill: Sym::new(CURSE),

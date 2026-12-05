@@ -59,6 +59,7 @@ pub(super) fn chaos_beams(
         );
         if arrived && let Some((point, _, at)) = target {
             hits.write(SkillHit {
+                left_hand: false,
                 attacker: b.caster,
                 target: b.target,
                 skill: b.skill,

@@ -63,6 +63,8 @@ pub struct Projectile {
     pub(crate) record: String,
     pub(crate) skill: Sym,
     pub(crate) level_index: usize,
+    /// The weapon hand selected at launch, retained through flight and fragmentation.
+    pub(crate) left_hand: bool,
     pub(super) vel: Vec3,
     pub(super) left: f32,
     pub(crate) explosion: f32,

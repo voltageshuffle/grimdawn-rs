@@ -17,9 +17,22 @@ pub(super) fn sync_ranged(
     }
     let ranged = inv.equipped[12]
         .as_ref()
-        .and_then(|i| ranged_weapon(&data, &i.base_name));
+        .and_then(|i| ranged_weapon(&data, &i.base_name))
+        .map(|mut r| {
+            r.off_projectile = inv
+                .is_attached(13)
+                .then(|| inv.equipped[13].as_ref())
+                .flatten()
+                .and_then(|i| ranged_weapon(&data, &i.base_name))
+                .map(|off| off.projectile);
+            r
+        });
     match ranged {
-        Some(r) if cur.is_none_or(|c| c.projectile != r.projectile) => {
+        Some(r)
+            if cur.is_none_or(|c| {
+                c.projectile != r.projectile || c.off_projectile != r.off_projectile
+            }) =>
+        {
             commands.entity(e).put(r);
         }
         None if cur.is_some() => {
@@ -27,6 +40,13 @@ pub(super) fn sync_ranged(
         }
         _ => {}
     }
+}
+
+/// A point-aimed attack can have several hit callbacks in one animation.
+#[derive(Component)]
+pub(super) struct ShotAim {
+    play: u32,
+    point: Vec3,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -40,6 +60,7 @@ pub(super) fn ranged_swings(
             &Combatant,
             &RangedWeapon,
             Option<&AimPoint>,
+            Option<&ShotAim>,
             Has<MonsterAi>,
             Option<&crate::weapon_pool::PoolPick>,
             Option<&gd_game_core::skill_fx::WeaponEnchantments>,
@@ -54,18 +75,29 @@ pub(super) fn ranged_swings(
     holdings: crate::combat_sounds::Holdings,
 ) {
     for ev in events.read() {
-        if !matches!(ev.name, Callback::RightHandHit | Callback::LeftHandHit) {
+        if ev.cast || !matches!(ev.name, Callback::RightHandHit | Callback::LeftHandHit) {
             continue;
         }
-        let Ok((tf, cb, rw, aim, monster, pick, ench, player, ch)) = q.get(ev.entity) else {
+        let Ok((tf, cb, rw, aim, saved_aim, monster, pick, ench, player, ch)) = q.get(ev.entity)
+        else {
             continue;
         };
-        let point = match (aim, cb.target.and_then(|t| targets.get(t).ok())) {
-            (Some(a), _) => a.0,
-            (None, Some(t)) => t.translation,
-            _ => continue,
+        let point = if let Some(a) = aim {
+            if let Some(ch) = ch {
+                commands.entity(ev.entity).put(ShotAim {
+                    play: ch.sent_play,
+                    point: a.0,
+                });
+            }
+            commands.entity(ev.entity).try_strip::<AimPoint>();
+            a.0
+        } else if let Some(a) = saved_aim.filter(|a| ch.is_some_and(|c| c.sent_play == a.play)) {
+            a.point
+        } else if let Some(t) = cb.target.and_then(|t| targets.get(t).ok()) {
+            t.translation
+        } else {
+            continue;
         };
-        commands.entity(ev.entity).try_strip::<AimPoint>();
         // A weapon-pool skill picked as the swing started fires instead.
         if let Some(cast) = pick
             .filter(|p| p.is_for(default_attack()))
@@ -75,12 +107,13 @@ pub(super) fn ranged_swings(
             procs.write(ProcCast {
                 caster: ev.entity,
                 cast,
+                left_hand: ev.name == Callback::LeftHandHit,
             });
             continue;
         }
         let Some(prec) = data.db.get(&gd_game_core::skill_fx::weapon_projectile(
             &data.db,
-            &rw.projectile,
+            rw.projectile_for(ev.name == Callback::LeftHandHit),
             ench,
             player,
             &options,
@@ -191,5 +224,6 @@ pub(super) fn fire_weapon_projectile(
         0.0,
         false,
         mods,
+        hand == "L Hand",
     );
 }

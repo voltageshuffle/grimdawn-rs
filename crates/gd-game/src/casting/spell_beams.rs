@@ -192,6 +192,7 @@ pub fn spell_beams(
             }
             for &t in &struck {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: e,
                     target: t,
                     skill: node.skill,

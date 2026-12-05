@@ -732,6 +732,7 @@ fn drive_main_window(
         &defaults,
         &post_settings,
         &scene_effects,
+        gamma.is_some_and(|(g, _)| g.hdr.x > 0.5),
         fxaa,
         #[cfg(feature = "dev")]
         shot_path.is_some(),

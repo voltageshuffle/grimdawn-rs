@@ -687,6 +687,7 @@ pub(crate) fn use_items(
                 }
                 let point = tf.translation;
                 procs.write(ProcCast {
+                    left_hand: false,
                     caster: e,
                     cast: Casting {
                         skill: cast,

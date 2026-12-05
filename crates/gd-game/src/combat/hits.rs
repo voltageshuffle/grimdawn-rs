@@ -241,6 +241,7 @@ pub(super) fn apply_hits(
             procs.write(gd_game_core::casting::ProcCast {
                 caster: attacker,
                 cast,
+                left_hand: left,
             });
             continue;
         }
@@ -252,7 +253,7 @@ pub(super) fn apply_hits(
             h.target,
             Some((h.skill, h.level_index)),
             h.parent,
-            false,
+            h.left_hand,
             h.scale,
             h.projectile,
             None,

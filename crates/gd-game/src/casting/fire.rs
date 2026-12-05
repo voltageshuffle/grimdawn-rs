@@ -563,12 +563,13 @@ pub(super) fn fire_casts(
                 anim: ev.anim,
             });
     }
-    work.extend(
-        cursor
-            .0
-            .read(&procs)
-            .map(|p| (p.caster, p.cast.clone(), "proc")),
-    );
+    work.extend(cursor.0.read(&procs).map(|p| {
+        (
+            p.caster,
+            p.cast.clone(),
+            if p.left_hand { "proc-left" } else { "proc" },
+        )
+    }));
     ctx.fire(work);
 }
 
@@ -582,7 +583,13 @@ pub(super) fn fire_late_procs(
     let work: Vec<(Entity, Casting, &'static str)> = cursor
         .0
         .read(&procs)
-        .map(|p| (p.caster, p.cast.clone(), "proc"))
+        .map(|p| {
+            (
+                p.caster,
+                p.cast.clone(),
+                if p.left_hand { "proc-left" } else { "proc" },
+            )
+        })
         .collect();
     if !work.is_empty() {
         ctx.fire(work);
@@ -691,22 +698,23 @@ impl<'w, 's> FireCtx<'w, 's> {
                     .filter(|r| gd_game_core::weapon_pool::is_pool_parent(r))
                 && let Ok((l, Some(mut pc), stored)) = links.get_mut(entity)
             {
-                let started = match stored.filter(|p| name != "proc" && p.is_for(cast.skill)) {
-                    Some(p) => {
-                        commands
-                            .entity(entity)
-                            .try_strip::<crate::weapon_pool::PoolPick>();
-                        p.clone()
-                    }
-                    None => crate::weapon_pool::start_pool_action(
-                        l,
-                        &pc,
-                        prec,
-                        cast.skill,
-                        cast.level_index,
-                        &mut pool_rng.0,
-                    ),
-                };
+                let started =
+                    match stored.filter(|p| !name.starts_with("proc") && p.is_for(cast.skill)) {
+                        Some(p) => {
+                            commands
+                                .entity(entity)
+                                .try_strip::<crate::weapon_pool::PoolPick>();
+                            p.clone()
+                        }
+                        None => crate::weapon_pool::start_pool_action(
+                            l,
+                            &pc,
+                            prec,
+                            cast.skill,
+                            cast.level_index,
+                            &mut pool_rng.0,
+                        ),
+                    };
                 let t = cast.target.or(cb.target).and_then(|t| all.get(t).ok());
                 let has_target = t.is_some_and(|t| {
                     ranged.is_some()
@@ -823,7 +831,7 @@ impl<'w, 's> FireCtx<'w, 's> {
             // `StartCooldown`, then the effect); a wind-up cut short pays nothing. Only the player's
             // own cast pays here: procs, pool picks, monsters / pets and warmed charges ([`WarmPaid`])
             // paid elsewhere or not at all.
-            if name != "proc"
+            if !name.starts_with("proc")
                 && cast.parent.is_none()
                 && let Some(c) = caster.as_deref_mut()
             {
@@ -939,6 +947,7 @@ impl<'w, 's> FireCtx<'w, 's> {
             let hit =
                 |hits: &mut MessageWriter<SkillHit>, struck: &mut Vec<Entity>, target: Entity| {
                     hits.write(SkillHit {
+                        left_hand: false,
                         attacker: entity,
                         target,
                         skill: cast.skill,
@@ -975,7 +984,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     let Some(prec) = ranged.and_then(|r| {
                         data.db.get(&gd_game_core::skill_fx::weapon_projectile(
                             &data.db,
-                            &r.projectile,
+                            r.projectile_for(name == "LeftHandHit" || name == "proc-left"),
                             ench,
                             player,
                             options,
@@ -1021,7 +1030,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         &holdings.of(entity),
                         &proj_mods,
                         chars.get(entity).ok(),
-                        if name == "LeftHandHit" {
+                        if name == "LeftHandHit" || name == "proc-left" {
                             "L Hand"
                         } else {
                             "R Hand"
@@ -1115,6 +1124,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                                             && mcb.in_radius(&mt.compute_affine(), at, splash)
                                         {
                                             hits.write(SkillHit {
+                                                left_hand: false,
                                                 attacker: entity,
                                                 target: *m,
                                                 skill: cast.skill,
@@ -1451,7 +1461,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     let speed = prec.f32("projectileVelocity").unwrap_or(20.0).max(1.0)
                         * proj_speed(cb, lf("skillProjectileSpeedModifier"));
                     let dist = prec.f32("projectileDistance").unwrap_or(MAX_RANGE).max(1.0);
-                    let hand = if name == "LeftHandHit" {
+                    let hand = if name == "LeftHandHit" || name == "proc-left" {
                         "L Hand"
                     } else {
                         "R Hand"
@@ -1569,6 +1579,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                             lf("projectileExplosionRadius"),
                             false,
                             &mods,
+                            name == "LeftHandHit" || name == "proc-left",
                         );
                         if let Some(l) = landing.clone() {
                             commands.queue(move |w: &mut World| {
@@ -1720,6 +1731,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                             explosion,
                             true,
                             &ProjMods::default(),
+                            false,
                         );
                     }
                 }

@@ -3217,21 +3217,23 @@ pub fn player_from_items(
     let main = items
         .iter()
         .position(|i| i.is_weapon && !i.class.contains("Shield"));
-    // Two one-handed melee weapons = dual wield (only then can both hands
-    // hold weapons): the second's flat damage is its hand's alone.
-    let one_hand = |c: &str| {
-        crate::equip::WeaponType::from_class(c)
-            .is_some_and(crate::equip::WeaponType::one_handed_melee)
-    };
-    let dual_melee = items.iter().filter(|i| one_hand(&i.class)).count() >= 2;
-    let off = if dual_melee {
-        items
-            .iter()
-            .enumerate()
-            .position(|(n, i)| Some(n) != main && one_hand(&i.class))
-    } else {
-        None
-    };
+    // Only matching one-handed weapon categories form a dual-wield pair.
+    // The melee-only speed cap must not apply to a pair of pistols.
+    let main_type = main.and_then(|n| crate::equip::WeaponType::from_class(&items[n].class));
+    let dual_melee = main_type.is_some_and(crate::equip::WeaponType::one_handed_melee);
+    let off = items.iter().enumerate().position(|(n, i)| {
+        if Some(n) == main {
+            return false;
+        }
+        let ty = crate::equip::WeaponType::from_class(&i.class);
+        if dual_melee {
+            ty.is_some_and(crate::equip::WeaponType::one_handed_melee)
+        } else {
+            main_type == Some(crate::equip::WeaponType::Ranged1h)
+                && ty == Some(crate::equip::WeaponType::Ranged1h)
+        }
+    });
+    let dual_melee = dual_melee && off.is_some();
     let mut owners: Vec<u64> = items.iter().map(|i| item_dot_owner(&i.item)).collect();
     let mut hands = HandFlats::default();
     let mut totals: Vec<(Option<Region>, Stats)> = items

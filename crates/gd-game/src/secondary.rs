@@ -309,6 +309,7 @@ fn tethers(
                     near,
                 ) {
                     hits.write(gd_game_core::casting::SkillHit {
+                        left_hand: false,
                         attacker: e,
                         target,
                         skill: t.skill,
@@ -461,6 +462,7 @@ fn activate(
                 _ => (m.point, None),
             };
             procs.write(ProcCast {
+                left_hand: false,
                 caster: m.caster,
                 cast: Casting {
                     skill,
@@ -506,6 +508,7 @@ fn on_kill(
             };
             if chance(rec, *li) {
                 procs.write(ProcCast {
+                    left_hand: false,
                     caster: killer,
                     cast: Casting {
                         skill: *sec,
@@ -562,6 +565,7 @@ fn on_hit_taken(
                     false => (Kind::Buff, tf.translation, None),
                 };
                 procs.write(ProcCast {
+                    left_hand: false,
                     caster: h.target,
                     cast: Casting {
                         skill,

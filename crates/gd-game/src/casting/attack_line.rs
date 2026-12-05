@@ -208,6 +208,7 @@ pub(super) fn attack_lines(
                 .collect();
             for &t in &targets {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: line.caster,
                     target: t,
                     skill: line.skill,

@@ -5,14 +5,14 @@
 //! Pass order (the engine's): SSAO multiplies the opaque HDR scene, then fog
 //! blends over the scene before glow and distortion; the drawers leave gamma-space lit color in the float HDR
 //! target → distortion (`RenderPostObjects`: the frame copy refracted by the
-//! `postObjectRenderStyle` / `postRenderStyle` passes) → tonemap (`PerformTonemapping`,
-//! tonemapPS into the engine's 8-bit UNORM back buffer) → bloom (`HotBlurFrameBuffer`:
+//! `postObjectRenderStyle` / `postRenderStyle` passes) → optional tonemap (`PerformTonemapping`,
+//! tonemapPS with `hdrLighting`) / UNORM copy → bloom (`HotBlurFrameBuffer`:
 //! extractHot 256², the 8-tap blur into 256 × 128 then 128², composited One / One) →
 //! enhancement (enhance.ssh) + colour-blind remap → depth of field (downsample.ssh
 //! `normal` into a half-size blur, depthoffield.ssh lerp by linear view depth) → FXAA
 //! (fxaa.ssh from a full-size frame copy) → the UI over the gamma values.
 //!
-//! PORT: bloom / enhancement / DoF / FXAA run AFTER the tonemap, as in the engine: they read the tone-mapped frame
+//! PORT: bloom / enhancement / DoF / FXAA run after the HDR finish, as in the engine: they read the finished frame
 //! (values in [0, 1]), copied into an owned temporary of the swapchain's format (the engine's format-2 frame copy),
 //! and work on gamma bytes there. The engine's 512² bloom frame copy is skipped (the extract taps sample the frame
 //! copy at the same points with the same bilinear filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
@@ -114,7 +114,7 @@ impl SceneEffects {
 }
 
 pub struct PostFrame<'a> {
-    /// The tonemapped frame on the swapchain (needs `COPY_SRC`), copied into the chain's temporary first.
+    /// The finished frame on the swapchain (needs `COPY_SRC`), copied into the chain's temporary first.
     pub out_texture: &'a gpu::Texture,
     pub out_view: &'a gpu::TextureView,
     /// The scene depth (`textureLoad`, reverse-Z; nothing drawn = 0). `None` skips the

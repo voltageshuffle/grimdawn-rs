@@ -551,6 +551,7 @@ pub(super) fn pet_dying_skills(
         if let Some((skill, li, kind)) = pet.dying {
             debug!("pet {e} dying skill {skill}");
             procs.write(gd_game_core::casting::ProcCast {
+                left_hand: false,
                 caster: e,
                 cast: Casting {
                     skill,

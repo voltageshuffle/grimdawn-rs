@@ -25,7 +25,8 @@
 //!   padded.
 //! - **Gamma-space end to end** (the engine's convention): every texture uploads UNORM and is
 //!   sampled raw; blending happens on gamma values; the swapchain is UNORM too. The scene renders
-//!   into a float16 HDR target (lit values exceed 1) that the tonemap pass writes as gamma bytes.
+//!   into a float16 HDR target (lit values exceed 1) that the finish pass writes as gamma bytes,
+//!   applying the tone curve only when `hdrLighting` is enabled.
 //!   There is no sRGB decode or encode anywhere.
 //! - **Reverse Z.** Depth bias and winding follow it (a positive bias moves toward the camera).
 //!

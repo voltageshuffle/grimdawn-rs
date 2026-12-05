@@ -145,6 +145,7 @@ pub(super) fn damage_auras(
             }
             for (t, at) in targets {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: e,
                     target: t,
                     skill: a.skill,

@@ -519,6 +519,7 @@ fn update(
                     fan.hit.extend(new.iter().copied());
                     for &t in &new {
                         hits.write(SkillHit {
+                            left_hand: false,
                             attacker: fan.caster,
                             target: t,
                             skill: fan.skill,
@@ -550,6 +551,7 @@ fn update(
                     );
                     for &t in &burst {
                         hits.write(SkillHit {
+                            left_hand: false,
                             attacker: fan.caster,
                             target: t,
                             skill: fan.skill,

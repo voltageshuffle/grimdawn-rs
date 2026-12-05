@@ -89,6 +89,7 @@ pub(super) fn storms(
                 s.explosion,
                 true,
                 &ProjMods::default(),
+                false,
             );
         }
     }
@@ -133,6 +134,7 @@ pub(super) fn expanding_radii(
         }
         for &t in &struck {
             hits.write(SkillHit {
+                left_hand: false,
                 attacker: caster,
                 target: t,
                 skill: x.cast.skill,
@@ -249,6 +251,7 @@ pub(super) fn areas(
                 && cb.in_radius(&tf.compute_affine(), a.cast.point, a.radius)
             {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: a.attacker,
                     target: t,
                     skill: a.cast.skill,

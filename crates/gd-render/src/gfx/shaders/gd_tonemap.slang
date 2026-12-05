@@ -1,11 +1,12 @@
-// The HDR frame -> swapchain finish: the engine's tonemapPS curve (deferred.ssh `PerformTonemapping`,
-// hdrLighting) on the float scene, written as gamma bytes into the UNORM swapchain (the game's back-buffer bytes).
+// The HDR frame -> swapchain finish: apply the engine's tonemapPS curve (deferred.ssh
+// `PerformTonemapping`) only with hdrLighting; otherwise copy into the UNORM range.
 import anvil_bindless;
 import gd_post_common;
 
 struct TonemapPush {
     uint hdr;
     uint smp;
+    uint enabled;
 };
 [[vk::push_constant]] ConstantBuffer<TonemapPush> pc;
 
@@ -35,6 +36,6 @@ float3 tonemap(float3 c)
 float4 fragment(FullscreenOut i) : SV_Target0
 {
     float3 c = g_tex2d[pc.hdr].Sample(g_samplers[pc.smp], i.uv).rgb;
-    float3 g = saturate(tonemap(c));
+    float3 g = saturate(pc.enabled != 0 ? tonemap(c) : c);
     return float4(g, 1.0);
 }

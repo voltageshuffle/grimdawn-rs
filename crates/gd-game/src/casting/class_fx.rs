@@ -380,6 +380,7 @@ pub(super) fn channel_fx(
         for (m, gt, mcb, v) in &foes {
             if m != c.owner && side.hits(&v) && c.strikes(rec, &mcb.body_box(&gt.affine())) {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: c.owner,
                     target: m,
                     skill: c.skill,

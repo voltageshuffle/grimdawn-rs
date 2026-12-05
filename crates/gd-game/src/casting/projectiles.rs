@@ -149,6 +149,7 @@ pub(crate) fn spawn_projectile(
     explosion: f32,
     drop: bool,
     mods: &ProjMods,
+    left_hand: bool,
 ) -> Entity {
     let grenade = prec.class == "ProjectileGrenade";
     let vel = if grenade {
@@ -221,6 +222,7 @@ pub(crate) fn spawn_projectile(
             skill: cast.skill,
             level_index: cast.level_index,
             parent: cast.parent,
+            left_hand,
             vel,
             left: dist,
             explosion,
@@ -911,6 +913,7 @@ pub(super) fn fly_projectiles(
                     level_index: p.level_index,
                     parent: p.parent,
                     scale,
+                    left_hand: p.left_hand,
                     projectile: true,
                 });
             }
@@ -1064,6 +1067,7 @@ fn split(
                 0.0,
                 false,
                 &ProjMods::default(),
+                p.left_hand,
             );
         }
     }

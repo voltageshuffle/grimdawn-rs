@@ -2154,6 +2154,7 @@ pub fn dying_skills(
         if let Some((skill, li, kind)) = ms.dying {
             debug!("monster {e} dying skill {skill}");
             procs.write(gd_game_core::casting::ProcCast {
+                left_hand: false,
                 caster: e,
                 cast: Casting {
                     skill,

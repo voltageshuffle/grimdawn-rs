@@ -167,6 +167,7 @@ pub(super) fn charges(
             }
             for t in &struck {
                 hits.write(SkillHit {
+                    left_hand: false,
                     attacker: e,
                     target: *t,
                     skill: c.skill,

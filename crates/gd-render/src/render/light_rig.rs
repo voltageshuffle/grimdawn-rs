@@ -53,9 +53,9 @@
 //!   rig and highlight 0); the window's `UISceneView` record lights them. NPCs and monsters share
 //!   `Character::AddToScene` (their own `lightRig`, e.g. `npclightrig.dbr`).
 //!
-//! PORT: the rig's lights are not drawn in the world view; a rig only decides the character's ambient highlight
-//! (0 with a rig, else `lqLightingHighlight`). The mesh's `MeshTag` carries the ambient highlight (bits 16-30, × 1000)
-//! and the actor-highlight flag (bit 31); every Grim Dawn mesh under the character (or a weapon of it) carries it.
+//! PORT: character-only rig lights are not drawn in the world view, so every character keeps its
+//! `lqLightingHighlight` at all lighting qualities as a fallback. The mesh's `MeshTag` carries the
+//! ambient highlight (bits 16-30, × 1000) and actor-highlight flag (bit 31).
 use crate::character::{Body, WeaponOf};
 use crate::hover::{HoverGlow, LabelGlow};
 use crate::prelude::*;
@@ -69,19 +69,12 @@ impl Plugin for LightRigPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            (load_rigs, update_tags, tag_meshes, highlight_objects)
+            (load_characters, update_tags, tag_meshes, highlight_objects)
                 .chain()
                 .after(TransformSystems::Propagate)
                 .after(crate::character::CharacterRenderStage::Pose),
         );
     }
-}
-
-/// Whether a `lightRig` record has a light (`LightRig::LightRig(string)`: a light per `radiusN` > 0.0001, up to 3).
-fn rig_has_lights(r: &gd_formats::arz::Record) -> bool {
-    ["radius1", "radius2", "radius3"]
-        .into_iter()
-        .any(|k| r.f32(k).unwrap_or(0.0) > 0.0001)
 }
 
 /// `lightingQuality` as `Options::GetQuality(6)` (0 low .. 3 very high).
@@ -94,7 +87,6 @@ pub fn lighting_quality(options: &gd_game_core::options::GameOptions) -> u32 {
 
 #[derive(Component)]
 pub struct CharacterLighting {
-    rig: bool,
     lq_highlight: f32,
     tag: u32,
 }
@@ -109,7 +101,7 @@ fn in_world_scene(doll: Option<&DollBody>) -> bool {
     doll.is_none_or(|d| crate::character::doll_own_layer(d.0).is_none())
 }
 
-fn load_rigs(
+fn load_characters(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
     chars: Query<(Entity, &Character, Option<&DollBody>), Without<CharacterLighting>>,
@@ -119,40 +111,26 @@ fn load_rigs(
             continue;
         }
         let rec = data.db.get(&c.record);
-        let rig = rec
-            .as_ref()
-            .and_then(|r| r.str("lightRig"))
-            .filter(|p| !p.is_empty())
-            .and_then(|p| data.db.get(p))
-            .is_some_and(rig_has_lights);
         let lq_highlight = rec
             .as_ref()
             .and_then(|r| r.f32("lqLightingHighlight"))
             .unwrap_or(0.0);
         commands.entity(e).try_put(CharacterLighting {
-            rig,
             lq_highlight,
             tag: u32::MAX,
         });
     }
 }
 
-/// Sets each character's [`mesh_tag`] (`Character::AddToScene`): no base highlight with a rig at `lightingQuality`
-/// >= 1, else `lqLightingHighlight`; the hover flag on the hovered actor.
+/// Sets the fallback ambient highlight and the hover flag on each world character.
 fn update_tags(
-    options: Res<gd_game_core::options::GameOptions>,
     mut chars: Query<(Entity, &mut CharacterLighting)>,
     glow: Query<Entity, With<HoverGlow>>,
 ) {
-    let q = lighting_quality(&options);
     let hovered = glow.iter().next();
     for (owner, mut cl) in &mut chars {
         let hl = hovered == Some(owner);
-        let tag = if q >= 1 && cl.rig {
-            mesh_tag(0.0, hl)
-        } else {
-            mesh_tag(cl.lq_highlight, hl)
-        };
+        let tag = mesh_tag(cl.lq_highlight, hl);
         if cl.tag != tag {
             cl.tag = tag;
         }
