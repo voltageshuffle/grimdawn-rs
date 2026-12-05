@@ -8,7 +8,7 @@ use crate::prelude::*;
 /// to `ControllerPlayer::HandleActionFromMouse` (the press attacks in
 /// place, also on empty ground) and, with the force-move byte, skips the pick of the object under the cursor (the
 /// press acts on the ground point). Derefs to the keyboard, so a system's `keys` can be this.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct ClickKeys<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     bindings: Res<'w, gd_ui_kit::keys::KeyBindings>,

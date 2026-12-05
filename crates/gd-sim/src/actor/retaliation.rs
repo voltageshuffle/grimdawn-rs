@@ -275,7 +275,7 @@ fn collect_retaliation(
             // PORT: the summed retaliation totals are one source (the
             // engine keys retaliation per owning item too).
             source: dot_source_key(
-                gd_formats::collections::hash_one("retaliation"),
+                anvil_platform::collections::hash_one("retaliation"),
                 s.min.unwrap_or(stat!("retaliation")),
             ),
         }));

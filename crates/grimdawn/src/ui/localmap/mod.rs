@@ -121,17 +121,17 @@ use super::Ui;
 use super::text::FontCache;
 use crate::prelude::*;
 use alloc::sync::{Arc, Weak};
+use anvil_app::input::{MouseScrollUnit, MouseWheel};
+use anvil_scene::image::TextureFormat;
 use gather::*;
 pub use gather::{MapIcon, MapSources};
 use gd_formats::map::minimap::MinimapImage;
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game::riftgates::{RiftgateMap, RiftgateRequest, WaypointKind};
 use gd_game_core::data::GameData;
-use gd_scene::image::TextureFormat;
 use gd_sim::minimap_raster::{FogMask, RegionDraw, RegionFog, View, draw_regions};
 use gd_ui::state::inventory::UiCapture;
 use gd_ui::state::map::MapWindow;
-use gd_ui_kit::input::{MouseScrollUnit, MouseWheel};
 pub(super) use input::center_map_key;
 use input::*;
 use local::*;
@@ -247,7 +247,7 @@ pub struct MapTiles {
     map: usize,
     /// Per map region: `None` never decoded, `Some(None)` no image (or unreadable), else the decoded image.
     regions: Vec<Option<Option<Weak<MinimapImage>>>>,
-    loading: gd_formats::collections::HashMap<usize, bevy_tasks::Task<Option<MinimapImage>>>,
+    loading: anvil_platform::collections::HashMap<usize, anvil_tasks::Task<Option<MinimapImage>>>,
     kept: gd_game_core::weak_cache::Recent<Arc<MinimapImage>>,
     /// The regions whose image landed, the last [`LANDED_LOG`] in order: the `landed - log.len()`th landing onward.
     landed_log: alloc::collections::VecDeque<usize>,
@@ -278,8 +278,8 @@ const LANDED_LOG: usize = 64;
 
 impl MapTiles {
     fn poll(&mut self) {
-        use bevy_tasks::block_on;
-        use bevy_tasks::futures_lite::future;
+        use anvil_tasks::block_on;
+        use anvil_tasks::futures_lite::future;
         if self.loading.is_empty() {
             return;
         }
@@ -342,7 +342,7 @@ impl MapTiles {
         }
         self.loading.entry(i).or_insert_with(|| {
             let map = map.clone();
-            bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+            anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                 map.minimap_image(i)
                     .inspect_err(|e| warn!("minimap {}: {e:#}", map.regions[i].name))
                     .ok()

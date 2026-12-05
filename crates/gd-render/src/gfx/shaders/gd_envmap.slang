@@ -1,7 +1,7 @@
 // Portal environment map: reflected eye ray samples the cube, tinted by the base texture.
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 struct EnvmapMaterial {
     uint base;

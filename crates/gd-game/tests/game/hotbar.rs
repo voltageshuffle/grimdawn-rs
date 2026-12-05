@@ -103,7 +103,7 @@ fn pick_list_bind_use_and_save() {
     g.app.world_mut().write_message(CastRequest {
         slot: 4,
         target: None,
-        point: gd_scene::math::Vec3::ZERO,
+        point: anvil_scene::math::Vec3::ZERO,
         force: false,
         scripted: true,
     });

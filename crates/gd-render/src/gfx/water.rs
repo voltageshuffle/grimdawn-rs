@@ -10,21 +10,21 @@
 
 use alloc::vec::Vec;
 
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::Mat4;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::Mat4;
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
 use super::reflection::ReflectionTarget;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
 use crate::water::WaterMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 pub struct WaterDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<WaterMaterial>,
     pub world_from_local: Mat4,
     pub no_frustum_culling: bool,
@@ -32,8 +32,8 @@ pub struct WaterDraw {
 
 pub(super) fn visible(
     draw: &WaterDraw,
-    bounds: Option<gd_scene::primitives::Aabb>,
-    frustum: &gd_scene::primitives::Frustum,
+    bounds: Option<anvil_scene::primitives::Aabb>,
+    frustum: &anvil_scene::primitives::Frustum,
 ) -> bool {
     draw.no_frustum_culling || super::world::bounds_visible(bounds, draw.world_from_local, frustum)
 }
@@ -74,7 +74,7 @@ impl WaterPipelines {
         };
         let pipeline = pipeline::create(
             gfx,
-            "gd_gfx_water",
+            "anvil_gfx_water",
             shader,
             "vertex",
             Some("fragment"),
@@ -139,7 +139,7 @@ struct CachedMaterial {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     material: u64,
 }
 
@@ -205,7 +205,7 @@ impl WaterFrame {
                 }
                 None => {
                     let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                        label: Some("gd_gfx_water_material"),
+                        label: Some("anvil_gfx_water_material"),
                         contents: bytemuck::bytes_of(&record),
                         usage: gpu::BufferUsages::COPY_DST,
                     });

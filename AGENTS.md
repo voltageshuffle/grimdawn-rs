@@ -1,7 +1,9 @@
-# Grim Dawn → Rust / Bevy port
+# Grim Dawn → Rust port
 
 A playable re-implementation of Grim Dawn (base game + all expansions + the Crucible) that runs on the
 original install's data. Not wanted: gamepad, multiplayer, voice chat, Steam achievements, cloud saves.
+
+engine: **Anvil**, the git submodule `engine/` (https://github.com/voltageshuffle/anvil); its README / AGENTS.md are the reference. Engine changes are made in `engine/` with the engine's own commits and checks (`docs/running.md`, "Updating Anvil"): commit and push the engine first, then commit the game with the new `engine` pointer. If a game task needs an engine feature or fix, make it in Anvil; never work around the engine inside a game crate.
 
 ## Priorities
 1. **Plays like Grim Dawn.** Gameplay rules (stats, damage, skills, loot, quests, saves) follow the real game:
@@ -44,8 +46,8 @@ equally fast, take the simpler. Never take the slower one because it is safer, m
   branchless selects) and use `glam` / explicit SIMD where a profile or the loop shape says it pays. Mind cache
   lines: `#[repr(C)]` / explicit packing and field order for hot structs, alignment for GPU-visible data, no
   needless padding. Prefer `#[inline]` on tiny hot functions and `#[cold]` on slow paths. Use the workspace's
-  fast hashers and `gd_formats::collections`, never the default SipHash. Do not parallelise where ordering is
-  pinned; elsewhere split work over disjoint data with Bevy's parallel executor or `gd_platform::thread::scope`.
+  fast hashers and `anvil_platform::collections`, never the default SipHash. Do not parallelise where ordering is
+  pinned; elsewhere split work over disjoint data with the ECS's parallel executor or `anvil_platform::thread::scope`.
 - **Measure, but do not pessimise by default.** Take the obvious win without a profile. Anything non-obvious
   (SIMD, a custom structure, an `unsafe` trick) is justified by a throwaway micro-benchmark or frame-time number
   on a scaled-down input, quoted in the commit message. Cold code (startup, menus, one-shot setup) stays plain and
@@ -55,7 +57,7 @@ equally fast, take the simpler. Never take the slower one because it is safer, m
   newtypes whose only job is safety if they cost cycles or code size on a hot path.
 
 ## Rules
-- **Layering:** `gd-formats` → `gd-rules` → {`gd-sim` ∥ `gd-story`} → `gd-game-core` → {`gd-game` ∥ `gd-render` → `gd-ui-kit`} → {`gd-ui` ∥ `gd-world` ∥ `gd-audio`} → `grimdawn`. `gd-scene` is a leaf below `gd-game-core`: it names no workspace crate, and gd-game-core and every crate above it (gd-game, gd-render, gd-ui-kit, gd-ui, gd-world, gd-audio, grimdawn) may use it. `gd-platform`, `gd-window` and `gd-vk` are leaves outside the chain: `gd-platform` (OS primitives: time, threads, locks, dylib, fs, env, allocator, ...) and `gd-vk` (generated Vulkan bindings) name no workspace crate, `gd-window` names only `gd-platform`; any crate may use them. A lower crate never uses a higher one. Gameplay goes in gd-game, pure maths and rules in gd-sim / gd-rules.
+- **Layering:** the engine, **Anvil** (crate prefix `anvil-`), lives in its own repo, checked out as the git submodule `engine/` (an excluded workspace directory; its crates are path dependencies declared once in `[workspace.dependencies]` of the root `Cargo.toml`); every game crate may use it, it names no game crate. The game chain: `gd-formats` → `gd-rules` → {`gd-sim` ‖ `gd-story`} → `gd-game-core` → {`gd-game` ‖ `gd-render` → `gd-ui-kit`} → {`gd-ui` ‖ `gd-world` ‖ `gd-audio`} → `grimdawn`; `gd-tools` is a std CLI crate. A crate uses only crates before it in the chain.
 - **One source per value.** Raw state lives once. Each derived value comes from one function or system.
   Never cache a copy: a table or component that exactly one function or system produces is the source, a second
   writer of the same value is the bug.
@@ -70,9 +72,8 @@ equally fast, take the simpler. Never take the slower one because it is safer, m
   every log macro out, so nothing the player needs may go only to the log. `{:?}` / `{:#?}` only in log, panic and
   assert text, never in game logic, UI text, keys, sort keys, entity names or error messages: use Display or an
   explicit `name()`, so the code works under `-Zfmt-debug=none` too.
-- **No std.** Every crate except `gd-tools` and build scripts is `#![no_std]` (the `grimdawn` binary is `no_main` with its own entry point, panic handler and allocator), and no feature may link std: OS access (files, paths, env, time, threads, allocator, stderr) goes through `gd-platform`, scalar float maths through `gd_platform::math::Float`. `#[cfg(test)] extern crate std;` is fine for unit tests.
+- **No std.** Every crate except `gd-tools` and build scripts is `#![no_std]` (the `grimdawn` binary is `no_main` with its own entry point, panic handler and allocator), and no feature may link std: OS access (files, paths, env, time, threads, allocator, stderr) goes through `anvil-platform`, scalar float maths through `anvil_platform::math::Float`. `#[cfg(test)] extern crate std;` is fine for unit tests.
 - **Baseline CPU and panics.** The baseline is x86-64-v3 (`.cargo/config.toml` and the release workflow), so code may assume AVX2, FMA and BMI1/2. Release builds use `panic = immediate-abort`: every panic aborts at once with no message, so nothing the player needs may rely on a panic message.
-- **Bevy:** only its no_std-capable crates (app, ecs, platform, tasks, ...), built without their `std` feature. Never `bevy_math`, `bevy_color`, `bevy_shape`, `bevy_asset`, `bevy_reflect`, `bevy_transform`, `bevy_time`, `bevy_input`, `bevy_window`, `bevy_camera`, `bevy_image`, `bevy_light`, `bevy_mesh`, `bevy_log`, `bevy_winit` or the umbrella `bevy`; nothing derives Reflect. `bevy_platform`, `bevy_tasks` and `bevy_ecs` are vendored under `vendor/` (`[patch.crates-io]`, every change marked `// GD-PATCH:`).
 - **Build and run** with `cargo dev-build` / `cargo dev` (they enable the `dev` feature), never plain
   `cargo build -p grimdawn`.
 - **`cargo clippy --workspace --all-targets` stays clean.**
@@ -86,22 +87,19 @@ equally fast, take the simpler. Never take the slower one because it is safer, m
 ## Layout
 | Crate | Holds |
 |---|---|
-| `gd-platform` | OS primitives without std (Linux, Windows): monotonic / wall time, threads (`thread::scope`), futex `Mutex` / `Parker`, `PerThread` slots, `LocalKey`, `dylib`, `fs`, `path`, `env`, `process`, `io` (stderr), `heap` (the global allocator), `math` (`Float`), the Ctrl-C flag |
-| `gd-window` | The window layer: one window on Wayland / X11 / Win32, key / mouse events, monitors, cursors; system libraries opened at runtime |
-| `gd-vk` | Generated Vulkan 1.3 bindings (subset in `subset.txt`, generated by `gd-tools`' `gd-vkgen` from vk.xml) |
+| Anvil (`engine/`, separate repo) | `anvil-platform`, `anvil-window`, `anvil-vk`, `anvil-scene`, `anvil-sound`, `anvil-app`, `anvil-gfx`, `anvil-shader-build`, `anvil-ecs` (+ derive crates), `anvil-tasks`, `anvil-base`, `anvil-utils`, `anvil-appcore`: see the repo's README / AGENTS.md |
 | `gd-formats` | File formats (ARC, ARZ, maps, meshes, textures, saves, ...); `vfs` merges base + expansions + mods; the inventory grid types |
-| `gd-rules` | Bevy-free primitives shared by gd-sim and gd-story: `expr` (equations), `mode`, `faction`, `Rng` |
-| `gd-sim` | Engine rules without Bevy: stats, combat, actor profiles, skills, items, nav, equip, proxy / setpiece |
+| `gd-rules` | ECS-free primitives shared by gd-sim and gd-story: `expr` (equations), `mode`, `faction`, `Rng` |
+| `gd-sim` | Engine rules without the ECS: stats, combat, actor profiles, skills, items, nav, equip, proxy / setpiece |
 | `gd-story` | Story / Lua host (quests, dialogs) and Shattered Realm (`endless`) generation; its own Lua 5.1 binding (`vm`) over `lua-src` |
 | `gd-game-core` | Gameplay data: components, resources, messages, pure resolvers, SystemSets (no systems) |
 | `gd-game` | Headless gameplay ECS systems (`GameLogicPlugin`); `testing::TestGame` harness |
-| `gd-scene` | Scene data over the no_std-capable Bevy crates and glam: `Transform` / `GlobalTransform` with their propagation, the fixed-layout `Mesh`, `Image`, `Camera` / `Projection`, lights, skinning, visibility and culling volumes, the `Window` / monitor state, `math` (glam plus `Dir3`, `Ray3d`, `Rect`, `ViewFrustum`), `color` (`Color`) and `ScenePlugin` |
-| `gd-render` | The look over gd-game-core: our own Vulkan 1.3 renderer (`gfx`, with the `gpu` layer over gd-vk; Slang shaders compiled to SPIR-V by `build.rs`), models, characters, FX, decals, water, camera |
-| `gd-ui-kit` | Shared UI kit over gd-game-core + gd-render: the record-driven widget builder, fonts, chrome, confirm boxes, key bindings, the input state (`input`), additive / masked UI materials |
+| `gd-render` | The look over gd-game-core and anvil-gfx: the GD drawers and frame graph (`gfx`: world, terrain, water, lava, decals, fx, post, ...; its Slang shaders compiled by `build.rs`), models, characters, FX, decals, water, camera |
+| `gd-ui-kit` | Shared UI kit over gd-game-core + gd-render: the record-driven widget builder, fonts, chrome, confirm boxes, key bindings, additive / masked UI materials |
 | `gd-ui` | The in-game UI windows and HUD over gd-ui-kit + gd-game + gd-render: the movable window clusters, the rebuild hub, the Esc dispatcher, the paper-doll builders, and the presentation state (`state`) the binary's input systems share |
 | `gd-world` | World streaming over gd-game + gd-render: levels parsed in the background and spawned a slice per frame, lingering unloaded levels, decoration animation |
-| `gd-audio` | Sound over gd-game: area music / ambience, sound paks, emitters, voices, the port's own mixer and output devices |
-| `grimdawn` | The binary: the window shell (`shell`: app runner over gd-window, dev logger), input, the menu scene, the audio / world / menu-scene-coupled windows (options, localmap, survival, credits, mainmenu, ...), dressing gameplay entities with models / effects |
+| `gd-audio` | Sound over gd-game and anvil-sound: area music / ambience, sound paks, emitters, voices, the sound cache |
+| `grimdawn` | The binary: the OS cursor follower, the menu scene, the audio / world / menu-scene-coupled windows (options, localmap, survival, credits, mainmenu, ...), dressing gameplay entities with models / effects |
 | `gd-tools` | CLIs: `gd-tools` (arc / arz), `gd-map`, `gd-mesh`, `gd-nav`, `gd-pfx`, `gd-rec` (merged records), `gd-save`, `gd-story`, `gd-tex` |
 
 Module doc comments are the reference for formats and rules: read them before re-deriving anything.
@@ -114,10 +112,10 @@ Module doc comments are the reference for formats and rules: read them before re
 | Running the game, tests, hooks, smoke runs | `docs/running.md` |
 | Decompiling the real game | `docs/reverse-engineering.md` |
 | Porting to a new game version | `docs/updating.md` |
-| Local, untracked notes (read if present) | `AGENTS.local.md` |
+| Changing the engine (Anvil) or moving its submodule pointer | `docs/running.md` "Updating Anvil", then `engine/AGENTS.md` |
 
-Keep docs short and current: no changelogs or Done lists (commit messages carry the history). Engine detail
-goes in the module doc comment, not in `docs/`.
+Keep docs short and current: no changelogs or Done lists (commit messages carry the history). Detail goes in the module doc
+comment, not in `docs/`.
 
 ## Working efficiently
 - Filter command output (`docs/running.md`, "Cheap output"). While working, test only the crate you touched.

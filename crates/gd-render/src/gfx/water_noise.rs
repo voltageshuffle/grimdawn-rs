@@ -8,10 +8,10 @@
 //! The 80-byte octave state goes into the frame arena per target per frame and is reached through
 //! `NoisePush::state`; the bank is read through its bindless index.
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::pipeline;
-use super::texture::GpuTexture;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTexture;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -41,7 +41,7 @@ impl WaterNoisePass {
         })];
         let pipeline = pipeline::create(
             gfx,
-            "gd_gfx_water_noise",
+            "anvil_gfx_water_noise",
             shader,
             "vertex",
             Some("fragment"),

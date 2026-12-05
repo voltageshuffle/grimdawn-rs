@@ -4,7 +4,7 @@ lints.workspace = true
 name = "gd-sim"
 version.workspace = true
 edition = "2024"
-description = "Grim Dawn game rules, independent of rendering and Bevy: stats, combat, skills, items, nav"
+description = "Grim Dawn game rules, independent of rendering and the engine: stats, combat, skills, items, nav"
 license = "MIT"
 
 [features]
@@ -15,7 +15,7 @@ testdata = ["gd-formats/testdata"]
 anyhow.workspace = true
 gd-formats = { path = "../gd-formats" }
 gd-rules = { path = "../gd-rules" }
-gd-platform = { path = "../gd-platform" }
+anvil-platform = { workspace = true }
 spin = { workspace = true, features = ["once", "lazylock"] }
 
 [dev-dependencies]

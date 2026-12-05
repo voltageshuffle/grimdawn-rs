@@ -1,6 +1,6 @@
 //! Loot chests: opening one in reach drops loot once, plays its open sound and FX and is remembered for the
 //! session; locked ones do not open.
-use bevy_ecs::message::Messages;
+use anvil_ecs::message::Messages;
 use gd_game::chests::{Chest, spawn_chest};
 use gd_game::loot::GroundItem;
 use gd_game::prelude::*;

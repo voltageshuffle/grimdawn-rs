@@ -10,4 +10,4 @@ license = "MIT"
 [dependencies]
 anyhow.workspace = true
 gd-formats = { path = "../gd-formats" }
-gd-platform = { path = "../gd-platform" }
+anvil-platform = { workspace = true }

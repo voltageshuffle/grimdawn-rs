@@ -6,9 +6,9 @@
 //!
 //! One fullscreen triangle, no vertex buffers; the HDR texture is read through its bindless index (`TonemapPush`).
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::pipeline;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::pipeline;
 
 /// The HDR scene format: float16 keeps the lit values above 1 (the engine's `MAIN_FORMAT`).
 pub const HDR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
@@ -37,7 +37,7 @@ impl TonemapPass {
         })];
         let pipeline = pipeline::create(
             gfx,
-            "gd_gfx_tonemap",
+            "anvil_gfx_tonemap",
             shader,
             "vertex",
             Some("fragment"),
@@ -82,7 +82,7 @@ impl TonemapPass {
 
 pub fn hdr_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
     let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("gd_gfx_hdr"),
+        label: Some("anvil_gfx_hdr"),
         size: gpu::Extent3d {
             width: width.max(1),
             height: height.max(1),

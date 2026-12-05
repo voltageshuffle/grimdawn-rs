@@ -105,7 +105,7 @@ fn resolve_start(
 /// on quit).
 fn save_input(
     keys: Res<ButtonInput<KeyCode>>,
-    mut closing: MessageReader<gd_scene::window::WindowCloseRequested>,
+    mut closing: MessageReader<anvil_scene::window::WindowCloseRequested>,
     mut out: MessageWriter<gd_game::save::SaveRequest>,
 ) {
     if keys.just_pressed(KeyCode::F5) || closing.read().count() > 0 {

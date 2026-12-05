@@ -1,4 +1,4 @@
-//! Items and loot (Bevy-free).
+//! Items and loot (ECS-free).
 //!
 //! - [`resolve`]: record names + seed → exact attribute values, requirements,
 //!   classification, name tags (`ItemEquipment::InitializeItem`).

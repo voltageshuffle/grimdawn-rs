@@ -7,7 +7,7 @@
 //! PORT: source-alpha / one is the blend assumed for the engine's "additive" style (the
 //! particle additive state in `fx/render.rs` is the same).
 use crate::prelude::*;
-use gd_render::ui::pass::{QuadKind, UiMaterialQuad};
+use anvil_gfx::ui::pass::{QuadKind, UiMaterialQuad};
 
 pub struct AdditivePlugin;
 

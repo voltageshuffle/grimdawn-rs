@@ -4,8 +4,8 @@
 //! or unsupported attributes and non-finite transforms fail open rather than culling a shadow.
 
 use alloc::vec::Vec;
-use gd_scene::math::{Mat4, Vec3, Vec3A};
-use gd_scene::mesh::Mesh;
+use anvil_scene::math::{Mat4, Vec3, Vec3A};
+use anvil_scene::mesh::Mesh;
 
 pub(super) struct SkinBounds {
     center: Vec3A,

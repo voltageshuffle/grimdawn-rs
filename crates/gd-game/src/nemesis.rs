@@ -15,7 +15,7 @@
 //! Kills by the player's pets count. The counters are not saved: they start over each session.
 use crate::combat::{MonsterAi, MonsterKilled};
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_game_core::combat::Combatant;
 use gd_game_core::monsters::Monster;
 use gd_game_core::player::Player;

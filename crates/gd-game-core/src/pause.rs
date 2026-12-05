@@ -14,7 +14,7 @@
 //! - losing focus with `inactiveUpdateRate` <= 0 (`Game::OnDeactivate`) pauses game time and every
 //!   sound; `Game::OnActivate` unpauses unless another pause holds.
 //!
-//! `gd_game::pause::apply_pause` (in `Last`) pauses the game clock ([`crate::time::Time`]), so the next frame's
+//! `gd_game::pause::apply_pause` (in `Last`) pauses the game clock ([`anvil_app::time::Time`]), so the next frame's
 //! delta is zero and the message queues hold; the input layer swallows world input while paused.
 //!
 //! The pause key's hold ([`GamePause::key`]) is gameplay state: the UI sends [`PauseKey`] requests;

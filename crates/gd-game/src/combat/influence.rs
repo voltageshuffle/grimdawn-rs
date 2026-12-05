@@ -116,7 +116,7 @@ pub(super) fn join_converted(
     >,
 ) {
     // `Converted` is inserted deferred: a second convert this frame must not save the first converter as leader.
-    let mut joined = gd_formats::collections::HashSet::default();
+    let mut joined = anvil_platform::collections::HashSet::default();
     for ev in events.read() {
         let secs = ev.influence.convert;
         if secs < 1.0 || ev.attacker == ev.target {

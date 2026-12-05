@@ -23,26 +23,26 @@
 
 use alloc::vec::Vec;
 
-use super::material::MeshMaterial3d;
-use bevy_ecs::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_ecs::prelude::*;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::{Mat4, Vec4};
+use anvil_scene::transform::GlobalTransform;
 use gd_formats::pfx::Blend;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::{Mat4, Vec4};
-use gd_scene::transform::GlobalTransform;
 
-use super::buffer::ShaderBufferFrame;
-use super::device::GfxDevice;
-use super::gpu;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
 use crate::fx::render::ParticleMaterial;
 use crate::render::distort::{DistortMaterial, PostObjectStyle};
+use anvil_gfx::buffer::ShaderBufferFrame;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 pub struct DistortDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub world_from_local: Mat4,
     pub kind: DistortKind,
     /// The `postObjectRenderStyle` group (drawn first, over its own frame copy).
@@ -73,26 +73,26 @@ pub struct DistortFrame {
 pub fn collect(
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<DistortMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
-        Option<&gd_scene::skin::SkinnedMesh>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
+        Option<&anvil_scene::skin::SkinnedMesh>,
         Has<PostObjectStyle>,
     )>,
     fx_meshes: &Query<(
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<ParticleMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
     )>,
     fx_materials: &Assets<ParticleMaterial>,
     palettes: &Query<&crate::model::SkinPalette>,
     joints: &Query<&GlobalTransform>,
-    bindposes: &Assets<gd_scene::skin::SkinnedMeshInverseBindposes>,
+    bindposes: &Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>,
     out: &mut DistortFrame,
 ) {
     out.draws.clear();
@@ -241,7 +241,7 @@ pub(super) struct DistortParticleDraw {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     pipeline: u32,
     particles: bool,
     record: u32,
@@ -277,7 +277,7 @@ impl DistortPass {
         bones: &[Mat4],
         mesh_materials: &Assets<DistortMaterial>,
         fx_materials: &Assets<ParticleMaterial>,
-        buffers: &Assets<super::buffer::ShaderBuffer>,
+        buffers: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         arena: &mut gpu::FrameArena,
         shader_buffers: &mut ShaderBufferFrame,
         default_bones: &gpu::Buffer,
@@ -296,7 +296,7 @@ impl DistortPass {
         {
             let make = |usage: gpu::TextureUsages| {
                 let texture = gfx.device.create_texture(&gpu::TextureDescriptor {
-                    label: Some("gd_gfx_distort_frame"),
+                    label: Some("anvil_gfx_distort_frame"),
                     size: gpu::Extent3d {
                         width,
                         height,
@@ -396,7 +396,7 @@ impl DistortPass {
                         slot => {
                             let buffer =
                                 gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                                    label: Some("gd_gfx_distort_material"),
+                                    label: Some("anvil_gfx_distort_material"),
                                     contents: bytemuck::bytes_of(&record),
                                     usage: gpu::BufferUsages::COPY_DST,
                                 });
@@ -621,7 +621,7 @@ impl DistortPass {
         };
         Ok(pipeline::create(
             gfx,
-            "gd_gfx_distort_mesh",
+            "anvil_gfx_distort_mesh",
             shader,
             "vertex",
             Some("fragment"),
@@ -664,7 +664,7 @@ impl DistortPass {
         };
         Ok(pipeline::create(
             gfx,
-            "gd_gfx_distort_particles",
+            "anvil_gfx_distort_particles",
             shader,
             "vertex",
             Some("fragment"),

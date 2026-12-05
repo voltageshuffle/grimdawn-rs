@@ -11,7 +11,7 @@
 use crate::data::GameData;
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::msh::Mesh as Msh;
 use gd_sim::equip::WeaponType;
 
@@ -180,8 +180,8 @@ fn look_mesh(
 #[derive(Resource, Default)]
 pub struct BodyCache {
     pub cache: crate::weak_cache::WeakCache<Msh>,
-    pub loading: Vec<bevy_tasks::Task<(String, Option<Msh>)>>,
-    pub in_flight: gd_formats::collections::HashSet<String>,
+    pub loading: Vec<anvil_tasks::Task<(String, Option<Msh>)>>,
+    pub in_flight: anvil_platform::collections::HashSet<String>,
     /// Toe bone indices by mesh address; the kept `Weak` pins the allocation, so the address stays unique.
     pub toes: HashMap<usize, (alloc::sync::Weak<Msh>, [Option<usize>; 2])>,
 }
@@ -239,7 +239,7 @@ impl BodyCache {
         if self.in_flight.insert(key.to_string()) {
             let (key, data) = (key.into_owned(), data.clone());
             self.loading
-                .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                     let msh = data
                         .vfs
                         .read(&key)

@@ -6,9 +6,9 @@
 //! quantises to the ~15.6ms system timer tick, which alone would undershoot e.g. a 60 FPS cap to
 //! ~50 FPS.
 use crate::prelude::*;
+use anvil_platform::time::{Instant, sleep};
 use core::time::Duration;
 use gd_game_core::options::GameOptions;
-use gd_platform::time::{Instant, sleep};
 
 pub struct FpsLimitPlugin;
 

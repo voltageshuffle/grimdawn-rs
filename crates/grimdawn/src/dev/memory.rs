@@ -1,6 +1,6 @@
 //! Memory audit (`GD_MEM_*`): what holds the process' memory, and a scripted session that moves it.
 //! - `GD_MEM_LOG=<secs>` logs `mem:` every `secs`: the resident set, glibc's heap (bytes in use, free bytes the
-//!   allocator keeps, mmapped blocks), the Bevy asset counts (images with their CPU bytes and an estimate of their GPU
+//!   allocator keeps, mmapped blocks), the the engine asset counts (images with their CPU bytes and an estimate of their GPU
 //!   bytes), the loaded levels and the caches' live entries (textures, models, meshes, animations, sounds, effects,
 //!   terrain layers). `GD_MEM_TRIM`
 //!   returns the allocator's free memory first (`malloc_trim`), which separates retention from live data. With
@@ -28,7 +28,7 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 fn rss_mb() -> f64 {
-    gd_platform::fs::read_to_string("/proc/self/statm")
+    anvil_platform::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
         .map_or(0.0, |pages| pages * 4096.0 / 1.0e6)
@@ -140,7 +140,7 @@ fn log(
     }
     *last = now;
     if hooks.audit.mem_trim {
-        let (before, t) = (rss_mb(), gd_platform::time::Instant::now());
+        let (before, t) = (rss_mb(), anvil_platform::time::Instant::now());
         if trim() {
             info!(
                 "mem: malloc_trim {:.1} ms, rss {before:.0} -> {:.0} MB",
@@ -291,7 +291,7 @@ fn exit_and_restart(
                 return;
             }
             let gdc = choice.save.as_ref().and_then(|p| {
-                gd_platform::fs::read(p)
+                anvil_platform::fs::read(p)
                     .ok()
                     .and_then(|b| gd_formats::save::gdc::Gdc::parse(&b).ok())
             });

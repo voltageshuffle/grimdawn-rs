@@ -6,12 +6,12 @@
 //! buffer every Grim Dawn material reads; bloom / adjustment go to the
 //! camera's [`super::post::GammaOut`].
 //!
-//! PORT: the point lights are Bevy `PointLight` components used as data; the gfx renderer reads this buffer
+//! PORT: the point lights are the engine `PointLight` components used as data; the gfx renderer reads this buffer
 //! directly. It holds the [`MAX_LIGHTS`] nearest the camera target among those whose sphere meets the game
 //! camera's frustum (`Light::AddToScene`'s test); the engine has no cap.
 use super::GdDefaults;
-use crate::gfx::buffer::ShaderBuffer;
 use crate::prelude::*;
+use anvil_gfx::buffer::ShaderBuffer;
 use gd_game_core::day_clock::{DayNightCycle, TimeOfDay};
 use gd_game_core::save::MapLayout;
 
@@ -620,7 +620,7 @@ fn update_env(
     time: Res<TimeOfDay>,
     cams: Query<(
         &gd_game_core::camera::GameCamera,
-        Option<&gd_scene::primitives::Frustum>,
+        Option<&anvil_scene::primitives::Frustum>,
     )>,
     lights: Query<(
         &GlobalTransform,
@@ -825,7 +825,7 @@ fn update_env(
                 let c = match dn {
                     Some(dn) => {
                         let v = dn.day.lerp(dn.night, night);
-                        gd_scene::color::LinearRgba::rgb(v.x, v.y, v.z)
+                        anvil_scene::color::LinearRgba::rgb(v.x, v.y, v.z)
                     }
                     None => l.color.to_linear(),
                 };

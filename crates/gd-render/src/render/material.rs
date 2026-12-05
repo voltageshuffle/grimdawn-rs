@@ -18,16 +18,16 @@
 use super::GdDefaults;
 use super::distort::{DistortMaterial, DistortParams};
 use super::envmap::EnvmapMaterial;
-use crate::gfx::buffer::ShaderBuffer;
-use crate::gfx::material::MeshMaterial3d;
 use crate::prelude::*;
 use crate::textures::Textures;
-use bevy_ecs::system::SystemParam;
-use gd_formats::collections::HashMap;
+use anvil_ecs::system::SystemParam;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::UntypedAssetId;
 use gd_formats::msh::{Material as MshMaterial, ParamValue};
 use gd_formats::ssh::{Profile, Ssh, Value};
 use gd_game_core::data::GameData;
-use gd_scene::assets::UntypedAssetId;
 
 pub const KIND_LIT: u32 = 0;
 pub const KIND_EMISSIVE: u32 = 1;
@@ -556,7 +556,7 @@ pub struct MaterialCache {
     grass: HashMap<(String, u32, bool), Handle<GdMaterial>>,
     variants: HashMap<UntypedAssetId, Vec<(Variant, PartMaterial)>>,
     /// Shaders analysed in the background ([`MaterialCache::shader_ready`]), by normalised path.
-    shader_loads: HashMap<String, bevy_tasks::Task<(String, Option<ShaderInfo>)>>,
+    shader_loads: HashMap<String, anvil_tasks::Task<(String, Option<ShaderInfo>)>>,
 }
 
 /// A stored variant key; reshade names are lowercase.
@@ -622,7 +622,7 @@ impl MaterialCache {
     /// Whether `shader` is analysed (or unusable). Otherwise its analysis runs in the background and this is
     /// false: a spawn whose override names a new shader waits a few frames.
     pub fn shader_ready(&mut self, data: &GameData, shader: &str, skinned: bool) -> bool {
-        use bevy_tasks::{block_on, futures_lite::future};
+        use anvil_tasks::{block_on, futures_lite::future};
         let path = gd_formats::vfs::normalize(&shader.replace('\\', "/").to_ascii_lowercase());
         if self.shaders.contains_key(&path) {
             return true;
@@ -638,7 +638,7 @@ impl MaterialCache {
         let (shader, data) = (shader.to_owned(), data.clone());
         self.shader_loads.insert(
             path,
-            bevy_tasks::AsyncComputeTaskPool::get()
+            anvil_tasks::AsyncComputeTaskPool::get()
                 .spawn(async move { analyse_shader(&data, &shader, skinned) }),
         );
         false

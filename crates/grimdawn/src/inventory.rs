@@ -478,7 +478,7 @@ fn rebuild_body(
     players: Query<(&Transform, &Loadout, &character::Body)>,
     skels: Query<&gd_render::model::Skeleton>,
     mut assets: CharAssets,
-    mut pending: Local<gd_formats::collections::HashMap<Entity, character::Waiting>>,
+    mut pending: Local<anvil_platform::collections::HashMap<Entity, character::Waiting>>,
     mut session: gd_game_core::session::NewSession,
 ) {
     if session.begun() {
@@ -517,7 +517,7 @@ fn rebuild_body(
 /// game menu / Options or a modal question.
 #[allow(clippy::too_many_arguments)]
 fn sheet_wheel(
-    mut wheel: MessageReader<gd_ui_kit::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     window: Res<Window>,
     layout: Res<InvLayout>,
     mut panels: ResMut<UiPanels>,
@@ -552,8 +552,8 @@ fn sheet_wheel(
     let dy: f32 = wheel
         .read()
         .map(|e| match e.unit {
-            gd_ui_kit::input::MouseScrollUnit::Line => e.y * 20.0,
-            gd_ui_kit::input::MouseScrollUnit::Pixel => e.y / sl.s,
+            anvil_app::input::MouseScrollUnit::Line => e.y * 20.0,
+            anvil_app::input::MouseScrollUnit::Pixel => e.y / sl.s,
         })
         .sum();
     if dy == 0.0 {

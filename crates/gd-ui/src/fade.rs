@@ -62,7 +62,7 @@ pub fn seal_fade_group(commands: &mut Commands, group: Entity) {
     });
 }
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct Fader<'w, 's> {
     groups: Query<'w, 's, (&'static mut FadeGroup, &'static Children)>,
     #[allow(clippy::type_complexity)]

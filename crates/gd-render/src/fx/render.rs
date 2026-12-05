@@ -7,11 +7,11 @@
 //! rad, half-size, speed·[stretch>0.01], frame), colour; indices (2,1,0, 0,3,2).
 //! Slots past the header's count are collapsed by the shader.
 use super::sim::Particle;
-use crate::gfx::buffer::ShaderBuffer;
 use crate::prelude::*;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_scene::image::TextureViewDimension;
+use anvil_scene::mesh::Indices;
 use gd_formats::pfx::Blend;
-use gd_scene::image::TextureViewDimension;
-use gd_scene::mesh::Indices;
 
 #[derive(Debug, Clone)]
 pub struct ParticleMaterial {

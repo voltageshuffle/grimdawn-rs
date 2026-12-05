@@ -17,7 +17,7 @@
 use super::Story;
 use super::quest::{STATE_AVAILABLE, STATE_COMPLETE, STATE_IN_PROGRESS};
 use crate::prelude::*;
-use gd_formats::collections::HashSet;
+use anvil_platform::collections::HashSet;
 use gd_formats::save::gdd;
 
 impl Story {

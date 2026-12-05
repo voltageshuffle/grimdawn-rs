@@ -87,7 +87,7 @@ pub enum Kind {
 
 impl Kind {
     pub fn from_path(path: &str) -> Option<Kind> {
-        let name = gd_platform::path::file_name(path).to_ascii_lowercase();
+        let name = anvil_platform::path::file_name(path).to_ascii_lowercase();
         let base = match name.rfind(".bak") {
             Some(i) if name[i + 4..].chars().all(|c| c.is_ascii_digit()) => &name[..i],
             _ => &name[..],
@@ -130,7 +130,7 @@ impl SaveFile {
         let Some(kind) = Kind::from_path(path) else {
             bail!("unknown save file type: {path}")
         };
-        Self::parse(kind, &gd_platform::fs::read(path)?)
+        Self::parse(kind, &anvil_platform::fs::read(path)?)
     }
 
     pub fn seed(&self) -> Option<u32> {

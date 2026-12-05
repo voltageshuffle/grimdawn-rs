@@ -74,15 +74,15 @@
 use crate::prelude::*;
 use crate::record_facts::{RecordFacts, icon_override};
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_scene::primitives::Aabb;
+use anvil_scene::skin::SkinnedMesh;
+use anvil_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget};
 use gd_game_core::data::GameData;
 use gd_render::hover::HoverGlow;
 use gd_render::render::material::GdMaterial;
 use gd_render::render::post::{GLOW_LAYER, OutlineGlow};
-use gd_scene::primitives::Aabb;
-use gd_scene::skin::SkinnedMesh;
-use gd_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_sim::bounds;
 use gd_ui::state::hover::{HoverPoint, Hovered, Interact, Kind};
 use gd_ui_kit::Ui;
@@ -1025,7 +1025,7 @@ fn outline(
                 MeshMaterial3d(mask),
                 RenderLayers::layer(GLOW_LAYER),
                 NoFrustumCulling,
-                gd_scene::light::NotShadowCaster,
+                anvil_scene::light::NotShadowCaster,
                 ChildOf(e),
             ));
             if let Some(skin) = skin {
@@ -1068,7 +1068,7 @@ fn describe(
     window: Res<Window>,
     data: Res<GameData>,
     roots: gd_ui_kit::FrameRoots,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     lives: Query<(
         &gd_game_core::combat::Combatant,
         Has<gd_game_core::monsters::Monster>,

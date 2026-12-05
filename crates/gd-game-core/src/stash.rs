@@ -149,11 +149,11 @@ pub fn shared_path(
     choice
         .save
         .as_ref()
-        .and_then(|p| gd_platform::path::parent(p))
-        .and_then(gd_platform::path::parent)
-        .and_then(gd_platform::path::parent)
+        .and_then(|p| anvil_platform::path::parent(p))
+        .and_then(anvil_platform::path::parent)
+        .and_then(anvil_platform::path::parent)
         .map(|d| in_tree(&crate::session::SaveDir(d.to_owned())))
-        .filter(|p| gd_platform::fs::exists(p))
+        .filter(|p| anvil_platform::fs::exists(p))
         .unwrap_or_else(|| in_tree(save_dir))
 }
 
@@ -204,12 +204,12 @@ pub fn read_guarded<T>(
     parse: impl FnOnce(&[u8]) -> anyhow::Result<T>,
 ) -> Option<T> {
     files.blocked.retain(|p| p != target);
-    let error = match gd_platform::fs::read(path) {
+    let error = match anvil_platform::fs::read(path) {
         Ok(bytes) => match parse(&bytes) {
             Ok(v) => return Some(v),
             Err(e) => e,
         },
-        Err(e) if e.kind() == gd_platform::fs::ErrorKind::NotFound => return None,
+        Err(e) if e.kind() == anvil_platform::fs::ErrorKind::NotFound => return None,
         Err(e) => e.into(),
     };
     error!("{path}: unreadable ({error:#})");
@@ -225,17 +225,17 @@ pub fn read_guarded<T>(
 }
 
 /// Renames an existing `target` to the first free `<name>.bak`, `.bak1`, ...; `None` when there is none.
-fn set_aside(target: &str) -> gd_platform::fs::Result<Option<String>> {
-    if !gd_platform::fs::exists(target) {
+fn set_aside(target: &str) -> anvil_platform::fs::Result<Option<String>> {
+    if !anvil_platform::fs::exists(target) {
         return Ok(None);
     }
     let mut bak = format!("{target}.bak");
     let mut n = 0u32;
-    while gd_platform::fs::exists(&bak) {
+    while anvil_platform::fs::exists(&bak) {
         n += 1;
         bak = format!("{target}.bak{n}");
     }
-    gd_platform::fs::rename(target, &bak)?;
+    anvil_platform::fs::rename(target, &bak)?;
     Ok(Some(bak))
 }
 

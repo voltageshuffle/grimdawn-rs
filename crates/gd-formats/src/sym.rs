@@ -10,18 +10,18 @@
 //! the process. Names are leaked; [`Sym::as_str`] reads a chunked table with atomics only, no lock. Interning
 //! and [`Sym::get`] take one short lock around the name → id map.
 
-use crate::collections::HashMap;
 use crate::vfs::normalized;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec;
+use anvil_platform::collections::HashMap;
+use anvil_platform::sync::Mutex;
 use core::fmt;
 use core::sync::atomic::{
     AtomicPtr, AtomicU32,
     Ordering::{Acquire, Release},
 };
 use foldhash::fast::FixedState;
-use gd_platform::sync::Mutex;
 
 const CHUNK_SHIFT: u32 = 10;
 const CHUNK_LEN: usize = 1 << CHUNK_SHIFT;
@@ -30,6 +30,12 @@ const MAX_CHUNKS: usize = 4096;
 /// An interned lower-case name; compare, hash and copy as a `u32`. See the module doc.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Sym(u32);
+
+/// A map keyed by interned name ([`Sym`]); prefer a `Vec` indexed by `Sym::index` when dense.
+pub type SymMap<V> = anvil_platform::collections::HashMap<Sym, V>;
+
+/// A set of interned names.
+pub type SymSet = anvil_platform::collections::HashSet<Sym>;
 
 struct Table {
     /// Leaked chunks of [`CHUNK_LEN`] names; a chunk is published once, before its first name is readable.

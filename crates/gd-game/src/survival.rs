@@ -391,8 +391,8 @@ pub const LEADERBOARD_FILE: &str = "leaderboard.brd";
 /// alone.
 pub fn record_score(dir: &str, name: &str, difficulty: u32, score: u32) {
     use gd_formats::save::survival::Leaderboard;
-    let path = gd_platform::path::join(dir, LEADERBOARD_FILE);
-    let mut board = match gd_platform::fs::read(&path) {
+    let path = anvil_platform::path::join(dir, LEADERBOARD_FILE);
+    let mut board = match anvil_platform::fs::read(&path) {
         Ok(b) => match Leaderboard::parse(&b) {
             Ok(board) => board,
             Err(e) => {
@@ -400,7 +400,7 @@ pub fn record_score(dir: &str, name: &str, difficulty: u32, score: u32) {
                 return;
             }
         },
-        Err(e) if e.kind() == gd_platform::fs::ErrorKind::NotFound => Leaderboard::default(),
+        Err(e) if e.kind() == anvil_platform::fs::ErrorKind::NotFound => Leaderboard::default(),
         Err(e) => {
             warn!("survival: could not read {path}: {e}");
             return;
@@ -512,8 +512,8 @@ mod tests {
         let dir = tmp.path();
         super::record_score(dir, "A", 0, 100);
         super::record_score(dir, "B", 1, 300);
-        let b =
-            gd_platform::fs::read(&gd_platform::path::join(dir, super::LEADERBOARD_FILE)).unwrap();
+        let b = anvil_platform::fs::read(&anvil_platform::path::join(dir, super::LEADERBOARD_FILE))
+            .unwrap();
         let board = gd_formats::save::survival::Leaderboard::parse(&b).unwrap();
         assert_eq!(
             board

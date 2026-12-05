@@ -47,7 +47,7 @@ impl Plugin for TradePlugin {
                 PreUpdate,
                 search_input
                     .run_if(in_state(gd_ui::state::session::AppState::InGame))
-                    .after(gd_ui_kit::input::InputSystems)
+                    .after(anvil_app::input::InputSystems)
                     .before(gd_ui::gamemenu::GameMenuInputSet)
                     .before(gd_ui::state::options::OptionsInputSet),
             )
@@ -103,8 +103,8 @@ fn service_answers(
     data: Res<gd_game_core::data::GameData>,
     mut answers: MessageReader<ServiceAnswer>,
     (mut requests, mut seen): (
-        ResMut<bevy_ecs::message::Messages<ServiceRequest>>,
-        Local<bevy_ecs::message::MessageCursor<ServiceRequest>>,
+        ResMut<anvil_ecs::message::Messages<ServiceRequest>>,
+        Local<anvil_ecs::message::MessageCursor<ServiceRequest>>,
     ),
 ) {
     let closed = seen
@@ -236,7 +236,7 @@ pub(super) fn trade_inputs(
     ),
     c: (
         Res<ButtonInput<MouseButton>>,
-        Res<gd_ui_kit::input::AccumulatedMouseScroll>,
+        Res<anvil_app::input::AccumulatedMouseScroll>,
         Res<Window>,
         Res<gd_ui::state::trade::TradeLayout>,
         Option<Res<gd_ui::state::crafting::CraftList>>,

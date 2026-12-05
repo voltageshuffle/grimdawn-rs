@@ -1,9 +1,9 @@
-//! Grim Dawn reimplementation on Bevy. Reads the user's installed game data.
+//! Grim Dawn reimplementation on the engine. Reads the user's installed game data.
 //!
 //! The game folder ([`game_root`]): `--game-dir <path>` (or `--game-dir=<path>`) when given, else (`dev`
 //! builds only) `GD_ROOT`, else the folder of the executable, then the working folder. A folder is the install
 //! when it holds `database/database.arz` ([`data::find_install`]).
-// Bevy system parameters are long by nature; Bevy recommends allowing this lint for them.
+// the engine system parameters are long by nature; allowed for them here.
 #![allow(clippy::type_complexity)]
 // The shipped binary links no std: its own entry point, panic handler and allocator (below). Unit tests are an
 // ordinary std crate.
@@ -12,45 +12,44 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+use anvil_platform::io::Stderr;
 #[cfg(not(test))]
 use core::ffi::{c_char, c_int};
 use core::fmt::Write as _;
-use gd_platform::io::Stderr;
 
-/// The Bevy surface this crate uses: the umbrella prelude's enabled part, mirrored from the
-/// granular subcrates. No `bevy` umbrella dependency.
+/// The ECS and app surface this crate uses, from the engine facade crates.
 pub mod prelude {
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_formats::collections::{SymMap, SymSet};
-    pub use gd_formats::sym::Sym;
-    pub use gd_game_core::state::{
+    pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
+    pub use anvil_app::state::{
         AppExtStates, DespawnOnExit, NextState, OnEnter, OnExit, State, States, in_state,
     };
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_render::gfx::material::MeshMaterial3d;
-    pub use gd_render::ui::{
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
         ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSystems, UiTransform, Val,
         ZIndex,
     };
-    pub use gd_scene::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle};
-    pub use gd_scene::color::{Color, LinearRgba, Srgba};
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::prelude::*;
-    pub use gd_scene::transform::prelude::*;
-    pub use gd_scene::window::Window;
-    pub use gd_ui_kit::input::{ButtonInput, KeyCode, MouseButton};
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle};
+    pub use anvil_scene::color::{Color, LinearRgba, Srgba};
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_scene::window::Window;
+    pub use anvil_utils::prelude::*;
+    pub use gd_formats::sym::Sym;
+    pub use gd_formats::sym::{SymMap, SymSet};
     pub use gd_ui_kit::{RootTag, Roots};
     pub use log::{debug, error, info, trace, warn};
 }
 
+use anvil_scene::window::PresentMode;
 use gd_game::{afflictions, collision, combat, consumables, data};
-use gd_scene::window::PresentMode;
 mod ascendant;
 mod breakables;
 mod camera_input;
@@ -58,6 +57,7 @@ mod casting;
 mod chests;
 mod controller_target;
 mod crafting;
+mod cursor;
 mod death;
 #[cfg(feature = "dev")]
 mod dev;
@@ -89,7 +89,6 @@ mod reroll;
 mod riftgates;
 mod session;
 mod settings;
-mod shell;
 mod story;
 mod trade;
 mod ui;
@@ -118,13 +117,13 @@ fn tune_allocator() {}
 
 #[cfg(not(test))]
 #[global_allocator]
-static ALLOC: gd_platform::heap::Malloc = gd_platform::heap::Malloc;
+static ALLOC: anvil_platform::heap::Malloc = anvil_platform::heap::Malloc;
 
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     writeln!(Stderr, "panic: {info}").unwrap_or_default();
-    gd_platform::process::abort()
+    anvil_platform::process::abort()
 }
 
 // The precompiled `alloc` was built with unwinding, so it names the unwinder. Every profile is `panic = "abort"`
@@ -136,7 +135,7 @@ extern "C" fn rust_eh_personality() {}
 #[cfg(all(not(test), target_os = "linux"))]
 #[unsafe(no_mangle)]
 extern "C" fn _Unwind_Resume() -> ! {
-    gd_platform::process::abort()
+    anvil_platform::process::abort()
 }
 
 /// The C entry point (glibc's `__libc_start_main`, the MSVC CRT's `mainCRTStartup`).
@@ -150,10 +149,10 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
 fn run() -> i32 {
     tune_allocator();
     // Ctrl-C ends the session like closing the window (the shell polls the flag).
-    gd_platform::signal::install_interrupt();
+    anvil_platform::signal::install_interrupt();
     // A release build compiles every log macro out and installs no logger.
     #[cfg(feature = "dev")]
-    shell::logger::init();
+    anvil_app::shell::logger::init();
     let root = match game_root() {
         Ok(root) => root,
         Err(e) => {
@@ -169,7 +168,7 @@ fn run() -> i32 {
     let options_file = gd_ui_kit::state::settings::path();
     #[cfg(feature = "dev")]
     let options_file = hooks.session.options_file.clone().unwrap_or(options_file);
-    let device = gd_platform::fs::read_to_string(&options_file)
+    let device = anvil_platform::fs::read_to_string(&options_file)
         .map(|text| gd_game_core::options::GameOptions::parse(&text).int("device"))
         .unwrap_or(0);
     let adapters = render_devices::enumerate();
@@ -200,24 +199,25 @@ fn run() -> i32 {
     // Only the platform / data stack; audio and rendering are the port's own (`GfxPlugin` takes the main
     // window's raw handles and owns the device/surface).
     let plugins = (
-        bevy_app::PanicHandlerPlugin,
-        bevy_app::TaskPoolPlugin::default(),
-        gd_game_core::frame::FrameCountPlugin,
-        gd_game_core::time::TimePlugin,
-        gd_scene::transform::TransformPlugin,
-        gd_ui_kit::input::InputPlugin,
-        shell::ShellPlugin {
-            title: "Grim Dawn (Rust/Bevy port)",
+        anvil_appcore::TaskPoolPlugin::default(),
+        anvil_app::frame::FrameCountPlugin,
+        anvil_app::time::TimePlugin,
+        anvil_scene::transform::TransformPlugin,
+        anvil_app::input::InputPlugin,
+        anvil_app::shell::ShellPlugin {
+            title: "Grim Dawn (Rust port)",
+            app_id: "grimdawn",
             size: UVec2::new(resolution.0, resolution.1),
             present_mode,
         },
-        gd_scene::ScenePlugin,
+        anvil_scene::ScenePlugin,
     );
     app.insert_resource(render_devices::RenderAdapters { entries: adapters })
         .add_plugins(plugins)
         .add_plugins(gd_render::gfx::GfxPlugin {
             adapter_name: adapter.clone(),
         });
+    app.add_systems(Last, cursor::follow_game_cursor);
     app.add_plugins((
         data::DataPlugin { root },
         gd_game::GameLogicPlugin,
@@ -306,7 +306,7 @@ fn run() -> i32 {
 /// PORT: the real game reads the install it runs from; the port also takes the folder as an argument.
 fn game_root() -> Result<String, String> {
     let mut given = None;
-    let mut args = gd_platform::env::args().into_iter().skip(1);
+    let mut args = anvil_platform::env::args().into_iter().skip(1);
     while let Some(a) = args.next() {
         if a == "--game-dir" {
             given = Some(args.next().ok_or("--game-dir needs the Grim Dawn folder")?);
@@ -319,12 +319,12 @@ fn game_root() -> Result<String, String> {
         None => {
             let mut c = Vec::new();
             #[cfg(feature = "dev")]
-            c.extend(gd_platform::env::var(c"GD_ROOT"));
+            c.extend(anvil_platform::env::var(c"GD_ROOT"));
             c.extend(
-                gd_platform::env::current_exe()
-                    .and_then(|e| gd_platform::path::parent(&e).map(str::to_owned)),
+                anvil_platform::env::current_exe()
+                    .and_then(|e| anvil_platform::path::parent(&e).map(str::to_owned)),
             );
-            c.extend(gd_platform::env::current_dir());
+            c.extend(anvil_platform::env::current_dir());
             c
         }
     };

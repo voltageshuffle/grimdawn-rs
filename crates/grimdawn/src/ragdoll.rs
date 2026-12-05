@@ -2,8 +2,8 @@
 //! frustum (`Entity::InRenderPreLoadFrustum`, [`gd_game::ragdoll::RagdollView`]), and the decals the thrown bodies
 //! drop ([`gd_game::ragdoll::BodyDecal`], growing in like the gibs': `Actor::CollisionCallback`'s flag 0x40000).
 use crate::prelude::*;
+use anvil_scene::primitives::Frustum;
 use gd_game::ragdoll::{BodyDecal, RagdollView};
-use gd_scene::primitives::Frustum;
 
 pub struct RagdollViewPlugin;
 
@@ -19,7 +19,7 @@ impl Plugin for RagdollViewPlugin {
     }
 }
 
-/// The active game camera's frustum planes (last frame's: Bevy updates the frusta in `PostUpdate`).
+/// The active game camera's frustum planes (last frame's: the engine updates the frusta in `PostUpdate`).
 fn write_view(
     mut view: ResMut<RagdollView>,
     cams: Query<(&Camera, &Frustum), With<gd_game_core::camera::GameCamera>>,

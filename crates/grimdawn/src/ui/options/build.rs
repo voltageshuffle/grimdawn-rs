@@ -334,7 +334,7 @@ pub(super) fn build(
     roots: Roots,
     devices: Res<gd_audio::devices::AudioDevices>,
     adapters: Res<crate::render_devices::RenderAdapters>,
-    monitors: Res<gd_scene::window::Monitors>,
+    monitors: Res<anvil_scene::window::Monitors>,
     mut fresh: gd_game_core::session::NewSession,
     mut built: Local<
         Rebuild<(

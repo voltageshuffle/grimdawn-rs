@@ -9,7 +9,7 @@ use gd_game_core::session::{Choice, GameMode, LoadedCharacter, SessionReady, las
 use gd_game_core::session::{CustomMap, SessionEpoch, arena_map, mode_for};
 
 /// The session state the rules read beyond the database.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct Session<'w> {
     pub mode: Res<'w, GameMode>,
     pub altar: Res<'w, gd_game_core::ascendant::AltarState>,
@@ -252,7 +252,7 @@ pub fn load_save(
         begin(&mut commands, new, None, 0, false);
         return;
     };
-    match gd_platform::fs::read(&path)
+    match anvil_platform::fs::read(&path)
         .map_err(anyhow::Error::from)
         .and_then(|b| Gdc::parse(&b))
     {

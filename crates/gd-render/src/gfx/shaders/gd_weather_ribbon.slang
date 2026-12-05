@@ -1,7 +1,7 @@
 // Weather billboards and CPU-built beam, lightning and trail ribbons. Textures are sampled
 // in gamma space; the weather buffer stores a count followed by three vec4s per particle.
-import gd_bindless;
-import gd_view;
+import anvil_bindless;
+import anvil_view;
 
 // One draw's record in the frame arena (its index is the draw's firstInstance).
 struct WeatherDraw {

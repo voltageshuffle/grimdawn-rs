@@ -8,8 +8,8 @@
 //! Subtitles (`TheoraVideoPlayer::Play`): `<video without extension>.txt`, one `<seconds>=<text>` line each (the
 //! seconds read by `atof`, the text UTF-8); a line without `=` is skipped ([`subtitles`]).
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use anvil_platform::fs::File;
 use anyhow::{Context, Result, bail, ensure};
-use gd_platform::fs::File;
 use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
 use lewton::header::{
     IdentHeader, SetupHeader, read_header_comment, read_header_ident, read_header_setup,
@@ -194,12 +194,12 @@ pub fn subtitles(text: &str) -> Vec<(f32, String)> {
 pub fn find(root: &str, path: &str) -> Result<String> {
     let mut at = root.to_owned();
     for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
-        let entries = gd_platform::fs::read_dir(&at).with_context(|| format!("reading {at}"))?;
+        let entries = anvil_platform::fs::read_dir(&at).with_context(|| format!("reading {at}"))?;
         match entries
             .into_iter()
             .find(|e| e.name.eq_ignore_ascii_case(part))
         {
-            Some(e) => at = gd_platform::path::join(&at, &e.name),
+            Some(e) => at = anvil_platform::path::join(&at, &e.name),
             None => bail!("video not found: {path}"),
         }
     }

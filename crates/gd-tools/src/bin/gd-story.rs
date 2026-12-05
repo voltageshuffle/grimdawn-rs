@@ -275,7 +275,7 @@ fn main() -> Result<()> {
         }
         Cmd::Save { path } => {
             let save = gd_formats::save::gdd::Quests::parse(&std::fs::read(&path)?)?;
-            let mut defs = gd_formats::collections::HashMap::default();
+            let mut defs = anvil_platform::collections::HashMap::default();
             for (_, n, data) in entries(&args.game, "Quests.arc", ".qst", args.mod_name.as_deref())?
             {
                 let q = Quest::parse(&data)?;

@@ -34,7 +34,7 @@
 //! axis is the camera's forward.
 use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
-use gd_scene::mesh::Indices;
+use anvil_scene::mesh::Indices;
 
 pub struct LightningPlugin;
 
@@ -117,7 +117,7 @@ struct Noise1 {
     grad: [f32; 514],
 }
 
-static NOISE1: bevy_platform::sync::LazyLock<Noise1> = bevy_platform::sync::LazyLock::new(|| {
+static NOISE1: anvil_base::sync::LazyLock<Noise1> = anvil_base::sync::LazyLock::new(|| {
     let mut r = MsvcRand(1);
     let mut perm = [0usize; 514];
     let mut grad = [0f32; 514];
@@ -241,8 +241,8 @@ fn spawn_bolts(
                 MeshMaterial3d(mat),
                 crate::gfx::weather_ribbon::Ribbon,
                 Transform::from_translation(b.to),
-                gd_scene::light::NotShadowCaster,
-                gd_scene::visibility::NoFrustumCulling,
+                anvil_scene::light::NotShadowCaster,
+                anvil_scene::visibility::NoFrustumCulling,
                 Bolt {
                     age: 0.0,
                     life: lo + gd_game_core::rng::f32() * (hi - lo).max(0.0),
@@ -357,8 +357,8 @@ fn spawn_bolt2(
         MeshMaterial3d(mat),
         crate::gfx::weather_ribbon::Ribbon,
         Transform::from_translation(start),
-        gd_scene::light::NotShadowCaster,
-        gd_scene::visibility::NoFrustumCulling,
+        anvil_scene::light::NotShadowCaster,
+        anvil_scene::visibility::NoFrustumCulling,
         Bolt2 {
             start,
             delta: b.to - start,

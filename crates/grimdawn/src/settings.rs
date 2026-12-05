@@ -8,8 +8,8 @@
 //! session. PORT: the `wordmode` flag is not honoured; CJK break-at-character wrapping is always on
 //! (`gd_ui_kit::text`).
 use crate::prelude::*;
+use anvil_scene::window::{PresentMode, WindowMode};
 use gd_game_core::options::GameOptions;
-use gd_scene::window::{PresentMode, WindowMode};
 use gd_ui_kit::state::settings::{UiScaleOption, path};
 
 pub struct SettingsPlugin;
@@ -33,7 +33,7 @@ fn load(
     #[cfg(not(feature = "dev"))]
     let file = path();
 
-    match gd_platform::fs::read_to_string(&file) {
+    match anvil_platform::fs::read_to_string(&file) {
         Ok(text) => {
             info!("options: {}", file);
             let options = GameOptions::parse(&text);
@@ -62,7 +62,7 @@ fn apply_settings(
     a: (
         Option<Res<GameOptions>>,
         ResMut<Window>,
-        Res<gd_scene::window::Monitors>,
+        Res<anvil_scene::window::Monitors>,
         ResMut<gd_render::render::grass::GrassQuality>,
         Local<Option<(i32, Option<(u32, u32)>)>>,
     ),
@@ -101,12 +101,12 @@ fn apply_language(
 /// `screenMode` and `resolution` (see [`window_mode`], [`window_size`]). `antiAliasing` has no effect in the
 /// engine's deferred renderer (`GraphicsEngine::BuildDeviceSettings` zeroes the sample count).
 /// With no options file the engine defaults apply: fullscreen at `screenMode` 0 with the resolution
-/// auto-detected from [`gd_scene::window::Monitors::primary`].
+/// auto-detected from [`anvil_scene::window::Monitors::primary`].
 fn apply_video(
     options: Option<Res<GameOptions>>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut window: ResMut<Window>,
-    monitors: Res<gd_scene::window::Monitors>,
+    monitors: Res<anvil_scene::window::Monitors>,
     mut grass: ResMut<gd_render::render::grass::GrassQuality>,
     mut applied: Local<Option<(i32, Option<(u32, u32)>)>>,
 ) {

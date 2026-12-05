@@ -6,7 +6,7 @@
 //! only — Vulkan is the port's single backend on Linux and Windows. The choice applies at the next launch
 //! only (`main` passes the adapter name to `GfxPlugin`).
 use crate::prelude::*;
-use gd_render::gfx::gpu::AdapterKind;
+use anvil_gfx::gpu::AdapterKind;
 
 pub struct RenderAdapter {
     pub name: String,
@@ -26,7 +26,7 @@ impl RenderAdapters {
 /// The host's Vulkan adapters, best first and stable across launches: by device type (software last),
 /// then name. Identical names deduped.
 pub fn enumerate() -> Vec<RenderAdapter> {
-    let mut infos = gd_render::gfx::gpu::enumerate_adapters();
+    let mut infos = anvil_gfx::gpu::enumerate_adapters();
     infos.sort_by(|a, b| (type_rank(a.kind), &a.name).cmp(&(type_rank(b.kind), &b.name)));
     let mut entries: Vec<RenderAdapter> = infos
         .into_iter()

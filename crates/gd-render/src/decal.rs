@@ -52,12 +52,12 @@
 //! identity offset, so its frame is the effect's coords, yawed at random
 //! (`rand() × 2π / 32767` about the up axis) when `decalRotate`. The Decal
 //! record's own `rotate` is only used by `Decal::AddToWorld` (not on this path).
-use crate::gfx::material::MeshMaterial3d;
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
-use gd_scene::math::Affine3A;
-use gd_scene::mesh::{Indices, MeshTag};
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::math::Affine3A;
+use anvil_scene::mesh::{Indices, MeshTag};
 
 #[derive(Debug, Clone)]
 pub struct DecalMaterial {
@@ -110,7 +110,7 @@ pub struct DecalMatCache(HashMap<DecalMatKey, AssetId<DecalMaterial>>);
 /// (texture, bump or glow texture, variant offset / scale bits, unlit, glow layer).
 type DecalMatKey = (AssetId<Image>, Option<AssetId<Image>>, [u32; 2], bool, bool);
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct DecalMats<'w> {
     pub assets: ResMut<'w, Assets<DecalMaterial>>,
     cache: ResMut<'w, DecalMatCache>,
@@ -757,7 +757,7 @@ pub fn spawn(
         Mesh3d(mesh.clone()),
         MeshMaterial3d(mat),
         alpha_tag(o),
-        gd_scene::light::NotShadowCaster,
+        anvil_scene::light::NotShadowCaster,
         Name::new("decal"),
     ));
     if !dec.unlit {
@@ -785,7 +785,7 @@ pub fn spawn(
             Mesh3d(mesh),
             MeshMaterial3d(mat),
             alpha_tag(o),
-            gd_scene::light::NotShadowCaster,
+            anvil_scene::light::NotShadowCaster,
             crate::render::post::glow_aware_layers(),
             Name::new("decal glow"),
         ));

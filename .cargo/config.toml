@@ -24,6 +24,61 @@ debug = false
 debug-assertions = false
 overflow-checks = false
 
+# The forked ECS crates run optimised without debug assertions in dev builds, as the vendored crates did.
+[profile.dev.package.anvil-ecs]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-ecs-macros]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-ecs-macro-logic]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-macro-utils]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-appcore]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-tasks]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-base]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-utils]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.anvil-ptr]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
 [profile.dev.package.gd-formats]
 opt-level = 3
 
@@ -33,7 +88,13 @@ opt-level = 3
 [profile.dev.package.gd-rules]
 opt-level = 3
 
+[profile.dev.package.anvil-sound]
+opt-level = 3
+
 [profile.dev.package.gd-audio]
+opt-level = 3
+
+[profile.dev.package.anvil-gfx]
 opt-level = 3
 
 [profile.dev.package.gd-render]
@@ -47,7 +108,7 @@ debug-assertions = true
 strip = "symbols"
 # Fat LTO: one module, so identical generic copies from different crates merge and dead code goes (~1.2 MB less than thin, no slower).
 lto = "fat"
-# One unit lets the compiler share the many identical generic instantiations (bevy_ecs systems) across the binary.
+# One unit lets the compiler share the many identical generic instantiations (ECS systems) across the binary.
 codegen-units = 1
 panic = "abort"
 

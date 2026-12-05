@@ -41,6 +41,8 @@ jobs:
       CARGO_PROFILE_RELEASE_PANIC: immediate-abort
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Linker
         if: runner.os == 'Linux'

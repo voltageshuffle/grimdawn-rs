@@ -3,16 +3,16 @@
 //! draws instanced quads after water, with the opaque depth loaded and no depth writes.
 
 use alloc::vec::Vec;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::Vec4;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::Vec4;
 
-use super::buffer::{ShaderBuffer, ShaderBufferFrame};
-use super::device::GfxDevice;
-use super::gpu;
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::ViewAddrs;
 use crate::water::RippleMaterial;
+use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::ViewAddrs;
 
 const VERTICES_PER_RIPPLE: u32 = 6;
 

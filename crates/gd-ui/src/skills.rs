@@ -1010,7 +1010,7 @@ fn select_pane(
 }
 
 /// The windows drawn above this one that its policy row leaves open: the local map and the quest journal.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct Above<'w> {
     map: Res<'w, crate::state::map::MapWindow>,
     rift: Res<'w, gd_game::riftgates::RiftgateMap>,

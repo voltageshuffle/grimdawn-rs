@@ -5,9 +5,9 @@
 // Everything arrives through `WorldPush`: the view / globals, the per-draw `DrawData` array (indexed by the draw's
 // firstInstance), the env record, the shadow receiver record, the grass offsets and the material record (re-pushed
 // when the material changes).
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 import gd_shadow;
 
 // The engine's standard-material parameters (render::material::GdParams).

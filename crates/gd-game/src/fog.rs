@@ -7,7 +7,7 @@
 //! Each region has two grids revealed together (`FogOfWar::Reveal`): the saved one ([`FogOfWar::grids`]) and a
 //! session one ([`FogOfWar::session`], never saved) the local map greys by.
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::save::fow::{FogGrid, Fow, FowRegion};
 
 /// Explored areas of the session's difficulty.
@@ -186,12 +186,12 @@ pub fn init_fog(
     };
     // Loaded under the save guard: an unreadable file is set aside / blocks, never rewritten from the empty runtime.
     if let Some(c) = &loaded {
-        let rel = gd_platform::path::join(
-            &gd_platform::path::join(&choice.map_folder(), FogOfWar::dir_name(d)),
+        let rel = anvil_platform::path::join(
+            &anvil_platform::path::join(&choice.map_folder(), FogOfWar::dir_name(d)),
             "map.fow",
         );
         if let Some(path) = choice.save_file(&rel) {
-            let target = gd_platform::path::join(
+            let target = anvil_platform::path::join(
                 &choice.player_folder(&save_dir, &c.0.header.name, c.0.info.is_in_main_quest != 0),
                 &rel,
             );

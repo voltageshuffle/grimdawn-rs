@@ -6,7 +6,7 @@
 //! cache's [`Recent`] set.
 use crate::prelude::*;
 use alloc::sync::{Arc, Weak};
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 
 const PRUNE_MIN: usize = 64;
 

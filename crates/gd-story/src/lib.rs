@@ -1,5 +1,5 @@
 //! Quests (`.qst`), conversations (`.cnv`), area triggers, the game's Lua 5.1 scripts ([`story`], run by [`vm`])
-//! and the Shattered Realm dungeon generator ([`endless`]). Bevy-free.
+//! and the Shattered Realm dungeon generator ([`endless`]). ECS-free.
 #![no_std]
 
 extern crate alloc;
@@ -17,5 +17,5 @@ mod prelude {
     pub use alloc::string::{String, ToString};
     pub use alloc::vec::Vec;
     pub use alloc::{format, vec};
-    pub use gd_platform::math::Float as _;
+    pub use anvil_platform::math::Float as _;
 }

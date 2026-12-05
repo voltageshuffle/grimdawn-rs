@@ -206,7 +206,7 @@ pub struct PlaySoundOn {
 /// When the first effect matching `GD_SHOT_ON` played.
 #[cfg(feature = "dev")]
 #[derive(Resource, Default)]
-pub struct ShotTrigger(pub Option<gd_platform::time::Instant>);
+pub struct ShotTrigger(pub Option<anvil_platform::time::Instant>);
 
 /// Starts the screenshot timer ([`ShotTrigger`]) for a record matching `GD_SHOT_ON`. Queued.
 #[cfg(feature = "dev")]
@@ -231,7 +231,7 @@ pub fn notify_world(world: &mut World, record: &str) {
             .contains(&want.to_ascii_lowercase())
     {
         info!("GD_SHOT_ON: {record}");
-        trigger.0 = Some(gd_platform::time::Instant::now());
+        trigger.0 = Some(anvil_platform::time::Instant::now());
     }
 }
 

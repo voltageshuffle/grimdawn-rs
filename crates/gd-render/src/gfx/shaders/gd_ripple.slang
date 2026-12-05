@@ -1,6 +1,6 @@
 // WaterRipple.ssh: one instanced quad per live CPU-simulated ripple.
-import gd_bindless;
-import gd_view;
+import anvil_bindless;
+import anvil_view;
 
 struct RipplePush {
     View* view;

@@ -21,14 +21,14 @@ version=$(sed -n 's/^game-version = "\(.*\)"/\1/p' Cargo.toml)
 table="re/${version//./_}/symbols.tsv"
 if [ -f "$table" ]; then
   # Cited game names: `Class::Method` (method capitalised or a destructor) and `Class.member`, in comments.
-  # `Type::…` of a workspace Rust type, `Self::…`, std/Bevy/OS-API names (AppExit, KeyCode, MouseButton, IMMDevice,
+  # `Type::…` of a workspace Rust type, `Self::…`, std/OS-API names (AppExit, KeyCode, MouseButton, IMMDevice,
   # Xft) and the `<Class>` placeholder are not game names; snake_case methods are Rust.
   rust_types=$(rg -o --no-filename -N --type rust -r '$1' '\b(?:struct|enum|trait|type|mod|union) ([A-Z]\w*)' crates |
     sort -u)
   missing=$(
     rg --no-filename -N --type rust '^\s*//' crates |
       grep -oP '`\K([A-Z]\w*(?:<[^`]*?>)?(?:::[A-Z~]\w*)+|[A-Z]\w*\.[a-z]\w*)(?=`)' |
-      grep -vE '^(Self|GAME|AppExit|KeyCode|MouseButton|IMMDevice|Xft)(::|\.)|\.(dll|exe|rs|dbr|arz|arc|ogg)$|<Class>' |
+      grep -vE '^(Self|GAME|AppExit|KeyCode|MouseButton|IMMDevice|Xft|Visibility)(::|\.)|\.(dll|exe|rs|dbr|arz|arc|ogg)$|<Class>' |
       sort -u |
       awk -F'[:.]' 'NR == FNR { rust[$0] = 1; next } !($1 in rust)' <(echo "$rust_types") - |
       comm -23 - <(cut -f1 "$table" | sort -u)

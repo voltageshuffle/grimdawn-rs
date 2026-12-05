@@ -1,10 +1,10 @@
 //! The paper doll's UI builders and state; the binary's `doll.rs` runs the systems that build the
 //! bodies, turn the views and ride the cameras.
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_gfx::grading::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
-use gd_render::gfx::grading::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
-use gd_scene::image::TextureFormat;
 
 pub use gd_game_core::character::{DollBody, DollView};
 
@@ -125,7 +125,7 @@ fn target_image(w: u32, h: u32) -> Image {
 pub fn panel(ui: &mut gd_ui_kit::Ui, view: DollView, record: &str, rect: URect) {
     let e = ui
         .commands
-        .spawn((ui.node(rect), gd_render::ui::UiSeq(ui.seq.tick())))
+        .spawn((ui.node(rect), anvil_gfx::ui::UiSeq(ui.seq.tick())))
         .id();
     ui.commands.entity(ui.root).add_child(e);
     let record = record.to_owned();

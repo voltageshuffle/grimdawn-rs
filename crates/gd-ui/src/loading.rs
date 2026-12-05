@@ -289,7 +289,7 @@ impl PieOmatic {
     }
 
     fn image(&self) -> Image {
-        use gd_scene::image::TextureFormat;
+        use anvil_scene::image::TextureFormat;
         let mut img = Image::new(
             self.size.x,
             self.size.y,

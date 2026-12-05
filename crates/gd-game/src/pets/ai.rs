@@ -1,5 +1,5 @@
 use super::*;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::system::SystemParam;
 
 /// `ControllerMonster::Update`'s `WheneverPossible` self-buff poll (s).
 pub(super) const SELF_BUFF_POLL: f32 = 4.0;
@@ -43,7 +43,7 @@ pub(super) fn start_pet_cast(
     }
 }
 
-/// One parameter, so `pet_ai` stays within Bevy's system-parameter limit.
+/// One parameter, so `pet_ai` stays within the engine's system-parameter limit.
 #[derive(SystemParam)]
 pub(super) struct PetCharges<'w, 's> {
     starts: Query<'w, 's, &'static gd_game_core::casting::ChargeStarts>,

@@ -79,7 +79,7 @@
 use crate::char_sounds::sound;
 use crate::combat::AttackMade;
 use crate::prelude::*;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::system::SystemParam;
 use gd_formats::anm::Callback;
 use gd_formats::arz::Record;
 use gd_game_core::character::{AnimCallback, Character};

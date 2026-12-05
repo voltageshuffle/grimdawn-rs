@@ -850,7 +850,7 @@ pub fn clicks(
         MessageWriter<gd_game_core::visuals::PlaySound>,
         MessageWriter<gd_game_core::story::Notify>,
     ),
-    mut wheel: MessageReader<gd_ui_kit::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     pause: Res<gd_game_core::pause::GamePause>,
 ) {
     #[cfg(feature = "dev")]
@@ -925,8 +925,8 @@ pub fn clicks(
             continue;
         };
         let step = match w.unit {
-            gd_ui_kit::input::MouseScrollUnit::Line => w.y * 20.0,
-            gd_ui_kit::input::MouseScrollUnit::Pixel => w.y,
+            anvil_app::input::MouseScrollUnit::Line => w.y * 20.0,
+            anvil_app::input::MouseScrollUnit::Pixel => w.y,
         };
         let max = layout.panes[i].map_or(0.0, |x| x.1);
         let v = (menu.scroll[i] - step).clamp(0.0, max);

@@ -759,14 +759,14 @@ pub fn typing(
     mut view: ResMut<LootFilterView>,
     styles: Option<Res<ItemStyles>>,
     mut requests: MessageWriter<ItemStyleRequest>,
-    mut typed: MessageReader<gd_ui_kit::input::KeyboardInput>,
+    mut typed: MessageReader<anvil_app::input::KeyboardInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     time: Res<RealTime>,
     mut clipboard: ResMut<crate::state::trade::Clipboard>,
     mut mods: Local<(bool, bool)>,
 ) {
+    use anvil_app::input::{Key, KeyCode as K, KeyboardInput};
     use gd_sim::edit::EditKey;
-    use gd_ui_kit::input::{Key, KeyCode as K, KeyboardInput};
     // The held modifiers follow every key message, read or not (a release while no field is open must not leave
     // Shift / Ctrl stuck).
     let track = |mods: &mut (bool, bool), e: &KeyboardInput| match e.key_code {

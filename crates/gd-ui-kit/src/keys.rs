@@ -192,7 +192,7 @@ pub fn mouse_codes(
     bindings: Res<KeyBindings>,
     buttons: Res<ButtonInput<MouseButton>>,
     pause: Res<gd_game_core::pause::GamePause>,
-    mut wheel: MessageReader<crate::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
 ) {
     let mask = |f: &dyn Fn(MouseButton) -> bool| {
         MOUSE_BUTTONS
@@ -345,14 +345,14 @@ pub fn alt_path() -> String {
 
 fn sibling(name: &str) -> String {
     let options = crate::state::settings::path();
-    gd_platform::path::join(gd_platform::path::parent(&options).unwrap_or(""), name)
+    anvil_platform::path::join(anvil_platform::path::parent(&options).unwrap_or(""), name)
 }
 
 pub fn load(mut commands: Commands) {
-    let mut b = gd_platform::fs::read_to_string(&path())
+    let mut b = anvil_platform::fs::read_to_string(&path())
         .map(|t| KeyBindings::parse(&t))
         .unwrap_or_default();
-    if let Ok(t) = gd_platform::fs::read_to_string(&alt_path()) {
+    if let Ok(t) = anvil_platform::fs::read_to_string(&alt_path()) {
         b.parse_alt(&t);
     }
     commands.insert_resource(b);

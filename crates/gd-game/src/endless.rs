@@ -94,12 +94,12 @@ pub fn activate_proxies(
         }
     }
     // uid → proxy entity, built only while a proxy of the floor is not activated.
-    let mut by_uid: Option<gd_formats::collections::HashMap<_, &EndlessProxy>> = None;
+    let mut by_uid: Option<anvil_platform::collections::HashMap<_, &EndlessProxy>> = None;
     // PORT: the engine activates the floor's proxies in one frame; here a proxy waits until its monsters'
     // meshes and clips are parsed ([`crate::creature::ready_to_spawn`]), at most
     // [`crate::creature::SPAWNS_PER_FRAME`] spawns a frame.
     let mut budget = crate::creature::SPAWNS_PER_FRAME;
-    let deadline = gd_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
     for p in floor.proxies.iter_mut().filter(|p| !p.activated) {
         let by_uid = by_uid.get_or_insert_with(|| {
             proxies
@@ -807,8 +807,8 @@ pub struct ShrineMemory {
     dungeon: Option<u32>,
     /// The accessory pools picked (`InitializeAccessoryPool` excludes them).
     pools: Vec<String>,
-    chosen: gd_formats::collections::HashSet<(usize, u32)>,
-    used: gd_formats::collections::HashSet<(usize, u32)>,
+    chosen: anvil_platform::collections::HashSet<(usize, u32)>,
+    used: anvil_platform::collections::HashSet<(usize, u32)>,
 }
 
 /// A shrine proxy ran: the shrine appears at its spot (`proxyActivateSound` plays there).

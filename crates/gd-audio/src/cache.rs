@@ -11,29 +11,18 @@
 //! exists from the start and gets its voice then ([`start_2d`], [`AwaitedFile`]). Only the main menu and the
 //! credits read their music on the spot ([`Sounds::file`]).
 use super::Sounds;
-use super::decode::Decoder;
 use super::listener::{SoundClass, sound};
-use super::mixer::{BUFFER_BYTES, OnEnd, Pcm, Voice3d, VoiceStart, attach_voice};
+use super::mixer::{BUFFER_BYTES, OnEnd, VoiceStart, attach_voice, voice_of};
 use super::pak::ENGINE_HZ;
 use crate::prelude::*;
 use alloc::borrow::Cow;
 use alloc::sync::{Arc, Weak};
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_sound::decode::SoundFile;
+use anvil_sound::mix::Pcm;
+use anvil_sound::wav::{wav_channels, wav_rate};
 use gd_formats::vfs::normalized;
 use gd_game_core::data::GameData;
-
-/// A sound file's bytes (the engine's RIFF WAVEs and `.ogg` streams). The bytes
-/// sit behind an `Arc` and are decoded by [`Decoder`].
-#[derive(Clone)]
-pub(crate) struct SoundFile {
-    pub bytes: Arc<[u8]>,
-}
-
-impl SoundFile {
-    pub fn decoder(&self) -> Option<Decoder> {
-        Decoder::new(self)
-    }
-}
 
 const PRUNE_MIN: usize = 64;
 
@@ -221,7 +210,7 @@ impl Sounds {
                     let (key, data) = (key.into_owned(), data.clone());
                     self.in_flight.insert(key.clone());
                     self.preload
-                        .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                        .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                             let loaded = data
                                 .vfs
                                 .read(&key)
@@ -276,7 +265,7 @@ impl Sounds {
         }
         let data = data.clone();
         self.preload
-            .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                 todo.into_iter()
                     .map(|key| {
                         let loaded = data
@@ -323,7 +312,7 @@ pub(super) fn start_2d(
     let speed = file.as_ref().map_or(1.0, |f| f.speed(hz));
     let e = commands.spawn(sound(class, volume, end, speed)).id();
     match file {
-        Some(f) => attach_voice(commands, e, Voice3d::of(f, false, None)),
+        Some(f) => attach_voice(commands, e, voice_of(f, false, None)),
         None => {
             commands.entity(e).put(AwaitedFile {
                 path: path.to_owned(),
@@ -346,7 +335,7 @@ pub(super) fn start_awaited(
             Ok(f) => {
                 start.speed = f.speed(w.hz);
                 commands.entity(e).try_strip::<AwaitedFile>();
-                attach_voice(&mut commands, e, Voice3d::of(f, false, None));
+                attach_voice(&mut commands, e, voice_of(f, false, None));
             }
             Err(true) => {}
             Err(false) => commands.entity(e).try_despawn(),
@@ -357,9 +346,8 @@ pub(super) fn start_awaited(
 /// Parses a sound file's header into a [`Loaded`] that streams (`SoundManager::Load`: `.ogg` streams, everything
 /// else a RIFF WAVE); [`with_pcm`] decodes a small WAV.
 fn parse_loaded(key: &str, bytes: Vec<u8>) -> Loaded {
-    let rate = (!key.ends_with(".ogg"))
-        .then(|| gd_formats::wav::wav_rate(&bytes).unwrap_or(ENGINE_HZ as u32));
-    let mono = gd_formats::wav::wav_channels(&bytes) == Some(1);
+    let rate = (!key.ends_with(".ogg")).then(|| wav_rate(&bytes).unwrap_or(ENGINE_HZ as u32));
+    let mono = wav_channels(&bytes) == Some(1);
     Loaded {
         file: SoundFile {
             bytes: Arc::from(bytes),
@@ -404,8 +392,8 @@ pub(super) fn reset_sounds(
 }
 
 pub(super) fn collect_preload(mut commands: Commands, sounds: &mut Sounds) {
-    use bevy_tasks::block_on;
-    use bevy_tasks::futures_lite::future;
+    use anvil_tasks::block_on;
+    use anvil_tasks::futures_lite::future;
     if sounds.holds.is_empty() && sounds.preload.is_empty() {
         return;
     }

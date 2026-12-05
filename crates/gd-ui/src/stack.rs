@@ -33,11 +33,11 @@ use super::widgets::{Label, static_button};
 use super::window::Rebuild;
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
+use anvil_app::input::{Key, KeyboardInput};
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
 use gd_game_core::inventory::Inventory;
 use gd_game_core::inventory::ItemLoc;
-use gd_ui_kit::input::{Key, KeyboardInput};
 
 pub const TABLE: &str = "records/ui/stackwindow/stack_table.dbr";
 
@@ -47,7 +47,7 @@ impl Plugin for StackUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<StackWindow>().add_systems(
             PreUpdate,
-            keys.after(gd_ui_kit::input::InputSystems)
+            keys.after(anvil_app::input::InputSystems)
                 .before(crate::gamemenu::GameMenuInputSet)
                 .before(crate::state::options::OptionsInputSet)
                 .run_if(|w: Res<StackWindow>| w.open.is_some()),
@@ -449,8 +449,8 @@ fn keys(
     mut mods: Local<(bool, bool)>,
     pause: Res<gd_game_core::pause::GamePause>,
 ) {
+    use anvil_app::input::KeyCode as K;
     use gd_sim::edit::EditKey;
-    use gd_ui_kit::input::KeyCode as K;
     if pause.menu {
         stack.hide();
         *mods = Default::default();

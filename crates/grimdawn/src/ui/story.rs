@@ -24,7 +24,7 @@
 //! fresh value to the camera as a [`CameraShake`] and decays `secs_left` by the game frame's dt.
 //! PORT: the resource carries no position, so the shake is the player's own (`own`, always applied).
 use crate::prelude::*;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 use gd_game::story::{SayBubble, ScreenShake};
 use gd_game_core::camera::GameCamera;
 use gd_game_core::data::GameData;
@@ -51,7 +51,7 @@ impl Plugin for StoryViewPlugin {
             .add_systems(
                 PostUpdate,
                 say_bubbles
-                    .after(gd_scene::transform::TransformSystems::Propagate)
+                    .after(anvil_scene::transform::TransformSystems::Propagate)
                     .before(UiSystems::Layout)
                     .in_set(gd_ui_kit::UiPlaySet),
             )
@@ -88,7 +88,7 @@ fn head(gt: &GlobalTransform, ch: Option<&Character>) -> Vec3 {
 /// A bubble's build signature.
 fn sig(tag: &str, generation: u64, size: UVec2, scale: f32) -> u64 {
     use core::hash::{Hash, Hasher};
-    let mut h = gd_formats::collections::hasher();
+    let mut h = anvil_platform::collections::hasher();
     tag.hash(&mut h);
     generation.hash(&mut h);
     size.x.hash(&mut h);

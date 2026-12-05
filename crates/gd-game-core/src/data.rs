@@ -7,10 +7,10 @@
 //! PORT: the `wordmode` flag is not honoured; CJK break-at-character wrapping is always on.
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::sync::Mutex;
 use gd_formats::text::{LANGUAGES, Language, TagTable};
 use gd_formats::vfs::{Database, Vfs};
-use gd_platform::sync::Mutex;
 use gd_sim::items::ItemDb;
 use gd_sim::skills::SkillTrees;
 
@@ -193,7 +193,7 @@ impl GameData {
 /// The render caches' synchronous drop on a mod swap: gd-render registers its system here and
 /// `gd_game::session::set_mod_data` runs it in the same call (gd-game cannot depend on gd-render).
 #[derive(Resource)]
-pub struct ModCacheDrop(pub bevy_ecs::system::SystemId);
+pub struct ModCacheDrop(pub anvil_ecs::system::SystemId);
 
 pub const INSTALL_MARKER: &str = "database/database.arz";
 
@@ -202,7 +202,7 @@ pub const INSTALL_MARKER: &str = "database/database.arz";
 pub fn find_install(candidates: impl IntoIterator<Item = String>) -> Result<String, Vec<String>> {
     let mut tried = Vec::new();
     for dir in candidates {
-        if gd_platform::fs::is_file(&gd_platform::path::join(&dir, INSTALL_MARKER)) {
+        if anvil_platform::fs::is_file(&anvil_platform::path::join(&dir, INSTALL_MARKER)) {
             return Ok(dir);
         }
         tried.push(dir);

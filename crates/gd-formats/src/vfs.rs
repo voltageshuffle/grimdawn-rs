@@ -25,13 +25,13 @@
 //! separators, e.g. `creatures/pc/hero_00.msh` → `Creatures.arc : pc/hero_00.msh`.
 use crate::arc::Arc;
 use crate::arz::{Arz, Record};
-use crate::collections::HashMap;
 use alloc::borrow::{Cow, ToOwned};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use anvil_platform::collections::HashMap;
+use anvil_platform::path;
+use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use gd_platform::path;
-use gd_platform::sync::Mutex;
 use spin::Once;
 
 pub const LAYERS: [&str; 4] = ["", "gdx1", "gdx2", "gdx3"];
@@ -83,7 +83,7 @@ pub fn normalize(path: &str) -> String {
 }
 
 fn files_with_ext(dir: &str, ext: &str) -> Vec<String> {
-    let mut paths: Vec<_> = gd_platform::fs::read_dir(dir)
+    let mut paths: Vec<_> = anvil_platform::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter(|e| !e.is_dir)
@@ -249,7 +249,10 @@ impl Vfs {
         );
         let layers = mod_layers(name);
         let dir = path::join(&self.root, &layers[0]);
-        anyhow::ensure!(gd_platform::fs::is_dir(&dir), "mod folder not found: {dir}");
+        anyhow::ensure!(
+            anvil_platform::fs::is_dir(&dir),
+            "mod folder not found: {dir}"
+        );
         self.mods.initialize(name, || {
             let mut files = Files::default();
             for layer in &layers {
@@ -398,7 +401,10 @@ impl Database {
         );
         let layers = mod_layers(name);
         let dir = path::join(root, &layers[0]);
-        anyhow::ensure!(gd_platform::fs::is_dir(&dir), "mod folder not found: {dir}");
+        anyhow::ensure!(
+            anvil_platform::fs::is_dir(&dir),
+            "mod folder not found: {dir}"
+        );
         let mut skipped = Vec::new();
         self.mods.initialize(name, || {
             let mut records = Records::default();

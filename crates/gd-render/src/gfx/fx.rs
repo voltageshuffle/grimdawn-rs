@@ -14,23 +14,23 @@
 
 use alloc::vec::Vec;
 
-use super::buffer::{ShaderBuffer, ShaderBufferFrame};
-use super::gpu;
-use gd_formats::collections::HashMap;
+use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
+use anvil_gfx::gpu;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::{Mat4, Vec4};
 use gd_formats::pfx::Blend;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::{Mat4, Vec4};
 
-use super::device::GfxDevice;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{ViewAddrs, ViewUniform};
 use crate::fx::render::ParticleMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{ViewAddrs, ViewUniform};
 
 #[derive(Clone)]
 pub struct FxDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<ParticleMaterial>,
     pub world_from_local: Mat4,
     /// The particle storage buffer (`fill_buffer` contents); `None` = a ribbon mesh, drawn
@@ -45,7 +45,7 @@ pub struct FxDraw {
     pub soft_distance: f32,
     /// The emitter's local-space particle bounds (origin-centred, covering the particles'
     /// travel); `None` = never culled (ribbons, whose mesh bounds are not maintained).
-    pub bounds: Option<gd_scene::primitives::Aabb>,
+    pub bounds: Option<anvil_scene::primitives::Aabb>,
     /// Draw order: the material's shader queue, then its `order` (`(u32::MAX, u32::MAX)` without a material).
     pub queue: (u32, u32),
 }
@@ -158,7 +158,7 @@ impl FxPipelines {
         };
         let p = pipeline::create(
             gfx,
-            "gd_gfx_fx",
+            "anvil_gfx_fx",
             shader,
             vertex,
             Some(fragment),
@@ -190,7 +190,7 @@ pub struct FxFrame {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     variant: FxVariant,
 }
 

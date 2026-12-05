@@ -10,23 +10,21 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::window_handles::WindowHandles;
-use bevy_app::{App, Last, Plugin, Update};
-use bevy_ecs::prelude::*;
-use gd_game_core::time::Time;
-use gd_scene::assets::{AssetEvent, Assets};
-use gd_scene::camera::{Camera, Exposure, Projection, RenderTarget};
-use gd_scene::image::Image;
-use gd_scene::math::{Vec2, Vec4};
-use gd_scene::mesh::{Mesh, Mesh3d, MeshTag};
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use gd_scene::transform::GlobalTransform;
-use gd_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
-use gd_scene::window::{PresentMode, Window};
+use anvil_app::time::Time;
+use anvil_app::window_handles::WindowHandles;
+use anvil_appcore::{App, Last, Plugin, Update};
+use anvil_ecs::prelude::*;
+use anvil_scene::assets::{AssetEvent, Assets};
+use anvil_scene::camera::{Camera, Exposure, Projection, RenderTarget};
+use anvil_scene::image::Image;
+use anvil_scene::math::{Vec2, Vec4};
+use anvil_scene::mesh::{Mesh, Mesh3d, MeshTag};
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::transform::GlobalTransform;
+use anvil_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
+use anvil_scene::window::{PresentMode, Window};
 
-use super::buffer::ShaderBuffer;
 use super::decal::DecalDraw;
-use super::device::GfxDevice;
 use super::driver::{
     GfxRenderer, WorldCollect, collect_decal_draws, collect_draws, collect_fx_draws,
     collect_terrain_draws, collect_water_draws, visible_on_main_layer as visible,
@@ -34,8 +32,6 @@ use super::driver::{
 use super::envmap::EnvmapDraw;
 use super::fx::FxDraw;
 use super::glow::CompositeDraw;
-use super::gpu;
-use super::material::MeshMaterial3d;
 use super::terrain::TerrainDraw;
 use super::water::WaterDraw;
 use super::weather_ribbon::RibbonMaterial;
@@ -50,7 +46,11 @@ use crate::render::material::GdMaterial;
 use crate::render::post::{Fxaa, GammaOut, GlowComposite};
 use crate::render::terrain::GdTerrainMaterial;
 use crate::water::{RippleMaterial, WaterMaterial};
-use gd_scene::assets::AssetId;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_scene::assets::AssetId;
 
 /// Registers the port's renderer on the primary window. `adapter_name` comes from the `device`
 /// option (`None` = the best adapter by type). The material asset types are registered by
@@ -194,8 +194,8 @@ fn drive_main_window(
             Option<&InheritedVisibility>,
             Option<&SkinnedMesh>,
             Option<&RenderLayers>,
-            Has<gd_scene::visibility::NoFrustumCulling>,
-            Option<&gd_scene::primitives::Aabb>,
+            Has<anvil_scene::visibility::NoFrustumCulling>,
+            Option<&anvil_scene::primitives::Aabb>,
         )>,
         Query<(
             Entity,
@@ -226,7 +226,7 @@ fn drive_main_window(
             Option<&Visibility>,
             Option<&InheritedVisibility>,
             Option<&RenderLayers>,
-            Has<gd_scene::visibility::NoFrustumCulling>,
+            Has<anvil_scene::visibility::NoFrustumCulling>,
         )>,
         Query<(
             Entity,
@@ -236,7 +236,7 @@ fn drive_main_window(
             Option<&Visibility>,
             Option<&InheritedVisibility>,
             Option<&RenderLayers>,
-            Option<&gd_scene::primitives::Aabb>,
+            Option<&anvil_scene::primitives::Aabb>,
         )>,
         Query<(
             &Mesh3d,
@@ -249,12 +249,12 @@ fn drive_main_window(
     ),
     cams: Query<(&GlobalTransform, &Projection), With<gd_game_core::camera::GameCamera>>,
     ui_nodes: Query<(
-        &crate::ui::ComputedNode,
-        Option<&crate::ui::ImageNode>,
-        Option<&crate::ui::BackgroundColor>,
-        Option<&crate::ui::BackgroundGradient>,
-        Option<&crate::ui::BorderColor>,
-        Option<&crate::ui::pass::UiMaterialQuad>,
+        &anvil_gfx::ui::ComputedNode,
+        Option<&anvil_gfx::ui::ImageNode>,
+        Option<&anvil_gfx::ui::BackgroundColor>,
+        Option<&anvil_gfx::ui::BackgroundGradient>,
+        Option<&anvil_gfx::ui::BorderColor>,
+        Option<&anvil_gfx::ui::pass::UiMaterialQuad>,
     )>,
     (mesh_assets, material_assets, terrain_material_assets): (
         Res<Assets<Mesh>>,
@@ -279,7 +279,7 @@ fn drive_main_window(
             &RenderTarget,
             &GlobalTransform,
             &Projection,
-            Option<&super::grading::ColorGrading>,
+            Option<&anvil_gfx::grading::ColorGrading>,
             Option<&RenderLayers>,
             Option<&Exposure>,
         )>,
@@ -369,13 +369,13 @@ fn drive_main_window(
             &Mesh3d,
             &GlobalTransform,
             &MeshMaterial3d<GdMaterial>,
-            Option<&gd_scene::primitives::Aabb>,
+            Option<&anvil_scene::primitives::Aabb>,
             Option<&ChildOf>,
             Option<&RenderLayers>,
             Option<&Visibility>,
             Option<&InheritedVisibility>,
             Option<&SkinnedMesh>,
-            Has<gd_scene::light::NotShadowCaster>,
+            Has<anvil_scene::light::NotShadowCaster>,
         )>,
         Query<(
             &GlobalTransform,
@@ -385,12 +385,12 @@ fn drive_main_window(
         )>,
         Query<(
             &GlobalTransform,
-            &gd_scene::light::PointLight,
+            &anvil_scene::light::PointLight,
             &crate::render::point_shadow::ShadowPriority,
             Option<&RenderLayers>,
         )>,
         Query<
-            (&GlobalTransform, &gd_scene::primitives::Frustum),
+            (&GlobalTransform, &anvil_scene::primitives::Frustum),
             With<gd_game_core::camera::GameCamera>,
         >,
         Query<(
@@ -562,7 +562,7 @@ fn drive_main_window(
                         .iter()
                         .filter(|(lo, hi)| {
                             frustum.intersects_obb(
-                                &gd_scene::primitives::Aabb::from_min_max(*lo, *hi),
+                                &anvil_scene::primitives::Aabb::from_min_max(*lo, *hi),
                                 &affine,
                                 true,
                                 true,
@@ -585,7 +585,7 @@ fn drive_main_window(
     };
     let mut projection = *projection;
     projection.update(w as f32, h.max(1) as f32);
-    let view = super::view::GfxView::new(
+    let view = anvil_gfx::view::GfxView::new(
         camera_transform.to_matrix(),
         projection.get_clip_from_view(),
         Vec4::new(0.0, 0.0, w as f32, h as f32),
@@ -656,7 +656,7 @@ fn drive_main_window(
         distort_draws,
     );
     let size = Vec2::new(w as f32, h as f32);
-    let ui_quads = crate::ui::pass::collect_ui(&ui_nodes, size, size);
+    let ui_quads = anvil_gfx::ui::pass::collect_ui(&ui_nodes, size, size);
     let default_env = [[0.0; 4]; 5];
     let env: &[[f32; 4]] = buffers
         .get(&defaults.env)

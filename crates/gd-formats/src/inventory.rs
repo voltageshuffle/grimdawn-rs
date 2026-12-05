@@ -27,14 +27,14 @@
 //! returns true only when an item moved; the item order (the sack's id map) never changes. Its callers retry
 //! a layout that moved nothing or did not fit with the next one, at most four more times
 //! (`PlayerInventoryCtrl::SortPrimarySack` / `SortSecondarySack`, the caravan's `StashTab::SortSelectedSack`).
-use crate::collections::HashMap;
 use crate::map::Source as _;
 use crate::save::item::Item;
 use crate::tex::Tex;
 use crate::vfs::{Vfs, normalized};
 use alloc::borrow::Cow;
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
-use gd_platform::sync::Mutex;
+use anvil_platform::collections::HashMap;
+use anvil_platform::sync::Mutex;
 use spin::LazyLock;
 
 pub const CELL_PX: u32 = 32;

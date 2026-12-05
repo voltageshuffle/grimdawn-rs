@@ -25,20 +25,20 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-/// The ECS-core surface this crate uses (see `gd_game_core::prelude`); meshes/lights come from `gd-scene`,
+/// The ECS-core surface this crate uses (see `gd_game_core::prelude`); meshes/lights come from `anvil-scene`,
 /// not the render stack.
 pub mod prelude {
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_render::gfx::material::MeshMaterial3d;
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::prelude::*;
-    pub use gd_scene::transform::prelude::*;
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_utils::prelude::*;
     pub use log::{debug, error, info, warn};
 }
 
@@ -47,21 +47,21 @@ pub mod decoration_anim;
 use crate::prelude::*;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use bevy_tasks::futures_lite::future;
-use bevy_tasks::{AsyncComputeTaskPool, Task, block_on};
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::time::Instant;
+use anvil_scene::math::Affine3A;
+use anvil_scene::skin::SkinnedMeshInverseBindposes;
+use anvil_tasks::futures_lite::future;
+use anvil_tasks::{AsyncComputeTaskPool, Task, block_on};
 use core::time::Duration;
-use gd_formats::collections::{HashMap, HashSet};
 use gd_formats::map::{Level, MapFile};
 use gd_game_core::data::GameData;
 use gd_game_core::levels::{LOAD_RADIUS, UNLOAD_RADIUS, region_origin};
-use gd_platform::time::Instant;
 use gd_render::model::{self, ModelCache};
 use gd_render::render::lights::{
     LightCpu, LightRand, light_from_record, spawn_light, update_fire_lights,
 };
 use gd_render::textures::Textures;
-use gd_scene::math::Affine3A;
-use gd_scene::skin::SkinnedMeshInverseBindposes;
 
 pub type TerrainMaterial = gd_render::render::terrain::GdTerrainMaterial;
 
@@ -1276,7 +1276,7 @@ fn spawn_level_root(
                     Mesh3d(meshes.add(chunk.mesh)),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(cpu.origin),
-                    gd_scene::light::NotShadowCaster,
+                    anvil_scene::light::NotShadowCaster,
                     chunk.blocks,
                 ))
                 .id();
@@ -1466,7 +1466,9 @@ fn spawn_object(
     }
     if !o.casts_shadows {
         for p in &parts {
-            commands.entity(*p).insert(gd_scene::light::NotShadowCaster);
+            commands
+                .entity(*p)
+                .insert(anvil_scene::light::NotShadowCaster);
         }
     }
     if let (Some((paint, angle, centre)), Some((level_mat, origin))) = (&o.patch, terrain)
@@ -1488,7 +1490,7 @@ fn spawn_object(
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(terrain_mats.add(mat)),
                     Transform::IDENTITY,
-                    gd_scene::light::NotShadowCaster,
+                    anvil_scene::light::NotShadowCaster,
                     gd_render::render::gbuffer_blend::GBufferBlend::TerrainPatch,
                 ))
                 .id();

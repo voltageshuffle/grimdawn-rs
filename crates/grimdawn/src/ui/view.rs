@@ -49,7 +49,7 @@ pub struct BarCache {
     listed: Vec<gd_game::buff_bar::Tracked>,
     dots: Vec<DotIcon>,
     /// A record's icon bitmap (`skillUpBitmapName`, else its display record's; `None`: no icon).
-    bitmaps: gd_formats::collections::SymMap<Option<Sym>>,
+    bitmaps: gd_formats::sym::SymMap<Option<Sym>>,
     /// The player's living pets' summon records, rebuilt each frame.
     summons: Vec<Sym>,
     pet_icons: Vec<(Entity, PetIconInputs)>,
@@ -61,7 +61,7 @@ struct PetIconInputs {
     toggled: Vec<Sym>,
     buffs: Vec<Sym>,
     auras: Vec<Sym>,
-    received: (Option<bevy_ecs::change_detection::Tick>, usize),
+    received: (Option<anvil_ecs::change_detection::Tick>, usize),
 }
 
 impl PetIconInputs {
@@ -69,7 +69,7 @@ impl PetIconInputs {
         &self,
         pet: &gd_game::pets::Pet,
         da: Option<&gd_game_core::casting::DamageAuras>,
-        received: (Option<bevy_ecs::change_detection::Tick>, usize),
+        received: (Option<anvil_ecs::change_detection::Tick>, usize),
     ) -> bool {
         self.received == received
             && self
@@ -91,7 +91,7 @@ impl PetIconInputs {
     fn of(
         pet: &gd_game::pets::Pet,
         da: Option<&gd_game_core::casting::DamageAuras>,
-        received: (Option<bevy_ecs::change_detection::Tick>, usize),
+        received: (Option<anvil_ecs::change_detection::Tick>, usize),
     ) -> Self {
         Self {
             toggled: pet.toggled().iter().map(|(s, _)| *s).collect(),
@@ -902,9 +902,9 @@ pub struct StripSeen {
     /// the list) and the afflictions' change tick.
     strip: Vec<(String, gd_ui::status::TargetDebuff)>,
     src: (
-        Option<bevy_ecs::change_detection::Tick>,
+        Option<anvil_ecs::change_detection::Tick>,
         usize,
-        Option<bevy_ecs::change_detection::Tick>,
+        Option<anvil_ecs::change_detection::Tick>,
     ),
 }
 
@@ -1033,7 +1033,7 @@ pub struct SheetCache(
         SheetDps,
         gd_sim::sheet::LastFoes,
         (
-            Option<bevy_ecs::change_detection::Tick>,
+            Option<anvil_ecs::change_detection::Tick>,
             gd_sim::combat::ReductionInfo,
         ),
     )>,

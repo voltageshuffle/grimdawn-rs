@@ -60,7 +60,7 @@ use super::contains;
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
 use crate::state::pets::PetSelection;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::ui::{BarGraph, Rect as URect};
 use gd_game::pets::{DisbandPet, Pet, PetStances, SetPetStance, Stance, portrait_pets};
 use gd_game_core::casting::CastOnAlly;

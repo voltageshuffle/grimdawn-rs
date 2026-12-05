@@ -26,8 +26,8 @@
 //! [`gd_game_core::rng`].
 use crate::prelude::*;
 use alloc::sync::Arc;
-use bevy_ecs::system::SystemParam;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_ecs::system::SystemParam;
+use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::map::Uid;
 
 pub const UNIQUE: &str = "Unique Entities";

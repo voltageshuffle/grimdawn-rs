@@ -18,7 +18,7 @@ pub(super) enum LocalLayer {
 #[derive(Component)]
 pub(super) struct LocalMapQuad;
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub(super) struct LocalNodes<'w, 's> {
     roots: Roots<'w, 's>,
     layers: Query<'w, 's, (Entity, &'static LocalLayer)>,

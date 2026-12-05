@@ -52,7 +52,7 @@ use gd_sim::anim::{self, AnimChannel, AnimSet, AnimType, Pose, SpeedKind};
 use gd_sim::equip::{HandState, WeaponType};
 
 /// The way a character or object faces, a unit vector. Characters face +Z (the engine's yaw), while
-/// Bevy's `Transform::forward()` is -Z; every gameplay facing goes through here.
+/// the engine's `Transform::forward()` is -Z; every gameplay facing goes through here.
 pub fn facing(tf: &Transform) -> Vec3 {
     tf.rotation * Vec3::Z
 }
@@ -64,7 +64,7 @@ pub fn facing_flat(tf: &Transform) -> Vec3 {
 
 /// The parsed-`.anm` store shared by gd-game's [`AnimCache`] and gd-render's `ModelCache`. A clip lives
 /// while a holder does ([`crate::weak_cache`]).
-pub type SharedAnims = Arc<gd_platform::sync::Mutex<crate::weak_cache::WeakCache<Animation>>>;
+pub type SharedAnims = Arc<anvil_platform::sync::Mutex<crate::weak_cache::WeakCache<Animation>>>;
 
 /// Parsed `.anm` animations by normalized path. The last [`RECENT_ANIMS`] clips used stay parsed.
 #[derive(Resource)]
@@ -75,10 +75,10 @@ pub struct AnimCache {
     pub preloads: Vec<(
         Entity,
         Vec<Arc<Animation>>,
-        bevy_tasks::Task<Vec<(String, Option<Animation>)>>,
+        anvil_tasks::Task<Vec<(String, Option<Animation>)>>,
     )>,
-    pub loading: Vec<bevy_tasks::Task<(String, Option<Animation>)>>,
-    pub in_flight: gd_formats::collections::HashSet<String>,
+    pub loading: Vec<anvil_tasks::Task<(String, Option<Animation>)>>,
+    pub in_flight: anvil_platform::collections::HashSet<String>,
 }
 
 const RECENT_ANIMS: usize = 1024;
@@ -86,7 +86,7 @@ const RECENT_ANIMS: usize = 1024;
 impl Default for AnimCache {
     fn default() -> Self {
         Self {
-            anims: Arc::new(gd_platform::sync::Mutex::new(
+            anims: Arc::new(anvil_platform::sync::Mutex::new(
                 crate::weak_cache::WeakCache::with_recent(RECENT_ANIMS),
             )),
             preloads: Vec::new(),
@@ -119,7 +119,7 @@ impl AnimCache {
         if self.in_flight.insert(key.to_string()) {
             let (key, data) = (key.into_owned(), data.clone());
             self.loading
-                .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                     let a = data
                         .vfs
                         .read(&key)
@@ -327,7 +327,7 @@ pub struct Character {
     /// rebuilds it ([`Self::posed`]); a character nothing reads (off-screen in a crowd) never pays the
     /// absolute-pose walk. The lock keeps every reader immutable (parallel queries included).
     pub posed: spin::Once<Vec<Coords>>,
-    posed_spare: gd_platform::sync::Mutex<Vec<Coords>>,
+    posed_spare: anvil_platform::sync::Mutex<Vec<Coords>>,
     /// A worn replacement look ([`Character::set_form`]); `body` and `anims` are the form's while on.
     pub form: Option<FormLook>,
     pub rng: fastrand::Rng,
@@ -432,7 +432,7 @@ impl Character {
                 * (1.0 + rec.f32("characterSpellCastSpeedModifier").unwrap_or(0.0) / 100.0),
             scale,
             posed: spin::Once::initialized(anim::pose_abs(&body, &Pose::default())),
-            posed_spare: gd_platform::sync::Mutex::new(Vec::new()),
+            posed_spare: anvil_platform::sync::Mutex::new(Vec::new()),
             body,
             root_velocity: Vec3::ZERO,
             hold,

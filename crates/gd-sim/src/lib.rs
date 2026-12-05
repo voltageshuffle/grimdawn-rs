@@ -17,7 +17,7 @@ pub(crate) mod prelude {
         vec,
         vec::Vec,
     };
-    pub use gd_platform::math::Float as _;
+    pub use anvil_platform::math::Float as _;
 }
 
 pub mod actor;

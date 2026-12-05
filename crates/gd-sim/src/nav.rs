@@ -26,9 +26,9 @@
 //! components see the dynamic obstacles, so a goal a closed door shuts off is in another one.
 use crate::prelude::*;
 use alloc::collections::BinaryHeap;
+use anvil_platform::collections::{Entry, HashMap, HashSet};
 use core::cmp::Ordering;
 use core::marker::PhantomData;
-use gd_formats::collections::{Entry, HashMap, HashSet};
 
 const DX: [i32; 4] = [-1, 0, 1, 0];
 const DZ: [i32; 4] = [0, 1, 0, -1];
@@ -514,7 +514,7 @@ impl NavWorld {
             return;
         }
         self.version = Version::next();
-        let start = gd_platform::time::Instant::now();
+        let start = anvil_platform::time::Instant::now();
         while let Some(job) = self.conn.pending.pop_front() {
             match job {
                 ConnJob::Label(slot, generation) => self.label(slot, generation),

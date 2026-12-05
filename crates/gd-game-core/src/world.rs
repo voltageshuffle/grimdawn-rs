@@ -10,7 +10,7 @@
 //! PORT: `Decoration`'s subclasses take the flag too; no stock record of one
 //! has a description.
 use crate::prelude::*;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 
 /// A training dummy: never moves, attacks or dies (the Target Dummy and the test arena's dummies). No AI runs on
 /// it and its life never drops below 1. PORT: the real dummy relies on its 15 %-life shield alone, so a one-frame

@@ -62,7 +62,7 @@ impl Plugin for FloatingPlugin {
             PostUpdate,
             (add_texts, update_texts)
                 .chain()
-                .after(gd_scene::transform::TransformSystems::Propagate)
+                .after(anvil_scene::transform::TransformSystems::Propagate)
                 .before(UiSystems::Layout)
                 .in_set(gd_ui_kit::UiPlaySet),
         );

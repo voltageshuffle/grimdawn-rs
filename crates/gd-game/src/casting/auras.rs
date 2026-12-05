@@ -86,7 +86,7 @@ pub(super) struct AuraScratch {
     grid: crate::combat::grid::BodyGrid,
 }
 
-#[allow(clippy::too_many_arguments)] // Bevy system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub(super) fn damage_auras(
     mut commands: Commands,
     time: Res<Time>,

@@ -17,7 +17,7 @@ pub struct Listener {
     pub master: f32,
     /// Indexed by [`SoundClass`].
     pub class: [f32; 4],
-    pub view: Option<gd_scene::primitives::Frustum>,
+    pub view: Option<anvil_scene::primitives::Frustum>,
     pub ears: Option<Vec3>,
     pub front: [f32; 2],
     /// False after a reset: read the options again.
@@ -86,7 +86,7 @@ pub(super) fn listen(
     sounds: &mut Sounds,
     options: Res<GameOptions>,
     cams: Query<(
-        &gd_scene::primitives::Frustum,
+        &anvil_scene::primitives::Frustum,
         &gd_game_core::camera::GameCamera,
     )>,
     focus: Query<&GlobalTransform, With<CameraFocus>>,

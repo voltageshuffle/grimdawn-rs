@@ -895,7 +895,7 @@ pub fn story_devotion(
 
 /// Bound celestial powers gain the experience the player receives: the growth of the session's `experience` since
 /// the last frame (`last` restarts each session, so a loaded character's experience is not a gain).
-#[allow(clippy::too_many_arguments)] // Bevy system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn power_experience(
     p: Res<gd_game_core::progress::PlayerProgress>,
     mut s: ResMut<DevotionState>,
@@ -1099,7 +1099,7 @@ pub fn use_shrine(
 }
 
 /// What starting a shrine's proxy fight needs.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct ShrineFights<'w> {
     // Option (SystemParam): `start` does nothing without rules; progress (else level 1) and factions are optional.
     progress: Option<Res<'w, gd_game_core::progress::PlayerProgress>>,

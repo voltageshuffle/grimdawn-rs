@@ -26,7 +26,7 @@
 //! the mesh top is the record's mesh bounds x its `scale`.
 use crate::prelude::*;
 use crate::record_facts::RecordFacts;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::ui::{Rect as URect, Widget};
 use gd_game::controller_target::{
     Candidate, ControllerTarget, FixedKind, Kind, Pick, SCAN_RADIUS, Targeting, pick,
@@ -49,7 +49,7 @@ impl Plugin for ControllerTargetPlugin {
             .add_systems(
                 PostUpdate,
                 marker
-                    .after(gd_scene::transform::TransformSystems::Propagate)
+                    .after(anvil_scene::transform::TransformSystems::Propagate)
                     .in_set(gd_ui_kit::UiPlaySet),
             );
     }

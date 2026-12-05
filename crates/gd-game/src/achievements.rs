@@ -126,7 +126,7 @@ impl Achievements {
 /// The `Kill` achievements' kill counters by id (`AchievementKill::OnCreatureKilled`); they live for the process,
 /// across sessions.
 #[derive(Resource, Default)]
-pub struct KillCounts(pub gd_formats::collections::HashMap<String, u32>);
+pub struct KillCounts(pub anvil_platform::collections::HashMap<String, u32>);
 
 /// Unlocks an achievement by id (`GameEngine::UnlockAchievement`).
 #[derive(Message, Clone, Debug, PartialEq)]
@@ -430,7 +430,7 @@ fn achievement_checks(
         (
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
             GroupList,
-            Local<Option<gd_formats::collections::HashSet<String>>>,
+            Local<Option<anvil_platform::collections::HashSet<String>>>,
             gd_game_core::session::NewSession,
             MessageWriter<UnlockAchievement>,
             MessageWriter<SyncAchievement>,
@@ -527,7 +527,7 @@ fn script_events(
 }
 
 /// The achievement list, rebuilt per session (a session may mount another mod).
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 struct GroupList<'w, 's> {
     data: Res<'w, gd_game_core::data::GameData>,
     fresh: gd_game_core::session::NewSession<'w, 's>,
@@ -548,7 +548,7 @@ impl GroupList<'_, '_> {
 fn token_events(
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     mut list: GroupList,
-    mut seen: Local<Option<gd_formats::collections::HashSet<String>>>,
+    mut seen: Local<Option<anvil_platform::collections::HashSet<String>>>,
     mut fresh: gd_game_core::session::NewSession,
     mut out: MessageWriter<UnlockAchievement>,
     mut sync: MessageWriter<SyncAchievement>,

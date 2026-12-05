@@ -8,20 +8,20 @@
 
 use alloc::vec::Vec;
 
-use super::gpu;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::Mat4;
+use anvil_gfx::gpu;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::Mat4;
 
-use super::device::GfxDevice;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
 use crate::render::terrain::{GdTerrainMaterial, MAX_LAYERS, TerrainParams};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 pub struct TerrainDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<GdTerrainMaterial>,
     pub world_from_local: Mat4,
     pub blended: bool,
@@ -119,7 +119,7 @@ fn build_variant(
     };
     Ok(pipeline::create(
         gfx,
-        "gd_gfx_terrain",
+        "anvil_gfx_terrain",
         shader,
         "vertex",
         Some("fragment"),
@@ -155,7 +155,7 @@ pub struct TerrainFrame {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     variant: TerrainVariant,
     material: u64,
 }
@@ -314,7 +314,7 @@ impl TerrainFrame {
             }
             None => {
                 let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("gd_gfx_terrain_material"),
+                    label: Some("anvil_gfx_terrain_material"),
                     contents: bytemuck::bytes_of(&record),
                     usage: gpu::BufferUsages::COPY_DST,
                 });

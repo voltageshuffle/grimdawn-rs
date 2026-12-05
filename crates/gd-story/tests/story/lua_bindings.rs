@@ -4,8 +4,8 @@
 //! sandbox (no `os`/`io`/file loading, instruction budget).
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use core::cell::RefCell;
-use gd_formats::collections::HashMap;
 use gd_story::story::lua::{ScriptEnv, ScriptHost};
 use gd_story::story::{Dialogs, Player, QuestDefs, Story};
 

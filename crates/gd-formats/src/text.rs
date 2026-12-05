@@ -34,8 +34,8 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::collections::HashMap;
 use crate::vfs::Vfs;
+use anvil_platform::collections::HashMap;
 
 /// One language of the engine's list: the `language` option's stored string, the archive
 /// code (`Text_<CODE>.arc` → `text_<code>/` in the VFS) and the dropdown's display name

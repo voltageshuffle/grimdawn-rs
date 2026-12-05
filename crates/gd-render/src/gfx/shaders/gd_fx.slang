@@ -12,8 +12,8 @@
 // PORT: soft edges — the soft fragment entry fades against a copy of the scene depth over
 // params.w view metres (the engine's soft particles; a drawer that samples the depth
 // attachment itself is invalid, so the soft variant reads a depth copy).
-import gd_bindless;
-import gd_view;
+import anvil_bindless;
+import anvil_view;
 
 struct FxRecord {
     float4x4 world_from_local;

@@ -16,13 +16,13 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use bevy_ecs::prelude::*;
-use bevy_tasks::{ComputeTaskPool, TaskPool};
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::Mat4;
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use gd_scene::transform::GlobalTransform;
+use anvil_ecs::prelude::*;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::Mat4;
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::transform::GlobalTransform;
+use anvil_tasks::{ComputeTaskPool, TaskPool};
 
 use crate::model::SkinPalette;
 

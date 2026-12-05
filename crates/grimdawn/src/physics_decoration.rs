@@ -73,7 +73,7 @@ fn dress_props(
         {
             commands
                 .entity(part)
-                .try_insert(gd_scene::light::NotShadowCaster);
+                .try_insert(anvil_scene::light::NotShadowCaster);
         }
     }
 }
@@ -99,7 +99,9 @@ fn toss_props(
             .spawn_record_model(&mut commands, e, rec)
             .unwrap_or_default();
         for p in &parts {
-            commands.entity(*p).insert(gd_scene::light::NotShadowCaster);
+            commands
+                .entity(*p)
+                .insert(anvil_scene::light::NotShadowCaster);
         }
         commands.entity(e).put(PropBody {
             vel: t.vel,

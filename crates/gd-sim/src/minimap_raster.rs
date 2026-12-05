@@ -182,7 +182,7 @@ pub fn draw_regions(
     }
     let stride = (dw * 4) as usize;
     let rows = &mut dst[y0 as usize * stride..y1 as usize * stride];
-    let threads = (gd_platform::thread::available_parallelism() as u32)
+    let threads = (anvil_platform::thread::available_parallelism() as u32)
         .min((y1 - y0).div_ceil(ROWS_PER_THREAD))
         .max(1);
     let band = (y1 - y0).div_ceil(threads);
@@ -203,7 +203,7 @@ pub fn draw_regions(
         draw_band(rows, y0);
         return;
     }
-    gd_platform::thread::scope(|s| {
+    anvil_platform::thread::scope(|s| {
         for (k, chunk) in rows.chunks_mut(band as usize * stride).enumerate() {
             let r0 = y0 + k as u32 * band;
             s.spawn("minimap", move || draw_band(chunk, r0));

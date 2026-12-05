@@ -9,30 +9,25 @@ license = "MIT"
 
 [features]
 # Dev builds: the `GD_*` hook reads and the dev-gated render code (`GD_FPS` effect counters).
-dev = ["gd-game-core/dev"]
+dev = ["gd-game-core/dev", "anvil-gfx/gputime"]
 
 [dependencies]
 anyhow.workspace = true
-# No glTF, animation, gizmos, picking, scenes, UI widgets, sprites or default font: the game draws its own.
-bevy_app.workspace = true
-bevy_ecs = { workspace = true, features = ["multi_threaded"] }
-bevy_platform = { workspace = true, features = ["alloc", "bytemuck"] }
-bevy_utils.workspace = true
-bevy_tasks = { workspace = true, features = ["multi_threaded"] }
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-base = { workspace = true, features = ["bytemuck"] }
+anvil-utils = { workspace = true }
+anvil-tasks = { workspace = true }
+anvil-app = { workspace = true }
+anvil-gfx = { workspace = true, features = ["ui"] }
 gd-formats = { path = "../gd-formats" }
-gd-platform = { path = "../gd-platform" }
-gd-window = { path = "../gd-window" }
-gd-vk = { path = "../gd-vk" }
+anvil-platform = { workspace = true }
 gd-game-core = { path = "../gd-game-core" }
 gd-sim = { path = "../gd-sim" }
-gd-scene = { path = "../gd-scene" }
+anvil-scene = { workspace = true }
 log.workspace = true
-# The shader table's SPIR-V is stored LZ4-compressed (see build.rs); the decoder is gd-formats' too.
-lz4_flex = { workspace = true, features = ["alloc"] }
 bytemuck.workspace = true
 
 [build-dependencies]
-# Build-time LZ4-HC for the shader table.
-lz4-sys.workspace = true
-# Build-time: slangc's reflection JSON (the layout check).
-serde_json.workspace = true
+# Compiles the shaders (slangc, LZ4-HC table, layout check).
+anvil-shader-build = { workspace = true }

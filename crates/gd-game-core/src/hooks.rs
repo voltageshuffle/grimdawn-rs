@@ -8,8 +8,8 @@
 //! system understands (`GD_FX`, `GD_MODELS`, `GD_CHARS`, `GD_PORTAL`, ...) stays a raw `String` that system parses.
 //! To add a hook: a field documenting its syntax in the area struct, parsed in `from_vars`, read through `Res<Hooks>`.
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
-use gd_scene::math::Vec2;
+use anvil_platform::collections::HashMap;
+use anvil_scene::math::Vec2;
 
 #[derive(Resource, Clone, Debug)]
 #[component(clone_behavior = Ignore)]
@@ -407,7 +407,7 @@ pub struct AuditHooks {
 
 impl Hooks {
     pub fn from_env() -> Self {
-        Self::from_vars(gd_platform::env::vars())
+        Self::from_vars(anvil_platform::env::vars())
     }
 
     /// The hooks of the given variables (only `GD_*` names count).
@@ -837,7 +837,7 @@ fn clicks(v: Option<&String>) -> Vec<Click> {
 pub struct Click {
     pub secs: f32,
     pub right: bool,
-    pub at: gd_scene::math::Vec2,
+    pub at: anvil_scene::math::Vec2,
 }
 
 /// Removes and returns the first click of `script` that is due at `elapsed` seconds.

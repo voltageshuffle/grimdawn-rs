@@ -2,9 +2,9 @@
 // on the gfx view/mesh modules, gamma-space. The type's animated NoiseTexture target
 // scrolls with its direction.
 // Vertex colour: r = depth opacity, a = painted block / path alpha (crate::water's mesh builder).
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 struct WaterParams {
     float4 surface;        // x bump-vs-up weight, y spec power, z lighting blend

@@ -7,17 +7,17 @@
 //! cache entry keeps the five indexed views alive.
 
 use alloc::vec::Vec;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
 use super::water::WaterDraw;
 use crate::water::WaterMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 pub struct LavaPipelines {
     pipeline: gpu::RenderPipeline,
@@ -55,7 +55,7 @@ impl LavaPipelines {
         };
         let pipeline = pipeline::create(
             gfx,
-            "gd_gfx_lava",
+            "anvil_gfx_lava",
             shader,
             "vertex",
             Some("fragment"),
@@ -110,7 +110,7 @@ pub(super) struct LavaMaterialRecord {
 pub struct LavaFrame {
     materials: HashMap<AssetId<WaterMaterial>, CachedMaterial>,
     scratch: Vec<DrawData>,
-    draws: Vec<(AssetId<gd_scene::mesh::Mesh>, u64)>,
+    draws: Vec<(AssetId<anvil_scene::mesh::Mesh>, u64)>,
     push: Option<LavaPush>,
 }
 
@@ -195,7 +195,7 @@ impl LavaFrame {
                 }
                 None => {
                     let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                        label: Some("gd_gfx_lava_material"),
+                        label: Some("anvil_gfx_lava_material"),
                         contents: bytemuck::bytes_of(&record),
                         usage: gpu::BufferUsages::COPY_DST,
                     });

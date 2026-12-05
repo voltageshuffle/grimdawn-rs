@@ -2,9 +2,9 @@
 // refract a copy of the finished frame through the mesh, One / InvSrcAlpha, alpha
 // write off. The `*wiggle*` programs (GD_WIND) move the vertices by the foliage wind
 // first (the object's world position as offset).
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 // `DistortMeshParams` host mirror: gfx::distort::MeshParams (six float4 rows).
 struct MeshParams {

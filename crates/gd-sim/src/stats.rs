@@ -121,8 +121,8 @@ pub fn level_str<'r>(rec: &'r Record, field: &str, level_index: usize) -> Option
 /// `None`.
 #[derive(Default)]
 pub(crate) struct RecordExprs(
-    gd_platform::sync::Mutex<
-        gd_formats::collections::HashMap<Box<str>, Option<alloc::sync::Arc<Expr>>>,
+    anvil_platform::sync::Mutex<
+        anvil_platform::collections::HashMap<Box<str>, Option<alloc::sync::Arc<Expr>>>,
     >,
 );
 

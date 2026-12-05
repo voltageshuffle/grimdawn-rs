@@ -1,5 +1,5 @@
 use super::*;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::system::SystemParam;
 use gd_formats::anm::Callback;
 
 #[allow(clippy::too_many_arguments)]
@@ -528,7 +528,7 @@ pub(super) fn fire_casts(
 ) {
     // `Casting` is removed with deferred commands: a hit and the `End` of
     // the same frame must not both fire it.
-    let mut fired = gd_formats::collections::HashSet::default();
+    let mut fired = anvil_platform::collections::HashSet::default();
     // Animation hit points of a pending `Casting`, then autocast procs (no `Casting`).
     let mut work: Vec<(Entity, Casting, &'static str)> = Vec::new();
     for ev in events.read() {

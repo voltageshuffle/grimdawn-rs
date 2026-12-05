@@ -1037,7 +1037,7 @@ fn auto_toggles(
     for (e, tf, mut l, received, links, dead) in &mut q {
         // Only the book and worn items, the weapons, a dispel and dying or respawning decide a toggle, so an idle
         // frame (alive, or already dead with its toggles stopped) skips the pass. The dispel test is the `changed`
-        // flag, not Bevy's change detection: `run_buffs` ticks the buff timers every frame.
+        // flag, not the engine's change detection: `run_buffs` ticks the buff timers every frame.
         let was = core::mem::replace(&mut *was_dead, dead);
         if dead == was
             && !l.is_changed()

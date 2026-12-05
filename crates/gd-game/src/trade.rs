@@ -19,7 +19,7 @@
 //! long-greeting countdown). `DialogPak.cooldown` never blocks. After the line the NPC plays the pak's
 //! `animation` slot.
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::inventory::{Footprint, Sack};
 use gd_formats::save::item::Item;
 use gd_game_core::inventory::Inventory;

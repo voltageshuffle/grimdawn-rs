@@ -3,7 +3,7 @@
 //! reads and writes its own copy of the file, never the game's.
 //!
 //! Not ported: `rockOn` (Grim Dawn.exe `MainMenu::PickCreditsMusic`; both choices load `Music_Credits.ogg`),
-//! `speakerType` (Engine.dll `SoundManager::Update` → `IDirectSound8::SetSpeakerConfig`; Bevy mixes to stereo),
+//! `speakerType` (Engine.dll `SoundManager::Update` → `IDirectSound8::SetSpeakerConfig`; the engine mixes to stereo),
 //! `toggledAurasOther`, `critFeedback`, `extraRollovers`, `reportStats` (engine no-ops) and the one-hit low-health
 //! flash. `inactiveUpdateRate` <= 0 (the default) pauses game time and every sound while the window is unfocused.
 use crate::prelude::*;

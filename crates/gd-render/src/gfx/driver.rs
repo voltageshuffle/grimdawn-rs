@@ -4,24 +4,24 @@
 
 use alloc::vec::Vec;
 
-use bevy_ecs::prelude::*;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::{Affine3A, Mat4};
-use gd_scene::mesh::Mesh;
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use gd_scene::transform::GlobalTransform;
+use anvil_ecs::prelude::*;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::{Affine3A, Mat4};
+use anvil_scene::mesh::Mesh;
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::transform::GlobalTransform;
 
-use super::buffer::ShaderBufferFrame;
-use super::device::{GfxDevice, GfxSurface};
 use super::glow::{CompositeDraw, SceneGlow};
-use super::gpu;
-use super::mesh::GpuMeshes;
 use super::palette::SkinGroups;
-use super::texture::GpuTextures;
-use super::view::{GfxView, Globals, ViewAddrs};
 use super::world::{SkinDraw, SkinFrame, SkinPose, WorldDraw, WorldFrame, WorldPipelines};
 use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
+use anvil_gfx::buffer::ShaderBufferFrame;
+use anvil_gfx::device::{GfxDevice, GfxSurface};
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::GpuMeshes;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{GfxView, Globals, ViewAddrs};
 
 #[derive(Resource)]
 pub struct GfxRenderer {
@@ -30,7 +30,7 @@ pub struct GfxRenderer {
     pub world_pipelines: WorldPipelines,
     pub world_frame: WorldFrame,
     #[cfg(feature = "dev")]
-    gpu_times: Option<super::gputime::GpuTimes>,
+    gpu_times: Option<anvil_gfx::gputime::GpuTimes>,
     present_mode: Option<gpu::PresentMode>,
     pub terrain_pipelines: super::terrain::TerrainPipelines,
     pub terrain_frame: super::terrain::TerrainFrame,
@@ -45,7 +45,7 @@ pub struct GfxRenderer {
     pub lava_pipelines: super::lava::LavaPipelines,
     pub lava_frame: super::lava::LavaFrame,
     pub water_noise: super::water_noise::WaterNoisePass,
-    noise_targets: gd_formats::collections::HashSet<AssetId<gd_scene::image::Image>>,
+    noise_targets: anvil_platform::collections::HashSet<AssetId<anvil_scene::image::Image>>,
     pub weather_pipelines: super::weather_ribbon::Pipelines,
     pub weather_frame: super::weather_ribbon::Frame,
     pub ripple_pipelines: super::ripple::RipplePipelines,
@@ -55,13 +55,13 @@ pub struct GfxRenderer {
     pub reflection_terrain_frame: super::terrain::TerrainFrame,
     reflection_plane: Option<(f32, u32)>,
     rendered_frames: u32,
-    pub ui_pipelines: super::ui::UiPipelines,
-    pub ui_frame: super::ui::UiFrame,
+    pub ui_pipelines: anvil_gfx::ui_draw::UiPipelines,
+    pub ui_frame: anvil_gfx::ui_draw::UiFrame,
     pub meshes: GpuMeshes,
     pub textures: GpuTextures,
     pub shader_buffers: ShaderBufferFrame,
     grass_buffer: gpu::Buffer,
-    grass_asset: Option<gd_scene::assets::AssetId<super::buffer::ShaderBuffer>>,
+    grass_asset: Option<anvil_scene::assets::AssetId<anvil_gfx::buffer::ShaderBuffer>>,
     /// The shared 1×1 null maps: reused whenever no shadow maps exist, so the view identity
     /// stays stable and the material records keyed on it are not rewritten.
     null_shadow_views: super::shadow::ShadowViews,
@@ -143,16 +143,16 @@ impl GfxRenderer {
         let water_noise = super::water_noise::WaterNoisePass::new(&gfx)?;
         // The UI draws gamma-space over the finished (tonemapped) frame, through a raw UNORM view
         // of the swapchain (not the HDR target) so the blend runs on gamma bytes like the engine's.
-        let ui_shader = super::shader::get("ui", &[])?;
-        let ui_pipelines = super::ui::UiPipelines::new(&gfx, ui_shader, surface.format());
+        let ui_shader = anvil_gfx::shader::get("ui", &[])?;
+        let ui_pipelines = anvil_gfx::ui_draw::UiPipelines::new(&gfx, ui_shader, surface.format());
         let grass_buffer = gfx.device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("gd_gfx_grass_offsets"),
+            label: Some("anvil_gfx_grass_offsets"),
             size: 16,
             usage: gpu::BufferUsages::COPY_DST,
         });
         let null_shadow_views = super::shadow::ShadowViews::null(&gfx);
         let default_bones = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-            label: Some("gd_gfx_default_bones"),
+            label: Some("anvil_gfx_default_bones"),
             contents: bytemuck::bytes_of(&Mat4::IDENTITY),
             usage: gpu::BufferUsages::COPY_DST,
         });
@@ -193,7 +193,7 @@ impl GfxRenderer {
             reflection_plane: None,
             rendered_frames: 0,
             ui_pipelines,
-            ui_frame: super::ui::UiFrame::default(),
+            ui_frame: anvil_gfx::ui_draw::UiFrame::default(),
             meshes: GpuMeshes::new(),
             textures: GpuTextures::new(),
             shader_buffers: ShaderBufferFrame::default(),
@@ -222,7 +222,7 @@ impl GfxRenderer {
     /// `GD_GPU_TIMES`: starts logging per-stage GPU times.
     #[cfg(feature = "dev")]
     pub fn enable_gpu_times(&mut self) {
-        self.gpu_times = super::gputime::GpuTimes::new(&self.gfx, &mut self.surface);
+        self.gpu_times = anvil_gfx::gputime::GpuTimes::new(&self.gfx, &mut self.surface);
     }
 
     #[inline]
@@ -279,7 +279,7 @@ impl GfxRenderer {
     pub fn upload_grass(
         &mut self,
         offsets: Option<&crate::render::grass::GrassOffsets>,
-        assets: &Assets<super::buffer::ShaderBuffer>,
+        assets: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         fields: &Query<&crate::render::grass::GrassField>,
     ) {
         let Some(offsets) = offsets else { return };
@@ -289,7 +289,7 @@ impl GfxRenderer {
         let size = asset.buffer_size().max(16);
         if self.grass_buffer.size() != size || self.grass_asset != Some(offsets.buffer.id()) {
             self.grass_buffer = self.gfx.device.create_buffer(&gpu::BufferDescriptor {
-                label: Some("gd_gfx_grass_offsets"),
+                label: Some("anvil_gfx_grass_offsets"),
                 size,
                 usage: gpu::BufferUsages::COPY_DST,
             });
@@ -325,7 +325,7 @@ impl GfxRenderer {
         &mut self,
         water_draws: &[super::water::WaterDraw],
         water_material_assets: &Assets<crate::water::WaterMaterial>,
-        buffer_assets: &Assets<super::buffer::ShaderBuffer>,
+        buffer_assets: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         encoder: &mut gpu::CommandEncoder,
         arena: &mut gpu::FrameArena,
     ) {
@@ -364,15 +364,15 @@ impl GfxRenderer {
         fx_draws: &[super::fx::FxDraw],
         envmap_draws: &[super::envmap::EnvmapDraw],
         weather_ribbon_draws: &[super::weather_ribbon::Draw],
-        ripple_draws: &[gd_scene::assets::AssetId<crate::water::RippleMaterial>],
+        ripple_draws: &[anvil_scene::assets::AssetId<crate::water::RippleMaterial>],
         reflection: Option<(f32, u32)>,
-        ui_quads: &crate::ui::pass::ExtractedUi,
+        ui_quads: &anvil_gfx::ui::pass::ExtractedUi,
         view: &GfxView,
         env: &[[f32; 4]],
         time: f32,
         frame_count: u32,
         mesh_assets: &Assets<Mesh>,
-        mesh_events: &[gd_scene::assets::AssetEvent<Mesh>],
+        mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
         material_assets: &Assets<GdMaterial>,
         terrain_material_assets: &Assets<crate::render::terrain::GdTerrainMaterial>,
         decal_material_assets: &Assets<crate::decal::DecalMaterial>,
@@ -380,9 +380,9 @@ impl GfxRenderer {
         fx_material_assets: &Assets<crate::fx::render::ParticleMaterial>,
         envmap_material_assets: &Assets<crate::render::envmap::EnvmapMaterial>,
         ripple_material_assets: &Assets<crate::water::RippleMaterial>,
-        buffer_assets: &Assets<super::buffer::ShaderBuffer>,
-        image_assets: &Assets<gd_scene::image::Image>,
-        image_events: &[gd_scene::assets::AssetEvent<gd_scene::image::Image>],
+        buffer_assets: &Assets<anvil_gfx::buffer::ShaderBuffer>,
+        image_assets: &Assets<anvil_scene::image::Image>,
+        image_events: &[anvil_scene::assets::AssetEvent<anvil_scene::image::Image>],
         scene: &super::shadow_cast::CastScene<'_>,
         offscreen: &mut [super::offscreen::OffscreenView],
         scene_glow: Option<&mut SceneGlow>,
@@ -937,7 +937,7 @@ impl GfxRenderer {
                 None
             } else {
                 let buf = self.gfx.device.create_buffer(&gpu::BufferDescriptor {
-                    label: Some("gd_gfx_readback"),
+                    label: Some("anvil_gfx_readback"),
                     size: u64::from(bytes_per_row) * u64::from(h),
                     usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 });
@@ -969,7 +969,7 @@ type FrameDone = ();
 
 fn depth_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
     let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("gd_gfx_depth"),
+        label: Some("anvil_gfx_depth"),
         size: gpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
@@ -994,7 +994,7 @@ fn scene_depth_target(
     height: u32,
 ) -> (gpu::Texture, gpu::TextureView) {
     let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("gd_gfx_scene_depth"),
+        label: Some("anvil_gfx_scene_depth"),
         size: gpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
@@ -1020,27 +1020,27 @@ pub fn collect_draws<'a>(
     scratch: &mut WorldCollect,
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
-        &super::material::MeshMaterial3d<GdMaterial>,
-        Option<&gd_scene::mesh::MeshTag>,
+        &anvil_gfx::material::MeshMaterial3d<GdMaterial>,
+        Option<&anvil_scene::mesh::MeshTag>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
         Option<&SkinnedMesh>,
-        Option<&gd_scene::visibility::RenderLayers>,
-        Has<gd_scene::visibility::NoFrustumCulling>,
-        Option<&gd_scene::primitives::Aabb>,
+        Option<&anvil_scene::visibility::RenderLayers>,
+        Has<anvil_scene::visibility::NoFrustumCulling>,
+        Option<&anvil_scene::primitives::Aabb>,
     )>,
     joints: &Query<&GlobalTransform>,
     palettes: &'a Query<&SkinPalette>,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     gpu_meshes: &GpuMeshes,
-    mesh_events: &[gd_scene::assets::AssetEvent<Mesh>],
-    main_frustum: Option<&gd_scene::primitives::Frustum>,
-    reflection_frustum: Option<&gd_scene::primitives::Frustum>,
+    mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
+    main_frustum: Option<&anvil_scene::primitives::Frustum>,
+    reflection_frustum: Option<&anvil_scene::primitives::Frustum>,
     keep_all_skins: bool,
 ) -> SkinFrame<'a> {
-    let mut changed_meshes = gd_formats::collections::HashSet::default();
+    let mut changed_meshes = anvil_platform::collections::HashSet::default();
     for event in mesh_events {
         changed_meshes.insert(event.id());
     }
@@ -1065,7 +1065,7 @@ pub fn collect_draws<'a>(
                 && let (Some(frustum), Some(bounds)) = (main_frustum, bounds)
             {
                 let mut bounds = *bounds;
-                bounds.half_extents += gd_scene::math::Vec3A::splat(1.0);
+                bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
                 if !frustum.intersects_obb(&bounds, &gt.affine(), true, true) {
                     return;
                 }
@@ -1076,7 +1076,7 @@ pub fn collect_draws<'a>(
                 && (changed_meshes.is_empty() || !changed_meshes.contains(&mesh3d.0.id()))
                 && let Some(mut bounds) = gpu_meshes.get(mesh3d.0.id()).and_then(|mesh| mesh.bounds)
             {
-                bounds.half_extents += gd_scene::math::Vec3A::splat(1.0);
+                bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
                 let affine = gt.affine();
                 if !main.intersects_obb(&bounds, &affine, true, true)
                     && !reflection_frustum
@@ -1172,7 +1172,7 @@ pub fn collect_draws<'a>(
 /// The scratch of [`collect_draws`], kept across frames.
 #[derive(Default)]
 pub struct WorldCollect {
-    found: gd_platform::sync::PerThread<Vec<Candidate>>,
+    found: anvil_platform::sync::PerThread<Vec<Candidate>>,
     candidates: Vec<Candidate>,
     order: Vec<(u64, u32)>,
 }
@@ -1187,29 +1187,29 @@ struct Candidate {
     tag: u32,
     skinned: bool,
     group: u32,
-    bounds: Option<gd_scene::primitives::Aabb>,
+    bounds: Option<anvil_scene::primitives::Aabb>,
     no_frustum_culling: bool,
 }
 
 pub(super) fn visible_on_main_layer(
     vis: Option<&crate::prelude::Visibility>,
-    inherited: Option<&gd_scene::visibility::InheritedVisibility>,
-    layers: Option<&gd_scene::visibility::RenderLayers>,
+    inherited: Option<&anvil_scene::visibility::InheritedVisibility>,
+    layers: Option<&anvil_scene::visibility::RenderLayers>,
 ) -> bool {
     !matches!(vis, Some(crate::prelude::Visibility::Hidden))
         && inherited.is_none_or(|v| v.get())
-        && layers.is_none_or(|l| l.intersects(&gd_scene::visibility::RenderLayers::default()))
+        && layers.is_none_or(|l| l.intersects(&anvil_scene::visibility::RenderLayers::default()))
 }
 
 pub fn collect_terrain_draws(
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
-        &super::material::MeshMaterial3d<crate::render::terrain::GdTerrainMaterial>,
+        &anvil_gfx::material::MeshMaterial3d<crate::render::terrain::GdTerrainMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
     )>,
     out: &mut Vec<super::terrain::TerrainDraw>,
 ) {
@@ -1232,13 +1232,13 @@ pub fn collect_terrain_draws(
 pub fn collect_decal_draws(
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
-        &super::material::MeshMaterial3d<crate::decal::DecalMaterial>,
-        Option<&gd_scene::mesh::MeshTag>,
+        &anvil_gfx::material::MeshMaterial3d<crate::decal::DecalMaterial>,
+        Option<&anvil_scene::mesh::MeshTag>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
     )>,
     materials: &Assets<crate::decal::DecalMaterial>,
     out: &mut Vec<super::decal::DecalDraw>,
@@ -1264,13 +1264,13 @@ pub fn collect_decal_draws(
 pub fn collect_water_draws(
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
-        &super::material::MeshMaterial3d<crate::water::WaterMaterial>,
+        &anvil_gfx::material::MeshMaterial3d<crate::water::WaterMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
-        Has<gd_scene::visibility::NoFrustumCulling>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
+        Has<anvil_scene::visibility::NoFrustumCulling>,
     )>,
     out: &mut Vec<super::water::WaterDraw>,
 ) {
@@ -1294,13 +1294,13 @@ pub fn collect_water_draws(
 pub fn collect_fx_draws(
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
-        &super::material::MeshMaterial3d<crate::fx::render::ParticleMaterial>,
+        &anvil_gfx::material::MeshMaterial3d<crate::fx::render::ParticleMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
-        Option<&gd_scene::primitives::Aabb>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
+        Option<&anvil_scene::primitives::Aabb>,
     )>,
     materials: &Assets<crate::fx::render::ParticleMaterial>,
     soft_particles: bool,

@@ -148,7 +148,7 @@ fn clicks(
         (MessageWriter<ActivateHotSlot>, MessageWriter<DisarmHotSlot>),
     ),
     (mut wheel, pause, sounds, zs): (
-        MessageReader<gd_ui_kit::input::MouseWheel>,
+        MessageReader<anvil_app::input::MouseWheel>,
         Res<gd_game_core::pause::GamePause>,
         Query<(&super::widgets::ButtonSound, &ChildOf, &InheritedVisibility)>,
         Query<&GlobalZIndex>,
@@ -314,7 +314,7 @@ fn clicks(
 /// menu and options. Not: chat, achievements, and windows outside the listener (conversation, trade,
 /// stack, hot slot pick list, pet menu). Each window's own showing counts (`UIWindow::SetVisible` tells
 /// the listener only when the shown state changes).
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 struct DisarmingWindows<'w> {
     panels: Res<'w, super::UiPanels>,
     map: Res<'w, crate::state::map::MapWindow>,

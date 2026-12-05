@@ -153,11 +153,11 @@ unsafe extern "C" fn at_panic(l: *mut lua_State) -> c_int {
     // SAFETY: `l` is the panicking state; a string error object is read in place.
     let msg = unsafe { value::string_at(l, -1) }.map(String::from_utf8_lossy);
     let _written = writeln!(
-        gd_platform::io::Stderr,
+        anvil_platform::io::Stderr,
         "lua: unprotected error: {}",
         msg.as_deref().unwrap_or("(error object is not a string)")
     );
-    gd_platform::process::abort()
+    anvil_platform::process::abort()
 }
 
 /// The Lua VM. Owns the state; see the module docs.

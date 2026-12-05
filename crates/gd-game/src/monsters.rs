@@ -2,7 +2,7 @@
 //! faction pack, worn gear, what each proxy spawned this session, and what a
 //! dying monster leaves ([`death_actors`], `Skill_OnDeathSpawnActor`).
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_game_core::monsters::{FactionPack, Monster};
 use gd_rules::Rng;
 
@@ -71,7 +71,7 @@ pub struct ProxyStates(pub HashMap<(usize, u32), Vec<MonsterState>>);
 /// again this session. A proxy that ignores the restriction (`ProxyEndless`) does not register.
 /// Nothing unregisters.
 #[derive(Resource, Default)]
-pub struct HeroBosses(pub gd_formats::collections::HashSet<String>);
+pub struct HeroBosses(pub anvil_platform::collections::HashSet<String>);
 
 #[derive(Resource, Default)]
 pub struct ProfileCache(
@@ -686,7 +686,7 @@ pub fn ambushes(
         return;
     };
     let dt = gd_game_core::session::frame_ms(&mut carry, &time);
-    let deadline = gd_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
     for mut a in &mut q {
         if !a.alerted {
             if ptf.translation.distance(a.position) > a.alert {
@@ -806,7 +806,7 @@ pub fn spawn_level_monsters(
         clips.clear();
     }
     let mut budget = crate::creature::SPAWNS_PER_FRAME;
-    let deadline = gd_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
     for mut queue in &mut levels {
         queue.0.retain(|s| {
             let Some(m) = states.0.get(&s.key).and_then(|l| l.get(s.index)) else {
@@ -1528,7 +1528,7 @@ pub fn death_actors(
     }
 }
 
-/// Keys for on-death drops: a session counter, not the dead monster's entity index (Bevy recycles
+/// Keys for on-death drops: a session counter, not the dead monster's entity index (the engine recycles
 /// indices, and a later monster must not inherit a broken or opened drop).
 #[derive(Default)]
 pub struct DropSeq(u32);

@@ -2,9 +2,10 @@
 //! state sound) and gameplay's [`SoundLoop`](gd_game_core::visuals::SoundLoop)s, started and stopped by [`loop_rule`].
 use super::Sounds;
 use super::listener::{SoundClass, VOICES};
-use super::mixer::{EarGains, OnEnd, Voice, Voice3d, VoiceStart, attach_voice};
+use super::mixer::{OnEnd, Voice, VoiceStart, attach_voice, voice_of};
 use super::pak::{audible_gain, could_possibly_hear, volume_set};
 use crate::prelude::*;
+use anvil_sound::mix::EarGains;
 use gd_game_core::data::GameData;
 
 /// A placed looping sound, started / stopped by [`loop_rule`]; spawned when its level loads, gone with it.
@@ -259,7 +260,7 @@ pub(super) fn emitters(
                         speed,
                     },
                 ));
-                attach_voice(&mut commands, e, Voice3d::of(file, true, ears));
+                attach_voice(&mut commands, e, voice_of(file, true, ears));
                 em.state = LoopState::Playing;
             }
             LoopState::Playing if em.stop.is_some() => {

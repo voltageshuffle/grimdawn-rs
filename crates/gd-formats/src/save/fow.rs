@@ -16,9 +16,9 @@
 use super::cipher::{bytes_to_string, string_to_bytes};
 use crate::util::Reader;
 use alloc::{format, string::String, vec, vec::Vec};
-use anyhow::{Context, Result, bail};
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
+use anyhow::{Context, Result, bail};
 
 pub const MAGIC: u32 = 0x5857_4F46; // "FOWX"
 

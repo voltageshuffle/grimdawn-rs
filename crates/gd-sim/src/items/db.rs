@@ -5,8 +5,8 @@
 //! serves the campaign's record or the overlay's as the session's mode changes.
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use gd_formats::arz::{RawValue, Record};
-use gd_formats::collections::HashMap;
 use gd_formats::vfs::{Database, normalize};
 
 pub trait RecordSource: Send + Sync {

@@ -15,30 +15,30 @@ extern crate alloc;
 extern crate std;
 
 pub mod prelude {
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_formats::collections::{SymMap, SymSet};
-    pub use gd_formats::sym::Sym;
-    pub use gd_game_core::state::{
+    pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
+    pub use anvil_app::state::{
         AppExtStates, DespawnOnExit, NextState, OnEnter, OnExit, State, States, in_state,
     };
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_render::gfx::material::MeshMaterial3d;
-    pub use gd_render::ui::{
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
         ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSystems, UiTransform, Val,
         ZIndex,
     };
-    pub use gd_scene::color::{Color, LinearRgba, Srgba};
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::prelude::*;
-    pub use gd_scene::transform::prelude::*;
-    pub use gd_scene::window::Window;
-    pub use gd_ui_kit::input::{ButtonInput, KeyCode, MouseButton};
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::color::{Color, LinearRgba, Srgba};
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_scene::window::Window;
+    pub use anvil_utils::prelude::*;
+    pub use gd_formats::sym::Sym;
+    pub use gd_formats::sym::{SymMap, SymSet};
     pub use gd_ui_kit::{RootTag, Roots};
     pub use log::{debug, error, info, trace, warn};
 }
@@ -718,7 +718,7 @@ impl Plugin for UiPlugin {
             .add_systems(
                 PreUpdate,
                 widgets::mouse_input
-                    .after(gd_ui_kit::input::InputSystems)
+                    .after(anvil_app::input::InputSystems)
                     .before(gamemenu::GameMenuInputSet)
                     .before(crate::state::options::OptionsInputSet),
             )

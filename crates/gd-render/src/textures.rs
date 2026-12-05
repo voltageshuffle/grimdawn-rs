@@ -3,11 +3,11 @@
 //! The engine creates every texture UNORM and lights in gamma space: every texture uploads UNORM
 //! and is sampled raw (the stored gamma bytes), no sRGB storage or sRGB views anywhere.
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::ImageSampler;
+use anvil_scene::image::{TextureFormat, TextureViewDimension};
 use gd_formats::tex::{Dds, PixelFormat, Tex};
 use gd_game_core::data::GameData;
-use gd_scene::image::ImageSampler;
-use gd_scene::image::{TextureFormat, TextureViewDimension};
 
 const PRUNE_MIN: usize = 64;
 
@@ -31,7 +31,7 @@ impl<A: Asset> Clone for Held<A> {
 
 impl<A: Asset> gd_game_core::weak_cache::Shared for Held<A> {
     fn id(&self) -> usize {
-        gd_formats::collections::hash_one(self.0.id()) as usize
+        anvil_platform::collections::hash_one(self.0.id()) as usize
     }
 }
 
@@ -101,8 +101,8 @@ enum Kind {
 #[derive(Resource, Default)]
 pub struct Textures {
     cache: [WeakHandles<Image>; 3],
-    loading: Vec<bevy_tasks::Task<(String, Option<Image>)>>,
-    in_flight: gd_formats::collections::HashSet<String>,
+    loading: Vec<anvil_tasks::Task<(String, Option<Image>)>>,
+    in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
 }
 
@@ -160,7 +160,7 @@ impl Textures {
             let (key, data) = (key.into_owned(), data.clone());
             self.in_flight.insert(key.clone());
             self.loading
-                .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                     let img = decode(&data, &key)
                         .inspect_err(|e| warn!("texture {key}: {e:#}"))
                         .ok();
@@ -230,18 +230,18 @@ fn collect_texture_loads(
     mut images: ResMut<Assets<Image>>,
     fast: Option<Res<crate::model::LoadFast>>,
 ) {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     textures.fresh.tick();
     if textures.loading.is_empty() {
         return;
     }
     let textures = &mut *textures;
-    let deadline = gd_platform::time::Instant::now() + crate::model::finish_budget(fast);
+    let deadline = anvil_platform::time::Instant::now() + crate::model::finish_budget(fast);
     let mut done = 0;
     let mut i = 0;
     while i < textures.loading.len() {
         // The rest stay queued (finished tasks keep their result) for the next frame.
-        if done > 0 && gd_platform::time::Instant::now() >= deadline {
+        if done > 0 && anvil_platform::time::Instant::now() >= deadline {
             break;
         }
         let Some((key, img)) = block_on(future::poll_once(&mut textures.loading[i])) else {

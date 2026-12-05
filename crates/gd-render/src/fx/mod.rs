@@ -40,19 +40,19 @@ pub mod mesh;
 pub mod render;
 pub mod sim;
 
-use crate::gfx::buffer::ShaderBuffer;
-use crate::gfx::material::MeshMaterial3d;
 use crate::prelude::*;
 use alloc::sync::Arc;
-use bevy_ecs::batching::BatchingStrategy;
-use gd_formats::collections::HashMap;
+use anvil_ecs::batching::BatchingStrategy;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::light::NotShadowCaster;
+use anvil_scene::math::Affine3A;
+use anvil_scene::primitives::Aabb;
+use anvil_scene::visibility::{NoAutoAabb, RenderLayers};
 use gd_formats::pfx::Pfx;
 use gd_game_core::data::GameData;
 use gd_game_core::visuals::DropDecal;
-use gd_scene::light::NotShadowCaster;
-use gd_scene::math::Affine3A;
-use gd_scene::primitives::Aabb;
-use gd_scene::visibility::{NoAutoAabb, RenderLayers};
 use render::ParticleMaterial;
 use sim::{Coords, EmitterState, fx_density};
 
@@ -211,11 +211,11 @@ pub struct FxAssets {
     /// ([`FxAssets::pfx_ready`], [`collect_fx_loads`]). While an effect waits it holds those already in
     /// ([`init_effects`]' `FxWaiting`), and a just-finished read is held by `fresh_pfx` / `fresh_textures` for
     /// [`gd_game_core::weak_cache::FRESH_FRAMES`] until its waiter takes it.
-    loading: Vec<bevy_tasks::Task<(String, FxLoad)>>,
+    loading: Vec<anvil_tasks::Task<(String, FxLoad)>>,
     /// The just-finished background reads, held for their waiters (see `loading`).
     fresh_pfx: gd_game_core::weak_cache::Fresh<Arc<Pfx>>,
     fresh_textures: gd_game_core::weak_cache::Fresh<Handle<Image>>,
-    in_flight: gd_formats::collections::HashSet<String>,
+    in_flight: anvil_platform::collections::HashSet<String>,
     quads: HashMap<usize, Handle<Mesh>>,
     /// Finished emitters' (material, buffer, buffer size) triples, ready for the next emitter ([`cleanup_effect`]).
     pool: Vec<(Handle<ParticleMaterial>, Handle<ShaderBuffer>, u64)>,
@@ -256,7 +256,7 @@ impl FxAssets {
         }
         let (key, data) = (key.to_owned(), data.clone());
         self.loading
-            .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                 let bytes = data.vfs.read(&key);
                 let load = if texture {
                     FxLoad::Texture(
@@ -516,7 +516,7 @@ fn rot_transform(rot: Mat3) -> (Quat, Vec3) {
 /// Files the finished background reads ([`FxAssets::fetch`]) into the caches, kept warm until the waiting effects
 /// take them.
 fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Image>>) {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     assets.fresh_pfx.tick();
     assets.fresh_textures.tick();
     if assets.loading.is_empty() {
@@ -892,7 +892,7 @@ fn update_effects(
     #[cfg(feature = "dev")] mut stats: ResMut<FxStats>,
 ) {
     #[cfg(feature = "dev")]
-    let t0 = gd_platform::time::Instant::now();
+    let t0 = anvil_platform::time::Instant::now();
     let dt = time.delta_secs();
     let focus = cams.iter().next().map(|c| c.target);
     // At least 8 effects per task, up to 4 tasks per thread (particle counts differ a hundredfold).

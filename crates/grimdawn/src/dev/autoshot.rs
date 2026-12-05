@@ -8,9 +8,9 @@
 //! readback: setting `GfxScreenshot.path` makes the main-window drive render that
 //! frame with readback into `GfxScreenshot.taken`, which [`tick`] writes as a PNG.
 use crate::prelude::*;
+use anvil_platform::fs;
+use anvil_platform::time::Instant;
 use core::fmt::Write as _;
-use gd_platform::fs;
-use gd_platform::time::Instant;
 
 pub struct AutoShotPlugin;
 
@@ -40,14 +40,14 @@ impl Plugin for AutoShotPlugin {
         };
         let (at, secs) = (hooks.frames, hooks.secs);
         let deadline = core::time::Duration::from_secs_f32(secs + 60.0);
-        let watchdog = gd_platform::thread::spawn("shot-watchdog", move || {
-            gd_platform::time::sleep(deadline);
+        let watchdog = anvil_platform::thread::spawn("shot-watchdog", move || {
+            anvil_platform::time::sleep(deadline);
             writeln!(
-                gd_platform::io::Stderr,
+                anvil_platform::io::Stderr,
                 "GD_SHOT watchdog: no screenshot after {deadline:?}, exiting"
             )
             .unwrap_or_default();
-            gd_platform::process::exit(2);
+            anvil_platform::process::exit(2);
         });
         drop(watchdog);
         let start = Instant::now();
@@ -71,7 +71,7 @@ impl Plugin for AutoShotPlugin {
 /// Unattended runs must not block on presentation: compositors throttle occluded windows, which stalls FIFO
 /// swapchains.
 fn no_vsync(mut window: ResMut<Window>) {
-    window.present_mode = gd_scene::window::PresentMode::AutoNoVsync;
+    window.present_mode = anvil_scene::window::PresentMode::AutoNoVsync;
 }
 
 fn tick(

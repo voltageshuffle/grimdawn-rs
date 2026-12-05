@@ -68,13 +68,13 @@
 //! A hook that sets the menu neither reads nor writes the file.
 use crate::prelude::*;
 use crate::session::begin;
+use anvil_app::input::{Key, KeyboardInput};
+use anvil_app::input::{MouseScrollUnit, MouseWheel};
+use anvil_platform::{fs, path};
 use gd_formats::save::gdc::Gdc;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::session::Choice;
 pub use gd_game_core::session::{CustomMap, DifficultyOption};
-use gd_platform::{fs, path};
-use gd_ui_kit::input::{Key, KeyboardInput};
-use gd_ui_kit::input::{MouseScrollUnit, MouseWheel};
 
 pub const CONSTANTS: &str = "records/ui/mainmenu/mainmenu_constants.dbr";
 
@@ -91,7 +91,7 @@ impl Plugin for MenuPlugin {
                 PreUpdate,
                 (
                     run_menu
-                        .after(gd_ui_kit::input::InputSystems)
+                        .after(anvil_app::input::InputSystems)
                         .before(gd_ui::state::options::OptionsInputSet),
                     swallow_input.after(gd_ui::state::options::OptionsInputSet),
                 )

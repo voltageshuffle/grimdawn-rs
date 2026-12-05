@@ -43,8 +43,8 @@
 //! stays registered for the session. PORT: the registry keys are lowercased record paths (the engine's map
 //! compares the strings as written; stock pool names are lowercase).
 use crate::prelude::*;
+use anvil_platform::collections::HashSet;
 use gd_formats::arz::Record;
-use gd_formats::collections::HashSet;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 use gd_rules::mode::Mode;

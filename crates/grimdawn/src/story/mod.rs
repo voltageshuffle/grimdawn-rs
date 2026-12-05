@@ -193,8 +193,11 @@ fn test_talk(
     mut scratch: Local<gd_sim::nav::PathScratch>,
     (conv, mut autotalked, mut test_talk, time, mut fresh): (
         Res<gd_game::conversation::Conversation>,
-        Local<gd_formats::collections::HashSet<u32>>,
-        Local<(gd_formats::collections::HashSet<u32>, Option<(u32, f32)>)>,
+        Local<anvil_platform::collections::HashSet<u32>>,
+        Local<(
+            anvil_platform::collections::HashSet<u32>,
+            Option<(u32, f32)>,
+        )>,
         Res<Time>,
         gd_game_core::session::NewSession,
     ),

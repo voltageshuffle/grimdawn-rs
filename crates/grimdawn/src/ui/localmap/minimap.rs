@@ -47,7 +47,7 @@ impl Quad {
     }
 }
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub(super) struct MiniNodes<'w, 's> {
     roots: Roots<'w, 's>,
     quads: Query<

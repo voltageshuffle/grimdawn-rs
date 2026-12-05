@@ -8,8 +8,8 @@
 
 use crate::attributes::FieldDef;
 use crate::prelude::*;
-use gd_formats::collections::SymMap;
 pub use gd_formats::sym::Sym;
+use gd_formats::sym::SymMap;
 use spin::LazyLock;
 
 #[doc(hidden)]

@@ -36,6 +36,7 @@
 //! only when the story holds quest state of it.
 use crate::prelude::*;
 use alloc::borrow::Cow;
+use anvil_platform::path::join as pj;
 use gd_formats::inventory::{Placed, Sack};
 use gd_formats::save::Shared;
 use gd_formats::save::gdc::{Gdc, InventorySack, SackItem, Skill};
@@ -49,7 +50,6 @@ use gd_game_core::save::DIFFICULTY_DIRS;
 use gd_game_core::save::MapLayout;
 use gd_game_core::session::LoadedCharacter;
 use gd_game_core::session::{LIVE_SAVES, SaveDir};
-use gd_platform::path::join as pj;
 
 pub struct SavePlugin;
 
@@ -436,7 +436,7 @@ pub fn spawn_coords(
     let i = region_at(map, at)?;
     let r = &map.regions[i];
     Some(WorldCoords {
-        // The engine's Mat3 rows = bevy columns.
+        // The engine's Mat3 rows = ECS columns.
         rotation: Mat3::from_quat(player.rotation).to_cols_array(),
         position: (at - region_origin(r)).to_array(),
         region: r.id,
@@ -515,7 +515,7 @@ pub fn write_map_dat(
 pub(crate) fn write(path: &str, bytes: &[u8]) -> anyhow::Result<()> {
     // Write then rename: a crash never leaves half a save.
     let tmp = stage(path, bytes)?;
-    gd_platform::fs::rename(&tmp, path)?;
+    anvil_platform::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -525,11 +525,11 @@ fn stage(path: &str, bytes: &[u8]) -> anyhow::Result<String> {
         !path.contains(LIVE_SAVES),
         "refusing to write into the game's save folder: {path}"
     );
-    if let Some(d) = gd_platform::path::parent(path) {
-        gd_platform::fs::create_dir_all(d)?;
+    if let Some(d) = anvil_platform::path::parent(path) {
+        anvil_platform::fs::create_dir_all(d)?;
     }
-    let tmp = gd_platform::path::with_extension(path, "tmp");
-    gd_platform::fs::write(&tmp, bytes)?;
+    let tmp = anvil_platform::path::with_extension(path, "tmp");
+    anvil_platform::fs::write(&tmp, bytes)?;
     Ok(tmp)
 }
 
@@ -657,7 +657,7 @@ pub fn create_character(
     // page 7; the session's saves set the flag.
     g.info.has_been_in_game = 0;
     let dir = choice.player_folder(save_dir, &g.header.name, g.info.is_in_main_quest != 0);
-    anyhow::ensure!(!gd_platform::fs::exists(&dir), "{dir} already exists");
+    anyhow::ensure!(!anvil_platform::fs::exists(&dir), "{dir} already exists");
     let path = pj(&dir, "player.gdc");
     g.encode().and_then(|b| write(&path, &b))?;
     Ok((path, g))
@@ -720,7 +720,7 @@ impl AutoSave {
 
 fn contents_hash(inv: &Inventory) -> u64 {
     use core::hash::{Hash, Hasher};
-    let mut h = gd_formats::collections::hasher();
+    let mut h = anvil_platform::collections::hasher();
     for (b, sack) in inv.bags.iter().enumerate() {
         for p in &sack.items {
             (b, p.x, p.y, &p.item).hash(&mut h);
@@ -1028,7 +1028,7 @@ pub fn save_game(
     }
     if !all_staged {
         for (_, tmp, _) in &staged {
-            if let Err(e) = gd_platform::fs::remove_file(tmp) {
+            if let Err(e) = anvil_platform::fs::remove_file(tmp) {
                 warn!("save: {tmp}: {e}");
             }
         }
@@ -1040,7 +1040,7 @@ pub fn save_game(
     for (what, tmp, path) in staged {
         attempt(
             what,
-            gd_platform::fs::rename(&tmp, &path).map_err(Into::into),
+            anvil_platform::fs::rename(&tmp, &path).map_err(Into::into),
         );
     }
     let map_folder = pj(&dir, &choice.map_folder());
@@ -1083,7 +1083,7 @@ pub fn save_game(
             let read = |f: &str| {
                 src_folder
                     .as_ref()
-                    .and_then(|p| gd_platform::fs::read(&pj(&pj(p, name), f)).ok())
+                    .and_then(|p| anvil_platform::fs::read(&pj(&pj(p, name), f)).ok())
             };
             let q_tpl =
                 read("quests.gdd").and_then(|b| gd_formats::save::gdd::Quests::parse(&b).ok());
@@ -1102,7 +1102,8 @@ pub fn save_game(
                 attempt(
                     &format!("{name}/quests.gdd"),
                     quests.encode().and_then(|b| {
-                        if d != current && gd_platform::fs::read(&path).is_ok_and(|old| old == b) {
+                        if d != current && anvil_platform::fs::read(&path).is_ok_and(|old| old == b)
+                        {
                             return Ok(());
                         }
                         write(&path, &b)

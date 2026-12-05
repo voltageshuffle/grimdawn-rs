@@ -136,8 +136,8 @@ pub(super) fn pet_bonus_sources(
     }
     // `ItemSet::PetBonusInstall`: the set's `petBonusName` (level 0) with n pieces worn when
     // `petBonusLevel[n - 1]` (clamped to the last) is non-zero, or always when that list is empty.
-    let mut worn: gd_formats::collections::HashMap<String, usize> =
-        gd_formats::collections::HashMap::default();
+    let mut worn: anvil_platform::collections::HashMap<String, usize> =
+        anvil_platform::collections::HashMap::default();
     for it in &loadout.items {
         if let Some(set) = db.get(&it.base_name).and_then(|r| {
             r.str("itemSetName")

@@ -9,7 +9,7 @@
 //! (`Msh::global_bone_indices`), so the face sets' palettes are not needed to draw.
 //!
 //! Conventions: object space is right-handed, Y-up, matching
-//! Bevy's; the game winds front faces clockwise, so triangles are reversed.
+//! the engine's; the game winds front faces clockwise, so triangles are reversed.
 //!
 //! Animation entity events ([`anim_entities`] for object models,
 //! [`character_anim_entities`] for characters), Engine.dll
@@ -50,15 +50,15 @@ use crate::prelude::*;
 use crate::render::material::{MaterialAssets, MeshFacts, PartMaterial};
 use crate::textures::Textures;
 use alloc::sync::Arc;
+use anvil_scene::math::{Affine3A, Vec3A};
+use anvil_scene::mesh::Indices;
+use anvil_scene::primitives::Aabb;
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use gd_formats::anm::Animation;
 use gd_formats::msh::{AttachPoint, Coords, Mesh as Msh};
 use gd_game_core::character::{AnimCallback, Character, SharedAnims};
 use gd_game_core::data::GameData;
 use gd_game_core::data::ModChanged;
-use gd_scene::math::{Affine3A, Vec3A};
-use gd_scene::mesh::Indices;
-use gd_scene::primitives::Aabb;
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use gd_sim::anim::{self, AnimChannel, AnimType, Pose};
 
 pub struct ModelPlugin;
@@ -148,8 +148,8 @@ pub struct ModelCache {
     models: gd_game_core::weak_cache::WeakCache<ModelAsset>,
     anims: SharedAnims,
     mounted: Option<String>,
-    loading: Vec<bevy_tasks::Task<(String, Option<ModelCpu>)>>,
-    in_flight: gd_formats::collections::HashSet<String>,
+    loading: Vec<anvil_tasks::Task<(String, Option<ModelCpu>)>>,
+    in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Arc<ModelAsset>>,
 }
 
@@ -407,7 +407,7 @@ fn character_anim_entities(
 /// `point`'s world frame on `root` as posed now: a character's posed bones, an
 /// object model's posed joint, or the point in the root's space without a
 /// parent bone (`Actor::GetAttachedCoordsInRegion`, module doc); `stationary`: [`attach_frame`].
-fn attach_world<F: bevy_ecs::query::QueryFilter>(
+fn attach_world<F: anvil_ecs::query::QueryFilter>(
     point: &AttachPoint,
     root: &GlobalTransform,
     character: Option<&Character>,
@@ -527,7 +527,7 @@ fn follow_anim_fx(
     roots: Query<(Option<&Character>, Option<&Skeleton>)>,
     mut globals: Query<&mut GlobalTransform>,
     mut order: Local<Vec<(u8, Entity)>>,
-    mut moved: Local<bevy_ecs::entity::EntityHashMap<(GlobalTransform, Affine3A)>>,
+    mut moved: Local<anvil_ecs::entity::EntityHashMap<(GlobalTransform, Affine3A)>>,
 ) {
     // Nesting depth: the effect roots above each effect (bounded, so a
     // malformed cycle cannot hang).
@@ -667,7 +667,7 @@ impl ModelCache {
         self.in_flight.insert(key.clone());
         let data = data.clone();
         self.loading
-            .push(bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                 let msh = msh.or_else(|| {
                     data.vfs
                         .read(&key)
@@ -723,17 +723,17 @@ pub fn collect_model_loads(
     mut images: ResMut<Assets<Image>>,
     fast: Option<Res<LoadFast>>,
 ) {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     cache.fresh.tick();
     if cache.loading.is_empty() {
         return;
     }
     let cache = &mut *cache;
-    let deadline = gd_platform::time::Instant::now() + finish_budget(fast);
+    let deadline = anvil_platform::time::Instant::now() + finish_budget(fast);
     let mut done = 0;
     let mut i = 0;
     while i < cache.loading.len() {
-        if done > 0 && gd_platform::time::Instant::now() >= deadline {
+        if done > 0 && anvil_platform::time::Instant::now() >= deadline {
             break;
         }
         let Some((key, cpu)) = block_on(future::poll_once(&mut cache.loading[i])) else {
@@ -783,7 +783,7 @@ pub fn transparent_variant_exists(vfs: &gd_formats::vfs::Vfs, shader: &str) -> b
     }
 }
 
-/// Bevy tangents (xyz, w = handedness of the stored bitangent) of a mesh's vertices; empty without
+/// the engine tangents (xyz, w = handedness of the stored bitangent) of a mesh's vertices; empty without
 /// normals and tangents.
 pub fn msh_tangents(msh: &Msh) -> Vec<[f32; 4]> {
     let v = &msh.vertices;
@@ -1273,10 +1273,10 @@ pub(crate) fn animate_skeletons(
     mut joints: Query<&mut GlobalTransform, Without<Skeleton>>,
     mut palettes: Query<&mut SkinPalette>,
     bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
-    cameras: Query<(&Camera, &gd_scene::primitives::Frustum)>,
+    cameras: Query<(&Camera, &anvil_scene::primitives::Frustum)>,
     mut out: MessageWriter<AnimCallback>,
     mut buf: Local<Vec<Coords>>,
-    mut frusta: Local<Vec<gd_scene::primitives::Frustum>>,
+    mut frusta: Local<Vec<anvil_scene::primitives::Frustum>>,
 ) {
     let dt_ms = time.delta_secs() * 1000.0;
     crate::character::view_frusta(&cameras, &mut frusta);

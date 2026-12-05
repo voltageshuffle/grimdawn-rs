@@ -28,7 +28,7 @@ use super::Story;
 use super::state::{DIFFICULTIES, Effect, MAX_TRIBUTE};
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::qst::{Action, Comparator, Condition, ConditionEntry, Conditions, LuaArg, Quest};
 
 pub const STATE_AVAILABLE: u32 = 1;
@@ -438,7 +438,7 @@ pub struct LuaCond {
 /// raw arguments, stable across runs.
 pub fn lua_key(function: &str, args: &[LuaArg]) -> u64 {
     use core::hash::{Hash, Hasher};
-    let mut h = gd_formats::collections::hasher();
+    let mut h = anvil_platform::collections::hasher();
     function.hash(&mut h);
     for a in args {
         (a.kind, a.flag, a.int, a.text.as_str()).hash(&mut h);

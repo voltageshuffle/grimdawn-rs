@@ -7,8 +7,8 @@
 //! decodes only the parts a read touches (the engine reads maps region by region as the world streams in).
 use crate::util::{Reader, latin1, lz4_max_size};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use anvil_platform::fs::File;
 use anyhow::{Context, Result, bail};
-use gd_platform::fs::File;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Part {
@@ -45,7 +45,7 @@ pub struct Arc {
     /// The handles [`Arc::read`]s borrow, one per read in flight: Windows serializes reads on one synchronous
     /// handle, even positional ones. A read takes a free handle or opens another, and puts it back after.
     #[cfg(windows)]
-    files: gd_platform::sync::Mutex<Vec<File>>,
+    files: anvil_platform::sync::Mutex<Vec<File>>,
 }
 
 impl Arc {
@@ -130,7 +130,7 @@ impl Arc {
             #[cfg(unix)]
             file,
             #[cfg(windows)]
-            files: gd_platform::sync::Mutex::new(vec![file]),
+            files: anvil_platform::sync::Mutex::new(vec![file]),
         })
     }
 

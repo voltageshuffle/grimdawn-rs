@@ -35,7 +35,7 @@
 //!   ([`announce`]).
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 
 use gd_game_core::data::GameData;
 use gd_game_core::levels::Levels;
@@ -380,7 +380,7 @@ fn apply_debuff(
     player: Entity,
     at: Vec3,
     area: &Area,
-    target: &mut bevy_ecs::query::QueryItem<'_, '_, DebuffTarget>,
+    target: &mut anvil_ecs::query::QueryItem<'_, '_, DebuffTarget>,
 ) {
     let Some(rec) = data.db.get(&area.record) else {
         return;

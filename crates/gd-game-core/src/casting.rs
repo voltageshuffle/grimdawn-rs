@@ -1,12 +1,15 @@
 //! The casting data (the cast systems are gd-game's `casting`).
 use crate::prelude::*;
 
-pub fn attach_point_bind(body: &gd_formats::msh::Mesh, name: &str) -> Option<gd_scene::math::Vec3> {
+pub fn attach_point_bind(
+    body: &gd_formats::msh::Mesh,
+    name: &str,
+) -> Option<anvil_scene::math::Vec3> {
     let p = body.attach_point(name)?;
     let parent = p
         .parent_bone
         .map_or(gd_formats::msh::Coords::IDENTITY, |i| body.bones[i].abs);
-    Some(gd_scene::math::Vec3::from(parent.mul(&p.coords).origin))
+    Some(anvil_scene::math::Vec3::from(parent.mul(&p.coords).origin))
 }
 
 /// A character's damage-absorbing combat filters, in the order they were added (`CombatManager::AddCombatFilter`);
@@ -78,8 +81,8 @@ impl Shield {
 use crate::data::GameData;
 use crate::visuals::{BuffFx, EffectSpec};
 use gd_formats::arz::Record;
-use gd_formats::collections::SymMap;
 use gd_formats::sym::Sym;
+use gd_formats::sym::SymMap;
 use gd_sim::beam::SpellBeam;
 
 /// Hotbar slots of a save bar (47): 0–9 keys 1–0, 10 left mouse, 12 right mouse, 11 / 13 the left / right mouse
@@ -682,12 +685,12 @@ pub fn cone_frustum_meets_box(
 /// `state` (a `Local` of the calling system) holds the start time and the entries left.
 #[cfg(feature = "dev")]
 pub fn test_cast(
-    state: &mut Option<(gd_platform::time::Instant, Vec<(f32, usize)>)>,
+    state: &mut Option<(anvil_platform::time::Instant, Vec<(f32, usize)>)>,
     hooks: &crate::hooks::Hooks,
 ) -> Option<usize> {
     let st = state.get_or_insert_with(|| {
         (
-            gd_platform::time::Instant::now(),
+            anvil_platform::time::Instant::now(),
             hooks.gameplay.cast.clone(),
         )
     });

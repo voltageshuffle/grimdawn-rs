@@ -58,7 +58,7 @@
 //! medium / high / very high); the lights of least screen area past them get no map, as past the engine's
 //! pools. Ultra keeps the engine's 4 + 12.
 use crate::prelude::*;
-use gd_scene::primitives::{Frustum, Sphere};
+use anvil_scene::primitives::{Frustum, Sphere};
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ShadowPriority(pub i32);

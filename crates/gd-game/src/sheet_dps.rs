@@ -5,9 +5,9 @@ use crate::prelude::*;
 // The accumulator counts a global-chance "one of" group (Elemental Infusion's cold / fire /
 // lightning burn) as its first attribute only (`DamageAttributeStore::AddDamageToAccumulator`),
 // and a min-only flat next to a ranged one sums to a range (`fill_max`).
-use bevy_ecs::change_detection::DetectChanges;
+use anvil_app::InitDefault;
+use anvil_ecs::change_detection::DetectChanges;
 use gd_formats::arz::Record;
-use gd_game_core::InitDefault;
 use gd_game_core::casting::{Caster, DEFAULT_ATTACK, SLOT_LEFT, SLOT_RIGHT, default_attack};
 use gd_game_core::character::{Character, anim_set_for};
 use gd_game_core::data::GameData;

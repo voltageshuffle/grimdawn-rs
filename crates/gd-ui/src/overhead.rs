@@ -78,7 +78,7 @@ impl Plugin for OverheadPlugin {
         app.add_systems(
             PostUpdate,
             (player_health, monster_bars)
-                .after(gd_scene::transform::TransformSystems::Propagate)
+                .after(anvil_scene::transform::TransformSystems::Propagate)
                 .before(UiSystems::Layout)
                 .in_set(gd_ui_kit::UiPlaySet),
         );
@@ -220,7 +220,7 @@ fn player_health(
     player: Query<&GlobalTransform, With<Player>>,
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
     roots: Query<(Entity, &super::RootFrame), With<OverheadRoot>>,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     (mut metrics, mut shown): (Local<Option<PlayerMetrics>>, Local<Option<PlayerWidget>>),
     options: Res<gd_game_core::options::GameOptions>,
     mut assets: gd_ui_kit::UiAssets,
@@ -494,13 +494,13 @@ fn monster_bars(
     subjects: BarSubjects,
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
     mut bars: Query<(Entity, &MonsterBar, &mut Node), Without<OverheadFill>>,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     options: Res<gd_game_core::options::GameOptions>,
     factions: Option<Res<gd_game::factions::PlayerFactions>>,
-    mut facts: Local<gd_formats::collections::HashMap<String, RecordFacts>>,
+    mut facts: Local<anvil_platform::collections::HashMap<String, RecordFacts>>,
     (mut shown, mut live): (
-        Local<gd_formats::collections::HashMap<Entity, Drawn>>,
-        Local<gd_formats::collections::HashMap<Entity, Seen>>,
+        Local<anvil_platform::collections::HashMap<Entity, Drawn>>,
+        Local<anvil_platform::collections::HashMap<Entity, Seen>>,
     ),
     mut assets: gd_ui_kit::UiAssets,
     (mut fills, mut texts): (

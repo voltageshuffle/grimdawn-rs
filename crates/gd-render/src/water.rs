@@ -80,17 +80,17 @@
 //! with `detailObjects` (`Water::AddToScene`) by `WaterRipple.ssh` (`gfx/shaders/gd_ripple.slang`): one
 //! quad per live ripple, texture `WaterWalkRipple_01.tex`, SrcAlpha / InvSrcAlpha, no depth write, sort 4020 (before
 //! the effect particles, after the water). PORT: the engine keeps one set per region's water; the port one for all.
-use crate::gfx::buffer::ShaderBuffer;
-use crate::gfx::material::MeshMaterial3d;
 use crate::prelude::*;
 use crate::textures::Textures;
-use gd_formats::collections::HashMap;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::ImageSampler;
+use anvil_scene::image::{TextureFormat, TextureViewDimension};
+use anvil_scene::mesh::Indices;
 use gd_formats::map::terrain::Terrain;
 use gd_formats::map::water::{ControlPoint, Water, WaterPath, WaterType};
 use gd_game_core::data::GameData;
-use gd_scene::image::ImageSampler;
-use gd_scene::image::{TextureFormat, TextureViewDimension};
-use gd_scene::mesh::Indices;
 
 /// The NoiseTexture targets' format ([`noise_target`]): the convert's bump (or the raw height) in rg.
 const NOISE_FORMAT: TextureFormat = TextureFormat::Rg16Float;
@@ -246,7 +246,7 @@ struct WaterMaterials {
     noise: HashMap<String, (NoiseState, NoiseGpu)>,
     /// Sky cubemaps by path (`None`: unreadable), decoded in the background ([`finish_water`] waits for them).
     skies: HashMap<String, Option<Handle<Image>>>,
-    sky_loads: HashMap<String, bevy_tasks::Task<Option<Image>>>,
+    sky_loads: HashMap<String, anvil_tasks::Task<Option<Image>>>,
 }
 
 /// A water type's NoiseTexture: the record's octave weights / speeds and the live crossfade
@@ -857,7 +857,7 @@ fn finish_water(
         commands.entity(e).try_strip::<WaterSurface>().try_insert((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
-            gd_scene::light::NotShadowCaster,
+            anvil_scene::light::NotShadowCaster,
             blocks,
             points,
         ));
@@ -871,7 +871,7 @@ fn sky_ready(
     path: &str,
     images: &mut Assets<Image>,
 ) -> bool {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     if cache.skies.contains_key(path) {
         return true;
     }
@@ -879,7 +879,7 @@ fn sky_ready(
         let (key, data) = (path.to_owned(), data.clone());
         cache.sky_loads.insert(
             path.to_owned(),
-            bevy_tasks::AsyncComputeTaskPool::get().spawn(async move { load_cube(&data, &key) }),
+            anvil_tasks::AsyncComputeTaskPool::get().spawn(async move { load_cube(&data, &key) }),
         );
         return false;
     };
@@ -1051,8 +1051,8 @@ pub(crate) fn update_ripples(
                 MeshMaterial3d(mat.clone()),
                 Transform::IDENTITY,
                 Visibility::Visible,
-                gd_scene::visibility::NoFrustumCulling,
-                gd_scene::light::NotShadowCaster,
+                anvil_scene::visibility::NoFrustumCulling,
+                anvil_scene::light::NotShadowCaster,
                 Name::new("water ripples"),
             ))
             .id();

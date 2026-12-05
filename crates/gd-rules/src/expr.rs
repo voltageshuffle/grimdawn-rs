@@ -15,9 +15,9 @@
 //! [`Expr::eval_slots`].
 use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
 
-use anyhow::{Result, bail};
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
+use anyhow::{Result, bail};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {

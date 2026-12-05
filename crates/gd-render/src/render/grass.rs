@@ -105,13 +105,13 @@
 //! blade vertex's `UV_1` holds its point's index there, and each frame only the animated
 //! blocks' points are written to the GPU.
 use super::material::MaterialAssets;
-use crate::gfx::buffer::ShaderBuffer;
-use crate::gfx::material::MeshMaterial3d;
 use crate::prelude::*;
 use crate::textures::Textures;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_scene::mesh::{Indices, MeshTag};
 use gd_formats::map::terrain::Terrain;
 use gd_game_core::data::GameData;
-use gd_scene::mesh::{Indices, MeshTag};
 
 /// `kGrassHighQualitySpacing`.
 const SPACING: f32 = 0.58;
@@ -388,7 +388,7 @@ pub fn spawn(
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(mat),
                     Transform::from_translation(origin),
-                    gd_scene::light::NotShadowCaster,
+                    anvil_scene::light::NotShadowCaster,
                     GrassWind(g.wind),
                     MeshTag::new(0),
                     Name::new("terrain grass"),

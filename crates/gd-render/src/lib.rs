@@ -8,21 +8,21 @@
 #![allow(clippy::type_complexity)]
 extern crate alloc;
 
-/// The Bevy surface this crate uses, from the granular subcrates.
+/// The ECS and app surface this crate uses, from the engine facade crates.
 pub mod prelude {
-    pub use crate::gfx::material::MeshMaterial3d;
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_scene::color::{Color, LinearRgba, Srgba};
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::prelude::*;
-    pub use gd_scene::transform::prelude::*;
-    pub use gd_scene::window::Window;
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::color::{Color, LinearRgba, Srgba};
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_scene::window::Window;
+    pub use anvil_utils::prelude::*;
     pub use log::{debug, error, info, trace, warn};
 }
 
@@ -41,6 +41,4 @@ pub mod render;
 pub mod see_through;
 pub mod textures;
 pub mod trails;
-pub mod ui;
 pub mod water;
-pub mod window_handles;

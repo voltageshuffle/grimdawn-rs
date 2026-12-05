@@ -54,7 +54,7 @@ Run modules one at a time. The script must not call `save_database` itself: `ida
 and saving twice corrupts the `.i64`.
 
 ## 4. Decide what we actually share
-**Their bug is not necessarily our bug.** We restructured the engine; a fix to their plumbing may have no
+**Their bug is not necessarily our bug.** Our engine is structured differently; a fix to their plumbing may have no
 counterpart here. For each changed function, read the old and new decompile, then find our equivalent and ask
 whether the wrong behaviour is reachable. Write the answer down either way.
 

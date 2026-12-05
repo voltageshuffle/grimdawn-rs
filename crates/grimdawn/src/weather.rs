@@ -34,15 +34,15 @@
 //! Looping sounds are 2D at the pak's volume times the system's particle share (`WeatherSystem::Update`,
 //! `SoundPak::Play2D`); a destroyed system's sound fades out over 3 s.
 use crate::prelude::*;
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_scene::light::NotShadowCaster;
+use anvil_scene::visibility::NoFrustumCulling;
 use gd_audio::{BaseVolume, ENGINE_HZ, Fade, SoundClass, spawn_2d};
 use gd_game_core::camera::GameCamera;
 use gd_game_core::options::GameOptions;
 use gd_render::fx::{FxAssets, render};
-use gd_render::gfx::buffer::ShaderBuffer;
 use gd_render::gfx::weather_ribbon::WeatherMaterial;
 use gd_render::render::weather::WeatherState;
-use gd_scene::light::NotShadowCaster;
-use gd_scene::visibility::NoFrustumCulling;
 use gd_sim::weather::{ClimateSet, Kind, Particle, Weather};
 use gd_ui::state::session::AppState;
 
@@ -287,7 +287,7 @@ fn simulate_weather(
         );
     }
     let weather = state.weather.get_or_insert_with(|| {
-        let now = gd_platform::time::unix_now();
+        let now = anvil_platform::time::unix_now();
         let seed = now.subsec_nanos() ^ now.as_secs() as u32;
         Weather::new(seed, gd_sim::weather::Templates::load(&data.db))
     });

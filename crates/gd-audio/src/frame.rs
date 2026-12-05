@@ -11,7 +11,7 @@ use crate::{Ambience, Sounds};
 pub(crate) fn start_of_frame(
     mut sounds: ResMut<Sounds>,
     a: (
-        MessageReader<gd_scene::window::WindowFocused>,
+        MessageReader<anvil_scene::window::WindowFocused>,
         Res<gd_game_core::options::GameOptions>,
         ResMut<gd_game_core::pause::GamePause>,
     ),
@@ -22,7 +22,7 @@ pub(crate) fn start_of_frame(
     c: (
         Res<gd_game_core::options::GameOptions>,
         Query<(
-            &gd_scene::primitives::Frustum,
+            &anvil_scene::primitives::Frustum,
             &gd_game_core::camera::GameCamera,
         )>,
         Query<&GlobalTransform, With<gd_game_core::camera::CameraFocus>>,

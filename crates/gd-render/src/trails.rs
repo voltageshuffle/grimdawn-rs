@@ -41,8 +41,8 @@ use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use anvil_scene::mesh::Indices;
 use gd_formats::msh::AttachPoint;
-use gd_scene::mesh::Indices;
 
 pub struct TrailsPlugin;
 
@@ -217,8 +217,8 @@ fn update_trails(
                 crate::gfx::weather_ribbon::Ribbon,
                 Transform::IDENTITY,
                 GlobalTransform::IDENTITY,
-                gd_scene::light::NotShadowCaster,
-                gd_scene::visibility::NoFrustumCulling,
+                anvil_scene::light::NotShadowCaster,
+                anvil_scene::visibility::NoFrustumCulling,
             ));
             t.state = Some(TrailState {
                 mesh: None,

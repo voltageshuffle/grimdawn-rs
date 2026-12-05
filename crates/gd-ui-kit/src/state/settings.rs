@@ -3,7 +3,7 @@ use crate::prelude::*;
 use gd_game_core::options::GameOptions;
 
 pub fn path() -> String {
-    gd_platform::path::join(&gd_game_core::session::data_dir(), "Settings/options.txt")
+    anvil_platform::path::join(&gd_game_core::session::data_dir(), "Settings/options.txt")
 }
 
 pub fn store(options: &GameOptions) {

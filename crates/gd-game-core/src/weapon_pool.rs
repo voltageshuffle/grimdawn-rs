@@ -2,8 +2,8 @@
 //! the charge state of the charged pool skills ([`PoolCharges`]: Cadence's finale, Righteous Fervor's scaling).
 use crate::prelude::*;
 use gd_formats::arz::Record;
-use gd_formats::collections::SymMap;
 use gd_formats::sym::Sym;
+use gd_formats::sym::SymMap;
 use gd_rules::Rng;
 use gd_sim::equip::WeaponType;
 

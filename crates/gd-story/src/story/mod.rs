@@ -18,7 +18,7 @@ pub use trigger::{AreaTrigger, TriggerCall};
 
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 
 pub struct Story {
     pub quests: QuestLog,

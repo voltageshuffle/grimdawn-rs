@@ -33,8 +33,8 @@
 //! tree takes it. A skill class's constructor facts are one table ([`class_info`]).
 use crate::prelude::*;
 use gd_formats::arz::Record;
-use gd_formats::collections::{SymMap, SymSet};
 use gd_formats::sym::Sym;
+use gd_formats::sym::{SymMap, SymSet};
 use gd_formats::vfs::Database;
 use spin::LazyLock;
 
@@ -1452,7 +1452,7 @@ pub struct SkillBook {
     /// The worn items' and sets' skill grants ([`item_skill_grants`]), set by
     /// [`Self::with_item_bonuses`].
     pub item_grants: Vec<ItemSkillGrant>,
-    /// Content stamp: the port's fast hash ([`gd_formats::collections::hash_one`])
+    /// Content stamp: the port's fast hash ([`anvil_platform::collections::hash_one`])
     /// of every content field, computed once when a book is built
     /// ([`Self::finish`], the mutating methods) and refreshed after an in-place
     /// mutation batch ([`Self::touched`]). UI rebuild gates short-circuit
@@ -1694,11 +1694,11 @@ impl SkillBook {
         // entry's hash with wrapping add, so the stamp is order-independent.
         use core::hash::{Hash, Hasher};
         fn fold<T: Hash>(acc: &mut u64, v: &T) {
-            let mut e = gd_formats::collections::hasher();
+            let mut e = anvil_platform::collections::hasher();
             v.hash(&mut e);
             *acc = acc.wrapping_add(e.finish());
         }
-        let mut h = gd_formats::collections::hasher();
+        let mut h = anvil_platform::collections::hasher();
         self.skills.hash(&mut h);
         self.gear_pet_mods.hash(&mut h);
         self.item_grants.hash(&mut h);

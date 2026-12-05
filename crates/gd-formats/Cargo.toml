@@ -14,8 +14,7 @@ testdata = []
 [dependencies]
 anyhow.workspace = true
 foldhash.workspace = true
-gd-platform = { path = "../gd-platform" }
-hashbrown = { workspace = true, features = ["inline-more"] }
+anvil-platform = { workspace = true }
 lewton.workspace = true
 theora_nrp.workspace = true
 # Single-player, trusted install data: the unsafe fast encode/decode paths, no frame format.

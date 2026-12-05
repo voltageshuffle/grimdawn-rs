@@ -1,9 +1,10 @@
 //! Conversation voice-overs ([`dialog_voice`]) and NPCs' greeting / goodbye lines ([`npc_voices`]).
 use super::Sounds;
 use super::listener::{SoundClass, VOICES};
-use super::mixer::{EarGains, OnEnd};
+use super::mixer::OnEnd;
 use super::pak::{ENGINE_HZ, PENDING_FRAMES, Positioned, audible_gain, start_voice};
 use crate::prelude::*;
+use anvil_sound::mix::EarGains;
 use gd_game_core::data::GameData;
 
 /// At most one.

@@ -135,7 +135,7 @@ impl Plugin for LootFilterWindowPlugin {
         app.add_systems(Startup, load_item_styles).add_systems(
             PreUpdate,
             super::item_styles::typing
-                .after(gd_ui_kit::input::InputSystems)
+                .after(anvil_app::input::InputSystems)
                 .before(super::gamemenu::GameMenuInputSet)
                 .before(crate::state::options::OptionsInputSet)
                 .run_if(in_state(crate::state::session::AppState::InGame)),
@@ -857,7 +857,7 @@ fn clicks(
     (styles, mut style_requests, mut wheel): (
         Res<ItemStyles>,
         MessageWriter<ItemStyleRequest>,
-        MessageReader<gd_ui_kit::input::MouseWheel>,
+        MessageReader<anvil_app::input::MouseWheel>,
     ),
 ) {
     let lines: f32 = wheel.read().map(|w| w.y).sum();

@@ -136,7 +136,7 @@ pub struct JoinedPack {
 }
 
 /// What decides a character's [`Side`]: its AI (faction pack), `Allied` mark, and a pet's [`JoinedPack`].
-#[derive(bevy_ecs::query::QueryData)]
+#[derive(anvil_ecs::query::QueryData)]
 pub struct SideData {
     pub ai: Option<&'static MonsterAi>,
     pub allied: Has<Allied>,
@@ -169,7 +169,7 @@ impl SideDataItem<'_, '_> {
     }
 }
 
-#[derive(bevy_ecs::query::QueryData)]
+#[derive(anvil_ecs::query::QueryData)]
 pub struct VictimSide {
     pub side: SideData,
     pub breakable: Has<gd_game_core::world::Breakable>,
@@ -206,7 +206,7 @@ impl Side {
     }
 
     /// The caster `e`'s side, else [`Self::from_hostile`].
-    pub fn lookup<F: bevy_ecs::query::QueryFilter>(
+    pub fn lookup<F: anvil_ecs::query::QueryFilter>(
         sides: &Query<SideData, F>,
         e: Entity,
         hostile: bool,
@@ -218,7 +218,7 @@ impl Side {
 
     /// The caster `e`'s side, kept in `kept` while it lives; once it is gone, the kept side
     /// (`FilterInvalidTargets`' fallback), else [`Self::from_hostile`].
-    pub fn lookup_kept<F: bevy_ecs::query::QueryFilter>(
+    pub fn lookup_kept<F: anvil_ecs::query::QueryFilter>(
         sides: &Query<SideData, F>,
         e: Entity,
         hostile: bool,
@@ -351,13 +351,13 @@ impl<'a> FoeLists<'a> {
 /// [`Foes::nearest`], by position.
 pub(super) struct Foes {
     list: Vec<(Entity, Vec3, f32)>,
-    by_entity: bevy_ecs::entity::EntityHashMap<usize>,
+    by_entity: anvil_ecs::entity::EntityHashMap<usize>,
     grid: core::cell::OnceCell<gd_sim::grid::Grid>,
 }
 
 impl Foes {
     pub(super) fn new(list: Vec<(Entity, Vec3, f32)>) -> Self {
-        let mut by_entity = bevy_ecs::entity::EntityHashMap::default();
+        let mut by_entity = anvil_ecs::entity::EntityHashMap::default();
         by_entity.reserve(list.len());
         for (i, f) in list.iter().enumerate() {
             by_entity.entry(f.0).or_insert(i);

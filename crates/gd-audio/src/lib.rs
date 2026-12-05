@@ -28,39 +28,36 @@ extern crate alloc;
 /// The ECS-core surface this crate uses (see `gd_game_core::prelude`), plus the small camera/window
 /// crates: no render stack.
 pub mod prelude {
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::transform::prelude::*;
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_utils::prelude::*;
     pub use log::{debug, error, info, warn};
 }
 
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::{HashMap, HashSet};
-use gd_platform::sync::Mutex;
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::sync::Mutex;
 
 mod cache;
-mod decode;
 pub mod devices;
 mod dialog;
 mod emitters;
 mod frame;
 mod listener;
 mod mixer;
-mod output;
 mod pak;
-mod ring;
 mod sessions;
 
 pub use emitters::{spawn_emitter, spawn_loop};
 pub use listener::{BaseVolume, SoundClass};
-pub use mixer::{Fade, LiveAudio, spawn_2d, spawn_live};
+pub use mixer::{Fade, spawn_2d, spawn_live};
 pub use pak::{ENGINE_HZ, play_pak};
 pub use sessions::Ambience;
 
@@ -116,16 +113,16 @@ pub struct Sounds {
     /// `SoundPak` records by name; cleared with the files on a mod change.
     paks: HashMap<String, Option<Arc<pak::PakInfo>>>,
     pub listener: listener::Listener,
-    preload: Vec<bevy_tasks::Task<Vec<(String, Option<cache::Loaded>)>>>,
+    preload: Vec<anvil_tasks::Task<Vec<(String, Option<cache::Loaded>)>>>,
     in_flight: HashSet<String>,
     holds: Vec<cache::Hold>,
     pending: Vec<pak::PendingPlay>,
     /// The mixer's voice inbox (this side pushes) and the finished voices it hands back to be dropped here: the
     /// audio thread never frees.
-    bus: Option<ring::Tx<mixer::BusVoice>>,
-    grave: Option<ring::Rx<mixer::BusVoice>>,
+    bus: Option<anvil_sound::ring::Tx<anvil_sound::mix::BusVoice>>,
+    grave: Option<anvil_sound::ring::Rx<anvil_sound::mix::BusVoice>>,
     /// Shared with the output callback; survives a device switch.
-    bus_state: Option<Arc<Mutex<mixer::BusState>>>,
+    bus_state: Option<Arc<Mutex<anvil_sound::mix::BusState>>>,
     /// Reopened on a `soundDevice` change.
     bus_out: Option<mixer::BusSink>,
 }

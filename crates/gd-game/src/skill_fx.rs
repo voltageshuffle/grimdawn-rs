@@ -56,8 +56,8 @@
 use crate::monster_skills::MonsterSkills;
 use crate::pets::Pet;
 use crate::prelude::*;
+use anvil_platform::collections::HashMap;
 use core::hash::{Hash, Hasher};
-use gd_formats::collections::HashMap;
 use gd_formats::vfs::Database;
 use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;
@@ -301,7 +301,7 @@ pub fn sync_skill_fx(
         let sig = if bare {
             dead as u64
         } else {
-            gd_formats::collections::hash_one(SourceNames {
+            anvil_platform::collections::hash_one(SourceNames {
                 dead,
                 loadout: loadout.as_deref(),
                 auras,

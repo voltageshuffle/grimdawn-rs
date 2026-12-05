@@ -18,9 +18,9 @@ use crate::character::WeaponOf;
 use crate::model::{ModelAsset, attach_frame, coords_to_affine};
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_scene::math::Affine3A;
 use gd_formats::msh::Mesh as Msh;
 use gd_game_core::character::Character;
-use gd_scene::math::Affine3A;
 
 pub struct ItemFxPlugin;
 

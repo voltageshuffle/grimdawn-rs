@@ -4,7 +4,7 @@
 //! per proxy, so re-streaming a level brings back the same monsters, minus the dead ones.
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 pub use gd_game::monsters::{LevelProp, LevelProxies, SetPieceStates};
 use gd_game_core::monsters::Monster;
 use gd_render::character::CharAssets;

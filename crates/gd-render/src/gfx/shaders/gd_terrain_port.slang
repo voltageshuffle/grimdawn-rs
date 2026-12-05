@@ -1,9 +1,9 @@
 // The port's terrain surface all layers in one pass, gamma-space, on the gfx view/mesh
 // modules. Layer compositing + hemisphere/sun/point lighting; sun + point shadows tap the
 // shadow array (gd_shadow).
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 import gd_shadow;
 
 struct TerrainParams {

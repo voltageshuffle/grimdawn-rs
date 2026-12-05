@@ -20,9 +20,9 @@
 //! The followed target is read from its `Transform` (the player is a root entity), not the pre-propagation
 //! `GlobalTransform` of the frame before (`GameCamera::GetTarget` reads the same tick after movement).
 use crate::prelude::*;
+use anvil_app::input::AccumulatedMouseScroll;
 use gd_game_core::camera::{CameraFocus, GameCamera};
 use gd_render::camera::CameraSet;
-use gd_ui_kit::input::AccumulatedMouseScroll;
 
 pub struct CameraInputPlugin;
 
@@ -136,10 +136,10 @@ fn camera_input(
             };
             // A notch per line; a pixel-unit (touchpad) scroll counts as one.
             let notches = match scroll.unit {
-                gd_ui_kit::input::MouseScrollUnit::Line => {
+                anvil_app::input::MouseScrollUnit::Line => {
                     (scroll.delta.y.abs().round() as i32).max(1)
                 }
-                gd_ui_kit::input::MouseScrollUnit::Pixel => 1,
+                anvil_app::input::MouseScrollUnit::Pixel => 1,
             };
             for _ in 0..notches {
                 for action in 21..=28 {

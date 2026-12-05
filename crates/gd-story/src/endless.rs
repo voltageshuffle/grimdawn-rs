@@ -1,6 +1,6 @@
 //! The Shattered Realm's (endless dungeon) generator rules: the `EndlessDungeonGenerator` ruleset
 //! records (`records/endlessdungeon/rulesets/dungeonsetNN.dbr`, one per shard range) and the floor
-//! picking. Bevy-free; the host (`gd-game`) owns the running dungeon.
+//! picking. ECS-free; the host (`gd-game`) owns the running dungeon.
 //!
 //! `EndlessDungeon_Generator::LoadFromDatabase` reads the fields of [`Ruleset`] (the difficulty picks the
 //! Normal / Elite / Ultimate triple of the equations; the timer and floor total always use `*Ultimate`);
@@ -372,7 +372,7 @@ impl EndlessMap {
     /// proxy groups with each member's region and world position, found by scanning the `endlessdungeon` regions'
     /// levels for the members' uids. PORT: the engine keeps the entities loaded with the world.
     pub fn from_world(map: &gd_formats::map::MapFile) -> Self {
-        use gd_formats::collections::{HashMap, HashSet};
+        use anvil_platform::collections::{HashMap, HashSet};
         let mut wanted: HashSet<[u32; 4]> = HashSet::default();
         for g in map
             .instance_groups

@@ -450,7 +450,7 @@ fn unlocks_file(
     choice: &gd_game_core::session::Choice,
     dir: &gd_game_core::session::SaveDir,
 ) -> String {
-    gd_platform::path::join(
+    anvil_platform::path::join(
         &choice.shared_save_dir(dir),
         if choice.hardcore {
             "potionunlocks_hardcore.txt"
@@ -465,7 +465,7 @@ pub fn account_unlocks(
     choice: &gd_game_core::session::Choice,
     dir: &gd_game_core::session::SaveDir,
 ) -> Vec<String> {
-    gd_platform::fs::read_to_string(&unlocks_file(choice, dir))
+    anvil_platform::fs::read_to_string(&unlocks_file(choice, dir))
         .unwrap_or_default()
         .lines()
         .map(str::trim)
@@ -517,8 +517,9 @@ fn add_account_unlock(
     if path.contains(gd_game_core::session::LIVE_SAVES) {
         return;
     }
-    let _created = gd_platform::fs::create_dir_all(gd_platform::path::parent(&path).unwrap_or("."));
-    if let Err(e) = gd_platform::fs::write(&path, (list.join("\n") + "\n").as_bytes()) {
+    let _created =
+        anvil_platform::fs::create_dir_all(anvil_platform::path::parent(&path).unwrap_or("."));
+    if let Err(e) = anvil_platform::fs::write(&path, (list.join("\n") + "\n").as_bytes()) {
         warn!("potion unlocks: {path}: {e}");
     }
 }

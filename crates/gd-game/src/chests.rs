@@ -356,7 +356,7 @@ pub fn story_locks(
     mut fresh: gd_game_core::session::NewSession,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
     mut chests: Query<&mut Chest>,
-    mut locks: Local<gd_formats::collections::HashMap<u32, bool>>,
+    mut locks: Local<anvil_platform::collections::HashMap<u32, bool>>,
 ) {
     if fresh.begun() {
         *locks = Default::default();

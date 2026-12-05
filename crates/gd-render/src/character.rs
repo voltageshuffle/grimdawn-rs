@@ -35,17 +35,17 @@ use crate::prelude::*;
 use crate::render::material::{MaterialAssets, PartMaterial};
 use crate::textures::Textures;
 use alloc::sync::Arc;
-use bevy_ecs::batching::BatchingStrategy;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::batching::BatchingStrategy;
+use anvil_ecs::system::SystemParam;
+use anvil_platform::collections::HashMap;
+use anvil_scene::math::Vec3A;
+use anvil_scene::primitives::{Frustum, Sphere};
+use anvil_scene::skin::SkinnedMeshInverseBindposes;
+use anvil_scene::visibility::RenderLayers;
 use gd_formats::arz::{RawValue, Record};
-use gd_formats::collections::HashMap;
 use gd_formats::msh::{AttachPoint, Coords};
 use gd_game_core::character::DollBody;
 use gd_game_core::data::GameData;
-use gd_scene::math::Vec3A;
-use gd_scene::primitives::{Frustum, Sphere};
-use gd_scene::skin::SkinnedMeshInverseBindposes;
-use gd_scene::visibility::RenderLayers;
 use gd_sim::anim::{self, AnimType};
 use gd_sim::equip::WeaponType;
 
@@ -55,7 +55,7 @@ pub struct CharacterPlugin;
 
 impl Plugin for CharacterPlugin {
     fn build(&self, app: &mut App) {
-        use gd_scene::transform::TransformSystems;
+        use anvil_scene::transform::TransformSystems;
         app.register_required_components::<Character, Visibility>()
             .add_systems(
                 Update,
@@ -416,7 +416,7 @@ impl CharAssets<'_> {
             for p in &parts {
                 commands
                     .entity(*p)
-                    .try_insert(gd_scene::light::NotShadowCaster);
+                    .try_insert(anvil_scene::light::NotShadowCaster);
             }
         }
         Some(parts)
@@ -1184,7 +1184,7 @@ pub(crate) fn pose_bodies(
                     }
                     for (i, (j, m)) in skel.joints.iter().zip(abs).enumerate() {
                         let world = frame
-                            * gd_scene::math::Affine3A::from_cols(
+                            * anvil_scene::math::Affine3A::from_cols(
                                 m.x.into(),
                                 m.y.into(),
                                 m.z.into(),
@@ -1204,7 +1204,7 @@ pub(crate) fn pose_bodies(
                 for w in &body.weapons {
                     let m = root
                         * coords_to_affine(&w.point.coords_in(body_abs))
-                        * gd_scene::math::Affine3A::from_scale(Vec3::splat(w.scale));
+                        * anvil_scene::math::Affine3A::from_scale(Vec3::splat(w.scale));
                     for &e in core::iter::once(&w.root).chain(&w.parts) {
                         // SAFETY: a weapon's root and parts are spawned for this character alone (`WeaponOf`).
                         if let Ok(mut g) = unsafe { globals.get_unchecked(e) } {

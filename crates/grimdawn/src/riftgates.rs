@@ -21,7 +21,7 @@
 #[cfg(feature = "dev")]
 use crate::player::MovePath;
 use crate::prelude::*;
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::map::{RegionInfo, Uid};
 #[cfg(feature = "dev")]
 use gd_game::nav::Nav;

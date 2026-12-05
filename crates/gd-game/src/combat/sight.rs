@@ -12,7 +12,7 @@ pub(super) struct SightLists {
     seen: Vec<(Entity, Vec3, f32)>,
     packs: Vec<Option<gd_game_core::monsters::FactionPack>>,
     rivals: Vec<(Entity, Vec3, f32, Option<usize>)>,
-    rival_of: bevy_ecs::entity::EntityHashMap<usize>,
+    rival_of: anvil_ecs::entity::EntityHashMap<usize>,
     index: gd_sim::grid::Grid,
     near: Vec<usize>,
     mine: Vec<(Entity, Vec3, f32)>,

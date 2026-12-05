@@ -1,8 +1,8 @@
-//! Every resource of the two game crates is either reset / removed when the session ends or listed in
-//! [`super::KEEP`].
+//! Every resource of the game crates is either reset / removed when the session ends or listed in
+//! [`super::KEEP`]. The engine's own resources (`anvil_*`) are not checked: the engine has no session.
 //!
 //! The resources are the types that derive `Resource` plus whatever a plugin registers by type (the
-//! `init_resource` / `init_default` / `insert_resource` families and the non-send forms; Bevy's generic ones are skipped). A
+//! `init_resource` / `init_default` / `insert_resource` families and the non-send forms; the engine's generic ones are skipped). A
 //! reset is a call site inside one of the teardown functions ([`HANDLERS`]): the `remove_resource`,
 //! `remove`, `reset` and `insert_resource` families. A mention anywhere else (a registration, a system
 //! parameter, a comment) does not count, and neither does a partial reset through `resource_mut`: such a
@@ -76,7 +76,7 @@ fn last(path: &str) -> &str {
 
 /// The path at the start of `s` up to the type it names, its first upper-case segment (`a::b::Type`
 /// of `a::b::Type::default()`, `Type { .. }`, `Type(..)`). `None` for a variable and for a generic type
-/// (Bevy's `Time<Fixed>`, `Assets<T>`).
+/// (the engine's `Time<Fixed>`, `Assets<T>`).
 fn type_at(s: &str) -> Option<String> {
     let s = s.trim_start();
     let end = s
@@ -174,13 +174,16 @@ const CRATES: &[&str] = &[
     "gd_render",
     "gd_world",
     "gd_audio",
-    "gd_scene",
+    "anvil_scene",
+    "anvil_app",
+    "anvil_gfx",
+    "anvil_sound",
     "grimdawn",
-    "bevy_app",
-    "bevy_ecs",
-    "bevy_platform",
-    "bevy_tasks",
-    "bevy_utils",
+    "anvil_appcore",
+    "anvil_ecs",
+    "anvil_base",
+    "anvil_tasks",
+    "anvil_utils",
     "std",
 ];
 
@@ -413,23 +416,24 @@ fn scan(files: &[Src], handlers: &[(&str, &str)]) -> (BTreeSet<String>, BTreeSet
 
 #[test]
 fn every_registered_resource_is_reset_or_kept() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for (krate, dir) in [
-        ("gd_game", "gd-game"),
-        ("gd_game_core", "gd-game-core"),
-        ("gd_ui_kit", "gd-ui-kit"),
-        ("gd_ui", "gd-ui"),
-        ("grimdawn", "grimdawn"),
-        ("gd_render", "gd-render"),
-        ("gd_world", "gd-world"),
-        ("gd_audio", "gd-audio"),
-        ("gd_scene", "gd-scene"),
+        ("gd_game", "crates/gd-game"),
+        ("gd_game_core", "crates/gd-game-core"),
+        ("gd_ui_kit", "crates/gd-ui-kit"),
+        ("gd_ui", "crates/gd-ui"),
+        ("grimdawn", "crates/grimdawn"),
+        ("gd_render", "crates/gd-render"),
+        ("gd_world", "crates/gd-world"),
+        ("gd_audio", "crates/gd-audio"),
     ] {
         let src = root.join(dir).join("src");
         sources(krate, &src, &src, &mut files);
     }
-    let (all, reset) = scan(&files, HANDLERS);
+    let (mut all, reset) = scan(&files, HANDLERS);
+    // The engine has no session: its resources (the clock, the window state, the asset stores, ...) live as long as the process.
+    all.retain(|t| !t.starts_with("anvil_"));
     let keep: BTreeSet<String> = super::KEEP.iter().map(|k| k.to_string()).collect();
     assert_eq!(keep.len(), super::KEEP.len(), "KEEP has a duplicate");
 

@@ -100,7 +100,7 @@ pub enum RawValue {
 
 impl Arz {
     pub fn open(path: &str) -> Result<Self> {
-        let data = gd_platform::fs::read(path).with_context(|| format!("read {path}"))?;
+        let data = anvil_platform::fs::read(path).with_context(|| format!("read {path}"))?;
         Self::parse(data)
     }
 
@@ -371,7 +371,7 @@ mod index_tests {
         let Some(root) = crate::testdata::game() else {
             return;
         };
-        let db = Arz::open(&gd_platform::path::join(&root, "database/database.arz")).unwrap();
+        let db = Arz::open(&anvil_platform::path::join(&root, "database/database.arz")).unwrap();
         for h in db.records.iter().step_by(97) {
             agrees(&db.decode(h).unwrap());
         }

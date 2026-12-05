@@ -23,7 +23,7 @@
 use crate::movement::{MovePath, MovementStage, apply_move_order};
 use crate::nav::Nav;
 use crate::prelude::*;
-use bevy_ecs::entity::Entities;
+use anvil_ecs::entity::Entities;
 use gd_game_core::character::Character;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;

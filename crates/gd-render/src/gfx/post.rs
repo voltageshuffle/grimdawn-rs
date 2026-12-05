@@ -29,10 +29,10 @@
 
 use alloc::string::String;
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::pipeline;
-use super::shader::Shader;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::pipeline;
+use anvil_gfx::shader::Shader;
 
 /// The chain's per-frame [`GammaOut`](crate::render::post::GammaOut) fields packed as eight vec4 rows (scalar
 /// layout, matches `gd_post_common.slang`'s `PostSettings`).
@@ -60,7 +60,7 @@ impl PostSettings {
     /// (`[3][2]` = the near plane of the infinite reverse-Z perspective: the DoF view-depth scale).
     pub fn from_gamma_out(
         g: &crate::render::post::GammaOut,
-        clip_from_view: gd_scene::math::Mat4,
+        clip_from_view: anvil_scene::math::Mat4,
     ) -> Self {
         Self {
             bloom: g.bloom.to_array(),
@@ -99,8 +99,8 @@ impl SceneEffects {
     /// the infinite reverse-Z near-plane scale used to reconstruct view depth.
     pub fn from_gamma_out(
         g: &crate::render::post::GammaOut,
-        world_from_clip: gd_scene::math::Mat4,
-        clip_from_view: gd_scene::math::Mat4,
+        world_from_clip: anvil_scene::math::Mat4,
+        clip_from_view: anvil_scene::math::Mat4,
     ) -> Self {
         Self {
             world_from_clip: world_from_clip.to_cols_array_2d(),
@@ -240,7 +240,7 @@ impl PostChain {
                 },
             )
         };
-        let distort = make("gd_gfx_post_distort", distort_shader, "fragment", hdr);
+        let distort = make("anvil_gfx_post_distort", distort_shader, "fragment", hdr);
         let mut fog_target = hdr;
         fog_target[0].as_mut().unwrap().blend = Some(gpu::BlendState {
             color: gpu::BlendComponent {
@@ -269,18 +269,28 @@ impl PostChain {
         });
         Ok(Self {
             distort,
-            fog: make("gd_gfx_post_fog", bloom_shader, "fog", fog_target),
-            ao_create: make("gd_gfx_post_ao_create", bloom_shader, "ao_create", raw),
-            ao_blur_v: make("gd_gfx_post_ao_blur_v", bloom_shader, "ao_blur_v", raw),
-            ao_blur_h: make("gd_gfx_post_ao_blur_h", bloom_shader, "ao_blur_h", raw),
-            ao_apply: make("gd_gfx_post_ao_apply", bloom_shader, "ao_apply", ao_target),
-            extract: make("gd_gfx_post_extract", bloom_shader, "extract_hot", raw),
-            blur_v: make("gd_gfx_post_blur_v", bloom_shader, "blur_v", raw),
-            blur_h: make("gd_gfx_post_blur_h", bloom_shader, "blur_h", raw),
-            downsample: make("gd_gfx_post_downsample", finish_shader, "downsample", raw),
-            finish: make("gd_gfx_post_finish", finish_shader, "finish", raw),
-            dof: make("gd_gfx_post_dof", finish_shader, "depth_of_field", raw),
-            fxaa: make("gd_gfx_post_fxaa", fxaa_shader, "fxaa", raw),
+            fog: make("anvil_gfx_post_fog", bloom_shader, "fog", fog_target),
+            ao_create: make("anvil_gfx_post_ao_create", bloom_shader, "ao_create", raw),
+            ao_blur_v: make("anvil_gfx_post_ao_blur_v", bloom_shader, "ao_blur_v", raw),
+            ao_blur_h: make("anvil_gfx_post_ao_blur_h", bloom_shader, "ao_blur_h", raw),
+            ao_apply: make(
+                "anvil_gfx_post_ao_apply",
+                bloom_shader,
+                "ao_apply",
+                ao_target,
+            ),
+            extract: make("anvil_gfx_post_extract", bloom_shader, "extract_hot", raw),
+            blur_v: make("anvil_gfx_post_blur_v", bloom_shader, "blur_v", raw),
+            blur_h: make("anvil_gfx_post_blur_h", bloom_shader, "blur_h", raw),
+            downsample: make(
+                "anvil_gfx_post_downsample",
+                finish_shader,
+                "downsample",
+                raw,
+            ),
+            finish: make("anvil_gfx_post_finish", finish_shader, "finish", raw),
+            dof: make("anvil_gfx_post_dof", finish_shader, "depth_of_field", raw),
+            fxaa: make("anvil_gfx_post_fxaa", fxaa_shader, "fxaa", raw),
             ldr_format,
             targets: None,
         })
@@ -562,15 +572,15 @@ impl PostTargets {
         Self {
             width,
             height,
-            frame: tex("gd_gfx_post_frame", width, height),
-            dof_blur: tex("gd_gfx_post_dof_blur", width / 2, height / 2),
-            fxaa_frame: tex("gd_gfx_post_fxaa_frame", width, height),
-            bloom_hot: tex("gd_gfx_post_bloom_hot", 256, 256),
-            bloom_v: tex("gd_gfx_post_bloom_v", 256, 128),
-            bloom_h: tex("gd_gfx_post_bloom_h", 128, 128),
-            ao: tex("gd_gfx_post_ao", width / 2, height / 2),
-            ao_v: tex("gd_gfx_post_ao_v", width / 2, height / 2),
-            ao_h: tex("gd_gfx_post_ao_h", width / 2, height / 2),
+            frame: tex("anvil_gfx_post_frame", width, height),
+            dof_blur: tex("anvil_gfx_post_dof_blur", width / 2, height / 2),
+            fxaa_frame: tex("anvil_gfx_post_fxaa_frame", width, height),
+            bloom_hot: tex("anvil_gfx_post_bloom_hot", 256, 256),
+            bloom_v: tex("anvil_gfx_post_bloom_v", 256, 128),
+            bloom_h: tex("anvil_gfx_post_bloom_h", 128, 128),
+            ao: tex("anvil_gfx_post_ao", width / 2, height / 2),
+            ao_v: tex("anvil_gfx_post_ao_v", width / 2, height / 2),
+            ao_h: tex("anvil_gfx_post_ao_h", width / 2, height / 2),
         }
     }
 }

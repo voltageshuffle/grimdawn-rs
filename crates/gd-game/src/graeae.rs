@@ -257,7 +257,7 @@ fn next_sister(me: Entity, sisters: &[(Entity, bool)]) -> Option<Entity> {
 }
 
 #[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)] // Bevy system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn update(
     mut commands: Commands,
     time: Res<Time>,

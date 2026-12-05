@@ -1,5 +1,5 @@
 //! The port's own render layer: device, surface, frame graph, GPU caches and one drawer per kind of geometry. Vulkan is
-//! the only backend; Linux and Windows are the only targets. [`gpu`] is the thin Vulkan layer over `gd-vk`; shaders
+//! the only backend; Linux and Windows are the only targets. [`anvil_gfx::gpu`] is the thin Vulkan layer over `anvil-vk`; shaders
 //! are Slang, compiled to SPIR-V by `build.rs` (`shader` only looks the variants up), so no shader compiler runs at
 //! startup.
 //!
@@ -11,7 +11,7 @@
 //!   by camera `order`, recorded into the frame's single `gpu::CommandEncoder`; `Surface::end_frame` submits and
 //!   presents. Two frame slots give the CPU one frame of lead; no submit thread. Buffer and texture writes are queued
 //!   on the device (`GfxDevice::write_buffer`) and run ahead of the frame's commands.
-//! - **Bindless, device addresses, push constants** (see [`gpu`]). Per-frame data (views, globals, per-draw records,
+//! - **Bindless, device addresses, push constants** (see [`anvil_gfx::gpu`]). Per-frame data (views, globals, per-draw records,
 //!   bone palettes, particles, UI vertices) goes in the frame's bump arena (`frame.arena`); material records are
 //!   persistent buffers. Each Rust mirror of a shader struct is checked against slangc's reflection at build time.
 //! - **No generic material machinery.** Each drawer (`world`, `terrain`, `water`, `lava`,
@@ -48,24 +48,15 @@
 //!   wind strength, decal alpha tag), skinned bindposes.
 //! - Session lifecycle: every new resource gets its reset/KEEP entry in `grimdawn/src/exit`.
 
-pub mod buffer;
 pub mod decal;
-pub mod device;
 pub mod distort;
 pub mod driver;
 pub mod envmap;
 pub mod fx;
 pub mod glow;
-pub mod gpu;
-#[cfg(feature = "dev")]
-pub mod gputime;
-pub mod grading;
 pub mod lava;
-pub mod material;
-pub mod mesh;
 pub mod offscreen;
 pub mod palette;
-pub mod pipeline;
 pub mod plugin;
 pub mod post;
 pub mod reflection;
@@ -75,10 +66,7 @@ pub mod shadow;
 pub mod shadow_cast;
 mod skin_bounds;
 pub mod terrain;
-pub mod texture;
 pub mod tonemap;
-pub mod ui;
-pub mod view;
 pub mod water;
 pub mod water_noise;
 pub mod weather_ribbon;

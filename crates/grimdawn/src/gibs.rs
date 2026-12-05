@@ -21,9 +21,9 @@ impl Plugin for GibsPlugin {
                 PostUpdate,
                 anim_gibs
                     .after(gd_render::model::AnimEntitySet)
-                    .before(gd_scene::assets::AssetFlushSystems)
-                    .before(gd_scene::visibility::VisibilitySystems::CalculateBounds)
-                    .before(gd_scene::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(anvil_scene::assets::AssetFlushSystems)
+                    .before(anvil_scene::visibility::VisibilitySystems::CalculateBounds)
+                    .before(anvil_scene::visibility::VisibilitySystems::VisibilityPropagate)
                     .in_set(gd_render::model::ModelSpawnSet),
             );
     }

@@ -1,7 +1,7 @@
 // lavabasic.ssh basePS: animated noise melts the ash crust into emissive lava.
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 struct LavaParams {
     float4 surface;

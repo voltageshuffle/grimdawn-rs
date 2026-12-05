@@ -1,4 +1,4 @@
-//! How a character turns toward a direction, Bevy-free.
+//! How a character turns toward a direction, ECS-free.
 //!
 //! Game.dll `Character::RotateTowards(dtMs, dir, pos)`: a direction shorter than 0.2 (or
 //! zero) changes nothing and is not "reached"; a character whose record sets `disallowRotation` keeps its facing and

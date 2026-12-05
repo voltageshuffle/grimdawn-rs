@@ -175,7 +175,7 @@ pub struct AuraScratch {
     now: Vec<Emission>,
     ids: Vec<Entity>,
     /// Entity → index into [`Self::ids`] / the grid's bodies (the targets' query order).
-    index: bevy_ecs::entity::EntityHashMap<usize>,
+    index: anvil_ecs::entity::EntityHashMap<usize>,
     grid: crate::combat::grid::BodyGrid,
     near: Vec<usize>,
 }

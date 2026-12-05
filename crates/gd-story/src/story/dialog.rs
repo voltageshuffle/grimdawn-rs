@@ -33,8 +33,8 @@ use super::Story;
 use super::quest::{LuaCond, collect_lua_conds};
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::cnv::{Conversation, Step, StepType};
-use gd_formats::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Dialogs {

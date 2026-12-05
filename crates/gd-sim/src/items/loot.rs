@@ -1127,7 +1127,7 @@ fn fixed_count(table: &Record, p: &LootParams, rng: &mut Rng) -> i32 {
 /// records; `GameEngine.droppedEpics`). A new play session starts empty
 /// (`GameEngine::ExitPlayingMode` / `ClearDroppedEpicsAndLegendaries`).
 #[derive(Debug, Clone, Default)]
-pub struct DroppedEpics(pub gd_formats::collections::HashSet<String>);
+pub struct DroppedEpics(pub anvil_platform::collections::HashSet<String>);
 
 /// One item of a fixed-loot table (`LootContainer::GenerateFixedItem`); `None` when it yields nothing.
 fn fixed_item_once(

@@ -231,7 +231,7 @@ pub(super) type Friends<'w, 's> = Query<
     ),
 >;
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct MapSources<'w, 's> {
     pub(super) friends: Friends<'w, 's>,
     pub(super) gates: Query<

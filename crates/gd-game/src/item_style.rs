@@ -35,7 +35,7 @@ pub struct ItemStyles {
 
 /// The rules' file in the port's settings folder (module doc).
 pub fn path() -> String {
-    gd_platform::path::join(
+    anvil_platform::path::join(
         &gd_game_core::session::data_dir(),
         "Settings/itemstyles.txt",
     )
@@ -45,7 +45,7 @@ impl ItemStyles {
     /// Reads `file` (module doc); edits go back to it. A missing file is no rules; a file that cannot be read
     /// (permissions, invalid UTF-8) is no rules too, with a warning, and is never written over.
     pub fn load(file: String) -> Self {
-        let (rules, notice) = match gd_platform::fs::read_to_string(&file) {
+        let (rules, notice) = match anvil_platform::fs::read_to_string(&file) {
             Ok(text) => {
                 let (rules, warnings) = StyleRules::parse(&text);
                 for w in &warnings {
@@ -59,7 +59,7 @@ impl ItemStyles {
                 };
                 (rules, notice)
             }
-            Err(e) if e.kind() == gd_platform::fs::ErrorKind::NotFound => {
+            Err(e) if e.kind() == anvil_platform::fs::ErrorKind::NotFound => {
                 (StyleRules::default(), None)
             }
             Err(e) => {

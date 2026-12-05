@@ -50,30 +50,23 @@
 
 use alloc::vec::Vec;
 #[cfg(not(test))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
 
-use bevy_ecs::prelude::*;
-use bevy_tasks::{ComputeTaskPool, TaskPool};
+use anvil_ecs::prelude::*;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetEvent, AssetId, Assets};
+use anvil_scene::light::{NotShadowCaster, PointLight};
+use anvil_scene::math::{Affine3A, Mat4, Vec3, Vec4};
+use anvil_scene::mesh::{Mesh, Mesh3d};
+use anvil_scene::primitives::Aabb;
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::transform::GlobalTransform;
+use anvil_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
+use anvil_tasks::{ComputeTaskPool, TaskPool};
 use bytemuck::Zeroable as _;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetEvent, AssetId, Assets};
-use gd_scene::light::{NotShadowCaster, PointLight};
-use gd_scene::math::{Affine3A, Mat4, Vec3, Vec4};
-use gd_scene::mesh::{Mesh, Mesh3d};
-use gd_scene::primitives::Aabb;
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use gd_scene::transform::GlobalTransform;
-use gd_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::material::MeshMaterial3d;
-use super::mesh::{GpuMesh, GpuMeshes, vertex_layout};
 use super::palette::{Palette, SkinGroups};
-use super::pipeline;
 use super::shadow::{ShadowInputs, ShadowPoint, ShadowViews};
-use super::texture::GpuTextures;
-use super::view::{ColorGradingUniform, GfxView};
 use super::world::{SkinDraw, SkinFrame, SkinPose};
 use crate::camera::world_projection;
 use crate::model::SkinPalette;
@@ -85,6 +78,13 @@ use crate::render::shadow::{
     MAX_SHADOW_DISTANCE, SHADOW_SOFTNESS, SceneBlocks, ShadowScene, SunShadowSettings,
     build_directional, map_size, to_shadow_clip,
 };
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_gfx::mesh::{GpuMesh, GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{ColorGradingUniform, GfxView};
 
 #[derive(Clone, Copy)]
 pub struct SunMap {
@@ -403,7 +403,7 @@ pub fn collect<'a>(
     let threads = pool.thread_num().max(1);
     let known_boxes = &scratch.mesh_boxes;
     let hint = scratch.casters / threads + 1;
-    let mut scans = gd_platform::sync::PerThread::<Scan>::new();
+    let mut scans = anvil_platform::sync::PerThread::<Scan>::new();
     meshes.par_iter().for_each(
         |(e, m, gt, mat, aabb, parent, layers, vis, ivis, skin, no_cast)| {
             if hidden(vis, ivis) || !layers.is_none_or(|l| l.intersects(&main_layer)) {
@@ -444,7 +444,7 @@ pub fn collect<'a>(
                         if !held
                             && frustum.intersects_obb(
                                 &Aabb::from_min_max(lo, hi),
-                                &gd_scene::math::Affine3A::IDENTITY,
+                                &anvil_scene::math::Affine3A::IDENTITY,
                                 true,
                                 true,
                             )
@@ -813,9 +813,9 @@ fn create_targets(
             ..Default::default()
         })
     };
-    let sun = texture("gd_gfx_shadow_sun", sun_size, 1, 1, SUN_FORMAT);
+    let sun = texture("anvil_gfx_shadow_sun", sun_size, 1, 1, SUN_FORMAT);
     let points = texture(
-        "gd_gfx_shadow_points",
+        "anvil_gfx_shadow_points",
         point_size,
         point_full.max(point_half) as u32,
         2,
@@ -1138,7 +1138,7 @@ impl ShadowCaster {
         };
         let held = self.materials.entry(id).or_insert_with(|| MaterialRecord {
             buffer: gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                label: Some("gd_gfx_shadow_material"),
+                label: Some("anvil_gfx_shadow_material"),
                 contents: bytemuck::bytes_of(&record),
                 usage: gpu::BufferUsages::COPY_DST,
             }),
@@ -1286,7 +1286,7 @@ fn build_pipeline(
     let vertex_buffers = [vertex_layout()];
     Ok(pipeline::create(
         gfx,
-        "gd_gfx_shadow_cast",
+        "anvil_gfx_shadow_cast",
         shader,
         "vertex",
         v.has_fragment().then_some("fragment"),

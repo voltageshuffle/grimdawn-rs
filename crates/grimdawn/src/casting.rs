@@ -33,7 +33,7 @@ impl Plugin for CastingViewPlugin {
         // After the input systems, which clear the previous frame's just-flags.
         app.add_systems(
             PreUpdate,
-            release_mouse_on_focus_loss.after(gd_ui_kit::input::InputSystems),
+            release_mouse_on_focus_loss.after(anvil_app::input::InputSystems),
         );
         #[cfg(feature = "dev")]
         app.add_systems(
@@ -87,17 +87,17 @@ impl Plugin for CastingViewPlugin {
         .add_systems(
             PostUpdate,
             projectile_meshes
-                .before(gd_scene::transform::TransformSystems::Propagate)
-                .before(gd_scene::visibility::VisibilitySystems::CalculateBounds)
+                .before(anvil_scene::transform::TransformSystems::Propagate)
+                .before(anvil_scene::visibility::VisibilitySystems::CalculateBounds)
                 .in_set(gd_render::model::ModelSpawnSet),
         );
     }
 }
 
-/// Releases every mouse button when a window loses focus: Bevy synthesizes key releases on focus loss but no
+/// Releases every mouse button when a window loses focus: the engine synthesizes key releases on focus loss but no
 /// mouse ones, so a held button would stay `pressed`.
 fn release_mouse_on_focus_loss(
-    mut focus: MessageReader<gd_scene::window::WindowFocused>,
+    mut focus: MessageReader<anvil_scene::window::WindowFocused>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
 ) {
     if focus.read().any(|f| !f.focused) {
@@ -199,7 +199,7 @@ fn under_cursor(
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn world_cursor(
-    mut clicked: MessageReader<gd_ui_kit::input::MouseButtonInput>,
+    mut clicked: MessageReader<anvil_app::input::MouseButtonInput>,
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
@@ -487,7 +487,7 @@ pub fn cast_input(
     armed: Res<ArmedSlot>,
     mut out: MessageWriter<CastRequest>,
     #[cfg(feature = "dev")] mut script: Local<
-        Option<(gd_platform::time::Instant, Vec<(f32, usize)>)>,
+        Option<(anvil_platform::time::Instant, Vec<(f32, usize)>)>,
     >,
     (options, record, move_held, gate, hovered): (
         Res<gd_game_core::options::GameOptions>,
@@ -724,7 +724,7 @@ fn decals_step(
         )>,
         Res<gd_game_core::options::GameOptions>,
         ResMut<DropDecals>,
-        Local<gd_formats::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>>,
+        Local<anvil_platform::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>>,
         MessageReader<gd_game_core::data::ModChanged>,
         (
             Res<gd_game_core::levels::Levels>,
@@ -792,8 +792,8 @@ fn fx_decals(
     mut loads: ResMut<DecalTextureLoads>,
     options: Res<gd_game_core::options::GameOptions>,
 ) {
-    use bevy_tasks::block_on;
-    use bevy_tasks::futures_lite::future;
+    use anvil_tasks::block_on;
+    use anvil_tasks::futures_lite::future;
     let a = &mut *assets;
     loads
         .0
@@ -900,7 +900,9 @@ struct ColdDecal {
 }
 
 #[derive(Resource, Default)]
-struct DecalTextureLoads(gd_formats::collections::HashMap<String, bevy_tasks::Task<Option<Image>>>);
+struct DecalTextureLoads(
+    anvil_platform::collections::HashMap<String, anvil_tasks::Task<Option<Image>>>,
+);
 
 /// Whether the textures `decal::spawn` takes for `dec` (texture, bump, glow; UNORM) are loaded (or failed); the
 /// ones that are not start decoding in the background.
@@ -925,7 +927,7 @@ fn decal_textures_ready(
         let key = key.into_owned();
         let data = (*assets.data).clone();
         let k = key.clone();
-        let task = bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let task = anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
             gd_render::textures::decode(&data, &k)
                 .inspect_err(|e| warn!("texture {k}: {e:#}"))
                 .ok()
@@ -1006,7 +1008,7 @@ fn ground_patch(
 pub(crate) struct DropDecals(
     alloc::collections::VecDeque<(Vec<Entity>, f32)>,
     bool,
-    gd_formats::collections::HashMap<(u32, u32), Handle<Mesh>>,
+    anvil_platform::collections::HashMap<(u32, u32), Handle<Mesh>>,
 );
 
 /// `World::PlaceDecalOnGround` → `PutOnFloor` → `World::PlaceDecal` (only with `detailObjects`) →
@@ -1034,7 +1036,7 @@ fn drop_decals(
     assets: &mut gd_render::character::CharAssets,
     decal_mats: &mut gd_render::decal::DecalMats,
     mut records: Local<
-        gd_formats::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>,
+        anvil_platform::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>,
     >,
     mut mod_changed: MessageReader<gd_game_core::data::ModChanged>,
     (levels, layout, live): (
@@ -1152,7 +1154,7 @@ fn drop_decals(
 
 /// `DecalSet::Update`'s per-decal alpha after decals came in × the record's opacity, into the layers'
 /// `MeshTag`s (the materials are shared).
-fn ring_alpha(mut placed: ResMut<DropDecals>, mut tags: Query<&mut gd_scene::mesh::MeshTag>) {
+fn ring_alpha(mut placed: ResMut<DropDecals>, mut tags: Query<&mut anvil_scene::mesh::MeshTag>) {
     if !placed.1 {
         return;
     }

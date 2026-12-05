@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_game_core::data::GameData;
 use gd_ui::state::hover::Interact;
 use gd_ui_kit::text::FontCache;

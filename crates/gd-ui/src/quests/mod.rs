@@ -429,7 +429,7 @@ fn tracked(view: &QuestView) -> impl Iterator<Item = &QuestEntry> {
 #[allow(clippy::too_many_arguments)]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
-    mut wheel: MessageReader<gd_ui_kit::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     window: Res<Window>,
     layout: Res<JournalLayout>,
     mut journal: ResMut<QuestJournal>,
@@ -516,8 +516,8 @@ fn clicks(
     for w in wheel.read() {
         // `UIScrollWindow::HandleScrollInput`: a notch (120 wheel units) scrolls int(120 × 0.2 × UI scale) px.
         let step = match w.unit {
-            gd_ui_kit::input::MouseScrollUnit::Line => w.y * (120.0 * 0.2 * s).trunc(),
-            gd_ui_kit::input::MouseScrollUnit::Pixel => w.y,
+            anvil_app::input::MouseScrollUnit::Line => w.y * (120.0 * 0.2 * s).trunc(),
+            anvil_app::input::MouseScrollUnit::Pixel => w.y,
         };
         for (i, (r, max)) in layout.panes.iter().enumerate() {
             if inside(r) {

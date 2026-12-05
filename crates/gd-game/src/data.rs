@@ -10,7 +10,7 @@ pub struct DataPlugin {
 impl Plugin for DataPlugin {
     fn build(&self, app: &mut App) {
         let root = &self.root;
-        let t = gd_platform::time::Instant::now();
+        let t = anvil_platform::time::Instant::now();
         let data = GameData::open(root).expect("open game data");
         #[cfg(feature = "dev")]
         if app

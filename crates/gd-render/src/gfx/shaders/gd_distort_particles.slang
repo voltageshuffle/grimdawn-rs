@@ -5,8 +5,8 @@
 //   p = (corner − centre)/k + centre (clip xyw);
 //   suv = (p.x/p.w, −p.y/p.w)·½ + ½ + (2·c.rg − 1)·a·screenTextureScale·16;
 //   rgb = lerp(1, t.rgb, a)·screen(suv) (particledistortadditive: t.rgb + screen).
-import gd_bindless;
-import gd_view;
+import anvil_bindless;
+import anvil_view;
 
 struct DistortParticleDraw {
     float4x4 world_from_local;

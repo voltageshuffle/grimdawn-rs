@@ -65,6 +65,7 @@ use super::keys::{KeyBindings, action_tag, key_name};
 use super::text::FontCache;
 use super::{LiveText, TextAt, Ui};
 use crate::prelude::*;
+use anvil_app::input::{MouseScrollUnit, MouseWheel};
 use bindings::*;
 use build::*;
 use gd_formats::arz::Record;
@@ -74,7 +75,6 @@ use gd_game_core::data::GameData;
 use gd_game_core::options::GameOptions;
 use gd_ui::state::options::{OptionsInputSet, OptionsWindow, Tab};
 use gd_ui::window::Rebuild;
-use gd_ui_kit::input::{MouseScrollUnit, MouseWheel};
 pub use input::input;
 use live::*;
 use pages::*;
@@ -111,7 +111,7 @@ impl Plugin for OptionsUiPlugin {
                 PreUpdate,
                 input
                     .in_set(OptionsInputSet)
-                    .after(gd_ui_kit::input::InputSystems)
+                    .after(anvil_app::input::InputSystems)
                     .after(gd_ui::gamemenu::GameMenuInputSet),
             )
             .add_systems(

@@ -40,7 +40,7 @@ fn end_session(world: &mut World) {
         .iter_entities()
         .filter(|e| !baseline.contains(&e.id()))
         // Resources are entities too: they are removed below, by type.
-        .filter(|e| e.get::<bevy_ecs::resource::IsResource>().is_none())
+        .filter(|e| e.get::<anvil_ecs::resource::IsResource>().is_none())
         .filter(|e| {
             e.get::<ChildOf>()
                 .is_none_or(|c| baseline.contains(&c.parent()))
@@ -124,23 +124,13 @@ fn end_session(world: &mut World) {
 
 /// Resources that survive a session; the only way past `tests::every_registered_resource_is_reset_or_kept`. An
 /// entry must not depend on the character, the difficulty or the game mode. Entries are full type paths (a type
-/// the scan cannot resolve, one of Bevy's named through its prelude, keeps its bare name).
+/// the scan cannot resolve, one of the ECS's named through its prelude, keeps its bare name). The engine's own
+/// resources (`anvil_*`) are not listed: the engine has no session, so they live as long as the process.
 #[cfg(test)]
 const KEEP: &[&str] = &[
-    // The asset stores: meshes, images and materials are shared caches whose entries drop with their last handle.
-    "gd_scene::assets::AssetFlushers",
-    "gd_scene::assets::Assets",
     // Lives for the process.
     "gd_game::achievements::Achievements",
     "gd_game_core::character::AnimCache",
-    // The app state machine, the frame counter and the clocks run for the process.
-    "gd_game_core::frame::FrameCount",
-    "gd_game_core::time::RealTime",
-    "gd_game_core::time::Time",
-    "gd_game_core::state::NextState",
-    "gd_game_core::state::State",
-    // The message queues' buffer swaps, registered at startup for the process.
-    "gd_game_core::MsgRegistry",
     // Dropped when the mounted mod changes.
     "gd_game_core::creature::BodyCache",
     // Stands in for the OS clipboard, which outlives sessions.
@@ -150,16 +140,6 @@ const KEEP: &[&str] = &[
     "gd_ui_kit::text::FontCache",
     "gd_render::fx::FxAssets",
     "gd_render::fx::FxStats",
-    // The OS pointer image: window state, not session state.
-    "grimdawn::shell::cursor::WantedCursor",
-    // The window shell's state: the OS window, its monitors, the raw handles the gfx layer takes and the keyboard /
-    // mouse sets live for the process.
-    "gd_scene::window::Window",
-    "gd_scene::window::Monitors",
-    "gd_render::window_handles::WindowHandles",
-    "gd_ui_kit::input::ButtonInput",
-    "gd_ui_kit::input::AccumulatedMouseMotion",
-    "gd_ui_kit::input::AccumulatedMouseScroll",
     // `end_session_state` unmounts the mod.
     "gd_game_core::data::GameData",
     // Process-lifetime, holds no session data.
@@ -209,9 +189,7 @@ const KEEP: &[&str] = &[
     "grimdawn::dev::chars::TestScene",
     "gd_render::textures::Textures",
     // The UI pass's extracted quads: rebuilt every frame from the main-world layout.
-    "gd_render::ui::ExtractedUi",
     // Monotonic spawn sequence; only relative order matters, so it keeps counting across sessions.
-    "gd_render::ui::UiSeqCounter",
     // The port's renderer: the device/surface live for the process; the screenshot request is
     // one per process.
     "gd_render::gfx::driver::GfxRenderer",

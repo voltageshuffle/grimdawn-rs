@@ -1053,7 +1053,7 @@ fn clicks(
     mut capture: ResMut<UiCapture>,
     data: Res<GameData>,
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
-    mut wheel: MessageReader<gd_ui_kit::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     time: Res<RealTime>,
     mut held: Local<Option<(usize, super::window::BarHold)>>,
     pause: Res<gd_game_core::pause::GamePause>,
@@ -1104,8 +1104,8 @@ fn clicks(
             continue;
         };
         let step = match w.unit {
-            gd_ui_kit::input::MouseScrollUnit::Line => (w.y * 120.0 * 0.2 * s).trunc(),
-            gd_ui_kit::input::MouseScrollUnit::Pixel => w.y,
+            anvil_app::input::MouseScrollUnit::Line => (w.y * 120.0 * 0.2 * s).trunc(),
+            anvil_app::input::MouseScrollUnit::Pixel => w.y,
         };
         let v = (view.scroll[i] - step).clamp(0.0, max(i));
         if v != view.scroll[i] {

@@ -23,7 +23,7 @@ pub fn collect(
         Option<(
             u64,
             u64,
-            Option<bevy_ecs::change_detection::Tick>,
+            Option<anvil_ecs::change_detection::Tick>,
             usize,
             u64,
         )>,
@@ -57,7 +57,7 @@ pub fn collect(
     let d = story.difficulty();
     // The view is rebuilt only when this hash changes. The counts only of the quests the view lists: a task in
     // progress or done.
-    let mut h = gd_formats::collections::hasher();
+    let mut h = anvil_platform::collections::hasher();
     (d, fonts.generation).hash(&mut h);
     for &qi in order.iter() {
         let tasks = &log.rt[qi].tasks;

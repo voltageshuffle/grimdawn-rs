@@ -2,7 +2,7 @@
 //!
 //! Layout is computed in physical pixels with the engine's rules (`gd_formats::ui`): UI scale factor
 //! from the resolution, window alignment, `round(pos × scale)` for child positions and `texture size ×
-//! scale` for bitmaps. Every widget becomes an absolutely positioned port UI node (`gd_render::ui`)
+//! scale` for bitmaps. Every widget becomes an absolutely positioned port UI node (`anvil_gfx::ui`)
 //! under one root, spawned in the engine's draw order.
 //!
 //! Blending: the engine blends UI in gamma space (its UNORM back buffer); so does the port, so
@@ -16,31 +16,30 @@ extern crate alloc;
 extern crate std;
 
 pub mod prelude {
-    pub use crate::input::{ButtonInput, KeyCode, MouseButton};
-    pub use bevy_app::prelude::*;
-    pub use bevy_ecs::prelude::*;
-    pub use bevy_platform::prelude::*;
-    pub use bevy_utils::prelude::*;
-    pub use gd_game_core::time::{RealTime, Time};
-    pub use gd_game_core::{AddMsg, EntityPut, InitDefault};
-    pub use gd_platform::math::Float as _;
-    pub use gd_render::ui::{
+    pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
+    pub use anvil_app::time::{RealTime, Time};
+    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_appcore::prelude::*;
+    pub use anvil_base::prelude::*;
+    pub use anvil_ecs::prelude::*;
+    pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
         ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSeqCounter, UiSystems,
         UiTransform, Val, ZIndex,
     };
-    pub use gd_scene::color::{Color, LinearRgba, Srgba};
-    pub use gd_scene::math::prelude::*;
-    pub use gd_scene::prelude::*;
-    pub use gd_scene::transform::prelude::*;
-    pub use gd_scene::window::Window;
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_scene::color::{Color, LinearRgba, Srgba};
+    pub use anvil_scene::math::prelude::*;
+    pub use anvil_scene::prelude::*;
+    pub use anvil_scene::transform::prelude::*;
+    pub use anvil_scene::window::Window;
+    pub use anvil_utils::prelude::*;
     pub use log::{debug, error, info, trace, warn};
 }
 
 pub mod additive;
 pub mod confirm;
 pub mod dynfont;
-pub mod input;
 pub mod keys;
 pub mod layout;
 pub mod masked;
@@ -49,7 +48,7 @@ pub mod text;
 pub mod tip;
 pub mod widgets;
 
-pub use gd_render::ui::{UiSeq, UiSeqCounter};
+pub use anvil_gfx::ui::{UiSeq, UiSeqCounter};
 
 use crate::prelude::*;
 use alloc::sync::Arc;
@@ -88,11 +87,13 @@ pub struct HudSet;
 
 /// Whether the left mouse button was released this frame, from the raw messages: after
 /// `ButtonInput::reset_all` the release is never recorded.
-pub fn left_released(clicks: &mut MessageReader<input::MouseButtonInput>) -> bool {
+pub fn left_released(clicks: &mut MessageReader<anvil_app::input::MouseButtonInput>) -> bool {
     // Reads every message (no short circuit), so none carries over a frame.
     clicks
         .read()
-        .filter(|e| e.button == MouseButton::Left && e.state == input::ButtonState::Released)
+        .filter(|e| {
+            e.button == MouseButton::Left && e.state == anvil_app::input::ButtonState::Released
+        })
         .count()
         > 0
 }
@@ -252,7 +253,7 @@ impl Ui<'_, '_, '_> {
 #[derive(Component)]
 pub struct RootFrame(pub u32);
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct FrameRoots<'w, 's> {
     roots: Query<'w, 's, (Entity, &'static RootFrame, &'static RootTag)>,
 }
@@ -290,7 +291,7 @@ pub fn retire_roots(
     newest.filter(|_| !clear).map(|n| n.0)
 }
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct UiAssets<'w> {
     pub tex: ResMut<'w, Textures>,
     pub images: ResMut<'w, Assets<Image>>,
@@ -341,7 +342,7 @@ impl UiAssets<'_> {
 #[component(clone_behavior = Ignore)]
 pub struct RootTag(pub &'static str);
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct Roots<'w, 's> {
     roots: Query<'w, 's, (Entity, &'static RootTag)>,
 }

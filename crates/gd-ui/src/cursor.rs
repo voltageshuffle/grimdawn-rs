@@ -48,7 +48,7 @@
 //! never show in game); the main menu sets 1 (`MainMenu::Show`).
 //!
 //! PORT: the OS hardware cursor is the kind's stock texture (hotspot (0,0)), set by the window shell
-//! (`grimdawn::shell`) from [`GameCursor`] when the kind changes; a UI sprite stands in only for the
+//! (`anvil_app::shell`) from [`GameCursor`] when the kind changes; a UI sprite stands in only for the
 //! `GD_HOVER` hook. The no-placement mark
 //! covers only the item ascension slot (`Trade::accepts`); no gamepad, so the cursor never hides for
 //! input mode 1.

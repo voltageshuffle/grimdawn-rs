@@ -5,9 +5,9 @@
 //! token → Reanimator kill. Needs the install ([`gd_sim::testdata`]).
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use core::cell::RefCell;
 use gd_formats::arz::{RawValue, Record};
-use gd_formats::collections::HashMap;
 use gd_formats::vfs::{Database, Vfs};
 use gd_story::story::lua::{ScriptEnv, ScriptHost};
 use gd_story::story::quest::STATE_COMPLETE;
@@ -311,8 +311,8 @@ fn every_script_compiles() {
     let mut total = 0;
     let mut bad = Vec::new();
     for layer in gd_formats::vfs::LAYERS {
-        let p = gd_platform::path::join(
-            &gd_platform::path::join(&dir, layer),
+        let p = anvil_platform::path::join(
+            &anvil_platform::path::join(&dir, layer),
             "resources/Scripts.arc",
         );
         let Ok(arc) = gd_formats::arc::Arc::open(&p) else {

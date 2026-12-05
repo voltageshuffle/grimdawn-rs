@@ -16,9 +16,9 @@
 //! entity [`VisualOf`] its caster.
 use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
+use anvil_scene::mesh::Indices;
 use gd_game_core::casting::{BeamNode, SpellBeams};
 use gd_game_core::visuals::EffectSpec;
-use gd_scene::mesh::Indices;
 
 pub struct BeamsPlugin;
 
@@ -152,8 +152,8 @@ fn spawn_ribbon(
             crate::gfx::weather_ribbon::Ribbon,
             Transform::IDENTITY,
             Visibility::default(),
-            gd_scene::light::NotShadowCaster,
-            gd_scene::visibility::NoFrustumCulling,
+            anvil_scene::light::NotShadowCaster,
+            anvil_scene::visibility::NoFrustumCulling,
             Name::new(name),
         ))
         .id()

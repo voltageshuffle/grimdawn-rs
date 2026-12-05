@@ -1,4 +1,4 @@
-//! Character animation sets and the engine's animation channel, Bevy-free.
+//! Character animation sets and the engine's animation channel, ECS-free.
 //!
 //! Reverse-engineered from Game.dll / Engine.dll:
 //! - `Character::LoadAnimations` reads the record named by
@@ -32,11 +32,11 @@
 use crate::equip::HandState;
 use crate::prelude::*;
 use alloc::sync::{Arc, Weak};
+use anvil_platform::collections::HashMap;
+use anvil_platform::sync::Mutex;
 use gd_formats::anm::{self, Animation, Callback, IDENTITY_KEY, Key, TrailerEventKind};
 use gd_formats::arz::Record;
-use gd_formats::collections::HashMap;
 use gd_formats::msh::{BoneSet, Coords, Mesh};
-use gd_platform::sync::Mutex;
 use spin::Once;
 
 /// `GAME::AnimationSet_Type`, in engine order (one name per [`AnimType::ALL`]

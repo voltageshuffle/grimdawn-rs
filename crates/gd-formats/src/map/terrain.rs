@@ -2,9 +2,9 @@
 //! `TerrainRT::Load`) and ImpassableData (chunk 3, `ImpassableData::Load`).
 use crate::util::Reader;
 use alloc::{string::String, vec::Vec};
-use anyhow::{Context, Result, bail};
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
+use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone)]
 pub struct TerrainLayer {

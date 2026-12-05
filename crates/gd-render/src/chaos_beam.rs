@@ -29,8 +29,8 @@
 //! [`crate::beams::VisualOf`] their owner and go when it does.
 use crate::beams::{VisualOf, Visuals};
 use crate::prelude::*;
+use anvil_scene::mesh::Indices;
 use gd_game_core::synergy::{Mode, Synergy};
-use gd_scene::mesh::Indices;
 
 pub struct ChaosBeamPlugin;
 
@@ -77,8 +77,8 @@ impl Beam {
                             crate::gfx::weather_ribbon::Ribbon,
                             Transform::IDENTITY,
                             Visibility::default(),
-                            gd_scene::light::NotShadowCaster,
-                            gd_scene::visibility::NoFrustumCulling,
+                            anvil_scene::light::NotShadowCaster,
+                            anvil_scene::visibility::NoFrustumCulling,
                             Name::new(name),
                             ChildOf(root),
                         ))

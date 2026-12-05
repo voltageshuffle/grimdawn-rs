@@ -6,15 +6,15 @@
 //! the engine's in-memory convention: the file stores the conjugate, and the
 //! loader negates x,y,z of both quaternions. Quaternions are (x, y, z, w).
 //!
-//! Floating-point sampling uses `gd_platform::math::Float` (libm).
+//! Floating-point sampling uses `anvil_platform::math::Float` (libm).
 use crate::msh::{Coords, MifBlock, parse_mif};
 use crate::sym::Sym;
 use crate::util::{Reader, latin1};
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
-use anyhow::{Context, Result, bail};
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
-use gd_platform::sync::Mutex;
+use anvil_platform::math::Float as _;
+use anvil_platform::sync::Mutex;
+use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Key {

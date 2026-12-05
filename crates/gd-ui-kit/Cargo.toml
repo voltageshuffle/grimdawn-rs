@@ -9,12 +9,14 @@ license = "MIT"
 
 [dependencies]
 # No gd-game: the kit compiles in parallel with the gameplay systems.
-bevy_app.workspace = true
-bevy_ecs = { workspace = true, features = ['multi_threaded'] }
-bevy_platform = { workspace = true, features = ["alloc"] }
-bevy_utils.workspace = true
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-base = { workspace = true }
+anvil-utils = { workspace = true }
 log.workspace = true
-gd-scene = { path = "../gd-scene" }
+anvil-app = { workspace = true }
+anvil-scene = { workspace = true }
+anvil-gfx = { workspace = true, features = ["ui"] }
 gd-formats = { path = "../gd-formats" }
 gd-game-core = { path = "../gd-game-core" }
 gd-render = { path = "../gd-render" }
@@ -22,4 +24,4 @@ gd-sim = { path = "../gd-sim" }
 # TrueType outlines and metrics for the FNTD (ja/ko/zh/vi) fonts.
 owned_ttf_parser.workspace = true
 spin = { workspace = true, features = ["rwlock"] }
-gd-platform = { path = "../gd-platform" }
+anvil-platform = { workspace = true }

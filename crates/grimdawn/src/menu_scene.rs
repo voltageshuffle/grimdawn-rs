@@ -31,8 +31,9 @@
 //! scene's two breakable containers are not shown; the music plays at the area music's volume (0.6).
 use crate::prelude::*;
 use alloc::sync::Arc;
-use bevy_tasks::futures_lite::future;
-use bevy_tasks::{AsyncComputeTaskPool, Task, block_on};
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_tasks::futures_lite::future;
+use anvil_tasks::{AsyncComputeTaskPool, Task, block_on};
 use gd_formats::map::MapFile;
 use gd_formats::options::Value;
 use gd_game_core::backdrop::{MenuBackdrop, MenuView};
@@ -40,7 +41,6 @@ use gd_game_core::camera::GameCamera;
 use gd_game_core::data::GameData;
 use gd_game_core::levels::Levels;
 use gd_game_core::options::GameOptions;
-use gd_render::gfx::material::MeshMaterial3d;
 use gd_world::LevelCpu;
 
 pub struct MenuPlugin;
@@ -234,7 +234,7 @@ fn finish_scene(
     mut terrain_mats: ResMut<Assets<gd_world::TerrainMaterial>>,
     mut decal_mats: gd_render::decal::DecalMats,
     mut mats: gd_render::render::material::MaterialAssets,
-    mut bindposes: ResMut<Assets<gd_scene::skin::SkinnedMeshInverseBindposes>>,
+    mut bindposes: ResMut<Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>>,
     mut cache: ResMut<gd_render::model::ModelCache>,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
     mut textures: ResMut<gd_render::textures::Textures>,
@@ -316,7 +316,7 @@ fn ambient_shadow(
     let defaults = &materials.defaults;
     let mat = GdMaterial {
         params: GdParams {
-            flags: gd_scene::math::UVec4::new(0, FLAG_UNLIT, 0, 0),
+            flags: anvil_scene::math::UVec4::new(0, FLAG_UNLIT, 0, 0),
             ..default()
         },
         base: tex,
@@ -343,7 +343,7 @@ fn ambient_shadow(
                 Mesh3d(mesh),
                 MeshMaterial3d(mat),
                 Transform::from_translation(at),
-                gd_scene::light::NotShadowCaster,
+                anvil_scene::light::NotShadowCaster,
                 Name::new("menu ambient shadow"),
             ))
             .id(),

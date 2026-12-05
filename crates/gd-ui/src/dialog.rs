@@ -91,13 +91,13 @@ use super::contains;
 use crate::doll::SceneView;
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
+use anvil_scene::camera::RenderTarget;
+use anvil_scene::image::TextureFormat;
+use anvil_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game::conversation::{Conversation, ConversationRequest};
 use gd_game_core::data::GameData;
 use gd_render::render::material::GdMaterial;
-use gd_scene::camera::RenderTarget;
-use gd_scene::image::TextureFormat;
-use gd_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_story::story::DialogView;
 
 pub const RECORD: &str = "records/ingameui/conversationwindow/conversationwindow.dbr";
@@ -535,7 +535,7 @@ pub fn clicks(
     mut out: MessageWriter<ConversationRequest>,
     (keys, motion, real, mut idle): (
         Res<ButtonInput<KeyCode>>,
-        Res<gd_ui_kit::input::AccumulatedMouseMotion>,
+        Res<anvil_app::input::AccumulatedMouseMotion>,
         Res<RealTime>,
         Local<f32>,
     ),
@@ -840,7 +840,7 @@ fn portrait(
                         RenderTarget::Image(target.1.clone()),
                         RenderLayers::layer(PORTRAIT_LAYER).with(PORTRAIT_COMPOSITE_LAYER),
                         proj,
-                        // Constant per record: Bevy warns on every change.
+                        // Constant per record: the engine warns on every change.
                         sv.grading(),
                         tf,
                         Name::new("conversation portrait camera"),
@@ -903,7 +903,7 @@ fn portrait(
                     Visibility::default(),
                     RenderLayers::layer(PORTRAIT_LAYER),
                     NoFrustumCulling,
-                    gd_scene::light::NotShadowCaster,
+                    anvil_scene::light::NotShadowCaster,
                     Name::new("conversation portrait background"),
                 ))
                 .id();
@@ -925,7 +925,7 @@ fn portrait_glow(
     ),
     cams: &mut Query<(&mut Camera, &RenderTarget)>,
 ) {
-    use gd_scene::camera::Exposure;
+    use anvil_scene::camera::Exposure;
     if p.glow.as_ref().is_some_and(|g| g.size != size) {
         let g = p.glow.take().expect("checked");
         commands.entity(g.camera).try_despawn();
@@ -993,8 +993,8 @@ fn background_assets(
     texels: [[u8; 4]; 2],
     d: &gd_render::render::GdDefaults,
 ) -> (Image, Mesh, GdMaterial) {
+    use anvil_scene::image::ImageSampler;
     use gd_render::render::material::{FLAG_UNLIT, GdParams, KIND_LIT, PassStates};
-    use gd_scene::image::ImageSampler;
     let mut image = Image::new(1, 2, TextureFormat::Rgba8Unorm, texels.concat());
     image.sampler = ImageSampler::CLAMP;
     let h = 2.0 * dist * (sv.fov * 0.5).tan() * 1.05;

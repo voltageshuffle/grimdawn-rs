@@ -14,21 +14,21 @@
 
 use alloc::vec::Vec;
 
-use super::gpu;
-use gd_formats::collections::{HashMap, HashSet};
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::Mat4;
+use anvil_gfx::gpu;
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::Mat4;
 
-use super::device::GfxDevice;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
 use crate::decal::DecalMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 /// A decal draw item; the opacity tag is `decal::alpha_tag`: the f32 bits of `1 − opacity`.
 pub struct DecalDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<DecalMaterial>,
     pub world_from_local: Mat4,
     pub tag: u32,
@@ -144,7 +144,7 @@ impl DecalPipelines {
             };
             let p = pipeline::create(
                 gfx,
-                "gd_gfx_decal",
+                "anvil_gfx_decal",
                 shader,
                 "vertex",
                 Some("fragment"),
@@ -182,7 +182,7 @@ pub struct DecalFrame {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     variant: DecalVariant,
     material: u64,
 }
@@ -295,7 +295,7 @@ impl DecalFrame {
             }
             None => {
                 let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("gd_gfx_decal_material"),
+                    label: Some("anvil_gfx_decal_material"),
                     contents: bytemuck::bytes_of(&record),
                     usage: gpu::BufferUsages::COPY_DST,
                 });

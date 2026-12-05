@@ -26,7 +26,7 @@ use gd_ui::window::{BarHold, ScrollOwner, ScrollThumb, bar_held};
 pub fn craft_clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     buttons: Res<ButtonInput<MouseButton>>,
-    scroll: Res<gd_ui_kit::input::AccumulatedMouseScroll>,
+    scroll: Res<anvil_app::input::AccumulatedMouseScroll>,
     window: Res<Window>,
     layout: Res<gd_ui::state::trade::TradeLayout>,
     trade: &mut gd_ui::state::trade::Trade,

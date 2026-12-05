@@ -126,7 +126,7 @@ pub fn mouse_input(
         Res<crate::keys::KeyBindings>,
         Res<ButtonInput<MouseButton>>,
         Res<gd_game_core::pause::GamePause>,
-        MessageReader<crate::input::MouseWheel>,
+        MessageReader<anvil_app::input::MouseWheel>,
     ),
 ) {
     play_button_sounds(a.0, a.1, a.2, a.3, a.4, a.5);
@@ -156,11 +156,11 @@ pub fn button_pressed(buttons: &ButtonInput<MouseButton>) -> bool {
 }
 
 pub fn edit_key(
-    logical: &crate::input::Key,
+    logical: &anvil_app::input::Key,
     code: KeyCode,
     ctrl: bool,
 ) -> Option<gd_sim::edit::EditKey> {
-    use crate::input::{Key, KeyCode as K};
+    use anvil_app::input::{Key, KeyCode as K};
     use gd_sim::edit::EditKey;
     Some(match (logical, code) {
         (_, K::KeyA) if ctrl => EditKey::SelectAll,

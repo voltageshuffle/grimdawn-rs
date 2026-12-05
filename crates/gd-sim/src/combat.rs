@@ -1712,8 +1712,8 @@ pub(crate) struct ConvertScratch {
     weigh_pool: Vec<Vec<(CombatType, f32)>>,
 }
 
-static CONVERT_SCRATCH: gd_platform::thread::LocalKey<RefCell<ConvertScratch>> =
-    gd_platform::thread::LocalKey::new(|| RefCell::new(ConvertScratch::default()));
+static CONVERT_SCRATCH: anvil_platform::thread::LocalKey<RefCell<ConvertScratch>> =
+    anvil_platform::thread::LocalKey::new(|| RefCell::new(ConvertScratch::default()));
 
 pub(crate) fn convert_damage_with(
     damage: &mut Vec<Damage>,

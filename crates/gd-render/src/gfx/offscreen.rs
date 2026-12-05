@@ -27,36 +27,36 @@
 
 use alloc::vec::Vec;
 
-use super::buffer::{ShaderBuffer, ShaderBufferFrame};
-use super::grading::{ColorGrading, ColorGradingSection};
-use super::material::MeshMaterial3d;
-use bevy_ecs::prelude::*;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::camera::{Camera, Projection, RenderTarget};
-use gd_scene::image::Image;
-use gd_scene::math::{Vec2, Vec3, Vec4};
-use gd_scene::mesh::Mesh3d;
-use gd_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use gd_scene::transform::GlobalTransform;
-use gd_scene::visibility::{InheritedVisibility, RenderLayers};
+use anvil_ecs::prelude::*;
+use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
+use anvil_gfx::grading::{ColorGrading, ColorGradingSection};
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::camera::{Camera, Projection, RenderTarget};
+use anvil_scene::image::Image;
+use anvil_scene::math::{Vec2, Vec3, Vec4};
+use anvil_scene::mesh::Mesh3d;
+use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::transform::GlobalTransform;
+use anvil_scene::visibility::{InheritedVisibility, RenderLayers};
 
-use super::device::GfxDevice;
 use super::distort::{DistortDraw, DistortKind};
 use super::fx::{FxDraw, FxFrame, FxPipelines};
-use super::gpu;
-use super::mesh::GpuMeshes;
 use super::palette::{Palette, palette_of};
-use super::texture::GpuTextures;
-use super::view::{ColorGradingUniform, GfxView, Globals, ViewAddrs};
 use super::world::{DrawPalette, WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
 use crate::model::SkinPalette;
 use crate::prelude::Visibility;
 use crate::render::distort::{DistortMaterial, PostObjectStyle};
 use crate::render::material::GdMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::GpuMeshes;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{ColorGradingUniform, GfxView, Globals, ViewAddrs};
+use anvil_scene::math::Mat4;
 use gd_formats::pfx::Blend;
-use gd_scene::math::Mat4;
 
 /// The layers whose image-target cameras render offscreen: the dolls (gd-game-core
 /// `DollView::layer`) and the portrait base + glow + composite (gd-ui `PORTRAIT_LAYER`
@@ -106,14 +106,14 @@ pub fn collect<'a>(
         &Projection,
         Option<&ColorGrading>,
         Option<&RenderLayers>,
-        Option<&gd_scene::camera::Exposure>,
+        Option<&anvil_scene::camera::Exposure>,
     )>,
     meshes: &Query<(
         Entity,
         &Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<GdMaterial>,
-        Option<&gd_scene::mesh::MeshTag>,
+        Option<&anvil_scene::mesh::MeshTag>,
         Option<&Visibility>,
         Option<&InheritedVisibility>,
         Option<&RenderLayers>,
@@ -530,7 +530,7 @@ impl OffscreenViews {
                 Some(d) if d.width == w && d.height == h => d,
                 slot => {
                     let texture = gfx.device.create_texture(&gpu::TextureDescriptor {
-                        label: Some("gd_gfx_offscreen_depth"),
+                        label: Some("anvil_gfx_offscreen_depth"),
                         size: gpu::Extent3d {
                             width: w.max(1),
                             height: h.max(1),

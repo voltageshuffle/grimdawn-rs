@@ -5,23 +5,23 @@
 
 use alloc::vec::Vec;
 
-use bevy_ecs::prelude::Query;
-use gd_formats::collections::{HashMap, HashSet};
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::math::{Mat4, Vec3};
-use gd_scene::transform::GlobalTransform;
+use anvil_ecs::prelude::Query;
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::math::{Mat4, Vec3};
+use anvil_scene::transform::GlobalTransform;
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::material::MeshMaterial3d;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs};
 use crate::render::envmap::EnvmapMaterial;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs};
 
 pub struct EnvmapDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<EnvmapMaterial>,
     pub world_from_local: Mat4,
 }
@@ -30,17 +30,17 @@ pub struct EnvmapDraw {
 #[allow(clippy::type_complexity)]
 pub fn collect(
     meshes: &Query<(
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<EnvmapMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
-        Option<&gd_scene::visibility::RenderLayers>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::RenderLayers>,
     )>,
     camera_position: Vec3,
     out: &mut Vec<EnvmapDraw>,
 ) {
-    let main_layer = gd_scene::visibility::RenderLayers::default();
+    let main_layer = anvil_scene::visibility::RenderLayers::default();
     out.clear();
     out.extend(
         meshes
@@ -124,7 +124,7 @@ impl EnvmapPipelines {
         };
         let pipeline = pipeline::create(
             gfx,
-            "gd_gfx_envmap",
+            "anvil_gfx_envmap",
             shader,
             "vertex",
             Some("fragment"),
@@ -142,7 +142,7 @@ impl EnvmapPipelines {
 }
 
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     material: u64,
 }
 
@@ -258,7 +258,7 @@ impl EnvmapFrame {
             }
             None => {
                 let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("gd_gfx_envmap_material"),
+                    label: Some("anvil_gfx_envmap_material"),
                     contents: bytemuck::bytes_of(&record),
                     usage: gpu::BufferUsages::COPY_DST,
                 });

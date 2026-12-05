@@ -5,8 +5,8 @@
 //! PORT: the port owns the bus's output stream (`output`) and opens it on the selected device. The host is
 //! PipeWire on Linux (ALSA's default device without it: no list) and WASAPI on Windows. There is no capture
 //! backend: the input list stays empty and `captureDevice` only shows the default.
-use crate::output;
 use crate::prelude::*;
+use anvil_sound::output;
 
 pub struct AudioDeviceEntry {
     pub id: String,

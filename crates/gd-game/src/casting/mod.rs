@@ -132,7 +132,7 @@ pub(crate) fn cooldown_for(
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct ProcCursor(pub(crate) bevy_ecs::message::MessageCursor<ProcCast>);
+pub(crate) struct ProcCursor(pub(crate) anvil_ecs::message::MessageCursor<ProcCast>);
 
 /// A skill's range (m): its `distanceProfile` → gameengine.dbr `meleeRange` … `bossRange`, Melee when missing
 /// (`Skill::GetRange`).

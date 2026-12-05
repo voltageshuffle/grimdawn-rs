@@ -260,7 +260,7 @@ fn filter_labels(
         }
         return;
     }
-    let start = gd_platform::time::Instant::now();
+    let start = anvil_platform::time::Instant::now();
     for (n, e) in pending.iter().enumerate() {
         if n > 0 && start.elapsed() >= FILTER_BUDGET {
             break;

@@ -4,7 +4,7 @@
 // Scene glow taps `gains.y` texels apart; the outline mask (the glow target's alpha,
 // class 1/2/3) is decoded to its palette colour before blending, taps half a texel
 // apart (the engine's 1 screen px at the half-size scene view).
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 struct BlurParams {

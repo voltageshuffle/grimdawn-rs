@@ -14,9 +14,9 @@
 //!
 use crate::util::{Reader, byte_list, latin1};
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
-use anyhow::{Context, Result, bail, ensure};
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
+use anyhow::{Context, Result, bail, ensure};
 
 /// A 4x3 affine transform as the engine stores it: three basis vectors and an
 /// origin. It maps local to parent as `p' = x*p.x + y*p.y + z*p.z + origin`

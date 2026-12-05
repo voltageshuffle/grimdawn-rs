@@ -59,9 +59,9 @@
 use crate::character::{Body, WeaponOf};
 use crate::hover::{HoverGlow, LabelGlow};
 use crate::prelude::*;
+use anvil_scene::mesh::MeshTag;
 use gd_game_core::character::Character;
 use gd_game_core::character::DollBody;
-use gd_scene::mesh::MeshTag;
 
 pub struct LightRigPlugin;
 

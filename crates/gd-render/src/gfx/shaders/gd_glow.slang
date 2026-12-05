@@ -5,7 +5,7 @@
 // the pixel.
 //
 // The composite triangle covers its whole target, so uv comes from the fullscreen vertex.
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 struct CompositePush {

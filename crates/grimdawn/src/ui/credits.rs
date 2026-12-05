@@ -14,9 +14,9 @@
 //! the h2 style at the bottom left; a closed roll keeps nothing (the offset restarts at the screen height).
 use super::UiAssets;
 use crate::prelude::*;
+use anvil_app::input::{Key, KeyboardInput};
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
-use gd_ui_kit::input::{Key, KeyboardInput};
 
 const STYLES: [&str; 5] = [
     "records/ui/styles/text/style_mainmenu_creditsh1.dbr",
@@ -120,7 +120,7 @@ fn roll(
     data: Res<GameData>,
     mut credits: ResMut<Credits>,
     mut typed: MessageReader<KeyboardInput>,
-    mut clicks: MessageReader<gd_ui_kit::input::MouseButtonInput>,
+    mut clicks: MessageReader<anvil_app::input::MouseButtonInput>,
     scene: Option<Res<crate::menu_scene::MenuScene>>,
     mut volumes: Query<&mut gd_audio::BaseVolume>,
     mut sounds: ResMut<gd_audio::Sounds>,
@@ -146,7 +146,7 @@ fn roll(
     let pressed = clicks
         .read()
         .filter(|e| {
-            e.button == MouseButton::Left && e.state == gd_ui_kit::input::ButtonState::Pressed
+            e.button == MouseButton::Left && e.state == anvil_app::input::ButtonState::Pressed
         })
         .count()
         > 0;

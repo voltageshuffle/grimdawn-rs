@@ -19,9 +19,9 @@ pub mod shadow;
 pub mod terrain;
 pub mod weather;
 
-use crate::gfx::buffer::ShaderBuffer;
 use crate::prelude::*;
-use gd_scene::image::{TextureFormat, TextureViewDimension};
+use anvil_gfx::buffer::ShaderBuffer;
+use anvil_scene::image::{TextureFormat, TextureViewDimension};
 
 pub use material::GdMaterial;
 
@@ -29,11 +29,11 @@ pub struct GdRenderPlugin;
 
 impl Plugin for GdRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_assets_tracked::<GdMaterial>(gd_scene::assets::Tracking::Removed)
+        app.init_assets_tracked::<GdMaterial>(anvil_scene::assets::Tracking::Removed)
             .init_assets::<terrain::GdTerrainMaterial>()
-            .init_assets_tracked::<envmap::EnvmapMaterial>(gd_scene::assets::Tracking::Removed)
+            .init_assets_tracked::<envmap::EnvmapMaterial>(anvil_scene::assets::Tracking::Removed)
             .init_assets::<post::GlowComposite>()
-            .init_assets_tracked::<distort::DistortMaterial>(gd_scene::assets::Tracking::Removed)
+            .init_assets_tracked::<distort::DistortMaterial>(anvil_scene::assets::Tracking::Removed)
             .init_assets::<crate::decal::DecalMaterial>()
             .init_assets::<crate::water::WaterMaterial>()
             .init_assets::<crate::water::RippleMaterial>()
@@ -46,7 +46,7 @@ impl Plugin for GdRenderPlugin {
                 env::EnvPlugin,
                 light_rig::LightRigPlugin,
                 shadow::SunShadowPlugin,
-                crate::ui::UiPlugin,
+                anvil_gfx::ui::UiPlugin,
             ))
             .init_default::<material::MaterialCache>()
             .init_default::<grass::GrassQuality>()

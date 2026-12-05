@@ -48,8 +48,8 @@
 use super::ItemDb;
 use super::loot::{LootParams, LootRoll, roll_table_names};
 use crate::prelude::*;
+use anvil_platform::collections::HashMap;
 use gd_formats::arz::Record;
-use gd_formats::collections::HashMap;
 use gd_formats::inventory::Sack;
 use gd_formats::save::item::Item;
 use gd_rules::Rng;

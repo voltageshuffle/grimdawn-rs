@@ -22,7 +22,7 @@ use gd_ui::state::trade::{Clipboard, Panel, Trade, TradeSearch, search_box_recor
 pub(super) fn search_input(
     #[cfg(feature = "dev")] (hooks, mut hooked): (Res<gd_game_core::hooks::Hooks>, Local<bool>),
     mut trade: ResMut<Trade>,
-    mut typed: MessageReader<gd_ui_kit::input::KeyboardInput>,
+    mut typed: MessageReader<anvil_app::input::KeyboardInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     data: Res<gd_game_core::data::GameData>,
     fonts: ResMut<gd_ui_kit::text::FontCache>,
@@ -31,8 +31,8 @@ pub(super) fn search_input(
     mut mods: Local<(bool, bool)>,
     pause: Res<gd_game_core::pause::GamePause>,
 ) {
+    use anvil_app::input::Key;
     use gd_sim::edit::EditKey;
-    use gd_ui_kit::input::Key;
     let has_box = trade.open.as_ref().is_some_and(|o| {
         search_box_record(o).is_some()
             && (!matches!(o, TradeOpen::Crafter { .. }) || trade.panel == Panel::Craft)
@@ -73,7 +73,7 @@ pub(super) fn search_input(
     if !trade.search.focused {
         // Modifier releases still count while unfocused (a Ctrl let go here must not stick).
         for ev in typed.read() {
-            use gd_ui_kit::input::KeyCode as K;
+            use anvil_app::input::KeyCode as K;
             let down = ev.state.is_pressed();
             match ev.key_code {
                 K::ShiftLeft | K::ShiftRight => mods.0 = down,
@@ -105,7 +105,7 @@ pub(super) fn search_input(
     };
     edit.tick(&mut text, time.delta_secs() * 1000.0, &fits);
     for ev in typed.read() {
-        use gd_ui_kit::input::KeyCode as K;
+        use anvil_app::input::KeyCode as K;
         if !ev.state.is_pressed() {
             if matches!(ev.key_code, K::ShiftLeft | K::ShiftRight) {
                 mods.0 = false;

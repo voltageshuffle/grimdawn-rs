@@ -42,8 +42,8 @@ use crate::prelude::*;
 use crate::state::inventory::InvLayout;
 use crate::{HudValues, UiPanels};
 use alloc::borrow::Cow;
-use bevy_ecs::system::SystemParam;
-use gd_formats::collections::HashMap;
+use anvil_ecs::system::SystemParam;
+use anvil_platform::collections::HashMap;
 use gd_formats::save::item::Item;
 use gd_formats::ui::layout_text;
 use gd_game::loot::GroundItem;
@@ -303,7 +303,7 @@ fn layout(
 struct DpsJobs {
     sig: (u64, i32),
     done: HashMap<(Item, bool), (Option<f32>, Option<f32>)>,
-    job: Option<((Item, bool), bevy_tasks::Task<(Option<f32>, Option<f32>)>)>,
+    job: Option<((Item, bool), anvil_tasks::Task<(Option<f32>, Option<f32>)>)>,
 }
 
 type Hovered<'a> = Option<(Cow<'a, Item>, Spot, Option<u64>)>;
@@ -597,7 +597,7 @@ fn hover(
                     let frames = anim_frames.clone();
                     let (now, with) = (inv.weapon_gear(None), inv.weapon_gear(Some(&item)));
                     let off = inv.weapon_gear_offhand(&item);
-                    let task = bevy_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let task = anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
                         // `compare_dps` derives each tried gear's effective skills itself.
                         let effective = loadout.effective_skills(&data.db, &data.skill_trees());
                         let inputs = gd_game::sheet_dps::Inputs {
@@ -622,7 +622,7 @@ fn hover(
                     dps.job = Some((key.clone(), task));
                 }
                 let finished = dps.job.as_mut().and_then(|(_, t)| {
-                    bevy_tasks::block_on(bevy_tasks::futures_lite::future::poll_once(t))
+                    anvil_tasks::block_on(anvil_tasks::futures_lite::future::poll_once(t))
                 });
                 match finished {
                     Some(v) => {

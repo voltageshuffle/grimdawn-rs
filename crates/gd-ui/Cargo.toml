@@ -11,14 +11,16 @@ license = "MIT"
 dev = ["gd-game-core/dev"]
 
 [dependencies]
-bevy_app.workspace = true
-bevy_ecs = { workspace = true, features = ['multi_threaded'] }
-bevy_platform = { workspace = true, features = ["alloc"] }
-bevy_utils.workspace = true
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-base = { workspace = true }
+anvil-utils = { workspace = true }
 log.workspace = true
-bevy_tasks = { workspace = true, features = ['multi_threaded'] }
-gd-platform = { path = "../gd-platform" }
-gd-scene = { path = "../gd-scene" }
+anvil-tasks = { workspace = true }
+anvil-app = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
+anvil-gfx = { workspace = true, features = ["ui"] }
 gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
 gd-game-core = { path = "../gd-game-core" }

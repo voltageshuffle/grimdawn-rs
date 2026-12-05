@@ -118,7 +118,7 @@ impl Combatant {
         }
     }
     /// [`Self::bounds`] in the world under `m` (`Actor::UpdateBoundingBox`: `Entity.boundingBox`).
-    pub fn body_box(&self, m: &gd_scene::math::Affine3A) -> gd_sim::bounds::Aabb {
+    pub fn body_box(&self, m: &anvil_scene::math::Affine3A) -> gd_sim::bounds::Aabb {
         let c = m.matrix3;
         self.bounds.transformed(
             [
@@ -131,7 +131,7 @@ impl Combatant {
     }
 
     /// Whether `GameEngine::GetTargetsInRadius(at, r)` finds this body under `m` (3D).
-    pub fn in_radius(&self, m: &gd_scene::math::Affine3A, at: Vec3, r: f32) -> bool {
+    pub fn in_radius(&self, m: &anvil_scene::math::Affine3A, at: Vec3, r: f32) -> bool {
         self.body_box(m).meets_sphere(at.to_array(), r)
     }
 
@@ -139,7 +139,7 @@ impl Combatant {
     /// `dir` need not be normalised.
     pub fn around_ray(
         &self,
-        m: &gd_scene::math::Affine3A,
+        m: &anvil_scene::math::Affine3A,
         a: Vec3,
         dir: Vec3,
         len: f32,

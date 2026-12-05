@@ -10,9 +10,10 @@
 //! (`render::env::Ambiance::is_day`).
 use super::Sounds;
 use super::listener::{BaseVolume, SoundClass, sound};
-use super::mixer::{EarGains, Fade, OnEnd, Voice3d, attach_voice};
+use super::mixer::{Fade, OnEnd, attach_voice, voice_of};
 use super::pak::{ENGINE_HZ, Positioned, numbered, start_voice};
 use crate::prelude::*;
+use anvil_sound::mix::EarGains;
 use gd_formats::arz::Record;
 use gd_formats::map::sector::SectorEntry;
 use gd_game_core::camera::CameraFocus;
@@ -553,7 +554,7 @@ pub(super) fn drive_sessions(
                     SessionSound(true, slot.id),
                 ))
                 .id();
-            attach_voice(&mut commands, e, Voice3d::of(f, false, None));
+            attach_voice(&mut commands, e, voice_of(f, false, None));
         }
     }
     for slot in amb.ambient.audible() {
@@ -593,7 +594,7 @@ pub(super) fn drive_sessions(
                     SessionSound(false, slot.id),
                 ))
                 .id();
-            attach_voice(&mut commands, e, Voice3d::of(f, true, None));
+            attach_voice(&mut commands, e, voice_of(f, true, None));
         }
     }
     for (e, s, _) in &players {

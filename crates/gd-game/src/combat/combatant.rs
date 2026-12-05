@@ -31,7 +31,7 @@ pub struct MonsterKilled {
 /// killer whose master (`GetMasterAttacker` / `GetLeader`) is the player. So nothing for a death without a
 /// killer (a [`super::Suicide`]'s is its [`Attackers::last`]), a killer that no longer exists, a leaderless
 /// monster (stock `trap_*` creatures are plain `Monster`s) or a hostile monster killing an ally.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct KillCredit<'w, 's> {
     players: Query<'w, 's, Entity, With<Player>>,
     pets: Query<'w, 's, &'static crate::pets::Pet>,

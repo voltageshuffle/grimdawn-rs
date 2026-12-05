@@ -3,7 +3,7 @@
 // out): luma = 1.963·r + g, sub-pixel blend sat(|avg4 − M| / range − ¼)·4/3 capped at ¾ towards the 3 × 3 mean, an
 // edge search of up to 32 steps on each side ending where |luma − pair| >= ¼ gradient.
 // The copy holds gamma bytes.
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 [[vk::push_constant]] ConstantBuffer<PostPush> pc;

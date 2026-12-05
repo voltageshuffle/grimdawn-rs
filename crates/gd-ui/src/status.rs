@@ -50,11 +50,11 @@
 use super::{HudValues, Ui};
 use crate::prelude::*;
 use alloc::borrow::Cow;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
 use gd_game::buff_bar::{Track, Tracked};
 use gd_game_core::data::GameData;
-use gd_scene::image::TextureFormat;
 
 /// `orbhud/hud_playerstatusicons.dbr` or, with `standardHUD`, `hud_playerstatusicons.dbr`.
 fn record(ui: &Ui) -> Option<gd_formats::arz::Record> {
@@ -673,7 +673,7 @@ pub fn draw(
     data: Res<GameData>,
     vitals: Res<super::HudVitals>,
     roots: gd_ui_kit::FrameRoots,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     mut last: Local<Option<BarLayout>>,
     mut classic: Local<bool>,
     mut sweeps: Local<HashMap<(u32, u32, u8, bool, bool), Handle<Image>>>,

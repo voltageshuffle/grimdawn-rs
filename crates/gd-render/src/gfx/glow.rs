@@ -16,30 +16,30 @@
 
 use alloc::vec::Vec;
 
-use super::gpu;
-use super::material::MeshMaterial3d;
-use bevy_ecs::prelude::*;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::{AssetId, Assets};
-use gd_scene::camera::{Camera, Exposure, RenderTarget};
-use gd_scene::image::Image;
-use gd_scene::math::Vec4;
-use gd_scene::transform::GlobalTransform;
-use gd_scene::visibility::RenderLayers;
+use anvil_ecs::prelude::*;
+use anvil_gfx::gpu;
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::camera::{Camera, Exposure, RenderTarget};
+use anvil_scene::image::Image;
+use anvil_scene::math::Vec4;
+use anvil_scene::transform::GlobalTransform;
+use anvil_scene::visibility::RenderLayers;
 
 use super::decal::{DecalDraw, DecalFrame, DecalPipelines};
-use super::device::GfxDevice;
 use super::fx::{FxDraw, FxFrame, FxPipelines};
-use super::mesh::GpuMeshes;
 use super::palette::palette_of;
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{ColorGradingUniform, GfxView, Globals, ViewAddrs};
 use super::world::{DrawPalette, WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
 use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use crate::render::post::{GLOW_LAYER, GlowComposite};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::mesh::GpuMeshes;
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{ColorGradingUniform, GfxView, Globals, ViewAddrs};
 
 /// The glow camera's exposure marker (`Exposure { ev100: 0 }`: exp2(0)/1.2 ≈ 0.83): the
 /// shaders' emissive-only branch keys on `view.exposure > 0.1`.
@@ -62,44 +62,44 @@ pub fn collect<'a>(
         &Camera,
         &RenderTarget,
         &GlobalTransform,
-        &gd_scene::camera::Projection,
-        Option<&super::grading::ColorGrading>,
+        &anvil_scene::camera::Projection,
+        Option<&anvil_gfx::grading::ColorGrading>,
         Option<&RenderLayers>,
         Option<&Exposure>,
     )>,
     meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<GdMaterial>,
-        Option<&gd_scene::mesh::MeshTag>,
+        Option<&anvil_scene::mesh::MeshTag>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
         Option<&RenderLayers>,
-        Option<&gd_scene::skin::SkinnedMesh>,
+        Option<&anvil_scene::skin::SkinnedMesh>,
     )>,
     decal_meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<crate::decal::DecalMaterial>,
-        Option<&gd_scene::mesh::MeshTag>,
+        Option<&anvil_scene::mesh::MeshTag>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
         Option<&RenderLayers>,
     )>,
     fx_meshes: &Query<(
         Entity,
-        &gd_scene::mesh::Mesh3d,
+        &anvil_scene::mesh::Mesh3d,
         &GlobalTransform,
         &MeshMaterial3d<ParticleMaterial>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
         Option<&RenderLayers>,
     )>,
     joints: &Query<&GlobalTransform>,
     palettes: &'a Query<&SkinPalette>,
-    bindposes: &Assets<gd_scene::skin::SkinnedMeshInverseBindposes>,
+    bindposes: &Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>,
     fx_materials: &Assets<ParticleMaterial>,
     decal_materials: &Assets<crate::decal::DecalMaterial>,
     images: &Assets<Image>,
@@ -143,7 +143,7 @@ pub fn collect<'a>(
         fx: Vec::new(),
     };
     let visible = |vis: Option<&crate::prelude::Visibility>,
-                   ivis: Option<&gd_scene::visibility::InheritedVisibility>| {
+                   ivis: Option<&anvil_scene::visibility::InheritedVisibility>| {
         !matches!(vis, Some(crate::prelude::Visibility::Hidden)) && ivis.is_none_or(|v| v.get())
     };
     for (entity, mesh3d, gt, mat, tag, vis, ivis, layers, skin) in meshes.iter() {
@@ -229,7 +229,7 @@ pub fn collect_composites(
     meshes: &Query<(
         &MeshMaterial3d<GlowComposite>,
         Option<&crate::prelude::Visibility>,
-        Option<&gd_scene::visibility::InheritedVisibility>,
+        Option<&anvil_scene::visibility::InheritedVisibility>,
         Option<&RenderLayers>,
     )>,
     materials: &Assets<GlowComposite>,
@@ -357,9 +357,9 @@ impl GlowPass {
         material_assets: &Assets<GdMaterial>,
         decal_material_assets: &Assets<crate::decal::DecalMaterial>,
         fx_material_assets: &Assets<ParticleMaterial>,
-        buffer_assets: &Assets<super::buffer::ShaderBuffer>,
+        buffer_assets: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         arena: &mut gpu::FrameArena,
-        shader_buffers: &mut super::buffer::ShaderBufferFrame,
+        shader_buffers: &mut anvil_gfx::buffer::ShaderBufferFrame,
         encoder: &mut gpu::CommandEncoder,
     ) {
         let Some(target) = textures.get(glow.target) else {
@@ -381,7 +381,7 @@ impl GlowPass {
             .is_none_or(|d| d.width != w || d.height != h)
         {
             let depth = gfx.device.create_texture(&gpu::TextureDescriptor {
-                label: Some("gd_gfx_glow_depth"),
+                label: Some("anvil_gfx_glow_depth"),
                 size: gpu::Extent3d {
                     width: w,
                     height: h,
@@ -536,7 +536,7 @@ impl GlowPass {
             slot => {
                 let make = || {
                     let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-                        label: Some("gd_gfx_glow_blur_v"),
+                        label: Some("anvil_gfx_glow_blur_v"),
                         size: gpu::Extent3d {
                             width: w,
                             height: vh,
@@ -703,9 +703,9 @@ impl BlurPipelines {
             )
         };
         Ok(Self {
-            blur_v: make("gd_gfx_glow_blur_v", "blur_v", 2),
-            blur_v_occluded: make("gd_gfx_glow_blur_v_occluded", "blur_v_occluded", 2),
-            blur_h: make("gd_gfx_glow_blur_h", "blur_h", 1),
+            blur_v: make("anvil_gfx_glow_blur_v", "blur_v", 2),
+            blur_v_occluded: make("anvil_gfx_glow_blur_v_occluded", "blur_v_occluded", 2),
+            blur_h: make("anvil_gfx_glow_blur_h", "blur_h", 1),
         })
     }
 }
@@ -730,7 +730,7 @@ fn composite_pipeline(
     })];
     Ok(pipeline::create(
         gfx,
-        "gd_gfx_glow_composite",
+        "anvil_gfx_glow_composite",
         shader,
         "vertex",
         Some("fragment"),

@@ -15,7 +15,7 @@
 //! same object keeps its counter.
 use super::Ui;
 use crate::prelude::*;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::system::SystemParam;
 use gd_formats::ui::{Rect as URect, TextBox};
 use gd_game_core::data::GameData;
 

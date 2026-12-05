@@ -4,27 +4,29 @@ lints.workspace = true
 name = "grimdawn"
 version.workspace = true
 edition = "2024"
-description = "Grim Dawn reimplementation on Bevy: UI, input, audio and world streaming over gd-game and gd-render"
+description = "Grim Dawn reimplementation on the engine: UI, input, audio and world streaming over gd-game and gd-render"
 license = "MIT"
 
 [features]
 # Component / resource names for the session audit.
-audit = ["bevy_ecs/debug", "dev"]
+audit = ["anvil-ecs/debug", "dev"]
 # The `GD_*` hooks, dev tools and scripted test systems.
-dev = ["gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
+dev = ["anvil-app/logger", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
 
 [dependencies]
 anyhow.workspace = true
-bevy_app.workspace = true
-bevy_ecs = { workspace = true, features = ['multi_threaded'] }
-bevy_platform = { workspace = true, features = ["alloc"] }
-bevy_utils.workspace = true
-bevy_tasks = { workspace = true, features = ['multi_threaded'] }
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-base = { workspace = true }
+anvil-utils = { workspace = true }
+anvil-tasks = { workspace = true }
+anvil-app = { workspace = true, features = ["shell", "wayland", "x11"] }
 gd-audio = { path = "../gd-audio" }
+anvil-gfx = { workspace = true, features = ["ui", "wayland", "x11"] }
 gd-formats = { path = "../gd-formats" }
-gd-platform = { path = "../gd-platform" }
-gd-window = { path = "../gd-window" }
-gd-scene = { path = "../gd-scene" }
+anvil-sound = { workspace = true, features = ["pipewire", "alsa", "wasapi"] }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
 gd-game = { path = "../gd-game" }
 gd-game-core = { path = "../gd-game-core" }
 gd-render = { path = "../gd-render" }

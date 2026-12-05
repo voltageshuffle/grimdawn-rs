@@ -1,7 +1,7 @@
 //! Player/world facts the story layer reads and the [`Effect`]s it asks the host to apply.
 use crate::prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
-use gd_formats::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 
 /// Game difficulty (`Game.Difficulty` in Lua: Normal 0, Epic 1, Legendary 2).
 pub const DIFFICULTIES: usize = 3;

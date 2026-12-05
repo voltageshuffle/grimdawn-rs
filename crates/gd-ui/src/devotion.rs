@@ -114,10 +114,10 @@ use super::hud::ColorPulse;
 use super::{HudValues, Ui};
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
+use anvil_app::input::{AccumulatedMouseScroll, MouseScrollUnit};
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox, Widget};
 use gd_game::devotion::DevotionState;
 use gd_game_core::player::Player;
-use gd_ui_kit::input::{AccumulatedMouseScroll, MouseScrollUnit};
 
 const MASTER: &str = "records/ui/skills/devotion/devotion_mastertable.dbr";
 const TAB_STYLE: &str = "records/ui/styles/text/style_special_classtabs.dbr";
@@ -410,7 +410,7 @@ pub struct StarPulses {
 
 impl Default for StarPulses {
     fn default() -> Self {
-        let seed = (gd_platform::time::unix_now().as_secs() as u32).max(1);
+        let seed = (anvil_platform::time::unix_now().as_secs() as u32).max(1);
         Self {
             slots: [PulseSlot::default(); PULSE_SLOTS],
             rng: seed,
@@ -444,7 +444,7 @@ impl Plugin for DevotionUiPlugin {
             .add_systems(
                 PreUpdate,
                 search_typing
-                    .after(gd_ui_kit::input::InputSystems)
+                    .after(anvil_app::input::InputSystems)
                     .before(super::gamemenu::GameMenuInputSet)
                     .before(crate::state::options::OptionsInputSet)
                     .run_if(in_state(crate::state::session::AppState::InGame)),
@@ -867,11 +867,11 @@ fn pulse_stars(
         vis.set_if_neq(Visibility::Inherited);
         commands
             .entity(e)
-            .try_put(gd_render::ui::pass::UiMaterialQuad {
+            .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
                 image: image.clone(),
                 color: Color::srgba(col[0], col[1], col[2], col[3]),
                 uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                kind: gd_render::ui::pass::QuadKind::Additive,
+                kind: anvil_gfx::ui::pass::QuadKind::Additive,
                 mask: None,
                 mask_rect: Rect::default(),
             });
@@ -987,11 +987,11 @@ fn devotion_fx(
         for (h, e) in &mut highlights {
             commands
                 .entity(e)
-                .try_put(gd_render::ui::pass::UiMaterialQuad {
+                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
                     image: h.image.clone(),
                     color: col,
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: gd_render::ui::pass::QuadKind::Additive,
+                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
                     mask: None,
                     mask_rect: Rect::default(),
                 });
@@ -1013,11 +1013,11 @@ fn devotion_fx(
         if active {
             commands
                 .entity(e)
-                .try_put(gd_render::ui::pass::UiMaterialQuad {
+                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
                     image: f.image.clone(),
                     color: view.fx.flash[f.ci].color(),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: gd_render::ui::pass::QuadKind::Additive,
+                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
                     mask: None,
                     mask_rect: Rect::default(),
                 });
@@ -2360,7 +2360,7 @@ fn star_centre(
         .map(|(_, r)| to_screen(view, screen, Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)))
 }
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct DevotionRequests<'w> {
     take: MessageWriter<'w, gd_game::devotion::TakeStar>,
     remove: MessageWriter<'w, gd_game::devotion::RemoveStar>,
@@ -2386,7 +2386,7 @@ const HELP_INDEX: u32 = 59;
 fn search_typing(
     mut view: ResMut<DevotionView>,
     panels: Res<super::UiPanels>,
-    mut typed: MessageReader<gd_ui_kit::input::KeyboardInput>,
+    mut typed: MessageReader<anvil_app::input::KeyboardInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     data: Res<gd_game_core::data::GameData>,
     mut fonts: ResMut<super::text::FontCache>,
@@ -2394,8 +2394,8 @@ fn search_typing(
     mut clipboard: ResMut<crate::state::trade::Clipboard>,
     mut mods: Local<(bool, bool)>,
 ) {
+    use anvil_app::input::{Key, KeyCode as K, KeyboardInput};
     use gd_sim::edit::EditKey;
-    use gd_ui_kit::input::{Key, KeyCode as K, KeyboardInput};
     // The held modifiers follow every key message, read or not by the box, so a release never leaves them stuck.
     let track = |mods: &mut (bool, bool), e: &KeyboardInput| match e.key_code {
         K::ShiftLeft | K::ShiftRight => mods.0 = e.state.is_pressed(),

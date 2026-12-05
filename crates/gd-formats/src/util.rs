@@ -136,7 +136,7 @@ pub fn safe_join(base: &str, name: &str) -> Result<String> {
     {
         bail!("unsafe entry name \"{name}\"");
     }
-    Ok(gd_platform::path::join(base, name))
+    Ok(anvil_platform::path::join(base, name))
 }
 
 pub fn byte_list(b: &[u8], hex: bool) -> String {

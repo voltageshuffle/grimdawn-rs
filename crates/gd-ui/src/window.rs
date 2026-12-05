@@ -9,8 +9,8 @@
 //! ([`Z_WINDOW`] … [`Z_OPTIONS`]) instead of the engine's focus order.
 use super::{UiInputSet, UiPlaySet};
 use crate::prelude::*;
-use bevy_ecs::schedule::IntoScheduleConfigs;
-use bevy_ecs::system::ScheduleSystem;
+use anvil_ecs::schedule::IntoScheduleConfigs;
+use anvil_ecs::system::ScheduleSystem;
 
 /// The "built signature" of a window builder (a `Local<Rebuild<Sig>>`); `NewSession` calls [`Rebuild::reset`].
 pub struct Rebuild<S>(Option<S>);
@@ -45,7 +45,7 @@ impl<S: PartialEq> Rebuild<S> {
 
 pub fn despawn_all(
     commands: &mut Commands,
-    roots: &Query<Entity, impl bevy_ecs::query::QueryFilter>,
+    roots: &Query<Entity, impl anvil_ecs::query::QueryFilter>,
 ) {
     for e in roots {
         commands.entity(e).try_despawn();
@@ -503,7 +503,7 @@ impl WindowPolicy {
 
 /// Every managed window's open state, writable for the UI's own. Closing a gameplay window goes through
 /// its request.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct Windows<'w> {
     pub panels: ResMut<'w, super::UiPanels>,
     pub journal: ResMut<'w, super::quests::QuestJournal>,

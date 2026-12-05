@@ -4,7 +4,7 @@ lints.workspace = true
 name = "gd-game"
 version.workspace = true
 edition = "2024"
-description = "Headless gameplay state and systems (Bevy ECS without rendering, windows or input)"
+description = "Headless gameplay state and systems (ECS without rendering, windows or input)"
 license = "MIT"
 
 [features]
@@ -14,16 +14,17 @@ testing = ["gd-formats/testdata"]
 
 [dependencies]
 anyhow.workspace = true
-bevy_app.workspace = true
-bevy_ecs = { workspace = true, features = ["multi_threaded"] }
-bevy_platform = { workspace = true, features = ["alloc"] }
-bevy_utils.workspace = true
-bevy_tasks = { workspace = true, features = ["multi_threaded"] }
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-base = { workspace = true }
+anvil-utils = { workspace = true }
+anvil-tasks = { workspace = true }
+anvil-app = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game-core = { path = "../gd-game-core" }
-gd-platform = { path = "../gd-platform" }
+anvil-platform = { workspace = true }
 gd-rules = { path = "../gd-rules" }
-gd-scene = { path = "../gd-scene" }
+anvil-scene = { workspace = true }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
 log.workspace = true

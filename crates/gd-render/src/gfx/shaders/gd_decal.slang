@@ -6,9 +6,9 @@
 // fade = 1 - asfloat(tag). glow > 0: the additive decal_glow layer (bump texture rgb x
 // alpha x gain, premultiplied); unlit: decal_selfillum (additive, premultiplied); else the lit
 // base, alpha-blended over the lit ground.
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 struct DecalParams {
     float variant_offset;

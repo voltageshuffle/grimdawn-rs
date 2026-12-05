@@ -38,7 +38,7 @@ pub const SEED: u64 = 1;
 /// schedules run single-threaded on the calling thread, so the thread-local [`gd_game_core::rng`] seeded with
 /// `seed` gives every random draw.
 pub fn headless_app(data: GameData, seed: u64) -> App {
-    use bevy_ecs::schedule::{InternedScheduleLabel, ScheduleLabel, SingleThreadedExecutor};
+    use anvil_ecs::schedule::{InternedScheduleLabel, ScheduleLabel, SingleThreadedExecutor};
     gd_game_core::rng::seed(seed);
     let mut app = App::new();
     #[cfg(feature = "dev")]
@@ -49,12 +49,12 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
         .insert_resource(SaveDirGuard(save));
     app.add_plugins((
         (
-            bevy_app::TaskPoolPlugin::default(),
-            gd_game_core::frame::FrameCountPlugin,
-            gd_game_core::time::TimePlugin,
-            bevy_app::ScheduleRunnerPlugin::default(),
+            anvil_appcore::TaskPoolPlugin::default(),
+            anvil_app::frame::FrameCountPlugin,
+            anvil_app::time::TimePlugin,
+            anvil_appcore::ScheduleRunnerPlugin::default(),
         ),
-        gd_scene::transform::TransformPlugin,
+        anvil_scene::transform::TransformPlugin,
         crate::GameLogicPlugin,
     ))
     .insert_resource(data);
@@ -188,7 +188,7 @@ impl TestGame {
     fn start(save: Option<&str>, start: Start) -> Option<Self> {
         let data = data()?;
         let gdc = save.map(|path| {
-            Gdc::parse(&gd_platform::fs::read(path).expect("read the save"))
+            Gdc::parse(&anvil_platform::fs::read(path).expect("read the save"))
                 .unwrap_or_else(|e| panic!("parse {path}: {e}"))
         });
         let Start {
@@ -244,9 +244,9 @@ impl TestGame {
         self.app.world_mut().write_message(crate::save::SaveRequest);
         self.step();
         let name = self.app.world().resource::<Choice>().name.clone();
-        let folder = gd_platform::path::join(&self.save_dir(), "main");
-        let folder = gd_platform::path::join(&folder, &format!("_{name}"));
-        gd_platform::path::join(&folder, "player.gdc")
+        let folder = anvil_platform::path::join(&self.save_dir(), "main");
+        let folder = anvil_platform::path::join(&folder, &format!("_{name}"));
+        anvil_platform::path::join(&folder, "player.gdc")
     }
 
     /// Flat walkable ground around `center` (± `half` m).
@@ -372,7 +372,7 @@ impl TestGame {
             .unwrap_or_else(|| panic!("{e} has no {}", core::any::type_name::<C>()))
     }
 
-    pub fn get_mut<C: Component<Mutability = bevy_ecs::component::Mutable>>(
+    pub fn get_mut<C: Component<Mutability = anvil_ecs::component::Mutable>>(
         &mut self,
         e: Entity,
     ) -> Mut<'_, C> {

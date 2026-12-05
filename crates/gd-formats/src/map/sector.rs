@@ -291,14 +291,16 @@ impl InstanceGroup {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceGroups {
     groups: Vec<InstanceGroup>,
-    by_uid: crate::collections::HashMap<[u32; 4], Vec<u32>>,
-    by_group_id: crate::collections::HashMap<[u32; 4], u32>,
+    by_uid: anvil_platform::collections::HashMap<[u32; 4], Vec<u32>>,
+    by_group_id: anvil_platform::collections::HashMap<[u32; 4], u32>,
 }
 
 impl InstanceGroups {
     pub fn new(groups: Vec<InstanceGroup>) -> Self {
-        let mut by_uid: crate::collections::HashMap<[u32; 4], Vec<u32>> = Default::default();
-        let mut by_group_id: crate::collections::HashMap<[u32; 4], u32> = Default::default();
+        let mut by_uid: anvil_platform::collections::HashMap<[u32; 4], Vec<u32>> =
+            Default::default();
+        let mut by_group_id: anvil_platform::collections::HashMap<[u32; 4], u32> =
+            Default::default();
         for (i, g) in groups.iter().enumerate() {
             if let Some(id) = g.group_id {
                 by_group_id.entry(id).or_insert(i as u32);

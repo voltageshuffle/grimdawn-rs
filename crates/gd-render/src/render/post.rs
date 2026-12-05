@@ -21,7 +21,7 @@
 //! `RenderDevice::GetDxgiFormat`: format 2, textures UNORM, no sRGB conversion on read or
 //! write), so every blend (colour alphas, fades, textures' own alpha: glows, soft shadows,
 //! glyph edges) mixes gamma values. The gfx chain keeps that convention: its last passes
-//! leave gamma values in the frame, the UI pass ([`crate::gfx::ui`]) draws over them
+//! leave gamma values in the frame, the UI pass ([`anvil_gfx::ui_draw`]) draws over them
 //! sampling every texture through a raw UNORM view, and the final gamma → linear step
 //! (which also applies the gamma ramp) feeds the sRGB swapchain, which encodes it back.
 //!
@@ -312,11 +312,11 @@ fn setup_cameras(mut commands: Commands, cams: Query<Entity, (With<Camera>, With
 // draws the outline after the post objects).
 // ---------------------------------------------------------------------------
 
-use crate::gfx::material::MeshMaterial3d;
-use gd_scene::camera::{Exposure, RenderTarget};
-use gd_scene::image::TextureFormat;
-use gd_scene::primitives::{Aabb, Frustum};
-use gd_scene::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
+use anvil_gfx::material::MeshMaterial3d;
+use anvil_scene::camera::{Exposure, RenderTarget};
+use anvil_scene::image::TextureFormat;
+use anvil_scene::primitives::{Aabb, Frustum};
+use anvil_scene::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 
 use super::material::{FLAG_GLOW, GdMaterial};
 
@@ -344,7 +344,7 @@ fn sync_glow_layers(
     changed: Query<(Entity, Option<&ChildOf>), Changed<MeshMaterial3d<GdMaterial>>>,
     parts: Query<(Entity, &MeshMaterial3d<GdMaterial>, Option<&RenderLayers>)>,
     children: Query<&Children>,
-    mut done: Local<bevy_platform::collections::HashSet<Entity>>,
+    mut done: Local<anvil_base::collections::HashSet<Entity>>,
 ) {
     let main = RenderLayers::layer(0);
     for (e, parent) in &changed {
@@ -426,7 +426,7 @@ impl GlowComposite {
 pub fn fullscreen_triangle() -> Mesh {
     Mesh {
         positions: vec![[-1.0f32, -1.0, 0.0], [3.0, -1.0, 0.0], [-1.0, 3.0, 0.0]],
-        indices: gd_scene::mesh::Indices::U32(vec![0, 1, 2]),
+        indices: anvil_scene::mesh::Indices::U32(vec![0, 1, 2]),
         ..Mesh::new()
     }
 }
@@ -440,7 +440,7 @@ impl Plugin for GlowPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    sync_glow.after(gd_scene::transform::TransformSystems::Propagate),
+                    sync_glow.after(anvil_scene::transform::TransformSystems::Propagate),
                     sync_outline,
                     sync_glow_layers
                         .after(crate::model::ModelSpawnSet)

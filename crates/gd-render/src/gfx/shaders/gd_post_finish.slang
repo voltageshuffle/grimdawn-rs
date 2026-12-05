@@ -6,7 +6,7 @@
 // The source frame and the bloom result are gamma bytes (the engine's convention).
 // Textures: `pc.src` the frame, `pc.aux` the bloom blur result (128²), `pc.depth` the scene depth,
 // `pc.blur` the depth of field's half-size blur.
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 [[vk::push_constant]] ConstantBuffer<PostPush> pc;

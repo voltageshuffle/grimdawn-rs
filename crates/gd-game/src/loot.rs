@@ -32,7 +32,7 @@ pub struct DroppedEpics(pub gd_sim::items::loot::DroppedEpics);
 
 /// What container drops read beyond the container: session, Epics / Legendaries dropped, known
 /// blueprints and challenge areas.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct ContainerLoot<'w> {
     pub session: crate::session::Session<'w>,
     pub dropped: ResMut<'w, DroppedEpics>,
@@ -131,7 +131,7 @@ pub struct GroundItem {
 /// The ground items of the levels streamed out this session, by level (`Level::SaveState` /
 /// `Item::ShouldSaveState`); the level's next load puts them back.
 #[derive(Resource, Default)]
-pub struct LevelItems(pub gd_formats::collections::HashMap<usize, Vec<SavedItem>>);
+pub struct LevelItems(pub anvil_platform::collections::HashMap<usize, Vec<SavedItem>>);
 
 pub struct SavedItem {
     ground: GroundItem,

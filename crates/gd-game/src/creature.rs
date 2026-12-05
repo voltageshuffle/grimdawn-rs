@@ -1,7 +1,7 @@
 //! The creature spawning systems (the creature data is [`gd_game_core::creature`]).
 use crate::prelude::*;
 use alloc::sync::Arc;
-use bevy_ecs::system::SystemParam;
+use anvil_ecs::system::SystemParam;
 use gd_game_core::character::{Character, character_for};
 use gd_game_core::creature::Slot;
 use gd_game_core::creature::{
@@ -11,7 +11,7 @@ use gd_game_core::data::GameData;
 
 /// Files the meshes [`BodyCache::ready`] parsed in the background.
 pub fn collect_body_loads(mut bodies: ResMut<BodyCache>) {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     let bodies = &mut *bodies;
     let mut i = 0;
     while i < bodies.loading.len() {
@@ -103,8 +103,10 @@ pub const SPAWNS_PER_FRAME: usize = 8;
 pub const CLIPS_BUDGET: core::time::Duration = core::time::Duration::from_millis(3);
 
 /// Each record's clip paths by variant ([`gd_game_core::character::creature_clips`]).
-pub type ClipLists =
-    gd_formats::collections::HashMap<String, gd_formats::collections::HashMap<u32, Arc<[String]>>>;
+pub type ClipLists = anvil_platform::collections::HashMap<
+    String,
+    anvil_platform::collections::HashMap<u32, Arc<[String]>>,
+>;
 
 /// Whether a creature of `record` / `variant` spawns without loading on the game thread (each
 /// `ready` starts its background load otherwise). Past `deadline` a record whose clip list is not
@@ -115,7 +117,7 @@ pub fn ready_to_spawn(
     lists: &mut ClipLists,
     record: &str,
     variant: u32,
-    deadline: gd_platform::time::Instant,
+    deadline: anvil_platform::time::Instant,
 ) -> bool {
     let mut ready = true;
     if let Some(mesh) = creature_mesh(&s.data.db, record, variant) {
@@ -123,7 +125,7 @@ pub fn ready_to_spawn(
     }
     let paths = match lists.get(record).and_then(|v| v.get(&variant)) {
         Some(p) => p.clone(),
-        None if gd_platform::time::Instant::now() >= deadline => return false,
+        None if anvil_platform::time::Instant::now() >= deadline => return false,
         None => {
             let p: Arc<[String]> =
                 gd_game_core::character::creature_clips(&s.data, record, variant).into();

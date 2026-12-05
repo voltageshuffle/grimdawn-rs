@@ -21,8 +21,8 @@
 //! ([`plague_immunity_secs`]) so a spread never re-infects a recent holder.
 use crate::prelude::*;
 use gd_formats::arz::Record;
-use gd_formats::collections::SymMap;
 use gd_formats::sym::Sym;
+use gd_formats::sym::SymMap;
 use gd_formats::vfs::Database;
 use gd_sim::attributes::CombatType;
 

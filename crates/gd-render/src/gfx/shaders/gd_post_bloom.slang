@@ -4,7 +4,7 @@
 // The composite (One / One) lives in gd_post_finish's graded().
 // PORT: the engine's 512² frame copy is skipped — the 4 extract taps sample the
 // full-size frame at the same points with the same bilinear filter.
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 [[vk::push_constant]] ConstantBuffer<PostPush> pc;

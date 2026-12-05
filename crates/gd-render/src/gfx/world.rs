@@ -16,18 +16,18 @@
 //! blended / faded draws come last, farthest first: neither order is a sort key.
 
 use alloc::vec::Vec;
-use bevy_ecs::entity::Entity;
-use gd_formats::collections::HashMap;
-use gd_scene::assets::AssetId;
-use gd_scene::math::Mat4;
+use anvil_ecs::entity::Entity;
+use anvil_platform::collections::HashMap;
+use anvil_scene::assets::AssetId;
+use anvil_scene::math::Mat4;
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::mesh::{GpuMesh, GpuMeshes, vertex_layout};
 use super::palette::Palette;
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{DrawData, ViewAddrs, ViewUniform};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::{GpuMesh, GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WorldVariant {
@@ -50,19 +50,19 @@ pub struct WorldPipelines {
 
 #[derive(Clone)]
 pub struct WorldDraw {
-    pub mesh: AssetId<gd_scene::mesh::Mesh>,
+    pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<crate::render::material::GdMaterial>,
     pub world_from_local: Mat4,
     pub tag: u32,
     pub skinned: bool,
-    pub bounds: Option<gd_scene::primitives::Aabb>,
+    pub bounds: Option<anvil_scene::primitives::Aabb>,
     pub no_frustum_culling: bool,
     /// The draw's palette: its arena address and matrix count; `None` draws with the default palette.
     pub bones: Option<(u64, u32)>,
 }
 
-pub(super) fn view_frustum(view: &ViewUniform) -> gd_scene::primitives::Frustum {
-    gd_scene::primitives::Frustum(gd_scene::math::ViewFrustum::from_clip_from_world(
+pub(super) fn view_frustum(view: &ViewUniform) -> anvil_scene::primitives::Frustum {
+    anvil_scene::primitives::Frustum(anvil_scene::math::ViewFrustum::from_clip_from_world(
         &view.clip_from_world,
     ))
 }
@@ -70,17 +70,17 @@ pub(super) fn view_frustum(view: &ViewUniform) -> gd_scene::primitives::Frustum 
 /// Whether a draw's local bounds (grown by 1 m: wind and snow move vertices beyond the static
 /// mesh bounds) touch the frustum; no bounds is always visible.
 pub(super) fn bounds_visible(
-    bounds: Option<gd_scene::primitives::Aabb>,
+    bounds: Option<anvil_scene::primitives::Aabb>,
     world_from_local: Mat4,
-    frustum: &gd_scene::primitives::Frustum,
+    frustum: &anvil_scene::primitives::Frustum,
 ) -> bool {
     let Some(mut bounds) = bounds else {
         return true;
     };
-    bounds.half_extents += gd_scene::math::Vec3A::splat(1.0);
+    bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
     frustum.intersects_obb(
         &bounds,
-        &gd_scene::math::Affine3A::from_mat4(world_from_local),
+        &anvil_scene::math::Affine3A::from_mat4(world_from_local),
         true,
         true,
     )
@@ -88,8 +88,8 @@ pub(super) fn bounds_visible(
 
 fn visible_in_frustum(
     draw: &WorldDraw,
-    bounds: Option<gd_scene::primitives::Aabb>,
-    frustum: &gd_scene::primitives::Frustum,
+    bounds: Option<anvil_scene::primitives::Aabb>,
+    frustum: &anvil_scene::primitives::Frustum,
 ) -> bool {
     draw.no_frustum_culling || bounds_visible(bounds, draw.world_from_local, frustum)
 }
@@ -188,7 +188,7 @@ fn build_variant(
     };
     Ok(pipeline::create(
         gfx,
-        "gd_gfx_world",
+        "anvil_gfx_world",
         shader,
         "vertex",
         Some("fragment"),
@@ -280,7 +280,7 @@ struct CachedMaterial {
 
 #[derive(Clone, Copy)]
 struct RecordedDraw {
-    mesh: AssetId<gd_scene::mesh::Mesh>,
+    mesh: AssetId<anvil_scene::mesh::Mesh>,
     variant: WorldVariant,
     pipeline: Option<u32>,
     material: AssetId<crate::render::material::GdMaterial>,
@@ -296,7 +296,7 @@ impl RecordedDraw {
         bool,
         u32,
         AssetId<crate::render::material::GdMaterial>,
-        AssetId<gd_scene::mesh::Mesh>,
+        AssetId<anvil_scene::mesh::Mesh>,
         usize,
     ) {
         if self.variant.depth_write {
@@ -383,7 +383,7 @@ impl WorldFrame {
         draws: impl IntoIterator<Item = &'a WorldDraw>,
         meshes: &GpuMeshes,
         textures: &GpuTextures,
-        materials: &gd_scene::assets::Assets<crate::render::material::GdMaterial>,
+        materials: &anvil_scene::assets::Assets<crate::render::material::GdMaterial>,
         env: u64,
         default_bones: &gpu::Buffer,
         shadow: u64,
@@ -419,7 +419,7 @@ impl WorldFrame {
         let epoch = self.material_epoch;
         let frustum = view_frustum(view);
         let cull_frustum = self.cull_frustum;
-        let visible = |draw: &WorldDraw, mesh_bounds: Option<gd_scene::primitives::Aabb>| {
+        let visible = |draw: &WorldDraw, mesh_bounds: Option<anvil_scene::primitives::Aabb>| {
             if !cull_frustum || (self.reverse_culling && draw.skinned) {
                 return true;
             }
@@ -468,7 +468,7 @@ impl WorldFrame {
                     }
                     None => {
                         let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                            label: Some("gd_gfx_world_material"),
+                            label: Some("anvil_gfx_world_material"),
                             contents: bytemuck::bytes_of(&record),
                             usage: gpu::BufferUsages::COPY_DST,
                         });
@@ -608,7 +608,7 @@ impl WorldFrame {
         });
         let mut push = self.push;
         let mut cur_pipeline: Option<u32> = None;
-        let mut cur_mesh: Option<(AssetId<gd_scene::mesh::Mesh>, &GpuMesh)> = None;
+        let mut cur_mesh: Option<(AssetId<anvil_scene::mesh::Mesh>, &GpuMesh)> = None;
         let mut cur_material: Option<AssetId<crate::render::material::GdMaterial>> = None;
         for draw in &self.draws {
             let Some(index) = draw.pipeline else {
@@ -657,7 +657,7 @@ impl WorldFrame {
 fn material_textures<'t>(
     mat: &crate::render::material::GdMaterial,
     textures: &'t GpuTextures,
-) -> Option<[&'t super::texture::GpuTexture; 6]> {
+) -> Option<[&'t anvil_gfx::texture::GpuTexture; 6]> {
     let base = textures.get(mat.base.id())?;
     let bump = textures.get(mat.bump.id()).unwrap_or(base);
     let glow = textures.get(mat.glow.id()).unwrap_or(base);

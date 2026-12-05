@@ -26,9 +26,9 @@
 //! A script-placed `delayedRun` proxy spawns nothing until `Proxy:Run()` (`Story::is_present`); its
 //! `AllKilled()` answers true meanwhile (`LuaProxy::AllKilled` of an empty spawned list).
 use crate::prelude::*;
-use bevy_tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+use anvil_platform::collections::{HashMap, HashSet};
+use anvil_tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use gd_formats::anm::Callback;
-use gd_formats::collections::{HashMap, HashSet};
 use gd_game_core::data::GameData;
 use gd_game_core::levels::{
     LOAD_RADIUS, Levels, StreamFocus, UNLOAD_RADIUS, region_distance, region_origin,
@@ -113,8 +113,8 @@ pub struct StoryWorld {
 pub struct HookedChild(pub u32);
 
 fn queue_gone_child(
-    mut world: bevy_ecs::world::DeferredWorld,
-    ctx: bevy_ecs::lifecycle::HookContext,
+    mut world: anvil_ecs::world::DeferredWorld,
+    ctx: anvil_ecs::lifecycle::HookContext,
 ) {
     let Some(id) = world.get::<HookedChild>(ctx.entity).map(|c| c.0) else {
         return;
@@ -491,7 +491,7 @@ pub fn sync_actors(
     };
     // Proxies whose monsters spawned this frame (not in the queries yet).
     let mut fresh: HashSet<u32> = HashSet::default();
-    let deadline = gd_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
     for (id, record, c, class) in want {
         if spawned.contains_key(&id) {
             continue;
@@ -754,7 +754,7 @@ fn object_ready(
     record: &str,
     class: ObjClass,
     id: u32,
-    deadline: gd_platform::time::Instant,
+    deadline: anvil_platform::time::Instant,
 ) -> bool {
     let crate::creature::Spawner { data, bodies } = s;
     let Some(rec) = data.db.get(record) else {

@@ -6,7 +6,7 @@
 // the complete image the distort passes left) and replaces the frame with it — the
 // engine's result once every pixel has been drawn over. None = skipped entirely on
 // the CPU side (gfx::post::PostChain::record_distort).
-import gd_bindless;
+import anvil_bindless;
 import gd_post_common;
 
 [[vk::push_constant]] ConstantBuffer<PostPush> pc;

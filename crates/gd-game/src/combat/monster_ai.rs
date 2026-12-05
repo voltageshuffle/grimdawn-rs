@@ -146,7 +146,7 @@ pub(super) fn monster_ai(
     let mut monsters = set.p1();
     // The leaders the monsters follow (`Monster::GetLeader`): living monsters, the player and his
     // pets, and corpses not yet gone.
-    let mut leaders: bevy_ecs::entity::EntityHashMap<crate::patrol::Leader> = Default::default();
+    let mut leaders: anvil_ecs::entity::EntityHashMap<crate::patrol::Leader> = Default::default();
     // A fleeing monster's possible friends: listed only in a frame one flees.
     let mut fleeing = false;
     for (_, _, ai, ..) in &monsters {

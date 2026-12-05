@@ -17,11 +17,11 @@ pub mod stress;
 pub mod testworld;
 
 use crate::prelude::*;
+use anvil_scene::skin::SkinnedMeshInverseBindposes;
 use gd_game_core::data::GameData;
 use gd_game_core::hooks::Hooks;
 use gd_render::model::{Animator, ModelCache};
 use gd_render::textures::Textures;
-use gd_scene::skin::SkinnedMeshInverseBindposes;
 
 pub struct DevPlugin;
 
@@ -182,7 +182,7 @@ fn path_test(
     }
     *t = 5.0;
     let goal = Vec3::new(x, p.translation.y, z);
-    let t0 = gd_platform::time::Instant::now();
+    let t0 = anvil_platform::time::Instant::now();
     let path = nav.0.find_path(
         &mut scratch,
         p.translation.to_array(),

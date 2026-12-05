@@ -6,7 +6,7 @@
 //! is missing; with `GD_SKIP_DATA_TESTS=1` it returns None and the test skips. Files a test writes
 //! go in a [`TempDir`].
 use alloc::{format, string::String};
-use gd_platform::{env, fs, path, process};
+use anvil_platform::{env, fs, path, process};
 
 pub fn game_dir() -> Option<String> {
     env::var(c"GD_ROOT")

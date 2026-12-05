@@ -18,10 +18,10 @@
 //! projectiles, though Game.dll shows no physics body behind it.
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
+use anvil_scene::math::Affine3A;
 use core::ops::ControlFlow;
-use gd_formats::collections::HashMap;
 use gd_formats::msh::{Mesh as Msh, PhysicsMesh};
-use gd_scene::math::Affine3A;
 use gd_sim::nav::Obstacle;
 use gd_sim::surface::{Ground, NO_SURFACE};
 

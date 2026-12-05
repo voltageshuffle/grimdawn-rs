@@ -367,11 +367,11 @@ fn animate_glows(
         vis.set_if_neq(Visibility::Inherited);
         commands
             .entity(e)
-            .try_put(gd_render::ui::pass::UiMaterialQuad {
+            .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
                 image: g.image.clone(),
                 color: Color::srgba(1.0, 1.0, 1.0, a),
                 uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                kind: gd_render::ui::pass::QuadKind::Additive,
+                kind: anvil_gfx::ui::pass::QuadKind::Additive,
                 mask: None,
                 mask_rect: Rect::default(),
             });

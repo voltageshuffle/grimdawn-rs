@@ -19,7 +19,7 @@
 //! PORT: the dead do not turn; `ControllerMonsterStateParalyze` / `AlertBeforePursue`'s own turns
 //! and action state 16's turn are not ported.
 use crate::prelude::*;
-use bevy_ecs::entity::EntityHashMap;
+use anvil_ecs::entity::EntityHashMap;
 use gd_formats::anm::Callback;
 use gd_game_core::character::{AnimCallback, CharState, Character};
 use gd_game_core::combat::Dead;

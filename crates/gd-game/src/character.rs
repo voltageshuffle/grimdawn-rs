@@ -2,13 +2,13 @@
 //! (advance → finish → drive), the idle controllers and the background clip loads.
 use crate::constitution::Constitution;
 use crate::prelude::*;
+use anvil_scene::transform::TransformSystems;
 use gd_formats::anm::{Animation, Callback};
 use gd_game_core::character::{
     AnimCache, AnimCallback, CharState, Character, CharacterStage, HeldAnims, IdleMode,
     LONG_IDLE_AFTER_MS,
 };
 use gd_game_core::data::GameData;
-use gd_scene::transform::TransformSystems;
 use gd_sim::anim::{self, AnimType, SpeedKind};
 
 pub struct CharacterPlugin;
@@ -69,7 +69,7 @@ impl Plugin for CharacterPlugin {
 
 /// Files the clips parsed in the background, kept warm until their creatures hold them.
 fn collect_anim_loads(mut cache: ResMut<AnimCache>) {
-    use bevy_tasks::{block_on, futures_lite::future};
+    use anvil_tasks::{block_on, futures_lite::future};
     if cache.loading.is_empty() {
         return;
     }
@@ -97,7 +97,7 @@ fn preload_anims(
     mut cache: ResMut<AnimCache>,
     new: Query<(Entity, &Character), Added<Character>>,
 ) {
-    use bevy_tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
+    use anvil_tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
     let cache = &mut *cache;
     for (e, c) in &new {
         let mut keys: Vec<String> = c

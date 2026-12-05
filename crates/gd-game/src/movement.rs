@@ -348,7 +348,7 @@ struct Neighbour {
 /// clip's `AllowInterrupt` point (the recovery cancel, its remainder carried as the attack-delay) or when the
 /// action ends; an evade's recovery is cancelable once its dash (`StopJump`) is over.
 #[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)] // Bevy system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn follow_path(
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,

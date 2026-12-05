@@ -173,7 +173,7 @@ fn dress_weapons(
                 commands.entity(e).put(ItemFx {
                     owner,
                     anchor: Anchor::Weapon(w.root),
-                    local: gd_scene::math::Affine3A::IDENTITY,
+                    local: anvil_scene::math::Affine3A::IDENTITY,
                 });
                 commands.entity(w.root).add_child(e);
                 e

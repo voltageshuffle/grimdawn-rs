@@ -10,9 +10,10 @@
 use super::Sounds;
 use super::cache::Loaded;
 use super::listener::{Listener, SoundClass, VOICES, sound};
-use super::mixer::{EarGains, OnEnd, PlaysWhilePaused, Voice3d, attach_voice};
+use super::mixer::{OnEnd, PlaysWhilePaused, attach_voice, voice_of};
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_sound::mix::EarGains;
 use gd_formats::arz::Record;
 use gd_game_core::data::GameData;
 
@@ -265,11 +266,11 @@ pub(super) fn start_voice(
 ) -> Entity {
     let Some(place) = place else {
         let e = commands.spawn(sound(class, volume, end, speed)).id();
-        attach_voice(commands, e, Voice3d::of(file, false, None));
+        attach_voice(commands, e, voice_of(file, false, None));
         return e;
     };
     place.ears.set(listener.gains(place.at, place.falloff));
-    let voice = Voice3d::of(file, false, Some(place.ears.clone()));
+    let voice = voice_of(file, false, Some(place.ears.clone()));
     let e = commands
         .spawn((place, sound(class, volume, end, speed)))
         .id();
@@ -327,7 +328,7 @@ pub fn pitch_hz(up: i32, step: i32, positional: bool, roll: u32) -> f32 {
 }
 
 /// `IsValidPositionInFrustum`: inside every plane of the view frustum moved out by 20 m.
-fn in_widened_view(f: &gd_scene::primitives::Frustum, p: Vec3) -> bool {
+fn in_widened_view(f: &anvil_scene::primitives::Frustum, p: Vec3) -> bool {
     f.half_spaces
         .iter()
         .all(|h| h.normal_d().dot(p.extend(1.0)) + 20.0 >= 0.0)

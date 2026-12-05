@@ -15,11 +15,11 @@
 
 use alloc::vec::Vec;
 
-use bevy_ecs::prelude::*;
-use gd_scene::math::{Mat4, Vec3};
+use anvil_ecs::prelude::*;
+use anvil_scene::math::{Mat4, Vec3};
 
-use super::device::GfxDevice;
-use super::gpu;
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
 
 const MAX_LIGHTS: usize = 64;
 /// `[0]` head + 16 matrix + 2 per light.
@@ -91,7 +91,7 @@ impl ShadowViews {
         let view = gfx
             .device
             .create_texture(&gpu::TextureDescriptor {
-                label: Some("gd_gfx_null_shadow"),
+                label: Some("anvil_gfx_null_shadow"),
                 size: gpu::Extent3d {
                     width: 1,
                     height: 1,

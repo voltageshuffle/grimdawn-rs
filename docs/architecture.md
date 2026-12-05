@@ -3,8 +3,7 @@
 Layering, crate contents and coding rules: `AGENTS.md`. This file holds only cross-cutting conventions; module doc comments hold the rest.
 
 ## Engine conventions
-- Every crate names the granular `bevy_*` subcrates it uses (`default-features = false`) and exposes a `prelude` module.
-- `grimdawn::shell` is the app runner over gd-window and owns the window; in dev builds `shell::logger` is the stderr logger.
+- Every crate names the Anvil crates it uses and exposes a `prelude` module. Engine internals (ECS, window, Vulkan layer, shaders, app shell): https://github.com/voltageshuffle/anvil (README / AGENTS.md).
 - gd-audio reads the map through `gd_game_core::save::MapLayout` and the menu through `gd_game_core::backdrop::MenuBackdrop`, so it never waits on gd-world.
 - vfs merge order: base → gdx1 → gdx2 → gdx3 → mod.
 - Rendering is gamma-space with UNORM textures sampled raw, no sRGB decode/re-encode anywhere (details: `gd_render::gfx` module doc).
@@ -33,7 +32,7 @@ Layering, crate contents and coding rules: `AGENTS.md`. This file holds only cro
   A start whose save's `map.dat` names a different mod is refused (`Choice::mod_mismatch`); the Crucible is
   exempt.
 - **Determinism.** Gameplay draws only from `gd_game_core::rng` (seeded per `TestGame`) or `gd_sim::combat::Rng`,
-  never a `fastrand` global generator. `gd_formats::collections` maps iterate in insertion-dependent order: sort where order
+  never a `fastrand` global generator. `anvil_platform::collections` maps iterate in insertion-dependent order: sort where order
   matters.
 
 ## Data layout and hot paths
@@ -97,4 +96,4 @@ The rules are in `AGENTS.md` ("Performance and data-oriented design"); this is h
 - **Lua quirks to keep** (do not "fix"): `Character.Turn` is a no-op (the glue passes ms=0),
   `Player.GetPlayerName` returns "", `Object.Cache/Release` are headless no-ops, overload dispatch stays lenient.
 - **Session reset.** `exit/tests.rs::every_registered_resource_is_reset_or_kept` enforces that new session state
-  is reset or kept in `grimdawn/src/exit/mod.rs`; add new crates to its CRATES and scan list.
+  is reset or kept in `grimdawn/src/exit/mod.rs`; add new game crates to its CRATES and scan list (the engine's `anvil_*` resources are not listed: it has no session).

@@ -4709,7 +4709,6 @@ CharacterWindow.sortCountSecondary	field	Grim Dawn.exe	+117068	ours
 GameEngine::IsAttackableClass	fn	Game.dll	0x1802ec130	export
 Player::GetSelectedStashSackNumber	fn	Game.dll	0x1803d8610	export
 CharacterBio::GetBonusLifeAmount	fn	Game.dll	0x18008c4c0	export
-Character::TakeBonus	fn	Game.dll	0x180067e30	export
 CharAttribute::LoadPrefixTableMin	fn	Game.dll	0x1800cacf0	export
 CharacterBio::UpdateHealthAndMana	fn	Game.dll	0x18008b120	export
 CombatAttributeAccumulator::GetMinMaxDamage	fn	Game.dll	0x18011a260	export

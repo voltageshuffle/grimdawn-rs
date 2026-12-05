@@ -18,7 +18,7 @@ use alloc::{
 
 use crate::arz::Record;
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
 
 /// The engine's rounding for UI rects: `(x + 0.5).floor()`.
 pub fn round_px(x: f32) -> f32 {

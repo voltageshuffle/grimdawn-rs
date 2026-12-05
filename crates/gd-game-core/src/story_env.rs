@@ -6,9 +6,9 @@
 //! line-ordered `text_<code>/<basename>.txt` override (`PortableLocalization::Read`).
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use core::cell::RefCell;
 use gd_formats::arz::{RawValue, Record};
-use gd_formats::collections::HashMap;
 use gd_formats::text::TagTable;
 use gd_formats::vfs::{Database, Vfs};
 use gd_story::story::dialog::Dialogs;

@@ -3,10 +3,10 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use anvil_platform::collections::HashMap;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use gd_formats::arc::Arc;
-use gd_formats::collections::HashMap;
 use gd_formats::map::{Level, MapFile};
 use gd_formats::vfs::Database;
 use std::path::{Path, PathBuf};

@@ -23,9 +23,9 @@ use alloc::{
     vec::Vec,
 };
 
-use gd_formats::arz::Record;
 #[cfg_attr(test, allow(unused_imports))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
+use gd_formats::arz::Record;
 
 pub const GAME_FACTIONS: &str = "records/game/gamefactions.dbr";
 

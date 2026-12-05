@@ -541,7 +541,7 @@ fn rebuild_links(
         return;
     }
     // Only skills and gear matter (the loadout also changes with buffs).
-    let mut h = gd_formats::collections::hasher();
+    let mut h = anvil_platform::collections::hasher();
     (
         e,
         &loadout.skills.skills,

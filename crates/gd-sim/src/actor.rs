@@ -40,9 +40,9 @@ use crate::stat_map::{Stats, StatsExt, def_of, syms};
 use crate::stats::*;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use core::cell::RefCell;
 use gd_formats::arz::Record;
-use gd_formats::collections::HashMap;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
@@ -268,13 +268,13 @@ pub struct DotSource {
 /// A DoT's slot key: the owner id hashed with the attribute's field (the engine's
 /// `(GetObjectId(owner), attribute_index)`). Process-local (never saved): only equality matters.
 pub fn dot_source_key(owner: u64, field: Sym) -> u64 {
-    gd_formats::collections::hash_one((owner, field))
+    anvil_platform::collections::hash_one((owner, field))
 }
 
 /// An item instance's owner id: its base, affixes and seeds hashed (two rolls of the same base are distinct
 /// owners).
 pub fn item_dot_owner(item: &gd_formats::save::item::Item) -> u64 {
-    gd_formats::collections::hash_one((
+    anvil_platform::collections::hash_one((
         &item.base_name,
         &item.prefix_name,
         &item.suffix_name,
@@ -474,7 +474,7 @@ impl Profile {
                     .next()
                     .and_then(|&k| def_of(k))
                     .map_or(0, |d| {
-                        gd_formats::collections::hash_one((d.class, chance.to_bits()))
+                        anvil_platform::collections::hash_one((d.class, chance.to_bits()))
                     });
                 let dense = dense_from(|k| fields.val(k));
                 ChanceInstance {
@@ -1074,7 +1074,7 @@ struct Contribution {
 }
 
 #[derive(Default)]
-struct RecordContributions(gd_platform::sync::Mutex<HashMap<(usize, u64), Arc<Contribution>>>);
+struct RecordContributions(anvil_platform::sync::Mutex<HashMap<(usize, u64), Arc<Contribution>>>);
 
 fn contribution(rec: &Record, level_index: usize, owner: u64) -> Contribution {
     let mut own: Stats = rec
@@ -1115,7 +1115,7 @@ fn add_fields(
     rec: &Record,
     level_index: usize,
 ) {
-    let owner = gd_formats::collections::hash_one(rec.name.as_str());
+    let owner = anvil_platform::collections::hash_one(rec.name.as_str());
     let c = match rec.derived::<0, _>(RecordContributions::default) {
         Some(m) => {
             m.0.lock()
@@ -2068,8 +2068,8 @@ struct AttackScratch {
     result: combat::HitResult,
 }
 
-static ATTACK_SCRATCH: gd_platform::thread::LocalKey<RefCell<AttackScratch>> =
-    gd_platform::thread::LocalKey::new(|| RefCell::new(AttackScratch::default()));
+static ATTACK_SCRATCH: anvil_platform::thread::LocalKey<RefCell<AttackScratch>> =
+    anvil_platform::thread::LocalKey::new(|| RefCell::new(AttackScratch::default()));
 
 /// Takes this thread's attack scratch, leaving an empty one (a nested call gets
 /// fresh buffers and returns them; the outer call restores its own).
@@ -3282,7 +3282,7 @@ pub fn player_from_items(
     let sets = crate::items::sets::active_sets(idb, &refs);
     for set in &sets {
         totals.push((None, crate::items::resolve::totals_of(&set.bonus)));
-        owners.push(gd_formats::collections::hash_one(set.record.as_str()));
+        owners.push(anvil_platform::collections::hash_one(set.record.as_str()));
     }
     type AddAttrs<'a> = Box<dyn Fn(&mut CharAttrAccumulator) + 'a>;
     let adds: Vec<AddAttrs> = items

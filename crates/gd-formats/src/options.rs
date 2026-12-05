@@ -30,7 +30,6 @@
 //! `windowPosition`, ...) is kept verbatim and written back, so a shared `options.txt` loses nothing.
 //!
 //! The key binding files map an action to two key codes: lines `action: primary secondary` (0 = none).
-use crate::collections::HashMap;
 use alloc::{
     borrow::ToOwned,
     collections::BTreeMap,
@@ -39,6 +38,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use anvil_platform::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {

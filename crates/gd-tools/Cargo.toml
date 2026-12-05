@@ -43,11 +43,6 @@ path = "src/bin/gd-rec.rs"
 test = false
 
 [[bin]]
-name = "gd-vkgen"
-path = "src/bin/gd-vkgen.rs"
-test = false
-
-[[bin]]
 name = "gd-story"
 path = "src/bin/gd-story.rs"
 test = false
@@ -60,7 +55,7 @@ test = false
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+anvil-platform = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-sim = { path = "../gd-sim" }
 png.workspace = true
-roxmltree.workspace = true

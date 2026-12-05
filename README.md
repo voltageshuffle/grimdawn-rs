@@ -1,10 +1,10 @@
 # grimdawn-rs
 
-A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Rust on its own no_std engine: own
-Vulkan 1.3 renderer, window, audio and Lua host, with Bevy ECS only. It runs on the data from your own copy of
+A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Rust on its own no_std engine ([Anvil](https://github.com/voltageshuffle/anvil), a separate repo): own
+Vulkan 1.3 renderer, window, audio and Lua host, with its own forked ECS only. It runs on the data from your own copy of
 the game; the repo holds no assets.
 
-**1.0.1** — bug fixes and a smaller binary.
+**1.1.0** — the engine is split out as the Anvil project and its Vulkan bindings are updated; no gameplay changes.
 Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and rules, and may not work.
 
 ## Goals
@@ -101,7 +101,7 @@ The workspace needs nightly Rust (the root `Cargo.toml` enables `panic-immediate
      and put it on `PATH`, or set `SLANGC` to its path (see `local.env.example`).
 2. Build and run:
    ```sh
-   git clone https://github.com/voltageshuffle/grimdawn-rs
+   git clone --recurse-submodules https://github.com/voltageshuffle/grimdawn-rs
    cd grimdawn-rs
    cargo run -p grimdawn --release -- --game-dir "/path/to/Grim Dawn"
    ```

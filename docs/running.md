@@ -9,6 +9,9 @@ holding `database/database.arz`). Then either `source local.env`, or prefix comm
 ## Running
 - `cargo dev`: a build with the `dev` feature (hooks, screenshots, test scenes); `cargo dev-build` only builds. Dependencies
   and the hot crates (gd-formats, gd-sim, gd-rules, gd-audio, gd-render) are built at opt-level 3.
+- Unattended runs: a covered or hidden Wayland window gets no frames, so the game stalls behind other windows. Run it with
+  `scripts/headless-run.sh [command]` (default `cargo dev`): it starts a private headless sway session and reuses it while the caller lives;
+  `--stop` ends it, `GD_HEADLESS_ID=<name>` starts a separate one.
 - Profiling: `cargo build -p grimdawn --profile profiling --features dev`, then `perf record -F 999 --call-graph dwarf -o perf.data -- target/profiling/grimdawn` with `GD_SHOT` to end the run; frame times `GD_FPS=1`.
   Profile on the real display and in the real world (`GD_SAVE=<player.gdc>` in Devil's Crossing), never `scripts/headless-run.sh` or `GD_TESTWORLD`. Stress: `GD_SPAWN_MONSTER`, `GD_FX` + `GD_FX_GRID`, `GD_GOD GD_AUTO_FIGHT`.
 - Shipped build: `cargo build -p grimdawn --release` (fat LTO, stripped, `x86-64-v3`). Needs `slangc` 2026.18+ (on `PATH` or `SLANGC`) and nightly
@@ -74,3 +77,14 @@ Recipes:
   `cargo clippy --workspace --all-targets --message-format short 2>&1 | grep -E '^(error|warning)' | sort -u`.
   Run it again with `-p grimdawn -p gd-game --all-targets --features dev`.
 - Game logs (dev builds, stderr; `RUST_LOG=level` or `target=level,...` overrides the levels): redirect to a file, then grep.
+
+## Updating Anvil
+The engine lives in https://github.com/voltageshuffle/anvil and is checked out as the git submodule `engine/`, an excluded workspace
+directory: the root `Cargo.toml` lists its crates and the patched `lewton` once, as path dependencies in `[workspace.dependencies]`.
+Clone with `git clone --recurse-submodules` (an existing checkout: `git submodule update --init`); the release workflow checks it out too.
+1. Edit the engine in `engine/` and run its own checks there (`cargo check|clippy --workspace --all-targets --all-features`,
+   `cargo test --workspace --all-features`; see `engine/AGENTS.md`). `engine/` is a normal git repository: commit and push with `git -C engine ...`.
+2. Commit the new `engine` pointer in the game (`git add engine`). Never commit a game change that needs an engine commit that is not pushed.
+3. Take engine changes made elsewhere with `git -C engine pull`, then commit the pointer.
+
+Game builds always use the checked-out `engine/` tree.

@@ -55,7 +55,7 @@
 //!   PORT: tutorial page 10 isn't unlocked.
 use crate::movement::MovePath;
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::map::{Uid, uid_words};
 use gd_game_core::player::Player;
 use gd_game_core::riftgates::player_region;

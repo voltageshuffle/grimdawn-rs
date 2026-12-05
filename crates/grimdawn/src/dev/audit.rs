@@ -1,11 +1,11 @@
 //! Session audit: `GD_CENSUS` writes, `GD_CENSUS_SECS` (default 25) seconds after the session began, what the
 //! session added to the world since then: resources created, resources that existed before and were mutated,
-//! and the entity kinds spawned (archetype census). Component and resource names need Bevy's `debug` feature:
+//! and the entity kinds spawned (archetype census). Component and resource names need the engine's `debug` feature:
 //! `cargo dev-build --features audit`.
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
-use bevy_ecs::component::ComponentId;
-use gd_formats::collections::HashSet;
+use anvil_ecs::component::ComponentId;
+use anvil_platform::collections::HashSet;
 use gd_ui::state::session::AppState;
 
 pub struct AuditPlugin;
@@ -33,8 +33,8 @@ impl Plugin for AuditPlugin {
 struct Baseline {
     resources: HashSet<ComponentId>,
     entities: HashSet<Entity>,
-    tick: bevy_ecs::change_detection::Tick,
-    at: gd_platform::time::Instant,
+    tick: anvil_ecs::change_detection::Tick,
+    at: anvil_platform::time::Instant,
     reported: bool,
 }
 
@@ -46,7 +46,7 @@ fn baseline(world: &mut World) {
         resources,
         entities,
         tick,
-        at: gd_platform::time::Instant::now(),
+        at: anvil_platform::time::Instant::now(),
         reported: false,
     });
 }
@@ -108,7 +108,7 @@ fn report(world: &mut World) {
             .filter_map(|c| world.components().get_info(c).map(|i| i.name().to_string()))
             .filter(|n| {
                 !n.contains("Visibility")
-                    && !n.contains("gd_scene::transform")
+                    && !n.contains("anvil_scene::transform")
                     && !n.contains("ViewVisibility")
             })
             .collect();
@@ -122,6 +122,6 @@ fn report(world: &mut World) {
         out += &format!("{n}\t{k}\n");
     }
     if let Some(path) = &audit.census {
-        gd_platform::fs::write(path, out.as_bytes()).unwrap_or_default();
+        anvil_platform::fs::write(path, out.as_bytes()).unwrap_or_default();
     }
 }

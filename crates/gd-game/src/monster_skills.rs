@@ -130,7 +130,7 @@ fn prefetch_summons(
     new: Query<&MonsterSkills, Added<MonsterSkills>>,
     mut assets: crate::creature::Spawner,
     mut anims: ResMut<gd_game_core::character::AnimCache>,
-    mut done: Local<gd_formats::collections::HashSet<String>>,
+    mut done: Local<anvil_platform::collections::HashSet<String>>,
     mut session: gd_game_core::session::NewSession,
 ) {
     if session.begun() {
@@ -843,7 +843,7 @@ fn skill_upkeep(
             Query<&MonsterSkills, Added<MonsterSkills>>,
             crate::creature::Spawner,
             ResMut<gd_game_core::character::AnimCache>,
-            Local<gd_formats::collections::HashSet<String>>,
+            Local<anvil_platform::collections::HashSet<String>>,
             gd_game_core::session::NewSession,
         ),
         (
@@ -1293,7 +1293,7 @@ pub(crate) fn choose_skills(
     let dt = time.delta_secs();
     // The monsters a monster of a foe faction may target (not in `foes`), only when some monster's target is
     // one of them.
-    let monster_targets: bevy_ecs::entity::EntityHashMap<(Transform, f32)> = if q
+    let monster_targets: anvil_ecs::entity::EntityHashMap<(Transform, f32)> = if q
         .iter()
         .any(|(_, _, _, cb, ..)| cb.target.is_some_and(|t| !foes.contains(t)))
     {

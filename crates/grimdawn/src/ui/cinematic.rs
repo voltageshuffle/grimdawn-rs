@@ -62,7 +62,7 @@ const CINEMATIC_ROOT: RootTag = RootTag("cinematic");
 /// The big windows that drop a type-0 text (`UIPlayerHud::IsBigWindowOpen` / `UIPlayerHud::IsBigWindowOpenEx`).
 /// The port's windows: the character / skills / devotion panels, any NPC trade window, the journal, the map, the
 /// loot filter, the devotion shrine and the potions window.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct BigWindows<'w> {
     panels: Res<'w, gd_ui::UiPanels>,
     trade: Res<'w, gd_ui::state::trade::Trade>,
@@ -222,7 +222,7 @@ fn show(
                 &mut Node,
                 Option<&CinematicGrow>,
                 Option<&CinematicGlow>,
-                Option<&mut gd_render::ui::pass::UiMaterialQuad>,
+                Option<&mut anvil_gfx::ui::pass::UiMaterialQuad>,
             ),
             Or<(With<CinematicGrow>, With<CinematicGlow>)>,
         >,
@@ -377,11 +377,11 @@ fn show(
                     ui.commands.entity(ui.root).add_child(e);
                     let l = rgb.to_linear();
                     ui.commands.entity(e).insert((
-                        gd_render::ui::pass::UiMaterialQuad {
+                        anvil_gfx::ui::pass::UiMaterialQuad {
                             image: image.clone(),
                             color: Color::linear_rgba(l.red, l.green, l.blue, base_alpha),
                             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                            kind: gd_render::ui::pass::QuadKind::Additive,
+                            kind: anvil_gfx::ui::pass::QuadKind::Additive,
                             mask: None,
                             mask_rect: Rect::default(),
                         },
@@ -582,7 +582,7 @@ fn blur(px: &[[f32; 3]], w: usize, h: usize) -> (Vec<[f32; 3]>, usize, usize) {
 
 /// An opaque image of gamma rgb values (stored as sRGB so the additive pass reads them back unchanged).
 fn rgb_image(px: &[[f32; 3]], w: usize, h: usize) -> Image {
-    use gd_scene::image::TextureFormat;
+    use anvil_scene::image::TextureFormat;
     let bytes: Vec<u8> = px
         .iter()
         .flat_map(|c| {

@@ -45,12 +45,12 @@
 //! (`CharacterWindowScene::HandleItemClick`). While the player is shifted the
 //! doll wears the form with its armour on ([`doll_forms`]).
 use crate::prelude::*;
+use anvil_gfx::grading::ColorGrading;
+use anvil_scene::camera::RenderTarget;
+use anvil_scene::light::NotShadowCaster;
+use anvil_scene::visibility::RenderLayers;
 use gd_render::character::{self, Body, CharAssets};
-use gd_render::gfx::grading::ColorGrading;
 use gd_render::model::Skeleton;
-use gd_scene::camera::RenderTarget;
-use gd_scene::light::NotShadowCaster;
-use gd_scene::visibility::RenderLayers;
 use gd_ui::doll::{Dolls, SceneView};
 use gd_ui_kit::contains;
 
@@ -90,11 +90,11 @@ fn doll_step(
     a: (
         Res<ButtonInput<MouseButton>>,
         Res<Window>,
-        MessageReader<gd_ui_kit::input::MouseWheel>,
+        MessageReader<anvil_app::input::MouseWheel>,
         Res<RealTime>,
     ),
     b: (
-        MessageReader<gd_ui_kit::input::MouseButtonInput>,
+        MessageReader<anvil_app::input::MouseButtonInput>,
         Res<Window>,
         Option<Res<crate::menu::MainMenu>>,
         Option<Res<crate::menu::MenuLayout>>,
@@ -139,7 +139,7 @@ fn rotate_input(
     dolls: &mut Dolls,
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
-    mut wheel: MessageReader<gd_ui_kit::input::MouseWheel>,
+    mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     time: Res<RealTime>,
 ) {
     let cursor = gd_ui_kit::cursor_px(&window);
@@ -202,14 +202,14 @@ fn rotate_input(
 #[allow(clippy::too_many_arguments)]
 fn menu_drag(
     dolls: &mut Dolls,
-    mut clicks: MessageReader<gd_ui_kit::input::MouseButtonInput>,
+    mut clicks: MessageReader<anvil_app::input::MouseButtonInput>,
     window: Res<Window>,
     menu: Option<Res<crate::menu::MainMenu>>,
     layout: Option<Res<crate::menu::MenuLayout>>,
     options: Res<gd_ui::state::options::OptionsWindow>,
     credits: Res<crate::ui::credits::Credits>,
 ) {
-    use gd_ui_kit::input::ButtonState;
+    use anvil_app::input::ButtonState;
     let cursor = gd_ui_kit::cursor_px(&window);
     let d = dolls.0.entry(DollView::Menu).or_default();
     let free = menu

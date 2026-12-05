@@ -1,17 +1,17 @@
 //! The game's random draws: one wyrand generator (`fastrand::Rng`) per thread,
 //! for gameplay and presentation randomness.
 //!
-//! Not a `fastrand` global generator: Bevy's task pool forks that one
+//! Not a `fastrand` global generator: the engine's task pool forks that one
 //! (`async_executor::Executor::run`, `futures_lite::future::race`) a
 //! timing-dependent number of times.
 //!
 //! Same wyrand sequence as `fastrand`'s generator for a seed; unseeded, each
 //! thread starts from a clock-and-thread-index seed. Seeded determinism holds only for the
 //! headless single-threaded `TestGame`.
+use anvil_platform::thread::{self, LocalKey};
+use anvil_platform::time::Instant;
 use core::cell::Cell;
 use core::ops::RangeBounds;
-use gd_platform::thread::{self, LocalKey};
-use gd_platform::time::Instant;
 
 static RNG: LocalKey<Cell<fastrand::Rng>> = LocalKey::new(|| {
     Cell::new(fastrand::Rng::with_seed(

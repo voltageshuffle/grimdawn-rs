@@ -44,12 +44,12 @@
 //! spawned on a later frame ([`PendingDebris`]), while the break sound and effects play at once.
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_scene::math::Affine3A;
 pub use gd_game::breakables::*;
 pub use gd_game_core::world::Breakable;
 use gd_render::character::CharAssets;
 use gd_render::model::Ready;
 use gd_render::render::material::{FLAG_BONE_FADE, GdMaterial};
-use gd_scene::math::Affine3A;
 use gd_sim::drop_body::{self, DropBody};
 
 pub struct BreakablesPlugin;
@@ -545,7 +545,7 @@ fn spawn_broken(
         for p in parts {
             commands
                 .entity(p)
-                .try_insert(gd_scene::light::NotShadowCaster);
+                .try_insert(anvil_scene::light::NotShadowCaster);
         }
     }
 }

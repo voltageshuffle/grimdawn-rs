@@ -1,7 +1,7 @@
 use super::*;
 use gd_ui::state::options::{OptionsWindow, Tab};
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub(crate) struct InputReads<'w> {
     scale: Res<'w, gd_ui_kit::state::settings::UiScaleOption>,
     layout: Res<'w, OptionsLayout>,
@@ -17,7 +17,7 @@ pub fn input(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
-    mut clicks: MessageReader<gd_ui_kit::input::MouseButtonInput>,
+    mut clicks: MessageReader<anvil_app::input::MouseButtonInput>,
     window: Res<Window>,
     reads: InputReads,
     mut win: ResMut<OptionsWindow>,
@@ -25,7 +25,7 @@ pub fn input(
     mut bindings: ResMut<KeyBindings>,
     mut devices: ResMut<gd_audio::devices::AudioDevices>,
     mut adapters: ResMut<crate::render_devices::RenderAdapters>,
-    monitors: Res<gd_scene::window::Monitors>,
+    monitors: Res<anvil_scene::window::Monitors>,
 ) {
     let InputReads {
         scale,

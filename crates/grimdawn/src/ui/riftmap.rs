@@ -61,11 +61,12 @@
 //! `WorldVec3`); the area name joins the strings (the engine uses `SimpleStringFormat`); zone names are not
 //! drawn (`zoneNameLocation` is Hidden in stock data); the nearest gate ignores `World::AreRegionsConnected`;
 //! the pan arrow buttons (`pan*Image`, empty in stock data) are not drawn; the map opened with `M` waits for
-//! the player before centring; label lines drop markup; the wheel step is per Bevy scroll line; Esc closes.
+//! the player before centring; label lines drop markup; the wheel step is per the engine scroll line; Esc closes.
 use super::Ui;
 use super::contains;
 use super::text::FontCache;
 use crate::prelude::*;
+use anvil_app::input::{MouseScrollUnit, MouseWheel};
 use gd_formats::map::Uid;
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox, WindowDef};
 use gd_game::devotion::DevotionState;
@@ -74,7 +75,6 @@ use gd_game_core::data::GameData;
 use gd_ui::state::inventory::UiCapture;
 use gd_ui::state::riftmap::{Icon, IconKind, RiftLayout, RiftMapView};
 use gd_ui::window::Rebuild;
-use gd_ui_kit::input::{MouseScrollUnit, MouseWheel};
 
 pub const RECORD: &str = "records/ui/riftgatemap/riftgate_mastertable.dbr";
 

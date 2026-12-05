@@ -79,7 +79,7 @@ impl SkillBake {
             exclude_racial: rec.bool("excludeRacialDamage"),
             charge_potion: rec.class == "Skill_ChargePotion",
             weapon_pool: rec.class.starts_with("Skill_WeaponPool"),
-            owner: gd_formats::collections::hash_one(rec.name.as_str()),
+            owner: anvil_platform::collections::hash_one(rec.name.as_str()),
             fields,
             qualified: AtomicU32::new(0),
         }

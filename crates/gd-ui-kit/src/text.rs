@@ -13,12 +13,12 @@
 use crate::dynfont::{Atlas, DynamicFace};
 use crate::prelude::*;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::TextureFormat;
 use gd_formats::fnt::{BitmapFont, Font as GdFont};
 use gd_formats::text::TagTable;
 use gd_formats::ui::{FontStyle, TextLayout, layout_text};
 use gd_game_core::data::GameData;
-use gd_scene::image::TextureFormat;
 use spin::RwLockReadGuard;
 
 pub enum LoadedFont {
@@ -76,7 +76,7 @@ struct RasterKey {
     text: String,
 }
 
-/// An LRU of rasterised texts; an evicted entry drops its handle and Bevy frees the image. Two lanes:
+/// An LRU of rasterised texts; an evicted entry drops its handle and the engine frees the image. Two lanes:
 /// persistent UI text (labels, orb numbers) and transient one-shot strings (floating damage numbers),
 /// so a combat burst of unique numbers cannot evict the HUD's entries.
 #[derive(Default)]

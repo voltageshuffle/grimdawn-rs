@@ -20,7 +20,7 @@
 //! (the layout shows `?` for them) are not done. Kerning comes from the `kern` table only, as GDI's
 //! `GetKerningPairsW`.
 use crate::prelude::*;
-use gd_formats::collections::HashSet;
+use anvil_platform::collections::HashSet;
 use gd_formats::fnt::{AtlasFormat, BitmapFont, DynamicFont, Glyph, Style};
 use owned_ttf_parser::{AsFaceRef, Face, GlyphId, OutlineBuilder, OwnedFace};
 use spin::{RwLock, RwLockReadGuard};

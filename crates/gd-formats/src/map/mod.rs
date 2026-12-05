@@ -22,9 +22,9 @@ pub mod water;
 
 use crate::util::Reader;
 use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec, vec::Vec};
+use anvil_platform::fs::File;
+use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result, bail};
-use gd_platform::fs::File;
-use gd_platform::sync::Mutex;
 
 pub use level::Level;
 
@@ -286,7 +286,7 @@ impl MapFile {
                 bail!("{}: {} bytes left over", ctx(), c.remaining());
             }
         }
-        let origins: crate::collections::HashMap<[u32; 4], [i32; 3]> =
+        let origins: anvil_platform::collections::HashMap<[u32; 4], [i32; 3]> =
             m.regions.iter().map(|r| (r.id, r.position)).collect();
         for e in groups.iter_mut().flat_map(|g| &mut g.entries) {
             e.world = origins

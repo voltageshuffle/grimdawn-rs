@@ -4,10 +4,10 @@
 //! game's save folder: [`SaveDir`] is its own.
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::{fs, path};
 use gd_formats::save::Shared;
 use gd_formats::save::gdc::Gdc;
 use gd_formats::save::map_dat::MapDat;
-use gd_platform::{fs, path};
 
 /// How many sessions the process has torn down. Version counters cached in a `Local` start at
 /// [`SessionEpoch::version_base`], so a stale `Local` of a finished session never equals a new one's.
@@ -29,7 +29,7 @@ pub fn remove<T: Resource>(world: &mut World) {
 
 /// `begun()` is true once when a new session started after a teardown: the cue for a system to drop
 /// `Local` caches (signatures, entity ids) of the old session.
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct NewSession<'w, 's> {
     epoch: Res<'w, SessionEpoch>,
     seen: Local<'s, u64>,
@@ -56,7 +56,7 @@ pub struct SessionReady;
 /// The entities alive when the session began; the exit to the main menu despawns every other. Taken in the
 /// same step that inserts [`SessionReady`]: the player can spawn in the frame the session begins.
 #[derive(Resource, Default)]
-pub struct SessionBaseline(pub gd_formats::collections::HashSet<Entity>);
+pub struct SessionBaseline(pub anvil_platform::collections::HashSet<Entity>);
 
 /// Run condition of everything that shows or reads the playing session: [`SessionReady`] and the player
 /// spawned with its progress and inventory applied. PORT: the engine creates the HUD only on entering
@@ -251,11 +251,11 @@ pub fn try_write_user_file(what: &str, file: &str, contents: impl AsRef<[u8]>) -
 /// else `$XDG_DATA_HOME/grimdawn-rs`, else `~/.local/share/grimdawn-rs`.
 pub fn data_dir() -> String {
     #[cfg(windows)]
-    let base = gd_platform::env::var(c"APPDATA").unwrap_or_default();
+    let base = anvil_platform::env::var(c"APPDATA").unwrap_or_default();
     #[cfg(not(windows))]
-    let base = gd_platform::env::var(c"XDG_DATA_HOME").unwrap_or_else(|| {
+    let base = anvil_platform::env::var(c"XDG_DATA_HOME").unwrap_or_else(|| {
         path::join(
-            &gd_platform::env::var(c"HOME").unwrap_or_default(),
+            &anvil_platform::env::var(c"HOME").unwrap_or_default(),
             ".local/share",
         )
     });

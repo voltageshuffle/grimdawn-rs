@@ -3,19 +3,19 @@
 //! Weather's particle buffer is CPU-authoritative: it reaches the shaders through the frame's `ShaderBufferFrame`
 //! address, and each draw is one [`WeatherDraw`] record in the frame arena (draw `i` is `firstInstance` `i`).
 use alloc::vec::Vec;
-use bevy_ecs::component::Component;
-use gd_scene::assets::{AssetId, Assets, Handle};
-use gd_scene::image::Image;
-use gd_scene::math::{Mat4, Vec3, Vec4};
-use gd_scene::mesh::Mesh;
+use anvil_ecs::component::Component;
+use anvil_scene::assets::{AssetId, Assets, Handle};
+use anvil_scene::image::Image;
+use anvil_scene::math::{Mat4, Vec3, Vec4};
+use anvil_scene::mesh::Mesh;
 
-use super::buffer::{ShaderBuffer, ShaderBufferFrame};
-use super::device::GfxDevice;
-use super::gpu;
-use super::mesh::{GpuMeshes, vertex_layout};
-use super::pipeline;
-use super::texture::GpuTextures;
-use super::view::{ViewAddrs, ViewUniform};
+use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
+use anvil_gfx::pipeline;
+use anvil_gfx::texture::GpuTextures;
+use anvil_gfx::view::{ViewAddrs, ViewUniform};
 
 /// The simulation's material asset, shared with the renderer without reversing crate layering.
 #[derive(Debug, Clone)]
@@ -50,7 +50,7 @@ impl RibbonMaterial {
     }
 
     pub fn linear_tint(rgb: Vec3) -> Vec4 {
-        let c = gd_scene::color::Color::linear_rgb(rgb.x, rgb.y, rgb.z).to_srgba();
+        let c = anvil_scene::color::Color::linear_rgb(rgb.x, rgb.y, rgb.z).to_srgba();
         Vec4::new(c.red, c.green, c.blue, 1.0)
     }
 }

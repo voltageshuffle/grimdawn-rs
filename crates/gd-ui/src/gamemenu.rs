@@ -71,7 +71,7 @@ impl Plugin for GameMenuPlugin {
                 PreUpdate,
                 input
                     .in_set(GameMenuInputSet)
-                    .after(gd_ui_kit::input::InputSystems)
+                    .after(anvil_app::input::InputSystems)
                     .run_if(resource_exists::<gd_game_core::session::SessionReady>),
             )
             .add_systems(Update, leave)
@@ -154,7 +154,7 @@ impl Default for Dim {
     }
 }
 
-#[derive(bevy_ecs::system::SystemParam)]
+#[derive(anvil_ecs::system::SystemParam)]
 pub struct OpenWindows<'w> {
     panels: Res<'w, super::UiPanels>,
     map: Res<'w, crate::state::map::MapWindow>,
@@ -206,7 +206,7 @@ pub fn input(
     data: Res<GameData>,
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
     (mut clicks, bindings): (
-        MessageReader<gd_ui_kit::input::MouseButtonInput>,
+        MessageReader<anvil_app::input::MouseButtonInput>,
         Res<super::keys::KeyBindings>,
     ),
     #[cfg(feature = "dev")] (hk, time, mut hooks): (
@@ -637,7 +637,7 @@ fn confirm_box(ui: &mut Ui, c: Confirm, layout: &mut GameMenuLayout) {
 fn live(
     window: Res<Window>,
     layout: Res<GameMenuLayout>,
-    mut clicks: MessageReader<gd_ui_kit::input::MouseButtonInput>,
+    mut clicks: MessageReader<anvil_app::input::MouseButtonInput>,
     mut pressed: Local<bool>,
     mut layers: Query<(&Layer, &mut Visibility)>,
 ) {

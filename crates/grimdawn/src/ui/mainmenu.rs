@@ -671,10 +671,12 @@ fn build(
         }
         MenuWindow::GameType(g) => {
             let lists = lists.get_or_insert_with(|| GameTypeLists {
-                board: gd_platform::fs::read(&save_dir.join(gd_game::survival::LEADERBOARD_FILE))
-                    .ok()
-                    .and_then(|b| gd_formats::save::survival::Leaderboard::parse(&b).ok())
-                    .unwrap_or_default(),
+                board: anvil_platform::fs::read(
+                    &save_dir.join(gd_game::survival::LEADERBOARD_FILE),
+                )
+                .ok()
+                .and_then(|b| gd_formats::save::survival::Leaderboard::parse(&b).ok())
+                .unwrap_or_default(),
                 arenas: gd_game_core::session::available_arenas(data.root()),
             });
             gametype_window(&mut ui, g, lists, &mut hits, &mut layout.mod_rows)

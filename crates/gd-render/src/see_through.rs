@@ -66,15 +66,15 @@
 //! dummy draw per (fade states, wind) key of the dressed scenery builds the pipelines; the dummies go when play starts.
 use crate::prelude::*;
 use crate::render::material::{FadePass, GdMaterial, GdParams, PassStates};
-use gd_formats::collections::HashSet;
+use anvil_platform::collections::HashSet;
+use anvil_scene::light::NotShadowCaster;
+use anvil_scene::math::Affine3A;
+use anvil_scene::mesh::MeshTag;
+use anvil_scene::skin::DynamicSkinnedMeshBounds;
+use anvil_scene::skin::SkinnedMesh;
+use anvil_scene::visibility::NoFrustumCulling;
 use gd_formats::msh::Mesh as Msh;
 use gd_game_core::camera::GameCamera;
-use gd_scene::light::NotShadowCaster;
-use gd_scene::math::Affine3A;
-use gd_scene::mesh::MeshTag;
-use gd_scene::skin::DynamicSkinnedMeshBounds;
-use gd_scene::skin::SkinnedMesh;
-use gd_scene::visibility::NoFrustumCulling;
 
 /// `GameEngine` transparency-frustum defaults: near width / height, far width
 /// / height, eye height offset.

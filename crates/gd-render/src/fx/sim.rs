@@ -10,10 +10,10 @@
 //! an emitter's update touches nothing but its own state and the effects simulate in parallel.
 use alloc::vec::Vec;
 #[cfg(not(test))]
-use gd_platform::math::Float as _;
+use anvil_platform::math::Float as _;
 
+use anvil_scene::math::{Mat3, Vec3, Vec4};
 use gd_formats::pfx::{Curve, Emitter as Data, Shape, curve as c};
-use gd_scene::math::{Mat3, Vec3, Vec4};
 use gd_sim::crt::CrtRand;
 
 const DEG: f32 = 0.017_453_292;

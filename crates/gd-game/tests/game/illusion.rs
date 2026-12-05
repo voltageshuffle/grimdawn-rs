@@ -10,7 +10,7 @@ use gd_game_core::inventory::Inventory;
 /// come back when the saved character is loaded again.
 #[test]
 fn transmute_set_unlocks_saves_and_reloads() {
-    use bevy_ecs::message::Messages;
+    use anvil_ecs::message::Messages;
     use gd_formats::save::item::Item;
     use gd_game_core::inventory::InvRequest;
     use gd_game_core::story::CinematicText;

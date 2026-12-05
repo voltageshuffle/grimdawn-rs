@@ -29,10 +29,10 @@
 //!   specular or glow. `reflectPS` then samples the target at the water pixel's
 //!   screen uv (+ the bump distortion) and blends it over the sky reflection.
 
-use super::device::GfxDevice;
-use super::gpu;
-use super::view::{GfxView, ViewUniform};
-use gd_scene::math::{Mat4, Vec4};
+use anvil_gfx::device::GfxDevice;
+use anvil_gfx::gpu;
+use anvil_gfx::view::{GfxView, ViewUniform};
+use anvil_scene::math::{Mat4, Vec4};
 
 pub const WIDTH: u32 = 512;
 pub const INTERVAL: u32 = 2;

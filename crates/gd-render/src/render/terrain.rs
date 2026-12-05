@@ -68,14 +68,14 @@ use super::GdDefaults;
 use super::shadow::SceneBlocks;
 use crate::prelude::*;
 use alloc::sync::Arc;
+use anvil_platform::sync::Mutex;
+use anvil_scene::image::ImageSampler;
+use anvil_scene::image::{TextureFormat, TextureViewDimension};
+use anvil_scene::mesh::Indices;
 use core::ops::Range;
 use gd_formats::map::terrain::Terrain;
 use gd_formats::tex::Tex;
 use gd_game_core::data::GameData;
-use gd_platform::sync::Mutex;
-use gd_scene::image::ImageSampler;
-use gd_scene::image::{TextureFormat, TextureViewDimension};
-use gd_scene::mesh::Indices;
 
 const LAYER_SIZE: u32 = 512;
 pub const MAX_LAYERS: usize = 16;

@@ -11,12 +11,12 @@
 //! monsters 10 m to the player's right.
 use crate::combat::MonsterAi;
 use crate::prelude::*;
+use anvil_gfx::material::MeshMaterial3d;
 use gd_game::nav::Nav;
 use gd_game_core::combat::Combatant;
 use gd_game_core::rules::CombatRules;
 use gd_game_core::session::PlayerStart;
 pub use gd_game_core::world::Dummy;
-use gd_render::gfx::material::MeshMaterial3d;
 
 pub struct TestWorldPlugin;
 
@@ -109,8 +109,8 @@ fn setup(
             data[i..i + 4].copy_from_slice(&[v, v, (v as f32 * 0.95) as u8, 255]);
         }
     }
-    let img = Image::new(px, px, gd_scene::image::TextureFormat::Rgba8Unorm, data)
-        .with_sampler(gd_scene::image::ImageSampler::REPEAT);
+    let img = Image::new(px, px, anvil_scene::image::TextureFormat::Rgba8Unorm, data)
+        .with_sampler(anvil_scene::image::ImageSampler::REPEAT);
     let mut mesh = Mesh::plane(side, side);
     for u in &mut mesh.uv0 {
         u[0] *= side / 4.0;

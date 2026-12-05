@@ -38,11 +38,11 @@
 //! node tree above the HUD (`GlobalZIndex(1)`).
 use super::{FontCache, HudValues};
 use crate::prelude::*;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::casting::Caster;
 use gd_game_core::data::GameData;
-use gd_scene::image::TextureFormat;
 
 pub const STEPS: u16 = 512;
 
@@ -380,7 +380,7 @@ pub fn draw(
     data: Res<GameData>,
     (values, vitals): (Res<HudValues>, Res<super::HudVitals>),
     roots: gd_ui_kit::FrameRoots,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     mut last: Local<Option<Layout>>,
     mut classic: Local<bool>,
     mut wipes: Local<HashMap<(u32, u32, bool), (Handle<Image>, u32)>>,

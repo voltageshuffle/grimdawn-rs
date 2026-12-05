@@ -8,7 +8,7 @@
 //   [17 + 2i] = point light i: (position.xyz, layer) - layer < 0: no map.
 //   [18 + 2i] = point light i: (blur, mip level, 0, 0) - blur = 1.5 / map width, the tap spread in map UV.
 // `sun_tex` / `points_tex` are the bindless indices of the sun map (one layer) and the point array (2D-array views).
-import gd_bindless;
+import anvil_bindless;
 
 // `Engine::GetDeferredDirectionalShadowBias` (Engine ctor).
 static const float SUN_SHADOW_BIAS = -0.001;
@@ -47,7 +47,7 @@ float sun_shadow(float4* shadow, uint sun_tex, float3 p)
     if (any(uv < float2(0.0)) || any(uv > float2(1.0))) {
         return 1.0;
     }
-    // Receiver depth + shadowBias in the engine's depth (0 = sun side), back to Bevy's reverse Z.
+    // Receiver depth + shadowBias in the engine's depth (0 = sun side), back to the reverse-Z convention.
     float z = 1.0 - saturate(1.0 - ndc.z + SUN_SHADOW_BIAS);
     Texture2DArray tex = g_tex2d_array[sun_tex];
     int2 size = int2(dims2d_array(tex));
@@ -101,7 +101,7 @@ float point_shadow(float4* shadow, uint points_tex, uint i, float3 p)
         float t10 = tex.Load(int4(clamp(i0 + int2(1, 0), int2(0), hi), layer, level)).r;
         float t01 = tex.Load(int4(clamp(i0 + int2(0, 1), int2(0), hi), layer, level)).r;
         float t11 = tex.Load(int4(clamp(i0 + int2(1, 1), int2(0), hi), layer, level)).r;
-        // Bevy's reverse Z holds 1 - the engine's depth (cleared 0 = far).
+        // reverse Z holds 1 - the game's depth (cleared 0 = far).
         float s2 = 1.0 - lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
         if (s2 >= r) {
             lit += 0.25;

@@ -3,8 +3,8 @@
 //! sees it as the OS pointer. At most one event fires a frame, so a press, the moves and the release land in
 //! separate frames even when frames are slow. Each event logs the player's position (`GD_MOUSE: <event> ...`).
 use crate::prelude::*;
+use anvil_app::input::{ButtonState, MouseButtonInput};
 use gd_game_core::hooks::Hooks;
-use gd_ui_kit::input::{ButtonState, MouseButtonInput};
 
 pub fn plugin(app: &mut App) {
     if !app.world().resource::<Hooks>().ui.mouse.is_empty() {
@@ -20,7 +20,7 @@ pub(super) fn scripted_mouse(
     players: Query<&Transform, With<gd_game_core::player::Player>>,
     labels: Query<(
         &crate::loot::ItemLabel,
-        &gd_render::ui::ComputedNode,
+        &anvil_gfx::ui::ComputedNode,
         &Visibility,
     )>,
     items: Query<(&crate::loot::GroundItem, &GlobalTransform)>,
@@ -67,7 +67,7 @@ pub(super) fn scripted_mouse(
                 .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
             {
                 Some((x, y)) => {
-                    win.set_physical_cursor_position(Some(gd_scene::math::DVec2::new(x, y)))
+                    win.set_physical_cursor_position(Some(anvil_scene::math::DVec2::new(x, y)))
                 }
                 None => warn!("GD_MOUSE: unknown event {xy}"),
             },

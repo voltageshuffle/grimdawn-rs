@@ -135,7 +135,7 @@ const REGION_AREA: &str = "hudRegionArea";
 /// ([`level_up_button_rect`]) and the orb HUD's level-up buttons ([`LEVEL_UP_BUTTONS`]). [`build`] writes it; it
 /// changes with the HUD (window size, classic / orb table), and a field the table lacks has no rect.
 #[derive(Resource, Default)]
-pub struct HudLayout(bevy_platform::collections::HashMap<&'static str, URect>);
+pub struct HudLayout(anvil_base::collections::HashMap<&'static str, URect>);
 
 impl HudLayout {
     pub fn rect(&self, field: &str) -> Option<URect> {
@@ -149,7 +149,7 @@ impl HudLayout {
     /// `folder`: the menu folder's shown parts; its buttons and background are hit areas only while drawn
     /// (a closed folder leaves no dead strip left of the toolbar).
     fn of(ui: &mut Ui, folder: super::menufolder::FolderView) -> Self {
-        let mut rects = bevy_platform::collections::HashMap::default();
+        let mut rects = anvil_base::collections::HashMap::default();
         for f in LAYOUT_BUTTONS {
             if let Some(r) = super::rollover::button_rect(ui, f) {
                 rects.insert(f, r);
@@ -768,7 +768,7 @@ pub fn pulse_hud(
         Entity,
         &GlowNode,
         &mut Visibility,
-        Option<&gd_render::ui::pass::UiMaterialQuad>,
+        Option<&anvil_gfx::ui::pass::UiMaterialQuad>,
     )>,
     mut plains: Query<(&PlainOfGlow, &mut Visibility), Without<GlowNode>>,
 ) {
@@ -865,11 +865,11 @@ pub fn pulse_hud(
         if shown.is_none_or(|m| m.color != c) {
             commands
                 .entity(e)
-                .try_put(gd_render::ui::pass::UiMaterialQuad {
+                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
                     image: g.image.clone(),
                     color: c,
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: gd_render::ui::pass::QuadKind::Additive,
+                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
                     mask: None,
                     mask_rect: Rect::default(),
                 });
@@ -1883,7 +1883,7 @@ pub fn hot_slot_states(
     vitals: Res<super::HudVitals>,
     layout: Res<HudLayout>,
     roots: gd_ui_kit::FrameRoots,
-    frame: Res<gd_game_core::frame::FrameCount>,
+    frame: Res<anvil_app::frame::FrameCount>,
     mut last: Local<Option<(UVec2, bool, u32)>>,
     mut assets: gd_ui_kit::UiAssets,
     (pause, menu): (

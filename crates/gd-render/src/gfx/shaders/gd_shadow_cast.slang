@@ -10,9 +10,9 @@
 // dissolve cuts; the material record is read only by those cuts.
 //
 // One `CastDraw` per caster sits in the frame arena; a draw's `firstInstance` is its caster index.
-import gd_bindless;
-import gd_view;
-import gd_mesh;
+import anvil_bindless;
+import anvil_view;
+import anvil_mesh;
 
 struct GdParams {
     float4 diffuse;

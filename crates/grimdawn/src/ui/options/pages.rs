@@ -316,14 +316,14 @@ pub(super) struct ChoiceCtx<'a> {
     pub adapters: &'a crate::render_devices::RenderAdapters,
     pub languages: &'a [&'static gd_formats::text::Language],
     pub tags: &'a gd_formats::text::TagTable,
-    monitor: Option<&'a gd_scene::window::Monitor>,
+    monitor: Option<&'a anvil_scene::window::Monitor>,
     screen: Vec2,
 }
 
 impl<'a> ChoiceCtx<'a> {
     pub(super) fn new(
         devices: &'a gd_audio::devices::AudioDevices,
-        monitor: Option<&'a gd_scene::window::Monitor>,
+        monitor: Option<&'a anvil_scene::window::Monitor>,
         screen: Vec2,
         adapters: &'a crate::render_devices::RenderAdapters,
         languages: &'a [&'static gd_formats::text::Language],

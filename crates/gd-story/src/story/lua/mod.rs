@@ -58,8 +58,8 @@ use crate::vm::{
     Value, Variadic,
 };
 use alloc::rc::Rc;
+use anvil_platform::collections::HashSet;
 use core::cell::{Cell, RefCell};
-use gd_formats::collections::HashSet;
 
 pub trait ScriptEnv {
     /// Resource bytes (`scripts/...lua`), lower-case `/` path.

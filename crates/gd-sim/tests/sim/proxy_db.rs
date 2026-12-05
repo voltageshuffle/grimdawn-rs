@@ -213,7 +213,7 @@ fn market_stock_and_prices() {
             &gd_sim::items::LootParams::at_level(3),
             &mut rng,
         );
-        let names: gd_formats::collections::HashSet<_> = roll
+        let names: anvil_platform::collections::HashSet<_> = roll
             .iter()
             .map(|r| (&r.base, &r.prefix, &r.suffix))
             .collect();

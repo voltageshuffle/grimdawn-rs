@@ -7,7 +7,7 @@
 //! PORT: "blend2" taken as base × mask alpha; the port's UI pass samples the mask
 //! over the quad's own uv (the cap quad and the bar rect coincide).
 use crate::prelude::*;
-use gd_render::ui::pass::{QuadKind, UiMaterialQuad};
+use anvil_gfx::ui::pass::{QuadKind, UiMaterialQuad};
 
 pub struct MaskedPlugin;
 

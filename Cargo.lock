@@ -15,6 +15,191 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "anvil-app"
+version = "0.1.0"
+dependencies = [
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-utils",
+ "anvil-window",
+ "log",
+]
+
+[[package]]
+name = "anvil-appcore"
+version = "0.1.0"
+dependencies = [
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-tasks",
+ "log",
+ "thiserror",
+ "variadics_please",
+]
+
+[[package]]
+name = "anvil-base"
+version = "0.1.0"
+dependencies = [
+ "anvil-platform",
+ "bytemuck",
+ "foldhash",
+ "hashbrown 0.16.1",
+ "spin",
+]
+
+[[package]]
+name = "anvil-ecs"
+version = "0.1.0"
+dependencies = [
+ "anvil-base",
+ "anvil-ecs-macros",
+ "anvil-platform",
+ "anvil-ptr",
+ "anvil-tasks",
+ "anvil-utils",
+ "arrayvec",
+ "bitflags",
+ "bumpalo",
+ "concurrent-queue",
+ "derive_more",
+ "fixedbitset",
+ "indexmap",
+ "log",
+ "nonmax",
+ "rand",
+ "slotmap",
+ "smallvec",
+ "thiserror",
+ "variadics_please",
+]
+
+[[package]]
+name = "anvil-ecs-macro-logic"
+version = "0.1.0"
+dependencies = [
+ "anvil-macro-utils",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "anvil-ecs-macros"
+version = "0.1.0"
+dependencies = [
+ "anvil-ecs-macro-logic",
+ "anvil-macro-utils",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "anvil-gfx"
+version = "0.1.0"
+dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-shader-build",
+ "anvil-utils",
+ "anvil-vk",
+ "anvil-window",
+ "bytemuck",
+ "log",
+ "lz4_flex",
+]
+
+[[package]]
+name = "anvil-macro-utils"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "anvil-platform"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.2",
+ "libc",
+ "libm",
+]
+
+[[package]]
+name = "anvil-ptr"
+version = "0.1.0"
+
+[[package]]
+name = "anvil-scene"
+version = "0.1.0"
+dependencies = [
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "glam",
+]
+
+[[package]]
+name = "anvil-shader-build"
+version = "0.1.0"
+dependencies = [
+ "lz4-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "anvil-sound"
+version = "0.1.0"
+dependencies = [
+ "anvil-platform",
+ "lewton",
+ "ogg_nrp",
+]
+
+[[package]]
+name = "anvil-tasks"
+version = "0.1.0"
+dependencies = [
+ "anvil-base",
+ "anvil-platform",
+ "async-task",
+ "concurrent-queue",
+ "futures-lite",
+]
+
+[[package]]
+name = "anvil-utils"
+version = "0.1.0"
+dependencies = [
+ "anvil-base",
+ "disqualified",
+]
+
+[[package]]
+name = "anvil-vk"
+version = "0.1.0"
+
+[[package]]
+name = "anvil-window"
+version = "0.1.0"
+dependencies = [
+ "anvil-platform",
+ "libc",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -31,158 +216,6 @@ name = "async-task"
 version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
-name = "atomic-waker"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
-name = "bevy_app"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2549c23ffdf3d3a49483c6716a3502b386f1f9fa523435630b733a77fa414e4f"
-dependencies = [
- "bevy_derive",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
- "downcast-rs",
- "log",
- "thiserror",
- "variadics_please",
-]
-
-[[package]]
-name = "bevy_derive"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7be8813fd429ff1237bcc5391d1abf4e88ca360302217125d76a1c3cb131b18"
-dependencies = [
- "bevy_macro_utils",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bevy_ecs"
-version = "0.20.1"
-dependencies = [
- "arrayvec",
- "bevy_ecs_macros",
- "bevy_platform",
- "bevy_ptr",
- "bevy_tasks",
- "bevy_utils",
- "bitflags",
- "bumpalo",
- "concurrent-queue",
- "derive_more",
- "fixedbitset",
- "gd-platform",
- "indexmap",
- "log",
- "nonmax",
- "rand",
- "slotmap",
- "smallvec",
- "thiserror",
- "variadics_please",
-]
-
-[[package]]
-name = "bevy_ecs_macro_logic"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb57340122cc39ac36b9ed9c98745c3739dd88c5c89b117c9faf2828978b13f5"
-dependencies = [
- "bevy_macro_utils",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bevy_ecs_macros"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e50a452e8705504c04f80d359be23bcae829053ef58fdd17572d509a1f460b8"
-dependencies = [
- "bevy_ecs_macro_logic",
- "bevy_macro_utils",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bevy_macro_utils"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdafa048d2bafad7fda1d5a207ab52a6513bbc3a778e5d9e6ab35ac6a41ae11d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "toml_edit",
-]
-
-[[package]]
-name = "bevy_platform"
-version = "0.20.1"
-dependencies = [
- "bytemuck",
- "foldhash",
- "futures-channel",
- "gd-platform",
- "hashbrown 0.16.1",
- "portable-atomic",
- "portable-atomic-util",
- "serde",
- "spin",
- "windows-sys",
-]
-
-[[package]]
-name = "bevy_ptr"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "845b9f43ea7e4be1a19b93673325d47c091df8e3a57a2cd30dd003d0972796be"
-
-[[package]]
-name = "bevy_tasks"
-version = "0.20.1"
-dependencies = [
- "async-task",
- "atomic-waker",
- "bevy_platform",
- "concurrent-queue",
- "crossbeam-queue",
- "derive_more",
- "futures-lite",
- "gd-platform",
- "heapless",
- "web-task",
-]
-
-[[package]]
-name = "bevy_utils"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1565ae7a124e68a39321620c5339eb501694357c40f50a74413034ed683cdf9"
-dependencies = [
- "bevy_platform",
- "disqualified",
- "indexmap",
-]
 
 [[package]]
 name = "bitflags"
@@ -215,12 +248,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "cc"
@@ -283,7 +310,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
- "portable-atomic",
 ]
 
 [[package]]
@@ -311,15 +337,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "crossbeam-queue"
-version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
-dependencies = [
- "crossbeam-utils",
 ]
 
 [[package]]
@@ -356,12 +373,6 @@ name = "disqualified"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e90a5dd66beeca277ae954f8055b02a712792b6b6b43f2bc2f92b0b7d8291614"
-
-[[package]]
-name = "downcast-rs"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "equivalent"
@@ -414,15 +425,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "futures-channel"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
-dependencies = [
- "futures-core",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -439,53 +441,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures-task"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
-
-[[package]]
-name = "futures-util"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
-dependencies = [
- "futures-core",
- "futures-task",
- "pin-project-lite",
- "slab",
-]
-
-[[package]]
 name = "gd-audio"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-sound",
+ "anvil-tasks",
+ "anvil-utils",
  "gd-formats",
  "gd-game",
  "gd-game-core",
- "gd-platform",
- "gd-scene",
  "gd-sim",
  "gd-story",
- "lewton",
  "log",
- "ogg_nrp",
 ]
 
 [[package]]
 name = "gd-formats"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-platform",
  "anyhow",
  "foldhash",
  "gd-formats",
- "gd-platform",
- "hashbrown 0.17.2",
  "lewton",
  "lz4_flex",
  "spin",
@@ -495,20 +478,21 @@ dependencies = [
 
 [[package]]
 name = "gd-game"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-tasks",
+ "anvil-utils",
  "anyhow",
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
  "gd-formats",
  "gd-game",
  "gd-game-core",
- "gd-platform",
  "gd-rules",
- "gd-scene",
  "gd-sim",
  "gd-story",
  "log",
@@ -517,19 +501,20 @@ dependencies = [
 
 [[package]]
 name = "gd-game-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-tasks",
+ "anvil-utils",
  "anyhow",
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
  "fastrand",
  "gd-formats",
- "gd-platform",
  "gd-rules",
- "gd-scene",
  "gd-sim",
  "gd-story",
  "log",
@@ -537,64 +522,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "gd-platform"
-version = "1.0.1"
-dependencies = [
- "libc",
- "libm",
-]
-
-[[package]]
 name = "gd-render"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-gfx",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-shader-build",
+ "anvil-tasks",
+ "anvil-utils",
  "anyhow",
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
  "bytemuck",
  "gd-formats",
  "gd-game-core",
- "gd-platform",
- "gd-scene",
  "gd-sim",
- "gd-vk",
- "gd-window",
  "log",
- "lz4-sys",
- "lz4_flex",
- "serde_json",
 ]
 
 [[package]]
 name = "gd-rules"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-platform",
  "anyhow",
  "gd-formats",
- "gd-platform",
-]
-
-[[package]]
-name = "gd-scene"
-version = "1.0.1"
-dependencies = [
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "gd-platform",
- "glam",
 ]
 
 [[package]]
 name = "gd-sim"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-platform",
  "anyhow",
  "gd-formats",
- "gd-platform",
  "gd-rules",
  "gd-sim",
  "spin",
@@ -602,11 +566,11 @@ dependencies = [
 
 [[package]]
 name = "gd-story"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-platform",
  "anyhow",
  "gd-formats",
- "gd-platform",
  "gd-rules",
  "gd-sim",
  "log",
@@ -615,32 +579,34 @@ dependencies = [
 
 [[package]]
 name = "gd-tools"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-platform",
  "anyhow",
  "clap",
  "gd-formats",
  "gd-sim",
  "png",
- "roxmltree",
 ]
 
 [[package]]
 name = "gd-ui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-gfx",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-tasks",
+ "anvil-utils",
  "gd-formats",
  "gd-game",
  "gd-game-core",
- "gd-platform",
  "gd-render",
  "gd-rules",
- "gd-scene",
  "gd-sim",
  "gd-story",
  "gd-ui-kit",
@@ -650,17 +616,19 @@ dependencies = [
 
 [[package]]
 name = "gd-ui-kit"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_utils",
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-gfx",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-utils",
  "gd-formats",
  "gd-game-core",
- "gd-platform",
  "gd-render",
- "gd-scene",
  "gd-sim",
  "log",
  "owned_ttf_parser",
@@ -668,33 +636,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "gd-vk"
-version = "1.0.1"
-
-[[package]]
-name = "gd-window"
-version = "1.0.1"
-dependencies = [
- "gd-platform",
- "libc",
-]
-
-[[package]]
 name = "gd-world"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-gfx",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-tasks",
+ "anvil-utils",
  "anyhow",
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
  "gd-formats",
  "gd-game",
  "gd-game-core",
- "gd-platform",
  "gd-render",
- "gd-scene",
  "gd-sim",
  "log",
 ]
@@ -711,39 +669,32 @@ dependencies = [
 
 [[package]]
 name = "grimdawn"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
+ "anvil-app",
+ "anvil-appcore",
+ "anvil-base",
+ "anvil-ecs",
+ "anvil-gfx",
+ "anvil-platform",
+ "anvil-scene",
+ "anvil-sound",
+ "anvil-tasks",
+ "anvil-utils",
  "anyhow",
- "bevy_app",
- "bevy_ecs",
- "bevy_platform",
- "bevy_tasks",
- "bevy_utils",
  "gd-audio",
  "gd-formats",
  "gd-game",
  "gd-game-core",
- "gd-platform",
  "gd-render",
  "gd-rules",
- "gd-scene",
  "gd-sim",
  "gd-story",
  "gd-ui",
  "gd-ui-kit",
- "gd-window",
  "gd-world",
  "libc",
  "log",
-]
-
-[[package]]
-name = "hash32"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
-dependencies = [
- "byteorder",
 ]
 
 [[package]]
@@ -760,17 +711,6 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
-
-[[package]]
-name = "heapless"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
-dependencies = [
- "hash32",
- "portable-atomic",
- "stable_deref_trait",
-]
 
 [[package]]
 name = "heck"
@@ -793,17 +733,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "js-sys"
-version = "0.3.107"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
-dependencies = [
- "cfg-if",
- "futures-util",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "lewton"
@@ -935,21 +864,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-
-[[package]]
-name = "portable-atomic-util"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -983,19 +897,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
-name = "roxmltree"
-version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "rustc_version"
@@ -1005,12 +910,6 @@ checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
 ]
-
-[[package]]
-name = "rustversion"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "semver"
@@ -1073,12 +972,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
-name = "slab"
-version = "0.4.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
 name = "slotmap"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1098,15 +991,6 @@ name = "spin"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
-name = "stable_deref_trait"
-version = "1.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "syn"
@@ -1175,36 +1059,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
-name = "toml_datetime"
-version = "1.1.3+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
-dependencies = [
- "indexmap",
- "toml_datetime",
- "toml_parser",
- "winnow",
-]
-
-[[package]]
-name = "toml_parser"
-version = "1.1.7+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
-dependencies = [
- "winnow",
-]
-
-[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1257,86 +1111,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "wasm-bindgen"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
-dependencies = [
- "cfg-if",
- "rustversion",
- "wasm-bindgen-macro",
- "wasm-bindgen-shared",
-]
-
-[[package]]
-name = "wasm-bindgen-macro"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
-dependencies = [
- "quote",
- "wasm-bindgen-macro-support",
-]
-
-[[package]]
-name = "wasm-bindgen-macro-support"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
-dependencies = [
- "bumpalo",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
- "wasm-bindgen-shared",
-]
-
-[[package]]
-name = "wasm-bindgen-shared"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
-dependencies = [
- "unicode-ident",
-]
-
-[[package]]
-name = "web-task"
-version = "1.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cdc136a53ccd64a1211f107ccc34404769fbcc0f165f1afa065f5d88ab93538"
-dependencies = [
- "async-task",
- "cfg-if",
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "windows-link"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
-
-[[package]]
-name = "windows-sys"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
-dependencies = [
- "windows-link",
-]
-
-[[package]]
-name = "winnow"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "zlib-rs"

@@ -91,7 +91,7 @@ fn unequip_updates_the_same_player() {
     let msgs = g
         .app
         .world()
-        .resource::<bevy_ecs::message::Messages<EquipmentChanged>>();
+        .resource::<anvil_ecs::message::Messages<EquipmentChanged>>();
     assert!(msgs.iter_current_update_messages().any(|m| m.player == p));
     let db = g.data().db;
     assert_eq!(

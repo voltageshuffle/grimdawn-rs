@@ -135,7 +135,7 @@ fn disband(q: &mut Query<Row>, leader: Entity) {
 }
 
 #[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)] // Bevy system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn update(
     mut commands: Commands,
     time: Res<Time>,

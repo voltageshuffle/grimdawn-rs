@@ -11,7 +11,7 @@ pub(super) fn live(
     window: Res<Window>,
     devices: Res<gd_audio::devices::AudioDevices>,
     adapters: Res<crate::render_devices::RenderAdapters>,
-    monitors: Res<gd_scene::window::Monitors>,
+    monitors: Res<anvil_scene::window::Monitors>,
     win: Res<OptionsWindow>,
     layout: Res<OptionsLayout>,
     (options, bindings, data): (Res<GameOptions>, Res<KeyBindings>, Res<GameData>),

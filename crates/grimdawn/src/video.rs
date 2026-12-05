@@ -17,26 +17,27 @@
 //! (the engine's list scrolls them with an animated offset).
 //!
 //! PORT: the decoder runs on its own thread and stays at most [`AHEAD`] pictures in front of the clock; the
-//! file's sound is queued into the mixer as it is decoded ([`gd_audio::LiveAudio`], a voice the pause does not
+//! file's sound is queued into the mixer as it is decoded ([`anvil_sound::mix::LiveAudio`], a voice the pause does not
 //! hold) and `GamePause::video` holds the world. A mixer that does not move (no sound device) lets the clock
 //! follow the wall time instead. The engine's `PlayVideo` flag is not read in single player. A session that
 //! skips the menu plays no intro; `GD_VIDEO=<path>` plays that video at the player's entry.
 use crate::prelude::*;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use anvil_app::input::InputSystems;
+use anvil_platform::sync::Mutex;
+use anvil_scene::image::TextureFormat;
+use anvil_sound::mix::LiveAudio;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use gd_audio::{LiveAudio, SoundClass};
+use gd_audio::SoundClass;
 use gd_formats::video::{Event, Video};
 use gd_game_core::data::GameData;
 use gd_game_core::entry::EnteredGame;
 use gd_game_core::pause::GamePause;
 use gd_game_core::story::StoryEffect;
-use gd_platform::sync::Mutex;
-use gd_scene::image::TextureFormat;
 use gd_story::story::Effect;
 use gd_ui::state::session::AppState;
 use gd_ui_kit::UiAssets;
-use gd_ui_kit::input::InputSystems;
 
 /// The new character's intro (`Game::LoadModMap`).
 const INTRO: &str = "video/intro.ogg";
@@ -160,7 +161,7 @@ fn skip(
 /// The subtitle file's text for the video at the engine path `video`: `text_<language>/<name>.txt` of the archives
 /// when the language is not the default and has one, else `<video>.txt` beside it (found ignoring case).
 fn subtitle_text(data: &GameData, video: &str) -> String {
-    let txt = gd_platform::path::with_extension(video, "txt").replace('\\', "/");
+    let txt = anvil_platform::path::with_extension(video, "txt").replace('\\', "/");
     let name = txt.rsplit('/').next().unwrap_or(&txt);
     let lang = data.language();
     if lang != "en"
@@ -169,7 +170,7 @@ fn subtitle_text(data: &GameData, video: &str) -> String {
         return String::from_utf8_lossy(&b).into_owned();
     }
     gd_formats::video::find(data.root(), &txt)
-        .and_then(|p| Ok(gd_platform::fs::read_to_string(&p)?))
+        .and_then(|p| Ok(anvil_platform::fs::read_to_string(&p)?))
         .unwrap_or_default()
 }
 
@@ -196,7 +197,7 @@ fn start(
         let stop = Arc::new(AtomicBool::new(false));
         let ahead = Arc::new(AtomicUsize::new(0));
         // Dropping the handle detaches the thread; it ends with the stream or when `stop` is set.
-        let spawned = gd_platform::thread::spawn("video", {
+        let spawned = anvil_platform::thread::spawn("video", {
             let (file, tx, stop, ahead) = (file.clone(), rx.clone(), stop.clone(), ahead.clone());
             move || decode(&file, &tx, &ahead, &stop)
         });
@@ -272,7 +273,7 @@ fn decode(file: &str, tx: &Mutex<Vec<Msg>>, ahead: &AtomicUsize, stop: &AtomicBo
                         if stop.load(Ordering::Relaxed) {
                             return Ok(());
                         }
-                        gd_platform::time::sleep(core::time::Duration::from_millis(4));
+                        anvil_platform::time::sleep(core::time::Duration::from_millis(4));
                     }
                     v.picture_rgba(&mut rgba)?;
                     ahead.fetch_add(1, Ordering::Relaxed);

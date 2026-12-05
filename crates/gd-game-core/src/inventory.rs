@@ -39,7 +39,7 @@
 use crate::prelude::*;
 use crate::stash::Stash;
 use alloc::sync::Arc;
-use gd_formats::collections::HashMap;
+use anvil_platform::collections::HashMap;
 use gd_formats::inventory::{
     EquipSlot, Footprint, Sack, bitmap_footprint, hand_types, is_two_handed_type, shard_target,
     slots_for_class, sort_rank,
@@ -266,7 +266,7 @@ pub struct Inventory {
     pub fresh: Vec<(String, u32)>,
     db: ItemDb,
     /// Interior-mutable so [`Self::info`] reads through `&self` without ticking change detection.
-    info: gd_platform::sync::Mutex<HashMap<Item, Option<Arc<ItemInfo>>>>,
+    info: anvil_platform::sync::Mutex<HashMap<Item, Option<Arc<ItemInfo>>>>,
     vfs: Arc<gd_formats::vfs::Vfs>,
 }
 

@@ -2,8 +2,8 @@
 use crate::prelude::*;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use anvil_platform::collections::HashMap;
 use core::cell::RefCell;
-use gd_formats::collections::HashMap;
 use gd_formats::text::LanguageDef;
 use gd_game_core::data::GameData;
 use gd_game_core::story::{
@@ -310,7 +310,7 @@ pub fn fire_npc_casts(
     mut events: MessageReader<gd_game_core::character::AnimCallback>,
     casts: Query<(&NpcCast, &Transform)>,
 ) {
-    let mut fired = gd_formats::collections::HashSet::default();
+    let mut fired = anvil_platform::collections::HashSet::default();
     for ev in events.read() {
         if !matches!(
             ev.name,
@@ -350,7 +350,7 @@ pub fn publish_shrines(story: &mut Story, devotion: Option<&crate::devotion::Dev
 
 pub fn setup_story(world: &mut World) {
     world.insert_resource(StorySetUp);
-    let t = gd_platform::time::Instant::now();
+    let t = anvil_platform::time::Instant::now();
     let data = world.resource::<GameData>().clone();
     let lang = data.language();
     let env = Rc::new(DataEnv::new(
@@ -574,7 +574,7 @@ fn load_map_folder(
     let difficulty = gdc.info.difficulty();
     // The write target of each map file: the port's save folder, which may differ from the loaded
     // character's (`root`). The guard sets the target aside / blocks it, never `root`.
-    let target_root = gd_platform::path::join(
+    let target_root = anvil_platform::path::join(
         &choice.player_folder(save_dir, &gdc.header.name, gdc.info.is_in_main_quest != 0),
         &choice.map_folder(),
     );
@@ -607,7 +607,7 @@ fn load_map_folder(
     }
 }
 
-use gd_platform::path::join as pj;
+use anvil_platform::path::join as pj;
 
 #[allow(clippy::too_many_arguments)]
 pub fn tick_story(
@@ -882,7 +882,7 @@ fn essences_and_quests(
             Local<HashMap<(usize, usize, usize), u32>>,
             Local<HashMap<(usize, usize, usize), f32>>,
             Local<Option<f32>>,
-            Local<Option<(u64, u64, Option<bevy_ecs::change_detection::Tick>, usize)>>,
+            Local<Option<(u64, u64, Option<anvil_ecs::change_detection::Tick>, usize)>>,
         ),
     )>,
 ) {
@@ -1112,7 +1112,7 @@ pub fn quest_updates(
     mut last_count: Local<HashMap<(usize, usize, usize), u32>>,
     mut last_shown: Local<HashMap<(usize, usize, usize), f32>>,
     mut since: Local<Option<f32>>,
-    mut inputs: Local<Option<(u64, u64, Option<bevy_ecs::change_detection::Tick>, usize)>>,
+    mut inputs: Local<Option<(u64, u64, Option<anvil_ecs::change_detection::Tick>, usize)>>,
 ) {
     if fresh.begun() {
         last_count.clear();
