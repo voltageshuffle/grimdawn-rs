@@ -74,7 +74,7 @@ pub(super) fn search_input(
         // Modifier releases still count while unfocused (a Ctrl let go here must not stick).
         for ev in typed.read() {
             use anvil_app::input::KeyCode as K;
-            let down = ev.state.is_pressed();
+            let down = ev.state == anvil_app::input::ButtonState::Pressed;
             match ev.key_code {
                 K::ShiftLeft | K::ShiftRight => mods.0 = down,
                 K::ControlLeft | K::ControlRight => mods.1 = down,
@@ -106,7 +106,7 @@ pub(super) fn search_input(
     edit.tick(&mut text, time.delta_secs() * 1000.0, &fits);
     for ev in typed.read() {
         use anvil_app::input::KeyCode as K;
-        if !ev.state.is_pressed() {
+        if ev.state != anvil_app::input::ButtonState::Pressed {
             if matches!(ev.key_code, K::ShiftLeft | K::ShiftRight) {
                 mods.0 = false;
             }
@@ -215,7 +215,7 @@ pub(super) fn search_hits(
         return;
     };
     let idb = &data.item_db();
-    let player = players.single().ok();
+    let player = players.single();
     let sheet = player.map(|c| &c.profile.sheet);
     let have = gd_sim::items::tooltip::Have {
         level: progress.as_ref().map_or(1.0, |p| p.progress.level as f32),

@@ -72,6 +72,7 @@
 //! engine only the player controllers re-use a running channel, so a monster's channel would last one
 //! `duration` per attack.
 use crate::combat::MonsterAi;
+use crate::combat::side_of;
 use crate::nav::Nav;
 use crate::prelude::*;
 use alloc::sync::Arc;
@@ -207,7 +208,6 @@ fn default_attack() -> Sym {
 }
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct MonsterSkills {
     /// `attackSkillName`: (skill, level index, kind, `Skill::GetRange`).
     pub attack: Option<(Sym, usize, Kind, f32)>,
@@ -1688,7 +1688,6 @@ pub(crate) fn los_spot(
 
 /// A skill used on an ally (`UseSkillOnAlly`): it lands when the caster's cast goes off.
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub(crate) struct AllyCast {
     pub(crate) caster: Entity,
     pub(crate) target: Entity,
@@ -1940,8 +1939,8 @@ fn buff_allies(
                 life: c.life,
                 frac: c.life / c.profile.sheet.life.max(1.0),
                 on,
-                side: sd.side(),
-                by_leader: buff_candidate_by_leader(sd.ai, pet),
+                side: side_of(&sd),
+                by_leader: buff_candidate_by_leader(sd.0, pet),
             }
         })
         .collect();

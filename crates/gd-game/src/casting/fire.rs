@@ -198,7 +198,7 @@ pub(super) fn spell_attack_target(
     >,
 ) {
     let classic = options.is_some_and(|o| o.flag("classicCasting"));
-    let Ok((
+    let Some((
         e,
         mut tf,
         mut caster,
@@ -1531,7 +1531,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         } else if i == 0 {
                             aim
                         } else if let Some(p) = extra_aims.get(i - 1) {
-                            (p - start).normalize_or(aim)
+                            (*p - start).normalize_or(aim)
                         } else {
                             let half = (spread * 0.5).tan();
                             let a = ((gd_game_core::rng::f32() * 2.0 - 1.0) * half).atan();

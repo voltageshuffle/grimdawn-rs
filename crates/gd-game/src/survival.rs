@@ -148,7 +148,7 @@ pub fn apply_rules(
             .as_ref()
             .and_then(|r| r.str("mutatorFx"))
             .filter(|f| !f.is_empty())
-        && let Ok(player) = players.single()
+        && let Some(player) = players.single()
     {
         cooldown.1 = 5.0;
         let mut spec = gd_game_core::visuals::EffectSpec::record(fx.to_owned());

@@ -118,8 +118,11 @@ impl Plugin for QuickTipPlugin {
             // After the text tags load: the menu's tip resolves its tag on the first menu frame.
             .add_systems(
                 Update,
-                tip.after(gd_ui::load_tags)
-                    .run_if(not(in_state(gd_ui::state::session::AppState::Loading))),
+                tip.after(gd_ui::load_tags).run_if(
+                    |state: Res<State<gd_ui::state::session::AppState>>| {
+                        *state.get() != gd_ui::state::session::AppState::Loading
+                    },
+                ),
             )
             // Every tip on screen goes when the loading screen comes up.
             .add_systems(OnEnter(gd_ui::state::session::AppState::Loading), drop_tips);
@@ -413,7 +416,7 @@ fn tip(
             &data,
         );
     }
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let classic = gd_ui_kit::classic(Some(&options));
     let wanted = state.shown.is_some() || !state.pointers.is_empty();
     let stale = built.size != size

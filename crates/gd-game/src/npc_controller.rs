@@ -37,7 +37,6 @@ pub enum NpcState {
 
 /// `ControllerNpc2`: the controller record's idle fields and the current state's timer.
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct NpcController {
     /// `npcIdleTimeMin` / `npcIdleTimeMax` (ms).
     pub idle_ms: (i32, i32),

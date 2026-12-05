@@ -162,7 +162,6 @@ pub struct Burst {
 
 /// The orbit of a `ProjectileOrbiting` [`Projectile`]; [`steer`] runs its steering.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Orbiting {
     pub center: Vec3,
     pub offset: Vec3,

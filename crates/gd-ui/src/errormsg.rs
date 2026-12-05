@@ -61,7 +61,7 @@ fn show_error(
     let on = state.left_ms > 0.0;
     state.left_ms = (state.left_ms - clock.delta_secs() * 1000.0).max(0.0);
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if *shown == Some((size, on)) {
         return;
     }

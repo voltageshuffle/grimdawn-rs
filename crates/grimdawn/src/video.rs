@@ -209,7 +209,6 @@ fn start(
         let root = commands
             .spawn((
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()
@@ -346,10 +345,7 @@ fn pump(
                 let handle = assets.images.add(img);
                 let node = commands
                     .spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            ..default()
-                        },
+                        Node { ..default() },
                         UiSeq(assets.seq.tick()),
                         ImageNode::new(handle.clone()),
                         ChildOf(p.root),
@@ -427,13 +423,12 @@ fn pump(
         for (_, e) in p.shown.drain(..) {
             commands.entity(e).despawn();
         }
-        let screen = Vec2::new(win.physical_width() as f32, win.physical_height() as f32);
+        let screen = Vec2::new(win.physical_size().x as f32, win.physical_size().y as f32);
         let s = (screen.x / 1920.0).min(1.0);
         for (k, &i) in want.iter().enumerate() {
             let line = commands
                 .spawn((
                     Node {
-                        position_type: PositionType::Absolute,
                         width: Val::Percent(100.0),
                         height: Val::Percent(100.0),
                         ..default()

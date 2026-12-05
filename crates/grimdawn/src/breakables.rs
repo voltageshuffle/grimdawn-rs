@@ -562,7 +562,7 @@ fn test_debris(
     let Some(rec) = hooks.gameplay.debris_test.clone() else {
         return;
     };
-    let Ok(p) = players.single() else { return };
+    let Some(p) = players.single() else { return };
     *timer -= time.delta_secs();
     if *timer > 0.0 {
         return;

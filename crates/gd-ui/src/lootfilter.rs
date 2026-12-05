@@ -313,7 +313,7 @@ fn hud_button(
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 || capture.0 {
         return;
     }
@@ -416,7 +416,7 @@ fn build(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let sig = (
         view.open,
         size,

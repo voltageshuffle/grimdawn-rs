@@ -35,7 +35,6 @@ use gd_sim::items::illusion::{fits, item_type, same_look, sort_key, takes_illusi
 pub const WINDOW: &str = "records/ui/transmuter/transmuter_mastertable.dbr";
 
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Illusions {
     pub file: Transmutes,
     /// Unlocked since loading (the file is written when set).

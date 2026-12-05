@@ -2,10 +2,8 @@
 //! and system sets. No systems live here — `gd-game` adds those; `gd-render`
 //! reads this crate directly. Layering: `docs/architecture.md`.
 //!
-//! Binary size: a component or resource that derives `Clone` also carries `#[component(clone_behavior = Ignore)]`
-//! (nothing clones entities, and the ECS's default behaviour instantiates a clone handler per type). A system with a
-//! large body carries `#[inline(never)]`: the ECS inlines a system into both `run_unsafe` and
-//! `run_without_applying_deferred`, which would duplicate the body.
+//! Binary size: a system with a large body carries `#[inline(never)]`: the ECS inlines a system into both
+//! `run_unsafe` and `run_without_applying_deferred`, which would duplicate the body.
 // the engine system parameters are long by nature.
 #![allow(clippy::type_complexity)]
 #![no_std]

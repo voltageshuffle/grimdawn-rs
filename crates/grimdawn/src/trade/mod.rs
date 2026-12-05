@@ -73,7 +73,6 @@ impl Plugin for TradePlugin {
             .add_systems(
                 Update,
                 boxed_items
-                    .run_if(resource_changed::<Trade>)
                     .after(TradeInputSet)
                     .before(gd_game::save::SaveStage::Save),
             );
@@ -83,6 +82,9 @@ impl Plugin for TradePlugin {
 /// Keeps `gd_game::save::BoxedItems` equal to the items in the window boxes ([`Trade::slot`],
 /// [`Trade::results`]), so every save writes them (they are in no bag while they sit there).
 fn boxed_items(trade: Res<Trade>, mut boxed: ResMut<gd_game::save::BoxedItems>) {
+    if !trade.is_changed() {
+        return;
+    }
     let now = || trade.slot.iter().chain(trade.results.iter().flatten());
     if !now().eq(boxed.0.iter()) {
         boxed.0 = now().cloned().collect();

@@ -137,7 +137,6 @@ pub fn build(
                 .commands
                 .spawn((
                     Node {
-                        position_type: PositionType::Absolute,
                         width: Val::Percent(100.0),
                         height: Val::Percent(100.0),
                         ..default()

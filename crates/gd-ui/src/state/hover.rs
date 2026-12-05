@@ -42,11 +42,9 @@ pub enum Interact {
 }
 
 #[derive(Resource, Default, PartialEq, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct HoverPoint(pub Option<Vec2>);
 
 #[derive(Resource, Default, PartialEq, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Hovered {
     pub entity: Option<Entity>,
     pub name: Arc<str>,

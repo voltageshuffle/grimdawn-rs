@@ -589,8 +589,8 @@ fn setup_glow(
     }
     let win = &*window;
     let (w, h) = (
-        win.physical_width().div_ceil(2).max(1),
-        win.physical_height().div_ceil(2).max(1),
+        win.physical_size().x.div_ceil(2).max(1),
+        win.physical_size().y.div_ceil(2).max(1),
     );
     let image = images.add(Image::target(w, h, GLOW_FORMAT));
     let mut mat = GlowComposite::scene(image.clone());

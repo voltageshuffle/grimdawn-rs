@@ -8,7 +8,6 @@ pub(super) const LOCAL_ROOT: RootTag = RootTag("local map");
 /// A layer of [`LOCAL_ROOT`], in draw order: the map quad and the icons, the window (frame, title, legend, buttons),
 /// the hovered icon's name.
 #[derive(Component, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub(super) enum LocalLayer {
     Map,
     Chrome,
@@ -43,7 +42,6 @@ impl LocalNodes<'_, '_> {
             .spawn((
                 kind,
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()
@@ -98,10 +96,10 @@ pub(super) fn local_map(
         *built = Default::default();
     }
     let shown = win_state.local_shown(&rift);
-    let (win, Some(world), Ok((cam_t, cam))) = (&*window, world, cams.single()) else {
+    let (win, Some(world), Some((cam_t, cam))) = (&*window, world, cams.single()) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if !shown || size.x == 0 {
         if built.root.is_some() {
             nodes.roots.despawn(&mut commands, LOCAL_ROOT);
@@ -154,7 +152,6 @@ pub(super) fn local_map(
     let story = rt.as_ref().map(|r| r.story.borrow());
     let pl = player
         .single()
-        .ok()
         .map(|t| (t.translation, t.rotation * Vec3::Z));
     // The view turns with the camera: the pane's half-diagonal covers it at any angle.
     let radius = 0.5 * pane.w.hypot(pane.h) * mpp + GATHER_MARGIN;

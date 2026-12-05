@@ -139,15 +139,15 @@ pub fn flipbook_image(tex: &gd_formats::tex::Tex) -> anyhow::Result<(Image, u32)
         data.extend_from_slice(img.data.as_deref().unwrap_or_default());
         layers += 1;
     }
-    let img = Image::layered(
+    let mut img = Image::layered(
         first.width,
         first.height,
         layers,
         first.mip_levels,
         first.format,
         data,
-    )
-    .with_view(TextureViewDimension::D2Array)
-    .with_sampler(first.sampler);
+    );
+    img.view = TextureViewDimension::D2Array;
+    img.sampler = first.sampler;
     Ok((img, layers))
 }

@@ -63,7 +63,7 @@ pub(super) fn rollover(
         if let (Some(tag), Some(p)) = (tag, p) {
             let now = time.elapsed_secs();
             let first = first.get_or_insert(now);
-            let screen = Vec2::new(w.physical_width() as f32, w.physical_height() as f32);
+            let screen = Vec2::new(w.physical_size().x as f32, w.physical_size().y as f32);
             let root = gd_ui_kit::spawn_root(
                 &mut commands,
                 (
@@ -92,7 +92,6 @@ pub(super) fn rollover(
             };
             let o = gd_ui::rollover::menu_tip_origin(p, size, screen) / w.scale_factor();
             commands.entity(root).put(Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(o.x),
                 top: Val::Px(o.y),
                 width: Val::Percent(100.0),
@@ -112,7 +111,7 @@ pub(super) fn rollover(
     if *tag != gd_ui::rollover::MENU_TIP_ROOT {
         return;
     }
-    let screen = Vec2::new(w.physical_width() as f32, w.physical_height() as f32);
+    let screen = Vec2::new(w.physical_size().x as f32, w.physical_size().y as f32);
     let o = gd_ui::rollover::menu_tip_origin(p, tip.size, screen) / w.scale_factor();
     node.left = Val::Px(o.x);
     node.top = Val::Px(o.y);
@@ -357,7 +356,7 @@ pub(super) fn build(
         built.reset();
     }
     let w = &*window;
-    let size = UVec2::new(w.physical_width(), w.physical_height());
+    let size = w.physical_size();
     // Only layout state plus the tags generation; hover, drags, scrolls and the draft's values are [`live`].
     let movement = win
         .draft

@@ -196,7 +196,8 @@ impl WaterFrame {
             let address = match self.materials.get_mut(&draw.material) {
                 Some(cached) => {
                     if cached.record != record {
-                        gfx.write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
+                        gfx.device
+                            .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
                         cached._noise = noise.view.clone();
                         cached._sky = sky.view.clone();
                         cached.record = record;

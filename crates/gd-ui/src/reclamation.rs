@@ -124,7 +124,7 @@ fn click_spirit_guide(
     players: Query<(), With<gd_game_core::player::Player>>,
     mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
 ) {
-    if players.single().is_err()
+    if players.single().is_none()
         || capture.0
         || keys.skips_objects()
         || !buttons.just_pressed(MouseButton::Left)
@@ -155,7 +155,7 @@ fn use_spirit_guide(
     if *tested || !hooks.gameplay.use_spirit_guide {
         return;
     }
-    let Ok(tf) = players.single() else {
+    let Some(tf) = players.single() else {
         return;
     };
     let near = npcs
@@ -245,7 +245,7 @@ fn build_box(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || !built.changed((state.open, size.extend(assets.scale(size).to_bits()))) {
         return;
     }

@@ -174,7 +174,6 @@ pub enum Rift {
 
 /// `at_gate`: still within [`AT_GATE`] of the gate / portal that opened it.
 #[derive(Resource, Default, Clone, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct RiftgateMap {
     pub open: bool,
     pub gate: Option<Rift>,
@@ -377,7 +376,7 @@ pub fn bind_respawners(
     q: Query<(&GlobalTransform, &Waypoint)>,
     players: Query<&Transform, (With<Player>, Without<gd_game_core::combat::Dead>)>,
 ) {
-    let Ok(p) = players.single() else {
+    let Some(p) = players.single() else {
         return;
     };
     for (gt, w) in &q {
@@ -404,7 +403,7 @@ pub fn bind_riftgates(
     players: Query<&Transform, (With<Player>, Without<gd_game_core::combat::Dead>)>,
     mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
 ) {
-    let Ok(p) = players.single() else {
+    let Some(p) = players.single() else {
         return;
     };
     for (gt, w) in &q {
@@ -440,7 +439,7 @@ pub fn use_gate(
     data: Res<gd_game_core::data::GameData>,
     mut map: ResMut<RiftgateMap>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     let Some(e) = interact.0 else { return };
@@ -512,7 +511,7 @@ pub fn travel_requests(
     mut notify: MessageWriter<gd_game_core::story::Notify>,
     mut out: MessageWriter<GateTravel>,
 ) {
-    let Ok(ptf) = players.single() else { return };
+    let Some(ptf) = players.single() else { return };
     let p = ptf.translation;
     let rift_pos = |r: Rift, portal: &PersonalPortal| match r {
         Rift::Gate(uid) => gate_pos(&uid, &gates, index.as_deref()),
@@ -633,7 +632,7 @@ pub fn hud_portal(
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
 ) {
     portal.button_wait = (portal.button_wait - time.delta_secs()).max(0.0);
-    let (Ok(tf), Some(state)) = (players.single(), state) else {
+    let (Some(tf), Some(state)) = (players.single(), state) else {
         reqs.clear();
         return;
     };
@@ -706,7 +705,7 @@ impl Plugin for RiftgatesPlugin {
             .add_systems(
                 Update,
                 (
-                    init_travel.run_if(not(resource_exists::<TravelState>)),
+                    init_travel.run_if(resource_missing::<TravelState>),
                     bind_respawners.run_if(resource_exists::<TravelState>),
                     bind_riftgates
                         .in_set(RiftgateStage::Bind)
@@ -744,7 +743,6 @@ pub enum RiftgateStage {
 ///
 /// PORT: the picks use the port's RNG; `activationTime` (0 in stock data) is not modelled.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct DynamicRift {
     pub record: String,
     pub uid: Uid,
@@ -832,7 +830,7 @@ pub fn use_dynamic_rift(
     mut travel: MessageWriter<GateTravel>,
     data: Res<gd_game_core::data::GameData>,
 ) {
-    let Ok((ptf, mut path, mut interact, cb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, cb)) = players.single_mut() else {
         return;
     };
     let Some(e) = interact.0 else { return };

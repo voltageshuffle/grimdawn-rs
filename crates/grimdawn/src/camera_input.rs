@@ -179,7 +179,7 @@ fn camera_input(
         let turn = cam.rotation as f32 * dt;
         cam.wanted_yaw += turn;
         cam.yaw = yaw_step(cam.yaw, cam.wanted_yaw, dt);
-        if let Ok(t) = focus.single() {
+        if let Some(t) = focus.single() {
             cam.target = t.translation;
         } else {
             // Free-fly for debugging when nothing is focused.

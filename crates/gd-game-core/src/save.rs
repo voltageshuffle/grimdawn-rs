@@ -2,7 +2,6 @@
 use crate::prelude::*;
 
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct MapLayout(pub alloc::sync::Arc<gd_formats::map::MapFile>);
 
 /// `GameEngine::GetGameDifficultyAsPath`.

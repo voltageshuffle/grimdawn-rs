@@ -200,7 +200,7 @@ fn add_texts(
         *root = Default::default();
         list.scatter = gd_rules::Rng(SCATTER_SEED);
     }
-    let Ok(cam) = cams.single() else { return };
+    let Some(cam) = cams.single() else { return };
     for ev in events.read() {
         if list.entries.len() >= MAX_TEXTS {
             continue;
@@ -280,7 +280,6 @@ fn add_texts(
             commands
                 .spawn((
                     Node {
-                        position_type: PositionType::Absolute,
                         width: Val::Percent(100.0),
                         height: Val::Percent(100.0),
                         ..default()
@@ -292,10 +291,7 @@ fn add_texts(
         });
         let node = commands
             .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    ..default()
-                },
+                Node { ..default() },
                 ImageNode::new(ti.image.clone()),
                 UiSeq(seq.tick()),
                 Visibility::Hidden,
@@ -331,7 +327,7 @@ fn update_texts(
 ) {
     let dt = time.delta_secs() * 1000.0;
     let ds = dt * 0.001;
-    let cam = cams.single().ok();
+    let cam = cams.single();
     list.slots.retain_mut(|s| {
         s.2 += dt;
         s.2 <= 3000.0

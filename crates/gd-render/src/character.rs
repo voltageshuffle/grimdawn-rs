@@ -39,7 +39,7 @@ use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::system::SystemParam;
 use anvil_platform::collections::HashMap;
 use anvil_scene::math::Vec3A;
-use anvil_scene::primitives::{Frustum, Sphere};
+use anvil_scene::primitives::Frustum;
 use anvil_scene::skin::SkinnedMeshInverseBindposes;
 use anvil_scene::visibility::RenderLayers;
 use gd_formats::arz::{RawValue, Record};
@@ -345,7 +345,7 @@ impl CharAssets<'_> {
         let tex = TexOverride::from_record(rec);
         let bumps = rec.get("bumpTextures").unwrap_or(&[]);
         for p in tex.paths().chain(texture_entries(bumps)) {
-            ready &= self.textures.ready(&self.data, p, &mut self.images);
+            ready &= self.textures.ready(&self.data, p);
         }
         if let Some(sh) = tex.shader.filter(|s| !s.trim().is_empty()) {
             let skinned =
@@ -681,9 +681,7 @@ pub fn player_body_ready(
             crate::model::Ready::Failed => {}
         }
         for p in tex.paths() {
-            ready &= a
-                .textures
-                .ready_held(&a.data, p, &mut a.images, &mut taken.textures);
+            ready &= a.textures.ready_held(&a.data, p, &mut taken.textures);
         }
     }
     *held = taken;
@@ -817,9 +815,7 @@ fn dress_bodies(
         }
         let mut textures = true;
         for p in tex.paths().chain(items.iter().flat_map(|(_, t)| t.paths())) {
-            textures &= a
-                .textures
-                .ready_held(&a.data, p, &mut a.images, &mut taken.textures);
+            textures &= a.textures.ready_held(&a.data, p, &mut taken.textures);
         }
         let w = waiting.entry(e).or_default();
         core::mem::swap(&mut w.models, &mut taken.models);
@@ -1050,11 +1046,11 @@ pub(crate) fn view_frusta(cameras: &Query<(&Camera, &Frustum)>, out: &mut Vec<Fr
 /// Whether a model reaching `extent` m from `center` lies within [`POSE_MARGIN`] of one of `frusta`
 /// ([`view_frusta`]); with no active camera every model is near.
 pub(crate) fn near_view(frusta: &[Frustum], center: Vec3A, extent: f32) -> bool {
-    let sphere = Sphere {
-        center,
-        radius: POSE_MARGIN + extent,
-    };
-    frusta.is_empty() || frusta.iter().any(|f| f.intersects_sphere(&sphere, false))
+    let radius = POSE_MARGIN + extent;
+    frusta.is_empty()
+        || frusta
+            .iter()
+            .any(|f| f.intersects_sphere(center, radius, false))
 }
 
 /// Writes joints of every part and places weapons from the character's posed bones

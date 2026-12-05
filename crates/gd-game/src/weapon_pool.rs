@@ -133,7 +133,6 @@ pub fn pick_cast(
 /// A weapon-pool action's outcome, decided as it starts (`SelectWeaponPoolSkill`, or Cadence's finale when charged)
 /// and used by the action's hits.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct PoolPick {
     /// The action's skill: [`gd_game_core::casting::DEFAULT_ATTACK`] for a plain
     /// swing, else the pool skill cast.
@@ -533,7 +532,7 @@ fn rebuild_links(
         *sig = Default::default();
     }
     use core::hash::{Hash, Hasher};
-    let Ok((e, loadout)) = players.single() else {
+    let Some((e, loadout)) = players.single() else {
         return;
     };
     // Only actual mutations wake this (UI reads don't tick the resource); the signature hash below dedups.

@@ -30,7 +30,7 @@ struct Trim {
     levels: usize,
     released: u64,
     due: Option<core::time::Duration>,
-    running: Option<anvil_tasks::Task<()>>,
+    running: Option<anvil_tasks::Job<()>>,
 }
 
 /// Starts a trim [`SETTLE`] after a level unloaded, lingering levels were let go or a session ended, once streaming
@@ -59,7 +59,7 @@ fn trim_after_free(
         return;
     }
     trim.due = None;
-    trim.running = Some(anvil_tasks::AsyncComputeTaskPool::get().spawn(async {
+    trim.running = Some(anvil_tasks::Job::spawn(|| {
         // SAFETY: `malloc_trim` only releases free pages of glibc's arenas; any thread may call it.
         unsafe { libc::malloc_trim(0) };
     }));

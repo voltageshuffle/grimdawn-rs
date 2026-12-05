@@ -27,7 +27,7 @@ pub(super) fn scripted_mouse(
     mut buttons: MessageWriter<MouseButtonInput>,
     mut state: Local<(Option<f32>, usize)>,
 ) {
-    let Ok(tf) = players.single() else { return };
+    let Some(tf) = players.single() else { return };
     let now = time.elapsed_secs();
     let start = *state.0.get_or_insert(now);
     if let Some((at, event)) = hooks.ui.mouse.get(state.1)

@@ -39,6 +39,7 @@
 //! `chanceToRun` (no roll at 0); cooldown reduction applies (not an item skill).
 //! PORT: `IsGrantingSkill` is not modelled (the attack's own skill must be the parent);
 //! triggers other than AttackEnemy / HitBy* are not run for non-players.
+use crate::combat::character;
 use crate::combat::{AttackMade, HitLanded, MonsterKilled};
 use crate::prelude::*;
 use gd_game_core::casting::{Casting, ProcCast};
@@ -272,7 +273,7 @@ fn collect_autocasts(
         With<Player>,
     >,
 ) {
-    let Ok((e, auto, loadout)) = players.single_mut() else {
+    let Some((e, auto, loadout)) = players.single_mut() else {
         return;
     };
     let skills_seen = loadout
@@ -521,7 +522,7 @@ fn buff_autocasts(
         With<Player>,
     >,
 ) {
-    let Ok((buffs, Some(mut auto))) = players.single_mut() else {
+    let Some((buffs, Some(mut auto))) = players.single_mut() else {
         return;
     };
     let db = &data.db;
@@ -614,7 +615,7 @@ pub(crate) fn trigger_autocasts(
     mut procs: MessageWriter<ProcCast>,
     mut triggered: MessageWriter<Triggered>,
 ) {
-    let Ok((me, tf, cb, caster, mut auto, loadout)) = players.single_mut() else {
+    let Some((me, tf, cb, caster, mut auto, loadout)) = players.single_mut() else {
         landed.clear();
         made.clear();
         linked.clear();
@@ -1047,13 +1048,13 @@ pub(crate) fn trigger_skill_autocasts(
                 let foe = all
                     .get(*other)
                     .ok()
-                    .filter(|(_, _, v)| v.character() && side.hits(v))
+                    .filter(|(_, _, v)| character(v) && side.hits(v))
                     .map(|(e, t, _)| (e, t.translation))
                     .or_else(|| {
                         all.iter()
                             .filter(|(e, t, v)| {
                                 *e != me
-                                    && v.character()
+                                    && character(v)
                                     && side.hits(v)
                                     && t.translation.distance(tf.translation) <= a.radius
                             })

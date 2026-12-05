@@ -31,7 +31,7 @@ pub fn dread(
     credit: crate::combat::KillCredit,
     alive: Query<(), (With<Combatant>, Without<gd_game_core::combat::Dead>)>,
 ) {
-    let Ok((player, ptf, pcb)) = players.single() else {
+    let Some((player, ptf, pcb)) = players.single() else {
         killed.clear();
         return;
     };
@@ -260,7 +260,6 @@ fn offer_to_altar(
 }
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Altar {
     pub record: String,
     /// `Actor::GetRadius`.
@@ -324,7 +323,7 @@ pub fn use_altar(
     mut open: MessageWriter<AltarOpen>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]

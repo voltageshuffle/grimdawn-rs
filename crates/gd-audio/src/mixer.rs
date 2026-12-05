@@ -78,7 +78,6 @@ pub fn spawn_2d(
 /// A sound fading out to silence, then despawned: `SoundManager::FadeSound` / `SoundManager::Update`
 /// (`timeLeft -= min(dt, 100)`, volume = start × timeLeft / total).
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Fade {
     from: f32,
     total_ms: f32,
@@ -122,7 +121,6 @@ pub enum OnEnd {
 
 /// How [`attach_voice`] starts the entity's [`Voice`].
 #[derive(Component, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct VoiceStart {
     pub(super) end: OnEnd,
     pub(super) speed: f32,

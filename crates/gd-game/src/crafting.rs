@@ -673,7 +673,7 @@ fn apply_inventor(
     session: crate::session::Session,
     players: Query<&gd_game_core::inventory::Requirements, With<gd_game_core::player::Player>>,
 ) {
-    let Ok(req) = players.single() else {
+    let Some(req) = players.single() else {
         return;
     };
     let level = progress.progress.level.max(1) as u32;

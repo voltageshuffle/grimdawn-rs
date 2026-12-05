@@ -125,8 +125,8 @@ pub fn input(
     // The keys draft edits the map of the draft's Movement Type, not the applied one.
     sync_keys_mode(w.keys.as_mut(), draft, &mut w.keys_ver);
     let screen = Vec2::new(
-        window.physical_width() as f32,
-        window.physical_height() as f32,
+        window.physical_size().x as f32,
+        window.physical_size().y as f32,
     );
     let languages = if lines != 0.0 || mouse.just_pressed(MouseButton::Left) {
         data.available_languages()

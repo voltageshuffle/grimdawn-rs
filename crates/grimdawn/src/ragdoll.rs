@@ -27,7 +27,7 @@ fn write_view(
     let planes = cams
         .iter()
         .find(|(c, _)| c.is_active)
-        .map(|(_, f)| core::array::from_fn(|i| f.half_spaces[i].normal_d()));
+        .map(|(_, f)| core::array::from_fn(|i| f.half_spaces()[i].normal_d()));
     if view.0 != planes {
         view.0 = planes;
     }

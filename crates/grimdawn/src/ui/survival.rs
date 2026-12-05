@@ -500,7 +500,7 @@ fn build_pane(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let mode = compass_mode(compass.as_deref());
     let sk = size
         .extend(mode as u32)
@@ -655,7 +655,7 @@ fn build_objectives(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let sb = assets.scale(size).to_bits();
     let generation = assets.fonts.generation;
     if size.x == 0
@@ -747,7 +747,6 @@ fn build_objectives(
 /// PORT: the timer's style record (`style_survivalpane_s`) exists only in the Crucible's mod, so
 /// `style_endlessdungeon_s` stands in outside it.
 #[derive(Resource, Default, Clone, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct EndlessView {
     pub active: bool,
     /// Floor index + 1 and the dungeons generated.
@@ -910,7 +909,7 @@ fn build_endless_pane(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let mode = compass_mode(compass.as_deref());
     let sk = size
         .extend(mode as u32)
@@ -1052,7 +1051,6 @@ struct MutatorIcon {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct MutatorView {
     icons: Vec<MutatorIcon>,
 }
@@ -1171,7 +1169,7 @@ fn build_mutators(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let mode = compass_mode(compass.as_deref());
     let sk = size
         .extend(mode as u32)
@@ -1303,7 +1301,7 @@ fn fullscreen_glow(
         return;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if *built != Some(size) || nodes.is_empty() {
         *built = Some(size);
         roots.despawn(&mut commands, GLOW_OVERLAY_ROOT);
@@ -1384,7 +1382,7 @@ fn sundered_overlay(
         return;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if *built != Some(size) || nodes.is_empty() {
         *built = Some(size);
         roots.despawn(&mut commands, SUNDERED_ROOT);
@@ -1468,7 +1466,7 @@ fn low_health_overlay(
         return;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if *built != Some(size) || nodes.is_empty() {
         *built = Some(size);
         roots.despawn(&mut commands, LOW_HEALTH_ROOT);

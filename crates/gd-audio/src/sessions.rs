@@ -208,8 +208,8 @@ pub(super) fn track_area(
     let region = gd_game_core::riftgates::player_region(story.as_deref());
     let at = match (&menu, focus.single()) {
         (Some(m), _) => m.view.player.translation,
-        (None, Ok(f)) => f.translation(),
-        (None, Err(_)) => Vec3::NAN,
+        (None, Some(f)) => f.translation(),
+        (None, None) => Vec3::NAN,
     };
     let key = (at, region, menu.is_some());
     let stale = amb.probed != Some(key)
@@ -220,7 +220,7 @@ pub(super) fn track_area(
         amb.probed = Some(key);
         let entry = |layer: usize| match (&menu, &world, focus.single()) {
             (Some(m), ..) => m.sector_entry(m.view.player.translation, layer),
-            (None, Some(w), Ok(f)) => match region {
+            (None, Some(w), Some(f)) => match region {
                 Some(r) => levels.sector_entry_in(&w.0, r, f.translation(), layer),
                 None => levels.sector_entry(&w.0, f.translation(), layer),
             },
@@ -322,7 +322,7 @@ pub(super) fn boss_and_event_music(
     volumes: Query<&BaseVolume>,
 ) {
     use gd_sim::jukebox::MUSIC_SWITCH_MS;
-    let Ok((pgt, player_dead)) = player.single() else {
+    let Some((pgt, player_dead)) = player.single() else {
         return;
     };
     let amb = &mut *amb;

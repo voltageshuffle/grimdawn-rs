@@ -90,7 +90,6 @@ impl Plugin for FactionsUiPlugin {
 /// UI-only state: the selected row (`FactionWindow.selectedRow`: none = the first), the list's and the info box's
 /// scroll.
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct FactionsView {
     pub open: bool,
     pub selected: Option<usize>,
@@ -487,7 +486,7 @@ fn build(
         built_bars.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let sk = size.extend(assets.scale(size).to_bits());
     if size.x == 0 {
         return;
@@ -1097,7 +1096,7 @@ fn clicks(
         return;
     }
     capture.0 = true;
-    let s = scale.factor(win.physical_width(), win.physical_height());
+    let s = scale.factor(win.physical_size().x, win.physical_size().y);
     for w in wheel.read() {
         let Some(i) = (0..2).find(|&i| layout.panes[i].is_some_and(|pn| contains(&pn.clip, p)))
         else {

@@ -49,7 +49,6 @@ impl Plugin for FactionsPlugin {
 }
 
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct PlayerFactions {
     pub list: Vec<Faction>,
     /// Bumped on every change.

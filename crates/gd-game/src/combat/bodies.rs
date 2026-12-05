@@ -130,7 +130,6 @@ pub fn corpse_time(rec: &gd_formats::arz::Record, persistence_min: f32) -> f32 {
 /// The record's death-handler presentation data (`deleteBehavior`, `dissolve*`), kept on a monster's or pet's
 /// body from the death.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Corpse {
     /// `Dissolve`, `DissolveOnCallback`, `Fade`, `Delete`, `Corpse`, or none / `PlayEffect` (the default handler).
     pub delete_behavior: String,

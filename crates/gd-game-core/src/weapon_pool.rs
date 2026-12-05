@@ -10,7 +10,6 @@ use gd_sim::equip::WeaponType;
 use crate::casting::level_f;
 
 #[derive(Component, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct SkillLinks {
     /// Skill → its learned `Skill_Modifier` family modifiers (record, level index), whose fields add to
     /// the skill (`Skill.modifiers`).

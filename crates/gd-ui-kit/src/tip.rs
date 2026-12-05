@@ -311,7 +311,7 @@ pub struct TipCanvas<'w, 's> {
 impl<'w, 's> TipCanvas<'w, 's> {
     pub fn size(&self) -> Option<UVec2> {
         let win = &*self.window;
-        let size = UVec2::new(win.physical_width(), win.physical_height());
+        let size = win.physical_size();
         (size.x > 0 && size.y > 0).then_some(size)
     }
 
@@ -365,7 +365,6 @@ impl<'w, 's> TipCanvas<'w, 's> {
                 wait,
                 visibility,
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()

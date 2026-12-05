@@ -172,7 +172,6 @@ enum Hit {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct OptionsLayout {
     hits: Vec<(URect, Hit)>,
     tips: Vec<(URect, String)>,

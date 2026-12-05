@@ -37,12 +37,6 @@ debug = false
 debug-assertions = false
 overflow-checks = false
 
-[profile.dev.package.anvil-ecs-macro-logic]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
 [profile.dev.package.anvil-macro-utils]
 opt-level = 3
 debug = false

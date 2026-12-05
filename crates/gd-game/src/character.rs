@@ -69,14 +69,13 @@ impl Plugin for CharacterPlugin {
 
 /// Files the clips parsed in the background, kept warm until their creatures hold them.
 fn collect_anim_loads(mut cache: ResMut<AnimCache>) {
-    use anvil_tasks::{block_on, futures_lite::future};
     if cache.loading.is_empty() {
         return;
     }
     let cache = &mut *cache;
     let mut i = 0;
     while i < cache.loading.len() {
-        let Some((key, a)) = block_on(future::poll_once(&mut cache.loading[i])) else {
+        let Some((key, a)) = cache.loading[i].poll() else {
             i += 1;
             continue;
         };
@@ -97,7 +96,7 @@ fn preload_anims(
     mut cache: ResMut<AnimCache>,
     new: Query<(Entity, &Character), Added<Character>>,
 ) {
-    use anvil_tasks::{AsyncComputeTaskPool, block_on, futures_lite::future};
+    use anvil_tasks::Job;
     let cache = &mut *cache;
     for (e, c) in &new {
         let mut keys: Vec<String> = c
@@ -127,7 +126,7 @@ fn preload_anims(
             continue;
         }
         let data = data.clone();
-        let task = AsyncComputeTaskPool::get().spawn(async move {
+        let task = Job::spawn(move || {
             keys.into_iter()
                 .map(|k| {
                     let a = data
@@ -144,7 +143,7 @@ fn preload_anims(
     }
     let mut i = 0;
     while i < cache.preloads.len() {
-        let Some(parsed) = block_on(future::poll_once(&mut cache.preloads[i].2)) else {
+        let Some(parsed) = cache.preloads[i].2.poll() else {
             i += 1;
             continue;
         };
@@ -315,7 +314,7 @@ pub fn npc_chat(
             .get(&c.record)
             .and_then(|r| r.f32("rotateWhenChatting"))
             .is_none_or(|v| v != 0.0);
-        if let (true, Ok(p)) = (turns, players.single()) {
+        if let (true, Some(p)) = (turns, players.single()) {
             let to = (p.translation - tf.translation).with_y(0.0);
             if to.length() >= 1.0 {
                 c.turn.face_now(to);

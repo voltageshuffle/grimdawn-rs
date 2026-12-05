@@ -18,7 +18,6 @@ use gd_game_core::player::{Loadout, Player, player_record};
 
 /// The player's constitution (engine `CharacterBio.constitution`).
 #[derive(Component, Debug, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct Constitution {
     pub current: f32,
     /// The limit `current` was last scaled to.

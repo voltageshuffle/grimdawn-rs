@@ -116,6 +116,7 @@
 //! player's own buffs on itself stay in `Loadout::buffs` / `SkillBook::stat_sources`.
 use crate::afflictions::Afflictions;
 use crate::collision::WorldCollision;
+use crate::combat::{side_of, side_ref_of};
 use crate::prelude::*;
 use alloc::sync::Arc;
 use gd_formats::arz::Record;
@@ -609,7 +610,7 @@ fn spread(
         let Ok(csd) = bodies.get(b.from) else {
             continue;
         };
-        let caster_side = csd.side();
+        let caster_side = side_of(&csd);
         let Some(rec) = db.get(b.buff.as_str()) else {
             continue;
         };
@@ -740,7 +741,7 @@ fn install_dispels(
         let Some(rec) = data.db.get(i.buff.as_str()) else {
             continue;
         };
-        if i.caster != i.holder && csd.side().foe(hsd.side_ref()) {
+        if i.caster != i.holder && side_of(&csd).foe(side_ref_of(&hsd)) {
             out.write(DispelOn {
                 target: i.holder,
                 buffs: true,
@@ -1251,7 +1252,7 @@ fn run_debuffs(
         let Ok(csd) = bodies.get(b.from) else {
             continue;
         };
-        let caster_side = csd.side();
+        let caster_side = side_of(&csd);
         let Some(rec) = db.get(b.buff.as_str()) else {
             continue;
         };

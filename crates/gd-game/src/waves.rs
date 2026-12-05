@@ -46,6 +46,7 @@
 //! headings are flat (the engine's raised points can tilt); a foe counts when its world box meets the band's
 //! planes; the fx paks' random offsets draw from the gameplay stream; the trail's `SetLowEfficiencyMode` is not
 //! modelled.
+use crate::combat::side_of;
 use crate::nav::Nav;
 use crate::prelude::*;
 use gd_formats::arz::Record;
@@ -74,7 +75,6 @@ const HEIGHT: f32 = 5.0;
 
 /// A travelling wave; its `Transform` is the front's centre, facing along the wave.
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Wave {
     pub caster: Entity,
     pub skill: Sym,
@@ -434,7 +434,7 @@ fn travel(
             stop(&mut commands, e, &w);
             continue;
         };
-        let caster_side = sd.side();
+        let caster_side = side_of(&sd);
         w.elapsed += dt;
         let front = w.front().min(w.length + w.depth);
         let mut at = w.origin + w.dir * front;

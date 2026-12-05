@@ -246,7 +246,7 @@ struct WaterMaterials {
     noise: HashMap<String, (NoiseState, NoiseGpu)>,
     /// Sky cubemaps by path (`None`: unreadable), decoded in the background ([`finish_water`] waits for them).
     skies: HashMap<String, Option<Handle<Image>>>,
-    sky_loads: HashMap<String, anvil_tasks::Task<Option<Image>>>,
+    sky_loads: HashMap<String, anvil_tasks::Job<Option<Image>>>,
 }
 
 /// A water type's NoiseTexture: the record's octave weights / speeds and the live crossfade
@@ -297,7 +297,9 @@ fn noise_gpu(s: &NoiseState) -> [[f32; 4]; 5] {
 /// A type's NoiseTexture target: `size`², [`NOISE_FORMAT`], sampled bilinear and repeating (the composite tiles
 /// over one uv unit).
 fn noise_target(size: u32) -> Image {
-    Image::target(size, size, NOISE_FORMAT).with_sampler(ImageSampler::REPEAT)
+    let mut image = Image::target(size, size, NOISE_FORMAT);
+    image.sampler = ImageSampler::REPEAT;
+    image
 }
 
 /// The engine's 256 noise textures as one 32×32 × 256 array (Engine.dll `NoiseTexture::GenerateNoise` /
@@ -341,7 +343,9 @@ fn noise_bank() -> Image {
             }
         }
     }
-    Image::layered(32, 32, 256, 1, TextureFormat::R8Unorm, data).with_sampler(ImageSampler::REPEAT)
+    let mut image = Image::layered(32, 32, 256, 1, TextureFormat::R8Unorm, data);
+    image.sampler = ImageSampler::REPEAT;
+    image
 }
 
 pub fn build(water: &Water, terrain: Option<&Terrain>, origin: Vec3) -> Vec<WaterSurface> {
@@ -723,17 +727,16 @@ fn load_cube(data: &GameData, path: &str) -> Option<Image> {
     for f in 0..6 {
         bytes.extend_from_slice(&dds.decode_face_rgba8(f).ok()?);
     }
-    Some(
-        Image::layered(
-            dds.width,
-            dds.height,
-            6,
-            1,
-            TextureFormat::Rgba8Unorm,
-            bytes,
-        )
-        .with_view(TextureViewDimension::Cube),
-    )
+    let mut image = Image::layered(
+        dds.width,
+        dds.height,
+        6,
+        1,
+        TextureFormat::Rgba8Unorm,
+        bytes,
+    );
+    image.view = TextureViewDimension::Cube;
+    Some(image)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -774,7 +777,7 @@ fn finish_water(
             if is_lava {
                 for name in ["lavaTexture", "lavaNormal", "ashTexture", "ashNormal"] {
                     if let Some(p) = param(name) {
-                        ready &= textures.ready(&data, p, &mut images);
+                        ready &= textures.ready(&data, p);
                     }
                 }
             }
@@ -833,10 +836,10 @@ fn finish_water(
                     .as_ref()
                     .and_then(|p| skies.get(p).cloned().flatten())
                     .unwrap_or_else(|| {
-                        images.add(
-                            Image::fill(1, 1, 6, TextureFormat::Rgba8Unorm, &[150, 160, 170, 255])
-                                .with_view(TextureViewDimension::Cube),
-                        )
+                        let mut cube =
+                            Image::fill(1, 1, 6, TextureFormat::Rgba8Unorm, &[150, 160, 170, 255]);
+                        cube.view = TextureViewDimension::Cube;
+                        images.add(cube)
                     });
                 mats.add(WaterMaterial {
                     params: uniform_for(wt, ws.path, state),
@@ -871,7 +874,6 @@ fn sky_ready(
     path: &str,
     images: &mut Assets<Image>,
 ) -> bool {
-    use anvil_tasks::{block_on, futures_lite::future};
     if cache.skies.contains_key(path) {
         return true;
     }
@@ -879,11 +881,11 @@ fn sky_ready(
         let (key, data) = (path.to_owned(), data.clone());
         cache.sky_loads.insert(
             path.to_owned(),
-            anvil_tasks::AsyncComputeTaskPool::get().spawn(async move { load_cube(&data, &key) }),
+            anvil_tasks::Job::spawn(move || load_cube(&data, &key)),
         );
         return false;
     };
-    let Some(img) = block_on(future::poll_once(task)) else {
+    let Some(img) = task.poll() else {
         return false;
     };
     cache.sky_loads.remove(path);

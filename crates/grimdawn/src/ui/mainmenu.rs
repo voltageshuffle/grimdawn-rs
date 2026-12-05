@@ -69,7 +69,7 @@ impl Plugin for MainMenuUiPlugin {
             (
                 build.run_if(resource_exists::<MainMenu>),
                 live.run_if(resource_exists::<MainMenu>),
-                clear.run_if(not(resource_exists::<MainMenu>)),
+                clear.run_if(resource_missing::<MainMenu>),
             )
                 .chain(),
         );
@@ -508,7 +508,7 @@ fn build(
         *lists = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 {
         return;
     }

@@ -198,7 +198,6 @@ pub fn is_debuff_class(class: &str) -> bool {
 /// takes the time left past it). A shapeshift form is an entry with no end (`f32::INFINITY`): it leaves with
 /// the form, not by expiry, dispel or death.
 #[derive(Component, Clone, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct TimedBuffs {
     pub list: Vec<(Sym, usize, f32)>,
     /// Buff → its learned modifiers (record, level index); empty for monsters and pets.
@@ -299,7 +298,6 @@ impl TimedBuffs {
 
 /// Newest first.
 #[derive(Component, Default, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct ReceivedBuffs {
     pub list: Vec<ReceivedBuff>,
     /// `Character::SetImmuneToPlagueTime`: contagious buff records not caught by spread for the seconds left.

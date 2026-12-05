@@ -108,11 +108,9 @@ impl Plugin for PetPortraitPlugin {
 }
 
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PetMenu(pub Option<(Entity, Vec2)>);
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PortraitLayout {
     pub portraits: Vec<PortraitHit>,
     pub menu: Option<(URect, f32)>,
@@ -194,7 +192,7 @@ fn build(
         icons.clear();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let Some(rec) = data.db.get(RECORD) else {
         return;
     };

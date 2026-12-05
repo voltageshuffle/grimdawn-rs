@@ -51,8 +51,7 @@ use anvil_platform::collections::{HashMap, HashSet};
 use anvil_platform::time::Instant;
 use anvil_scene::math::Affine3A;
 use anvil_scene::skin::SkinnedMeshInverseBindposes;
-use anvil_tasks::futures_lite::future;
-use anvil_tasks::{AsyncComputeTaskPool, Task, block_on};
+use anvil_tasks::Job;
 use core::time::Duration;
 use gd_formats::map::{Level, MapFile};
 use gd_game_core::data::GameData;
@@ -83,13 +82,8 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     (
-                        stream_levels.run_if(
-                            resource_exists::<gd_game_core::session::SessionReady>.and_then(
-                                resource_changed::<StreamFocus>
-                                    .or_eager(resource_changed::<TravelPreload>)
-                                    .or_eager(resource_changed::<Levels>),
-                            ),
-                        ),
+                        stream_levels
+                            .run_if(resource_exists::<gd_game_core::session::SessionReady>),
                         finish_levels,
                         spawn_levels,
                     )
@@ -104,7 +98,7 @@ impl Plugin for WorldPlugin {
 #[derive(Resource)]
 pub struct StreamedMap {
     pub map: Arc<MapFile>,
-    pending: HashMap<usize, Task<anyhow::Result<LevelCpu>>>,
+    pending: HashMap<usize, Job<anyhow::Result<LevelCpu>>>,
     failed: HashSet<usize>,
     spawning: HashMap<usize, SpawnJob>,
 }
@@ -163,18 +157,17 @@ fn linger_unloaded(
     for (root, mut models) in core::mem::take(&mut lingering.unloaded) {
         let mut seen: HashSet<*const model::ModelAsset> = models.iter().map(Arc::as_ptr).collect();
         let mut held = Vec::new();
-        for e in root
-            .into_iter()
-            .flat_map(|r| core::iter::once(r).chain(children.iter_descendants(r)))
-        {
-            if let Ok(m) = parts.get(e)
-                && seen.insert(Arc::as_ptr(&m.0))
-            {
-                models.push(m.0.clone());
-            }
-            if let Ok(mut h) = layers.get_mut(e) {
-                held.push(core::mem::take(&mut *h));
-            }
+        if let Some(root) = root {
+            children.for_each_in_tree(root, |e| {
+                if let Ok(m) = parts.get(e)
+                    && seen.insert(Arc::as_ptr(&m.0))
+                {
+                    models.push(m.0.clone());
+                }
+                if let Ok(mut h) = layers.get_mut(e) {
+                    held.push(core::mem::take(&mut *h));
+                }
+            });
         }
         lingering.levels.push_back(Linger {
             until: now + LINGER,
@@ -231,21 +224,22 @@ fn open_world_map(
     MapFile::open_resource(&data.vfs, &res)
 }
 
-pub fn open_world(
-    commands: Commands,
-    data: Res<GameData>,
-    #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    choice: Res<gd_game_core::session::Choice>,
-) {
+pub fn open_world(world: &mut World) {
     #[cfg(feature = "dev")]
-    let gd_map = hooks.session.map.as_deref();
+    let gd_map = world
+        .resource::<gd_game_core::hooks::Hooks>()
+        .session
+        .map
+        .clone();
     #[cfg(not(feature = "dev"))]
-    let gd_map = None;
-    let map = open_world_map(&data, gd_map, &choice).expect("open world map");
-    install_world(In(map), commands);
+    let gd_map: Option<String> = None;
+    let choice = world.resource::<gd_game_core::session::Choice>();
+    let map = open_world_map(world.resource::<GameData>(), gd_map.as_deref(), choice)
+        .expect("open world map");
+    install_world(world, map);
 }
 
-fn install_world(In(map): In<MapFile>, mut commands: Commands) {
+fn install_world(world: &mut World, map: MapFile) {
     info!(
         "world: {} regions, {} spawn points",
         map.regions.len(),
@@ -265,24 +259,24 @@ fn install_world(In(map): In<MapFile>, mut commands: Commands) {
         later.challenge.len()
     );
     let map = Arc::new(map);
-    commands.insert_resource(gd_game_core::save::MapLayout(map.clone()));
-    commands.insert_resource(gd_game::unique::InstanceGroups(map.instance_groups.clone()));
-    let world = StreamedMap {
+    world.insert_resource(gd_game_core::save::MapLayout(map.clone()));
+    world.insert_resource(gd_game::unique::InstanceGroups(map.instance_groups.clone()));
+    let streamed = StreamedMap {
         map,
         pending: HashMap::default(),
         failed: HashSet::default(),
         spawning: HashMap::default(),
     };
-    let focus = world.spawn_point().unwrap_or(Vec3::ZERO);
-    commands.insert_resource(StreamFocus(focus));
-    commands.insert_resource(
+    let focus = streamed.spawn_point().unwrap_or(Vec3::ZERO);
+    world.insert_resource(StreamFocus(focus));
+    world.insert_resource(
         Levels::new(later.level_limits)
             .with_challenges(later.challenge)
             .with_damages(later.damage),
     );
     // `build_patrol_groups` reads the instance groups again from the new map.
-    commands.insert_resource(gd_game::patrol::PatrolGroups::default());
-    commands.insert_resource(world);
+    world.insert_resource(gd_game::patrol::PatrolGroups::default());
+    world.insert_resource(streamed);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,6 +295,11 @@ fn stream_levels(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut lingering: ResMut<Lingering>,
 ) {
+    // Streaming follows the focus, the travel preload and the loaded set: nothing moved, nothing to do. The system
+    // only runs with a session, so changes made before it are still seen on its first run.
+    if !(focus.is_changed() || preload.is_changed() || levels.is_changed()) {
+        return;
+    }
     #[cfg(feature = "dev")]
     if hooks.session.testworld.is_some() {
         return;
@@ -335,8 +334,7 @@ fn stream_levels(
         let high = grass.0;
         pending.insert(
             i,
-            AsyncComputeTaskPool::get()
-                .spawn(async move { build_level(&map, &data, &layers, high, i) }),
+            Job::spawn(move || build_level(&map, &data, &layers, high, i)),
         );
     }
     // Dropping a build still in flight cancels it.
@@ -1000,7 +998,7 @@ fn finish_levels(
     let done: Vec<(usize, anyhow::Result<LevelCpu>)> = world
         .pending
         .iter_mut()
-        .filter_map(|(i, t)| block_on(future::poll_once(t)).map(|r| (*i, r)))
+        .filter_map(|(i, t)| t.poll().map(|r| (*i, r)))
         .collect();
     for (i, r) in done {
         world.pending.remove(&i);
@@ -1333,7 +1331,7 @@ fn spawn_level_objects(
             model::Ready::Done(m) => {
                 // This check's holds replace the last one's only after it took them again.
                 let mut now = Vec::new();
-                let ready = retex_ready(o, &m, data, mats, textures, images, &mut now);
+                let ready = retex_ready(o, &m, data, mats, textures, &mut now);
                 *held = now;
                 if !ready {
                     return;
@@ -1368,7 +1366,6 @@ fn retex_ready(
     data: &GameData,
     mats: &mut gd_render::render::material::MaterialAssets,
     textures: &mut Textures,
-    images: &mut Assets<Image>,
     held: &mut Vec<Handle<Image>>,
 ) -> bool {
     let Some(rt) = &o.retex else {
@@ -1389,7 +1386,6 @@ fn retex_ready(
             base,
             bump,
             textures,
-            images,
             held,
         );
     }
@@ -1572,8 +1568,7 @@ fn spawn_level_decals(
         if let (Some(held), Some(next)) = (held.as_deref_mut(), decals.as_slice().first()) {
             // This check's holds replace the last one's only after it took them again.
             let mut now = Vec::new();
-            let ready =
-                gd_render::decal::textures_ready(&next.rec, data, textures, images, &mut now);
+            let ready = gd_render::decal::textures_ready(&next.rec, data, textures, &mut now);
             *held = now;
             if !ready {
                 return false;
@@ -1697,7 +1692,7 @@ fn spawn_levels(
             if let Some(t) = job.cpu.terrain.as_ref().filter(|_| !opts.no_terrain()) {
                 let mut ready = true;
                 for g in &t.grass.batches {
-                    ready &= textures.ready(&data, &g.texture, &mut images);
+                    ready &= textures.ready(&data, &g.texture);
                 }
                 if !ready {
                     continue;
@@ -1850,7 +1845,7 @@ pub fn open_session_map(
     };
     world.insert_resource(choice.clone());
     drop_streamed_levels(world);
-    world.run_system_cached_with(install_world, map)?;
+    install_world(world, map);
     Ok(())
 }
 

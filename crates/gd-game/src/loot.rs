@@ -121,7 +121,6 @@ pub struct ItemPickedUp {
 }
 
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct GroundItem {
     pub item: Option<Item>,
     pub gold: u32,
@@ -525,7 +524,6 @@ impl Dropper {
 /// A thrown ground item that has not landed yet: it waits `wait` seconds, then flies at velocity `v`
 /// as `body` (`com`: centre of mass in its own frame) until it lands ([`toss_flight`]).
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Tossed {
     pub wait: f32,
     pub v: Vec3,
@@ -561,7 +559,6 @@ pub const FALL_LIMIT: f32 = 25.0;
 
 /// A ground item that left the simulation without landing ([`toss_flight`]): it never gets a loot beam.
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct NoBeam;
 
 /// An item's collision box (`Actor::GetCollisionBox`): centre of mass in its own frame (mesh
@@ -930,7 +927,7 @@ pub fn story_rewards(
 ) {
     use gd_story::story::Effect;
     let idb = &data.item_db();
-    let Ok((t, ch, req)) = players.single() else {
+    let Some((t, ch, req)) = players.single() else {
         return;
     };
     let to = Receiver {
@@ -1291,7 +1288,7 @@ pub fn pick_up(
     ),
     mut callbacks: MessageReader<gd_game_core::character::AnimCallback>,
 ) {
-    let Ok((player, tf, mut interact, mut path, cb, mut ch, req)) = players.single_mut() else {
+    let Some((player, tf, mut interact, mut path, cb, mut ch, req)) = players.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]

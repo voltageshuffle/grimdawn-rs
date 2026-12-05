@@ -132,7 +132,6 @@ pub enum Row {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct DialogLayout {
     pub window: Option<URect>,
     pub rows: Vec<(URect, Row)>,
@@ -211,7 +210,7 @@ fn build(
         *live = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let cursor = super::cursor_px(win).filter(|p| !pause.menu && !popup.covers(*p));
     let hover = cursor.and_then(|p| layout.rows.iter().position(|(r, _)| contains(r, p)));
     // `ConversationWindow::Update`.
@@ -786,14 +785,14 @@ fn portrait(
             .flat_map(|b| b.weapons.iter().map(|w| w.root)),
     );
     for r in roots {
-        for m in core::iter::once(r).chain(children.iter_descendants(r)) {
+        children.for_each_in_tree(r, |m| {
             tag(m);
             if let Ok(fx) = effects.get(m) {
                 for d in fx.emitters.iter().filter_map(|em| em.draw.as_ref()) {
                     tag(d.entity);
                 }
             }
-        }
+        });
     }
     let angle = win.f32("portraitAngle").unwrap_or(0.0).to_radians();
     // The engine locks the target at open (`BeginConversation`'s flag + `SetTarget`); only the facing

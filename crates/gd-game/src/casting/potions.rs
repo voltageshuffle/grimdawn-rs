@@ -57,7 +57,7 @@ pub fn potions(
         *scripted = None;
     }
     let request = requests.read().last().copied();
-    let Ok((e, mut caster, mut cb, tf, links, pools)) = q.single_mut() else {
+    let Some((e, mut caster, mut cb, tf, links, pools)) = q.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]
@@ -254,7 +254,7 @@ pub(super) fn fx_test(
     let Some(rec) = hooks.gameplay.fx_test.as_deref() else {
         return;
     };
-    let Ok(p) = players.single() else { return };
+    let Some(p) = players.single() else { return };
     *t -= time.delta_secs();
     if *t <= 0.0 {
         *t = 2.0;

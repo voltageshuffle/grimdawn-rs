@@ -160,7 +160,6 @@ pub fn usable_range(data: &GameData, rec: &Record, radii: f32) -> f32 {
 }
 
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct AimPoint(pub Vec3);
 
 #[derive(Clone, Copy, Debug)]

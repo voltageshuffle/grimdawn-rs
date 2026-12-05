@@ -78,7 +78,7 @@ impl Plugin for GameAudioPlugin {
                 // Two chained halves: the listener and landed files before any sound starts, a skill loop moved
                 // before its emitter is heard.
                 (
-                    (frame::start_of_frame, sessions::boss_and_event_music).chain_ignore_deferred(),
+                    (frame::start_of_frame, sessions::boss_and_event_music).chain(),
                     (
                         frame::sessions_and_voices,
                         frame::requests_and_loops
@@ -86,7 +86,7 @@ impl Plugin for GameAudioPlugin {
                             .after(gd_game::casting::CastingSet),
                         frame::emitters_and_preload,
                     )
-                        .chain_ignore_deferred(),
+                        .chain(),
                 )
                     .chain(),
             )
@@ -113,7 +113,7 @@ pub struct Sounds {
     /// `SoundPak` records by name; cleared with the files on a mod change.
     paks: HashMap<String, Option<Arc<pak::PakInfo>>>,
     pub listener: listener::Listener,
-    preload: Vec<anvil_tasks::Task<Vec<(String, Option<cache::Loaded>)>>>,
+    preload: Vec<anvil_tasks::Job<Vec<(String, Option<cache::Loaded>)>>>,
     in_flight: HashSet<String>,
     holds: Vec<cache::Hold>,
     pending: Vec<pak::PendingPlay>,

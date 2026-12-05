@@ -48,7 +48,6 @@ pub const CHALLENGE_LAYER: usize = 13;
 
 /// The challenge area a character stands in (`Character.challengeArea`): layer id and record.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct InChallengeArea {
     pub id: [i32; 4],
     pub record: String,
@@ -57,7 +56,6 @@ pub struct InChallengeArea {
 /// The combat rules of a character in a challenge area; the profile rebuilds use them instead
 /// of [`CombatRules`].
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct AreaRules(pub Arc<Rules>);
 
 /// One area object: its record and the mutator paks `GenerateMutators` rolled.
@@ -151,7 +149,6 @@ fn roll_mutators(db: &gd_formats::vfs::Database, record: &str) -> Vec<String> {
 
 /// `Player.challengeDebuffTimer`, ms.
 #[derive(Component, Default, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct DebuffTimer(pub i32);
 
 pub struct ChallengeAreasPlugin;
@@ -380,7 +377,7 @@ fn apply_debuff(
     player: Entity,
     at: Vec3,
     area: &Area,
-    target: &mut anvil_ecs::query::QueryItem<'_, '_, DebuffTarget>,
+    target: &mut anvil_ecs::query::QueryItem<'_, DebuffTarget>,
 ) {
     let Some(rec) = data.db.get(&area.record) else {
         return;

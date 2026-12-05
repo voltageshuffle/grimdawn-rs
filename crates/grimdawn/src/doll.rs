@@ -287,7 +287,6 @@ fn rotate_looks(
         let e = commands
             .spawn((
                 Node {
-                    position_type: PositionType::Absolute,
                     left: Val::Px(r.x * inv),
                     top: Val::Px(r.y * inv),
                     width: Val::Px(r.w * inv),
@@ -348,7 +347,7 @@ fn sync_dolls(
     mut menu_body: Query<&mut Transform, (With<DollBody>, Without<Camera>)>,
     mut a: CharAssets,
 ) {
-    let female = players.single().ok().map(|l| l.female);
+    let female = players.single().map(|l| l.female);
     for view in VIEWS {
         let d = dolls.0.entry(view).or_default();
         let open = match view {
@@ -500,13 +499,13 @@ fn keep_layers(
         };
         let roots = core::iter::once(root).chain(body.weapons.iter().map(|w| w.root));
         for r in roots {
-            for e in core::iter::once(r).chain(children.iter_descendants(r)) {
+            children.for_each_in_tree(r, |e| {
                 if let Ok(l) = layers.get(e)
                     && l != Some(&want)
                 {
                     commands.entity(e).try_insert((want, NotShadowCaster));
                 }
-            }
+            });
         }
     }
 }
@@ -532,7 +531,7 @@ fn doll_forms(
     >,
     mut dolls: Query<(&DollBody, &mut gd_render::character::Character)>,
 ) {
-    let Ok(p) = players.single() else { return };
+    let Some(p) = players.single() else { return };
     for (view, mut c) in &mut dolls {
         if view.0 == DollView::Menu || c.form_mesh() == p.form_mesh() {
             continue;

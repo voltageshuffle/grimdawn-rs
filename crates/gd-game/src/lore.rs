@@ -31,7 +31,6 @@ use crate::prelude::*;
 
 /// The collected lore notes (record paths, collection order).
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct LoreCodex {
     pub notes: Vec<String>,
 }
@@ -81,7 +80,6 @@ pub struct UseNote(pub String);
 
 /// A note placed in a level; taken ones are remembered in `ChestStates::opened` under its key.
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct PlacedNote(pub gd_game_core::world::ChestKey);
 
 pub fn experience_bonus(rec: &gd_formats::arz::Record, difficulty: usize) -> u32 {
@@ -205,7 +203,7 @@ impl Plugin for LorePlugin {
                 (
                     init_lore
                         .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                        .run_if(not(resource_exists::<LoreCodex>)),
+                        .run_if(resource_missing::<LoreCodex>),
                     read_notes
                         .after(crate::consumables::ConsumableStage::Use)
                         .run_if(has_lore_inputs),

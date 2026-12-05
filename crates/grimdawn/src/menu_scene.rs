@@ -32,8 +32,7 @@
 use crate::prelude::*;
 use alloc::sync::Arc;
 use anvil_gfx::material::MeshMaterial3d;
-use anvil_tasks::futures_lite::future;
-use anvil_tasks::{AsyncComputeTaskPool, Task, block_on};
+use anvil_tasks::Job;
 use gd_formats::map::MapFile;
 use gd_formats::options::Value;
 use gd_game_core::backdrop::{MenuBackdrop, MenuView};
@@ -60,7 +59,7 @@ impl Plugin for MenuPlugin {
                 finish_scene.run_if(resource_exists::<MenuScene>),
                 close_scene
                     .run_if(resource_exists::<MenuScene>)
-                    .run_if(not(resource_exists::<crate::menu::MainMenu>)),
+                    .run_if(resource_missing::<crate::menu::MainMenu>),
             )
                 .chain(),
         )
@@ -123,7 +122,7 @@ type Built = anyhow::Result<(Arc<MapFile>, Vec<(usize, LevelCpu)>)>;
 
 #[derive(Resource)]
 pub struct MenuScene {
-    task: Option<Task<Built>>,
+    task: Option<Job<Built>>,
     music: Option<Entity>,
 }
 
@@ -188,7 +187,7 @@ fn open_scene(
     );
     let (d, res, layers) = (data.clone(), view.map.clone(), layers.clone());
     let high = grass.0;
-    let task = AsyncComputeTaskPool::get().spawn(async move {
+    let task = Job::spawn(move || {
         let map = Arc::new(MapFile::open_resource(&d.vfs, &res)?);
         let mut levels = Vec::new();
         for (i, r) in map.regions.iter().enumerate() {
@@ -244,7 +243,7 @@ fn finish_scene(
     let Some(task) = scene.task.as_mut() else {
         return;
     };
-    let Some(r) = block_on(future::poll_once(task)) else {
+    let Some(r) = task.poll() else {
         return;
     };
     scene.task = None;

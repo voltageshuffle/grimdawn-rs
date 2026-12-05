@@ -27,8 +27,7 @@ pub mod prelude {
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
-        ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSystems, UiTransform, Val,
-        ZIndex,
+        ImageNode, Node, Overflow, UiRect, UiSeq, UiSystems, UiTransform, Val, ZIndex,
     };
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
@@ -99,7 +98,6 @@ use text::FontCache;
 /// player exists), published field by field where it changed. The values that change most frames are in
 /// [`HudVitals`].
 #[derive(Resource, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct HudValues {
     pub experience: f32,
     /// The Shattered Realm's floor progress of the player's region, 0..=1 (`Stat::EndlessProgress`).
@@ -190,7 +188,6 @@ impl Default for HudValues {
 /// The player values that change most frames, written in place by [`view::collect`]; their readers
 /// animate in place.
 #[derive(Resource, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct HudVitals {
     pub health: f32,
     pub health_max: f32,
@@ -231,7 +228,6 @@ impl Default for HudVitals {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct UiPanels {
     pub character: bool,
     /// Skills window and its tab (1-based).
@@ -819,7 +815,7 @@ pub fn load_tags(
     player: Query<&gd_game_core::player::Loadout, With<gd_game_core::player::Player>>,
     mut loaded: Local<Option<(Option<String>, String)>>,
 ) {
-    let male = player.single().map_or(true, |l| !l.female);
+    let male = player.single().is_none_or(|l| !l.female);
     if fonts.male != male {
         fonts.male = male;
         fonts.generation += 1;
@@ -1072,7 +1068,7 @@ fn rebuild(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
@@ -1111,7 +1107,6 @@ fn rebuild(
                 Visibility::Hidden,
                 ZIndex(z),
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()

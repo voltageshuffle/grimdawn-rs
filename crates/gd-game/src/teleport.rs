@@ -18,7 +18,6 @@ pub struct PendingTravel(pub Option<Vec3>);
 ///
 /// `Render`: alpha = clock / fade in FadeOut, 1 while loading, 1 − clock / fade in FadeIn.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct TeleportActivity {
     pub phase: TeleportPhase,
     /// `Activity.elapsedMs`.

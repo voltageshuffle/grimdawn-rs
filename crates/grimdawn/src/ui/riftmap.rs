@@ -328,7 +328,7 @@ fn build(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let shown = mapwin.world_shown(&map);
     if !shown {
         view.centred = false;
@@ -344,7 +344,7 @@ fn build(
     let sig = (
         map.clone(),
         known,
-        index.is_some() && players.single().is_ok(),
+        index.is_some() && players.single().is_some(),
         size,
         assets.scale(size).to_bits(),
         portal_sig,
@@ -431,7 +431,7 @@ fn build(
     );
     if !view.centred {
         // Centre on the zone of the discovered gate nearest to the player, else the last used one.
-        let player = players.single().ok().map(|t| t.translation);
+        let player = players.single().map(|t| t.translation);
         let gate_pos = |u: &Uid| index.as_ref().and_then(|i| i.0.get(u)).map(|p| p.pos);
         let nearest = icons
             .iter()
@@ -462,7 +462,7 @@ fn build(
         .commands
         .spawn((
             Node {
-                overflow: Overflow::clip(),
+                overflow: Overflow::Clip,
                 ..ui.node(m)
             },
             UiSeq(ui.seq.tick()),
@@ -660,7 +660,7 @@ fn live(
     for e in &titles {
         commands.entity(e).try_despawn();
     }
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if let Some((_, icon)) = hover.and_then(|i| view.layout.icons.get(i))
         && let Some(t) = data
             .db
@@ -868,7 +868,7 @@ fn teleport_button(
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }

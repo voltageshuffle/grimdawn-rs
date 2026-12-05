@@ -16,7 +16,6 @@ pub fn attach_point_bind(
 /// `CombatManager::ApplyDamage` runs each in turn on each damage application. Each skill is its own filter, so a
 /// recast keeps its place.
 #[derive(Component, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Shields(pub Vec<Shield>);
 
 /// One filter of [`Shields`]: its skill (or buff) record, absorb and seconds left.
@@ -109,7 +108,6 @@ pub fn energy_potion() -> Sym {
 
 /// The player's main hand holds a ranged weapon: weapon attacks fire its `basicProjectileName`.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct RangedWeapon {
     pub projectile: String,
     /// The Long range profile (`GetWeaponRangeProfile`): `longRange` + the 0.5 tolerance; the game adds both
@@ -410,7 +408,6 @@ pub fn replace_cooldown(list: &mut Vec<(Sym, f32)>, skill: Sym, secs: f32) {
 }
 
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Caster {
     pub slots: [Option<Sym>; SLOTS],
     pub energy: f32,
@@ -484,7 +481,6 @@ pub struct ProcCast {
 }
 
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Casting {
     pub skill: Sym,
     pub level_index: usize,
@@ -505,7 +501,6 @@ pub struct WarmPaid(pub Sym);
 /// The cast whose animation may still be playing after its hit fired it: a later swipe callback of that
 /// animation still belongs to the skill.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct LastCast {
     pub skill: Sym,
     pub weapon: bool,
@@ -600,7 +595,6 @@ pub struct CastOnAlly {
 /// The wrapper skill a hot slot cast ran as its `buffSkillName` record (`Casting::skill` is `buff`): what the
 /// `CastBuff` / `CastDebuf` triggers classify. The last use's, instant ones included.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct CastWrapper {
     pub buff: Sym,
     pub wrapper: Sym,
@@ -609,7 +603,6 @@ pub struct CastWrapper {
 /// The wrapper a pending animated hot slot cast runs under: its cooldown's key and its item-skill check at the
 /// fire. Set with the [`Casting`] only, so an instant cast during the animation does not change it.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct CastCooldownKey(pub CastWrapper);
 
 #[derive(Message, Clone, Copy, Debug)]
@@ -763,7 +756,6 @@ pub fn fan(data: &GameData, rec: &Record, li: usize, mods: &[(Sym, usize)]) -> (
 }
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct ChaosBeam {
     pub caster: Entity,
     pub target: Entity,

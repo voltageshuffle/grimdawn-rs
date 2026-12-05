@@ -49,7 +49,6 @@ impl Plugin for HotbarPickPlugin {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PickView {
     pub slot: Option<usize>,
     pub options: Vec<Option<Sym>>,
@@ -58,11 +57,9 @@ pub struct PickView {
 
 /// The cursor is over a hot slot button this frame (the HUD takes the mouse events there).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct OverHotSlot(pub bool);
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PickLayout {
     pub list: Option<URect>,
     pub picks: Vec<URect>,
@@ -172,7 +169,7 @@ fn clicks(
     {
         *view = PickView::default();
     }
-    let Ok((loadout, effective, caster)) = players.single() else {
+    let Some((loadout, effective, caster)) = players.single() else {
         return;
     };
     let open = |view: &mut PickView, slot: usize| {
@@ -426,7 +423,7 @@ fn draw(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let same = built.as_ref().is_some_and(|(s, slot, options, first)| {
         *s == size && *slot == view.slot && *options == view.options && *first == view.first
     });

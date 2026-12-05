@@ -118,7 +118,7 @@ fn area_names(
     if fresh.begun() {
         *seen = Default::default();
     }
-    let (Some(world), Ok(tf)) = (world, player.single()) else {
+    let (Some(world), Some(tf)) = (world, player.single()) else {
         return;
     };
     let region = rt.as_ref().and_then(|rt| rt.story.borrow().player.region);
@@ -264,7 +264,7 @@ fn show(
         state.queue.push_back(e);
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let clear = |commands: &mut Commands| roots.despawn(commands, CINEMATIC_ROOT);
     state.age += clock.delta_secs() * 1000.0;
     while let Some(head) = state.queue.front() {

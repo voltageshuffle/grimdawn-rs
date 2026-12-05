@@ -17,7 +17,6 @@ pub struct SheetList {
 }
 
 #[derive(Resource, Default, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct InvLayout {
     pub window: Option<URect>,
     pub grids: Vec<(usize, URect, f32)>,

@@ -20,6 +20,7 @@
 //! `SkillBook::stat_sources` / `Loadout::buffs`, and [`Activated`] gives it the bonus alone.
 use crate::casting::Bonus;
 use crate::combat::Side;
+use crate::combat::{hiding, side_of, side_ref_of};
 use crate::monster_skills::MonsterSkills;
 use crate::pets::Pet;
 use crate::prelude::*;
@@ -317,7 +318,7 @@ pub fn pulse_auras(
         );
         for em in &sc.now {
             sc.passes
-                .push((e, tf.translation, sd.side(), em.clone(), true));
+                .push((e, tf.translation, side_of(&sd), em.clone(), true));
         }
         let Some(mut pulse) = pulse else {
             if !on.is_empty() || !sc.now.is_empty() {
@@ -356,7 +357,7 @@ pub fn pulse_auras(
                     .is_some_and(|r| r.class == "Skill_BuffRadiusToggled");
             *t += PULSE_SECS;
             sc.passes
-                .push((e, tf.translation, sd.side(), em.clone(), first));
+                .push((e, tf.translation, side_of(&sd), em.clone(), first));
         }
     }
     // Characters' first buffs, inserted after the passes.
@@ -405,7 +406,7 @@ pub fn pulse_auras(
                 }
             } else {
                 // `IsFoe` for a debuff aura, else `IsFriend`; no hiding character (`FilterInvalidTargets`).
-                if tv.hiding() || side.foe(tv.side.side_ref()) != em.debuf {
+                if hiding(&tv) || side.foe(side_ref_of(&tv.0)) != em.debuf {
                     continue;
                 }
             }

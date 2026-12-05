@@ -13,8 +13,8 @@ impl Plugin for RulesPlugin {
             Update,
             load_rules
                 .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                .run_if(not(resource_exists::<CombatRules>))
-                .run_if(not(resource_exists::<RulesFailed>)),
+                .run_if(resource_missing::<CombatRules>)
+                .run_if(resource_missing::<RulesFailed>),
         );
     }
 }

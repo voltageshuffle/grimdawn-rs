@@ -41,7 +41,6 @@ use gd_game_core::player::{Loadout, Player};
 use gd_sim::items::loot_filter::{COUNT, ItemFacts, Masteries, Mode, defaults, passes};
 
 #[derive(Resource, Clone, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct LootFilter {
     pub options: [bool; COUNT],
 }
@@ -196,7 +195,7 @@ pub fn pick_up_nearest(
     let Some(&PickUpNearest(mode)) = requests.read().last() else {
         return;
     };
-    let Ok((tf, mut cb, loadout, mut target, mut path)) = players.single_mut() else {
+    let Some((tf, mut cb, loadout, mut target, mut path)) = players.single_mut() else {
         return;
     };
     let mut best: Option<(Entity, Vec3, f32)> = None;

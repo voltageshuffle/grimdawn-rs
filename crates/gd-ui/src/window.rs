@@ -10,7 +10,7 @@
 use super::{UiInputSet, UiPlaySet};
 use crate::prelude::*;
 use anvil_ecs::schedule::IntoScheduleConfigs;
-use anvil_ecs::system::ScheduleSystem;
+use anvil_ecs::system::BoxedSystem;
 
 /// The "built signature" of a window builder (a `Local<Rebuild<Sig>>`); `NewSession` calls [`Rebuild::reset`].
 pub struct Rebuild<S>(Option<S>);
@@ -59,8 +59,8 @@ pub struct WindowClicks;
 
 pub fn add_window<B, C, L>(
     app: &mut App,
-    build: impl IntoScheduleConfigs<ScheduleSystem, B>,
-    clicks: impl IntoScheduleConfigs<ScheduleSystem, C>,
+    build: impl IntoScheduleConfigs<BoxedSystem, B>,
+    clicks: impl IntoScheduleConfigs<BoxedSystem, C>,
     live: impl SystemCondition<L>,
 ) {
     app.add_systems(
@@ -101,7 +101,7 @@ pub fn pane(ui: &mut super::Ui, r: gd_formats::ui::Rect, scroll: f32) -> Entity 
         .commands
         .spawn((
             Node {
-                overflow: Overflow::clip(),
+                overflow: Overflow::Clip,
                 ..ui.node(r)
             },
             UiSeq(ui.seq.tick()),

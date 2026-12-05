@@ -53,7 +53,6 @@ impl KillCredit<'_, '_> {
 }
 
 #[derive(Component, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct KilledBy(pub Entity);
 
 /// The killing blow overkilled the creature (`Character::SubtractLife`, [`gd_sim::actor::Hit::overkills`]): its

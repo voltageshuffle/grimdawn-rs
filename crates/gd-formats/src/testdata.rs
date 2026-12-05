@@ -6,7 +6,7 @@
 //! is missing; with `GD_SKIP_DATA_TESTS=1` it returns None and the test skips. Files a test writes
 //! go in a [`TempDir`].
 use alloc::{format, string::String};
-use anvil_platform::{env, fs, path, process};
+use anvil_platform::{env, fs, path, time};
 
 pub fn game_dir() -> Option<String> {
     env::var(c"GD_ROOT")
@@ -49,18 +49,20 @@ pub fn game() -> Option<String> {
 pub struct TempDir(String);
 
 impl TempDir {
-    /// Creates `<tmp>/<prefix>-<pid>-<n>` (a new, empty folder).
+    /// Creates `<tmp>/<prefix>-<run>-<n>` (a new, empty folder); `<run>` is the start time of this test binary,
+    /// which tells concurrent runs apart (a taken name is skipped anyway).
     pub fn new(prefix: &str) -> Self {
         use core::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
+        static RUN: spin::LazyLock<u128> = spin::LazyLock::new(|| time::unix_now().as_nanos());
+        // `TEMP` on Windows, `TMPDIR` or `/tmp` elsewhere.
+        let tmp = env::var(c"TEMP")
+            .or_else(|| env::var(c"TMPDIR"))
+            .unwrap_or_else(|| String::from("/tmp"));
         loop {
             let path = path::join(
-                &env::temp_dir(),
-                &format!(
-                    "{prefix}-{}-{}",
-                    process::id(),
-                    N.fetch_add(1, Ordering::Relaxed)
-                ),
+                &tmp,
+                &format!("{prefix}-{:x}-{}", *RUN, N.fetch_add(1, Ordering::Relaxed)),
             );
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),

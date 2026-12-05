@@ -134,7 +134,7 @@ fn build(
         *slots_at = Default::default();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let shrine = open.shrine.and_then(|e| shrines.get(e).ok());
     let key = (open.version, inv.version);
     if slots_at.0 != Some(key) || stash.as_ref().is_some_and(|s| s.is_changed()) {

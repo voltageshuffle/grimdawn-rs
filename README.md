@@ -4,7 +4,7 @@ A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Ru
 Vulkan 1.3 renderer, window, audio and Lua host, with its own forked ECS only. It runs on the data from your own copy of
 the game; the repo holds no assets.
 
-**1.1.0** — the engine is split out as the Anvil project and its Vulkan bindings are updated; no gameplay changes.
+**1.2.0** — built on Anvil 0.2.0: faster maths and SIMD paths, leaner ECS, no game-visible rules changes.
 Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and rules, and may not work.
 
 ## Goals

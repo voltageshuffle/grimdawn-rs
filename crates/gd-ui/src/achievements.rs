@@ -75,7 +75,6 @@ impl Plugin for AchievementsUiPlugin {
 /// UI-only state: open, the selected group (`UIAchievementWindow.selectedGroup`), the groups' (0) and the list's (1)
 /// scroll, and the list scroll each group was left at (`group_scroll`, restored on select).
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct AchievementsView {
     pub open: bool,
     pub group: usize,
@@ -245,7 +244,7 @@ fn build(
         built_bars.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 {
         return;
     }
@@ -688,7 +687,7 @@ fn clicks(
         return;
     }
     capture.0 = true;
-    let s = scale.factor(win.physical_width(), win.physical_height());
+    let s = scale.factor(win.physical_size().x, win.physical_size().y);
     for w in wheel.read() {
         let Some(i) = (0..2).find(|&i| layout.panes[i].is_some_and(|pn| contains(&pn.clip, p)))
         else {

@@ -43,7 +43,6 @@ pub struct Player;
 /// `InGameUI::Update`, and Keyboard Only's aim direction (`InGameUI.aimDirection`: the last direction a key gave,
 /// kept when the keys are let go; zero before the first). Written by the game's input only.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct ControllerDirection {
     pub dir: Vec3,
     pub length: f32,
@@ -358,7 +357,6 @@ pub fn skill_book_from_save(db: &Database, gdc: Option<&Gdc>) -> SkillBook {
 
 /// What the player's combat profile is built from: worn gear and the bio base values (save).
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Loadout {
     pub female: bool,
     pub items: Vec<Item>,
@@ -817,7 +815,6 @@ pub struct SpawnData {
 /// The player's skill book with equipment bonuses applied ([`Loadout::effective_skills`]): what every reader uses
 /// as the player's skill levels.
 #[derive(Component, Clone, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct EffectiveSkills(pub SkillBook);
 
 impl core::ops::Deref for EffectiveSkills {
@@ -831,5 +828,4 @@ impl core::ops::Deref for EffectiveSkills {
 /// The worn items' toggles of the player (record, level), the worn sets' piece counts and every item / set skill
 /// that is not also learned, kept to see one leave with its item or a set's count change.
 #[derive(Component, Clone, Default, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct ItemToggles(pub Vec<(Sym, u32)>, pub Vec<(String, u32)>, pub Vec<Sym>);

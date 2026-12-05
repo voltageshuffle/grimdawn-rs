@@ -8,8 +8,24 @@ use gd_game_core::hooks::Hooks;
 use gd_ui::state::exit::ExitToMenu;
 use gd_ui::state::session::AppState;
 
+/// Set by `exit_cycles`: the session after the menu starts from the hooks.
+#[derive(Resource)]
+struct Restart;
+
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, exit_cycles);
+    app.add_systems(
+        Update,
+        (
+            exit_cycles,
+            // Starts the next session once `exit_cycles` flagged it.
+            (gd_game::session::load_save, |mut commands: Commands| {
+                commands.remove_resource::<Restart>()
+            })
+                .chain()
+                .run_if(|restart: Option<Res<Restart>>| restart.is_some()),
+        )
+            .chain(),
+    );
 }
 
 /// What the entities are, by archetype (the biggest groups, with their components).
@@ -90,10 +106,10 @@ fn exit_cycles(
                 local.since = None;
                 stop("menu", local.done);
                 #[cfg(feature = "audit")]
-                commands.run_system_cached(dump_archetypes);
+                commands.queue(dump_archetypes);
                 // Leave the menu as `menu::start` does: without it `menu_scene::close_scene` never runs.
                 commands.remove_resource::<crate::menu::MainMenu>();
-                commands.run_system_cached(gd_game::session::load_save);
+                commands.insert_resource(Restart);
             }
         }
         _ => {}

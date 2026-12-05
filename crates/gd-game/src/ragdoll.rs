@@ -144,7 +144,6 @@ impl RagdollEffect {
 
 /// The motion of the last hit on a character or prop (`Character.ragdollMotion`).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct RagdollMotion {
     pub effect: RagdollEffect,
     /// The unit direction (zero: none).
@@ -186,7 +185,6 @@ impl RagdollMotion {
 
 /// A running ragdoll (physics simulation 3), moved by [`fly`] until it ends.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Ragdoll {
     pub vel: Vec3,
     /// Yaw rate (rad/s).
@@ -208,7 +206,6 @@ pub struct Ragdoll {
 /// Knocked down (`Character::ExecuteKnockdown`): on while the knockdown control runs; `up` once the control
 /// ended: it gets up when its throw is over.
 #[derive(Component, Clone, Copy, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct KnockedDown {
     pub up: bool,
 }
@@ -216,7 +213,6 @@ pub struct KnockedDown {
 /// The camera's frustum planes (`normal · p + d > 0` inside) as the preload frustum, written each frame by
 /// the presentation. `None` without a camera: no death is thrown, none is hidden.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct RagdollView(pub Option<[Vec4; 6]>);
 
 impl RagdollView {

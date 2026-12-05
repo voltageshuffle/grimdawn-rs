@@ -120,7 +120,6 @@ pub enum Hit {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct AltarLayout {
     pub window: Option<URect>,
     pub buttons: Vec<(URect, Part)>,
@@ -371,7 +370,7 @@ fn build(
         *counts = Default::default();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let db = &data.db;
     if counts.0 != Some(inv.version) {
         let all = gd_game_core::ascendant::formula_reagents(db);
@@ -612,7 +611,7 @@ fn build(
             ui.sc(fr.y),
         );
         let mut node = ui.node(clip);
-        node.overflow = Overflow::clip();
+        node.overflow = Overflow::Clip;
         let holder = ui.commands.spawn((node, UiSeq(ui.seq.tick()))).id();
         ui.commands.entity(ui.root).add_child(holder);
         let inv_px = ui.inv;
@@ -620,7 +619,6 @@ fn build(
             .commands
             .spawn((
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Px(ui.sc(sz.x as f32) * inv_px),
                     height: Val::Px(ui.sc(sz.y as f32) * inv_px),
                     ..default()

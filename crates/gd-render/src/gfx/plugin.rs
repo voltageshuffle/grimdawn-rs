@@ -62,13 +62,7 @@ pub struct GfxPlugin {
 impl Plugin for GfxPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(GfxAdapterName(self.adapter_name.clone()))
-            .add_systems(
-                Update,
-                setup_main_window.run_if(
-                    not(resource_exists::<GfxRenderer>)
-                        .and_then(not(resource_exists::<GfxSetupFailed>)),
-                ),
-            )
+            .add_systems(Update, setup_main_window.run_if(setup_pending))
             .add_systems(
                 Last,
                 drive_main_window.run_if(resource_exists::<GfxRenderer>),
@@ -103,11 +97,16 @@ pub struct TakenShot {
     pub rgba: Vec<u8>,
 }
 
+/// Neither the renderer nor a failed attempt exists yet.
+fn setup_pending(renderer: Option<Res<GfxRenderer>>, failed: Option<Res<GfxSetupFailed>>) -> bool {
+    renderer.is_none() && failed.is_none()
+}
+
 /// Create the device + surface once the primary window's raw handle exists.
 fn setup_main_window(world: &mut World) {
     let Some((width, height, present_mode)) = world
         .get_resource::<Window>()
-        .map(|w| (w.physical_width(), w.physical_height(), w.present_mode))
+        .map(|w| (w.physical_size().x, w.physical_size().y, w.present_mode))
     else {
         return;
     };
@@ -176,6 +175,7 @@ struct FrameDraws {
     composite: Vec<CompositeDraw>,
     distort: super::distort::DistortFrame,
     collect: WorldCollect,
+    ui: anvil_gfx::ui::pass::ExtractedUi,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -457,7 +457,7 @@ fn drive_main_window(
     pending_image_events.extend_from_slice(image_assets.events());
     pending_mesh_events.extend_from_slice(mesh_assets.events());
     let win = &*window;
-    renderer.resize(win.physical_width(), win.physical_height());
+    renderer.resize(win.physical_size().x, win.physical_size().y);
     renderer.set_present_mode(present_mode_of(win.present_mode));
     let (w, h) = (renderer.width, renderer.height);
     let FrameDraws {
@@ -473,6 +473,7 @@ fn drive_main_window(
         composite: composite_draws,
         distort: distort_draws,
         collect,
+        ui: ui_quads,
     } = &mut *lists;
     collect_terrain_draws(&terrain_meshes, terrain_draws);
     collect_decal_draws(&decal_meshes, &decal_material_assets, decal_draws);
@@ -549,7 +550,7 @@ fn drive_main_window(
         .map_or(0, super::reflection::option_quality);
     let reflection = (quality != 0)
         .then(|| {
-            let (camera, frustum) = reflection_cameras.single().ok()?;
+            let (camera, frustum) = reflection_cameras.single()?;
             reflection_water
                 .iter()
                 .filter(|(water, _, _, vis, inherited, layers)| {
@@ -580,7 +581,7 @@ fn drive_main_window(
                 .map(|(_, height)| (height, quality))
         })
         .flatten();
-    let Ok((camera_transform, projection)) = cams.single() else {
+    let Some((camera_transform, projection)) = cams.single() else {
         return;
     };
     let mut projection = *projection;
@@ -656,7 +657,7 @@ fn drive_main_window(
         distort_draws,
     );
     let size = Vec2::new(w as f32, h as f32);
-    let ui_quads = anvil_gfx::ui::pass::collect_ui(&ui_nodes, size, size);
+    anvil_gfx::ui::pass::collect_ui(&ui_nodes, size, size, ui_quads);
     let default_env = [[0.0; 4]; 5];
     let env: &[[f32; 4]] = buffers
         .get(&defaults.env)
@@ -705,7 +706,7 @@ fn drive_main_window(
         weather_ribbon_draws,
         ripple_draws,
         reflection,
-        &ui_quads,
+        ui_quads,
         &view,
         env,
         time.elapsed_secs(),

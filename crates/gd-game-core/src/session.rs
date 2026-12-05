@@ -71,12 +71,22 @@ pub fn in_game(
     ready.is_some() && progress.is_some() && inventory.is_some() && !players.is_empty()
 }
 
+/// Run condition of the loading screen's background work: a session has begun ([`SessionReady`]) but is not
+/// [`in_game`] yet.
+pub fn session_loading(
+    ready: Option<Res<SessionReady>>,
+    progress: Option<Res<crate::progress::PlayerProgress>>,
+    inventory: Option<Res<crate::inventory::Inventory>>,
+    players: Query<(), With<crate::player::Player>>,
+) -> bool {
+    let began = ready.is_some();
+    began && !in_game(ready, progress, inventory, players)
+}
+
 #[derive(Resource, Clone, Copy, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct GameMode(pub gd_rules::mode::Mode);
 
 #[derive(Resource, Debug, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct Choice {
     pub save: Option<String>,
     pub name: String,
@@ -197,12 +207,10 @@ pub fn is_ultimate_veteran(g: &Gdc) -> bool {
 }
 
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct LoadedCharacter(pub Arc<Gdc>);
 
 /// Where the player should appear; absent until known.
 #[derive(Resource, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct PlayerStart(pub Vec3);
 
 pub fn mode_for(gdc: &Gdc) -> (usize, bool) {
@@ -264,7 +272,6 @@ pub fn data_dir() -> String {
 
 /// The port's save folder; default `<`[`data_dir`]`>/save`, a test gives each game its own.
 #[derive(Resource, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct SaveDir(pub String);
 
 impl Default for SaveDir {

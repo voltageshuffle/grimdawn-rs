@@ -60,7 +60,6 @@ pub struct DropKey;
 pub struct DestroyAnswer(pub bool);
 
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct DroppedByPlayer;
 
 /// `SendDropItemRandom`'s horizontal speed (m/s).
@@ -113,7 +112,7 @@ pub fn apply_drops(
             }
         } else if let Err(h) = inv.cancel_held(stash.as_deref_mut(), None) {
             // No caravan page comes with the destroy answer: the origin cell takes it back.
-            let Ok((t, ch, req)) = players.single() else {
+            let Some((t, ch, req)) = players.single() else {
                 inv.held = Some(h);
                 continue;
             };
@@ -145,7 +144,7 @@ pub fn apply_drops(
         let Some(item) = inv.held.as_ref() else {
             continue;
         };
-        let Ok((tf, ch, _)) = players.single() else {
+        let Some((tf, ch, _)) = players.single() else {
             continue;
         };
         if let Some(tag) = data.db.get(&item.base_name).and_then(destroy_tag) {

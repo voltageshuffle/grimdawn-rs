@@ -11,12 +11,12 @@ use gd_game_core::data::GameData;
 
 const PRUNE_MIN: usize = 64;
 
-/// Asset handles by normalized path, held weakly (as `AssetId`s): a hit recovers a strong handle while the asset
-/// lives, so an asset goes when its last user drops it (PORT: no timed unload) — unless it is one of the last
+/// Asset handles by normalized path, held weakly: a hit recovers a strong handle while the asset lives, so an asset
+/// goes when its last user drops it (PORT: no timed unload) — unless it is one of the last
 /// [`gd_game_core::weak_cache::RECENT`] handed out. `X`: facts kept with the asset (a flipbook's frame count). A file
 /// that failed to load stays failed until [`WeakHandles::clear`].
 pub struct WeakHandles<A: Asset, X: Copy = ()> {
-    map: HashMap<String, Option<(AssetId<A>, X)>>,
+    map: HashMap<String, Option<(WeakHandle<A>, X)>>,
     prune_at: usize,
     recent: gd_game_core::weak_cache::Recent<Held<A>>,
 }
@@ -46,10 +46,10 @@ impl<A: Asset, X: Copy> Default for WeakHandles<A, X> {
 }
 
 impl<A: Asset, X: Copy> WeakHandles<A, X> {
-    pub fn live(&self, assets: &Assets<A>) -> usize {
+    pub fn live(&self) -> usize {
         self.map
             .values()
-            .filter(|v| v.is_some_and(|(id, _)| assets.contains(id)))
+            .filter(|v| v.as_ref().is_some_and(|(w, _)| w.is_alive()))
             .count()
     }
 
@@ -60,31 +60,31 @@ impl<A: Asset, X: Copy> WeakHandles<A, X> {
     }
 
     /// `Some(handle)` for a live entry (kept warm), `Some(None)` for a failed load, `None` when never loaded or gone.
-    pub fn get(&mut self, key: &str, assets: &mut Assets<A>) -> Option<Option<(Handle<A>, X)>> {
-        match *self.map.get(key)? {
+    pub fn get(&mut self, key: &str) -> Option<Option<(Handle<A>, X)>> {
+        match self.map.get(key)? {
             None => Some(None),
-            Some((id, x)) => {
-                let h = assets.get_strong_handle(id)?;
+            Some((w, x)) => {
+                let h = w.upgrade()?;
                 self.recent.keep(&Held(h.clone()));
-                Some(Some((h, x)))
+                Some(Some((h, *x)))
             }
         }
     }
 
     /// Records the asset loaded for `key` (`None`: the load failed), reusing a dead entry's key; a loaded one is kept
     /// warm.
-    pub fn insert(&mut self, key: &str, value: Option<(&Handle<A>, X)>, assets: &Assets<A>) {
+    pub fn insert(&mut self, key: &str, value: Option<(&Handle<A>, X)>) {
         if let Some((h, _)) = value {
             self.recent.keep(&Held(h.clone()));
         }
-        let weak = value.map(|(h, x)| (h.id(), x));
+        let weak = value.map(|(h, x)| (h.downgrade(), x));
         if let Some(slot) = self.map.get_mut(key) {
             *slot = weak;
             return;
         }
         if self.map.len() >= self.prune_at {
             self.map
-                .retain(|_, v| v.is_none_or(|(id, _)| assets.contains(id)));
+                .retain(|_, v| v.as_ref().is_none_or(|(w, _)| w.is_alive()));
             self.prune_at = (self.map.len() * 2).max(PRUNE_MIN);
         }
         self.map.insert(key.to_owned(), weak);
@@ -101,7 +101,7 @@ enum Kind {
 #[derive(Resource, Default)]
 pub struct Textures {
     cache: [WeakHandles<Image>; 3],
-    loading: Vec<anvil_tasks::Task<(String, Option<Image>)>>,
+    loading: Vec<anvil_tasks::Job<(String, Option<Image>)>>,
     in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
 }
@@ -109,8 +109,8 @@ pub struct Textures {
 pub struct TexturePlugin;
 
 impl Textures {
-    pub fn count(&self, images: &Assets<Image>) -> usize {
-        self.cache.iter().map(|c| c.live(images)).sum()
+    pub fn count(&self) -> usize {
+        self.cache.iter().map(WeakHandles::live).sum()
     }
 
     pub fn clear(&mut self) {
@@ -122,8 +122,8 @@ impl Textures {
 
     /// Whether [`Textures::get`] of `path` costs nothing (loaded, or failed before). Otherwise its decode starts in
     /// the background and this is false.
-    pub fn ready(&mut self, data: &GameData, path: &str, images: &mut Assets<Image>) -> bool {
-        self.load(data, path, images).is_some()
+    pub fn ready(&mut self, data: &GameData, path: &str) -> bool {
+        self.load(data, path).is_some()
     }
 
     /// [`Self::ready`] that also hands out a decoded texture's strong handle into `held`, so a caller waiting on
@@ -132,10 +132,9 @@ impl Textures {
         &mut self,
         data: &GameData,
         path: &str,
-        images: &mut Assets<Image>,
         held: &mut Vec<Handle<Image>>,
     ) -> bool {
-        match self.load(data, path, images) {
+        match self.load(data, path) {
             Some(h) => {
                 held.extend(h);
                 true
@@ -145,44 +144,33 @@ impl Textures {
     }
 
     /// The texture once decoded (`Some(None)`: it failed), else `None` with its background decode started.
-    fn load(
-        &mut self,
-        data: &GameData,
-        path: &str,
-        images: &mut Assets<Image>,
-    ) -> Option<Option<Handle<Image>>> {
+    fn load(&mut self, data: &GameData, path: &str) -> Option<Option<Handle<Image>>> {
         let kind = Kind::Data;
         let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(kind, &key, images) {
+        if let Some(h) = self.hit(kind, &key) {
             return Some(h);
         }
         if !self.in_flight.contains(&*key) {
             let (key, data) = (key.into_owned(), data.clone());
             self.in_flight.insert(key.clone());
-            self.loading
-                .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let img = decode(&data, &key)
-                        .inspect_err(|e| warn!("texture {key}: {e:#}"))
-                        .ok();
-                    (key, img)
-                }));
+            self.loading.push(anvil_tasks::Job::spawn(move || {
+                let img = decode(&data, &key)
+                    .inspect_err(|e| warn!("texture {key}: {e:#}"))
+                    .ok();
+                (key, img)
+            }));
         }
         None
     }
 
-    fn hit(
-        &mut self,
-        kind: Kind,
-        key: &str,
-        images: &mut Assets<Image>,
-    ) -> Option<Option<Handle<Image>>> {
+    fn hit(&mut self, kind: Kind, key: &str) -> Option<Option<Handle<Image>>> {
         self.cache[kind as usize]
-            .get(key, images)
+            .get(key)
             .map(|h| h.map(|(h, ())| h))
     }
 
-    fn insert(&mut self, kind: Kind, key: &str, h: Option<&Handle<Image>>, images: &Assets<Image>) {
-        self.cache[kind as usize].insert(key, h.map(|h| (h, ())), images);
+    fn insert(&mut self, kind: Kind, key: &str, h: Option<&Handle<Image>>) {
+        self.cache[kind as usize].insert(key, h.map(|h| (h, ())));
     }
 
     /// The first frame desaturated to its luma (alpha kept): the UI's
@@ -194,7 +182,7 @@ impl Textures {
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(Kind::Gray, &key, images) {
+        if let Some(h) = self.hit(Kind::Gray, &key) {
             return h;
         }
         let h = data
@@ -213,7 +201,7 @@ impl Textures {
                 }
                 Some(images.add(Image::new(f.width, f.height, TextureFormat::Rgba8Unorm, px)))
             });
-        self.insert(Kind::Gray, &key, h.as_ref(), images);
+        self.insert(Kind::Gray, &key, h.as_ref());
         h
     }
 }
@@ -230,7 +218,6 @@ fn collect_texture_loads(
     mut images: ResMut<Assets<Image>>,
     fast: Option<Res<crate::model::LoadFast>>,
 ) {
-    use anvil_tasks::{block_on, futures_lite::future};
     textures.fresh.tick();
     if textures.loading.is_empty() {
         return;
@@ -244,7 +231,7 @@ fn collect_texture_loads(
         if done > 0 && anvil_platform::time::Instant::now() >= deadline {
             break;
         }
-        let Some((key, img)) = block_on(future::poll_once(&mut textures.loading[i])) else {
+        let Some((key, img)) = textures.loading[i].poll() else {
             i += 1;
             continue;
         };
@@ -252,7 +239,7 @@ fn collect_texture_loads(
         textures.in_flight.remove(&key);
         done += 1;
         textures.put(&key, img, &mut images);
-        if let Some(Some(h)) = textures.hit(Kind::Data, &key, &mut images) {
+        if let Some(Some(h)) = textures.hit(Kind::Data, &key) {
             textures.fresh.hold(h);
         }
     }
@@ -298,7 +285,7 @@ impl Textures {
     ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
         let kind = Kind::Data;
-        if let Some(h) = self.hit(kind, &key, images) {
+        if let Some(h) = self.hit(kind, &key) {
             return h;
         }
         let img = decode(data, &key).inspect_err(|e| {
@@ -309,12 +296,12 @@ impl Textures {
             }
         });
         let h = img.ok().map(|img| images.add(img));
-        self.insert(kind, &key, h.as_ref(), images);
+        self.insert(kind, &key, h.as_ref());
         h
     }
 
-    pub fn cached(&mut self, path: &str, images: &mut Assets<Image>) -> bool {
-        self.hit(Kind::Data, &gd_formats::vfs::normalized(path), images)
+    pub fn cached(&mut self, path: &str) -> bool {
+        self.hit(Kind::Data, &gd_formats::vfs::normalized(path))
             .is_some()
     }
 
@@ -322,11 +309,11 @@ impl Textures {
     /// already.
     pub fn put(&mut self, key: &str, img: Option<Image>, images: &mut Assets<Image>) {
         let kind = Kind::Data;
-        if self.hit(kind, key, images).is_some() {
+        if self.hit(kind, key).is_some() {
             return;
         }
         let h = img.map(|img| images.add(img));
-        self.insert(kind, key, h.as_ref(), images);
+        self.insert(kind, key, h.as_ref());
     }
 }
 
@@ -340,7 +327,7 @@ impl Textures {
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(Kind::Cube, &key, images) {
+        if let Some(h) = self.hit(Kind::Cube, &key) {
             return h;
         }
         let h = data
@@ -360,15 +347,15 @@ impl Textures {
                 if dds.faces != 6 || dds.width % 4 != 0 {
                     return None;
                 }
-                let img =
-                    Image::layered(dds.width, dds.height, 6, dds.mip_levels, format, dds.data)
-                        .with_view(TextureViewDimension::Cube);
+                let mut img =
+                    Image::layered(dds.width, dds.height, 6, dds.mip_levels, format, dds.data);
+                img.view = TextureViewDimension::Cube;
                 Some(images.add(img))
             });
         if h.is_none() {
             warn!("cube texture {path}: not a usable cube map");
         }
-        self.insert(Kind::Cube, &key, h.as_ref(), images);
+        self.insert(Kind::Cube, &key, h.as_ref());
         h
     }
 }
@@ -467,15 +454,16 @@ pub fn dds_to_image(dds: &Dds) -> anyhow::Result<Image> {
             (TextureFormat::Rgba8Unorm, rgba, 1)
         }
     };
-    Ok(
-        Image::layered(width, height, 1, mips, format, bytes).with_sampler(
-            ImageSampler::REPEAT.with_anisotropy(if mips > 1 {
-                ANISOTROPY.load(core::sync::atomic::Ordering::Relaxed) as u16
-            } else {
-                1
-            }),
-        ),
-    )
+    let mut img = Image::layered(width, height, 1, mips, format, bytes);
+    img.sampler = ImageSampler {
+        anisotropy: if mips > 1 {
+            ANISOTROPY.load(core::sync::atomic::Ordering::Relaxed) as u16
+        } else {
+            1
+        },
+        ..ImageSampler::REPEAT
+    };
+    Ok(img)
 }
 
 fn face0(dds: &Dds, skip: u32) -> Vec<u8> {

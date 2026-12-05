@@ -3,7 +3,6 @@
 use crate::prelude::*;
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PetSelection(pub Vec<Entity>);
 
 #[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]

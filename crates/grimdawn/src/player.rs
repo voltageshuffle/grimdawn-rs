@@ -164,7 +164,7 @@ fn walk_to_nearby(
     if teleport.active() {
         return;
     }
-    let Ok((tf, mut path)) = players.single_mut() else {
+    let Some((tf, mut path)) = players.single_mut() else {
         return;
     };
     let p = tf.translation;
@@ -396,7 +396,7 @@ fn click_to_move(
     // Force Move held: the press skips the pick of whatever is under the cursor and walks to the ground point
     // (`casting::ClickKeys`, `InGameUI::HandleMouseEvent`).
     let force = keys.force_move();
-    let Ok((path, cb, caster)) = players.single() else {
+    let Some((path, cb, caster)) = players.single() else {
         return;
     };
     let move_slot = |slot: usize| caster.is_some_and(|c| c.slots[slot].is_some_and(is_move_to));
@@ -455,7 +455,7 @@ fn click_to_move(
     if move_key && repath > 0.0 {
         return;
     }
-    let (win, Ok((cam, cam_tf))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cam_tf))) = (&*window, cams.single()) else {
         return;
     };
     let Some(cursor) = win.cursor_position() else {
@@ -606,7 +606,7 @@ fn wasd_move(
     >,
     orders: &mut MessageWriter<PlayerOrder>,
 ) {
-    let Ok((tf, ch, controller, channelling)) = players.single() else {
+    let Some((tf, ch, controller, channelling)) = players.single() else {
         return;
     };
     let mode = options.int("movementType");
@@ -617,7 +617,6 @@ fn wasd_move(
     let flat = |v: Vec3| Vec2::new(v.x, v.z).try_normalize().unwrap_or(Vec2::ZERO);
     let dir = cams
         .single()
-        .ok()
         .filter(|_| mode > 0 && (fwd, side) != (0, 0))
         .and_then(|cam| {
             let (f, r) = (flat(*cam.forward()), flat(*cam.right()));

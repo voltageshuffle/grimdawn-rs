@@ -10,7 +10,7 @@
 //! - **Explicit frame graph, one encoder.** An ordered list of passes over the window view plus offscreen views sorted
 //!   by camera `order`, recorded into the frame's single `gpu::CommandEncoder`; `Surface::end_frame` submits and
 //!   presents. Two frame slots give the CPU one frame of lead; no submit thread. Buffer and texture writes are queued
-//!   on the device (`GfxDevice::write_buffer`) and run ahead of the frame's commands.
+//!   on the device (`gpu::Device::write_buffer`) and run ahead of the frame's commands.
 //! - **Bindless, device addresses, push constants** (see [`anvil_gfx::gpu`]). Per-frame data (views, globals, per-draw records,
 //!   bone palettes, particles, UI vertices) goes in the frame's bump arena (`frame.arena`); material records are
 //!   persistent buffers. Each Rust mirror of a shader struct is checked against slangc's reflection at build time.

@@ -3,7 +3,6 @@
 use crate::prelude::*;
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Monster {
     pub record: String,
     pub level: i32,

@@ -318,7 +318,7 @@ fn draw(
     pause: Res<gd_game_core::pause::GamePause>,
 ) {
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let p = &mut popup.0;
     // The game menu / Options holds the cursor: no Accept hover, no rollover under it.
     let cursor = super::cursor_px(win).filter(|_| !pause.menu);

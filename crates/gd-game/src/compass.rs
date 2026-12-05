@@ -7,7 +7,6 @@ use crate::prelude::*;
 use gd_game_core::player::Player;
 
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct CompassMode(pub u8);
 
 pub const NEW_CHARACTER_MODE: u8 = 3;
@@ -49,7 +48,7 @@ impl Plugin for CompassPlugin {
         app.add_msg::<ToggleCompass>().add_systems(
             Update,
             (
-                init_compass.run_if(not(resource_exists::<CompassMode>)),
+                init_compass.run_if(resource_missing::<CompassMode>),
                 apply_toggles.run_if(resource_exists::<CompassMode>),
             )
                 .chain()

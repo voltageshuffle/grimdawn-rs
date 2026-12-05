@@ -24,8 +24,8 @@ pub mod prelude {
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
-        ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSeqCounter, UiSystems,
-        UiTransform, Val, ZIndex,
+        ImageNode, Node, Overflow, UiRect, UiSeq, UiSeqCounter, UiSystems, UiTransform, Val,
+        ZIndex,
     };
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
@@ -184,7 +184,12 @@ impl LiveText {
         }
         self.shown.clear();
         self.shown.push_str(text);
-        commands.entity(me).despawn_related::<Children>();
+        commands.queue(move |world: &mut World| {
+            // Each despawn takes the child out of `Children`.
+            while let Some(&child) = world.get::<Children>(me).and_then(|c| c.last()) {
+                world.despawn(child);
+            }
+        });
         let mut ui = assets.ui(commands, data, me, self.s, self.inv, self.screen);
         ui.draw_text(&self.at, text);
     }
@@ -196,7 +201,6 @@ impl Ui<'_, '_, '_> {
             .commands
             .spawn((
                 Node {
-                    position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
                     top: Val::Px(0.0),
                     ..default()
@@ -339,7 +343,6 @@ impl UiAssets<'_> {
 
 /// Names the window or overlay a root belongs to; unique per window, queried through [`Roots`].
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct RootTag(pub &'static str);
 
 #[derive(anvil_ecs::system::SystemParam)]
@@ -387,7 +390,6 @@ pub fn spawn_root(
         .spawn((
             marker,
             Node {
-                position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 ..default()
@@ -411,7 +413,6 @@ pub fn spawn_hud_overlay(
         .spawn((
             marker,
             Node {
-                position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 ..default()
@@ -481,7 +482,6 @@ impl Ui<'_, '_, '_> {
 
     pub fn node(&self, r: URect) -> Node {
         Node {
-            position_type: PositionType::Absolute,
             left: Val::Px(r.x * self.inv),
             top: Val::Px(r.y * self.inv),
             width: Val::Px(r.w * self.inv),
@@ -497,7 +497,8 @@ impl Ui<'_, '_, '_> {
         src: Option<URect>,
         color: Color,
     ) -> Entity {
-        let mut img = ImageNode::new(image).with_color(color);
+        let mut img = ImageNode::new(image);
+        img.color = color;
         img.rect = src.map(|r| Rect::new(r.x, r.y, r.x + r.w, r.y + r.h));
         let e = self
             .commands

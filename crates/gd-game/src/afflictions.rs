@@ -471,7 +471,7 @@ pub(crate) fn tick(
         Query<(), With<gd_game_core::world::Dummy>>,
     ),
 ) {
-    let player = players.single().ok().map(Entity::to_bits);
+    let player = players.single().map(Entity::to_bits);
     let dt = time.delta_secs();
     let ms = gd_game_core::session::frame_ms(&mut carry, &time);
     let mut engine: Option<alloc::sync::Arc<gd_game_core::rules::GameEngineRules>> = None;

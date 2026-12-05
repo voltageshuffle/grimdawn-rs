@@ -8,7 +8,7 @@ pub(super) fn sync_ranged(
     inv: Res<gd_game_core::inventory::Inventory>,
     players: Query<(Entity, Option<&RangedWeapon>), With<Player>>,
 ) {
-    let Ok((e, cur)) = players.single() else {
+    let Some((e, cur)) = players.single() else {
         return;
     };
     // Only mutations wake this; the projectile comparison below dedups.

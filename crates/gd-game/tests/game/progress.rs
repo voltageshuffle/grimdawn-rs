@@ -22,12 +22,7 @@ fn game() -> Option<(TestGame, Entity)> {
 }
 
 fn kill(g: &mut TestGame, record: &str, level: i32) {
-    let p = g
-        .app
-        .world_mut()
-        .query_filtered::<Entity, With<gd_game_core::player::Player>>()
-        .single(g.app.world())
-        .unwrap();
+    let p = g.player();
     // All the body's damage was the player's.
     let mut by = gd_game_core::combat::Attackers::default();
     by.register(p, p, 1.0, true);

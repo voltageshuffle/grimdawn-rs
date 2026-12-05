@@ -110,9 +110,8 @@ impl Plugin for ModelPlugin {
         app.world_mut().resource_mut::<ModelCache>().anims = shared;
         // `gd_game::session::set_mod_data` runs the same drop synchronously with the mod swap; the `First` run is the
         // backstop for a mount that bypassed it.
-        let drop = app.world_mut().register_system(drop_on_mod_change);
         app.world_mut()
-            .insert_resource(gd_game_core::data::ModCacheDrop(drop));
+            .insert_resource(gd_game_core::data::ModCacheDrop(drop_on_mod_change));
     }
 }
 
@@ -148,7 +147,7 @@ pub struct ModelCache {
     models: gd_game_core::weak_cache::WeakCache<ModelAsset>,
     anims: SharedAnims,
     mounted: Option<String>,
-    loading: Vec<anvil_tasks::Task<(String, Option<ModelCpu>)>>,
+    loading: Vec<anvil_tasks::Job<(String, Option<ModelCpu>)>>,
     in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Arc<ModelAsset>>,
 }
@@ -156,39 +155,40 @@ pub struct ModelCache {
 /// The render caches keyed by asset path (models, animations, textures, effects, terrain layers, shaders and grass
 /// materials) hold files of the mounted data; when `GameData`'s mounted mod changes they are emptied, so a mod's
 /// overrides are loaded and models share the new `BodyCache` meshes.
-#[allow(clippy::too_many_arguments)]
-pub fn drop_on_mod_change(
-    data: Option<Res<GameData>>,
-    mut cache: ResMut<ModelCache>,
-    anims: ResMut<gd_game_core::character::AnimCache>,
-    textures: Option<ResMut<Textures>>,
-    fx: Option<ResMut<crate::fx::FxAssets>>,
-    layers: Res<crate::render::terrain::TerrainLayers>,
-    mut materials: ResMut<crate::render::material::MaterialCache>,
-    mut mod_changed: MessageWriter<ModChanged>,
-) {
-    let Some(data) = data else { return };
+pub fn drop_on_mod_change(world: &mut World) {
+    let Some(data) = world.get_resource::<GameData>() else {
+        return;
+    };
     let active = data.active_mod();
-    if cache.mounted.as_deref() == active {
+    if world.resource::<ModelCache>().mounted.as_deref() == active {
         return;
     }
+    let active = active.map(str::to_owned);
+    let anims = world
+        .resource::<gd_game_core::character::AnimCache>()
+        .shared();
+    let mut cache = world.resource_mut::<ModelCache>();
     cache.models.clear();
     cache.loading.clear();
     cache.in_flight.clear();
     cache.fresh.clear();
     // Re-link the shared anim store (a session's mod mount replaces `AnimCache`) and clear it.
-    cache.anims = anims.shared();
-    cache.anims.lock().clear();
-    cache.mounted = active.map(str::to_owned);
-    if let Some(mut t) = textures {
+    anims.lock().clear();
+    cache.anims = anims;
+    cache.mounted = active;
+    if let Some(mut t) = world.get_resource_mut::<Textures>() {
         t.clear();
     }
-    if let Some(mut fx) = fx {
+    if let Some(mut fx) = world.get_resource_mut::<crate::fx::FxAssets>() {
         fx.clear();
     }
-    layers.clear();
-    materials.clear();
-    mod_changed.write(ModChanged);
+    world
+        .resource::<crate::render::terrain::TerrainLayers>()
+        .clear();
+    world
+        .resource_mut::<crate::render::material::MaterialCache>()
+        .clear();
+    world.write_message(ModChanged);
 }
 
 #[derive(Component)]
@@ -666,19 +666,18 @@ impl ModelCache {
         let key = key.into_owned();
         self.in_flight.insert(key.clone());
         let data = data.clone();
-        self.loading
-            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let msh = msh.or_else(|| {
-                    data.vfs
-                        .read(&key)
-                        .and_then(|b| Msh::parse(&b))
-                        .inspect_err(|e| warn!("mesh {key}: {e:#}"))
-                        .ok()
-                        .map(Arc::new)
-                });
-                let cpu = msh.map(|m| model_cpu(&data, m, true));
-                (key, cpu)
-            }));
+        self.loading.push(anvil_tasks::Job::spawn(move || {
+            let msh = msh.or_else(|| {
+                data.vfs
+                    .read(&key)
+                    .and_then(|b| Msh::parse(&b))
+                    .inspect_err(|e| warn!("mesh {key}: {e:#}"))
+                    .ok()
+                    .map(Arc::new)
+            });
+            let cpu = msh.map(|m| model_cpu(&data, m, true));
+            (key, cpu)
+        }));
         Ready::Loading
     }
 }
@@ -723,7 +722,6 @@ pub fn collect_model_loads(
     mut images: ResMut<Assets<Image>>,
     fast: Option<Res<LoadFast>>,
 ) {
-    use anvil_tasks::{block_on, futures_lite::future};
     cache.fresh.tick();
     if cache.loading.is_empty() {
         return;
@@ -736,7 +734,7 @@ pub fn collect_model_loads(
         if done > 0 && anvil_platform::time::Instant::now() >= deadline {
             break;
         }
-        let Some((key, cpu)) = block_on(future::poll_once(&mut cache.loading[i])) else {
+        let Some((key, cpu)) = cache.loading[i].poll() else {
             i += 1;
             continue;
         };
@@ -1143,8 +1141,8 @@ pub fn spawn_model_at(
 /// of the command panicking.
 pub fn try_add_child(commands: &mut Commands, parent: Entity, child: Entity) {
     commands.queue(move |world: &mut World| {
-        if let Ok(mut p) = world.get_entity_mut(parent) {
-            p.add_child(child);
+        if world.get_entity(parent).is_ok() {
+            world.entity_mut(child).insert(ChildOf(parent));
         } else if let Ok(c) = world.get_entity_mut(child) {
             c.despawn();
         }
@@ -1197,8 +1195,10 @@ fn spawn_parts(
         // Linked to the root once it is known to exist (a root despawned this frame takes them along).
         let linked = joints.clone();
         commands.queue(move |world: &mut World| {
-            if let Ok(mut r) = world.get_entity_mut(root) {
-                r.add_related::<JointOf>(&linked);
+            if world.get_entity(root).is_ok() {
+                for &j in &linked {
+                    world.entity_mut(j).insert(JointOf(root));
+                }
             } else {
                 for j in linked {
                     if let Ok(j) = world.get_entity_mut(j) {

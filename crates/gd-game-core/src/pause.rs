@@ -23,7 +23,6 @@
 use crate::prelude::*;
 
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct GamePause {
     pub menu: bool,
     pub key: bool,

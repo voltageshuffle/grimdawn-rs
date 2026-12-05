@@ -109,8 +109,8 @@ fn setup(
             data[i..i + 4].copy_from_slice(&[v, v, (v as f32 * 0.95) as u8, 255]);
         }
     }
-    let img = Image::new(px, px, anvil_scene::image::TextureFormat::Rgba8Unorm, data)
-        .with_sampler(anvil_scene::image::ImageSampler::REPEAT);
+    let mut img = Image::new(px, px, anvil_scene::image::TextureFormat::Rgba8Unorm, data);
+    img.sampler = anvil_scene::image::ImageSampler::REPEAT;
     let mut mesh = Mesh::plane(side, side);
     for u in &mut mesh.uv0 {
         u[0] *= side / 4.0;

@@ -112,7 +112,6 @@ pub fn groups(db: &gd_formats::vfs::Database) -> Vec<Group> {
 
 /// The ids unlocked in this process.
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct Achievements {
     pub unlocked: Vec<String>,
 }
@@ -685,7 +684,7 @@ fn periodic_events(
     }
     *timer -= 3.0;
     // The engine's checks read the main player.
-    let Ok(player) = players.single() else {
+    let Some(player) = players.single() else {
         return;
     };
     let story = rt.as_ref().map(|rt| rt.story.borrow());

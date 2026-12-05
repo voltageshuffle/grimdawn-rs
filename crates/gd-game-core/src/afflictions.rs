@@ -14,7 +14,6 @@ pub struct DotNumbers {
 
 /// A frozen / petrified character's icy look, while its freeze / petrify handler is enabled.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct Icy {
     pub petrify: bool,
     /// Milliseconds since the death (`ClearDamageFxs` at [`ICY_DEATH_MS`]).

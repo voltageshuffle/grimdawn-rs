@@ -17,7 +17,6 @@ pub enum Tab {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct OptionsWindow {
     pub open: bool,
     pub tab: Tab,

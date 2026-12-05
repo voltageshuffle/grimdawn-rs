@@ -75,9 +75,9 @@ pub struct AnimCache {
     pub preloads: Vec<(
         Entity,
         Vec<Arc<Animation>>,
-        anvil_tasks::Task<Vec<(String, Option<Animation>)>>,
+        anvil_tasks::Job<Vec<(String, Option<Animation>)>>,
     )>,
-    pub loading: Vec<anvil_tasks::Task<(String, Option<Animation>)>>,
+    pub loading: Vec<anvil_tasks::Job<(String, Option<Animation>)>>,
     pub in_flight: anvil_platform::collections::HashSet<String>,
 }
 
@@ -118,16 +118,15 @@ impl AnimCache {
         }
         if self.in_flight.insert(key.to_string()) {
             let (key, data) = (key.into_owned(), data.clone());
-            self.loading
-                .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let a = data
-                        .vfs
-                        .read(&key)
-                        .and_then(|b| Animation::parse(&b))
-                        .inspect_err(|e| warn!("animation {key}: {e:#}"))
-                        .ok();
-                    (key, a)
-                }));
+            self.loading.push(anvil_tasks::Job::spawn(move || {
+                let a = data
+                    .vfs
+                    .read(&key)
+                    .and_then(|b| Animation::parse(&b))
+                    .inspect_err(|e| warn!("animation {key}: {e:#}"))
+                    .ok();
+                (key, a)
+            }));
         }
         false
     }

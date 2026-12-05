@@ -69,7 +69,7 @@ fn reach_spirit_guide(
     >,
     mut out: MessageWriter<ReclaimRequest>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     let Some(e) = interact.0 else { return };
@@ -89,7 +89,6 @@ fn reach_spirit_guide(
 }
 
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct SkillReclamation {
     /// `SkillManager.reclamationPointsUsed`; prices the next refund.
     pub used: u32,
@@ -266,7 +265,7 @@ fn run_reclamation(
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
     mut says: MessageWriter<crate::trade::NpcSay>,
 ) {
-    let Ok((player, ptf, mut loadout)) = players.single_mut() else {
+    let Some((player, ptf, mut loadout)) = players.single_mut() else {
         requests.clear();
         return;
     };

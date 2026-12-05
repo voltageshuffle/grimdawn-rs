@@ -175,10 +175,10 @@ pub(super) fn minimap(
         *built = None;
     }
     let mode = compass.map_or(gd_game::compass::NEW_CHARACTER_MODE, |c| c.0);
-    let (win, Some(world), Ok((cam_t, cam))) = (&*window, world, cams.single()) else {
+    let (win, Some(world), Some((cam_t, cam))) = (&*window, world, cams.single()) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 {
         return;
     }
@@ -236,7 +236,6 @@ pub(super) fn minimap(
     let shown = cache.as_ref().map_or(view, |c| c.shown(o));
     let pl = player
         .single()
-        .ok()
         .map(|t| (t.translation, t.rotation * Vec3::Z));
     let icons = gather(
         &data,

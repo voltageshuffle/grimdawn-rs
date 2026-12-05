@@ -79,6 +79,7 @@ use anvil_scene::primitives::Aabb;
 use anvil_scene::skin::SkinnedMesh;
 use anvil_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget};
+use gd_game::combat::side_ref_of;
 use gd_game_core::data::GameData;
 use gd_render::hover::HoverGlow;
 use gd_render::render::material::GdMaterial;
@@ -177,7 +178,7 @@ fn hook_debuff(
     if fresh.begun() {
         done.clear();
     }
-    let (Some(skill), Some(target), Ok(caster)) = (
+    let (Some(skill), Some(target), Some(caster)) = (
         hooks.ui.debuff_target.as_deref(),
         hovered.entity.filter(|_| hovered.kind == Kind::Character),
         player.single(),
@@ -309,7 +310,7 @@ type Friends<'w, 's> = Query<
 >;
 
 fn player_foe(sd: &gd_game::combat::SideDataItem) -> bool {
-    gd_game::combat::Side::Player.foe(sd.side_ref())
+    gd_game::combat::Side::Player.foe(side_ref_of(sd))
 }
 
 /// A described decoration's parts as one world sphere: the ray is tested against its parts only when it passes
@@ -328,10 +329,8 @@ fn deco_spheres(
 ) {
     for e in &described {
         let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for (gt, b) in children
-            .iter_descendants(e)
-            .filter_map(|c| boxes.get(c).ok())
-        {
+        children.for_each_descendant(e, |c| {
+            let Ok((gt, b)) = boxes.get(c) else { return };
             for i in 0..8 {
                 let s = Vec3::new(
                     if i & 1 == 0 { -1.0 } else { 1.0 },
@@ -341,7 +340,7 @@ fn deco_spheres(
                 let w = gt.transform_point(Vec3::from(b.center) + Vec3::from(b.half_extents) * s);
                 (lo, hi) = (lo.min(w), hi.max(w));
             }
-        }
+        });
         if lo.x <= hi.x {
             commands.entity(e).try_put(DecoSphere {
                 centre: (lo + hi) * 0.5,
@@ -448,17 +447,20 @@ fn pick(
             if (v - *ray.direction * v.dot(*ray.direction)).length() > s.radius {
                 return None;
             }
-            children
-                .iter_descendants(e)
-                .filter_map(|c| boxes.get(c).ok())
-                .filter_map(|(gt, b)| {
-                    let b = bounds::Aabb {
-                        center: b.center.to_array(),
-                        half: b.half_extents.to_array(),
-                    };
-                    ray_box(ray, gt, &b)
-                })
-                .min_by(f32::total_cmp)
+            let mut nearest: Option<f32> = None;
+            children.for_each_descendant(e, |c| {
+                let Ok((gt, b)) = boxes.get(c) else { return };
+                let b = bounds::Aabb {
+                    center: b.center.to_array(),
+                    half: b.half_extents.to_array(),
+                };
+                if let Some(t) = ray_box(ray, gt, &b)
+                    && nearest.is_none_or(|n| t.total_cmp(&n).is_lt())
+                {
+                    nearest = Some(t);
+                }
+            });
+            nearest
         }
     };
     let win = &*window;
@@ -481,7 +483,7 @@ fn pick(
     };
     #[cfg(feature = "dev")]
     let hooked = hooks.ui.hover.as_deref().and_then(|v| {
-        let cam = cams.single().ok()?;
+        let cam = cams.single()?;
         let project = |p: Vec3| cam.0.world_to_viewport(cam.1, p + Vec3::Y).ok();
         let near = |it: &mut dyn Iterator<Item = Vec3>| {
             it.min_by(|a, b| a.distance(ppos).total_cmp(&b.distance(ppos)))
@@ -527,7 +529,7 @@ fn pick(
     let cursor = hooked.or(win.cursor_position());
     point.set_if_neq(HoverPoint(cursor));
     // No main player (the main menu): nothing is hovered, but the pointer stays known.
-    let Ok((me, _, ppath, pcb)) = player.single() else {
+    let Some((me, _, ppath, pcb)) = player.single() else {
         hovered.set_if_neq(Hovered::default());
         return;
     };
@@ -540,13 +542,13 @@ fn pick(
     } else {
         cursor
             .filter(|_| !capture.0 && !pause.menu)
-            .zip(cams.single().ok())
+            .zip(cams.single())
             .and_then(|(c, (cam, tf))| cam.viewport_to_world(tf, c).ok())
             .map(Probe::Ray)
     };
     // The held button (option `targetLock`, `InGameUI::HandleMouseEvent`).
     let (mouse, move_held, channel) = held;
-    let running = channel.single().ok();
+    let running = channel.single();
     let pressed = mouse.any_just_pressed([MouseButton::Left, MouseButton::Right]);
     let any_held = mouse.any_pressed([MouseButton::Left, MouseButton::Right]);
     if !any_held {
@@ -597,7 +599,7 @@ fn pick(
             })
             .and_then(|e| {
                 if let Ok((_, gt, _, ch, sd)) = foes.get(e) {
-                    Some((e, gt.translation(), Ok((ch, sd.joined.is_some()))))
+                    Some((e, gt.translation(), Ok((ch, sd.2.is_some()))))
                 } else {
                     breakables
                         .get(e)
@@ -1001,19 +1003,19 @@ fn outline(
     glow.set_if_neq(OutlineGlow(palette));
     // Every frame: parts that appeared since (bodies load over several frames) or changed mesh or material.
     for &(root, class) in want {
-        for e in children.iter_descendants(root) {
+        children.for_each_descendant(root, |e| {
             let Ok((mesh, material, skin)) = parts.get(e) else {
-                continue;
+                return;
             };
             let have = st.masks.get(&e).copied();
             if have.is_some_and(|p| p.1 == mesh.0.id() && p.2 == material.0.id()) {
-                continue;
+                return;
             }
             let Some(mask) = materials
                 .get(&material.0)
                 .and_then(|m| m.outline_mask(class))
             else {
-                continue;
+                return;
             };
             if let Some(old) = have {
                 commands.entity(old.3).try_despawn();
@@ -1033,7 +1035,7 @@ fn outline(
             }
             let id = m.id();
             st.masks.insert(e, (root, mesh.0.id(), material.0.id(), id));
-        }
+        });
     }
 }
 
@@ -1085,7 +1087,7 @@ fn describe(
         *shown = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let live = hovered
         .entity
         .filter(|_| matches!(hovered.kind, Kind::Character | Kind::Breakable))

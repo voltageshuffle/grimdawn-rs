@@ -248,12 +248,12 @@ fn set_eye(
 }
 
 fn next_sister(me: Entity, sisters: &[(Entity, bool)]) -> Option<Entity> {
-    let others: Vec<Entity> = sisters
-        .iter()
-        .filter(|(e, alive)| *e != me && *alive)
-        .map(|s| s.0)
-        .collect();
-    (!others.is_empty()).then(|| others[gd_game_core::rng::usize(0..others.len())])
+    let mut others = sisters.iter().filter(|(e, alive)| *e != me && *alive);
+    let n = others.clone().count();
+    if n == 0 {
+        return None;
+    }
+    others.nth(gd_game_core::rng::usize(0..n)).map(|s| s.0)
 }
 
 #[allow(clippy::type_complexity)]

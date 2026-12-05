@@ -187,7 +187,6 @@ impl Trade {
 }
 
 #[derive(Resource, Default, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct TradeLayout {
     pub window: Option<URect>,
     pub grid: Option<(URect, f32)>,

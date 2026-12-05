@@ -10,11 +10,10 @@
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 use anvil_platform::fs::File;
 use anyhow::{Context, Result, bail, ensure};
-use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
+use lewton::audio::{PreviousWindowRight, read_audio_packet};
 use lewton::header::{
     IdentHeader, SetupHeader, read_header_comment, read_header_ident, read_header_setup,
 };
-use lewton::samples::InterleavedSamples;
 use theora_nrp::{OgvDecoder, OgvEvent};
 
 /// The largest frame accepted (4K UHD; the stock videos are 1920 x 1088).
@@ -164,16 +163,14 @@ fn vorbis(
     if bytes.is_empty() {
         return Ok(None);
     }
-    let s: InterleavedSamples<f32> =
-        match read_audio_packet_generic(ident, setup, bytes, &mut v.window) {
-            Ok(s) => s,
-            // A damaged packet is dropped (libvorbis skips it as well).
-            Err(_) => return Ok(None),
-        };
-    if s.samples.is_empty() {
+    let mut samples = Vec::new();
+    // A damaged packet is dropped (libvorbis skips it as well).
+    if read_audio_packet(ident, setup, bytes, &mut v.window, &mut samples).is_err()
+        || samples.is_empty()
+    {
         return Ok(None);
     }
-    Ok(Some(s.samples))
+    Ok(Some(samples))
 }
 
 pub fn subtitles(text: &str) -> Vec<(f32, String)> {

@@ -256,7 +256,7 @@ fn clicks(
         requests.write(InvRequest::BagTab(*b));
         return;
     }
-    if players.single().is_err() {
+    if players.single().is_none() {
         return;
     }
     if left
@@ -697,7 +697,6 @@ fn held_overlay(
             commands.spawn((
                 HeldOverlay,
                 Node {
-                    position_type: PositionType::Absolute,
                     left: Val::Px(r.x),
                     top: Val::Px(r.y),
                     width: Val::Px(r.w),
@@ -755,7 +754,7 @@ fn held_icon(
         && let Some(info) = inv.info(h)
         && let Some(img) = tex.get(&data, &info.resolved.bitmap, &mut images)
     {
-        let s = scale.factor(win.physical_width(), win.physical_height()) / win.scale_factor();
+        let s = scale.factor(win.physical_size().x, win.physical_size().y) / win.scale_factor();
         let size = images
             .get(&img)
             .map(|i| i.size().as_vec2())
@@ -765,7 +764,6 @@ fn held_icon(
             HeldIcon(h.clone()),
             ImageNode::new(img),
             Node {
-                position_type: PositionType::Absolute,
                 width: Val::Px(size.x),
                 height: Val::Px(size.y),
                 ..default()

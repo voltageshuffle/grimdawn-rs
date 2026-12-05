@@ -37,16 +37,13 @@ impl Plugin for ComboPlugin {
 }
 
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct Combo(pub ComboCharges);
 
 #[derive(Resource, Debug, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct ComboRules(pub ComboTable);
 
 /// `Skill.comboClaim` / `Skill.comboClaimCount`.
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct ComboUse {
     /// The data record its hits name.
     pub skill: Sym,
@@ -167,7 +164,6 @@ fn fx_key() -> Sym {
 }
 
 #[derive(Component, Debug, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct ComboAura(pub Option<String>);
 
 /// `SetComboChargeEffect`.

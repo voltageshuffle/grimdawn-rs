@@ -97,7 +97,7 @@ fn build(
         *built = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let mode = compass_mode(compass.as_deref());
     let view = &values.challenge_area;
     let sk = size

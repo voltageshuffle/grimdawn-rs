@@ -4,7 +4,6 @@ use crate::prelude::*;
 use gd_formats::ui::Rect as URect;
 
 #[derive(Resource, Default, Clone, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct SurvivalView {
     pub active: bool,
     /// The objective window shows and the quest tracker hides: a Crucible session, or the player is in the

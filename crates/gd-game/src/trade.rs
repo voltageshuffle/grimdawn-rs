@@ -708,7 +708,7 @@ pub fn run_services(
             }
         }
     }
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     // 3 s in: an answer sent before the UI is built after the loading screen is lost.
@@ -868,7 +868,6 @@ pub struct NpcVoice {
 /// `DialogPak.longGreetingCountdown` (app seconds), reset to `longGreetingPeriod` by each greeting that found
 /// it run out.
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct LongGreeting(pub f64);
 
 #[derive(Clone, Debug, PartialEq)]

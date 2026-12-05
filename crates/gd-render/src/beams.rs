@@ -362,9 +362,7 @@ fn ribbon_texture(beam: &gd_formats::arz::Record) -> &str {
 
 fn ribbon_ready(beam: &gd_formats::arz::Record, assets: &mut crate::character::CharAssets) -> bool {
     let data = assets.data.clone();
-    assets
-        .textures
-        .ready(&data, ribbon_texture(beam), &mut assets.images)
+    assets.textures.ready(&data, ribbon_texture(beam))
 }
 
 pub(crate) fn ribbon_material(

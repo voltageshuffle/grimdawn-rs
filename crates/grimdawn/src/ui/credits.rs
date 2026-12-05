@@ -140,7 +140,7 @@ fn roll(
     }
     let dt = time.delta_secs() * 1000.0;
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let (w, h) = (size.x as f32, size.y as f32);
     // Every message is read, so none carries over a frame.
     let pressed = clicks
@@ -211,7 +211,7 @@ fn roll(
         return;
     }
     for k in typed.read() {
-        if !k.state.is_pressed() {
+        if k.state != anvil_app::input::ButtonState::Pressed {
             continue;
         }
         match &k.logical_key {
@@ -317,7 +317,6 @@ fn roll(
             let st = STYLES[style.unwrap_or(4)];
             let g = gd_ui::fade::fade_group(&mut ui, b.root, a);
             ui.commands.entity(g).put(Node {
-                position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 top,

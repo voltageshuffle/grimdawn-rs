@@ -197,7 +197,7 @@ fn button_tip(
         *shown = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let cursor = super::cursor_px(win);
     let hovered = if map.world_shown(&rift) {
         cursor.and_then(|p| view.button_at(p))
@@ -243,7 +243,6 @@ fn button_tip(
     let text = menu_tip(&mut ui, TAG);
     let o = menu_tip_origin(p, text, screen) / win.scale_factor();
     commands.entity(root).put(Node {
-        position_type: PositionType::Absolute,
         left: Val::Px(o.x),
         top: Val::Px(o.y),
         width: Val::Percent(100.0),
@@ -794,7 +793,7 @@ fn hud_rollover(
         *focused = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }

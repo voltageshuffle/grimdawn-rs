@@ -219,7 +219,7 @@ fn filter_labels(
     if !all && pending.is_empty() {
         return;
     }
-    let loadout = players.single().ok();
+    let loadout = players.single();
     let mut mark = |(e, gi, hidden, unpickable): (Entity, &GroundItem, bool, bool)| {
         let passes = |m| {
             gi.item
@@ -550,7 +550,7 @@ fn dress_ground_items(
             &mut a,
             &mut fonts,
             (
-                ui_scale.factor(win.physical_width(), win.physical_height()),
+                ui_scale.factor(win.physical_size().x, win.physical_size().y),
                 1.0 / win.scale_factor(),
             ),
             &label,
@@ -620,7 +620,7 @@ fn restyle_labels(
             &mut a,
             &mut fonts,
             (
-                ui_scale.factor(win.physical_width(), win.physical_height()),
+                ui_scale.factor(win.physical_size().x, win.physical_size().y),
                 1.0 / win.scale_factor(),
             ),
             &label,
@@ -672,7 +672,6 @@ fn label_box(
     let root = commands
         .spawn((
             Node {
-                position_type: PositionType::Absolute,
                 padding: UiRect::all(px(LABEL_PAD)),
                 ..default()
             },
@@ -710,7 +709,6 @@ fn label_box(
                 let g = commands
                     .spawn((
                         Node {
-                            position_type: PositionType::Absolute,
                             left: px(ti.offset.x.round()),
                             top: px(ti.offset.y.round()),
                             width: px(ti.size.x as f32),
@@ -718,7 +716,10 @@ fn label_box(
                             ..default()
                         },
                         UiSeq(seq.tick()),
-                        ImageNode::new(img).with_color(tint),
+                        ImageNode {
+                            color: tint,
+                            ..ImageNode::new(img)
+                        },
                     ))
                     .id();
                 commands.entity(n).add_child(g);
@@ -744,14 +745,7 @@ fn label_box(
                  node: Node| {
         if let Some((h, _)) = t {
             let e = commands
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..node
-                    },
-                    UiSeq(seq.tick()),
-                    ImageNode::new(h),
-                ))
+                .spawn((Node { ..node }, UiSeq(seq.tick()), ImageNode::new(h)))
                 .id();
             commands.entity(root).add_child(e);
         }
@@ -958,14 +952,14 @@ fn place_labels(
         want,
         cur,
     } = &mut *scratch;
-    let Ok((cam, cam_gt)) = cams.single() else {
+    let Some((cam, cam_gt)) = cams.single() else {
         hovered.0 = None;
         listed.0.clear();
         listed.1 = None;
         sync_label_glow(&mut commands, &glow, &listed, want, cur);
         return;
     };
-    let sf = cam.target_scaling_factor().unwrap_or(1.0);
+    let sf = windows.scale_factor();
     shown.clear();
     for (le, mut l, _, mut vis, computed, _) in &mut labels {
         let p = items
@@ -1118,7 +1112,7 @@ fn test_drops(
         *done = true;
         return;
     };
-    let Ok(tf) = players.single() else { return };
+    let Some(tf) = players.single() else { return };
     *done = true;
     let idb = a.data.item_db();
     let at = tf.translation + Vec3::new(2.5, 0.0, 0.0);

@@ -187,7 +187,8 @@ impl LavaFrame {
             let address = match self.materials.get_mut(&draw.material) {
                 Some(cached) => {
                     if cached.record != record {
-                        gfx.write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
+                        gfx.device
+                            .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
                         cached._views = images.map(|image| image.view.clone());
                         cached.record = record;
                     }

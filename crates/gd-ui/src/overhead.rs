@@ -133,7 +133,6 @@ fn spawn_widget_root(
         .spawn((
             marker,
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(anchor.x * inv),
                 top: Val::Px(anchor.y * inv),
                 ..default()
@@ -234,10 +233,11 @@ fn player_health(
         *metrics = Default::default();
         *shown = Default::default();
     }
-    let (win, Ok(ptf), Ok((cam, cam_tf, gc))) = (&*window, player.single(), cams.single()) else {
+    let (win, Some(ptf), Some((cam, cam_tf, gc))) = (&*window, player.single(), cams.single())
+    else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
@@ -512,10 +512,10 @@ fn monster_bars(
         shown.clear();
         facts.clear();
     }
-    let (win, Ok((cam, cam_tf, gc))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cam_tf, gc))) = (&*window, cams.single()) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }

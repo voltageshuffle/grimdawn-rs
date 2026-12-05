@@ -64,14 +64,12 @@ use gd_formats::pfx::Blend;
 /// here). Reflection (0) and scene glow (6) never match.
 fn offscreen_layers() -> RenderLayers {
     use gd_game_core::character::DollView;
-    RenderLayers::from_layers(&[
-        DollView::Character.layer(),
-        DollView::Illusionist.layer(),
-        DollView::Menu.layer(),
-        24,
-        25,
-        26,
-    ])
+    RenderLayers::layer(DollView::Character.layer())
+        .with(DollView::Illusionist.layer())
+        .with(DollView::Menu.layer())
+        .with(24)
+        .with(25)
+        .with(26)
 }
 
 pub struct OffscreenView<'a> {

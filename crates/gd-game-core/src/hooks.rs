@@ -1,18 +1,16 @@
 //! Test hooks: `GD_*` environment variables parsed into [`Hooks`]; systems read the resource, never `std::env`.
 //! Dev builds only (this crate's `dev` feature): without it there is no `Hooks` type, no hook read and no `GD_*`
 //! string, and hook-reading code (systems, registrations, params, branches) is gated the same way. A dev game
-//! inserts `Hooks::from_env()` before its plugins; the dev test harness inserts `from_vars([])`.
+//! inserts `Hooks::from_env()` before its plugins; the dev test harness inserts `from_lookup(|_| None)`.
 //!
 //! Fields are grouped by area: [`SessionHooks`], [`UiHooks`], [`RenderHooks`], [`ShotHooks`], [`GameplayHooks`],
 //! [`ItemHooks`], [`AuditHooks`]. A malformed value gives `None` / the documented default; a mini-language only one
 //! system understands (`GD_FX`, `GD_MODELS`, `GD_CHARS`, `GD_PORTAL`, ...) stays a raw `String` that system parses.
-//! To add a hook: a field documenting its syntax in the area struct, parsed in `from_vars`, read through `Res<Hooks>`.
+//! To add a hook: a field documenting its syntax in the area struct, parsed in `from_lookup`, read through `Res<Hooks>`.
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
 use anvil_scene::math::Vec2;
 
 #[derive(Resource, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Hooks {
     pub session: SessionHooks,
     pub ui: UiHooks,
@@ -389,7 +387,7 @@ impl StackHook {
 /// `GD_CENSUS` / `GD_EXIT_CYCLES` / `GD_MEM_*`: leak audits.
 #[derive(Clone, Debug, Default)]
 pub struct AuditHooks {
-    /// `GD_CENSUS=<file>` (`GD_CENSUS_SECS`, default 25).
+    /// `GD_CENSUS=<file>` (`GD_CENSUS_SECS`, default 25); only with the `audit` feature.
     pub census: Option<String>,
     pub census_secs: f32,
     /// `GD_EXIT_CYCLES=<n>` (`GD_EXIT_SECS`, default 12).
@@ -407,22 +405,18 @@ pub struct AuditHooks {
 
 impl Hooks {
     pub fn from_env() -> Self {
-        Self::from_vars(anvil_platform::env::vars())
+        Self::from_lookup(|k| anvil_platform::env::var(&alloc::ffi::CString::new(k).ok()?))
     }
 
-    /// The hooks of the given variables (only `GD_*` names count).
-    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> Self {
-        let vars: HashMap<String, String> = vars
-            .into_iter()
-            .filter(|(k, _)| k.starts_with("GD_"))
-            .collect();
-        let s = |k: &str| vars.get(k).cloned();
-        let has = |k: &str| vars.contains_key(k);
-        let p = |k: &str| -> Option<Vec2> { vars.get(k).and_then(|v| point(v)) };
-        let n = |k: &str| -> Option<usize> { vars.get(k).and_then(|v| v.parse().ok()) };
-        let f = |k: &str| -> Option<f32> { vars.get(k).and_then(|v| v.parse().ok()) };
+    /// The hooks whose `GD_*` variables `get` finds (dev startup: one lookup per hook, none per frame).
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let s = |k: &str| get(k);
+        let has = |k: &str| get(k).is_some();
+        let p = |k: &str| -> Option<Vec2> { get(k).and_then(|v| point(&v)) };
+        let n = |k: &str| -> Option<usize> { get(k).and_then(|v| v.parse().ok()) };
+        let f = |k: &str| -> Option<f32> { get(k).and_then(|v| v.parse().ok()) };
         let list = |k: &str| -> Vec<String> {
-            vars.get(k)
+            get(k)
                 .map(|v| {
                     v.split(';')
                         .filter(|e| !e.is_empty())
@@ -431,7 +425,7 @@ impl Hooks {
                 })
                 .unwrap_or_default()
         };
-        let is = |k: &str, want: &str| vars.get(k).is_some_and(|v| v == want);
+        let is = |k: &str, want: &str| get(k).is_some_and(|v| v == want);
         let session = SessionHooks {
             skip_menu: !has("GD_MENU")
                 && [
@@ -480,10 +474,9 @@ impl Hooks {
             hover: s("GD_HOVER"),
             hover_px: p("GD_HOVER"),
             open: s("GD_UI_OPEN"),
-            tab: vars.get("GD_UI_TAB").and_then(|t| t.parse().ok()),
+            tab: get("GD_UI_TAB").and_then(|t| t.parse().ok()),
             sheet_scroll: f("GD_SHEET_SCROLL").unwrap_or(0.0),
-            sheet_collapse: vars
-                .get("GD_SHEET_COLLAPSE")
+            sheet_collapse: get("GD_SHEET_COLLAPSE")
                 .map(|v| {
                     v.split(',')
                         .filter(|c| !c.is_empty())
@@ -527,7 +520,7 @@ impl Hooks {
             buff_hover: n("GD_BUFF_HOVER"),
             debuff_target: s("GD_DEBUFF_TARGET"),
             sundered: f("GD_SUNDERED"),
-            skill_clicks: clicks(vars.get("GD_SKILL_CLICKS")),
+            skill_clicks: clicks(get("GD_SKILL_CLICKS")),
             potion_container: n("GD_POTION_CONTAINER"),
             potion_slot: n("GD_POTION_SLOT").filter(|s| *s < 2),
             potion_scroll: f("GD_POTION_SCROLL").unwrap_or(0.0),
@@ -546,10 +539,10 @@ impl Hooks {
             devotion_hover: s("GD_DEVOTION_HOVER"),
             devotion_search: s("GD_DEVOTION_SEARCH"),
             devotion_pick: s("GD_DEVOTION_PICK"),
-            menu_credits: vars.get("GD_MENU_CREDITS").is_some_and(|v| v == "1"),
+            menu_credits: get("GD_MENU_CREDITS").is_some_and(|v| v == "1"),
             options_open: s("GD_OPTIONS_OPEN"),
             options_drop: n("GD_OPTIONS_DROP"),
-            options_rebind: vars.get("GD_OPTIONS_REBIND").and_then(|v| {
+            options_rebind: get("GD_OPTIONS_REBIND").and_then(|v| {
                 v.split_once(':')
                     .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
             }),
@@ -557,7 +550,7 @@ impl Hooks {
             game_menu_confirm: s("GD_GAME_MENU_CONFIRM"),
             game_menu_yes: has("GD_GAME_MENU_YES"),
             pause: f("GD_PAUSE"),
-            dialog_click: vars.get("GD_DIALOG_CLICK").and_then(|v| {
+            dialog_click: get("GD_DIALOG_CLICK").and_then(|v| {
                 v.split_once('@').and_then(|(r, t)| {
                     let rows: Vec<usize> = r.split(',').filter_map(|x| x.parse().ok()).collect();
                     (!rows.is_empty()).then_some((rows, t.parse().ok()?))
@@ -565,8 +558,7 @@ impl Hooks {
             }),
             shrine_accept: f("GD_SHRINE_ACCEPT"),
             rift_pick: n("GD_RIFT_PICK"),
-            weapon_swap: vars
-                .get("GD_WEAPON_SWAP")
+            weapon_swap: get("GD_WEAPON_SWAP")
                 .map(|v| v.split(',').filter_map(|t| t.parse().ok()).collect())
                 .unwrap_or_default(),
             pet_select: f("GD_PET_SELECT"),
@@ -589,7 +581,7 @@ impl Hooks {
             menu_open: s("GD_MENU_OPEN"),
             menu_name: s("GD_MENU_NAME"),
             menu_accept: has("GD_MENU_ACCEPT"),
-            menu_pick: vars.get("GD_MENU_PICK").and_then(|v| {
+            menu_pick: get("GD_MENU_PICK").and_then(|v| {
                 let mut it = v.split(',').map(|x| x.trim().parse::<usize>().ok());
                 Some((it.next()??, it.next().flatten()))
             }),
@@ -598,7 +590,7 @@ impl Hooks {
             menu_custom: has("GD_MENU_CUSTOM"),
         };
         let render = RenderHooks {
-            res: vars.get("GD_RES").and_then(|r| {
+            res: get("GD_RES").and_then(|r| {
                 r.split_once('x')
                     .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             }),
@@ -634,15 +626,15 @@ impl Hooks {
         };
         let shot = ShotHooks {
             path: s("GD_SHOT"),
-            frames: vars
-                .get("GD_SHOT_FRAMES")
+            frames: get("GD_SHOT_FRAMES")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(120),
             secs: f("GD_SHOT_SECS").unwrap_or(90.0),
             on: s("GD_SHOT_ON"),
             delays: if has("GD_SHOT_ON") {
-                vars.get("GD_SHOT_DELAY")
-                    .map_or("0.3", String::as_str)
+                get("GD_SHOT_DELAY")
+                    .as_deref()
+                    .unwrap_or("0.3")
                     .split(',')
                     .filter_map(|d| d.trim().parse().ok())
                     .collect()
@@ -651,9 +643,9 @@ impl Hooks {
             },
         };
         let gameplay = GameplayHooks {
-            xp: vars.get("GD_XP").and_then(|v| v.parse().ok()),
-            nemesis_kills: vars.get("GD_NEMESIS_KILLS").and_then(|v| v.parse().ok()),
-            dread_kills: vars.get("GD_DREAD_KILLS").and_then(|v| v.parse().ok()),
+            xp: get("GD_XP").and_then(|v| v.parse().ok()),
+            nemesis_kills: get("GD_NEMESIS_KILLS").and_then(|v| v.parse().ok()),
+            dread_kills: get("GD_DREAD_KILLS").and_then(|v| v.parse().ok()),
             learn: list("GD_LEARN")
                 .iter()
                 .filter_map(|x| x.rsplit_once(':'))
@@ -686,7 +678,7 @@ impl Hooks {
                     ))
                 })
                 .collect(),
-            stress: vars.get("GD_STRESS").and_then(|v| v.parse().ok()),
+            stress: get("GD_STRESS").and_then(|v| v.parse().ok()),
             evade: f("GD_EVADE"),
             die: f("GD_DIE"),
             move_key: f("GD_MOVE_KEY"),
@@ -698,8 +690,7 @@ impl Hooks {
                 .filter_map(|x| x.split_once('='))
                 .filter_map(|(n, v)| Some((n.to_owned(), v.parse().ok()?)))
                 .collect(),
-            tokens: vars
-                .get("GD_TOKENS")
+            tokens: get("GD_TOKENS")
                 .map(|v| {
                     v.split(',')
                         .filter(|t| !t.is_empty())
@@ -711,7 +702,7 @@ impl Hooks {
             auto_fight: has("GD_AUTO_FIGHT"),
             auto_fight_range: f("GD_AUTO_FIGHT").unwrap_or(20.0),
             kill_all_secs: f("GD_KILL_ALL"),
-            overkill: vars.get("GD_OVERKILL").is_some_and(|v| v == "1"),
+            overkill: get("GD_OVERKILL").is_some_and(|v| v == "1"),
             use_exit_gate: has("GD_USE_EXIT_GATE"),
             use_buff_shrine: has("GD_USE_BUFF_SHRINE"),
             endless_floor: s("GD_ENDLESS_FLOOR").filter(|v| !v.is_empty()).map(|v| {
@@ -752,7 +743,7 @@ impl Hooks {
         };
         let items = ItemHooks {
             hover_item: s("GD_HOVER_ITEM"),
-            hover_price: vars.get("GD_HOVER_PRICE").and_then(|v| v.parse().ok()),
+            hover_price: get("GD_HOVER_PRICE").and_then(|v| v.parse().ok()),
             hover_spot: s("GD_HOVER_SPOT"),
             trade: s("GD_TRADE"),
             trade_buy: has("GD_TRADE_BUY"),
@@ -774,18 +765,18 @@ impl Hooks {
             drop_items: s("GD_DROP_ITEMS"),
             drop_after: f("GD_DROP_AFTER"),
             label_mode: s("GD_LABEL_MODE"),
-            inv_clicks: clicks(vars.get("GD_INV_CLICKS")),
+            inv_clicks: clicks(get("GD_INV_CLICKS")),
             apply_yes: f("GD_APPLY_YES"),
-            stack: vars.get("GD_STACK").and_then(|v| StackHook::parse(v)),
+            stack: get("GD_STACK").and_then(|v| StackHook::parse(&v)),
         };
         let audit = AuditHooks {
             census: s("GD_CENSUS"),
             census_secs: f("GD_CENSUS_SECS").unwrap_or(25.0),
-            exit_cycles: vars.get("GD_EXIT_CYCLES").and_then(|v| v.parse().ok()),
+            exit_cycles: get("GD_EXIT_CYCLES").and_then(|v| v.parse().ok()),
             exit_secs: f("GD_EXIT_SECS").unwrap_or(12.0),
             mem_log: f("GD_MEM_LOG"),
             mem_trim: has("GD_MEM_TRIM"),
-            mem_tour: vars.get("GD_MEM_TOUR").and_then(|v| {
+            mem_tour: get("GD_MEM_TOUR").and_then(|v| {
                 let (n, secs) = v.split_once('@')?;
                 Some((n.parse().ok()?, secs.parse().ok()?))
             }),
@@ -811,7 +802,7 @@ fn point(v: &str) -> Option<Vec2> {
 
 /// A scripted click list, `[l:|r:]x,y@secs;...` (physical px, seconds since the app started; `r:` is the right
 /// button). Malformed entries are skipped.
-fn clicks(v: Option<&String>) -> Vec<Click> {
+fn clicks(v: Option<String>) -> Vec<Click> {
     let Some(v) = v else {
         return Vec::new();
     };

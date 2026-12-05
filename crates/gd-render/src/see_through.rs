@@ -109,10 +109,8 @@ impl Plugin for SeeThroughPlugin {
         app.init_default::<FadeWarm>().add_systems(
             Update,
             (
-                fade_scenery.run_if(not(resource_exists::<gd_game_core::backdrop::MenuBackdrop>)),
-                warm_fade_pipelines
-                    .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                    .run_if(not(gd_game_core::session::in_game)),
+                fade_scenery.run_if(resource_missing::<gd_game_core::backdrop::MenuBackdrop>),
+                warm_fade_pipelines.run_if(gd_game_core::session::session_loading),
                 clear_fade_warm.run_if(gd_game_core::session::in_game),
             ),
         );
@@ -407,7 +405,7 @@ fn fade_scenery(
     mut visibility: Query<&mut Visibility>,
     mut materials: ResMut<Assets<GdMaterial>>,
 ) {
-    let Ok(cam) = cams.single() else { return };
+    let Some(cam) = cams.single() else { return };
     let (target, eye) = (cam.target, cam.eye());
     let planes = frustum(target, eye);
     let reach = (eye - target).length() + FRUSTUM[4] + 1.0;

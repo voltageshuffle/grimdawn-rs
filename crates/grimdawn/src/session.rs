@@ -10,8 +10,10 @@ use gd_world::StreamedMap;
 /// `AppState` follows the session resources (PreUpdate, so the transition applies the same frame).
 #[allow(clippy::too_many_arguments)]
 fn sync_state(
-    playing: In<bool>,
     ready: Option<Res<SessionReady>>,
+    progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
+    inventory: Option<Res<gd_game_core::inventory::Inventory>>,
+    players: Query<(), With<gd_game_core::player::Player>>,
     state: Res<State<AppState>>,
     mut next: ResMut<NextState<AppState>>,
     world: Option<Res<StreamedMap>>,
@@ -20,7 +22,8 @@ fn sync_state(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut fast: ResMut<gd_render::model::LoadFast>,
 ) {
-    let want = if playing.0 {
+    let session = ready.is_some();
+    let want = if in_game(ready, progress, inventory, players) {
         // Lift the cover only once the spawn area is fully streamed in, like a teleport; once playing,
         // stay playing. The test arena replaces the streamed levels, so it does not wait.
         let area_ready = || match (&world, &levels, &start) {
@@ -34,7 +37,7 @@ fn sync_state(
         } else {
             AppState::Loading
         }
-    } else if ready.is_some() {
+    } else if session {
         AppState::Loading
     } else {
         AppState::Menu
@@ -53,7 +56,7 @@ impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<AppState>()
             .init_default::<gd_render::model::LoadFast>()
-            .add_systems(PreUpdate, in_game.pipe(sync_state))
+            .add_systems(PreUpdate, sync_state)
             .add_systems(
                 Update,
                 (

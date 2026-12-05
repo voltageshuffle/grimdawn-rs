@@ -5,6 +5,7 @@
 use crate::prelude::*;
 pub use gd_game::casting::*;
 use gd_game::combat::MonsterAi;
+use gd_game::combat::side_ref_of;
 use gd_game::hotbar::{ArmedSlot, CursorOverWorld, UseArmedSlot};
 use gd_game::nav::Nav;
 pub use gd_game_core::casting::*;
@@ -183,7 +184,7 @@ fn under_cursor(
     // One's own pets, unless a monster's convert made one a foe (then it is a foe above).
     let mine = || {
         pets.iter()
-            .filter(|p| p.3.owner == owner && !gd_game::combat::Side::Player.foe(p.4.side_ref()))
+            .filter(|p| p.3.owner == owner && !gd_game::combat::Side::Player.foe(side_ref_of(&p.4)))
     };
     let e = hovered
         .entity
@@ -222,7 +223,8 @@ pub fn world_cursor(
     let presses: Vec<MouseButton> = clicked
         .read()
         .filter(|e| {
-            e.state.is_pressed() && matches!(e.button, MouseButton::Left | MouseButton::Right)
+            e.state == anvil_app::input::ButtonState::Pressed
+                && matches!(e.button, MouseButton::Left | MouseButton::Right)
         })
         .map(|e| e.button)
         .collect();
@@ -257,8 +259,8 @@ pub fn world_cursor(
     if options.int("movementType") == 2 {
         return;
     }
-    let Ok(me) = players.single() else { return };
-    let (win, Ok((cam, cam_gt))) = (&*window, cams.single()) else {
+    let Some(me) = players.single() else { return };
+    let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
         return;
     };
     let Some(ray) = win
@@ -322,7 +324,7 @@ pub fn armed_click(
     {
         return;
     }
-    let Ok((me, tf, caster)) = players.single() else {
+    let Some((me, tf, caster)) = players.single() else {
         return;
     };
     // An armed Move slot's request fails (`gd_game::hotbar::MOVE_TO`) and `ActivateSuperSkill` does not take
@@ -331,7 +333,7 @@ pub fn armed_click(
         .0
         .and_then(|s| caster.slots[s])
         .is_some_and(gd_game::hotbar::is_move_to);
-    let (win, Ok((cam, cam_gt))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
         return;
     };
     let Some(ray) = win
@@ -433,7 +435,7 @@ fn hot_slot_keys(
     let blocked = capture.0 || rift_map.open || dialog.view.is_some() || altar.open;
     let held = !blocked
         && (bindings.pressed(gd_ui_kit::keys::MOVE, &keys)
-            || casters.single().is_ok_and(|c| {
+            || casters.single().is_some_and(|c| {
                 pressed
                     .iter()
                     .flatten()
@@ -522,7 +524,7 @@ pub fn cast_input(
     if slot.is_none() && force {
         slot = Some(SLOT_LEFT);
     }
-    let Ok((me, tf, caster)) = players.single() else {
+    let Some((me, tf, caster)) = players.single() else {
         return;
     };
     // Test hook: `GD_CAST=slot@secs`, consulted once the player exists.
@@ -536,7 +538,7 @@ pub fn cast_input(
     if caster.slots[slot].is_none_or(|s| slot == SLOT_RIGHT && gd_game::hotbar::is_move_to(s)) {
         return;
     }
-    let (win, Ok((cam, cam_gt))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
         return;
     };
     let cursor = win
@@ -616,7 +618,7 @@ fn channel_input(
     nav: Res<Nav>,
     mut players: Query<&mut Channel, With<Player>>,
 ) {
-    let Ok(mut ch) = players.single_mut() else {
+    let Some(mut ch) = players.single_mut() else {
         return;
     };
     if ch.scripted {
@@ -630,7 +632,7 @@ fn channel_input(
             i < 10 && bindings.pressed(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys)
         }
     };
-    let (win, Ok((cam, cgt))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cgt))) = (&*window, cams.single()) else {
         ch.input_aim = None;
         return;
     };
@@ -675,7 +677,7 @@ fn projectile_meshes(
         };
         if let Some(glow) = &m.2 {
             let data = assets.data.clone();
-            if !assets.textures.ready(&data, glow, &mut assets.images) {
+            if !assets.textures.ready(&data, glow) {
                 continue;
             }
         }
@@ -792,18 +794,14 @@ fn fx_decals(
     mut loads: ResMut<DecalTextureLoads>,
     options: Res<gd_game_core::options::GameOptions>,
 ) {
-    use anvil_tasks::block_on;
-    use anvil_tasks::futures_lite::future;
     let a = &mut *assets;
-    loads
-        .0
-        .retain(|key, t| match block_on(future::poll_once(t)) {
-            Some(img) => {
-                a.textures.put(key, img, &mut a.images);
-                false
-            }
-            None => true,
-        });
+    loads.0.retain(|key, t| match t.poll() {
+        Some(img) => {
+            a.textures.put(key, img, &mut a.images);
+            false
+        }
+        None => true,
+    });
     for (e, d) in &cold {
         if !decal_textures_ready(&d.dec, assets, &mut loads) {
             continue;
@@ -901,7 +899,7 @@ struct ColdDecal {
 
 #[derive(Resource, Default)]
 struct DecalTextureLoads(
-    anvil_platform::collections::HashMap<String, anvil_tasks::Task<Option<Image>>>,
+    anvil_platform::collections::HashMap<String, anvil_tasks::Job<Option<Image>>>,
 );
 
 /// Whether the textures `decal::spawn` takes for `dec` (texture, bump, glow; UNORM) are loaded (or failed); the
@@ -916,7 +914,7 @@ fn decal_textures_ready(
         .chain(dec.bump.as_deref())
         .chain(dec.glow.as_deref())
     {
-        if assets.textures.cached(t, &mut assets.images) {
+        if assets.textures.cached(t) {
             continue;
         }
         ready = false;
@@ -927,7 +925,7 @@ fn decal_textures_ready(
         let key = key.into_owned();
         let data = (*assets.data).clone();
         let k = key.clone();
-        let task = anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let task = anvil_tasks::Job::spawn(move || {
             gd_render::textures::decode(&data, &k)
                 .inspect_err(|e| warn!("texture {k}: {e:#}"))
                 .ok()

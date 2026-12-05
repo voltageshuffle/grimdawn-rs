@@ -159,14 +159,12 @@ impl QuestEntry {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct QuestView {
     pub quests: Vec<QuestEntry>,
 }
 
 /// The journal window state. PORT: untracked quests are not saved.
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct QuestJournal {
     pub open: bool,
     pub completed: bool,
@@ -319,7 +317,7 @@ fn tracker_input(
         fade.grab = None;
     }
     if let (Some(g), Some(p), w) = (fade.grab, p, &*window) {
-        let screen = Vec2::new(w.physical_width() as f32, w.physical_height() as f32);
+        let screen = Vec2::new(w.physical_size().x as f32, w.physical_size().y as f32);
         let to = (p - g).min(screen - fade.size).max(Vec2::ZERO);
         if fade.pos != Some(to) {
             fade.pos = Some(to);

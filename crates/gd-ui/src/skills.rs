@@ -88,7 +88,6 @@ pub enum SkillHit {
 }
 
 #[derive(Resource, Default, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct SkillLayout {
     pub window: Option<URect>,
     pub hits: Vec<(SkillHit, URect)>,
@@ -1161,7 +1160,7 @@ pub fn tooltip(
         *shown = Default::default();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let cursor = super::cursor_px(win);
     #[cfg(feature = "dev")]
     let cursor = hooks.ui.skill_hover.or(cursor);

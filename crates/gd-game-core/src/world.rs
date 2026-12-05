@@ -21,7 +21,6 @@ pub struct Dummy;
 pub const DUMMY_TAG: &str = "tagMiscTargetDummy";
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct Described {
     pub tag: String,
 }
@@ -76,7 +75,6 @@ pub struct MapPoint {
 /// draw); at 0 plays and re-arms, skipping the play while the previous one still sounds (PORT: its last voice
 /// entity being alive stands for `pak.IsPlaying()`).
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct PeriodicSound {
     pub pak: String,
     period: f32,

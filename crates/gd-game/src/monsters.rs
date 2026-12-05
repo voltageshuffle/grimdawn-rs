@@ -682,7 +682,7 @@ pub fn ambushes(
     if new.begun() {
         clips.clear();
     }
-    let Ok(ptf) = players.single() else {
+    let Some(ptf) = players.single() else {
         return;
     };
     let dt = gd_game_core::session::frame_ms(&mut carry, &time);

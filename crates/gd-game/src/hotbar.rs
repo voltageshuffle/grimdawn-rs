@@ -217,7 +217,7 @@ fn show_skill_set(
     mut players: Query<&mut Caster, With<Player>>,
 ) {
     for m in msgs.read() {
-        let Ok(mut caster) = players.single_mut() else {
+        let Some(mut caster) = players.single_mut() else {
             continue;
         };
         match m {
@@ -299,14 +299,12 @@ pub const DEFAULT_SKILLS: [&str; 6] = [
 /// The armed hot slot (`IsAnySlotActive`): clicked with the mouse, waiting for its target. Set and cleared by
 /// [`arming`] only.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct ArmedSlot(pub Option<usize>);
 
 /// The controller's cursor record: the character under the cursor and the world point at the last mouse event
 /// over the world (in Keyboard Only the controller targeting's pick instead). Set by [`record_cursor`] only;
 /// `point` None until the first one (and for an empty controller record).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct WorldCursor {
     pub target: Option<Entity>,
     pub point: Option<Vec3>,
@@ -354,7 +352,6 @@ pub struct WorldMouse {
 /// `ControllerPlayer::IsNewMouseCommand`: a world press is pending, so held hot slot keys do not repeat. Set by
 /// [`new_mouse_command`] and [`hot_slot_keys`] only.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct NewMouseCommand(pub bool);
 
 /// [`WorldMouse`] → [`NewMouseCommand`]: a press sets it, its primary action on an item / NPC / fixed actor or an
@@ -380,7 +377,6 @@ pub struct HotSlotKey {
 /// `UIPlayerHud.heldHotSlots`: repeatable slots whose key is down, the most recent first, and the time of the
 /// last press. Set by [`hot_slot_keys`] only.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct HeldHotSlots {
     pub slots: alloc::collections::VecDeque<usize>,
     pub last_press: Option<f32>,
@@ -416,7 +412,7 @@ fn hot_slot_keys(
     ),
 ) {
     let now = time.elapsed_secs();
-    let Ok((tf, caster, path, dead)) = players.single() else {
+    let Some((tf, caster, path, dead)) = players.single() else {
         keys.clear();
         held.slots.clear();
         return;
@@ -518,7 +514,7 @@ fn arming(
     if used | (disarms.read().count() > 0) {
         armed.0 = None;
     }
-    let Ok((me, tf, caster)) = players.single() else {
+    let Some((me, tf, caster)) = players.single() else {
         armed.0 = None;
         uses.clear();
         allies.clear();
@@ -678,7 +674,7 @@ fn bind_slots(
     players: &mut Query<&mut Caster, With<Player>>,
 ) {
     for req in requests.read() {
-        let Ok(mut caster) = players.single_mut() else {
+        let Some(mut caster) = players.single_mut() else {
             continue;
         };
         if req.slot >= SLOTS {
@@ -715,7 +711,7 @@ fn use_options(
 ) {
     bind_slots(&data.db, &mut binds, &mut players);
     for req in requests.read() {
-        let Ok(caster) = players.single() else {
+        let Some(caster) = players.single() else {
             continue;
         };
         let Some(rec) = caster.slots.get(req.slot).copied().flatten() else {

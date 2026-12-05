@@ -23,7 +23,6 @@ pub struct Hidden {
 /// PORT: the first step is taken on the frame after the appearance (the engine's order within a frame is
 /// unchecked).
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct AmbushDissolve {
     /// `dissolveValue`: 1 = gone, 0 = whole.
     pub value: f32,
@@ -128,7 +127,6 @@ pub enum SideRef<'a> {
 /// A player's pet a monster's convert joined to its pack: the pack and the attacker's `Allied` mark, its side
 /// while the join lasts, and the attacker, its leader meanwhile.
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct JoinedPack {
     pub pack: Option<gd_game_core::monsters::FactionPack>,
     pub allied: bool,
@@ -136,60 +134,60 @@ pub struct JoinedPack {
 }
 
 /// What decides a character's [`Side`]: its AI (faction pack), `Allied` mark, and a pet's [`JoinedPack`].
-#[derive(anvil_ecs::query::QueryData)]
-pub struct SideData {
-    pub ai: Option<&'static MonsterAi>,
-    pub allied: Has<Allied>,
-    pub joined: Option<&'static JoinedPack>,
-}
+pub type SideData = (
+    Option<&'static MonsterAi>,
+    Has<Allied>,
+    Option<&'static JoinedPack>,
+);
+/// A [`SideData`] row: the AI, the `Allied` mark, the [`JoinedPack`].
+pub type SideDataItem<'w> = (Option<&'w MonsterAi>, bool, Option<&'w JoinedPack>);
 
-impl SideDataItem<'_, '_> {
-    pub fn side_ref(&self) -> SideRef<'_> {
-        match (self.ai, self.joined) {
-            (Some(ai), _) => SideRef::Monster {
-                pack: &ai.faction,
-                allied: self.allied,
-            },
-            (None, Some(j)) => SideRef::Monster {
-                pack: &j.pack,
-                allied: j.allied,
-            },
-            (None, None) => SideRef::Player,
-        }
-    }
-
-    pub fn side(&self) -> Side {
-        match self.side_ref() {
-            SideRef::Player => Side::Player,
-            SideRef::Monster { pack, allied } => Side::Monster {
-                pack: *pack,
-                allied,
-            },
-        }
+/// The [`SideRef`] of a [`SideDataItem`].
+pub fn side_ref_of<'w>(row: &SideDataItem<'w>) -> SideRef<'w> {
+    match (row.0, row.2) {
+        (Some(ai), _) => SideRef::Monster {
+            pack: &ai.faction,
+            allied: row.1,
+        },
+        (None, Some(j)) => SideRef::Monster {
+            pack: &j.pack,
+            allied: j.allied,
+        },
+        (None, None) => SideRef::Player,
     }
 }
 
-#[derive(anvil_ecs::query::QueryData)]
-pub struct VictimSide {
-    pub side: SideData,
-    pub breakable: Has<gd_game_core::world::Breakable>,
-    prop: Has<crate::physics_decoration::PhysicsDecoration>,
-    hidden_from_combat: Has<HiddenFromCombat>,
-    invisible: Has<gd_game_core::visuals::Hidden>,
+/// The [`Side`] of a [`SideDataItem`].
+pub fn side_of(row: &SideDataItem) -> Side {
+    match side_ref_of(row) {
+        SideRef::Player => Side::Player,
+        SideRef::Monster { pack, allied } => Side::Monster {
+            pack: *pack,
+            allied,
+        },
+    }
 }
 
-impl VictimSideItem<'_, '_> {
-    /// `Character::IsHiding`: `!Entity::IsVisible()` ([`gd_game_core::visuals::Hidden`]) or `hiddenFromCombat`
-    /// ([`HiddenFromCombat`]).
-    pub fn hiding(&self) -> bool {
-        self.hidden_from_combat || self.invisible
-    }
+/// A [`SideData`], `Breakable`, `PhysicsDecoration`, `HiddenFromCombat` and `Hidden`.
+pub type VictimSide = (
+    SideData,
+    Has<gd_game_core::world::Breakable>,
+    Has<crate::physics_decoration::PhysicsDecoration>,
+    Has<HiddenFromCombat>,
+    Has<gd_game_core::visuals::Hidden>,
+);
+pub type VictimSideItem<'w> = (SideDataItem<'w>, bool, bool, bool, bool);
 
-    /// A character, what an AI takes as its target: not a breakable nor a physics prop (a prop's [`SideData`]
-    /// would read as the player's side).
-    pub fn character(&self) -> bool {
-        !self.breakable && !self.prop
-    }
+/// `Character::IsHiding`: `!Entity::IsVisible()` ([`gd_game_core::visuals::Hidden`]) or `hiddenFromCombat`
+/// ([`HiddenFromCombat`]).
+pub fn hiding(v: &VictimSideItem) -> bool {
+    v.3 || v.4
+}
+
+/// A character, what an AI takes as its target: not a breakable nor a physics prop (a prop's [`SideData`]
+/// would read as the player's side).
+pub fn character(v: &VictimSideItem) -> bool {
+    !v.1 && !v.2
 }
 
 impl Side {
@@ -213,7 +211,7 @@ impl Side {
     ) -> Self {
         sides
             .get(e)
-            .map_or_else(|_| Self::from_hostile(hostile), |s| s.side())
+            .map_or_else(|_| Self::from_hostile(hostile), |s| side_of(&s))
     }
 
     /// The caster `e`'s side, kept in `kept` while it lives; once it is gone, the kept side
@@ -226,7 +224,7 @@ impl Side {
     ) -> Self {
         match sides.get(e) {
             Ok(s) => {
-                let side = s.side();
+                let side = side_of(&s);
                 *kept = Some(side.clone());
                 side
             }
@@ -264,9 +262,9 @@ impl Side {
     /// Whether a skill of this side hits an entity: every breakable and physics prop and its foes that are not
     /// hiding (`FilterInvalidTargets`; only `Skill_TurretFireControl::ActivateNow` asks for hiding ones). The test
     /// is at query time: the attack itself does not ask, nor does a melee swing at its chosen target. A pick of
-    /// one target among these takes [`VictimSideItem::character`]s only.
+    /// one target among these takes [`character`]s only.
     pub fn hits(&self, v: &VictimSideItem) -> bool {
-        !v.character() || (!v.hiding() && self.foe(v.side.side_ref()))
+        !character(v) || (!hiding(v) && self.foe(side_ref_of(&v.0)))
     }
 }
 
@@ -278,7 +276,7 @@ pub fn player_target(
     breakable: Option<&gd_game_core::world::Breakable>,
     side: &SideDataItem,
 ) -> bool {
-    breakable.is_some() || Side::Player.foe(side.side_ref())
+    breakable.is_some() || Side::Player.foe(side_ref_of(side))
 }
 
 /// The characters each monster may take as its enemy this frame (`ControllerMonster::IsEnemyValid`: alive,

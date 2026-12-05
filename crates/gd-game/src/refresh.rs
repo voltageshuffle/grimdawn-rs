@@ -207,7 +207,7 @@ fn collect_refreshers(
         (With<Player>, Changed<SkillLinks>),
     >,
 ) {
-    let Ok((e, links, loadout, effective, refreshers)) = players.single_mut() else {
+    let Some((e, links, loadout, effective, refreshers)) = players.single_mut() else {
         return;
     };
     let db = &data.db;
@@ -290,7 +290,7 @@ fn apply_refreshes(
         With<Player>,
     >,
 ) {
-    let Ok((mut refreshers, mut caster, mut loadout, links, effective, mut autocasts)) =
+    let Some((mut refreshers, mut caster, mut loadout, links, effective, mut autocasts)) =
         players.single_mut()
     else {
         events.clear();

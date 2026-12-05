@@ -189,7 +189,7 @@ fn test_use(
     if time.elapsed_secs() < after {
         return;
     }
-    let Ok((tf, mut path, mut interact)) = players.single_mut() else {
+    let Some((tf, mut path, mut interact)) = players.single_mut() else {
         return;
     };
     if *done > 0

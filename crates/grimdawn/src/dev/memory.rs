@@ -157,7 +157,7 @@ fn log(
     });
     let (textures, models, bodies, anims, sounds, fx, layers) = caches;
     let (sound_n, sound_bytes) = sounds.footprint();
-    let (pfx, fx_tex) = fx.map_or((0, 0), |f| f.count(&images));
+    let (pfx, fx_tex) = fx.map_or((0, 0), |f| f.count());
     let dumped = jemalloc_dump();
     info!(
         "mem: {:?} t {now:.0}s rss {:.0} MB; heap used {:.0} free {:.0} mmap {:.0} MB{}; {} entities, {} levels; \
@@ -176,7 +176,7 @@ fn log(
         mb(img_cpu),
         img_gpu as f64 / 1.0e6,
         terrain_mats.len(),
-        textures.count(&images),
+        textures.count(),
         models.count(),
         bodies.count(),
         anims.count(),

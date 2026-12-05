@@ -110,7 +110,6 @@ pub struct Line {
 
 /// A fan of travelling lines (the renderer reads its lines' [`TrailAnchor`] and effect entities).
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct LineFan {
     pub caster: Entity,
     pub skill: Sym,
@@ -142,7 +141,6 @@ pub struct LineFan {
 /// A line's trail anchor frame: at the last segment point, turned to the tip's heading, scaled across (x) to the
 /// trail's width there; the trail's edges are its local ±0.5 x.
 #[derive(Component, Debug, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct TrailAnchor;
 
 /// Degrees from straight ahead (`TargetResult`).

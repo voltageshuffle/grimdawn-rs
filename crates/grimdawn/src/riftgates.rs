@@ -403,7 +403,7 @@ fn test_portal(
         }
         1 => {
             if let Some((e, gt, _)) = portals.iter().find(|(_, _, p)| p.closing.is_none()) {
-                if let Ok((tf, mut path, mut interact)) = players.single_mut() {
+                if let Some((tf, mut path, mut interact)) = players.single_mut() {
                     interact.0 = Some(e);
                     if let Some(p) = gd_game::chests::path_near(
                         &nav.0,
@@ -443,7 +443,7 @@ fn test_riftgate(
     if !hooks.gameplay.use_riftgate || *tested {
         return;
     }
-    let Ok((tf, mut path, mut interact)) = players.single_mut() else {
+    let Some((tf, mut path, mut interact)) = players.single_mut() else {
         return;
     };
     if interact.0.is_some() {

@@ -62,7 +62,6 @@ impl ErrorVox {
 /// The player's two timers and the last id of each throttled kind. A component of the player, so
 /// a new session starts clear.
 #[derive(Component, Clone, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct VoxTimers {
     pub repeat: i32,
     pub any: i32,
@@ -124,7 +123,7 @@ fn speak(
     mut out: MessageWriter<gd_game_core::visuals::PlaySound>,
     mut carry: Local<f32>,
 ) {
-    let Ok((e, ch, timers)) = players.single_mut() else {
+    let Some((e, ch, timers)) = players.single_mut() else {
         requests.clear();
         return;
     };

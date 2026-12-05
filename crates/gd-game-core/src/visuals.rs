@@ -5,7 +5,6 @@ use alloc::sync::Arc;
 
 /// What to play; the game resolves it into a running particle effect.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct EffectSpec {
     pub source: EffectSource,
     /// Remove the entity once every emitter has finished (`EffectEntity` self-delete).
@@ -18,7 +17,6 @@ pub struct EffectSpec {
 /// `EffectEntity::SetAnchored(true)` with `SetAnchor1` / `SetAnchor2`: the effect's two
 /// world anchor points, kept current by gameplay; emitters emit along the band between them.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct EffectAnchors(pub Vec3, pub Vec3);
 
 /// `EffectEntity::StopEmitting`: every emitter stops; live particles finish. One that isn't
@@ -78,7 +76,6 @@ pub struct FxMeshRequest(pub String);
 /// A plain story object's model: the presentation builds the record's `mesh`, its
 /// `CreateEntity` attachments and lights (`Actor::CreateAttachmentsFromMesh`) and animations.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct DecorationRequest {
     pub record: String,
     pub mesh: String,
@@ -95,7 +92,6 @@ pub struct PendingBolt {
 /// A ribbon trail to attach to `owner` (a projectile): `record`, fallback
 /// width, and the owner-local anchor points of its edges.
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct TrailRequest {
     pub owner: Entity,
     pub record: String,
@@ -126,7 +122,6 @@ pub struct BuffFx {
 /// (`SoundPak::Track`), else at [`at`](Self::at); when the entity goes it fades out over
 /// [`fade`](Self::fade) seconds (`SoundPak::FadeLastPlayedSound`).
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct SoundLoop {
     pub pak: String,
     pub on: Option<Entity>,
@@ -136,7 +131,6 @@ pub struct SoundLoop {
 
 /// `CharFxPak::Stop`'s `stopSound`: played at `on` when the carrying entity goes.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct StopSound {
     pub pak: String,
     pub on: Entity,
@@ -224,7 +218,7 @@ pub fn notify_world(world: &mut World, record: &str) {
     let Some(want) = world.resource::<crate::hooks::Hooks>().shot.on.clone() else {
         return;
     };
-    let mut trigger = world.get_resource_or_insert_with(ShotTrigger::default);
+    let mut trigger = world.get_resource_or_init::<ShotTrigger>();
     if trigger.0.is_none()
         && record
             .to_ascii_lowercase()

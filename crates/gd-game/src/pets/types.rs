@@ -94,7 +94,6 @@ pub fn portrait_pets<'a>(
 
 /// On a pet owner: the stance per summon skill (`Player::SetPetControllerType`; session only).
 #[derive(Component, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct PetStances(pub Vec<(Sym, Stance)>);
 
 impl PetStances {

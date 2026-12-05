@@ -74,7 +74,6 @@ impl GameEngineRules {
 }
 
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct CombatRules(pub Arc<Rules>);
 
 /// The session's rules failed to load; stops `gd_game::rules::load_rules` retrying every frame.

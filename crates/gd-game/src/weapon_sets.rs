@@ -133,7 +133,7 @@ fn apply_swap(
     if inv.requested_alternate == inv.alternate {
         return;
     }
-    let Ok((ch, mut caster, req, channel, path_charge, leap)) = players.single_mut() else {
+    let Some((ch, mut caster, req, channel, path_charge, leap)) = players.single_mut() else {
         return;
     };
     // Attack / Cast, a warm-up (Charge approach, path charges, leaps) or a channel holds the request.

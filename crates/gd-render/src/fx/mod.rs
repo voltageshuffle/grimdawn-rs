@@ -91,9 +91,7 @@ impl Plugin for FxPlugin {
             .add_observer(cleanup_effect)
             .add_systems(
                 Update,
-                preload_effects
-                    .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                    .run_if(not(gd_game_core::session::in_game)),
+                preload_effects.run_if(gd_game_core::session::session_loading),
             )
             .add_systems(
                 PostUpdate,
@@ -211,7 +209,7 @@ pub struct FxAssets {
     /// ([`FxAssets::pfx_ready`], [`collect_fx_loads`]). While an effect waits it holds those already in
     /// ([`init_effects`]' `FxWaiting`), and a just-finished read is held by `fresh_pfx` / `fresh_textures` for
     /// [`gd_game_core::weak_cache::FRESH_FRAMES`] until its waiter takes it.
-    loading: Vec<anvil_tasks::Task<(String, FxLoad)>>,
+    loading: Vec<anvil_tasks::Job<(String, FxLoad)>>,
     /// The just-finished background reads, held for their waiters (see `loading`).
     fresh_pfx: gd_game_core::weak_cache::Fresh<Arc<Pfx>>,
     fresh_textures: gd_game_core::weak_cache::Fresh<Handle<Image>>,
@@ -233,8 +231,8 @@ enum Ready<T> {
 }
 
 impl FxAssets {
-    pub fn count(&self, images: &Assets<Image>) -> (usize, usize) {
-        (self.pfx.live(), self.textures.live(images))
+    pub fn count(&self) -> (usize, usize) {
+        (self.pfx.live(), self.textures.live())
     }
 
     /// Drops the loaded effects and their textures (the mounted mod changed); the quad meshes don't depend on the
@@ -255,28 +253,27 @@ impl FxAssets {
             return;
         }
         let (key, data) = (key.to_owned(), data.clone());
-        self.loading
-            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let bytes = data.vfs.read(&key);
-                let load = if texture {
-                    FxLoad::Texture(
-                        bytes
-                            .and_then(gd_formats::tex::Tex::parse_owned)
-                            .and_then(|t| render::flipbook_image(&t))
-                            .inspect_err(|e| warn!("particle texture {key}: {e:#}"))
-                            .ok()
-                            .map(Box::new),
-                    )
-                } else {
-                    FxLoad::Pfx(
-                        bytes
-                            .and_then(|b| Pfx::parse(&b))
-                            .inspect_err(|e| warn!("pfx {key}: {e:#}"))
-                            .ok(),
-                    )
-                };
-                (key, load)
-            }));
+        self.loading.push(anvil_tasks::Job::spawn(move || {
+            let bytes = data.vfs.read(&key);
+            let load = if texture {
+                FxLoad::Texture(
+                    bytes
+                        .and_then(gd_formats::tex::Tex::parse_owned)
+                        .and_then(|t| render::flipbook_image(&t))
+                        .inspect_err(|e| warn!("particle texture {key}: {e:#}"))
+                        .ok()
+                        .map(Box::new),
+                )
+            } else {
+                FxLoad::Pfx(
+                    bytes
+                        .and_then(|b| Pfx::parse(&b))
+                        .inspect_err(|e| warn!("pfx {key}: {e:#}"))
+                        .ok(),
+                )
+            };
+            (key, load)
+        }));
     }
 
     /// The effect file `path` if parsed; else its read starts in the background.
@@ -298,11 +295,10 @@ impl FxAssets {
         &mut self,
         data: &GameData,
         path: &str,
-        images: &mut Assets<Image>,
         held: &mut Vec<Handle<Image>>,
     ) -> bool {
         let key = gd_formats::vfs::normalized(path);
-        match self.textures.get(&key, images) {
+        match self.textures.get(&key) {
             Some(Some((h, _))) => {
                 held.push(h);
                 true
@@ -333,7 +329,7 @@ impl FxAssets {
         images: &mut Assets<Image>,
     ) -> Option<(Handle<Image>, u32)> {
         let key = gd_formats::vfs::normalized(path);
-        if let Some(hit) = self.textures.get(&key, images) {
+        if let Some(hit) = self.textures.get(&key) {
             return hit;
         }
         let r = data
@@ -348,8 +344,7 @@ impl FxAssets {
                 None
             }
         };
-        self.textures
-            .insert(&key, t.as_ref().map(|(h, n)| (h, *n)), images);
+        self.textures.insert(&key, t.as_ref().map(|(h, n)| (h, *n)));
         t
     }
 
@@ -516,7 +511,6 @@ fn rot_transform(rot: Mat3) -> (Quat, Vec3) {
 /// Files the finished background reads ([`FxAssets::fetch`]) into the caches, kept warm until the waiting effects
 /// take them.
 fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Image>>) {
-    use anvil_tasks::{block_on, futures_lite::future};
     assets.fresh_pfx.tick();
     assets.fresh_textures.tick();
     if assets.loading.is_empty() {
@@ -525,7 +519,7 @@ fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Imag
     let assets = &mut *assets;
     let mut i = 0;
     while i < assets.loading.len() {
-        let Some((key, load)) = block_on(future::poll_once(&mut assets.loading[i])) else {
+        let Some((key, load)) = assets.loading[i].poll() else {
             i += 1;
             continue;
         };
@@ -541,7 +535,7 @@ fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Imag
                 let t = t.map(|b| (images.add(b.0), b.1));
                 assets
                     .textures
-                    .insert(&key, t.as_ref().map(|(h, n)| (h, *n)), &images);
+                    .insert(&key, t.as_ref().map(|(h, n)| (h, *n)));
                 if let Some((h, _)) = t {
                     assets.fresh_textures.hold(h);
                 }
@@ -632,7 +626,7 @@ fn init_effects(
         // the caches already let go of stays alive in between.
         let mut ready = true;
         for d in pfx.emitters.iter().filter(|d| !d.texture.is_empty()) {
-            ready &= assets.texture_ready_held(&data, &d.texture, &mut images, &mut taken.textures);
+            ready &= assets.texture_ready_held(&data, &d.texture, &mut taken.textures);
         }
         if !ready {
             let w = held.entry(e).or_default();
@@ -643,7 +637,7 @@ fn init_effects(
         }
         taken.textures.clear();
         debug!(
-            "effect {:?} -> {:?} ({} emitters) at {} rot {}",
+            "effect {:?} -> {:?} ({} emitters) at {} rot {:?}",
             spec.source,
             path,
             pfx.emitters.len(),

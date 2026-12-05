@@ -58,7 +58,7 @@
 //! medium / high / very high); the lights of least screen area past them get no map, as past the engine's
 //! pools. Ultra keeps the engine's 4 + 12.
 use crate::prelude::*;
-use anvil_scene::primitives::{Frustum, Sphere};
+use anvil_scene::primitives::Frustum;
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ShadowPriority(pub i32);
@@ -146,11 +146,5 @@ pub fn assign(areas: &mut [(i64, usize)], quality: u32) -> impl Iterator<Item = 
 /// `Light::AddToScene`'s frustum test: the light's sphere (position, radius)
 /// meets the camera frustum.
 pub fn in_view(frustum: &Frustum, pos: Vec3, range: f32) -> bool {
-    frustum.intersects_sphere(
-        &Sphere {
-            center: pos.into(),
-            radius: range,
-        },
-        true,
-    )
+    frustum.intersects_sphere(pos.into(), range, true)
 }

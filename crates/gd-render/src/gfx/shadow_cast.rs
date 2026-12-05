@@ -1147,7 +1147,8 @@ impl ShadowCaster {
             _detail: detail.view.clone(),
         });
         if bytemuck::bytes_of(&held.uploaded) != bytemuck::bytes_of(&record) {
-            gfx.write_buffer(&held.buffer, 0, bytemuck::bytes_of(&record));
+            gfx.device
+                .write_buffer(&held.buffer, 0, bytemuck::bytes_of(&record));
             held.uploaded = record;
             held._base = base.view.clone();
             held._detail = detail.view.clone();

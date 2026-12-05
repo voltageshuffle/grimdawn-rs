@@ -89,7 +89,6 @@ pub struct ApplyView {
 }
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub enum InvConfirm {
     #[default]
     None,
@@ -164,7 +163,7 @@ fn build(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let sig = (
         pending(&inv)
             .or(reagents.tag())
@@ -460,7 +459,6 @@ fn highlights(
         let mut e = commands.spawn((
             ApplyHighlight,
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(r.x * k),
                 top: Val::Px(r.y * k),
                 width: Val::Px(r.w * k),

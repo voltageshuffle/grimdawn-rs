@@ -101,10 +101,9 @@ fn setup_defaults(
         black: solid(&mut images, [0, 0, 0, 255]),
         flat_normal: solid(&mut images, [128, 128, 255, 0]),
         black_cube: {
-            images.add(
-                Image::fill(1, 1, 6, TextureFormat::Rgba8Unorm, &[0, 0, 0, 255])
-                    .with_view(TextureViewDimension::Cube),
-            )
+            let mut cube = Image::fill(1, 1, 6, TextureFormat::Rgba8Unorm, &[0, 0, 0, 255]);
+            cube.view = TextureViewDimension::Cube;
+            images.add(cube)
         },
         // Not uploaded (depth formats take no writes): its contents are undefined.
         depth: images.add(Image::uninit(1, 1, TextureFormat::Depth32Float)),

@@ -122,7 +122,6 @@ fn talk_input(
         // set, so the next frame talks to the new NPC (at once in range, else after the walk).
         let other = players
             .single()
-            .ok()
             .and_then(|(.., interact)| interact.0)
             .and_then(|e| actors.get(e).ok())
             .is_some_and(|(_, a, _)| {
@@ -161,7 +160,7 @@ fn talk_input(
         }
         return;
     }
-    let Ok((ptf, mut path, cb, mut interact)) = players.single_mut() else {
+    let Some((ptf, mut path, cb, mut interact)) = players.single_mut() else {
         return;
     };
     // A target that is not a talkable NPC is another use system's.
@@ -243,7 +242,7 @@ fn test_talk(
         }
         return;
     }
-    let Ok((ptf, mut path, cb, mut interact)) = players.single_mut() else {
+    let Some((ptf, mut path, cb, mut interact)) = players.single_mut() else {
         return;
     };
     if interact.0.is_some() {

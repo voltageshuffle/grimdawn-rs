@@ -104,14 +104,12 @@ pub enum Part {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PotionsView {
     pub list: Option<usize>,
     pub scroll: f32,
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PotionsLayout {
     pub window: Option<URect>,
     pub list: Option<URect>,
@@ -323,7 +321,7 @@ fn build(
         *trees = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if !open.open && (view.list.is_some() || view.scroll != 0.0 || tab_icons.is_some()) {
         view.list = None;
         view.scroll = 0.0;
@@ -904,7 +902,7 @@ pub fn clicks(
     capture.0 = true;
     // The wheel over the scroll window: int(delta × 0.2 × s) px with 120 per
     // notch (`UIScrollWindow::HandleScrollInput`).
-    let s = scale.factor(win.physical_width(), win.physical_height());
+    let s = scale.factor(win.physical_size().x, win.physical_size().y);
     for w in wheel.read() {
         if !layout.desc.is_some_and(|(r, _)| contains(&r, p))
             || layout.list.is_some_and(|l| contains(&l, p))
@@ -1009,7 +1007,7 @@ fn click_cauldron(
     open: Res<PotionWindow>,
     mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
 ) {
-    if players.single().is_err()
+    if players.single().is_none()
         || capture.0
         || open.open
         || keys.skips_objects()
@@ -1044,7 +1042,7 @@ fn use_cauldron(
     if *tested || !hooks.gameplay.use_cauldron {
         return;
     }
-    let Ok(tf) = players.single() else {
+    let Some(tf) = players.single() else {
         return;
     };
     let near = npcs

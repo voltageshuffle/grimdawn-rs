@@ -1,4 +1,5 @@
 //! The story runtime (quests, conversations, Lua scripts) and its effects for gameplay.
+use crate::combat::side_ref_of;
 use crate::prelude::*;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
@@ -37,7 +38,7 @@ impl Plugin for StoryPlugin {
                 (
                     setup_story
                         .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                        .run_if(not(resource_exists::<StorySetUp>)),
+                        .run_if(resource_missing::<StorySetUp>),
                     (
                         sync_items
                             .in_set(StoryStage::Sync)
@@ -210,7 +211,7 @@ pub fn cast_story_skills(
             let buff_sym = Sym::new(buff);
             for (t, ttf, cb, buffs, is_player, tsd) in &mut targets {
                 let near = radius > 0.0 && (ttf.translation - at).length() <= radius + cb.radius;
-                let friend = !side.foe(tsd.side_ref());
+                let friend = !side.foe(side_ref_of(&tsd));
                 if !is_player && !(near && friend) {
                     continue;
                 }
@@ -633,7 +634,7 @@ pub fn tick_story(
     let Some(mut rt) = rt else { return };
     let rt = &mut *rt;
     publish_shrines(&mut rt.story.borrow_mut(), devotion.as_deref());
-    if let Ok((t, dead)) = players.single() {
+    if let Some((t, dead)) = players.single() {
         let mut s = rt.story.borrow_mut();
         // The scripts mutate the player facts mid-frame: they are restored every tick.
         s.player.position = t.translation.to_array();
@@ -931,7 +932,7 @@ pub fn pick_up_story_essences(
     data: Res<GameData>,
     players: Query<&Transform, With<gd_game_core::player::Player>>,
 ) {
-    let (Some(rt), Ok(p)) = (rt, players.single()) else {
+    let (Some(rt), Some(p)) = (rt, players.single()) else {
         return;
     };
     if rt.story.borrow().endless.dungeon.is_none() {
@@ -1178,7 +1179,6 @@ pub fn quest_updates(
 /// `Character:Say(tag)`: the UI draws the localized tag over the entity until `until` (session
 /// seconds).
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct SayBubble {
     pub tag: String,
     pub until: f32,
@@ -1187,7 +1187,6 @@ pub struct SayBubble {
 /// `Game.ScreenShake(vec, secs, amplitude)`: the render camera decays `secs_left` and offsets by
 /// `amplitude`.
 #[derive(Resource, Debug, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct ScreenShake {
     pub amplitude: f32,
     pub secs_left: f32,

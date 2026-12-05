@@ -83,7 +83,7 @@ fn keep_foes(
     mut profiles: ResMut<gd_game::monsters::ProfileCache>,
     mut local: Local<Foes>,
 ) {
-    let (Some(n), Some(rules), Ok(ptf), Some(_)) = (
+    let (Some(n), Some(rules), Some(ptf), Some(_)) = (
         hooks.gameplay.stress,
         rules,
         player.single(),
@@ -203,7 +203,7 @@ fn fx_bursts(
         return;
     }
     *since = 0.0;
-    let Ok(ptf) = player.single() else { return };
+    let Some(ptf) = player.single() else { return };
     let base = ptf.translation;
     for _ in 0..FX_PER_BURST {
         let i = *serial;

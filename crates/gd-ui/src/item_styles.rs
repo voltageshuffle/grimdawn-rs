@@ -770,8 +770,10 @@ pub fn typing(
     // The held modifiers follow every key message, read or not (a release while no field is open must not leave
     // Shift / Ctrl stuck).
     let track = |mods: &mut (bool, bool), e: &KeyboardInput| match e.key_code {
-        K::ShiftLeft | K::ShiftRight => mods.0 = e.state.is_pressed(),
-        K::ControlLeft | K::ControlRight => mods.1 = e.state.is_pressed(),
+        K::ShiftLeft | K::ShiftRight => mods.0 = e.state == anvil_app::input::ButtonState::Pressed,
+        K::ControlLeft | K::ControlRight => {
+            mods.1 = e.state == anvil_app::input::ButtonState::Pressed
+        }
         _ => {}
     };
     let (true, Some(styles)) = (view.open && view.styles.edit.is_some(), styles) else {
@@ -792,7 +794,7 @@ pub fn typing(
     state.tick(&mut text, time.delta_secs() * 1000.0, &fits);
     for e in typed.read() {
         track(&mut mods, e);
-        if !e.state.is_pressed() {
+        if e.state != anvil_app::input::ButtonState::Pressed {
             state.release();
             continue;
         }

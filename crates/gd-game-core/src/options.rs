@@ -12,7 +12,6 @@ use gd_formats::options::{Options, Value};
 /// The session's options; the options window edits a draft and replaces this on Apply. Change through
 /// [`Self::set`], which bumps [`Self::version`].
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct GameOptions {
     options: Options,
     pub version: u64,

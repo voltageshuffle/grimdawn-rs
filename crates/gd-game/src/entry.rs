@@ -15,7 +15,7 @@ impl Plugin for EntryPlugin {
             Update,
             first_entry
                 .run_if(resource_exists::<gd_game_core::session::SessionReady>)
-                .run_if(not(resource_exists::<EnteredGame>))
+                .run_if(resource_missing::<EnteredGame>)
                 .after(gd_game_core::player::PlayerSet)
                 .before(crate::tutorials::unlock_tutorials),
         );

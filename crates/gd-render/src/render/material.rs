@@ -24,7 +24,6 @@ use anvil_ecs::system::SystemParam;
 use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
-use anvil_scene::assets::UntypedAssetId;
 use gd_formats::msh::{Material as MshMaterial, ParamValue};
 use gd_formats::ssh::{Profile, Ssh, Value};
 use gd_game_core::data::GameData;
@@ -554,9 +553,9 @@ pub struct MaterialCache {
     shaders: HashMap<String, Option<ShaderInfo>>,
     /// [`MaterialAssets::grass`] by (texture, `bladeHeight` bits, fringe pass): one per pass for every level.
     grass: HashMap<(String, u32, bool), Handle<GdMaterial>>,
-    variants: HashMap<UntypedAssetId, Vec<(Variant, PartMaterial)>>,
+    variants: HashMap<MaterialKey, Vec<(Variant, PartMaterial)>>,
     /// Shaders analysed in the background ([`MaterialCache::shader_ready`]), by normalised path.
-    shader_loads: HashMap<String, anvil_tasks::Task<(String, Option<ShaderInfo>)>>,
+    shader_loads: HashMap<String, anvil_tasks::Job<(String, Option<ShaderInfo>)>>,
 }
 
 /// A stored variant key; reshade names are lowercase.
@@ -622,13 +621,12 @@ impl MaterialCache {
     /// Whether `shader` is analysed (or unusable). Otherwise its analysis runs in the background and this is
     /// false: a spawn whose override names a new shader waits a few frames.
     pub fn shader_ready(&mut self, data: &GameData, shader: &str, skinned: bool) -> bool {
-        use anvil_tasks::{block_on, futures_lite::future};
         let path = gd_formats::vfs::normalize(&shader.replace('\\', "/").to_ascii_lowercase());
         if self.shaders.contains_key(&path) {
             return true;
         }
         if let Some(task) = self.shader_loads.get_mut(&path) {
-            let Some((key, info)) = block_on(future::poll_once(task)) else {
+            let Some((key, info)) = task.poll() else {
                 return false;
             };
             self.shader_loads.remove(&path);
@@ -638,8 +636,7 @@ impl MaterialCache {
         let (shader, data) = (shader.to_owned(), data.clone());
         self.shader_loads.insert(
             path,
-            anvil_tasks::AsyncComputeTaskPool::get()
-                .spawn(async move { analyse_shader(&data, &shader, skinned) }),
+            anvil_tasks::Job::spawn(move || analyse_shader(&data, &shader, skinned)),
         );
         false
     }
@@ -671,15 +668,23 @@ pub fn analyse_shader(
     (path, info)
 }
 
+/// A material asset of any of the three model material types, the [`MaterialCache::variants`] key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MaterialKey {
+    Gd(AssetId<GdMaterial>),
+    Distort(AssetId<DistortMaterial>),
+    Envmap(AssetId<EnvmapMaterial>),
+}
+
 impl MaterialCache {
-    fn variant(&self, of: UntypedAssetId, v: VariantKey) -> Option<PartMaterial> {
+    fn variant(&self, of: MaterialKey, v: VariantKey) -> Option<PartMaterial> {
         let list = self.variants.get(&of)?;
         list.iter()
             .find(|(k, _)| v.matches(k))
             .map(|(_, m)| m.clone())
     }
 
-    fn add_variant(&mut self, of: UntypedAssetId, v: VariantKey, m: &PartMaterial) {
+    fn add_variant(&mut self, of: MaterialKey, v: VariantKey, m: &PartMaterial) {
         self.variants
             .entry(of)
             .or_default()
@@ -695,16 +700,20 @@ pub fn evict_variants(
     distort: Res<Assets<DistortMaterial>>,
     envmap: Res<Assets<EnvmapMaterial>>,
 ) {
-    fn forget<A: Asset>(cache: &mut MaterialCache, assets: &Assets<A>) {
+    fn forget<A: Asset>(
+        cache: &mut MaterialCache,
+        assets: &Assets<A>,
+        key: fn(AssetId<A>) -> MaterialKey,
+    ) {
         for ev in assets.events() {
             if let AssetEvent::Removed { id } = ev {
-                cache.variants.remove(&id.untyped());
+                cache.variants.remove(&key(*id));
             }
         }
     }
-    forget(&mut cache, &gd);
-    forget(&mut cache, &distort);
-    forget(&mut cache, &envmap);
+    forget(&mut cache, &gd, MaterialKey::Gd);
+    forget(&mut cache, &distort, MaterialKey::Distort);
+    forget(&mut cache, &envmap, MaterialKey::Envmap);
 }
 
 fn f1(m: &MshMaterial, n: &str) -> Option<f32> {
@@ -744,11 +753,11 @@ pub enum PartMaterial {
 }
 
 impl PartMaterial {
-    fn id(&self) -> Option<UntypedAssetId> {
+    fn id(&self) -> Option<MaterialKey> {
         match self {
-            PartMaterial::Gd(h) => Some(h.id().untyped()),
-            PartMaterial::Distort(h, _) => Some(h.id().untyped()),
-            PartMaterial::Envmap(h) => Some(h.id().untyped()),
+            PartMaterial::Gd(h) => Some(MaterialKey::Gd(h.id())),
+            PartMaterial::Distort(h, _) => Some(MaterialKey::Distort(h.id())),
+            PartMaterial::Envmap(h) => Some(MaterialKey::Envmap(h.id())),
             PartMaterial::Hidden => None,
         }
     }
@@ -1121,7 +1130,6 @@ impl MaterialAssets<'_> {
         base: Option<&str>,
         bump: Option<&str>,
         textures: &mut Textures,
-        images: &mut Assets<Image>,
         held: &mut Vec<Handle<Image>>,
     ) -> bool {
         let mut ready = true;
@@ -1131,7 +1139,7 @@ impl MaterialAssets<'_> {
             .map(str::trim)
             .filter(|p| !p.is_empty())
         {
-            ready &= textures.ready_held(data, p, images, held);
+            ready &= textures.ready_held(data, p, held);
         }
         let Some((key, shader, glow)) = reshade_key(&ov) else {
             return ready;
@@ -1151,7 +1159,7 @@ impl MaterialAssets<'_> {
                 _ => m.texture(name),
             };
             if let Some(t) = t {
-                ready &= textures.ready_held(data, t, images, held);
+                ready &= textures.ready_held(data, t, held);
             }
         }
         ready
@@ -1238,7 +1246,7 @@ impl MaterialAssets<'_> {
         let PartMaterial::Gd(h) = def else {
             return def.clone();
         };
-        let (id, key) = (h.id().untyped(), VariantKey::Glow(glow));
+        let (id, key) = (MaterialKey::Gd(h.id()), VariantKey::Glow(glow));
         if let Some(v) = self.cache.variant(id, key) {
             return v;
         }

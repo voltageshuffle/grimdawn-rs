@@ -404,7 +404,10 @@ pub fn build(
         }
     }
     let mips = LAYER_SIZE.ilog2() + 1;
-    let repeat = ImageSampler::REPEAT.with_anisotropy(8);
+    let repeat = ImageSampler {
+        anisotropy: 8,
+        ..ImageSampler::REPEAT
+    };
     let mut colors_img = array_image(
         LAYER_SIZE,
         LAYER_SIZE,
@@ -454,7 +457,9 @@ fn array_image(
     data: Vec<u8>,
     mips: u32,
 ) -> Image {
-    Image::layered(w, h, layers, mips, format, data).with_view(TextureViewDimension::D2Array)
+    let mut image = Image::layered(w, h, layers, mips, format, data);
+    image.view = TextureViewDimension::D2Array;
+    image
 }
 
 /// `TerrainType`'s `specularPower` when the record has none.

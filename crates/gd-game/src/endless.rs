@@ -289,7 +289,7 @@ pub fn progress(
         if e.soul_charges == 0 {
             continue;
         }
-        if let Ok((player, list)) = players.single_mut() {
+        if let Some((player, list)) = players.single_mut() {
             // `Skill_ChargedBuffOther::TargetResult` at the charge's level.
             stats.write(crate::play_stats::PlayStat::Essence {
                 buff: buff.clone(),
@@ -511,7 +511,7 @@ pub fn dispel_endless_buffs(
     if souls && let Some(rt) = rt {
         rt.story.borrow_mut().endless.soul_charges = 0;
     }
-    let Ok(player) = players.single() else {
+    let Some(player) = players.single() else {
         return;
     };
     for (e, mut list, pet) in &mut buffs {
@@ -552,7 +552,7 @@ pub fn soul_expiry(
     if story.endless.soul_charges == 0 {
         return;
     }
-    let Ok((player, list)) = players.single() else {
+    let Some((player, list)) = players.single() else {
         return;
     };
     let has = list.is_some_and(|l| {
@@ -653,7 +653,7 @@ pub fn exit_gates(
             commands.entity(e).try_despawn();
         }
     }
-    let (Some(d), Some(region), Ok(tf)) = (d, story.player.region, players.single()) else {
+    let (Some(d), Some(region), Some(tf)) = (d, story.player.region, players.single()) else {
         return;
     };
     let Some(k) = d.floors.iter().position(|f| f.regions.contains(&region)) else {
@@ -700,7 +700,7 @@ pub fn use_exit_gate(
     if fresh.begun() {
         tried.clear();
     }
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]
@@ -1029,7 +1029,7 @@ pub fn use_shrine(
     mut memory: ResMut<ShrineMemory>,
     mut cast: MessageWriter<gd_game_core::story::PlayerSkillCast>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]
@@ -1174,7 +1174,7 @@ pub fn sync_endless(
             .collect();
         *last = Some((d.id, regions));
     }
-    let Ok(t) = player.single() else { return };
+    let Some(t) = player.single() else { return };
     let p = t.translation;
     story.player.region = map
         .regions

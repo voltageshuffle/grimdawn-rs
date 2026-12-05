@@ -247,8 +247,11 @@ fn move_gibs(
             let factor = (1.0 + g.life / 3.0).max(0.0);
             if g.faded.is_none() {
                 use gd_render::render::material::{FLAG_BLENDED_FADE, FLAG_VERTEX_ALPHA};
+                // Once per gib (the fade copies are allocated here too).
+                let mut tree = Vec::new();
+                children.for_each_descendant(e, |c| tree.push(c));
                 g.faded = crate::fade::begin_fade(
-                    children.iter_descendants(e),
+                    tree,
                     FLAG_BLENDED_FADE | FLAG_VERTEX_ALPHA,
                     false,
                     &mut parts,

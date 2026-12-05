@@ -24,7 +24,6 @@ use crate::prelude::*;
 use gd_formats::ui::{Rect as URect, TextAlign};
 
 #[derive(Component, Clone, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct ButtonSound {
     pub rect: URect,
     pub over: Option<String>,

@@ -23,7 +23,6 @@ pub struct DataReloadSet;
 #[derive(Message)]
 pub struct ModChanged;
 #[derive(Resource, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct GameData {
     pub vfs: Arc<Vfs>,
     pub db: Arc<Database>,
@@ -190,10 +189,10 @@ impl GameData {
     }
 }
 
-/// The render caches' synchronous drop on a mod swap: gd-render registers its system here and
-/// `gd_game::session::set_mod_data` runs it in the same call (gd-game cannot depend on gd-render).
+/// The render caches' synchronous drop on a mod swap: gd-render registers its function here and
+/// `gd_game::session::set_mod_data` calls it in the same call (gd-game cannot depend on gd-render).
 #[derive(Resource)]
-pub struct ModCacheDrop(pub anvil_ecs::system::SystemId);
+pub struct ModCacheDrop(pub fn(&mut World));
 
 pub const INSTALL_MARKER: &str = "database/database.arz";
 

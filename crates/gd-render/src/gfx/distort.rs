@@ -386,7 +386,8 @@ impl DistortPass {
                     let address = match &mut self.materials[used] {
                         Some(m) => {
                             if bytemuck::bytes_of(&m.record) != bytemuck::bytes_of(&record) {
-                                gfx.write_buffer(&m.buffer, 0, bytemuck::bytes_of(&record));
+                                gfx.device
+                                    .write_buffer(&m.buffer, 0, bytemuck::bytes_of(&record));
                                 m.record = record;
                                 m.base = base.view.clone();
                                 m.bump = bump.view.clone();
@@ -499,30 +500,20 @@ impl DistortPass {
             if group.is_empty() {
                 continue;
             }
-            // UpdateFrameBufferCopy: this style group refracts the frame as it stands —
-            // the HDR frame for the first group, the previous group's resolved frame after.
+            // UpdateFrameBufferCopy: this style group refracts the frame as it stands — the HDR
+            // frame for the first group (which also seeds the draw target from it), the previous
+            // group's resolved frame after (the target already holds it, so no seeding copy).
+            let extent = gpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
             let src = if any { &frame.target.texture } else { hdr };
-            encoder.copy_texture(
-                src,
-                &frame.sample.texture,
-                0,
-                gpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
+            encoder.copy_texture(src, &frame.sample.texture, 0, extent);
+            if !any {
+                encoder.copy_texture(hdr, &frame.target.texture, 0, extent);
+            }
             any = true;
-            encoder.copy_texture(
-                &frame.sample.texture,
-                &frame.target.texture,
-                0,
-                gpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
                 reads: &[&frame.sample.texture],
                 colors: &[gpu::Attachment {

@@ -227,7 +227,10 @@ fn mod_maps(base: &str, dir: &str, out: &mut Vec<String>) {
         } else if ext.as_deref() == Some("arc")
             && let Ok(arc) = gd_formats::arc::Arc::open(&p)
         {
-            let stem = path::file_stem(&p).to_ascii_lowercase();
+            let stem = path::file_name(&p)
+                .rsplit_once('.')
+                .map_or(path::file_name(&p), |(s, _)| s)
+                .to_ascii_lowercase();
             for e in arc
                 .entries
                 .iter()
@@ -334,7 +337,6 @@ pub enum Hit {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct MenuLayout {
     pub hits: Vec<(URect, Hit)>,
     pub rows: usize,
@@ -486,13 +488,12 @@ fn write_playmenu(m: &MainMenu, root: &str, save_dir: &gd_game_core::session::Sa
     }
 }
 
-pub(crate) fn setup(
-    #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    mut commands: Commands,
-    save_dir: Res<gd_game_core::session::SaveDir>,
-    data: Res<gd_game_core::data::GameData>,
-) {
-    let (entries, selected) = scan_characters(&save_dir);
+pub(crate) fn setup(world: &mut World) {
+    #[cfg(feature = "dev")]
+    let hooks = world.resource::<gd_game_core::hooks::Hooks>();
+    let save_dir = world.resource::<gd_game_core::session::SaveDir>();
+    let data = world.resource::<gd_game_core::data::GameData>();
+    let (entries, selected) = scan_characters(save_dir);
     #[cfg(feature = "dev")]
     let (hooked, window, crucible) = (
         hooked(&hooks.ui),
@@ -514,7 +515,7 @@ pub(crate) fn setup(
         revision: 0,
     };
     m.select(selected, 12);
-    if !hooked && let Some(pm) = read_playmenu(&save_dir) {
+    if !hooked && let Some(pm) = read_playmenu(save_dir) {
         let offered = gd_game_core::session::available_arenas(data.root());
         m.restore(&pm, &offered, &custom_maps(data.root()), 12);
     }
@@ -531,7 +532,7 @@ pub(crate) fn setup(
     if m.entries.is_empty() && m.window == MenuWindow::None {
         m.window = MenuWindow::Create(NewCharacter::default());
     }
-    commands.insert_resource(m);
+    world.insert_resource(m);
 }
 
 #[cfg(feature = "dev")]
@@ -642,7 +643,10 @@ fn run_menu(
     let esc = keys.just_pressed(KeyCode::Escape);
     match &mut m.window {
         MenuWindow::Create(new) => {
-            for ev in typed.read().filter(|e| e.state.is_pressed()) {
+            for ev in typed
+                .read()
+                .filter(|e| e.state == anvil_app::input::ButtonState::Pressed)
+            {
                 match &ev.logical_key {
                     Key::Character(c)
                         if new.name.chars().count() < max_name
@@ -768,7 +772,10 @@ fn run_menu(
             }
         }
         MenuWindow::Delete(confirm) => {
-            for ev in typed.read().filter(|e| e.state.is_pressed()) {
+            for ev in typed
+                .read()
+                .filter(|e| e.state == anvil_app::input::ButtonState::Pressed)
+            {
                 match &ev.logical_key {
                     Key::Character(c) if confirm.chars().count() < 20 => {
                         confirm.push_str(c.as_str())

@@ -167,7 +167,7 @@ pub fn break_objects(
     mut loot: crate::loot::ContainerLoot,
     mut bodies: ResMut<BodyCache>,
 ) {
-    let player = players.single().ok().map(|p| p.translation);
+    let player = players.single().map(|p| p.translation);
     for (e, tf, b, by, story) in &q {
         // The killing blow's attacker, else the player.
         let dir = by
@@ -261,7 +261,7 @@ pub fn test_break(
     let Some(mode) = hooks.gameplay.break_mode.as_deref() else {
         return;
     };
-    let Ok((tf, mut cb, mut primary)) = players.single_mut() else {
+    let Some((tf, mut cb, mut primary)) = players.single_mut() else {
         return;
     };
     let nearest = q

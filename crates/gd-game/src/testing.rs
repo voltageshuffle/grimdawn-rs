@@ -42,14 +42,14 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
     gd_game_core::rng::seed(seed);
     let mut app = App::new();
     #[cfg(feature = "dev")]
-    app.insert_resource(gd_game_core::hooks::Hooks::from_vars(core::iter::empty()));
+    app.insert_resource(gd_game_core::hooks::Hooks::from_lookup(|_| None));
     // Never the player's save folder, never one shared by parallel tests.
     let save = TempDir::new("gd-game-save");
     app.insert_resource(SaveDir(save.path().to_owned()))
         .insert_resource(SaveDirGuard(save));
     app.add_plugins((
         (
-            anvil_appcore::TaskPoolPlugin::default(),
+            anvil_appcore::TaskPoolPlugin,
             anvil_app::frame::FrameCountPlugin,
             anvil_app::time::TimePlugin,
             anvil_appcore::ScheduleRunnerPlugin::default(),
@@ -354,7 +354,8 @@ impl TestGame {
         self.app
             .world_mut()
             .query_filtered::<Entity, With<Player>>()
-            .single(self.app.world())
+            .iter(self.app.world())
+            .next()
             .expect("one player")
     }
 

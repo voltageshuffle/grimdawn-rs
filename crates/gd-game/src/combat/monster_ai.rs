@@ -831,10 +831,10 @@ pub(super) fn auto_fight(
     if !hooks.gameplay.auto_fight {
         return;
     }
-    let Ok((tf, mut cb, mut primary)) = players.single_mut() else {
+    let Some((tf, mut cb, mut primary)) = players.single_mut() else {
         return;
     };
-    let foe = |s: &SideDataItem| Side::Player.foe(s.side_ref());
+    let foe = |s: &SideDataItem| Side::Player.foe(side_ref_of(s));
     if cb
         .target
         .is_none_or(|t| !targets.get(t).is_ok_and(|(_, _, s)| foe(&s)))
@@ -906,7 +906,7 @@ pub(super) fn player_attack(
     time: Res<Time>,
     mut pool_rng: ResMut<crate::weapon_pool::PoolRng>,
 ) {
-    let Ok((
+    let Some((
         e,
         mut tf,
         mut path,

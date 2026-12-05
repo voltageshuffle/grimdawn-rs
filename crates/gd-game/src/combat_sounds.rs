@@ -126,7 +126,6 @@ impl Plugin for CombatSoundsPlugin {
 /// A creature's hand items and body armour, from its look (the player's come from the
 /// `Inventory`).
 #[derive(Component, Clone, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct Gear {
     pub right: Option<String>,
     pub left: Option<String>,

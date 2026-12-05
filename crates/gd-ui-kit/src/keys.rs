@@ -126,7 +126,6 @@ pub const DEFAULT_KEYS: [(u32, u32, u32); 57] = [
 /// Backward / Left / Right (63 to 66) on W / S / A / D, the skills window (2) on N, action 32 on B, the weapon swap's
 /// primary key (34) and Move (51) unbound.
 #[derive(Resource, Clone, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct KeyBindings {
     pub keys: KeyMap,
     pub alt: KeyMap,

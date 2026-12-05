@@ -104,7 +104,6 @@ pub fn straight_move_point(nav: &gd_sim::nav::NavWorld, from: Vec3, to: Vec3) ->
 /// `NavBlocker` entities (cylinders: `radius`, `height`; e.g. the repairable bridges'
 /// blockers).
 #[derive(Component, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct NavObstacle(pub Vec<Obstacle>);
 
 pub fn sync_obstacles(

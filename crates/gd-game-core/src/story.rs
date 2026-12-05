@@ -78,7 +78,6 @@ pub struct StorySetUp;
 
 /// A story NPC's own `Skill_AttackRadius` cast in progress.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct NpcCast {
     pub skill: gd_formats::sym::Sym,
     pub level_index: usize,

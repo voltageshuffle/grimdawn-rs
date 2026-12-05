@@ -186,7 +186,7 @@ pub(super) fn apply_hits(
                 attacker: ev.entity,
                 at: atf.translation,
                 radius: acb.radius,
-                side: aside.side(),
+                side: side_of(&aside),
                 fwd: gd_game_core::character::facing_flat(atf),
                 is_monster: amon.is_some(),
                 left: ev.name == Callback::LeftHandHit,

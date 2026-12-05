@@ -208,7 +208,6 @@ pub enum DevotionStep {
 /// for one mode). A refunded power's experience and bindings are restored; aether crystals return to the material
 /// storage, or to the bags while it is blocked, and with no room there the undo is refused (error sound).
 #[derive(Resource, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct DevotionUndo(pub Vec<DevotionStep>);
 
 impl DevotionUndo {
@@ -316,7 +315,7 @@ pub fn devotion_requests(
     reclaim: Option<Res<crate::reclamation::SkillReclamation>>,
 ) {
     let reclaiming = reclaim.is_some_and(|r| r.devotion_mode());
-    let Ok((player, mut loadout)) = players.single_mut() else {
+    let Some((player, mut loadout)) = players.single_mut() else {
         take.clear();
         remove.clear();
         bind.clear();
@@ -456,7 +455,7 @@ pub fn undo_devotion(
     let committed = commits.read().count() > 0;
     if undone
         && !undo.0.is_empty()
-        && let Ok((player, mut loadout)) = players.single_mut()
+        && let Some((player, mut loadout)) = players.single_mut()
     {
         let engine = data.engine();
         let crystal = engine.aether_crystal.as_deref();
@@ -915,7 +914,7 @@ pub fn power_experience(
         return;
     }
     let gain = (xp - prev).min(u32::MAX as u64) as u32;
-    let Ok(loadout) = players.single() else {
+    let Some(loadout) = players.single() else {
         return;
     };
     let bound: Vec<Sym> = s
@@ -972,7 +971,7 @@ pub fn discover_shrines(
     shrines: Query<(&GlobalTransform, &Shrine)>,
     players: Query<&Transform, With<Player>>,
 ) {
-    let Ok(ptf) = players.single() else {
+    let Some(ptf) = players.single() else {
         return;
     };
     for (gt, sh) in &shrines {
@@ -1013,7 +1012,7 @@ pub fn use_shrine(
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
         return;
     };
     #[cfg(feature = "dev")]
@@ -1172,7 +1171,7 @@ pub fn shrine_requests(
         requests.clear();
         return;
     };
-    let (Ok(ptf), Ok((gt, mut sh))) = (players.single(), shrines.get_mut(e)) else {
+    let (Some(ptf), Ok((gt, mut sh))) = (players.single(), shrines.get_mut(e)) else {
         requests.clear();
         window.set(None, false);
         return;

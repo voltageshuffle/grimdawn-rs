@@ -329,7 +329,7 @@ pub fn pitch_hz(up: i32, step: i32, positional: bool, roll: u32) -> f32 {
 
 /// `IsValidPositionInFrustum`: inside every plane of the view frustum moved out by 20 m.
 fn in_widened_view(f: &anvil_scene::primitives::Frustum, p: Vec3) -> bool {
-    f.half_spaces
+    f.half_spaces()
         .iter()
         .all(|h| h.normal_d().dot(p.extend(1.0)) + 20.0 >= 0.0)
 }

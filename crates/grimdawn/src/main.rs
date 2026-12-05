@@ -31,8 +31,7 @@ pub mod prelude {
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
-        ImageNode, Node, Overflow, PositionType, UiRect, UiSeq, UiSystems, UiTransform, Val,
-        ZIndex,
+        ImageNode, Node, Overflow, UiRect, UiSeq, UiSystems, UiTransform, Val, ZIndex,
     };
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle};
@@ -148,11 +147,9 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
 #[cfg_attr(test, allow(dead_code))]
 fn run() -> i32 {
     tune_allocator();
-    // Ctrl-C ends the session like closing the window (the shell polls the flag).
-    anvil_platform::signal::install_interrupt();
-    // A release build compiles every log macro out and installs no logger.
+    // A release build compiles every log macro out (`log`'s `release_max_level_off`) and installs no logger.
     #[cfg(feature = "dev")]
-    anvil_app::shell::logger::init();
+    anvil_app::shell::logger::init(anvil_platform::env::var(c"RUST_LOG").as_deref());
     let root = match game_root() {
         Ok(root) => root,
         Err(e) => {
@@ -199,7 +196,7 @@ fn run() -> i32 {
     // Only the platform / data stack; audio and rendering are the port's own (`GfxPlugin` takes the main
     // window's raw handles and owns the device/surface).
     let plugins = (
-        anvil_appcore::TaskPoolPlugin::default(),
+        anvil_appcore::TaskPoolPlugin,
         anvil_app::frame::FrameCountPlugin,
         anvil_app::time::TimePlugin,
         anvil_scene::transform::TransformPlugin,
@@ -382,7 +379,7 @@ fn follow_focus(
     cams: Query<&gd_game_core::camera::GameCamera>,
     focus: Option<ResMut<gd_game_core::levels::StreamFocus>>,
 ) {
-    if let (Ok(c), Some(mut f)) = (cams.single(), focus) {
+    if let (Some(c), Some(mut f)) = (cams.single(), focus) {
         f.set_if_neq(gd_game_core::levels::StreamFocus(c.target));
     }
 }

@@ -46,7 +46,7 @@ fn show(
     }
     let shown = rt.as_ref().and_then(|r| r.notices.current());
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let same = match (&*drawn, shown) {
         (Some((t, s)), Some((text, _))) => t == text && *s == size,
         (None, None) => true,

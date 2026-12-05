@@ -73,7 +73,7 @@ fn apply_requests(
         MessageWriter<gd_game_core::stash::QuickActionError>,
     ),
 ) {
-    let Ok(req) = reqs.single() else {
+    let Some(req) = reqs.single() else {
         return;
     };
     let transfer_open = shared.accepts(&choice, &save_dir, gd_formats::save::Shared::Transfer);
@@ -202,7 +202,7 @@ fn apply_inv_requests(
                 inv.changed();
             }
             rest => {
-                let Ok((.., req)) = players.single() else {
+                let Some((.., req)) = players.single() else {
                     continue;
                 };
                 match rest {
@@ -350,7 +350,7 @@ fn stow(
     nav: Option<&crate::nav::Nav>,
     item: Item,
 ) {
-    let Ok((t, ch, req)) = players.single() else {
+    let Some((t, ch, req)) = players.single() else {
         // No player: the bags, else the cursor.
         if !inv.add_to_bags(item.clone()) {
             inv.held.get_or_insert(item);
@@ -526,7 +526,7 @@ pub fn sync_equipment(
     if !inv.equipment_dirty {
         return;
     }
-    let Ok((player, mut loadout)) = players.single_mut() else {
+    let Some((player, mut loadout)) = players.single_mut() else {
         return;
     };
     inv.equipment_dirty = false;
@@ -614,7 +614,7 @@ pub fn init_inventory(
     if inv.is_some() {
         return;
     }
-    let Ok(female) = players.single().map(|l| l.female) else {
+    let Some(female) = players.single().map(|l| l.female) else {
         return;
     };
     let mut inv = Inventory::new(data.item_db(), data.vfs.clone(), epoch.version_base() + 1);
@@ -735,7 +735,7 @@ pub fn sift_equipment(
     time: Res<Time>,
     mut wait: Local<f32>,
 ) {
-    let Ok(req) = players.single() else {
+    let Some(req) = players.single() else {
         return;
     };
     *wait -= time.delta_secs();
@@ -790,7 +790,7 @@ pub fn sync_requirements(
     progress: Option<Res<PlayerProgress>>,
     mut players: Query<(&Combatant, &Loadout, &mut Requirements), With<Player>>,
 ) {
-    let Ok((cb, loadout, mut req)) = players.single_mut() else {
+    let Some((cb, loadout, mut req)) = players.single_mut() else {
         return;
     };
     let s = &cb.profile.sheet;

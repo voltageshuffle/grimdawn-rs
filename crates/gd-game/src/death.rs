@@ -98,7 +98,7 @@ pub fn on_death(
     loaded: Option<Res<LoadedCharacter>>,
     choice: Res<gd_game_core::session::Choice>,
 ) {
-    let Ok(tf) = died.single() else {
+    let Some(tf) = died.single() else {
         return;
     };
     stats.deaths += 1;
@@ -156,10 +156,10 @@ pub fn use_grave(
     rules: Res<CombatRules>,
     data: Res<GameData>,
 ) {
-    let Ok((ptf, mut path, mut interact)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact)) = players.single_mut() else {
         return;
     };
-    let Ok(player_radius) = sheet.single().map(|(_, cb)| cb.radius) else {
+    let Some(player_radius) = sheet.single().map(|(_, cb)| cb.radius) else {
         return;
     };
     let Some(e) = interact.0 else { return };
@@ -247,7 +247,7 @@ pub fn test_die(
     let Some(secs) = hooks.gameplay.die else {
         return;
     };
-    let Ok(e) = players.single() else { return };
+    let Some(e) = players.single() else { return };
     let left = t.get_or_insert(secs);
     if *left < 0.0 {
         return;

@@ -27,7 +27,7 @@
 //! `AllKilled()` answers true meanwhile (`LuaProxy::AllKilled` of an empty spawned list).
 use crate::prelude::*;
 use anvil_platform::collections::{HashMap, HashSet};
-use anvil_tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+use anvil_tasks::Job;
 use gd_formats::anm::Callback;
 use gd_game_core::data::GameData;
 use gd_game_core::levels::{
@@ -61,7 +61,7 @@ pub struct StoryWorldPlugin;
 
 impl Plugin for StoryWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_non_send::<StoryWorld>()
+        app.init_default::<StoryWorld>()
             .init_default::<SpawnedActors>()
             .add_systems(
                 Update,
@@ -91,10 +91,10 @@ pub struct SpawnedActors(pub HashMap<u32, Entity>);
 
 /// The game's side of the story: streamed-in levels and their scans in flight, level objects' uids and
 /// placement scales, the levels streamed out this session and the placed objects destroyed before that.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct StoryWorld {
     regions: HashMap<usize, Vec<u32>>,
-    pending: HashMap<usize, Task<Vec<LevelObject>>>,
+    pending: HashMap<usize, Job<Vec<LevelObject>>>,
     uids: HashMap<u32, [u32; 4]>,
     scales: HashMap<u32, f32>,
     saved: HashSet<usize>,
@@ -119,7 +119,7 @@ fn queue_gone_child(
     let Some(id) = world.get::<HookedChild>(ctx.entity).map(|c| c.0) else {
         return;
     };
-    if let Some(mut sw) = world.get_non_send_mut::<StoryWorld>() {
+    if let Some(mut sw) = world.get_resource_mut::<StoryWorld>() {
         sw.gone_children.push(id);
     }
 }
@@ -212,7 +212,7 @@ fn scan_level(map: &gd_formats::map::MapFile, data: &GameData, index: usize) -> 
 /// focus moved (or the map changed); finished level scans are polled every frame.
 pub fn stream_story_objects(
     rt: Option<NonSendMut<StoryRuntime>>,
-    mut sw: NonSendMut<StoryWorld>,
+    mut sw: ResMut<StoryWorld>,
     layout: Res<gd_game_core::save::MapLayout>,
     focus: Res<StreamFocus>,
     data: Res<GameData>,
@@ -233,14 +233,13 @@ pub fn stream_story_objects(
     }
     crate::story::publish_shrines(&mut rt.story.borrow_mut(), devotion.as_deref());
     let mut done: Vec<(usize, Vec<LevelObject>)> = Vec::new();
-    sw.pending
-        .retain(|&i, t| match block_on(future::poll_once(t)) {
-            Some(objs) => {
-                done.push((i, objs));
-                false
-            }
-            None => true,
-        });
+    sw.pending.retain(|&i, t| match t.poll() {
+        Some(objs) => {
+            done.push((i, objs));
+            false
+        }
+        None => true,
+    });
     // Region order: the `onAddToWorld` hooks run in the same order every run.
     done.sort_unstable_by_key(|d| d.0);
     for (i, mut objs) in done {
@@ -294,10 +293,8 @@ fn scan_regions(
             continue;
         }
         let (map, data) = (layout.0.clone(), data.clone());
-        sw.pending.insert(
-            i,
-            AsyncComputeTaskPool::get().spawn(async move { scan_level(&map, &data, i) }),
-        );
+        sw.pending
+            .insert(i, Job::spawn(move || scan_level(&map, &data, i)));
         debug!("story: scanning region {i}");
     }
     let far = |i: usize| {
@@ -392,7 +389,7 @@ fn placed(c: &Coords) -> Transform {
 #[inline(never)]
 pub fn sync_actors(
     mut commands: Commands,
-    (rt, sw): (Option<NonSendMut<StoryRuntime>>, NonSend<StoryWorld>),
+    (rt, sw): (Option<NonSendMut<StoryRuntime>>, Res<StoryWorld>),
     (mut spawned_actors, mut bosses): (ResMut<SpawnedActors>, ResMut<crate::monsters::HeroBosses>),
     actors: Query<(Entity, &StoryActor, Option<&gd_game_core::world::Breakable>)>,
     died: Query<
@@ -781,7 +778,7 @@ fn object_ready(
 pub fn hooked_characters(
     mut commands: Commands,
     rt: Option<NonSend<StoryRuntime>>,
-    mut sw: NonSendMut<StoryWorld>,
+    mut sw: ResMut<StoryWorld>,
     mut spawned: ResMut<SpawnedActors>,
     data: Res<GameData>,
     new: Query<
@@ -1000,7 +997,7 @@ pub fn world_effects(
         ResMut<SpawnedActors>,
     ),
     (mut sw, breakables): (
-        NonSendMut<StoryWorld>,
+        ResMut<StoryWorld>,
         Query<
             (
                 Entity,
@@ -1015,7 +1012,7 @@ pub fn world_effects(
     // The player or a story object (entity, position).
     let target_of = |id: u32, player: &PlayerMove| -> Option<(Entity, Vec3)> {
         if id == PLAYER_ID {
-            return player.single().ok().map(|(e, tf, _)| (e, tf.translation));
+            return player.single().map(|(e, tf, _)| (e, tf.translation));
         }
         positions
             .iter()
@@ -1043,7 +1040,7 @@ pub fn world_effects(
                 }
             }
             Effect::TeleportPlayer { coords } => {
-                if let Ok((_, mut tf, mut path)) = player.single_mut() {
+                if let Some((_, mut tf, mut path)) = player.single_mut() {
                     tf.translation = Vec3::from(coords.origin);
                     path.points.clear();
                     info!("story: teleported to {:?}", coords.origin);
@@ -1165,7 +1162,7 @@ pub fn world_effects(
                 let Some((te, _)) = target_of(*target, &player) else {
                     continue;
                 };
-                let player_e = player.single().ok().map(|(e, _, _)| e);
+                let player_e = player.single().map(|(e, _, _)| e);
                 let target_pack = if Some(te) == player_e {
                     Some(crate::monsters::player_pack(&data.db, factions.as_deref()))
                 } else {
@@ -1252,7 +1249,7 @@ pub fn world_effects(
 pub fn despawn_broken(
     time: Res<Time>,
     rt: Option<NonSend<StoryRuntime>>,
-    mut sw: NonSendMut<StoryWorld>,
+    mut sw: ResMut<StoryWorld>,
 ) {
     if sw.broken_despawn.is_empty() {
         return;

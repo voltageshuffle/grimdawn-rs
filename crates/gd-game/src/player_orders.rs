@@ -106,7 +106,6 @@ impl Plugin for PlayerOrdersPlugin {
 /// object inserts it at spawn (ground items and characters by the observers below). An entity without it is
 /// only walked to.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct Interactable {
     pub radius: f32,
     pub kind: InteractKind,
@@ -225,7 +224,7 @@ pub fn apply_orders(
     >,
     objects: Query<(&GlobalTransform, Option<&Interactable>)>,
 ) {
-    let Ok((tf, mut path, mut cb, mut interact, mut ch, mut controller, mut primary)) =
+    let Some((tf, mut path, mut cb, mut interact, mut ch, mut controller, mut primary)) =
         players.single_mut()
     else {
         orders.clear();

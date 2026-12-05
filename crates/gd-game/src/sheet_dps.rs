@@ -374,7 +374,7 @@ pub fn update(
         *state = Default::default();
     }
     state.wait -= time.delta_secs();
-    let Ok((cb, loadout, effective, caster, links, character)) = q.single() else {
+    let Some((cb, loadout, effective, caster, links, character)) = q.single() else {
         return;
     };
     let ptr = alloc::sync::Arc::as_ptr(&cb.profile) as usize;

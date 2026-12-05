@@ -137,7 +137,7 @@ pub fn run_teleport(
 ) {
     let ready = ready.read().count() > 0;
     let Some(dest) = pending.0 else { return };
-    let Ok((mut tf, mut path)) = players.single_mut() else {
+    let Some((mut tf, mut path)) = players.single_mut() else {
         return;
     };
     if !activity.active() {
@@ -697,7 +697,7 @@ pub fn use_door(
     rt: Option<NonSend<StoryRuntime>>,
     activity: Res<crate::teleport::TeleportActivity>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
         debug!("doors: no player");
         return;
     };

@@ -120,15 +120,15 @@ fn draw_icy(
             .chain(body.weapons.iter().flat_map(|w| w.parts.iter().copied()));
         let mut list = Vec::new();
         for root in roots {
-            for part in core::iter::once(root).chain(children.iter_descendants(root)) {
+            children.for_each_in_tree(root, |part| {
                 let Ok(mut mat) = parts.get_mut(part) else {
-                    continue;
+                    return;
                 };
                 let Some(mut m) = materials.get(&mat.0).cloned() else {
-                    continue;
+                    return;
                 };
                 if m.params.flags.x != KIND_LIT || m.params.outline.w > 0.0 {
-                    continue;
+                    return;
                 }
                 m.params.flags.y &= !(FLAG_GLOW
                     | FLAG_GLOW_SCROLL
@@ -142,7 +142,7 @@ fn draw_icy(
                 let copy = materials.add(m);
                 list.push((part, mat.0.clone(), copy.clone()));
                 mat.0 = copy;
-            }
+            });
         }
         if list.is_empty() {
             continue;

@@ -75,7 +75,6 @@ pub enum PotionRequest {
 
 /// `version` changes with every change.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct PotionWindow {
     pub open: bool,
     pub cauldron: Option<Entity>,
@@ -139,7 +138,7 @@ pub fn reach_cauldron(
     if window.open {
         return;
     }
-    let Ok((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb)) = players.single_mut() else {
         return;
     };
     let Some(e) = interact.0 else { return };
@@ -167,7 +166,7 @@ pub fn run_window(
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
     fx: Query<(Entity, &gd_game_core::visuals::BuffFx)>,
 ) {
-    let Ok((player, ptf, mut loadout)) = players.single_mut() else {
+    let Some((player, ptf, mut loadout)) = players.single_mut() else {
         requests.clear();
         return;
     };

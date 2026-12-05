@@ -1,4 +1,5 @@
 use super::*;
+use crate::combat::side_ref_of;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pet_commands(
@@ -38,7 +39,7 @@ pub(super) fn pet_commands(
     let mut list: Vec<PetCommand> = Vec::new();
     // `Skill_PetAttack::GetValidTarget`: the cursor's monster, else its ground point.
     for req in casts.read() {
-        let Ok((owner, caster)) = casters.single() else {
+        let Some((owner, caster)) = casters.single() else {
             continue;
         };
         let Some(skill) = caster.slots.get(req.slot).cloned().flatten() else {
@@ -62,7 +63,7 @@ pub(super) fn pet_commands(
         let foe = cmd.target.filter(|t| {
             monsters
                 .get(*t)
-                .is_ok_and(|(_, sd)| crate::combat::Side::Player.foe(sd.side_ref()))
+                .is_ok_and(|(_, sd)| crate::combat::Side::Player.foe(side_ref_of(&sd)))
         });
         let Ok(leader) = leaders.get(cmd.owner).map(|t| t.translation) else {
             continue;
@@ -281,9 +282,8 @@ pub(super) fn stop_summon_skills(
     mut pets: Query<(Entity, &Pet, &mut Combatant, &mut Character), Without<Dead>>,
 ) {
     let stops: Vec<_> = stops.read().cloned().collect();
-    let died: Vec<Entity> = died.iter().collect();
     for (e, pet, mut cb, mut ch) in &mut pets {
-        let owner_died = died.contains(&pet.owner);
+        let owner_died = died.contains(pet.owner);
         let stopped = stops
             .iter()
             .any(|s| s.owner == pet.owner && s.skill == pet.summon);

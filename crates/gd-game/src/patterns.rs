@@ -45,7 +45,6 @@ pub struct Fire {
 
 /// One marked spot (a `groundEffect` entity).
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct PatternSpot {
     pub caster: Entity,
     pub skill: Sym,

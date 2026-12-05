@@ -100,7 +100,6 @@ pub(super) fn listen(
     // a frame older. Without a focus (menu, test scene) the camera target stands in.
     l.ears = focus
         .single()
-        .ok()
         .map(|g| ears(camera_target(g.translation())))
         .or_else(|| cam.map(|c| ears(camera_target(c.1.target))));
     l.front = cam.map_or([0.0, -1.0], |c| listener_front(c.1.eye(), c.1.target));
@@ -108,7 +107,6 @@ pub(super) fn listen(
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub enum SoundClass {
     Music,
     Effects,
@@ -136,7 +134,6 @@ impl SoundClass {
 
 /// Before the options' gain.
 #[derive(Component, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct BaseVolume(pub f32);
 
 /// The voice starts paused at zero volume; `mixer::mix` (in `Last`) sets its final volume and starts it the same

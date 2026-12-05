@@ -792,7 +792,6 @@ fn onto_nav(nav: &gd_sim::nav::NavWorld, to: Vec3, off_mesh: bool) -> Option<Vec
 
 /// A character's crowd agent (module docs): the crowd's own per-agent state.
 #[derive(Component, Debug, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct CrowdAgent {
     /// Where the agent stood when the frame began (`CrowdAgent.frameStart`).
     pub start: Vec3,
@@ -1255,7 +1254,6 @@ pub fn crowd_update(
 /// until both are released. One for both buttons, as the engine's flags: grimdawn's `click_to_move` updates it each
 /// frame, the world-click systems after it read it.
 #[derive(crate::prelude::Resource, Default, Debug, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct MouseCommand {
     consumed: bool,
 }

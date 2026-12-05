@@ -171,7 +171,7 @@ fn close_far(
     let Some(e) = menu.altar.filter(|_| menu.open) else {
         return;
     };
-    let Ok((tf, pcb)) = players.single() else {
+    let Some((tf, pcb)) = players.single() else {
         return;
     };
     let far = altars.get(e).map_or(true, |(gt, a)| {

@@ -62,7 +62,7 @@ pub fn cast_requests(
     // A skill that starts replaces the click's attack order ([`crate::player_orders::PrimaryUse`]); the held
     // button's next repeat arms it again.
     let mut disarm = || {
-        if let Ok(mut u) = primary_use.single_mut() {
+        if let Some(mut u) = primary_use.single_mut() {
             u.0 = false;
         }
     };
@@ -70,7 +70,7 @@ pub fn cast_requests(
         let req = match reqs.next() {
             Some(r) => r,
             None if core::mem::take(&mut reask) => {
-                let Ok((_, _, _, _, mut ch, ..)) = players.single_mut() else {
+                let Some((_, _, _, _, mut ch, ..)) = players.single_mut() else {
                     break;
                 };
                 match ch
@@ -84,7 +84,7 @@ pub fn cast_requests(
             None => break,
         };
         let req = &req;
-        let Ok((
+        let Some((
             e,
             mut tf,
             mut caster,
@@ -242,7 +242,7 @@ pub fn cast_requests(
             commands
                 .entity(e)
                 .try_remove::<(Channel, MoveToUseSkill, WarmPaid)>();
-            if let Ok(mut cb) = player_cb.single_mut() {
+            if let Some(mut cb) = player_cb.single_mut() {
                 let reach = |t: Entity| {
                     monsters.get(t).ok().is_some_and(|(_, gt, mcb)| {
                         (gt.translation() - tf.translation).with_y(0.0).length() <= cb.reach(mcb)
@@ -849,7 +849,7 @@ pub fn channels(
         Res<crate::hotbar::WorldCursor>,
     ),
 ) {
-    let Ok((e, tf, mut caster, mut ch, mut character, controller)) = players.single_mut() else {
+    let Some((e, tf, mut caster, mut ch, mut character, controller)) = players.single_mut() else {
         *elapsed = 0.0;
         return;
     };

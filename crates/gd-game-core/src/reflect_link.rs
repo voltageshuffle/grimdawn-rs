@@ -25,7 +25,6 @@ pub struct Link {
 }
 
 #[derive(Component, Clone, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct ReflectLinks(pub Vec<Link>);
 
 impl Link {

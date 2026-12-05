@@ -248,7 +248,8 @@ impl EnvmapFrame {
         match self.materials.get_mut(&id) {
             Some(cached) => {
                 if cached.record != record {
-                    gfx.write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
+                    gfx.device
+                        .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
                     cached.record = record;
                     cached._base = base.view.clone();
                     cached._env = env.view.clone();

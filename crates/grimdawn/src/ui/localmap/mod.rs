@@ -247,7 +247,7 @@ pub struct MapTiles {
     map: usize,
     /// Per map region: `None` never decoded, `Some(None)` no image (or unreadable), else the decoded image.
     regions: Vec<Option<Option<Weak<MinimapImage>>>>,
-    loading: anvil_platform::collections::HashMap<usize, anvil_tasks::Task<Option<MinimapImage>>>,
+    loading: anvil_platform::collections::HashMap<usize, anvil_tasks::Job<Option<MinimapImage>>>,
     kept: gd_game_core::weak_cache::Recent<Arc<MinimapImage>>,
     /// The regions whose image landed, the last [`LANDED_LOG`] in order: the `landed - log.len()`th landing onward.
     landed_log: alloc::collections::VecDeque<usize>,
@@ -278,15 +278,13 @@ const LANDED_LOG: usize = 64;
 
 impl MapTiles {
     fn poll(&mut self) {
-        use anvil_tasks::block_on;
-        use anvil_tasks::futures_lite::future;
         if self.loading.is_empty() {
             return;
         }
         let done: Vec<(usize, Option<MinimapImage>)> = self
             .loading
             .iter_mut()
-            .filter_map(|(i, t)| Some((*i, block_on(future::poll_once(t))?)))
+            .filter_map(|(i, t)| Some((*i, t.poll()?)))
             .collect();
         for (i, img) in done {
             self.loading.remove(&i);
@@ -342,7 +340,7 @@ impl MapTiles {
         }
         self.loading.entry(i).or_insert_with(|| {
             let map = map.clone();
-            anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
+            anvil_tasks::Job::spawn(move || {
                 map.minimap_image(i)
                     .inspect_err(|e| warn!("minimap {}: {e:#}", map.regions[i].name))
                     .ok()

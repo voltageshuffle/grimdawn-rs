@@ -878,12 +878,11 @@ fn stat_list(
         .commands
         .spawn((
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(view.x * ui.inv),
                 top: Val::Px(view.y * ui.inv),
                 width: Val::Px(view.w * ui.inv),
                 height: Val::Px(view.h * ui.inv),
-                overflow: Overflow::clip(),
+                overflow: Overflow::Clip,
                 ..default()
             },
             UiSeq(ui.seq.tick()),
@@ -900,7 +899,6 @@ fn stat_list(
                 inv: ui.inv,
             },
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(-round_px(scroll * ui.s) * ui.inv),
                 width: Val::Px(view.w * ui.inv),
@@ -1495,7 +1493,7 @@ pub fn sheet_vitals(
     mut assets: super::UiAssets,
 ) {
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let (vitals_changed, values_changed) = (vitals.is_changed(), values.is_changed());
     for (e, v, parent) in &nodes {
         let stale = v.is_added()

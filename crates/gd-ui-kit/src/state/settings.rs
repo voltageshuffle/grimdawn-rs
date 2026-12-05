@@ -13,7 +13,6 @@ pub fn store(options: &GameOptions) {
 /// `uiScale` (float 11): the slider in [0, 1]; the menus use 0.5.
 /// PORT: takes effect on Apply, not as the slider moves.
 #[derive(Resource, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct UiScaleOption(pub f32);
 
 impl Default for UiScaleOption {

@@ -201,7 +201,6 @@ pub struct PowerPick {
 }
 
 #[derive(Resource, Default, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct DevotionLayout {
     pub window: Option<URect>,
     pub hits: Vec<(DevHit, URect)>,
@@ -306,7 +305,6 @@ fn focus(
     let e = commands
         .spawn((
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(r.x * inv),
                 top: Val::Px(r.y * inv),
                 width: Val::Px(r.w * inv),
@@ -596,7 +594,7 @@ fn tooltip(
         DevReclaim, DevStatus, DevotionTip, SkillTipCtx, TextLine, class, devotion_lines,
     };
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let hover = view.hover;
     #[cfg(feature = "dev")]
     let hover = hooks
@@ -918,7 +916,7 @@ fn devotion_fx(
             (view.sidebar - step).max(target)
         };
     }
-    let (Some(state), Ok(loadout)) = (state.as_ref(), loadouts.single()) else {
+    let (Some(state), Some(loadout)) = (state.as_ref(), loadouts.single()) else {
         return;
     };
     let d = &state.data;
@@ -1171,7 +1169,6 @@ pub fn build(
                 inv: ui.inv,
             },
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
                 width: Val::Percent(100.0),
@@ -1440,10 +1437,7 @@ pub fn build(
             let e = ui
                 .commands
                 .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..default()
-                    },
+                    Node { ..default() },
                     Visibility::Hidden,
                     PulseSprite(i, view.version),
                     UiSeq(ui.seq.tick()),
@@ -1477,7 +1471,6 @@ pub fn build(
                     inv: ui.inv,
                 },
                 Node {
-                    position_type: PositionType::Absolute,
                     left: Val::Px(o.x * ui.inv),
                     top: Val::Px(o.y * ui.inv),
                     width: Val::Px(pw * ui.inv),
@@ -2044,11 +2037,11 @@ pub fn clicks(
     let (win, Some(_)) = (&*window, layout.window) else {
         return;
     };
-    let screen = Vec2::new(win.physical_width() as f32, win.physical_height() as f32);
+    let screen = Vec2::new(win.physical_size().x as f32, win.physical_size().y as f32);
     #[cfg(feature = "dev")]
     if let Some(n) = &hooks.ui.devotion_pick
         && !*hooked
-        && let Ok(loadout) = loadouts.single()
+        && let Some(loadout) = loadouts.single()
         && let Some((ci, si)) = if n == "auto" {
             state.data.list.iter().enumerate().find_map(|(ci, c)| {
                 c.stars
@@ -2071,7 +2064,7 @@ pub fn clicks(
     }
     // A celestial power clicked to be taken: its list opens once it is (`DevotionWindow::OnStarClick`).
     if let Some((star, at)) = view.pick_after
-        && let Ok(loadout) = loadouts.single()
+        && let Some(loadout) = loadouts.single()
         && loadout
             .skills
             .level(state.data.list[star.0].stars[star.1].skill)
@@ -2304,7 +2297,7 @@ pub fn clicks(
     }
     if let Some(slot) =
         (0..10usize).find(|&i| bindings.just_pressed(super::keys::HOT_SLOT_FIRST + i as u32, &keys))
-        && let Ok(caster) = casters.single()
+        && let Some(caster) = casters.single()
         && let Some(target) = caster.slots[slot]
     {
         requests.bind.write(gd_game::devotion::BindPower {
@@ -2328,7 +2321,7 @@ pub fn clicks(
     // (`DevotionWindow::HandleStarClick`).
     let centre = star_centre(&layout, (c, s), &view, screen).unwrap_or(p);
     if released
-        && let Ok(loadout) = loadouts.single()
+        && let Some(loadout) = loadouts.single()
         && loadout.skills.level(skill) > 0
         && is_power(&data.db, &view.powers, skill)
     {
@@ -2398,8 +2391,10 @@ fn search_typing(
     use gd_sim::edit::EditKey;
     // The held modifiers follow every key message, read or not by the box, so a release never leaves them stuck.
     let track = |mods: &mut (bool, bool), e: &KeyboardInput| match e.key_code {
-        K::ShiftLeft | K::ShiftRight => mods.0 = e.state.is_pressed(),
-        K::ControlLeft | K::ControlRight => mods.1 = e.state.is_pressed(),
+        K::ShiftLeft | K::ShiftRight => mods.0 = e.state == anvil_app::input::ButtonState::Pressed,
+        K::ControlLeft | K::ControlRight => {
+            mods.1 = e.state == anvil_app::input::ButtonState::Pressed
+        }
         _ => {}
     };
     if !panels.devotion {
@@ -2441,7 +2436,7 @@ fn search_typing(
     edit.tick(&mut text, time.delta_secs() * 1000.0, &fits);
     for e in typed.read() {
         track(&mut mods, e);
-        if !e.state.is_pressed() {
+        if e.state != anvil_app::input::ButtonState::Pressed {
             edit.release();
             continue;
         }

@@ -39,7 +39,6 @@ pub struct Grow {
 
 /// `Skill_BuffSelfColossus.scaling` … `scaleStep`.
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct Colossus {
     pub skill: Sym,
     /// `Actor.baseScale`: what it shrinks back to.

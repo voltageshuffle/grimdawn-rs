@@ -144,7 +144,6 @@ pub struct PaneUndo {
 }
 
 #[derive(Resource, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct SkillUndo {
     pub panes: Vec<PaneUndo>,
 }
@@ -196,7 +195,7 @@ fn spend_attributes(
     mut pr: ResMut<PlayerProgress>,
     mut players: Query<(Entity, &mut Loadout), With<Player>>,
 ) {
-    let Ok((player, mut loadout)) = players.single_mut() else {
+    let Some((player, mut loadout)) = players.single_mut() else {
         msgs.clear();
         return;
     };
@@ -225,7 +224,7 @@ fn reset_attributes(
     mut pr: ResMut<PlayerProgress>,
     mut players: Query<(Entity, &mut Loadout), With<Player>>,
 ) {
-    let Ok((player, mut loadout)) = players.single_mut() else {
+    let Some((player, mut loadout)) = players.single_mut() else {
         msgs.clear();
         return;
     };
@@ -252,7 +251,7 @@ fn raise_skills(
     mut progress: ResMut<PlayerProgress>,
     mut players: Query<(Entity, &mut Loadout), With<Player>>,
 ) {
-    let Ok((player, mut loadout)) = players.single_mut() else {
+    let Some((player, mut loadout)) = players.single_mut() else {
         msgs.clear();
         return;
     };
@@ -306,7 +305,7 @@ fn undo_skill_points(
     mut players: Query<(Entity, &mut Loadout), With<Player>>,
 ) {
     let committed = commits.read().count() > 0;
-    if let Ok((player, mut loadout)) = players.single_mut() {
+    if let Some((player, mut loadout)) = players.single_mut() {
         for UndoSkillPoints { tree } in undos.read() {
             let Some(i) = undo
                 .panes

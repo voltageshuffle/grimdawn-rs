@@ -408,7 +408,7 @@ pub fn draw(
     // No layout without a window: the next one rebuilds (the skill book compare below then sees
     // only `values` changes since this system's last run, which this return skips).
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         *last = None;
         return;

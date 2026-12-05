@@ -146,7 +146,6 @@ pub fn select(m: &CursorMarks) -> CursorKind {
 }
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct GameCursor {
     pub kind: CursorKind,
     pub large: bool,
@@ -256,15 +255,12 @@ fn draw(
 ) {
     let win = &*window;
     let at = point.0.filter(|_| !win.cursor_visible);
-    let Ok((mut node, mut image, mut vis)) = sprite.single_mut() else {
+    let Some((mut node, mut image, mut vis)) = sprite.single_mut() else {
         commands.spawn((
             CursorSprite,
             super::hud::KeepsShown,
             ImageNode::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                ..default()
-            },
+            Node { ..default() },
             UiSeq(seq.tick()),
             GlobalZIndex(i32::MAX),
             Visibility::Hidden,

@@ -103,9 +103,9 @@ impl Plugin for DecalPlugin {
 }
 
 /// The shared decal materials ([`spawn`]): one per (texture, bump / glow texture, variant strip, unlit, layer),
-/// by id only, so the material goes once no decal uses it.
+/// by weak handle only, so the material goes once no decal uses it.
 #[derive(Resource, Default)]
-pub struct DecalMatCache(HashMap<DecalMatKey, AssetId<DecalMaterial>>);
+pub struct DecalMatCache(HashMap<DecalMatKey, WeakHandle<DecalMaterial>>);
 
 /// (texture, bump or glow texture, variant offset / scale bits, unlit, glow layer).
 type DecalMatKey = (AssetId<Image>, Option<AssetId<Image>>, [u32; 2], bool, bool);
@@ -123,16 +123,11 @@ impl DecalMats<'_> {
         key: DecalMatKey,
         make: impl FnOnce() -> DecalMaterial,
     ) -> Handle<DecalMaterial> {
-        if let Some(h) = self
-            .cache
-            .0
-            .get(&key)
-            .and_then(|id| self.assets.get_strong_handle(*id))
-        {
+        if let Some(h) = self.cache.0.get(&key).and_then(WeakHandle::upgrade) {
             return h;
         }
         let h = self.assets.add(make());
-        self.cache.0.insert(key, h.id());
+        self.cache.0.insert(key, h.downgrade());
         h
     }
 }
@@ -696,7 +691,6 @@ pub fn textures_ready(
     dec: &DecalRecord,
     data: &gd_game_core::data::GameData,
     textures: &mut crate::textures::Textures,
-    images: &mut Assets<Image>,
     held: &mut Vec<Handle<Image>>,
 ) -> bool {
     let mut ready = true;
@@ -704,7 +698,7 @@ pub fn textures_ready(
         .chain(dec.bump.as_deref())
         .chain(dec.glow.as_deref())
     {
-        ready &= textures.ready_held(data, t, images, held);
+        ready &= textures.ready_held(data, t, held);
     }
     ready
 }

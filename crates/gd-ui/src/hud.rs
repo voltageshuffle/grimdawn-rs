@@ -1114,7 +1114,7 @@ pub fn clock(
         *tick = (-1, None);
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let shown = options.flag("showTime");
     let sec = real.elapsed_secs() as i64;
     if shown && sec != tick.0 {
@@ -1201,7 +1201,7 @@ pub fn fps_overlay(
         };
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 {
         return;
     }
@@ -1249,7 +1249,7 @@ pub fn fps_overlay(
         return;
     }
     *tick = bucket;
-    if let Ok((e, mut t)) = texts.single_mut() {
+    if let Some((e, mut t)) = texts.single_mut() {
         t.set(e, &format!("{:.0} FPS", *ema), &mut commands, &data, assets);
     }
 }
@@ -1404,7 +1404,7 @@ pub fn buttons(
     let toggle = bindings.just_pressed(super::keys::QUICKBAR_SWITCH, &keys) && keys_free;
     let alternate = bindings.just_pressed(super::keys::SHOW_ALTERNATE_SET, &keys) && keys_free;
     if (toggle || alternate)
-        && let Ok(caster) = casters.single()
+        && let Some(caster) = casters.single()
         && caster.set == 0
         && row.0 < 2
     {
@@ -1428,7 +1428,7 @@ pub fn buttons(
             compass.write(gd_game::compass::ToggleCompass);
         }
         "hotSlotSelectUpButton" => {
-            if let Ok(caster) = casters.single()
+            if let Some(caster) = casters.single()
                 && caster.set == 0
                 && row.0 < 2
             {
@@ -1901,7 +1901,7 @@ pub fn hot_slot_states(
         *last = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }

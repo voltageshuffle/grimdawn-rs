@@ -1479,7 +1479,6 @@ pub fn detach_rule(inv: &Inventory, i: usize, item: &Item, req: &Requirements) -
 
 /// What the player's equip checks read; derived each frame by `sync_requirements`, before any reader.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct Requirements {
     pub level: i32,
     pub attributes: [f32; 3],

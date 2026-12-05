@@ -159,7 +159,6 @@ impl FloatingText {
 
 /// `Player::RegisterCombatTextHit` / `…Crit`: running damage sums and counts.
 #[derive(Component, Default, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct CombatTextMeans {
     hit: (f32, f32),
     crit: (f32, f32),
@@ -348,7 +347,7 @@ fn combat_texts(
     if made.is_empty() && counters.is_empty() && dots.is_empty() {
         return;
     }
-    let player = players.single().ok();
+    let player = players.single();
     let Some(player) = player.filter(|_| options.flag("displayDamage")) else {
         made.clear();
         counters.clear();

@@ -298,7 +298,7 @@ pub fn collect(
     let region = story
         .as_ref()
         .and_then(|rt| rt.story.borrow().player.region);
-    if let (Some(world), Ok(tf)) = (&world, at.single()) {
+    if let (Some(world), Some(tf)) = (&world, at.single()) {
         let tag = match match region {
             Some(r) => levels.sector_entry_in(&world.map, r, tf.translation, 1),
             None => levels.sector_entry(&world.map, tf.translation, 1),
@@ -314,10 +314,10 @@ pub fn collect(
     changed |= gd_ui::challenge::ChallengeHud::refresh(
         &mut v.challenge_area,
         &data,
-        challenged.single().ok(),
+        challenged.single(),
         &areas,
     );
-    if let (Some(state), Ok(tf)) = (state, at.single()) {
+    if let (Some(state), Some(tf)) = (state, at.single()) {
         // `UIPlayerHud::Update` (the options window or the game menu is up): the active button
         // (`hudActiveTeleportButton`) hides; the plain one stays drawn with its up bitmap (`ButtonStatic::Render`).
         let unlocked = gd_game::riftgates::portal_unlocked(&data, story.as_deref());
@@ -352,7 +352,7 @@ pub fn collect(
             gd_ui::hud::slot_labels(&bindings, &tags),
         );
     }
-    if let Ok((
+    if let Some((
         me,
         cb,
         skills,

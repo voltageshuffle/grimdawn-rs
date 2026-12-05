@@ -104,7 +104,6 @@ pub enum Confirm {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct GameMenu {
     pub open: bool,
     pub confirm: Option<Confirm>,
@@ -124,7 +123,6 @@ impl GameMenu {
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct GameMenuLayout {
     pub buttons: Vec<(URect, Part)>,
     pub hud_button: Option<URect>,
@@ -366,7 +364,7 @@ fn draw_dim(
         dim.banner = true;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let banner = dim.banner && dim.alpha > 0.0;
     let shown = dim.alpha > 0.0;
     let sig = (size, banner, assets.scale(size).to_bits());
@@ -387,7 +385,6 @@ fn draw_dim(
                 DimRoot,
                 super::hud::KeepsShown,
                 Node {
-                    position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()
@@ -451,7 +448,6 @@ fn draw_dim(
 const MENU_ROOT: RootTag = RootTag("game menu");
 
 #[derive(Component, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 enum Layer {
     Button(Part),
     Box(super::confirm::Look),
@@ -484,7 +480,7 @@ fn build(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let s = assets.scale(size);
     let sb = s.to_bits();
     let classic = assets.classic_hud();
@@ -644,7 +640,7 @@ fn live(
     use super::confirm::Hit;
     for e in clicks.read() {
         if e.button == MouseButton::Left {
-            *pressed = e.state.is_pressed();
+            *pressed = e.state == anvil_app::input::ButtonState::Pressed;
         }
     }
     if layers.is_empty() {

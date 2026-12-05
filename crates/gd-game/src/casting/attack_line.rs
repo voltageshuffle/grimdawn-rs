@@ -18,7 +18,6 @@
 use super::*;
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct AttackLine {
     pub caster: Entity,
     pub skill: Sym,

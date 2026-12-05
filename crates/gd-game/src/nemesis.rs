@@ -105,7 +105,7 @@ fn nemesis_kills(
     if killed.is_empty() {
         return;
     }
-    let Ok((player, ptf, pcb, challenged)) = players.single() else {
+    let Some((player, ptf, pcb, challenged)) = players.single() else {
         killed.clear();
         return;
     };

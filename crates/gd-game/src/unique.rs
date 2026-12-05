@@ -35,7 +35,6 @@ pub const INVERSE: &str = "Inverse Unique Entities";
 
 /// The open map's instance groups (set by `gd_world` when it opens a map).
 #[derive(Resource, Clone, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct InstanceGroups(pub Arc<gd_formats::map::sector::InstanceGroups>);
 
 /// The uid chosen per group name and the rift arrival points.

@@ -188,9 +188,7 @@ fn tag_meshes(
             .chain(body.iter().flat_map(|b| b.weapons.iter().map(|w| w.root)));
         for top in tops {
             set(top, cl.tag, &mut commands);
-            for d in children.iter_descendants(top) {
-                set(d, cl.tag, &mut commands);
-            }
+            children.for_each_descendant(top, |d| set(d, cl.tag, &mut commands));
         }
     }
     for m in &new_meshes {
@@ -224,13 +222,13 @@ fn highlight_objects(
     now.sort_unstable();
     let on = mesh_tag(0.0, true);
     let mut set = |root: Entity, from: u32, to: u32| {
-        for e in core::iter::once(root).chain(children.iter_descendants(root)) {
+        children.for_each_in_tree(root, |e| {
             if let Ok(cur) = meshes.get(e)
                 && cur.map_or(0, |t| t.value) == from
             {
                 commands.entity(e).try_insert(MeshTag::new(to));
             }
-        }
+        });
     };
     // Only meshes still carrying the highlight are cleared (an old entity may be gone or reused).
     for old in last.iter().filter(|e| now.binary_search(e).is_err()) {

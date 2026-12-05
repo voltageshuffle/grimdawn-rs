@@ -28,6 +28,7 @@ use crate::prelude::*;
 use crate::record_facts::RecordFacts;
 use anvil_platform::collections::HashMap;
 use gd_formats::ui::{Rect as URect, Widget};
+use gd_game::combat::{hiding, side_ref_of};
 use gd_game::controller_target::{
     Candidate, ControllerTarget, FixedKind, Kind, Pick, SCAN_RADIUS, Targeting, pick,
 };
@@ -56,7 +57,6 @@ impl Plugin for ControllerTargetPlugin {
 }
 
 #[derive(Resource, Default, Clone, PartialEq, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct ControllerPick(pub Pick, pub Option<MarkerFacts>);
 
 #[derive(Clone, PartialEq, Debug)]
@@ -247,7 +247,8 @@ fn targeting(
     if rift_map.open || dialog.view.is_some() || altar.open {
         return;
     }
-    let (Ok((pgt, pcb, controller)), Ok((cam, cam_gt))) = (players.single(), cams.single()) else {
+    let (Some((pgt, pcb, controller)), Some((cam, cam_gt))) = (players.single(), cams.single())
+    else {
         current.set_if_neq(ControllerPick::default());
         return;
     };
@@ -278,10 +279,10 @@ fn targeting(
     let r = pcb.radius;
     for (e, gt, ch, ai, pet, victim, invincible) in &foes {
         let kind = foe_kind(
-            victim.side.side_ref(),
+            side_ref_of(&victim.0),
             ai,
             pet,
-            victim.hiding(),
+            hiding(&victim),
             invincible,
             || fact(&ch.record).invincible,
         );
@@ -525,7 +526,7 @@ fn interact_key(
     if capture.0 || !bindings.just_pressed(gd_ui_kit::keys::INTERACT, &keys) {
         return;
     }
-    let Ok((pgt, pcb)) = players.single() else {
+    let Some((pgt, pcb)) = players.single() else {
         return;
     };
     let me = pgt.translation();
@@ -588,10 +589,10 @@ fn marker(
         }
         return;
     };
-    let (win, Ok((cam, cam_gt, gc)), Ok(gt)) = (&*window, cams.single(), objects.get(e)) else {
+    let (win, Some((cam, cam_gt, gc)), Ok(gt)) = (&*window, cams.single(), objects.get(e)) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
@@ -629,7 +630,7 @@ fn marker(
     let s = assets.scale(size);
     let key = (facts.enemy, size, s.to_bits());
     if *shown == Some(key)
-        && let Ok((_, mut node, mut tf)) = roots.single_mut()
+        && let Some((_, mut node, mut tf)) = roots.single_mut()
     {
         node.left = Val::Px(at.x * inv);
         node.top = Val::Px(at.y * inv);
@@ -642,7 +643,6 @@ fn marker(
         .spawn((
             MarkerRoot,
             Node {
-                position_type: PositionType::Absolute,
                 left: Val::Px(at.x * inv),
                 top: Val::Px(at.y * inv),
                 ..default()

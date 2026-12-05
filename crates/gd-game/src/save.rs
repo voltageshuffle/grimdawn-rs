@@ -894,7 +894,7 @@ pub fn save_game(
     {
         *since = 0.0;
     }
-    let (Some(progress), Some(inv), Some(rules), Ok((loadout, caster, player_at))) =
+    let (Some(progress), Some(inv), Some(rules), Some((loadout, caster, player_at))) =
         (progress, inv, rules, players.single())
     else {
         warn!("save: no player yet");

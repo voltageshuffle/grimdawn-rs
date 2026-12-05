@@ -33,7 +33,7 @@ pub(super) fn live(
         return;
     }
     let w = &*window;
-    let size = UVec2::new(w.physical_width(), w.physical_height());
+    let size = w.physical_size();
     let screen = Vec2::new(size.x as f32, size.y as f32);
     let draft = win.draft.as_ref().unwrap_or(&*options);
     let hover =

@@ -51,8 +51,8 @@ pub fn set_mod_data(world: &mut World, name: Option<&str>) -> anyhow::Result<()>
         *a = Default::default();
     }
     if let Some(drop) = world.get_resource::<gd_game_core::data::ModCacheDrop>() {
-        let id = drop.0;
-        world.run_system(id)?;
+        let drop = drop.0;
+        drop(world);
     }
     mounted
 }
@@ -131,7 +131,7 @@ pub fn begin(
         }
         world.insert_resource(choice);
         // The exit's baseline: nothing of the session exists yet.
-        let alive = world.iter_entities().map(|e| e.id()).collect();
+        let alive = world.query::<Entity>().iter(world).collect();
         world.insert_resource(gd_game_core::session::SessionBaseline(alive));
         world.insert_resource(SessionReady);
     });
@@ -171,7 +171,7 @@ pub fn end_session_state(world: &mut World) {
     remove::<gd_game_core::story::StorySetUp>(world);
     remove::<crate::tutorials::TutorialPages>(world);
     remove::<gd_game_core::entry::EnteredGame>(world);
-    world.insert_non_send(crate::story_world::StoryWorld::default());
+    world.insert_resource(crate::story_world::StoryWorld::default());
     world.insert_resource(crate::story_world::SpawnedActors::default());
     world.insert_resource(gd_game_core::day_clock::DayClock::default());
     world.insert_resource(gd_game_core::session::Choice::default());

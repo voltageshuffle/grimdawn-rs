@@ -13,7 +13,6 @@ use core::f32::consts::PI;
 pub const RESET_HOUR: f32 = 9.0;
 
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct DayClock(pub f32);
 
 impl Default for DayClock {
@@ -255,7 +254,6 @@ impl DayNightCycle {
 /// set); gd-render's env system computes it each frame from the sector's layer-4 cycle. Before the
 /// first compute, readers fall back to the default cycle at the clock.
 #[derive(Resource, Clone, Debug, Default)]
-#[component(clone_behavior = Ignore)]
 pub struct IsDay {
     pub day: bool,
     pub name: String,

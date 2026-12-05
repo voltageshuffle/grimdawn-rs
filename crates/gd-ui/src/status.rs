@@ -694,7 +694,7 @@ pub fn draw(
         sweeps.clear();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
@@ -851,10 +851,10 @@ pub fn buff_tooltip(
     if fresh.begun() {
         *shown = Default::default();
     }
-    let (win, Ok((cb, links))) = (&*window, caster.single()) else {
+    let (win, Some((cb, links))) = (&*window, caster.single()) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
@@ -1074,10 +1074,10 @@ pub fn hotbar_tooltip(
     }
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2, energy_potion, health_potion};
     use gd_sim::skill_tooltip::{SkillTipCtx, hot_state};
-    let (win, Ok((c, cb, links, loadout))) = (&*window, caster.single()) else {
+    let (win, Some((c, cb, links, loadout))) = (&*window, caster.single()) else {
         return;
     };
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }

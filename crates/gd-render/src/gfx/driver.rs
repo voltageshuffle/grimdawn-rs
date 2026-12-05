@@ -300,7 +300,7 @@ impl GfxRenderer {
                     values.clear();
                     values.extend(points);
                     if !values.is_empty() {
-                        self.gfx.write_buffer(
+                        self.gfx.device.write_buffer(
                             &self.grass_buffer,
                             u64::from(base) * 16,
                             bytemuck::cast_slice(&values),
@@ -312,7 +312,7 @@ impl GfxRenderer {
         let mut start = 0;
         for &(point, count) in &offsets.writes.ranges {
             let end = start + count as usize;
-            self.gfx.write_buffer(
+            self.gfx.device.write_buffer(
                 &self.grass_buffer,
                 u64::from(point) * 16,
                 bytemuck::cast_slice(&offsets.writes.values[start..end]),

@@ -115,7 +115,7 @@ fn apply_shake(
     time: Res<Time>,
     mut cams: Query<(&Camera, &GlobalTransform, &mut Transform), With<GameCamera>>,
 ) {
-    let Ok((camera, gt, mut tf)) = cams.single_mut() else {
+    let Some((camera, gt, mut tf)) = cams.single_mut() else {
         events.clear();
         return;
     };

@@ -1,4 +1,5 @@
 use super::*;
+use crate::combat::{side_of, side_ref_of};
 use anvil_ecs::system::SystemParam;
 
 /// `ControllerMonster::Update`'s `WheneverPossible` self-buff poll (s).
@@ -144,7 +145,7 @@ pub(super) fn pet_ai(
     let dt = time.delta_secs();
     let mut slots = crate::melee::Slots::new(&mut slot_q, &mut scratch);
     // Its owner's side, or the pack a monster's convert joined it to.
-    let side_of = |j: Option<&crate::combat::JoinedPack>| {
+    let joined_side = |j: Option<&crate::combat::JoinedPack>| {
         j.map_or(crate::combat::Side::Player, |j| {
             crate::combat::Side::Monster {
                 pack: j.pack,
@@ -185,12 +186,26 @@ pub(super) fn pet_ai(
     if !have.is_empty() {
         let frac = |cb: &Combatant| cb.life / cb.profile.sheet.life.max(1.0);
         friends.extend(allies.iter().map(|(e, tf, cb, sd, ..)| {
-            let by_leader = crate::monster_skills::buff_candidate_by_leader(sd.ai, None);
-            (e, tf.translation, cb.life, frac(cb), sd.side(), by_leader)
+            let by_leader = crate::monster_skills::buff_candidate_by_leader(sd.0, None);
+            (
+                e,
+                tf.translation,
+                cb.life,
+                frac(cb),
+                side_of(&sd),
+                by_leader,
+            )
         }));
         friends.extend(pets.iter().map(|(e, tf, pet, cb, _, _, j)| {
             let by_leader = crate::monster_skills::buff_candidate_by_leader(None, Some(pet));
-            (e, tf.translation, cb.life, frac(cb), side_of(j), by_leader)
+            (
+                e,
+                tf.translation,
+                cb.life,
+                frac(cb),
+                joined_side(j),
+                by_leader,
+            )
         }));
     }
     let life_pct = |cb: &Combatant| cb.life.max(0.0) / cb.profile.sheet.life.max(1.0) * 100.0;
@@ -199,7 +214,7 @@ pub(super) fn pet_ai(
         e,
         at: tf.translation,
         radius: cb.radius,
-        side: side_of(j),
+        side: joined_side(j),
         mult: if pet.causes_anger {
             pet.anger_multiplier
         } else {
@@ -210,7 +225,7 @@ pub(super) fn pet_ai(
     // `AngerManager::AddAnger` scales anger by the target's `angerMultiplier`; none without `causesAnger`.
     let anger_mult = |m: Entity| -> f32 {
         match chars.get(m) {
-            Ok((.., sd)) => sd.ai.map_or(1.0, |ai| {
+            Ok((.., sd)) => sd.0.map_or(1.0, |ai| {
                 if ai.as_target.causes_anger {
                     ai.as_target.anger_multiplier
                 } else {
@@ -266,7 +281,7 @@ pub(super) fn pet_ai(
         // A converted pet follows the monster that converted it while the join lasts.
         let leader = joined.map_or(pet.owner, |j| j.leader);
         let otf = owners.get(leader).unwrap_or(otf);
-        let side = side_of(joined);
+        let side = joined_side(joined);
         // `Monster::JoinMe` / `UnJoinLeader` clear the anger list, the most hated enemy and the target, and
         // leave the state alone.
         if joined.is_some() != pet.joined {
@@ -329,7 +344,7 @@ pub(super) fn pet_ai(
         let foe_at = |m: Entity| -> Option<(Entity, Vec3, f32)> {
             match chars.get(m) {
                 Ok((m, mt, mcb, sd)) => {
-                    side.foe(sd.side_ref())
+                    side.foe(side_ref_of(&sd))
                         .then_some((m, mt.translation, mcb.radius))
                 }
                 Err(_) => pet_sides
@@ -356,7 +371,7 @@ pub(super) fn pet_ai(
             // (an attack order still makes it a target).
             let seen = chars
                 .iter()
-                .filter(|c| c.1.translation.distance(me) <= ctl.view && side.foe(c.3.side_ref()))
+                .filter(|c| c.1.translation.distance(me) <= ctl.view && side.foe(side_ref_of(&c.3)))
                 .map(|c| (c.0, c.1.translation))
                 .chain(
                     pet_sides

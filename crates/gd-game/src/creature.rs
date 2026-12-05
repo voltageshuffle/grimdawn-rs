@@ -11,11 +11,10 @@ use gd_game_core::data::GameData;
 
 /// Files the meshes [`BodyCache::ready`] parsed in the background.
 pub fn collect_body_loads(mut bodies: ResMut<BodyCache>) {
-    use anvil_tasks::{block_on, futures_lite::future};
     let bodies = &mut *bodies;
     let mut i = 0;
     while i < bodies.loading.len() {
-        let Some((key, msh)) = block_on(future::poll_once(&mut bodies.loading[i])) else {
+        let Some((key, msh)) = bodies.loading[i].poll() else {
             i += 1;
             continue;
         };

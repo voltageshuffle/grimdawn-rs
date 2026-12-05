@@ -11,6 +11,7 @@
 //! ground point), clears the selection and does nothing else; Esc clears it. A selected pet would get the
 //! `gameengine.dbr` `petBannerName` banner and play its `petAcknowledgeSound` (no stock record sets either).
 use crate::prelude::*;
+use gd_game::combat::side_ref_of;
 use gd_game::nav::Nav;
 use gd_game::pets::{Pet, PetCommand, portrait_pets};
 use gd_game_core::combat::{Combatant, Dead};
@@ -57,7 +58,9 @@ fn stance_hook(
         })
     });
     let Some(stance) = *hooked else { return };
-    let Ok(owner) = players.single() else { return };
+    let Some(owner) = players.single() else {
+        return;
+    };
     let mine: Vec<Entity> = pets
         .iter()
         .filter(|(_, p)| p.owner == owner)
@@ -102,12 +105,14 @@ pub fn world_input(
         Local<Option<Vec<(f32, Option<Vec2>)>>>,
     ),
 ) {
-    let Ok(owner) = players.single() else { return };
+    let Some(owner) = players.single() else {
+        return;
+    };
     // What an order may attack: the characters the player's side calls foes.
     let foes = || {
         monsters
             .iter()
-            .filter(|m| gd_game::combat::Side::Player.foe(m.3.side_ref()))
+            .filter(|m| gd_game::combat::Side::Player.foe(side_ref_of(&m.3)))
             .map(|m| (m.0, m.1, m.2))
     };
     // Gone or dead pets drop out.
@@ -185,7 +190,7 @@ pub fn world_input(
     {
         return;
     }
-    let (win, Ok((cam, cam_gt))) = (&*window, cams.single()) else {
+    let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
         return;
     };
     let Some(cursor) = win.cursor_position() else {

@@ -39,7 +39,6 @@ pub struct Influenced {
 
 /// A monster that joined another character's side for a while.
 #[derive(Component, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Converted {
     /// Seconds left (`Monster.joinTime`).
     pub left: f32,

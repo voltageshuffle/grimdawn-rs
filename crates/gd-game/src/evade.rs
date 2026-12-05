@@ -95,7 +95,7 @@ pub fn start_evade(
     let Some(req) = requests.read().last().copied() else {
         return;
     };
-    let Ok((e, tf, mut caster, mut path, mut ch, mut cb, pending, leaping, controller, links)) =
+    let Some((e, tf, mut caster, mut path, mut ch, mut cb, pending, leaping, controller, links)) =
         players.single_mut()
     else {
         return;

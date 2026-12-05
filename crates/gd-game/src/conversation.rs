@@ -176,7 +176,6 @@ pub fn run_conversations(
         .is_some_and(|o| o.in_world && o.alive);
     let near = players
         .single()
-        .ok()
         .zip(actors.iter().find(|(a, _)| a.0 == npc))
         .is_some_and(|(p, (_, a))| p.translation.distance(a.translation) <= conv.close_distance);
     if !in_world || !near {

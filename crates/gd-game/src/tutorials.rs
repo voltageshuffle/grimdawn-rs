@@ -7,7 +7,6 @@
 use crate::prelude::*;
 
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
-#[component(clone_behavior = Ignore)]
 pub struct TutorialPages {
     pub pages: Vec<u32>,
 }
@@ -67,7 +66,7 @@ impl Plugin for TutorialsPlugin {
                 (
                     init_tutorials
                         .after(gd_game_core::player::PlayerSet)
-                        .run_if(not(resource_exists::<TutorialPages>)),
+                        .run_if(resource_missing::<TutorialPages>),
                     unlock_tutorials
                         .run_if(resource_exists::<TutorialPages>)
                         .after(crate::riftgates::RiftgateStage::Bind),

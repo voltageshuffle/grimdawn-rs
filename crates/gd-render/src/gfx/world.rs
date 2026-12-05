@@ -460,7 +460,8 @@ impl WorldFrame {
                 match self.materials.get_mut(&draw.material) {
                     Some(cached) => {
                         if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
-                            gfx.write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
+                            gfx.device
+                                .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
                             cached.record = record;
                             cached.views = texs.map(|t| t.view.clone());
                         }

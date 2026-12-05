@@ -396,15 +396,15 @@ fn draw_ambush_dissolve(
             continue;
         };
         let mut list = Vec::new();
-        for part in core::iter::once(e).chain(children.iter_descendants(e)) {
+        children.for_each_in_tree(e, |part| {
             let Ok(mut mat) = parts.get_mut(part) else {
-                continue;
+                return;
             };
             let Some(mut m) = materials.get(&mat.0).cloned() else {
-                continue;
+                return;
             };
             if m.params.flags.x != KIND_LIT || m.params.outline.w > 0.0 {
-                continue;
+                return;
             }
             m.params.flags.y &=
                 !(FLAG_GLOW | FLAG_GLOW_SCROLL | FLAG_GLOW_SCROLL_ALPHA | FLAG_DETAIL);
@@ -414,7 +414,7 @@ fn draw_ambush_dissolve(
             let copy = materials.add(m);
             list.push((part, mat.0.clone(), copy.clone()));
             mat.0 = copy;
-        }
+        });
         commands.entity(e).try_put(DissolveParts(list));
     }
 }
@@ -496,23 +496,17 @@ fn draw_corpses(
                     .chain(b.weapons.iter().flat_map(|w| w.parts.iter().copied()))
                     .collect()
             });
-            let weapons: Vec<Entity> = body.map_or(Vec::new(), |b| {
-                b.weapons
-                    .iter()
-                    .flat_map(|w| w.parts.iter().copied())
-                    .collect()
-            });
             let mut list = Vec::new();
             if !dissolve || texture.is_some() {
-                for part in children.iter_descendants(e).chain(weapons) {
+                let mut grab = |part: Entity| {
                     let Ok(mut mat) = parts.get_mut(part) else {
-                        continue;
+                        return;
                     };
                     let Some(mut m) = materials.get(&mat.0).cloned() else {
-                        continue;
+                        return;
                     };
                     if m.params.flags.x != KIND_LIT || m.params.outline.w > 0.0 {
-                        continue;
+                        return;
                     }
                     let own = m.params.diffuse;
                     if let Some(t) = &texture {
@@ -526,6 +520,13 @@ fn draw_corpses(
                     let copy = materials.add(m);
                     mat.0 = copy.clone();
                     list.push((part, copy, own, worn.contains(&part)));
+                };
+                children.for_each_descendant(e, &mut grab);
+                for part in body
+                    .iter()
+                    .flat_map(|b| b.weapons.iter().flat_map(|w| w.parts.iter().copied()))
+                {
+                    grab(part);
                 }
             }
             let mut light = None;

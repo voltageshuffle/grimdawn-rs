@@ -153,7 +153,7 @@ pub fn reveal(
         ),
     >,
 ) {
-    let Ok(p) = players.single() else {
+    let Some(p) = players.single() else {
         return;
     };
     let xz = Vec2::new(p.translation.x, p.translation.z);
@@ -223,7 +223,7 @@ impl Plugin for FogPlugin {
                 init_fog
                     .after(gd_game_core::player::PlayerSet)
                     .run_if(resource_exists::<crate::riftgates::TravelState>)
-                    .run_if(not(resource_exists::<FogOfWar>)),
+                    .run_if(resource_missing::<FogOfWar>),
                 reveal
                     .after(init_fog)
                     .after(gd_game_core::player::PlayerSet)

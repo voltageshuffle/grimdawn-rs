@@ -29,7 +29,6 @@ impl Plugin for GeysersPlugin {
 pub const SEARCH_RADIUS: f32 = 45.0;
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct GeyserMarker;
 
 /// A `Skill_CharonGeysers` cast went off.

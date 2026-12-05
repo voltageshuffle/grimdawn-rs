@@ -112,7 +112,7 @@ fn build_game_over(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || !built.changed((state.open, size)) {
         return;
     }

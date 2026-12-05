@@ -121,11 +121,11 @@ fn say_bubbles(
     }
     let now = time.elapsed_secs();
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 || size.y == 0 {
         return;
     }
-    let Ok((cam, cam_gt)) = cams.single() else {
+    let Some((cam, cam_gt)) = cams.single() else {
         return;
     };
     let scale = assets.scale(size);
@@ -207,7 +207,6 @@ fn say_bubbles(
                 SayView,
                 vis,
                 Node {
-                    position_type: PositionType::Absolute,
                     left,
                     top,
                     width: Val::Px(w * inv),

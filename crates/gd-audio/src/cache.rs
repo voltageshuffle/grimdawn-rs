@@ -20,7 +20,6 @@ use alloc::sync::{Arc, Weak};
 use anvil_platform::collections::HashMap;
 use anvil_sound::decode::SoundFile;
 use anvil_sound::mix::Pcm;
-use anvil_sound::wav::{wav_channels, wav_rate};
 use gd_formats::vfs::normalized;
 use gd_game_core::data::GameData;
 
@@ -209,16 +208,15 @@ impl Sounds {
                 if !self.in_flight.contains(key.as_ref()) {
                     let (key, data) = (key.into_owned(), data.clone());
                     self.in_flight.insert(key.clone());
-                    self.preload
-                        .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                            let loaded = data
-                                .vfs
-                                .read(&key)
-                                .inspect_err(|e| warn!("sound {key}: {e:#}"))
-                                .ok()
-                                .map(|b| with_pcm(parse_loaded(&key, b)));
-                            vec![(key, loaded)]
-                        }));
+                    self.preload.push(anvil_tasks::Job::spawn(move || {
+                        let loaded = data
+                            .vfs
+                            .read(&key)
+                            .inspect_err(|e| warn!("sound {key}: {e:#}"))
+                            .ok()
+                            .map(|b| with_pcm(parse_loaded(&key, b)));
+                        vec![(key, loaded)]
+                    }));
                 }
                 Err(true)
             }
@@ -264,19 +262,18 @@ impl Sounds {
             return;
         }
         let data = data.clone();
-        self.preload
-            .push(anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
-                todo.into_iter()
-                    .map(|key| {
-                        let loaded = data
-                            .vfs
-                            .read(&key)
-                            .ok()
-                            .map(|b| with_pcm(parse_loaded(&key, b)));
-                        (key, loaded)
-                    })
-                    .collect()
-            }));
+        self.preload.push(anvil_tasks::Job::spawn(move || {
+            todo.into_iter()
+                .map(|key| {
+                    let loaded = data
+                        .vfs
+                        .read(&key)
+                        .ok()
+                        .map(|b| with_pcm(parse_loaded(&key, b)));
+                    (key, loaded)
+                })
+                .collect()
+        }));
     }
 }
 
@@ -346,8 +343,9 @@ pub(super) fn start_awaited(
 /// Parses a sound file's header into a [`Loaded`] that streams (`SoundManager::Load`: `.ogg` streams, everything
 /// else a RIFF WAVE); [`with_pcm`] decodes a small WAV.
 fn parse_loaded(key: &str, bytes: Vec<u8>) -> Loaded {
-    let rate = (!key.ends_with(".ogg")).then(|| wav_rate(&bytes).unwrap_or(ENGINE_HZ as u32));
-    let mono = wav_channels(&bytes) == Some(1);
+    let wav = anvil_sound::wav::parse(&bytes);
+    let rate = (!key.ends_with(".ogg")).then(|| wav.as_ref().map_or(ENGINE_HZ as u32, |w| w.rate));
+    let mono = wav.is_some_and(|w| w.channels == 1);
     Loaded {
         file: SoundFile {
             bytes: Arc::from(bytes),
@@ -392,8 +390,6 @@ pub(super) fn reset_sounds(
 }
 
 pub(super) fn collect_preload(mut commands: Commands, sounds: &mut Sounds) {
-    use anvil_tasks::block_on;
-    use anvil_tasks::futures_lite::future;
     if sounds.holds.is_empty() && sounds.preload.is_empty() {
         return;
     }
@@ -401,8 +397,8 @@ pub(super) fn collect_preload(mut commands: Commands, sounds: &mut Sounds) {
     let mut landed: HashMap<String, Option<Loaded>> = HashMap::default();
     let mut i = 0;
     while i < sounds.preload.len() {
-        if let Some(result) = block_on(future::poll_once(&mut sounds.preload[i])) {
-            sounds.preload.swap_remove(i).detach();
+        if let Some(result) = sounds.preload[i].poll() {
+            sounds.preload.swap_remove(i);
             for (key, loaded) in result {
                 sounds.in_flight.remove(&key);
                 sounds.insert(&key, loaded.as_ref());

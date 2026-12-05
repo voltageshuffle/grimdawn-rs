@@ -27,7 +27,6 @@ pub struct Unload;
 
 /// A level's placed chest, breakable, door or physics prop (not a story object's): it goes with level `.0`.
 #[derive(Component, Clone, Copy, Debug)]
-#[component(clone_behavior = Ignore)]
 pub struct LevelMember(pub usize);
 
 #[derive(Resource, Default, PartialEq)]

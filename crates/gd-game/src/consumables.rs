@@ -212,11 +212,8 @@ fn ask_use(
     players: Query<&Loadout, With<Player>>,
     mut answers: MessageReader<UseAnswer>,
 ) {
-    let (devotion, factions, loadout) = (
-        devotion.as_deref(),
-        factions.as_deref(),
-        players.single().ok(),
-    );
+    let (devotion, factions, loadout) =
+        (devotion.as_deref(), factions.as_deref(), players.single());
     let allowed = |a: &UseAsk| allow_use(&data, a, devotion, factions, loadout);
     let mut decided = Vec::new();
     // Read first: the inventory is marked changed only when the pending use moves on.
@@ -613,7 +610,7 @@ pub(crate) fn use_items(
         return;
     }
     // No player yet: the uses stay queued.
-    let Ok((e, tf, mut caster, mut loadout, req)) = players.single_mut() else {
+    let Some((e, tf, mut caster, mut loadout, req)) = players.single_mut() else {
         return;
     };
     let used = core::mem::take(&mut inv.used);
@@ -777,7 +774,7 @@ pub(crate) fn use_items(
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
-                let Ok((mut cb, pools, _)) = bodies.single_mut() else {
+                let Some((mut cb, pools, _)) = bodies.single_mut() else {
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 };
@@ -812,7 +809,7 @@ pub(crate) fn use_items(
                 );
             }
             "OneShot_Food" => {
-                let Ok((mut cb, pools, constitution)) = bodies.single_mut() else {
+                let Some((mut cb, pools, constitution)) = bodies.single_mut() else {
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 };

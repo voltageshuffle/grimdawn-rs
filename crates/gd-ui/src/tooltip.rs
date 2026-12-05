@@ -303,7 +303,7 @@ fn layout(
 struct DpsJobs {
     sig: (u64, i32),
     done: HashMap<(Item, bool), (Option<f32>, Option<f32>)>,
-    job: Option<((Item, bool), anvil_tasks::Task<(Option<f32>, Option<f32>)>)>,
+    job: Option<((Item, bool), anvil_tasks::Job<(Option<f32>, Option<f32>)>)>,
 }
 
 type Hovered<'a> = Option<(Cow<'a, Item>, Spot, Option<u64>)>;
@@ -496,7 +496,7 @@ fn hover(
             return;
         };
         let idb = gfx.data.item_db();
-        let sheet = players.single().ok().map(|c| &c.0.profile.sheet);
+        let sheet = players.single().map(|c| &c.0.profile.sheet);
         let have = Have {
             level: progress.as_ref().map_or(1.0, |p| p.progress.level as f32),
             physique: sheet.as_ref().map_or(0.0, |s| s.physique),
@@ -504,12 +504,12 @@ fn hover(
             spirit: sheet.as_ref().map_or(0.0, |s| s.spirit),
             reduction: players
                 .single()
-                .map_or_else(|_| Default::default(), |c| c.0.profile.req_reduction),
+                .map_or_else(Default::default, |c| c.0.profile.req_reduction),
         };
         // Set counts read what is worn (the Loadout source), not a detached slot's item.
         let equipped = inv.worn();
         // The skill modifier blocks' numbers go through the player's profile.
-        let player = players.single().ok().map(|p| p.0);
+        let player = players.single().map(|p| p.0);
         let skill_ctx = gd_sim::skill_tooltip::SkillTipCtx {
             db: &gfx.data.db,
             trees: &gfx.data.skill_trees(),
@@ -534,7 +534,7 @@ fn hover(
         };
         // The base attack speed line's animation factor: the player's weapon
         // attack animation (`CharAttributeVal_BaseAttackSpeed::CreateText`).
-        let weapon_anim_rate = players.single().ok().map(|(_, _, _, _, character)| {
+        let weapon_anim_rate = players.single().map(|(_, _, _, _, character)| {
             gd_game::sheet_dps::weapon_anim_rate(&gfx.data, &character.anims, &anim_frames)
         });
         let ctx = TipCtx {
@@ -574,7 +574,7 @@ fn hover(
         let mut dps_offhand = None;
         if is_weapon
             && !compared.is_empty()
-            && let (Ok((cb, loadout, caster, links, character)), Some(rules)) =
+            && let (Some((cb, loadout, caster, links, character)), Some(rules)) =
                 (players.single(), gfx.rules.as_ref())
         {
             // `compare_dps` runs on the task pool; the tooltip waits for it (nothing drawn meanwhile).
@@ -597,7 +597,7 @@ fn hover(
                     let frames = anim_frames.clone();
                     let (now, with) = (inv.weapon_gear(None), inv.weapon_gear(Some(&item)));
                     let off = inv.weapon_gear_offhand(&item);
-                    let task = anvil_tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let task = anvil_tasks::Job::spawn(move || {
                         // `compare_dps` derives each tried gear's effective skills itself.
                         let effective = loadout.effective_skills(&data.db, &data.skill_trees());
                         let inputs = gd_game::sheet_dps::Inputs {
@@ -621,9 +621,7 @@ fn hover(
                     });
                     dps.job = Some((key.clone(), task));
                 }
-                let finished = dps.job.as_mut().and_then(|(_, t)| {
-                    anvil_tasks::block_on(anvil_tasks::futures_lite::future::poll_once(t))
-                });
+                let finished = dps.job.as_mut().and_then(|(_, t)| t.poll());
                 match finished {
                     Some(v) => {
                         dps.job = None;
@@ -752,7 +750,7 @@ fn hover(
         let gap = 16.0
             * gfx
                 .scale
-                .factor(win.physical_width(), win.physical_height())
+                .factor(win.physical_size().x, win.physical_size().y)
             / win.scale_factor();
         let group = Vec2::new(
             boxes.iter().map(|b| b.1.x).sum::<f32>() + gap * (boxes.len() - 1) as f32,
@@ -826,7 +824,7 @@ fn spawn_box(
 ) -> (Entity, Vec2) {
     let s = gfx
         .scale
-        .factor(win.physical_width(), win.physical_height());
+        .factor(win.physical_size().x, win.physical_size().y);
     let inv = 1.0 / win.scale_factor();
     let style_path = spot.style();
     let db = gfx.data.db.clone();
@@ -838,13 +836,12 @@ fn spawn_box(
         f("backgroundColorBlue", 0.04),
         f("backgroundColorAlpha", 0.9),
     );
-    let (placed, mut content) = layout(gfx, fonts, lines, name_color, s, win.physical_width());
+    let (placed, mut content) = layout(gfx, fonts, lines, name_color, s, win.physical_size().x);
     // The window is its text box (`RolloverWindow::GetSize`; the stock border pieces add nothing).
     // The border bitmaps are drawn over the box's edges; its height is held to the screen less 10 px.
-    content.y = content.y.min(win.physical_height() as f32 - 10.0);
+    content.y = content.y.min(win.physical_size().y as f32 - 10.0);
     let (w, h) = (content.x, content.y);
     let node = |x: f32, y: f32, w: f32, h: f32| Node {
-        position_type: PositionType::Absolute,
         left: Val::Px(x * inv),
         top: Val::Px(y * inv),
         width: Val::Px(w * inv),
@@ -854,7 +851,6 @@ fn spawn_box(
     let root = commands
         .spawn((
             Node {
-                position_type: PositionType::Absolute,
                 width: Val::Px(w * inv),
                 height: Val::Px(h * inv),
                 ..default()
@@ -895,7 +891,7 @@ fn spawn_box(
             classic_hud: false,
             s,
             inv,
-            screen: Vec2::new(win.physical_width() as f32, win.physical_height() as f32),
+            screen: Vec2::new(win.physical_size().x as f32, win.physical_size().y as f32),
             docked: None,
             req: Default::default(),
             seq: &mut gfx.seq,

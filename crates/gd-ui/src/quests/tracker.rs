@@ -23,7 +23,7 @@ pub(super) fn tracker_button(
         *node = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let sig = (fade.button.map(|r| Vec2::new(r.w, r.h)), fade.alpha > 0.0);
     if size.x != 0 && built.changed(sig) {
         roots.despawn(&mut commands, TRACKER_BUTTON_ROOT);
@@ -114,7 +114,7 @@ pub(super) fn build_tracker(
         *placed = None;
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     if size.x == 0 {
         // Minimised: change detection would miss changes meanwhile, so rebuild once back.
         *built = None;

@@ -60,8 +60,8 @@ pub(crate) fn spawn_pak_on(
                 ))
                 .id(),
         };
-        if let Ok(mut o) = w.get_entity_mut(owner) {
-            o.add_child(fx);
+        if w.get_entity(owner).is_ok() {
+            w.entity_mut(fx).insert(ChildOf(owner));
         }
         out.push(fx);
     }

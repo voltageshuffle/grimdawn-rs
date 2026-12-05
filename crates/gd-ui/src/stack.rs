@@ -195,7 +195,7 @@ fn build(
         built.reset();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let hovered = super::cursor_px(win)
         .zip(stack.rects)
         .and_then(|(p, r)| part_at(&r, p));
@@ -466,7 +466,7 @@ fn keys(
         open.edit
             .tick(&mut open.text, time.delta_secs() * 1000.0, &fits);
         for ev in typed.read() {
-            if !ev.state.is_pressed() {
+            if ev.state != anvil_app::input::ButtonState::Pressed {
                 if matches!(ev.key_code, K::ShiftLeft | K::ShiftRight) {
                     mods.0 = false;
                 }

@@ -42,7 +42,6 @@
 use super::*;
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub(crate) enum Flight {
     Boomerang {
         speed: f32,
@@ -100,7 +99,6 @@ impl Flight {
 }
 
 #[derive(Component, Clone, Debug)]
-#[component(clone_behavior = Ignore)]
 pub(crate) struct Fragmenting {
     /// `fragmentInterval` and the time to the next split (s).
     pub(super) every: f32,

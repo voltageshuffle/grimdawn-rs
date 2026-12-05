@@ -43,6 +43,7 @@
 //! target stays within `maxRange`; each hit lands on the foes within `tetherThickness` of the beam,
 //! the tethered one only with `hurtsTarget` ([`beam_targets`]); the beam shows after the delay.
 //! `PetModifier` is `pets.rs`'s.
+use crate::combat::side_of;
 use crate::combat::{HitLanded, MonsterKilled};
 use crate::prelude::*;
 use gd_game_core::casting::{Casting, Kind, ProcCast};
@@ -280,7 +281,7 @@ fn tethers(
 ) {
     let dt = time.delta_secs();
     for (e, tf, mut t, sd) in &mut q {
-        let side = sd.side();
+        let side = side_of(&sd);
         t.0.retain_mut(|t| {
             t.left -= dt;
             let Ok((_, ft, ..)) = foes.get(t.target) else {

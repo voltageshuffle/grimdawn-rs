@@ -80,7 +80,7 @@ fn place_marks(
         (Without<MarkOf>, Without<Character>, Without<GameCamera>),
     >,
 ) {
-    let Ok(cam) = cams.single() else { return };
+    let Some(cam) = cams.single() else { return };
     for (m, mut tf, mut gt, children) in &mut objects {
         let Ok((ngt, ch)) = npcs.get(m.0) else {
             continue;

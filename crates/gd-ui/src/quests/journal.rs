@@ -207,7 +207,7 @@ pub(super) fn build_journal(
         *built = Default::default();
     }
     let win = &*window;
-    let size = UVec2::new(win.physical_width(), win.physical_height());
+    let size = win.physical_size();
     let completed = journal.completed;
     let listed = move |q: &&QuestEntry| {
         if completed {

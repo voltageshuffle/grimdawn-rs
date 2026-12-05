@@ -1,7 +1,7 @@
 //! Session audit: `GD_CENSUS` writes, `GD_CENSUS_SECS` (default 25) seconds after the session began, what the
 //! session added to the world since then: resources created, resources that existed before and were mutated,
-//! and the entity kinds spawned (archetype census). Component and resource names need the engine's `debug` feature:
-//! `cargo dev-build --features audit`.
+//! and the entity kinds spawned (archetype census). Only with the `audit` feature (`cargo dev-build --features
+//! audit`), which turns on the engine's `debug` feature: the world walk and the component and resource names.
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
 use anvil_ecs::component::ComponentId;
@@ -39,7 +39,7 @@ struct Baseline {
 }
 
 fn baseline(world: &mut World) {
-    let resources = world.iter_resources().map(|(id, _, _)| id).collect();
+    let resources = world.iter_resources().map(|(id, ..)| id).collect();
     let entities = world.iter_entities().map(|e| e.id()).collect();
     let tick = world.read_change_tick();
     world.insert_resource(Baseline {
@@ -73,14 +73,11 @@ fn report(world: &mut World) {
     let mut out = String::new();
     let mut created = Vec::new();
     let mut mutated = Vec::new();
-    for (id, info, _) in world.iter_resources() {
+    for (id, info, ticks) in world.iter_resources() {
         let name = info.name().to_string();
         if !b.resources.contains(&id) {
             created.push(name);
-        } else if world
-            .get_resource_change_ticks_by_id(id)
-            .is_some_and(|t| t.changed.is_newer_than(b.tick, now))
-        {
+        } else if ticks.changed.is_newer_than(b.tick, now) {
             mutated.push(name);
         }
     }

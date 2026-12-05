@@ -72,7 +72,6 @@ pub struct Combatant {
 /// `GameEngine::RegisterDamage`: on a non-`Player`, every applied amount (overkill included) summed per
 /// `GetMasterAttacker`, for `PlayerManagerServer::GetExperienceMultiplier`.
 #[derive(Component, Default, Debug, Clone)]
-#[component(clone_behavior = Ignore)]
 pub struct Attackers {
     pub last: Option<Entity>,
     by: Vec<(Entity, f32)>,

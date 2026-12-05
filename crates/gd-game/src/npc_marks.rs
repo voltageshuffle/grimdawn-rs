@@ -31,7 +31,6 @@ impl Plugin for NpcMarksPlugin {
 
 /// The FX record attached over this NPC (`Entity::AttachPunctuation`).
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-#[component(clone_behavior = Ignore)]
 pub struct NpcMark(pub String);
 
 /// The FX record each conversation mark attaches (`UpdatePunctuation`).

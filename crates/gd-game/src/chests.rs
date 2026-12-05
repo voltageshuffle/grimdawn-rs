@@ -28,6 +28,7 @@
 //! PORT: [`Chest::phase`] counts the timers down by the frame delta (the engine's whole-ms
 //! countdown); the friendly sample takes live characters' centres (the radius test of
 //! `radius_locks`); no loot (the stock crates have no loot table).
+use crate::combat::{character, hiding, side_ref_of};
 use crate::movement::MovePath;
 use crate::nav::Nav;
 use crate::prelude::*;
@@ -137,7 +138,7 @@ pub fn open_chests(
     mut loot: crate::loot::ContainerLoot,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
 ) {
-    let Ok((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
+    let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
         return;
     };
     let Some(e) = interact.0 else { return };
@@ -324,11 +325,11 @@ pub fn test_open(
         return;
     }
     *timer -= time.delta_secs();
-    if *timer > 0.0 || players.single().is_ok_and(|(_, _, t)| t.0.is_some()) {
+    if *timer > 0.0 || players.single().is_some_and(|(_, _, t)| t.0.is_some()) {
         return;
     }
     *timer = 2.0;
-    let Ok((tf, mut path, mut interact)) = players.single_mut() else {
+    let Some((tf, mut path, mut interact)) = players.single_mut() else {
         return;
     };
     let best = chests
@@ -434,7 +435,9 @@ pub fn shrine_timers(
     mut constitutions: Query<&mut crate::constitution::Constitution>,
 ) {
     let dt = time.delta_secs();
-    let Ok(player) = players.single() else { return };
+    let Some(player) = players.single() else {
+        return;
+    };
     for (gt, mut chest) in &mut chests {
         if !chest.shrine {
             continue;
@@ -522,9 +525,9 @@ fn shrine_sample(
     };
     let (pct, pts) = (f("bonusConstitutionPercent"), f("bonusConstitutionPoints"));
     for (e, tf, cb, side) in friends {
-        if side.hiding()
-            || !side.character()
-            || crate::combat::Side::Player.foe(side.side.side_ref())
+        if hiding(&side)
+            || !character(&side)
+            || crate::combat::Side::Player.foe(side_ref_of(&side.0))
             || tf.translation().distance(at) > radius
         {
             continue;

@@ -105,7 +105,6 @@ pub fn kill_experience(
         let by_ally = !credit.of(ev);
         let share = spots
             .single()
-            .ok()
             .and_then(|(p, _)| attackers.get(ev.entity).ok().map(|a| a.share(p)))
             .unwrap_or(0.0);
         let in_dungeon = rt.as_ref().is_some_and(|rt| {
@@ -132,7 +131,7 @@ pub fn kill_experience(
         if xp > 0 {
             info!("{}: {xp} xp", ev.record.rsplit('/').next().unwrap_or(""));
         }
-        if let Ok((p, tf)) = spots.single()
+        if let Some((p, tf)) = spots.single()
             && let Some(t) = crate::floating::FloatingText::experience(
                 &data.db,
                 p,
@@ -264,7 +263,7 @@ pub(crate) fn level_up(
     let skill = !table.is_empty()
         && (level - gained + 1..=level)
             .any(|l| table[((l - 2).max(0) as usize).min(table.len() - 1)] > 0);
-    if let Ok((player, mut cb)) = players.single_mut() {
+    if let Some((player, mut cb)) = players.single_mut() {
         // The rebuild keeps life's fraction, so full stays full at the new level.
         cb.life = cb.profile.sheet.life;
         // Through ProfileDirty, not inline, so a challenge area's mutators apply.

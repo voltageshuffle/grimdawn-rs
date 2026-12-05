@@ -1,4 +1,5 @@
 use super::*;
+use crate::combat::{hiding, side_ref_of};
 use gd_formats::anm::Callback;
 
 pub(super) fn dispels(
@@ -20,7 +21,7 @@ pub(super) fn dispels(
         // The caster's friends (`IsFriend`), not hiding (`FilterInvalidTargets`).
         let side = crate::combat::Side::lookup(&casters, d.caster, false);
         for (e, gt, v) in &sides {
-            if (e == d.caster || (!v.hiding() && !side.foe(v.side.side_ref())))
+            if (e == d.caster || (!hiding(&v) && !side.foe(side_ref_of(&v.0))))
                 && gt.translation().distance(d.at) <= d.radius + 1.0
             {
                 out.write(DispelOn {

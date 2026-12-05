@@ -115,11 +115,11 @@ fn end_session(world: &mut World) {
     // The listener's voice count and ears describe despawned entities.
     world.resource_mut::<gd_audio::Sounds>().listener = Default::default();
     crate::ui::reset_session(world);
-    let _opened = world.run_system_cached(gd_world::open_world);
+    gd_world::open_world(world);
     world
         .resource_mut::<gd_game_core::session::SessionEpoch>()
         .0 += 1;
-    let _menu = world.run_system_cached(crate::menu::setup);
+    crate::menu::setup(world);
 }
 
 /// Resources that survive a session; the only way past `tests::every_registered_resource_is_reset_or_kept`. An
@@ -137,6 +137,8 @@ const KEEP: &[&str] = &[
     "gd_ui::state::trade::Clipboard",
     // Its `OnEnter(Loading)` takes it again.
     "grimdawn::dev::audit::Baseline",
+    // The exit-cycles flag: set and removed within the frame that restarts the session.
+    "grimdawn::dev::exit_cycles::Restart",
     "gd_ui_kit::text::FontCache",
     "gd_render::fx::FxAssets",
     "gd_render::fx::FxStats",

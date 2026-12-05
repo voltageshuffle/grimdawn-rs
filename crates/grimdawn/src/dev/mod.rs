@@ -1,11 +1,12 @@
 //! Dev tools, compiled only with the `dev` feature (`cargo dev`, docs/running.md): the `GD_*` hooks
 //! ([`gd_game_core::hooks`], which exists only with `dev`) are read from the environment and these exist:
-//! screenshots ([`autoshot`]), the session census ([`audit`]), exit cycles ([`exit_cycles`]), the memory audit
+//! screenshots ([`autoshot`]), the session census (`audit`, with the `audit` feature), exit cycles ([`exit_cycles`]), the memory audit
 //! ([`memory`]), the test arena ([`testworld`]), the character scene ([`chars`]), the effect checks ([`fx`],
 //! registered here unless `GD_NO_FX`), the model viewer (`GD_MODELS`), the frame-time log (`GD_FPS`),
 //! the path test (`GD_PATH_TEST`), the scripted mouse ([`mouse`], `GD_MOUSE`) and the
 //! fixed pointer (`GD_HOVER`, [`hover_pointer`]). A build without `dev` has none of them, no hooks and no hook
 //! read: the scripted test systems next to the systems they drive are gated the same way.
+#[cfg(feature = "audit")]
 pub mod audit;
 pub mod autoshot;
 pub mod chars;
@@ -27,19 +28,17 @@ pub struct DevPlugin;
 
 impl Plugin for DevPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((
-            autoshot::AutoShotPlugin,
-            audit::AuditPlugin,
-            testworld::TestWorldPlugin,
-        ))
-        .add_systems(Startup, models)
-        .add_systems(
-            Update,
-            (
-                fps_log.run_if(|hooks: Res<Hooks>| hooks.render.fps),
-                path_test.run_if(|hooks: Res<Hooks>| hooks.gameplay.path_test.is_some()),
-            ),
-        );
+        #[cfg(feature = "audit")]
+        app.add_plugins(audit::AuditPlugin);
+        app.add_plugins((autoshot::AutoShotPlugin, testworld::TestWorldPlugin))
+            .add_systems(Startup, models)
+            .add_systems(
+                Update,
+                (
+                    fps_log.run_if(|hooks: Res<Hooks>| hooks.render.fps),
+                    path_test.run_if(|hooks: Res<Hooks>| hooks.gameplay.path_test.is_some()),
+                ),
+            );
         chars::plugin(app);
         exit_cycles::plugin(app);
         memory::plugin(app);
@@ -176,7 +175,7 @@ fn path_test(
         return;
     };
     *t -= time.delta_secs();
-    let Ok(p) = players.single() else { return };
+    let Some(p) = players.single() else { return };
     if *t > 0.0 {
         return;
     }

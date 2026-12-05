@@ -117,7 +117,7 @@ pub(super) fn start_warm_up(
                 ..gd_game_core::visuals::EffectSpec::record(n.clone())
             };
             let f = w.spawn((spec, Transform::from_translation(at))).id();
-            w.entity_mut(caster).add_child(f);
+            w.entity_mut(f).insert(ChildOf(caster));
             fx.push(f);
         }
         let mut e = w.entity_mut(caster);
