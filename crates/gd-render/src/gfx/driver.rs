@@ -949,14 +949,12 @@ impl GfxRenderer {
             },
         );
         self.gpu_mark(&mut frame.encoder, "post");
-        let vp = [self.width as f32, self.height as f32];
         self.ui_frame
             .prepare(&mut frame.arena, ui_quads, &self.textures);
         self.ui_frame.draw(
             &mut frame.encoder,
             &frame.view,
             &self.ui_pipelines,
-            vp,
             &self.textures,
         );
         self.gpu_mark(&mut frame.encoder, "ui");
@@ -1007,20 +1005,23 @@ type FrameDone = Option<(u32, u32, Vec<u8>)>;
 type FrameDone = ();
 
 fn depth_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
-    let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("anvil_gfx_depth"),
-        size: gpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        format: gpu::TextureFormat::Depth32Float,
-        // TEXTURE_BINDING: DoF; COPY_SRC: the scene-depth copy for the soft FX / glow blur.
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT
-            | gpu::TextureUsages::TEXTURE_BINDING
-            | gpu::TextureUsages::COPY_SRC,
-    });
+    // The first world pass clears depth before any read.
+    let tex = gfx
+        .device
+        .create_texture_undefined(&gpu::TextureDescriptor {
+            label: Some("anvil_gfx_depth"),
+            size: gpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            format: gpu::TextureFormat::Depth32Float,
+            // TEXTURE_BINDING: DoF; COPY_SRC: the scene-depth copy for the soft FX / glow blur.
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
+        });
     let view = tex.create_view(&gpu::TextureViewDescriptor::default());
     (tex, view)
 }
@@ -1032,17 +1033,19 @@ fn scene_depth_target(
     width: u32,
     height: u32,
 ) -> (gpu::Texture, gpu::TextureView) {
-    let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("anvil_gfx_scene_depth"),
-        size: gpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        format: gpu::TextureFormat::Depth32Float,
-        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-    });
+    let tex = gfx
+        .device
+        .create_texture_undefined(&gpu::TextureDescriptor {
+            label: Some("anvil_gfx_scene_depth"),
+            size: gpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        });
     let view = tex.create_view(&gpu::TextureViewDescriptor::default());
     (tex, view)
 }

@@ -15,8 +15,8 @@
 //! [`Expr::eval_slots`].
 use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
 
-#[cfg_attr(test, allow(unused_imports))]
-use anvil_platform::math::Float as _;
+// `^` takes its base from game data (0 or negative are possible): the correctly rounded kernel, not the fast domain-limited `powf`.
+use anvil_platform::math::Precise as _;
 use anyhow::{Result, bail};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +46,7 @@ impl Op {
             Op::Sub => a - b,
             Op::Mul => a * b,
             Op::Div => a / b,
-            Op::Pow => a.powf(b),
+            Op::Pow => a.powf_precise(b),
         }
     }
 }

@@ -83,19 +83,22 @@ impl TonemapPass {
 }
 
 pub fn hdr_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
-    let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-        label: Some("anvil_gfx_hdr"),
-        size: gpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        format: HDR_FORMAT,
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT
-            | gpu::TextureUsages::TEXTURE_BINDING
-            | gpu::TextureUsages::COPY_SRC,
-    });
+    // The first world pass clears the full HDR target before tonemapping reads it.
+    let tex = gfx
+        .device
+        .create_texture_undefined(&gpu::TextureDescriptor {
+            label: Some("anvil_gfx_hdr"),
+            size: gpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            format: HDR_FORMAT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
+        });
     let view = tex.create_view(&gpu::TextureViewDescriptor::default());
     (tex, view)
 }

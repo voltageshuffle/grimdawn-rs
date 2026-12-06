@@ -59,13 +59,12 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
     ))
     .insert_resource(data);
     app.world_mut().resource_mut::<RealTime>().fix_step(FRAME);
-    let labels: [InternedScheduleLabel; 9] = [
+    let labels: [InternedScheduleLabel; 8] = [
         First.intern(),
         PreUpdate.intern(),
         Update.intern(),
         PostUpdate.intern(),
         Last.intern(),
-        RunFixedMainLoop.intern(),
         Startup.intern(),
         PreStartup.intern(),
         PostStartup.intern(),

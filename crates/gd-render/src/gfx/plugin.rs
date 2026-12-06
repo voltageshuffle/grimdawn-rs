@@ -160,7 +160,7 @@ fn present_mode_of(mode: PresentMode) -> gpu::PresentMode {
     }
 }
 
-/// The frame's draw lists, rebuilt in place every frame.
+/// Reusable frame draw lists; the UI list is rebuilt only when its inputs change.
 #[derive(Default)]
 struct FrameDraws {
     world: Vec<WorldDraw>,
@@ -248,14 +248,7 @@ fn drive_main_window(
         )>,
     ),
     cams: Query<(&GlobalTransform, &Projection), With<gd_game_core::camera::GameCamera>>,
-    ui_nodes: Query<(
-        &anvil_gfx::ui::ComputedNode,
-        Option<&anvil_gfx::ui::ImageNode>,
-        Option<&anvil_gfx::ui::BackgroundColor>,
-        Option<&anvil_gfx::ui::BackgroundGradient>,
-        Option<&anvil_gfx::ui::BorderColor>,
-        Option<&anvil_gfx::ui::pass::UiMaterialQuad>,
-    )>,
+    mut ui_collector: anvil_gfx::ui::pass::UiCollector,
     (mesh_assets, mesh_bounds, material_assets, terrain_material_assets): (
         Res<Assets<Mesh>>,
         Res<anvil_scene::mesh::MeshAabbs>,
@@ -476,6 +469,9 @@ fn drive_main_window(
         collect,
         ui: ui_quads,
     } = &mut *lists;
+    // Consume UI changes even when this frame has no active camera.
+    let size = Vec2::new(w as f32, h as f32);
+    ui_collector.collect(size, win.physical_size().as_vec2(), ui_quads);
     collect_terrain_draws(&terrain_meshes, terrain_draws);
     collect_decal_draws(&decal_meshes, &decal_material_assets, decal_draws);
     collect_water_draws(&water_meshes, water_draws);
@@ -657,8 +653,6 @@ fn drive_main_window(
         &bindposes,
         distort_draws,
     );
-    let size = Vec2::new(w as f32, h as f32);
-    anvil_gfx::ui::pass::collect_ui(&ui_nodes, size, size, ui_quads);
     let default_env = [[0.0; 4]; 5];
     let env: &[[f32; 4]] = buffers
         .get(&defaults.env)

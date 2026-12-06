@@ -76,10 +76,12 @@ const ENTRY_MODULES: &[Entry] = &[
     entry("gd_post_finish", &[]),
     entry("gd_post_fxaa", &[]),
     entry("gd_ripple", &[]),
-    entry(
-        "gd_shadow_cast",
-        &["SKINNED", "POINT", "ALPHA_TEST", "DISSOLVE"],
-    ),
+    Entry {
+        name: "gd_shadow_cast",
+        flags: &["SKINNED", "POINT", "ALPHA_TEST", "DISSOLVE"],
+        // CastVariant::for_map strips dissolve from sun maps.
+        impossible: |on| !on[1] && on[3],
+    },
     entry("gd_terrain_port", &["VERTEX_TANGENTS"]),
     entry("gd_tonemap", &[]),
     entry("gd_water", &[]),
@@ -94,8 +96,8 @@ const ENTRY_MODULES: &[Entry] = &[
             "GD_FADE_DEPTH",
             "GD_FADE_COLOUR",
         ],
-        // A material has at most one fade pass.
-        impossible: |on| on[3] && on[4],
+        // fade_states makes depth unblended and colour blended, with only one fade pass.
+        impossible: |on| (on[3] && (on[2] || on[4])) || (on[4] && !on[2]),
     },
 ];
 
