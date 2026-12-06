@@ -114,7 +114,7 @@ use super::hud::ColorPulse;
 use super::{HudValues, Ui};
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
-use anvil_app::input::{AccumulatedMouseScroll, MouseScrollUnit};
+use anvil_app::input::AccumulatedMouseScroll;
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox, Widget};
 use gd_game::devotion::DevotionState;
 use gd_game_core::player::Player;
@@ -2173,11 +2173,8 @@ pub fn clicks(
         }
         *drag = Some(p);
     }
-    if wheel.delta.y != 0.0 && !matches!(top, Some(DevHit::Panel)) {
-        let notches = match wheel.unit {
-            MouseScrollUnit::Line => wheel.delta.y * 120.0,
-            MouseScrollUnit::Pixel => wheel.delta.y,
-        };
+    let notches = wheel.line_delta.y * 120.0 + wheel.pixel_delta.y;
+    if notches != 0.0 && !matches!(top, Some(DevHit::Panel)) {
         zoom_by(&mut view, screen, (notches * 0.001).clamp(-0.1, 0.1), p);
     }
     let reclaiming = requests.mode.as_ref().is_some_and(|m| m.devotion_mode());
@@ -2446,7 +2443,7 @@ fn search_typing(
         let (shift, ctrl) = *mods;
         let key = match (&e.logical_key, e.key_code) {
             (Key::Character(c), _) => {
-                EditKey::Text(c.chars().filter(|ch| !ch.is_control()).collect())
+                EditKey::Text(c.as_str().chars().filter(|ch| !ch.is_control()).collect())
             }
             (Key::Space, _) => EditKey::Text(" ".into()),
             (Key::Enter, _) => {

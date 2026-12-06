@@ -80,6 +80,7 @@ pub struct GfxRenderer {
     pub hdr_view: gpu::TextureView,
     pub tonemap: super::tonemap::TonemapPass,
     pub post: super::post::PostChain,
+    pub receiver_depth: super::receiver_depth::ReceiverDepth,
     pub width: u32,
     pub height: u32,
 }
@@ -160,6 +161,7 @@ impl GfxRenderer {
         let (scene_depth, scene_depth_view) = scene_depth_target(&gfx, width, height);
         let tonemap = super::tonemap::TonemapPass::new(&gfx, surface.format())?;
         let post = super::post::PostChain::new(&gfx, super::tonemap::HDR_FORMAT, surface.format())?;
+        let receiver_depth = super::receiver_depth::ReceiverDepth::new(&gfx)?;
         let (hdr, hdr_view) = super::tonemap::hdr_target(&gfx, width, height);
         Ok(Self {
             gfx,
@@ -214,6 +216,7 @@ impl GfxRenderer {
             hdr_view,
             tonemap,
             post,
+            receiver_depth,
             width,
             height,
         })
@@ -372,6 +375,7 @@ impl GfxRenderer {
         time: f32,
         frame_count: u32,
         mesh_assets: &Assets<Mesh>,
+        mesh_bounds: &anvil_scene::mesh::MeshAabbs,
         mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
         material_assets: &Assets<GdMaterial>,
         terrain_material_assets: &Assets<crate::render::terrain::GdTerrainMaterial>,
@@ -403,7 +407,7 @@ impl GfxRenderer {
         let globals = Globals::new(time, frame_count);
         let main_addrs = ViewAddrs::push(&mut frame.arena, &view.uniform, &globals);
         self.meshes
-            .update(&self.gfx, mesh_assets, mesh_events.iter());
+            .update(&self.gfx, mesh_assets, mesh_bounds, mesh_events.iter());
         self.textures
             .update(&self.gfx, image_assets, image_events.iter());
         self.glow
@@ -644,6 +648,7 @@ impl GfxRenderer {
                 &self.terrain_pipelines,
                 &self.meshes,
                 gpu::Load::Clear([0.0; 4]),
+                true,
             );
             self.reflection_frame.draw(
                 &mut frame.encoder,
@@ -652,6 +657,8 @@ impl GfxRenderer {
                 &self.world_pipelines,
                 &self.meshes,
                 gpu::Load::Load,
+                gpu::Load::Load,
+                super::world::WorldPart::All,
             );
         }
         self.gpu_mark(&mut frame.encoder, "reflect");
@@ -743,15 +750,28 @@ impl GfxRenderer {
             );
         }
         self.gpu_mark(&mut frame.encoder, "glow_scene");
-        // Terrain first (the ground), then the world meshes over it — into the float HDR frame
-        // (lit values exceed 1; the UNORM swapchain would clamp them to white).
+        // The world's opaque meshes first (nearest first, so the terrain's early depth test rejects what they
+        // cover), then the terrain, then the rest of the world — into the float HDR frame (lit values exceed 1;
+        // the UNORM swapchain would clamp them to white).
+        self.world_frame.draw(
+            &mut frame.encoder,
+            &self.hdr_view,
+            &self.depth_view,
+            &self.world_pipelines,
+            &self.meshes,
+            gpu::Load::Clear([0.0, 0.0, 0.0, 1.0]),
+            gpu::Load::Clear(self.terrain_frame.depth_clear()),
+            super::world::WorldPart::Opaque,
+        );
+        self.gpu_mark(&mut frame.encoder, "world");
         self.terrain_frame.draw(
             &mut frame.encoder,
             &self.hdr_view,
             &self.depth_view,
             &self.terrain_pipelines,
             &self.meshes,
-            gpu::Load::Clear([0.0, 0.0, 0.0, 1.0]),
+            gpu::Load::Load,
+            false,
         );
         self.gpu_mark(&mut frame.encoder, "terrain");
         self.world_frame.draw(
@@ -761,8 +781,10 @@ impl GfxRenderer {
             &self.world_pipelines,
             &self.meshes,
             gpu::Load::Load,
+            gpu::Load::Load,
+            super::world::WorldPart::Rest,
         );
-        self.gpu_mark(&mut frame.encoder, "world");
+        self.gpu_mark(&mut frame.encoder, "world_rest");
         // SSAO samples an opaque depth copy; transparent passes retain the original depth.
         frame.encoder.copy_texture(
             &self.depth,
@@ -773,6 +795,14 @@ impl GfxRenderer {
                 height: self.height,
                 depth_or_array_layers: 1,
             },
+        );
+        self.receiver_depth.record(
+            &self.gfx,
+            &mut frame.encoder,
+            &self.scene_depth_view,
+            self.width,
+            self.height,
+            view.uniform.world_position.truncate(),
         );
         self.post.record_ao(
             &self.gfx,
@@ -923,8 +953,13 @@ impl GfxRenderer {
         let vp = [self.width as f32, self.height as f32];
         self.ui_frame
             .prepare(&mut frame.arena, ui_quads, &self.textures);
-        self.ui_frame
-            .draw(&mut frame.encoder, &frame.view, &self.ui_pipelines, vp);
+        self.ui_frame.draw(
+            &mut frame.encoder,
+            &frame.view,
+            &self.ui_pipelines,
+            vp,
+            &self.textures,
+        );
         self.gpu_mark(&mut frame.encoder, "ui");
         #[cfg(not(feature = "dev"))]
         {

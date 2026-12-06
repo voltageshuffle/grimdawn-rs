@@ -641,7 +641,7 @@ pub fn choices(
         }
         let set_ok = rec.i32("skillSet").unwrap_or(0) == caster.shown
             || loadout.form.as_ref().is_none_or(|(_, allowed)| {
-                allowed.is_empty() || allowed.iter().any(|a| a.eq_ignore_ascii_case(&rec.class))
+                gd_sim::skills::global_skill_allowed(&rec.class, allowed)
             });
         if set_ok {
             out.push(Some(sk));

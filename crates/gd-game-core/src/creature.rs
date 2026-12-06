@@ -115,15 +115,15 @@ pub fn creature_look(
     let idb = gd_sim::items::ItemDb::new(db.clone());
     let mut rng = gd_rules::Rng(variant.wrapping_mul(2_654_435_761).max(1) & 0x7FFF_FFFF);
     let params = gd_sim::items::LootParams::at_level(10);
-    for (loc, s) in [
-        (7usize, "RightHand"),
-        (6, "LeftHand"),
-        (0, "Head"),
-        (2, "Chest"),
-        (14, "Shoulders"),
-        (5, "Hands"),
-        (3, "Legs"),
-        (4, "Feet"),
+    for (loc, s, hand) in [
+        (7usize, "RightHand", Some(Slot::RightHand)),
+        (6, "LeftHand", Some(Slot::LeftHand)),
+        (0, "Head", None),
+        (2, "Chest", None),
+        (14, "Shoulders", None),
+        (5, "Hands", None),
+        (3, "Legs", None),
+        (4, "Feet", None),
     ] {
         let chance = rec.f32(&format!("chanceToEquip{s}")).unwrap_or(0.0);
         if chance <= 0.0 || !gd_sim::items::loot::chance_roll(chance, &mut rng) {
@@ -131,8 +131,13 @@ pub fn creature_look(
         }
         if let Some(roll) = gd_sim::items::loot::loot_loader(&idb, rec, loc, &params, &mut rng)
             && let Some(r) = db.get(&roll.base)
-            && let Some(slot) = slot_of(&r.class)
+            && let Some(cs) = slot_of(&r.class)
         {
+            // A weapon goes to the hand its roll was for; a shield / focus is always left, armour its own slot.
+            let slot = match (hand, cs) {
+                (Some(h), Slot::RightHand) => h,
+                (_, s) => s,
+            };
             look.items.insert(slot, roll.base);
         }
     }

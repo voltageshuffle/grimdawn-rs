@@ -362,10 +362,12 @@ pub fn retaliate(
         crit_damage_bonus: 0.0,
         energy_cost: 0.0,
         mana_burn_ratio: 0.0,
+        racial_damage: 0.0,
         damage: core::mem::take(&mut sc.damage),
     };
     let mut d = defender(rules, attacker, *attacker_life, attacker_debuffs);
-    d.racial_reduction = crate::racial::defense_against(&attacker.racial, &holder.race);
+    [d.racial_reduction, d.racial_defense] =
+        crate::racial::defense_against(&attacker.racial, &holder.race);
     combat::take_attack(&rules.formulas, &mut attack, &mut d, rng, &mut sc.result);
     sc.damage = core::mem::take(&mut attack.damage);
     sc.damage.clear();

@@ -593,7 +593,7 @@ fn color_targets(format: gpu::TextureFormat) -> [Option<gpu::ColorTargetState>; 
     })]
 }
 
-fn draw_pass(
+pub(super) fn draw_pass(
     encoder: &mut gpu::CommandEncoder,
     pipeline: &gpu::RenderPipeline,
     push: &PostPush,

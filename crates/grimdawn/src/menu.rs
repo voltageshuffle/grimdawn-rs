@@ -651,6 +651,7 @@ fn run_menu(
                     Key::Character(c)
                         if new.name.chars().count() < max_name
                             && !c
+                                .as_str()
                                 .chars()
                                 .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) =>
                     {

@@ -43,7 +43,6 @@ pub mod prelude {
 use crate::prelude::*;
 use alloc::sync::Arc;
 use anvil_platform::collections::{HashMap, HashSet};
-use anvil_platform::sync::Mutex;
 
 mod cache;
 pub mod devices;
@@ -95,7 +94,7 @@ impl Plugin for GameAudioPlugin {
                 (
                     pak::character_callbacks
                         .after(gd_game_core::character::CharacterStage::Animate),
-                    mixer::reap_and_refill,
+                    mixer::reap_voices,
                 ),
             )
             .add_systems(Last, mixer::mix);
@@ -121,8 +120,8 @@ pub struct Sounds {
     /// audio thread never frees.
     bus: Option<anvil_sound::ring::Tx<anvil_sound::mix::BusVoice>>,
     grave: Option<anvil_sound::ring::Rx<anvil_sound::mix::BusVoice>>,
-    /// Shared with the output callback; survives a device switch.
-    bus_state: Option<Arc<Mutex<anvil_sound::mix::BusState>>>,
-    /// Reopened on a `soundDevice` change.
+    /// The Vorbis decode thread's handle: one per bus, alive across device switches.
+    starter: anvil_sound::mix::VoiceStarter,
+    /// Owns the mixing state and the voices; moved to the new device on a `soundDevice` change.
     bus_out: Option<mixer::BusSink>,
 }

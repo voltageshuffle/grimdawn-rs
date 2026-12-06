@@ -4730,3 +4730,15 @@ SkillSecondary_Tether::GetTargets	fn	Game.dll	0x1804afe80	export
 Skill_AttackRadiusTeleport::ActivateNow	fn	Game.dll	0x1804d42f0	export
 Skill_AttackSpellTeleport::TargetResult	fn	Game.dll	0x1804dccc0	export
 World::Save	fn	Engine.dll	0x18021b0a0	export
+CharAttributeMod_LifeMultiplier::AddToAccumulator	fn	Game.dll	0x1800ceae0	export
+Player::CapAttackSpeed	fn	Game.dll	0x1803e51d0	export
+Player::CapSpellCastSpeed	fn	Game.dll	0x1803e5120	export
+Player::CapRunSpeed	fn	Game.dll	0x1803e5070	export
+CharacterBio::GetManaReserve	fn	Game.dll	0x18008a360	export
+Character::GetFumbleDamage	fn	Game.dll	0x1800694d0	export
+Character::GetProjectileFumbleDamage	fn	Game.dll	0x1800694f0	export
+DefenseAttributeStore_Character::Load	fn	Game.dll	0x1802074c0	export
+ProjectileBase.fumbled	field	Game.dll	+3253	ours
+Skill_PassiveDualWieldWeapon::SetAvailability	fn	Game.dll	0x180500b10	export
+GameEngine::LoadSurvivalScore	fn	Game.dll	0x1802f8280	export
+SaveManager::DirectWrite	fn	Engine.dll	0x1801055f0	export

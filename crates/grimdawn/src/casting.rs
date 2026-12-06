@@ -899,7 +899,7 @@ struct ColdDecal {
 
 #[derive(Resource, Default)]
 struct DecalTextureLoads(
-    anvil_platform::collections::HashMap<String, anvil_tasks::Job<Option<Image>>>,
+    anvil_platform::collections::HashMap<String, anvil_tasks::Job<Option<(Image, u8)>>>,
 );
 
 /// Whether the textures `decal::spawn` takes for `dec` (texture, bump, glow; UNORM) are loaded (or failed); the

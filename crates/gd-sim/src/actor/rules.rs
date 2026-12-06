@@ -150,10 +150,11 @@ pub fn speed_caps(
         base.get(CharAttr::AttackSpeed),
         base.get(CharAttr::CastSpeed),
     ];
+    // `Player::CapAttackSpeed` / `CapSpellCastSpeed` / `CapRunSpeed` read the raw modifier slots.
     let extra = [
-        acc.get(CharAttr::RunSpeedCap),
-        acc.get(CharAttr::AttackSpeedCap),
-        acc.get(CharAttr::CastSpeedCap),
+        acc.modifier[CharAttr::RunSpeedCap as usize],
+        acc.modifier[CharAttr::AttackSpeedCap as usize],
+        acc.modifier[CharAttr::CastSpeedCap as usize],
     ];
     let mut out = [SpeedCap::default(); 3];
     for (i, &key) in keys.iter().enumerate() {

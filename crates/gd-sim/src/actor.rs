@@ -95,9 +95,11 @@ pub struct Profile {
     /// The worn shield ([`combat::Shield::from_record`]); `TakeAttack`
     /// blocks with the left hand's shield (`EquipManager::GetLeftHandShield`).
     pub shield: Option<combat::Shield>,
-    /// Life and energy per second the active self buffs cost: the sum of
-    /// [`active_cost`] over them (0 from [`player_from_items`]).
-    pub active_costs: [f32; 2],
+    /// Life, energy and % of max life per second the active self buffs cost: the sum of
+    /// [`active_cost`] over them (0 from [`player_from_items`]). The sheet's regen rows subtract only the first two
+    /// (`SkillManager::GetActiveLifeCost` / `GetActiveManaCost`); the percent is paid per skill by
+    /// `SkillActivatedBuffSelf::ApplyActiveCosts` alone.
+    pub active_costs: [f32; 3],
     pub race: Vec<String>,
     pub req_reduction: crate::items::req_reduction::Reduction,
     /// Racial bonuses of the worn items and the skill sources
@@ -194,20 +196,28 @@ impl Attacker<'_> {
     }
 }
 
-/// One active skill's share of `SkillManager::GetActiveLifeCost` / `GetActiveManaCost` (life, energy per second):
+/// One active skill's share of `SkillManager::GetActiveLifeCost` / `GetActiveManaCost` (life, energy per second) and
+/// its `skillActivePercentLifeCost` (% of max life per second, third):
 /// `SkillManager::Update` sums `Skill::GetSkillModifierData` of every active `SkillActivatedBuffSelf` skill
 /// ([`crate::skills::ClassInfo::buff_self`]): its profile record `prof` (`GetSkillProfile`, a wrapper's
 /// `buffSkillName` record) at its level plus each learned and gear modifier in `mods` (record, level index) at
 /// theirs. No reduction applies (`skillManaCostReduction` is the cast costs').
-pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 2] {
+///
+/// `SkillActivatedBuffSelf::ApplyActiveCosts` pays them every frame, per skill: the life costs
+/// (`dt × life`, `dt × pct × 0.01 × GetValue(4)`) only when that is less than the current life and the life is
+/// above 1 (never lethal, never ends the skill); the energy cost is taken, and a skill left with no energy
+/// ends.
+pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 3] {
     let v = |r: &Record, k: &str, li: usize| crate::stats::level_value(r, k, li).unwrap_or(0.0);
     let mut c = [
         v(prof, "skillActiveLifeCost", li),
         v(prof, "skillActiveManaCost", li),
+        v(prof, "skillActivePercentLifeCost", li),
     ];
     for (m, mli) in mods {
         c[0] += v(m, "skillActiveLifeCost", *mli);
         c[1] += v(m, "skillActiveManaCost", *mli);
+        c[2] += v(m, "skillActivePercentLifeCost", *mli);
     }
     c
 }
@@ -591,8 +601,8 @@ impl Profile {
     }
 
     /// `defensivePercentReflectionResistance` under the defense cap `cap` plus
-    /// its max-resist bonus, at most 100: the one value `TakeAttack` scales
-    /// reflected damage by ([`reflect`]) and the sheet's Reflect Resist row shows.
+    /// its max-resist bonus, at most 100: the sheet's Reflect Resist row. `TakeAttack` scales reflected damage by
+    /// `max(1 - GetTotalDefenseType(63) * 0.01, 0)` of the unprocessed total instead ([`reflect`]).
     pub fn reflection_resist(&self, cap: f32) -> f32 {
         let c = self.combat_cache();
         c.reflection_resist
@@ -1177,7 +1187,7 @@ fn finish(
         dual: None,
         global_groups: Vec::new(),
         shield: None,
-        active_costs: [0.0; 2],
+        active_costs: [0.0; 3],
         race: Vec::new(),
         racial: Vec::new(),
         req_reduction: crate::items::req_reduction::Reduction::from_acc(acc),
@@ -2545,6 +2555,18 @@ fn collect_damage(
                             let secs = (min + (max - min) * rng.unit()) * k;
                             damage.push(combat::Damage::Reflex { ty, secs });
                         }
+                        // `DamageAttribute_Physical::AddDamageToAccumulator`: a record's own
+                        // `offensivePhysicalMin/Max` (a skill's: no skill record sets a pierce ratio) is a
+                        // `CombatAttributeDamage_BasePhysical` too, so the armor takes it like a weapon's.
+                        CombatType::Physical if s.base_physical => {
+                            damage.push(combat::Damage::Weapon(WeaponDamage::roll(
+                                min * k,
+                                max * k,
+                                0.0,
+                                1.0,
+                                rng,
+                            )));
+                        }
                         _ => {
                             if ty == CombatType::Elemental {
                                 for h in
@@ -2820,11 +2842,11 @@ fn collect_damage(
     (damage, mana_burn_ratio, crit_damage_bonus)
 }
 
-/// The racial bonus % of an attack on a target of these races:
+/// The racial bonus `[%, absolute]` of an attack on a target of these races:
 /// the skill's own and its modifiers' at their level,
 /// plus the character's unless the skill has `excludeRacialDamage`.
-pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String]) -> f32 {
-    let mut pct = 0.0;
+pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String]) -> [f32; 2] {
+    let mut pct = [0.0; 2];
     if let Some(s) = skill {
         for (r, li) in core::iter::once((s.record, s.level_index)).chain(s.mods.iter().copied()) {
             if let Some((races, p)) = &bake_of(r, li).racial
@@ -2832,7 +2854,8 @@ pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String])
                     .iter()
                     .any(|r| target.iter().any(|t| t.eq_ignore_ascii_case(r)))
             {
-                pct += p;
+                pct[0] += p[0];
+                pct[1] += p[1];
             }
         }
     }
@@ -2840,7 +2863,9 @@ pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String])
         .as_ref()
         .is_some_and(|s| bake_of(s.record, s.level_index).exclude_racial)
     {
-        pct += crate::racial::damage_against(&atk.racial, target);
+        let r = crate::racial::damage_against(&atk.racial, target);
+        pct[0] += r[0];
+        pct[1] += r[1];
     }
     pct
 }
@@ -2883,10 +2908,11 @@ pub fn attack_linked(
     absorb: &mut [combat::Absorb],
     link_absorb: f32,
     out: &mut Hit,
+    projectile_fumbled: bool,
 ) {
     use CombatType as T;
     let ad = |ty| atk_debuffs.get(ty);
-    let racial_pct = racial_damage(atk.profile, skill, &def.race);
+    let [racial_pct, racial_abs] = racial_damage(atk.profile, skill, &def.race);
     let (damage, mana_burn_ratio, crit_damage_bonus) = collect_damage(
         rules,
         atk,
@@ -2902,7 +2928,7 @@ pub fn attack_linked(
         kind: skill.as_ref().map_or(AttackKind::Melee, |s| s.style),
         offensive_ability: debuffed_offensive_ability(atk.profile, atk_debuffs),
         fumble_chance: ad(T::Fumble),
-        projectile_fumbled: false,
+        projectile_fumbled,
         unblockable: false,
         crit_damage_bonus,
         // `ParametersCombat.manaCost` = `Skill::GetManaCost` (
@@ -2915,6 +2941,7 @@ pub fn attack_linked(
             )
         }),
         mana_burn_ratio,
+        racial_damage: racial_abs,
         damage,
     };
     let mut d = defender(rules, def, *life, def_debuffs);
@@ -2926,7 +2953,8 @@ pub fn attack_linked(
     d.absorb = core::mem::take(&mut sc.absorb);
     d.link_absorb = link_absorb;
     d.block_cooldown_ms = *block_cooldown_ms;
-    d.racial_reduction = crate::racial::defense_against(&def.racial, &atk.profile.race);
+    [d.racial_reduction, d.racial_defense] =
+        crate::racial::defense_against(&def.racial, &atk.profile.race);
     combat::take_attack(&rules.formulas, &mut attack, &mut d, rng, &mut sc.result);
     *block_cooldown_ms = d.block_cooldown_ms;
     absorb.clone_from_slice(&d.absorb);
@@ -2989,9 +3017,8 @@ pub fn link_reflection(
 
 /// `CombatManager::ReflectCombatDamage`: the
 /// reflected damage hits the original attacker as a style-6 attack (always
-/// lands; `TakeAttack` scales it by 1 − the attacker's capped
-/// `defensivePercentReflectionResistance` % ([`Profile::reflection_resist`],
-/// the value the sheet shows); never reflected again). `damage` is the attack's list, consumed
+/// lands; `TakeAttack` scales it by 1 − the attacker's uncapped
+/// `defensivePercentReflectionResistance` %, at least 0; never reflected again). `damage` is the attack's list, consumed
 /// (the caller reuses its capacity); `out` is the hit made; `false` when `damage` is empty
 /// (`out` untouched).
 #[allow(clippy::too_many_arguments)]
@@ -3017,10 +3044,12 @@ pub fn reflect(
         crit_damage_bonus: 0.0,
         energy_cost: 0.0,
         mana_burn_ratio: 0.0,
+        racial_damage: 0.0,
         damage: core::mem::take(damage),
     };
     let mut d = defender(rules, attacker, *attacker_life, attacker_debuffs);
-    d.racial_reduction = crate::racial::defense_against(&attacker.racial, &reflector.race);
+    [d.racial_reduction, d.racial_defense] =
+        crate::racial::defense_against(&attacker.racial, &reflector.race);
     let mut sc = take_scratch();
     combat::take_attack(&rules.formulas, &mut attack, &mut d, rng, &mut sc.result);
     *damage = core::mem::take(&mut attack.damage);
@@ -3075,7 +3104,8 @@ fn defender<'a>(rules: &Rules, def: &'a Profile, life: f32, def_debuffs: &Debuff
         // `DefenseAttributeMisc_NegativeDamageMultiplier::AddToAccumulator`).
         // `negativeDamageMultChance` is not rolled (no stock record sets it).
         damage_taken_pct: 100.0 + dd(T::DamageMultiplier) + cache.negative_damage_mult,
-        reflection_resist: def.reflection_resist(cap),
+        // `GetTotalDefenseType(63)` of the unprocessed defenses: no cap, only the `max(1 - x, 0)` floor.
+        reflection_resist: cache.reflection_resist,
         // The player's `playerReflectCap` applies to reflected debuffs only.
         reflect: cache.reflect,
         // The shield block (`TakeAttack`: the left hand's shield, defense
@@ -3090,6 +3120,7 @@ fn defender<'a>(rules: &Rules, def: &'a Profile, life: f32, def_debuffs: &Debuff
         block_amount_modifier: cache.block_amount_modifier,
         // Against the attacker's races, set per attack.
         racial_reduction: 0.0,
+        racial_defense: 0.0,
         // `TakeAttack` tail: character attribute 26, percent of the
         // attack's energy cost.
         energy_absorption: def.sheet.energy_absorption,
@@ -3101,7 +3132,8 @@ fn defender<'a>(rules: &Rules, def: &'a Profile, life: f32, def_debuffs: &Debuff
 }
 
 /// The profile-derived defenses of [`defender`] ([`CombatCache`]): the
-/// resistances (with the `defensiveCrowdControl` split), the armor pieces and
+/// resistances (with the `defensiveCrowdControl` split, a 0 entry for each of the ten damage types a Character
+/// holds), the armor pieces and
 /// the `defensiveXDuration` entries. No debuff reads: `TakeAttack` applies
 /// those per hit.
 fn build_defenses(def: &Profile) -> Vec<Defense> {
@@ -3127,6 +3159,17 @@ fn build_defenses(def: &Profile) -> Vec<Defense> {
                 Some(v) => *v += value,
                 None => defenses.push(crate::sheet::resistance_defense(def, t, value)),
             }
+        }
+    }
+    // `DefenseAttributeStore_Character::Load` reads every typical defense with `LoadFromTable(.., true)`, which keeps
+    // an absent or zero field as a 0 entry: a Character always holds the ten damage resistances, so a flat or %
+    // resistance reduction acts on a 0 % one (negative resistance).
+    for t in T::ALL_RESISTANCES {
+        let missing = !defenses
+            .iter()
+            .any(|d| matches!(d, Defense::Resistance { ty, .. } if *ty == t));
+        if missing {
+            defenses.push(crate::sheet::resistance_defense(def, t, 0.0));
         }
     }
     let cache_mods = |k: Sym| def.totals.val(k);

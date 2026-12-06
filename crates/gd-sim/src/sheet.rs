@@ -404,7 +404,7 @@ fn list_values(
         // `Defense::process`: the type's `defensive<X>Modifier` % of |v| on top.
         let v = v + v.abs() * resistance_modifier(p, t) * crate::stats::PCT;
         let max = cap + resistance_cap_bonus(p, t);
-        // Reflect resist is the value `TakeAttack` takes ([`Profile::reflection_resist`]).
+        // The capped value ([`Profile::reflection_resist`]); `TakeAttack` itself takes the raw total.
         let shown = if t == T::ReflectionResist {
             p.reflection_resist(cap)
         } else {

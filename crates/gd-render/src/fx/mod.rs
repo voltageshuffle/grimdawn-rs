@@ -892,7 +892,7 @@ fn update_effects(
     // At least 8 effects per task, up to 4 tasks per thread (particle counts differ a hundredfold).
     let batching = BatchingStrategy::new()
         .min_batch_size(8)
-        .batches_per_thread(4);
+        .batches_per_thread(core::num::NonZeroU32::new(4).unwrap());
     let shown = &draws;
     fx.par_iter_mut().batching_strategy(batching).for_each(
         |(_, mut effect, g, inherited, _, stop, other_view, anchored)| {

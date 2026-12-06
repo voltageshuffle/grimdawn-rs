@@ -200,6 +200,7 @@ pub fn spell_beams(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
             }
             gd_game_core::visuals::notify(&mut commands, node.skill.as_str());

@@ -111,6 +111,7 @@ fn player_hits_boar_with_starting_sword() {
         crit_damage_bonus: 0.0,
         energy_cost: 0.0,
         mana_burn_ratio: 0.0,
+        racial_damage: 0.0,
         damage: vec![combat::Damage::Weapon(w)],
     };
     let defenses: Vec<combat::Defense> = record_resistances(boar)
@@ -142,6 +143,7 @@ fn player_hits_boar_with_starting_sword() {
         block_modifier: 0.0,
         block_amount_modifier: 0.0,
         racial_reduction: 0.0,
+        racial_defense: 0.0,
         energy_absorption: 0.0,
         energy: 0.0,
         energy_max: 0.0,

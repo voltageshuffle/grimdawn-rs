@@ -47,8 +47,9 @@ impl CharAttrAccumulator {
         }
         self.modifier[a as usize] += v;
     }
+    /// `CharAttributeMod_LifeMultiplier::AddToAccumulator`: the record's percent × 0.01.
     pub fn add_multiplier(&mut self, a: CharAttr, v: f32) {
-        self.multiplier[a as usize] += v;
+        self.multiplier[a as usize] += v * PCT;
     }
 
     /// `CharAttributeAccumulator::GetValue` (exact f32
@@ -805,8 +806,8 @@ pub struct CharacterSheet {
     pub defensive_ability: f32,
     pub dodge: f32,
     pub deflect: f32,
-    /// `characterHealIncreasePercent` (`CharacterBio.healIncreasePercent`, `CharacterBio::TakeBonus`):
-    /// flat, % and over-time heals × (1 + this %).
+    /// `characterHealIncreasePercent` raw modifier total (`CharacterBio::GetBonusLifeAmount` reads the bio
+    /// accumulator's modifier slot, not `GetValue`): flat, % and over-time heals × (1 + this %).
     pub heal_increase: f32,
     /// `characterEnergyAbsorptionPercent` total (`Character::GetTotalCharAttribute(26)`,
     /// the sheet's Energy Absorption row `CharacterWindow::UpdatePage2`).
@@ -815,7 +816,7 @@ pub struct CharacterSheet {
     /// Recovery row, `GetTotalCharAttribute(25)` capped at 100;
     /// `CharacterWindow::UpdatePage3`).
     pub block_recovery_reduction: f32,
-    /// `characterPercentHealIncreaseModifier` (`CharacterBio.percentHealIncreaseModifier`): adds to the above
+    /// `characterPercentHealIncreaseModifier` raw modifier total (same read): adds to the above
     /// for the instant % heal only.
     pub percent_heal_increase: f32,
     /// `characterConstitutionModifier` total (`GetTotalCharModifier(10)`, the
@@ -974,10 +975,10 @@ impl CharacterSheet {
             defensive_ability: formulas.defensive_ability(acc, level, 0.0, 0.0),
             dodge: acc.get(CharAttr::Dodge),
             deflect: acc.get(CharAttr::DeflectProjectile),
-            heal_increase: acc.get(CharAttr::HealIncrease),
+            heal_increase: acc.modifier[CharAttr::HealIncrease as usize],
             energy_absorption: acc.get(CharAttr::EnergyAbsorption),
             block_recovery_reduction: acc.get(CharAttr::BlockRecoveryReduction),
-            percent_heal_increase: acc.get(CharAttr::PercentHealIncrease),
+            percent_heal_increase: acc.modifier[CharAttr::PercentHealIncrease as usize],
             constitution_modifier: acc.modifier[CharAttr::Constitution as usize],
             constitution: acc.get(CharAttr::Constitution),
             experience_bonus: acc.get(CharAttr::IncreasedExperience),
@@ -1037,12 +1038,12 @@ mod tests {
             a.get(CharAttr::Life),
             ((10.0f32 * 0.01 + 1.0) * 250.0 * 100.0) * 0.01
         );
-        a.add_multiplier(CharAttr::Life, 0.5);
+        a.add_multiplier(CharAttr::Life, 50.0);
         assert_eq!(
             a.get(CharAttr::Life),
             ((10.0f32 * 0.01 + 1.0) * 250.0 * 150.0) * 0.01
         );
-        a.add_multiplier(CharAttr::Life, -2.0); // multiplier floors at 0
+        a.add_multiplier(CharAttr::Life, -200.0); // multiplier floors at 0
         assert_eq!(a.get(CharAttr::Life), 0.0);
         let mut b = CharAttrAccumulator::default();
         b.add_value(CharAttr::RunSpeed, -20.0);

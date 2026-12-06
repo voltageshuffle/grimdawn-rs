@@ -527,6 +527,7 @@ fn update(
                             parent: fan.parent,
                             scale: 1.0,
                             projectile: false,
+                            fumbled: false,
                         });
                     }
                     activations.write_batch(crate::secondary::Activate::on_hits(
@@ -559,6 +560,7 @@ fn update(
                             parent: fan.parent,
                             scale: fan.explosion_scale,
                             projectile: false,
+                            fumbled: false,
                         });
                     }
                     activations.write_batch(crate::secondary::Activate::on_hits(

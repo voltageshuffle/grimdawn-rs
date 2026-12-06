@@ -224,6 +224,7 @@ pub(crate) fn spawn_projectile(
             parent: cast.parent,
             left_hand,
             vel,
+            fumbled: false,
             left: dist,
             explosion,
             impact_fx: prec
@@ -277,6 +278,38 @@ pub(crate) fn spawn_projectile(
             }
         });
     }
+    // `ProjectileBase::ApplyFumbleDamage` (from `MoveStraightLine` / `MoveTrajectory`, once at launch): a
+    // shooter under Fumble / Projectile Fumble totals draws two [0, 1) values and fumbles when the first is
+    // <= the type 26 total or the second <= the type 27 total (totals compare as stored, so a percent
+    // total always fumbles). A fumbled projectile turns about Y by yaw 8..15 and pitch 5..10 degrees, both
+    // applied as Y rotations: sign pair (-, +), (+, -) or (-, -) by `next % 3`.
+    commands.queue(move |w: &mut World| {
+        let [fumble, projectile_fumble] = w
+            .get::<crate::afflictions::Afflictions>(attacker)
+            .map_or([0.0; 2], |a| a.fumble());
+        if fumble <= 0.0 && projectile_fumble <= 0.0 {
+            return;
+        }
+        let (r1, r2) = (gd_game_core::rng::f32(), gd_game_core::rng::f32());
+        if r1 > fumble && r2 > projectile_fumble {
+            return;
+        }
+        let yaw = 8.0 + gd_game_core::rng::f32() * 7.0;
+        let pitch = 5.0 + gd_game_core::rng::f32() * 5.0;
+        let deg = match gd_game_core::rng::u32(0..3) {
+            0 => pitch - yaw,
+            1 => yaw - pitch,
+            _ => -yaw - pitch,
+        };
+        let q = Quat::from_rotation_y(deg.to_radians());
+        if let Some(mut p) = w.get_mut::<Projectile>(proj) {
+            p.fumbled = true;
+            p.vel = q * p.vel;
+        }
+        if let Some(mut t) = w.get_mut::<Transform>(proj) {
+            t.rotation = q * t.rotation;
+        }
+    });
     if grenade {
         let draw = |lo: &str, hi: &str| {
             let (a, b) = (prec.f32(lo).unwrap_or(0.0), prec.f32(hi).unwrap_or(0.0));
@@ -915,6 +948,7 @@ pub(super) fn fly_projectiles(
                     scale,
                     left_hand: p.left_hand,
                     projectile: true,
+                    fumbled: p.fumbled,
                 });
             }
             activations.write_batch(crate::secondary::Activate::on_hits(

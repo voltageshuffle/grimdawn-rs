@@ -482,6 +482,8 @@ impl GlowPass {
             world_pipelines,
             meshes,
             gpu::Load::Load,
+            gpu::Load::Load,
+            super::world::WorldPart::All,
         );
         if let Some(p) = &self.decal_pipelines {
             self.decal_frame.draw(

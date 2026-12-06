@@ -472,10 +472,17 @@ fn clicks(
 /// Rebuilds the player's body for its new equipment, each item drawn with its illusion; the entity and its
 /// gameplay state stay. The old body stays until every new part has loaded (`pending`); another change meanwhile
 /// only changes what it waits for.
+#[allow(clippy::too_many_arguments)]
 fn rebuild_body(
     mut commands: Commands,
     mut changed: MessageReader<gd_game_core::inventory::EquipmentChanged>,
-    players: Query<(&Transform, &Loadout, &character::Body)>,
+    mut players: Query<(
+        &Transform,
+        &Loadout,
+        &character::Body,
+        &mut character::Character,
+    )>,
+    inv: Option<Res<Inventory>>,
     skels: Query<&gd_render::model::Skeleton>,
     mut assets: CharAssets,
     mut pending: Local<anvil_platform::collections::HashMap<Entity, character::Waiting>>,
@@ -488,17 +495,31 @@ fn rebuild_body(
         pending.entry(ev.player).or_default();
     }
     pending.retain(|player, held| {
-        let Ok((tf, loadout, ch)) = players.get(*player) else {
+        let Ok((tf, loadout, ch, mut c)) = players.get_mut(*player) else {
             return false;
         };
-        let names: Vec<String> = loadout
-            .items
-            .iter()
-            .map(|i| gd_sim::items::illusion::look_record(i).to_owned())
+        let Some(inv) = inv.as_deref() else {
+            return true;
+        };
+        // The slot an item is worn in decides its hand (dual wielding): what `Loadout::items` holds (the attached
+        // items), with the slot kept.
+        let names: Vec<(gd_formats::inventory::EquipSlot, String)> = (0..inv.equipped.len())
+            .filter(|&i| inv.is_attached(i))
+            .filter_map(|i| {
+                Some((
+                    gd_game_core::inventory::SLOTS[i],
+                    gd_sim::items::illusion::look_record(inv.equipped[i].as_ref()?).to_owned(),
+                ))
+            })
             .collect();
         if !character::player_body_ready(&mut assets, loadout.female, &names, held) {
             return true;
         }
+        // A hidden hand (an animation's `Hide…Hand`) stays hidden on the new weapons.
+        let hands_hidden = [
+            ch.weapons.iter().any(|w| w.right && w.hand_hidden),
+            ch.weapons.iter().any(|w| !w.right && w.hand_hidden),
+        ];
         character::despawn_body(&mut commands, *player, ch, &skels);
         character::rebuild_player_body(
             &mut commands,
@@ -507,6 +528,8 @@ fn rebuild_body(
             *tf,
             loadout.female,
             &names,
+            hands_hidden,
+            &mut c,
         );
         info!("equipment changed: {} items worn", names.len());
         false

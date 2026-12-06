@@ -804,7 +804,7 @@ pub fn typing(
         let (shift, ctrl) = *mods;
         let key = match (&e.logical_key, e.key_code) {
             (Key::Character(c), _) if !ctrl => {
-                EditKey::Text(c.chars().filter(|ch| !ch.is_control()).collect())
+                EditKey::Text(c.as_str().chars().filter(|ch| !ch.is_control()).collect())
             }
             (Key::Space, _) => EditKey::Text(" ".into()),
             (Key::Enter, _) => {

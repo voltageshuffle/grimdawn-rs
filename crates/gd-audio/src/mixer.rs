@@ -3,8 +3,8 @@
 //! reopens the stream without dropping the voice queue or the playing voices ([`switch_device`]).
 //!
 //! WAVs up to [`BUFFER_BYTES`] are decoded once, in the background, and play from memory (the engine's sound
-//! buffers); `.ogg` files and bigger WAVs are decoded while they play (the engine's streams), a looped one's next
-//! pass from a decoder built on the game thread ([`Spare`]). 2D sounds (music, ambient loops, dialog, stereo
+//! buffers); `.ogg` files and bigger WAVs are decoded while they play (the engine's streams: Vorbis on the bus's
+//! decode thread, [`VoiceStarter`]). 2D sounds (music, ambient loops, dialog, stereo
 //! files: the engine's `Play2D` / `StartStream`) pass through without ear gains.
 use super::Sounds;
 use super::cache::Loaded;
@@ -13,8 +13,8 @@ use super::listener::{BaseVolume, SoundClass, VOICES, sound};
 use crate::prelude::*;
 use alloc::sync::Arc;
 use anvil_platform::sync::Mutex;
-use anvil_sound::mix::{BusState, EarGains, LiveAudio, Spare, Voice3d, VoiceCtl, open_output};
-use anvil_sound::output::{self, OUT_HZ};
+use anvil_sound::mix::{BusState, EarGains, LiveInput, Playback, Voice3d, VoiceCtl};
+use anvil_sound::output::OUT_HZ;
 use anvil_sound::ring;
 use gd_game_core::options::GameOptions;
 use gd_game_core::pause::GamePause;
@@ -26,22 +26,18 @@ const APP_NAME: &core::ffi::CStr = c"Grim Dawn";
 /// take (no audio device: its queue is never drained) ends at once.
 pub(super) fn attach_voice(commands: &mut Commands, e: Entity, voice: Voice3d) {
     commands.queue(move |w: &mut World| {
-        let Ok(mut entity) = w.get_entity_mut(e) else {
-            return;
-        };
-        let Some(start) = entity.get::<VoiceStart>().copied() else {
+        let Some(start) = w.get::<VoiceStart>(e).copied() else {
             return;
         };
         let ctl = Arc::new(VoiceCtl::default());
         // A file that does not decode never reaches the mixer: its voice is over at once.
-        let (bus_voice, spare) = match voice.start(ctl.clone(), start.speed) {
-            Some((v, spare)) => (Some(v), spare),
-            None => (None, None),
+        let bus_voice = {
+            let mut sounds = w.resource_mut::<Sounds>();
+            voice.start(&mut sounds.starter, ctl.clone(), start.speed)
         };
-        entity.insert(Voice {
+        w.entity_mut(e).insert(Voice {
             ctl: ctl.clone(),
             end: start.end,
-            spare,
         });
         let sent = match (w.resource_mut::<Sounds>().bus.as_mut(), bus_voice) {
             (Some(inbox), Some(v)) => inbox.push(v).is_ok(),
@@ -131,8 +127,6 @@ pub struct VoiceStart {
 pub struct Voice {
     ctl: Arc<VoiceCtl>,
     end: OnEnd,
-    /// A looped stream's next-pass decoder, kept filled by [`refill_spares`].
-    spare: Option<Arc<Spare>>,
 }
 
 /// A sound the game's pause does not hold: an interface sound (a button's, an item moved in a window, a spoken
@@ -166,59 +160,55 @@ impl Drop for Voice {
 /// memory; a bigger one, and every `.ogg`, is decoded while it plays.
 pub(super) const BUFFER_BYTES: usize = 4 << 20;
 
-/// The output stream playing the [`Pump`], kept in [`Sounds`] so it lives as long as the bus (dropping it stops
+/// The output playing the bus's mixing state, kept in [`Sounds`] so it lives as long as the bus (dropping it stops
 /// playback); `device` is the index actually opened (0 = the default device, also the fallback of one that failed to
-/// open).
+/// open; -1 = none open).
 pub(super) struct BusSink {
     /// Behind a mutex only for `Sync` (the resource holding it): never locked.
-    _out: Mutex<output::Output>,
+    out: Mutex<Playback>,
     device: i32,
 }
 
-/// Starts the mixer: the voice inbox and the shared mixing state, then the output stream on the options'
+/// Starts the mixer: the voice inbox and the mixing state, then the output stream on the options'
 /// `soundDevice` ([`open_bus`]).
 pub(super) fn start_bus(sounds: &mut Sounds, options: Res<GameOptions>, devices: &AudioDevices) {
     let (inbox_tx, inbox) = ring::channel(VOICES * 4);
     let (grave, grave_rx) = ring::channel(VOICES * 4);
     sounds.bus = Some(inbox_tx);
     sounds.grave = Some(grave_rx);
-    sounds.bus_state = Some(Arc::new(Mutex::new(BusState::new(
-        inbox,
-        grave,
-        VOICES * 4,
-    ))));
+    sounds.bus_out = Some(BusSink {
+        out: Mutex::new(Playback::new(BusState::new(inbox, grave, VOICES * 4))),
+        device: -1,
+    });
     open_bus(sounds, devices, options.int("soundDevice"));
 }
 
-/// Opens the bus's output on the `soundDevice` index (0 = system default) over the shared mixing state. A
-/// selected device that fails to open falls back to the default device and is recorded as index 0; no output at
-/// all leaves the bus silent. The voices survive the switch.
+/// Opens the bus's output on the `soundDevice` index (0 = system default). A selected device that fails to open
+/// falls back to the default device and is recorded as index 0; no output at all leaves the bus silent. The voices
+/// survive the switch.
 fn open_bus(sounds: &mut Sounds, devices: &AudioDevices, index: i32) {
-    let Some(state) = sounds.bus_state.clone() else {
+    let Some(sink) = sounds.bus_out.as_mut() else {
         return;
     };
-    // The old output stops (its audio thread joined) before the new one pulls from the state.
-    sounds.bus_out = None;
+    let out = sink.out.get_mut();
     let selected = devices::selected_output(devices, index);
     let mut opened = index;
-    let mut out = selected
+    let mut ok = selected
         .as_deref()
-        .and_then(|id| open_output(APP_NAME, Some(id), &state));
-    if out.is_none() {
+        .is_some_and(|id| out.set_device(APP_NAME, Some(id)));
+    if !ok {
         if selected.is_some() {
             warn!("sound device failed to open; using the default");
         }
         opened = 0;
-        out = open_output(APP_NAME, None, &state);
+        ok = out.set_device(APP_NAME, None);
     }
-    let Some(out) = out else {
+    if !ok {
+        sink.device = -1;
         warn!("no audio output device");
         return;
-    };
-    sounds.bus_out = Some(BusSink {
-        _out: Mutex::new(out),
-        device: opened,
-    });
+    }
+    sink.device = opened;
     info!("sound mixer at {OUT_HZ} Hz");
 }
 
@@ -236,20 +226,6 @@ pub(super) fn switch_device(
         return;
     }
     open_bus(sounds, &devices, index);
-}
-
-/// Finished voices despawned and the spare voices refilled, one system.
-pub(super) fn reap_and_refill(a: (Commands, Query<(Entity, &Voice)>), b: Query<&Voice>) {
-    reap_voices(a.0, a.1);
-    refill_spares(b);
-}
-
-/// Builds a fresh next-pass decoder for every looped stream that used its [`Spare`] (off the audio thread; the spent
-/// one is dropped here).
-pub(super) fn refill_spares(voices: Query<&Voice>) {
-    for sp in voices.iter().filter_map(|v| v.spare.as_ref()) {
-        sp.refill();
-    }
 }
 
 pub(super) fn reap_voices(mut commands: Commands, voices: Query<(Entity, &Voice)>) {
@@ -318,13 +294,13 @@ pub(super) fn mix(
     }
 }
 
-/// A 2D voice of pushed samples ([`LiveAudio`]), kept when it ends like [`spawn_2d`]'s. It plays while the game is
+/// A 2D voice of pushed samples ([`LiveInput`] of an `anvil_sound::mix::LiveAudio`), kept when it ends like [`spawn_2d`]'s. It plays while the game is
 /// paused ([`PlaysWhilePaused`]): the video it belongs to is what pauses the game.
 pub fn spawn_live(
     commands: &mut Commands,
     class: SoundClass,
     volume: f32,
-    live: LiveAudio,
+    live: LiveInput,
 ) -> Entity {
     let e = commands
         .spawn((sound(class, volume, OnEnd::Keep, 1.0), PlaysWhilePaused))

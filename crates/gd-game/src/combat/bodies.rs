@@ -283,7 +283,14 @@ pub(super) fn player_regen(
         if regen < 0.0 && (-regen >= cb.life || cb.life <= 1.0) {
             regen = 0.0;
         }
-        let life = (cb.life + regen).min(max);
+        let mut life = (cb.life + regen).min(max);
+        // `SkillActivatedBuffSelf::ApplyActiveCosts`: the active self buffs' life costs (`skillActiveLifeCost` and
+        // `skillActivePercentLifeCost` of max life per second) are paid only while they leave more than 1 life.
+        let [flat, _, pct] = cb.profile.active_costs;
+        let cost = (flat + pct * 0.01 * max) * dt;
+        if cost > 0.0 && cost < life && life > 1.0 {
+            life -= cost;
+        }
         if life != cb.life {
             cb.life = life;
         }

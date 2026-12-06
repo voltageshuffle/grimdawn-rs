@@ -955,6 +955,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         parent: cast.parent,
                         scale: 1.0,
                         projectile: false,
+                        fumbled: false,
                     });
                     struck.push(target);
                 };
@@ -1132,6 +1133,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                                                 parent: cast.parent,
                                                 scale: 1.0,
                                                 projectile: false,
+                                                fumbled: false,
                                             });
                                         }
                                     }

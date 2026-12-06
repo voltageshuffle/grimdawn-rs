@@ -126,6 +126,7 @@ pub(super) fn path_charges(
                             parent: None,
                             scale: 1.0,
                             projectile: false,
+                            fumbled: false,
                         });
                         struck.push(t);
                     }
@@ -170,6 +171,7 @@ pub(super) fn path_charges(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
                 struck.push(t);
             }

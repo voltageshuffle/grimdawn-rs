@@ -257,6 +257,17 @@ impl Afflictions {
         }
     }
 
+    /// `Character::GetFumbleDamage` / `GetProjectileFumbleDamage`: the received type 26 / 27 totals.
+    pub fn fumble(&self) -> [f32; 2] {
+        let get = |ty| {
+            self.fixed
+                .iter()
+                .filter(|f| f.0 == ty)
+                .fold(0.0, |m, f| f32::max(m, f.1))
+        };
+        [get(T::Fumble), get(T::ProjectileFumble)]
+    }
+
     pub fn debuffs(&self) -> Debuffs {
         Debuffs(self.fixed.iter().map(|f| (f.0, f.1)).collect())
     }

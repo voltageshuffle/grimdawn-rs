@@ -307,18 +307,19 @@ fn looks(
     view: DollView,
     inv: &gd_game_core::inventory::Inventory,
     trade: &gd_ui::state::trade::Trade,
-) -> Vec<String> {
+) -> Vec<(gd_formats::inventory::EquipSlot, String)> {
     inv.equipped
         .iter()
         .enumerate()
         .filter_map(|(slot, it)| {
             let it = it.as_ref()?;
+            let at = gd_game_core::inventory::SLOTS[slot];
             if view == DollView::Illusionist
                 && let Some((_, l)) = trade.illusion.picks.iter().find(|(s, _)| *s == slot)
             {
-                return Some(l.clone());
+                return Some((at, l.clone()));
             }
-            Some(gd_sim::items::illusion::look_record(it).to_owned())
+            Some((at, gd_sim::items::illusion::look_record(it).to_owned()))
         })
         .collect()
 }

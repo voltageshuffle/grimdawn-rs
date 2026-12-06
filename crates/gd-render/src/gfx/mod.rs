@@ -60,6 +60,7 @@ pub mod offscreen;
 pub mod palette;
 pub mod plugin;
 pub mod post;
+pub mod receiver_depth;
 pub mod reflection;
 pub mod ripple;
 pub mod shader;

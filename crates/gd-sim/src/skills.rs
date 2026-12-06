@@ -426,6 +426,126 @@ pub fn is_modifier_class(class: &str) -> bool {
     is_skill_modifier_class(class) || is_secondary_class(class)
 }
 
+/// `SkillManager::IsGlobalSkillTypeAndAllowed`'s class list: only these skill classes (the weapon pool, item and
+/// potion skills are not among them) can pass a shapeshift form's `allowedSkillTypes` gate, whether it lists
+/// types or not. Sorted for `binary_search`.
+const GLOBAL_CLASSES: [&str; 107] = [
+    "SkillBuff_BuffImmobilize",
+    "SkillBuff_Contageous",
+    "SkillBuff_Debuf",
+    "SkillBuff_DebufFreeze",
+    "SkillBuff_DebufRadius",
+    "SkillBuff_DebufTrap",
+    "SkillBuff_DispelMagic",
+    "SkillBuff_Passive",
+    "SkillBuff_PassiveCharged",
+    "SkillBuff_PassiveEndless",
+    "SkillBuff_PassiveShield",
+    "SkillSecondary_AttackProjectileAreaEffect",
+    "SkillSecondary_AttackProjectileOrbiting",
+    "SkillSecondary_AttackRadius",
+    "SkillSecondary_Bonus",
+    "SkillSecondary_BuffAttackRadiusDuration",
+    "SkillSecondary_BuffRadius",
+    "SkillSecondary_BuffSelfDuration",
+    "SkillSecondary_ChainBonus",
+    "SkillSecondary_ChainLightning",
+    "SkillSecondary_ForkLightning",
+    "SkillSecondary_OnHitBuffRadius",
+    "SkillSecondary_OnKillAttackRadius",
+    "SkillSecondary_PetModifier",
+    "SkillSecondary_PetSpawn",
+    "SkillSecondary_Tether",
+    "Skill_AttackBuff",
+    "Skill_AttackBuffRadius",
+    "Skill_AttackChain",
+    "Skill_AttackPathCharge",
+    "Skill_AttackPattern",
+    "Skill_AttackProjectile",
+    "Skill_AttackProjectileAreaEffect",
+    "Skill_AttackProjectileBurst",
+    "Skill_AttackProjectileChain",
+    "Skill_AttackProjectileDebuf",
+    "Skill_AttackProjectileDrop",
+    "Skill_AttackProjectileFan",
+    "Skill_AttackProjectileMultiHit",
+    "Skill_AttackProjectileOrbiting",
+    "Skill_AttackProjectileRing",
+    "Skill_AttackProjectileSpawnPet",
+    "Skill_AttackRadius",
+    "Skill_AttackRadiusDisengage",
+    "Skill_AttackRadiusGrow",
+    "Skill_AttackRadiusLeap",
+    "Skill_AttackRadiusLightning",
+    "Skill_AttackRadiusLightning2",
+    "Skill_AttackRadiusLightningSpawnPet",
+    "Skill_AttackRadiusSpin",
+    "Skill_AttackRadiusTeleport",
+    "Skill_AttackSpell",
+    "Skill_AttackSpellBeam",
+    "Skill_AttackSpellChaos",
+    "Skill_AttackSpellChaosSpawnPet",
+    "Skill_AttackSpellCone",
+    "Skill_AttackSpellDrain",
+    "Skill_AttackSpellReflectLink",
+    "Skill_AttackSpellTeleport",
+    "Skill_AttackSpellTeleportSelf",
+    "Skill_AttackWave",
+    "Skill_AttackWeapon",
+    "Skill_AttackWeaponBlink",
+    "Skill_AttackWeaponCharge",
+    "Skill_BuffAttackRadiusDuration",
+    "Skill_BuffAttackRadiusLightning",
+    "Skill_BuffAttackRadiusToggled",
+    "Skill_BuffOther",
+    "Skill_BuffRadius",
+    "Skill_BuffRadiusToggled",
+    "Skill_BuffSelfColossus",
+    "Skill_BuffSelfDuration",
+    "Skill_BuffSelfInvulnerable",
+    "Skill_BuffSelfShield",
+    "Skill_BuffSelfSick",
+    "Skill_BuffSelfToggled",
+    "Skill_ChargePotion",
+    "Skill_DefensiveGround",
+    "Skill_DefensiveLine",
+    "Skill_DefensiveWall",
+    "Skill_DispelMagic",
+    "Skill_Evade",
+    "Skill_Kick",
+    "Skill_Mastery",
+    "Skill_Modifier",
+    "Skill_MonsterGenerator",
+    "Skill_Move",
+    "Skill_OnHitAttackRadius",
+    "Skill_OnHitBuffSelf",
+    "Skill_Passive",
+    "Skill_PassiveDualWieldWeapon",
+    "Skill_PassiveOnCritBuffSelf",
+    "Skill_PassiveOnHitBuffSelf",
+    "Skill_PassiveOnHitBuffShield",
+    "Skill_PassiveOnLifeBuffSelf",
+    "Skill_PassiveShield",
+    "Skill_PetAttack",
+    "Skill_ProjectileModifier",
+    "Skill_ProjectileTransmuter",
+    "Skill_RefreshCooldown",
+    "Skill_RefreshCooldownModifier",
+    "Skill_Shapeshift",
+    "Skill_SpawnMiniPet",
+    "Skill_SpawnPet",
+    "Skill_SpawnPetTransmuter",
+    "Skill_TargetedSpawnPet",
+    "Skill_Transmuter",
+];
+
+/// `IsGlobalSkillTypeAndAllowed`: the class is a global one and the form's `allowed` list is empty or names it
+/// (case-insensitive).
+pub fn global_skill_allowed(class: &str, allowed: &[String]) -> bool {
+    GLOBAL_CLASSES.binary_search(&class).is_ok()
+        && (allowed.is_empty() || allowed.iter().any(|a| a.eq_ignore_ascii_case(class)))
+}
+
 /// `SkillSecondary` and its subclasses (`SkillSecondary_*`): a base skill's
 /// separate effects (`Skill.secondarySkills`), not damage
 /// modifiers.
@@ -1675,6 +1795,15 @@ pub fn granted_level(grants: &[ItemSkillGrant], skill: Sym) -> u32 {
         .unwrap_or(0)
 }
 
+/// The classes whose own stats count while learned (and enabled): [`SkillBook::stat_sources`].
+pub const STAT: [&str; 5] = [
+    "Skill_Mastery",
+    "Skill_Passive",
+    "Skill_BuffSelfToggled",
+    "Skill_BuffRadiusToggled",
+    "Skill_OnHitAttackRadius",
+];
+
 impl SkillBook {
     pub fn switched_off(&self, skill: Sym) -> bool {
         self.inactive.contains(&skill) || self.dispelled.contains(&skill)
@@ -1981,13 +2110,6 @@ impl SkillBook {
     /// adds both stores and its modifiers' both: the whole
     /// record too.
     pub fn stat_sources(&self, db: &Database, trees: &SkillTrees) -> Vec<(Record, usize)> {
-        const STAT: [&str; 5] = [
-            "Skill_Mastery",
-            "Skill_Passive",
-            "Skill_BuffSelfToggled",
-            "Skill_BuffRadiusToggled",
-            "Skill_OnHitAttackRadius",
-        ];
         let parent = &trees.parents;
         self.skills
             .iter()

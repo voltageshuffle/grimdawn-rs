@@ -23,9 +23,11 @@
 //!   `DamageScaleInfo.scale` = (that scale, or 100 when unset) + %, which every
 //!   damage attribute's `Process` multiplies in after the % modifiers
 //!   ([`crate::combat::DamageScale`]), for the retaliation part of the attack
-//!   too. The absolute total goes to `ParametersCombat.racialBonusAbsoluteDamage`, which
-//!   `TakeAttack` only logs ("Racial Bonus Damage") and tallies in the play
-//!   stats: it deals no damage.
+//!   too. The absolute total goes to `ParametersCombat.racialBonusAbsoluteDamage`: once
+//!   the attack's damage is executed, `TakeAttack` applies it to the defender as one more
+//!   damage (`CombatManager::ApplyDamage` with attribute type 0, so past the defenses and
+//!   resistances but through the racial defense pool and the damage-absorbing buffs that list no type),
+//!   and tallies it in the play stats ([`crate::combat::Attack::racial_damage`]).
 //! - Defender side, `CombatManager::TakeAttack`:
 //!   `CombatManager.racialBonusPercentDefense` is cleared for every attack, then `Character::
 //!   ContributeRacialBonusDefense` adds the defender's equipped
@@ -33,7 +35,9 @@
 //!   the shield block the % (`racialBonusPercentDefense`) cuts every damage
 //!   (`ReduceAbsoluteDamage`, [`crate::combat::Defender::racial_reduction`]);
 //!   the absolute (`CombatManager.racialBonusAbsoluteDefense`) is a pool for that attack that
-//!   `CombatManager::ApplyDamage` soaks before the damage-absorbing buffs (not ported).
+//!   `CombatManager::ApplyDamage` soaks before the damage-absorbing buffs
+//!   ([`crate::combat::Defender::racial_defense`]; its DoTs go through `Character::ApplyDamage`, past it).
+//!   The game reads all four fields, so mods may set the absolute ones (no stock record does for defense).
 //! - Items (`ItemEquipment::InitializeItem` → `CreateItemRacialBonus`): the
 //!   prefix, suffix, modifier and base records, one entry per race
 //!   (`RacialBonus::SplitRaces` splits a record's race list, `RacialBonus::Merge` merges an entry
@@ -47,7 +51,7 @@
 //! is handed are not traced); the ascendant affix counts with the item (the
 //! third contributor `ItemEquipment.thirdRacialBonus` is not traced); components and
 //! augments at their first value. `PetPlayerScaling` pets attack with their owner's
-//! bonuses. The absolute damage / defense values are not kept.
+//! bonuses.
 use crate::prelude::*;
 use crate::stats::level_value;
 use gd_formats::arz::Record;
@@ -61,6 +65,10 @@ pub struct RacialBonus {
     pub damage_pct: f32,
     /// `racialBonusPercentDefense` (%).
     pub defense_pct: f32,
+    /// `racialBonusAbsoluteDamage`: flat damage dealt on a hit.
+    pub damage_abs: f32,
+    /// `racialBonusAbsoluteDefense`: flat damage soaked per attack.
+    pub defense_abs: f32,
 }
 
 impl RacialBonus {
@@ -79,8 +87,11 @@ impl RacialBonus {
             races,
             damage_pct: v("racialBonusPercentDamage"),
             defense_pct: v("racialBonusPercentDefense"),
+            damage_abs: v("racialBonusAbsoluteDamage"),
+            defense_abs: v("racialBonusAbsoluteDefense"),
         };
-        (b.damage_pct != 0.0 || b.defense_pct != 0.0).then_some(b)
+        (b.damage_pct != 0.0 || b.defense_pct != 0.0 || b.damage_abs != 0.0 || b.defense_abs != 0.0)
+            .then_some(b)
     }
 
     /// The entry applies to a character of these races.
@@ -96,6 +107,8 @@ impl RacialBonus {
             races,
             damage_pct,
             defense_pct,
+            damage_abs,
+            defense_abs,
         } = self;
         races
             .into_iter()
@@ -103,6 +116,8 @@ impl RacialBonus {
                 races: vec![r],
                 damage_pct,
                 defense_pct,
+                damage_abs,
+                defense_abs,
             })
             .collect()
     }
@@ -144,25 +159,26 @@ pub fn of_item(db: &Database, item: &Item) -> Vec<RacialBonus> {
     out
 }
 
-/// % damage of the matching entries against `target`.
+/// `[%, absolute]` damage of the matching entries against `target`.
 pub fn damage_against<'a>(
     bonuses: impl IntoIterator<Item = &'a RacialBonus>,
     target: &[String],
-) -> f32 {
+) -> [f32; 2] {
     bonuses
         .into_iter()
         .filter(|b| b.matches(target))
-        .fold(0.0, |p, b| p + b.damage_pct)
+        .fold([0.0; 2], |p, b| [p[0] + b.damage_pct, p[1] + b.damage_abs])
 }
 
-/// % damage reduction of the matching entries against `attacker`.
+/// `[%, absolute]` defense of the matching entries against `attacker`.
 pub fn defense_against<'a>(
     bonuses: impl IntoIterator<Item = &'a RacialBonus>,
     attacker: &[String],
-) -> f32 {
+) -> [f32; 2] {
     bonuses
         .into_iter()
         .filter(|b| b.matches(attacker))
-        .map(|b| b.defense_pct)
-        .sum()
+        .fold([0.0; 2], |p, b| {
+            [p[0] + b.defense_pct, p[1] + b.defense_abs]
+        })
 }

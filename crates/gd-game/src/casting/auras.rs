@@ -153,6 +153,7 @@ pub(super) fn damage_auras(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
                 // `SkillActivated::CameraShake` per bolt: the player's own shake, or an `Actor` event that shakes
                 // only a camera that sees it.

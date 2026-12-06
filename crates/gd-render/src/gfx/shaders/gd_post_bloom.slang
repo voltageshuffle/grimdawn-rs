@@ -150,3 +150,27 @@ float4 ao_apply(FullscreenOut i) : SV_Target0
 {
     return float4(src_sample(i.uv), 1.0);
 }
+
+// The sun receiver body's far bound (gfx/receiver_depth.rs): each fragment reduces one 16×16 block of the scene
+// depth to its minimum non-zero depth (reverse Z: the farthest receiver); 0 = nothing drawn there.
+[shader("fragment")]
+float4 receiver_depth(FullscreenOut i) : SV_Target0
+{
+    int2 size = int2(dims2d(g_tex2d[pc.depth]));
+    int2 origin = int2(i.pos.xy) * 16;
+    float dmin = 0.0;
+    bool found = false;
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int2 p = origin + int2(x, y);
+            if (p.x < size.x && p.y < size.y) {
+                float d = g_tex2d[pc.depth].Load(int3(p, 0)).r;
+                if (d > 0.0 && (!found || d < dmin)) {
+                    dmin = d;
+                    found = true;
+                }
+            }
+        }
+    }
+    return float4(found ? dmin : 0.0, 0.0, 0.0, 1.0);
+}

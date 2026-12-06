@@ -2,7 +2,8 @@
 //! surface through the port's own pipelines.
 //!
 //! Collects `MeshMaterial3d<GdTerrainMaterial>` entities and records the draws (material records: see
-//! `gd_terrain_port.slang`). The terrain is the window frame's first drawer: it owns the depth clear. A separate
+//! `gd_terrain_port.slang`). In the window frame the terrain draws after the world's opaque part, which owns the
+//! depth clear (`clear_depth` false); the reflection frame's terrain clears. A separate
 //! frame can draw the mirrored reflection view into its target before the reflected world meshes.
 //! PORT: terrain reflects at enabled quality levels, unlike the engine's reflection content mask.
 
@@ -334,6 +335,12 @@ impl TerrainFrame {
         }
     }
 
+    /// The depth clear value (0 in reverse Z).
+    pub fn depth_clear(&self) -> f32 {
+        self.depth_clear
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
@@ -342,6 +349,7 @@ impl TerrainFrame {
         p: &TerrainPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
+        clear_depth: bool,
     ) {
         let shadow_reads;
         let reads: &[&gpu::Texture] = match &self.shadow_views {
@@ -351,8 +359,7 @@ impl TerrainFrame {
             }
             None => &[],
         };
-        // No early-out on an empty draw list: the terrain pass owns the frame's colour + depth
-        // clear even when no terrain is visible (the later drawers load both).
+        // No early-out on an empty draw list: a pass that clears depth must begin even when no terrain is visible.
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads,
             colors: &[gpu::Attachment {
@@ -362,7 +369,11 @@ impl TerrainFrame {
             }],
             depth: Some(gpu::DepthAttachment {
                 view: depth,
-                load: gpu::Load::Clear(self.depth_clear),
+                load: if clear_depth {
+                    gpu::Load::Clear(self.depth_clear)
+                } else {
+                    gpu::Load::Load
+                },
                 store: true,
                 read_only: false,
             }),

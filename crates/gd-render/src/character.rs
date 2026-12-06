@@ -10,6 +10,8 @@
 //!   `Item::AttachItem` -> `Actor::Attach` with the identity offset; `Entity::GetCoords` =
 //!   `Actor::GetAttachedCoordsInRegion` times the offset = actor coords * scale * the point in mesh space,
 //!   `GraphicsMesh::GetAttachedCoords` = parent bone's posed abs * the point). No grip or per-weapon-type correction.
+//!   The player's hand is the inventory slot the item is worn in (main hand -> "R Hand", off hand -> "L Hand"), not
+//!   its class.
 //!   The hero's mirrored "R Hand" basis (x, -y, z) is kept: it cancels the mirrored bind of `Weapon_R_Parent_Fix`, so
 //!   the right weapon frame is a proper rotation, the left one's its mirror image (`AttachPoint::coords_in`). The
 //!   bone's posed abs is `GraphicsMesh::GetAbsCoords` (`local * key` per bone up to the root; skinning chain
@@ -43,11 +45,12 @@ use anvil_scene::primitives::Frustum;
 use anvil_scene::skin::SkinnedMeshInverseBindposes;
 use anvil_scene::visibility::RenderLayers;
 use gd_formats::arz::{RawValue, Record};
+use gd_formats::inventory::{EquipSlot, hand_types};
 use gd_formats::msh::{AttachPoint, Coords};
 use gd_game_core::character::DollBody;
 use gd_game_core::data::GameData;
 use gd_sim::anim::{self, AnimType};
-use gd_sim::equip::WeaponType;
+use gd_sim::equip::{HandState, WeaponType};
 
 pub use gd_game_core::character::{AnimCallback, CharState, Character};
 
@@ -589,22 +592,38 @@ pub fn spawn_player(
     a: &mut CharAssets,
     transform: Transform,
     female: bool,
-    equipment: &[String],
+    equipment: &[(EquipSlot, String)],
 ) -> Option<Entity> {
-    player_body(commands, a, None, transform, female, equipment)
+    player_body(
+        commands, a, None, transform, female, equipment, [false; 2], None,
+    )
 }
 
 /// Gives the existing player entity `root` a new body for `equipment` (after
-/// [`despawn_body`]); its gameplay components stay. A caller in game waits for [`player_body_ready`] first.
+/// [`despawn_body`]); its gameplay components stay, `character` keeps its animation state and only takes the new
+/// hand state. `hands_hidden` (right, left) carries a `Hide…Hand` callback over to the new weapons. A caller in game
+/// waits for [`player_body_ready`] first.
+#[allow(clippy::too_many_arguments)]
 pub fn rebuild_player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
     root: Entity,
     transform: Transform,
     female: bool,
-    equipment: &[String],
+    equipment: &[(EquipSlot, String)],
+    hands_hidden: [bool; 2],
+    character: &mut Character,
 ) -> Option<Entity> {
-    player_body(commands, a, Some(root), transform, female, equipment)
+    player_body(
+        commands,
+        a,
+        Some(root),
+        transform,
+        female,
+        equipment,
+        hands_hidden,
+        Some(character),
+    )
 }
 
 /// Despawns a character's body (mesh parts, their joints, weapons) but not
@@ -652,7 +671,7 @@ pub fn despawn_body(
 pub fn player_body_ready(
     a: &mut CharAssets,
     female: bool,
-    equipment: &[String],
+    equipment: &[(EquipSlot, String)],
     held: &mut Waiting,
 ) -> bool {
     let db = a.data.db.clone();
@@ -699,7 +718,7 @@ struct PlayerLook<'d> {
 fn player_look<'d>(
     db: &'d gd_formats::vfs::Database,
     female: bool,
-    equipment: &[String],
+    equipment: &[(EquipSlot, String)],
 ) -> Option<PlayerLook<'d>> {
     let path = player_record(female);
     let rec = db.get(path)?;
@@ -723,12 +742,20 @@ fn player_look<'d>(
             by_slot.insert(slot, p.to_owned());
         }
     }
-    for item in equipment {
-        if let Some(r) = db.get(item)
-            && let Some(s) = slot_of(&r.class)
-        {
-            by_slot.insert(s, item.clone());
-        }
+    // The hand is the slot the item is worn in, not its class (two one-handers or pistols dual wield).
+    for (at, item) in equipment {
+        let Some(r) = db.get(item) else { continue };
+        let slot = match at {
+            EquipSlot::MainHand => Slot::RightHand,
+            // A two-hander / staff / 2h ranged has no left-hand type (`hand_types`): never drawn in the left hand.
+            EquipSlot::OffHand if hand_types(&r.class).1 != 0 => Slot::LeftHand,
+            EquipSlot::OffHand => continue,
+            _ => match slot_of(&r.class) {
+                Some(s) => s,
+                None => continue,
+            },
+        };
+        by_slot.insert(slot, item.clone());
     }
     Some(PlayerLook {
         path,
@@ -739,13 +766,16 @@ fn player_look<'d>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
     root: Option<Entity>,
     transform: Transform,
     female: bool,
-    equipment: &[String],
+    equipment: &[(EquipSlot, String)],
+    hands_hidden: [bool; 2],
+    existing: Option<&mut Character>,
 ) -> Option<Entity> {
     // The database by its own handle: the record stays borrowed while `a` spawns.
     let db = a.data.db.clone();
@@ -762,6 +792,8 @@ fn player_body(
         &look.by_slot,
         female,
         true,
+        hands_hidden,
+        existing,
     )
 }
 
@@ -850,6 +882,7 @@ fn dress_bodies(
             tex,
             &req.look.items,
             false,
+            [false; 2],
         );
         waiting.remove(&e);
         let Some(body) = body else {
@@ -881,6 +914,8 @@ fn spawn_character(
     items: &HashMap<Slot, String>,
     female: bool,
     is_player: bool,
+    hands_hidden: [bool; 2],
+    existing: Option<&mut Character>,
 ) -> Option<Entity> {
     let body = a.model(mesh)?;
     let scale = gd_game_core::creature::record_scale(rec);
@@ -905,20 +940,58 @@ fn spawn_character(
             .and_then(|p| a.data.db.get(p))
             .and_then(|r| WeaponType::from_class(&r.class))
     };
-    let character = gd_game_core::character::character_for(
-        &a.data,
-        path,
-        rec,
-        body.msh.clone(),
-        wtype(Slot::RightHand),
-        wtype(Slot::LeftHand),
-        is_player,
-        scale,
-        root.to_bits(),
-    );
-    let parts = dress(commands, a, root, path, rec, mesh, tex, items, female)?;
-    log_body(path, mesh, &character, &parts);
-    commands.entity(root).insert((character, parts));
+    let right = wtype(Slot::RightHand);
+    let left = wtype(Slot::LeftHand);
+    match existing {
+        None => {
+            let character = gd_game_core::character::character_for(
+                &a.data,
+                path,
+                rec,
+                body.msh.clone(),
+                right,
+                left,
+                is_player,
+                scale,
+                root.to_bits(),
+            );
+            let parts = dress(
+                commands,
+                a,
+                root,
+                path,
+                rec,
+                mesh,
+                tex,
+                items,
+                female,
+                hands_hidden,
+            )?;
+            log_body(path, mesh, &character, &parts);
+            commands.entity(root).insert((character, parts));
+        }
+        Some(c) => {
+            let hand = HandState::from_weapons(right, left);
+            if hand != c.hand {
+                let set = gd_game_core::character::anim_set_for(&a.data, rec, hand);
+                c.rearm(hand, Arc::new(set));
+            }
+            let parts = dress(
+                commands,
+                a,
+                root,
+                path,
+                rec,
+                mesh,
+                tex,
+                items,
+                female,
+                hands_hidden,
+            )?;
+            log_body(path, mesh, c, &parts);
+            commands.entity(root).insert(parts);
+        }
+    }
     Some(root)
 }
 
@@ -958,6 +1031,7 @@ fn dress(
     tex: TexOverride<'_>,
     items: &HashMap<Slot, String>,
     female: bool,
+    hands_hidden: [bool; 2],
 ) -> Option<Body> {
     let body = a.model(mesh)?;
     let mut parts = Vec::new();
@@ -993,8 +1067,17 @@ fn dress(
                     warn!("{path}: no attach point {name}");
                     continue;
                 };
+                let hidden = hands_hidden[(*slot == Slot::LeftHand) as usize];
                 let w = commands
-                    .spawn((Transform::IDENTITY, Visibility::default(), WeaponOf(root)))
+                    .spawn((
+                        Transform::IDENTITY,
+                        if hidden {
+                            Visibility::Hidden
+                        } else {
+                            Visibility::default()
+                        },
+                        WeaponOf(root),
+                    ))
                     .id();
                 let (e, wparts) = a.spawn_textured(commands, w, &model, &t);
                 crate::fx::items::attach_weapon(commands, &model, root, w);
@@ -1007,7 +1090,7 @@ fn dress(
                     right: *slot == Slot::RightHand,
                     item: item.clone(),
                     msh: model.msh.clone(),
-                    hand_hidden: false,
+                    hand_hidden: hidden,
                 });
             }
             _ => {
@@ -1087,14 +1170,13 @@ pub(crate) fn pose_bodies(
         let Ok((_, _, mut body, _, _, actor_hidden)) = chars.get_mut(cb.entity) else {
             continue;
         };
-        if body.form.is_some() {
-            continue;
-        }
+        let form = body.form.is_some();
         let right = matches!(name, HideRightHand | ShowRightHand);
         let show = matches!(name, ShowRightHand | ShowLeftHand);
         for w in body.weapons.iter_mut().filter(|w| w.right == right) {
             w.hand_hidden = !show;
-            if let Ok(mut v) = vis.get_mut(w.root) {
+            // A form hides the weapons itself.
+            if !form && let Ok(mut v) = vis.get_mut(w.root) {
                 v.set_if_neq(if show && !actor_hidden {
                     Visibility::Inherited
                 } else {
@@ -1108,7 +1190,9 @@ pub(crate) fn pose_bodies(
     // The characters in view cost far more than the rest and sit together: small batches keep the threads even.
     chars
         .par_iter()
-        .batching_strategy(BatchingStrategy::new().batches_per_thread(4))
+        .batching_strategy(
+            BatchingStrategy::new().batches_per_thread(core::num::NonZeroU32::new(4).unwrap()),
+        )
         .for_each_init(
             Vec::<Coords>::new,
             |part_abs, (root_tf, c, body, doll, player, _)| {

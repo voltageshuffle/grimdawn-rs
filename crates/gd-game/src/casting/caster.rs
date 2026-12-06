@@ -66,6 +66,8 @@ pub struct Projectile {
     /// The weapon hand selected at launch, retained through flight and fragmentation.
     pub(crate) left_hand: bool,
     pub(super) vel: Vec3,
+    /// `ProjectileBase.fumbled`, rolled at launch (`ApplyFumbleDamage`).
+    pub(crate) fumbled: bool,
     pub(super) left: f32,
     pub(crate) explosion: f32,
     pub(crate) impact_fx: Option<String>,
@@ -217,15 +219,73 @@ pub(super) fn sync_spell_attacker(
     }
 }
 
-/// Energy regen: the sheet's `energy_regen_per_sec` (`CharacterBio::GetManaRegenValue`).
-pub(super) fn regen_and_cooldowns(time: Res<Time>, mut q: Query<(&mut Caster, &Combatant)>) {
+/// Energy regen: the sheet's `energy_regen_per_sec` (`CharacterBio::GetManaRegenValue`), and the active self buffs'
+/// `skillActiveManaCost` per second (`SkillActivatedBuffSelf::ApplyActiveCosts`). A skill left with no energy ends:
+/// every toggle with an energy cost switches off ([`end_costly_toggles`]). The shapeshift form pays its own
+/// ([`crate::shapeshift`]), so its share is not taken twice.
+pub(super) fn regen_and_cooldowns(
+    mut commands: Commands,
+    time: Res<Time>,
+    data: Res<GameData>,
+    mut q: Query<(
+        Entity,
+        &mut Caster,
+        &Combatant,
+        Option<&crate::shapeshift::Shapeshifted>,
+        Option<&mut Loadout>,
+    )>,
+) {
     let dt = time.delta_secs();
-    for (mut c, cb) in &mut q {
+    for (e, mut c, cb, form, loadout) in &mut q {
         let c = c.bypass_change_detection();
         // Energy is capped at max − switched-on toggles' reserve × (1 − reduction %)
         // (`CharacterBio::TakeBonus`).
         let max = cb.profile.sheet.usable_energy();
         c.energy = (c.energy + cb.profile.sheet.energy_regen_per_sec.max(0.0) * dt).min(max);
         c.cooldowns.tick(dt);
+        let cost = cb.profile.active_costs[1] - form.map_or(0.0, |f| f.drain());
+        if cost > 1.0e-3 {
+            c.energy -= cost * dt;
+            if c.energy <= 0.0 {
+                c.energy = 0.0;
+                if let Some(mut l) = loadout {
+                    end_costly_toggles(&mut commands, &data, e, &mut l);
+                }
+            }
+        }
+    }
+}
+
+/// `ApplyActiveCosts` with no energy left: the toggles with a `skillActiveManaCost` end (switched off).
+#[cold]
+fn end_costly_toggles(commands: &mut Commands, data: &GameData, e: Entity, l: &mut Loadout) {
+    let mut ended = false;
+    let toggles = l
+        .skills
+        .skills
+        .iter()
+        .filter(|(_, lv)| *lv > 0)
+        .map(|&(s, _)| s)
+        .chain(l.item_toggles(&data.db).into_iter().map(|t| t.0))
+        .collect::<Vec<_>>();
+    for s in toggles {
+        let Some(r) = data.db.get(s.as_str()) else {
+            continue;
+        };
+        if r.class == "Skill_Shapeshift"
+            || !gd_sim::skills::is_toggle(&r.class)
+            || l.skills.switched_off(s)
+        {
+            continue;
+        }
+        let prof = gd_sim::skills::profile_record_ref(&data.db, s.as_str()).unwrap_or(r);
+        if gd_sim::stats::level_value(prof, "skillActiveManaCost", 0).unwrap_or(0.0) > 0.0 {
+            l.skills.inactive.insert(s);
+            ended = true;
+        }
+    }
+    if ended {
+        l.skills.touched();
+        commands.entity(e).put(ProfileDirty);
     }
 }

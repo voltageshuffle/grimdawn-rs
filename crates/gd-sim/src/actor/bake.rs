@@ -5,6 +5,9 @@ use super::*;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+/// A skill's racial bonus: its races and `[percent, absolute]` damage.
+pub type Racial = (Box<[Box<str>]>, [f32; 2]);
+
 /// Size of the per-type modifier tables, indexed by `CombatType as usize`.
 pub(super) const MOD_TYPES: usize = CombatType::ALL.len() + 1;
 
@@ -27,8 +30,8 @@ pub(super) struct SkillBake {
     /// `skillManaCost`, then `skillManaCostReduction`, its chance, `…Modifier` and its chance.
     pub mana: [f32; 5],
     pub conversions: Vec<combat::Conversion>,
-    /// `racialBonusRace` and `racialBonusPercentDamage`; `None` without races.
-    pub racial: Option<(Box<[Box<str>]>, f32)>,
+    /// `racialBonusRace` and `racialBonusPercentDamage` / `racialBonusAbsoluteDamage`; `None` without races.
+    pub racial: Option<Racial>,
     pub exclude_racial: bool,
     pub charge_potion: bool,
     pub weapon_pool: bool,
@@ -75,7 +78,15 @@ impl SkillBake {
                 get(stat!("skillManaCostReductionModifierChance")),
             ],
             conversions,
-            racial: (!races.is_empty()).then(|| (races, get(stat!("racialBonusPercentDamage")))),
+            racial: (!races.is_empty()).then(|| {
+                (
+                    races,
+                    [
+                        get(stat!("racialBonusPercentDamage")),
+                        get(stat!("racialBonusAbsoluteDamage")),
+                    ],
+                )
+            }),
             exclude_racial: rec.bool("excludeRacialDamage"),
             charge_potion: rec.class == "Skill_ChargePotion",
             weapon_pool: rec.class.starts_with("Skill_WeaponPool"),

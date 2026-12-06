@@ -760,10 +760,7 @@ fn live(
 fn preview(ui: &mut Ui, menu: &MainMenu) {
     let Some(e) = menu.current() else { return };
     let female = e.gdc.header.sex == 0;
-    let looks = gd_game_core::player::equipped_items(&e.gdc)
-        .iter()
-        .map(|i| gd_sim::items::illusion::look_record(i).to_owned())
-        .collect();
+    let looks = gd_game_core::player::worn_looks(&ui.data.db, Some(&e.gdc), female);
     gd_ui::doll::menu_character(ui, (female, looks));
 }
 

@@ -163,9 +163,10 @@ pub fn craft_clicks(
             .map(|(it, _)| (it.clone(), None));
         if let Some(lr) = layout.list
             && contains(&lr, p)
-            && scroll.delta.y != 0.0
+            && scroll.line_delta.y + scroll.pixel_delta.y != 0.0
         {
-            let s = (trade.scroll as i32 - scroll.delta.y.signum() as i32 * 2)
+            let s = (trade.scroll as i32
+                - (scroll.line_delta.y + scroll.pixel_delta.y).signum() as i32 * 2)
                 .clamp(0, max_scroll as i32) as usize;
             if s != trade.scroll {
                 trade.scroll = s;

@@ -519,6 +519,7 @@ fn travel(
                     parent: w.parent,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
             }
             if !struck.is_empty() {

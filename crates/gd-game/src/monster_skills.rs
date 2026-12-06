@@ -659,8 +659,8 @@ impl MonsterSkills {
     /// `allowedSkillTypes` (empty coming out). `Skill::SetAvailability`: a skill whose `skillSet` is not 0 is
     /// usable only while it equals the active set. `ChooseBestSkill`: every pick (special slots, the attack
     /// skill, the default attack) also needs `skillSet == set`, or a set other than 0 and
-    /// `SkillManager::IsGlobalSkillTypeAndAllowed` (no allowed types = all, else the class name among them,
-    /// case-insensitive): in a form, set 0 skills are chosen only when their class is allowed
+    /// `SkillManager::IsGlobalSkillTypeAndAllowed` (a global class, and no allowed types = all, else the class name
+    /// among them, case-insensitive): in a form, set 0 skills are chosen only when their class is allowed
     /// ([`Self::barred`]); buffs, heal and berserk are not gated.
     pub fn set_active_set(&mut self, data: &GameData, set: i32, allowed: &[String]) {
         self.active_set = set;
@@ -792,14 +792,9 @@ impl MonsterSkills {
         let Some(r) = data.db.get(skill.as_str()) else {
             return false;
         };
-        let allowed = || {
-            self.allowed.is_empty()
-                || self
-                    .allowed
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(&r.class))
-        };
-        r.i32("skillSet").unwrap_or(0) != self.active_set && (self.active_set == 0 || !allowed())
+        r.i32("skillSet").unwrap_or(0) != self.active_set
+            && (self.active_set == 0
+                || !gd_sim::skills::global_skill_allowed(&r.class, &self.allowed))
     }
 
     /// The controller's state has a skill (the state data's skill id, read by `Skill_Shapeshift::Update`).

@@ -67,6 +67,7 @@ pub(super) fn chaos_beams(
                 parent: b.parent,
                 scale: 1.0,
                 projectile: false,
+                fumbled: false,
             });
             // `Skill_AttackSpellChaosSpawnPet::TargetResult`: `petBurstSpawn` summons around the foe hit.
             if skill.class == "Skill_AttackSpellChaosSpawnPet" {

@@ -228,6 +228,10 @@ pub fn cast_requests(
                 .is_some_and(|r| kind_of(r) == Kind::Weapon)
             && skill == default_attack()
         {
+            if loadout.form.is_some() {
+                info!("a form cannot use default weapon attacks");
+                continue;
+            }
             if queue_if_busy(&data, &mut ch, casting, last, skill, req) {
                 continue;
             }
@@ -505,8 +509,7 @@ fn request_gates(
     if let Some((form, allowed)) = &loadout.form
         && skill != *form
         && !loadout.granted.iter().any(|(g, _)| *g == skill)
-        && !allowed.is_empty()
-        && !allowed.iter().any(|a| a.eq_ignore_ascii_case(&rec.class))
+        && !gd_sim::skills::global_skill_allowed(&rec.class, allowed)
     {
         info!("{skill} cannot be used in this form");
         return None;
@@ -1001,6 +1004,7 @@ pub fn channels(
             parent: None,
             scale: 1.0,
             projectile: false,
+            fumbled: false,
         });
     }
     // A spin / grow pulse or a drain tick is a `TargetResult`; beams and cones run no secondaries.

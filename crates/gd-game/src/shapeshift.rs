@@ -5,7 +5,8 @@
 //! are unavailable, `Skill::SetAvailability`) and the hotbar shows that set's page (`PlayerHotSlotCtrl::Update`:
 //! created on first use by [`new_page`], kept and saved as its own bar). `grantedSkills` come at the form
 //! skill's level (`SkillManager::UpdateSubSkillLevels`); other skills cast only when their class is in
-//! `allowedSkillTypes` (none listed = all, compared without case: `SkillManager::IsGlobalSkillTypeAndAllowed`);
+//! `allowedSkillTypes` (none listed = all global classes, compared without case: `SkillManager::IsGlobalSkillTypeAndAllowed`,
+//! which no weapon pool skill passes: a form cannot use default weapon attacks or weapon pool skills);
 //! `skillActiveManaCost` drains per second and the form ends without energy
 //! (`SkillActivatedBuffSelf::ApplyActiveCosts`).
 //!
@@ -80,6 +81,13 @@ pub struct Shapeshifted {
     pub anims: String,
     pub records: FormRecords,
     drain: f32,
+}
+
+impl Shapeshifted {
+    /// `skillActiveManaCost` per second the form pays itself ([`drain`]).
+    pub fn drain(&self) -> f32 {
+        self.drain
+    }
 }
 
 /// A shapeshift cast fired: toggles the form.
@@ -386,11 +394,12 @@ fn new_page(data: &GameData, caster: &mut Caster, set: i32, granted: &[Sym], all
     };
     for i in (0..10).chain(SLOT_ROW2..SLOT_ROW2 + 10) {
         let Some(skill) = default[i] else { continue };
-        let ok = allowed.is_empty()
-            || data
-                .db
-                .get(skill.as_str())
-                .is_some_and(|r| allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.class)));
+        // `CloneDefaultSlot`: `SkillManager::IsGlobalSkillTypeAndAllowed`, which no weapon pool skill (the plain
+        // swing) passes: the form cannot use default weapon attacks or weapon pool skills.
+        let ok = data
+            .db
+            .get(skill.as_str())
+            .is_some_and(|r| gd_sim::skills::global_skill_allowed(&r.class, allowed));
         if ok {
             caster.slots[i] = Some(skill);
         }

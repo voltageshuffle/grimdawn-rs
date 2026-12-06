@@ -11,6 +11,7 @@ type Todo = (
     bool,
     f32,
     bool,
+    bool,
     Option<(Entity, Arc<[(Sym, usize)]>)>,
 );
 
@@ -245,7 +246,7 @@ pub(super) fn apply_hits(
             });
             continue;
         }
-        todo.push((attacker, target, None, None, left, 1.0, false, None));
+        todo.push((attacker, target, None, None, left, 1.0, false, false, None));
     }
     for h in skill_hits.read() {
         todo.push((
@@ -256,6 +257,7 @@ pub(super) fn apply_hits(
             h.left_hand,
             h.scale,
             h.projectile,
+            h.fumbled,
             None,
         ));
     }
@@ -269,13 +271,15 @@ pub(super) fn apply_hits(
             false,
             1.0,
             false,
+            false,
             Some((t.holder, t.mods.clone())),
         ));
     }
     let mut q = qs.p0();
     let db: &gd_formats::vfs::Database = &data.db;
     let mut records: SymMap<Option<&gd_formats::arz::Record>> = SymMap::default();
-    for (attacker, target, skill, parent, left, damage_scale, projectile, debuff) in todo.drain(..)
+    for (attacker, target, skill, parent, left, damage_scale, projectile, fumbled, debuff) in
+        todo.drain(..)
     {
         // A dead caster's debuffs and skills still attack (`StartDyingSkill`; `Character::AttackTarget` has no life
         // check); plain swings need a live attacker.
@@ -454,6 +458,7 @@ pub(super) fn apply_hits(
                 absorb,
                 tlinks.map_or(0.0, |l| l.absorb()),
                 hit,
+                fumbled,
             );
         }
         // `Character::SubtractLife` takes nothing from an invincible character.

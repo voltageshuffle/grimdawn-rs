@@ -486,7 +486,9 @@ fn keys(
             }
             let (shift, ctrl) = *mods;
             let key = match (&ev.logical_key, ev.key_code) {
-                (Key::Character(c), _) if digits(c) => EditKey::Text(c.to_string()),
+                (Key::Character(c), _) if digits(c.as_str()) => {
+                    EditKey::Text(c.as_str().to_string())
+                }
                 (Key::Enter, _) => {
                     ok = true;
                     continue;

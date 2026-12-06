@@ -518,6 +518,28 @@ impl Character {
         self.playing = AnimType::None;
     }
 
+    /// New weapons (`EquipManager::GetHandState` changed): the hand state's animation set replaces the own one.
+    /// A looping idle / run / walk clip restarts from the new set; any other playing clip finishes and the next one
+    /// comes from the new set. A worn form keeps its set and gets the new own set back when it ends.
+    pub fn rearm(&mut self, hand: HandState, anims: Arc<AnimSet>) {
+        if hand == self.hand {
+            return;
+        }
+        self.hand = hand;
+        match &mut self.form {
+            Some(f) => f.own_anims = anims,
+            None => {
+                self.anims = anims;
+                if matches!(
+                    self.state,
+                    CharState::Idle | CharState::Run | CharState::Walk
+                ) {
+                    self.playing = AnimType::None;
+                }
+            }
+        }
+    }
+
     /// Takes the form off: the own body and set come back, and a cast in progress ends
     /// (`SetOverrideAnimations` restarts the run or idle animation).
     pub fn clear_form(&mut self) {

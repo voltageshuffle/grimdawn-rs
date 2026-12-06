@@ -8,6 +8,7 @@
 // palette contract as gd_world.
 // The fragment stage exists only for the point maps (horizon test) and the alpha-test /
 // dissolve cuts; the material record is read only by those cuts.
+// Unskinned variants fetch only position + uv0 (20 B per vertex); skinned ones the full vertex.
 //
 // One `CastDraw` per caster sits in the frame arena; a draw's `firstInstance` is its caster index.
 import anvil_bindless;
@@ -63,9 +64,20 @@ struct CasterOutput {
     float3 world_position : TEXCOORD0;
     float2 uv : TEXCOORD1;
 };
+#if !SKINNED
+// The unskinned variants read the mesh's compact position+uv0 stream (anvil_gfx::mesh::shadow_vertex_layout).
+struct ShadowVertex {
+    [[vk::location(0)]] float3 position;
+    [[vk::location(2)]] float2 uv;
+};
+#endif
 
 [shader("vertex")]
+#if SKINNED
 CasterOutput vertex(Vertex vin, uint instance : SV_VulkanInstanceID)
+#else
+CasterOutput vertex(ShadowVertex vin, uint instance : SV_VulkanInstanceID)
+#endif
 {
     CasterOutput o;
     CastDraw draw = pc.draws[instance];

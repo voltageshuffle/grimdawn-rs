@@ -886,7 +886,13 @@ impl MaterialAssets<'_> {
                 ..Default::default()
             });
         let defaults = &*self.defaults;
-        let base = tex("baseTexture", textures, images);
+        let (base, base_alpha) = match m
+            .texture("baseTexture")
+            .and_then(|t| textures.get_embedded_alpha(data, t, images))
+        {
+            Some((h, a)) => (Some(h), a),
+            None => (None, 255),
+        };
         let bump = tex("bumpTexture", textures, images);
         // Wind: meshes with vertex colours; the material's values,
         // else the shader's defaults (the amplitudes a shader lacks stay 1).
@@ -1022,7 +1028,7 @@ impl MaterialAssets<'_> {
                         f1(m, "yAlphaScrollSpeed").unwrap_or(0.0),
                     )
                 };
-                let material = GdMaterial {
+                let mut material = GdMaterial {
                     params: GdParams {
                         specular: Vec4::new(
                             spec[0],
@@ -1066,6 +1072,10 @@ impl MaterialAssets<'_> {
                     grass: defaults.grass.clone(),
                     states: info.states,
                 };
+                // PORT: a material whose base texture has no texel under the cut casts without the alpha test
+                // (identical shadow, no fragment stage). +2 absorbs the hardware's BC decode rounding.
+                material.states.alpha_test &=
+                    f32::from(base_alpha) < material.params.fade.y * 255.0 + 2.0;
                 PartMaterial::Gd(self.gd.add(material))
             }
         }
@@ -1188,10 +1198,10 @@ impl MaterialAssets<'_> {
         }
         let mut load = |p: &str| {
             (!p.is_empty())
-                .then(|| textures.get(data, p, images))
+                .then(|| textures.get_alpha(data, p, images))
                 .flatten()
         };
-        let (base, bump) = (load(base), load(bump));
+        let (base, bump) = (load(base), load(bump).map(|(h, _)| h));
         if base.is_none() && bump.is_none() {
             return def.clone();
         }
@@ -1200,8 +1210,10 @@ impl MaterialAssets<'_> {
                 let Some(mut m) = self.gd.get(h).cloned() else {
                     return def.clone();
                 };
-                if let Some(t) = base {
+                if let Some((t, alpha)) = base {
                     m.base = t;
+                    m.states.alpha_test = m.params.flags.y & FLAG_ALPHA_TEST != 0
+                        && f32::from(alpha) < m.params.fade.y * 255.0 + 2.0;
                 }
                 if let Some(t) = bump {
                     m.bump = t;
@@ -1212,7 +1224,7 @@ impl MaterialAssets<'_> {
                 let Some(mut m) = self.distort.get(h).cloned() else {
                     return def.clone();
                 };
-                if let Some(t) = base {
+                if let Some((t, _)) = base {
                     m.base = t;
                 }
                 if let Some(t) = bump {
@@ -1221,7 +1233,7 @@ impl MaterialAssets<'_> {
                 PartMaterial::Distort(self.distort.add(m), *object)
             }
             PartMaterial::Envmap(h) => {
-                let (Some(mut m), Some(base)) = (self.envmap.get(h).cloned(), base) else {
+                let (Some(mut m), Some((base, _))) = (self.envmap.get(h).cloned(), base) else {
                     return def.clone();
                 };
                 m.base = base;

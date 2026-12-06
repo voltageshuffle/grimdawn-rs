@@ -98,6 +98,11 @@ pub struct Playing {
     ahead: Arc<AtomicUsize>,
     root: Entity,
     live: Option<LiveAudio>,
+    /// Interleaved stereo samples decoded and not yet queued (`LiveAudio`'s queue is bounded), from `backlog_at`.
+    backlog: Vec<f32>,
+    backlog_at: usize,
+    /// The file's audio is all in `backlog`: close the voice once it drains.
+    audio_ended: bool,
     image: Option<(Handle<Image>, Entity, UVec2)>,
     frames: VecDeque<(f32, Vec<u8>)>,
     clock: f32,
@@ -225,6 +230,9 @@ fn start(
             ahead,
             root,
             live: None,
+            backlog: Vec::new(),
+            backlog_at: 0,
+            audio_ended: false,
             image: None,
             frames: VecDeque::new(),
             clock: 0.0,
@@ -329,9 +337,9 @@ fn pump(
         match m {
             Msg::Header { size, rate } => {
                 if let Some(rate) = rate {
-                    let live = LiveAudio::new(rate);
+                    let (live, input) = LiveAudio::new(rate);
                     let voice =
-                        gd_audio::spawn_live(&mut commands, SoundClass::Effects, 1.0, live.clone());
+                        gd_audio::spawn_live(&mut commands, SoundClass::Effects, 1.0, input);
                     commands.entity(p.root).add_child(voice);
                     p.live = Some(live);
                 }
@@ -355,16 +363,29 @@ fn pump(
             }
             Msg::Frame { time, rgba } => p.frames.push_back((time, rgba)),
             Msg::Audio(s) => {
-                if let Some(l) = &p.live {
-                    l.push(&s);
+                if p.live.is_some() {
+                    p.backlog.extend_from_slice(&s);
                 }
             }
             Msg::End => {
                 p.ended = true;
-                if let Some(l) = &p.live {
-                    l.close();
-                }
+                p.audio_ended = true;
             }
+        }
+    }
+    if let Some(l) = &mut p.live {
+        if p.backlog_at < p.backlog.len() {
+            p.backlog_at += 2 * l.push(&p.backlog[p.backlog_at..]);
+            if p.backlog_at >= p.backlog.len() {
+                p.backlog.clear();
+                p.backlog_at = 0;
+            } else if p.backlog_at >= 1 << 20 {
+                p.backlog.drain(..p.backlog_at);
+                p.backlog_at = 0;
+            }
+        }
+        if p.audio_ended && p.backlog.is_empty() {
+            l.close();
         }
     }
     // The sound's played time while it moves, the wall time once it stands still.

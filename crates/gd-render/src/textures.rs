@@ -100,8 +100,8 @@ enum Kind {
 
 #[derive(Resource, Default)]
 pub struct Textures {
-    cache: [WeakHandles<Image>; 3],
-    loading: Vec<anvil_tasks::Job<(String, Option<Image>)>>,
+    cache: [WeakHandles<Image, u8>; 3],
+    loading: Vec<anvil_tasks::Job<(String, Option<(Image, u8)>)>>,
     in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
 }
@@ -148,7 +148,7 @@ impl Textures {
         let kind = Kind::Data;
         let key = gd_formats::vfs::normalized(path);
         if let Some(h) = self.hit(kind, &key) {
-            return Some(h);
+            return Some(h.map(|(h, _)| h));
         }
         if !self.in_flight.contains(&*key) {
             let (key, data) = (key.into_owned(), data.clone());
@@ -163,14 +163,12 @@ impl Textures {
         None
     }
 
-    fn hit(&mut self, kind: Kind, key: &str) -> Option<Option<Handle<Image>>> {
-        self.cache[kind as usize]
-            .get(key)
-            .map(|h| h.map(|(h, ())| h))
+    fn hit(&mut self, kind: Kind, key: &str) -> Option<Option<(Handle<Image>, u8)>> {
+        self.cache[kind as usize].get(key)
     }
 
-    fn insert(&mut self, kind: Kind, key: &str, h: Option<&Handle<Image>>) {
-        self.cache[kind as usize].insert(key, h.map(|h| (h, ())));
+    fn insert(&mut self, kind: Kind, key: &str, h: Option<(&Handle<Image>, u8)>) {
+        self.cache[kind as usize].insert(key, h);
     }
 
     /// The first frame desaturated to its luma (alpha kept): the UI's
@@ -183,7 +181,7 @@ impl Textures {
     ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
         if let Some(h) = self.hit(Kind::Gray, &key) {
-            return h;
+            return h.map(|(h, _)| h);
         }
         let h = data
             .vfs
@@ -201,7 +199,7 @@ impl Textures {
                 }
                 Some(images.add(Image::new(f.width, f.height, TextureFormat::Rgba8Unorm, px)))
             });
-        self.insert(Kind::Gray, &key, h.as_ref());
+        self.insert(Kind::Gray, &key, h.as_ref().map(|h| (h, 0)));
         h
     }
 }
@@ -239,17 +237,22 @@ fn collect_texture_loads(
         textures.in_flight.remove(&key);
         done += 1;
         textures.put(&key, img, &mut images);
-        if let Some(Some(h)) = textures.hit(Kind::Data, &key) {
+        if let Some(Some((h, _))) = textures.hit(Kind::Data, &key) {
             textures.fresh.hold(h);
         }
     }
 }
 
-pub fn decode(data: &GameData, key: &str) -> anyhow::Result<Image> {
+/// The decoded image and its [`min_alpha`].
+pub fn decode(data: &GameData, key: &str) -> anyhow::Result<(Image, u8)> {
     data.vfs
         .read(key)
         .and_then(Tex::parse_owned)
         .and_then(|t| dds_to_image(&t.frames[0]))
+        .map(|img| {
+            let a = min_alpha(&img);
+            (img, a)
+        })
 }
 
 impl Textures {
@@ -259,6 +262,16 @@ impl Textures {
         path: &str,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
+        self.get_with(data, path, images, true).map(|(h, _)| h)
+    }
+
+    /// [`Textures::get`] with the texture's minimum alpha ([`min_alpha`]).
+    pub fn get_alpha(
+        &mut self,
+        data: &GameData,
+        path: &str,
+        images: &mut Assets<Image>,
+    ) -> Option<(Handle<Image>, u8)> {
         self.get_with(data, path, images, true)
     }
 
@@ -273,6 +286,16 @@ impl Textures {
         path: &str,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
+        self.get_with(data, path, images, false).map(|(h, _)| h)
+    }
+
+    /// [`Textures::get_embedded`] with the texture's minimum alpha ([`min_alpha`]).
+    pub fn get_embedded_alpha(
+        &mut self,
+        data: &GameData,
+        path: &str,
+        images: &mut Assets<Image>,
+    ) -> Option<(Handle<Image>, u8)> {
         self.get_with(data, path, images, false)
     }
 
@@ -282,7 +305,7 @@ impl Textures {
         path: &str,
         images: &mut Assets<Image>,
         warn_miss: bool,
-    ) -> Option<Handle<Image>> {
+    ) -> Option<(Handle<Image>, u8)> {
         let key = gd_formats::vfs::normalized(path);
         let kind = Kind::Data;
         if let Some(h) = self.hit(kind, &key) {
@@ -295,8 +318,8 @@ impl Textures {
                 debug!("texture {key}: {e:#}");
             }
         });
-        let h = img.ok().map(|img| images.add(img));
-        self.insert(kind, &key, h.as_ref());
+        let h = img.ok().map(|(img, a)| (images.add(img), a));
+        self.insert(kind, &key, h.as_ref().map(|(h, a)| (h, *a)));
         h
     }
 
@@ -307,13 +330,13 @@ impl Textures {
 
     /// Files an image decoded elsewhere ([`decode`], `None`: it failed) for `key` (normalized), unless it is loaded
     /// already.
-    pub fn put(&mut self, key: &str, img: Option<Image>, images: &mut Assets<Image>) {
+    pub fn put(&mut self, key: &str, img: Option<(Image, u8)>, images: &mut Assets<Image>) {
         let kind = Kind::Data;
         if self.hit(kind, key).is_some() {
             return;
         }
-        let h = img.map(|img| images.add(img));
-        self.insert(kind, key, h.as_ref());
+        let h = img.map(|(img, a)| (images.add(img), a));
+        self.insert(kind, key, h.as_ref().map(|(h, a)| (h, *a)));
     }
 }
 
@@ -328,7 +351,7 @@ impl Textures {
     ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
         if let Some(h) = self.hit(Kind::Cube, &key) {
-            return h;
+            return h.map(|(h, _)| h);
         }
         let h = data
             .vfs
@@ -355,7 +378,7 @@ impl Textures {
         if h.is_none() {
             warn!("cube texture {path}: not a usable cube map");
         }
-        self.insert(Kind::Cube, &key, h.as_ref());
+        self.insert(Kind::Cube, &key, h.as_ref().map(|h| (h, 0)));
         h
     }
 }
@@ -464,6 +487,77 @@ pub fn dds_to_image(dds: &Dds) -> anyhow::Result<Image> {
         ..ImageSampler::REPEAT
     };
     Ok(img)
+}
+
+/// The minimum alpha over every uploaded byte of `img`, as the sampler would see it (BC blocks are read from their
+/// endpoints and indices). Fail closed: 0 for no data or a format not handled.
+pub fn min_alpha(img: &Image) -> u8 {
+    let Some(data) = img.data.as_deref() else {
+        return 0;
+    };
+    match img.format {
+        TextureFormat::Bc1RgbaUnorm => {
+            for b in data.as_chunks::<8>().0 {
+                let c0 = u16::from_le_bytes([b[0], b[1]]);
+                let c1 = u16::from_le_bytes([b[2], b[3]]);
+                if c0 <= c1 {
+                    let idx = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                    // Any 2-bit index equal to 3: both bits set.
+                    if idx & (idx >> 1) & 0x5555_5555 != 0 {
+                        return 0;
+                    }
+                }
+            }
+            255
+        }
+        TextureFormat::Bc2RgbaUnorm => {
+            let mut m = 15u8;
+            for b in data.as_chunks::<16>().0 {
+                for &x in &b[..8] {
+                    m = m.min(x & 15).min(x >> 4);
+                }
+            }
+            m * 17
+        }
+        TextureFormat::Bc3RgbaUnorm => {
+            let mut m = 255u32;
+            for b in data.as_chunks::<16>().0 {
+                let (a0, a1) = (u32::from(b[0]), u32::from(b[1]));
+                let mut bits = 0u64;
+                for (i, &x) in b[2..8].iter().enumerate() {
+                    bits |= u64::from(x) << (8 * i);
+                }
+                for i in 0..16 {
+                    let k = ((bits >> (3 * i)) & 7) as u32;
+                    let p = if a0 > a1 {
+                        match k {
+                            0 => a0,
+                            1 => a1,
+                            _ => ((8 - k) * a0 + (k - 1) * a1) / 7,
+                        }
+                    } else {
+                        match k {
+                            0 => a0,
+                            1 => a1,
+                            6 => 0,
+                            7 => 255,
+                            _ => ((6 - k) * a0 + (k - 1) * a1) / 5,
+                        }
+                    };
+                    m = m.min(p);
+                }
+            }
+            m as u8
+        }
+        TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .min()
+            .unwrap_or(255),
+        _ => 0,
+    }
 }
 
 fn face0(dds: &Dds, skip: u32) -> Vec<u8> {

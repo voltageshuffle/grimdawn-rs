@@ -139,6 +139,8 @@ pub struct SkillHit {
     pub left_hand: bool,
     /// `TakeAttack` style 2: projectile block, deflect.
     pub projectile: bool,
+    /// `ProjectileBase.fumbled`: the projectile left the shooter's impaired aim (`TakeAttack` misses it).
+    pub fumbled: bool,
 }
 
 #[derive(Message, Clone, Debug)]

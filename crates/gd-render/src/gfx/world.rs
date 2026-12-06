@@ -4,16 +4,19 @@
 //! PORT: gamma-space, reverse-Z depth, raw UNORM texture sampling. Pipeline variants: skinned /
 //! tagged / blended. Sun + point shadows tap the shadow maps (`gd_shadow.slang`,
 //! fed by `gfx::shadow_cast`). The
-//! drawer loads depth — the frame's first drawer (terrain, or an explicit clear pass) owns it.
+//! drawer loads depth unless its caller clears it: the frame's first drawer (the opaque world part, or an explicit
+//! clear pass) owns it.
 //!
 //! Binding: `WorldPush` carries the view / globals, env, shadow and grass addresses, the frame's per-draw
 //! `DrawData` array (a draw's `firstInstance` indexes it) and the material record's address, re-pushed only when the
 //! material changes. Skinned draws point at palettes in the frame arena.
 //!
-//! Draw order: the depth-writing opaque draws sort by pipeline variant, then material, then
-//! mesh (collection order breaks ties), so one pass binds each pipeline, material and mesh buffer once.
+//! Draw order: the depth-writing opaque draws sort by pipeline variant, then distance to the camera (near first, so
+//! the early depth test rejects what a nearer draw covers); material and mesh bindings change as the draws come.
 //! The draws without a depth write (the outline masks) keep their collection order after them, and the
 //! blended / faded draws come last, farthest first: neither order is a sort key.
+//! The window frame draws the [`WorldPart::Opaque`] part first (it owns the depth clear), then the terrain, then
+//! the rest.
 
 use alloc::vec::Vec;
 use anvil_ecs::entity::Entity;
@@ -278,6 +281,15 @@ struct CachedMaterial {
     checked_epoch: u64,
 }
 
+/// Which of the frame's draws one [`WorldFrame::draw`] records: the opaque ones (depth-writing, not blended or
+/// faded), the rest, or all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorldPart {
+    All,
+    Opaque,
+    Rest,
+}
+
 #[derive(Clone, Copy)]
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
@@ -290,25 +302,17 @@ struct RecordedDraw {
 
 impl RecordedDraw {
     /// The opaque draw order: see the module doc.
-    fn order_key(
-        &self,
-    ) -> (
-        bool,
-        u32,
-        AssetId<crate::render::material::GdMaterial>,
-        AssetId<anvil_scene::mesh::Mesh>,
-        usize,
-    ) {
+    fn order_key(&self) -> (bool, u32, u32, usize) {
         if self.variant.depth_write {
             (
                 false,
                 self.pipeline.unwrap_or(u32::MAX),
-                self.material,
-                self.mesh,
+                // A squared distance is >= 0: its bit pattern orders like the value.
+                self.distance.to_bits(),
                 self.slot,
             )
         } else {
-            (true, 0, AssetId::INVALID, AssetId::INVALID, self.slot)
+            (true, 0, 0, self.slot)
         }
     }
 }
@@ -578,6 +582,9 @@ impl WorldFrame {
         self.transparent = tail;
     }
 
+    /// Records the `part` of the draws. A [`gpu::Load::Clear`] depth begins the pass even with nothing to draw, so
+    /// the clear happens.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
@@ -586,11 +593,30 @@ impl WorldFrame {
         p: &WorldPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
+        depth_load: gpu::Load<f32>,
+        part: WorldPart,
     ) {
+        let clears = matches!(depth_load, gpu::Load::Clear(_));
         let Some(shadow) = &self.shadow else {
+            if clears {
+                drop(encoder.begin_rendering(&gpu::Rendering {
+                    reads: &[],
+                    colors: &[gpu::Attachment {
+                        view: target,
+                        load,
+                        store: true,
+                    }],
+                    depth: Some(gpu::DepthAttachment {
+                        view: depth,
+                        load: depth_load,
+                        store: true,
+                        read_only: false,
+                    }),
+                }));
+            }
             return;
         };
-        if self.draws.is_empty() {
+        if self.draws.is_empty() && !clears {
             return;
         }
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
@@ -602,7 +628,7 @@ impl WorldFrame {
             }],
             depth: Some(gpu::DepthAttachment {
                 view: depth,
-                load: gpu::Load::Load,
+                load: depth_load,
                 store: true,
                 read_only: false,
             }),
@@ -615,6 +641,12 @@ impl WorldFrame {
             let Some(index) = draw.pipeline else {
                 continue;
             };
+            let opaque = draw.variant.depth_write
+                && draw.variant.blend.is_none()
+                && draw.variant.fade.is_none();
+            if (part == WorldPart::Opaque && !opaque) || (part == WorldPart::Rest && opaque) {
+                continue;
+            }
             let gpu = match cur_mesh {
                 Some((id, gpu)) if id == draw.mesh => gpu,
                 _ => {

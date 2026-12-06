@@ -175,6 +175,7 @@ pub(super) fn charges(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
             }
             // The arrival's hit resolves the attack (`Skill_AttackWeapon::TargetResult`).

@@ -256,8 +256,9 @@ fn drive_main_window(
         Option<&anvil_gfx::ui::BorderColor>,
         Option<&anvil_gfx::ui::pass::UiMaterialQuad>,
     )>,
-    (mesh_assets, material_assets, terrain_material_assets): (
+    (mesh_assets, mesh_bounds, material_assets, terrain_material_assets): (
         Res<Assets<Mesh>>,
+        Res<anvil_scene::mesh::MeshAabbs>,
         Res<Assets<GdMaterial>>,
         Res<Assets<GdTerrainMaterial>>,
     ),
@@ -663,6 +664,10 @@ fn drive_main_window(
         .get(&defaults.env)
         .and_then(|b| b.cast_slice::<[f32; 4]>())
         .unwrap_or(&default_env);
+    let receiver_far = renderer.receiver_depth.far(
+        view.uniform.world_position.truncate(),
+        crate::camera::world_projection().near,
+    );
     let scene = super::shadow_cast::collect(
         &cast_meshes,
         &cast_blocks,
@@ -679,6 +684,7 @@ fn drive_main_window(
         env,
         &skins,
         &mut renderer.cast_scratch,
+        receiver_far,
     );
     let gamma = post_cams.iter().next();
     let post_settings = gamma.map_or(Default::default(), |(g, _)| {
@@ -712,6 +718,7 @@ fn drive_main_window(
         time.elapsed_secs(),
         time.elapsed_secs() as u32,
         &mesh_assets,
+        &mesh_bounds,
         &pending_mesh_events,
         &material_assets,
         &terrain_material_assets,

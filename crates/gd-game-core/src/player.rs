@@ -21,10 +21,15 @@
 //! - a worn set's skill (`itemSkillName` on the `ItemSet` record) is an item skill too (`AddItemSkills` with the
 //!   set's id); a piece coming off removes it.
 //!
+//! Item passives (`Skill_Passive`, `Skill_PassiveDualWieldWeapon` as an `itemSkillName`) count the same way
+//! ([`Loadout::item_passive_stats`]); the worn items' skill modifiers of learned passives and toggles add to the
+//! parent's stats too ([`Loadout::gear_stat_modifiers`]).
+//!
 //! PORT: an item toggle's weapon requirements are not tested (no stock item toggle has any).
 use crate::combat::Combatant;
 use crate::data::GameData;
 use crate::prelude::*;
+use gd_formats::inventory::{EquipSlot, slots_for_class};
 use gd_formats::save::gdc::Gdc;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
@@ -149,6 +154,48 @@ pub fn equipped_items(gdc: &Gdc) -> Vec<Item> {
         .filter(|s| !s.item.is_empty())
         .map(|s| s.item.clone())
         .collect()
+}
+
+/// The worn items' look records (illusions applied) with the slot each is worn in: the save's equipment and
+/// active weapon set, or a new character's starting gear placed like `init_inventory` does (first free slot of
+/// its class).
+pub fn worn_looks(db: &Database, gdc: Option<&Gdc>, female: bool) -> Vec<(EquipSlot, String)> {
+    use crate::inventory::SLOTS;
+    let mut out = Vec::new();
+    match gdc {
+        Some(g) => {
+            let Some(inv) = &g.inventory.data else {
+                return out;
+            };
+            let set = &inv.weapons[(inv.use_alternate != 0) as usize];
+            let hands = set
+                .slots
+                .iter()
+                .zip([EquipSlot::MainHand, EquipSlot::OffHand]);
+            for (s, at) in inv
+                .equipment
+                .iter()
+                .zip(SLOTS[..12].iter().copied())
+                .chain(hands)
+            {
+                if !s.item.base_name.is_empty() {
+                    out.push((at, gd_sim::items::illusion::look_record(&s.item).to_owned()));
+                }
+            }
+        }
+        None => {
+            for r in starting_gear(db, female) {
+                let Some(rec) = db.get(&r) else { continue };
+                if let Some(&at) = slots_for_class(&rec.class)
+                    .iter()
+                    .find(|s| !out.iter().any(|(u, _)| u == *s))
+                {
+                    out.push((at, r));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `EquipmentCtrl::GetEquippedLocation` of the save's 12 equipment slots, in `EquipmentCtrl::WriteProperties` order.
@@ -616,6 +663,131 @@ impl Loadout {
         out
     }
 
+    /// The worn items' skill modifiers (`modifiedSkillName{n}` → `modifierSkillName{n}`, once each for the item, its
+    /// component and its augment, at level index 0: `SkillManager::AddItemSkillModifiers`) of learned stat skills
+    /// (passives, toggles: [`gd_sim::skills::STAT`]) that are switched on: like the learned modifiers of
+    /// [`SkillBook::stat_sources`] they add to the parent's stats (`CollectPassiveCharAttributes` runs over the
+    /// skill's modifier list, gear ones included), a debuff aura's only its penalty store. A modifier of a
+    /// transmuter-exclusive call is off while that learned transmuter is ([`crate::weapon_pool`] `build_links`).
+    fn gear_stat_modifiers(
+        &self,
+        db: &Database,
+        trees: &SkillTrees,
+        book: &SkillBook,
+    ) -> Vec<(gd_formats::arz::Record, usize)> {
+        let mut out = Vec::new();
+        for it in &self.items {
+            for names in [
+                &[
+                    &it.base_name,
+                    &it.prefix_name,
+                    &it.suffix_name,
+                    &it.modifier_name,
+                    &it.ascendant_name,
+                ][..],
+                &[&it.relic_name, &it.relic_bonus][..],
+                &[&it.augment_name][..],
+            ] {
+                let pairs: Vec<(Sym, Sym)> = names
+                    .iter()
+                    .filter(|n| !n.is_empty())
+                    .filter_map(|n| db.get(n.as_str()))
+                    .flat_map(|r| {
+                        (1..=8)
+                            .filter_map(|n| {
+                                let target = r.str(&format!("modifiedSkillName{n}"))?;
+                                let m = r.str(&format!("modifierSkillName{n}"))?;
+                                (!target.is_empty() && !m.is_empty())
+                                    .then(|| (Sym::new(target), Sym::new(m)))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                for &(target, m) in &pairs {
+                    if book.level(target) == 0 || self.skills.switched_off(target) {
+                        continue;
+                    }
+                    let (Some(tr), Some(mr)) = (db.get(target.as_str()), db.get_owned(m.as_str()))
+                    else {
+                        continue;
+                    };
+                    if !gd_sim::skills::STAT.contains(&tr.class.as_str())
+                        || gd_sim::skills::is_secondary_class(&mr.class)
+                    {
+                        continue;
+                    }
+                    let learned = book.modifiers_of(db, trees, target);
+                    let off = pairs.iter().any(|&(t, _)| {
+                        t != target
+                            && learned.iter().any(|(l, _)| *l == t)
+                            && db
+                                .get(t.as_str())
+                                .is_some_and(|tr| tr.class == "Skill_Transmuter")
+                    });
+                    if off {
+                        continue;
+                    }
+                    out.push((
+                        if gd_sim::skills::is_debuff_aura(db, tr) {
+                            gd_sim::skills::penalty_only(mr)
+                        } else {
+                            mr
+                        },
+                        0,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// The character stats of the worn items' and sets' passive skills (`Skill_Passive`, `Skill_PassiveDualWieldWeapon`
+    /// as an item's `itemSkillName`), each record once at its highest granted level: `SkillManager::GetCharAttributes`
+    /// runs `CollectPassiveCharAttributes` over the item list too, like the learned ones'. A learned copy counts
+    /// through [`SkillBook::stat_sources`] alone. A dual-wield passive is available only while the hands hold its
+    /// weapons (`Skill_PassiveDualWieldWeapon::SetAvailability`: `dualWieldOnly` with two one-handed melee
+    /// weapons, `dualRangedOnly` with two one-handed ranged ones).
+    fn item_passive_stats(&self, db: &Database) -> Vec<(gd_formats::arz::Record, usize)> {
+        use gd_sim::equip::WeaponType as W;
+        let grants = gd_sim::skills::item_skill_grants(db, &self.items);
+        let mut out: Vec<(gd_formats::arz::Record, usize)> = Vec::new();
+        let mut seen: Vec<Sym> = Vec::new();
+        let mut hands: Option<(usize, usize)> = None;
+        for g in &grants {
+            if seen.contains(&g.skill) || self.skills.level(g.skill) > 0 {
+                continue;
+            }
+            let Some(r) = db.get_owned(g.skill.as_str()) else {
+                continue;
+            };
+            let dual = r.class == "Skill_PassiveDualWieldWeapon";
+            if r.class != "Skill_Passive" && !dual {
+                continue;
+            }
+            seen.push(g.skill);
+            if dual {
+                let (melee, ranged) = *hands.get_or_insert_with(|| {
+                    let ty = |i: &Item| db.get(&i.base_name).and_then(|r| W::from_class(&r.class));
+                    let types: Vec<W> = self.items.iter().filter_map(ty).collect();
+                    (
+                        types.iter().filter(|t| t.one_handed_melee()).count(),
+                        types.iter().filter(|t| **t == W::Ranged1h).count(),
+                    )
+                });
+                let on = (r.bool("dualWieldOnly") && melee >= 2)
+                    || (r.bool("dualRangedOnly") && ranged >= 2);
+                if !on {
+                    continue;
+                }
+            }
+            out.push((
+                r,
+                gd_sim::skills::granted_level(&grants, g.skill).max(1) as usize - 1,
+            ));
+        }
+        out
+    }
+
     /// The learned skills with the worn equipment's skill bonuses: the one definition of the player's effective
     /// skill levels.
     pub fn effective_skills(&self, db: &Database, trees: &SkillTrees) -> SkillBook {
@@ -692,6 +864,8 @@ impl Loadout {
         let book = self.effective_skills(&data.db, &trees);
         let mut skills = book.stat_sources(&data.db, &trees);
         skills.extend(self.item_toggle_stats(&data.db, &trees));
+        skills.extend(self.gear_stat_modifiers(&data.db, &trees, &book));
+        skills.extend(self.item_passive_stats(&data.db));
         skills.extend(self.buffs.stat_records(&data.db));
         skills.extend(auras.map(|a| a.stat_records(&data.db)).unwrap_or_default());
         let charged = charges.map_or_else(Vec::new, |c| {
@@ -756,13 +930,14 @@ impl Loadout {
     /// active `SkillActivatedBuffSelf` skills: the learned and item toggles that are on (at the effective level of
     /// `book`, with the learned modifiers) and the running timed buffs ([`Self::buffs`]). PORT: the gear skill
     /// modifiers are not summed (no stock modifier has an active cost).
-    fn active_costs(&self, db: &Database, trees: &SkillTrees, book: &SkillBook) -> [f32; 2] {
+    fn active_costs(&self, db: &Database, trees: &SkillTrees, book: &SkillBook) -> [f32; 3] {
         use gd_sim::actor::active_cost;
         let buff_self = |class: &str| gd_sim::skills::class_info(class).buff_self;
-        let mut c = [0.0f32; 2];
-        let mut add = |v: [f32; 2]| {
-            c[0] += v[0];
-            c[1] += v[1];
+        let mut c = [0.0f32; 3];
+        let mut add = |v: [f32; 3]| {
+            for (c, v) in c.iter_mut().zip(v) {
+                *c += v;
+            }
         };
         let toggles = book
             .skills
@@ -808,7 +983,7 @@ impl Loadout {
 /// What spawning a player builds from the save (or a new character), shared by the game and the test harness.
 pub struct SpawnData {
     pub female: bool,
-    pub equipment: Vec<String>,
+    pub equipment: Vec<(EquipSlot, String)>,
     pub bundle: (Player, Combatant, Loadout),
 }
 

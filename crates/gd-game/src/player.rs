@@ -57,11 +57,7 @@ pub fn spawn_data(
     let mut skills = skill_book_from_save(&data.db, gdc);
     unlock(&mut skills);
     let loadout = Loadout::from_save(&data.db, &rules.levels, gdc, female, skills);
-    let equipment = loadout
-        .items
-        .iter()
-        .map(|i| gd_sim::items::illusion::look_record(i).to_owned())
-        .collect();
+    let equipment = gd_game_core::player::worn_looks(&data.db, gdc, female);
     Some(SpawnData {
         female,
         equipment,

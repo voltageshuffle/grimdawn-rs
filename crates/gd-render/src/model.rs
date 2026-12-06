@@ -809,7 +809,7 @@ struct ModelCpu {
     bounds: Option<Aabb>,
     inverse_bindposes: Option<Vec<Mat4>>,
     creations: Arc<[crate::fx::MeshCreation]>,
-    textures: Vec<(String, Option<Image>)>,
+    textures: Vec<(String, Option<(Image, u8)>)>,
     shaders: Vec<(String, Option<crate::render::material::ShaderInfo>)>,
 }
 
@@ -905,6 +905,7 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
     }
     // Each part keeps only the vertices its triangles use, renumbered in first-use order.
     let mut remap = vec![u32::MAX; n];
+    let mut skin_scratch = anvil_scene::mesh::SkinBoundsScratch::default();
     let mut parts = Vec::with_capacity(groups.len());
     for (material, section, mut idx) in groups {
         let mut used: Vec<u32> = Vec::new();
@@ -951,7 +952,7 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
             indices: Indices::U16(idx),
             ..Mesh::new()
         };
-        if skinned && !mesh.generate_skin_bounds() {
+        if skinned && !mesh.generate_skin_bounds(&mut skin_scratch) {
             mesh = Mesh::new();
         }
         parts.push(CpuPart {

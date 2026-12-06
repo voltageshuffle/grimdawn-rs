@@ -4,7 +4,7 @@ A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Ru
 Vulkan 1.3 renderer, window, audio and Lua host, with its own forked ECS only. It runs on the data from your own copy of
 the game; the repo holds no assets.
 
-**1.2.1** — built on Anvil 0.2.1: fixed inventory doll deformation, dual-pistol attacks, night spawns and world lighting.
+**1.2.2** — built on Anvil 0.2.2: werewolf and other forms no longer use default weapon attacks, plus stat, skill and combat fixes (life multiplier, projectile fumble, active skill costs, resistances, racial bonuses, item passives).
 Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and rules, and may not work.
 
 ## Goals

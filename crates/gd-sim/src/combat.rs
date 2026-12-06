@@ -909,6 +909,9 @@ pub struct Attack {
     /// Mana burn: % of the burned energy dealt as damage
     /// (`offensiveManaBurnDamageRatio` + `…RatioAdder`).
     pub mana_burn_ratio: f32,
+    /// `ParametersCombat.racialBonusAbsoluteDamage`: dealt as one more damage after the attack's own
+    /// ([`crate::racial`]); only a landed hit deals it.
+    pub racial_damage: f32,
     /// Damage after attacker-side processing.
     pub damage: Vec<Damage>,
 }
@@ -992,6 +995,9 @@ pub struct Defender<'a> {
     pub block_amount_modifier: f32,
     /// Racial bonus % damage reduction (`Character.racialDamageReduction`).
     pub racial_reduction: f32,
+    /// `CombatManager.racialBonusAbsoluteDefense`: this attack's pool, soaked by each damage applied before
+    /// the absorbing buffs.
+    pub racial_defense: f32,
     /// Character attr 26 (%).
     pub energy_absorption: f32,
     /// Current and max energy (mana burn).
@@ -1150,6 +1156,27 @@ impl HitResult {
     }
 }
 
+/// The reflected part of an attack (`TakeAttack` tail): not for retaliation or reflected attacks. `FilterReflectDamage`
+/// drops the attributes flagged non-reflectable (crowd control `Reflex`, and taunt/fear/convert), so hits, weapon
+/// damage, DoTs, debuffs, leech and % current life are reflected, then `ScaleDamage(reflect %)` scales every part. A
+/// player's `playerReflectCap` limits only the debuffs (`CombatAttributeDurFixedDamage` uses the reflect cap),
+/// applied by the caller.
+fn reflect_copy(atk: &Attack, def: &Defender, res: &mut HitResult) {
+    if def.reflect > 0.0 && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection) {
+        res.reflected.extend(
+            atk.damage
+                .iter()
+                .filter(|d| !matches!(d, Damage::Reflex { .. }))
+                .cloned()
+                .map(|mut d| {
+                    d.scale(def.reflect);
+                    d
+                }),
+        );
+        res.reflect_pct = def.reflect;
+    }
+}
+
 /// `CombatManager::TakeAttack`, single-player path, in
 /// order. The engine draws from two generators (the
 /// accumulator's for region, the attack seed for rolls); here one stream
@@ -1205,6 +1232,9 @@ pub fn take_attack(
         res.energy_absorbed = (def.energy_absorption * PCT) * atk.energy_cost;
     }
     if res.miss.is_some() || res.roll.multiplier <= 0.0 {
+        // The reflect copy (`TakeAttack` tail `LABEL_315`) is made on a miss too, from the damage as it arrived
+        // (no damage-taken scaling, which only the hit path applies).
+        reflect_copy(atk, def, res);
         return;
     }
     if def.damage_taken_pct > 100.0 {
@@ -1221,19 +1251,7 @@ pub fn take_attack(
     // % current life are reflected, then `ScaleDamage(reflect %)` scales
     // every part. A player's `playerReflectCap` limits only the debuffs
     // (`CombatAttributeDurFixedDamage` uses the reflect cap), applied by the caller.
-    if def.reflect > 0.0 && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection) {
-        res.reflected.extend(
-            atk.damage
-                .iter()
-                .filter(|d| !matches!(d, Damage::Reflex { .. }))
-                .cloned()
-                .map(|mut d| {
-                    d.scale(def.reflect);
-                    d
-                }),
-        );
-        res.reflect_pct = def.reflect;
-    }
+    reflect_copy(atk, def, res);
     let mut m = res.roll.multiplier;
     if m > 1.0 {
         m += atk.crit_damage_bonus;
@@ -1385,10 +1403,21 @@ pub fn take_attack(
     if leech > 0.0 && res.life_lost > 0.0 {
         res.leeched = (leech * PCT) * res.life_lost;
     }
+    if atk.racial_damage > 0.0 {
+        // `ApplyDamage` with attribute type 0: no absorb filter that lists types takes it. PORT: it is
+        // recorded as `PhysicalPierce`, a type no damage part resolves to.
+        apply(def, res, CombatType::PhysicalPierce, atk.racial_damage);
+    }
 }
 
 fn apply(def: &mut Defender, res: &mut HitResult, ty: CombatType, v: f32) {
     res.total += v.max(0.0);
+    let mut v = v;
+    if def.racial_defense > 0.0 && v > 0.0 {
+        let soaked = def.racial_defense.min(v);
+        def.racial_defense -= soaked;
+        v -= soaked;
+    }
     let v = def.absorb.iter_mut().fold(v, |v, a| a.filter(ty, v));
     if v > 0.0 {
         def.life -= v;
@@ -2028,6 +2057,7 @@ mod tests {
             crit_damage_bonus: 0.0,
             energy_cost: 0.0,
             mana_burn_ratio: 0.0,
+            racial_damage: 0.0,
             damage: vec![
                 Damage::Hit(HitDamage {
                     ty: CombatType::Fire,
@@ -2069,6 +2099,7 @@ mod tests {
             block_modifier: 0.0,
             block_amount_modifier: 0.0,
             racial_reduction: 0.0,
+            racial_defense: 0.0,
             energy_absorption: 0.0,
             energy: 0.0,
             energy_max: 0.0,

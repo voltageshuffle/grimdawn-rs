@@ -25,11 +25,13 @@
 //!   drawn into a map it cannot reach: beyond min(range, 30 m) of the light (the paraboloid's
 //!   depth clip) or entirely above the light's horizon.
 //!
-//! Draws: one list sorted once by (pipeline variant, material, mesh), every map walking it for the
-//! casters that reach it, the passes alternately forwards and backwards so a pass starts on the
-//! pipeline, material and mesh the previous one ended on. The opaque sun variant has no
-//! fragment stage; an opaque point variant has the horizon-test fragment but reads no material;
-//! only the alpha-test / dissolve variants read the material record.
+//! Draws: one list sorted once by (reads the material record, nearest to the sun, pipeline variant, material,
+//! mesh): the opaque casters (no fragment stage on the sun map) come first, nearest the sun first so the early depth
+//! test rejects the casters behind them; every map walks it for the casters that reach it, the passes alternately
+//! forwards and backwards so a pass starts on the pipeline, material and mesh the previous one ended on. The opaque
+//! sun variant has no fragment stage; an opaque point variant has the horizon-test fragment but reads no material;
+//! only the alpha-test / dissolve variants read the material record. The unskinned variants read the mesh's compact
+//! position+uv0 stream (20 B per vertex) instead of the full 68 B vertex.
 //!
 //! Casters: the visible layer-0 `GdMaterial` meshes without `NotShadowCaster` (terrain,
 //! water, grass, decals, FX and the outline / no-depth-write passes carry it or write no
@@ -81,7 +83,7 @@ use crate::render::shadow::{
 use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
-use anvil_gfx::mesh::{GpuMesh, GpuMeshes, vertex_layout};
+use anvil_gfx::mesh::{GpuMesh, GpuMeshes, shadow_vertex_layout, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
 use anvil_gfx::view::{ColorGradingUniform, GfxView};
@@ -353,6 +355,7 @@ pub fn collect<'a>(
     env: &[[f32; 4]],
     main_skins: &'a SkinFrame<'a>,
     scratch: &mut CastScratch,
+    receiver_far: Option<f32>,
 ) -> CastScene<'a> {
     let s = settings.copied().unwrap_or_default();
     let (point_size, point_full, point_half) = pools(s.quality);
@@ -548,7 +551,8 @@ pub fn collect<'a>(
         }
         true
     });
-    // The sun's LiSPSM map over the receiver body (the camera frustum cut at 80 m below ultra).
+    // The sun's LiSPSM map over the receiver body (the camera frustum cut at the farthest visible opaque pixel, at
+    // 80 m below ultra).
     if env.first().is_some_and(|e| e[3] > 0.5) {
         let proj = world_projection();
         let aspect = view.viewport_size.x / view.viewport_size.y.max(1.0);
@@ -557,6 +561,8 @@ pub fn collect<'a>(
         } else {
             proj.far
         };
+        // The farthest visible opaque pixel bounds the body (`receiver_depth`); none = the plain cut.
+        let far = receiver_far.map_or(far, |r| r.clamp(proj.near + 1.0, far));
         let corners = frustum_corners(wfv, proj.fov, aspect, far);
         scratch.actor_list.clear();
         scratch.actor_list.extend(
@@ -895,6 +901,8 @@ struct MaterialRecord {
 
 struct CastItem {
     shape: CastVariant,
+    /// Distance rank to the sun (nearest first), for the sun map's early-Z.
+    order: u32,
     material: Option<AssetId<GdMaterial>>,
     material_addr: u64,
     mesh: AssetId<Mesh>,
@@ -988,6 +996,7 @@ impl ShadowCaster {
         self.own_palettes.resize(scene.own.len(), (0, 0));
         self.records.clear();
         self.records.resize(scene.casters.len(), CastDraw::zeroed());
+        let sun_clip = scene.sun.map(|s| s.clip);
         let mut last_material: Option<(AssetId<GdMaterial>, Option<u64>)> = None;
         for (index, c) in scene.casters.iter().enumerate() {
             if meshes.get(c.mesh).is_none() {
@@ -1048,8 +1057,17 @@ impl ShadowCaster {
                 bone_count,
                 _pad: 0,
             };
+            let order = sun_clip.map_or(0, |m| {
+                let p = m * c.center.extend(1.0);
+                if p.w > 0.0 {
+                    ((1.0 - (p.z / p.w).clamp(0.0, 1.0)) * 1_048_576.0) as u32
+                } else {
+                    0
+                }
+            });
             self.draws.push(CastItem {
                 shape,
+                order,
                 material: cuts.then_some(c.material),
                 material_addr,
                 mesh: c.mesh,
@@ -1100,9 +1118,16 @@ impl ShadowCaster {
                 view: arena.push(&v.uniform),
             });
         }
-        // One sort for every map: the maps filter the order by their mask bit.
-        self.draws
-            .sort_unstable_by_key(|d| (d.shape.0, d.material, d.mesh));
+        // One sort for every map: the maps filter the order by their mask bit. The key is precomputed.
+        self.draws.sort_unstable_by_key(|d| {
+            (
+                d.shape.reads_material(),
+                d.order,
+                d.shape.0,
+                d.material,
+                d.mesh,
+            )
+        });
         inputs
     }
 
@@ -1250,7 +1275,13 @@ impl ShadowCaster {
                     let Some(mesh) = meshes.get(d.mesh) else {
                         continue;
                     };
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.range(0));
+                    // The unskinned variants read the compact position+uv0 stream.
+                    let buffer = if v.skinned() {
+                        &mesh.vertex_buffer
+                    } else {
+                        &mesh.shadow_buffer
+                    };
+                    pass.set_vertex_buffer(0, buffer.range(0));
                     pass.set_index_buffer(mesh.index_buffer.range(0), mesh.index_format);
                     gpu = Some((d.mesh, mesh));
                     mesh
@@ -1284,7 +1315,11 @@ fn build_pipeline(
         2 => gpu::vk::CullModeFlags::BACK,
         _ => gpu::vk::CullModeFlags::NONE,
     };
-    let vertex_buffers = [vertex_layout()];
+    let vertex_buffers = [if v.skinned() {
+        vertex_layout()
+    } else {
+        shadow_vertex_layout()
+    }];
     Ok(pipeline::create(
         gfx,
         "anvil_gfx_shadow_cast",

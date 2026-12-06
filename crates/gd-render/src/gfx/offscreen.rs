@@ -621,6 +621,8 @@ impl OffscreenViews {
                 &drawer.world_pipelines,
                 meshes,
                 gpu::Load::Load,
+                gpu::Load::Load,
+                super::world::WorldPart::All,
             );
             if fx_ready {
                 drawer.fx_frame.draw(

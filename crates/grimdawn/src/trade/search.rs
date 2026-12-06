@@ -131,7 +131,7 @@ pub(super) fn search_input(
             (_, K::KeyV) if ctrl => EditKey::Paste,
             _ if ctrl => continue,
             (Key::Character(c), _) => {
-                EditKey::Text(c.chars().filter(|ch| !ch.is_control()).collect())
+                EditKey::Text(c.as_str().chars().filter(|ch| !ch.is_control()).collect())
             }
             (Key::Space, _) => EditKey::Text(" ".into()),
             (Key::Backspace, _) => EditKey::Backspace,

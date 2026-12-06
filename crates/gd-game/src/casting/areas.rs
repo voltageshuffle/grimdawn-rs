@@ -142,6 +142,7 @@ pub(super) fn expanding_radii(
                 parent: x.cast.parent,
                 scale: 1.0,
                 projectile: false,
+                fumbled: false,
             });
         }
         x.hit.extend(struck.iter().copied());
@@ -259,6 +260,7 @@ pub(super) fn areas(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
                 struck.push(t);
             }

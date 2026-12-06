@@ -7,7 +7,6 @@ use crate::prelude::*;
 use gd_game::character::drive_characters;
 use gd_game_core::camera::{CameraFocus, GameCamera};
 use gd_game_core::hooks::Hooks;
-use gd_game_core::player::starting_gear;
 use gd_render::character::{CharAssets, CharState, Character, spawn_player};
 use gd_sim::anim::AnimType;
 
@@ -64,11 +63,25 @@ fn scene(
         match (it.next(), it.next(), it.next()) {
             (Some("player"), Some(sex), gear) => {
                 let female = sex.starts_with('f');
-                let gear: Vec<String> = match gear {
-                    Some(g) => g.split(',').map(str::to_owned).collect(),
-                    None => starting_gear(&a.data.db, female),
-                };
-                spawn_player(&mut commands, &mut a, tf, female, &gear);
+                let mut worn: Vec<(gd_formats::inventory::EquipSlot, String)> = Vec::new();
+                match gear {
+                    // Explicit gear goes in the first free slot of its class, like the starting gear.
+                    Some(g) => {
+                        for r in g.split(',') {
+                            let Some(rec) = a.data.db.get(r) else {
+                                continue;
+                            };
+                            if let Some(&at) = gd_formats::inventory::slots_for_class(&rec.class)
+                                .iter()
+                                .find(|s| !worn.iter().any(|(u, _)| u == *s))
+                            {
+                                worn.push((at, r.to_owned()));
+                            }
+                        }
+                    }
+                    None => worn = gd_game_core::player::worn_looks(&a.data.db, None, female),
+                }
+                spawn_player(&mut commands, &mut a, tf, female, &worn);
             }
             (Some("creature"), Some(rec), v) => {
                 gd_game::creature::spawn_creature(

@@ -216,6 +216,7 @@ pub(super) fn attack_lines(
                     parent: line.parent,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
             }
             activations.write_batch(crate::secondary::Activate::on_hits(

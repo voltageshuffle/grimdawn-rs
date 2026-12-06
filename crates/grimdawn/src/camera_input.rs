@@ -121,25 +121,21 @@ fn camera_input(
         .cursor_position()
         .map(|c| c.x * window.scale_factor());
     let dt = time.delta_secs();
+    let dy = scroll.line_delta.y + scroll.pixel_delta.y;
     for mut cam in &mut cams {
         let range = cam.distance_max - cam.distance_min;
         // The game menu, its confirm and Options (`GamePause::menu`) and the main menu take the wheel.
         if wheel_zooms(
-            scroll.delta.y,
+            dy,
             capture.0,
             options.open || pause.menu || main_menu.is_some(),
         ) {
-            let code = if scroll.delta.y > 0.0 {
-                WHEEL_UP
-            } else {
-                WHEEL_DOWN
-            };
+            let code = if dy > 0.0 { WHEEL_UP } else { WHEEL_DOWN };
             // A notch per line; a pixel-unit (touchpad) scroll counts as one.
-            let notches = match scroll.unit {
-                anvil_app::input::MouseScrollUnit::Line => {
-                    (scroll.delta.y.abs().round() as i32).max(1)
-                }
-                anvil_app::input::MouseScrollUnit::Pixel => 1,
+            let notches = if scroll.line_delta.y != 0.0 {
+                (scroll.line_delta.y.abs().round() as i32).max(1)
+            } else {
+                1
             };
             for _ in 0..notches {
                 for action in 21..=28 {

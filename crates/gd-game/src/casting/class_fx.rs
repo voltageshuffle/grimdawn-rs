@@ -388,6 +388,7 @@ pub(super) fn channel_fx(
                     parent: None,
                     scale: 1.0,
                     projectile: false,
+                    fumbled: false,
                 });
             }
         }
