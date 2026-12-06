@@ -3,14 +3,13 @@
 //! composite, copy the HDR frame and draw the `postObjectRenderStyle` group
 //! (`DistortMaterial::post_object` meshes) over the copy, then copy again and draw the
 //! `postRenderStyle` group (every other distort mesh + the `particledistort*` emitters).
-//! The resolved copy feeds [`PostChain::record_distort`](super::post::PostChain::record_distort),
-//! which replaces the frame with it before the tonemap.
+//! The groups draw straight into the frame, refracting the copy.
 //!
 //! All passes blend One / InvSrcAlpha (the particles One / Zero), depth tested against the scene, never written; alpha
 //! write off. The `*wiggle*` meshes move their vertices by the foliage wind (the GD_WIND shader def).
 //!
-//! PORT: the refracted frame is the producer's own HDR copy, drawn into directly (the resolved-frame contract
-//! `gfx::post` takes), so the chain needs no second pass.
+//! PORT: the engine draws over a second frame copy and resolves it back; here the groups draw into the frame
+//! itself over a sampled copy of it (the same pixels), which saves the seeding copy and the resolve pass.
 //!
 //! Skinned distort meshes (`*skinned*.ssh`, e.g. the Crucible's ghost merchants) are drawn with their
 //! skeleton's palette (the `SKINNED` variant of `gd_distort_mesh`); [`DistortFrame`] holds the palettes.
@@ -169,9 +168,8 @@ pub struct DistortPass {
     pipelines: Vec<gpu::RenderPipeline>,
     mesh_variants: HashMap<MeshVariant, u32>,
     particle_pipeline: Option<u32>,
-    /// The frame copies (HDR format, frame size): `sample` is what a style group refracts
-    /// (sampled), `target` what it draws over (the resolved frame) — one texture cannot be
-    /// a pass's colour target and a sampled binding at once.
+    /// The frame copy (HDR format, frame size) a style group refracts: one texture cannot be a pass's colour
+    /// target and a sampled binding at once.
     frame: Option<FrameCopy>,
     materials: Vec<Option<MeshSlot>>,
     mesh_records: Vec<DrawData>,
@@ -183,7 +181,6 @@ struct FrameCopy {
     width: u32,
     height: u32,
     sample: Target,
-    target: Target,
 }
 
 struct Target {
@@ -256,14 +253,9 @@ struct MeshSlot {
 }
 
 impl DistortPass {
-    /// The resolved frame copy the last [`record`](Self::record) drew into.
-    pub fn resolved(&self) -> Option<&gpu::Texture> {
-        self.frame.as_ref().map(|f| &f.target.texture)
-    }
-
-    /// Record `RenderPostObjects`: per non-empty style group, copy the frame and draw the group over the copy.
-    /// Returns the resolved copy's view for [`PostChain::record_distort`](super::post::PostChain::record_distort),
-    /// or `None` when nothing refracts. `depth` is the scene depth (tested, never written).
+    /// Record `RenderPostObjects`: per non-empty style group, copy the frame (`hdr`) and draw the group into
+    /// `hdr_view` refracting the copy. Returns whether anything was drawn. `depth` is the scene depth (tested,
+    /// never written).
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -282,11 +274,12 @@ impl DistortPass {
         shader_buffers: &mut ShaderBufferFrame,
         default_bones: &gpu::Buffer,
         hdr: &gpu::Texture,
+        hdr_view: &gpu::TextureView,
         depth: &gpu::TextureView,
         encoder: &mut gpu::CommandEncoder,
-    ) -> Option<&gpu::TextureView> {
+    ) -> bool {
         if draws.is_empty() {
-            return None;
+            return false;
         }
         let (width, height) = (hdr.width().max(1), hdr.height().max(1));
         if self
@@ -312,17 +305,7 @@ impl DistortPass {
             self.frame = Some(FrameCopy {
                 width,
                 height,
-                sample: make(
-                    gpu::TextureUsages::TEXTURE_BINDING
-                        | gpu::TextureUsages::COPY_DST
-                        | gpu::TextureUsages::COPY_SRC,
-                ),
-                target: make(
-                    gpu::TextureUsages::RENDER_ATTACHMENT
-                        | gpu::TextureUsages::TEXTURE_BINDING
-                        | gpu::TextureUsages::COPY_DST
-                        | gpu::TextureUsages::COPY_SRC,
-                ),
+                sample: make(gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST),
             });
         }
         let frame_index = self.frame.as_ref().expect("just built").sample.view.index();
@@ -500,24 +483,19 @@ impl DistortPass {
             if group.is_empty() {
                 continue;
             }
-            // UpdateFrameBufferCopy: this style group refracts the frame as it stands — the HDR
-            // frame for the first group (which also seeds the draw target from it), the previous
-            // group's resolved frame after (the target already holds it, so no seeding copy).
+            // UpdateFrameBufferCopy: this style group refracts the frame as it stands (the previous group's
+            // result included), so the frame is copied before each group.
             let extent = gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             };
-            let src = if any { &frame.target.texture } else { hdr };
-            encoder.copy_texture(src, &frame.sample.texture, 0, extent);
-            if !any {
-                encoder.copy_texture(hdr, &frame.target.texture, 0, extent);
-            }
+            encoder.copy_texture(hdr, &frame.sample.texture, 0, extent);
             any = true;
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
                 reads: &[&frame.sample.texture],
                 colors: &[gpu::Attachment {
-                    view: &frame.target.view,
+                    view: hdr_view,
                     load: gpu::Load::Load,
                     store: true,
                 }],
@@ -569,7 +547,7 @@ impl DistortPass {
                 pass.draw_indexed(0..gpu.index_count, 0, draw.record..draw.record + 1);
             }
         }
-        any.then_some(&self.frame.as_ref().expect("checked").target.view)
+        any
     }
 
     fn build_mesh(

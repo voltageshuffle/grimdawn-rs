@@ -57,6 +57,9 @@
 //!   depth view, red),
 //!   then the point-light maps; the text is the point-map counts.
 //!
+//! PORT: ultra's sun map is 3072² (the engine's 4096²): the caster pass is bound by fill at the map's resolution
+//! (a busy town like Kurnhold spent 2 ms of an 8 ms frame on it), and the shadow edges stay clean at 3072².
+//!
 //! PORT: the sun map is its own `size`² texture (reverse Z), the point maps live in
 //! the caster's separate point array (`gfx::shadow_cast`).
 //!
@@ -98,7 +101,7 @@ pub fn map_size(quality: u32) -> u32 {
         0 => 1024,
         1 => 1536,
         2 | 3 => 2048,
-        _ => 4096,
+        _ => 3072,
     }
 }
 

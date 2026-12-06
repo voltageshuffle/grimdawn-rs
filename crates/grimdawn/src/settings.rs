@@ -114,10 +114,6 @@ fn apply_video(
         return;
     };
     apply_quality(&options, &mut grass);
-    #[cfg(feature = "dev")]
-    if hooks.shot.path.is_some() {
-        return;
-    }
     let want = if options.flag("syncToRefresh") {
         PresentMode::AutoVsync
     } else {

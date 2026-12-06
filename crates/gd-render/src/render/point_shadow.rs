@@ -56,7 +56,8 @@
 //!
 //! PORT: below ultra [`pools`] hands out half the engine's half maps (rounded up: 2 / 2 / 3 / 4 at low /
 //! medium / high / very high); the lights of least screen area past them get no map, as past the engine's
-//! pools. Ultra keeps the engine's 4 + 12.
+//! pools. Ultra keeps the engine's 4 + 12 maps at 1024 / 512 texels instead of 2048 / 1024: a map spans at most a 30 m
+//! hemisphere, and the 2048 maps cost the caster pass 0.5 ms in a busy scene.
 use crate::prelude::*;
 use anvil_scene::primitives::Frustum;
 
@@ -93,7 +94,7 @@ pub fn pools(quality: u32) -> (u32, usize, usize) {
         1 => (384, 2, 2),
         2 => (512, 3, 3),
         3 => (1024, 3, 4),
-        _ => (2048, 4, 12),
+        _ => (1024, 4, 12),
     }
 }
 

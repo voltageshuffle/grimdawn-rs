@@ -73,7 +73,6 @@ const ENTRY_MODULES: &[Entry] = &[
     entry("gd_glow_blur", &[]),
     entry("gd_lava", &[]),
     entry("gd_post_bloom", &[]),
-    entry("gd_post_distort", &[]),
     entry("gd_post_finish", &[]),
     entry("gd_post_fxaa", &[]),
     entry("gd_ripple", &[]),

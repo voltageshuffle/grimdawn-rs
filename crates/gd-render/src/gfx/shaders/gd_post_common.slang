@@ -1,5 +1,5 @@
 // Shared pieces of the gfx post chain (gfx/post.rs): the fullscreen triangle and the chain's settings record.
-// The pass modules (gd_post_bloom / gd_post_finish / gd_post_fxaa / gd_post_distort) import this and declare their
+// The pass modules (gd_post_bloom / gd_post_finish / gd_post_fxaa) import this and declare their
 // own entry points.
 
 struct FullscreenOut {

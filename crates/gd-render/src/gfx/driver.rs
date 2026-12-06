@@ -905,8 +905,8 @@ impl GfxRenderer {
         }
         self.gpu_mark(&mut frame.encoder, "glow_comp");
         // The engine's pre-tonemap distortion (RenderPostObjects): the two style groups
-        // refract frame copies; the resolved frame replaces the HDR frame before the tonemap.
-        let distort_view = self.distort.record(
+        // refract frame copies and draw into the HDR frame before the tonemap.
+        self.distort.record(
             &self.gfx,
             &self.meshes,
             &self.textures,
@@ -922,11 +922,10 @@ impl GfxRenderer {
             &mut self.shader_buffers,
             &self.default_bones,
             &self.hdr,
+            &self.hdr_view,
             &self.depth_view,
             &mut frame.encoder,
         );
-        self.post
-            .record_distort(&mut frame.encoder, distort_view, &self.hdr_view);
         self.gpu_mark(&mut frame.encoder, "distort");
         self.tonemap.record(
             &mut frame.encoder,

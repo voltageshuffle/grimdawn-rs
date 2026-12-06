@@ -223,7 +223,9 @@ pub struct RenderHooks {
 /// `GD_SHOT*`: the automatic screenshot.
 #[derive(Clone, Debug, Default)]
 pub struct ShotHooks {
-    /// `GD_SHOT=<png>`: take the screenshot and exit.
+    /// `GD_SHOT=<png>`: take the screenshot and exit. The video options (`screenMode`, `resolution`, `syncToRefresh`)
+    /// apply as in a normal run: a hidden or covered window under vsync gets no frames, so unattended runs set
+    /// `syncToRefresh = false` (`scripts/headless-run.sh` does).
     pub path: Option<String>,
     /// `GD_SHOT_FRAMES` (default 120), `GD_SHOT_SECS` (the watchdog, default 90).
     pub frames: u32,

@@ -178,14 +178,7 @@ fn run() -> i32 {
     let resolution: (u32, u32) = (1600, 900);
     #[cfg(feature = "dev")]
     let resolution = hooks.render.res.unwrap_or(resolution);
-    // A hidden window gets no frame callbacks from the compositor: no vsync for `GD_SHOT`.
     let present_mode = PresentMode::AutoVsync;
-    #[cfg(feature = "dev")]
-    let present_mode = if hooks.shot.path.is_some() {
-        PresentMode::AutoNoVsync
-    } else {
-        present_mode
-    };
     let mut app = App::new();
     #[cfg(feature = "dev")]
     if let Some(d) = &hooks.session.save_dir {

@@ -102,16 +102,7 @@ float ao_depth(float2 uv)
 {
     Texture2D t = g_tex2d[pc.depth];
     int2 size = int2(dims2d(t));
-    float2 p = uv * float2(size) - float2(0.5);
-    float2 b = floor(p);
-    float2 f = p - b;
-    int2 i = int2(b);
-    int2 hi = size - int2(1);
-    float a = t.Load(int3(clamp(i, int2(0), hi), 0)).r;
-    float b0 = t.Load(int3(clamp(i + int2(1, 0), int2(0), hi), 0)).r;
-    float c = t.Load(int3(clamp(i + int2(0, 1), int2(0), hi), 0)).r;
-    float d = t.Load(int3(clamp(i + int2(1, 1), int2(0), hi), 0)).r;
-    float depth = lerp(lerp(a, b0, f.x), lerp(c, d, f.x), f.y);
+    float depth = t.Load(int3(clamp(int2(uv * float2(size)), int2(0), size - int2(1)), 0)).r;
     if (depth <= 0.0) { return 1.0; }
     return min(pc.scene->depth_scale.x / depth, pc.scene->ao.w) / pc.scene->ao.w;
 }

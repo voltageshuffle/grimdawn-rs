@@ -63,15 +63,8 @@ impl Plugin for AutoShotPlugin {
             taken: Vec::new(),
         })
         .init_default::<gd_render::gfx::GfxScreenshot>()
-        .add_systems(Update, tick)
-        .add_systems(Startup, no_vsync);
+        .add_systems(Update, tick);
     }
-}
-
-/// Unattended runs must not block on presentation: compositors throttle occluded windows, which stalls FIFO
-/// swapchains.
-fn no_vsync(mut window: ResMut<Window>) {
-    window.present_mode = anvil_scene::window::PresentMode::AutoNoVsync;
 }
 
 fn tick(

@@ -12,6 +12,9 @@ holding `database/database.arz`). Then either `source local.env`, or prefix comm
 - Unattended runs: a covered or hidden Wayland window gets no frames, so the game stalls behind other windows. Run it with
   `scripts/headless-run.sh [command]` (default `cargo dev`): it starts a private headless sway session and reuses it while the caller lives;
   `--stop` ends it, `GD_HEADLESS_ID=<name>` starts a separate one.
+  It also sets `GD_OPTIONS` to a file with `syncToRefresh = false` (vsync stalls a headless window) unless you set one.
+  `GD_SHOT` does not touch the video settings: fullscreen / vsync / size come from the options, so a profiling run on the real display
+  uses your `screenMode` and `syncToRefresh` (set `syncToRefresh = false` via `GD_OPTIONS` to measure past the refresh rate).
 - Profiling: `cargo build -p grimdawn --profile profiling --features dev`, then `perf record -F 999 --call-graph dwarf -o perf.data -- target/profiling/grimdawn` with `GD_SHOT` to end the run; frame times `GD_FPS=1`.
   Profile on the real display and in the real world (`GD_SAVE=<player.gdc>` in Devil's Crossing), never `scripts/headless-run.sh` or `GD_TESTWORLD`. Stress: `GD_SPAWN_MONSTER`, `GD_FX` + `GD_FX_GRID`, `GD_GOD GD_AUTO_FIGHT`.
 - Shipped build: `cargo build -p grimdawn --release` (fat LTO, stripped, `x86-64-v3`). Needs `slangc` 2026.18+ (on `PATH` or `SLANGC`) and nightly

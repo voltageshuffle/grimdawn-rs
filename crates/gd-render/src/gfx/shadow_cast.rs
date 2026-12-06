@@ -3,7 +3,8 @@
 //! reached through the bindless indices of [`ShadowViews`]) sample.
 //!
 //! Layout (every pass clears and stores exactly the texels its map uses):
-//! - Sun texture: `map_size` × `map_size` (`render::shadow::map_size`), one Depth32Float layer.
+//! - Sun texture: `map_size` × `map_size` (`render::shadow::map_size`), one Depth16Unorm layer (the receiver's −0.001 bias is
+//!   65× the D16 step; the half-size target halves the map's fill bandwidth).
 //!   The engine's `BuildShadowDirectional` matrix (`render::shadow::build_directional`)
 //!   in reverse Z (`to_shadow_clip`): cleared 0 = far, tested GreaterEqual. The receiver converts
 //!   its NDC z back with the −0.001 bias and reads lit when stored ≤ receiver
@@ -781,7 +782,7 @@ struct ShadowTargets {
     point_targets: Vec<gpu::TextureView>,
 }
 
-const SUN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
+const SUN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
 const POINT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
 
 /// The (array layer, mip level) of point map `i` in a pool of `full` full-size maps.

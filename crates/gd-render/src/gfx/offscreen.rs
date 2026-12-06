@@ -433,40 +433,26 @@ impl OffscreenViews {
                 continue;
             };
             let addrs = ViewAddrs::push(arena, &v.view.uniform, &Globals::new(time, frame_count));
-            let drawn = drawer
-                .distort
-                .record(
-                    gfx,
-                    meshes,
-                    textures,
-                    defaults,
-                    &v.view.uniform,
-                    addrs,
-                    &v.distort,
-                    &v.distort_bones,
-                    distort_materials,
-                    fx_material_assets,
-                    buffer_assets,
-                    arena,
-                    shader_buffers,
-                    default_bones,
-                    &target.texture,
-                    &depth.view,
-                    encoder,
-                )
-                .is_some();
-            if drawn && let Some(resolved) = drawer.distort.resolved() {
-                encoder.copy_texture(
-                    resolved,
-                    &target.texture,
-                    0,
-                    gpu::Extent3d {
-                        width: target.size.width,
-                        height: target.size.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
+            drawer.distort.record(
+                gfx,
+                meshes,
+                textures,
+                defaults,
+                &v.view.uniform,
+                addrs,
+                &v.distort,
+                &v.distort_bones,
+                distort_materials,
+                fx_material_assets,
+                buffer_assets,
+                arena,
+                shader_buffers,
+                default_bones,
+                &target.texture,
+                &target.view,
+                &depth.view,
+                encoder,
+            );
         }
     }
 

@@ -48,5 +48,12 @@ if ! alive; then
 fi
 [ -f "$ownerfile" ] || echo "$PPID $(starttime "$PPID")" > "$ownerfile"
 export WAYLAND_DISPLAY=$(< "$state")
+# A headless window gets no frame callbacks, so vsync would stall it: run with an options file that turns it off
+# (the video options apply to `GD_SHOT` runs like any other). An explicit GD_OPTIONS wins.
+if [ -z "${GD_OPTIONS:-}" ]; then
+  GD_OPTIONS=/tmp/gd-headless$id-options.txt
+  echo 'syncToRefresh             = false' > "$GD_OPTIONS"
+  export GD_OPTIONS
+fi
 [ "$#" -gt 0 ] || set -- cargo dev
 exec "$@"

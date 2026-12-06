@@ -2,6 +2,10 @@
 // gfx/shadow_cast.rs. The sun uses the port's LiSPSM matrix over its own single-layer texture; point maps are
 // paraboloids in the mipped point array (full maps at mip 0, half maps at mip 1) matched to lights by the host.
 //
+// PORT: each of the four taps is one hardware comparison fetch (`g_shadow_sampler`: compare the four texels, filter
+// the results) where the engine filters the stored depth and then compares; the edge is the same width, a touch
+// smoother, and the receivers cost 16 loads and their clamps less per light.
+//
 // The shadow record (a float4 array, `shadow`):
 //   [0] = (enabled, texel_size, unused, unused) - enabled 0 when no sun map this frame.
 //   [1..4] = the sun's clip_from_world (four columns).
@@ -12,22 +16,6 @@ import anvil_bindless;
 
 // `Engine::GetDeferredDirectionalShadowBias` (Engine ctor).
 static const float SUN_SHADOW_BIAS = -0.001;
-
-// The stored depth at `uv` filtered like the engine's shadowTexture sampler: bilinear by hand (depth textures are not
-// filterable here), clamped - gd_standard.wesl shadow_depth_bilinear.
-float shadow_depth_bilinear(Texture2DArray tex, float2 uv, int2 size)
-{
-    float2 p = uv * float2(size) - float2(0.5);
-    float2 b = floor(p);
-    float2 f = p - b;
-    int2 i0 = int2(b);
-    int2 hi = size - int2(1);
-    float t00 = tex.Load(int4(clamp(i0, int2(0), hi), 0, 0)).r;
-    float t10 = tex.Load(int4(clamp(i0 + int2(1, 0), int2(0), hi), 0, 0)).r;
-    float t01 = tex.Load(int4(clamp(i0 + int2(0, 1), int2(0), hi), 0, 0)).r;
-    float t11 = tex.Load(int4(clamp(i0 + int2(1, 1), int2(0), hi), 0, 0)).r;
-    return lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
-}
 
 // deferred.ssh directionalPS: project into the LiSPSM map, 4 plus-pattern taps at +-texel_size (1/2 shadowBluriness),
 // 1/4 lit per tap when the stored depth <= the receiver's. Outside the map is lit. Scales the direct sun term only
@@ -50,17 +38,15 @@ float sun_shadow(float4* shadow, uint sun_tex, float3 p)
     // Receiver depth + shadowBias in the engine's depth (0 = sun side), back to the reverse-Z convention.
     float z = 1.0 - saturate(1.0 - ndc.z + SUN_SHADOW_BIAS);
     Texture2DArray tex = g_tex2d_array[sun_tex];
-    int2 size = int2(dims2d_array(tex));
     float o = shadow[0].y;
-    float2 taps[4] = { float2(-o, 0.0), float2(o, 0.0), float2(0.0, -o), float2(0.0, o) };
     float lit = 0.0;
-    for (int i = 0; i < 4; i++) {
-        // Engine: shadowed when stored depth < receiver depth (reverse Z: >).
-        if (shadow_depth_bilinear(tex, uv + taps[i], size) <= z) {
-            lit += 0.25;
-        }
-    }
-    return lit;
+    // One comparison fetch per tap: the hardware compares the four texels and filters the results (shadowed when
+    // stored depth < receiver depth; reverse Z: stored > z).
+    lit += tex.SampleCmpLevelZero(g_shadow_sampler, float3(uv + float2(-o, 0.0), 0.0), z);
+    lit += tex.SampleCmpLevelZero(g_shadow_sampler, float3(uv + float2(o, 0.0), 0.0), z);
+    lit += tex.SampleCmpLevelZero(g_shadow_sampler, float3(uv + float2(0.0, -o), 0.0), z);
+    lit += tex.SampleCmpLevelZero(g_shadow_sampler, float3(uv + float2(0.0, o), 0.0), z);
+    return lit * 0.25;
 }
 
 // deferred.ssh pointPS: the engine's down-hemisphere paraboloid of light i (light frame rows (-1,0,0), (0,1,0),
@@ -82,30 +68,19 @@ float point_shadow(float4* shadow, uint points_tex, uint i, float3 p)
     if (q.y >= 0.0) {
         return 1.0;
     }
-    float w = round(1.5 / blur);
     float2 st = float2(q.x, q.z) / min(q.y - 1.0, -1e-3);
     float2 uv = float2(0.5) + float2(0.5, -0.5) * st;
     float r = saturate((dist - 0.1) * 0.0334448 - 0.0003);
     float o = 0.5 * blur;
-    float2 taps[4] = { float2(-o, 0.0), float2(o, 0.0), float2(0.0, -o), float2(0.0, o) };
-    int2 hi = int2(int(w) - 1);
     Texture2DArray tex = g_tex2d_array[points_tex];
+    // reverse Z holds 1 - the game's depth (cleared 0 = far): lit when 1 - stored >= r, i.e. r' = 1 - r >= stored.
+    float ref = 1.0 - r;
+    float fl = float(layer);
+    float lv = float(level);
     float lit = 0.0;
-    for (int k = 0; k < 4; k++) {
-        // Bilinear depth of the clamped W map (texels at uv*W - 1/2) at its mip level.
-        float2 t = (uv + taps[k]) * w - float2(0.5);
-        float2 b = floor(t);
-        float2 f = t - b;
-        int2 i0 = int2(b);
-        float t00 = tex.Load(int4(clamp(i0, int2(0), hi), layer, level)).r;
-        float t10 = tex.Load(int4(clamp(i0 + int2(1, 0), int2(0), hi), layer, level)).r;
-        float t01 = tex.Load(int4(clamp(i0 + int2(0, 1), int2(0), hi), layer, level)).r;
-        float t11 = tex.Load(int4(clamp(i0 + int2(1, 1), int2(0), hi), layer, level)).r;
-        // reverse Z holds 1 - the game's depth (cleared 0 = far).
-        float s2 = 1.0 - lerp(lerp(t00, t10, f.x), lerp(t01, t11, f.x), f.y);
-        if (s2 >= r) {
-            lit += 0.25;
-        }
-    }
-    return lit;
+    lit += tex.SampleCmpLevel(g_shadow_sampler, float3(uv + float2(-o, 0.0), fl), ref, lv);
+    lit += tex.SampleCmpLevel(g_shadow_sampler, float3(uv + float2(o, 0.0), fl), ref, lv);
+    lit += tex.SampleCmpLevel(g_shadow_sampler, float3(uv + float2(0.0, -o), fl), ref, lv);
+    lit += tex.SampleCmpLevel(g_shadow_sampler, float3(uv + float2(0.0, o), fl), ref, lv);
+    return lit * 0.25;
 }

@@ -1,6 +1,6 @@
 //! The gfx post chain (`GraphicsMTRenderer::RenderPostEffects`; CPU-side reference in `crate::render::post`):
 //! deferred SSAO and fog, bloom, enhancement, depth of field and FXAA around the
-//! [`TonemapPass`](super::tonemap::TonemapPass) finish, plus the distortion sample pass.
+//! [`TonemapPass`](super::tonemap::TonemapPass) finish.
 //!
 //! Pass order (the engine's): SSAO multiplies the opaque HDR scene, then fog
 //! blends over the scene before glow and distortion; the drawers leave gamma-space lit color in the float HDR
@@ -18,8 +18,7 @@
 //! copy at the same points with the same bilinear filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
 //! exclusive fullscreen only) stays in the render layer's final `ui_to_linear` pass, after the UI.
 //!
-//! The distortion producer is [`gfx::distort`](super::distort): it hands [`PostChain::record_distort`] the resolved
-//! refracted frame (`None` = skipped); see `gd_post_distort.slang`.
+//! The distortion step is [`gfx::distort`](super::distort): it draws into the HDR frame itself, no pass here.
 //!
 //! One fullscreen triangle per pass, no vertex buffers; every pass pushes a [`PostPush`] (textures by bindless index,
 //! [`PostSettings`] / [`SceneEffects`] by arena address, pushed once per frame and only when the grade / DoF or
@@ -162,7 +161,6 @@ impl PostPush {
 }
 
 pub struct PostChain {
-    distort: gpu::RenderPipeline,
     fog: gpu::RenderPipeline,
     ao_create: gpu::RenderPipeline,
     ao_blur_v: gpu::RenderPipeline,
@@ -207,7 +205,7 @@ struct Target {
 
 impl PostChain {
     /// Build the chain's pipelines. `hdr_format` is the scene target's format (the
-    /// distortion pass writes it), `out_format` the swapchain's (the last pass writes it).
+    /// fog pass writes it), `out_format` the swapchain's (the last pass writes it).
     pub fn new(
         gfx: &GfxDevice,
         hdr_format: gpu::TextureFormat,
@@ -217,7 +215,6 @@ impl PostChain {
         let bloom_shader = super::shader::get("gd_post_bloom", &[])?;
         let finish_shader = super::shader::get("gd_post_finish", &[])?;
         let fxaa_shader = super::shader::get("gd_post_fxaa", &[])?;
-        let distort_shader = super::shader::get("gd_post_distort", &[])?;
         let raw = color_targets(ldr_format);
         let hdr = color_targets(hdr_format);
         let make = |label: &str,
@@ -240,7 +237,6 @@ impl PostChain {
                 },
             )
         };
-        let distort = make("anvil_gfx_post_distort", distort_shader, "fragment", hdr);
         let mut fog_target = hdr;
         fog_target[0].as_mut().unwrap().blend = Some(gpu::BlendState {
             color: gpu::BlendComponent {
@@ -268,7 +264,6 @@ impl PostChain {
             },
         });
         Ok(Self {
-            distort,
             fog: make("anvil_gfx_post_fog", bloom_shader, "fog", fog_target),
             ao_create: make("anvil_gfx_post_ao_create", bloom_shader, "ao_create", raw),
             ao_blur_v: make("anvil_gfx_post_ao_blur_v", bloom_shader, "ao_blur_v", raw),
@@ -393,24 +388,6 @@ impl PostChain {
             },
             &[depth.texture()],
             hdr,
-        );
-    }
-
-    /// The distortion sample pass (`RenderPostObjects`), before the tonemap: replaces the HDR frame with the
-    /// refracted one from [`gfx::distort`](super::distort); `None` skips it.
-    pub fn record_distort(
-        &self,
-        encoder: &mut gpu::CommandEncoder,
-        distort_view: Option<&gpu::TextureView>,
-        hdr_view: &gpu::TextureView,
-    ) {
-        let Some(src) = distort_view else { return };
-        draw_pass(
-            encoder,
-            &self.distort,
-            &PostPush::src(src),
-            &[src.texture()],
-            hdr_view,
         );
     }
 
