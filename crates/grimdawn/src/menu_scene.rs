@@ -94,7 +94,9 @@ pub fn menu_view(data: &GameData, option: i32) -> Option<(MenuView, f32)> {
             rec.f32(&format!("{p}.Z")).unwrap_or(0.0),
         )
     };
-    let r = v("mmPlayerRotation") * (core::f32::consts::PI / 180.0);
+    let angles = v("mmPlayerRotation");
+    let radians = |angle: f32| (angle % 360.0).to_radians();
+    let r = Vec3::new(radians(angles.x), radians(angles.y), radians(angles.z));
     // Row-vector R(X)·R(Y)·R(Z) = column-vector R(Z)·R(Y)·R(X).
     let rot = Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x);
     let time = rec.f32("mmTime").unwrap_or(12.0);

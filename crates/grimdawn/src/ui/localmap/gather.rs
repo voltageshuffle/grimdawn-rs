@@ -90,8 +90,9 @@ pub(super) fn actor_icon(
 pub(super) fn area_icon(rec: &gd_formats::arz::Record, at: Vec3, facing: Vec3) -> Option<MapIcon> {
     let bitmap = rec.str("areaBitmap").filter(|b| !b.is_empty())?.to_owned();
     let facing = if rec.bool("areaRotate") {
-        let r = rec.f32("areaRotation").unwrap_or(0.0).to_radians();
-        Vec3::new(r.cos(), 0.0, r.sin())
+        let degrees = rec.f32("areaRotation").unwrap_or(0.0);
+        let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
+        Vec3::new(cos, 0.0, sin)
     } else {
         facing
     };

@@ -122,6 +122,7 @@ Tests: `scripts/with-env cargo test --workspace` (`GD_SKIP_DATA_TESTS=1` skips t
 - [`docs/running.md`](docs/running.md): running the game, mods, test hooks, tests, releases
 - [`docs/reverse-engineering.md`](docs/reverse-engineering.md): decompiling the original game
 - [`docs/updating.md`](docs/updating.md): porting to a new game version
+- [`docs/known-differences.md`](docs/known-differences.md): known differences from the original game
 
 ## AI notice
 This port is developed primarily by AI coding agents (large language models) under human direction: the

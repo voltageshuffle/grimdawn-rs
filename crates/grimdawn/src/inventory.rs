@@ -503,12 +503,12 @@ fn rebuild_body(
         };
         // The slot an item is worn in decides its hand (dual wielding): what `Loadout::items` holds (the attached
         // items), with the slot kept.
-        let names: Vec<(gd_formats::inventory::EquipSlot, String)> = (0..inv.equipped.len())
+        let names: Vec<_> = (0..inv.equipped.len())
             .filter(|&i| inv.is_attached(i))
             .filter_map(|i| {
-                Some((
+                Some(gd_game_core::player::WornLook::from_item(
                     gd_game_core::inventory::SLOTS[i],
-                    gd_sim::items::illusion::look_record(inv.equipped[i].as_ref()?).to_owned(),
+                    inv.equipped[i].as_ref()?,
                 ))
             })
             .collect();

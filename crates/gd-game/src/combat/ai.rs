@@ -1184,8 +1184,9 @@ pub fn walk_speed(ch: &Character) -> f32 {
 /// speed factor 1 (`ControllerPlayerStateChargeToUseSkill::OnBegin`, `ControllerMonsterStatePursue::OnBegin`
 /// for move type 2). A warmed-up one (`warm`: the skill's `characterRunSpeedModifier` % and
 /// `absoluteRunSpeedCapMax` %) moves at the warmed-up run speed: `WarmUpStart` sets `Character.warmUp` and
-/// `ForceSpeedUpdate` re-adjusts the clip to `GetRunSpeed` with the skill's bonus under `absoluteRunSpeedCapMax`
-/// instead of the player cap, until the move ends. A set without the slot does not move. PORT: Run and Walk stand
+/// `ForceSpeedUpdate` re-adjusts the clip to `GetRunSpeed` with the skill's bonus added to the run modifier %
+/// ([`gd_sim::actor::warm_run_speed`]: capped by `CapAbsoluteRunSpeed` instead of the player cap), until the move
+/// ends. A set without the slot does not move. PORT: Run and Walk stand
 /// in for each other: only a set with neither does not move.
 pub fn charge_move(
     ch: &Character,
@@ -1194,7 +1195,7 @@ pub fn charge_move(
 ) -> (f32, CharState, f32) {
     use gd_sim::anim::AnimType;
     let rate = warm.map_or(1.0, |(bonus, cap)| {
-        gd_sim::skills::warmup_run_multiplier(ch.run_speed, bonus, cap)
+        gd_sim::actor::warm_run_speed(&ch.run_warm, bonus, cap)
     });
     let playable = match state {
         CharState::Charge => ch.anims.has(AnimType::Charge),

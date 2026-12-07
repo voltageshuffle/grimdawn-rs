@@ -10,7 +10,8 @@
 //!
 //! A set's skills (Game.dll): the set record holds an
 //! `ItemSkillAugment` (`ItemSet.skillAugment`, loaded like an item's, `ItemSkillAugment::Load`):
-//! `augmentSkillName/Level{n}`, `augmentMasteryName/Level{n}`,
+//! `augmentSkillName/Level{n}` (n = 1..6), `augmentMasteryName/Level{n}` (n = 1..3), the slots
+//! `ItemSkillAugment::Load` reads,
 //! `augmentAllLevel` (each per count, `ItemSkillAugment::ApplyAugments`), the granted
 //! skill `itemSkillName` with `itemSkillLevel` (per count) and
 //! `itemSkillAutoController`, and `itemSkillLevelEq` (the granted level;
@@ -127,9 +128,9 @@ pub fn regranted_set_skills(
         .collect()
 }
 
-/// The worn sets' skill bonuses at their piece counts (`augmentSkillLevel{n}` /
-/// `augmentMasteryLevel{n}`, index `min(count − 1, len − 1)`): (skill bonuses,
-/// mastery bonuses).
+/// The worn sets' skill bonuses at their piece counts (`augmentSkillLevel{n}`, n = 1..=6, /
+/// `augmentMasteryLevel{n}`, n = 1..=3 — `ItemSkillAugment::Load`'s slots —, index
+/// `min(count − 1, len − 1)`): (skill bonuses, mastery bonuses).
 pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillBonuses {
     let (mut skills, mut masteries, mut all) = (Vec::new(), Vec::new(), 0);
     for (set, n) in worn_sets(db, items) {
@@ -140,11 +141,19 @@ pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillB
         all += crate::stats::level_value(rec, "augmentAllLevel", li)
             .unwrap_or(0.0)
             .max(0.0) as u32;
-        for k in 1..=5 {
-            for (name, level, out) in [
-                ("augmentSkillName", "augmentSkillLevel", &mut skills),
-                ("augmentMasteryName", "augmentMasteryLevel", &mut masteries),
+        for k in 1..=6 {
+            for (name, level, out, slots) in [
+                ("augmentSkillName", "augmentSkillLevel", &mut skills, 6),
+                (
+                    "augmentMasteryName",
+                    "augmentMasteryLevel",
+                    &mut masteries,
+                    crate::skills::MASTERY_SLOTS,
+                ),
             ] {
+                if k > slots {
+                    continue;
+                }
                 if let (Some(s), Some(l)) = (
                     rec.str(&format!("{name}{k}")).filter(|s| !s.is_empty()),
                     crate::stats::level_value(rec, &format!("{level}{k}"), li),

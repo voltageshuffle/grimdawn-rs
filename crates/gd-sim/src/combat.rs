@@ -1,5 +1,30 @@
 //! Hit resolution (`CombatManager::TakeAttack`, `CombatAttribute*`). All arithmetic is f32 in the engine's operation
 //! order; `PCT` is the f32 `0.0099999998` the engine uses for "/100".
+//!
+//! Pass order of a hit (`TakeAttack`): fumble / dodge / deflect and `CombatManager::CalculateDamageModifier`;
+//! the damage-taken `CombatAttributeAccumulator::ScaleDamage` (skips type 61 and the attributes flagged
+//! `filterForDamageMult`: `CombatAttributeDurFixedDamage` debuffs, crowd control, taunt / convert / fear); the hit multiplier
+//! (`ProcessBluntDamageModifier`, which also scales crowd control and influence values, not debuffs, leech or
+//! % current life); the shield block; the racial `ReduceAbsoluteDamage`; `ProcessDefense` / `ExecuteDefense`;
+//! `ExecuteDamage`; the racial absolute damage; the leech on the life lost, racial damage included.
+//!
+//! Per-class facts easy to get wrong (each from the class's vtable):
+//! - Every Physical hit (`DamageAttributeAbs_BonusPhysical`, `RetaliationAttributeAbs_Physical`, a conversion's
+//!   Physical output) is a `CombatAttributeDamage_BonusPhysical`: it scales with the `physicalDamageEquation` and
+//!   takes the armor (`CombatAttributeDamage_BonusPhysical::Execute` → `CombatManager::DesignerCalculatePhysicalDamageDefense`
+//!   on the protection its `ReduceDamage` summed) like weapon damage; Pierce and the elemental types stay
+//!   `CombatAttributeAbsDamage`, which armor does not touch.
+//! - `ReduceAbsoluteDamage` (racial defense %) is implemented by `CombatAttributeAbsDamage` and its subclasses
+//!   only (every other `CombatAttribute*` vtable slot is the empty function): weapon damage, Physical hits, DoTs,
+//!   debuffs and most crowd control are not reduced by it, and `TakeAttack`'s one call is the only reader of the
+//!   racial %. The racial absolute pool is a separate path: `TakeAttack` zeroes `CombatManager.racialBonusAbsoluteDefense` and
+//!   refills it from the attacker's races at its start (a miss too); `CombatManager::ApplyDamage` soaks it from every
+//!   damage, DoT ticks included, so ticks after the attack drain what is left of the last attack's pool
+//!   ([`HitResult::racial_left`], carried by the defender's `gd_game::afflictions::Afflictions`).
+//! - `CombatAttributeAbsDamage_ManaBurn::ReduceDamage`: the energy leech resistance cuts the burn, and
+//!   `defensiveManaBurnRatio` the damage ratio.
+//! - `CombatAttributeDur_DamageMultiplier` (type 61) ignores the hit multiplier, the shield block and resistances;
+//!   the reflect copy's `ScaleDamage` includes it (and caps it with the debuffs, `UseReflectCap`).
 use crate::attributes::CombatType;
 use crate::prelude::*;
 use crate::stats::{CombatFormulas, CombatVars, PCT, Region};
@@ -221,7 +246,10 @@ impl HitDamage {
     }
 
     /// Attacker-side processing: `CombatAttributeAbsDamage::Process`
-    /// / `CombatAttributeAbsDamageElemental::Process`.
+    /// / `CombatAttributeAbsDamageElemental::Process`; a Physical hit is a
+    /// `CombatAttributeDamage_BonusPhysical` (`DamageAttributeAbs_BonusPhysical`, `RetaliationAttributeAbs_Physical`
+    /// and a conversion's Physical output are all one), whose `Process` is the same but scales with the
+    /// `physicalDamageEquation` (Cunning).
     /// The % modifier is taken from the *unscaled* value, so
     /// attribute bonuses and +% damage add.
     pub fn process(&mut self, atk: &AttackerScaling, red: &ReductionInfo, scale: DamageScale) {
@@ -240,6 +268,8 @@ impl HitDamage {
                         *x = atk.magical(*x);
                     } else if self.ty == CombatType::Pierce {
                         *x = atk.pierce(*x);
+                    } else if self.ty == CombatType::Physical {
+                        *x = atk.physical(*x);
                     }
                 }
             }
@@ -506,7 +536,9 @@ impl Damage {
     }
 
     /// `ProcessBluntDamageModifier(mult)` (per class): hits, weapon
-    /// parts and DoT dps are multiplied by the to-hit multiplier.
+    /// parts, DoT dps and crowd control / influence values (`CombatAttributeReflexDamage` and
+    /// `CombatAttributeInfluenceDamage` inherit `CombatAttributeAbsDamage`'s) are multiplied by the to-hit
+    /// multiplier, so a critical hit lengthens a stun and a glancing one shortens it.
     fn blunt(&mut self, m: f32) {
         match self {
             Damage::Hit(h) => h.value = (m * h.value).max(0.0),
@@ -514,19 +546,21 @@ impl Damage {
                 w.pierce[0] = (m * w.pierce[0]).max(0.0);
                 w.physical[0] = (m * w.physical[0]).max(0.0);
             }
-            // `CombatAttributeDurFixedDamage` (debuffs) ignores it.
+            // `CombatAttributeDurFixedDamage` (debuffs) and `CombatAttributeDur_DamageMultiplier` ignore it.
             Damage::Dot(d) if is_dot_damage(d.ty) => {
                 d.hit_multiplier = m;
                 d.dps[0] = (m * d.dps[0]).max(0.0);
             }
             Damage::Dot(_) => {}
-            Damage::LifeLeech { .. }
-            | Damage::PercentCurrentLife { .. }
-            | Damage::Reflex { .. } => {}
+            Damage::Reflex { secs, .. } => *secs = (m * *secs).max(0.0),
+            // `CombatAttributeAbsDamage_LifeLeech` / `..._PercentLife`: identity.
+            Damage::LifeLeech { .. } | Damage::PercentCurrentLife { .. } => {}
         }
     }
 
-    /// `ScaleDamage(pct)` (per class): every value × `pct` %.
+    /// `CombatAttribute::ScaleDamage(pct)` (per class): every value × `pct` %, whatever the attribute (the reflect
+    /// and reflect-link copies, which `ScaleDamage` runs over without the damage-taken filters; crowd control
+    /// and influence never reach it: `FilterReflectDamage` drops them first).
     pub fn scale(&mut self, pct: f32) {
         if pct < 0.0 {
             return;
@@ -543,10 +577,6 @@ impl Damage {
                 .iter_mut()
                 .chain(w.pierce.iter_mut())
                 .for_each(|x| *x *= k),
-            // `CombatManager::TakeAttack`: it calls `CombatAttributeAccumulator::ScaleDamage` with
-            // `includeType61 = false`, which skips type-61 attributes, so a 30 % sunder stays 30 %, not 45 %,
-            // on an already sundered target.
-            Damage::Dot(d) if d.ty == CombatType::DamageMultiplier => {}
             Damage::Dot(d) => d.dps.iter_mut().for_each(|x| *x *= k),
             // base `ScaleDamage` (`CombatAttributeDamage_BonusPhysical::ScaleDamage`): leech and % current
             // life scale like any value (damage-taken multiplier, reflect %).
@@ -556,8 +586,31 @@ impl Damage {
                     *x *= k;
                 }
             }
+            Damage::Reflex {
+                ty: CombatType::Disruption,
+                secs,
+            } => *secs *= k,
             Damage::Reflex { .. } => {}
         }
+    }
+
+    /// The damage-taken multiplier: `CombatManager::TakeAttack` calls `CombatAttributeAccumulator::ScaleDamage`
+    /// with `includeType61 = false` and `filterDamageMult = true`: it skips the type-61 attributes (a 30 % sunder
+    /// stays 30 %, not 45 %, on an already sundered target) and the ones flagged
+    /// `CombatAttribute.filterForDamageMult` (`CombatAttributeDurFixedDamage` debuffs, crowd control and influence;
+    /// not a disruption).
+    fn scale_taken(&mut self, pct: f32) {
+        match self {
+            Damage::Dot(d) if !is_dot_damage(d.ty) => {}
+            Damage::Reflex { ty, .. } if *ty != CombatType::Disruption => {}
+            _ => self.scale(pct),
+        }
+    }
+
+    /// Whether `FilterReflectDamage` keeps it: crowd control and influence are flagged
+    /// `CombatAttribute.filterForReflectDamage`, a disruption is not.
+    fn reflectable(&self) -> bool {
+        !matches!(self, Damage::Reflex { ty, .. } if *ty != CombatType::Disruption)
     }
 
     /// `ReduceDamage(type, pct)`: `x = max((1 - pct * 0.01) * x, 0)` when the
@@ -565,6 +618,10 @@ impl Damage {
     pub fn reduce_damage(&mut self, ty: CombatType, pct: f32) {
         let k = |x: f32| ((1.0 - pct * PCT) * x).max(0.0);
         match self {
+            // `CombatAttributeAbsDamage_ManaBurn::ReduceDamage`: the energy leech resistance cuts the burn too.
+            Damage::Hit(h) if h.ty == CombatType::ManaBurn && ty == CombatType::ManaLeech => {
+                h.value = k(h.value)
+            }
             Damage::Hit(h) if h.ty == ty => h.value = k(h.value),
             Damage::Hit(h) => h.value = h.value.max(0.0),
             Damage::Dot(d) if d.ty == ty => d.dps[0] = k(d.dps[0]),
@@ -601,6 +658,25 @@ impl Damage {
         }
     }
 
+    /// `ReduceAbsoluteDamage(type, pct)`, the racial defense % (and the PvP multiplier): only
+    /// `CombatAttributeAbsDamage` and its subclasses implement it (as `ReduceDamage` of their own type): instant
+    /// typed damage, mana burn, life leech, % current life and disruption. Weapon damage, Physical hits
+    /// (`CombatAttributeDamage_BonusPhysical`), DoTs, debuffs and the other crowd control inherit the empty
+    /// default.
+    fn reduce_absolute(&mut self, pct: f32) {
+        let ty = match self {
+            Damage::Hit(h) if h.ty != CombatType::Physical => h.ty,
+            Damage::LifeLeech { .. } => CombatType::LifeLeech,
+            Damage::PercentCurrentLife { .. } => CombatType::PercentCurrentLife,
+            Damage::Reflex {
+                ty: CombatType::Disruption,
+                ..
+            } => CombatType::Disruption,
+            _ => return,
+        };
+        self.reduce_damage(ty, pct);
+    }
+
     /// `ReduceDurationDamage(type, pct)`.
     pub fn reduce_duration(&mut self, ty: CombatType, pct: f32) {
         if let Damage::Dot(d) = self {
@@ -617,6 +693,8 @@ impl Damage {
         let r = |x: f32| shield_block_reduction(f, x, block, absorption).max(0.0);
         match self {
             Damage::Hit(h) => h.value = r(h.value),
+            // `CombatAttributeDur_DamageMultiplier` inherits the empty default.
+            Damage::Dot(d) if d.ty == CombatType::DamageMultiplier => {}
             Damage::Dot(d) => d.dps[0] = r(d.dps[0]),
             Damage::Weapon(w) => {
                 w.physical[0] = r(w.physical[0]);
@@ -688,7 +766,8 @@ pub fn shield_block_reduction(f: &CombatFormulas, dmg: f32, block: f32, absorpti
 }
 
 /// Restricted resistances (`DefenseAttributeAbsRestricted`: crowd control,
-/// influence, leech, mana burn, disruption and % current life): their
+/// influence, leech, mana burn, disruption, % current life, and the total / attack / cast / run speed
+/// defenses `DefenseAttributeAbs_TotalSpeed::AddToAccumulator` builds): their
 /// `Process` runs with a zeroed `ReductionInfo`, so resistance
 /// reduction debuffs do not lower them.
 pub fn restricted_resistance(ty: CombatType) -> bool {
@@ -701,6 +780,10 @@ pub fn restricted_resistance(ty: CombatType) -> bool {
             | T::ManaLeech
             | T::ManaBurn
             | T::ManaBurnRatio
+            | T::TotalSpeed
+            | T::AttackSpeed
+            | T::CastSpeed
+            | T::RunSpeed
             | T::Stun
             | T::Sleep
             | T::Trap
@@ -846,26 +929,35 @@ impl Defense {
         }
     }
 
+    /// What one armor piece adds to a physical attribute's protection sums when it executes against `region`
+    /// (`CombatAttributeDefense_AbsorptionProtection::Execute`: `ReduceDamage(AbsorptionProtection,
+    /// absorption% * protection)` and `ReduceDamage(Protection, protection)`): the region matches, or either side
+    /// is the whole body.
+    fn armor(&self, region: Region) -> Option<(f32, f32)> {
+        let Defense::Armor {
+            region: r,
+            protection,
+            absorption,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        r.is_none_or(|r| {
+            r == region || r == Region::FullyProtected || region == Region::FullyProtected
+        })
+        .then_some(((*absorption * PCT) * *protection, *protection))
+    }
+
     /// `Execute(damage, region)`.
     pub fn execute(&self, d: &mut Damage, region: Region) {
         match self {
             Defense::Resistance { ty, value, .. } => d.reduce_damage(*ty, *value),
             Defense::DurationResistance { ty, value, .. } => d.reduce_duration(*ty, *value),
-            Defense::Armor {
-                region: r,
-                protection,
-                absorption,
-                ..
-            } => {
-                let ok = r.is_none_or(|r| {
-                    r == region || r == Region::FullyProtected || region == Region::FullyProtected
-                });
-                if ok {
-                    d.reduce_damage(
-                        CombatType::AbsorptionProtection,
-                        (*absorption * PCT) * *protection,
-                    );
-                    d.reduce_damage(CombatType::Protection, *protection);
+            Defense::Armor { .. } => {
+                if let Some((abs, prot)) = self.armor(region) {
+                    d.reduce_damage(CombatType::AbsorptionProtection, abs);
+                    d.reduce_damage(CombatType::Protection, prot);
                 }
             }
         }
@@ -995,7 +1087,7 @@ pub struct Defender<'a> {
     pub block_amount_modifier: f32,
     /// Racial bonus % damage reduction (`Character.racialDamageReduction`).
     pub racial_reduction: f32,
-    /// `CombatManager.racialBonusAbsoluteDefense`: this attack's pool, soaked by each damage applied before
+    /// `CombatManager.racialBonusAbsoluteDefense`: the pool this attack set, soaked by each damage applied before
     /// the absorbing buffs.
     pub racial_defense: f32,
     /// Character attr 26 (%).
@@ -1041,8 +1133,10 @@ pub enum MissReason {
 }
 
 /// What an attack's influence and disruption attributes do to the defender, beside damage. They travel as
-/// [`Damage::Reflex`] (no blunt, crit or damage-taken scaling, reduced by the defender's restricted resistance of
-/// the type and by a block, never reflected nor linked) and are executed here, not as crowd control:
+/// [`Damage::Reflex`] (hit-multiplier scaled like any `CombatAttributeAbsDamage`, reduced by the defender's
+/// restricted resistance of the type and by a block; taunt, convert and fear are flagged `filterForDamageMult` and
+/// `filterForReflectDamage`: exempt from the damage-taken multiplier, never reflected nor linked; a disruption is
+/// neither flagged) and are executed here, not as crowd control:
 /// - taunt (50): `CombatAttributeInfluenceDamage_Taunt::Execute`: a value above 0 goes to
 ///   `Character::CombatExertInfluenceTaunt` → the defender's controller
 ///   `ControllerMonster::TauntMe`: within `InPursuitRange`, `AngerManager::AddAnger(last attacker,
@@ -1074,6 +1168,11 @@ pub struct HitResult {
     pub blocked: bool,
     /// Instant damage applied, per type (weapon: Physical after armor, Pierce).
     pub applied: Vec<(CombatType, f32)>,
+    /// The attribute types of the attack's damage list, bit `1 << type`
+    /// (`CombatAttributeAccumulator::GetDamageTypes` with no filter): hits, a weapon's physical / pierce parts
+    /// above 0, DoTs, debuffs, crowd control, leech, % current life; whatever the defenses and absorb filters left
+    /// of it.
+    pub types: u64,
     /// DoTs and debuffs handed to the defender's [`DotManager`].
     pub dots: Vec<DotDamage>,
     /// Crowd control started on the defender: (type, seconds).
@@ -1082,11 +1181,13 @@ pub struct HitResult {
     pub influence: Influence,
     /// Life removed by this hit (capped by remaining life).
     pub life_lost: f32,
-    /// The hit's absolute damage: every instant damage after the defenses
-    /// (`TakeAttack` sums the accumulator's attributes into "Total Damage:
-    /// Absolute" before `ExecuteDamage`, the floating combat number).
-    /// PORT: taken before the damage-absorbing buffs' filter.
+    /// The hit's absolute damage: every instant damage after the defenses (`TakeAttack` sums the accumulator's
+    /// attributes' `GetTotalDamage` into "Total Damage: Absolute" before `ExecuteDamage`, so before the racial pool
+    /// and the absorbing buffs' filters in `ApplyDamage`; it is the floating combat number and the damage tally, and
+    /// leaves out the racial absolute damage, which `ApplyDamage` deals and the play stats tally on their own).
     pub total: f32,
+    /// The defender's racial absolute pool after the hit ([`Defender::racial_defense`]; the full pool on a miss).
+    pub racial_left: f32,
     /// Life returned to the attacker.
     pub leeched: f32,
     /// Energy gained by the defender.
@@ -1113,11 +1214,13 @@ impl Default for HitResult {
             region: Region::Torso,
             blocked: false,
             applied: Vec::new(),
+            types: 0,
             dots: Vec::new(),
             reflex: Vec::new(),
             influence: Influence::default(),
             life_lost: 0.0,
             total: 0.0,
+            racial_left: 0.0,
             leeched: 0.0,
             energy_absorbed: 0.0,
             energy_burned: 0.0,
@@ -1142,11 +1245,13 @@ impl HitResult {
         self.region = region;
         self.blocked = false;
         self.applied.clear();
+        self.types = 0;
         self.dots.clear();
         self.reflex.clear();
         self.influence = Influence::default();
         self.life_lost = 0.0;
         self.total = 0.0;
+        self.racial_left = 0.0;
         self.leeched = 0.0;
         self.energy_absorbed = 0.0;
         self.energy_burned = 0.0;
@@ -1158,21 +1263,23 @@ impl HitResult {
 
 /// The reflected part of an attack (`TakeAttack` tail): not for retaliation or reflected attacks. `FilterReflectDamage`
 /// drops the attributes flagged non-reflectable (crowd control `Reflex`, and taunt/fear/convert), so hits, weapon
-/// damage, DoTs, debuffs, leech and % current life are reflected, then `ScaleDamage(reflect %)` scales every part. A
-/// player's `playerReflectCap` limits only the debuffs (`CombatAttributeDurFixedDamage` uses the reflect cap),
-/// applied by the caller.
+/// damage, DoTs, debuffs, leech, % current life and disruption are reflected, then `ScaleDamage(reflect %)` scales
+/// every part, type 61 included. A
+/// player's `playerReflectCap` limits only the debuffs (`CombatAttributeDurFixedDamage` and
+/// `CombatAttributeDur_DamageMultiplier` use the reflect cap), applied by the caller.
 fn reflect_copy(atk: &Attack, def: &Defender, res: &mut HitResult) {
     if def.reflect > 0.0 && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection) {
-        res.reflected.extend(
-            atk.damage
-                .iter()
-                .filter(|d| !matches!(d, Damage::Reflex { .. }))
-                .cloned()
-                .map(|mut d| {
-                    d.scale(def.reflect);
-                    d
-                }),
-        );
+        res.reflected
+            .extend(
+                atk.damage
+                    .iter()
+                    .filter(|d| d.reflectable())
+                    .cloned()
+                    .map(|mut d| {
+                        d.scale(def.reflect);
+                        d
+                    }),
+            );
         res.reflect_pct = def.reflect;
     }
 }
@@ -1190,6 +1297,7 @@ pub fn take_attack(
 ) {
     let region = pick_region(f, rng);
     res.reset(region);
+    res.racial_left = def.racial_defense;
     let to_hit = |res: &mut HitResult, rng: &mut Rng| {
         res.pth = probability_to_hit(f, atk.offensive_ability, def.defensive_ability);
         res.roll = damage_modifier(f, res.pth, rng.unit());
@@ -1240,7 +1348,7 @@ pub fn take_attack(
     if def.damage_taken_pct > 100.0 {
         atk.damage
             .iter_mut()
-            .for_each(|d| d.scale(def.damage_taken_pct));
+            .for_each(|d| d.scale_taken(def.damage_taken_pct));
     }
     // Reflection (`TakeAttack`): not for retaliation
     // or reflected attacks. The copy is the incoming damage as it arrives,
@@ -1288,15 +1396,18 @@ pub fn take_attack(
             def.block_cooldown_ms = (rec - (def.block_recovery_reduction * PCT) * rec) as i32;
         }
     }
+    // `ReduceAbsoluteDamage` (the racial defense %), after the block and before `ExecuteDefense`.
     if def.racial_reduction > 0.0 {
         let p = def.racial_reduction;
-        atk.damage.iter_mut().for_each(|d| {
-            let t = d.ty();
-            d.reduce_damage(t, p)
-        });
+        atk.damage.iter_mut().for_each(|d| d.reduce_absolute(p));
     }
     // ProcessDefense, then ExecuteDefense: every defense against every damage, each processed on a copy from the
-    // defender's cap and debuffs as they were when the hit began.
+    // defender's cap and debuffs as they were when the hit began. A Physical hit
+    // (`CombatAttributeDamage_BonusPhysical`) sums the armor pieces' protection like a weapon's base damage, kept
+    // here: `(absorption, protection)` is the same for every such hit. `defensiveManaBurnRatio` cuts the burn's
+    // damage ratio (`CombatAttributeAbsDamage_ManaBurn::ReduceDamage`).
+    let mut armor = (0.0f32, 0.0f32);
+    let mut mana_ratio = atk.mana_burn_ratio;
     for dfn in def.defenses {
         let mut dfn = dfn.clone();
         dfn.process(
@@ -1305,6 +1416,18 @@ pub fn take_attack(
             DamageScale::default(),
             def.armor_reduction,
         );
+        if let Some((abs, prot)) = dfn.armor(region) {
+            armor.0 += abs;
+            armor.1 += prot;
+        }
+        if let Defense::Resistance {
+            ty: CombatType::ManaBurnRatio,
+            value,
+            ..
+        } = &dfn
+        {
+            mana_ratio = ((1.0 - *value * PCT) * mana_ratio).max(0.0);
+        }
         for d in &mut atk.damage {
             dfn.execute(d, region);
         }
@@ -1318,16 +1441,17 @@ pub fn take_attack(
     if def.link_absorb > 0.0
         && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection)
     {
-        res.link_copy.extend(
-            atk.damage
-                .iter()
-                .filter(|d| !matches!(d, Damage::Reflex { .. }))
-                .cloned()
-                .map(|mut d| {
-                    d.scale(def.link_absorb);
-                    d
-                }),
-        );
+        res.link_copy
+            .extend(
+                atk.damage
+                    .iter()
+                    .filter(|d| d.reflectable())
+                    .cloned()
+                    .map(|mut d| {
+                        d.scale(def.link_absorb);
+                        d
+                    }),
+            );
     }
     res.applied.reserve(atk.damage.len() + 1);
     res.dots.reserve(atk.damage.len());
@@ -1336,6 +1460,17 @@ pub fn take_attack(
     let life0 = def.life.max(0.0);
     let mut leech = 0.0f32;
     for d in &atk.damage {
+        res.types |= match d {
+            Damage::Hit(h) => 1 << h.ty as u8,
+            Damage::Weapon(w) => {
+                u64::from(w.physical[0] > 0.0) << CombatType::Physical as u8
+                    | u64::from(w.pierce[0] > 0.0) << CombatType::Pierce as u8
+            }
+            Damage::Dot(x) => 1 << x.ty as u8,
+            Damage::Reflex { ty, .. } => 1 << *ty as u8,
+            Damage::LifeLeech { .. } => 1 << CombatType::LifeLeech as u8,
+            Damage::PercentCurrentLife { .. } => 1 << CombatType::PercentCurrentLife as u8,
+        };
         match d {
             // `CombatAttributeAbsDamage_ManaBurn::Execute`:
             // burns value % of max energy (at most what is
@@ -1344,8 +1479,13 @@ pub fn take_attack(
                 let burned = (h.value * PCT * def.energy_max).min(def.energy.max(0.0));
                 def.energy -= burned;
                 res.energy_burned += burned;
-                let v = atk.mana_burn_ratio * PCT * burned;
+                let v = mana_ratio * PCT * burned;
                 apply(def, res, CombatType::ManaBurn, v);
+            }
+            // `CombatAttributeDamage_BonusPhysical::Execute`: the armor formula on the value, no `> 0` test.
+            Damage::Hit(h) if h.ty == CombatType::Physical => {
+                let v = physical_damage_defense(f, h.value, armor.1, armor.0, 0.0);
+                apply(def, res, CombatType::Physical, v);
             }
             Damage::Hit(h) => apply(def, res, h.ty, h.value),
             Damage::Weapon(w) => {
@@ -1399,14 +1539,18 @@ pub fn take_attack(
             }
         }
     }
+    if atk.racial_damage > 0.0 {
+        // `ApplyDamage` with attribute type 0: no absorb filter that lists types takes it (none maps to type 0 or to
+        // `PhysicalPierce`, which stands for it: no damage part resolves to it). It is no part of the total above.
+        let total = res.total;
+        apply(def, res, CombatType::PhysicalPierce, atk.racial_damage);
+        res.total = total;
+    }
+    res.racial_left = def.racial_defense;
+    // The life leech reads the life lost at the very end of `TakeAttack`, the racial damage included.
     res.life_lost = life0 - def.life.max(0.0);
     if leech > 0.0 && res.life_lost > 0.0 {
         res.leeched = (leech * PCT) * res.life_lost;
-    }
-    if atk.racial_damage > 0.0 {
-        // `ApplyDamage` with attribute type 0: no absorb filter that lists types takes it. PORT: it is
-        // recorded as `PhysicalPierce`, a type no damage part resolves to.
-        apply(def, res, CombatType::PhysicalPierce, atk.racial_damage);
     }
 }
 
@@ -1425,70 +1569,63 @@ fn apply(def: &mut Defender, res: &mut HitResult, ty: CombatType, v: f32) {
     }
 }
 
-/// One DoT application in the duration-damage manager: `per` damage in each
-/// 100 ms slot from the timeline's head at the time it was added up to `end`
-/// (absolute slot numbers).
+/// One DoT application in a [`DotEntry`]: `per` damage in each 100 ms slot from the entry's head at the time it was
+/// added up to `end` (absolute slot numbers).
 #[derive(Debug, Clone, PartialEq)]
 struct DotApp {
     /// The slot key: the owning object + attribute ([`DotDamage::source`]).
     source: u64,
-    /// The attacker's entity bits (the hit's `ParametersCombat` +8): the kill
-    /// credit and the experience share, not the slot key.
-    attacker: u64,
     per: f32,
     multiplier: f32,
-    /// The attack's skill (the entry's skills: the kill's `OnEnemyDeath`).
+    /// The attack's skill (`DamageAttributeDur::AddDamageToAccumulator`'s skill id).
     skill: Option<Sym>,
     end: u64,
 }
 
-/// One source's entry in one slot, as the engine's slot holds it: the
-/// largest `per` of the source's applications covering the slot (with the
-/// skill of the first application reaching it), and the attacker and
-/// multiplier of the first covering application.
+/// One source's entry in one slot, as the engine's slot holds it: the largest `per` of the source's applications
+/// covering the slot, with the multiplier and skill of the first application reaching it
+/// (`DurationDamageManager::ApplyDamageMagnitude` raises only the damage of an existing entry).
 #[derive(Debug, Clone, Copy)]
 struct SlotEntry {
     source: u64,
-    attacker: u64,
     damage: f32,
     multiplier: f32,
-    skill: usize,
+    skill: Option<Sym>,
 }
 
+/// A `DurationDamageManager` entry: one damage type of one attacker (`AddDamage` looks up the type and the attack's
+/// attacker id), with its own tick clock.
 #[derive(Debug, Clone)]
-struct Timeline {
+struct DotEntry {
     ty: CombatType,
+    /// The attacker's entity bits (the hit's `ParametersCombat` +8): the kill credit and the experience share.
+    attacker: u64,
+    /// `Update`'s per-entry carry (ms), from the entry's creation.
+    carry_ms: i32,
     head: u64,
     /// Live applications (`end > head`) in insertion order.
     apps: Vec<DotApp>,
 }
 
-impl Timeline {
+impl DotEntry {
     fn end(&self) -> u64 {
         self.apps.iter().map(|a| a.end).max().unwrap_or(self.head)
     }
 
-    /// The entries of slot `s` (≥ `head`) in insertion order: a source joins
-    /// a slot when its first application covering it was added.
+    /// The entries of slot `s` (≥ `head`): a source joins a slot when its first application covering it was added.
     fn slot(&self, s: u64, out: &mut Vec<SlotEntry>) {
         out.clear();
-        for (i, a) in self.apps.iter().enumerate() {
+        for a in &self.apps {
             if a.end <= s {
                 continue;
             }
             match out.iter_mut().find(|e| e.source == a.source) {
-                Some(e) => {
-                    if a.per > e.damage {
-                        e.damage = a.per;
-                        e.skill = i;
-                    }
-                }
+                Some(e) => e.damage = e.damage.max(a.per),
                 None => out.push(SlotEntry {
                     source: a.source,
-                    attacker: a.attacker,
                     damage: a.per,
                     multiplier: a.multiplier,
-                    skill: i,
+                    skill: a.skill,
                 }),
             }
         }
@@ -1498,48 +1635,44 @@ impl Timeline {
 /// Longest DoT in 100 ms slots (bad data: an infinite or huge duration would queue billions of ticks).
 const MAX_DOT_SLOTS: usize = 6_000;
 
-/// One [`DotManager::update`]: damage per type, the part from one attacker,
-/// the largest multiplier among the ticked entries (any source) and the
-/// attacker of the last entry that dealt damage.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// What one entry dealt in one update (`DurationDamageManager::ExecuteDamage`: one `CombatManager::ApplyDamage` per
+/// entry, with the entry's attacker as the defender's last attacker, the killer `Character::CharacterIsDying` sends).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DotTick {
-    pub per_type: Vec<(CombatType, f32)>,
-    pub from_source: f32,
-    pub multiplier: f32,
-    /// `DurationDamageManager::ExecuteDamage`: before each entry's `ApplyDamage` the
-    /// defender's `CombatManager.lastAttacker` (the killer `Character::CharacterIsDying` sends) is set to the
-    /// entry's attacker, so after an update it is the last entry that dealt damage. PORT: the engine's entries
-    /// are one per (type, attack) in insertion order; here it is the last entry of the last timeline (types in
-    /// first-application order) that ticked.
-    pub last_source: Option<u64>,
-    /// The skill of that entry (`CombatManager::ApplyDamage`: the killing entry's skills run the
-    /// attacker's `OnEnemyDeath`).
-    pub last_skill: Option<Sym>,
-    /// The damage per attacker this update (before the defender's filters; each entry's `ApplyDamage`
-    /// registers its own, `GameEngine::RegisterDamage`, the experience share).
-    pub by_source: Vec<(u64, f32)>,
+    pub ty: CombatType,
+    pub attacker: u64,
+    /// The damage of the ticked slots, before the defender's filters.
+    pub amount: f32,
+    /// The skill of the first ticked slot entry that has one (`ApplyDamage`'s killing entry runs the attacker's
+    /// `OnEnemyDeath` for the skills of its slot entries).
+    pub skill: Option<Sym>,
 }
 
-/// Per-type 100 ms timeline (`DurationDamageManager`:
-/// `AddDamage` spreads `dps * 0.1` over `(int)(duration * 10)` slots; in a
-/// slot the same source keeps `max(old, new)`, different sources stack —
-/// the source is the owning object + attribute, [`DotDamage::source`], not
-/// the attacker; `Update(ms)` consumes whole 100 ms ticks, carrying the
-/// remainder).
-/// `DurationDamageManager::ExecuteDamage` also returns the
-/// damage of the entries whose attacker is the main player and the largest
-/// multiplier of every ticked slot entry (`DurationDamageManager::GetLargestMultiplier`): the
-/// DoT combat numbers ([`DotTick`]). A slot's entries, sorted, are scaled by
-/// gameengine.dbr `damageMagnitude` % by rank (the last value for the rest;
-/// `DurationDamageManager::ApplyDamageMagnitude`).
+/// One [`DotManager::update_from`]: the entries that dealt damage, in list order, the damage of the entries whose
+/// attacker is the main player and the largest multiplier among the ticked slot entries (any attacker): the DoT
+/// combat numbers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DotUpdate {
+    pub ticks: Vec<DotTick>,
+    pub from_source: f32,
+    pub multiplier: f32,
+}
+
+/// `DurationDamageManager`'s damage list: one entry per (type, attacker) in insertion order, each a 100 ms timeline
+/// (`AddDamage` spreads `dps * 0.1` over `(int)(duration * 10)` slots; in a slot the same source keeps
+/// `max(old, new)`, different sources stack: the source is the owning object + attribute, [`DotDamage::source`]).
+/// `Update(ms)` advances every entry by its own carry and applies its whole update's damage in one call
+/// ([`DotUpdate`]): an entry created at some time ticks first once more than 100 ms have passed since then, and an
+/// entry that ran empty is deleted, so a later application starts a new one. Life and mana leech (types 20, 21) are
+/// entries like the rest (`DamageAttributeDur_LifeLeach` uses `DamageAttributeDur::AddDamageToAccumulator`).
+/// The slot's entries are scaled by gameengine.dbr `damageMagnitude` % by rank (`ApplyDamageMagnitude`); the stock
+/// value is the single 100, which leaves them unchanged, so the rank is not tracked.
 ///
-/// PORT: the manager stores one entry per application ([`DotApp`]) instead
-/// of writing it into every slot, and derives a slot's entries when it ticks
-/// (same max / stack rules, same entry order).
+/// PORT: the manager stores one entry per application ([`DotApp`]) instead of writing it into every slot, and
+/// derives a slot's entries when it ticks (same max / stack rules).
 #[derive(Debug, Clone, Default)]
 pub struct DotManager {
-    timelines: Vec<Timeline>,
-    carry_ms: i32,
+    entries: Vec<DotEntry>,
     scratch: Vec<SlotEntry>,
 }
 
@@ -1569,20 +1702,26 @@ impl DotManager {
             return;
         }
         let per = dps * 0.1;
-        let tl = match self.timelines.iter().position(|t| t.ty == ty) {
-            Some(i) => &mut self.timelines[i],
+        let en = match self
+            .entries
+            .iter()
+            .position(|e| e.ty == ty && e.attacker == attacker)
+        {
+            Some(i) => &mut self.entries[i],
             None => {
-                self.timelines.push(Timeline {
+                self.entries.push(DotEntry {
                     ty,
+                    attacker,
+                    carry_ms: 0,
                     head: 0,
                     apps: Vec::new(),
                 });
-                self.timelines.last_mut().unwrap()
+                self.entries.last_mut().unwrap()
             }
         };
-        let end = tl.head + n as u64;
+        let end = en.head + n as u64;
         // Covered at least as high in every slot already: no slot changes.
-        if tl
+        if en
             .apps
             .iter()
             .any(|a| a.source == source && a.end >= end && a.per >= per)
@@ -1591,9 +1730,8 @@ impl DotManager {
         }
         // The same application as the last one, reaching further: the slots
         // past its end get the entry the new one would add, at the same place.
-        if let Some(last) = tl.apps.last_mut()
+        if let Some(last) = en.apps.last_mut()
             && last.source == source
-            && last.attacker == attacker
             && last.per == per
             && last.multiplier == multiplier
             && last.skill == skill
@@ -1601,9 +1739,8 @@ impl DotManager {
             last.end = last.end.max(end);
             return;
         }
-        tl.apps.push(DotApp {
+        en.apps.push(DotApp {
             source,
-            attacker,
             per,
             multiplier,
             skill,
@@ -1611,96 +1748,100 @@ impl DotManager {
         });
     }
 
+    /// [`Self::update_from`] without a main player, summed per type (in entry order).
     pub fn update(&mut self, ms: i32) -> Vec<(CombatType, f32)> {
-        self.update_from(ms, None).per_type
+        let mut u = DotUpdate::default();
+        self.update_from(ms, None, &mut u);
+        let mut per_type: Vec<(CombatType, f32)> = Vec::new();
+        for t in &u.ticks {
+            match per_type.iter_mut().find(|p| p.0 == t.ty) {
+                Some(p) => p.1 += t.amount,
+                None => per_type.push((t.ty, t.amount)),
+            }
+        }
+        per_type
     }
 
-    /// [`Self::update`], also summing what the attacker `source` (entity bits) dealt.
-    pub fn update_from(&mut self, ms: i32, source: Option<u64>) -> DotTick {
-        let mut t = self.carry_ms + ms;
-        let ticks = if t <= 100 { 0 } else { t / 100 };
-        if t > 100 {
-            t %= 100;
-        }
-        self.carry_ms = t;
-        let mut out = DotTick::default();
-        let mut entries = core::mem::take(&mut self.scratch);
-        for tl in &mut self.timelines {
+    /// `DurationDamageManager::Update(ms)` into `out`; `source` is the main player's entity bits.
+    pub fn update_from(&mut self, ms: i32, source: Option<u64>, out: &mut DotUpdate) {
+        out.ticks.clear();
+        out.from_source = 0.0;
+        out.multiplier = 0.0;
+        let mut slot = core::mem::take(&mut self.scratch);
+        for en in &mut self.entries {
+            let mut t = en.carry_ms + ms;
+            let ticks = if t <= 100 { 0 } else { t / 100 };
+            if t > 100 {
+                t %= 100;
+            }
+            en.carry_ms = t;
             let mut sum = 0.0f32;
-            let mut last_app = None;
-            let end = tl.end();
+            let mut skill = None;
+            let end = en.end();
             for _ in 0..ticks {
-                if tl.head >= end {
+                if en.head >= end {
                     break;
                 }
-                tl.slot(tl.head, &mut entries);
-                tl.head += 1;
-                for e in &entries {
+                en.slot(en.head, &mut slot);
+                en.head += 1;
+                for e in &slot {
                     sum += e.damage;
-                    if e.damage > 0.0 {
-                        out.last_source = Some(e.attacker);
-                        last_app = Some(e.skill);
+                    if skill.is_none() && e.damage > 0.0 {
+                        skill = e.skill;
                     }
                     out.multiplier = out.multiplier.max(e.multiplier);
-                    if Some(e.attacker) == source {
-                        out.from_source += e.damage;
-                    }
-                    if e.damage > 0.0 {
-                        match out.by_source.iter_mut().find(|b| b.0 == e.attacker) {
-                            Some(b) => b.1 += e.damage,
-                            None => out.by_source.push((e.attacker, e.damage)),
-                        }
-                    }
                 }
             }
-            if let Some(i) = last_app {
-                out.last_skill = tl.apps[i].skill;
+            let head = en.head;
+            en.apps.retain(|a| a.end > head);
+            if Some(en.attacker) == source {
+                out.from_source += sum;
             }
-            let head = tl.head;
-            tl.apps.retain(|a| a.end > head);
             if sum > 0.0 {
-                out.per_type.push((tl.ty, sum));
+                out.ticks.push(DotTick {
+                    ty: en.ty,
+                    attacker: en.attacker,
+                    amount: sum,
+                    skill,
+                });
             }
         }
-        self.scratch = entries;
-        self.timelines.retain(|t| !t.apps.is_empty());
-        out
+        self.scratch = slot;
+        self.entries.retain(|e| !e.apps.is_empty());
     }
 
-    /// The types with damage queued, in the order their timelines were
-    /// created (PORT: the engine's normal duration-damage list keeps one entry
-    /// per (type, attack) in insertion order, `DurationDamageManager::AddDamage`;
-    /// the port merges attacks of one type into one timeline,
-    /// kept at the first one's place).
+    /// The types with damage queued, in the order their entries were created (once per entry: two attackers' DoTs
+    /// of one type are two entries).
     pub fn types(&self) -> impl Iterator<Item = CombatType> + '_ {
-        self.timelines.iter().map(|t| t.ty)
+        self.entries.iter().map(|e| e.ty)
     }
 
     pub fn remaining(&self, ty: CombatType) -> f32 {
-        self.timelines
+        self.entries
             .iter()
-            .find(|t| t.ty == ty)
-            .map_or(0.0, |t| (t.end() - t.head) as f32 * 0.1)
+            .filter(|e| e.ty == ty)
+            .map(|e| (e.end() - e.head) as f32 * 0.1)
+            .fold(0.0, f32::max)
     }
 
     pub fn is_active(&self, ty: CombatType) -> bool {
-        self.timelines.iter().any(|t| t.ty == ty)
+        self.entries.iter().any(|e| e.ty == ty)
     }
 
     /// Damage of `ty` still to tick in the next second (10 slots of 100 ms): the buff bar's "Damage Every Second"
-    /// number (`DurationDamageManager::GetDamageData`'s magnitude).
+    /// number (`DurationDamageManager::GetDamageData`'s magnitude, the entries of the type summed).
     pub fn per_second(&self, ty: CombatType) -> f32 {
-        self.timelines.iter().find(|t| t.ty == ty).map_or(0.0, |t| {
-            let mut entries = Vec::new();
-            let mut sum = 0.0;
-            for s in t.head..(t.head + 10).min(t.end()) {
-                t.slot(s, &mut entries);
+        let mut entries = Vec::new();
+        let mut sum = 0.0;
+        for en in self.entries.iter().filter(|e| e.ty == ty) {
+            for s in en.head..(en.head + 10).min(en.end()) {
+                en.slot(s, &mut entries);
                 for e in &entries {
                     sum += e.damage;
                 }
             }
-            sum
-        })
+        }
+        sum
     }
 }
 

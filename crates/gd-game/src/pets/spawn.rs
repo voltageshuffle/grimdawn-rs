@@ -239,17 +239,10 @@ pub(super) fn spawn_pets(
                     }
                 }
             }
-            let types: Vec<String> = assets
-                .data
-                .db
-                .get(&pet_rec)
-                .map(|r| r.strs_iter("petTypeNames").map(|s| s.to_string()).collect())
-                .unwrap_or_default();
-            let bonuses: Vec<_> = owner_bonuses
-                .iter()
-                .filter(|(b, _)| bonus_applies(b, &types))
-                .cloned()
-                .collect();
+            let Some(prec) = db.get(&pet_rec) else {
+                continue;
+            };
+            let bonuses = bonuses_for(&owner_bonuses, prec);
             let Some(profile) = gd_sim::actor::monster_with(
                 &assets.data.db,
                 &rules.0,
@@ -258,9 +251,6 @@ pub(super) fn spawn_pets(
                 gd_sim::actor::Side::Pet,
                 &bonuses,
             ) else {
-                continue;
-            };
-            let Some(prec) = db.get(&pet_rec) else {
                 continue;
             };
             let tf = Transform::from_translation(at).with_rotation(otf.rotation);
@@ -274,16 +264,19 @@ pub(super) fn spawn_pets(
                 continue;
             };
             let lvl = level as f32;
+            // Only a skill in the pet's loaded slots has a level (`SkillSecondary_PetModifier::UpdatePetSkill` finds it
+            // by name in the pet's skill manager).
             let skill_level = |i: usize, name: &str| {
-                gd_sim::skills::pet_skill_level(prec, i, Sym::new(name), lvl, &mods)
+                if i == 0 {
+                    0
+                } else {
+                    gd_sim::skills::pet_skill_level(prec, i, Sym::new(name), lvl, &mods)
+                }
             };
             let mut primary = None;
             let mut auras = Vec::new();
             let mut levels = Vec::new();
-            for i in 1..=40 {
-                let Some(name) = prec.str(&format!("skillName{i}")) else {
-                    continue;
-                };
+            for (i, name) in gd_sim::skills::loaded_skills(prec) {
                 let l = skill_level(i, name);
                 levels.push((Sym::new(name), l));
                 let Some(r) = assets.data.db.get(name) else {
@@ -330,15 +323,8 @@ pub(super) fn spawn_pets(
             }
             // Self buffs (`Monster::InitSkillsInController`): those among `buffSelf{,2,3}SkillName` it has; its AI
             // uses them. No stock pet has a timed one.
-            let has_level = |name: &str| {
-                let idx = (1..=40)
-                    .find(|i| {
-                        prec.str(&format!("skillName{i}"))
-                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    })
-                    .unwrap_or(0);
-                skill_level(idx, name)
-            };
+            let has_level =
+                |name: &str| skill_level(gd_sim::skills::loaded_skill_slot(prec, name), name);
             let mut buff_self = Vec::new();
             for k in [
                 "buffSelfSkillName",
@@ -403,13 +389,7 @@ pub(super) fn spawn_pets(
                 let Some(name) = prec.str(&format!("specialAttack{suffix}SkillName")) else {
                     continue;
                 };
-                let idx = (1..=40)
-                    .find(|i| {
-                        prec.str(&format!("skillName{i}"))
-                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    })
-                    .unwrap_or(0);
-                let l = skill_level(idx, name);
+                let l = skill_level(gd_sim::skills::loaded_skill_slot(prec, name), name);
                 let Some(r) = assets.data.db.get(name) else {
                     continue;
                 };
@@ -507,6 +487,7 @@ pub(super) fn spawn_pets(
                     held: None,
                     dying,
                     energy: profile.sheet.energy,
+                    drain: 0.0,
                     buff_poll: SELF_BUFF_POLL,
                     choose_poll: 0.0,
                     had_target: false,
@@ -552,8 +533,10 @@ pub(super) fn spawn_pets(
 }
 
 /// Pet bonuses are read live: when an owner's loadout changes, a self toggle goes on or an aura buff comes or goes,
-/// its pets' profiles are rebuilt keeping their life fraction. The profile = the record + pet bonuses + the
-/// switched-on self toggles' records ([`Pet::self_stats`]) + the aura buffs on it.
+/// its pets' profiles are rebuilt. Their current life follows `CharacterBio::UpdateResources` and
+/// `CharacterBio::Update` as the player's does ([`crate::player::rebuild_profile`]): the same fraction of the new
+/// maximum when `characterLifeModifier` changed, else as it is, held to the new maximum. The profile = the record +
+/// pet bonuses + the switched-on self toggles' records ([`Pet::self_stats`]) + the aura buffs on it.
 pub(super) fn refresh_profiles(
     data: Res<GameData>,
     rules: Res<CombatRules>,
@@ -602,16 +585,10 @@ pub(super) fn refresh_profiles(
             }
             pet.owner_buff_bonus.clone_from(&buff_bonus);
             let all = all.get_or_insert_with(|| pet_bonuses_with(&data, &loadout, owner_buffs));
-            let types: Vec<String> = data
-                .db
-                .get(&pet.record)
-                .map(|r| r.strs_iter("petTypeNames").map(|s| s.to_string()).collect())
-                .unwrap_or_default();
-            let mut extra: Vec<_> = all
-                .iter()
-                .filter(|(b, _)| bonus_applies(b, &types))
-                .cloned()
-                .collect();
+            let Some(prec) = data.db.get(&pet.record) else {
+                continue;
+            };
+            let mut extra = bonuses_for(all, prec);
             extra.extend(pet.self_stats(&data.db));
             if let Some(a) = &auras {
                 extra.extend(a.stat_records(&data.db));
@@ -626,8 +603,18 @@ pub(super) fn refresh_profiles(
             ) else {
                 continue;
             };
-            let frac = cb.life / cb.profile.sheet.life.max(1.0);
-            cb.life = (profile.sheet.life * frac).max(1.0);
+            // A pet's bio is the same `CharacterBio`: [`crate::player::rebuild_profile`]'s rule.
+            let (old, new) = (&cb.profile.sheet, &profile.sheet);
+            let life = if new.life_modifier != old.life_modifier {
+                crate::player::rescaled(cb.life, old.life, new.life)
+            } else {
+                cb.life
+            };
+            if new.energy_modifier != old.energy_modifier {
+                pet.energy =
+                    crate::player::rescaled(pet.energy.min(old.energy), old.energy, new.energy);
+            }
+            cb.life = life.min(new.life);
             cb.profile = Arc::new(profile);
         }
     }

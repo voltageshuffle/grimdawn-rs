@@ -288,6 +288,29 @@ impl Cooldowns {
     pub fn insert(&mut self, skill: Sym, secs: f32) {
         self.start(skill, secs, 1);
     }
+    /// `SkillManager::RemoveItemSkills`: takes the running cooldown of `skill` out as (left, total).
+    pub fn take_running(&mut self, skill: Sym) -> Option<(f32, f32)> {
+        let c = self.0.get(&skill).filter(|c| c.left > 0.0)?;
+        let out = (c.left, c.total);
+        self.0.remove(&skill);
+        Some(out)
+    }
+    /// `Skill::ReplaceCooldownTime`: a cooldown of `left` s (total `total`) that is longer than the one running.
+    pub fn replace_longer(&mut self, skill: Sym, left: f32, total: f32) {
+        if left <= 0.0 || self.0.get(&skill).is_some_and(|c| c.left >= left) {
+            return;
+        }
+        self.0.insert(
+            skill,
+            Cooldown {
+                left,
+                total: if total > 0.0 { total } else { left },
+                used: 1,
+                max: 1,
+                disrupted: false,
+            },
+        );
+    }
     pub fn start(&mut self, skill: Sym, secs: f32, charges: u32) {
         if secs <= 0.1 {
             return;
@@ -423,11 +446,32 @@ pub fn replace_cooldown(list: &mut Vec<(Sym, f32)>, skill: Sym, secs: f32) {
     }
 }
 
+/// The player's energy: `CharacterBio`'s mana fields.
+///
+/// - [`Caster::energy`] is the current mana (`CharacterBio::GetCurrentMana`): what every affordability check
+///   (`Skill::IsManaAvailable`), a channel's "energy left under the cost" stop, `SkillActivatedBuffSelf::
+///   ApplyActiveCosts`' "out of energy" check and the HUD orb read. Energy still queued in [`Caster::drain`] is in
+///   none of them.
+/// - [`Caster::spend`] is `SkillManager::SubtractMana`: every skill cost (`Skill::SubtractManaCost` and the
+///   callers that pay `Skill::GetManaCost` directly), a toggle's upkeep and an enemy's mana burn queue their energy
+///   in the drain pool (`CharacterBio.manaDrain`), which `CharacterBio::Update` empties into the energy (gd-game's
+///   `casting::caster`).
+/// - [`Caster::untainted`] is the inverse of `CharacterBio.tainted` (`CharacterBio::GetTaintedBio`): set until the
+///   character first takes an attack, starts a skill, takes a bonus, loses life or spends energy; while set,
+///   `CharacterBio::Update` holds life, energy and constitution at their maxima. Never saved: a loaded or new
+///   character starts untainted, and the flag lives on the player entity so a new session starts it afresh.
 #[derive(Component, Clone)]
 pub struct Caster {
     pub slots: [Option<Sym>; SLOTS],
     pub energy: f32,
+    /// Energy spent and not yet taken off [`Caster::energy`] (`CharacterBio.manaDrain`).
+    pub drain: f32,
+    pub untainted: bool,
     pub cooldowns: Cooldowns,
+    /// `SkillManager.storedSkillCooldowns` (`StoreSkillCooldown`): (item skill, seconds left, total) of the item
+    /// skills taken off while on cooldown, frozen until the skill is granted again. Small and flat, touched only on
+    /// an equipment change; never cleared by death (only a new session, which builds a new player, empties it).
+    pub stored_cooldowns: Vec<(Sym, f32, f32)>,
     /// The hotbar pages of the skill sets that are not displayed (`PlayerHotSlotCtrl`'s per-set `SkillSet` map,
     /// key = set id); `slots` is the displayed page, of set [`Caster::shown`].
     pub sets: alloc::collections::BTreeMap<i32, [Option<Sym>; SLOTS]>,
@@ -439,6 +483,14 @@ pub struct Caster {
 }
 
 impl Caster {
+    /// `SkillManager::SubtractMana`: `cost` joins the drain pool and the bio is tainted. Called for every payment,
+    /// a free skill's included.
+    #[inline]
+    pub fn spend(&mut self, cost: f32) {
+        self.drain += cost;
+        self.untainted = false;
+    }
+
     /// `PlayerHotSlotCtrl::SetActiveSkillSet`: shows the page of set `id` (true when it was created); the
     /// displayed page goes back to the active set's.
     pub fn set_active_set(&mut self, id: i32) -> bool {
@@ -730,7 +782,7 @@ pub fn own_skill_attribute<'a>(
     };
     let own = rolled(k);
     let own_pct = rolled(&format!("{k}Modifier"));
-    own + own.abs() * own_pct * 0.01
+    gd_sim::actor::skill_attribute_value(own, own_pct)
 }
 
 /// `Skill_AttackSpellBeam.beamNodes`: the held cast's last.
@@ -1175,7 +1227,8 @@ pub fn qualifying_types(rec: &Record) -> Vec<gd_sim::attributes::CombatType> {
 /// `skillLifeBonus`, `skillLifePercentSlow` % and `skillManaPercentSlow` % fill a restore pool. Each learned
 /// `Skill_PotionModifier` adds its own fields the same way, scaled by the potency 1 + (`modifierPotency` +
 /// `potionTransfusion`) %. `potionInfusion` % moves the instant parts into the pool, raised by that %;
-/// `potionTransfusion` drops the potion's own restore. `absorbShieldPercentHealth` % × potency of max life is an
+/// `potionTransfusion` drops the potion's own restore. `absorbShieldPercentHealth` % × potency of the user's
+/// current life (before the restore lands) is an
 /// absorb shield for the qualifying types until used up. The pools drain at max / `healthFeedRate` s and
 /// (max − reserved) / `manaFeedRate` s, held to `…OverStorageLimit` × that max. `cooldownCharges` follow the
 /// [`Cooldowns`] charge rule.
@@ -1264,7 +1317,7 @@ pub enum Use {
 
 /// The weapon skills' warm-up (`Skill_AttackWeapon::WarmUpStart` as a ChargeToUseSkill move starts): with
 /// `skillAllowsWarmUp` it plays the warm-up FX, starts the cooldown, pays `GetManaCost` and flags the warm-up
-/// active; the move runs at the warm-up run speed (`gd_sim::skills::warmup_run_multiplier`). The move's end
+/// active; the move runs at the warm-up run speed (`gd_sim::actor::warm_run_speed`). The move's end
 /// (`WarmUpEnd`) stops the FX and cancels the skill unless the target is a living character (or a breakable).
 /// The attack itself pays nothing more: `Skill_AttackWeaponCharge::ActivateNow` bumps the hit iteration and only
 /// the first pays. A charge cut short keeps what it paid. PORT: the push-through is not done (the port's player

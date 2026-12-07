@@ -26,6 +26,9 @@
 //! parent's stats too ([`Loadout::gear_stat_modifiers`]).
 //!
 //! PORT: an item toggle's weapon requirements are not tested (no stock item toggle has any).
+//!
+//! The worn gear of a loaded save is the attached items of its equipment and active weapon set (`attached`):
+//! `Character::GetEquipCharAttributes` walks the attached items only, a detached one gives no stats or skills.
 use crate::combat::Combatant;
 use crate::data::GameData;
 use crate::prelude::*;
@@ -151,15 +154,33 @@ pub fn equipped_items(gdc: &Gdc) -> Vec<Item> {
     inv.equipment
         .iter()
         .chain(set.slots.iter())
-        .filter(|s| !s.item.is_empty())
+        .filter(|s| s.attached != 0 && !s.item.is_empty())
         .map(|s| s.item.clone())
         .collect()
 }
 
-/// The worn items' look records (illusions applied) with the slot each is worn in: the save's equipment and
-/// active weapon set, or a new character's starting gear placed like `init_inventory` does (first free slot of
-/// its class).
-pub fn worn_looks(db: &Database, gdc: Option<&Gdc>, female: bool) -> Vec<(EquipSlot, String)> {
+/// An attached item's identity and optional cosmetic record. The base item, not the illusion,
+/// determines which hand holds it and which weapon animation set to use.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WornLook {
+    pub slot: EquipSlot,
+    pub base: String,
+    pub illusion: String,
+}
+
+impl WornLook {
+    pub fn from_item(slot: EquipSlot, item: &Item) -> Self {
+        Self {
+            slot,
+            base: item.base_name.clone(),
+            illusion: item.transmute_name.clone(),
+        }
+    }
+}
+
+/// The saved attachments of the active set, or a new character's starting gear in the first
+/// free slot of its class (as in `init_inventory`).
+pub fn worn_looks(db: &Database, gdc: Option<&Gdc>, female: bool) -> Vec<WornLook> {
     use crate::inventory::SLOTS;
     let mut out = Vec::new();
     match gdc {
@@ -178,8 +199,8 @@ pub fn worn_looks(db: &Database, gdc: Option<&Gdc>, female: bool) -> Vec<(EquipS
                 .zip(SLOTS[..12].iter().copied())
                 .chain(hands)
             {
-                if !s.item.base_name.is_empty() {
-                    out.push((at, gd_sim::items::illusion::look_record(&s.item).to_owned()));
+                if s.attached != 0 && !s.item.base_name.is_empty() {
+                    out.push(WornLook::from_item(at, &s.item));
                 }
             }
         }
@@ -188,9 +209,13 @@ pub fn worn_looks(db: &Database, gdc: Option<&Gdc>, female: bool) -> Vec<(EquipS
                 let Some(rec) = db.get(&r) else { continue };
                 if let Some(&at) = slots_for_class(&rec.class)
                     .iter()
-                    .find(|s| !out.iter().any(|(u, _)| u == *s))
+                    .find(|&&s| !out.iter().any(|look| look.slot == s))
                 {
-                    out.push((at, r));
+                    out.push(WornLook {
+                        slot: at,
+                        base: r,
+                        illusion: String::new(),
+                    });
                 }
             }
         }
@@ -626,6 +651,7 @@ impl Loadout {
         &self,
         db: &Database,
         trees: &SkillTrees,
+        replaced: &[Sym],
     ) -> Vec<(gd_formats::arz::Record, usize)> {
         let toggles = self.item_toggles(db);
         let book = SkillBook {
@@ -642,7 +668,7 @@ impl Loadout {
             ..Default::default()
         }
         .finish();
-        let mut out = book.stat_sources(db, trees);
+        let mut out = book.stat_sources(db, trees, replaced);
         for &(s, level) in &toggles {
             let Some(mut r) = db
                 .get_owned(s.as_str())
@@ -746,8 +772,16 @@ impl Loadout {
     /// runs `CollectPassiveCharAttributes` over the item list too, like the learned ones'. A learned copy counts
     /// through [`SkillBook::stat_sources`] alone. A dual-wield passive is available only while the hands hold its
     /// weapons (`Skill_PassiveDualWieldWeapon::SetAvailability`: `dualWieldOnly` with two one-handed melee
-    /// weapons, `dualRangedOnly` with two one-handed ranged ones).
-    fn item_passive_stats(&self, db: &Database) -> Vec<(gd_formats::arz::Record, usize)> {
+    /// weapons, `dualRangedOnly` with two one-handed ranged ones). Any other passive needs its weapon requirements
+    /// to hold for the worn weapons `worn` ((right, left): `Skill::SetAvailability`, [`gd_sim::weapon_pool::qualifies`]).
+    fn item_passive_stats(
+        &self,
+        db: &Database,
+        worn: (
+            Option<gd_sim::equip::WeaponType>,
+            Option<gd_sim::equip::WeaponType>,
+        ),
+    ) -> Vec<(gd_formats::arz::Record, usize)> {
         use gd_sim::equip::WeaponType as W;
         let grants = gd_sim::skills::item_skill_grants(db, &self.items);
         let mut out: Vec<(gd_formats::arz::Record, usize)> = Vec::new();
@@ -779,6 +813,8 @@ impl Loadout {
                 if !on {
                     continue;
                 }
+            } else if !gd_sim::weapon_pool::qualifies(&r, None, worn.0, worn.1) {
+                continue;
             }
             out.push((
                 r,
@@ -842,11 +878,12 @@ impl Loadout {
         rules: &gd_sim::actor::Rules,
         level: i32,
     ) -> Option<gd_sim::actor::Profile> {
-        self.profile_with(data, rules, level, None, None)
+        self.profile_with(data, rules, level, None, None, &[])
     }
 
     /// [`Loadout::profile`] plus the buffs allies' auras keep on the player and the charged
-    /// `Skill_WeaponPool_ChargedScaling`s' passive part (`charges`).
+    /// `Skill_WeaponPool_ChargedScaling`s' passive part (`charges`). `replaced`: the player's own aura buffs that
+    /// a stronger received one replaced ([`SkillBook::stat_sources`]).
     pub fn profile_with(
         &self,
         data: &GameData,
@@ -854,6 +891,7 @@ impl Loadout {
         level: i32,
         auras: Option<&crate::skill_buffs::ReceivedBuffs>,
         charges: Option<&crate::weapon_pool::PoolCharges>,
+        replaced: &[Sym],
     ) -> Option<gd_sim::actor::Profile> {
         use gd_sim::items::resolve;
         let idb = data.item_db();
@@ -862,11 +900,11 @@ impl Loadout {
         // Item skill bonuses (+N to a skill / mastery) raise effective levels.
         let trees = data.skill_trees();
         let book = self.effective_skills(&data.db, &trees);
-        let mut skills = book.stat_sources(&data.db, &trees);
-        skills.extend(self.item_toggle_stats(&data.db, &trees));
+        let mut skills = book.stat_sources(&data.db, &trees, replaced);
+        skills.extend(self.item_toggle_stats(&data.db, &trees, replaced));
         skills.extend(self.gear_stat_modifiers(&data.db, &trees, &book));
-        skills.extend(self.item_passive_stats(&data.db));
-        skills.extend(self.buffs.stat_records(&data.db));
+        skills.extend(self.item_passive_stats(&data.db, book.hands));
+        skills.extend(self.buffs.stat_records(&data.db, replaced));
         skills.extend(auras.map(|a| a.stat_records(&data.db)).unwrap_or_default());
         let charged = charges.map_or_else(Vec::new, |c| {
             Self::charged_passives(&data.db, &trees, &book, c)
@@ -966,14 +1004,20 @@ impl Loadout {
                 .collect();
             add(active_cost(prof, level as usize - 1, &mods));
         }
-        for (r, li) in self.buffs.stat_records(db) {
+        for (r, li) in self.buffs.stat_records(db, &[]) {
             // A running buff's stat record is its profile: its own record, a wrapper's buff record, or a learned
             // modifier.
             if buff_self(&r.class)
                 || r.class.starts_with("SkillBuff_")
                 || gd_sim::skills::is_modifier_class(&r.class)
             {
-                add(active_cost(&r, li, &[]));
+                let mut cost = active_cost(&r, li, &[]);
+                // `SkillBuff::Update`: the percent life cost × the owner's `Skill::GetPotionScale` (a potion
+                // buff's; 1 for every other buff).
+                if cost[2] > 0.0 {
+                    cost[2] *= gd_sim::skills::buff_potion_scale(db, trees, book, &r.name);
+                }
+                add(cost);
             }
         }
         c
@@ -983,7 +1027,7 @@ impl Loadout {
 /// What spawning a player builds from the save (or a new character), shared by the game and the test harness.
 pub struct SpawnData {
     pub female: bool,
-    pub equipment: Vec<(EquipSlot, String)>,
+    pub equipment: Vec<WornLook>,
     pub bundle: (Player, Combatant, Loadout),
 }
 

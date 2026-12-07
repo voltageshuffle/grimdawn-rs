@@ -147,7 +147,7 @@ pub fn format_tag(text: &str, args: &[i64]) -> String {
 }
 
 pub fn format_text(fonts: &FontCache, tag: &str, args: &[TextArg]) -> String {
-    use gd_sim::items::tooltip::{Arg, format_exact as format};
+    use gd_sim::items::tooltip::{Arg, format};
     let strs: Vec<String> = args
         .iter()
         .map(|a| {

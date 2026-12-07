@@ -130,11 +130,18 @@ impl ReceivedBuff {
         }
     }
 
-    fn strength(&self) -> usize {
-        self.level_index
-            + 1
-            + self.mods.iter().map(|m| m.1 + 1).sum::<usize>()
-            + self.devotion as usize
+    pub fn strength(&self) -> usize {
+        Self::strength_of(self.level_index, &self.mods, self.devotion)
+    }
+
+    /// What `CreateUpdateSkillBuff` compares: level + its modifiers' levels + the devotion level.
+    pub fn strength_of(level_index: usize, mods: &[(Sym, usize)], devotion: u32) -> usize {
+        level_index + 1 + mods.iter().map(|m| m.1 + 1).sum::<usize>() + devotion as usize
+    }
+
+    /// Whether `self` would replace a running buff of the same name at `strength` (another caster's, other values).
+    pub fn outranks(&self, strength: usize) -> bool {
+        self.strength() > strength
     }
 
     fn same_values(&self, o: &ReceivedBuff) -> bool {
@@ -273,14 +280,22 @@ impl TimedBuffs {
     }
 
     /// Each entry's profile record (a wrapper's `buffSkillName`, else the entry itself) and its learned
-    /// modifiers', at their levels.
-    pub fn stat_records(&self, db: &Database) -> Vec<(Record, usize)> {
+    /// modifiers', at their levels. An entry whose buff name is in `replaced` (another caster's stronger buff of
+    /// that name holds the player) gives nothing.
+    pub fn stat_records(&self, db: &Database, replaced: &[Sym]) -> Vec<(Record, usize)> {
         let mut out = Vec::new();
         for &(s, li, _) in &self.list {
             let Some(r) = db.get_owned(s.as_str()) else {
                 continue;
             };
-            match gd_sim::skills::profile_name(&r).and_then(|b| db.get_owned(b)) {
+            let buff = gd_sim::skills::profile_name(&r);
+            if replaced
+                .iter()
+                .any(|x| *x == s || buff.is_some_and(|b| x.as_str() == b))
+            {
+                continue;
+            }
+            match buff.and_then(|b| db.get_owned(b)) {
                 Some(p) => out.push((p, li)),
                 None => out.push((r, li)),
             }
@@ -302,6 +317,8 @@ pub struct ReceivedBuffs {
     pub list: Vec<ReceivedBuff>,
     /// `Character::SetImmuneToPlagueTime`: contagious buff records not caught by spread for the seconds left.
     pub immune: Vec<(Sym, f32)>,
+    /// Player self auras displaced by another caster, awaiting their next successful pulse.
+    pub suppressed_self_auras: Vec<Sym>,
     pub changed: bool,
 }
 
@@ -321,13 +338,22 @@ impl Landed {
 
 impl ReceivedBuffs {
     /// Each buff at its level, then its modifiers, without their energy reserve (`characterManaLimitReserve…`:
-    /// the reserve is the toggle's penalty on the caster), a debuff's also without its `offensive*` fields.
+    /// the reserve is the toggle's penalty on the caster), a debuff's also without its `offensive*` fields and
+    /// marked [`gd_sim::stats::DEBUFF_MARK`] (`SkillBuff_Debuf::CollectPassiveCharAttributes` flags the accumulator
+    /// for the record and its modifiers: the holder's slow resistance scales their negative speed modifiers).
     pub fn stat_records(&self, db: &Database) -> Vec<(Record, usize)> {
         let strip = |mut r: Record, debuff: bool| {
-            alloc::sync::Arc::make_mut(&mut r.fields).retain(|(k, _)| {
+            let fields = alloc::sync::Arc::make_mut(&mut r.fields);
+            fields.retain(|(k, _)| {
                 !k.starts_with("characterManaLimitReserve")
                     && !(debuff && k.starts_with("offensive"))
             });
+            if debuff {
+                fields.push((
+                    gd_sim::stats::DEBUFF_MARK.into(),
+                    alloc::vec![gd_formats::arz::RawValue::Bool(true)],
+                ));
+            }
             r
         };
         let mut out = Vec::new();

@@ -134,7 +134,7 @@ fn draw_synergy(
         return;
     };
     let fwd = cam.forward().as_vec3();
-    let t = time.elapsed_secs();
+    let t = time.elapsed_secs_f64();
     wanted.clear();
     for (e, s, _, _, _, dead) in &members {
         if matches!(s.mode, Mode::Leader(_)) && !dead {
@@ -342,7 +342,7 @@ fn update_beam(
     b: Vec3,
     top: f32,
     bottom: f32,
-    t: f32,
+    t: f64,
     fwd: Vec3,
 ) {
     let d = b - a;
@@ -365,7 +365,9 @@ fn update_beam(
     let lo = ((n as f32 * bottom.clamp(0.0, 1.0)) as usize).min(hi);
     // The strip's side: across the whole beam's on-screen direction.
     let side = (-d).cross(fwd).normalize_or(Vec3::X) * shape.width * 0.5;
-    let tp = t * shape.wave_speed;
+    // Reduce a common fundamental before narrowing; the other frequencies are integer multiples.
+    let common_phase = ((t / 3.0) % core::f64::consts::TAU) as f32;
+    let wave_phase = ((t * shape.wave_speed as f64 / 6.0) % core::f64::consts::TAU) as f32;
     for tendril in &mut beam.tendrils {
         if hi - lo < 2 {
             hide(assets, tendril);
@@ -380,11 +382,16 @@ fn update_beam(
             let common = ramp
                 * 2.0
                 * shape.total_amp
-                * ((0.043_478_26 * fi - t / 3.0).sin() + (0.032_258_064 * fi + 2.0 * t).cos());
+                * ((0.043_478_26 * fi - common_phase).sin()
+                    + (0.032_258_064 * fi + 6.0 * common_phase).cos());
             let wave = shape.wave_amp
                 * scale_at(shape, along, len)
-                * (perp1 * ((0.1 / period) * fi + tp / 3.0).cos() * (2.0 * tp + 0.25 * fi).sin()
-                    + perp2 * (fi * period * 0.5 + tp / 2.0).sin() * (2.0 * tp + 0.1 * fi).cos());
+                * (perp1
+                    * ((0.1 / period) * fi + 2.0 * wave_phase).cos()
+                    * (12.0 * wave_phase + 0.25 * fi).sin()
+                    + perp2
+                        * (fi * period * 0.5 + 3.0 * wave_phase).sin()
+                        * (12.0 * wave_phase + 0.1 * fi).cos());
             a + dir * along + perp1 * common + wave
         }));
         strip(scratch, lo, hi, side, shape);
@@ -530,7 +537,7 @@ fn draw_drain(
         return;
     };
     let fwd = cam.forward().as_vec3();
-    let t = time.elapsed_secs();
+    let t = time.elapsed_secs_f64();
     let dt = time.delta_secs() * 1000.0;
     let alive = |e: Entity| points.get(e).is_ok_and(|(.., dead)| !dead);
     // `StopEmitting`: a group whose drain ended runs out (no beam spawns another).
@@ -785,7 +792,7 @@ fn draw_chaos(
     mut scratch: Local<Scratch>,
 ) {
     let cam = cams.iter().next().map(|c| c.forward().as_vec3());
-    let t = time.elapsed_secs();
+    let t = time.elapsed_secs_f64();
     for (root, mut beam, owner) in &mut drawn {
         let Some((_, c, _)) = owner.and_then(|o| beams.get(o.0).ok()) else {
             commands.entity(root).despawn();

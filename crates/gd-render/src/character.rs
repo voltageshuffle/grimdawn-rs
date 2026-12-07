@@ -27,9 +27,8 @@
 //!   materials, under the root so the character's scale applies) instead of the body; armour, weapons and their
 //!   effects are not drawn (`Character::SetHideEquipment`, `Character::AddAttachedEntitiesToScene`). The entity stays
 //!   the same (hover, targeting, effect anchors). The form mesh's `CreateEntity` effects are made on its bones
-//!   (`Character::SetOverrideMesh`). The paper doll wears the form too and keeps its armour, default pieces and
-//!   weapons drawn. PORT: the form mesh loads in the background, so the old look stays a few frames (the engine's
-//!   `SetOverrideMesh` swaps at once).
+//!   (`Character::SetOverrideMesh`). Paper dolls keep the base mesh. PORT: the world form mesh loads in the
+//!   background, so the old look stays a few frames (the engine's `SetOverrideMesh` swaps at once).
 //! - equipment change: the player's body is rebuilt once every new part is loaded ([`player_body_ready`]); the old
 //!   body stays until then.
 use crate::model::{ExternalPose, ModelAsset, ModelCache, Skeleton, SkinPalette, coords_to_affine};
@@ -49,6 +48,7 @@ use gd_formats::inventory::{EquipSlot, hand_types};
 use gd_formats::msh::{AttachPoint, Coords};
 use gd_game_core::character::DollBody;
 use gd_game_core::data::GameData;
+use gd_game_core::player::WornLook;
 use gd_sim::anim::{self, AnimType};
 use gd_sim::equip::{HandState, WeaponType};
 
@@ -148,39 +148,19 @@ pub struct FormPart {
     pub mesh: String,
     pub part: Entity,
     pub hidden: Vec<Entity>,
-    /// A doll's armour pieces whose slot name is an attach point of the form mesh, with that point.
-    pub attached: Vec<(Entity, AttachPoint)>,
-}
-
-/// The attach point a slot's piece goes on, `Paperdoll::GetAttachPointName`
-/// (Game.dll). Stock player meshes have only `Head`
-/// and `R Hand` / `L Hand` of these (`Head` at the origin), so on the player's
-/// own mesh an armour piece's frame is the actor's.
-fn slot_point(slot: Slot) -> &'static str {
-    match slot {
-        Slot::RightHand => "R Hand",
-        Slot::LeftHand => "L Hand",
-        Slot::Head => "Head",
-        Slot::Chest => "Chest",
-        Slot::Shoulders => "Shoulders",
-        Slot::Hands => "Hands",
-        Slot::Legs => "Legs",
-        Slot::Feet => "Feet",
-    }
 }
 
 /// Draws the form mesh of a shapeshifted character (`Character::form_mesh`)
 /// in place of its body and hides its armour and weapons; puts the body back
-/// when the form goes (module doc). A doll hides only its own mesh and moves
-/// its weapons to the current mesh's hands.
+/// when the form goes (module doc).
 pub(crate) fn wear_forms(
     mut commands: Commands,
     mut a: CharAssets,
-    mut chars: Query<(Entity, &Character, &mut Body, Has<DollBody>)>,
+    mut chars: Query<(Entity, &Character, &mut Body), Without<DollBody>>,
     skels: Query<&Skeleton>,
     mut vis: Query<&mut Visibility>,
 ) {
-    for (root, c, mut body, doll) in &mut chars {
+    for (root, c, mut body) in &mut chars {
         let wanted = c.form_mesh();
         if body.form.as_ref().map(|f| f.mesh.as_str()) == wanted {
             continue;
@@ -206,42 +186,24 @@ pub(crate) fn wear_forms(
             let kept = core::mem::replace(&mut body.parts, f.hidden);
             body.parts.extend(kept);
         }
-        // `Entity::GetCoords` asks the parent for the attach point by name each frame (a missing name is the identity,
-        // `GraphicsMesh::GetAttachedCoords`); the port resolves the point and parent bone when the form changes.
-        if doll {
-            for w in &mut body.weapons {
-                let name = slot_point(if w.right {
-                    Slot::RightHand
-                } else {
-                    Slot::LeftHand
-                });
-                w.point = c.body.attach_point(name).cloned().unwrap_or(AttachPoint {
-                    name: name.to_owned(),
-                    parent: None,
-                    parent_bone: None,
-                    coords: Coords::IDENTITY,
-                });
-            }
-        }
         let show = if form.is_some() {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         };
-        let own = if doll { 1 } else { body.parts.len() };
-        let held = if doll { Visibility::Inherited } else { show };
         for (e, v) in body
             .parts
             .iter()
-            .take(own)
             .map(|e| (e, show))
             .chain(body.weapons.iter().map(|w| {
-                let v = if w.hand_hidden {
-                    Visibility::Hidden
-                } else {
-                    held
-                };
-                (&w.root, v)
+                (
+                    &w.root,
+                    if w.hand_hidden {
+                        Visibility::Hidden
+                    } else {
+                        show
+                    },
+                )
             }))
         {
             if let Ok(mut cur) = vis.get_mut(*e) {
@@ -254,22 +216,13 @@ pub(crate) fn wear_forms(
         // The form mesh's own `CreateEntity` effects (`SetOverrideMesh` makes
         // the new mesh's attachments), on its bones; they go with the part.
         crate::fx::items::attach_armour(&mut commands, &model, &c.body, root, e);
-        let attached = if doll {
-            body.armour
-                .iter()
-                .filter_map(|(p, s)| Some((*p, model.msh.attach_point(slot_point(*s))?.clone())))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let hidden: Vec<Entity> = body.parts.drain(..own).collect();
-        body.parts.insert(0, e);
+        let hidden = core::mem::take(&mut body.parts);
+        body.parts.push(e);
         info!("{}: shapeshift mesh {mesh}", c.record);
         body.form = Some(FormPart {
             mesh: mesh.to_owned(),
             part: e,
             hidden,
-            attached,
         });
     }
 }
@@ -592,7 +545,7 @@ pub fn spawn_player(
     a: &mut CharAssets,
     transform: Transform,
     female: bool,
-    equipment: &[(EquipSlot, String)],
+    equipment: &[WornLook],
 ) -> Option<Entity> {
     player_body(
         commands, a, None, transform, female, equipment, [false; 2], None,
@@ -610,7 +563,7 @@ pub fn rebuild_player_body(
     root: Entity,
     transform: Transform,
     female: bool,
-    equipment: &[(EquipSlot, String)],
+    equipment: &[WornLook],
     hands_hidden: [bool; 2],
     character: &mut Character,
 ) -> Option<Entity> {
@@ -671,7 +624,7 @@ pub fn despawn_body(
 pub fn player_body_ready(
     a: &mut CharAssets,
     female: bool,
-    equipment: &[(EquipSlot, String)],
+    equipment: &[WornLook],
     held: &mut Waiting,
 ) -> bool {
     let db = a.data.db.clone();
@@ -712,13 +665,14 @@ struct PlayerLook<'d> {
     rec: &'d Record,
     mesh: String,
     tex: TexOverride<'d>,
+    hands: [Option<WeaponType>; 2],
     by_slot: HashMap<Slot, String>,
 }
 
 fn player_look<'d>(
     db: &'d gd_formats::vfs::Database,
     female: bool,
-    equipment: &[(EquipSlot, String)],
+    equipment: &[WornLook],
 ) -> Option<PlayerLook<'d>> {
     let path = player_record(female);
     let rec = db.get(path)?;
@@ -742,12 +696,14 @@ fn player_look<'d>(
             by_slot.insert(slot, p.to_owned());
         }
     }
-    // The hand is the slot the item is worn in, not its class (two one-handers or pistols dual wield).
-    for (at, item) in equipment {
-        let Some(r) = db.get(item) else { continue };
-        let slot = match at {
+    let mut hands = [None; 2];
+    for look in equipment {
+        let Some(r) = db.get(&look.base) else {
+            continue;
+        };
+        let slot = match look.slot {
             EquipSlot::MainHand => Slot::RightHand,
-            // A two-hander / staff / 2h ranged has no left-hand type (`hand_types`): never drawn in the left hand.
+            // A two-hander has no left-hand type; use the equipped item, never its illusion.
             EquipSlot::OffHand if hand_types(&r.class).1 != 0 => Slot::LeftHand,
             EquipSlot::OffHand => continue,
             _ => match slot_of(&r.class) {
@@ -755,13 +711,30 @@ fn player_look<'d>(
                 None => continue,
             },
         };
-        by_slot.insert(slot, item.clone());
+        match slot {
+            // `EquipManager::GetHandState`: the right hand takes its transmute's weapon type.
+            Slot::RightHand => {
+                hands[0] = db
+                    .get(&look.illusion)
+                    .and_then(|i| WeaponType::from_class(&i.class))
+                    .or_else(|| WeaponType::from_class(&r.class))
+            }
+            Slot::LeftHand => hands[1] = WeaponType::from_class(&r.class),
+            _ => {}
+        }
+        let visual = if !look.illusion.is_empty() && db.get(&look.illusion).is_some() {
+            &look.illusion
+        } else {
+            &look.base
+        };
+        by_slot.insert(slot, visual.clone());
     }
     Some(PlayerLook {
         path,
         rec,
         mesh,
         tex,
+        hands,
         by_slot,
     })
 }
@@ -773,7 +746,7 @@ fn player_body(
     root: Option<Entity>,
     transform: Transform,
     female: bool,
-    equipment: &[(EquipSlot, String)],
+    equipment: &[WornLook],
     hands_hidden: [bool; 2],
     existing: Option<&mut Character>,
 ) -> Option<Entity> {
@@ -790,6 +763,7 @@ fn player_body(
         &look.mesh,
         look.tex,
         &look.by_slot,
+        look.hands,
         female,
         true,
         hands_hidden,
@@ -912,6 +886,7 @@ fn spawn_character(
     mesh: &str,
     tex: TexOverride<'_>,
     items: &HashMap<Slot, String>,
+    [right, left]: [Option<WeaponType>; 2],
     female: bool,
     is_player: bool,
     hands_hidden: [bool; 2],
@@ -933,15 +908,6 @@ fn spawn_character(
     };
     #[cfg(feature = "dev")]
     commands.entity(root).insert(Name::new(path.to_owned()));
-    // Weapons decide the hand state (EquipManager::GetHandState).
-    let wtype = |s: Slot| {
-        items
-            .get(&s)
-            .and_then(|p| a.data.db.get(p))
-            .and_then(|r| WeaponType::from_class(&r.class))
-    };
-    let right = wtype(Slot::RightHand);
-    let left = wtype(Slot::LeftHand);
     match existing {
         None => {
             let character = gd_game_core::character::character_for(
@@ -1243,15 +1209,6 @@ pub(crate) fn pose_bodies(
                         );
                         &part_abs[..]
                     };
-                    // A doll's piece on a form's attach point.
-                    let frame = body
-                        .form
-                        .iter()
-                        .flat_map(|f| &f.attached)
-                        .find(|(e, _)| *e == p)
-                        .map_or(root, |(_, at)| {
-                            root * coords_to_affine(&at.coords_in(body_abs))
-                        });
                     let ibp = bindposes.get(&skel.inverse_bindposes);
                     let mut palette = skel.joints.first().and_then(|j| {
                         // SAFETY: a skeleton's first joint is one of its joints, which belong to one
@@ -1263,7 +1220,7 @@ pub(crate) fn pose_bodies(
                         p.0.clear();
                     }
                     for (i, (j, m)) in skel.joints.iter().zip(abs).enumerate() {
-                        let world = frame
+                        let world = root
                             * anvil_scene::math::Affine3A::from_cols(
                                 m.x.into(),
                                 m.y.into(),

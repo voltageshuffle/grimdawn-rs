@@ -1,7 +1,8 @@
 //! The death penalty: dying costs experience (`experienceformulas.dbr` `deathPenaltyEquation` at the player's
-//! level, clamped to `deathPenaltyMin/Max`), registered for redemption (`GameEngine::RegisterExperienceLoss`). A
+//! level, rounded `(int)(v + 0.5)` then clamped to the integers `deathPenaltyMin/Max`, `GameEngine::GetPlayerDeathExperiencePenalty`), registered for redemption (`GameEngine::RegisterExperienceLoss`). A
 //! gravestone (`records/ui/inworld/gravemarker.dbr`) marks the spot; using it gives back loss ×
-//! `RedemptionMultiplier` and removes it; levels gained go through `progress::level_up`. Dying again replaces the
+//! `RedemptionMultiplier` (`GameEngine::PlayerExperienceRedemption`, received as source 1: the experience bonus
+//! applies, the celestial powers gain nothing, [`PlayerProgress::redeemed`]) and removes it; levels gained go through `progress::level_up`. Dying again replaces the
 //! stone and the registered loss.
 //!
 //! `Player::CharacterIsDying`: experience never drops below the start of the current level, and the registered
@@ -78,11 +79,12 @@ pub fn death_penalty(db: &gd_formats::vfs::Database, level: i32) -> u64 {
             })
         })
         .unwrap_or(0.0);
+    // `GameEngine::GetPlayerDeathExperiencePenalty`: `(int)(max(v, 0) + 0.5)`, then `min(max(n, min), max)`.
     let (lo, hi) = (
-        r.f32("deathPenaltyMin").unwrap_or(0.0),
-        r.f32("deathPenaltyMax").unwrap_or(f32::MAX),
+        r.i32("deathPenaltyMin").unwrap_or(0) as i64,
+        r.i32("deathPenaltyMax").unwrap_or(i32::MAX) as i64,
     );
-    v.clamp(lo, hi.max(lo)).max(0.0) as u64
+    ((v.max(0.0) + 0.5) as i64).max(lo).min(hi).max(0) as u64
 }
 /// The player died: the death penalty, and a gravestone where it fell holding the redeemable part (replacing an
 /// earlier one).
@@ -176,11 +178,14 @@ pub fn use_grave(
     }
     interact.0 = None;
     path.points.clear();
-    let gained = progress.progress.add_experience(
-        &rules.0.levels,
-        g.redeem.min(u32::MAX as u64) as u32,
-        0.0,
-    );
+    // `GameEngine::PlayerExperienceRedemption` → `Character::TakeBonus` → `Character::ReceiveExperience` (source 1):
+    // the experience bonus applies, the celestial powers get nothing.
+    let bonus = crate::progress::xp_bonus(&sheet);
+    let redeem = g.redeem.min(u32::MAX as u64) as u32;
+    progress.redeemed += gd_sim::progress::Progress::with_bonus(redeem, bonus);
+    let gained = progress
+        .progress
+        .add_experience(&rules.0.levels, redeem, bonus);
     if gained > 0 {
         crate::progress::level_up(
             gained,

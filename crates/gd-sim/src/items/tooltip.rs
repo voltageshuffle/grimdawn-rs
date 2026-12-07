@@ -26,6 +26,15 @@
 //! damage then base protection), then damage, conversion, character,
 //! defense, retaliation, skill and requirement-reduction attributes. A
 //! store's second and third lists are kept in creation order here.
+//! Armour (`DefenseAttribute_BaseProtectionAbsorption::CreateText`): the base record's
+//! `defensiveProtection` alone is the base line (`DefenseAbsorptionProtection`); the affixes'
+//! protection and bonus protection and the base's bonus protection are `DefenseAbsorptionProtectionPlus`
+//! ("+N Armor"), the defense store's first bonus line ([`armor_lines`]).
+//! Requirements ([`requirement_lines`]): every item class takes the level reduction (attribute 54,
+//! `Item::GetUIRequirementText`); the attribute lines take the class's reduction
+//! (`ItemEquipment::GetUIRequirementText`) or, for a component, relic or augment, only the global one
+//! (`ItemRelic::GetUIRequirementText` and its siblings). [`requirements_met`] is
+//! `AreRequirementsMet` (the component / augment hint lines).
 //! The details (Ctrl) view appends each attribute's `_Min` / `_Max` range
 //! numbers to its line ([`range_numbers`], [`stat_lines_ranged_speed`]).
 use super::display_tags::DISPLAY_TAGS;
@@ -62,7 +71,12 @@ pub enum Arg<'a> {
 /// codes (dropped) anywhere; `{`/`}` grouping (kept in raw tag files, removed
 /// by the tag loader) is ignored. A `%` not starting a spec is literal, as is
 /// a `%[+][.p]` not followed by a conversion letter. Whitespace runs collapse
-/// to one space and the ends are trimmed.
+/// to one space and the ends are trimmed. Numbers follow the engine's params
+/// (`LocalizationManager::FindParamTypes` picks them, `BuildFinalString` joins them): `f`
+/// and `g` are the one float param (`LocalizationManager::FloatParamToString`), printed as C
+/// `%.Nf` (`%+.Nf` with `+`) with only a final `.0` dropped, so `%.1f` of 3 is `3` but
+/// `%.2f` of 1.5 is `1.50`; `d` an int (`LocalizationManager::IntParamToString`), with a `+`
+/// only above 0.
 pub fn format(fmt: &str, args: &[Arg]) -> String {
     render(fmt, args, false)
 }
@@ -71,22 +85,15 @@ pub fn format_rich(fmt: &str, args: &[Arg]) -> String {
     render(fmt, args, true)
 }
 
-/// [`format`] keeping `%.Nf`'s trailing zeros ("x1.50"): the floating combat
-/// texts (`CriticalHitFormatMult`). PORT: the engine's trimming is known for
-/// item and skill tooltips only.
-pub fn format_exact(fmt: &str, args: &[Arg]) -> String {
-    expand(fmt, args, false, false, true)
-}
-
 /// [`format`] keeping the text's own spacing (a tag's double spaces; only the ends are trimmed).
 pub fn format_spaced(fmt: &str, args: &[Arg]) -> String {
-    let mut s = expand(fmt, args, true, false, false);
+    let mut s = expand(fmt, args, false, false);
     trim_in_place(&mut s);
     s
 }
 
 fn render(fmt: &str, args: &[Arg], rich: bool) -> String {
-    expand(fmt, args, true, rich, true)
+    expand(fmt, args, rich, true)
 }
 
 /// Longest `%.p` precision (bad-data guard: an unbounded `%.999999999f` would allocate a
@@ -136,7 +143,7 @@ fn trim_in_place(s: &mut String) {
     s.drain(..lead);
 }
 
-fn expand(fmt: &str, args: &[Arg], trim_zeros: bool, rich: bool, collapse: bool) -> String {
+fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
     use core::fmt::Write as _;
     let mut out = Text {
         s: String::with_capacity(fmt.len()),
@@ -191,28 +198,46 @@ fn expand(fmt: &str, args: &[Arg], trim_zeros: bool, rich: bool, collapse: bool)
                         continue;
                     }
                 };
-                // Numbers have no whitespace: the value is `out.s[start..]`.
-                let start = out.flush();
-                match conv {
-                    'd' => write!(out, "{}", v as i64),
-                    't' | 'g' => write!(out, "{}", Num(v)),
-                    _ => write!(out, "{v:.prec$}"),
-                }
-                .unwrap();
-                // `%+.1f` of 3 shows `+3`, of 4.8 `+4.8` (trailing zeros dropped).
-                let n = &out.s[start..];
-                if trim_zeros && !matches!(conv, 'd' | 't' | 'g') && n.contains('.') {
-                    let kept = n.trim_end_matches('0').trim_end_matches('.').len();
-                    out.s.truncate(start + kept);
-                }
-                if plus && !out.s[start..].starts_with('-') {
-                    out.s.insert(start, '+');
-                }
+                // Numbers have no whitespace.
+                out.flush();
+                out.s.push_str(&number(conv, plus, prec, v));
             }
             other => out.push(other),
         }
     }
     out.s
+}
+
+/// One numeric argument as the engine's param prints it (`conv` the tag's letter, `plus` its `+`,
+/// `prec` its `.N`): `f`, `g` (and `s`) the float param, printed as C `%.Nf` (`%+.Nf`) with only a
+/// final `.0` dropped (`LocalizationManager::FloatParamToString`: `%.1f` of 3 is `3`, `%.2f` of
+/// 1.5 is `1.50`); `d` the int param, with a `+` only above 0 (`LocalizationManager::IntParamToString`);
+/// `t` (a text param the game never feeds a number) a whole number or one decimal.
+/// Ties: `FloatParamToString` prints through `__stdio_common_vswprintf_s` of the UCRT (imported as `api-ms-win-crt-stdio`,
+/// default printf options: no legacy flag changes rounding), which since Windows 10 2004 rounds an exactly
+/// representable tie to even (12.5 → "12", 0.125 → `%.2f` "0.12"; an f32 widens to f64 exactly): the same as Rust's
+/// `{:.N}`. The ucrtbase 10.0.10240 the install bundles (apiset names resolve to the system's on Windows 10+) rounded ties up.
+pub(crate) fn number(conv: char, plus: bool, prec: usize, v: f32) -> String {
+    use core::fmt::Write as _;
+    let mut s = String::new();
+    match conv {
+        'd' => write!(s, "{}", v as i64),
+        't' => write!(s, "{}", Num(v)),
+        _ => write!(s, "{v:.prec$}"),
+    }
+    .unwrap();
+    if conv != 'd' && conv != 't' && s.len() > 2 && s.ends_with(".0") {
+        s.truncate(s.len() - 2);
+    }
+    let positive = if conv == 'd' {
+        v as i64 > 0
+    } else {
+        !s.starts_with('-')
+    };
+    if plus && positive {
+        s.insert(0, '+');
+    }
+    s
 }
 
 struct Num(f32);
@@ -235,12 +260,45 @@ fn class_tag(class: &str) -> Option<&'static str> {
         .map(|i| DISPLAY_TAGS[i].1)
 }
 
+/// What the lines of an attribute read besides the attribute itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LineCtx {
+    /// The [`attack_speed_line`] player context (player base attack speed, weapon animation
+    /// rate); `None` leaves that line out.
+    pub speed: Option<(f32, f32)>,
+    /// An item's own armour attribute sums the base record's `defensiveProtection` with the
+    /// affixes' shares: this is the base record's part ([`armor_lines`]). `None`: the
+    /// attribute holds one record's values (a component's, an augment's), its
+    /// `defensiveProtection` is the base.
+    pub base_protection: Option<f32>,
+}
+
 pub fn attribute_line(tags: &TagTable, a: &Attr) -> Option<String> {
-    attr_text(tags, a, None, false)
+    attr_text(tags, a, LineCtx::default(), false)
 }
 
 pub fn attribute_line_rich(tags: &TagTable, a: &Attr) -> Option<String> {
-    attr_text(tags, a, None, true)
+    attr_text(tags, a, LineCtx::default(), true)
+}
+
+const BASE_PROTECTION: &str = "DefenseAttribute_BaseProtectionAbsorption";
+
+/// The two lines of `DefenseAttribute_BaseProtectionAbsorption::CreateText`: the base protection
+/// (`DefenseAbsorptionProtection`, first list; nothing at 0) and, for the rest (the affixes'
+/// protection and bonus protection and the base's bonus protection, `DefenseAbsorptionProtectionPlus`,
+/// second list; nothing at 0).
+fn armor_lines(tags: &TagTable, a: &Attr, base: Option<f32>, rich: bool) -> [Option<String>; 2] {
+    let prot = a.get("defensiveProtection").unwrap_or(0.0);
+    let bonus = a.get("defensiveBonusProtection").unwrap_or(0.0);
+    let base = base.unwrap_or(prot);
+    let one = |key: &str, v: f32| {
+        let f = tags.get(key)?;
+        (v != 0.0).then(|| render(f, &[Arg::Num(v)], rich))
+    };
+    [
+        one("DefenseAbsorptionProtection", base),
+        one("DefenseAbsorptionProtectionPlus", (prot - base) + bonus),
+    ]
 }
 
 /// The weapon's base attack speed line (`CharAttributeVal_BaseAttackSpeed::CreateText`):
@@ -309,7 +367,7 @@ fn is_dur_fixed(class: &str) -> bool {
     )
 }
 
-fn attr_text(tags: &TagTable, a: &Attr, speed: Option<(f32, f32)>, rich: bool) -> Option<String> {
+fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<String> {
     let t = |k: &str| tags.get(k);
     // `ConversionAttribute::GetText`: `tagDamageConversion` (percent, `tagConversion<in>`,
     // `tagConversion<out>`), or `tagDamageRemoval` (percent, in) when the out type has no
@@ -374,20 +432,19 @@ fn attr_text(tags: &TagTable, a: &Attr, speed: Option<(f32, f32)>, rich: bool) -
             }
             return Some(s);
         }
-        "DefenseAttribute_BaseProtectionAbsorption" => {
-            let p = a
-                .values
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("defensiveProtection"))
-                .map(|x| x.1)
-                .filter(|p| *p > 0.0)?;
-            let f = t("DefenseAbsorptionProtection")?;
-            return Some(render(f, &[Arg::Num(p)], rich));
+        BASE_PROTECTION => {
+            let [base, plus] = armor_lines(tags, a, ctx.base_protection, rich);
+            return match (base, plus) {
+                (Some(b), Some(p)) => Some(format!("{b}\n{p}")),
+                (b, p) => b.or(p),
+            };
         }
         // No player context, no line (the engine's `GetPlayerBaseAttackSpeed` is 0
         // without a main player).
         "CharAttributeVal_BaseAttackSpeed" => {
-            return speed.and_then(|(p, r)| attack_speed_line(tags, first, p, r, rich));
+            return ctx
+                .speed
+                .and_then(|(p, r)| attack_speed_line(tags, first, p, r, rich));
         }
         _ => {}
     }
@@ -872,37 +929,25 @@ pub fn blank() -> Line {
     }
 }
 
-/// Requirement lines (`ItemEquipment::GetUIRequirementText` →
-/// `Item::GenerateRequirementText`, class 20): Player Level,
-/// Physique, Cunning, Spirit; a requirement of 0 shows nothing.
+/// Requirement lines of an item of `class` (`GetUIRequirementText` →
+/// `Item::GenerateRequirementText`, class 20): Player Level, Physique, Cunning,
+/// Spirit; a requirement of 0 shows nothing. Every item class takes the character's level
+/// reduction (attribute 54, `Item::GetUIRequirementText`); the attributes' is
+/// `Reduction::for_class` (`ItemEquipment::GetUIRequirementText`; a component, relic
+/// or augment: only the global one, `ItemRelic` / `ItemArtifact` / `ItemEnchantment`).
+/// Met without the reduction = `MeetsRequirement`;
+/// met with it = `MeetsRequirementWithReduction` (label, reduced need, need,
+/// percent); else `FailsRequirementWithReduction` when the percent is above 0,
+/// else `FailsRequirement`.
 pub fn requirement_lines(
     tags: &TagTable,
     r: &super::resolve::Requirements,
     have: Have,
-) -> Vec<Line> {
-    requirement_lines_reduced(tags, r, have, None)
-}
-
-/// [`requirement_lines`] of equipment of `class`:
-/// `ItemEquipment::GetUIRequirementText` passes the character's
-/// reduction (level: attribute 54, the others `Reduction::for_class`) to
-/// `Item::GenerateRequirementText`: met without it = `MeetsRequirement`;
-/// met with it = `MeetsRequirementWithReduction` (label, reduced need, need,
-/// percent); else `FailsRequirementWithReduction` when the percent is above 0,
-/// else `FailsRequirement`.
-pub fn requirement_lines_reduced(
-    tags: &TagTable,
-    r: &super::resolve::Requirements,
-    have: Have,
-    class: Option<&str>,
+    class: &str,
 ) -> Vec<Line> {
     let mut out = Vec::new();
-    let pct = class.map_or([0.0; 3], |c| have.reduction.for_class(c));
-    let level_pct = if class.is_some() {
-        have.reduction.level()
-    } else {
-        0.0
-    };
+    let pct = have.reduction.for_class(class);
+    let level_pct = have.reduction.level();
     for (need, have, label, pct) in [
         (
             r.level as f32,
@@ -963,6 +1008,19 @@ pub fn requirement_lines_reduced(
     out
 }
 
+/// `AreRequirementsMet` of an item of `class` for the character's [`Have`]
+/// (`ItemEquipment::AreRequirementsMet`, `ItemRelic::AreRequirementsMet` shared by
+/// `ItemArtifact` / `ItemEnchantment`): the level against attribute 54's reduction, each
+/// attribute against its [`super::req_reduction::Reduction::for_class`] one.
+pub fn requirements_met(r: &super::resolve::Requirements, have: Have, class: &str) -> bool {
+    use super::req_reduction::met;
+    let pct = have.reduction.for_class(class);
+    met(have.level, r.level as f32, have.reduction.level())
+        && met(have.physique, r.physique as f32, pct[0])
+        && met(have.cunning, r.cunning as f32, pct[1])
+        && met(have.spirit, r.spirit as f32, pct[2])
+}
+
 pub fn store_rank(a: &Attr) -> u8 {
     let reduction = a.store == StoreKind::Char
         && a.values
@@ -980,20 +1038,20 @@ pub fn store_rank(a: &Attr) -> u8 {
 }
 
 pub fn stat_lines(tags: &TagTable, item: &ResolvedItem, keep: impl Fn(&Attr) -> bool) -> Vec<Line> {
-    stat_lines_ranged_speed(tags, item, keep, true, None, None)
+    stat_lines_ranged_speed(tags, item, keep, true, None, LineCtx::default())
 }
 
 /// [`stat_lines`] with or without the `^X` colour codes (`colors`); with `bounds` (the
 /// details view) each non-global attribute of the item's own stores gets its
-/// [`range_numbers`] appended. `speed` is the [`attack_speed_line`] player context (player
-/// base attack speed, weapon animation rate); `None` leaves that line out.
+/// [`range_numbers`] appended. The armour attribute writes two lines ([`armor_lines`]): the base
+/// protection with the base lines, the rest first among the defense store's bonus lines.
 pub fn stat_lines_ranged_speed(
     tags: &TagTable,
     item: &ResolvedItem,
     keep: impl Fn(&Attr) -> bool,
     colors: bool,
     bounds: Option<&super::resolve::AttrBounds>,
-    speed: Option<(f32, f32)>,
+    ctx: LineCtx,
 ) -> Vec<Line> {
     let mut out = Vec::new();
     // (section, store, base-first) per attribute; `None` = not shown.
@@ -1015,16 +1073,25 @@ pub fn stat_lines_ranged_speed(
             _ => (1, store, u8::from(!(dmg_base || def_base || speed_base))),
         })
     };
-    let mut attrs: Vec<(usize, &Attr, (u8, u8, u8))> = item
-        .attrs
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| keep(a))
-        .filter_map(|(i, a)| rank(a).map(|r| (i, a, r)))
-        .collect();
+    // (attribute index, attribute, rank, the armour attribute's second line).
+    type Rank = (u8, u8, u8);
+    let mut attrs: Vec<(usize, &Attr, Rank, bool)> = Vec::new();
+    for (i, a) in item.attrs.iter().enumerate().filter(|(_, a)| keep(a)) {
+        let Some(r) = rank(a) else { continue };
+        attrs.push((i, a, r, false));
+        if a.class == BASE_PROTECTION {
+            attrs.push((i, a, (1, store_rank(a), 0), true));
+        }
+    }
     attrs.sort_by_key(|x| x.2);
-    for (i, a, r) in attrs {
-        let Some(mut text) = attr_text(tags, a, speed, colors) else {
+    for (i, a, r, plus) in attrs {
+        let text = if a.class == BASE_PROTECTION {
+            let [base, more] = armor_lines(tags, a, ctx.base_protection, colors);
+            if plus { more } else { base }
+        } else {
+            attr_text(tags, a, ctx, colors)
+        };
+        let Some(mut text) = text else {
             continue;
         };
         // The bound sets have the rolled set's creators and order: entry `i` is this slot.

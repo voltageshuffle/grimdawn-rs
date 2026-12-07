@@ -23,7 +23,11 @@
 //!
 //! Value strings are canonical ("+15%", "-22%", "15%", "+2", "105 - 111");
 //! the window formats them with the matching tag.
-//! A dual wielder's damage rows combine both hands ([`both_hands`]).
+//! A dual wielder's damage rows combine both hands ([`both_hands`]); the Weapon Damage row is [`dash`] of the same
+//! rounded pair (`IntFormat` only when both ends are equal; no "min is 0" case, unlike the mouse skills' rows).
+//! Float stats go through `tagFormatPercent` / `tagFormatPlusPercent` / `tagFormatMinusPercent`
+//! (`%.0f`: rounded, never truncated). A resistance row's rollover keeps the capped float and its
+//! over-cap amount ([`RollValues::lines`]); the window's page I rollover classes `(int)` them.
 use crate::actor::{self, Profile, Rules};
 use crate::attributes::CombatType as T;
 use crate::combat::{DamageScale, Defense, ReductionInfo};
@@ -34,12 +38,9 @@ use alloc::collections::BTreeMap;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 
-fn pct(v: f32) -> String {
-    format!("{}%", v.trunc() as i32)
-}
-
-fn plus_pct(v: f32) -> String {
-    format!("+{}%", v.trunc() as i32)
+/// `tagFormatPercent` (`{%.0f}%`): the stat rows pass the float, which `%.0f` rounds.
+fn pct_f(v: f32) -> String {
+    format!("{}%", round0(v))
 }
 
 /// `%.0f` of a value (rounded), without a "-0".
@@ -58,8 +59,9 @@ fn minus_pct_f(v: f32) -> String {
     format!("-{}%", round0(v))
 }
 
-/// A (min, max) damage pair: both `floor(x + 0.5)`; one number when equal.
-fn dash(min: f32, max: f32, unit: &str) -> String {
+/// A (min, max) damage pair: both `floor(x + 0.5)`; one number when equal (`tagFormatDash`, `IntFormat` of the
+/// min when the rounded ends are equal: the Weapon Damage row, `CharacterWindow::UpdatePage2`).
+pub fn dash(min: f32, max: f32, unit: &str) -> String {
     let (a, b) = ((min + 0.5).floor() as i64, (max + 0.5).floor() as i64);
     if a == b {
         format!("{a}{unit}")
@@ -109,11 +111,12 @@ const DAMAGE_ROWS: &[(&str, T, Option<f32>)] = &[
 /// full, nothing rolled: `RetaliationAttributeAbs{,_Physical,
 /// _ElementalDamage}::AddDamageToAccumulator` / `RetaliationAttributeDurBonus` with
 /// `CombatDisplayAccumulator::GetChanceMultiplier`; elemental in thirds, a DoT's duration
-/// its minimum), physical merged into base physical, then the character's
+/// its minimum; a DoT is one entry per source, [`actor::ret_sources`], so two sources' DoTs of a type stay two
+/// entries with their own durations and the rows pick by duration), physical merged into base physical, then the character's
 /// conversions (`Weigh` + `ConvertDamage`, [`crate::combat::convert_damage`]),
 /// then `ModifyDamage`: the retaliation modifiers of each part's type after
 /// the conversion and `retaliationDamageMultModifier`
-/// ([`actor::modify_retaliation`], the same as in combat), then `Process`
+/// ([`actor::modify_holder_retaliation`], the same as in combat), then `Process`
 /// with no reduction and no attribute scaling.
 pub fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::combat::Damage> {
     use crate::attributes::{AttrFamily, family};
@@ -196,28 +199,40 @@ pub fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::combat::Dama
             _ => v.push(hit(ty, min, max)),
         }
     }
-    for d in family(AttrFamily::RetaliationDuration) {
-        let (Some(ty), Some((min, max))) = (d.combat_type(), range(d)) else {
-            continue;
-        };
-        let dur = syms(d).duration_min.map(tot).unwrap_or(0.0);
-        if !actor::is_dot_damage(ty) || dur <= 0.0 {
-            continue;
+    // Damage over time is one entry per source (`ItemEquipment::GetRetaliationAttributes` and the passives'
+    // equivalents add each its own attribute), with its own chance weight and duration (the minimum).
+    for ds in actor::ret_sources(p) {
+        for d in family(AttrFamily::RetaliationDuration) {
+            let Some(ty) = d.combat_type().filter(|&t| actor::is_dot_damage(t)) else {
+                continue;
+            };
+            let s = syms(d);
+            let get = |k: Sym| ds.fields.val(k);
+            let Some(min) = s.min.map(get).filter(|m| *m > 0.0) else {
+                continue;
+            };
+            let dur = s.duration_min.map(get).unwrap_or(0.0);
+            if dur <= 0.0 {
+                continue;
+            }
+            let max = s.max.map(get).filter(|m| *m >= min).unwrap_or(min);
+            let c = s.chance.map(get).unwrap_or(0.0);
+            let w = if c > 0.0 && c < 100.0 { c * 0.01 } else { 1.0 };
+            v.push(Damage::Dot(DotDamage {
+                ty,
+                dps: [min * w, min * w, max * w],
+                duration: dur,
+                base_duration: dur,
+                modifier: 0.0,
+                duration_modifier: 0.0,
+                scale_by_attributes: false,
+                hit_multiplier: 1.0,
+                source: 0,
+            }));
         }
-        v.push(Damage::Dot(DotDamage {
-            ty,
-            dps: [min, min, max],
-            duration: dur,
-            base_duration: dur,
-            modifier: 0.0,
-            duration_modifier: 0.0,
-            scale_by_attributes: false,
-            hit_multiplier: 1.0,
-            source: 0,
-        }));
     }
     crate::combat::convert_damage(&mut v, &[&p.conversions]);
-    actor::modify_retaliation(&mut v, tot);
+    actor::modify_holder_retaliation(p, &mut v);
     let scaling = AttackerScaling {
         formulas: &rules.formulas,
         vars: Default::default(),
@@ -257,6 +272,7 @@ fn list_values(
     rules: &Rules,
     attacks_per_second: f32,
     hd: &HandDamage,
+    res: &Resists,
 ) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     let s = &p.sheet;
@@ -269,14 +285,12 @@ fn list_values(
     // `GetSpellCastSpeed`/GetValue(16)), rounded `floor(x + 0.5)`.
     let rel = |n: usize| ((p.speeds[n] / p.base_speeds[n].max(f32::EPSILON)) * 100.0 + 0.5).floor();
     put("AttacksPerSecond", format!("{:.2}", attacks_per_second));
-    put("AttackSpeed", pct(rel(1)));
-    put("CastSpeed", pct(rel(2)));
-    put("RunSpeed", pct(rel(0)));
-    put(
-        "CritDmg",
-        plus_pct(tot(stat!("offensiveCritDamageModifier"))),
-    );
-    put("HealIncrease", plus_pct(s.heal_increase));
+    put("AttackSpeed", pct_f(rel(1)));
+    put("CastSpeed", pct_f(rel(2)));
+    // Run speed: `fminf(cap, x)` of the rounded uncapped percentage.
+    let (run, run_cap) = run_speed(p);
+    put("RunSpeed", pct_f(run.min(run_cap)));
+    put("HealIncrease", plus_pct_f(s.heal_increase));
     // `CharacterWindow::UpdatePage2`: the regen less the active skills' cost,
     // `Float2Format` or `NegativeFloat2Format` ("- 1.25") below 0.
     let net = |v: f32| {
@@ -288,11 +302,7 @@ fn list_values(
     };
     put("LifeRegen", net(s.life_regen_per_sec - p.active_costs[0]));
     put("ManaRegen", net(s.energy_regen_per_sec - p.active_costs[1]));
-    put("EnergyAbsorp", pct(s.energy_absorption));
-    put(
-        "AvgDmg",
-        format!("{:.0} - {:.0}", p.physical.0, p.physical.1),
-    );
+    put("EnergyAbsorp", pct_f(s.energy_absorption));
     put("Constitution", plus_pct_f(s.constitution_modifier));
     put("BonusExpGained", plus_pct_f(s.experience_bonus));
     put(
@@ -321,6 +331,8 @@ fn list_values(
     // `CharacterWindow::CombineHandDamage` combines the two hands.
     let sum = |ty: T, dot: Option<f32>| hd.row(ty, dot);
     let mods = actor::DisplayModifiers::new(p);
+    // `Player::CollectDamageModifiers(59, hit)` × 100, `tagFormatPlusPercent`.
+    put("CritDmg", plus_pct_f(mods.hit(T::CritDamageModifier)));
     for &(stem, ty, dot) in DAMAGE_ROWS {
         let (lo, hi) = sum(ty, dot);
         put(&format!("{stem}AbsDmg"), dash(lo, hi, ""));
@@ -377,46 +389,20 @@ fn list_values(
         }
         None => (0.0, 0.0),
     };
-    put("ChanceToBlock", format!("{}%", round0(chance)));
+    put("ChanceToBlock", pct_f(chance));
     put("DamageBlocked", round0(blocked));
-    put("BlockRecovery", pct(s.block_recovery_reduction.min(100.0)));
+    put(
+        "BlockRecovery",
+        pct_f(s.block_recovery_reduction.min(100.0)),
+    );
     // dodge and deflect are character attributes 27 / 28.
-    put("DodgeChance", pct(s.dodge));
-    put("ProjDeflectChance", pct(s.deflect));
-    // Crowd-control resists: the capped total of the defence type (`CharacterWindow::GetCappedDefense`:
-    // min(total, 100)). `DefenseAttributeAbs_CrowdControl::AddToAccumulator`:
-    // `defensiveCrowdControl` expands to stun, freeze, petrify and
-    // trap only (not sleep, not slow).
-    let cc = tot(stat!("defensiveCrowdControl"));
-    let cap = rules.caps.player_defense_cap[(rules.balance / 4).min(2)];
-    for (k, t, with_cc) in [
-        ("StunResist", T::Stun, true),
-        ("DisruptionResist", T::Disruption, false),
-        ("LifeLeechResist", T::LifeLeech, false),
-        ("EnergyLeechResist", T::ManaLeech, false),
-        ("TrapResist", T::Trap, true),
-        ("PetrifyResist", T::Petrify, true),
-        ("FreezeResist", T::Freeze, true),
-        ("SlowResist", T::TotalSpeed, false),
-        ("ReflectResist", T::ReflectionResist, false),
-    ] {
-        let v = resistance_total(p, t) + if with_cc { cc } else { 0.0 };
-        // `Defense::process`: the type's `defensive<X>Modifier` % of |v| on top.
-        let v = v + v.abs() * resistance_modifier(p, t) * crate::stats::PCT;
-        let max = cap + resistance_cap_bonus(p, t);
-        // The capped value ([`Profile::reflection_resist`]); `TakeAttack` itself takes the raw total.
-        let shown = if t == T::ReflectionResist {
-            p.reflection_resist(cap)
-        } else {
-            v.min(max).min(100.0)
-        };
-        put(k, pct(shown));
-        // The rollover's over-maximum amount.
-        put(
-            &format!("over.{k}"),
-            format!("{}", if v >= max { (v - max).max(0.0) } else { 0.0 }),
-        );
+    put("DodgeChance", pct_f(s.dodge));
+    put("ProjDeflectChance", pct_f(s.deflect));
+    // Crowd-control, leech and slow resists (`CharacterWindow::GetCappedDefense`), then Reflect Resist.
+    for ((k, ..), r) in CC_ROWS.iter().zip(&res.cc) {
+        put(k, pct_f(r.shown));
     }
+    put("ReflectResist", pct_f(res.reflect.shown));
     m
 }
 
@@ -537,7 +523,28 @@ pub struct ResistanceRow {
 /// % is > 0, plus the elemental ones for fire / cold / lightning and the
 /// physical ones for Stun (physical).
 pub fn resistance(p: &Profile, rules: &Rules, reduction: &ReductionInfo, t: T) -> ResistanceRow {
-    let raw = resistance_total(p, t);
+    let mut row = capped_defense(p, rules, reduction, t, resistance_total(p, t));
+    let r = reduction;
+    let mut flag = r.total_abs + r.total_pct;
+    if t.is_elemental() {
+        flag += r.elemental_abs + r.elemental_pct;
+    } else if t == T::Physical {
+        flag += r.physical_abs + r.physical_pct;
+    }
+    row.reduced = flag > 0.0;
+    row
+}
+
+/// `CharacterWindow::GetCappedDefense` of a defense whose unprocessed total is `raw`: B is `ProcessDefense` with no
+/// reduction, C with `reduction`; `Process` takes `|v| × % + abs` off the value after its modifier
+/// (`CombatAttributeAbsDefense.reduction`), restricted defenses nothing.
+fn capped_defense(
+    p: &Profile,
+    rules: &Rules,
+    reduction: &ReductionInfo,
+    t: T,
+    raw: f32,
+) -> ResistanceRow {
     // `Character::GetDefenseAttributeCap`, as `TakeAttack` takes it.
     let cap = rules.caps.player_defense_cap[(rules.balance / 4).min(2)];
     // One attribute per type: `CombatAttributeAccumulator::AddDefense`
@@ -548,36 +555,92 @@ pub fn resistance(p: &Profile, rules: &Rules, reduction: &ReductionInfo, t: T) -
         let Defense::Resistance { value, .. } = d else {
             unreachable!()
         };
-        // What `Process` took off (`CombatAttributeAbsDefense.reduction`): |v| × % + abs, before the cap.
-        let (mut abs, mut pct) = (red.total_abs, red.total_pct);
-        if t == T::Physical {
-            abs = red.physical_abs.max(abs);
-            pct = red.physical_pct.max(pct);
-        } else if t.is_elemental() {
-            abs = red.elemental_abs.max(abs);
-            pct = red.elemental_pct.max(pct);
-        }
-        (value, raw.abs() * (pct * crate::stats::PCT) + abs)
+        value
     };
-    let (capped, _) = process(&ReductionInfo::default());
-    let (reduced, taken) = process(reduction);
+    let capped = process(&ReductionInfo::default());
+    let reduced = process(reduction);
+    let taken = if crate::combat::restricted_resistance(t) {
+        0.0
+    } else {
+        let (mut abs, mut pct) = (reduction.total_abs, reduction.total_pct);
+        if t == T::Physical {
+            abs = reduction.physical_abs.max(abs);
+            pct = reduction.physical_pct.max(pct);
+        } else if t.is_elemental() {
+            abs = reduction.elemental_abs.max(abs);
+            pct = reduction.elemental_pct.max(pct);
+        }
+        let modified = raw.abs() * resistance_modifier(p, t) * crate::stats::PCT + raw;
+        modified.abs() * (pct * crate::stats::PCT) + abs
+    };
     let over = if capped <= reduced {
         (raw - taken - capped).max(0.0)
     } else {
         0.0
     };
-    let r = reduction;
-    let mut flag = r.total_abs + r.total_pct;
-    if t.is_elemental() {
-        flag += r.elemental_abs + r.elemental_pct;
-    } else if t == T::Physical {
-        flag += r.physical_abs + r.physical_pct;
-    }
     ResistanceRow {
         shown: reduced.min(100.0),
         over,
-        reduced: flag > 0.0,
+        reduced: false,
     }
+}
+
+/// Page III's crowd-control, leech and slow rows (`CharacterWindow::UpdatePage3`, defense types 42, 13, 20, 21, 44,
+/// 46, 45, 16): key, type, whether `defensiveCrowdControl` adds to it
+/// (`DefenseAttributeAbs_CrowdControl::AddToAccumulator`: stun, freeze, petrify and trap only).
+const CC_ROWS: [(&str, T, bool); 8] = [
+    ("StunResist", T::Stun, true),
+    ("DisruptionResist", T::Disruption, false),
+    ("LifeLeechResist", T::LifeLeech, false),
+    ("EnergyLeechResist", T::ManaLeech, false),
+    ("TrapResist", T::Trap, true),
+    ("PetrifyResist", T::Petrify, true),
+    ("FreezeResist", T::Freeze, true),
+    ("SlowResist", T::TotalSpeed, false),
+];
+
+/// The resist rows of pages I and III, computed once per update.
+struct Resists {
+    page1: [ResistanceRow; 10],
+    cc: [ResistanceRow; 8],
+    reflect: ResistanceRow,
+}
+
+impl Resists {
+    /// The crowd-control types are restricted (`DefenseAttributeAbsRestricted`, and
+    /// `DefenseAttributeAbs_TotalSpeed`'s slow / speed defenses): no reduction touches them. Reflect Resist reads the
+    /// unprocessed total (`GetTotalDefenseType(63)` of the first copy): `min(x, 100)` and `max(x - 100, 0)` over.
+    fn new(p: &Profile, rules: &Rules, reduction: &ReductionInfo) -> Self {
+        let none = ReductionInfo::default();
+        let crowd = p.totals.val(stat!("defensiveCrowdControl"));
+        let reflect = p.totals.val(stat!("defensivePercentReflectionResistance"));
+        Self {
+            page1: core::array::from_fn(|i| resistance(p, rules, reduction, RESISTANCE_ROWS[i].1)),
+            cc: core::array::from_fn(|i| {
+                let (_, t, with_cc) = CC_ROWS[i];
+                let raw = resistance_total(p, t) + if with_cc { crowd } else { 0.0 };
+                capped_defense(p, rules, &none, t, raw)
+            }),
+            reflect: ResistanceRow {
+                shown: reflect.min(100.0),
+                over: (reflect - 100.0).max(0.0),
+                reduced: false,
+            },
+        }
+    }
+}
+
+/// Run speed's (uncapped %, cap %) of the bio's base: `CharacterWindow::UpdatePage2`
+/// (`floor(GetRunSpeed(1) / base × 100 + 0.5)`; the cap `playerRunSpeedCapMax` + the bio's modifier).
+fn run_speed(p: &Profile) -> (f32, f32) {
+    let pct_of = |v: f32| v / p.base_speeds[0].max(f32::EPSILON) * 100.0;
+    let run = (pct_of(p.speed_caps[0].raw) + 0.5).floor();
+    let cap = if p.speed_caps[0].max > 0.0 {
+        pct_of(p.speed_caps[0].max)
+    } else {
+        run
+    };
+    (run, cap)
 }
 
 pub fn numbers_and_rollovers(
@@ -590,25 +653,25 @@ pub fn numbers_and_rollovers(
     weapon_hands: [(f32, f32); 2],
 ) -> (BTreeMap<String, String>, BTreeMap<String, RollValues>) {
     let hd = HandDamage::new(rules, p);
+    let res = Resists::new(p, rules, reduction);
     (
-        numbers(p, rules, dps, aps, reduction, &hd),
-        rollovers(p, rules, foes, weapon_hands, &hd),
+        numbers(p, rules, dps, aps, &res, &hd),
+        rollovers(p, rules, foes, weapon_hands, &hd, &res),
     )
 }
 
-/// Resistance rows → combat types as Grim Dawn.exe passes them (
-/// Ice 5, Poison 7, Piercing 4, Life 9 = Vitality, Spirit 11 = Aether,
-/// Stun 2 = Physical, Disruption 10 = Chaos); shown after the player cap
-/// (80 + `defensive<X>MaxResist`) and the character's resistance reduction
-/// ([`resistance`]), at most 100.
-/// Stats shown as `(int)` casts (truncated): the character window
-/// builder in Grim Dawn.exe (`CharacterWindow::UpdatePage1`, `CharacterWindow::UpdatePage2`).
+/// Page I's numbers and the page II / III list values (resistance rows → combat types as Grim Dawn.exe
+/// passes them: Ice 5, Poison 7, Piercing 4, Life 9 = Vitality, Spirit 11 = Aether, Stun 2 = Physical,
+/// Disruption 10 = Chaos; shown after the player cap (80 + `defensive<X>MaxResist`) and the
+/// character's resistance reduction ([`resistance`]), at most 100, `%.0f`-rounded as `tagFormatPercent`
+/// prints them). Attributes the window shows through `IntFormat` are `(int)` casts (truncated):
+/// `CharacterWindow::UpdatePage1`, `CharacterWindow::UpdatePage2`.
 fn numbers(
     p: &Profile,
     rules: &Rules,
     dps: String,
     aps: f32,
-    reduction: &ReductionInfo,
+    res: &Resists,
     hd: &HandDamage,
 ) -> alloc::collections::BTreeMap<String, String> {
     let s = &p.sheet;
@@ -621,8 +684,6 @@ fn numbers(
     put("IntelligenceNumber", format!("{}", s.spirit.trunc() as i32));
     put("LifeNumber", format!("{}", s.life.trunc() as i32));
     put("ManaNumber", format!("{}", s.energy.trunc() as i32));
-    put("LifeRegenNumber", format!("{:.2}", s.life_regen_per_sec));
-    put("ManaRegenNumber", format!("{:.2}", s.energy_regen_per_sec));
     put(
         "OffensiveAbilityNumber",
         format!("{}", s.offensive_ability.trunc() as i32),
@@ -635,20 +696,12 @@ fn numbers(
         "CombinedArmorNumber",
         armor_breakdown(p, rules).total.to_string(),
     );
-    put(
-        "TotalDamageNumber",
-        format!("{:.0}-{:.0}", p.physical.0, p.physical.1),
-    );
-    put("AttackSpeedNumber", format!("{:.2}", p.attack_speed));
     put("DPSNumber", dps);
-    for (k, t) in RESISTANCE_ROWS {
-        let r = resistance(p, rules, reduction, t);
-        // Floored: `(int)v - (v < 0)` in `CharacterWindow::UpdatePage1` (79.6 shows 79).
+    for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
         let red = if r.reduced { "^r" } else { "" };
-        put(k, format!("{red}{}%", r.shown.floor() as i32));
-        put(&format!("over.{k}"), format!("{}", r.over));
+        put(k, format!("{red}{}", pct_f(r.shown)));
     }
-    m.extend(list_values(p, rules, aps, hd));
+    m.extend(list_values(p, rules, aps, hd, res));
     m
 }
 
@@ -682,34 +735,47 @@ pub fn augment_rows(all: u32, masteries: [u32; 10]) -> BTreeMap<String, String> 
     m
 }
 
-/// The Pet Bonuses rows (`CharacterWindow::UpdatePage2`): the owner's pet bonus
-/// records (`Player::CalculatePetCharAttributeBonus` /
-/// `CalculatePetDamageBonus` over the `GameEngine` pet bonus list: each
-/// record at its level) — life, attack / cast / run speed: the modifier
-/// of the attribute; offensive / defensive ability: the value of the
-/// `characterOffensiveAbilityModifier` / `characterDefensiveAbilityModifier`
-/// attribute; damage: `offensiveTotalDamageModifier`; crit damage:
-/// `offensiveCritDamageModifier` — plus, for the first living pet, its
-/// resistances (`GetTotalDefenseType` of its defence accumulator, `pet`).
-/// The first living pet's buff skills (`SkillManager::GetBuffSkill` list:
-/// toggles, timed buffs, aura buffs on it; per buff the `Skill::CollectPassiveCharAttributes`
-/// char attributes and `Skill::CollectPassiveDamageAttributes` damage attributes) add their character attribute
-/// modifiers / values and damage modifiers on top of the owner's bonuses
-/// (`pet_buffs`: each buff record and its level index).
-/// PORT: the pet character's own attribute / damage accumulators (`Character::GetCharAttributeAccumulator` /
-/// `Character::GetDamageAttributeAccumulator`) are not added; the pet bonus potion scale is 1.
+/// The Pet Bonuses rows (`CharacterWindow::UpdatePage2`). The window fills fresh accumulators from the
+/// first living pet of the owner's pet pen only (`Character::GetPetPen`, not dead, not leaving): its skill manager's
+/// buffs and its character / defence / offensive-modifier contributions, among them `Pet::ContributeMisc*`'s
+/// pet bonuses (`GameEngine::ContributePetBonus*`) of the owner's items and skills; with no pet summoned every row
+/// reads 0 (`+0%`). Life, attack / cast / run speed: the modifier of the attribute; offensive / defensive
+/// ability: the value of the `characterOffensiveAbilityModifier` / `characterDefensiveAbilityModifier`
+/// attribute; damage: `offensiveTotalDamageModifier`; crit damage: `offensiveCritDamageModifier` (`bonuses`: the
+/// owner's pet bonus records, each at its level); the resistances are the pet's `GetTotalDefenseType` of its
+/// defence accumulator after `ProcessDefense` (`pet`).
+/// The pet's buff skills (`SkillManager::GetBuffSkill` list) contribute before its pet bonuses, followed by
+/// the pet game-balance pak and player mutators. The window requests buffs only from the skill manager, not
+/// the pet's base character or damage stores. PORT: pet bonus potion scaling is not represented.
 pub fn pet_rows(
     bonuses: &[(Record, usize)],
     pet_buffs: &[(Record, usize)],
     pet: Option<&Profile>,
+    rules: &Rules,
 ) -> BTreeMap<String, String> {
     use crate::attributes::CharAttr as C;
     let mut acc = crate::stats::CharAttrAccumulator::default();
     let (mut dmg, mut crit) = (0.0, 0.0);
-    for (r, li) in bonuses.iter().chain(pet_buffs) {
-        acc.add_record(r, *li);
-        dmg += crate::stats::level_value(r, "offensiveTotalDamageModifier", *li).unwrap_or(0.0);
-        crit += crate::stats::level_value(r, "offensiveCritDamageModifier", *li).unwrap_or(0.0);
+    if let Some(p) = pet {
+        let (balance, mutators) = if p.pet {
+            (
+                rules.pet_pak.as_ref().map(|r| (r, rules.balance)),
+                rules.mutators_player.as_slice(),
+            )
+        } else {
+            (None, &[][..])
+        };
+        for (r, li) in pet_buffs
+            .iter()
+            .chain(bonuses)
+            .map(|(r, li)| (r, *li))
+            .chain(balance)
+            .chain(mutators.iter().map(|r| (r, 0)))
+        {
+            acc.add_record(r, li);
+            dmg += crate::stats::level_value(r, "offensiveTotalDamageModifier", li).unwrap_or(0.0);
+            crit += crate::stats::level_value(r, "offensiveCritDamageModifier", li).unwrap_or(0.0);
+        }
     }
     let mut m = BTreeMap::new();
     let mut put = |k: &str, v: f32| {
@@ -723,7 +789,25 @@ pub fn pet_rows(
     put("PetRunSpeed", acc.modifier[C::RunSpeed as usize]);
     put("PetOA", acc.get(C::OffensiveAbilityModifier));
     put("PetDA", acc.get(C::DefensiveAbilityModifier));
-    let res = |t: T| pet.map_or(0.0, |p| resistance_total(p, t));
+    // `GetTotalDefenseType` after `ProcessDefense` (no reduction) under `Pet::GetDefenseAttributeCap`: the held
+    // defense with its modifier and cap; 0 when the pet holds none.
+    let cap = rules.caps.player_pet_defense_cap[(rules.balance / 4).min(2)];
+    let res = |t: T| {
+        pet.and_then(|p| {
+            p.combat_cache().defenses().iter().find_map(|d| match d {
+                Defense::Resistance { ty, .. } if *ty == t => {
+                    let mut d = d.clone();
+                    d.process(cap, &ReductionInfo::default(), DamageScale::default(), 0.0);
+                    match d {
+                        Defense::Resistance { value, .. } => Some(value),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        })
+        .unwrap_or(0.0)
+    };
     for (k, t) in [
         ("PetPhysicalResist", T::Physical),
         ("PetFireResist", T::Fire),
@@ -935,12 +1019,15 @@ fn hand_lines(right: (f32, f32), left: (f32, f32)) -> RollValues {
 ///   rounded); Run Speed line 1 (min(cap, uncapped %), max(uncapped % − cap,
 ///   0)), line 2 the cap;
 /// - the damage rows and Weapon Damage: lines 2 / 3 per hand ([`hand_lines`]).
+/// - the resistance rows (page I, page III's crowd-control rows and Reflect Resist): line 1 the capped float and the
+///   amount over the cap (`CharacterWindow::GetCappedDefense`).
 fn rollovers(
     p: &Profile,
     rules: &Rules,
     foes: &LastFoes,
     weapon_hands: [(f32, f32); 2],
     hd: &HandDamage,
+    res: &Resists,
 ) -> BTreeMap<String, RollValues> {
     use crate::stats::CombatVars;
     let mut m: BTreeMap<String, RollValues> = BTreeMap::new();
@@ -1126,12 +1213,7 @@ fn rollovers(
         "list.CastSpeed",
         &[(rnd(pct_of(2, p.speeds[2])), 0.0), (cap(2), 0.0)],
     );
-    let run = rnd(pct_of(0, p.speed_caps[0].raw));
-    let run_cap = if p.speed_caps[0].max > 0.0 {
-        cap(0)
-    } else {
-        run
-    };
+    let (run, run_cap) = run_speed(p);
     put(
         &mut m,
         "list.RunSpeed",
@@ -1166,6 +1248,17 @@ fn rollovers(
             foes.hit_by.0.clone()
         });
     }
+    for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
+        put(&mut m, k, &[(r.shown, r.over)]);
+    }
+    for ((k, ..), r) in CC_ROWS.iter().zip(&res.cc) {
+        put(&mut m, &format!("list.{k}"), &[(r.shown, r.over)]);
+    }
+    put(
+        &mut m,
+        "list.ReflectResist",
+        &[(res.reflect.shown, res.reflect.over)],
+    );
     m
 }
 

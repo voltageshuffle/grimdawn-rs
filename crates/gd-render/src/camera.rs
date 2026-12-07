@@ -9,6 +9,7 @@
 //!   its origin, Engine.dll `GraphicsMesh::GetAttachedCoords`) raised 1 m; the eye is `distance` from it
 //!   along yaw / pitch (Engine.dll `WorldCamera::CalculateViewPosition`, [`GameCamera::eye`]).
 use crate::prelude::*;
+use anvil_platform::math::Precise as _;
 use gd_game_core::camera::{DEFAULT_YAW, GameCamera};
 use gd_game_core::data::GameData;
 
@@ -70,7 +71,7 @@ fn spawn_camera(mut commands: Commands, data: Res<GameData>) {
 fn camera_hooks(hooks: Res<gd_game_core::hooks::Hooks>, mut cams: Query<&mut GameCamera>) {
     for mut cam in &mut cams {
         if let Some(y) = hooks.render.cam_yaw {
-            cam.yaw = y.to_radians();
+            cam.yaw = (y % 360.0).to_radians();
             cam.wanted_yaw = cam.yaw;
         }
         if let Some(d) = hooks.render.cam_dist {
@@ -143,7 +144,12 @@ fn apply_shake(
         env = 1.0 - (r - (state.total - q)) / q;
     }
     let t = r * 0.02;
-    let offset = state.amp * env * (tf.up() * t.cos() + 0.5 * tf.right() * t.sin());
+    let (sin, cos) = if t.abs() > 8192.0 {
+        t.sin_cos_precise()
+    } else {
+        t.sin_cos()
+    };
+    let offset = state.amp * env * (tf.up() * cos + 0.5 * tf.right() * sin);
     tf.translation += offset;
     state.remaining -= time.delta_secs() * 1000.0;
 }

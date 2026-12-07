@@ -2,6 +2,12 @@
 //! `EquipManager_HandState` (`EquipManager::GetHandState`), which picks the
 //! animation set's record-key prefix ([`crate::anim::AnimSet::load`]) and qualifies weapon
 //! skills ([`crate::weapon_pool`]).
+//!
+//! The right hand's hand state reads the weapon type of the item's transmute when it has one
+//! (`EquipManager::GetHandState`, `ItemEquipment::GetTransmute`): [`hand_state_right`]. Only
+//! two-handed melee looks can change the state (they take each other's looks, and the four
+//! hand states differ in animation set); skill qualification (`QualifyingWeapon`,
+//! `QualifyingHandState`) is the same for all of them, and the left hand never uses its look.
 
 /// `GAME::Weapon_Type` from the item class (`GetWeaponType` overrides).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +58,21 @@ impl WeaponType {
             Self::Axe | Self::Sword | Self::Mace | Self::Dagger | Self::Scepter
         )
     }
+}
+
+/// The right-hand weapon type the hand state is derived from: the transmute's weapon type when the worn item
+/// has a transmute that is a weapon, else its own `own` type.
+pub fn hand_state_right(
+    db: &gd_formats::vfs::Database,
+    main: &gd_formats::save::item::Item,
+    own: Option<WeaponType>,
+) -> Option<WeaponType> {
+    if main.transmute_name.is_empty() {
+        return own;
+    }
+    db.get(&main.transmute_name)
+        .and_then(|r| WeaponType::from_class(&r.class))
+        .or(own)
 }
 
 /// `EquipManager_HandState` (`EquipManager::GetHandState`).

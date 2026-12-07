@@ -8,9 +8,12 @@
 //! 0 = no limit), oldest first ([`Pet::mini`]), via `PetPen::ReleaseEntry(mode 0)` =
 //! `KillMe(overkillOnDismiss)`.
 //!
-//! Skills: the record's `skillName{n}` at `skillLevel{n}` (equations of `charLevel`); skills
-//! unlocked by the owner's pet modifiers (`SkillSecondary_PetModifier.petSkillName`) take the
-//! modifier's level. The primary attack is the first active attack skill with a level, else a melee
+//! Skills: the record's `skillName{n}` at `skillLevel{n}` (equations of `charLevel`), only the slots
+//! `Monster::Load` loads: `SkillManager::LoadSkills` reads `skillName1..34` and stops at the first empty
+//! name (stock traps' and runes' later slots, `traps_innate1` and the rune modifiers, never load); skills
+//! unlocked by the owner's pet modifiers (`SkillSecondary_PetModifier.petSkillName`, found by name among
+//! those loaded: `SkillSecondary_PetModifier::UpdatePetSkill`) take the modifier's level. The primary
+//! attack is the first active attack skill with a level, else a melee
 //! swing; `specialAttack{,2,3}SkillName` fire with `specialAttack*Chance` % (rolled whenever
 //! `ChooseBestSkill` runs; one that passes its roll but is out of reach is held, `Pet::held`) once
 //! `specialAttack*Delay` s have passed, after their timeout, while the foe is inside the
@@ -18,9 +21,11 @@
 //!
 //! Pet bonuses (`GameEngine::SetPetBonus`, applied by `ContributePetBonus*Attributes` like a skill
 //! record at its level): the `petBonusName` of the owner's learned skills (devotions included) at
-//! their level ([`pet_bonuses`]), of the player's running buffs while they run, and of every worn
+//! their level ([`pet_bonuses`]), of the worn items' granted skills (toggles while on, passives) at their
+//! granted level, of the player's running buffs while they run, and of every worn
 //! item's records at level 1. A bonus with `petTypeNames` reaches only pets whose `petTypeNames`
-//! share a name (either list empty: it applies; `Game::ShareAnyName`). Bonuses are live:
+//! share a name (either list empty: it applies; `Game::ShareAnyName`). A `PetPlayerScaling` pet takes
+//! none (its `ContributeMisc*` overrides skip `Pet`'s: [`bonuses_for`]). Bonuses are live:
 //! [`refresh_profiles`] rebuilds the pets' profiles when the owner's loadout changes.
 //! `isPetBonusScaling` is read only by tooltips.
 //!
@@ -43,7 +48,7 @@
 //! on the pet once at the start (`ControllerMonsterStateStartup::UseInitialSkillIfSet`). Buff other:
 //! as a monster's, the candidates being live friends within `ViewDistance` that have no leader or are
 //! quest pets (`ChooseBestAllyToBuff`) and lack the buff. Pets have a mana pool, full at the summon
-//! ([`Pet::energy`]). Buffs and initial skills wait out their `skillCooldownTime`.
+//! ([`Pet::energy`]), spent and burned through the drain pool `CharacterBio::Update` empties (see `ai.rs`). Buffs and initial skills wait out their `skillCooldownTime`.
 //! PORT: the defend / attacked responses are folded into "found a target"; `instantCast` toggles
 //! skip the cast animation.
 //!

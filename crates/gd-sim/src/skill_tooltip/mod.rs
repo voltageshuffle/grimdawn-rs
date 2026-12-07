@@ -21,7 +21,9 @@
 //!    reclamation mode ([`Reasons::reclaim`]) 6 is left out and 7 is the reclaim line (`crate::reclamation`).
 //!
 //! Levels: the current level is `Skill::GetCurrentLevel` (learned level + item bonus, capped at the ultimate level;
-//! 0 unlearned), the next one above it; the header shows `learned + 1` and the bonus. An unlearned skill is level 0
+//! 0 unlearned), the next one above it; the header shows `learned + 1` and the bonus (`Skill.augmentedLevel`, shown
+//! whenever it is non-zero, `Skill::IsAugmented`; `Excess` when learned + bonus is above the ultimate level). An
+//! unlearned skill is level 0
 //! whatever its bonus levels, so "Next Level : 1 + 2" reads array index 0 (level 1), never base + bonus + 1. The
 //! numbers of the damage and retaliation lines pass through the main player's profile
 //! (`DamageAttributeStore::ProcessText` runs the skill's damage through a `CombatDisplayAccumulator` with
@@ -65,8 +67,9 @@
 //! `actor::display_retaliation`; both show only with [`SkillTipCtx::player`] (else the plain
 //! `SkillWeaponDamageFormat` / `SkillRetaliationDamageFormat`). The retaliation line is engine-gated on Expansion 2
 //! being loaded (taken as loaded). A summon's numbers need [`SkillTipCtx::player`]; its level is the player's
-//! (`Skill_SpawnPet::SpawnPet` copies the caster's). PORT: a summon's life takes the flat pet bonuses too (the
-//! engine only `characterLifeModifier`); its skills' levels take the learned and the gear pet modifiers.
+//! (`Skill_SpawnPet::SpawnPet` copies the caster's). A summon's health and energy (`Monster::CreateUISummaryText`)
+//! are its record's own value (without the player's pet bonuses) times `1 +` the pet bonuses' `characterLifeModifier` /
+//! `characterManaModifier` %; flat pet bonuses are not in them. PORT: its skills' levels take the learned and the gear pet modifiers.
 //! Other texts: [`devotion_lines`]; the HUD hot slot's [`hot_slot_lines`] (status [`hot_state`]; evade and potion
 //! slots [`default_hot_slot_lines`]); the skill pick list's [`pick_list_lines`]
 //! (`HotSlotOptionSkill::GetRolloverText`).
@@ -239,23 +242,14 @@ pub fn format(fmt: &str, args: &[Arg]) -> String {
                 let i: usize = idx.parse().unwrap_or(0);
                 let s = match (args.get(i), conv) {
                     (Some(Arg::Str(s)), _) => s.to_string(),
-                    (Some(Arg::Num(v)), 'd') => format!("{}", *v as i64),
-                    (Some(Arg::Num(v)), 't' | 'g') => {
-                        if (v - v.round()).abs() < 0.05 {
-                            format!("{}", v.round() as i64)
-                        } else {
-                            format!("{v:.1}")
-                        }
-                    }
-                    // `%.1f` of 4 shows `4`,
-                    // of 5.1 shows `5.1` (trailing zeros dropped).
                     (Some(Arg::Num(v)), _) => {
-                        let t = format!("{:.*}", prec.unwrap_or(0), v);
-                        if t.contains('.') {
-                            t.trim_end_matches('0').trim_end_matches('.').to_string()
-                        } else {
-                            t
-                        }
+                        out.push_str(&crate::items::tooltip::number(
+                            conv,
+                            plus,
+                            prec.unwrap_or(0),
+                            *v,
+                        ));
+                        continue;
                     }
                     (None, _) => String::new(),
                 };
@@ -306,10 +300,10 @@ impl SkillTipCtx<'_> {
     }
 }
 
-/// Skill level numbers of the tooltip: (learned level, bonus levels shown,
+/// Skill level numbers of the tooltip: (learned level, bonus levels,
 /// current level, max level). The current level is always
-/// [`SkillBook::effective_level`] (what casting uses); only the shown bonus
-/// is dropped as below.
+/// [`SkillBook::effective_level`] (what casting uses); the bonus is `Skill.augmentedLevel`
+/// whatever the skill's ultimate level (`Skill::IsAugmented` is `augmentedLevel != 0`).
 fn levels(ctx: &SkillTipCtx, skill: &str, disp: &Record) -> (u32, u32, u32, u32) {
     let sym = Sym::new(skill);
     let base = ctx.book.level(sym);
@@ -321,14 +315,7 @@ fn levels(ctx: &SkillTipCtx, skill: &str, disp: &Record) -> (u32, u32, u32, u32)
         .or(disp.i32("skillMaxLevel"))
         .unwrap_or(1)
         .max(0) as u32;
-    // PORT: no "+ n" for a skill whose ultimate level equals its max level (where the engine
-    // drops it is not located); the current level keeps the bonus levels.
-    let augment = ctx.book.bonus.get(&sym).copied().unwrap_or(0);
-    let bonus = if ctx.book.ultimate_level(ctx.db, sym) > max {
-        augment
-    } else {
-        0
-    };
+    let bonus = ctx.book.bonus.get(&sym).copied().unwrap_or(0);
     let cur = ctx.book.effective_level(ctx.db, sym);
     (base, bonus, cur, max)
 }
@@ -349,6 +336,15 @@ pub fn is_maxed(ctx: &SkillTipCtx, skill: &str) -> bool {
 /// The bonus levels the skill shows as "+ n" (the tooltip's and the skill window's; 0 for none, [`levels`]).
 pub fn shown_bonus(ctx: &SkillTipCtx, skill: &str) -> u32 {
     display_record_ref(ctx.db, skill).map_or(0, |disp| levels(ctx, skill, disp).1)
+}
+
+/// Whether the learned level plus the bonus exceeds the ultimate level: the skill window prints the level
+/// text red (`UISkillPane::Update`, `^r`).
+pub fn bonus_excess(ctx: &SkillTipCtx, skill: &str) -> bool {
+    display_record_ref(ctx.db, skill).is_some_and(|disp| {
+        let (base, bonus, ..) = levels(ctx, skill, disp);
+        base + bonus > ctx.book.ultimate_level(ctx.db, Sym::new(skill))
+    })
 }
 
 fn creation_rank(a: &Attr) -> usize {
@@ -648,17 +644,30 @@ fn modifier_potency(ctx: &SkillTipCtx, skill: &str, rec: &Record) -> f32 {
     if !kin {
         return 1.0;
     }
-    let Some(parent) = ctx.trees.parent(Sym::new(skill), true) else {
-        return 1.0;
-    };
-    let Some(prof) = crate::skills::profile_record_ref(ctx.db, parent.as_str()) else {
-        return 1.0;
-    };
+    parent_potency(ctx, skill).map_or(1.0, |x| 1.0 + x * 0.01)
+}
+
+/// `modifierPotency + potionTransfusion` of the `GetSkillData` of `skill`'s parent (its profile at its level plus
+/// every learned modifier at theirs); None without a parent.
+fn parent_potency(ctx: &SkillTipCtx, skill: &str) -> Option<f32> {
+    let parent = ctx.trees.parent(Sym::new(skill), true)?;
+    let prof = crate::skills::profile_record_ref(ctx.db, parent.as_str())?;
     // A default potion is no learned skill: level 1 (`LoadDefaultPlayerSkills`).
     let level = ctx.book.effective_level(ctx.db, parent).max(1);
     let mods = modifiers_learned(ctx, parent);
     let v = |f: &str| total_f(prof, &mods, f, level);
-    1.0 + (v("modifierPotency") + v("potionTransfusion")) * 0.01
+    Some(v("modifierPotency") + v("potionTransfusion"))
+}
+
+/// The potency a `SkillSecondary` takes from its parent (`Skill::GetPotionScale`, and the
+/// `SkillSecondary` branch of `Skill::CreateUIModifierText`, which scales the active life / energy costs by
+/// `1 + x × 0.01`): the parent potency [`parent_potency`], `None` for any other skill. The parent is the class tree's
+/// base skill or the potion of a potion tree ([`crate::skills::SkillTrees::parent`]).
+pub(super) fn secondary_potency(ctx: &SkillTipCtx, rec: &Record) -> Option<f32> {
+    rec.class
+        .starts_with("SkillSecondary")
+        .then(|| parent_potency(ctx, &rec.name))
+        .flatten()
 }
 
 fn modifiers_learned(ctx: &SkillTipCtx, skill: Sym) -> Vec<(Record, usize)> {
@@ -853,7 +862,11 @@ fn special_lines(
         _ => {}
     }
     if !prof.f32s("weaponDamagePct").is_empty() {
-        let pct = own("weaponDamagePct", level);
+        // `Skill::GetPotionScale` (a `SkillSecondary`: 100 + its parent's potency when above 0) scales the
+        // shown % (`(scale × pct) × 0.01`).
+        let scale =
+            secondary_potency(ctx, rec).map_or(100.0, |x| if x > 0.0 { 100.0 + x } else { 100.0 });
+        let pct = (scale * own("weaponDamagePct", level)) * 0.01;
         // `Skill::CreateUISpecializedText2`: a pet
         // skill's / a zero % line has no numbers; else a main-hand line
         // (max > 0), an off-hand line (max > 0), or the plain one when both
@@ -963,8 +976,9 @@ fn special_lines(
     if grew(v, &|p| sum("damageAbsorptionPercent", p)) {
         out.push(num("SkillDamageAbsorptionPercent", v));
     }
-    let v = sum("absorbShieldPercentHealth", level);
-    if grew(v, &|p| sum("absorbShieldPercentHealth", p)) {
+    let shield = |l: u32| sum("absorbShieldPercentHealth", l) * potency;
+    let v = shield(level);
+    if grew(v, &shield) {
         out.push(num("AbsorbShieldPercentHealth", v));
     }
     let quals: Vec<&str> = QUALIFIERS
@@ -1337,8 +1351,9 @@ fn scale_attr(
             }
         }
         (StoreKind::Retaliation, F::Retaliation) => {
-            // PORT: the engine's tooltip is not traced for `retaliationDamageMultModifier`; it
-            // is applied as the sheet and combat do (`actor::modify_retaliation`).
+            // `RetaliationAttributeStore::ProcessText`: the attribute in a display accumulator, the player's
+            // retaliation modifiers (`SkillManager::CollectAvailableRetaliationModifierAttributes`), `ModifyDamage`:
+            // each source's `retaliationDamageMultModifier` multiplies on its own, as in combat.
             use crate::combat::{AttackerScaling, Damage, DamageScale, HitDamage, ReductionInfo};
             let (lo, hi) = (
                 a.get(fmin).unwrap_or(0.0),
@@ -1352,9 +1367,7 @@ fn scale_attr(
                 modifier: 0.0,
                 scale_by_attributes: false,
             })];
-            crate::actor::modify_retaliation(&mut d, |k| {
-                crate::stat_map::StatsExt::val(&prof.totals, k)
-            });
+            crate::actor::modify_holder_retaliation(prof, &mut d);
             let scaling = AttackerScaling {
                 formulas: &rules.formulas,
                 vars: Default::default(),
@@ -1712,7 +1725,7 @@ fn stat_lines_of(
 /// above 0, `SkillDamageAbsorption` (plain `%.0f`, class 49: the buff bar view sets `isHotBarView`, so
 /// the class is 49 for an item skill too); nothing else (no cost, no restores). `absorption` is
 /// `Skill_ChargePotion.shieldLeft`, the shield LEFT (`TargetResult` sets it and `Skill_ChargePotion.shieldMax` to
-/// `absorbShieldPercentHealth` % × potency × max life, `ModifyDamage` takes each absorbed hit
+/// `absorbShieldPercentHealth` % × potency × current life (read before the potion's heal), `ModifyDamage` takes each absorbed hit
 /// off `shieldLeft`). With some absorption the name is the first learned modifier's (`mods`: the potion's
 /// `Skill.modifiers` list, `Skill::AddModifier` order; record, level index) whose own skill data
 /// (`GetSkillData`) has `absorbShieldPercentHealth` > 0, else the potion's.

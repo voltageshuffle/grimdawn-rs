@@ -74,8 +74,8 @@ pub fn init_progress(
     commands.insert_resource(p);
 }
 
-/// Experience for killed monsters at the player's level and difficulty, + round(amount × the altar's modifier)
-/// (`PlayerManagerServer::HandleBonus`), then [`xp_bonus`].
+/// `PlayerManagerServer::HandleBonus` suppresses the base XP reward for monsters flagged
+/// `InEndlessDungeon`. Other kills use the player's damage share, then the altar and personal XP bonuses.
 #[allow(clippy::too_many_arguments)]
 pub fn kill_experience(
     mut events: MessageReader<MonsterKilled>,
@@ -91,43 +91,32 @@ pub fn kill_experience(
         MessageWriter<crate::floating::FloatingText>,
         MessageWriter<gd_game_core::story::CinematicText>,
     ),
-    (rt, monsters, credit, attackers): (
-        Option<NonSend<gd_game_core::story::StoryRuntime>>,
-        Query<&gd_game_core::monsters::Monster>,
+    (credit, attackers, dungeon_monsters): (
         crate::combat::KillCredit,
         Query<&gd_game_core::combat::Attackers>,
+        Query<(), With<crate::monsters::InEndlessDungeon>>,
     ),
 ) {
     for ev in events.read() {
-        // Only the player's or his pets' kills, DoTs included ([`crate::combat::KillCredit`]), and none in the
-        // Shattered Realm's dungeon (`HandleBonus`). The reward × the player's damage share, truncated
-        // (`(int64)(xp × GetExperienceMultiplier)`).
-        let by_ally = !credit.of(ev);
+        // Only the player's or his pets' kills, DoTs included ([`crate::combat::KillCredit`]).
         let share = spots
             .single()
             .and_then(|(p, _)| attackers.get(ev.entity).ok().map(|a| a.share(p)))
             .unwrap_or(0.0);
-        let in_dungeon = rt.as_ref().is_some_and(|rt| {
-            let story = rt.story.borrow();
-            monsters.get(ev.entity).is_ok_and(|m| {
-                story
-                    .endless
-                    .activated
-                    .iter()
-                    .any(|(_, k)| *k == (m.slot.0, m.slot.1))
-            })
-        });
-        let xp = gd_sim::progress::experience_reward(
-            &data.db,
-            &ev.record,
-            ev.level,
-            progress.progress.level,
-            session.mode(),
-        );
+        let xp = if credit.of(ev) && !dungeon_monsters.contains(ev.entity) {
+            gd_sim::progress::experience_reward(
+                &data.db,
+                &ev.record,
+                ev.level,
+                progress.progress.level,
+                session.mode(),
+            )
+        } else {
+            0
+        };
         let xp = (xp as f32 * share) as i64 as u32;
         // + round(xp × `GetAscendantExperienceMod`), 0 in the Shattered Realm's dungeon and treasure rooms.
         let xp = gd_sim::ascendant::apply_bonus(xp as u64, session.ascendant().experience) as _;
-        let xp = if by_ally || in_dungeon { 0 } else { xp };
         if xp > 0 {
             info!("{}: {xp} xp", ev.record.rsplit('/').next().unwrap_or(""));
         }
@@ -177,7 +166,7 @@ pub fn kill_experience(
 
 /// `Character::ReceiveExperience`: every experience gain takes
 /// (int)(xp × `CharAttributeAccumulator::GetValue(55)` % + 0.5) more.
-fn xp_bonus(players: &LevelUpQuery) -> f32 {
+pub(crate) fn xp_bonus(players: &LevelUpQuery) -> f32 {
     players
         .iter()
         .next()
@@ -216,7 +205,9 @@ pub fn story_progress(
                 }
             }
             Effect::GiveLevels(n) => {
-                let gained = progress.progress.give_levels(&rules.0.levels, *n);
+                let gained = progress
+                    .progress
+                    .give_levels(&rules.0.levels, *n, xp_bonus(&players));
                 if gained > 0 {
                     level_up(
                         gained,
@@ -243,9 +234,11 @@ pub fn story_progress(
     }
 }
 
-/// After `gained` levels: refills life, marks the player [`ProfileDirty`] and sends event 49 when one of the levels
-/// gave skill points (the `skillModifierPoints` entry min(level − 2, last) > 0). Energy refills on [`LeveledUp`]
-/// (`CharacterBio::Update`'s reload flag).
+/// After `gained` levels: marks the player [`ProfileDirty`] and sends event 49 when one of the levels gave skill
+/// points (the `skillModifierPoints` entry min(level − 2, last) > 0). `Character::ReceiveExperience` sets the bio's
+/// reload flag, so the next `CharacterBio::Update` refills life, energy and constitution: life in
+/// [`crate::player::rebuild_profile`] (it sets the new maximum on [`LeveledUp`]), energy in
+/// [`crate::loot::refill_energy`], constitution in [`crate::constitution`].
 pub(crate) fn level_up(
     gained: i32,
     progress: &PlayerProgress,
@@ -263,9 +256,7 @@ pub(crate) fn level_up(
     let skill = !table.is_empty()
         && (level - gained + 1..=level)
             .any(|l| table[((l - 2).max(0) as usize).min(table.len() - 1)] > 0);
-    if let Some((player, mut cb)) = players.single_mut() {
-        // The rebuild keeps life's fraction, so full stays full at the new level.
-        cb.life = cb.profile.sheet.life;
+    if let Some((player, _)) = players.single_mut() {
         // Through ProfileDirty, not inline, so a challenge area's mutators apply.
         commands.entity(player).put(ProfileDirty);
         out.0.write(LeveledUp {

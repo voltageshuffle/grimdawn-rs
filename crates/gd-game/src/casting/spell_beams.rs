@@ -100,7 +100,7 @@ pub fn spell_beams(
             let paid = match caster.as_deref_mut() {
                 Some(c) if c.energy < cost => false,
                 Some(c) => {
-                    c.energy -= cost;
+                    c.spend(cost);
                     true
                 }
                 None => true,
@@ -209,7 +209,7 @@ pub fn spell_beams(
                 && let Some(c) = caster.as_deref_mut()
             {
                 let cost = level_f(rec, "skillManaCost", node.level_index);
-                c.energy = (c.energy - cost).max(0.0);
+                c.spend(cost);
                 if c.energy < cost {
                     commands.entity(e).try_strip::<Channel>();
                 }

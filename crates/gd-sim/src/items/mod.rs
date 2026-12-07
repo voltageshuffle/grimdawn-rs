@@ -20,6 +20,7 @@ pub mod loot_filter;
 pub mod market;
 pub mod naming;
 pub(crate) mod order;
+pub mod pet_bonus;
 pub mod req_reduction;
 pub mod resolve;
 pub mod sets;

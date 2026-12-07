@@ -107,11 +107,10 @@ pub struct HitLanded {
     /// Taunt the attack exerted: the anger `ControllerMonster::TauntMe` adds for the attacker
     /// (`gd_sim::combat::Influence::taunt`).
     pub taunt: f32,
-    /// The attack's instant-damage types (`CombatAttributeAccumulator::GetDamageTypes` of
-    /// `ParametersCombat`, hit filter): the weapon's physical / pierce parts and typed hits,
-    /// DoTs and crowd control excluded. Collected only for a target with on-hit procs
-    /// ([`crate::autocast::Autocasts`]); empty for anyone else. PORT: the resolved hit's applied
-    /// types, so a hit an absorb filter took whole carries none.
+    /// The attack's damage types (`CombatAttributeAccumulator::GetDamageTypes` of `ParametersCombat`, no filter:
+    /// `Skill_PassiveOnHitBuffShield::OnHitActivation`): the weapon's physical / pierce parts, typed hits, DoTs,
+    /// debuffs and crowd control, whatever the defenses and absorb filters left of them ([`gd_sim::actor::Hit::types`]).
+    /// Collected only for a target with on-hit procs ([`crate::autocast::Autocasts`]); empty for anyone else.
     pub types: Vec<gd_sim::attributes::CombatType>,
 }
 
@@ -138,6 +137,9 @@ pub struct AttackMade {
     /// The attack's OA and the defender's DA, debuffs included (`CombatManager::RecordHit`).
     pub offensive_ability: f32,
     pub defensive_ability: f32,
+    /// A debuff's periodic attack on its holder (`SkillBuff_Debuf::Update`, `TakeAttack` style 4): it calls no
+    /// `Character::UnderAttack`.
+    pub debuff: bool,
 }
 
 /// A reflect link's passed-on attack (`ReflectLinkDamage` → `Character::AttackTarget`): runs the caster's

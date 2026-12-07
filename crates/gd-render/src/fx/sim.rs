@@ -11,12 +11,30 @@
 use alloc::vec::Vec;
 #[cfg(not(test))]
 use anvil_platform::math::Float as _;
+use anvil_platform::math::Precise as _;
 
 use anvil_scene::math::{Mat3, Vec3, Vec4};
 use gd_formats::pfx::{Curve, Emitter as Data, Shape, curve as c};
 use gd_sim::crt::CrtRand;
 
 const DEG: f32 = 0.017_453_292;
+
+// Matrix constructors use the fast trig kernels, whose domain is |angle| <= 8192.
+fn rotation_angle(angle: f32) -> f32 {
+    if angle.abs() > 8192.0 {
+        angle % core::f32::consts::TAU
+    } else {
+        angle
+    }
+}
+
+fn angle_sin_cos(angle: f32) -> (f32, f32) {
+    if angle.abs() > 8192.0 {
+        angle.sin_cos_precise()
+    } else {
+        angle.sin_cos()
+    }
+}
 /// The `fxQuality` option's particle density (`Engine::SetFxQualityModifier`:
 /// low 0.33, medium 0.66, high and above 1.0), read by each emitter when it is created. PORT: a display
 /// setting kept here; emitters already running keep theirs.
@@ -124,9 +142,16 @@ impl EmitterState {
     /// doc): distinct values give unrelated streams (hashed into the CRT seed, since LCG seeds that differ little
     /// start out drawing nearly the same numbers).
     pub fn new(d: &Data, frames: u32, density: f32, stream: u32) -> Self {
-        let rot = Mat3::from_rotation_x(d.rotation[0] * DEG)
-            * Mat3::from_rotation_y(d.rotation[1] * DEG)
-            * Mat3::from_rotation_z(d.rotation[2] * DEG);
+        let angle = |degrees: f32| {
+            if degrees.abs() > 8192.0 / DEG {
+                (degrees % 360.0) * DEG
+            } else {
+                degrees * DEG
+            }
+        };
+        let rot = Mat3::from_rotation_x(angle(d.rotation[0]))
+            * Mat3::from_rotation_y(angle(d.rotation[1]))
+            * Mat3::from_rotation_z(angle(d.rotation[2]));
         // AllocateParticleArray: max rate · density · life · 1.25, at least 10,
         // at most 10000, plus 100 slack.
         let want = (d.curve(c::RATE).max_y() * density * d.life * 1.25) as usize;
@@ -237,7 +262,7 @@ impl EmitterState {
         ] {
             let a = d.curve(i).eval_centered(t) * dtc;
             if a.abs() > 0.0001 {
-                self.rot *= Mat3::from_axis_angle(axis, a);
+                self.rot *= Mat3::from_axis_angle(axis, rotation_angle(a));
             }
         }
         // `Emitter::EmitParticles`: an anchored emitter
@@ -317,11 +342,9 @@ impl EmitterState {
             self.rng.unit() * spread - spread * 0.5
         } + 1.57;
         let azimuth = self.rng.rand() as f32 * 0.000_191_753_45 - spread * 0.5;
-        let mut dir = Vec3::new(
-            polar.cos() * azimuth.cos(),
-            polar.sin(),
-            polar.cos() * azimuth.sin(),
-        );
+        let (polar_sin, polar_cos) = angle_sin_cos(polar);
+        let (azimuth_sin, azimuth_cos) = angle_sin_cos(azimuth);
+        let mut dir = Vec3::new(polar_cos * azimuth_cos, polar_sin, polar_cos * azimuth_sin);
         if d.horizontal() {
             dir.y = 0.0;
         }
@@ -440,7 +463,8 @@ impl EmitterState {
             if let Some(orbit) = &orbit {
                 let orbit = orbit.eval(age);
                 if (orbit - orbit_half).abs() >= 0.01 {
-                    p.pos = Mat3::from_rotation_y((orbit - orbit_half) * dt) * p.pos;
+                    p.pos =
+                        Mat3::from_rotation_y(rotation_angle((orbit - orbit_half) * dt)) * p.pos;
                 }
             }
             p.rotation += (spin.eval(age) - rot_half) * dt;

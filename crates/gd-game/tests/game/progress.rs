@@ -56,6 +56,8 @@ fn experience_is_the_damage_share() {
         for (by, d) in shares {
             g.get_mut::<Attackers>(z).register(*by, *by, *d, true);
         }
+        // The suicide skill applies −100 flat life; put the target within kill range.
+        g.get_mut::<Combatant>(z).life = 1.0;
         let before = xp(g);
         g.app.world_mut().entity_mut(z).insert(Suicide);
         for _ in 0..5 {

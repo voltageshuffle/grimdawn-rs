@@ -36,6 +36,8 @@
 //!      (`GetHeightInterpolated`), turned by `wang(int(x·3219 + z·23113))`
 //!      degrees, half width o/255 · BladeWidth, height o/255 · BladeHeight,
 //!      normal +Y, u = variation / variations (+1/variations), v 0 at the top.
+//!      PORT: reduce the integer angle modulo 360 before converting to `f32`; this preserves one-degree
+//!      turns and keeps the angle within the fast trigonometry range.
 //! - grass.ssh, drawn twice (`TerrainRenderInterface::RenderGrass`, "TerrainGrass
 //!   (Base)" then "TerrainGrass"): `deferredBase` keeps texels with alpha ≥ 0.65,
 //!   opaque; `deferred` those with alpha ≥ 0.35, blended SrcAlpha / InvSrcAlpha
@@ -1088,9 +1090,8 @@ fn block(
             if o >= min && v != -1 {
                 let h = t.sample(x, z);
                 let k = (x * 3219.0 + z * 23113.0) as i64 as u32;
-                // Degrees (a huge f32 angle: any direction).
-                let angle = wang(k) as f32 * 0.017_453_292;
-                let (sn, cs) = angle.sin_cos();
+                let degrees = wang(k) % 360;
+                let (sn, cs) = (degrees as f32 * (core::f32::consts::PI / 180.0)).sin_cos();
                 let f = o * (1.0 / 255.0);
                 let (w, ht) = (f * ty.width, f * ty.height);
                 let u0 = v as f32 * du;

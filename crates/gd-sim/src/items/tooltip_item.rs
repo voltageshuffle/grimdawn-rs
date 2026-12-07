@@ -19,6 +19,11 @@
 //! Also: requirement reductions (`Item::GenerateRequirementText`), the DPS lines while
 //! comparing (`GetUIDisplayText_DPS` / `_OffhandDPS`, [`TipCtx::dps_delta`]) and the
 //! granted skills' stat lines with the details flag ([`TipCtx::details`]).
+//! `ItemRelic::GetUIDisplayText` ends with `tagComponentHelp` when `AreRequirementsMet` holds (a partial
+//! component too), else `tagComponentError` for a complete component and `tagComponentCombine` for a partial
+//! one; `ItemEnchantment::GetUIDisplayText` with `tagEnchantmentUsable` / `tagEnchantmentUnusable` on the
+//! same check. A blueprint's preview shows the completion bonus when the seed rolls one
+//! (`ItemArtifact::InitializeItem`, [`super::components::seed_bonus`]).
 //! `ItemRelic::GetUIDisplayText`: name, `itemText`
 //! (class 32), the classification line (class 31: `SimpleStringsFormat`
 //! of the classification name and `tagComponentComplete`, or
@@ -40,8 +45,8 @@ use super::resolve::{
     record_attrs_at, resolve,
 };
 use super::tooltip::{
-    Arg, Have, Line, LineKind, attribute_line_rich, blank, format, format_rich, requirement_lines,
-    requirement_lines_reduced, stat_lines, stat_lines_ranged_speed, store_rank, tc,
+    Arg, Have, Line, LineCtx, LineKind, attribute_line_rich, blank, format, format_rich,
+    requirement_lines, requirements_met, stat_lines, stat_lines_ranged_speed, store_rank, tc,
 };
 use crate::prelude::*;
 use gd_formats::arz::Record;
@@ -565,7 +570,12 @@ fn generic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         tail.push(blank());
         tail.push(line(tag(ctx, d), tc::DIRECTIONS));
     }
-    out.extend(requirement_lines(ctx.tags, &r.requirements, ctx.have));
+    out.extend(requirement_lines(
+        ctx.tags,
+        &r.requirements,
+        ctx.have,
+        &r.class,
+    ));
     if r.max_stack > 1 && !ctx.suppress_directions {
         tail.push(line(tag(ctx, "tagCombineStacks"), tc::DIRECTIONS));
     }
@@ -664,7 +674,12 @@ fn potion(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     if !had {
         out.pop();
     }
-    out.extend(requirement_lines(ctx.tags, &r.requirements, ctx.have));
+    out.extend(requirement_lines(
+        ctx.tags,
+        &r.requirements,
+        ctx.have,
+        &r.class,
+    ));
     if !ctx.suppress_directions {
         out.push(blank());
         out.push(line(tag(ctx, "tagPotionDirections"), tc::DIRECTIONS));
@@ -1046,20 +1061,29 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
     let bounds = (ctx.details && !search)
         .then(|| super::resolve::attr_bounds(ctx.db, item))
         .flatten();
-    // The base attack speed line's player context: the uncapped attack speed
-    // (`GetPlayerBaseAttackSpeed`) and the weapon animation's rate.
-    let speed = ctx
-        .skills
-        .and_then(|s| s.player)
-        .map(|(_, p)| p.speed_caps[1].raw)
-        .zip(ctx.weapon_anim_rate);
+    // The player context of the base attack speed line: the uncapped attack speed
+    // (`GetPlayerBaseAttackSpeed`) and the weapon animation's rate; and the base record's armour,
+    // which the armour line shows alone (`DefenseAttribute_BaseProtectionAbsorption::CreateText`).
+    let line_ctx = LineCtx {
+        speed: ctx
+            .skills
+            .and_then(|s| s.player)
+            .map(|(_, p)| p.speed_caps[1].raw)
+            .zip(ctx.weapon_anim_rate),
+        base_protection: Some(
+            base.values("defensiveProtection")
+                .first()
+                .copied()
+                .unwrap_or(0.0),
+        ),
+    };
     let first = stat_lines_ranged_speed(
         ctx.tags,
         r,
         |a| own(a) && early(a),
         true,
         bounds.as_ref(),
-        speed,
+        line_ctx,
     );
     let second = stat_lines_ranged_speed(
         ctx.tags,
@@ -1067,7 +1091,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
         |a| own(a) && !early(a),
         true,
         bounds.as_ref(),
-        speed,
+        line_ctx,
     );
     let (mut base_dmg, bonus1): (Vec<Line>, Vec<Line>) =
         first.into_iter().partition(|l| l.class == tc::BASE_STATS);
@@ -1175,11 +1199,11 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
         out.extend(enchantment_bound(ctx, aug, item.unk_augment));
     }
     out.push(blank());
-    out.extend(requirement_lines_reduced(
+    out.extend(requirement_lines(
         ctx.tags,
         &r.requirements,
         ctx.have,
-        Some(&r.class),
+        &r.class,
     ));
     if !search {
         details_hint(ctx, &mut out);
@@ -1264,11 +1288,17 @@ fn relic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     out.extend(component_bonus(ctx, base, 0, tc::RELIC_BONUS));
     let (level, need) = relic_levels(base, item.var1);
     out.push(blank());
-    out.extend(requirement_lines(ctx.tags, &r.requirements, ctx.have));
+    out.extend(requirement_lines(
+        ctx.tags,
+        &r.requirements,
+        ctx.have,
+        &r.class,
+    ));
     if !ctx.suppress_directions {
         out.push(blank());
-        let met = ctx.have.level >= r.requirements.level as f32;
-        let key = if met && level >= need {
+        // `ItemRelic::GetUIDisplayText`: `AreRequirementsMet` gives the apply hint (a partial
+        // component too), else a complete one cannot be used and a partial one combines.
+        let key = if requirements_met(&r.requirements, ctx.have, &r.class) {
             "tagComponentHelp"
         } else if level >= need {
             "tagComponentError"
@@ -1299,8 +1329,7 @@ fn artifact(ctx: &TipCtx, r: &ResolvedItem, base: &Record, preview: bool) -> Vec
     out.push(blank());
     artifact_blocks(ctx, r, base, Source::Base, &mut out);
     let bonus = if preview {
-        let mut rng = gd_rules::Rng(r.item.seed);
-        (!super::components::roll_bonus(ctx.db, base, &mut rng).is_empty()).then_some(None)
+        (!super::components::seed_bonus(ctx.db, base, r.item.seed).is_empty()).then_some(None)
     } else {
         ctx.db.get(&r.item.relic_bonus).map(Some)
     };
@@ -1319,7 +1348,12 @@ fn artifact(ctx: &TipCtx, r: &ResolvedItem, base: &Record, preview: bool) -> Vec
         }
     }
     out.push(blank());
-    out.extend(requirement_lines(ctx.tags, &r.requirements, ctx.have));
+    out.extend(requirement_lines(
+        ctx.tags,
+        &r.requirements,
+        ctx.have,
+        &r.class,
+    ));
     details_hint(ctx, &mut out);
     out
 }
@@ -1415,10 +1449,15 @@ fn enchantment(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let idx = (r.item.var1 as usize).saturating_sub(1);
     out.extend(component_bonus(ctx, base, idx, tc::RELIC_BONUS));
     out.push(blank());
-    out.extend(requirement_lines(ctx.tags, &r.requirements, ctx.have));
+    out.extend(requirement_lines(
+        ctx.tags,
+        &r.requirements,
+        ctx.have,
+        &r.class,
+    ));
     if !ctx.suppress_directions {
         out.push(blank());
-        let met = ctx.have.level >= r.requirements.level as f32;
+        let met = requirements_met(&r.requirements, ctx.have, &r.class);
         out.push(line(
             tag(
                 ctx,

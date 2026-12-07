@@ -17,7 +17,11 @@
 //! (`Pet::emissions`) and monsters (`MonsterSkills::emissions`).
 //!
 //! PORT: the player is never its own target here; its own auras and timed buffs count through
-//! `SkillBook::stat_sources` / `Loadout::buffs`, and [`Activated`] gives it the bonus alone.
+//! `SkillBook::stat_sources` / `Loadout::buffs`, and [`Activated`] gives it the bonus alone. The player's own
+//! `SkillBuff` and another caster's of the same name are one buff (`CreateUpdateSkillBuff`, one per name per
+//! holder): a received one that outranks it (level + modifiers' levels + devotion level, strictly) replaces it,
+//! so `player::rebuild_profile` drops the own buff's skill store while it holds (the own pulse is ignored); a tie or
+//! a weaker one is ignored. Once displaced, its stats return only when its next pulse lands.
 use crate::casting::Bonus;
 use crate::combat::Side;
 use crate::combat::{hiding, side_of, side_ref_of};
@@ -400,7 +404,23 @@ pub fn pulse_auras(
             };
             if t == from {
                 if !em.on_self {
-                    // The player: found by the activation's pass too, its buff kept elsewhere.
+                    // The player's own buff is counted through its skill store. A displaced one can
+                    // resume only on a pulse that would replace the current transfer.
+                    if !em.debuf
+                        && let Some(mut buffs) = buffs
+                        && buffs.suppressed_self_auras.contains(&em.buff)
+                    {
+                        let strength =
+                            ReceivedBuff::strength_of(em.level_index, &em.mods, em.devotion);
+                        let other = buffs.list.iter().position(|b| b.buff == em.buff);
+                        if other.is_none_or(|i| strength > buffs.list[i].strength()) {
+                            if let Some(i) = other {
+                                buffs.list.remove(i);
+                            }
+                            buffs.suppressed_self_auras.retain(|b| *b != em.buff);
+                            buffs.changed = true;
+                        }
+                    }
                     bonus.queue(&mut commands, t);
                     continue;
                 }

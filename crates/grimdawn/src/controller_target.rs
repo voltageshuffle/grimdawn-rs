@@ -620,10 +620,10 @@ fn marker(
     let zoom = 1.2 - (gc.distance - gc.distance_min) / span * 0.4;
     let p = (p * win.scale_factor()).floor();
     // `GetMachineTime` (ms).
-    let ms = real.elapsed_secs() * 1000.0;
+    let phase = ((real.elapsed_secs_f64() * 4.0) % core::f64::consts::TAU) as f32;
     let at = Vec2::new(
         p.x,
-        p.y - (icon + facts.lift) * zoom + (ms * 0.004).sin() * 5.0 * zoom,
+        p.y - (icon + facts.lift) * zoom + phase.sin() * 5.0 * zoom,
     );
     let inv = 1.0 / win.scale_factor();
     // The zoom eases through the root's `UiTransform`, so it is not part of the rebuild key.

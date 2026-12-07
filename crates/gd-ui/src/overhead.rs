@@ -8,7 +8,8 @@
 //!   `healthBarsPercent` (off by default) the text would be a
 //!   percentage (`WorldActorDescription::AddEntry`);
 //! - text `tagHUDHealth_Head` "({%t0}/{%t1})" with the current and maximum
-//!   life as integers with thousands separators (`UI::FormatThousands`), in the
+//!   life as integers with thousands separators (`UI::FormatThousands`; the current life is
+//!   `Character::GetCurrentLifeInt`, [`life_int`]: a living character never reads 0), in the
 //!   `healthValuesBox` text box (`actor_head_health.dbr`: x −2, y −40,
 //!   `style_special_enemyhealth`);
 //! - anchor (`WorldActorDescription::ComputeAnchor` / `AddEntry`): the actor's position raised by
@@ -153,6 +154,16 @@ fn health_text_at(ui: &mut Ui) -> Option<super::TextAt> {
     })
 }
 
+/// `Character::GetCurrentLifeInt`: the life shown as an integer: 0 at or below 0, 1 for any life up to 1 (a
+/// living character never reads 0), else truncated.
+pub fn life_int(life: f32) -> i64 {
+    if life <= 1.0 {
+        i64::from(life > 0.0)
+    } else {
+        life as i64
+    }
+}
+
 /// `1234567` → "1,234,567" (`UI::FormatThousands`).
 pub fn thousands(n: i64) -> String {
     let mut digits = [0u8; 20];
@@ -263,10 +274,7 @@ fn player_health(
     let zoom = 1.2 - (gc.distance - gc.distance_min) / span * 0.4;
     let p = (p * win.scale_factor()).round();
     let anchor = Vec2::new(p.x, p.y - (m.icon_offset + 90.0) * zoom);
-    let numbers = (
-        values.health.max(0.0) as i64,
-        values.health_max.max(1.0) as i64,
-    );
+    let numbers = (life_int(values.health), values.health_max.max(1.0) as i64);
     let ratio = (numbers.0 as f32 / numbers.1 as f32).clamp(0.02, 1.0);
     // `WorldActorDescription::ShouldShow`: the main player's entry exists only with `playerLocalBar`.
     let local = options.flag("playerLocalBar");
@@ -590,7 +598,7 @@ fn monster_bars(
             continue;
         }
         let max = c.profile.sheet.life.max(1.0).trunc();
-        let cur = c.life.max(0.0).trunc();
+        let cur = life_int(c.life) as f32;
         let ratio = (cur / max).clamp(0.02, 1.0);
         let bar_mode = bars_on && (undamaged || cur < max || pet.is_some());
         let look = if bar_mode {

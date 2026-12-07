@@ -457,7 +457,7 @@ fn drain(
                 &mut loadout,
             );
         } else {
-            caster.energy -= cost;
+            caster.spend(cost);
         }
     }
 }
@@ -509,7 +509,10 @@ pub fn replacement_mesh(data: &GameData, rec: &Record, female: bool, mods: &[Sym
 pub fn wear_form(
     data: Res<GameData>,
     mut bodies: ResMut<BodyCache>,
-    mut q: Query<(&mut Character, Option<Ref<Shapeshifted>>)>,
+    mut q: Query<
+        (&mut Character, Option<Ref<Shapeshifted>>),
+        Without<gd_game_core::character::DollBody>,
+    >,
 ) {
     for (mut c, shift) in &mut q {
         let wanted = shift

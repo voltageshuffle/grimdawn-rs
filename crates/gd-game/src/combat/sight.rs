@@ -374,7 +374,13 @@ pub(super) fn anger_from_hits(
 pub(super) fn sync_speeds(mut q: Query<(&Combatant, &mut Character), Changed<Combatant>>) {
     for (cb, mut ch) in &mut q {
         let [run, attack, cast] = cb.profile.speeds;
-        if ch.run_speed != run || ch.attack_speed != attack || ch.spell_speed != cast {
+        let warm = cb.profile.speed_caps[0].warm;
+        if ch.run_speed != run
+            || ch.attack_speed != attack
+            || ch.spell_speed != cast
+            || ch.run_warm != warm
+        {
+            ch.run_warm = warm;
             ch.run_speed = run;
             ch.attack_speed = attack;
             ch.spell_speed = cast;

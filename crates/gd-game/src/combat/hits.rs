@@ -46,6 +46,37 @@ fn lookup_all<'a>(
         .collect()
 }
 
+/// Energy absorbed by `who` (`TakeAttack`'s `characterEnergyAbsorptionPercent` share, a counter-attack's too):
+/// `CharacterBio::AddManaSlow` puts it into the energy restore pool (held to `manaOverStorageLimit` × `usable`, fed
+/// to the energy at max / `manaFeedRate` s by `potion_over_time`). A monster's or pet's bio has `manaOverStorageLimit`
+/// 0, so the pool stays empty: they gain none.
+fn absorb_energy(
+    casters: &mut Query<AnyOf<(&mut gd_game_core::casting::Caster, &mut crate::pets::Pet)>>,
+    commands: &mut Commands,
+    data: &GameData,
+    who: Entity,
+    usable: f32,
+    amount: f32,
+) {
+    let Ok((c, _)) = casters.get_mut(who) else {
+        return;
+    };
+    if c.is_some() {
+        let cap = gd_game_core::casting::resource_behavior(data).3 * usable;
+        // At the commands' flush, so several absorptions of one frame add up.
+        commands.queue(move |w: &mut World| {
+            if let Some(mut pool) = w.get_mut::<gd_game_core::casting::PotionOverTime>(who) {
+                pool.energy = (pool.energy + amount).min(cap);
+            } else if let Ok(mut em) = w.get_entity_mut(who) {
+                em.insert(gd_game_core::casting::PotionOverTime {
+                    life: 0.0,
+                    energy: amount.min(cap),
+                });
+            }
+        });
+    }
+}
+
 /// Per-system buffers, cleared and refilled per hit: the todo / swing lists, the attack's [`Hit`](gd_sim::actor::Hit)
 /// and the counter-attack's (reflection, link, retaliation), the damage list a reflection consumes and the target's
 /// absorb filters.
@@ -292,13 +323,18 @@ pub(super) fn apply_hits(
             continue;
         };
         // `PetPlayerScaling` pets attack as their player owner (`Skill::CollectCombatParameters`).
-        let owner_cb = casters
+        let scaling_owner = casters
             .get(attacker)
             .ok()
             .and_then(|(_, p)| p)
             .filter(|p| p.player_scaling)
-            .and_then(|p| q.get(p.owner).ok().filter(|o| o.4).map(|o| o.1));
+            .map(|p| p.owner)
+            .filter(|&o| q.get(o).is_ok_and(|o| o.4));
+        let owner_cb = scaling_owner.and_then(|o| q.get(o).ok()).map(|o| o.1);
         let pcb = owner_cb.unwrap_or(acb);
+        // The DoT slots it applies are keyed by that owner's items (`afflictions.rs` `receive`): its totems and
+        // turrets share them.
+        let key_source = scaling_owner.unwrap_or(attacker);
         // What the attacker takes back is defended by its own profile: the owner swap is only the attack's collection.
         let own_prof = acb.profile.clone();
         let aprof = pcb.profile.clone();
@@ -385,7 +421,8 @@ pub(super) fn apply_hits(
                     item_skill: false,
                 })
             }),
-            scale: scale(r, s),
+            // `Skill::GetPotionScale` of a potion secondary (the links' table, resolved on loadout change).
+            scale: scale(r, s) * alinks.map_or(1.0, |l| l.potion_scale_of(s)),
             damage_scale,
             // Weapon attacks melee, projectiles ranged, other skills style 0.
             style: if let Some(holder_da) = holder_da {
@@ -539,24 +576,24 @@ pub(super) fn apply_hits(
             total: hit.total,
             offensive_ability: gd_sim::actor::debuffed_offensive_ability(&aprof, &adeb),
             defensive_ability: gd_sim::actor::debuffed_defensive_ability(&tprof, &tdeb),
+            debuff: debuff.is_some(),
         });
         if !hit.missed {
-            let melee = weapon && !marks.get(attacker).is_ok_and(|m| m.1);
+            // `TakeAttack` style 1 (`ApplyMeleeDamage`): a weapon attack that is not a projectile; style 2 is
+            // `ApplyRangedDamage`, whoever fires it.
+            let melee = !projectile && weapon;
             // Gear, passive and skill taunt alike.
             let taunt = hit.influence.taunt;
-            // The hit's damage types for the defender's on-hit procs
-            // (`CombatAttributeAccumulator::GetDamageTypes` of `ParametersCombat`, hit filter):
-            // the types the hit resolved with instant damage (overkill included), the weapon's
-            // parts as physical / pierce. PORT: a hit an absorb filter took whole carries none.
+            // The attack's damage types for the defender's on-hit procs
+            // (`Skill_PassiveOnHitBuffShield::OnHitActivation`: `GetDamageTypes` of the attack's accumulator
+            // with no filter, so every attribute of its list, DoTs and crowd control included, whatever
+            // the defenses, the racial pool and the absorb filters left of it; [`Hit::types`]).
             // Only a proc holder's hits carry them.
             let types = if has_procs {
-                let mut types: Vec<gd_sim::attributes::CombatType> = Vec::new();
-                for &(ty, _) in &hit.applied {
-                    if !types.contains(&ty) {
-                        types.push(ty);
-                    }
-                }
-                types
+                gd_sim::attributes::CombatType::ALL
+                    .into_iter()
+                    .filter(|&ty| hit.types.checked_shr(ty as u32).is_some_and(|b| b & 1 != 0))
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -590,26 +627,27 @@ pub(super) fn apply_hits(
                     hit.reflex
                 );
             }
-            a.receive(hit, attacker, skill.map(|s| s.0));
+            a.receive(hit, attacker, key_source, skill.map(|s| s.0));
         }
         if hit.energy_burned > 0.0
             && let Ok((c, p)) = casters.get_mut(target)
         {
             if let Some(mut c) = c {
-                c.energy = (c.energy - hit.energy_burned).max(0.0);
+                c.spend(hit.energy_burned);
             } else if let Some(mut p) = p {
-                p.energy = (p.energy - hit.energy_burned).max(0.0);
+                p.spend(hit.energy_burned);
             }
         }
-        // Energy absorption: the defender gains that much energy (`CharacterBio::AddManaSlow`); monsters track none.
-        if hit.energy_absorbed > 0.0
-            && let Ok((c, p)) = casters.get_mut(target)
-        {
-            if let Some(mut c) = c {
-                c.energy = (c.energy + hit.energy_absorbed).min(tprof.sheet.usable_energy());
-            } else if let Some(mut p) = p {
-                p.energy = (p.energy + hit.energy_absorbed).min(tprof.sheet.usable_energy());
-            }
+        // Energy absorption (`CombatManager::TakeAttack`).
+        if hit.energy_absorbed > 0.0 {
+            absorb_energy(
+                &mut casters,
+                &mut commands,
+                &data,
+                target,
+                tprof.sheet.usable_energy(),
+                hit.energy_absorbed,
+            );
         }
         debug!(
             "hit {attacker} -> {target}: {:?} -> {:.1}/{:.1} {:?} by {:?}",
@@ -713,19 +751,18 @@ pub(super) fn apply_hits(
                         link.target, counter.damage
                     );
                     if let Some(a) = laff.as_mut() {
-                        a.receive(counter, target, None);
+                        a.receive(counter, target, target, None);
                     }
                     link_leech = counter.leeched;
-                    if counter.energy_absorbed > 0.0
-                        && let Ok((lc, lp)) = casters.get_mut(link.target)
-                    {
-                        if let Some(mut c) = lc {
-                            c.energy = (c.energy + counter.energy_absorbed)
-                                .min(lprof.sheet.usable_energy());
-                        } else if let Some(mut p) = lp {
-                            p.energy = (p.energy + counter.energy_absorbed)
-                                .min(lprof.sheet.usable_energy());
-                        }
+                    if counter.energy_absorbed > 0.0 {
+                        absorb_energy(
+                            &mut casters,
+                            &mut commands,
+                            &data,
+                            link.target,
+                            lprof.sheet.usable_energy(),
+                            counter.energy_absorbed,
+                        );
                     }
                     counters.write(CounterHit {
                         attacker: target,
@@ -788,19 +825,18 @@ pub(super) fn apply_hits(
             if made {
                 debug!("reflected {target} -> {attacker}: {:.1}", counter.damage);
                 if let Some(a) = aaff.as_mut() {
-                    a.receive(counter, target, None);
+                    a.receive(counter, target, target, None);
                 }
                 reflect_leech = counter.leeched;
-                if counter.energy_absorbed > 0.0
-                    && let Ok((c, p)) = casters.get_mut(attacker)
-                {
-                    if let Some(mut c) = c {
-                        c.energy = (c.energy + counter.energy_absorbed)
-                            .min(own_prof.sheet.usable_energy());
-                    } else if let Some(mut p) = p {
-                        p.energy = (p.energy + counter.energy_absorbed)
-                            .min(own_prof.sheet.usable_energy());
-                    }
+                if counter.energy_absorbed > 0.0 {
+                    absorb_energy(
+                        &mut casters,
+                        &mut commands,
+                        &data,
+                        attacker,
+                        own_prof.sheet.usable_energy(),
+                        counter.energy_absorbed,
+                    );
                 }
                 counters.write(CounterHit {
                     attacker: target,
@@ -837,10 +873,9 @@ pub(super) fn apply_hits(
                 continue;
             }
         }
-        // Retaliation on landed melee hits (`TakeAttack` style 1: plain swings and weapon skills).
-        let melee = rec.as_ref().is_none_or(|r| {
-            gd_game_core::casting::kind_of(r) == gd_game_core::casting::Kind::Weapon
-        }) && !marks.get(attacker).is_ok_and(|m| m.1);
+        // Retaliation on landed melee hits (`TakeAttack` style 1 only: plain swings and weapon skills that are not
+        // projectiles, whatever weapon the attacker holds).
+        let melee = !projectile && weapon;
         if hit.missed || !melee {
             continue;
         }
@@ -873,17 +908,18 @@ pub(super) fn apply_hits(
         }
         debug!("retaliation {target} -> {attacker}: {:.1}", counter.damage);
         if let Some(a) = aaff.as_mut() {
-            a.receive(counter, target, None);
+            a.receive(counter, target, target, None);
         }
         let ret_leech = counter.leeched;
-        if counter.energy_absorbed > 0.0
-            && let Ok((c, p)) = casters.get_mut(attacker)
-        {
-            if let Some(mut c) = c {
-                c.energy = (c.energy + counter.energy_absorbed).min(own_prof.sheet.usable_energy());
-            } else if let Some(mut p) = p {
-                p.energy = (p.energy + counter.energy_absorbed).min(own_prof.sheet.usable_energy());
-            }
+        if counter.energy_absorbed > 0.0 {
+            absorb_energy(
+                &mut casters,
+                &mut commands,
+                &data,
+                attacker,
+                own_prof.sheet.usable_energy(),
+                counter.energy_absorbed,
+            );
         }
         // Retaliation convert joins the attacker to the defender (`TakeAttack` style 3 runs `Execute` alike).
         if counter.influence.convert > 0.0 {
@@ -934,14 +970,17 @@ pub(super) fn block_recovery(time: Res<Time>, mut q: Query<&mut Combatant>, mut 
     }
 }
 
-/// The attacked monster's aggro (`Character::UnderAttack`): every attack, hit or miss. Split from [`apply_hits`]
-/// to avoid its conflicting `MonsterAi` access; runs right after it, before the conversion pass clears aggro.
+/// The attacked monster's aggro (`Character::UnderAttack`): every attack, hit or miss, but a debuff's periodic attack
+/// (`TakeAttack` style 4; retaliation and reflection, styles 3 and 6, send no [`AttackMade`]). Split from
+/// [`apply_hits`] to avoid its conflicting `MonsterAi` access; runs right after it, before the conversion pass clears
+/// aggro.
 pub(super) fn hit_aggro(
     mut made: MessageReader<AttackMade>,
     mut monsters: Query<(&mut MonsterAi, Has<Dead>)>,
 ) {
     for m in made.read() {
-        if let Ok((mut ai, dead)) = monsters.get_mut(m.target)
+        if !m.debuff
+            && let Ok((mut ai, dead)) = monsters.get_mut(m.target)
             && !dead
         {
             ai.aggro = true;

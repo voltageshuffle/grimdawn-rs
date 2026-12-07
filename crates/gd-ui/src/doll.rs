@@ -5,6 +5,7 @@ use anvil_gfx::grading::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use anvil_platform::collections::HashMap;
 use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
+use gd_game_core::player::WornLook;
 
 pub use gd_game_core::character::{DollBody, DollView};
 
@@ -96,8 +97,8 @@ pub struct Doll {
     pub rotation: f32,
     pub hold: Option<(bool, f32)>,
     pub drag: Option<f32>,
-    pub look: Option<(bool, Vec<(gd_formats::inventory::EquipSlot, String)>)>,
-    pub preset: Option<(bool, Vec<(gd_formats::inventory::EquipSlot, String)>)>,
+    pub look: Option<(bool, Vec<WornLook>)>,
+    pub preset: Option<(bool, Vec<WornLook>)>,
     pub body: Option<Entity>,
     pub camera: Option<Entity>,
 }
@@ -174,10 +175,7 @@ pub fn panel(ui: &mut gd_ui_kit::Ui, view: DollView, record: &str, rect: URect) 
     });
 }
 
-pub fn menu_character(
-    ui: &mut gd_ui_kit::Ui,
-    preset: (bool, Vec<(gd_formats::inventory::EquipSlot, String)>),
-) {
+pub fn menu_character(ui: &mut gd_ui_kit::Ui, preset: (bool, Vec<WornLook>)) {
     ui.commands.queue(move |world: &mut World| {
         let mut dolls = world.resource_mut::<Dolls>();
         let d = dolls.0.entry(DollView::Menu).or_default();

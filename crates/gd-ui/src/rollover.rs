@@ -67,12 +67,14 @@
 //!   `Line1FormatTag2`, `Line1Tag`, `Line1Style`, `rolloverStyle`; one line,
 //!   no second line), their values set by the HUD update (`UIPlayerHud::Update`) and
 //!   formatted per class: health (`RolloverLineHealth::GetText`) `Line1FormatTag`
-//!   (`LifeDisplayFormat`) with `GetCurrentLifeInt` and `(int)` total life;
+//!   (`LifeDisplayFormat`) with `GetCurrentLifeInt` ([`super::overhead::life_int`]: a life of 0 < x ≤ 1 reads 1) and
+//!   `(int)` total life;
 //!   energy (`RolloverLineEnergy::GetText`) `ManaDisplayFormat` with `(int)` current, total
 //!   and reserved energy; experience (`RolloverLineExperience::GetText`) at the last level
 //!   `Line1FormatTag2` (`tagMaxLevel`), else `tagExpDisplayFormat` with the
 //!   experience and the experience left to the next level as f32 values
-//!   (`(float)(int)` xp, `(float)(int)next − (float)xp`) written with a comma
+//!   (`(float)(uint)` xp, `(float)(uint)next − (float)xp`, `cvttss2si` to int: out of int range reads
+//!   −2147483648) written with a comma
 //!   every three digits (`UI::FormatThousands`);
 //! - the level-up indicator's rollover (`playerPortraitLevelUpIndicatorRollover`,
 //!   `RolloverLine1` `RolloverLine1::GetText`: `Line1FormatTag` with `Line1Tag`) is tested
@@ -376,27 +378,35 @@ fn bar_text(field: &str, v: &HudValues, vit: &super::HudVitals) -> (&'static str
         "hudHealthBar" => (
             "Line1FormatTag",
             vec![
-                (vit.health.trunc() as i32).to_string(),
+                super::overhead::life_int(vit.health).to_string(),
                 (vit.health_max as i32).to_string(),
             ],
         ),
         "hudManaBar" => (
             "Line1FormatTag",
             vec![
-                (vit.energy as i32).to_string(),
+                (vit.energy.max(0.0) as i32).to_string(),
                 (vit.energy_max as i32).to_string(),
                 (vit.energy_reserved as i32).to_string(),
             ],
         ),
         _ if v.max_level => ("Line1FormatTag2", Vec::new()),
         _ => {
-            let xp = v.experience_points as i32 as f32;
-            let left = v.experience_next as i32 as f32 - v.experience_points as u32 as f32;
+            // `cvttss2si`: a float outside the int range reads `i32::MIN`.
+            let int = |f: f32| {
+                if (-2147483648.0..2147483648.0).contains(&f) {
+                    f as i32 as i64
+                } else {
+                    i64::from(i32::MIN)
+                }
+            };
+            let xp = v.experience_points as u32 as f32;
+            let left = v.experience_next as u32 as f32 - xp;
             (
                 "Line1FormatTag",
                 vec![
-                    super::overhead::thousands(xp as i64),
-                    super::overhead::thousands(left as i64),
+                    super::overhead::thousands(int(xp)),
+                    super::overhead::thousands(int(left)),
                 ],
             )
         }
@@ -455,7 +465,7 @@ pub(super) fn fill(fmt: &str, args: &[&str]) -> String {
 ///   `LineNTag` as a wrapped description; line 8 the description.
 ///
 /// Rows without computed values read line 1's values back from the row's own text (PORT), the second being
-/// the over-cap amount on capped rows (`CharacterWindow::GetCappedDefense`; `over.` keys) or a range's maximum.
+/// a range's maximum (the resistance rows are computed: [`gd_sim::sheet::RollValues`]).
 /// The lines keep their colour codes. `None`: not a line class.
 fn sheet_lines(
     ui: &Ui,
@@ -484,17 +494,10 @@ fn sheet_lines(
         Some(r) => r.lines[0],
         None => {
             let nums = row_numbers(values.stats.get(key)?);
-            let over_key = match key.strip_prefix("list.") {
-                Some(k) => format!("list.over.{k}"),
-                None => format!("over.{key}"),
-            };
-            let n2 = values
-                .stats
-                .get(&over_key)
-                .and_then(|v| v.parse::<f32>().ok())
-                .or(nums.get(1).copied())
-                .unwrap_or(0.0);
-            (nums.first().copied().unwrap_or(0.0), n2)
+            (
+                nums.first().copied().unwrap_or(0.0),
+                nums.get(1).copied().unwrap_or(0.0),
+            )
         }
     };
     let field = |k: &str| rec.str(k).filter(|t| !t.is_empty()).map(str::to_owned);

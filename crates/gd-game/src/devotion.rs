@@ -11,7 +11,9 @@
 //!   block 17) and switches to the restored animation and effect.
 //! * Celestial powers: a taken power (a star skill whose profile record has `templateAutoCast`) is bound to a skill
 //!   (save: the bound skill's `autocast_skill` / `autocast_controller`) and gains the experience the player
-//!   receives after its bonus % (`SkillManager::AddExperience`).
+//!   receives after its bonus % (`SkillManager::AddExperience`: the power's `devotionParent`, set when it is bound
+//!   (`SkillManager::ReadProperties`), must be a skill with a level, and the profile needs more than one
+//!   `skillExperienceLevels` entry; an unbound power gains none).
 //!
 //! A shrine counts as discovered within 50 m of the player (`StaticShrine::UpdateSelf`, not `bindRadius`); a
 //! `<difficulty>Locked` shrine stays locked until a quest script calls `shrine:SetLocked(false)`
@@ -896,7 +898,7 @@ pub fn story_devotion(
 /// the last frame (`last` restarts each session, so a loaded character's experience is not a gain).
 #[allow(clippy::too_many_arguments)] // the engine system params
 pub fn power_experience(
-    p: Res<gd_game_core::progress::PlayerProgress>,
+    mut p: ResMut<gd_game_core::progress::PlayerProgress>,
     mut s: ResMut<DevotionState>,
     players: Query<&gd_game_core::player::Loadout, With<Player>>,
     data: Res<gd_game_core::data::GameData>,
@@ -913,7 +915,12 @@ pub fn power_experience(
     if xp <= prev {
         return;
     }
-    let gain = (xp - prev).min(u32::MAX as u64) as u32;
+    // A gravestone's experience (source 1) gives the powers nothing.
+    let skip = core::mem::take(&mut p.redeemed);
+    let gain = (xp - prev).saturating_sub(skip).min(u32::MAX as u64) as u32;
+    if gain == 0 {
+        return;
+    }
     let Some(loadout) = players.single() else {
         return;
     };
@@ -932,6 +939,10 @@ pub fn power_experience(
         };
         levels.clear();
         levels.extend(rec.f32s_iter("skillExperienceLevels").map(|v| v as i32));
+        // `SkillProfile::LoadProfile`: no experience levels unless the table has more than one entry.
+        if levels.len() < 2 {
+            continue;
+        }
         let e = s.powers.entry(power).or_insert((1, 0));
         let before = e.0;
         *e = gd_sim::devotion::add_power_experience(&levels, e.0, e.1, gain);

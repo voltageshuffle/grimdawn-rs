@@ -894,7 +894,8 @@ pub fn refill_energy(
 ) {
     for ev in leveled.read() {
         if let Ok((cb, mut c)) = players.get_mut(ev.player) {
-            c.energy = cb.profile.sheet.usable_energy();
+            c.energy = cb.profile.sheet.energy;
+            c.drain = 0.0;
         }
     }
 }

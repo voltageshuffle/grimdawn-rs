@@ -20,8 +20,8 @@
 //! light rigs off; clear colour `backgroundColor` and the background texture
 //! over the viewport (`GraphicsMTRenderer::RenderBackground`); the entity is a
 //! `GAME::Paperdoll` in its own 20 m region (`__PaperDollRegion`) at the origin,
-//! facing +Z. `Paperdoll::SetCharacter` / `SyncItems` copy the character's mesh
-//! and its `EquipManager` items (the active weapon set), `UpdateIdleAnimation`
+//! facing +Z. `Paperdoll::SyncMesh` copies the base mesh (`Actor::GetMeshInstance`,
+//! not the character's shapeshift override), and `SyncItems` copies the attached items. `UpdateIdleAnimation`
 //! loops the long idle ([`long_idle`]); `SetItemAppearance` swaps one slot's look
 //! (`UIIllusionist::PreviewItem` / `UIIllusionist::UpdatePreview`).
 //!
@@ -42,13 +42,14 @@
 //! engine's background texture draw does not show; why is unchecked). Worn
 //! items' mesh effects are drawn on the doll's layer (`fx::items`); a held item
 //! clicked on the character window's doll goes to its slot
-//! (`CharacterWindowScene::HandleItemClick`). While the player is shifted the
-//! doll wears the form with its armour on ([`doll_forms`]).
+//! (`CharacterWindowScene::HandleItemClick`). PORT: the inventory doll always plays the
+//! human hand-state idle on the human rig, rather than playing a form clip on it when a form changes.
 use crate::prelude::*;
 use anvil_gfx::grading::ColorGrading;
 use anvil_scene::camera::RenderTarget;
 use anvil_scene::light::NotShadowCaster;
 use anvil_scene::visibility::RenderLayers;
+use gd_game_core::player::WornLook;
 use gd_render::character::{self, Body, CharAssets};
 use gd_render::model::Skeleton;
 use gd_ui::doll::{Dolls, SceneView};
@@ -66,12 +67,6 @@ impl Plugin for DollPlugin {
             .add_systems(
                 Update,
                 menu_idle.before(gd_game_core::character::CharacterStage::Drive),
-            )
-            .add_systems(
-                Update,
-                doll_forms
-                    .after(gd_game_core::shapeshift::ShapeshiftSet::Wear)
-                    .before(gd_render::character::CharacterRenderStage::WearForms),
             )
             .add_systems(
                 PostUpdate,
@@ -190,6 +185,9 @@ fn rotate_input(
         {
             d.rotation -= notches * 0.1;
         }
+        if d.rotation.abs() >= core::f32::consts::TAU {
+            d.rotation %= core::f32::consts::TAU;
+        }
     }
 }
 
@@ -235,6 +233,9 @@ fn menu_drag(
     }
     if let (Some(x0), Some(p)) = (d.drag, cursor) {
         d.rotation += (p.x - x0) * 0.01;
+        if d.rotation.abs() >= core::f32::consts::TAU {
+            d.rotation %= core::f32::consts::TAU;
+        }
         d.drag = Some(p.x);
     }
 }
@@ -307,19 +308,20 @@ fn looks(
     view: DollView,
     inv: &gd_game_core::inventory::Inventory,
     trade: &gd_ui::state::trade::Trade,
-) -> Vec<(gd_formats::inventory::EquipSlot, String)> {
+) -> Vec<WornLook> {
     inv.equipped
         .iter()
         .enumerate()
+        .filter(|(slot, _)| inv.is_attached(*slot))
         .filter_map(|(slot, it)| {
             let it = it.as_ref()?;
-            let at = gd_game_core::inventory::SLOTS[slot];
+            let mut look = WornLook::from_item(gd_game_core::inventory::SLOTS[slot], it);
             if view == DollView::Illusionist
                 && let Some((_, l)) = trade.illusion.picks.iter().find(|(s, _)| *s == slot)
             {
-                return Some((at, l.clone()));
+                look.illusion.clone_from(l);
             }
-            Some((at, gd_sim::items::illusion::look_record(it).to_owned()))
+            Some(look)
         })
         .collect()
 }
@@ -507,44 +509,6 @@ fn keep_layers(
                     commands.entity(e).try_insert((want, NotShadowCaster));
                 }
             });
-        }
-    }
-}
-
-/// The character window's and the Illusionist's dolls wear the player's
-/// shapeshift form (`Paperdoll::SyncMesh`): the doll takes the override mesh's
-/// file, scale and textures and plays its override animation set
-/// (`Character.overrideAnimationSet`). The human head mesh goes; items and
-/// default pieces (`SyncItems`, `SetupDefaultEquip`) stay attached and drawn:
-/// - items are placed by attach point name (`character::slot_point`, missing =
-///   identity); weapons go to the form's `R Hand` / `L Hand`; stock forms have
-///   `Head` on the were forms and the beaver only; none has `Chest`, `Legs`...
-/// - armour is skinned by bone name (`gd_sim::anim::pose_abs_attached_into`):
-///   only the direwolf rig shares bones (25) with human armour; the others keep
-///   the bind pose.
-///
-/// PORT: a shifted doll's worn effects on a head piece stay at the actor's
-/// frame (`fx::items`), without the `Head` lift. The menu's character never shifts.
-fn doll_forms(
-    players: Query<
-        &gd_render::character::Character,
-        (With<gd_game_core::player::Player>, Without<DollBody>),
-    >,
-    mut dolls: Query<(&DollBody, &mut gd_render::character::Character)>,
-) {
-    let Some(p) = players.single() else { return };
-    for (view, mut c) in &mut dolls {
-        if view.0 == DollView::Menu || c.form_mesh() == p.form_mesh() {
-            continue;
-        }
-        match p.form_mesh() {
-            Some(mesh) => c.wear_form(
-                mesh,
-                p.body.clone(),
-                Some(p.anims.clone()),
-                p.form_records().cloned().unwrap_or_default(),
-            ),
-            None => c.clear_form(),
         }
     }
 }

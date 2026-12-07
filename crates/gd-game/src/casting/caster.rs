@@ -166,7 +166,11 @@ pub(super) fn init_caster(
         let mut caster = Caster {
             slots,
             energy: f32::MAX,
+            // `CharacterBio` starts untainted and empty-pooled, loaded or new.
+            drain: 0.0,
+            untainted: true,
             cooldowns: Cooldowns::default(),
+            stored_cooldowns: Vec::new(),
             sets,
             set: 0,
             shown: 0,
@@ -219,10 +223,30 @@ pub(super) fn sync_spell_attacker(
     }
 }
 
-/// Energy regen: the sheet's `energy_regen_per_sec` (`CharacterBio::GetManaRegenValue`), and the active self buffs'
-/// `skillActiveManaCost` per second (`SkillActivatedBuffSelf::ApplyActiveCosts`). A skill left with no energy ends:
-/// every toggle with an energy cost switches off ([`end_costly_toggles`]). The shapeshift form pays its own
-/// ([`crate::shapeshift`]), so its share is not taken twice.
+/// The player's energy, one `CharacterBio::Update` tick:
+/// - `CharacterBio::GetManaRegenValue`: the sheet's `energy_regen_per_sec` (a negative one drains);
+/// - the restore pool ([`PotionOverTime`]) releases `max / manaFeedRate` per second, the drain pool
+///   ([`Caster::drain`]) `max / manaDrainRate` per second (`playerresourcebehavior.dbr`; stock 1 s, so a full bar
+///   a second), `max` being the maximum less the toggles' reserve (`CharacterBio::GetManaReserve`);
+/// - in one expression, `energy = clamp(((regen + energy) + restore release) − drain release, 0, max)`.
+///
+/// Energy spent is not taken at once: `Skill::SubtractManaCost`, every other skill payment
+/// (`Skill::GetManaCost` → `SkillManager::SubtractMana`), a toggle's upkeep
+/// (`SkillActivatedBuffSelf::ApplyActiveCosts`: `skillActiveManaCost` × the frame, then the skill ends when
+/// `GetCurrentMana` ≤ 0: every toggle with an energy cost switches off, [`end_costly_toggles`]) and an enemy's
+/// mana burn (`CombatAttributeAbsDamage_ManaBurn::Execute`, at most the current energy) are queued by
+/// [`Caster::spend`]. Everything that reads the energy sees the current mana only, as the game does:
+/// `Skill::IsManaAvailable` (`GetCurrentMana` ≥ cost), a channel's stop (`GetCurrentMana` under its cost), the
+/// HUD orb and the character window (`GetCurrentMana`), so several casts in quick succession can pass while the
+/// drain is pending. The shapeshift form pays its own ([`crate::shapeshift`]), so its share is not taken twice.
+///
+/// Untainted bio: while [`Caster::untainted`] the update holds the energy at the full maximum (the reserve is
+/// not taken off) and empties both pools instead of the tick above (`CharacterBio::Update` with the bio's
+/// tainted flag clear). The flag is cleared by [`Caster::spend`] (a free skill included), by an attack on or by
+/// the player, a potion, an attribute point or a lost life point ([`crate::constitution`]); it is not saved, so
+/// a loaded character starts untainted, and `Character::StartRespawn` does not reset it (the death already
+/// cleared it). PORT: a restore pool already present counts as a bonus taken (`Character::TakeBonus`).
+#[allow(clippy::type_complexity)]
 pub(super) fn regen_and_cooldowns(
     mut commands: Commands,
     time: Res<Time>,
@@ -233,25 +257,61 @@ pub(super) fn regen_and_cooldowns(
         &Combatant,
         Option<&crate::shapeshift::Shapeshifted>,
         Option<&mut Loadout>,
+        Option<&mut PotionOverTime>,
+        Has<Dead>,
     )>,
+    (mut rates, mut fresh): (Local<Option<(f32, f32)>>, gd_game_core::session::NewSession),
 ) {
+    // A new session may run another mod's records.
+    if fresh.begun() {
+        *rates = None;
+    }
+    let (feed, drain_rate) = *rates.get_or_insert_with(|| {
+        let behavior = data.db.get("records/game/playerresourcebehavior.dbr");
+        (
+            resource_behavior(&data).2,
+            behavior
+                .and_then(|r| r.f32("manaDrainRate"))
+                .unwrap_or(1.0)
+                .max(0.01),
+        )
+    });
     let dt = time.delta_secs();
-    for (e, mut c, cb, form, loadout) in &mut q {
+    for (e, mut c, cb, form, loadout, mut pool, dead) in &mut q {
         let c = c.bypass_change_detection();
-        // Energy is capped at max − switched-on toggles' reserve × (1 − reduction %)
-        // (`CharacterBio::TakeBonus`).
-        let max = cb.profile.sheet.usable_energy();
-        c.energy = (c.energy + cb.profile.sheet.energy_regen_per_sec.max(0.0) * dt).min(max);
         c.cooldowns.tick(dt);
+        // `CharacterBio::Update` regenerates only while life is above 0.
+        if dead {
+            continue;
+        }
         let cost = cb.profile.active_costs[1] - form.map_or(0.0, |f| f.drain());
         if cost > 1.0e-3 {
-            c.energy -= cost * dt;
-            if c.energy <= 0.0 {
-                c.energy = 0.0;
-                if let Some(mut l) = loadout {
-                    end_costly_toggles(&mut commands, &data, e, &mut l);
-                }
-            }
+            c.spend(cost * dt);
+        }
+        let sheet = &cb.profile.sheet;
+        c.untainted &= pool.is_none();
+        if c.untainted {
+            c.energy = sheet.energy;
+            c.drain = 0.0;
+            continue;
+        }
+        // Held to max − the switched-on toggles' reserve × (1 − reduction %), at least 0
+        // (`CharacterBio::GetManaReserve`).
+        let max = sheet.usable_energy();
+        let regen = sheet.energy_regen_per_sec * dt;
+        let restore = pool.as_mut().map_or(0.0, |p| {
+            let release = (max / feed * dt).min(p.energy);
+            p.energy = (p.energy - release).max(0.0);
+            release
+        });
+        let release = (max / drain_rate * dt).min(c.drain);
+        c.drain = (c.drain - release).max(0.0);
+        c.energy = (((regen + c.energy) + restore) - release).max(0.0).min(max);
+        if cost > 1.0e-3
+            && c.energy <= 0.0
+            && let Some(mut l) = loadout
+        {
+            end_costly_toggles(&mut commands, &data, e, &mut l);
         }
     }
 }

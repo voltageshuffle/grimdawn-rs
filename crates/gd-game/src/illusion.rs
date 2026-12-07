@@ -346,8 +346,8 @@ pub fn use_sets(
         };
         // The headline is `Localize("tagTransmuteNew", name)`, formatted here (the event carries no headline args).
         let tags = data.tags();
-        let name = gd_sim::items::tooltip::format_exact(tags.get(tag).unwrap_or(tag), &[]);
-        let head = gd_sim::items::tooltip::format_exact(
+        let name = gd_sim::items::tooltip::format(tags.get(tag).unwrap_or(tag), &[]);
+        let head = gd_sim::items::tooltip::format(
             tags.get("tagTransmuteNew").unwrap_or("tagTransmuteNew"),
             &[gd_sim::items::tooltip::Arg::Str(name.trim())],
         );

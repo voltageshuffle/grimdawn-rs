@@ -72,6 +72,7 @@ fn spawn_test_monsters(
             alive: true,
             pending: false,
             scale: None,
+            in_dungeon: false,
         };
         gd_game::monsters::spawn_state(
             &mut commands,

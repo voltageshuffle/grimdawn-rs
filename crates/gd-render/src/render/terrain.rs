@@ -114,7 +114,12 @@ pub fn patch_mesh(msh: &gd_formats::msh::Mesh, rotation: Mat3, max_angle_deg: f3
     if v.normals.len() != n {
         return None;
     }
-    let cos = max_angle_deg.to_radians().cos();
+    let angle = if max_angle_deg.abs() > 8192.0_f32.to_degrees() {
+        max_angle_deg % 360.0
+    } else {
+        max_angle_deg
+    };
+    let cos = angle.to_radians().cos();
     let up = rotation.transpose().y_axis;
     let mut idx: Vec<u16> = Vec::new();
     for t in msh.indices.as_chunks::<3>().0 {

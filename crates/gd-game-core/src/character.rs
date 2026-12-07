@@ -309,6 +309,9 @@ pub struct Character {
     /// Run animation rate: the record's `characterRunSpeed` (`CharAttributeStore_Bio::Load`) at spawn,
     /// then the capped profile speed (`combat::sync_speeds`; `Character::MoveTo` plays at `GetRunSpeed`).
     pub run_speed: f32,
+    /// The run speed's inputs to a skill warm-up (`gd_sim::actor::SpeedCap::warm`, set with [`Self::run_speed`]):
+    /// [`gd_sim::actor::warm_run_speed`] re-evaluates `Character::GetRunSpeed` with the skill's run bonus.
+    pub run_warm: [f32; 5],
     pub attack_speed: f32,
     pub spell_speed: f32,
     pub scale: f32,
@@ -422,6 +425,16 @@ impl Character {
             turn: crate::turning::Turn::from_record(rec),
             run_speed: rec.f32("characterRunSpeed").unwrap_or(1.0)
                 * (1.0 + rec.f32("characterRunSpeedModifier").unwrap_or(0.0) / 100.0),
+            run_warm: {
+                let base = rec.f32("characterRunSpeed").unwrap_or(1.0);
+                [
+                    base,
+                    rec.f32("characterRunSpeedModifier").unwrap_or(0.0),
+                    100.0,
+                    base,
+                    0.0,
+                ]
+            },
             attack_speed: rec.f32("characterAttackSpeed").unwrap_or(1.0)
                 * (1.0 + rec.f32("characterAttackSpeedModifier").unwrap_or(0.0) / 100.0),
             spell_speed: rec

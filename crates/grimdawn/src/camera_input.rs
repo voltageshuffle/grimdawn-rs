@@ -6,6 +6,7 @@
 //!   frame (never past it, still within 0.0001); a held rotate key turns the wanted yaw at 1 rad/s
 //!   (`YawLeft` / `YawRight(true)`, `StopRotation` on release), a wheel-bound one steps it by 0.1 rad
 //!   (`YawLeft` / `YawRight(false)`); `SetCameraYaw` sets both ([`yaw_step`]).
+//!   Keep the eased yaw within one turn for fast trig, applying the same offset to its target.
 //! - Keys (`InGameUI::HandleKeyEvent`), key actions: 21 zoom in
 //!   (`Zoom(-1)`, wheel up by default), 22 zoom out (`Zoom(+1)`, wheel down), 23 / 24 all the way in / out
 //!   (`Zoom(-/+10000)`, numpad 1 / 3), 25 back to the defaults (`LerpToDefaults`: the default
@@ -175,12 +176,18 @@ fn camera_input(
         let turn = cam.rotation as f32 * dt;
         cam.wanted_yaw += turn;
         cam.yaw = yaw_step(cam.yaw, cam.wanted_yaw, dt);
+        if cam.yaw.abs() >= core::f32::consts::TAU {
+            let yaw = cam.yaw % core::f32::consts::TAU;
+            cam.wanted_yaw = yaw + (cam.wanted_yaw - cam.yaw);
+            cam.yaw = yaw;
+        }
         if let Some(t) = focus.single() {
             cam.target = t.translation;
         } else {
             // Free-fly for debugging when nothing is focused.
             let mut d = Vec3::ZERO;
-            let fwd = Vec3::new(-cam.yaw.sin(), 0.0, -cam.yaw.cos());
+            let (sin, cos) = cam.yaw.sin_cos();
+            let fwd = Vec3::new(-sin, 0.0, -cos);
             let right = Vec3::new(-fwd.z, 0.0, fwd.x);
             if keys.pressed(KeyCode::KeyW) {
                 d += fwd;

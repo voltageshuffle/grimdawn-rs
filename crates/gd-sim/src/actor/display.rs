@@ -30,7 +30,7 @@ fn shown_damage(rules: &Rules, atk: Attacker<'_>, skill: &Option<SkillUse>) -> V
                 0.0,
             )),
             combat::Damage::Hit(h) if is_dot_damage(h.ty) => v.push((0, h.ty, h.min, h.max, 0.0)),
-            combat::Damage::Dot(x) if is_dot_damage(x.ty) => {
+            combat::Damage::Dot(x) if x.ty != CombatType::ManaLeech => {
                 v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration))
             }
             _ => {}
@@ -77,8 +77,8 @@ pub fn sheet_damage<'a>(rules: &Rules, atk: impl Into<Attacker<'a>>) -> Vec<Show
 
 /// The damage one attack shows on the character sheet: `(min, max)` summed over damage attributes after the
 /// modifiers, conversions and attribute scaling (`Player::CalculateSkillDps`, then
-/// `CombatAttributeAccumulator::GetMinMaxDamage`), rolling nothing against chances. A damage over time adds its
-/// per-second min / max; mana burn, disruption, life leech, % current life, crowd control and debuffs count nothing.
+/// `CombatAttributeAccumulator::GetMinMaxDamage`), rolling nothing against chances. Duration attributes add their
+/// per-second min / max except mana leech; mana burn, disruption, life leech, % current life and reflexes count nothing.
 pub fn display_damage(rules: &Rules, atk: &Profile, skill: &Option<SkillUse>) -> (f32, f32) {
     shown_damage(rules, atk.into(), skill)
         .iter()
@@ -142,7 +142,8 @@ pub fn skill_tooltip_damage(
 /// The numbers of a skill's "N% Retaliation Damage (a - b)" line (`Skill::CollectRetaliationDamage`): with
 /// `retaliationDamagePct` > 0, the skill's own retaliation attributes plus the character's × that %, then the
 /// retaliation modifiers, conversions (any %) and `ModifyDamage`; each bound `floor(x + 0.5)`. Not scaled by
-/// attributes. PORT: damage over time adds its per-second min / max.
+/// attributes. Duration attributes add their per-second min / max except mana leech
+/// (`CombatAttributeDurDamage::GetMinMaxDamage`).
 pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f32, f32) {
     let pct = skill.retaliation_pct();
     if pct <= 0.0 {
@@ -181,7 +182,7 @@ pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f
                 lo += h.min;
                 hi += h.max;
             }
-            combat::Damage::Dot(x) if is_dot_damage(x.ty) => {
+            combat::Damage::Dot(x) if x.ty != CombatType::ManaLeech => {
                 lo += x.dps[1];
                 hi += x.dps[2];
             }

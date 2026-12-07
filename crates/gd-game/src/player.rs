@@ -7,7 +7,7 @@ use gd_game_core::player::{
     EffectiveSkills, ItemToggles, Loadout, Player, PlayerSet, ProfileDirty, SpawnData,
     player_record, skill_book_from_save,
 };
-use gd_game_core::progress::PlayerProgress;
+use gd_game_core::progress::{LeveledUp, PlayerProgress};
 use gd_game_core::rules::CombatRules;
 use gd_sim::skills::SkillBook;
 
@@ -128,7 +128,10 @@ pub fn derive_effective_skills(
 /// A set's toggle still granted after its piece count changed is removed and granted again the same way
 /// (`ItemSet::SkillAugmentInstall` / `SkillAugmentRemove`); dormant in stock.
 ///
-/// Every item skill removed is stopped: a summon's stop kills its pets ([`crate::pets::StopSummonSkill`]).
+/// Every item skill removed is stopped: a summon's stop kills its pets ([`crate::pets::StopSummonSkill`]); one on
+/// cooldown is stored with its time left (`SkillManager::StoreSkillCooldown`, [`Caster::stored_cooldowns`]) and
+/// the cooldown stops running until the skill is granted again, when `Skill::ReplaceCooldownTime` restores it
+/// (the game's list is cleared by neither death nor `ImDead`).
 /// PORT: pets are known by their summon record, not the skill object, so a record also granted by another
 /// worn item (or learned) keeps its pets.
 #[allow(clippy::type_complexity)]
@@ -215,6 +218,31 @@ pub fn unequipped_toggles(
         {
             debug!("item skill {s} gone with its item: stopped");
             commands.write_message(crate::pets::StopSummonSkill { owner: e, skill: s });
+            // `SkillManager::RemoveItemSkills` → `StoreSkillCooldown`: a skill on cooldown keeps its time left and
+            // total (by skill name) until it is granted again; the cooldown does not run meanwhile.
+            if let Some(c) = caster.as_mut()
+                && let Some((left, total)) = c.cooldowns.take_running(s)
+            {
+                match c.stored_cooldowns.iter_mut().find(|k| k.0 == s) {
+                    Some(k) => (k.1, k.2) = (left, total),
+                    None => c.stored_cooldowns.push((s, left, total)),
+                }
+            }
+        }
+        // `SkillManager::AddItemSkills`: a skill granted again takes its stored entry out and, with time left,
+        // `Skill::ReplaceCooldownTime(left, total)`.
+        if let Some(c) = caster.as_mut()
+            && !c.stored_cooldowns.is_empty()
+        {
+            for &s in skills
+                .iter()
+                .filter(|s| !current.2.contains(s) || regranted.contains(s))
+            {
+                if let Some(i) = c.stored_cooldowns.iter().position(|k| k.0 == s) {
+                    let (_, left, total) = c.stored_cooldowns.swap_remove(i);
+                    c.cooldowns.replace_longer(s, left, total);
+                }
+            }
         }
         current.0 = now;
         current.1 = sets;
@@ -222,37 +250,122 @@ pub fn unequipped_toggles(
     }
 }
 
-/// Life keeps its fraction of the maximum.
+/// The current value of a resource kept as the same fraction of its new maximum (`CharacterBio::Update`: the ratio
+/// to the last refresh's maximum is 1 when that was ~0).
+pub(crate) fn rescaled(current: f32, old_max: f32, new_max: f32) -> f32 {
+    let ratio = if old_max > 1e-4 {
+        current / old_max
+    } else {
+        1.0
+    };
+    new_max * ratio
+}
+
+/// Rebuilds the profile of a [`ProfileDirty`] player. Current life and energy follow `CharacterBio::UpdateResources`
+/// and `CharacterBio::Update`: the same fraction of the new maximum when the percent modifier
+/// (`characterLifeModifier` / `characterManaModifier`) changed, else as they are (a flat change of the maximum: gear,
+/// attribute points), held to the new maximum. A level-up (`Character::ReceiveExperience`: the bio's reload flag)
+/// sets life to the new maximum (energy: [`crate::loot::refill_energy`]).
 #[inline(never)]
 pub fn rebuild_profile(
     mut commands: Commands,
     data: Res<GameData>,
     rules: Res<CombatRules>,
     progress: Option<Res<PlayerProgress>>,
+    mut leveled: MessageReader<LeveledUp>,
     mut q: Query<
         (
             Entity,
             &Loadout,
             &mut Combatant,
-            Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
+            Option<&mut gd_game_core::skill_buffs::ReceivedBuffs>,
             Option<&crate::challenge_areas::AreaRules>,
             Option<&gd_game_core::weapon_pool::PoolCharges>,
+            Option<&mut gd_game_core::casting::Caster>,
+            Option<&gd_game_core::weapon_pool::SkillLinks>,
         ),
         With<ProfileDirty>,
     >,
+    devotion: Option<Res<crate::devotion::DevotionState>>,
 ) {
-    for (e, loadout, mut cb, auras, area, charges) in &mut q {
+    for (e, loadout, mut cb, mut auras, area, charges, mut caster, links) in &mut q {
         commands.entity(e).try_strip::<ProfileDirty>();
         let level = progress
             .as_ref()
             .map_or(cb.profile.level, |p| p.progress.level);
         // In a challenge area: its mutators.
         let rules = area.map_or(&rules.0, |a| &a.0);
-        let Some(p) = loadout.profile_with(&data, rules, level, auras, charges) else {
+        // The player's own aura is a `SkillBuff` on it (`Skill_BuffRadius::Update` adds the caster to its targets;
+        // `Skill_BuffRadius::TargetResult`), counted through its skill stats: one buff per name per holder
+        // (`CreateUpdateSkillBuff`), so another caster's of that name replaces the player's own when its level +
+        // modifiers' levels + devotion level exceed it. The own aura keeps its penalty store while displaced,
+        // even after the received buff expires, until a pulse lands; a tie keeps the buff already there.
+        let trees = data.skill_trees();
+        let mut own = crate::auras::player_emissions(
+            &data.db,
+            loadout,
+            &loadout.effective_skills(&data.db, &trees),
+            links,
+            devotion.as_deref(),
+        );
+        own.retain(|e| !e.debuf);
+        if let Some(a) = auras.as_deref_mut() {
+            a.suppressed_self_auras
+                .retain(|b| own.iter().any(|o| o.buff == *b));
+            for b in &a.list {
+                if own.iter().any(|o| o.buff == b.buff)
+                    && own.iter().filter(|o| o.buff == b.buff).all(|o| {
+                        b.outranks(gd_game_core::skill_buffs::ReceivedBuff::strength_of(
+                            o.level_index,
+                            &o.mods,
+                            o.devotion,
+                        ))
+                    })
+                    && !a.suppressed_self_auras.contains(&b.buff)
+                {
+                    a.suppressed_self_auras.push(b.buff);
+                }
+            }
+        }
+        let kept;
+        let replaced = auras
+            .as_deref()
+            .map_or(&[][..], |a| a.suppressed_self_auras.as_slice());
+        let auras = match auras.as_deref() {
+            Some(a) if a.list.iter().any(|b| own.iter().any(|o| o.buff == b.buff)) => {
+                let mut k = a.clone();
+                k.list.retain(|b| {
+                    if !own.iter().any(|o| o.buff == b.buff) {
+                        return true;
+                    }
+                    replaced.contains(&b.buff)
+                });
+                kept = k;
+                Some(&kept)
+            }
+            other => other,
+        };
+        let Some(p) = loadout.profile_with(&data, rules, level, auras, charges, replaced) else {
             continue;
         };
-        let frac = cb.life / cb.profile.sheet.life.max(1.0);
+        let (old, new) = (&cb.profile.sheet, &p.sheet);
+        let mut life = if new.life_modifier != old.life_modifier {
+            rescaled(cb.life, old.life, new.life)
+        } else {
+            cb.life
+        };
+        if let Some(c) = caster.as_mut() {
+            let c = c.bypass_change_detection();
+            // A new caster holds `f32::MAX` until its first regen tick caps it.
+            if new.energy_modifier != old.energy_modifier {
+                c.energy = rescaled(c.energy.min(old.energy), old.energy, new.energy);
+            }
+        }
+        if leveled.read().fold(false, |up, l| up | (l.player == e)) {
+            life = new.life;
+        }
+        let life = life.min(new.life);
         cb.profile = alloc::sync::Arc::new(p);
-        cb.life = (frac * cb.profile.sheet.life).max(1.0);
+        cb.life = life;
     }
 }

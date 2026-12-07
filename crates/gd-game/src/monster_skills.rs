@@ -2208,12 +2208,13 @@ pub(crate) fn rebuild_profiles(
         Option<&crate::monsters::Worn>,
         Option<&mut gd_game_core::skill_buffs::ReceivedBuffs>,
         Option<&crate::challenge_areas::AreaRules>,
+        Has<crate::monsters::InEndlessDungeon>,
     )>,
 ) {
     // Each monster's rebuild reads only shared records / rules and writes its own components.
     let base = &rules.0;
     q.par_iter_mut()
-        .for_each(|(m, mut ms, mut cb, worn, mut auras, area)| {
+        .for_each(|(m, mut ms, mut cb, worn, mut auras, area, in_dungeon)| {
             let rules = area.map_or(base, |a| &a.0);
             // Read before taking: taking through `DerefMut` would flag `ReceivedBuffs` / `MonsterSkills` changed
             // for every monster every frame.
@@ -2253,6 +2254,7 @@ pub(crate) fn rebuild_profiles(
                 &m.record,
                 m.level,
                 gd_sim::actor::Side::Monster,
+                in_dungeon,
                 &extra,
                 worn,
             ) else {
@@ -2294,6 +2296,7 @@ fn spawn_minions(
         Option<&mut Character>,
     )>,
     minions: Query<(Entity, &Minion), Without<Dead>>,
+    flagged: Query<(), With<crate::monsters::InEndlessDungeon>>,
     others: Query<(&Transform, Option<&crate::pets::Pet>), (Without<Monster>, Without<Dead>)>,
     combatants: Query<&Combatant>,
     nav: Res<Nav>,
@@ -2312,6 +2315,8 @@ fn spawn_minions(
         let owner_record = owner.record.clone();
         let owner_radius = combatants.get(ev.owner).map_or(0.5, |c| c.radius);
         let owner_aggro = oai.aggro;
+        // `Monster::InitialUpdate`: the summon appears in the owner's region.
+        let in_dungeon = flagged.contains(ev.owner);
         // Its own handle: the record stays borrowed while `assets` spawns.
         let db = assets.data.db.clone();
         let Some(rec) = db.get(ev.skill.as_str()) else {
@@ -2453,12 +2458,15 @@ fn spawn_minions(
                 let overkill = minions.get(old).is_ok_and(|(_, m)| m.overkill_on_dismiss);
                 dismiss(&mut commands, old, overkill);
             }
-            let Some(profile) = gd_sim::actor::monster(
+            let Some(profile) = gd_sim::actor::monster_full(
                 &assets.data.db,
                 &rules.0,
                 &rec_name,
                 level,
                 gd_sim::actor::Side::Monster,
+                in_dungeon,
+                &[],
+                &[],
             ) else {
                 break;
             };
@@ -2508,6 +2516,9 @@ fn spawn_minions(
                         .is_some_and(|r| r.bool("overkillOnDismiss")),
                 },
             ));
+            if in_dungeon {
+                commands.entity(e).put(crate::monsters::InEndlessDungeon);
+            }
             mine.push((e, time.elapsed_secs()));
             fresh.push((ev.owner, e, ev.skill, time.elapsed_secs()));
             debug!("monster {} summons {rec_name}", ev.owner);

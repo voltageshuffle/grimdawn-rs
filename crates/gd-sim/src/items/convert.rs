@@ -116,8 +116,8 @@ pub fn target_set(
         level.saturating_sub(LEVEL_RANGE),
         level.saturating_add(LEVEL_RANGE),
     );
-    // PORT: the engine shuffles with CRT `rand` and takes the first match;
-    // here a uniform pick among the matches from `rng`.
+    // The engine shuffles `randomItemSets` with a uniform shuffle over CRT `rand` and takes the first
+    // match (`UIEnchanterConvertTab::Convert`), which is uniform over the matches: a uniform pick from `rng`.
     let fits: Vec<&String> = formula
         .random_sets
         .iter()

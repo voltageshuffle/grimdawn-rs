@@ -664,12 +664,19 @@ impl FieldDef {
     /// group (`GetLoadGlobalTag` / `GetLoadXorTag` of
     /// `DamageAttributeDur_Fire` / `DamageAttributeDurMod_Fire` → both
     /// `offensiveSlowFire…`, `DamageAttributeAbs_Fire` / `AbsMod_Fire` →
-    /// `offensiveFire…`, `AbsMod_Elemental` → `offensiveElemental…`).
+    /// `offensiveFire…`, `AbsMod_Elemental` → `offensiveElemental…`). The
+    /// mana burn pair is the one whose stem is not its min / modifier field
+    /// minus the suffix: `DamageAttributeAbs_ManaBurn`
+    /// (`offensiveManaBurnDrainMin`) and `DamageAttributeAbsMod_ManaBurn`
+    /// (`offensiveManaBurnRatioAdder`) both give `offensiveManaBurn…`.
     pub fn global_stem(&self) -> Option<&'static str> {
         if let Some(m) = self.min {
-            return m.strip_suffix("Min");
+            return m.strip_suffix("DrainMin").or_else(|| m.strip_suffix("Min"));
         }
-        self.modifier.and_then(|m| m.strip_suffix("Modifier"))
+        self.modifier.and_then(|m| {
+            m.strip_suffix("RatioAdder")
+                .or_else(|| m.strip_suffix("Modifier"))
+        })
     }
 
     /// Position of the class in the damage stores' load order
@@ -699,6 +706,10 @@ impl FieldDef {
 /// classes in (the skill store is the same order without the
 /// `…Base` classes in front). Attributes reach a store's lists in this
 /// order, which decides the global "one of" pick on the character sheet.
+/// The equipment store creates no `DamageAttributeAbs_Taunt`,
+/// `DamageAttributeReflex_Trap` or `DamageAttributeAbsMod_Trap`: an item's
+/// `offensiveTaunt*` / `offensiveTrap*` fields do nothing in the real game
+/// (no stock item sets them); the skill store loads them.
 pub const DAMAGE_LOAD_ORDER: [&str; 104] = [
     "DamageAttribute_BasePhysical",
     "DamageAttributeAbsBase_Fire",

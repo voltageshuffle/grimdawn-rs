@@ -505,7 +505,12 @@ impl Ambiance {
         let dir = dir.normalize_or_zero();
         // SetLightingTransformAngle: rotation about +Y by the angle (degrees,
         // `Math::AxisAngleMatrix`), applied as v · M.
-        let (sn, cs) = transform_deg.to_radians().sin_cos();
+        let degrees = if transform_deg.abs() > 8192.0_f32.to_degrees() {
+            transform_deg % 360.0
+        } else {
+            transform_deg
+        };
+        let (sn, cs) = degrees.to_radians().sin_cos();
         let light_dir = Vec3::new(dir.x * cs + dir.z * sn, dir.y, -dir.x * sn + dir.z * cs);
 
         let (mut lm, mut sm, mut gm) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);

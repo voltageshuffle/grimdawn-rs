@@ -8,6 +8,7 @@
 //!
 //! PORT: the clock is reset to 9.0 per session (the engine's `Reset` calls not traced).
 use crate::prelude::*;
+use anvil_platform::math::Precise as _;
 use core::f32::consts::PI;
 
 pub const RESET_HOUR: f32 = 9.0;
@@ -219,7 +220,16 @@ impl DayNightCycle {
                 }
             }
         }
-        Vec3::new(elev.cos(), az.sin() * elev.sin(), az.cos() * elev.sin()).normalize_or_zero()
+        let sin_cos = |angle: f32| {
+            if angle.abs() > 8192.0 {
+                angle.sin_cos_precise()
+            } else {
+                angle.sin_cos()
+            }
+        };
+        let (elev_sin, elev_cos) = sin_cos(elev);
+        let (az_sin, az_cos) = sin_cos(az);
+        Vec3::new(elev_cos, az_sin * elev_sin, az_cos * elev_sin).normalize_or_zero()
     }
 
     /// `DayNightCycle::GetIsDay`: `time` in the day window

@@ -517,6 +517,26 @@ pub fn build_links(
             links.pool.push((s, li, w));
         }
     }
+    // `Skill::GetPotionScale` of each secondary (resolved here, once per loadout change, not per hit).
+    let secondaries: Vec<Sym> = links
+        .secondaries
+        .values()
+        .flatten()
+        .map(|(s, _)| *s)
+        .collect();
+    for s in secondaries {
+        let scale = gd_sim::skills::potion_scale(&data.db, trees, &book, s);
+        if scale != 1.0 {
+            links.potion_scale.insert(s, scale);
+            if let Some(b) = data
+                .db
+                .get(s.as_str())
+                .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
+            {
+                links.potion_scale.insert(b, scale);
+            }
+        }
+    }
     links
 }
 

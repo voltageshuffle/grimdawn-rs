@@ -248,6 +248,12 @@ pub(super) fn spell_attack_target(
             .is_some_and(crate::hotbar::kicks_breakable)
     });
     let skill = if kick { default_kick() } else { skill };
+    // A left skill on cooldown swings the default attack at the foe instead.
+    let skill = if kick {
+        skill
+    } else {
+        cooldown_fallback(&caster, SLOT_LEFT, skill, true)
+    };
     // The held button's repeat of the running skill is dropped (`AttackAction::QueryActionPermission`):
     // it spends the armed use without a new cast, so a press casts once and only a repeat past the
     // clip's `AllowInterrupt` chains the next.
@@ -870,7 +876,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         );
                         continue;
                     }
-                    c.energy -= cost;
+                    c.spend(cost);
                     let cd = cooldown_for(
                         rec,
                         li,

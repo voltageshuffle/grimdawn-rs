@@ -161,7 +161,7 @@ struct Glow {
 /// warning-sound voice.
 #[derive(Resource, Default)]
 pub struct GlowState {
-    started: [Option<f32>; 4],
+    started: [Option<f64>; 4],
     seen: [u32; 4],
     warn_voice: Option<Entity>,
     endless_voice: Option<Entity>,
@@ -302,7 +302,7 @@ fn detect_events(
             .and_then(|p| data.db.get(&p))
     });
     let sound = |k: &str| table.as_ref().and_then(|t| t.str(k)).map(str::to_owned);
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
     let [gains, ups, resets, adds] = view.counters;
     let seen = state.seen;
     // Events 63 / 64 (true) / 64 (false) / 65 -> glow kinds tribute / multiplier / subtractor / timer.
@@ -357,9 +357,9 @@ fn animate_glows(
     state: Res<GlowState>,
     mut glows: Query<(Entity, &Glow, &mut Visibility)>,
 ) {
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
     for (e, g, mut vis) in &mut glows {
-        let a = state.started[g.kind].map_or(0.0, |t| pulse_alpha((now - t) * 1000.0));
+        let a = state.started[g.kind].map_or(0.0, |t| pulse_alpha(((now - t) * 1000.0) as f32));
         if a <= 0.0 {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -847,7 +847,7 @@ fn detect_endless_events(
             });
         }
     };
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
     let [adds, failures, cuts] = seen.unwrap_or(counters);
     if view.timer_adds > adds {
         state.started[3] = Some(now);
@@ -1264,6 +1264,11 @@ const GLOW_OVERLAY_ROOT: RootTag = RootTag("glow overlay");
 #[derive(Component)]
 struct GlowOverlayNode;
 
+fn overlay_pulse(clock: &RealTime) -> f32 {
+    let ms = clock.elapsed().as_millis() as f64;
+    ((ms * 0.003_141_593) % core::f64::consts::TAU) as f32
+}
+
 /// The fullscreen glow: `ui/hud/wavecompleted_glowoverlay01.tex` (hardcoded in the engine) over the whole screen
 /// in white with alpha `clamp(level + 0.1 sin(t * 0.003141593 per ms), 0, 1)`, only with the `screenEffects`
 /// option. PORT: plain alpha blending (the canvas default state's blend is not read).
@@ -1325,8 +1330,7 @@ fn fullscreen_glow(
         }
         return;
     }
-    let ms = clock.elapsed().as_millis() as f32;
-    let alpha = ((ms * 0.003_141_593).sin() * 0.1 + glow.level).clamp(0.0, 1.0);
+    let alpha = (overlay_pulse(&clock).sin() * 0.1 + glow.level).clamp(0.0, 1.0);
     for (mut img, mut v) in &mut nodes {
         img.color = Color::srgba(1.0, 1.0, 1.0, alpha);
         v.set_if_neq(Visibility::Inherited);
@@ -1405,8 +1409,7 @@ fn sundered_overlay(
         }
         return;
     }
-    let ms = clock.elapsed().as_millis() as f32;
-    let alpha = ((ms * 0.003_141_593).sin() * 0.3 + state.level).clamp(0.0, 1.0);
+    let alpha = (overlay_pulse(&clock).sin() * 0.3 + state.level).clamp(0.0, 1.0);
     for (mut img, mut v) in &mut nodes {
         img.color = Color::srgba(1.0, 1.0, 1.0, alpha);
         v.set_if_neq(Visibility::Inherited);
@@ -1489,8 +1492,7 @@ fn low_health_overlay(
         }
         return;
     }
-    let ms = clock.elapsed().as_millis() as f32;
-    let alpha = ((ms * 0.003_141_593).sin() * 0.1 + level).clamp(0.0, 1.0);
+    let alpha = (overlay_pulse(&clock).sin() * 0.1 + level).clamp(0.0, 1.0);
     for (mut img, mut v) in &mut nodes {
         img.color = Color::srgba(1.0, 1.0, 1.0, alpha);
         v.set_if_neq(Visibility::Inherited);

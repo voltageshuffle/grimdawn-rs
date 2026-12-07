@@ -206,8 +206,11 @@ pub struct Pet {
     pub(super) held: Option<usize>,
     /// `dyingSkillName` (skill, level index, kind), cast where it dies.
     pub(super) dying: Option<(Sym, usize, Kind)>,
-    /// Current energy: full at the summon, regenerating; only mana burn lowers it (no stock pet skill costs energy).
+    /// Current energy (`CharacterBio.mana`): full at the summon, regenerating; a pet's bio takes its energy as
+    /// [`Pet::drain`] first (see [`Pet::spend`]).
     pub energy: f32,
+    /// Energy spent and not yet taken off [`Pet::energy`] (`CharacterBio.manaDrain`).
+    pub(crate) drain: f32,
     /// The 4 s `WheneverPossible` timer (`ControllerMonster::Update`).
     pub(super) buff_poll: f32,
     /// Seconds to the next `ChooseBestSkill` poll while pursuing (200 ms).
@@ -297,6 +300,12 @@ pub(super) struct PetController {
 }
 
 impl Pet {
+    /// `SkillManager::SubtractMana` / a mana burn (`CombatAttributeAbsDamage_ManaBurn::Execute`): `cost` joins
+    /// the drain pool, which the pet's next `CharacterBio::Update` empties into [`Pet::energy`].
+    pub(crate) fn spend(&mut self, cost: f32) {
+        self.drain += cost;
+    }
+
     /// Rebuilds its profile in the next refresh (its challenge area's rules changed).
     pub fn mark_profile_dirty(&mut self) {
         self.dirty = true;

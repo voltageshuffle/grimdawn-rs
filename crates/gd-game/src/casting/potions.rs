@@ -1,3 +1,18 @@
+//! Potion skills (`Skill_ChargePotion`: the default health / energy potion with its container and modifiers) and
+//! the `OneShot_*` items' `Character::TakeBonus`.
+//!
+//! `Skill_ChargePotion::TargetResult`: the shield of `absorbShieldPercentHealth` (summed over the potion and its
+//! modifiers) × potency % is a percentage of the user's current life (`Character`'s life, read before the potion's
+//! restore lands), not of max life. The cooldown (`Skill::StartCooldown` → `Skill::GetCooldownTime`) is
+//! `skillCooldownTime` summed over the potion and its container / modifiers (a tincture container's is negative),
+//! × (1 − the skill's own `skillCooldownReduction` and the character's); only a `potionModifier` skill's own cooldown
+//! skips the reduction. With the Forgotten Gods expansion loaded `HotSlotOptionPotionSkill::Activate` no longer
+//! refuses a potion at full life / energy.
+//!
+//! A potion's `SkillSecondary` skills (explosive, electrified, the buff wrappers) take the potion's potency as
+//! `Skill::GetPotionScale` (`gd_sim::skills::potion_scale`, held in `SkillLinks::potion_scale`): their own damage and
+//! weapon % in `combat::hits`, their buff's `skillActivePercentLifeCost` in `Loadout::active_costs`.
+
 use super::*;
 
 /// `Character::TakeBonus` of a `OneShot_*` item's bonus fields: `life_pts` + `life_pct` % of max life and
@@ -161,6 +176,8 @@ pub fn potions(
     let gain = mana_flat + energy_max * mana_pct * 0.01;
     let slow_life = (life_flat + life_max * life_slow * 0.01) * h;
     let slow_energy = mana_flat_slow + energy_max * mana_slow * 0.01;
+    // `Skill_ChargePotion::TargetResult` reads the shield's life base (the current life) before the bonus lands.
+    let life_before = cb.life;
     cb.life = (cb.life + heal).min(life_max);
     caster.energy = (caster.energy + gain).min(energy_cap);
     if slow_life > 0.0 || slow_energy > 0.0 {
@@ -171,7 +188,8 @@ pub fn potions(
             energy: (old_energy + slow_energy).min(mana_cap * energy_cap),
         });
     }
-    let absorb = total("absorbShieldPercentHealth") * 0.01 * life_max * potency;
+    let absorb = ((total("absorbShieldPercentHealth") * potency * 0.01) as f64
+        * life_before.max(0.0) as f64) as f32;
     if absorb > 0.0 {
         // No qualifying types: every type (`Skill_ChargePotion::ModifyDamage`).
         let shield = Shield {
@@ -196,9 +214,19 @@ pub fn potions(
         skill.as_str().rsplit('/').next().unwrap_or(""),
         mods.len()
     );
-    caster
-        .cooldowns
-        .start(skill, base("skillCooldownTime"), max_charges);
+    // `Skill::StartCooldown` → `Skill::GetCooldownTime`: `skillCooldownTime` summed over the potion and its
+    // container / modifiers (a tincture's is negative) × (1 − the skill's and the character's cooldown reduction).
+    let cdr = gd_game_core::casting::own_skill_attribute(
+        core::iter::once((rec, 0)).chain(mods.iter().copied()),
+        "skillCooldownReduction",
+    ) + cb
+        .profile
+        .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction);
+    caster.cooldowns.start(
+        skill,
+        total("skillCooldownTime") * (1.0 - cdr * 0.01),
+        max_charges,
+    );
     activations.write(crate::secondary::Activate {
         caster: e,
         skill,
@@ -218,24 +246,22 @@ pub fn potions(
     }
 }
 
+/// The life half of the restore pool's release (`CharacterBio::Update`); the energy half is in the single energy
+/// expression of [`super::caster::regen_and_cooldowns`].
 #[inline(never)]
 pub(super) fn potion_over_time(
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
-    mut q: Query<(Entity, &mut PotionOverTime, &mut Combatant, &mut Caster), Without<Dead>>,
+    mut q: Query<(Entity, &mut PotionOverTime, &mut Combatant), Without<Dead>>,
 ) {
     let dt = time.delta_secs();
-    let (life_feed, _, mana_feed, _) = resource_behavior(&data);
-    for (e, mut p, mut cb, mut c) in &mut q {
+    let (life_feed, _, _, _) = resource_behavior(&data);
+    for (e, mut p, mut cb) in &mut q {
         let sheet = &cb.profile.sheet;
-        let usable = sheet.usable_energy();
         let life = (sheet.life / life_feed * dt).min(p.life);
-        let energy = (usable / mana_feed * dt).min(p.energy);
         p.life -= life;
-        p.energy -= energy;
         cb.life = (cb.life + life).min(cb.profile.sheet.life);
-        c.energy = (c.energy + energy).min(usable);
         if p.life <= 0.0 && p.energy <= 0.0 {
             commands.entity(e).try_strip::<PotionOverTime>();
         }

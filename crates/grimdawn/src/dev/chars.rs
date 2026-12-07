@@ -63,7 +63,8 @@ fn scene(
         match (it.next(), it.next(), it.next()) {
             (Some("player"), Some(sex), gear) => {
                 let female = sex.starts_with('f');
-                let mut worn: Vec<(gd_formats::inventory::EquipSlot, String)> = Vec::new();
+                use gd_game_core::player::WornLook;
+                let mut worn: Vec<WornLook> = Vec::new();
                 match gear {
                     // Explicit gear goes in the first free slot of its class, like the starting gear.
                     Some(g) => {
@@ -73,9 +74,13 @@ fn scene(
                             };
                             if let Some(&at) = gd_formats::inventory::slots_for_class(&rec.class)
                                 .iter()
-                                .find(|s| !worn.iter().any(|(u, _)| u == *s))
+                                .find(|&&s| !worn.iter().any(|look| look.slot == s))
                             {
-                                worn.push((at, r.to_owned()));
+                                worn.push(WornLook {
+                                    slot: at,
+                                    base: r.to_owned(),
+                                    illusion: String::new(),
+                                });
                             }
                         }
                     }
@@ -162,7 +167,7 @@ fn keep_camera(
             c.distance = scene.distance;
             c.target = ORIGIN + Vec3::Y * 1.3;
             if let Some(y) = hooks.render.char_yaw {
-                c.yaw = y.to_radians();
+                c.yaw = (y % 360.0).to_radians();
                 c.wanted_yaw = c.yaw;
             }
         }

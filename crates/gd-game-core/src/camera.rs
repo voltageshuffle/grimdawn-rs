@@ -86,12 +86,9 @@ impl GameCamera {
     }
 
     pub fn eye(&self) -> Vec3 {
-        let pitch = self.pitch();
+        let (pitch_sin, pitch_cos) = self.pitch().sin_cos();
+        let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         self.look_at()
-            + Vec3::new(
-                self.yaw.sin() * pitch.cos(),
-                pitch.sin(),
-                self.yaw.cos() * pitch.cos(),
-            ) * self.distance
+            + Vec3::new(yaw_sin * pitch_cos, pitch_sin, yaw_cos * pitch_cos) * self.distance
     }
 }

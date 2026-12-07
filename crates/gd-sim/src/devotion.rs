@@ -19,10 +19,12 @@
 //! unspent and the total points, capped so the total stays at most
 //! `maxDevotionPoints` (`playerlevels.dbr`, 55).
 //!
-//! Celestial powers (`SkillManager::AddExperience`):
-//! a power bound to a skill gains the experience the character
-//! receives and levels up while its experience reaches
-//! `skillExperienceLevels[level]`, up to the table's length.
+//! Celestial powers (`SkillManager::AddExperience`, called by `Character::ReceiveExperience` after the
+//! experience bonus for every source but 1, the gravestone's redemption): a taken devotion skill whose
+//! `devotionParent` (the skill it is bound to, set by the binding in `SkillManager::ReadProperties`) has a level
+//! and whose profile has more than one `skillExperienceLevels` entry gains the experience, and levels up while its
+//! experience reaches `skillExperienceLevels[level]`, up to the table's length. At the last level
+//! `Skill::ClampExperience` sets the experience to the table's last entry.
 //!
 //! Removing a star (`DevotionWindow::UpdateLocks` in reclaim mode,
 //! `DevotionWindow::CheckAffinityLoss`): a star is locked while any taken star of its
@@ -253,14 +255,19 @@ pub fn grant(total: u32, max: u32, amount: u32) -> u32 {
     amount.min(max.saturating_sub(total))
 }
 
-/// Celestial power experience: adds `xp` and levels up; returns the new
+/// Celestial power experience (`levels` has more than one entry): adds `xp` and levels up; returns the new
 /// (level, experience).
 pub fn add_power_experience(levels: &[i32], level: u32, experience: u32, xp: u32) -> (u32, u32) {
+    debug_assert!(levels.len() > 1);
     let max = levels.len() as u32;
     let mut level = level.max(1);
-    let experience = experience.saturating_add(xp);
+    let mut experience = experience.saturating_add(xp);
     while level < max && experience >= levels[level as usize].max(0) as u32 {
         level += 1;
+    }
+    if level >= max {
+        // `Skill::ClampExperience`.
+        experience = levels[max as usize - 1].max(0) as u32;
     }
     (level, experience)
 }

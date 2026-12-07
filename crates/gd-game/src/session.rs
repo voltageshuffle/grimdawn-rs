@@ -1,9 +1,18 @@
 //! The session lifecycle systems: [`begin`] starts a session, [`end_session_state`]
 //! tears it down, `load_save` (dev builds) starts one from `GD_SAVE`, [`set_mod_data`] mounts the
 //! session's mod.
+//!
+//! Load-time skill clamp ([`clamp_skill_levels`], `SkillManager::ReadProperties`): a saved skill of a class tree
+//! (one `SkillManager::LoadSkills` created after a mastery, so it has a parent mastery; not the mastery bar, not
+//! a default skill) whose level is above its `skillMaxLevel` (`SkillProfile`'s max, not `skillUltimateLevel`; the
+//! profile record of a buff wrapper is its `buffSkillName`, of a pet modifier its pet skill: every stock tree skill
+//! has one) is set back to it (`Skill::SetSkillLevel`) and the excess goes to the player's skill points (never
+//! below 0).
+//! The bio block with the skill points is read before the skill block, so the refund survives the load.
 use crate::prelude::*;
 use alloc::sync::Arc;
 use gd_formats::save::gdc::Gdc;
+use gd_formats::sym::{Sym, SymSet};
 use gd_game_core::session::{Choice, GameMode, LoadedCharacter, SessionReady, last_difficulty};
 #[cfg(feature = "dev")]
 use gd_game_core::session::{CustomMap, SessionEpoch, arena_map, mode_for};
@@ -101,6 +110,8 @@ pub fn begin(
         }
         world.insert_resource(GameMode(mode));
         if let Some(mut g) = gdc {
+            let data = world.resource::<gd_game_core::data::GameData>().clone();
+            clamp_skill_levels(&data, &mut g);
             g.info.last_difficulty = last_difficulty(mode, &choice);
             choice.hardcore = g.header.hardcore != 0;
             info!(
@@ -276,5 +287,37 @@ pub fn load_save(
             error!("GD_SAVE {path}: {e:#}");
             begin(&mut commands, new, None, 0, false);
         }
+    }
+}
+
+/// `SkillManager::ReadProperties`' clamp of the saved levels of class tree skills to `skillMaxLevel`, the
+/// excess refunded as skill points (see the module doc).
+fn clamp_skill_levels(data: &gd_game_core::data::GameData, g: &mut Gdc) {
+    let trees = data.skill_trees();
+    let tree_skills: SymSet = trees
+        .trees
+        .iter()
+        .flat_map(|t| t.skills.iter().skip(1).copied())
+        .collect();
+    let mut refund = 0u32;
+    for s in &mut g.skills.skills {
+        if s.level == 0 || !tree_skills.contains(&Sym::new(&s.name)) {
+            continue;
+        }
+        // The skill's `SkillProfile` record (`gd_sim::skills::profile_record_ref`): a buff wrapper's
+        // `buffSkillName`, a pet modifier's pet skill.
+        let Some(max) = gd_sim::skills::profile_record_ref(&data.db, &s.name)
+            .and_then(|r| r.i32("skillMaxLevel"))
+        else {
+            continue;
+        };
+        let max = max.max(0) as u32;
+        if s.level > max {
+            refund += s.level - max;
+            s.level = max;
+        }
+    }
+    if refund != 0 {
+        g.bio.skill_points = g.bio.skill_points.saturating_add(refund);
     }
 }

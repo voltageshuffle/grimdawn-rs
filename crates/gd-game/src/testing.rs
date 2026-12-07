@@ -323,6 +323,7 @@ impl TestGame {
             alive: true,
             pending: false,
             scale: None,
+            in_dungeon: false,
         };
         let e = world.resource_scope(
             |world, mut bodies: Mut<gd_game_core::creature::BodyCache>| {

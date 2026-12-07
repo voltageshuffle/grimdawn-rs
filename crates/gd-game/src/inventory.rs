@@ -512,7 +512,9 @@ fn right_click_bag(
     None
 }
 
-/// Passes changed equipment to the living player's loadout and rebuilds its profile (life keeps its fraction).
+/// Passes changed equipment to the living player's loadout and rebuilds its profile (life and energy follow
+/// [`crate::player::rebuild_profile`]'s `CharacterBio::Update` rule: the same fraction of the new maximum when the
+/// percent modifier changed, else as they are).
 /// Also takes the skill bonuses that came off released pets ([`crate::pets::AugmentsRemoved`]).
 #[inline(never)]
 pub fn sync_equipment(

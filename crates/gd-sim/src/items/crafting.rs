@@ -159,7 +159,8 @@ pub fn made_item(rec: &Record) -> Option<&str> {
 /// - `ItemRerollFormula::IsBluePrintValid`: some `reagent1..6Quantity` list non-empty (base ignored).
 /// - `AscendantAltarFormula::IsBluePrintValid`: `reagentBaseQuantity` != 0.
 ///
-/// PORT: `ItemRandomSetFormula` (not traced) takes the set formula rule; "an item" is [`is_item_class`].
+/// `ItemRandomSetFormula` overrides only `Load` (it adds `randomItemSets`), so it inherits
+/// `ItemSetFormula::IsBluePrintValid`. PORT: "an item" is [`is_item_class`].
 pub fn formula_valid(db: &(impl super::RecordSource + ?Sized), rec: &Record) -> bool {
     let listed = |k: &str| {
         rec.get(&format!("reagent{k}Quantity"))

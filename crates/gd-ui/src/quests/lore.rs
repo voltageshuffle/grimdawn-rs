@@ -477,7 +477,7 @@ pub(super) fn help_pages(
                 let text = match op {
                     Some(a) => {
                         let key = gd_ui_kit::keys::key_name(bindings.get(a)[0]);
-                        gd_sim::items::tooltip::format_exact(
+                        gd_sim::items::tooltip::format(
                             ui.fonts.tag(tag),
                             &[gd_sim::items::tooltip::Arg::Str(&key)],
                         )

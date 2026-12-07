@@ -4,7 +4,8 @@
 //! class image, mastery bar (filled by level / 50) and the skill buttons
 //! (`tabSkillButtons`: border at `bitmapPosition`, icon at `+skillOffset`,
 //! "level / max" in `skillbuttons_skilllevelstyle`, state frames, connector
-//! textures, tier lines and numbers) plus the Devotion tab. The undo button,
+//! textures, tier lines and numbers; `UISkillPane::Update` puts `^r` before the level text when learned level + bonus
+//! is above the ultimate level) plus the Devotion tab. The undo button,
 //! the points line and the reclaim money/price texts belong to the mastery pane
 //! only (`skills_classpanelconfiguration.dbr` / `skillpanebase.tpl`), not the
 //! selection table (`masterypane.tpl`), so they are drawn only when the active
@@ -778,6 +779,8 @@ fn mastery_pane(
         let f3 = gd_sim::skill_tooltip::is_maxed(&tip, skill.as_str());
         // The "+ n" the tooltip shows: the level number takes `augmentFont`.
         let augmented = gd_sim::skill_tooltip::shown_bonus(&tip, skill.as_str()) > 0;
+        // `UISkillPane::Update`: `^r` before the level text when learned + bonus is above the ultimate level.
+        let excess = gd_sim::skill_tooltip::bonus_excess(&tip, skill.as_str());
         let f11 = lvl == 0;
         // Reclamation mode (`gd_sim::reclamation::Flags`): the disabled icon when it takes no click, grey for
         // f1 / f2 / f4 / f5, a red / green frame.
@@ -896,9 +899,13 @@ fn mastery_pane(
             } else {
                 None
             };
-            let text = level_fmt
-                .replace("%d0", &shown.to_string())
-                .replace("%d1", &max.to_string());
+            let text = format!(
+                "{}{}",
+                if excess { "^r" } else { "" },
+                level_fmt
+                    .replace("%d0", &shown.to_string())
+                    .replace("%d1", &max.to_string())
+            );
             let at = Vec2::new(po.x + ui.sc(x), po.y + ui.sc(y));
             match font {
                 Some(f) => ui.text_with_style(tb, &f, at, &text),

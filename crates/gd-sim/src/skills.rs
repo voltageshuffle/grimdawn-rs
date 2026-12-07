@@ -26,11 +26,21 @@
 //! 1;10, one step per level-up in `SkillManager::UpdateMasteriesAllowed`
 //! from `Character::ReceiveExperience`). Stats: [`SkillBook::stat_sources`]
 //! (masteries, passives, switched-on toggles with their buff records, and
-//! their modifiers); every other skill acts when cast.
+//! their modifiers, any `Skill_Modifier` class, transmuters included); every other skill acts when cast.
+//! A passive, a mastery bar and a modifier count only while `Skill::IsSkillEnabled`, the availability
+//! `Skill::SetAvailability` leaves (`Skill::Update` stores it for the main player): its weapon requirements
+//! (`QualifyingWeapon`, `QualifyingHandState`; Shield Training, the two-hander and dual-wield passives) must
+//! hold for the worn weapons ([`SkillBook::hands`]). A skill's level is `Skill::GetCurrentLevel`: the points
+//! spent plus the item bonus levels, capped at `max(skillUltimateLevel, skillMaxLevel)`, 0 while no point is
+//! spent; the bonuses (`SkillManager::SetSkillLevelAugment`, `SetMasteryAugment`, `SetAllSkillAugment`) raise
+//! every skill object, the mastery bar included, so the mastery bar's level (`characterLife` ..., index
+//! level − 1) is capped at its `skillMaxLevel`. Item augments read `augmentSkillName1..6` and
+//! `augmentMasteryName1..3` (`ItemSkillAugment::Load`).
 //!
 //! [`SkillTrees`] holds the class trees and what is derived from them (bases,
 //! modifier parents, potion parents, enumerations, tier levels); every rule that needs a
 //! tree takes it. A skill class's constructor facts are one table ([`class_info`]).
+use crate::equip::WeaponType;
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
@@ -319,18 +329,33 @@ pub fn spawn_object(
     pick
 }
 
-/// A pet's skills with their levels: `skillName{n}` of
-/// its record at `skillLevel{n}` (a number or an equation of `charLevel`),
-/// `mods` (skill, level) naming the owner's pet modifiers' pet
-/// skills overriding it.
-pub fn pet_skill_levels(pet: &Record, level: i32, mods: &[(Sym, u32)]) -> Vec<(Sym, u32)> {
-    let lvl = level as f32;
-    SKILL_NAME_KEYS[..40]
+/// Skill slots a creature record loads: `Monster::Load` calls `SkillManager::LoadSkills` for `skillName1..34`.
+const CREATURE_SKILL_SLOTS: usize = 34;
+
+/// A creature record's loaded skills as (slot, name), slots from 1: `SkillManager::LoadSkills` stops at the first
+/// empty `skillNameN`, so later slots (stock traps' `traps_innate1`, the rune modifiers) never load.
+pub fn loaded_skills(rec: &Record) -> impl Iterator<Item = (usize, &str)> {
+    SKILL_NAME_KEYS[..CREATURE_SKILL_SLOTS]
         .iter()
         .enumerate()
-        .filter_map(|(i, k)| {
-            let name = Sym::new(pet.str(k)?);
-            Some((name, pet_skill_level(pet, i + 1, name, lvl, mods)))
+        .map_while(|(i, k)| rec.str(k).filter(|n| !n.is_empty()).map(|n| (i + 1, n)))
+}
+
+/// The slot of skill `name` among the record's [`loaded_skills`]; 0: not loaded (no level).
+pub fn loaded_skill_slot(rec: &Record, name: &str) -> usize {
+    loaded_skills(rec)
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map_or(0, |(i, _)| i)
+}
+
+/// A pet's skills with their levels: the [`loaded_skills`] of its record at `skillLevel{n}` (a number or an
+/// equation of `charLevel`), `mods` (skill, level) naming the owner's pet modifiers' pet skills overriding it.
+pub fn pet_skill_levels(pet: &Record, level: i32, mods: &[(Sym, u32)]) -> Vec<(Sym, u32)> {
+    let lvl = level as f32;
+    loaded_skills(pet)
+        .map(|(i, n)| {
+            let name = Sym::new(n);
+            (name, pet_skill_level(pet, i, name, lvl, mods))
         })
         .collect()
 }
@@ -1534,17 +1559,6 @@ pub fn is_weapon_charge(class: &str) -> bool {
     )
 }
 
-/// The run speed multiplier of a skill's warm-up move: the character's own
-/// multiplier (`run`, 1 = 100 %) plus the skill's `characterRunSpeedModifier`
-/// % (`Skill_AttackWeapon::CollectPassiveCharAttributes` counts the profile's
-/// stats while the warm-up flag is on), held under `absoluteRunSpeedCapMax` %
-/// instead of the normal cap (`Character::GetRunSpeed` uses
-/// `CapAbsoluteRunSpeed` while `Character.skillWarmUp` is set, which
-/// `MoveToAction::Execute` / `Character::SkillWarmUp` set).
-pub fn warmup_run_multiplier(run: f32, bonus_pct: f32, cap_pct: f32) -> f32 {
-    (run + bonus_pct * 0.01).min(cap_pct * 0.01)
-}
-
 /// Learned skills: (record, level). [`Self::stamp`] is the content stamp the UI
 /// rebuild gates compare; `PartialEq` compares the content fields only (not
 /// the stamp), as the fallback on a stamp mismatch.
@@ -1572,6 +1586,9 @@ pub struct SkillBook {
     /// The worn items' and sets' skill grants ([`item_skill_grants`]), set by
     /// [`Self::with_item_bonuses`].
     pub item_grants: Vec<ItemSkillGrant>,
+    /// The weapons in the right and left hand, set by [`Self::with_item_bonuses`] from the worn items: what
+    /// [`Self::stat_sources`] tests a passive's weapon requirements against.
+    pub hands: (Option<WeaponType>, Option<WeaponType>),
     /// Content stamp: the port's fast hash ([`anvil_platform::collections::hash_one`])
     /// of every content field, computed once when a book is built
     /// ([`Self::finish`], the mutating methods) and refreshed after an in-place
@@ -1597,6 +1614,7 @@ impl PartialEq for SkillBook {
             && self.unlock == other.unlock
             && self.gear_pet_mods == other.gear_pet_mods
             && self.item_grants == other.item_grants
+            && self.hands == other.hands
     }
 }
 
@@ -1652,8 +1670,9 @@ pub fn gear_pet_modifiers(
 pub type SkillBonuses = (Vec<(Sym, u32)>, Vec<(Sym, u32)>, u32);
 
 /// `augmentSkillName{n}`, `augmentSkillLevel{n}`, `augmentMasteryName{n}`, `augmentMasteryLevel{n}`
-/// for n = 1..=5.
-static AUGMENT_KEYS: LazyLock<[[String; 4]; 5]> = LazyLock::new(|| {
+/// for n = 1..=6; `ItemSkillAugment::Load` reads six skill slots and three mastery slots, so the mastery names
+/// and levels of slots 4..=6 are never read ([`MASTERY_SLOTS`]).
+static AUGMENT_KEYS: LazyLock<[[String; 4]; 6]> = LazyLock::new(|| {
     core::array::from_fn(|i| {
         let n = i + 1;
         [
@@ -1665,6 +1684,9 @@ static AUGMENT_KEYS: LazyLock<[[String; 4]; 5]> = LazyLock::new(|| {
     })
 });
 
+/// The mastery augment slots `ItemSkillAugment::Load` reads.
+pub const MASTERY_SLOTS: usize = 3;
+
 /// Skill bonuses of one item ([`item_records`]):
 /// `augmentSkillName/Level{n}`, `augmentMasteryName/Level{n}` and
 /// `augmentAllLevel` → (skill bonuses, mastery bonuses, all-skills bonus).
@@ -1675,11 +1697,15 @@ pub fn item_skill_bonuses(db: &Database, item: &gd_formats::save::item::Item) ->
             continue;
         }
         let Some(r) = db.get(rec) else { continue };
-        for [skill_name, skill_level, mastery_name, mastery_level] in AUGMENT_KEYS.iter() {
+        for (i, [skill_name, skill_level, mastery_name, mastery_level]) in
+            AUGMENT_KEYS.iter().enumerate()
+        {
             if let (Some(s), Some(l)) = (r.str(skill_name), r.i32(skill_level)) {
                 skills.push((Sym::new(s), l.max(0) as u32));
             }
-            if let (Some(m), Some(l)) = (r.str(mastery_name), r.i32(mastery_level)) {
+            if i < MASTERY_SLOTS
+                && let (Some(m), Some(l)) = (r.str(mastery_name), r.i32(mastery_level))
+            {
                 masteries.push((Sym::new(m), l.max(0) as u32));
             }
         }
@@ -1736,8 +1762,9 @@ pub struct ItemSkillGrant {
 }
 
 /// Every skill the worn items grant: each item's records in order ([`item_records`]; level
-/// `itemSkillLevelEq` with `itemLevel` = the item's `itemLevel`, else `itemSkillLevel`, else 1),
-/// then the worn sets' ([`crate::items::sets::set_skills`]).
+/// `itemSkillLevelEq` with `itemLevel` = the item's `itemLevel`, 1 when it is empty or does not parse:
+/// `ItemSkillAugment::Load` never reads `itemSkillLevel` for the level), then the worn sets'
+/// ([`crate::items::sets::set_skills`]).
 pub fn item_skill_grants(
     db: &Database,
     items: &[gd_formats::save::item::Item],
@@ -1762,7 +1789,6 @@ pub fn item_skill_grants(
                 .str("itemSkillLevelEq")
                 .and_then(|s| crate::stats::record_expr(r, "itemSkillLevelEq", s))
                 .map(|e| e.eval(&|n| n.eq_ignore_ascii_case("itemLevel").then_some(item_level)))
-                .or(r.f32("itemSkillLevel"))
                 .unwrap_or(1.0);
             out.push(ItemSkillGrant {
                 skill: Sym::new(skill),
@@ -1795,6 +1821,58 @@ pub fn granted_level(grants: &[ItemSkillGrant], skill: Sym) -> u32 {
         .unwrap_or(0)
 }
 
+/// `Skill::GetPotionScale` of a `SkillSecondary` as a multiplier (1 = 100): 100 + the parent's `modifierPotency` +
+/// `potionTransfusion` when above 0, over 100. The parent is the skill whose tree entry the secondary follows
+/// ([`SkillTrees::parent`]; `SkillManager::CreateAndLoadSkill` pushes the current base skill into the secondary's
+/// `Skill.parents`, which in a potion tree is the potion), read as its `GetSkillData`: the profile at its level
+/// plus every learned modifier. 1 for every other skill and every skill whose parent has no potency. It scales the
+/// secondary's own offensive damage attributes and `weaponDamagePct` (`Skill::CollectLocalOffensiveDamageAttributes`,
+/// `Skill::CollectLocalWeaponDamage`) and its buff's `skillActivePercentLifeCost` ([`buff_potion_scale`]).
+pub fn potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, skill: Sym) -> f32 {
+    let Some(r) = db.get(skill.as_str()) else {
+        return 1.0;
+    };
+    if !is_secondary_class(&r.class) {
+        return 1.0;
+    }
+    let Some(parent) = trees.parent(skill, true) else {
+        return 1.0;
+    };
+    let Some(prof) = profile_record_ref(db, parent.as_str()) else {
+        return 1.0;
+    };
+    let li = book.effective_level(db, parent).max(1) as usize - 1;
+    let v = |rec: &Record, li: usize, k: &str| crate::stats::level_value(rec, k, li).unwrap_or(0.0);
+    let (mut transfusion, mut potency) = (
+        v(prof, li, "potionTransfusion"),
+        v(prof, li, "modifierPotency"),
+    );
+    for (m, mli) in book.modifiers_of(db, trees, parent) {
+        if let Some(mr) = db.get(m.as_str()) {
+            transfusion += v(mr, mli, "potionTransfusion");
+            potency += v(mr, mli, "modifierPotency");
+        }
+    }
+    let x = transfusion + potency;
+    if x > 0.0 { (100.0 + x) * 0.01 } else { 1.0 }
+}
+
+/// `SkillBuff::GetPotionScale` of the buff record `buff`: its owner's ([`potion_scale`]), the potion-tree
+/// `SkillSecondary` wrapper whose `buffSkillName` it is; 1 when none. Cold (searches the potion trees).
+pub fn buff_potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, buff: &str) -> f32 {
+    trees
+        .potion_parents
+        .keys()
+        .copied()
+        .find(|&s| {
+            db.get(s.as_str()).is_some_and(|r| {
+                is_secondary_class(&r.class)
+                    && profile_name(r).is_some_and(|n| n.eq_ignore_ascii_case(buff))
+            })
+        })
+        .map_or(1.0, |s| potion_scale(db, trees, book, s))
+}
+
 /// The classes whose own stats count while learned (and enabled): [`SkillBook::stat_sources`].
 pub const STAT: [&str; 5] = [
     "Skill_Mastery",
@@ -1803,6 +1881,29 @@ pub const STAT: [&str; 5] = [
     "Skill_BuffRadiusToggled",
     "Skill_OnHitAttackRadius",
 ];
+
+/// The classes whose passive stats gate on `Skill::IsSkillEnabled` (the availability `Skill::SetAvailability`
+/// leaves, weapons included): the mastery bar and `Skill_Passive` (`Skill_Passive::CollectPassiveCharAttributes`)
+/// and the `Skill_Modifier` family (`Skill_Modifier::CollectModifierCharAttributes`).
+fn enabled_gated(class: &str) -> bool {
+    matches!(class, "Skill_Mastery" | "Skill_Passive") || is_skill_modifier_class(class)
+}
+
+/// The weapon types (right, left) of the worn items (`SkillManager::CollectWeaponTypes`): the first two weapon
+/// items in slot order, main hand before off hand; a lone shield or off-hand is the left one.
+fn worn_hands(
+    db: &Database,
+    items: &[gd_formats::save::item::Item],
+) -> (Option<WeaponType>, Option<WeaponType>) {
+    let mut weapons = items.iter().filter_map(|it| {
+        db.get(&it.base_name)
+            .and_then(|r| WeaponType::from_class(&r.class))
+    });
+    match (weapons.next(), weapons.next()) {
+        (Some(w @ (WeaponType::Shield | WeaponType::Offhand)), None) => (None, Some(w)),
+        hands => hands,
+    }
+}
 
 impl SkillBook {
     pub fn switched_off(&self, skill: Sym) -> bool {
@@ -1831,6 +1932,8 @@ impl SkillBook {
         self.skills.hash(&mut h);
         self.gear_pet_mods.hash(&mut h);
         self.item_grants.hash(&mut h);
+        self.hands.0.map(|w| w as u8).hash(&mut h);
+        self.hands.1.map(|w| w as u8).hash(&mut h);
         let mut stamp = h.finish();
         for s in [&self.inactive, &self.dispelled, &self.locked] {
             for k in s {
@@ -1875,7 +1978,13 @@ impl SkillBook {
             }
         }
         if all > 0 {
-            for &(s, _) in &self.skills {
+            // `SkillManager::SetAllSkillAugment` raises every skill object, learned or not. An unlearned skill
+            // stays inert: `Skill::GetCurrentLevel` is 0 whenever the learned level is 0, so only the tooltip's
+            // "+ n" header ([`SkillBook::bonus`] readers other than [`Self::effective_level`]) sees the bonus.
+            let mut every = SymSet::default();
+            every.extend(trees.trees.iter().flat_map(|t| t.skills.iter().copied()));
+            every.extend(self.skills.iter().map(|x| x.0));
+            for s in every {
                 *bonus.entry(s).or_insert(0) += all;
             }
         }
@@ -1888,6 +1997,7 @@ impl SkillBook {
             unlock: self.unlock.clone(),
             gear_pet_mods: gear_pet_modifiers(db, items),
             item_grants: item_skill_grants(db, items),
+            hands: worn_hands(db, items),
             ..Default::default()
         }
         .finish()
@@ -2109,7 +2219,25 @@ impl SkillBook {
     /// gets both halves = the whole record. `Skill_BuffSelfToggled`
     /// adds both stores and its modifiers' both: the whole
     /// record too.
-    pub fn stat_sources(&self, db: &Database, trees: &SkillTrees) -> Vec<(Record, usize)> {
+    ///
+    /// `replaced`: the buff names of the player's own radius auras that another caster's stronger `SkillBuff` of
+    /// that name replaced on the player (`CreateUpdateSkillBuff`: one buff per name per holder). Such an aura
+    /// keeps its own penalty store (the toggle's cost) but not its `SkillBuff` half: the buff record and its
+    /// modifiers' skill stores, which the stronger buff supplies instead.
+    pub fn stat_sources(
+        &self,
+        db: &Database,
+        trees: &SkillTrees,
+        replaced: &[Sym],
+    ) -> Vec<(Record, usize)> {
+        let gone = |r: &Record| {
+            !replaced.is_empty()
+                && matches!(
+                    r.class.as_str(),
+                    "Skill_BuffRadius" | "Skill_BuffRadiusToggled"
+                )
+                && profile_name(r).is_some_and(|b| replaced.iter().any(|x| x.as_str() == b))
+        };
         let parent = &trees.parents;
         self.skills
             .iter()
@@ -2122,14 +2250,29 @@ impl SkillBook {
                     return None;
                 }
                 let r = db.get_owned(s.as_str())?;
-                let modifier = r.class == "Skill_Modifier";
+                let modifier = is_skill_modifier_class(&r.class);
                 let pr = p.filter(|_| modifier).and_then(|p| db.get(p.as_str()));
+                // A passive, a mastery bar and a modifier collect only while `Skill::IsSkillEnabled`: the
+                // availability `Skill::SetAvailability` leaves (the worn weapons qualify,
+                // `QualifyingWeapon` / `QualifyingHandState`). A toggle's gate is its on flag, which the
+                // weapons clear (`Skill_BuffSelfToggled::Update`).
+                let (hand_r, hand_l) = self.hands;
+                let unavailable = |r: &Record| {
+                    enabled_gated(&r.class)
+                        && !crate::weapon_pool::qualifies(r, None, hand_r, hand_l)
+                };
+                if unavailable(&r) || pr.as_ref().is_some_and(|pr| unavailable(pr)) {
+                    return None;
+                }
                 let stat = STAT.contains(&r.class.as_str())
                     || pr.as_ref().is_some_and(|pr| {
                         p.is_some_and(|p| self.level(p) > 0) && STAT.contains(&pr.class.as_str())
                     });
-                // A debuff aura's modifier: only its penalty store.
-                let r = if pr.as_ref().is_some_and(|pr| is_debuff_aura(db, pr)) {
+                // A debuff aura's modifier: only its penalty store; so is a replaced aura's.
+                let r = if pr
+                    .as_ref()
+                    .is_some_and(|pr| is_debuff_aura(db, pr) || gone(pr))
+                {
                     penalty_only(r)
                 } else {
                     r
@@ -2138,13 +2281,13 @@ impl SkillBook {
             })
             // Toggled auras keep their effect in a linked buff record.
             .flat_map(|(r, li)| {
-                let debuff = is_debuff_aura(db, &r);
+                let keep_penalty = is_debuff_aura(db, &r) || gone(&r);
                 let buff = r
                     .class
                     .ends_with("Toggled")
                     .then(|| profile_name(&r).and_then(|b| db.get_owned(b)))
                     .flatten();
-                let buff = buff.map(|b| if debuff { penalty_only(b) } else { b });
+                let buff = buff.map(|b| if keep_penalty { penalty_only(b) } else { b });
                 core::iter::once((r, li)).chain(buff.map(|b| (b, li)))
             })
             .collect()

@@ -213,7 +213,7 @@ fn with_key(
     key: Option<u32>,
 ) -> String {
     match key {
-        Some(a) => gd_sim::items::tooltip::format_exact(
+        Some(a) => gd_sim::items::tooltip::format(
             fonts.tag(tag),
             &[gd_sim::items::tooltip::Arg::Str(&super::keys::key_name(
                 bindings.get(a)[0],

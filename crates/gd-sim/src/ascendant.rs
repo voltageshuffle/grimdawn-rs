@@ -350,7 +350,8 @@ pub fn monster_paks(
     paks: &[(String, usize, Scope)],
     classification: &str,
 ) -> Vec<(Record, usize)> {
-    let boss = !matches!(classification, "Common" | "Champion" | "Hero");
+    // `GameEngine::ResolveMonsterClassificationEnum`: an unknown string is Common.
+    let boss = matches!(classification, "Boss" | "Quest" | "SuperBoss");
     paks.iter()
         .filter(|(_, _, s)| match s {
             Scope::All => true,

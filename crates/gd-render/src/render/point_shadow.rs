@@ -108,22 +108,18 @@ pub fn scissor_area(c: Vec3, r: f32, fov: f32, w: f32, h: f32) -> f32 {
     if c.z < r + 1.0 {
         return w * h;
     }
-    let t = (fov * 0.5).tan();
+    let z = c.z;
+    let gap = (z - r) * (z + r);
+    let inv_y = 1.0 / (gap * (fov * 0.5).tan());
     // The tangents from the eye to the circle in one axis' plane, in NDC.
-    let span = |a: f32, k: f32| -> Option<(f32, f32)> {
-        let d = (a * a + c.z * c.z).sqrt();
-        if d <= r {
-            return None;
-        }
-        let phi = a.atan2(c.z);
-        let delta = (r / d).asin();
-        let lo = (phi - delta).tan() / k;
-        let hi = (phi + delta).tan() / k;
-        Some((lo.clamp(-1.0, 1.0), hi.clamp(-1.0, 1.0)))
+    let span = |a: f32, inv: f32| -> (f32, f32) {
+        let tangent = r * (a * a + gap).sqrt();
+        let center = a * z;
+        let lo = (center - tangent) * inv;
+        let hi = (center + tangent) * inv;
+        (lo.clamp(-1.0, 1.0), hi.clamp(-1.0, 1.0))
     };
-    let (Some((x0, x1)), Some((y0, y1))) = (span(c.x, t * w / h), span(c.y, t)) else {
-        return w * h;
-    };
+    let ((x0, x1), (y0, y1)) = (span(c.x, inv_y * (h / w)), span(c.y, inv_y));
     let px = ((x1 - x0) * 0.5 * w).max(0.0);
     let py = ((y1 - y0) * 0.5 * h).max(0.0);
     px * py

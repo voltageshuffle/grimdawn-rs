@@ -225,7 +225,7 @@ pub(super) fn channel_fx(
                             commands.entity(e).try_strip::<Channel>();
                             continue;
                         }
-                        c.energy -= cost;
+                        c.spend(cost);
                     }
                     let (emit, aim, rotation, max) = cone_frame(
                         &data,
@@ -397,7 +397,7 @@ pub(super) fn channel_fx(
             && let Some(mut caster) = caster
         {
             let cost = level_f(rec, "skillManaCost", c.level_index);
-            caster.energy = (caster.energy - cost).max(0.0);
+            caster.spend(cost);
             if caster.energy < cost {
                 commands.entity(c.owner).try_strip::<Channel>();
             }

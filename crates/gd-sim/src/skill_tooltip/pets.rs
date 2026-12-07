@@ -189,22 +189,31 @@ fn pet_summary(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let bonuses: Vec<(Record, usize)> = ctx
-        .pet_bonuses
-        .iter()
-        .filter(|(b, _)| crate::skills::pet_bonus_applies(b, &types))
-        .cloned()
-        .collect();
+    // `Monster::CreateUISummaryText`: the summon's own life / energy (`CharAttributeAccumulator::GetValue`
+    // of its record, without the player's pet bonuses) × (1 + the pet bonuses' life / energy modifier %).
+    // The flat part of a pet bonus is not in the shown numbers.
+    let applies = || {
+        ctx.pet_bonuses
+            .iter()
+            .filter(|(b, _)| crate::skills::pet_bonus_applies(b, &types))
+    };
+    let modifier = |f: &str| {
+        applies()
+            .map(|(b, li)| level_f(b, f, *li as u32 + 1))
+            .sum::<f32>()
+    };
     let Some(profile) = crate::actor::monster_with(
         ctx.db,
         rules,
         record,
         player.level,
         crate::actor::Side::Pet,
-        &bonuses,
+        &[],
     ) else {
         return Vec::new();
     };
+    let life = profile.sheet.life * (modifier("characterLifeModifier") * 0.01 + 1.0);
+    let energy = profile.sheet.energy * (modifier("characterManaModifier") * 0.01 + 1.0);
     let (stats, name_class, title) = if next {
         (
             class::PET_SKILL_STATS_NEXT,
@@ -225,15 +234,12 @@ fn pet_summary(
     if !scaling {
         out.push(line(
             stats,
-            tidy(ctx.fmt(
-                "SkillPetDescriptionHealth",
-                &[Arg::Num(profile.sheet.life.trunc())],
-            )),
+            tidy(ctx.fmt("SkillPetDescriptionHealth", &[Arg::Num(life.trunc())])),
         ));
-        if profile.sheet.energy > 0.0 {
+        if energy > 0.0 {
             out.push(line(
                 stats,
-                tidy(ctx.fmt("SkillPetDescriptionMana", &[Arg::Num(profile.sheet.energy)])),
+                tidy(ctx.fmt("SkillPetDescriptionMana", &[Arg::Num(energy)])),
             ));
         }
     }

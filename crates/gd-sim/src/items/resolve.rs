@@ -10,7 +10,14 @@
 //! (min, max-min) storage of damage ranges, the damage scale by
 //! `lootRandomizerScale + attributeScalePercent`, requirement precedence (record
 //! field, then equation, level = max with the affixes'), the equation variables
-//! ([`equation_var`]). The same loaders build the `_Min` / `_Max` store sets of
+//! ([`equation_var`]; `totalAttCount` is [`total_att_count`], `ItemEquipment::GetTotalAttrCostCount`).
+//! A relic (`ItemArtifact`) and its completion bonus load through `AttributePak::LoadFromTable` (the `_Skill`
+//! stores, the pak seeded with the item stream), so [`build_attrs`] runs them in [`RELIC_ORDER`], not the
+//! equipment's order (`ItemArtifact::InitializeItem`, `AttributePak::LoadFromDatabase`). A relic saved without a
+//! completion bonus gets the seed's pick (`ItemArtifact::InitializeItem`,
+//! [`super::components::seed_bonus`]) in the resolved item. The armour attribute keeps the base
+//! `defensiveProtection` alone (the cost info and the first tooltip line read it) and every other share
+//! in `defensiveBonusProtection`; readers that want armour add both. The same loaders build the `_Min` / `_Max` store sets of
 //! the details view ([`attr_bounds`], [`Roll::Bound`]).
 use super::db::{Fields, ItemDb};
 use super::jitter::{Roll, item_stream, scale};
@@ -22,6 +29,7 @@ use crate::stats::CharAttrAccumulator;
 use alloc::borrow::Cow;
 use gd_formats::arz::{RawValue, Record};
 use gd_formats::save::item::Item;
+use spin::LazyLock;
 
 /// Attribute store of `ItemEquipment` (creation order = this order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -388,13 +396,6 @@ fn ranges(min: &[f32], max: &[f32]) -> Vec<(f32, f32)> {
         .collect()
 }
 
-fn global_stem(chance: &str) -> &str {
-    chance
-        .strip_suffix("ModifierChance")
-        .or_else(|| chance.strip_suffix("Chance"))
-        .unwrap_or(chance)
-}
-
 fn load_dmg(def: &FieldDef, kind: DmgKind, t: &Record, source: Source) -> Option<DmgInst> {
     let v = |f: Option<&str>| f.map(|f| t.values(f)).unwrap_or_default();
     let chance = def
@@ -402,8 +403,8 @@ fn load_dmg(def: &FieldDef, kind: DmgKind, t: &Record, source: Source) -> Option
         .map(|c| t.value_at(c, 0).unwrap_or(0.0))
         .unwrap_or(0.0);
     let tag = |sfx: &str| {
-        def.chance
-            .is_some_and(|c| t.float(&format!("{}{sfx}", global_stem(c))) != 0.0)
+        def.global_stem()
+            .is_some_and(|stem| t.float(&format!("{stem}{sfx}")) != 0.0)
     };
     let (global, xor) = (tag("Global"), tag("XOR"));
     let mut inst = DmgInst {
@@ -798,9 +799,13 @@ pub fn resolve_records(
     // stream from the relic's seed (`AttributePak::LoadFromDatabase(bonus, seed, true)`).
     // Equipment's `relic_bonus` builds no attributes (`AddRelic` only stores it); the
     // ascendant affix loads through `AttributePak::LoadFromTable` (no RNG).
+    // `ItemArtifact::InitializeItem` gives a relic saved without a completion bonus one from its seed.
+    let rolled = (class == "ItemArtifact" && item.relic_bonus.is_empty())
+        .then(|| super::components::seed_bonus(db, base, item.seed));
+    let relic_bonus = rolled.as_ref().unwrap_or(&item.relic_bonus);
     for (name, src) in [
         (&item.relic_name, Source::Relic),
-        (&item.relic_bonus, Source::RelicBonus),
+        (relic_bonus, Source::RelicBonus),
         (&item.augment_name, Source::Augment),
         (&item.ascendant_name, Source::Ascendant),
     ] {
@@ -871,7 +876,13 @@ pub fn resolve_records(
     };
     let item_level = base.int("itemLevel").max(0) as u32;
     let mut out = ResolvedItem {
-        item: item.clone(),
+        item: {
+            let mut it = item.clone();
+            if let Some(bonus) = rolled {
+                it.relic_bonus = bonus;
+            }
+            it
+        },
         class,
         is_weapon,
         classification,
@@ -927,12 +938,82 @@ pub fn resolve_records(
     out
 }
 
+/// The creator order of an `AttributePak` that loads a relic (`ItemArtifact::InitializeItem` and its completion
+/// bonus): `AttributePak::LoadFromTable` runs the `_Skill` stores, not the `_Equipment` ones, so against
+/// [`EQUIPMENT_ORDER`] it adds `characterPercentHealIncreaseModifier` (after the heal increase),
+/// `DamageAttributeAbs_Taunt`, `DamageAttributeReflex_Trap`, `DamageAttributeAbsMod_Trap` and
+/// `DefenseAttributeAbs_ManaBurnRatio` (each at its place of the store's load order), and its
+/// `CharAttributeStore_SkillPenaltyReduction` creates the mana limit reserve attributes without jittering them
+/// (the order `PetBonus::Load` draws in, [`super::pet_bonus`]).
+static RELIC_ORDER: LazyLock<Vec<(StoreKind, Creator)>> = LazyLock::new(|| {
+    let mut order = Vec::with_capacity(EQUIPMENT_ORDER.len() + 5);
+    for &(store, c) in EQUIPMENT_ORDER {
+        match c {
+            Creator::Char { field, .. } if field.starts_with("characterManaLimitReserve") => {
+                order.push((
+                    store,
+                    Creator::Char {
+                        field,
+                        jitter: false,
+                    },
+                ));
+            }
+            _ => order.push((store, c)),
+        }
+        let added = match c {
+            Creator::Char {
+                field: "characterHealIncreasePercent",
+                ..
+            } => Creator::Char {
+                field: "characterPercentHealIncreaseModifier",
+                jitter: true,
+            },
+            Creator::Class {
+                class: "DamageAttributeAbs_Disruption",
+                ..
+            } => Creator::Class {
+                class: "DamageAttributeAbs_Taunt",
+                jitter: true,
+            },
+            Creator::Class {
+                class: "DamageAttributeAbs_Confusion",
+                ..
+            } => Creator::Class {
+                class: "DamageAttributeReflex_Trap",
+                jitter: true,
+            },
+            Creator::Class {
+                class: "DamageAttributeAbsMod_Sleep",
+                ..
+            } => Creator::Class {
+                class: "DamageAttributeAbsMod_Trap",
+                jitter: true,
+            },
+            Creator::Class {
+                class: "DefenseAttributeMisc_ReflectModifier",
+                ..
+            } => Creator::Class {
+                class: "DefenseAttributeAbs_ManaBurnRatio",
+                jitter: true,
+            },
+            _ => continue,
+        };
+        order.push((store, added));
+    }
+    order
+});
+
 /// `relic`: the stores of an `AttributePak` (`ItemArtifact` and its completion
-/// bonus) rather than of `ItemEquipment`; only the skill base jitter's place differs.
+/// bonus, [`RELIC_ORDER`]) rather than of `ItemEquipment`; the skill base jitter's place differs too.
 fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: &mut Vec<Attr>) {
     // The equipment stores pass 20 %; the `_Min` / `_Max` stores pass 0, so their
     // `Load` falls back to the base record's `lootRandomizerJitter`, default 20
     // (`CharAttributeStore_Min::Load` and siblings: `GetFloat(.., 20.0)`).
+    // A relic's pak jitters through `AddJitter`, which clamps the percentage to [0, 50].
+    let affix_pct = |a: &Record| {
+        let p = a.float("lootRandomizerJitter");
+        if relic { p.clamp(0.0, JITTER_CAP) } else { p }
+    };
     let store_pct = if rng.seeded() {
         STORE_JITTER
     } else {
@@ -944,7 +1025,8 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
     // Equipment skill attributes whose base array still takes the store's
     // `AddJitter(20)`: (index in `attrs`, base array, affix parts).
     let mut skill_pending: Vec<(usize, Vec<f32>, [f32; 3])> = Vec::new();
-    for (store, creator) in EQUIPMENT_ORDER {
+    let order: &[(StoreKind, Creator)] = if relic { &RELIC_ORDER } else { EQUIPMENT_ORDER };
+    for (store, creator) in order {
         let mut c = creator;
         loop {
             match c {
@@ -981,7 +1063,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                         // `_Min` / `_Max`: gated by the store percentage, the affix's own
                         // one applied (`CharAttribute::LoadPrefixTableMin`).
                         parts[i] = if *jitter && store_pct > 0.0 {
-                            rng.int(v, a.float("lootRandomizerJitter"), true)
+                            rng.int(v, affix_pct(a), true)
                         } else {
                             v
                         };
@@ -1008,7 +1090,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                 let mut parts = [0.0f32; 3];
                 for (i, a) in t.affixes.iter().enumerate() {
                     if let Some(a) = a {
-                        parts[i] = rng.skill(a.float(field), a.float("lootRandomizerJitter"));
+                        parts[i] = rng.skill(a.float(field), affix_pct(a));
                     }
                 }
                 if base.is_empty() && parts == [0.0; 3] {
@@ -1161,10 +1243,11 @@ fn armor(t: &Tables, store_pct: f32, rng: &mut Roll) -> Attr {
         class: "DefenseAttribute_BaseProtectionAbsorption",
         source: Source::Base,
         values: vec![
-            ("defensiveProtection".into(), base_p + ap[0] + ap[1] + ap[2]),
+            ("defensiveProtection".into(), base_p),
             (
                 "defensiveBonusProtection".into(),
-                base_b + ap[3] + ap[4] + ap[5],
+                // `DefenseAttribute_BaseProtectionAbsorption::CreateText`'s sum order.
+                (((ap[1] + ap[0]) + ap[2]) + base_b + ap[3] + ap[4]) + ap[5],
             ),
         ],
     }
@@ -1287,6 +1370,112 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
     out
 }
 
+/// `ItemEquipment::GetTotalAttrCostCount` over the item's own attributes: the sum of the stores'
+/// `GetCostInfo` counters (character, skill, defense, damage, retaliation; conversions are not
+/// counted), each attribute only when its cost value is non-zero: a character attribute's value; a
+/// defense one's value × chance (armour: the base protection alone); a flat damage one's average of
+/// min and max (halved only when both are positive) × chance above 0, a base physical one's average or
+/// pierce ratio above 0, a modifier above 0 (a duration modifier counts per positive modifier), a
+/// damage over time's damage average × duration average above 0; a skill attribute once per positive
+/// affix share, its base array never; plus `skillAugmentCount` ([`augment_count`]).
+fn total_att_count<'a>(
+    attrs: impl Iterator<Item = &'a Attr>,
+    affixes: &[Option<&Record>; 3],
+) -> u32 {
+    let mut n = 0;
+    for a in attrs {
+        let get = |f: Option<&str>| f.and_then(|f| a.get(f)).unwrap_or(0.0);
+        n += match a.store {
+            StoreKind::Conversion => 0,
+            StoreKind::Char => u32::from(a.values.first().is_some_and(|(_, v)| *v != 0.0)),
+            StoreKind::Skill => a.values.first().map_or(0, |(f, _)| {
+                affixes
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.float(f) > 0.0)
+                    .count() as u32
+            }),
+            StoreKind::Defense if a.class == "DefenseAttribute_BaseProtectionAbsorption" => {
+                u32::from(a.get("defensiveProtection").unwrap_or(0.0) != 0.0)
+            }
+            StoreKind::Defense => class_def(a.class).map_or(0, |d| {
+                let chance = get(d.chance);
+                let v = get(d.value);
+                u32::from(if chance > 0.0 { v * (chance * 0.01) } else { v } != 0.0)
+            }),
+            StoreKind::Damage | StoreKind::Retaliation => {
+                class_def(a.class).map_or(0, |d| damage_count(a, d, &get))
+            }
+        };
+    }
+    n + augment_count(affixes[0], affixes[1])
+}
+
+/// `skillAugmentCount` (`ItemSkillAugment::Load` per prefix then suffix record, summed by
+/// `ItemEquipment::InitializeItem` into the item's cost info; the base record and the modifier load none):
+/// a skill slot (`augmentSkillName1..6`) counts when its level list is non-empty and its name is non-empty
+/// and no earlier slot of the prefix / suffix carries the same name (exact compare), a mastery slot
+/// (`augmentMasteryName1..3`) likewise against the mastery names; each record with a non-empty
+/// `augmentAllLevel` list counts one.
+fn augment_count(prefix: Option<&Record>, suffix: Option<&Record>) -> u32 {
+    let mut skills: [&str; 12] = [""; 12];
+    let mut masteries: [&str; 6] = [""; 6];
+    let (mut ns, mut nm, mut n) = (0, 0, 0);
+    for r in [prefix, suffix].into_iter().flatten() {
+        for i in 1..=6 {
+            let slot = |name: &str, level: &str| {
+                let has = r.get(&format!("{level}{i}")).is_some_and(|l| !l.is_empty());
+                r.str(&format!("{name}{i}")).filter(|_| has)
+            };
+            if let Some(s) = slot("augmentSkillName", "augmentSkillLevel")
+                && !skills[..ns].contains(&s)
+            {
+                skills[ns] = s;
+                ns += 1;
+            }
+            if i <= 3
+                && let Some(m) = slot("augmentMasteryName", "augmentMasteryLevel")
+                && !masteries[..nm].contains(&m)
+            {
+                masteries[nm] = m;
+                nm += 1;
+            }
+        }
+        n += u32::from(r.get("augmentAllLevel").is_some_and(|l| !l.is_empty()));
+    }
+    (ns + nm) as u32 + n
+}
+
+/// The `GetCostInfo` count of one damage / retaliation attribute ([`total_att_count`]).
+fn damage_count(a: &Attr, d: &FieldDef, get: &dyn Fn(Option<&str>) -> f32) -> u32 {
+    let chance = get(d.chance);
+    let scale = |v: f32| if chance > 0.0 { v * (chance * 0.01) } else { v };
+    let avg = |lo: f32, hi: f32| {
+        let v = lo + hi;
+        if lo > 0.0 && hi > 0.0 { v * 0.5 } else { v }
+    };
+    if a.class == "DamageAttribute_BasePhysical" {
+        let (lo, hi) = (get(d.min), get(d.max));
+        return u32::from(avg(lo, hi) > 0.0 || get(Some("offensivePierceRatioMin")) > 0.0);
+    }
+    match dmg_kind(a.class) {
+        DmgKind::Abs | DmgKind::AbsBase => u32::from(scale(avg(get(d.min), get(d.max))) > 0.0),
+        DmgKind::Physical => {
+            let pierce =
+                get(Some("offensivePierceRatio")).max(get(Some("offensivePierceRatioMin")));
+            u32::from(scale(avg(get(d.min), get(d.max))) > 0.0 || pierce > 0.0)
+        }
+        DmgKind::AbsMod => u32::from(scale(get(d.modifier)) > 0.0),
+        DmgKind::Dur => u32::from(
+            avg(get(d.min), get(d.max)) * avg(get(d.duration_min), get(d.duration_max)) > 0.0,
+        ),
+        DmgKind::DurMod => {
+            u32::from(scale(get(d.modifier)) > 0.0)
+                + u32::from(scale(get(d.duration_modifier)) > 0.0)
+        }
+    }
+}
+
 /// Variables for the requirement/cost equations (`ItemEquipment::ResolveEquationVariable`:
 /// `itemLevel` from the item, the rest from the `GetCostInfo` totals of every store):
 /// `damageAvgBase` sums `DamageAttribute_BasePhysical` (min + max) / 2 and every
@@ -1298,7 +1487,12 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
 /// `defensiveBlockChance` / `defensiveBlock`, 0 elsewhere. Component, augment and
 /// ascendant attributes count in none of them (`InitializeItem` evaluates before
 /// `AddRelic` / `AddEnchantment` / `AddAscendantBonus`).
-fn equation_var(item: &ResolvedItem, base: &Record, name: &str) -> Option<f32> {
+fn equation_var(
+    item: &ResolvedItem,
+    base: &Record,
+    affixes: &[Option<&Record>; 3],
+    name: &str,
+) -> Option<f32> {
     let own = || {
         item.attrs.iter().filter(|a| {
             matches!(
@@ -1339,8 +1533,7 @@ fn equation_var(item: &ResolvedItem, base: &Record, name: &str) -> Option<f32> {
             })
             .sum(),
         "damageAvgPierceRatio" => total("offensivePierceRatioMin"),
-        // `ItemEquipment::GetTotalAttrCostCount`: base attributes included.
-        "totalAttCount" => own().count() as f32,
+        "totalAttCount" => total_att_count(own(), affixes) as f32,
         "defenseAttrArmor" => total("defensiveProtection"),
         "shieldBlockChance" => {
             if shield {
@@ -1388,6 +1581,7 @@ fn requirements(
         base.int("intelligenceRequirement"),
     ];
     let mut out = explicit;
+    let affixes = [prefix, suffix, db.get(&saved.modifier_name)];
     if let Some(pfx) = requirement_prefix(&item.class) {
         let costs = base
             .str("itemCostName")
@@ -1408,7 +1602,7 @@ fn requirements(
                 let Some(e) = crate::stats::record_eq(costs, key) else {
                     continue;
                 };
-                let v = e.eval(&|n| equation_var(item, base, n)).max(0.0);
+                let v = e.eval(&|n| equation_var(item, base, &affixes, n)).max(0.0);
                 out[i] = (v + 0.5) as i32;
             }
         }
@@ -1513,14 +1707,14 @@ pub fn item_cost(db: &ItemDb, item: &Item) -> u32 {
             .or_else(|| db.get("records/game/itemcostformulas.dbr"))
             .and_then(|c| crate::stats::record_eq(c, eq))
             .map_or(0.0, |e| {
-                let r =
-                    resolve_records(db, item, base, prefix, suffix, db.get(&item.modifier_name));
+                let modifier = db.get(&item.modifier_name);
+                let r = resolve_records(db, item, base, prefix, suffix, modifier);
                 let affix =
                     |a: Option<&Record>| a.map_or(0, |a| a.int("lootRandomizerCost")) as f32;
                 e.eval(&|n| match n {
                     "itemPrefixCost" => Some(affix(prefix)),
                     "itemSuffixCost" => Some(affix(suffix)),
-                    _ => equation_var(&r, base, n),
+                    _ => equation_var(&r, base, &[prefix, suffix, modifier], n),
                 })
             });
         (v + scale * v * 0.01 + 0.5).max(0.0) as u32

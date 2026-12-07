@@ -143,6 +143,12 @@ pub fn cast_requests(
         } else {
             skill
         };
+        let skill = cooldown_fallback(
+            &caster,
+            slot,
+            skill,
+            picked.is_some_and(|t| monsters.get(t).is_ok()),
+        );
         if crate::hotbar::option_kind(&data.db, skill.as_str()) != crate::hotbar::OptionKind::Skill
         {
             continue;
@@ -402,6 +408,22 @@ pub fn cast_requests(
     }
 }
 
+/// A left-button skill on cooldown falls back to the default weapon attack on a hostile target
+/// (`UIHotSlotButton.fallbackToDefault`: a rejected primary request calls the default attack). A ready skill,
+/// the Move slot, a ground / force-move press (no target) and every other slot keep the requested skill.
+pub(crate) fn cooldown_fallback(caster: &Caster, slot: usize, skill: Sym, foe: bool) -> Sym {
+    if slot == SLOT_LEFT
+        && foe
+        && skill != default_attack()
+        && !crate::hotbar::is_move_to(skill)
+        && !caster.cooldowns.usable(skill)
+    {
+        default_attack()
+    } else {
+        skill
+    }
+}
+
 /// The action queue's busy gate (`LocalHandleAction` → `CheckAction`): a request the current action refuses is
 /// remembered in the one pending slot (last wins) or dropped; one it allows runs now and clears the slot. During
 /// a swing or cast, `AttackAction::QueryActionPermission`, in order:
@@ -637,7 +659,7 @@ pub(crate) fn try_cast(
     let charges = lf("cooldownCharges").max(1.0) as u32;
     if instant {
         // The config-command path: no state change, no animation, the effect at once.
-        caster.energy -= cost;
+        caster.spend(cost);
         if !warm {
             caster.cooldowns.start(skill, cd, charges);
         }
@@ -675,7 +697,7 @@ pub(crate) fn try_cast(
         && (point - tf.translation).with_y(0.0).length() > usable_range(data, rec, radii)
     {
         let warm_up = warms_up(rec).then(|| {
-            caster.energy -= cost;
+            caster.spend(cost);
             caster.cooldowns.start(skill, cd, charges);
             info!(
                 "charge {} L{level} for {cost:.0} energy",
@@ -955,7 +977,7 @@ pub fn channels(
         *elapsed = 0.0;
         return;
     }
-    caster.energy -= cost;
+    caster.spend(cost);
     let speed = if rec.class == "Skill_AttackRadiusSpin" {
         character.attack_speed
     } else {

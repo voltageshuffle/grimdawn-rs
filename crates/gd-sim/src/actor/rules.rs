@@ -1,6 +1,10 @@
 //! Game-wide rule records ([`Rules`]): formulas, level table, engine
 //! constants, the game-balance / challenge / mutator paks, and the speed caps
-//! they define.
+//! they define. A skill's warm-up run (`Character::GetRunSpeed` with the warm-up flag) adds the skill's
+//! `characterRunSpeedModifier` to the run modifier % (so it scales the base run speed) and is clamped by
+//! `Character::CapAbsoluteRunSpeed` to `absoluteRunSpeedCapMin` % .. `absoluteRunSpeedCapMax` % of the base
+//! accumulator's run value ([`warm_run_speed`]); the plain run speed's `Player::CapRunSpeed` bounds scale by the
+//! same base value ([`SpeedCap`]).
 use super::*;
 use anyhow::{Context, Result};
 
@@ -29,7 +33,12 @@ pub struct Rules {
     pub challenge: Option<Record>,
     /// The list index `challenge` is read at (0 for Veteran; the Crucible's ramp - 1).
     pub challenge_index: usize,
+    /// The altar's Ascendant monster paks (`AscendantAltarFormula::Install`, session-long): read by every monster
+    /// not flagged `Character.inEndlessDungeon` (`Monster::ContributeGameBalance*Attributes`).
     pub ascendant_paks: Vec<(String, usize, crate::ascendant::Scope)>,
+    /// The Shattered Realm dungeon's `difficultyAdjustment*` pak at its tier column (empty without a dungeon or at
+    /// tier 0): read instead of [`Rules::ascendant_paks`] by a monster flagged `inEndlessDungeon`.
+    pub dungeon_paks: Vec<(String, usize, crate::ascendant::Scope)>,
     /// The Crucible's active mutators' attribute packs by who they affect
     /// ([`Rules::with_mutators`]): `AttributePak`s added to every monster / the player at the
     /// contributor's character level (list index `level - 1`).
@@ -55,6 +64,10 @@ pub struct SpeedCap {
     pub raw: f32,
     pub min: f32,
     pub max: f32,
+    /// The run speed's inputs to a skill warm-up ([`warm_run_speed`]): the accumulator's value, modifier % and
+    /// multiplier factor of `raw`, the base accumulator's run value the caps scale by, and
+    /// `absoluteRunSpeedCapMin` % at the difficulty (0 without `gameengine.dbr`). Zero for the other speeds.
+    pub warm: [f32; 5],
 }
 
 impl Default for SpeedCap {
@@ -63,8 +76,30 @@ impl Default for SpeedCap {
             raw: 1.0,
             min: 0.0,
             max: 0.0,
+            warm: [0.0; 5],
         }
     }
+}
+
+/// `Character::GetRunSpeed` with a skill's warm-up flag on: `Skill_AttackWeapon::CollectPassiveCharAttributes` adds
+/// the skill's `characterRunSpeedModifier` (`bonus_pct`) to the run modifier before `CharAttributeAccumulator::GetValue`
+/// (value × (1 + modifier %) × multiplier, exact f32 order), then `Character::CapAbsoluteRunSpeed` replaces the
+/// player / monster cap: clamped to `absoluteRunSpeedCapMin` % .. `max_pct` % (`absoluteRunSpeedCapMax`) of the base
+/// accumulator's run value, not capped at all when either is 0. `warm` is [`SpeedCap::warm`].
+pub fn warm_run_speed(warm: &[f32; 5], bonus_pct: f32, max_pct: f32) -> f32 {
+    let [v, m, k, base, min_pct] = *warm;
+    let m = m + bonus_pct;
+    let speed = if v < 0.0 {
+        ((((v.abs() * m) * 0.01) + v) * k * 0.01).min(0.0)
+    } else {
+        ((((m * 0.01) + 1.0) * v) * k * 0.01).max(0.0)
+    };
+    if min_pct <= 0.0 || max_pct <= 0.0 {
+        return speed;
+    }
+    speed
+        .max((min_pct * 0.01) * base)
+        .min((max_pct * 0.01) * base)
 }
 
 impl SpeedCap {
@@ -160,11 +195,34 @@ pub fn speed_caps(
     for (i, &key) in keys.iter().enumerate() {
         let (lo, hi) = cap(key);
         let b = if bases[i] > 0.0 { bases[i] } else { raw[i] };
+        let warm = if i == 0 {
+            let r = CharAttr::RunSpeed as usize;
+            let min_pct = rules
+                .engine
+                .as_ref()
+                .map(|e| {
+                    e.f32s_iter("absoluteRunSpeedCapMin")
+                        .nth(difficulty)
+                        .or_else(|| e.f32s_iter("absoluteRunSpeedCapMin").last())
+                        .unwrap_or(0.0)
+                })
+                .unwrap_or(0.0);
+            [
+                acc.value[r],
+                acc.modifier[r],
+                ((acc.multiplier[r] + 1.0) * 100.0).max(0.0),
+                b,
+                min_pct,
+            ]
+        } else {
+            [0.0; 5]
+        };
         out[i] = if lo <= 0.0 || hi <= 0.0 || b <= 0.0 {
             SpeedCap {
                 raw: raw[i],
                 min: 0.0,
                 max: 0.0,
+                warm,
             }
         } else {
             SpeedCap {
@@ -178,11 +236,19 @@ pub fn speed_caps(
                     })
                     * 0.01
                     * b,
+                warm,
             }
         };
     }
     out
 }
+
+/// The unarmed hand hit's base physical damage (min, max): `CombatManager::Load` sets it to 1 - 1 (no record field
+/// holds it). `SkillManager::CollectAvailableOffensiveDamageAttributes` adds it through
+/// `CombatManager::GetHandHitDamage` to every weapon-% attack that names no right-hand weapon (an unarmed or
+/// shield-only hand, and every `LeftHandHit` swing), and to the sheet's right-hand damage without a right weapon
+/// (`Player::CalculateDamageValues`); never to the sheet's left-hand accumulator.
+pub const HAND_HIT_DAMAGE: (f32, f32) = (1.0, 1.0);
 
 /// Whose game-balance pak a creature gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +292,7 @@ impl Rules {
             challenge: None,
             challenge_index: 0,
             ascendant_paks: Vec::new(),
+            dungeon_paks: Vec::new(),
             mutators_monster: Vec::new(),
             mutators_player: Vec::new(),
             area_adjustment: None,
@@ -297,7 +364,8 @@ impl Rules {
 impl Rules {
     /// The Crucible's mutators (`Game.AddMutator(record)`): each `Mutator` record's pak of the game difficulty
     /// (`normalMutator` / `eliteMutator` / `ultimateMutator`) goes to the player (`affectsPlayers`) or to every
-    /// monster, at column = the contributor's character level (`Monster` / `Player::ContributeMutator*`).
+    /// monster, at column = the monster's level (`Monster::ContributeMutator*`; the player's and a pet's
+    /// `Player::ContributeMutator*` pass the constant level 1).
     pub fn with_mutators(&self, db: &Database, mutators: &[String]) -> Self {
         let (mut monster, mut player) = (Vec::new(), Vec::new());
         for m in mutators {

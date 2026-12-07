@@ -3,9 +3,11 @@
 //! A `Proxy` entity (records/proxies/area*/…) runs once, as soon as the nav
 //! data of its region is loaded (`Proxy::UpdateSelf`):
 //!
-//! 1. `chanceToRun` (0 = always) gates the whole proxy (`RunProxy`).
-//! 2. A pool is picked from `pool1..6` by `weight1..6`, among those whose
-//!    `time1..6` is "Always" or matches day/night (`SelectPool`).
+//! 1. `chanceToRun` (0 = always) gates the whole proxy (`RunProxy`), then the faction gate ([`FactionGate`],
+//!    which the caller tests with the main player's value: the host reads [`ProxyInfo::faction`]).
+//! 2. A pool is picked from the game difficulty's `pool<N>` / `weight<N>` / `time<N>` columns ([`pool_selection`]:
+//!    plain, `Epic`, `Legendary`, `LegendaryVeteran` variants, N = 1..6) by weight, among those whose
+//!    `time<N>` is "Always" or matches day/night (`SelectPool`).
 //! 3. The pool (`ProxyPool::SpawnMonsters`, loader `ProxyPool::Load`) spawns its creatures:
 //!    - spawn/champion min/max get the difficulty's `gameproxies.dbr` values
 //!      added (unless `ignoreGameBalance`), then pass through the
@@ -62,16 +64,70 @@ pub struct Spawn {
     pub boss: bool,
 }
 
+/// `Proxy::RunProxy`'s faction gate, resolved when the proxy record is read (`Proxy::Load`: `factionRequired`,
+/// `factionGreaterThan`, `factionStanding`; the standing is `GameEngine::GetFactionLevelValue`, the rank's
+/// `gamefactions.dbr` `factionValue<N>`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactionGate {
+    /// The required faction's save index.
+    pub faction: usize,
+    /// The standing's value; `None` (an unknown rank) lets every value pass.
+    pub standing: Option<i32>,
+    pub greater_than: bool,
+}
+
+impl FactionGate {
+    /// Whether a proxy runs for a main player whose value in [`Self::faction`] is `value`: the value
+    /// (truncated to an integer) is at least the standing with `factionGreaterThan`, else at most it.
+    pub fn allows(&self, value: f32) -> bool {
+        let v = value as i32;
+        match self.standing {
+            None => true,
+            Some(s) if self.greater_than => v >= s,
+            Some(s) => v <= s,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProxyInfo {
     /// Half-size of the square the monsters are scattered in.
     pub placement_extents: f32,
+    pub faction: Option<FactionGate>,
 }
 
 pub fn proxy_info(db: &Database, proxy: &str) -> Option<ProxyInfo> {
+    const RANKS: [&str; 8] = [
+        "nemesis",
+        "hated",
+        "despised",
+        "tolerated",
+        "friendly",
+        "respected",
+        "honored",
+        "revered",
+    ];
     let r = db.get(proxy)?;
+    let faction = r
+        .str("factionRequired")
+        .and_then(gd_rules::faction::type_of)
+        .map(|faction| FactionGate {
+            faction,
+            standing: r.str("factionStanding").and_then(|s| {
+                let n = RANKS
+                    .iter()
+                    .position(|k| k.eq_ignore_ascii_case(s.trim()))?
+                    + 1;
+                let v = db
+                    .get(gd_rules::faction::GAME_FACTIONS)?
+                    .f32(&format!("factionValue{n}"))?;
+                Some(v as i32)
+            }),
+            greater_than: r.bool("factionGreaterThan"),
+        });
     Some(ProxyInfo {
         placement_extents: r.f32("placementExtents").unwrap_or(5.0),
+        faction,
     })
 }
 
@@ -110,7 +166,8 @@ struct Entry {
 
 fn entries(db: &Database, r: &Record, prefix: &str, default_limit: i32) -> Vec<Entry> {
     let mut out = Vec::new();
-    for i in 1..=20 {
+    // `ProxyPool::LoadEntries` reads 15 entries per list.
+    for i in 1..=15 {
         let key = |k: &str| format!("{k}{prefix}{i}");
         let Some(name) = r.str(&key("name")) else {
             continue;
@@ -170,8 +227,9 @@ fn pick(entries: &mut [Entry], level: i32, rng: &mut Rng) -> Option<usize> {
 
 /// Difficulty column (0 normal, 1 elite, 2 ultimate) of a `a;b;c` table value.
 fn by_difficulty(r: Option<&Record>, key: &str, difficulty: usize) -> f32 {
+    // `LoadTableBinary::GetArrayFloat` clamps an index past the end to the last element.
     r.map(|r| r.f32s(key))
-        .and_then(|v| v.get(difficulty).or(v.first()).copied())
+        .and_then(|v| v.get(difficulty).or(v.last()).copied())
         .unwrap_or(0.0)
 }
 
@@ -422,11 +480,51 @@ pub fn run_proxy(
     )
 }
 
+/// A `Proxy`'s pool candidates, in record order, as `(pool, weight, time)` with `time` 0 Always, 1 Day,
+/// 2 anything else (`Proxy::InitializePools`, `Proxy::LoadPoolSelection`): the six `pool<N>` / `weight<N>` /
+/// `time<N>` columns of the game difficulty. Ultimate Veteran reads `poolLegendaryVeteran<N>`, then (every
+/// Ultimate game, appended) `poolLegendary<N>`; with nothing found Elite and Ultimate read `poolEpic<N>`; with
+/// nothing found yet the plain `pool<N>`. An empty pool name skips its slot; `time` is matched exactly.
+fn pool_selection(r: &Record, mode: Mode) -> Vec<(&str, i32, u8)> {
+    fn load<'a>(r: &'a Record, prefix: &str, out: &mut Vec<(&'a str, i32, u8)>) {
+        for i in 1..=6 {
+            let Some(pool) = r.str(&format!("pool{prefix}{i}")) else {
+                continue;
+            };
+            let time = match r.str(&format!("time{prefix}{i}")).unwrap_or("Always") {
+                "Always" => 0,
+                "Day" => 1,
+                _ => 2,
+            };
+            out.push((
+                pool,
+                r.i32(&format!("weight{prefix}{i}")).unwrap_or(0),
+                time,
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    if mode.difficulty == 2 {
+        if mode.ultimate_veteran() {
+            load(r, "LegendaryVeteran", &mut out);
+        }
+        load(r, "Legendary", &mut out);
+    }
+    if out.is_empty() && mode.difficulty >= 1 {
+        load(r, "Epic", &mut out);
+    }
+    if out.is_empty() {
+        load(r, "", &mut out);
+    }
+    out
+}
+
 /// [`run_proxy`] for a proxy of a "Unified Entities" group (`Proxy::InitializePools`' use of
 /// `GameEngine::GetEntityUnificationIndex` / `SetEntityUnificationIndex`): `pick` is
-/// the group's stored index into this proxy's candidate pools (the ones its
-/// time of day allows); with `None` the pool is chosen by weight and its index stored in `pick`. An index past
-/// the candidate list falls back to the weighted choice.
+/// the group's stored index into this proxy's [`pool_selection`] (`Proxy::SelectPool` indexes the whole list,
+/// the pools of the other time of day included, and `Proxy::GetPoolName` takes it as is: no time check); with
+/// `None` the pool is chosen by weight among the ones its time of day allows and its index stored in `pick`.
+/// An index past the list gives the proxy no pool.
 #[allow(clippy::too_many_arguments)]
 pub fn run_proxy_shared(
     db: &Database,
@@ -448,26 +546,19 @@ pub fn run_proxy_shared(
         return out;
     }
     let want = if is_day { 1 } else { 2 };
-    let pools: Vec<(&str, i32)> = (1..=6)
-        .filter_map(|i| {
-            let pool = r.str(&format!("pool{i}"))?;
-            let time = match r.str(&format!("time{i}")).unwrap_or("Always") {
-                t if t.eq_ignore_ascii_case("always") => 0,
-                t if t.eq_ignore_ascii_case("day") => 1,
-                _ => 2,
-            };
-            (time == 0 || time == want).then(|| (pool, r.i32(&format!("weight{i}")).unwrap_or(0)))
-        })
-        .collect();
-    let total = weight_sum(pools.iter().map(|p| p.1));
-    let chosen = match pick.filter(|i| *i < pools.len()) {
-        Some(i) => Some(i),
+    let pools = pool_selection(r, mode);
+    let allowed = |t: u8| t == 0 || t == want;
+    let chosen = match *pick {
+        Some(i) => Some(i).filter(|i| *i < pools.len()),
         None => {
+            let total = weight_sum(pools.iter().filter(|p| allowed(p.2)).map(|p| p.1));
             let roll = irange(rng, 0, total);
             let mut acc = 0;
-            let found = pools.iter().position(|(_, w)| {
-                acc = i32::saturating_add(acc, *w);
-                roll <= acc
+            let found = pools.iter().position(|&(_, w, t)| {
+                allowed(t) && {
+                    acc = i32::saturating_add(acc, w);
+                    roll <= acc
+                }
             });
             *pick = found;
             found

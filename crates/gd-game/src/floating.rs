@@ -397,6 +397,7 @@ fn combat_texts(
             total: c.hit.total,
             offensive_ability: 0.0,
             defensive_ability: 0.0,
+            debuff: false,
         });
     }
     for d in dots.read() {

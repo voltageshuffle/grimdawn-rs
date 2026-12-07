@@ -28,9 +28,18 @@ pub struct SkillLinks {
     pub hands: (Option<WeaponType>, Option<WeaponType>),
     /// Skill → the modifier replacing its weapon requirements.
     pub weapon_override: SymMap<Sym>,
+    /// Potion secondary → its `Skill::GetPotionScale` as a multiplier ([`gd_sim::skills::potion_scale`]), only
+    /// those not 1; keyed by the secondary and its `buffSkillName`.
+    pub potion_scale: SymMap<f32>,
 }
 
 impl SkillLinks {
+    /// The scale a hit of `skill` multiplies its own damage and weapon % by (`Skill::GetPotionScale` / 100).
+    #[inline]
+    pub fn potion_scale_of(&self, skill: Sym) -> f32 {
+        self.potion_scale.get(&skill).copied().unwrap_or(1.0)
+    }
+
     /// A monster's (or any record skill list's) links, as `SkillManager::LoadSkills` builds them in `skillNameN`
     /// order: a `SkillSecondary_*` joins the last ordinary skill's [`Self::secondaries`]; a `Skill_Modifier` joins
     /// the [`Self::mods`] of its `subSkillName` when that names an earlier entry, else of the last ordinary skill; a

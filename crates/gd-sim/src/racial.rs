@@ -32,11 +32,13 @@
 //!   `CombatManager.racialBonusPercentDefense` is cleared for every attack, then `Character::
 //!   ContributeRacialBonusDefense` adds the defender's equipped
 //!   items' (every slot) and skills' bonuses against the attacker's races. After
-//!   the shield block the % (`racialBonusPercentDefense`) cuts every damage
-//!   (`ReduceAbsoluteDamage`, [`crate::combat::Defender::racial_reduction`]);
-//!   the absolute (`CombatManager.racialBonusAbsoluteDefense`) is a pool for that attack that
-//!   `CombatManager::ApplyDamage` soaks before the damage-absorbing buffs
-//!   ([`crate::combat::Defender::racial_defense`]; its DoTs go through `Character::ApplyDamage`, past it).
+//!   the shield block the % (`racialBonusPercentDefense`) cuts the absolute damages only
+//!   (`ReduceAbsoluteDamage`: non-physical hits, leech, % current life, disruption; the physical,
+//!   duration and crowd-control classes inherit an empty one; [`crate::combat::Damage::reduce_absolute`]);
+//!   the absolute (`CombatManager.racialBonusAbsoluteDefense`) is a pool refilled by each
+//!   `CombatManager::TakeAttack` that `CombatManager::ApplyDamage` soaks before the damage-absorbing buffs,
+//!   from the hit and from every later DoT tick and direct damage until the next attack
+//!   ([`crate::combat::Defender::racial_defense`], `HitResult::racial_left`).
 //!   The game reads all four fields, so mods may set the absolute ones (no stock record does for defense).
 //! - Items (`ItemEquipment::InitializeItem` → `CreateItemRacialBonus`): the
 //!   prefix, suffix, modifier and base records, one entry per race

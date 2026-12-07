@@ -324,9 +324,16 @@ pub(super) fn pet_ai(
             cb.cooldown -= dt;
         }
         pet.find_timer -= dt;
-        // `CharacterBio::UpdateHealthAndMana`: up to max − reserve.
-        pet.energy = (pet.energy + cb.profile.sheet.energy_regen_per_sec * dt)
-            .min(cb.profile.sheet.usable_energy());
+        // `CharacterBio::Update` (only while life > 0), one expression: `energy = clamp((regen + energy) +
+        // restore release − drain release, 0, max − reserve)`. `GetManaRegenValue` is the sheet's regeneration (a
+        // negative one drains). A pet's bio loads no `playerresourcebehavior`: its feed rate, drain rate and
+        // `manaOverStorageLimit` are 0, so the restore pool stays empty (`CharacterBio::AddManaSlow` caps it at 0:
+        // absorbed energy is lost) and the drain pool [`Pet::spend`] fills is emptied whole by the next update.
+        if cb.life > 0.0 {
+            pet.energy = ((pet.energy + cb.profile.sheet.energy_regen_per_sec * dt) - pet.drain)
+                .clamp(0.0, cb.profile.sheet.usable_energy());
+            pet.drain = 0.0;
+        }
         let found_enemy = pet.found_enemy;
         for s in &mut pet.specials {
             s.timer -= dt;

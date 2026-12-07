@@ -1,6 +1,7 @@
 //! The character sheet's Damage Per Second and its tooltip lines (`CharacterWindow::UpdatePage1` →
 //! `Player::CalculateSkillDps`): the number is the left-mouse skill's, rounded; the rollover lists
-//! the weapon attack and both mouse skills. The formulas are `gd_sim::dps`.
+//! the weapon attack and both mouse skills. The formulas are `gd_sim::dps`. The skill's cooldown reduction counts
+//! only its unconditional values (`GetTotalSkillAttribute` without the chance roll).
 use crate::prelude::*;
 // The accumulator counts a global-chance "one of" group (Elemental Infusion's cold / fire /
 // lightning burn) as its first attribute only (`DamageAttributeStore::AddDamageToAccumulator`),
@@ -16,7 +17,10 @@ use gd_game_core::sheet_dps::Gear;
 use gd_game_core::weapon_pool::SkillLinks;
 use gd_sim::actor::{Profile, Rules, SkillUse, display_damage, display_damage_hands};
 use gd_sim::anim::{AnimType, skill_animation};
-use gd_sim::dps::{Info, finish, spell_dps, spell_rate, weapon_dps, weapon_rate};
+use gd_sim::dps::{
+    Info, buff_radius_dps, channeled_dps, finale_dps, finish, spell_dps, spell_rate, spin_dps,
+    weapon_dps, weapon_pool_dps, weapon_rate,
+};
 use gd_sim::equip::WeaponType;
 use gd_sim::stats::level_value;
 
@@ -51,12 +55,16 @@ impl SheetDps {
         }
     }
 
-    /// The left-mouse skill's DPS (the weapon attack's when the slot is empty), `floor(x + 0.5)`.
+    /// The left-mouse skill's DPS (the weapon attack's when the slot is empty), or the right-mouse skill's when
+    /// the left one is exactly 0 (`CharacterWindow::UpdatePage1`), `floor(x + 0.5)`.
     pub fn number(&self) -> String {
-        format!(
-            "{:.0}",
-            (self.left.as_ref().map_or(self.weapon, |l| l.1) + 0.5).floor()
-        )
+        let left = self.left.as_ref().map_or(self.weapon, |l| l.1);
+        let dps = if left == 0.0 {
+            self.right.as_ref().map_or(left, |r| r.1)
+        } else {
+            left
+        };
+        format!("{:.0}", (dps + 0.5).floor())
     }
 
     /// The DPS rollover's lines (`rolloverline5.tpl`): 2 the weapon attack's DPS, 3 / 4 the left /
@@ -212,16 +220,28 @@ fn skill_dps(
                 .sum::<f32>()
     };
     let cooldown = sum("skillCooldownTime");
-    // `GetTotalSkillAttribute(skillCooldownReduction)`: the skill's own (record + modifiers) plus
-    // the character's.
-    let (own, own_pct) = (
-        sum("skillCooldownReduction"),
-        sum("skillCooldownReductionModifier"),
-    );
-    let cdr = (own
-        + own.abs() * own_pct * 0.01
-        + i.profile
-            .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction))
+    // `GetTotalSkillAttribute(skillCooldownReduction, false)`: the skill's own (record + modifiers) without the
+    // chance-gated values (`SkillAttribute::GetTotalValue` puts a chance strictly between 0 and 100 in the rolled
+    // part, which the sheet leaves out), `|v| * (modifier * 0.01) + v`, plus the character's.
+    let fixed = |k: &str| {
+        let chance = format!("{k}Chance");
+        let one = |r: &Record, l: usize| {
+            let c = level_value(r, &chance, l).unwrap_or(0.0);
+            if c > 0.0 && c < 100.0 {
+                0.0
+            } else {
+                level_value(r, k, l).unwrap_or(0.0)
+            }
+        };
+        one(data_rec, li) + mods.iter().map(|(r, l)| one(r, *l)).sum::<f32>()
+    };
+    let cdr = (i
+        .profile
+        .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction)
+        + gd_sim::actor::skill_attribute_value(
+            fixed("skillCooldownReduction"),
+            fixed("skillCooldownReductionModifier"),
+        ))
         * 0.01;
     let mut info = Info {
         min: [min1, 0.0],
@@ -255,6 +275,9 @@ fn skill_dps(
     );
     let set = i.anims;
     let speeds = i.profile.speeds;
+    let class = rec.class.as_str();
+    // `timeBetweenAttacks` (ms): an int the channelled classes load from their record (default 100).
+    info.time_between_attacks = data_rec.i32("timeBetweenAttacks").unwrap_or(100) as f32;
     let dps = if weapon {
         info.dual = i
             .links
@@ -268,14 +291,28 @@ fn skill_dps(
         }
         let rate = weapon_attack_rate(i, cache);
         info.rate = rate;
-        weapon_dps(&info)
+        // `Player::CalculateSkillDps` swaps the charged pool skills for their linked `Skill_WPAttack` (a
+        // `SkillActivatedWeapon`); the other pool classes use `SkillActivatedWeaponPool::CalculateDPS`.
+        if class == "Skill_WeaponPool_ChargedFinale" {
+            // `Player::CalculateDps` / `CharacterWindow::UpdatePage1` pass the weapon attack's damage in.
+            let [(m1, x1), (m2, x2)] = skill_dps(i, cache, default_attack())?.3;
+            (info.base_min, info.base_max) = ([m1, m2], [x1, x2]);
+            finale_dps(&info)
+        } else if matches!(
+            class,
+            "Skill_WeaponPool_BasicAttack" | "Skill_WeaponPool_Default"
+        ) {
+            weapon_pool_dps(&info)
+        } else {
+            weapon_dps(&info)
+        }
     } else {
-        info.rate = if rec.class == "Skill_AttackRadiusSpin" {
+        info.rate = if class == "Skill_AttackRadiusSpin" {
             speeds[1]
         } else {
             0.0
         };
-        if rec.class != "Skill_AttackRadiusSpin" {
+        if class != "Skill_AttackRadiusSpin" {
             let special = i
                 .loadout
                 .skills
@@ -290,9 +327,26 @@ fn skill_dps(
                 .or_else(|| set.slot(anim).entries.first());
             if let Some((n, fps)) = entry.and_then(|e| frames(data, cache, &e.path)) {
                 info.rate = spell_rate(speeds[2], n, fps).unwrap_or(0.0);
+                info.cast_speed = speeds[2];
             }
         }
-        spell_dps(&info)
+        match class {
+            "Skill_AttackRadiusSpin" => spin_dps(&info),
+            "Skill_AttackSpellCone"
+            | "Skill_AttackSpellDrain"
+            | "Skill_AttackSpellBeam"
+            | "Skill_AttackRadiusGrow" => channeled_dps(&info),
+            "Skill_BuffAttackRadiusToggled" | "SkillSecondary_BuffAttackRadiusDuration" => {
+                buff_radius_dps(&info)
+            }
+            // `SkillActivatedBuffSelf::CalculateDPS`.
+            "Skill_BuffRadius"
+            | "Skill_BuffRadiusToggled"
+            | "Skill_OnHitAttackRadius"
+            | "Skill_OnHitBuffSelf"
+            | "Skill_RefreshCooldown" => 0.0,
+            _ => spell_dps(&info),
+        }
     };
     log::debug!(
         "sheet dps {skill}: damage {min1:.0}-{max1:.0} off {:.0}-{:.0} rate {:.3} cooldown {cooldown} cdr {cdr} -> {dps:.1}",
@@ -468,10 +522,25 @@ pub fn compare_dps(
         let effective = loadout.effective_skills(&data.db, &trees);
         let profile = loadout.profile(data, i.rules, i.profile.level)?;
         let rec = data.db.get(i.record)?;
+        // The main hand is the first weapon of the gear (`Inventory::weapon_gear` puts it before the off hand).
+        let right = g
+            .items
+            .iter()
+            .find(|it| {
+                data.db
+                    .get(&it.base_name)
+                    .is_some_and(|r| r.class.starts_with("Weapon"))
+            })
+            .map_or(g.hands.0, |main| {
+                gd_sim::equip::hand_state_right(&data.db, main, g.hands.0)
+            });
         let anims = anim_set_for(
             data,
             rec,
-            gd_sim::equip::HandState::from_weapons(g.hands.0, g.hands.1),
+            gd_sim::equip::HandState::from_weapons(
+                right.filter(|_| g.hands.0.is_some()),
+                g.hands.1,
+            ),
         );
         let links =
             crate::weapon_pool::build_links(data, &trees, &loadout, &loadout.items, g.hands);

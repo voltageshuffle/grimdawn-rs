@@ -246,6 +246,12 @@ impl DecalRecord {
         let variants = rec.f32("variantsOnTexture").unwrap_or(1.0).max(1.0);
         let index = rec.f32("variantIndex").unwrap_or(1.0).clamp(1.0, variants);
         let ms = |k: &str| (rec.f32(k).unwrap_or(0.0) * 1000.0) as i32;
+        let max_angle = rec.f32("maxAngle").unwrap_or(0.0);
+        let max_angle = if max_angle.abs() > 8192.0_f32.to_degrees() - 90.0 {
+            max_angle % 360.0
+        } else {
+            max_angle
+        };
         Some(Self {
             texture,
             bump: bump_tex.clone().filter(|_| shader.contains("decal_bump")),
@@ -264,9 +270,7 @@ impl DecalRecord {
                 fade_after_ms: ms("fadeAfter"),
             },
             terrain_only: rec.i32("terrainOnly").unwrap_or(0) != 0,
-            min_normal_y: (core::f32::consts::FRAC_PI_2
-                - rec.f32("maxAngle").unwrap_or(0.0).to_radians())
-            .sin(),
+            min_normal_y: (core::f32::consts::FRAC_PI_2 - max_angle.to_radians()).sin(),
         })
     }
 

@@ -77,22 +77,42 @@ fn effective_skills_include_item_bonuses() {
     }
 }
 
-/// Spent attribute points rebuild the profile; life keeps its fraction.
+/// A profile rebuild keeps current life as `CharacterBio::Update` does: a flat change of the maximum (spent
+/// attribute points) leaves it as it is, a change of `characterLifeModifier` (a worn medal's +5 %) keeps its
+/// fraction of the maximum.
 #[test]
-fn profile_rebuild_keeps_life_fraction() {
+fn profile_rebuild_keeps_life_by_the_bio_rule() {
     let Some((mut g, p)) = game() else { return };
     let before = g.get::<Combatant>(p).profile.clone();
-    {
-        let mut cb = g.get_mut::<Combatant>(p);
-        cb.life = before.sheet.life * 0.5;
-    }
+    let half = before.sheet.life * 0.5;
+    g.get_mut::<Combatant>(p).life = half;
     g.get_mut::<Loadout>(p).allocated.physique += 10;
     g.app.world_mut().entity_mut(p).insert(ProfileDirty);
     g.step();
-    let cb = g.get::<Combatant>(p);
-    assert!(cb.profile.sheet.physique > before.sheet.physique);
-    assert!(cb.profile.sheet.life > before.sheet.life);
-    // Within the frame's regeneration.
-    assert!((cb.life / cb.profile.sheet.life - 0.5).abs() < 1e-3);
+    let (life, sheet) = {
+        let cb = g.get::<Combatant>(p);
+        (cb.life, cb.profile.sheet.clone())
+    };
+    assert!(sheet.physique > before.sheet.physique);
+    assert!(sheet.life > before.sheet.life);
+    assert_eq!(sheet.life_modifier, before.sheet.life_modifier);
+    // Within the frame's regeneration: the same life, not the same fraction.
+    let tolerance = (sheet.life - before.sheet.life) * 0.25;
+    assert!((life - half).abs() < tolerance, "{life} vs {half}");
     assert!(g.app.world().get::<ProfileDirty>(p).is_none());
+
+    let db = g.data().db;
+    let medal = Item {
+        base_name: "records/items/gearaccessories/medals/b010f_medal.dbr".into(),
+        stack_count: 1,
+        seed: 7,
+        ..Default::default()
+    };
+    g.get_mut::<Combatant>(p).life = sheet.life * 0.5;
+    g.get_mut::<Loadout>(p).set_items(&db, vec![medal]);
+    g.app.world_mut().entity_mut(p).insert(ProfileDirty);
+    g.step();
+    let cb = g.get::<Combatant>(p);
+    assert!(cb.profile.sheet.life_modifier > sheet.life_modifier);
+    assert!((cb.life / cb.profile.sheet.life - 0.5).abs() < 1e-3);
 }

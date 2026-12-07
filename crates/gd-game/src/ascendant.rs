@@ -6,6 +6,13 @@
 //! altar is dormant (`AscendantAltar::RequestToUse`). The activation lasts the session
 //! (`GameEngine::ClearAltarFormulas` runs only from `ExitPlayingMode`; `AscendantAltar::UpdateSelf` has no
 //! timer).
+//!
+//! Which monsters read the installed formulas' paks: `Monster::ContributeGameBalance*Attributes` reads the altar's
+//! Ascendant paks for a monster not flagged `Character.inEndlessDungeon` and, for one that is, the Shattered Realm
+//! dungeon's `difficultyAdjustment*` pak instead. The two sets live apart in the rules
+//! ([`gd_sim::actor::Rules::ascendant_paks`], [`gd_sim::actor::Rules::dungeon_paks`]) and the monster profiles are
+//! built per flag ([`crate::monsters::InEndlessDungeon`]). A pet reads neither
+//! (`Pet::ContributeGameBalance*` takes the pet pak alone; `Pet::UpdateSelf` still stamps the flag from its region).
 use crate::combat::{MonsterAi, MonsterKilled};
 use crate::nav::Nav;
 use crate::prelude::*;
@@ -88,10 +95,16 @@ pub fn dread(
         return;
     };
     let Some(rec) = db.get(&record) else { return };
-    let level = pcb.profile.level.clamp(
-        rec.i32("minLevel").unwrap_or(1).max(1),
-        rec.i32("maxLevel").unwrap_or(i32::MAX).max(1),
-    );
+    // `Character::Load` → `ExperienceLevelControl::ApplyLevel`: the record's `charLevel` equation at the
+    // player level, clamped to `[minLevel, maxLevel]`.
+    let level = crate::monsters::placed_char_level(&db, &record, pcb.profile.level);
+    // `Monster::InitialUpdate`: it appears in the player's region.
+    let in_dungeon = rt.as_ref().is_some_and(|rt| {
+        let s = rt.story.borrow();
+        s.player
+            .region
+            .is_some_and(|r| s.endless.in_dungeon(r, false))
+    });
     // +Z forward (`character::facing`); `looking_to` aims −Z.
     let tf = Transform::from_translation(at).looking_to(
         at - Vec3::new(ptf.translation.x, at.y, ptf.translation.z),
@@ -100,9 +113,16 @@ pub fn dread(
     let Some(e) = crate::creature::spawn(&mut commands, &mut assets, tf, &record, 9500) else {
         return;
     };
-    let Some(prof) =
-        gd_sim::actor::monster(&db, &rules.0, &record, level, gd_sim::actor::Side::Monster)
-    else {
+    let Some(prof) = gd_sim::actor::monster_full(
+        &db,
+        &rules.0,
+        &record,
+        level,
+        gd_sim::actor::Side::Monster,
+        in_dungeon,
+        &[],
+        &[],
+    ) else {
         return;
     };
     let mut ai = MonsterAi::from_record(&assets.data, &record, at);
@@ -122,6 +142,9 @@ pub fn dread(
         ),
         ai,
     ));
+    if in_dungeon {
+        commands.entity(e).put(crate::monsters::InEndlessDungeon);
+    }
     *count = DreadCount(0, Some(e));
     info!(
         "ascendant: {} ({}) has come, level {level}",
@@ -399,10 +422,10 @@ pub fn may_use_altar(
 
 /// The installed formulas reach monster profiles and Lua (`Game.GetAscendantTokenModifier`).
 ///
-/// `Monster::ContributeGameBalance*Attributes`: a Shattered Realm monster gets no Ascendant bonus; the
-/// ruleset's `difficultyAdjustment*` pak is read instead at the index `dungeonsGenerated` (1-based, tier 0
-/// adds nothing; past the table's end takes its last row). PORT: it replaces the Ascendant paks for every
-/// monster while a dungeon exists.
+/// The altar's paks go to [`gd_sim::actor::Rules::ascendant_paks`]. The dungeon's go to
+/// [`gd_sim::actor::Rules::dungeon_paks`]: the ruleset's `difficultyAdjustment*` pak read at the index
+/// `dungeonsGenerated` (1-based, tier 0 adds nothing; past the table's end takes its last row), for the monsters
+/// flagged `inEndlessDungeon` (`Monster::ContributeGameBalance*Attributes`).
 pub fn apply_altar(
     session: crate::session::Session,
     rules: Option<ResMut<gd_game_core::rules::CombatRules>>,
@@ -417,7 +440,8 @@ pub fn apply_altar(
     if fresh.begun() {
         *pak = None;
     }
-    let dungeon = rt.as_ref().and_then(|rt| {
+    // The dungeon pak's column: none without a dungeon, without a pak, or at tier 0.
+    let column = rt.as_ref().and_then(|rt| {
         let s = rt.story.borrow();
         let d = s.endless.dungeon.as_ref()?;
         let slot = gd_story::endless::Ruleset::slot(&session.mode());
@@ -427,23 +451,25 @@ pub fn apply_altar(
                 .and_then(|r| r.difficulty_adjustment);
             *pak = Some((key, name));
         }
-        let name = pak.as_ref()?.1.clone()?;
-        // Tier 0: the pak adds nothing, and the Ascendant bonus is still not read.
-        Some(
-            gd_sim::ascendant::adjustment_column(s.endless.generated)
-                .map(|col| (name, col, gd_sim::ascendant::Scope::All)),
-        )
+        pak.as_ref()?.1.as_ref()?;
+        gd_sim::ascendant::adjustment_column(s.endless.generated)
     });
     if let Some(mut rules) = rules {
-        let same = match &dungeon {
-            Some(d) => rules.0.ascendant_paks.as_slice() == d.as_slice(),
-            None => rules.0.ascendant_paks == state.formulas.monster_paks,
+        let dungeon = column.and_then(|c| Some((pak.as_ref()?.1.as_deref()?, c)));
+        let same_dungeon = match dungeon {
+            Some((name, c)) => matches!(
+                rules.0.dungeon_paks.as_slice(),
+                [(p, col, gd_sim::ascendant::Scope::All)] if p == name && *col == c
+            ),
+            None => rules.0.dungeon_paks.is_empty(),
         };
-        if !same {
-            alloc::sync::Arc::make_mut(&mut rules.0).ascendant_paks = match dungeon {
-                Some(d) => d.into_iter().collect(),
-                None => state.formulas.monster_paks.clone(),
-            };
+        if !same_dungeon || rules.0.ascendant_paks != state.formulas.monster_paks {
+            let r = alloc::sync::Arc::make_mut(&mut rules.0);
+            r.ascendant_paks = state.formulas.monster_paks.clone();
+            r.dungeon_paks = dungeon
+                .map(|(name, c)| (name.to_owned(), c, gd_sim::ascendant::Scope::All))
+                .into_iter()
+                .collect();
             profiles.0.clear();
         }
     }

@@ -1,9 +1,9 @@
 use super::*;
 
-/// `SkillActivated_Suicide` used: the user kills itself. `StartAction` plays the skill's special animation (else
-/// action 14), and `ReceiveActiveUpdate` gives the user a `Bonus` of −100 % life (no attacker): the killer is
-/// whoever attacked it last ([`Attackers::last`]), and its dying skill goes off as for any death. It deals no
-/// damage itself. PORT: the death comes when the cast fires.
+/// `SkillActivated_Suicide::ReceiveActiveUpdate` passes −100 flat life in the instant `Bonus` slot, not −100 %
+/// max life. `CharacterBio::TakeBonus` scales that signed term by heal increase. `ControllerCombat::Update`
+/// kills the actor only if that takes its life to zero; its last attacker gets the kill and its dying skill
+/// runs as for any death.
 #[derive(Component)]
 pub struct Suicide;
 
@@ -26,6 +26,11 @@ pub(super) fn suicides(
 ) {
     for (e, tf, mut cb, mut ch, monster, is_player, attackers) in &mut q {
         commands.entity(e).try_strip::<Suicide>();
+        cb.life = (cb.life - 100.0 * (1.0 + cb.profile.sheet.heal_increase * 0.01))
+            .min(cb.profile.sheet.life);
+        if cb.life > 0.0 {
+            continue;
+        }
         cb.life = 0.0;
         cb.target = None;
         debug!("{e} kills itself");
@@ -189,6 +194,7 @@ pub(super) fn dead_bodies(
         Option<&crate::pets::Pet>,
         Has<crate::survival::RespawnHeld>,
         Option<&mut crate::movement::MovePath>,
+        Option<&mut gd_game_core::casting::Caster>,
     )>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
     choice: Res<gd_game_core::session::Choice>,
@@ -200,7 +206,20 @@ pub(super) fn dead_bodies(
         .filter(|c| c.name == gd_formats::anm::Callback::Dissolve)
         .map(|c| c.entity)
         .collect();
-    for (e, mut dead, mut tf, mut cb, mut ch, is_player, monster, pet, held, mut path) in &mut q {
+    for (
+        e,
+        mut dead,
+        mut tf,
+        mut cb,
+        mut ch,
+        is_player,
+        monster,
+        pet,
+        held,
+        mut path,
+        mut caster,
+    ) in &mut q
+    {
         if is_player && dead.is_added() {
             end_moves(&mut commands, e, path.as_deref_mut());
         }
@@ -235,6 +254,10 @@ pub(super) fn dead_bodies(
             }
             if dead.timer <= 0.0 {
                 cb.life = cb.profile.sheet.life;
+                if let Some(c) = caster.as_deref_mut() {
+                    c.energy = cb.profile.sheet.energy;
+                    c.drain = 0.0;
+                }
                 cb.target = None;
                 ch.state = CharState::Idle;
                 end_moves(&mut commands, e, path.as_deref_mut());
@@ -246,7 +269,8 @@ pub(super) fn dead_bodies(
                         .unwrap_or(s.0.y);
                     tf.translation = Vec3::new(s.0.x, y, s.0.z);
                 }
-                // `Character::StartRespawn` ends a throw still running.
+                // `Character::StartRespawn` ends a throw still running and has the bio reload its values (full life,
+                // energy and constitution: [`crate::constitution`]).
                 commands
                     .entity(e)
                     .try_remove::<(Dead, crate::ragdoll::Ragdoll)>();
@@ -270,10 +294,10 @@ fn end_moves(commands: &mut Commands, e: Entity, path: Option<&mut crate::moveme
 /// a non-lethal drain (zeroed when it would take the life to 0, or the life is already ≤ 1).
 pub(super) fn player_regen(
     time: Res<Time>,
-    mut q: Query<&mut Combatant, (With<Character>, Without<Dead>)>,
+    mut q: Query<(&mut Combatant, Has<Invincible>), (With<Character>, Without<Dead>)>,
 ) {
     let dt = time.delta_secs();
-    for mut cb in &mut q {
+    for (mut cb, invincible) in &mut q {
         // A character killed this frame (not `Dead` yet) does not regen.
         if cb.life <= 0.0 {
             continue;
@@ -284,12 +308,19 @@ pub(super) fn player_regen(
             regen = 0.0;
         }
         let mut life = (cb.life + regen).min(max);
-        // `SkillActivatedBuffSelf::ApplyActiveCosts`: the active self buffs' life costs (`skillActiveLifeCost` and
-        // `skillActivePercentLifeCost` of max life per second) are paid only while they leave more than 1 life.
-        let [flat, _, pct] = cb.profile.active_costs;
-        let cost = (flat + pct * 0.01 * max) * dt;
-        if cost > 0.0 && cost < life && life > 1.0 {
-            life -= cost;
+        // `SkillActivatedBuffSelf::ApplyActiveCosts`: the active self buffs' life costs, `skillActiveLifeCost` per
+        // second, then `skillActivePercentLifeCost` of max life per second, each paid only while life is above 1 and
+        // above the cost (`SkillManager::SubtractLife`: an `IsInvincible` character loses none).
+        if !invincible {
+            let [flat, _, pct] = cb.profile.active_costs;
+            let cost = flat * dt;
+            if cost > 0.0 && cost < life && life > 1.0 {
+                life -= cost;
+            }
+            let cost = dt * pct * 0.01 * max;
+            if pct > 0.0 && cost < life && life > 1.0 {
+                life -= cost;
+            }
         }
         if life != cb.life {
             cb.life = life;

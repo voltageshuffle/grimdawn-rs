@@ -1,5 +1,31 @@
 //! Character stats: the attribute accumulator, base stats from character and
 //! bio records, level/XP tables and the derived OA/DA (Game.dll).
+//!
+//! Checked against Game.dll: `CharAttributeAccumulator::GetValue` / `AddValue` / `AddModifier` /
+//! `AddMultiplier`, the `CharAttributeVal` / `CharAttributeMod` / `CharAttributeMod_TotalSpeed` /
+//! `CharAttributeMod_LifeMultiplier` `AddToAccumulator`s, `Character::GetSkillCharAttributes` /
+//! `GetEquipCharAttributes` / `ContributeMiscCharAttributes` (life/energy conversion order),
+//! `ExperienceLevelControl::Load` rates, `CombatManager::DesignerCalculateOffensiveAbility` /
+//! `DesignerCalculateDefensiveAbility` and `CombatManager::ResolveEquationVariable`,
+//! `CharacterBio::UpdateResources` pass order, `CharacterBio::UpdateHealthAndMana` (a player's base
+//! life / energy = the pc record's + the points spent times the rates, what [`BioStore::allocate`]
+//! adds), `Character::GetReserveMana`, `CharacterBio::GetBonusLifeAmount`.
+//!
+//! Hostile slows (`CharAttributeAccumulator::ExecuteDefense`): `SkillBuff_Debuf::CollectPassiveCharAttributes`
+//! raises the accumulator's debuff flag around its buff record's `CharAttributeStore` and
+//! `Skill::AddModifierCharAttributes` (the record and its modifiers, [`DEBUFF_MARK`]). While it is up,
+//! a negative `characterRunSpeedModifier` / `characterAttackSpeedModifier` / `characterSpellCastSpeedModifier`
+//! (`CharAttributeAccumulator::AddModifier`, `CharAttributeMod::AddToAccumulator`) and a negative
+//! `CharAttributeMod_TotalSpeed` value (per slot, in its own `AddToAccumulator`) is added as
+//! `(1 - min(slow resistance, 100) * 0.01) * value`; positive modifiers, flat values (`CharAttributeVal`) and
+//! multipliers are not touched. The resistance is `GetTotalDefenseType` of the run (19) / attack (17) /
+//! cast (18) defense, read from the combat accumulator `CharacterBio::UpdateResources` fills with
+//! `GetAllDefenseAttributes` and `ProcessDefense` (no reduction, the character's defense cap, no
+//! modifier or max-resist field exists for these types) before `GetSkillCharAttributes` runs: every
+//! source's `defensiveTotalSpeedResistance` (`DefenseAttributeAbs_TotalSpeed::AddToAccumulator` adds it as
+//! the four defenses 16..19), so one value serves all three speeds ([`slow_resistance`],
+//! [`Contributions::slow_resistance`], [`CharAttrAccumulator::slow_resistance`]). The scaling happens at
+//! add time in the pass order, like the engine.
 use crate::attributes::{AttrFamily, CHAR_ATTR_SLOTS, CharAttr, CombatType, family};
 use crate::prelude::*;
 use anyhow::{Context, Result, bail};
@@ -15,6 +41,9 @@ pub struct CharAttrAccumulator {
     pub value: [f32; CHAR_ATTR_SLOTS],
     pub modifier: [f32; CHAR_ATTR_SLOTS],
     pub multiplier: [f32; CHAR_ATTR_SLOTS],
+    /// The processed slow resistance (%) a debuff's negative speed modifiers are scaled by
+    /// ([`CharAttrAccumulator::add_debuff_modifier`]); set by [`accumulate`].
+    pub slow_resistance: f32,
 }
 
 impl Default for CharAttrAccumulator {
@@ -23,6 +52,7 @@ impl Default for CharAttrAccumulator {
             value: [0.0; CHAR_ATTR_SLOTS],
             modifier: [0.0; CHAR_ATTR_SLOTS],
             multiplier: [0.0; CHAR_ATTR_SLOTS],
+            slow_resistance: 0.0,
         }
     }
 }
@@ -46,6 +76,24 @@ impl CharAttrAccumulator {
             return;
         }
         self.modifier[a as usize] += v;
+    }
+    /// `CharAttributeMod::AddToAccumulator` / `CharAttributeMod_TotalSpeed::AddToAccumulator` with the debuff
+    /// flag up: a negative run / attack / cast speed modifier, or a negative total speed value for each
+    /// of the three, is multiplied by `1 - min(slow resistance, 100) * 0.01`
+    /// (`CharAttributeAccumulator::ExecuteDefense`); any other modifier adds as [`Self::add_modifier`].
+    pub fn add_debuff_modifier(&mut self, a: CharAttr, v: f32) {
+        if !matches!(
+            a,
+            CharAttr::TotalSpeed | CharAttr::RunSpeed | CharAttr::AttackSpeed | CharAttr::CastSpeed
+        ) {
+            return self.add_modifier(a, v);
+        }
+        let v = if v < 0.0 {
+            (1.0 - (self.slow_resistance.min(100.0) * PCT)) * v
+        } else {
+            v
+        };
+        self.add_modifier(a, v);
     }
     /// `CharAttributeMod_LifeMultiplier::AddToAccumulator`: the record's percent × 0.01.
     pub fn add_multiplier(&mut self, a: CharAttr, v: f32) {
@@ -71,12 +119,20 @@ impl CharAttrAccumulator {
     /// `level_index` picks from per-level arrays like the engine
     /// (`min(level - 1, len - 1)`).
     pub fn add_record(&mut self, rec: &Record, level_index: usize) {
+        let debuff = rec.get(DEBUFF_MARK).is_some();
         for (fam, f) in [
             (
                 AttrFamily::CharacterValue,
                 Self::add_value as fn(&mut Self, CharAttr, f32),
             ),
-            (AttrFamily::CharacterModifier, Self::add_modifier),
+            (
+                AttrFamily::CharacterModifier,
+                if debuff {
+                    Self::add_debuff_modifier
+                } else {
+                    Self::add_modifier
+                },
+            ),
             (AttrFamily::CharacterMultiplier, Self::add_multiplier),
         ] {
             for d in family(fam) {
@@ -89,6 +145,19 @@ impl CharAttrAccumulator {
             }
         }
     }
+}
+
+/// The marker field `ReceivedBuffs::stat_records` puts on a debuff's profile records (the `SkillBuff_Debuf*`
+/// record and its modifiers): [`CharAttrAccumulator::add_record`] adds those with the debuff flag
+/// up. A record without it is no hostile source.
+pub const DEBUFF_MARK: &str = "debuffSource";
+
+/// The slow resistance (%) a character's debuffs read: the processed `defensiveTotalSpeedResistance` total
+/// of every source, `CombatAttributeAbsDefense::Process` with no modifier or reduction (the type is
+/// restricted) and the character's defense `cap` (`Character::GetDefenseAttributeCap`; a cap of 0 or less
+/// leaves it uncapped).
+pub fn slow_resistance(total: f32, cap: f32) -> f32 {
+    if cap > 0.0 { cap.min(total) } else { total }
 }
 
 /// Per-level array lookup used by every attribute class
@@ -624,19 +693,48 @@ impl EngineConstants {
 }
 
 /// Base character values: the `CharAttributeStore_Bio` loaded from the
-/// creature record (`characterStrength`, `characterLife`, ...), optionally
-/// overridden by a bio equation record (`characterAttributeEquations`).
+/// creature record (`CharAttributeStore_Bio::Load` reads exactly
+/// [`BIO_STORE_ATTRS`], so every other `character*` field of a creature record - dodge, deflect,
+/// energy absorption, light radius, base attack speed - never reaches a monster's totals),
+/// optionally overridden by a bio equation record (`characterAttributeEquations`).
+///
+/// Regen: `CharacterBio::InitialUpdate` runs `CharacterBio::EvaluateEquations` once the character's
+/// level is set, and that writes every equation's result back as the store's base value, the regen
+/// equations included. They are evaluated with `elapsedTime` = 0 (the bio's initial value) and
+/// every `*Regen*` / `*Total` / `physique` / `intelligence` variable 0, so the stock equations
+/// (all `* elapsedTime`) give a base regen of 0 and the creature record's flat
+/// `characterLifeRegen` / `characterManaRegen` never count. The regen equations themselves are the
+/// bio equation record's, or without one `playerresourcebehavior.dbr`'s
+/// ([`PlayerRegen`]); a creature's own flat field is not an equation.
 #[derive(Debug, Clone, Default)]
 pub struct BioStore {
     pub base: CharAttrAccumulator,
-    /// `characterLifeRegen`/`characterManaRegen` equations: the creature
-    /// record's own field (a number is a constant equation) or the bio
-    /// equation record's (`characterAttributeEquations`), variables
-    /// `lifeRegen`, `lifeRegenMod`, `lifeTotal`, `charLevel`, `elapsedTime`,
-    /// ... ([`Self::life_regen_per_sec`]).
+    /// `characterLifeRegen`/`characterManaRegen` equations of the bio equation record
+    /// ([`Self::apply_equations`]). Only creatures without a bio record fall back to
+    /// the player-resource equations ([`PlayerRegen`]).
     pub life_regen_equation: Option<Expr>,
     pub mana_regen_equation: Option<Expr>,
+    /// The record's flat regen values, restored when a bio record leaves a regen equation unset
+    /// (the store keeps the flat value then).
+    flat_regen: [f32; 2],
 }
+
+/// The attributes `CharAttributeStore_Bio::Load` reads from a creature record.
+pub const BIO_STORE_ATTRS: [CharAttr; 13] = [
+    CharAttr::Physique,
+    CharAttr::Cunning,
+    CharAttr::Spirit,
+    CharAttr::Life,
+    CharAttr::Energy,
+    CharAttr::LifeRegen,
+    CharAttr::EnergyRegen,
+    CharAttr::Constitution,
+    CharAttr::RunSpeed,
+    CharAttr::AttackSpeed,
+    CharAttr::CastSpeed,
+    CharAttr::OffensiveAbility,
+    CharAttr::DefensiveAbility,
+];
 
 /// Slots `CharacterBio::EvaluateEquations` fills from the bio
 /// equation record, in order.
@@ -653,13 +751,18 @@ pub const BIO_EQUATION_SLOTS: [(CharAttr, &str); 9] = [
 ];
 
 impl BioStore {
-    /// Flat `character*` values of a creature record (index 0 of arrays).
+    /// The [`BIO_STORE_ATTRS`] values of a creature record (index 0 of arrays; every shipped
+    /// record holds one value, `CharAttributeStore_Bio` would pick the difficulty's entry). The
+    /// regen base is 0 (see the type's doc); the flat value waits for [`Self::apply_equations`].
     pub fn from_record(rec: &Record) -> Self {
         let mut base = CharAttrAccumulator::default();
         for d in family(AttrFamily::CharacterValue) {
             let (Some(field), Some(attr)) = (d.value, d.char_attr()) else {
                 continue;
             };
+            if !BIO_STORE_ATTRS.contains(&attr) {
+                continue;
+            }
             // A field can hold an equation string in bio records; flat
             // numbers only here.
             if let Some(v) = rec
@@ -670,27 +773,28 @@ impl BioStore {
                 base.value[attr as usize] = v;
             }
         }
-        // `CharacterBio::Load` keeps the regen fields as equations (a flat
-        // number is a constant one); `GetLifeRegenValue` returns 0 without
-        // an equation, so the flat attribute alone regens nothing.
-        let equation = |field: &str| match rec.get(field).and_then(|v| v.first()) {
-            Some(RawValue::Str(s)) if !s.is_empty() => {
-                record_expr(rec, field, s).map(|e| (*e).clone())
-            }
-            Some(other) => Some(Expr::Num(other.as_f32().unwrap_or(0.0))),
-            None => None,
-        };
+        let flat_regen = [
+            base.value[CharAttr::LifeRegen as usize],
+            base.value[CharAttr::EnergyRegen as usize],
+        ];
+        base.value[CharAttr::LifeRegen as usize] = 0.0;
+        base.value[CharAttr::EnergyRegen as usize] = 0.0;
         Self {
             base,
-            life_regen_equation: equation("characterLifeRegen"),
-            mana_regen_equation: equation("characterManaRegen"),
+            life_regen_equation: None,
+            mana_regen_equation: None,
+            flat_regen,
         }
     }
 
     /// Evaluates a bio equation record at `char_level` (`charLevel`
     /// variable `CharacterBio::ResolveEquationVariable`), replacing
-    /// the base values like `EvaluateEquations` does.
+    /// the base values like `EvaluateEquations` does, the regen ones too (every other variable is
+    /// 0 then, `elapsedTime` included). A regen equation the record leaves unset keeps the creature
+    /// record's flat value and regens nothing.
     pub fn apply_equations(&mut self, bio: &Record, char_level: i32) -> Result<()> {
+        self.base.value[CharAttr::LifeRegen as usize] = self.flat_regen[0];
+        self.base.value[CharAttr::EnergyRegen as usize] = self.flat_regen[1];
         for (attr, field) in BIO_EQUATION_SLOTS {
             let Some(src) = bio.get(field).and_then(|v| v.first()) else {
                 continue;
@@ -703,44 +807,48 @@ impl BioStore {
                 RawValue::Str(_) => continue,
                 other => Expr::Num(other.as_f32().unwrap_or(0.0)),
             };
+            let lvl = char_level as f32;
+            self.base.value[attr as usize] =
+                e.eval(&|n| n.eq_ignore_ascii_case("charLevel").then_some(lvl));
             match attr {
                 CharAttr::LifeRegen => self.life_regen_equation = Some(e),
                 CharAttr::EnergyRegen => self.mana_regen_equation = Some(e),
-                _ => {
-                    let lvl = char_level as f32;
-                    self.base.value[attr as usize] =
-                        e.eval(&|n| n.eq_ignore_ascii_case("charLevel").then_some(lvl));
-                }
+                _ => {}
             }
         }
         Ok(())
     }
 
-    /// `CharacterBio::GetLifeRegenValue` at elapsedTime 1: the
-    /// life regen equation with `CharacterBio::ResolveEquationVariable`'s
-    /// variables — `lifeRegen` the total regen attribute
-    /// (`GetValue(6)`), `lifeRegenMod` its modifier %, `lifeTotal` the total
-    /// life, `physique` / `intelligence` the totals, `charLevel`. No
-    /// equation: 0. `CharacterBio::Update` adds the value every
-    /// update for every character (no player gate); the player's sheet uses
-    /// `playerresourcebehavior.dbr`'s equations instead
-    /// ([`CharacterSheet::apply_player_regen`]).
-    pub fn life_regen_per_sec(&self, level: i32, acc: &CharAttrAccumulator) -> f32 {
-        self.life_regen_equation.as_ref().map_or(0.0, |e| {
-            e.eval(&|n| {
-                let is = |k: &str| n.eq_ignore_ascii_case(k);
-                match () {
-                    _ if is("charlevel") => Some(level as f32),
-                    _ if is("liferegen") => Some(acc.get(CharAttr::LifeRegen)),
-                    _ if is("liferegenmod") => Some(acc.modifier[CharAttr::LifeRegen as usize]),
-                    _ if is("lifetotal") => Some(acc.get(CharAttr::Life)),
-                    _ if is("physique") => Some(acc.get(CharAttr::Physique)),
-                    _ if is("intelligence") => Some(acc.get(CharAttr::Spirit)),
-                    _ if is("elapsedtime") => Some(1.0),
-                    _ => None,
-                }
+    /// `CharacterBio::Update` evaluates both custom equations with the accumulated attributes and
+    /// `CharacterBio::ResolveEquationVariable`'s other inputs. Each missing equation returns 0,
+    /// not the player-resource rate. Store the rates evaluated at `elapsedTime = 1`.
+    pub(crate) fn apply_regen(&self, sheet: &mut CharacterSheet, acc: &CharAttrAccumulator) {
+        let eval = |eq: &Option<Expr>| {
+            eq.as_ref().map_or(0.0, |e| {
+                e.eval(&|n| {
+                    let is = |k: &str| n.eq_ignore_ascii_case(k);
+                    match () {
+                        _ if is("charlevel") => Some(sheet.level as f32),
+                        _ if is("liferegen") => Some(sheet.life_regen),
+                        _ if is("liferegenmod") => Some(acc.modifier[CharAttr::LifeRegen as usize]),
+                        _ if is("lifetotal") => Some(sheet.life),
+                        _ if is("manaregen") => Some(sheet.energy_regen),
+                        _ if is("manaregenmod") => {
+                            Some(acc.modifier[CharAttr::EnergyRegen as usize])
+                        }
+                        _ if is("manatotal") => Some(sheet.usable_energy()),
+                        _ if is("physique") => Some(sheet.physique),
+                        _ if is("intelligence") => Some(sheet.spirit),
+                        _ if is("elapsedtime") => Some(1.0),
+                        _ => None,
+                    }
+                })
             })
-        })
+        };
+        let life = eval(&self.life_regen_equation);
+        let mana = eval(&self.mana_regen_equation);
+        sheet.life_regen_per_sec = life;
+        sheet.energy_regen_per_sec = mana;
     }
 }
 
@@ -797,9 +905,8 @@ pub struct CharacterSheet {
     /// Per-second regeneration the character window shows and the bio adds
     /// each update (`CharacterBio::GetLifeRegenValue` / `GetManaRegenValue`
     /// at elapsedTime 1): the player's `playerresourcebehavior.dbr` equations
-    /// ([`CharacterSheet::apply_player_regen`]), a creature's bio equation
-    /// ([`BioStore::life_regen_per_sec`]); the
-    /// raw attribute until one of them runs.
+    /// ([`CharacterSheet::apply_player_regen`]) or a creature's bio equations
+    /// ([`BioStore::apply_regen`]); the raw attribute until those equations run.
     pub life_regen_per_sec: f32,
     pub energy_regen_per_sec: f32,
     pub offensive_ability: f32,
@@ -824,6 +931,12 @@ pub struct CharacterSheet {
     pub constitution_modifier: f32,
     /// Constitution limit (`GetConstitutionLimit` = `CharAttributeAccumulator::GetValue(10)`).
     pub constitution: f32,
+    /// `characterLifeModifier` / `characterManaModifier` raw modifier totals (`GetModifier(4)` / `(5)`).
+    /// `CharacterBio::UpdateResources` compares each (and the constitution's) with the last refresh's;
+    /// `CharacterBio::Update` then keeps the current value as the same fraction of the new maximum. A change of the
+    /// maximum from a flat source leaves the current value as it is.
+    pub life_modifier: f32,
+    pub energy_modifier: f32,
     /// `characterIncreasedExperience` (`CharAttributeAccumulator::GetValue(55)`):
     /// every experience gain + round(xp × this %) (
     /// `Character::ReceiveExperience`).
@@ -870,6 +983,8 @@ pub struct Contributions<'a> {
     pub item_sets: Vec<Source<'a>>,
     pub game_balance: Vec<Source<'a>>,
     pub equipment: Vec<Source<'a>>,
+    /// The holder's [`slow_resistance`], known before the skills pass like the engine's defense pre-pass.
+    pub slow_resistance: f32,
 }
 
 /// Builds the final accumulator. Only the skill, item-set and equipment
@@ -881,6 +996,7 @@ pub fn accumulate(
     c: &Contributions,
 ) -> CharAttrAccumulator {
     let mut acc = bio.base.clone();
+    acc.slow_resistance = c.slow_resistance;
     acc.contribute(rates, |a| c.skills.iter().for_each(|f| f(a)));
     acc.contribute(rates, |a| c.item_sets.iter().for_each(|f| f(a)));
     c.game_balance.iter().for_each(|f| f(&mut acc));
@@ -981,6 +1097,8 @@ impl CharacterSheet {
             percent_heal_increase: acc.modifier[CharAttr::PercentHealIncrease as usize],
             constitution_modifier: acc.modifier[CharAttr::Constitution as usize],
             constitution: acc.get(CharAttr::Constitution),
+            life_modifier: acc.modifier[CharAttr::Life as usize],
+            energy_modifier: acc.modifier[CharAttr::Energy as usize],
             experience_bonus: acc.get(CharAttr::IncreasedExperience),
             gold_bonus: acc.get(CharAttr::IncreasedGold),
             light_radius: acc.get(CharAttr::LightRadius),
@@ -1001,8 +1119,9 @@ pub fn record_resistances(rec: &Record) -> Vec<(CombatType, f32)> {
 }
 
 /// The `defensiveX` resistances of a field reading `get` as `(type, value)`,
-/// expanding the all / elemental groups like the engine (
-/// `DefenseAttributeAbs_AllResistance::AddToAccumulator`); zero fields are
+/// expanding the all / elemental / total speed groups like the engine (
+/// `DefenseAttributeAbs_AllResistance::AddToAccumulator`,
+/// `DefenseAttributeAbs_TotalSpeed::AddToAccumulator`); zero fields are
 /// left out.
 pub fn expand_resistances(get: impl Fn(gd_formats::sym::Sym) -> f32) -> Vec<(CombatType, f32)> {
     let mut out = Vec::new();
@@ -1019,6 +1138,16 @@ pub fn expand_resistances(get: impl Fn(gd_formats::sym::Sym) -> f32) -> Vec<(Com
                 out.extend(CombatType::ALL_RESISTANCES.iter().map(|t| (*t, v)))
             }
             CombatType::Elemental => out.extend(CombatType::ELEMENTAL.iter().map(|t| (*t, v))),
+            CombatType::TotalSpeed => out.extend(
+                [
+                    CombatType::TotalSpeed,
+                    CombatType::AttackSpeed,
+                    CombatType::CastSpeed,
+                    CombatType::RunSpeed,
+                ]
+                .iter()
+                .map(|t| (*t, v)),
+            ),
             t => out.push((t, v)),
         }
     }

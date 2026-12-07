@@ -15,10 +15,11 @@ pub struct Worn {
 }
 
 /// The `charLevel` of a character placed straight in a level file (a `Turret`, a town guard):
-/// `ExperienceLevelControl::ApplyLevel` gives `min(max(trunc(charLevel), minLevel), maxLevel)`
-/// (both default 1), or `minLevel` without an equation; the equation's `charLevel` is the players'
-/// average level. `Monster::RestoreState` keeps it when the region reloads ([`ProxyStates`]).
-/// PORT: the equation's `playerLevel` variable resolves to 0.
+/// `ExperienceLevelControl::ApplyLevel` truncates the result to an integer, then clamps its low
+/// 32 bits as an unsigned level (both bounds default to 1). Without an equation it takes `minLevel`.
+/// `ExperienceLevelControl::GetCharLevelVariable` reads the players' average for `charLevel`;
+/// `playerLevel` reads the control's own field, still zero at placed-character load.
+/// `Monster::RestoreState` keeps the level when the region reloads ([`ProxyStates`]).
 pub fn placed_char_level(db: &gd_formats::vfs::Database, record: &str, player_level: i32) -> i32 {
     let Some(r) = db.get(record) else {
         return 1;
@@ -35,8 +36,8 @@ pub fn placed_char_level(db: &gd_formats::vfs::Database, record: &str, player_le
     let v = eq.eval(&|n| {
         n.eq_ignore_ascii_case("charLevel")
             .then_some(player_level as f32)
-    }) as i32;
-    v.max(min).min(max)
+    }) as i64 as u32;
+    v.max(min as u32).min(max as u32) as i32
 }
 
 /// A placed NPC of a level (despawned with it; `usize::MAX`: a story monster's, left to the story).
@@ -55,7 +56,19 @@ pub struct MonsterState {
     pub pending: bool,
     /// A level placement's scale; None: the record's.
     pub scale: Option<f32>,
+    /// `Character.inEndlessDungeon`: the monster's level (region) is in the Shattered Realm dungeon when its level
+    /// populates (`Monster::InitialUpdate`; a pool's `ProxyPool::CreateEntry` sets it too). Kept with the state like
+    /// `Monster::RestoreState` keeps it.
+    pub in_dungeon: bool,
 }
+
+/// A monster flagged `Character.inEndlessDungeon`: its game balance reads the dungeon's adjustment pak instead of
+/// the altar's Ascendant paks ([`gd_sim::actor::monster_full`]). Spawned from [`MonsterState::in_dungeon`]; a summon
+/// and a death actor inherit it from the monster that made them (the engine tests the region at
+/// `Monster::InitialUpdate`, where they appear). PORT: a story-spawned monster (`spawn_story_proxy`) has no level
+/// to test, so it is never flagged.
+#[derive(Component)]
+pub struct InEndlessDungeon;
 
 /// The pool each "Unified Entities" group chose this session (`GameEngine.unifiedEntityChoices`):
 /// its proxies and set pieces share the choice.
@@ -73,9 +86,10 @@ pub struct ProxyStates(pub HashMap<(usize, u32), Vec<MonsterState>>);
 #[derive(Resource, Default)]
 pub struct HeroBosses(pub anvil_platform::collections::HashSet<String>);
 
+/// Monster profiles by (record, level, [`InEndlessDungeon`]).
 #[derive(Resource, Default)]
 pub struct ProfileCache(
-    pub HashMap<(String, i32), Option<(alloc::sync::Arc<gd_sim::actor::Profile>, f32)>>,
+    pub HashMap<(String, i32, bool), Option<(alloc::sync::Arc<gd_sim::actor::Profile>, f32)>>,
 );
 
 pub const PLAYER_PACK: &str = "records/controllers/factions/faction_player.dbr";
@@ -106,6 +120,18 @@ pub fn is_foe(
         return mine < 0.0;
     }
     pack.f32("factionPlayer").unwrap_or(0.0) < 0.0
+}
+
+/// `Proxy::RunProxy`'s faction gate: a proxy with a `factionRequired` runs only when the main player's value in
+/// it compares right with the `factionStanding` rank ([`gd_sim::proxy::FactionGate`]).
+pub fn proxy_faction_allows(
+    db: &gd_formats::vfs::Database,
+    factions: Option<&crate::factions::PlayerFactions>,
+    record: &str,
+) -> bool {
+    gd_sim::proxy::proxy_info(db, record)
+        .and_then(|i| i.faction)
+        .is_none_or(|g| g.allows(player_value(db, factions, g.faction)))
 }
 
 /// The player's value for faction `t`: the session's, else the player record's pack.
@@ -193,14 +219,17 @@ pub fn spawn_state(
             .0;
     let prof = profiles
         .0
-        .entry((m.record.clone(), m.level))
+        .entry((m.record.clone(), m.level, m.in_dungeon))
         .or_insert_with(|| {
-            let p = gd_sim::actor::monster(
+            let p = gd_sim::actor::monster_full(
                 &data.db,
                 &rules.0,
                 &m.record,
                 m.level,
                 gd_sim::actor::Side::Monster,
+                m.in_dungeon,
+                &[],
+                &[],
             )?;
             let radius = gd_game_core::combat::get_radius(data.db.get(&m.record), 0.5);
             Some((alloc::sync::Arc::new(p), radius))
@@ -217,6 +246,9 @@ pub fn spawn_state(
         level: m.level,
         slot,
     });
+    if m.in_dungeon {
+        commands.entity(e).put(InEndlessDungeon);
+    }
     if let Some((p, radius)) = prof {
         let mut ai = crate::combat::MonsterAi::from_record(data, &m.record, m.position);
         ai.patrol.replace(patrol.to_vec());
@@ -926,7 +958,15 @@ pub fn current_player_level(
 #[allow(clippy::too_many_arguments)]
 pub fn equip_monsters(
     mut commands: Commands,
-    mut q: Query<(Entity, &Monster, &mut gd_game_core::combat::Combatant), Added<Monster>>,
+    mut q: Query<
+        (
+            Entity,
+            &Monster,
+            &mut gd_game_core::combat::Combatant,
+            Has<InEndlessDungeon>,
+        ),
+        Added<Monster>,
+    >,
     data: Res<gd_game_core::data::GameData>,
     rules: Res<gd_game_core::rules::CombatRules>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
@@ -935,7 +975,7 @@ pub fn equip_monsters(
 ) {
     let idb = &data.item_db();
     let player_level = current_player_level(progress.as_deref(), loaded.as_deref()) as u32;
-    for (e, m, mut cb) in &mut q {
+    for (e, m, mut cb, in_dungeon) in &mut q {
         let params = session.loot(m.level.max(1) as u32, player_level);
         let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
         let (items, resolved): (Vec<_>, Vec<_>) =
@@ -961,6 +1001,7 @@ pub fn equip_monsters(
             &m.record,
             m.level,
             gd_sim::actor::Side::Monster,
+            in_dungeon,
             &[],
             &resolved,
         ) {
@@ -1006,7 +1047,11 @@ pub fn run_proxies(
         Res<gd_game_core::day_clock::DayClock>,
         Res<gd_game_core::options::GameOptions>,
     ),
-    mut bosses: ResMut<HeroBosses>,
+    (mut bosses, factions): (
+        ResMut<HeroBosses>,
+        Option<Res<crate::factions::PlayerFactions>>,
+    ),
+    rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
 ) {
     let player_level = current_player_level(progress.as_deref(), loaded.as_deref());
     let (mode, asc) = (session.mode(), session.ascendant());
@@ -1033,6 +1078,10 @@ pub fn run_proxies(
     );
     for (root, lp) in &levels {
         commands.entity(root).put(LevelPopulated);
+        // `Monster::InitialUpdate`: `IsRegionInDungeon`, once for the level (a level is a map region).
+        let in_dungeon = rt
+            .as_ref()
+            .is_some_and(|rt| rt.story.borrow().endless.in_dungeon(lp.level, false));
         let mut pending: Vec<PendingSpawn> = Vec::new();
         let no_patrol: alloc::sync::Arc<[[u32; 4]]> = alloc::sync::Arc::new([]);
         // Set pieces: their proxies join the level's, creatures become single-monster entries.
@@ -1101,6 +1150,7 @@ pub fn run_proxies(
                                 alive: true,
                                 pending: false,
                                 scale: None,
+                                in_dungeon,
                             }]
                         });
                         extra.push(ProxyCpu {
@@ -1136,6 +1186,7 @@ pub fn run_proxies(
         }
         for p in lp.proxies.iter().chain(&extra) {
             let key = (lp.level, p.entity);
+            let mut gated = false;
             let list = states.0.entry(key).or_insert_with(|| {
                 // A proxy its unique-entity group leaves out builds no pools: nothing spawns.
                 if !unique.loads(p.uid, crate::unique::Loader::Proxy) {
@@ -1143,6 +1194,13 @@ pub fn run_proxies(
                         "proxy {} {:?}: not chosen in its unique group",
                         p.record, p.uid
                     );
+                    return Vec::new();
+                }
+                // `Proxy::RunProxy`: the gate is tested each time the proxy runs (every level load), so a gated
+                // proxy leaves no state behind.
+                if !proxy_faction_allows(&assets.data.db, factions.as_deref(), &p.record) {
+                    debug!("proxy {}: faction gate", p.record);
+                    gated = true;
                     return Vec::new();
                 }
                 let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
@@ -1238,9 +1296,14 @@ pub fn run_proxies(
                         alive: true,
                         pending: ambush || endless,
                         scale: None,
+                        in_dungeon: endless || in_dungeon,
                     })
                     .collect()
             });
+            if gated {
+                states.0.remove(&key);
+                continue;
+            }
             let is_endless = assets
                 .data
                 .db
@@ -1328,6 +1391,7 @@ pub fn run_proxies(
                             alive: true,
                             pending: false,
                             scale: None,
+                            in_dungeon,
                         }]
                     });
                     pending.extend(list.iter().enumerate().filter(|(_, m)| m.alive).map(
@@ -1388,6 +1452,7 @@ pub fn run_proxies(
                         alive: true,
                         pending: false,
                         scale: placed,
+                        in_dungeon,
                     }]
                 });
                 pending.extend(list.iter().enumerate().filter(|(_, m)| m.alive).map(
@@ -1432,14 +1497,19 @@ pub fn death_actors(
     broken: Res<gd_game_core::world::Broken>,
     nav: Res<crate::nav::Nav>,
     q: Query<
-        (&Transform, &crate::monster_skills::MonsterSkills, &Monster),
+        (
+            &Transform,
+            &crate::monster_skills::MonsterSkills,
+            &Monster,
+            Has<InEndlessDungeon>,
+        ),
         Added<gd_game_core::combat::Dead>,
     >,
 ) {
     if fresh.begun() {
         *seq = DropSeq::default();
     }
-    for (tf, ms, m) in &q {
+    for (tf, ms, m, in_dungeon) in &q {
         for (skill, li) in &ms.on_death {
             let Some(rec) = spawner.data.db.get(skill.as_str()) else {
                 continue;
@@ -1523,12 +1593,15 @@ pub fn death_actors(
                     commands
                         .entity(ne)
                         .insert((LevelNpc(m.slot.0), Name::new("npc")));
-                } else if let Some(profile) = gd_sim::actor::monster(
+                } else if let Some(profile) = gd_sim::actor::monster_full(
                     &spawner.data.db,
                     &rules.0,
                     &obj,
                     m.level,
                     gd_sim::actor::Side::Monster,
+                    in_dungeon,
+                    &[],
+                    &[],
                 ) {
                     commands.entity(ne).insert((
                         Monster {
@@ -1542,6 +1615,9 @@ pub fn death_actors(
                         ),
                         crate::combat::MonsterAi::from_record(&spawner.data, &obj, t.translation),
                     ));
+                    if in_dungeon {
+                        commands.entity(ne).put(InEndlessDungeon);
+                    }
                 }
                 info!(
                     "{} spawned {}",
@@ -1632,6 +1708,9 @@ pub fn spawn_story_proxy(
     ignore_boss: bool,
     bosses: &mut HeroBosses,
 ) -> Vec<Entity> {
+    if !proxy_faction_allows(&data.db, factions, record) {
+        return Vec::new();
+    }
     let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
     let mode = session.mode();
     // PORT: a script-placed proxy's region (not traced): by position (`limits_at` when given).

@@ -244,7 +244,17 @@ pub fn collect(
             p.progress.attribute_points.max(0) as u32,
         );
         changed |= put(&mut v.skill_points, p.progress.skill_points.max(0) as u32);
-        changed |= put(&mut v.experience, p.progress.fraction(&rules.0.levels));
+        // `UIPlayerHud::Update`'s bar value: 100 (a full bar) at the maximum level (`Character::IsMaxLevel`), else
+        // (experience − last level's) / (next level's − last level's).
+        let at_max = p.progress.level >= rules.0.levels.max_level;
+        changed |= put(
+            &mut v.experience,
+            if at_max {
+                1.0
+            } else {
+                p.progress.fraction(&rules.0.levels)
+            },
+        );
         changed |= put(&mut v.experience_points, p.progress.experience);
         changed |= put(
             &mut v.experience_next,
@@ -420,7 +430,16 @@ pub fn collect(
             // rows were last built from, so `sheet_changed` stays true and the rows rebuild on
             // the frame the window opens.
             if sheet_changed && panels.character {
-                let pet = pet.map(|p| (p.1.profile.clone(), p.0.buff_stats(&data.db, p.2)));
+                let pet = pet.map(|p| {
+                    let bonuses = loadout
+                        .and_then(|l| {
+                            data.db
+                                .get(&p.0.record)
+                                .map(|r| gd_game::pets::pet_sheet_bonuses(&data, l, received, r))
+                        })
+                        .unwrap_or_default();
+                    (p.1.profile.clone(), p.0.buff_stats(&data.db, p.2), bonuses)
+                });
                 let foes = foes.owned();
                 (cache.1, cache.2) = sheet(
                     cb,
@@ -1100,11 +1119,17 @@ fn stat_rows(
         greatest_monster: session
             .greatest(loaded.map(|c| &c.0.stats), difficulty)
             .name,
+        // `Player::GetItemLevel` divides by every attached item; `Item::Load` reads `itemLevel` with default 0.
         item_levels: loadout
             .map(|l| {
                 l.items
                     .iter()
-                    .filter_map(|i| data.db.get(&i.base_name).and_then(|r| r.f32("itemLevel")))
+                    .map(|i| {
+                        data.db
+                            .get(&i.base_name)
+                            .and_then(|r| r.f32("itemLevel"))
+                            .unwrap_or(0.0)
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -1123,6 +1148,7 @@ fn sheet(
     loadout: Option<&gd_game_core::player::Loadout>,
     pet: Option<&(
         alloc::sync::Arc<gd_sim::actor::Profile>,
+        Vec<(gd_formats::arz::Record, usize)>,
         Vec<(gd_formats::arz::Record, usize)>,
     )>,
     reduction: &gd_sim::combat::ReductionInfo,
@@ -1145,9 +1171,10 @@ fn sheet(
             gd_sim::skills::sheet_augments(&data.db, &data.skill_trees(), &l.items);
         stats.extend(gd_sim::sheet::augment_rows(all, masteries));
         stats.extend(gd_sim::sheet::pet_rows(
-            &gd_game::pets::pet_bonuses(data, l),
+            pet.map_or(&[], |p| &p.2),
             pet.map_or(&[], |p| &p.1),
             pet.map(|p| &*p.0),
+            rules,
         ));
     }
     // The sheet's page II names the two mouse skills (their display tags).
@@ -1157,7 +1184,10 @@ fn sheet(
             stats.insert(format!("list.SkillDmg{n}"), SheetDps::hit_text(dps.hits[n]));
         }
     }
-    stats.insert("list.AvgDmg".into(), SheetDps::hit_text(dps.weapon_hit));
+    // The Weapon Damage row (`CharacterWindow::CombineHandDamage`'s rounded pair): `IntFormat` only when both ends
+    // are equal; unlike the skill rows it has no "min is 0" case.
+    let (lo, hi) = dps.weapon_hit;
+    stats.insert("list.AvgDmg".into(), gd_sim::sheet::dash(lo, hi, ""));
     (stats, rollovers)
 }
 

@@ -1456,11 +1456,25 @@ fn fit_sheet(ui: &mut Ui, tb: &gd_formats::ui::TextBox, text: &str) -> String {
 }
 
 fn vital_text(stat: super::hud::Stat, v: &super::HudVitals) -> String {
-    let (cur, max) = match stat {
-        super::hud::Stat::Health => (v.health, v.health_max),
-        _ => (v.energy, v.energy_max),
-    };
-    format!("{} / {}", cur.trunc() as i32, max.trunc() as i32)
+    use core::fmt::Write;
+    let mut s = String::new();
+    // `CharacterWindow::UpdatePage1`: `GetCurrentLifeInt` / `GetCurrentMana` (≥ 0), then the total's `(int)`.
+    match stat {
+        super::hud::Stat::Health => write!(
+            s,
+            "{} / {}",
+            super::overhead::life_int(v.health),
+            v.health_max.trunc() as i32
+        ),
+        _ => write!(
+            s,
+            "{} / {}",
+            v.energy.max(0.0) as i32,
+            v.energy_max.trunc() as i32
+        ),
+    }
+    .unwrap();
+    s
 }
 
 /// `HudValues::stats` row (as-is or through [`tag_value`]), or the greatest monster's name.

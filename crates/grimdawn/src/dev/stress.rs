@@ -115,6 +115,7 @@ fn keep_foes(
             alive: true,
             pending: false,
             scale: None,
+            in_dungeon: false,
         };
         if let Some(e) = gd_game::monsters::spawn_state(
             &mut commands,

@@ -57,7 +57,7 @@ fn experience_thresholds() {
     };
     let gained = p.add_experience(&rules.levels, t(1) as u32, 0.0);
     assert_eq!((gained, p.level), (1, 2));
-    assert_eq!(p.give_levels(&rules.levels, 3), 3);
+    assert_eq!(p.give_levels(&rules.levels, 3, 0.0), 3);
     assert_eq!((p.level, p.experience), (5, t(4)));
     let xp = gd_sim::progress::experience_reward(
         &db,

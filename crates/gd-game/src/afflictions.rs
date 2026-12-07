@@ -1,9 +1,14 @@
 //! Damage over time, debuffs and crowd control on characters, after `DurationDamageManager` (Game.dll):
 //!
-//! - DoTs (`AddDamage`): per damage type a 100 ms timeline, `dps × 0.1` per slot for the duration; the
+//! - DoTs (`AddDamage`): one entry per damage type and attacker, each a 100 ms timeline with its own tick clock,
+//!   `dps × 0.1` per slot for the duration; the
 //!   same source keeps the larger value, different sources stack (`gd_sim::combat::DotManager`). The
-//!   source is the owning object + attribute (item instance / skill record / passive), not the attacker
-//!   (`DamageAttributeDur::AddDamageToAccumulator`; `gd_sim::actor::Profile::dot_sources`).
+//!   source is the owning object + attribute (`DamageAttributeDur::AddDamageToAccumulator`): the attacker's own
+//!   object id for its record's attributes (`Character::ContributeMiscOffensiveDamageAttributes`), a skill object's
+//!   for a skill's (each character has its own), an item's; so two monsters of one record stack, and the attacker
+//!   is mixed into the key here (`gd_sim::actor::Profile::dot_sources`, [`gd_sim::actor::dot_source_key`]). A pet
+//!   bonus's carries the main player's id whichever pet attacks and is not mixed. PORT: a `PetPlayerScaling` pet's
+//!   attack (the owner's profile) is mixed with the pet, not the owner.
 //! - Debuffs (`AddFixedDamage`, slows, OA/DA/armor/resistance/damage reductions, fumble): per type every
 //!   slot keeps the largest value (`GetFixedDamage`); not scaled by critical hits
 //!   (`CombatAttributeDurFixedDamage`).
@@ -36,12 +41,20 @@
 //! - DoT combat numbers (`DurationDamageManager::Update`): the main player's own DoT damage (not its
 //!   pets') and the largest multiplier accumulate; every 1000 ms (per-character clock from spawn) the sum
 //!   is sent when ≥ 1, then both zero ([`DotNumbers`] → `crate::floating`).
-//! - Kill credit: every DoT entry keeps its attacker (a reflected hit's: the reflecting defender) and
-//!   its hit's skill. `DurationDamageManager::ExecuteDamage` sets the defender's attacker to the entry's
-//!   before each `CombatManager::ApplyDamage` (types other than 21), so a DoT kill is the applier's
-//!   (`crate::combat::KillCredit`) and reports the skill (`ActivateOnEnemyDeathSecondarySkills`).
-//!   PORT: a same-source stack keeps the stronger application's skill; entry order
-//!   (`gd_sim::combat::DotTick::last_source`) and leech-before-DoT order differ from the engine's list.
+//! - Kill credit: every DoT entry (one per damage type and attacker, a reflected hit's attacker being the reflecting
+//!   defender) keeps its attacker and its hit's skill. `DurationDamageManager::ExecuteDamage` sets the defender's
+//!   attacker to the entry's before each `CombatManager::ApplyDamage` (types other than 21), in list order, so the
+//!   DoT kill is the applier of the entry whose damage took the last life (`crate::combat::KillCredit`) and reports
+//!   its skill (`ActivateOnEnemyDeathSecondarySkills`; the slot's first application's, the others of the slot
+//!   entries are not passed on). Each entry's call registers its own damage (`GameEngine::RegisterDamage`).
+//! - Life and mana leech (`offensiveSlowLifeLeach` / `offensiveSlowManaLeach`, types 20 / 21) are entries of the same
+//!   list, so a re-application keeps the larger value per slot like any DoT. Type 20 damages the target through
+//!   `ApplyDamage` and gives the attacker `min(entry damage, the target's life before)` when the call dealt
+//!   something; type 21 skips `ApplyDamage` and gives `min(entry damage, the target's energy)` (the HUD lists
+//!   neither).
+//! - Racial pool: `TakeAttack` refills `CombatManager.racialBonusAbsoluteDefense` for every attack that reaches the
+//!   defender (a miss too) and `ApplyDamage` soaks it from every damage, so the DoT ticks and direct damage after an
+//!   attack drain what is left of it ([`Afflictions::receive`], [`absorb_damage`]).
 //! - Stun sound: `UpdateFxAndInfluence` calls `End*` / `Begin*` only when the effect changes;
 //!   `BeginStun` / `BeginSleep` → the controller's `Stunned` / `Sleep` state → `TakeStunAction` /
 //!   `TakeSleepAction`, whose `Execute` on a living character plays `Character::PlayStunSound`
@@ -136,8 +149,8 @@ pub struct Afflictions {
     /// `DurationDamageManager.involuntaryEffect`: the involuntary effect it last switched to.
     state: Option<T>,
     fx: Vec<(T, Entity)>,
-    /// `offensiveSlowLifeLeach` / `offensiveSlowManaLeach`: (type, per second, seconds left, source).
-    leech: Vec<(T, f32, f32, Entity)>,
+    /// `CombatManager.racialBonusAbsoluteDefense`: what is left of the pool the last attack set.
+    racial_pool: f32,
     /// `DurationDamageManager.textClock` / `.textDamage` / `.textMultiplier`.
     text: (i32, f32, f32),
     /// Damage without an attacker (`CombatManager::ApplyDamage`, no resistances), taken at the next
@@ -218,7 +231,6 @@ impl Afflictions {
     /// `dispelDamageOverTime`.
     pub fn clear_dots(&mut self) {
         self.dots = DotManager::default();
-        self.leech.clear();
     }
 
     /// Ends everything and returns the attached effects to remove; the icy look is left to [`shatter_icy`].
@@ -232,7 +244,6 @@ impl Afflictions {
 
     fn is_idle(&self) -> bool {
         self.dots.types().next().is_none()
-            && self.leech.is_empty()
             && self.fixed.is_empty()
             && self.cc.is_empty()
             && self.state.is_none()
@@ -287,7 +298,12 @@ impl Afflictions {
         self.fixed(T::DamageMultiplier)
     }
 
-    pub fn receive(&mut self, hit: &Hit, source: Entity, skill: Option<Sym>) {
+    /// `source` is the attacker (kill credit, leech); `key_source` the entity whose items own the DoT slot keys: the
+    /// attacker, or a `PetPlayerScaling` pet's player owner (the pet attacks with the owner's items, whose attribute
+    /// ids its totems and turrets share). Every attack that reached this defender, a missed one too, sets the racial
+    /// pool (`TakeAttack`).
+    pub fn receive(&mut self, hit: &Hit, source: Entity, key_source: Entity, skill: Option<Sym>) {
+        self.racial_pool = hit.racial_left;
         // `DurationDamageManager::BeginNewAttack`: any attack but retaliation / debuff / reflection wakes.
         if !matches!(
             hit.kind,
@@ -299,19 +315,24 @@ impl Afflictions {
             if d.dps[0] <= 0.0 || d.duration <= 0.0 {
                 continue;
             }
-            if is_dot_damage(d.ty) {
-                // Keyed by the DoT's owning source (`gd_sim::actor::dot_source_key`), not the attacker.
+            if is_dot_damage(d.ty) || matches!(d.ty, T::LifeLeech | T::ManaLeech) {
+                // Keyed by the DoT's owning source (`gd_sim::actor::dot_source_key`): an object id of the attacker's
+                // (its own, its skills'), so the attacker is part of the key but for a pet bonus's (the player's id,
+                // bit 0 set).
+                let key = if d.source & 1 == 1 {
+                    d.source
+                } else {
+                    d.source ^ (key_source.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) & !1)
+                };
                 self.dots.add_hit(
                     d.ty,
                     d.dps[0],
                     d.duration,
-                    d.source,
+                    key,
                     source.to_bits(),
                     d.hit_multiplier,
                     skill,
                 );
-            } else if matches!(d.ty, T::LifeLeech | T::ManaLeech) {
-                self.leech.push((d.ty, d.dps[0], d.duration, source));
             } else {
                 // Fixed entries (debuffs and type 61): each application is its own entry, the largest wins.
                 self.fixed.push((d.ty, d.dps[0], d.duration));
@@ -351,7 +372,11 @@ impl Afflictions {
             None => v.push((t, secs)),
         };
         // `DurationDamageManager::GetDamageData`: DoTs in insertion order, then the fixed list (unsorted).
-        for t in self.dots.types() {
+        for t in self
+            .dots
+            .types()
+            .filter(|t| !matches!(t, T::LifeLeech | T::ManaLeech))
+        {
             let r = self.dots.remaining(t);
             if r > 0.0 {
                 put(t, r);
@@ -473,12 +498,13 @@ pub(crate) fn tick(
     mut carry: Local<f32>,
     mut credits: Local<Vec<(Entity, T, f32)>>,
     mut took: Local<Vec<(Entity, f32)>>,
-    (players, mut numbers, invincible, links, pets, dummies): (
+    mut upd: Local<gd_sim::combat::DotUpdate>,
+    (players, mut numbers, invincible, links, mut pets, dummies): (
         Query<Entity, With<Player>>,
         MessageWriter<DotNumbers>,
         Query<(), With<crate::combat::Invincible>>,
         Query<&gd_game_core::reflect_link::ReflectLinks>,
-        Query<&crate::pets::Pet>,
+        Query<&mut crate::pets::Pet>,
         Query<(), With<gd_game_core::world::Dummy>>,
     ),
 ) {
@@ -512,7 +538,6 @@ pub(crate) fn tick(
         // Nothing active: only the text clock runs, without a `&mut` deref (change detection).
         if a.is_idle() && !stunned && !rooted && !ch.frozen && ch.slow == [1.0; 3] {
             let a = a.bypass_change_detection();
-            a.dots.update_from(ms, None);
             let t = &mut a.text;
             t.0 += ms;
             if t.0 >= 1000 {
@@ -529,49 +554,16 @@ pub(crate) fn tick(
         }
         let a = &mut *a;
         let mut lost = 0.0;
+        // `CombatManager.lastAttacker`: the attacker of the last entry that called `ApplyDamage`; and the entry whose
+        // damage took the last life.
         let mut last: Option<Entity> = None;
-        let mut dot_last = false;
+        let mut killer: Option<(Entity, Option<Sym>)> = None;
         // `ApplyDamage` → `RegisterDamage` per source ([`gd_game_core::combat::Attackers`]).
         took.clear();
-        // Leech over time (`ExecuteDamage` types 20/21): drained 1:1 to the source, capped at what the
-        // target has left; an invincible target (`Character::SubtractLife`) gives no life.
         let invincible_now = invincible.contains(e);
-        for l in a.leech.iter_mut() {
-            let secs = dt.min(l.2);
-            l.2 -= dt;
-            let amount = l.1 * secs;
-            if amount > 0.0 && l.0 == T::LifeLeech {
-                last = Some(l.3);
-            }
-            match l.0 {
-                T::LifeLeech => {
-                    let take = if invincible_now {
-                        0.0
-                    } else {
-                        amount.min((cb.life - lost).max(0.0))
-                    };
-                    lost += amount;
-                    credits.push((l.3, T::LifeLeech, take));
-                    took.push((l.3, amount));
-                }
-                _ => {
-                    if let Some(c) = caster.as_mut() {
-                        let take = amount.min(c.energy.max(0.0));
-                        c.energy -= take;
-                        credits.push((l.3, T::ManaLeech, take));
-                    }
-                }
-            }
-        }
-        a.leech.retain(|l| l.2 > 0.0);
-        // DoT ticks go through the damage-absorbing buffs (`ExecuteDamage` → `CombatManager::ApplyDamage`).
-        let dot = a.dots.update_from(ms, player);
-        if let Some(src) = dot.last_source.and_then(Entity::try_from_bits) {
-            last = Some(src);
-            dot_last = true;
-        }
-        a.text.1 += dot.from_source;
-        a.text.2 = a.text.2.max(dot.multiplier);
+        a.dots.update_from(ms, player, &mut upd);
+        a.text.1 += upd.from_source;
+        a.text.2 = a.text.2.max(upd.multiplier);
         a.text.0 += ms;
         if a.text.0 >= 1000 {
             if a.text.1 >= 1.0 {
@@ -583,49 +575,71 @@ pub(crate) fn tick(
             }
             a.text = (0, 0.0, 0.0);
         }
-        let (raw, before) = (dot.per_type.iter().map(|t| t.1).sum::<f32>(), lost);
-        let direct = core::mem::take(&mut a.direct);
-        let mut direct_lost = 0.0;
-        let dot_types = dot.per_type.len();
-        for (i, (ty, v)) in dot.per_type.into_iter().chain(direct).enumerate() {
-            let v = match shield.as_deref_mut() {
-                Some(sh) if !sh.0.is_empty() => sh.filter(ty, v),
-                _ => v,
-            };
-            // A reflect link's filter cuts the tick too (`ModifyDamage`); a DoT is not passed on.
-            let v = links.get(e).map_or(v, |l| {
-                l.0.iter().fold(v, |v, l| {
-                    if l.absorb > 0.0 {
-                        v - v * l.absorb * 0.01
-                    } else {
-                        v
+        // `ExecuteDamage`: one `CombatManager::ApplyDamage` per entry in list order.
+        let tlinks = links.get(e).ok();
+        for t in &upd.ticks {
+            let by = Entity::try_from_bits(t.attacker);
+            if t.ty == T::ManaLeech {
+                // Type 21 skips `ApplyDamage`: the energy it drains (at most what the target has) goes to the attacker.
+                // `DurationDamageManager::ExecuteDamage` queues the debit on the target's bio, but credits
+                // the source using the target's current energy before that debit is applied.
+                let energy = if let Some(c) = caster.as_mut() {
+                    if !invincible_now {
+                        c.spend(t.amount);
                     }
-                })
-            });
-            if i < dot_types {
-                lost += v;
-            } else {
-                direct_lost += v;
+                    c.energy
+                } else if let Ok(mut pet) = pets.get_mut(e) {
+                    if !invincible_now {
+                        pet.spend(t.amount);
+                    }
+                    pet.energy
+                } else {
+                    continue;
+                };
+                if let Some(by) = by {
+                    credits.push((by, T::ManaLeech, t.amount.min(energy.max(0.0))));
+                }
+                continue;
             }
+            if by.is_some() {
+                last = by;
+            }
+            let life_before = (cb.life - lost).max(0.0);
+            let v = absorb_damage(
+                &mut a.racial_pool,
+                shield.as_deref_mut(),
+                tlinks,
+                t.ty,
+                t.amount,
+            );
+            debug!("{e}: {:?} over time {v:.1}", t.ty);
+            if v <= 0.0 {
+                continue;
+            }
+            lost += v;
+            if let Some(by) = by {
+                took.push((by, v));
+                if killer.is_none() && life_before > 0.0 && cb.life - lost <= 0.0 {
+                    killer = Some((by, t.skill));
+                }
+                // Type 20: the attacker gets what the entry dealt, at most the life the target had; an invincible
+                // target (`Character::SubtractLife`) gives no life.
+                if t.ty == T::LifeLeech && !invincible_now {
+                    credits.push((by, T::LifeLeech, t.amount.min(life_before)));
+                }
+            }
+        }
+        // Damage without an attacker, through the same filters.
+        for (ty, v) in core::mem::take(&mut a.direct) {
+            let v = absorb_damage(&mut a.racial_pool, shield.as_deref_mut(), tlinks, ty, v);
             debug!("{e}: {ty:?} over time {v:.1}");
+            lost += v;
         }
         if let Some(sh) = shield.as_mut()
             && sh.0.iter().any(|s| s.absorb.spent())
         {
             sh.drop_spent();
         }
-        // PORT: each source's part of the filtered ticks in proportion (the engine filters entry by entry).
-        let kept = if raw > 0.0 {
-            (lost - before) / raw
-        } else {
-            0.0
-        };
-        took.extend(
-            dot.by_source
-                .iter()
-                .filter_map(|(s, d)| Entity::try_from_bits(*s).map(|s| (s, d * kept))),
-        );
-        lost += direct_lost;
         a.fixed.iter_mut().for_each(|f| f.2 -= dt);
         a.fixed.retain(|f| f.2 > 0.0);
         a.cc.iter_mut().for_each(|c| c.1 -= dt);
@@ -790,7 +804,7 @@ pub(crate) fn tick(
                     is_player,
                     &mut states,
                     &mut killed,
-                    last.map(|by| (by, dot_last.then_some(dot.last_skill).flatten())),
+                    killer.or(last.map(|by| (by, None))),
                 );
             }
         }
@@ -803,8 +817,44 @@ pub(crate) fn tick(
             cb.life = (cb.life + amount).min(cb.profile.sheet.life);
         } else if let Some(mut c) = caster {
             c.energy = (c.energy + amount).min(cb.profile.sheet.usable_energy());
+        } else if let Ok(mut pet) = pets.get_mut(source) {
+            pet.energy = (pet.energy + amount).min(cb.profile.sheet.usable_energy());
         }
     }
+}
+
+/// `CombatManager::ApplyDamage` before the life is subtracted: what is left of the racial absolute pool the last
+/// `TakeAttack` set (`racialBonusAbsoluteDefense`), then the damage-absorbing buffs, then a reflect link's filter
+/// (`ModifyDamage`; a DoT is not passed on). A call whose damage the pool takes whole stops there.
+fn absorb_damage(
+    pool: &mut f32,
+    shield: Option<&mut gd_game_core::casting::Shields>,
+    links: Option<&gd_game_core::reflect_link::ReflectLinks>,
+    ty: T,
+    mut v: f32,
+) -> f32 {
+    if *pool > 0.0 && v > 0.0 {
+        let soaked = pool.min(v);
+        *pool -= soaked;
+        v -= soaked;
+        if v <= 0.0 {
+            return 0.0;
+        }
+    }
+    if let Some(sh) = shield
+        && !sh.0.is_empty()
+    {
+        v = sh.filter(ty, v);
+    }
+    links.map_or(v, |l| {
+        l.0.iter().fold(v, |v, l| {
+            if l.absorb > 0.0 {
+                v - v * l.absorb * 0.01
+            } else {
+                v
+            }
+        })
+    })
 }
 
 /// `Skill_BuffSelfSick::Update` for the player's timed buffs.

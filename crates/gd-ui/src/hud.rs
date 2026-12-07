@@ -48,7 +48,7 @@ pub enum Stat {
 impl Stat {
     fn ratio(self, v: &HudValues, vit: &super::HudVitals) -> f32 {
         let r = match self {
-            Stat::Health => vit.health / vit.health_max.max(1.0),
+            Stat::Health => super::overhead::life_int(vit.health) as f32 / vit.health_max.max(1.0),
             Stat::Energy => vit.energy / vit.energy_max.max(1.0),
             Stat::EnergyReserved => vit.energy_reserved / vit.energy_max.max(1.0),
             Stat::Experience => v.experience,
@@ -2320,9 +2320,16 @@ pub fn orb_texts(
             Stat::Health => (values.health, values.health_max),
             _ => (values.energy, values.energy_max),
         };
-        // Truncated like the character window (`truncf` / int casts,
-        // GrimDawn.exe `CharacterWindow::UpdatePage1`).
-        let numbers = (cur.max(0.0) as i64, max as i64);
+        // `GetCurrentLifeInt` for health, `GetCurrentMana` (≥ 0) for energy; the total truncated
+        // (GrimDawn.exe `CharacterWindow::UpdatePage1`).
+        let numbers = (
+            if o.stat == Stat::Health {
+                super::overhead::life_int(cur)
+            } else {
+                cur.max(0.0) as i64
+            },
+            max as i64,
+        );
         if o.shown == Some(numbers) {
             continue;
         }

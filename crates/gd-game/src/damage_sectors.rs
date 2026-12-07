@@ -5,11 +5,13 @@
 //! id of its cell in its own region's level; with an entry whose damage × factor is above 0, a player
 //! not invincible and without an active purity skill (`SkillManager::IsPurityActive`; stock lists none):
 //! - takes `CombatManager::ApplyDamage(max life × damage, type)`: absorbs but no `TakeAttack`, so no
-//!   resistance, and `CancelAcceleratedLifeRegen`;
+//!   resistance, then `Player::CancelAcceleratedLifeRegen` puts the player in combat for 1 s ([`SECTOR_COMBAT`],
+//!   [`Constitution::enter_combat`]: the timer is set, even when a longer one was running);
 //! - the entry's effect record starts emitting at the player's centre of mass (placed, not attached).
 //!   PORT: the `FxPak` branch of a record that is no `EffectEntity` is not ported (no stock use).
 use crate::afflictions::Afflictions;
 use crate::combat::Invincible;
+use crate::constitution::Constitution;
 use crate::prelude::*;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
@@ -17,6 +19,9 @@ use gd_game_core::levels::Levels;
 use gd_game_core::player::Player;
 
 const DAMAGE_LAYER: usize = 7;
+
+/// `TickManager::Tick` passes `CancelAcceleratedLifeRegen` 1000 ms × its factor (1.0).
+const SECTOR_COMBAT: f32 = 1.0;
 
 /// `TickManager` +0: ms to the next tick.
 #[derive(Resource)]
@@ -56,6 +61,7 @@ fn damage_tick(
             &gd_game_core::character::Character,
             &mut Afflictions,
             Has<Invincible>,
+            Option<&mut Constitution>,
         ),
         (With<Player>, Without<Dead>),
     >,
@@ -70,7 +76,7 @@ fn damage_tick(
         n += 1;
     }
     let region = gd_game_core::riftgates::player_region(rt.as_deref());
-    for (tf, cb, ch, mut afflictions, invincible) in &mut players {
+    for (tf, cb, ch, mut afflictions, invincible, mut constitution) in &mut players {
         let Some(sector) = sector_at(&levels, region, tf.translation) else {
             continue;
         };
@@ -87,6 +93,9 @@ fn damage_tick(
         let at = tf.translation + tf.rotation * crate::monster_skills::character_center(&data, ch);
         for _ in 0..n {
             afflictions.apply_damage(ty, cb.profile.sheet.life * sector.damage);
+            if let Some(c) = constitution.as_deref_mut() {
+                c.enter_combat(SECTOR_COMBAT);
+            }
             if !sector.record.is_empty() {
                 gd_game_core::visuals::notify(&mut commands, &sector.record);
                 commands.spawn((

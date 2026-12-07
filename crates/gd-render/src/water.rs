@@ -85,6 +85,7 @@ use crate::textures::Textures;
 use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
+use anvil_platform::math::Precise as _;
 use anvil_scene::image::ImageSampler;
 use anvil_scene::image::{TextureFormat, TextureViewDimension};
 use anvil_scene::mesh::Indices;
@@ -675,7 +676,12 @@ fn path_segment(
 
 fn uniform_for(wt: &WaterType, path: bool, noise: &NoiseState) -> WaterUniform {
     let p = wt.params;
-    let ang = p[8].to_radians();
+    let degrees = if p[8].abs() > 8192.0_f32.to_degrees() {
+        p[8] % 360.0
+    } else {
+        p[8]
+    };
+    let ang = degrees.to_radians();
     WaterUniform {
         surface: Vec4::new(p[5], p[6], p[7], 0.0),
         water_color: Vec4::new(p[11], p[12], p[13], 1.0),
@@ -927,13 +933,30 @@ pub struct RippleMaterial {
     pub ripples: Handle<ShaderBuffer>,
 }
 
-#[derive(Default)]
 pub struct RippleSet {
     pub sim: gd_sim::weather::Ripples,
+    turns: [[f32; 2]; gd_sim::weather::Ripples::SLOTS],
     pub requests: Vec<(Vec3, f32, f32)>,
     draw: Option<(Entity, Handle<ShaderBuffer>, Handle<RippleMaterial>)>,
     shown: bool,
     scratch: Vec<[f32; 4]>,
+}
+
+impl Default for RippleSet {
+    fn default() -> Self {
+        Self {
+            sim: Default::default(),
+            // Slot angles are fixed and can exceed two billion radians: reduce them precisely once.
+            turns: core::array::from_fn(|i| {
+                let (sin, cos) = gd_sim::weather::Ripples::angle(i).sin_cos_precise();
+                [cos, sin]
+            }),
+            requests: Vec::new(),
+            draw: None,
+            shown: false,
+            scratch: Vec::new(),
+        }
+    }
 }
 
 impl RippleSet {
@@ -1010,10 +1033,9 @@ pub(crate) fn update_ripples(
             if !r.drawn {
                 continue;
             }
-            let a = gd_sim::weather::Ripples::angle(i);
+            let [cos, sin] = set.turns[i];
             set.scratch.push([r.pos[0], r.pos[1], r.pos[2], 0.0]);
-            set.scratch
-                .push([a.cos() * r.size, a.sin() * r.size, r.alpha, 0.0]);
+            set.scratch.push([cos * r.size, sin * r.size, r.alpha, 0.0]);
         }
     }
     let n = (set.scratch.len() - 1) / 2;

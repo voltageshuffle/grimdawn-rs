@@ -1,5 +1,6 @@
 //! The `SkillProfile_Modifiers` lines: energy cost, cooldown, duration, radius, targets
-//! (`SkillProfile_Modifiers::CreateUIText` / `SkillProfile_Modifiers::CreateUINextText`).
+//! (`SkillProfile_Modifiers::CreateUIText` / `SkillProfile_Modifiers::CreateUINextText`). `Skill::CreateUIModifierText` reduces only the
+//! cooldown (when above 0, modifiers' included) and the energy cost; a duration of -1000 or less is "permanent".
 use super::*;
 
 /// How a changed value is tested in `SkillProfile_Modifiers::CreateUINextText` (the "next level" text:
@@ -239,7 +240,7 @@ pub(super) fn param_lines(
     // (an unlearned devotion star, `reduce` false) gets none of the manager's. The energy cost is
     // [`crate::actor::skill_energy_cost`] without the chance part. The skill's own part is
     // `Skill::GetTotalSkillAttribute`'s own sum without the `skillCooldownReductionChance` roll.
-    // PORT: a modifier's cooldown reads unreduced.
+    // A cooldown at or below 0 (a modifier's "-n s") stays as it is; a modifier's "+n s" is reduced too.
     let cdr = ctx.player.filter(|_| reduce).map_or(0.0, |(_, p)| {
         p.skill_attribute(crate::actor::SkillAttr::CooldownReduction) * 0.01
     });
@@ -261,13 +262,23 @@ pub(super) fn param_lines(
             |_| false,
         )
     };
+    let secondary_scale = super::secondary_potency(ctx, rec).map_or(1.0, |x| x * 0.01 + 1.0);
     // A listed value at a level, reduced as above.
     let value = |field: &str, lv: u32| match field {
         "skillManaCost" => energy(lv),
-        "skillCooldownTime" if !is_mod => {
-            let own = sum("skillCooldownReduction", lv);
-            let own = own + own.abs() * sum("skillCooldownReductionModifier", lv) * 0.01;
-            sum(field, lv) * (1.0 - cdr - own * 0.01).max(0.0)
+        "skillCooldownTime" => {
+            let v = sum(field, lv);
+            if v > 0.0 {
+                let own = sum("skillCooldownReduction", lv);
+                let own = own + own.abs() * sum("skillCooldownReductionModifier", lv) * 0.01;
+                v * (1.0 - cdr - own * 0.01).max(0.0)
+            } else {
+                v
+            }
+        }
+        // A `SkillSecondary`'s active life / energy costs take its parent's potency (`1 + x × 0.01`).
+        "skillActiveManaCost" | "skillActiveLifeCost" | "skillActivePercentLifeCost" => {
+            sum(field, lv) * secondary_scale
         }
         _ => sum(field, lv),
     };
@@ -329,8 +340,9 @@ pub(super) fn param_lines(
         };
         let tag = tag.as_str();
         let text = match tag {
-            // A permanent buff holds a duration of -1 s (Blade Barrier's `mi` modifier).
-            "SkillSecondFormat" if field == "skillActiveDuration" && v <= -1.0 => {
+            // `SkillProfile_Modifiers::CreateUIText`: a duration of -1000 or less reads as permanent; the
+            // stock Blade Barrier modifier's -1 is an ordinary (negative) duration.
+            "SkillSecondFormat" if field == "skillActiveDuration" && v <= -1000.0 => {
                 ctx.fmt("tagPermanentDuration", &[])
             }
             "TargetNumber"

@@ -5,6 +5,8 @@
 //! already has a component takes no other (`ItemRelic::CanRelicBeUsedOn`);
 //! partial components (`var1` shards below `completedRelicLevel`) combine only
 //! with the same record (`TestCompatibility`) and cannot be socketed.
+//! A relic (`ItemArtifact`) created without a completion bonus gets one in `ItemArtifact::InitializeItem`,
+//! picked with the second Schrage step of its seed ([`seed_bonus`]); `resolve` applies it.
 use super::ItemDb;
 use super::loot::RANDOMIZER_ENTRIES;
 use crate::prelude::*;
@@ -94,4 +96,11 @@ pub fn roll_bonus(db: &ItemDb, component: &Record, rng: &mut Rng) -> String {
         }
     }
     String::new()
+}
+
+/// The bonus `ItemArtifact::InitializeItem` gives a relic created without one, from its
+/// `seed`: the pick of [`roll_bonus`] on the item's attribute stream
+/// ([`super::jitter::item_stream`], one Schrage step), so the pick is the second step of the seed.
+pub fn seed_bonus(db: &ItemDb, component: &Record, seed: u32) -> String {
+    roll_bonus(db, component, &mut super::jitter::item_stream(seed))
 }
