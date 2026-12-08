@@ -79,6 +79,14 @@ pub fn count(names: &[String], inv: &Inventory, stash: &Stash) -> u32 {
     items + stored
 }
 
+/// [`count`] of one reagent record; without a loaded stash (headless sessions) the bags alone.
+pub fn held(record: &String, inv: &Inventory, stash: Option<&Stash>) -> u32 {
+    stash.map_or_else(
+        || inv.count_by_record(record),
+        |s| count(core::slice::from_ref(record), inv, s),
+    )
+}
+
 pub fn take_from_sack(
     names: &[String],
     left: &mut u32,

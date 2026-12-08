@@ -118,6 +118,20 @@ pub struct BuffFx {
     pub point: Option<String>,
 }
 
+/// On a caster, for the length of its cast: the skill's animation-driven effects (`Skill::ParticleEffect1..3`,
+/// [`crate::skill_fx::particle_effect`]); `slots[n]` is the effect record and the attach point (empty:
+/// the origin) of effect n + 1. The clip's `PS{n}Start` starts it on the caster, `PS{n}End` (or the cast's
+/// end) stops it. Each started effect is a [`BuffFx`] child of the caster with a [`SkillPfxSlot`].
+#[derive(Component, Clone, Debug)]
+pub struct SkillPfx {
+    pub skill: gd_formats::sym::Sym,
+    pub slots: [Option<(gd_formats::sym::Sym, gd_formats::sym::Sym)>; 3],
+}
+
+/// Marks a [`BuffFx`] started by `PS{n}Start` (0-based `n`); the entity ends with `StopEmitting`.
+#[derive(Component)]
+pub struct SkillPfxSlot(pub u8);
+
 /// A looping `SoundPak` for as long as this entity lives: at the [`on`](Self::on) entity
 /// (`SoundPak::Track`), else at [`at`](Self::at); when the entity goes it fades out over
 /// [`fade`](Self::fade) seconds (`SoundPak::FadeLastPlayedSound`).

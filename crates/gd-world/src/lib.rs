@@ -1499,12 +1499,15 @@ fn spawn_object(
     if let Some(a) = &o.anims {
         commands.entity(e).put(a.clone());
     }
+    // A static object's mesh-attached effects hide while it is faded (`Actor::SetTransparency(Frustum)`).
+    let mut effects = Vec::new();
     if o.moves() {
         gd_render::fx::spawn_mesh_attachments(commands, data, m, e);
     } else {
         for fx in gd_render::fx::mesh_attached(m, o.transform) {
             let id = gd_render::fx::spawn_placed(commands, &fx);
             commands.entity(root).add_child(id);
+            effects.push(id);
         }
         for (record, at) in gd_render::fx::mesh_lights(m) {
             if let Some(l) = data
@@ -1535,9 +1538,10 @@ fn spawn_object(
         f.place(o.transform.translation.y, min, max);
         commands.entity(e).put(f);
     }
-    if let Some(st) = o.see_through.and_then(|max| {
+    if let Some(mut st) = o.see_through.and_then(|max| {
         gd_render::see_through::SeeThrough::new(max, &m.msh, o.transform, &parts, &m.part_sections)
     }) {
+        st.effects = effects;
         commands.entity(e).insert(st);
     }
     commands.entity(root).add_child(e);

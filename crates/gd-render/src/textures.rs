@@ -95,12 +95,13 @@ impl<A: Asset, X: Copy> WeakHandles<A, X> {
 enum Kind {
     Data,
     Gray,
+    Gray75,
     Cube,
 }
 
 #[derive(Resource, Default)]
 pub struct Textures {
-    cache: [WeakHandles<Image, u8>; 3],
+    cache: [WeakHandles<Image, u8>; 4],
     loading: Vec<anvil_tasks::Job<(String, Option<(Image, u8)>)>>,
     in_flight: anvil_platform::collections::HashSet<String>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
@@ -179,8 +180,42 @@ impl Textures {
         path: &str,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
+        self.shaded(Kind::Gray, data, path, images, |p| {
+            let l = (0.299f32 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
+                .round()
+                .min(255.0) as u8;
+            p[..3].fill(l);
+        })
+    }
+
+    /// The first frame through the UI's `grayscale75` shader (`basictexture.ssh` `psGrayscale75`, ps_1_1): rgb =
+    /// `0.25 * rgb + 0.75 * luma` with luma = `0.2126 R + 0.7152 G + 0.0722 B` (alpha kept; the shader's texel × vertex
+    /// colour, white here), in gamma space.
+    pub fn get_gray75(
+        &mut self,
+        data: &GameData,
+        path: &str,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        self.shaded(Kind::Gray75, data, path, images, |p| {
+            let l = 0.2126f32 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+            for c in &mut p[..3] {
+                *c = (0.25 * *c as f32 + 0.75 * l).round().min(255.0) as u8;
+            }
+        })
+    }
+
+    /// A texture's first frame with `f` applied to each RGBA texel, cached under `kind`.
+    fn shaded(
+        &mut self,
+        kind: Kind,
+        data: &GameData,
+        path: &str,
+        images: &mut Assets<Image>,
+        f: impl Fn(&mut [u8; 4]),
+    ) -> Option<Handle<Image>> {
         let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(Kind::Gray, &key) {
+        if let Some(h) = self.hit(kind, &key) {
             return h.map(|(h, _)| h);
         }
         let h = data
@@ -189,17 +224,17 @@ impl Textures {
             .ok()
             .and_then(|b| Tex::parse_owned(b).ok())
             .and_then(|t| {
-                let f = t.frames.first()?;
-                let mut px = f.decode_rgba8(0).ok()?;
-                for p in px.as_chunks_mut::<4>().0 {
-                    let l = (0.299f32 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
-                        .round()
-                        .min(255.0) as u8;
-                    p[..3].fill(l);
-                }
-                Some(images.add(Image::new(f.width, f.height, TextureFormat::Rgba8Unorm, px)))
+                let fr = t.frames.first()?;
+                let mut px = fr.decode_rgba8(0).ok()?;
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(f);
+                Some(images.add(Image::new(
+                    fr.width,
+                    fr.height,
+                    TextureFormat::Rgba8Unorm,
+                    px,
+                )))
             });
-        self.insert(Kind::Gray, &key, h.as_ref().map(|h| (h, 0)));
+        self.insert(kind, &key, h.as_ref().map(|h| (h, 0)));
         h
     }
 }

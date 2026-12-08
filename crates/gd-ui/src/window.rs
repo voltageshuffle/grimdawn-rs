@@ -433,10 +433,14 @@ impl Default for WindowPolicy {
         let mask = |ws: &[Window]| ws.iter().fold(0u16, |m, w| m | (1 << w.index()));
         let mut closes = [0u16; Window::COUNT];
         // Character / Skills and the full-screen Devotion map replace each other: a window opened under
-        // the map would stay hidden yet take clicks.
-        closes[Character.index()] = mask(&[Skills, Devotion, Factions, Achievements, LootFilter]);
-        closes[Skills.index()] = mask(&[Character, Devotion, Factions, Achievements, LootFilter]);
-        closes[Devotion.index()] = mask(&[Character, Skills, Factions, Achievements]);
+        // the map would stay hidden yet take clicks. Their HUD buttons (`UIPlayerHud::OnToolbarButton`:
+        // `ShowCharacterWindow` / `ShowSkillsWindow` / the skills button's `CloseWindows`) run
+        // `UIPlayerHud::ClosePanels`, which hides the world map too.
+        closes[Character.index()] =
+            mask(&[Skills, Devotion, Map, Factions, Achievements, LootFilter]);
+        closes[Skills.index()] =
+            mask(&[Character, Devotion, Map, Factions, Achievements, LootFilter]);
+        closes[Devotion.index()] = mask(&[Character, Skills, Map, Factions, Achievements]);
         closes[Journal.index()] = mask(&[Factions, Achievements]);
         // The map takes the screen: every panel under it closes rather than staying open behind it.
         closes[Map.index()] = mask(&[

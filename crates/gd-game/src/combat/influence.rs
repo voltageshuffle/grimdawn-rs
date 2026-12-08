@@ -167,7 +167,11 @@ pub(super) fn join_converted(
                 } else {
                     e.try_strip::<Allied>();
                 }
-                e.try_put(Converted { left: secs, leader, faction });
+                e.try_put(Converted {
+                    left: secs,
+                    leader,
+                    faction,
+                });
                 joined.insert(ev.target);
             }
             // A player's pet: a monster's convert joins it to that monster's pack and makes the monster its leader.

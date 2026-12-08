@@ -72,15 +72,17 @@ pub struct AutocastPlugin;
 
 impl Plugin for AutocastPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Triggered>().add_msg::<BuffApplied>().add_systems(
-            Update,
-            (
-                collect_autocasts.run_if(resource_exists::<Inventory>),
-                run_autocasts.in_set(AutocastStage::Trigger),
-            )
-                .chain()
-                .after(gd_game_core::combat::CombatSet),
-        );
+        app.add_msg::<Triggered>()
+            .add_msg::<BuffApplied>()
+            .add_systems(
+                Update,
+                (
+                    collect_autocasts.run_if(resource_exists::<Inventory>),
+                    run_autocasts.in_set(AutocastStage::Trigger),
+                )
+                    .chain()
+                    .after(gd_game_core::combat::CombatSet),
+            );
     }
 }
 
@@ -280,7 +282,10 @@ fn parse(
     };
     Some(Auto {
         skill,
-        profile: db.get(skill.as_str()).and_then(gd_sim::skills::profile_name).map_or(skill, Sym::new),
+        profile: db
+            .get(skill.as_str())
+            .and_then(gd_sim::skills::profile_name)
+            .map_or(skill, Sym::new),
         level: level.max(1),
         trigger,
         chance: c.f32("chanceToRun").unwrap_or(100.0),
@@ -663,7 +668,6 @@ pub(crate) fn attack_counts(
                     .is_some_and(|r| r.class != "Skill_BuffAttackRadiusDrop")
         })
 }
-
 
 /// `Skill::CanModifyChanceToRun`: false for the summons, the curses and projectile debuffs, the aura toggles and
 /// `Skill_OnHitAttackRadius`.
@@ -1203,17 +1207,20 @@ pub(crate) fn trigger_skill_autocasts(
     let dt = time.delta_secs();
     // (owner, trigger, skill used, character involved, the skill `used` belongs to)
     let mut events: Vec<(Entity, Trigger, Option<Sym>, Entity, Option<Sym>)> = Vec::new();
-    let mut attack =
-        |attacker: Entity, target: Entity, skill: Option<Sym>, parent: Option<Sym>, critical: bool| {
-            if !owners.contains(attacker) {
-                return;
-            }
-            let used = skill.or_else(|| Some(gd_game_core::casting::default_attack()));
-            if critical {
-                events.push((attacker, Trigger::AttackEnemyCrit, used, target, parent));
-            }
-            events.push((attacker, Trigger::AttackEnemy, used, target, parent));
-        };
+    let mut attack = |attacker: Entity,
+                      target: Entity,
+                      skill: Option<Sym>,
+                      parent: Option<Sym>,
+                      critical: bool| {
+        if !owners.contains(attacker) {
+            return;
+        }
+        let used = skill.or_else(|| Some(gd_game_core::casting::default_attack()));
+        if critical {
+            events.push((attacker, Trigger::AttackEnemyCrit, used, target, parent));
+        }
+        events.push((attacker, Trigger::AttackEnemy, used, target, parent));
+    };
     for m in made.read() {
         attack(m.attacker, m.target, m.skill, m.parent, m.critical);
     }

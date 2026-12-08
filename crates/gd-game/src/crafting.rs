@@ -89,7 +89,11 @@ pub fn craft(
         .is_some_and(|r| r.bool("forcedRelicCompletion"))
     {
         for it in &mut items {
-            if let Some(r) = data.db.get(&it.base_name).filter(|r| r.class == "ItemRelic") {
+            if let Some(r) = data
+                .db
+                .get(&it.base_name)
+                .filter(|r| r.class == "ItemRelic")
+            {
                 it.var1 = gd_sim::items::components::shards_needed(r);
             }
         }

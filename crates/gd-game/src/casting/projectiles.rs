@@ -46,7 +46,7 @@ pub(super) fn projectile_debuf_name(wrapper: &Record, level_index: usize) -> Opt
         .map(|n| n.to_string())
 }
 
-/// `kGravity` (Engine.dll).
+/// `PhysicsEngine2::kGravity` (Engine.dll).
 const GRENADE_GRAVITY: f32 = 14.0;
 
 /// `ProjectileGrenade`: a ballistic body (gravity 14 m/s²) launched at `launchAngle` (clamped 10–80°)
@@ -758,7 +758,15 @@ pub(super) fn fly_projectiles(
             f.left -= dt;
             if f.left <= 0.0 {
                 f.left = f.every;
-                split(&mut commands, &data, &nav, &world_coll, p, tf.translation, None);
+                split(
+                    &mut commands,
+                    &data,
+                    &nav,
+                    &world_coll,
+                    p,
+                    tf.translation,
+                    None,
+                );
             }
         }
         let mut grenade_boom = false;
@@ -1077,6 +1085,15 @@ pub(super) fn fly_projectiles(
                 });
             }
         } else if p.debuf.is_none() {
+            // `SkillActivated::ApplyRangedDamage`: a weapon skill's shot creates its `Skill::CreateTargetFx` at each
+            // target it hits, the explosion's extra targets only without `targetFxFirstOnly`.
+            let weapon_fx = data
+                .db
+                .get(p.skill.as_str())
+                .filter(|r| {
+                    gd_game_core::casting::kind_of(r) == gd_game_core::casting::Kind::Weapon
+                })
+                .map(|r| r.bool("targetFxFirstOnly"));
             for &t in &targets {
                 hits.write(SkillHit {
                     attacker: p.attacker,
@@ -1089,6 +1106,22 @@ pub(super) fn fly_projectiles(
                     projectile: true,
                     fumbled: p.fumbled,
                 });
+                if let Some(first_only) = weapon_fx
+                    && (!first_only || Some(t) == hit_monster)
+                    && let Some(at) = list.iter().find(|m| m.0 == t).map(|m| m.1.translation)
+                {
+                    let (links, _, owner) =
+                        attackers.get(p.attacker).unwrap_or((None, false, None));
+                    crate::weapon_pool::weapon_target_fx(
+                        &mut commands,
+                        &data,
+                        links,
+                        owner.map(|o| &o.0.skills),
+                        (p.skill, p.level_index),
+                        p.parent,
+                        at,
+                    );
+                }
             }
             activations.write_batch(crate::secondary::Activate::on_hits(
                 p.attacker,
@@ -1153,7 +1186,15 @@ pub(super) fn fly_projectiles(
         // (`ProjectileFireballLike::UpdateSelf`, state 3: `ProcessFragmentation` under `ProcessExplosion`'s found
         // flag); a hit, a grenade or an exploding projectile always does.
         if boom && (hit_monster.is_some() || landed || lob.is_some() || any_target) {
-            split(&mut commands, &data, &nav, &world_coll, p, blast, hit_monster);
+            split(
+                &mut commands,
+                &data,
+                &nav,
+                &world_coll,
+                p,
+                blast,
+                hit_monster,
+            );
         }
         // Piercing (rolls 0.1–100 against the chance): fly on; fragments split at every hit and each
         // target is hit once.
@@ -1170,7 +1211,15 @@ pub(super) fn fly_projectiles(
         }
         // `ProjectileFragmenting` with `fragmentOnStop`: one more split as it ends.
         if fragmenting.as_deref().is_some_and(|f| f.on_stop) {
-            split(&mut commands, &data, &nav, &world_coll, p, tf.translation, None);
+            split(
+                &mut commands,
+                &data,
+                &nav,
+                &world_coll,
+                p,
+                tf.translation,
+                None,
+            );
         }
         // `ProjectileBase::SpecialSecondaryActivation`: the skill's special secondaries at its
         // position, no targets, on a hit and at the end alike; only `ProjectileHoming` and

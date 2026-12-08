@@ -6,8 +6,21 @@
 //! fires instead as a [`gd_game_core::casting::ProcCast`] with the pool attack as its parent. The roll happens as
 //! the action starts (`SkillActivatedWeaponPool::StartAction` → `SkillManager::SelectWeaponPoolSkill`):
 //! [`start_swing`] for a plain swing and [`pool_cast_starts`] for a pool-skill cast store it in [`PoolPick`] until
-//! the action's hit uses it. The picked skill's `skillSpecialAnimationName` plays as the swing's clip
-//! ([`pool_swing_specials`]), and the hit point is that clip's `RightHandHit`. Shapes per class: [`pool_kind`].
+//! the action's hit uses it. The action is then the picked skill's (`SkillActivatedWeaponPool::StartAction` runs the
+//! picked `Skill_WPAttack`'s `StartAction`): its `skillSpecialAnimationName` replaces the clip of the swing
+//! ([`pool_swing_specials`], a plain swing) or of the cast (the cast states [`pool_cast_starts`] starts, which the
+//! hot bar's default attack and Onslaught use), the hit point is that clip's `RightHandHit`, and unless the pick is
+//! the default pool skill its `particleEffectName{n}` replace the parent's (`SkillActivatedWeaponPool::GetParticleEffect{n}`:
+//! Onslaught's weapon trail is not drawn for a Bloodfangs swing). Shapes per class: [`pool_kind`].
+//!
+//! Hit effects ([`weapon_target_fx`]): each struck foe of a weapon skill gets `Skill::CreateTargetFx` (the skill's
+//! `targetFxPakName`) and a picked pool skill adds its parent's (`Skill_WPAttack::CreateTargetFx`:
+//! `SkillActivated::ApplyMeleeDamage` per struck foe, `ApplyRangedDamage` per projectile target). A pick's
+//! `additionalProjectileFX` only rides the projectile of a ranged weapon (`SkillActivated::AddProjectileEffects`);
+//! a melee swing has none. PORT: the effect is created as the hit is emitted, not after `TakeAttack` accepted it;
+//! `targetFxFirstOnly` (checked only by `ApplyRangedDamage`, on an attack whose `AttackInfo` flag marks a secondary
+//! hit) limits a shot's effect to its direct target, not the explosion's others. The picked skill's own
+//! `PlaySkillSound{n}` forwarding is not ported (the swipe / hit sounds already follow the pick).
 //!
 //! Monsters run the same code: their `Skill_WPAttack*` skills form their pool and a `Skill_WeaponPool_Charged*`
 //! attack keeps [`PoolCharges`]. PORT: the monsters' pool skills' weapon requirements are not checked.
@@ -43,7 +56,9 @@ impl Plugin for WeaponPoolPlugin {
                 rebuild_links.run_if(resource_exists::<gd_game_core::inventory::Inventory>),
                 toggles_need_weapons.after(rebuild_links),
                 charge_profiles,
-                pool_cast_starts.before(crate::casting::CastingSet),
+                pool_cast_starts
+                    .after(crate::casting::CastingSet)
+                    .before(gd_game_core::character::CharacterStage::Drive),
                 // The swing's clip is picked before the drive plays it.
                 pool_swing_specials
                     .in_set(gd_game_core::character::CharacterStage::Drive)
@@ -164,24 +179,37 @@ pub fn start_swing(
     });
 }
 
-/// A weapon-pool proc's swing plays the picked skill's `skillSpecialAnimationName` ([`Character::swing_special`]);
-/// the hit point is that clip's `RightHandHit`. Runs as the swing starts, after [`PoolPick`] is inserted and before
-/// the drive plays its clip; a pick without a special name keeps the plain clip.
+/// The special animation a picked skill's action plays (`SkillActivatedWeapon::StartAction` →
+/// `Skill::StartSpecialAnimation` of the picked `Skill_WPAttack`): its `skillSpecialAnimationName`, or the first
+/// learned modifier's that names one (a character without a skill book: the record's).
+fn pick_special(data: &GameData, loadout: Option<&Loadout>, skill: Sym) -> Option<String> {
+    match loadout {
+        Some(l) => l
+            .skills
+            .special_animation(&data.db, &data.skill_trees(), skill),
+        None => data
+            .db
+            .get(skill.as_str())
+            .and_then(|r| r.str("skillSpecialAnimationName").map(str::to_owned)),
+    }
+}
+
+/// A weapon-pool proc's swing plays the picked skill's special animation ([`Character::swing_special`]); the hit
+/// point is that clip's `RightHandHit`. Runs as the swing starts, after [`PoolPick`] is inserted and before the
+/// drive plays its clip; a pick without a special name keeps the plain clip. Pool-skill casts (the default attack
+/// of the hot bar, Onslaught…) animate through their Cast state ([`pool_cast_starts`]).
 fn pool_swing_specials(
     data: Res<GameData>,
-    mut q: Query<(&PoolPick, &mut Character), Changed<PoolPick>>,
+    mut q: Query<(&PoolPick, &mut Character, Option<&Loadout>), Changed<PoolPick>>,
 ) {
-    for (p, mut ch) in &mut q {
-        // Pool-skill casts (Fire Strike itself…) animate through their Cast
-        // state; only a plain swing's roll replaces the attack clip.
+    for (p, mut ch, loadout) in &mut q {
         if ch.state != CharState::Attack {
             continue;
         }
-        ch.swing_special = p.pick.as_ref().and_then(|(skill, _)| {
-            data.db
-                .get(skill.as_str())
-                .and_then(|r| r.str("skillSpecialAnimationName").map(str::to_owned))
-        });
+        ch.swing_special = p
+            .pick
+            .as_ref()
+            .and_then(|(skill, _)| pick_special(&data, loadout, *skill));
     }
 }
 
@@ -203,15 +231,33 @@ pub fn start_pool_action(
     }
 }
 
-/// Pool-skill casts (Fire Strike, Cadence, Righteous Fervor) starting their
-/// animation decide their pool outcome now ([`start_pool_action`]).
+/// The pool skill every roll falls back to (`SkillManager::GetDefaultSkillId(1)`, loaded by `LoadDefaultSkills`):
+/// the plain weapon attack, so a pick of it changes nothing.
+const DEFAULT_POOL_SKILL: &str = "records/skills/default/defaultwpbasicattack.dbr";
+
+/// Pool-skill casts (the default attack, Fire Strike, Onslaught, Cadence, Righteous Fervor) starting their
+/// animation decide their pool outcome now ([`start_pool_action`]), before the drive plays the cast's clip. The
+/// action then is the picked skill's: its `skillSpecialAnimationName` replaces the cast's clip
+/// (`SkillActivatedWeaponPool::StartAction` runs the picked skill's `StartAction`) and, unless it is the default
+/// pool skill, its animation-driven effects replace the parent's (`SkillActivatedWeaponPool::GetParticleEffect{n}`
+/// ask the picked `Skill_WPAttack`; [`crate::casting::begin_pfx`]).
 fn pool_cast_starts(
     mut commands: Commands,
     data: Res<GameData>,
     mut rng: ResMut<PoolRng>,
-    q: Query<(Entity, &Casting, &SkillLinks, &PoolCharges), Added<Casting>>,
+    mut q: Query<
+        (
+            Entity,
+            &Casting,
+            &SkillLinks,
+            &PoolCharges,
+            Option<&mut Character>,
+            Option<&Loadout>,
+        ),
+        Added<Casting>,
+    >,
 ) {
-    for (e, cast, links, charges) in &q {
+    for (e, cast, links, charges, ch, loadout) in &mut q {
         if cast.kind != Kind::Weapon || cast.parent.is_some() {
             continue;
         }
@@ -222,14 +268,68 @@ fn pool_cast_starts(
         else {
             continue;
         };
-        commands.entity(e).try_put(start_pool_action(
+        let started = start_pool_action(
             links,
             charges,
             rec,
             cast.skill,
             cast.level_index,
             &mut rng.0,
-        ));
+        );
+        if let Some((pick, _)) = started.pick {
+            if let Some(mut ch) = ch
+                && ch.state == CharState::Cast
+                && let Some(special) = pick_special(&data, loadout, pick)
+                && ch.cast_anim.as_ref() != Some(&special)
+            {
+                ch.cast_anim = Some(special);
+                // Restart even when the cast's own clip already plays.
+                ch.playing = gd_sim::anim::AnimType::None;
+            }
+            if pick != gd_game_core::fixed_sym!(DEFAULT_POOL_SKILL)
+                && let Some(prec) = data.db.get(pick.as_str())
+            {
+                let mods = gd_game_core::skill_fx::override_mods(
+                    &data.db,
+                    Some(links),
+                    loadout.map(|l| &l.skills),
+                    pick,
+                );
+                crate::casting::begin_pfx(&mut commands, e, pick, prec, &mods);
+            }
+        }
+        commands.entity(e).try_put(started);
+    }
+}
+
+/// `Skill::CreateTargetFx` of a weapon hit landing at `at` (`SkillActivated::ApplyMeleeDamage` per struck foe,
+/// `ApplyRangedDamage` per projectile target): the skill's `targetFxPakName` ([`gd_game_core::skill_fx::target_fx`])
+/// and, for a picked pool skill, its `parent`'s too (`Skill_WPAttack::CreateTargetFx`). A skill without one and
+/// without learned modifiers (which may override it) costs one lookup.
+pub fn weapon_target_fx(
+    commands: &mut Commands,
+    data: &GameData,
+    links: Option<&SkillLinks>,
+    book: Option<&gd_sim::skills::SkillBook>,
+    (skill, level_index): (Sym, usize),
+    parent: Option<(Sym, usize)>,
+    at: Vec3,
+) {
+    let mut create = |s: Sym, li: usize| {
+        let Some(rec) = data.db.get(s.as_str()) else {
+            return;
+        };
+        if rec.get("targetFxPakName").is_none() && links.is_none_or(|l| l.mods_of(s).is_empty()) {
+            return;
+        }
+        let mods = gd_game_core::skill_fx::override_mods(&data.db, links, book, s);
+        if let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, &mods) {
+            gd_game_core::visuals::spawn_fx(commands, data, &fx, Transform::from_translation(at));
+        }
+    };
+    create(skill, level_index);
+    if let Some((p, pl)) = parent {
+        create(p, pl);
     }
 }
 

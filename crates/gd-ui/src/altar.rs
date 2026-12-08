@@ -358,6 +358,7 @@ fn build(
     menu: Res<AltarMenu>,
     mode: Res<gd_game_core::session::GameMode>,
     inv: Res<Inventory>,
+    stash: Option<Res<gd_game_core::stash::Stash>>,
     roots: Roots,
     mut layout: ResMut<AltarLayout>,
     mut fresh: gd_game_core::session::NewSession,
@@ -372,9 +373,15 @@ fn build(
     let win = &*window;
     let size = win.physical_size();
     let db = &data.db;
-    if counts.0 != Some(inv.version) {
+    // The reagent counts held everywhere the altar takes from (`Player::GetItemCountInStashes`).
+    let stash_changed = stash.as_ref().is_some_and(|s| s.is_changed());
+    if counts.0 != Some(inv.version) || stash_changed {
         let all = gd_game_core::ascendant::formula_reagents(db);
-        counts.2 = all.iter().map(|r| inv.count_by_record(r)).collect();
+        let st = stash.as_deref();
+        counts.2 = all
+            .iter()
+            .map(|r| gd_game_core::stash::held(r, &inv, st))
+            .collect();
         counts.1 = all;
         counts.0 = Some(inv.version);
     }
@@ -841,6 +848,7 @@ pub fn clicks(
     layout: Res<AltarLayout>,
     mut menu: ResMut<AltarMenu>,
     inv: Res<Inventory>,
+    stash: Option<Res<gd_game_core::stash::Stash>>,
     data: Res<GameData>,
     mut capture: ResMut<UiCapture>,
     (mut offers, mut answers): (MessageWriter<AltarOffer>, MessageReader<AltarAnswer>),
@@ -957,7 +965,8 @@ pub fn clicks(
             let Some(r) = layout.rows.get(i).map(|r| r.1.clone()) else {
                 return;
             };
-            if remaining(db, inv.count_by_record(&r), &menu.offering, &r) == 0 {
+            let have = gd_game_core::stash::held(&r, &inv, stash.as_deref());
+            if remaining(db, have, &menu.offering, &r) == 0 {
                 return;
             }
             play(&mut sound, "addItemSound");

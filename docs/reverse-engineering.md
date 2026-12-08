@@ -3,13 +3,13 @@
 Use it when stock data doesn't answer a gameplay question. Don't use it to chase visual parity.
 
 ## Setup
-- Binaries: `$GD_ROOT/x64/{Grim Dawn.exe, Engine.dll, Game.dll}`. Exports are MSVC-mangled `GAME::` C++,
-  so most classes and methods are named.
-- The IDA / decompile folder lives outside the repo, one subfolder per game version (`<re>/1_3_1_2`). `GD_RE_DIR` in
+- Binaries: `$GD_ROOT/x64/{Grim Dawn.exe, Engine.dll, Game.dll, Widget.dll}` (GOG build). Exports
+  are MSVC-mangled `GAME::` C++, so most classes and methods are named.
+- The IDA / decompile folder lives outside the repo, one subfolder per game version (`<re>/gog_1_3_1_2`). `GD_RE_DIR` in
   `local.env` points at the version under work. Each holds IDA databases in `idb/*.i64` (shared: never close
   another agent's instance; `dsm.list()` first), decompile notes in `notes/`, extracted archives / record
   dumps (`gd-tools arc-extract` / `arz-dump` regenerate them).
-- Game installs follow the same scheme (`gd_1_3_1_2`); `GD_ROOT` points at the current one.
+- Game installs follow the same scheme (`gog_gd_1_3_1_2`); `GD_ROOT` points at the current one.
 - A game update: [`updating.md`](updating.md). Keep the previous version only while porting. The new version's
   notes start empty; read the old version's notes for anything not yet re-checked.
 - `re/<version>/symbols.tsv` (tracked) is the version's symbol table ("Citing the game").
@@ -26,7 +26,8 @@ update changes the table, never the comments.
   - Struct members: `` `Class.member` `` (ours, camelCase). Vtable slots: the virtual's name, as a function.
   - Options: the option's own name (`evadeFollowCursor`).
 - `re/<version>/symbols.tsv`, tab-separated: `name  kind  module  value  origin`. `kind` is `fn`, `global`,
-  `field`, `vslot` or `opt`; `value` is the address, `+offset` or index in that build; `origin` is `export`
+  `field`, `vslot` or `opt`; `value` is the address, `+offset` (bytes; `+n*4` / `+n*8` an element index as the
+  decompile writes it, `+a..+b` a range, `+a/+b` alternatives) or index in that build; `origin` is `export`
   (the binary's own name), `idb` (named in the IDA database) or `ours`. Names of ours are applied to the IDA
   database too, so the decompile reads the same as the comments.
 - A new citation adds its row. `scripts/check-re-refs` fails on addresses in `crates/` and lists

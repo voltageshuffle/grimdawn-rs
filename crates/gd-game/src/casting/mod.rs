@@ -36,7 +36,10 @@ impl Plugin for CastingPlugin {
             .add_msg::<SpawnPet>()
             .add_msg::<ProcCast>()
             .add_msg::<Dispel>()
-            .add_systems(Update, class_fx::channel_charge_fx.after(CastingSet))
+            .add_systems(
+                Update,
+                (class_fx::channel_charge_fx, effects::skill_pfx).after(CastingSet),
+            )
             .add_systems(
                 Update,
                 (

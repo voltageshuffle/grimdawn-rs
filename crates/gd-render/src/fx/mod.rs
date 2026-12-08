@@ -447,7 +447,9 @@ fn preload_effects(
                     }
                 };
                 push(gd_game_core::skill_fx::target_fx(rec, li, &mods));
-                push(gd_game_core::skill_fx::particle_effect1(rec, &mods));
+                for slot in 0..3 {
+                    push(gd_game_core::skill_fx::particle_effect(rec, slot, &mods));
+                }
                 push(gd_game_core::skill_fx::radius_effect(rec, li, &mods));
                 push(gd_game_core::skill_fx::cone_effect(rec, li, &mods));
                 push(gd_game_core::skill_fx::spin_aura(rec, li, &mods));

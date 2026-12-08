@@ -719,15 +719,6 @@ pub(super) fn build(
             br,
             &mut layout,
         );
-        if let Some((img, sz)) = ui.image("ui/mainmenu/buttonsmallcontoller01_up.tex") {
-            let p = at(&ui, 546.0, 726.0);
-            ui.quad(
-                img,
-                URect::new(p.x, p.y, ui.sc(sz.x as f32), ui.sc(sz.y as f32)),
-                None,
-                Color::WHITE,
-            );
-        }
     }
     let (cx, bottom) = (o.x + wr.w * 0.5, o.y + wr.h);
     let changed = !draft.same_values(&options) || keys_draft != *bindings;

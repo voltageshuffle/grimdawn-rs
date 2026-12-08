@@ -814,29 +814,22 @@ pub(crate) fn try_cast(
         hostile: false,
         parent: None,
     });
-    // `skillActivatedAuraName`, else the hand FX (`Skill::GetParticleEffect1`); a toggle's loops while on.
+    // `skillActivatedAuraName` (`ApplyActivatedVisualEffects`; a toggle's loops while on) at the caster.
     if kind != Kind::Toggle
         && gd_game_core::skill_fx::timed_aura(rec).is_none()
-        && let Some(fx) = rec
-            .str("skillActivatedAuraName")
-            .map(str::to_owned)
-            .or_else(|| {
-                let mods = gd_game_core::skill_fx::override_mods(
-                    &data.db,
-                    links,
-                    Some(&loadout.skills),
-                    skill,
-                );
-                gd_game_core::skill_fx::particle_effect1(rec, &mods)
-            })
+        && let Some(fx) = rec.str("skillActivatedAuraName")
     {
         spawn_fx(
             commands,
             data,
-            &fx,
+            fx,
             Transform::from_translation(tf.translation + Vec3::Y),
         );
     }
+    // `Skill::ParticleEffect1..3`: the clip's `PS{n}Start` / `PS{n}End` run them on the caster.
+    let fx_mods =
+        gd_game_core::skill_fx::override_mods(&data.db, links, Some(&loadout.skills), skill);
+    begin_pfx(commands, player, skill, rec, &fx_mods);
     true
 }
 

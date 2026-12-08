@@ -21,6 +21,13 @@
 //! - no collision or radius change; attach points are the form mesh's (`GetMeshInstance` returns the override).
 //! - a player form ends only by the toggle or running out of energy; `Character::CharacterIsDying` stops no
 //!   skill, so a form dies with its own Die animation.
+//! - effects (`Skill_Shapeshift::StartAction` / `ReceiveActiveUpdate`): casting plays the Transform clip
+//!   ([`gd_sim::anim::skill_animation`]); in the human's, `PS1Start` starts the skill's
+//!   `particleEffectName1` on the character at `particleEffectAttachPoint1` (`Target`; the frost burst on the
+//!   caster's back, [`crate::casting::begin_pfx`]); switching on (the clip's `RightHandHit`) creates the
+//!   `targetFxPakName` pak in the world at the character's coords (`CreateTargetFx`), switching off the
+//!   `endBuffSelfNames` pak (`CreateEndBuffSelfFx`, [`crate::casting::end_buff_fx`]). No effect stays on the
+//!   form: the stock paks are one-shot bursts.
 //!
 //! Timed monster forms (`skillActiveDuration` > 0), `Skill_Shapeshift::ActivateNow`: a recast while it runs
 //! zeroes `timeLeft`, a first cast sets it to `skillActiveDuration` and sends the active update. `Update`
@@ -80,6 +87,7 @@ pub struct Shapeshifted {
     pub mesh: String,
     pub anims: String,
     pub records: FormRecords,
+    pub level_index: usize,
     drain: f32,
 }
 
@@ -120,7 +128,10 @@ fn toggles(
             Commands,
             Res<GameData>,
             MessageReader<Toggle>,
-            Query<(&mut MonsterSkills, Option<&mut TimedForm>), (With<Monster>, Without<Player>)>,
+            Query<
+                (&mut MonsterSkills, Option<&mut TimedForm>, &Transform),
+                (With<Monster>, Without<Player>),
+            >,
         ),
     )>,
 ) {
@@ -180,8 +191,15 @@ fn toggle(
         let level = m.level_index as u32 + 1;
         loadout.granted.extend(granted.iter().map(|&g| (g, level)));
         loadout.form = Some((m.skill, allowed_classes));
-        // A timed-buff entry with no end: it leaves with the form.
+        // A timed-buff entry with no end: it leaves with the form. Its modifiers' stats count while it runs
+        // (`SkillActivatedBuffSelf::CollectPassiveCharAttributes`: a Wereraven modifier's cold and crit damage).
         loadout.buffs.add(m.skill, m.level_index, f32::INFINITY);
+        if let Some(l) = links {
+            loadout
+                .buffs
+                .mods
+                .insert(m.skill, l.mods_of(m.skill).to_vec());
+        }
         let drain = gd_game_core::casting::level_f(rec, "skillActiveManaCost", m.level_index);
         let mods = modifiers(&loadout, links, m.skill);
         let mesh = replacement_mesh(&data, rec, loadout.female, &mods);
@@ -204,10 +222,23 @@ fn toggle(
                 mesh,
                 anims,
                 records,
+                level_index: m.level_index,
                 drain,
             },
             ProfileDirty,
         ));
+        // `Skill_Shapeshift::ReceiveActiveUpdate`: switching on creates the `targetFxPakName` pak in the world at
+        // the caster's coords (`CreateTargetFx`).
+        let fx_mods =
+            gd_game_core::skill_fx::override_mods(&data.db, links, Some(&loadout.skills), m.skill);
+        if let Some(pak) = gd_game_core::skill_fx::target_fx(rec, m.level_index, &fx_mods) {
+            gd_game_core::visuals::spawn_fx(
+                &mut commands,
+                &data,
+                &pak,
+                Transform::from_translation(tf.translation),
+            );
+        }
     }
 }
 
@@ -249,10 +280,13 @@ fn toggle_monster(
     mut commands: Commands,
     data: Res<GameData>,
     mut msgs: MessageReader<Toggle>,
-    mut q: Query<(&mut MonsterSkills, Option<&mut TimedForm>), (With<Monster>, Without<Player>)>,
+    mut q: Query<
+        (&mut MonsterSkills, Option<&mut TimedForm>, &Transform),
+        (With<Monster>, Without<Player>),
+    >,
 ) {
     for m in msgs.read() {
-        let Ok((mut ms, timed)) = q.get_mut(m.caster) else {
+        let Ok((mut ms, timed, tf)) = q.get_mut(m.caster) else {
             continue;
         };
         let Some(rec) = data.db.get(m.skill.as_str()) else {
@@ -293,6 +327,7 @@ fn toggle_monster(
                 mesh,
                 anims: field("replacementAnims"),
                 records,
+                level_index: m.level_index,
                 drain: 0.0,
             },
             TimedForm {
@@ -301,6 +336,15 @@ fn toggle_monster(
                 ready: false,
             },
         ));
+        let pak = gd_game_core::skill_fx::target_fx(rec, m.level_index, &[]);
+        if let Some(pak) = pak {
+            gd_game_core::visuals::spawn_fx(
+                &mut commands,
+                &data,
+                &pak,
+                Transform::from_translation(tf.translation),
+            );
+        }
     }
 }
 
@@ -335,6 +379,9 @@ fn expire_monster_forms(
                 pak,
                 at: Some(tf.translation),
             });
+        }
+        if let Some(rec) = data.db.get(s.skill.as_str()) {
+            crate::casting::end_buff_fx(&mut commands, &data, rec, s.level_index, tf.translation);
         }
         ms.set_form_stats(None);
         info!(
@@ -419,11 +466,14 @@ fn revert(
     if let Some(pak) = crate::combat_sounds::deactivate(data, s.skill) {
         commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
     }
+    if let Some(rec) = data.db.get(s.skill.as_str()) {
+        crate::casting::end_buff_fx(commands, data, rec, s.level_index, at);
+    }
     // The default set's page is shown again; the form's page stays for the next time.
     caster.set_active_set(0);
     loadout.granted.retain(|(g, _)| !s.granted.contains(g));
     loadout.form = None;
-    loadout.buffs.list.retain(|b| b.0 != s.skill);
+    loadout.buffs.stop_where(|b| b == s.skill);
     info!(
         "shapeshift: {} off",
         s.skill.as_str().rsplit('/').next().unwrap_or("")

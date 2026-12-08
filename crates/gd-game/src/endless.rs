@@ -1292,10 +1292,7 @@ impl Plugin for EndlessPlugin {
                     .chain()
                     .run_if(resource_exists::<ProxyStates>),
             );
-        app.add_systems(
-            Update,
-            dungeon_monsters.after(activate_proxies),
-        );
+        app.add_systems(Update, dungeon_monsters.after(activate_proxies));
         #[cfg(feature = "dev")]
         app.add_systems(Update, force_floor.before(crate::story::tick_story));
         app.add_systems(

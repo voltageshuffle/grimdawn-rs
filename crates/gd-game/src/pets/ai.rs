@@ -42,6 +42,7 @@ pub(super) fn start_pet_cast(
             Transform::from_translation(tf.translation + Vec3::Y),
         );
     }
+    crate::casting::begin_pfx(commands, e, a.skill, rec, &[]);
 }
 
 /// One parameter, so `pet_ai` stays within the engine's system-parameter limit.

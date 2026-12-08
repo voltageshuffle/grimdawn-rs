@@ -11,7 +11,13 @@
 //! selection table (`masterypane.tpl`), so they are drawn only when the active
 //! tab shows a mastery pane. Hovering a skill shows its tooltip (`tooltip`, text from
 //! `gd_sim::skill_tooltip`). Left click spends a point
-//! (`gd_sim::skills` rules). Skills the rules refuse are drawn darkened.
+//! (`gd_sim::skills` rules). Look (`SkillButton::Draw`, `UISkillPane::Update`): the border is always drawn plain; the icon
+//! is the up bitmap, through the UI's `grayscale75` shader (`basictexture.ssh` `psGrayscale75`: `0.25 rgb + 0.75 luma`,
+//! `Textures::get_gray75`) while the skill is unlearned (flag f11; with or without points), in reclamation mode while
+//! the button is grey (f1 / f2 / f4 / f5). The tier numbers take the pane's `peekThroughColor` (`UISkillPane::Load`
+//! writes it into each number's colour override), so they are blue / red / ... per mastery. The disabled undo
+//! button is `bitmapNameDisabled` with a flat 0.5 grey label (`ButtonStaticText2::Render`, kit `static_button`).
+//! PORT: the button's rollover glow (`ButtonStatic::Render`, additive 0.5 while hovered) is not drawn.
 //!
 //! Selection pane (`MasterySelectPane::Load`, `masterypane.tpl`): hovering a mastery button (`UIButton::HitTest`, which
 //! ignores the disabled state; `MasterySelectPane::HandleMouseEvent`) makes it the described one
@@ -479,11 +485,12 @@ fn mastery_pane(
     // tall as the background bitmap and as wide as the mastery bar × the tier
     // fraction (+ 20 · s while the level is exactly a tier level); it shows
     // through the background's transparent beam slits, so only unlocked tiers glow.
-    let pt = Color::srgb(
+    let pt_rgb = [
         t.f32("peekThroughColorRed").unwrap_or(1.0),
         t.f32("peekThroughColorGreen").unwrap_or(1.0),
         t.f32("peekThroughColorBlue").unwrap_or(1.0),
-    );
+    ];
+    let pt = Color::srgb(pt_rgb[0], pt_rgb[1], pt_rgb[2]);
     if let (Some((_, bar_size)), Some(Widget::Bitmap { bitmap, .. })) =
         (bar_image.as_ref(), ui.widget(&f("skillPaneBaseBitmap")))
         && let Some((_, bg)) = ui.image(&bitmap)
@@ -559,15 +566,18 @@ fn mastery_pane(
         .into_iter()
         .filter_map(|b| ui.record(b).map(|r| (b.to_string(), r)))
         .collect();
-    // Tier numbers on the bottom bar (`masteryMilestoneNumberN` text,
-    // `skillMasteryTierLevel` values).
+    // Tier numbers on the bottom bar (`masteryMilestoneNumberN` text, `skillMasteryTierLevel` values): the text
+    // widgets take the pane's `peekThroughColor` as their colour override (`UISkillPane::Load` sets
+    // `TextWidget.color` / `overrideColor`; `UITextStaticString::Draw` renders with it), so each mastery has its own.
     for (i, lv) in tiers.iter().enumerate() {
         let Some(r) = bs(&format!("masteryMilestoneNumber{}", i + 1)).and_then(|p| ui.record(&p))
         else {
             continue;
         };
         let tb = TextBox::from_record(&r);
-        ui.text(&tb, po, &lv.to_string());
+        if let Some(style) = tb.style.clone() {
+            ui.text_colored(&tb, &style, po, &lv.to_string(), Some(pt_rgb));
+        }
     }
     let level_fmt = ui.fonts.tag("SkillLevelFormat").to_string();
     let level_fmt = if level_fmt.contains("d0") {
@@ -744,7 +754,6 @@ fn mastery_pane(
             br.f32("bitmapPositionY").unwrap_or(0.0),
         );
         let why = cannot_raise(skill);
-        let blocked = values.skill_points == 0 || why.is_some();
         let lvl = values.skills.level(skill);
         let is_mastery = Some(skill) == mastery;
         // Level text: `SkillLevelFormat` of `GetCurrentLevel` (learned level +
@@ -782,20 +791,11 @@ fn mastery_pane(
         // `UISkillPane::Update`: `^r` before the level text when learned + bonus is above the ultimate level.
         let excess = gd_sim::skill_tooltip::bonus_excess(&tip, skill.as_str());
         let f11 = lvl == 0;
-        // Reclamation mode (`gd_sim::reclamation::Flags`): the disabled icon when it takes no click, grey for
-        // f1 / f2 / f4 / f5, a red / green frame.
+        // The icon goes through the `grayscale75` shader (`SkillButton::Draw` flag +1171, set by `UISkillPane::Update`):
+        // unlearned (f11) in normal mode; in reclamation mode (`gd_sim::reclamation::Flags`) grey for f1 / f2 / f4 / f5.
+        // The border is drawn after it by `ButtonStatic::Render`, plain (only the hot slots' disabled state dims it).
         let rf = class_tree.and_then(|t| reclaim_flags(ui, values, &trees, t, skill, full));
-        let tint = if let Some(rf) = rf {
-            if rf.grayed() {
-                Color::srgb(0.35, 0.35, 0.35)
-            } else {
-                Color::WHITE
-            }
-        } else if lvl == 0 && blocked {
-            Color::srgb(0.35, 0.35, 0.35)
-        } else {
-            Color::WHITE
-        };
+        let gray = rf.map_or(f11, |rf| rf.grayed());
         let mut hit: Option<URect> = None;
         if let Some(border) = br.str("bitmapNameUp").map(str::to_string)
             && let Some((h, size)) = ui.image(&border)
@@ -806,22 +806,21 @@ fn mastery_pane(
                 ui.sc(size.x as f32),
                 ui.sc(size.y as f32),
             );
-            ui.quad(h, r, None, tint);
+            ui.quad(h, r, None, Color::WHITE);
             hit = Some(r);
         }
         let (ox, oy) = (
             br.f32("skillOffsetX").unwrap_or(0.0),
             br.f32("skillOffsetY").unwrap_or(0.0),
         );
-        if let Some(icon) = sr
-            .str(if rf.map_or(lvl > 0, |f| !f.disabled()) {
-                "skillUpBitmapName"
+        // `SkillButton::GetIcon`: the up bitmap; the down one only shows while the button is pressed (`+642`), which
+        // the pane never sets.
+        if let Some(icon) = sr.str("skillUpBitmapName").map(str::to_string)
+            && let Some((h, size)) = if gray {
+                ui.image_gray75(&icon)
             } else {
-                "skillDownBitmapName"
-            })
-            .or(sr.str("skillUpBitmapName"))
-            .map(str::to_string)
-            && let Some((h, size)) = ui.image(&icon)
+                ui.image(&icon)
+            }
         {
             let r = URect::new(
                 po.x + ui.sc(x + ox),
@@ -829,7 +828,7 @@ fn mastery_pane(
                 ui.sc(size.x as f32),
                 ui.sc(size.y as f32),
             );
-            ui.quad(h, r, None, tint);
+            ui.quad(h, r, None, Color::WHITE);
             hit = hit.or(Some(r));
         }
         // Frame colour (`UISkillPane::Draw`, normal mode): maxed blue; no points

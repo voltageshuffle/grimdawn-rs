@@ -30,7 +30,6 @@ pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
                 check("lockItemPickup", "tagGameplayOption11"),
                 check("dayNightCycle", "tagGameplayOption34"),
                 check("quickBuy", "tagGameplayOption02"),
-                check("cloudSaving", "tagGameplayOption07"),
             ],
             vec![
                 check("breakingMoveTo", "tagGameplayOption27"),
@@ -140,11 +139,9 @@ pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
                 check("fog", "tagVideoOption32"),
             ],
         ],
-        // The key list fills the page above; these two sit in a row along its bottom edge.
-        Tab::KeyBindings => vec![
-            vec![check("gamepadSupport", "tagGameplayOption24S")],
-            vec![drop(Shown::Movement, "tagGameplayOption35")],
-        ],
+        // The key list fills the page above; the movement dropdown sits along its bottom edge. PORT: no gamepad, so
+        // the real page's `gamepadSupport` check box is left out.
+        Tab::KeyBindings => vec![vec![drop(Shown::Movement, "tagGameplayOption35")]],
         Tab::Network => vec![],
     }
 }

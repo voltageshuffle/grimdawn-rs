@@ -350,16 +350,14 @@ pub(super) fn apply_hits(
             .unwrap_or(hand);
         let adeb = aaff.map(|a| a.debuffs()).unwrap_or_default();
         // A debuff's attack rolls against its holder's defensive ability.
-        let holder_da =
-            debuff
-                .as_ref()
-                .and_then(|(h, ..)| q.get(*h).ok())
-                .map(|(_, hcb, _, _, _, haff, ..)| {
-                    gd_sim::actor::debuffed_defensive_ability(
-                        &hcb.profile,
-                        &haff.map(|a| a.debuffs()).unwrap_or_default(),
-                    )
-                });
+        let holder_da = debuff.as_ref().and_then(|(h, ..)| q.get(*h).ok()).map(
+            |(_, hcb, _, _, _, haff, ..)| {
+                gd_sim::actor::debuffed_defensive_ability(
+                    &hcb.profile,
+                    &haff.map(|a| a.debuffs()).unwrap_or_default(),
+                )
+            },
+        );
         if debuff.is_some() && holder_da.is_none() {
             continue;
         }
@@ -570,9 +568,7 @@ pub(super) fn apply_hits(
             attacker,
             target,
             skill: skill.map(|s| s.0),
-            parent: parent
-                .map(|p| p.0)
-                .or_else(|| debuff.as_ref().map(|d| d.2)),
+            parent: parent.map(|p| p.0).or_else(|| debuff.as_ref().map(|d| d.2)),
             critical: hit.critical,
             weapon,
             melee: !projectile && weapon,

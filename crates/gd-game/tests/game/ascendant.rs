@@ -43,6 +43,7 @@ fn altar_takes_reagents_and_installs() {
                 mode,
                 core::slice::from_ref(&reagent),
                 &mut inv,
+                None,
                 &mut state
             )
             .is_err(),
@@ -62,6 +63,7 @@ fn altar_takes_reagents_and_installs() {
             mode,
             core::slice::from_ref(&reagent),
             &mut inv,
+            None,
             &mut state,
         )
         .expect("activates");

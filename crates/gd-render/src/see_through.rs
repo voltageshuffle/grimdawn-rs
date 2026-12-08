@@ -50,6 +50,12 @@
 //! stays whole: `lightShadowPS` cuts `base.a · vcol.a < 0.5` only, without the opacity. A material without a T
 //! variant (`*_nofade.ssh`; `model::transparent_variant_exists`) is always drawn.
 //!
+//! (`Actor::SetTransparency(Frustum)`): a static actor (`Decoration::IsStatic`) whose mesh is transparent (any
+//! section opacity below 1, `GraphicsMeshInstance::IsTransparent`) hides its attached `EffectEntity`s
+//! (`SetVisibility(false)`) and shows them again once fully opaque, so a torch's flame goes with its faded
+//! torch. Attached lights stay. Here: the mesh-attached effects of a static object ([`SeeThrough::effects`]);
+//! a hidden effect is not simulated (`fx::simulated`).
+//!
 //! PORT: hit boxes ignore bones. The box–frustum test is the engine's two
 //! stages (separating-plane reject `Frustum::RejectBox` + per-face clip `Frustum::ClipBoxFaces`,
 //! `Obb::touches`). A faded part draws its two passes in the transparent pass
@@ -285,6 +291,9 @@ pub struct SeeThrough {
     sections: Vec<(f32, bool)>,
     parts: Vec<Part>,
     faded: Vec<Option<Faded>>,
+    /// The static object's mesh-attached effect entities, hidden while any section is below full opacity.
+    pub effects: Vec<Entity>,
+    effects_hidden: bool,
 }
 
 pub fn max_transparency(rec: &gd_formats::arz::Record) -> Option<f32> {
@@ -351,6 +360,8 @@ impl SeeThrough {
                 })
                 .collect(),
             faded: parts.iter().map(|_| None).collect(),
+            effects: Vec::new(),
+            effects_hidden: false,
         })
     }
 }
@@ -424,6 +435,23 @@ fn fade_scenery(
             s.0 = step_opacity(s.0, marked && s.1, min, dt);
         }
         let st = &mut *st;
+        // `Actor::SetTransparency(Frustum)`: a static actor whose mesh turns transparent (any section below 1,
+        // `GraphicsMeshInstance::IsTransparent`) hides its attached effect entities, and shows them again once
+        // it is fully opaque; only on the change.
+        let transparent = st.sections.iter().any(|s| s.0 < 1.0);
+        if transparent != st.effects_hidden {
+            st.effects_hidden = transparent;
+            let want = if transparent {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            for e in &st.effects {
+                if let Ok(mut v) = visibility.get_mut(*e) {
+                    v.set_if_neq(want);
+                }
+            }
+        }
         for (i, part) in st.parts.iter_mut().enumerate() {
             let o = part.section.map_or(1.0, |s| st.sections[s].0);
             if o == part.shown {

@@ -20,11 +20,15 @@
 //! directly above T (`P.y = T.y − P.h`) whatever its own `windowDefaultY`.
 //! Child positions are `round(record pos × scale)` added to their anchor.
 //!
+//! While the skills, devotion, trade, stack, potions, options or game menu window is open every hot slot is disabled
+//! ([`HotSlotsGate`]): its icon is dimmed ([`hot_slot_dim`]) and the hot slot, potion and evade keys do nothing.
+//!
 //! PORT: `showFPS` (a port-only option, the engine has no FPS display) draws a smoothed FPS counter in the
 //! top-left corner ([`fps_overlay`]); the frame limiter is `grimdawn::fps_limit` (`maxFPS`).
 use super::window::Rebuild;
 use super::{HudValues, Ui};
 use crate::prelude::*;
+use anvil_ecs::system::SystemParam;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget, WindowDef};
 use gd_game_core::data::GameData;
 use gd_ui_kit::MASTER;
@@ -1867,6 +1871,56 @@ pub struct SlotCharge {
     shown: Option<u32>,
 }
 
+/// A hot slot's icon quad, tinted by [`hot_slot_dim`].
+#[derive(Component)]
+pub struct SlotIcon;
+
+/// The hot slots' disabled state. `UIPlayerHud::Update` disables every hot slot button (`sub_140218370`: the 40 skill
+/// slots, the potions, evade and the two mouse slots; also `PlayerHotSlotCtrl`'s disable-hot-slots override) while any
+/// of the skills, devotion, trade (`hudMarketWindow`, `hudFactionMarketWindow`, both enchanter windows, `hudCaravanWindow`,
+/// `hudTransmuterWindow`, `hudItemAscensionWindow`), stack, potions, options or exit window is visible (or the
+/// `HandleKey` modifier flag at `UIPlayerHud+29428`, set by one key action only: not ported); the character
+/// window does not. A disabled button takes no key press (`HotSlotButton::Update` drops its pressed state while
+/// `+1040` is set), so the hot slot, potion and evade keys do nothing then; it draws its up bitmap, the slot's icon,
+/// tinted 0.6 (`ButtonStatic::Render`, `xmmword_14031A9A0`, [`hot_slot_dim`]). The mouse buttons are not gated
+/// here: a click on one of those windows is the UI's already, and the world around them stays clickable.
+#[derive(SystemParam)]
+pub struct HotSlotsGate<'w> {
+    panels: Res<'w, super::UiPanels>,
+    trade: Res<'w, crate::state::trade::Trade>,
+    stack: Res<'w, super::stack::StackWindow>,
+    potions: Res<'w, gd_game::cauldron::PotionWindow>,
+    menu: Res<'w, super::gamemenu::GameMenu>,
+    options: Res<'w, crate::state::options::OptionsWindow>,
+}
+
+impl HotSlotsGate<'_> {
+    #[inline]
+    pub fn disabled(&self) -> bool {
+        self.panels.skills
+            || self.panels.devotion
+            || self.trade.open.is_some()
+            || self.stack.open.is_some()
+            || self.potions.open
+            || self.menu.open
+            || self.options.open
+    }
+}
+
+/// Tints every hot slot icon by [`HotSlotsGate`].
+pub fn hot_slot_dim(gate: HotSlotsGate, mut icons: Query<&mut ImageNode, With<SlotIcon>>) {
+    let tint = if gate.disabled() {
+        Color::srgb(0.6, 0.6, 0.6)
+    } else {
+        Color::WHITE
+    };
+    for mut img in &mut icons {
+        if img.color != tint {
+            img.color = tint;
+        }
+    }
+}
+
 /// The hot slots' state overlays (`HotSlotButton::Render` / `HotSlotButton::Update`): over the icon and the
 /// cooldown wipe, one of the hover rect (green usable / red not), `highlightBlue`, `highlightRed` or
 /// the dark rect, plus the charge count. Built per layout, animated in place from
@@ -2096,7 +2150,8 @@ fn hot_slot(ui: &mut Ui, rec: &str, origin: Vec2, label: Option<&str>, icon: Opt
     };
     if let Some((img, _)) = icon.and_then(|i| ui.image(i)) {
         let r = URect::new(origin.x + ui.sc(x), origin.y + ui.sc(y), ui.sc(w), ui.sc(h));
-        ui.quad(img, r, None, Color::WHITE);
+        let e = ui.quad(img, r, None, Color::WHITE);
+        ui.commands.entity(e).put(SlotIcon);
     }
     if let Some(label) = label {
         key_label(ui, rec, origin, label, key_text);

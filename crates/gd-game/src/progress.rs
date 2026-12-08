@@ -105,7 +105,13 @@ pub fn kill_experience(
         crate::combat::KillCredit,
         Query<&gd_game_core::combat::Attackers>,
         Query<(), With<crate::monsters::InEndlessDungeon>>,
-        Query<(), (With<gd_game_core::player::Player>, With<gd_game_core::combat::Dead>)>,
+        Query<
+            (),
+            (
+                With<gd_game_core::player::Player>,
+                With<gd_game_core::combat::Dead>,
+            ),
+        >,
     ),
 ) {
     for ev in events.read() {
@@ -263,7 +269,8 @@ pub(crate) fn level_up(
 ) {
     let level = progress.progress.level;
     if (level - gained + 1..=level).contains(&10) {
-        out.2.write(crate::tutorials::UnlockTutorial(LEVEL_TEN_TUTORIAL));
+        out.2
+            .write(crate::tutorials::UnlockTutorial(LEVEL_TEN_TUTORIAL));
     }
     info!(
         "level up: {level} ({} attribute, {} skill points unspent)",

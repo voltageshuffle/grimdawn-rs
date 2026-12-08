@@ -1092,6 +1092,7 @@ pub(crate) fn start(
             Transform::from_translation(tf.translation + Vec3::Y),
         );
     }
+    crate::casting::begin_pfx(commands, e, skill, rec, &[]);
     debug!(
         "monster {e}: {} ({kind:?})",
         skill.as_str().rsplit('/').next().unwrap_or(skill.as_str())

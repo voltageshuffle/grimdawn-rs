@@ -27,6 +27,12 @@
 //! (`Skill_BuffSelfDuration`) loops it too until the buff ends ([`timed_aura`]). PORT: a stopped one is
 //! despawned at once; the aura-hide options are not applied to a timed buff's.
 //!
+//! A radius toggle (`Skill_BuffRadiusToggled`) is a wrapper whose profile is its `buffSkillName` record, so its
+//! `charFxPakSelfNames` (`ApplyBuffSelfEffects`) are the buff record's. The buff installed on a character
+//! (`SkillBuff::Install` → `ApplyBuffOtherEffects`: `charFxPakOtherNames`; `SkillBuff::ReceiveActiveUpdate` →
+//! `ApplyCastVisualEffects`: `skillCastAuraName` at the character's origin while active) shows both, on the
+//! toggle's own caster as on the characters it buffs.
+//!
 //! Port ([`sync_skill_fx`]): the sources on a character, in the order the engine adds them on a load:
 //! the player's switched-on toggles (its radius toggles' buff on itself right after each), its timed
 //! buffs and the aura buffs others keep on it; a pet's or monster's switched-on toggles, timed buffs and
@@ -42,7 +48,8 @@
 //! - `targetFxPakOverride` → `targetFxPakName` (`Skill::GetTargetFX`).
 //! - `projectileOverride` (per level) → `skillProjectileName` (`Skill::GetProjectileName`);
 //!   `projectileFragmentsOverride` → `projectileFragmentsName`.
-//! - `particleEffect1Override` → `particleEffectName1`; `lightningOverride` → `lightningName`.
+//! - `particleEffect{n}Override` → `particleEffectName{n}` (n = 1..3, run by the cast's clip: `casting::skill_pfx`);
+//!   `lightningOverride` → `lightningName`.
 //! - `projectileFXOverride` → `additionalProjectileFX`, an effect added to a weapon skill's projectile
 //!   (`SkillActivated::AddProjectileEffects`; a weapon-pool attack adds its pool parent's first).
 //! - `fxChanges` (`Skill::AddModifierFXChanges`, [`gd_game_core::skill_fx::fx_changes`]) replaces what
@@ -58,6 +65,7 @@ use crate::pets::Pet;
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use core::hash::{Hash, Hasher};
+use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
 use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;
@@ -87,8 +95,13 @@ struct Source {
 }
 
 /// A toggle at `li`: its own paks (with its learned modifiers' `charFxPakSelfNames`) and enchantment;
-/// when `with_buff`, a radius toggle that buffs its caster adds its buff record's `charFxPakOtherNames`
-/// and enchantment after it (a pet's or monster's comes back as an aura buff instead).
+/// when `with_buff`, a radius toggle that buffs its caster adds its buff record's `charFxPakOtherNames`,
+/// `skillCastAuraName` and enchantment after it (a pet's or monster's comes back as an aura buff instead).
+///
+/// A wrapper's profile is its `buffSkillName` record ([`gd_sim::skills::profile_name`]), so
+/// `Skill::ApplyBuffSelfEffects` of a `Skill_BuffRadiusToggled` reads the buff record's `charFxPakSelfNames`
+/// (Amatok's Pact's frost); the buff installed on the caster (`SkillBuff::Install`) its `charFxPakOtherNames`
+/// and, while active (`SkillBuff::ReceiveActiveUpdate` → `ApplyCastVisualEffects`), its `skillCastAuraName`.
 fn toggle_sources(
     db: &Database,
     skill: Sym,
@@ -101,6 +114,11 @@ fn toggle_sources(
         return;
     };
     let mut paks: Vec<String> = level_str(rec, "charFxPakSelfNames", li)
+        .or_else(|| {
+            gd_sim::skills::profile_name(rec)
+                .and_then(|b| db.get(b))
+                .and_then(|b| level_str(b, "charFxPakSelfNames", li))
+        })
         .into_iter()
         .collect();
     paks.extend(mods.iter().filter_map(|(m, mli)| {
@@ -128,12 +146,22 @@ fn toggle_sources(
                 .into_iter()
                 .collect(),
             enchantment: level_str(b, "weaponEnchantment", li),
-            aura: None,
+            aura: cast_aura(b),
         });
     }
 }
 
-/// A timed or aura buff: its enchantment and timed aura only.
+/// `SkillBuff::ReceiveActiveUpdate`: an installed buff shows its `skillCastAuraName` loop while active.
+fn cast_aura(rec: &Record) -> Option<String> {
+    rec.class
+        .starts_with("SkillBuff")
+        .then(|| rec.str("skillCastAuraName"))
+        .flatten()
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+}
+
+/// A timed or aura buff: its enchantment, timed aura and (an installed `SkillBuff`) cast aura.
 fn buff_source(db: &Database, record: Sym, li: usize) -> Option<Source> {
     let rec = db.get(record.as_str())?;
     let enchantment = level_str(rec, "weaponEnchantment", li).or_else(|| {
@@ -142,7 +170,7 @@ fn buff_source(db: &Database, record: Sym, li: usize) -> Option<Source> {
             .and_then(|b| level_str(b, "weaponEnchantment", li))
     });
     // `Skill_BuffSelfDuration` inherits `Skill_BuffSelfToggled::ReceiveActiveUpdate`.
-    let aura = timed_aura(rec);
+    let aura = timed_aura(rec).or_else(|| cast_aura(rec));
     if enchantment.is_none() && aura.is_none() {
         return None;
     }
@@ -218,12 +246,13 @@ fn npc_sources(
             Vec::new()
         };
         let enchantment = level_str(rec, "weaponEnchantment", b.level_index);
-        if !paks.is_empty() || enchantment.is_some() {
+        let aura = cast_aura(rec);
+        if !paks.is_empty() || enchantment.is_some() || aura.is_some() {
             out.push(Source {
                 key: b.buff,
                 paks,
                 enchantment,
-                aura: None,
+                aura,
             });
         }
     }

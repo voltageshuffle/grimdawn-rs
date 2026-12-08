@@ -2,7 +2,7 @@
 """Pairs one game version's functions with the next and carries the symbol table over.
 
 Input: the feature dumps `re-features.py` wrote for both versions, one JSONL per module, laid out as
-`<dir>/<version>/<module>.jsonl` (module = `Game.dll`, `Engine.dll`, `Grim Dawn.exe`).
+`<dir>/<version>/<module>.jsonl` (module = `Game.dll`, `Engine.dll`, `Grim Dawn.exe`, `Widget.dll`).
 
   scripts/re-match <dir> <old version> <new version> [--symbols <old symbols.tsv> <new symbols.tsv>]
 
@@ -10,17 +10,21 @@ Writes beside the dumps:
   <new version>/changed.tsv   the functions whose code differs: the update's real change list.
   <new version>/unmatched.tsv the old functions with no counterpart (inlined, removed, or too changed).
 With `--symbols`, also writes the new table: `fn` / `global` rows re-addressed through the match (an unmatched
-one keeps `?`; a name the new binary exports is found by name), other rows carried over unchecked.
+one keeps `?`; a name the new binary exports is found by name), `field` / `vslot` rows checked against the
+offsets the paired functions use (a conflicting one becomes `?`; moved and conflicting rows are listed in
+`<new version>/offsets.tsv`), other rows carried over unchecked.
 """
 
 import argparse
+import bisect
 import collections
+import difflib
 import json
 import os
 import re
 import sys
 
-MODULES = ["Game.dll", "Engine.dll", "Grim Dawn.exe"]
+MODULES = ["Game.dll", "Engine.dll", "Grim Dawn.exe", "Widget.dll"]
 
 
 def load(path):
@@ -43,7 +47,9 @@ def short(demangled):
 
 
 def match(old, new):
-    """Anchors on names both builds have, then grows the pairing by code shape and the call graph."""
+    """Anchors on names both builds have, then grows the pairing by code shape, the call graph and the layout:
+    the linker keeps a module's function order, so between two paired functions the unpaired ones line up by
+    their sequence of code shapes."""
     pairs, taken = {}, set()
 
     def add(a, b):
@@ -57,14 +63,36 @@ def match(old, new):
             out[key(r)].append(ea)
         return out
 
-    on, nn = unique(old, lambda r: r["name"]), unique(new, lambda r: r["name"])
-    for name, eas in on.items():
-        if not name.startswith("sub_") and len(eas) == 1 and len(nn.get(name, [])) == 1:
-            add(eas[0], nn[name][0])
-
     def near(a, b):
         x, y = old[a], new[b]
         return x["mh"] == y["mh"] or abs(x["n"] - y["n"]) <= max(3, 0.15 * x["n"])
+
+    # IDA's own suffixed names (`…_w` import wrappers, `…_0` duplicates) can land on a different function in the
+    # other build: anchor on one only when the code shape agrees.
+    on, nn = unique(old, lambda r: r["name"]), unique(new, lambda r: r["name"])
+    for name, eas in on.items():
+        if not name.startswith("sub_") and len(eas) == 1 and len(nn.get(name, [])) == 1:
+            if not re.search(r"_(w|\d+)$", name) or near(eas[0], nn[name][0]):
+                add(eas[0], nn[name][0])
+
+    old_eas, new_eas = sorted(old), sorted(new)
+
+    def layout():
+        anchors = sorted(pairs)
+        for lo, hi in zip(anchors, anchors[1:]):
+            nlo, nhi = pairs[lo], pairs[hi]
+            if nhi <= nlo:
+                continue
+            oa = old_eas[bisect.bisect_right(old_eas, lo) : bisect.bisect_left(old_eas, hi)]
+            nb = new_eas[bisect.bisect_right(new_eas, nlo) : bisect.bisect_left(new_eas, nhi)]
+            oa = [x for x in oa if x not in pairs]
+            nb = [y for y in nb if y not in taken]
+            if not oa or not nb:
+                continue
+            sm = difflib.SequenceMatcher(None, [old[x]["mh"] for x in oa], [new[y]["mh"] for y in nb], autojunk=False)
+            for i, j, k in sm.get_matching_blocks():
+                for d in range(k):
+                    add(oa[i + d], nb[j + d])
 
     def callers(db):
         out = collections.defaultdict(set)
@@ -95,9 +123,57 @@ def match(old, new):
             cn = [y for y in rn.get(b, ()) if y not in taken]
             if len(co) == 1 and len(cn) == 1 and near(co[0], cn[0]):
                 add(co[0], cn[0])
+        layout()
         if len(pairs) == before:
             break
     return pairs
+
+
+def owner_class(fname):
+    """The class a function name belongs to: `?Method@Class@…`, `??0Class@…` (special members) or `Class::Method`."""
+    m = re.match(r"\?\?(?:_.|.)(\w+)@", fname) or re.match(r"\?\w+@(\w+)@", fname)
+    if m:
+        return m.group(1)
+    return fname.rsplit("::", 1)[0].rsplit("::", 1)[-1] if "::" in fname else None
+
+
+class offset_sites:
+    """Where a register+offset operand of an old function reappears in its paired, identically shaped new one.
+
+    A row is checked at the sites in its owning class's methods; when that class has none, at every site of the
+    same kind (a field access, or an indirect call for a vtable slot). The new offsets seen there are the votes."""
+
+    def __init__(self, old, new, pairs):
+        self.field, self.call = collections.defaultdict(list), collections.defaultdict(list)
+        for a, b in pairs.items():
+            if old[a]["mh"] != new[b]["mh"]:
+                continue
+            cls = owner_class(old[a]["name"]) or owner_class(new[b]["name"])
+            nd = collections.defaultdict(list)
+            for i, d, _ in new[b].get("dp", ()):
+                nd[i].append(d)
+            seen = collections.Counter()
+            for i, d, is_call in old[a].get("dp", ()):
+                k = seen[i]
+                seen[i] += 1
+                if k < len(nd[i]):
+                    (self.call if is_call else self.field)[d].append((cls, nd[i][k]))
+
+    def votes(self, off, vslot, cls):
+        """`(new offset, verdict)`: `same` / `moved` when the sites agree, `majority` when only other classes'
+        sites speak and at least 90 % of them agree (the rest are classes whose own layout changed), `conflict`
+        otherwise, `no evidence` without a site. Also the vote counts."""
+        sites = (self.call if vslot else self.field).get(off, ())
+        own = [s for s in sites if s[0] == cls]
+        votes = collections.Counter(n for _, n in own or sites)
+        if not votes:
+            return None, "no evidence", votes
+        top, n = votes.most_common(1)[0]
+        if len(votes) == 1:
+            return top, "same" if top == off else "moved", votes
+        if not own and n >= 0.9 * sum(votes.values()):
+            return top, "majority" if top == off else "moved", votes
+        return None, "conflict", votes
 
 
 def main():
@@ -144,7 +220,9 @@ def main():
         for b, r in new.items():
             if not r["name"].startswith("sub_"):
                 by_name[(mod, detemplate(short(r["name"])))].append(b)
+    offsets = {mod: offset_sites(old, new, pairs) for mod, (old, new, pairs) in matched.items()}
     rows, placed, missing = [], 0, 0
+    checked, review = collections.Counter(), []
     for line in open(args.symbols[0]):
         if line.startswith("#") or not line.strip():
             continue
@@ -160,12 +238,41 @@ def main():
                     value, placed = hex(hits[0]), placed + 1
                 else:
                     value, missing = "?", missing + 1
+        elif kind in ("field", "vslot") and value.startswith("+") and mod in matched:
+            # `+off`, or several in one value: `+a..+b` (a range), `+a/+b` (alternatives), `+n*8` (an element).
+            owner = name.split(".")[0] if kind == "field" else name.rsplit("::", 1)[0]
+            verdicts, notes = [], []
+
+            def recheck(m):
+                scale = int(m.group(2) or 1)
+                off = int(m.group(1)) * scale
+                new_off, verdict, votes = offsets[mod].votes(off, kind == "vslot", owner.rsplit("::", 1)[-1])
+                verdicts.append(verdict)
+                if len(votes) > 1:
+                    notes.append(" ".join(f"+{o}x{n}" for o, n in votes.most_common()))
+                if new_off is None:
+                    return m.group(0)
+                return f"+{new_off // scale}" + (f"*{scale}" if m.group(2) else "")
+
+            new_value = re.sub(r"\+(\d+)(?:\*(\d+))?", recheck, value)
+            verdict = next(
+                (v for v in ("conflict", "moved", "majority", "no evidence") if v in verdicts), "same"
+            )
+            checked[verdict] += 1
+            if verdict in ("conflict", "moved", "majority"):
+                review.append((mod, name, kind, value, new_value, verdict, "; ".join(notes)))
+            value = "?" if verdict == "conflict" else new_value
         rows.append((name, kind, mod, value, origin))
     with open(args.symbols[1], "w") as f:
         f.write("# name\tkind\tmodule\tvalue\torigin\n")
         for row in sorted(set(rows), key=lambda r: (r[2], r[0].lower(), r[1], r[3])):
             f.write("\t".join(row) + "\n")
     print(f"{placed} rows re-addressed, {missing} left '?' -> {args.symbols[1]}")
+    print("field / vslot rows: " + ", ".join(f"{n} {k}" for k, n in sorted(checked.items())))
+    with open(os.path.join(out, "offsets.tsv"), "w") as f:
+        f.write("# module\tname\tkind\told\tnew\tverdict\tvotes (new offset x sites)\n")
+        for row in sorted(review):
+            f.write("\t".join(row) + "\n")
 
 
 if __name__ == "__main__":

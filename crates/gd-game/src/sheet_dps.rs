@@ -1,6 +1,8 @@
 //! The character sheet's Damage Per Second and its tooltip lines (`CharacterWindow::UpdatePage1` →
 //! `Player::CalculateSkillDps`): the number is the left-mouse skill's, rounded; the rollover lists
-//! the weapon attack and both mouse skills. The formulas are `gd_sim::dps`. The skill's cooldown reduction counts
+//! the default skill (the weapon attack, or the first granted skill of an active shapeshift form:
+//! `SkillManager::GetDefaultSkillId`) and both mouse skills; an unusable mouse skill falls back to that default.
+//! The formulas are `gd_sim::dps`. The skill's cooldown reduction counts
 //! only its unconditional values (`GetTotalSkillAttribute` without the chance roll).
 //! The damage per hit of a mouse skill is the sum of its rollover lines ([`SheetDps::hits`]); the Weapon Damage row
 //! combines the weapon attack's two hands (`CharacterWindow::CombineHandDamage`). PORT: `CharacterWindow::UpdatePage1`
@@ -15,7 +17,7 @@ use crate::prelude::*;
 use anvil_app::InitDefault;
 use anvil_ecs::change_detection::DetectChanges;
 use gd_formats::arz::Record;
-use gd_game_core::casting::{Caster, DEFAULT_ATTACK, SLOT_LEFT, SLOT_RIGHT, default_attack};
+use gd_game_core::casting::{Caster, SLOT_LEFT, SLOT_RIGHT, default_attack};
 use gd_game_core::character::{Character, anim_set_for};
 use gd_game_core::data::GameData;
 use gd_game_core::player::Loadout;
@@ -191,13 +193,14 @@ fn skill_dps(
         .filter(|(_, l)| *l > 0);
     let (skill, rec, level) = match level {
         Some((r, l)) => (skill, r, l),
-        _ => (
-            default_attack(),
-            data.db.get(DEFAULT_ATTACK)?,
-            i.loadout
-                .skill_level(&data.db, i.effective, default_attack())
-                .max(1),
-        ),
+        _ => {
+            let d = default_skill(i);
+            (
+                d,
+                data.db.get(d.as_str())?,
+                i.loadout.skill_level(&data.db, i.effective, d).max(1),
+            )
+        }
     };
     let li = (level - 1) as usize;
     // Wrapper skills keep their data in `buffSkillName`.
@@ -303,7 +306,7 @@ fn skill_dps(
         // `SkillActivatedWeapon`); the other pool classes use `SkillActivatedWeaponPool::CalculateDPS`.
         if class == "Skill_WeaponPool_ChargedFinale" {
             // `Player::CalculateDps` / `CharacterWindow::UpdatePage1` pass the weapon attack's damage in.
-            let [(m1, x1), (m2, x2)] = skill_dps(i, cache, default_attack())?.3;
+            let [(m1, x1), (m2, x2)] = skill_dps(i, cache, default_skill(i))?.3;
             (info.base_min, info.base_max) = ([m1, m2], [x1, x2]);
             finale_dps(&info)
         } else if matches!(
@@ -377,8 +380,20 @@ fn skill_dps(
     ))
 }
 
+/// `SkillManager::GetDefaultSkillId(0)`: the first granted skill of the active shapeshift form (the sub skills of
+/// the first parent skill that is on), else the weapon attack.
+fn default_skill(i: &Inputs) -> Sym {
+    i.loadout
+        .form
+        .is_some()
+        .then(|| i.loadout.granted.first().map(|g| g.0))
+        .flatten()
+        .unwrap_or_else(default_attack)
+}
+
 pub fn calculate(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> SheetDps {
-    let w = skill_dps(i, cache, default_attack());
+    // The weapon attack's line is the default skill's (a form's first granted skill).
+    let w = skill_dps(i, cache, default_skill(i));
     let (weapon, weapon_hands) = w.map_or((0.0, [(0.0, 0.0); 2]), |w| (w.1, w.3));
     // The Weapon Damage row: `CharacterWindow::CombineHandDamage` of the attack's two hand accumulators.
     let weapon_hit = gd_sim::sheet::both_hands(weapon_hands[1], weapon_hands[0], true);
@@ -507,7 +522,7 @@ pub fn primary_dps(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> 
     i.caster.slots[SLOT_LEFT]
         .filter(|s| !s.as_str().is_empty())
         .and_then(|s| skill_dps(i, cache, s))
-        .or_else(|| skill_dps(i, cache, default_attack()))
+        .or_else(|| skill_dps(i, cache, default_skill(i)))
         .map_or(0.0, |v| v.1)
 }
 

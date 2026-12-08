@@ -744,7 +744,6 @@ fn swipe_sounds(
             Some(SwipeBy::Weapon(skill)) => {
                 // `SkillActivatedWeaponPool::SwipeAction` forwards to the picked
                 // `Skill_WPAttack`, which plays its own sound and then the parent's.
-                // PORT: the picked attack's own animation is not played.
                 let pick = picks
                     .get(cb.entity)
                     .ok()

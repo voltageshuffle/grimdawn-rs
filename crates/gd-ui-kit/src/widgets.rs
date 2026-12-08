@@ -184,6 +184,18 @@ pub enum Label<'a> {
 }
 
 pub fn label(ui: &mut Ui, r: URect, style: &str, align: TextAlign, text: &str) -> Option<Entity> {
+    label_colored(ui, r, style, align, text, None)
+}
+
+/// [`label`] with the text widget's colour override (both glyph colours replaced).
+pub fn label_colored(
+    ui: &mut Ui,
+    r: URect,
+    style: &str,
+    align: TextAlign,
+    text: &str,
+    color: Option<[f32; 3]>,
+) -> Option<Entity> {
     let tb = gd_formats::ui::TextBox {
         style: None,
         rect: gd_formats::ui::Rect::new(r.x / ui.s, r.y / ui.s, r.w / ui.s, r.h / ui.s),
@@ -192,7 +204,7 @@ pub fn label(ui: &mut Ui, r: URect, style: &str, align: TextAlign, text: &str) -
         tag: None,
         glow: None,
     };
-    ui.text_with_style(&tb, style, Vec2::ZERO, text)
+    ui.text_colored(&tb, style, Vec2::ZERO, text, color)
 }
 
 /// The width of a `ButtonStaticText`: its texture width, grown to fit the label plus `2 * sc(10)`.
@@ -210,7 +222,9 @@ pub fn button_width(
     tex_w.max(lw + 2.0 * ui.sc(10.0))
 }
 
-/// PORT: a disabled button's label is dimmed.
+/// A disabled `ButtonStaticText` (`ButtonStatic::Render` / `ButtonStaticText2::Render`, flags disabled + dimmed): the
+/// `bitmapNameDisabled` frame as is, or without one the up frame at 0.6; the label in flat 0.5 grey instead of its
+/// style's colours.
 pub fn static_button(
     ui: &mut Ui,
     rec: &gd_formats::arz::Record,
@@ -225,6 +239,11 @@ pub fn static_button(
         _ => "bitmapNameUp",
     };
     let (img, size) = rec.str(key).map(str::to_owned).and_then(|p| ui.image(&p))?;
+    let frame = if enabled || key == "bitmapNameDisabled" {
+        Color::WHITE
+    } else {
+        Color::srgb(0.6, 0.6, 0.6)
+    };
     let text = match label {
         Label::None => None,
         Label::Record => rec.str("textTag").map(|t| ui.fonts.tag(t).to_string()),
@@ -239,22 +258,13 @@ pub fn static_button(
         ui.sc(size.y as f32),
     );
     if w > tex_w {
-        ui.quad_stretch(img, r, Color::WHITE);
+        ui.quad_stretch(img, r, frame);
     } else {
-        ui.quad(img, r, None, Color::WHITE);
+        ui.quad(img, r, None, frame);
     }
     if let (Some(style), Some(t)) = (rec.str("style"), text) {
-        let e = self::label(ui, r, style, TextAlign::Center, &t);
-        if let (false, Some(e)) = (enabled, e) {
-            ui.commands.entity(e).queue(|mut em: EntityWorldMut| {
-                if let Some(mut i) = em.get_mut::<ImageNode>() {
-                    i.color = Color::srgba(0.4, 0.4, 0.4, 1.0);
-                }
-                if let Some(mut t) = em.get_mut::<ImageNode>() {
-                    t.color = t.color.mix(&Color::BLACK, 0.6);
-                }
-            });
-        }
+        let grey = (!enabled).then_some([0.5; 3]);
+        label_colored(ui, r, style, TextAlign::Center, &t, grey);
     }
     Some(r)
 }

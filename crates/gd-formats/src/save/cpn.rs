@@ -3,7 +3,7 @@
 //! `Grim Dawn.exe` writer `MainMenu::WritePlayMenu` (on menu state changes and on menu destruction) and reader
 //! `MainMenu::ReadPlayMenu` (called from the menu's init `MainMenu::Initialize`), both through
 //! `GameEngine::GetSharedSavePath` case 2
-//! (SaveManager::DirectWrite, optionally cloud-synced). Little endian:
+//! (`SaveManager::DirectWrite`). Little endian:
 //! `u32 0xFFFFFFFF` marker (a file whose first dword is not -1 is version 0: no marker or version, the game name is
 //! a `string`), `u32 version` (the writer always writes 3), `u32` word 0 and `u32` word 1 (the writer stores the
 //! menu's `MainMenu.savedWord0` / `savedWord1`, which are only ever 0 and 1; the reader skips both), then

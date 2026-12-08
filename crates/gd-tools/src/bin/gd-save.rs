@@ -41,8 +41,11 @@ impl Names {
         let mut tags = TagTable::default();
         // Engine order: later files don't override, so add the newest layer first.
         for layer in LAYERS.iter().rev() {
-            let p = root.join(layer).join("resources").join("Text_EN.arc");
-            let Ok(arc) = Arc::open(p.to_str().unwrap()) else {
+            let dir = root.join(layer).join("resources");
+            // gdx3 (GOG) names its archives in lower case.
+            let Ok(arc) = Arc::open(dir.join("Text_EN.arc").to_str().unwrap())
+                .or_else(|_| Arc::open(dir.join("text_en.arc").to_str().unwrap()))
+            else {
                 continue;
             };
             for e in &arc.entries {

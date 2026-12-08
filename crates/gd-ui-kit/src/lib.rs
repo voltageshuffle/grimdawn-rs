@@ -475,6 +475,13 @@ impl Ui<'_, '_, '_> {
         Some((h, size))
     }
 
+    /// [`Self::image_gray`] through the `grayscale75` shader (`Textures::get_gray75`).
+    pub fn image_gray75(&mut self, path: &str) -> Option<(Handle<Image>, UVec2)> {
+        let h = self.tex.get_gray75(self.data, path, self.images)?;
+        let size = self.images.get(&h).map(|i| i.size())?;
+        Some((h, size))
+    }
+
     /// `round(v × s)`.
     pub fn sc(&self, v: f32) -> f32 {
         round_px(v * self.s)

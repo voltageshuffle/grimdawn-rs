@@ -5,14 +5,21 @@ changed in the binary, and checking which of them we actually share. Work in thi
 next.
 
 ## 1. Install side by side
-One folder per version (`gd_1_3_1_2`), one RE subfolder per version (`<re>/1_3_1_2`). Point `GD_ROOT` and
+The reference build is GOG's (no DRM wrapper: every binary analyses as shipped). Get the installers from the
+GOG library, then extract the base game and every DLC installer, base first, into one folder; each DLC writes
+into the same tree:
+```sh
+for exe in setup_grim_dawn_<version>*.exe setup_grim_dawn_-_*.exe; do innoextract --gog -m -s -d <games>/gog_gd_<version> "$exe"; done
+```
+Then analyse `x64/{Grim Dawn.exe, Engine.dll, Game.dll, Widget.dll}` (32-bit copies sit beside the install
+root; ignore them). `app/`, `commonappdata/`, `__redist/` and the `goggame-*` files are GOG packaging.
+
+One folder per version (`gog_gd_1_3_1_2`), one RE subfolder per version (`<re>/gog_1_3_1_2`). Point `GD_ROOT` and
 `GD_RE_DIR` in `local.env` at the new ones. **Keep the previous version until the port is done** — every step
 below compares against it. Delete it afterwards.
 
-The exe ships behind Steam's DRM wrapper: its `.text` is encrypted (entropy ≈ 8.0) and IDA finds only a few
-thousand functions. Strip the wrapper (Steamless) and analyse the unpacked exe, or the exe half of the update
-cannot be done. The DLLs need no unpacking. Check a database is fully analysed before trusting it: a healthy
-`Grim Dawn.exe` has ~15.7k functions, `Game.dll` ~31k, `Engine.dll` ~14k.
+Check a database is fully analysed before trusting it: a healthy `Grim Dawn.exe` has ~15.6k functions,
+`Game.dll` ~31k, `Engine.dll` ~14k, `Widget.dll` ~0.5k.
 
 ## 2. Diff the records
 ```sh
@@ -40,8 +47,10 @@ the call graph. It writes:
 - **`changed.tsv`** — the functions whose code differs. This is the update's work list.
 - **`unmatched.tsv`** — old functions with no counterpart.
 - the new **`symbols.tsv`**, with `fn` / `global` rows re-addressed. Rows it cannot place keep `?`; place those
-  by hand from callers, strings and constants. Field, vtable and option rows carry over **unchecked** — offsets
-  move; verify one when a change touches it.
+  by hand from callers, strings and constants. `field` / `vslot` rows are checked against the offsets the paired,
+  unchanged functions use (the owning class's methods first); a moved one is re-addressed, a conflicting one
+  becomes `?`. **`offsets.tsv`** lists the moved, conflicting and majority-only rows to review. Option rows
+  carry over unchecked: diff `Options::Options` between the builds.
 
 Sanity-check the matcher on a build pair you already know: hide a fifth of the names the old database has and
 see how many it re-finds correctly.

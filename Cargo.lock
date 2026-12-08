@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "gd-audio"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "gd-formats"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game-core"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "gd-render"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "gd-rules"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "gd-sim"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "gd-story"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "gd-tools"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui-kit"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "gd-world"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "grimdawn"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "anvil-app",
  "anvil-appcore",

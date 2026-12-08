@@ -311,11 +311,11 @@ fn every_script_compiles() {
     let mut total = 0;
     let mut bad = Vec::new();
     for layer in gd_formats::vfs::LAYERS {
-        let p = anvil_platform::path::join(
-            &anvil_platform::path::join(&dir, layer),
-            "resources/Scripts.arc",
-        );
-        let Ok(arc) = gd_formats::arc::Arc::open(&p) else {
+        let p = anvil_platform::path::join(&anvil_platform::path::join(&dir, layer), "resources/");
+        // gdx3 (GOG) names its archives in lower case.
+        let Ok(arc) = gd_formats::arc::Arc::open(&format!("{p}Scripts.arc"))
+            .or_else(|_| gd_formats::arc::Arc::open(&format!("{p}scripts.arc")))
+        else {
             continue;
         };
         let lua = gd_story::vm::Lua::new().unwrap();

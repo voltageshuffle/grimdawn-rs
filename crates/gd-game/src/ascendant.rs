@@ -162,13 +162,17 @@ pub fn dread(
 }
 
 /// Activates the altar with the reagents `placed` in its boxes (the centre first): each box takes its
-/// formula's `reagentBaseQuantity` from the bags; each formula installs at the level of the boxes holding
-/// its reagent. `Ok`: the formulas and levels; `Err`: why not.
+/// formula's `reagentBaseQuantity`; each formula installs at the level of the boxes holding its reagent.
+/// The reagents count and are taken everywhere a crafting reagent is (`ItemArtifactFormula::GetReagentBaseCount`
+/// → `Player::GetItemCountInStashes`; `AltarOfferConfigCmd::Execute` → `CreateArtifactConfigCmd::TakeReagents`):
+/// the bags, the material storage and both stashes ([`gd_game_core::stash::count`] / [`gd_game_core::stash::take`]);
+/// without a loaded stash only the bags. `Ok`: the formulas and levels; `Err`: why not.
 pub fn activate_altar(
     db: &gd_formats::vfs::Database,
     mode: gd_rules::mode::Mode,
     placed: &[String],
     inv: &mut gd_game_core::inventory::Inventory,
+    mut stash: Option<&mut gd_game_core::stash::Stash>,
     state: &mut AltarState,
 ) -> Result<Vec<(String, u32)>, String> {
     let mut need: Vec<(String, u32)> = Vec::new();
@@ -182,11 +186,19 @@ pub fn activate_altar(
     if placed.is_empty() {
         return Err("nothing offered".to_owned());
     }
-    if let Some((r, _)) = need.iter().find(|(r, q)| inv.count_by_record(r) < *q) {
+    if let Some((r, _)) = need
+        .iter()
+        .find(|(r, q)| gd_game_core::stash::held(r, inv, stash.as_deref()) < *q)
+    {
         return Err(format!("not enough {}", r.rsplit('/').next().unwrap_or("")));
     }
     for (r, q) in &need {
-        inv.remove_by_record(r, *q);
+        match stash.as_deref_mut() {
+            Some(s) => gd_game_core::stash::take(core::slice::from_ref(r), *q, inv, s),
+            None => {
+                inv.remove_by_record(r, *q);
+            }
+        }
     }
     let st = &mut state.formulas;
     let levels = formula_levels(db, placed);
@@ -268,6 +280,7 @@ fn offer_to_altar(
     data: Res<gd_game_core::data::GameData>,
     mode: Res<gd_game_core::session::GameMode>,
     mut inv: ResMut<gd_game_core::inventory::Inventory>,
+    mut stash: Option<ResMut<gd_game_core::stash::Stash>>,
     mut altar: ResMut<AltarState>,
 ) {
     for m in msgs.read() {
@@ -285,7 +298,12 @@ fn offer_to_altar(
             });
         }
         answers.write(AltarAnswer(activate_altar(
-            &data.db, mode.0, &m.placed, &mut inv, &mut altar,
+            &data.db,
+            mode.0,
+            &m.placed,
+            &mut inv,
+            stash.as_deref_mut(),
+            &mut altar,
         )));
     }
 }

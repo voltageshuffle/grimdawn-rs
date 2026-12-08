@@ -1244,7 +1244,8 @@ fn gametype_window(
         ("customButton", Hit::ModeCustom, g.custom),
         ("survivalButton", Hit::ModeCrucible, g.crucible),
     ] {
-        // `GameModeWindow::Load` creates `survivalButton` only with the Crucible owned.
+        // `GameModeWindow::Load` creates `survivalButton` only with the Crucible installed
+        // (`Engine::SurvivalFilesExist`).
         let Some(b) =
             child(ui, &rec, k).filter(|_| hit != Hit::ModeCrucible || !lists.arenas.is_empty())
         else {

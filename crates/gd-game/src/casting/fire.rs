@@ -1181,6 +1181,21 @@ impl<'w, 's> FireCtx<'w, 's> {
                             ));
                         }
                     }
+                    // `SkillActivated::ApplyMeleeDamage`: `Skill::CreateTargetFx` at each struck foe, the picked
+                    // pool skill's and its parent's.
+                    for &t in &struck {
+                        if let Some((_, mt, _)) = foe(t) {
+                            crate::weapon_pool::weapon_target_fx(
+                                &mut commands,
+                                data,
+                                links.get(entity).ok().map(|l| l.0),
+                                loadout.as_deref().map(|l| &l.skills),
+                                (cast.skill, li),
+                                cast.parent,
+                                mt.translation,
+                            );
+                        }
+                    }
                 }
                 Kind::Chain => {
                     let first = cast.target.and_then(foe).or_else(|| {
@@ -2066,14 +2081,8 @@ impl<'w, 's> FireCtx<'w, 's> {
                         skill: cast.skill,
                         level_index: li,
                     });
-                    if let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, &fx_mods) {
-                        spawn_fx(
-                            &mut commands,
-                            data,
-                            &fx,
-                            Transform::from_translation(tf.translation),
-                        );
-                    }
+                    // The activation's `targetFxPakName` (not the form's end) is the form's own
+                    // ([`crate::shapeshift`]).
                 }
                 // Toggles cast like any buff and switch on / off on the hit callback, paying the
                 // cost either way; switching on plays the activate effect.
@@ -2101,6 +2110,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                             pak,
                             at: Some(tf.translation),
                         });
+                    }
+                    if !on {
+                        end_buff_fx(&mut commands, data, rec, li, tf.translation);
                     }
                     commands.entity(entity).put(ProfileDirty);
                 }

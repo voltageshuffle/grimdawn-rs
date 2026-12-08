@@ -107,19 +107,20 @@ fn release_mouse_on_focus_loss(
 }
 
 /// Potion keys (scan codes 19/18 = actions 30/29): R health, E energy; not while the UI, the riftgate map, a
-/// conversation or the altar menu takes the keys.
+/// conversation or the altar menu takes the keys, nor while the hot slots are disabled (`gd_ui::hud::HotSlotsGate`).
 fn potion_input(
     keys: Res<ButtonInput<KeyCode>>,
     bindings: Res<gd_ui_kit::keys::KeyBindings>,
     capture: Res<UiCapture>,
-    (rift_map, altar, dialog): (
+    (rift_map, altar, dialog, gate): (
         Res<gd_game::riftgates::RiftgateMap>,
         Res<gd_ui::state::ascendant::AltarMenu>,
         Res<gd_game::conversation::Conversation>,
+        gd_ui::hud::HotSlotsGate,
     ),
     mut out: MessageWriter<UsePotion>,
 ) {
-    if capture.0 || rift_map.open || dialog.view.is_some() || altar.open {
+    if capture.0 || rift_map.open || dialog.view.is_some() || altar.open || gate.disabled() {
         return;
     }
     if bindings.just_pressed(gd_ui_kit::keys::DRINK_HEALTH, &keys) {
@@ -402,7 +403,8 @@ fn move_key_hook(
 }
 
 /// Hotbar keys 1–0 (of the row shown) become `gd_game::hotbar::HotSlotKey` presses and releases; a release goes
-/// to the slot its press used. Not while the UI has the input.
+/// to the slot its press used. Not while the UI has the input or the hot slots are disabled
+/// (`gd_ui::hud::HotSlotsGate`).
 #[allow(clippy::too_many_arguments)]
 fn hot_slot_keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -413,11 +415,12 @@ fn hot_slot_keys(
     dialog: Res<gd_game::conversation::Conversation>,
     mut pressed: Local<[Option<usize>; 10]>,
     mut out: MessageWriter<gd_game::hotbar::HotSlotKey>,
-    (mut move_held, casters, row, mut fresh): (
+    (mut move_held, casters, row, mut fresh, gate): (
         ResMut<MoveKeyHeld>,
         Query<&Caster, With<Player>>,
         Res<gd_ui::hud::HotbarRow>,
         gd_game_core::session::NewSession,
+        gd_ui::hud::HotSlotsGate,
     ),
 ) {
     if fresh.begun() {
@@ -444,7 +447,7 @@ fn hot_slot_keys(
     if move_held.0 != held {
         move_held.0 = held;
     }
-    if blocked {
+    if blocked || gate.disabled() {
         return;
     }
     let row2 = row.0 == 1;

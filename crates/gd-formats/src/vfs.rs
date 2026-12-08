@@ -102,8 +102,8 @@ fn named_arz(dir: &str, name: &str) -> Option<String> {
 }
 
 /// `Engine::SurvivalFilesExist`: the Crucible's first pack (`mods/survivalmode/database/survivalmode.arz`,
-/// any case) is installed. The engine's `HasSurvivalDLC` is this and the Steam DLC being owned; the port
-/// has no Steam, so this alone stands for it.
+/// any case) is installed. The engine's `HasSurvivalDLC` is exactly this (the Steam build also asks Steam
+/// whether the DLC is owned; the reference GOG build does not).
 pub fn survival_files_exist(root: &str) -> bool {
     named_arz(
         &path::join(&path::join(root, SURVIVAL_LAYERS[0]), "database"),

@@ -751,6 +751,7 @@ impl Plugin for UiPlugin {
                         rebuild,
                         hud::button_states,
                         hud::hot_slot_states,
+                        hud::hot_slot_dim,
                         character::scroll_sheet,
                         hud::animate_bars,
                         hud::flash_bars,

@@ -105,18 +105,26 @@ pub(super) fn start_warm_up(
                 .iter()
                 .map(move |(n, p)| (n, p.as_ref().or(point.as_ref())))
         }) {
-            let at = point
-                .and_then(|p| {
-                    w.get::<Character>(caster)
-                        .and_then(|c| attach_point_bind(&c.body, p))
-                })
-                .unwrap_or(Vec3::Y);
+            let bind = point.and_then(|p| {
+                w.get::<Character>(caster)
+                    .and_then(|c| attach_point_bind(&c.body, p))
+            });
+            let at = bind.unwrap_or(Vec3::Y);
             gd_game_core::visuals::notify_world(w, n);
             let spec = gd_game_core::visuals::EffectSpec {
                 despawn_when_complete: true,
                 ..gd_game_core::visuals::EffectSpec::record(n.clone())
             };
-            let f = w.spawn((spec, Transform::from_translation(at))).id();
+            // Riding the posed attach point (`Actor::Attach` by name), as the other character effects do.
+            let marker = gd_game_core::visuals::BuffFx {
+                owner: caster,
+                skill,
+                toggled: false,
+                point: bind.and(point.cloned()),
+            };
+            let f = w
+                .spawn((spec, Transform::from_translation(at), marker))
+                .id();
             w.entity_mut(f).insert(ChildOf(caster));
             fx.push(f);
         }

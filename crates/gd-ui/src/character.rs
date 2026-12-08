@@ -7,7 +7,9 @@
 //! its record's `vecX/vecY` and its own children are pane-relative.
 //!
 //! PORT: the stats list's label / value columns are measured from the text, labels and values truncate
-//! to their column and the row pitch follows the font line height (stock shares one fixed box).
+//! to their column and the row pitch follows the font line height (stock shares one fixed box). The stats
+//! pane's static tag labels ("Damage Per Second (?)") draw unclipped: our font measures a few pixels wider
+//! than the stock one, which cut them; the value boxes beside them are right-aligned.
 use super::{HudValues, Ui};
 use crate::prelude::*;
 use crate::state::inventory::{InvLayout, SheetList};
@@ -1414,7 +1416,11 @@ fn stats_pane(
                     h: ui.sc(tb.rect.h),
                 };
                 sheet_rollover(t, &k, bx, layout);
-                let shown = fit_sheet(ui, &tb, &text);
+                let shown = if has_tag {
+                    text.clone()
+                } else {
+                    fit_sheet(ui, &tb, &text)
+                };
                 let e = ui.text(&tb, po, &shown);
                 let stat_key = k
                     .trim_start_matches("tab")

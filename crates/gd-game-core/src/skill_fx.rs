@@ -106,9 +106,30 @@ pub fn fragments_name(rec: &Record, mods: &[(Record, usize)]) -> Option<String> 
         .or_else(|| own_str(rec, "projectileFragmentsName"))
 }
 
-/// `Skill::GetParticleEffect1`: `particleEffect1Override`, else the skill's `particleEffectName1`.
-pub fn particle_effect1(rec: &Record, mods: &[(Record, usize)]) -> Option<String> {
-    override_str(mods, "particleEffect1Override").or_else(|| own_str(rec, "particleEffectName1"))
+/// `Skill::GetParticleEffect1` / `…2` / `…3` (`slot` 0..3): `particleEffect{n}Override`, else the skill's
+/// `particleEffectName{n}`.
+pub fn particle_effect(rec: &Record, slot: usize, mods: &[(Record, usize)]) -> Option<String> {
+    const OVERRIDE: [&str; 3] = [
+        "particleEffect1Override",
+        "particleEffect2Override",
+        "particleEffect3Override",
+    ];
+    const NAME: [&str; 3] = [
+        "particleEffectName1",
+        "particleEffectName2",
+        "particleEffectName3",
+    ];
+    override_str(mods, OVERRIDE[slot]).or_else(|| own_str(rec, NAME[slot]))
+}
+
+/// `Skill::GetParticleEffectAttach1` / `…2` / `…3`: the skill's `particleEffectAttachPoint{n}` (no override).
+pub fn particle_attach(rec: &Record, slot: usize) -> Option<String> {
+    const POINT: [&str; 3] = [
+        "particleEffectAttachPoint1",
+        "particleEffectAttachPoint2",
+        "particleEffectAttachPoint3",
+    ];
+    own_str(rec, POINT[slot])
 }
 
 /// `Skill::GetLightning`: `lightningOverride`, else the skill's `lightningName`.
