@@ -2,7 +2,7 @@ use super::*;
 use gd_formats::anm::Callback;
 
 // Melee swings, then skill hits: (attacker, target, skill, its weapon-pool parent, off-hand swing, damage scale,
-// projectile, a debuff's attack: its holder and modifiers).
+// projectile, a debuff's attack: its holder, modifiers and applying skill).
 type Todo = (
     Entity,
     Entity,
@@ -12,7 +12,7 @@ type Todo = (
     f32,
     bool,
     bool,
-    Option<(Entity, Arc<[(Sym, usize)]>)>,
+    Option<(Entity, Arc<[(Sym, usize)]>, Sym)>,
 );
 
 // Copied out: the ParamSet's two queries cannot be borrowed at once.
@@ -303,7 +303,7 @@ pub(super) fn apply_hits(
             1.0,
             false,
             false,
-            Some((t.holder, t.mods.clone())),
+            Some((t.holder, t.mods.clone(), t.skill)),
         ));
     }
     let mut q = qs.p0();
@@ -353,7 +353,7 @@ pub(super) fn apply_hits(
         let holder_da =
             debuff
                 .as_ref()
-                .and_then(|(h, _)| q.get(*h).ok())
+                .and_then(|(h, ..)| q.get(*h).ok())
                 .map(|(_, hcb, _, _, _, haff, ..)| {
                     gd_sim::actor::debuffed_defensive_ability(
                         &hcb.profile,
@@ -384,7 +384,7 @@ pub(super) fn apply_hits(
             .map_or((None, None), |(l, c)| (Some(l), c));
         // A debuff's are the buff's own.
         let own_mods = match &debuff {
-            Some((_, mods)) => lookup_all(&mut records, db, mods),
+            Some((_, mods, _)) => lookup_all(&mut records, db, mods),
             None => skill.zip(alinks).map_or_else(Vec::new, |((s, _), l)| {
                 lookup_all(&mut records, db, l.mods_of(s))
             }),
@@ -421,8 +421,12 @@ pub(super) fn apply_hits(
                     item_skill: false,
                 })
             }),
-            // `Skill::GetPotionScale` of a potion secondary (the links' table, resolved on loadout change).
-            scale: scale(r, s) * alinks.map_or(1.0, |l| l.potion_scale_of(s)),
+            // `Skill::GetPotionScale` of a potion secondary (the links' table, resolved on loadout change; a
+            // debuff's is its applying skill's, `SkillBuff::GetPotionScale`).
+            scale: scale(r, s)
+                * alinks.map_or(1.0, |l| {
+                    l.potion_scale_of(debuff.as_ref().map_or(s, |d| d.2))
+                }),
             damage_scale,
             // Weapon attacks melee, projectiles ranged, other skills style 0.
             style: if let Some(holder_da) = holder_da {
@@ -566,6 +570,9 @@ pub(super) fn apply_hits(
             attacker,
             target,
             skill: skill.map(|s| s.0),
+            parent: parent
+                .map(|p| p.0)
+                .or_else(|| debuff.as_ref().map(|d| d.2)),
             critical: hit.critical,
             weapon,
             melee: !projectile && weapon,

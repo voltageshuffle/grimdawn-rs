@@ -49,12 +49,13 @@ fn sell_then_buy_back(g: &mut TestGame) {
                 &idb,
                 "npc",
                 MARKET,
-                sword,
+                &sword,
                 0,
                 0,
                 &mut gold,
                 &mut inv,
-            );
+            )
+            .expect("the merchant pays for a sword");
             let cell = markets.0["npc"][BUYBACK_TAB].items[0].clone();
             let have = inv.count_by_record(SWORD);
             let bought = buy_item(

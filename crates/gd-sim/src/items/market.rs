@@ -386,10 +386,18 @@ pub fn search_market(
         .collect()
 }
 
+/// What `price` becomes with the faction standing's market multiplier `1 − discount × 0.01` (`discount`: the
+/// level's `factionMarketDiscountN`, %, `GameEngine::LoadFromDatabase`): `floor(price × multiplier + 0.5)` in
+/// f32 (`Market::GetBuyPrice`, and the refund of `Market::GetSellPrice`), as the game's `(unsigned)(int64)`.
+pub fn discounted(price: u32, discount: i32) -> u64 {
+    let multiplier = 1.0 - discount as f32 * 0.01;
+    ((price as f32 * multiplier + 0.5).floor() as i64) as u32 as u64
+}
+
 /// Buy and sell price of `item` at market record `market`; `discount` = the faction rank's market discount (%,
 /// read as an integer `GameEngine::LoadFromDatabase` /
 /// `GetFactionDiscountMultiplier`: the buy price × (1 − discount / 100),
-/// rounded half up; a plain sell price is not affected).
+/// rounded half up ([`discounted`]); a plain sell price is not affected).
 pub fn prices(
     idb: &ItemDb,
     market: &str,
@@ -399,9 +407,8 @@ pub fn prices(
 ) -> Option<(u64, u64)> {
     let m = idb.get(market)?;
     let cost = super::resolve::item_cost(idb, item);
-    let buy = buy_price(m, cost) as f64 * (1.0 - discount as f64 / 100.0);
     Some((
-        buy.max(0.0).round() as u64,
+        discounted(buy_price(m, cost) as u32, discount),
         sell_price(m, cost, item.stack_count, difficulty),
     ))
 }

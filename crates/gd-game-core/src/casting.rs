@@ -558,6 +558,7 @@ pub struct Casting {
     pub point: Vec3,
     pub target: Option<Entity>,
     pub hostile: bool,
+    /// Weapon-pool parent, or for a secondary buff cast its applying wrapper; the latter is consumed at fire.
     pub parent: Option<(Sym, usize)>,
 }
 

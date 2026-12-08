@@ -266,9 +266,12 @@ pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 
 /// AddDamageToAccumulator` / `AddModifierToAccumulator`:
 /// with `GetGlobalChance` (`offensiveGlobalChance`) > 0 one roll
 /// `chance >= rand × 100` decides the whole group; then every "all"
-/// attribute is added under `SetGlobalChance(chance)` and exactly one "one
-/// of" attribute, picked by `rand × Σ chances` over their own chances in
-/// list order; both skip their own chance roll (the `bool` argument).
+/// attribute is added under `SetGlobalChance(chance)` (their own value rolls first), then exactly one "one
+/// of" attribute is picked by `rand × Σ chances` over their own chances in
+/// list order and added; both skip their own chance roll (the `bool` argument). The two methods are separate passes
+/// (an attack collects its damage attributes and its modifier attributes apart, `SkillManager::
+/// CollectAvailableOffensiveDamageAttributes` / `CollectAvailableOffensiveModifierAttributes`), each with its own
+/// group roll and pick: [`global_parts`] is the modifier pass, [`collect_damage`] the damage pass.
 ///
 /// On the character sheet (`CombatDisplayAccumulator`, whose random state starts at 0, so every draw is 0): the roll
 /// always passes, the "all" attributes count × the global chance (`GetChanceMultiplier`) and the "one of" pick is
@@ -278,14 +281,13 @@ pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 
 /// ([`add_fields`]), items per damage store ([`item_global_groups`]); a
 /// store without a global chance adds none of its global attributes.
 ///
-/// A group's "all" list sums a field that two of its attributes carry (one `GetAttributeId` slot each in the
-/// engine, `DamageAttributeDur::MergeDamage` never merging global ones). No stock store holds two global DoTs of one
-/// type: of the items only two base weapons (`c012_axe2h`, `c033_axe2h`) and a relic (`d021_relic`, its own store)
-/// carry global DoTs, one per type each, and no affix does.
+/// Every "all" attribute is its own entry: an item store never merges global attributes
+/// (`DamageAttributeDur::MergeDamage`), and each attribute takes its own `GetAttributeId` slot, so two global DoTs of
+/// one type in a store roll apart and stack in the defender's DotManager ([`CachedGroup::owners`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GlobalGroup {
     pub chance: f32,
-    pub all: Stats,
+    pub all: Vec<Stats>,
     pub one_of: Vec<(f32, Stats)>,
     /// The store's stable source id ([`dot_source_key`] of the owner and the
     /// store): its DoTs key apart from the owner's ungated ones.
@@ -562,14 +564,23 @@ struct ChanceInstance {
     dense: [SlotVals; OFFENSE_SLOTS],
 }
 
-/// One [`GlobalGroup`]'s deterministic attribute split ([`cache_attrs`]).
+/// One [`GlobalGroup`]'s deterministic attribute split ([`cache_attrs`]), one entry per attribute.
 #[derive(Debug, Clone)]
 struct CachedGroup {
-    all: CachedAttrs,
+    all: Vec<CachedAttrs>,
     one_of: Vec<CachedAttrs>,
-    /// Dense damage values of `all` / each `one_of` store (play: no own chance; the sheet adds it).
-    all_dmg: [SlotVals; OFFENSE_SLOTS],
+    /// Dense damage values of each `all` / `one_of` attribute (play: no own chance; the sheet adds it).
+    all_dmg: Vec<[SlotVals; OFFENSE_SLOTS]>,
     one_of_dmg: Vec<[SlotVals; OFFENSE_SLOTS]>,
+    /// The DoT slot owner of each attribute (`DamageAttributeStore::GetAttributeId`): the store's source id keyed by
+    /// the attribute's place, the "all" ones first, then the "one of" ones.
+    owners: Vec<u64>,
+    /// Whether any attribute carries modifiers / damage, and whether a "one of" one does: a pass rolls its group
+    /// chance and pick only for a group with something to add (the rest of the engine's rolls add nothing).
+    has_mods: bool,
+    has_dmg: bool,
+    one_of_mods: bool,
+    one_of_has_dmg: bool,
 }
 
 /// One global store's offense attributes, split by kind.
@@ -667,22 +678,29 @@ impl Profile {
                     .global_groups
                     .iter()
                     .map(|g| {
-                        let all = cache_attrs(&g.all);
+                        let all: Vec<CachedAttrs> = g.all.iter().map(cache_attrs).collect();
                         let one_of: Vec<CachedAttrs> =
                             g.one_of.iter().map(|(_, f)| cache_attrs(f)).collect();
                         let dmg = |pairs: &[(Sym, f32)], k: Sym| {
                             pairs.iter().find(|(f, _)| *f == k).map_or(0.0, |(_, v)| *v)
                         };
-                        let all_dmg = dense_from(|k| dmg(&all.dmg, k));
-                        let one_of_dmg = one_of
-                            .iter()
-                            .map(|a| dense_from(|k| dmg(&a.dmg, k)))
-                            .collect();
+                        let dense = |v: &[CachedAttrs]| -> Vec<[SlotVals; OFFENSE_SLOTS]> {
+                            v.iter().map(|a| dense_from(|k| dmg(&a.dmg, k))).collect()
+                        };
                         CachedGroup {
+                            all_dmg: dense(&all),
+                            one_of_dmg: dense(&one_of),
+                            owners: (0..all.len() + one_of.len())
+                                .map(|i| {
+                                    anvil_platform::collections::hash_one((g.source, i as u32))
+                                })
+                                .collect(),
+                            has_mods: all.iter().chain(&one_of).any(|a| !a.mods.is_empty()),
+                            has_dmg: all.iter().chain(&one_of).any(|a| !a.dmg.is_empty()),
+                            one_of_mods: one_of.iter().any(|a| !a.mods.is_empty()),
+                            one_of_has_dmg: one_of.iter().any(|a| !a.dmg.is_empty()),
                             all,
                             one_of,
-                            all_dmg,
-                            one_of_dmg,
                         }
                     })
                     .collect(),
@@ -812,7 +830,13 @@ fn chance_key(
     level_index: usize,
 ) -> Sym {
     use crate::attributes::AttrFamily as F;
-    let Some(d) = d else {
+    // A `DamageAttribute_Physical`'s pierce ratio (`offensivePierceRatio`, `GetPierceRatio`) belongs to its instance.
+    let ratio = field == stat!("offensivePierceRatio");
+    let Some(d) = (if ratio {
+        def_of(stat!("offensivePhysicalMin"))
+    } else {
+        d
+    }) else {
         return field;
     };
     let s = syms(d);
@@ -825,7 +849,9 @@ fn chance_key(
         | F::Retaliation
         | F::RetaliationDuration
         | F::RetaliationCrowdControl
-            if [s.min, s.max, s.duration_min, s.duration_max, s.chance].contains(&Some(field)) =>
+            if ratio
+                || [s.min, s.max, s.duration_min, s.duration_max, s.chance]
+                    .contains(&Some(field)) =>
         {
             s.chance
         }
@@ -850,7 +876,13 @@ fn chance_instances(
     let mut keys: Vec<(&'static str, f32)> = Vec::new();
     let mut out: Vec<(f32, Stats)> = Vec::new();
     for (field, c, v) in chance_keys(totals) {
-        let Some(d) = crate::attributes::lookup(field) else {
+        let Some(d) = crate::attributes::lookup(field).or_else(|| {
+            // The pierce ratio of a gated `DamageAttribute_Physical` ([`chance_key`]).
+            field
+                .eq_ignore_ascii_case("offensivePierceRatio")
+                .then(|| crate::attributes::lookup("offensivePhysicalMin"))
+                .flatten()
+        }) else {
             continue;
         };
         if !families.contains(&d.family) {
@@ -1139,7 +1171,7 @@ fn split_global(fields: &mut Stats, chance: f32, owner: u64) -> Option<GlobalGro
             let c = s.chance.and_then(|f| own.get(&f)).copied().unwrap_or(0.0);
             one_of.push((gd.load_index, c, own));
         } else {
-            g.all.extend(own);
+            g.all.push(own);
         }
     }
     if g.all.is_empty() && one_of.is_empty() {
@@ -1195,9 +1227,8 @@ pub fn item_global_groups(attrs: &[crate::items::resolve::Attr], owner: u64) -> 
                 a.values.iter().map(|(k, v)| (Sym::new(k), *v)).collect(),
             ));
         } else {
-            for (k, v) in &a.values {
-                g.all.add(Sym::new(k), *v);
-            }
+            g.all
+                .push(a.values.iter().map(|(k, v)| (Sym::new(k), *v)).collect());
         }
     }
     out.into_iter()
@@ -1214,7 +1245,9 @@ fn worn_global_groups(i: &crate::items::resolve::ResolvedItem, owner: u64) -> Ve
     let mut groups = item_global_groups(&i.attrs, owner);
     if i.class == "WeaponArmor_Shield" {
         for g in &mut groups {
-            g.all.retain(|k, _| !is_hand_flat(*k));
+            for fields in &mut g.all {
+                fields.retain(|k, _| !is_hand_flat(*k));
+            }
             for (_, fields) in &mut g.one_of {
                 fields.retain(|k, _| !is_hand_flat(*k));
             }
@@ -1361,6 +1394,12 @@ fn finish(
 /// The base (weapon) physical damage and pierce ratio of a totals reading:
 /// `offensivePhysicalMin` / `offensivePhysicalMax` (a max below the min is
 /// the min) and `offensivePierceRatioMin`.
+///
+/// PORT: the totals sum every ungated source's base physical into one `CombatAttributeDamage_BasePhysical`, with the
+/// weapon's ratio. The engine keeps one per source and `CombatAttributeAccumulator::MergePhysicalDamage` merges them
+/// into the first with a ratio above 0, in collection order (non-weapons, passives, then weapons); a non-weapon
+/// record's own ungated `offensivePierceRatio` (`DamageAttribute_Physical::GetPierceRatio`) is therefore not read (no
+/// stock record sets one). Chance-gated instances keep their own ratio ([`chance_key`]).
 fn base_physical(t: impl Fn(Sym) -> f32) -> ((f32, f32), f32) {
     let min = t(stat!("offensivePhysicalMin"));
     (
@@ -2276,13 +2315,9 @@ impl<'a> SkillUse<'a> {
 
 type GroupMods = Vec<(Sym, f32)>;
 
-/// One global group's damage source for [`collect_source`]: the profile's cached
-/// dense values in play, a chance-weighted copy on the sheet (its own chance fields
-/// set to the store's weight).
-enum GroupDmg {
-    Cached { group: usize, pick: Option<usize> },
-    Display(Box<[SlotVals; OFFENSE_SLOTS]>),
-}
+/// One chance-weighted global attribute's dense damage values on the sheet ([`global_parts`]): its owner key and its
+/// values with its own chance fields set to the weight the store gives it.
+type GroupDmg = (u64, Box<[SlotVals; OFFENSE_SLOTS]>);
 
 /// Per-attack buffers (the damage list, the global groups' modifier sums and damage sources, the chance-gated
 /// modifiers, the skill's conversions, the defender's absorb copy, the conversion buffers, the hit result): one per
@@ -2293,7 +2328,7 @@ struct AttackScratch {
     damage: Vec<combat::Damage>,
     group_mods: GroupMods,
     gated: Vec<(usize, f32)>,
-    group_damage: Vec<(u64, GroupDmg)>,
+    group_damage: Vec<GroupDmg>,
     convs: Vec<combat::Conversion>,
     absorb: Vec<combat::Absorb>,
     convert: combat::ConvertScratch,
@@ -2315,55 +2350,35 @@ fn put_scratch(s: AttackScratch) {
     });
 }
 
-/// Global-chance groups ([`GlobalGroup`]): the attributes that apply to
-/// this attack. Modifiers join the totals (× their chance weight on the
-/// sheet); damage attributes are sources of their own (their chance field
-/// set to the weight the sheet gives them, or removed: no own roll), each
-/// with its store's source id.
+/// The "one of" attribute a group's pick lands on (`DamageAttributeStore::AddDamageToAccumulator`: one roll
+/// `rand × Σ chances`, the running sum of the attributes' own chances in list order reaching it).
+fn pick_one_of(g: &GlobalGroup, rng: &mut Rng) -> Option<usize> {
+    let target = rng.unit() * g.one_of.iter().map(|m| m.0).sum::<f32>();
+    let mut acc = 0.0;
+    g.one_of.iter().position(|m| {
+        acc += m.0;
+        target <= acc
+    })
+}
+
+/// Global-chance groups ([`GlobalGroup`]): the modifier attributes that apply to this attack
+/// (`DamageAttributeStore::AddModifierToAccumulator`, its own group roll and pick) join the totals (× their chance
+/// weight on the sheet). The sheet (`display`) also builds the damage attributes here, as sources of their own
+/// (their chance field set to the weight the sheet gives them), each with its attribute's owner key; in play
+/// [`collect_damage`] rolls its own pass over the damage attributes.
 fn global_parts(
     atk: &Profile,
     rng: &mut Rng,
     display: bool,
     group_mods: &mut GroupMods,
-    group_damage: &mut Vec<(u64, GroupDmg)>,
+    group_damage: &mut Vec<GroupDmg>,
 ) {
     let chance_weight = |c: f32| if c > 0.0 && c < 100.0 { c * 0.01 } else { 1.0 };
     group_mods.clear();
     group_damage.clear();
-    for (gi, (g, cg)) in atk
-        .global_groups
-        .iter()
-        .zip(&atk.combat_cache().groups)
-        .enumerate()
-    {
-        if !display && g.chance < rng.unit() * 100.0 {
-            continue;
-        }
-        let pick = if g.one_of.is_empty() {
-            None
-        } else if display {
-            Some(0)
-        } else {
-            let target = rng.unit() * g.one_of.iter().map(|m| m.0).sum::<f32>();
-            let mut acc = 0.0;
-            g.one_of.iter().position(|m| {
-                acc += m.0;
-                target <= acc
-            })
-        };
-        let picked = pick.map(|i| {
-            (
-                &cg.one_of[i],
-                Some(g.one_of[i].0),
-                &cg.one_of_dmg[i],
-                Some(i),
-            )
-        });
-        for (attrs, own, play_dense, pick_idx) in
-            core::iter::once((&cg.all, None, &cg.all_dmg, None)).chain(picked)
-        {
+    let mut add =
+        |attrs: &CachedAttrs, dense: &[SlotVals; OFFENSE_SLOTS], weight: f32, owner: u64| {
             // Sheet weight: the global chance for "all", the own chance for the pick.
-            let weight = own.unwrap_or(g.chance);
             let w = if display { chance_weight(weight) } else { 1.0 };
             for &(f, v) in &attrs.mods {
                 let idx = match group_mods.iter().position(|x| x.0 == f) {
@@ -2375,25 +2390,36 @@ fn global_parts(
                 };
                 group_mods[idx].1 += v * w;
             }
-            if display {
-                let mut dense = *play_dense;
+            if display && (!attrs.dmg.is_empty() || !attrs.chance.is_empty()) {
+                let mut dense = *dense;
                 for (i, s) in SLOTS.iter().enumerate() {
                     if s.chance.is_some_and(|cf| attrs.chance.contains(&cf)) {
                         dense[i].0[SV_CHANCE] = weight;
                     }
                 }
-                if !attrs.dmg.is_empty() || !attrs.chance.is_empty() {
-                    group_damage.push((g.source, GroupDmg::Display(Box::new(dense))));
-                }
-            } else if !attrs.dmg.is_empty() {
-                group_damage.push((
-                    g.source,
-                    GroupDmg::Cached {
-                        group: gi,
-                        pick: pick_idx,
-                    },
-                ));
+                group_damage.push((owner, Box::new(dense)));
             }
+        };
+    for (g, cg) in atk.global_groups.iter().zip(&atk.combat_cache().groups) {
+        let pick = if display {
+            (!g.one_of.is_empty()).then_some(0)
+        } else if !cg.has_mods || g.chance < rng.unit() * 100.0 {
+            continue;
+        } else if cg.one_of_mods {
+            pick_one_of(g, rng)
+        } else {
+            None
+        };
+        for (i, a) in cg.all.iter().enumerate() {
+            add(a, &cg.all_dmg[i], g.chance, cg.owners[i]);
+        }
+        if let Some(p) = pick {
+            add(
+                &cg.one_of[p],
+                &cg.one_of_dmg[p],
+                g.one_of[p].0,
+                cg.owners[cg.all.len() + p],
+            );
         }
     }
 }
@@ -2868,15 +2894,49 @@ fn collect_damage(
     if let Some(l) = loc.as_ref() {
         collect_source(&l.dense, 1.0, false, None, rng, damage, l.owner, true);
     }
-    // The global-chance groups' damage stores (rolled in `global_parts`).
-    for (owner, gd) in &sc.group_damage {
-        let vals = match gd {
-            GroupDmg::Cached { group, pick } => pick.map_or(&cache.groups[*group].all_dmg, |p| {
-                &cache.groups[*group].one_of_dmg[p]
-            }),
-            GroupDmg::Display(b) => &**b,
-        };
-        collect_source(vals, weapon_scale, true, None, rng, damage, *owner, true);
+    // The global-chance groups' damage stores: the sheet's chance-weighted attributes (`global_parts`); in play
+    // `DamageAttributeStore::AddDamageToAccumulator`'s pass: the group roll, every "all" attribute's own value
+    // rolls, then the "one of" pick and the picked attribute's rolls.
+    if display {
+        for (owner, vals) in &sc.group_damage {
+            collect_source(vals, weapon_scale, true, None, rng, damage, *owner, true);
+        }
+    } else {
+        for (g, cg) in atk.profile.global_groups.iter().zip(&cache.groups) {
+            if !cg.has_dmg || g.chance < rng.unit() * 100.0 {
+                continue;
+            }
+            for (i, vals) in cg.all_dmg.iter().enumerate() {
+                if !cg.all[i].dmg.is_empty() {
+                    collect_source(
+                        vals,
+                        weapon_scale,
+                        true,
+                        None,
+                        rng,
+                        damage,
+                        cg.owners[i],
+                        true,
+                    );
+                }
+            }
+            if cg.one_of_has_dmg
+                && let Some(p) = pick_one_of(g, rng)
+                && !cg.one_of[p].dmg.is_empty()
+            {
+                let owner = cg.owners[cg.all.len() + p];
+                collect_source(
+                    &cg.one_of_dmg[p],
+                    weapon_scale,
+                    true,
+                    None,
+                    rng,
+                    damage,
+                    owner,
+                    true,
+                );
+            }
+        }
     }
     // The gear's and passives' DoTs per owning source (item instance / record): distinct owners
     // stack in the defender's DotManager, the same owner's re-application keeps max.
@@ -2914,16 +2974,15 @@ fn collect_damage(
             // A gated `offensivePhysicalMin/Max` (`DamageAttribute_Physical`) is base physical
             // damage of its own: `DamageAttribute_Physical::AddDamageToAccumulator` adds a
             // `CombatAttributeDamage_BasePhysical` of its min / max × the chance multiplier × the
-            // scale. PORT: its pierce ratio is its own record's `offensivePierceRatio`
-            // (`GetPierceRatio`), which the totals do not keep per instance: 0 (no stock record with a
-            // chance-gated physical damage has one).
+            // scale, with the pierce ratio of its own record (`offensivePierceRatio`,
+            // `DamageAttribute_Physical::GetPierceRatio`, kept per instance by [`chance_key`]).
             let ((min, max), _) = base_physical(get);
             if min > 0.0 {
                 let k = total_mod * weapon_scale * weight;
                 damage.push(combat::Damage::Weapon(WeaponDamage::roll(
                     min * k,
                     max * k,
-                    0.0,
+                    get(stat!("offensivePierceRatio")),
                     1.0,
                     rng,
                 )));
@@ -2939,6 +2998,11 @@ fn collect_damage(
                 true,
             );
         }
+    }
+    // `CombatAttributeAccumulator::MergePhysicalDamage`, after everything is collected and before the conversions (a
+    // skill tooltip's store text, `DamageAttributeStore::ProcessText`, has no accumulator).
+    if !tooltip {
+        combat::merge_physical(damage);
     }
     // Damage conversion on the flat values (`ConversionAttributeAccumulator::
     // Apply` → `CombatAttributeAccumulator::ConvertDamage`), then each

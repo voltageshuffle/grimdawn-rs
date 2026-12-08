@@ -472,7 +472,7 @@ fn activate(
                     point,
                     target,
                     hostile,
-                    parent: None,
+                    parent: (kind == Kind::Buff && skill != *sec).then_some((*sec, *li)),
                 },
             });
         }
@@ -575,7 +575,7 @@ fn on_hit_taken(
                         point,
                         target,
                         hostile: false,
-                        parent: None,
+                        parent: (kind == Kind::Buff && skill != *sec).then_some((*sec, *li)),
                     },
                 });
             }

@@ -13,6 +13,8 @@
 //! ([`gd_sim::actor::Rules::ascendant_paks`], [`gd_sim::actor::Rules::dungeon_paks`]) and the monster profiles are
 //! built per flag ([`crate::monsters::InEndlessDungeon`]). A pet reads neither
 //! (`Pet::ContributeGameBalance*` takes the pet pak alone; `Pet::UpdateSelf` still stamps the flag from its region).
+//! The Dread count skips a victim flagged `inEndlessDungeon` (`GameEngine::OnCreatureDeath` runs the dungeon's kill rules
+//! for it instead of the faction branch that holds the count).
 use crate::combat::{MonsterAi, MonsterKilled};
 use crate::nav::Nav;
 use crate::prelude::*;
@@ -36,13 +38,19 @@ pub fn dread(
     mut assets: crate::creature::Spawner,
     players: Query<(Entity, &Transform, &Combatant), With<Player>>,
     credit: crate::combat::KillCredit,
+    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
     alive: Query<(), (With<Combatant>, Without<gd_game_core::combat::Dead>)>,
 ) {
     let Some((player, ptf, pcb)) = players.single() else {
         killed.clear();
         return;
     };
-    let kills = killed.read().filter(|k| credit.of(k)).count() as u32;
+    // `GameEngine::OnCreatureDeath`: the dread count is part of the faction branch, which a victim flagged
+    // `inEndlessDungeon` never takes (the dungeon's kill rules run instead).
+    let kills = killed
+        .read()
+        .filter(|k| credit.of(k) && !dungeon.contains(k.entity))
+        .count() as u32;
     if kills == 0 || count.1.is_some_and(|e| alive.get(e).is_ok()) {
         return;
     }

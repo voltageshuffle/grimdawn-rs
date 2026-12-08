@@ -28,6 +28,8 @@
 //!   `ControllerMonster::GetDropMiscItems`: per slot
 //!   `(float)(int)r * 4.6519563e-8 + 0.1 <= chanceToEquip<Slot>`, then the slot's
 //!   LootLoader; the item seed is the next draw after the name.
+//!   The worn slots follow `Character::LoadLoot`'s order; a two-handed left-hand weapon
+//!   (`Weapon::IsTwoHanded`, `Weapon::IsTwoHandedMeleeWeapon`) leaves the right hand unrolled.
 use super::db::{Fields, ItemDb};
 use super::resolve::{Classification, ResolvedItem};
 use crate::prelude::*;
@@ -921,7 +923,13 @@ fn monster_slots(
     }
     // Worn slots: × (1 + the Ascendant `equippedItemDropModifier`); misc slots are unscaled.
     let worn_mod = 1.0 + p.equipped_drop;
+    // `Character::LoadLoot`: a left-hand weapon that takes both hands (`Weapon::IsTwoHanded`, `Weapon::IsTwoHandedMeleeWeapon`:
+    // two-handed melee, two-handed ranged, staff) leaves the right-hand slot unrolled.
+    let mut both_hands = false;
     for &loc in slots {
+        if loc == 7 && both_hands {
+            continue;
+        }
         let mut chance = rec.float(&format!("chanceToEquip{}", SLOT_NAMES[loc]));
         if !(10..=12).contains(&loc) {
             chance *= worn_mod;
@@ -929,6 +937,18 @@ fn monster_slots(
         if chance_roll(chance, rng)
             && let Some(r) = loot_loader(db, rec, loc, p, rng)
         {
+            if loc == 6 {
+                use crate::equip::WeaponType as W;
+                both_hands = db
+                    .get(&r.base)
+                    .and_then(|b| W::from_class(&b.class))
+                    .is_some_and(|w| {
+                        matches!(
+                            w,
+                            W::Ranged2h | W::Staff | W::Axe2h | W::Sword2h | W::Mace2h | W::Spear2h
+                        )
+                    });
+            }
             out.push(r);
         }
     }

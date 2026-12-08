@@ -10,7 +10,8 @@
 //! `nemesisSpawn` record spawns at a random nav point 40 m from the player (12 tries, none = no
 //! spawn) hating the killer, the counter resets, the spawned one leaves the list unless Ultimate
 //! Veteran, and the next threshold is a new roll × `nemesisRespawnKillModifier`.
-//! `GameEngine::OnCreatureDeath` clears the living nemesis.
+//! `GameEngine::OnCreatureDeath` clears the living nemesis. A victim flagged `inEndlessDungeon` is no part of it
+//! (the Shattered Realm's kill rules replace the faction adjustment); PORT: the living nemesis still clears.
 //!
 //! Kills by the player's pets count. The counters are not saved: they start over each session.
 use crate::combat::{MonsterAi, MonsterKilled};
@@ -91,6 +92,7 @@ fn nemesis_kills(
         With<Player>,
     >,
     credit: crate::combat::KillCredit,
+    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
     session: crate::session::Session,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
@@ -125,7 +127,9 @@ fn nemesis_kills(
                 s.alive = None;
             }
         }
-        if !credit.of(&k) {
+        // `OnCreatureDeath`: a victim flagged `inEndlessDungeon` takes the dungeon's kill rules instead of the faction
+        // adjustment, which holds `NemesisSpawn`.
+        if !credit.of(&k) || dungeon.contains(k.entity) {
             continue;
         }
         let Some(rec) = db.get(&k.record) else {
@@ -211,23 +215,8 @@ fn nemesis_kills(
         let Some(nrec) = db.get(&record) else {
             continue;
         };
-        // `ExperienceLevelControl::ApplyLevel` with `charLevel` = the player level.
-        let (lo, hi) = (
-            nrec.i32("minLevel").unwrap_or(1).max(0),
-            nrec.i32("maxLevel").unwrap_or(1).max(0),
-        );
-        let eq = nrec
-            .str("charLevel")
-            .and_then(|s| gd_sim::stats::record_expr(nrec, "charLevel", s));
-        let level = match eq {
-            Some(e) => (e.eval(&|n| {
-                n.eq_ignore_ascii_case("charLevel")
-                    .then_some(pcb.profile.level as f32)
-            }) as i32)
-                .max(lo)
-                .min(hi),
-            None => lo,
-        };
+        // `Character::Load` -> `ExperienceLevelControl::ApplyLevel` with `charLevel` = the player level.
+        let level = crate::monsters::placed_char_level(&db, &record, pcb.profile.level);
         // Facing the player: +Z forward, `looking_to` aims −Z.
         let tf = Transform::from_translation(at).looking_to(
             at - Vec3::new(ptf.translation.x, at.y, ptf.translation.z),

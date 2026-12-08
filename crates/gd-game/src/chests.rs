@@ -6,6 +6,8 @@
 //! `FixedItemContainer::Open`: plays the record's `openSound` at the chest, starts
 //! `openAnimation`, adds `openFxPakName` to the world at the chest (not attached), then the
 //! loot is thrown one item at a time from `FixedItem::GetLootDropCoords` with `actorRadius`.
+//! The engine rolls loot when the chest is touched (`FixedItemContainerController::TouchedByActor` →
+//! `FixedItemController::LoadDropLoot`); PORT: it rolls on open. Gold is [`crate::loot::container_gold`].
 //!
 //! The radius lock (`FixedItemContainer::CheckRadiusClear`): an unopened container with
 //! `LockedRadius` (> 0.0001) sets its `locked` flag every 500 ms: locked while a live `Monster`
@@ -258,18 +260,7 @@ pub fn open_chests(
         Some(at),
         &mut rng,
     );
-    let gold = rec
-        .str("goldGenerator")
-        .map(|g| {
-            gd_sim::progress::gold_drop(
-                &data.db,
-                g,
-                rec.f32("goldGeneratorChance").unwrap_or(0.0),
-                level as i32,
-                &mut rng,
-            )
-        })
-        .unwrap_or_default();
+    let gold = crate::loot::container_gold(&data.db, rec, level, &mut rng);
     info!(
         "opened {} (level {level}): {} items, gold {gold:?}",
         chest.record.rsplit('/').next().unwrap_or(""),

@@ -12,17 +12,30 @@
 //! `HitByProjectile` style 2, `HitByCrit` a critical hit taken, `Block` a hit the shield
 //! blocked; `OnKill` (`EnemyDeath`, only on the killer) a dead enemy — for a celestial power
 //! only when the killing skill is its bound skill; `LowHealth` / `LowMana` fire on dropping
-//! below `triggerParam` % and re-arm once back above it; `CastBuff` / `CastDebuf` per character
-//! buffed / debuffed (`SkillActivated::ApplyBuffOnTarget`, [`buff_trigger`]).
+//! below `triggerParam` % and re-arm once back above it; `CastBuff` / `CastDebuf` once per character
+//! buffed / debuffed ([`BuffApplied`]: `SkillActivated::ApplyBuffOnTarget` → `CastingBuff` / `CastingDebuf`).
+//!
+//! `SkillServices_Character::AttackingEnemy` / `EnemyDeath` skip a controller whose own skill made the attack, so
+//! a proc's hits never trigger itself; every controller fires at most once per update (`IsReady` is false after it
+//! ran, `SkillServices_Character::Update` re-arms it).
 //!
 //! `AttackEnemy(Crit)`: `Character::AttackTarget` calls `AttackingEnemy` for every attack on a
 //! target, hit or miss; crit needs a crit multiplier > 1 (`SkillAutoCastController::IsCritical`).
 //! A proc granted by a `Weapon*` item (shields and off-hands included) only fires when the
 //! attack carries that item among its weapon ids (`SkillAutoCastController::AttackUsesItem`).
-//! A celestial power needs its bound skill (a plain swing is the default attack skill).
+//! A celestial power needs its bound skill (a plain swing is the default attack skill); a trigger that names no
+//! attack (`LowHealth`, `LowMana`, `CastBuff`, `CastDebuf`) runs for a bound power whatever the skill.
 //! `Ally` targets the character the trigger names (the buffed one for `CastBuff`), else the
 //! first friendly within `autoTargetRadius` (`SkillAutoCastController::FindAllyTarget`); with
 //! no radius, nothing.
+//!
+//! Celestial powers' chance (`SkillAutoCastController::ModifyChanceToRun`, run by `Character::AttackTarget` before
+//! `AttackingEnemy` for a controller the attack counts for): `GameEngine::CalculateNewChanceToRun` evaluates the
+//! engine's `autoCastEquation` (`procRate`, `cooldown`, `attackDuration`, each an integer: the controller's
+//! `chanceToRun`, the attacking skill's `skillCooldownTime` and `skillActiveDuration` with its modifiers') and the
+//! chance becomes the larger of it and `chanceToRun`, at most 100; no change for a `chanceToRun` of 0 or a skill
+//! without cooldown, and none for the classes `Skill::CanModifyChanceToRun` refuses ([`can_modify_chance`]). The
+//! cooldown reduction only matters when negative (`max(reduced, plain)`).
 //!
 //! On-hit passives: `Skill_PassiveOnHitBuffSelf::OnHitActivation` skips while its granted buff
 //! runs; `Skill_PassiveOnHitBuffShield::OnHitActivation` also skips while its absorb pool has
@@ -33,25 +46,33 @@
 //! Skill-level autocasts ([`SkillAutocasts`], monsters and pets): `Skill::LoadResources` creates
 //! a child skill from `autoCastSkill` when `autoCastController` is set too; `Skill::Install`
 //! sets it to the parent's level and registers a `SkillAutoCastController` with the parent's
-//! id. `AttackingEnemy` then fires only for an attack made with the parent skill (or one it
-//! grants, `IsGrantingSkill`) and never on a `Destructible`; `HitByEnemy` only while the
-//! parent is active (`Skill.active`). `AppraiseAndExecute` rolls integer 0..=100 ≤
+//! id. `AttackingEnemy` / `EnemyDeath` then fire only for an attack made with the parent skill, one it grants
+//! ([`attack_counts`]: `SkillAutoCastController::IsGrantingSkill`) and never on a `Destructible`; `HitByEnemy` only
+//! while the parent is active (`Skill.active`). `AppraiseAndExecute` rolls integer 0..=100 ≤
 //! `chanceToRun` (no roll at 0); cooldown reduction applies (not an item skill).
-//! PORT: `IsGrantingSkill` is not modelled (the attack's own skill must be the parent);
-//! triggers other than AttackEnemy / HitBy* are not run for non-players.
+//! `IsGrantingSkill`: the attacking skill's parent is in the controller's list (a `SkillBuff`'s applying skill, a
+//! `Skill_WPAttack`'s pool skill: `AttackMade::parent`), a `SkillSecondary` of a listed skill, a sub skill a listed
+//! skill grants (`grantedSkills`), or a listed skill is active and not a `Skill_BuffAttackRadiusDrop` (an aura's
+//! modifier fires on any attack while the aura runs).
+//! PORT: the sub-skill and secondary parents are the player's links and the records' `grantedSkills`; a kill's
+//! skill has no parent (`MonsterKilled` carries only the skill); triggers other than AttackEnemy / HitBy* are
+//! not run for non-players.
 use crate::combat::character;
 use crate::combat::{AttackMade, HitLanded, MonsterKilled};
 use crate::prelude::*;
-use gd_game_core::casting::{Casting, ProcCast};
+use gd_formats::vfs::Database;
+use gd_game_core::casting::{Casting, ProcCast, level_f};
 use gd_game_core::combat::Combatant;
 use gd_game_core::inventory::Inventory;
-use gd_game_core::player::Player;
+use gd_game_core::player::{EffectiveSkills, Loadout, Player};
+use gd_game_core::weapon_pool::SkillLinks;
+use gd_rules::expr::Expr;
 
 pub struct AutocastPlugin;
 
 impl Plugin for AutocastPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Triggered>().add_systems(
+        app.add_msg::<Triggered>().add_msg::<BuffApplied>().add_systems(
             Update,
             (
                 collect_autocasts.run_if(resource_exists::<Inventory>),
@@ -123,6 +144,21 @@ pub(crate) struct Triggered {
     /// The skill that attacked / killed (the default attack for a plain
     /// swing); None for hits taken.
     pub(crate) used: Option<Sym>,
+    /// The skill `used` belongs to ([`attack_counts`]).
+    pub(crate) parent: Option<Sym>,
+}
+
+/// `SkillActivated::ApplyBuffOnTarget` put a buff on `target` (`debuf`: a debuff, which
+/// `Character::DebufTarget` only lets land on a live target other than the caster): the caster's `CastBuff` /
+/// `CastDebuf` triggers fire, once per target. Written by the callers: `Skill_BuffRadius(Toggled)`'s passes
+/// ([`crate::auras`]), the curses and projectile debuffs ([`crate::skill_buffs::DebufTarget::cast`]).
+/// PORT: only the player's controllers run them; `Skill_BuffOther` / `Skill_ChargedBuffOther` (the third caller
+/// of `ApplyBuffOnTarget`) are cast by monsters and pets only.
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct BuffApplied {
+    pub(crate) caster: Entity,
+    pub(crate) target: Entity,
+    pub(crate) debuf: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,6 +172,8 @@ enum Target {
 #[derive(Clone, Debug)]
 struct Auto {
     skill: Sym,
+    /// The proc's profile record, resolved once when collecting controllers.
+    profile: Sym,
     level: u32,
     trigger: Trigger,
     chance: f32,
@@ -177,6 +215,8 @@ pub struct Autocasts {
     low: [bool; 2],
     /// Passive procs whose buff is running: (skill, seconds left).
     active: Vec<(Sym, f32)>,
+    /// The engine's `autoCastEquation` (`procRate`, `cooldown`, `attackDuration`).
+    chance_eq: Option<Expr>,
 }
 
 impl Autocasts {
@@ -240,6 +280,7 @@ fn parse(
     };
     Some(Auto {
         skill,
+        profile: db.get(skill.as_str()).and_then(gd_sim::skills::profile_name).map_or(skill, Sym::new),
         level: level.max(1),
         trigger,
         chance: c.f32("chanceToRun").unwrap_or(100.0),
@@ -370,6 +411,7 @@ fn collect_autocasts(
         let passive = r.class.starts_with("Skill_PassiveOn");
         list.push(Auto {
             skill: name,
+            profile: gd_sim::skills::profile_name(r).map_or(name, Sym::new),
             level,
             trigger,
             chance,
@@ -408,12 +450,14 @@ fn collect_autocasts(
             .map(|a| (a.skill.as_str().rsplit('/').next().unwrap_or(""), a.trigger))
             .collect::<Vec<_>>()
     );
+    let chance_eq = chance_equation(&data);
     match auto {
         Some(mut a) => {
             a.list = list;
             a.inv_version = inv.version;
             a.dev_version = dev_version;
             a.skills_seen = skills_seen;
+            a.chance_eq = chance_eq;
         }
         None => {
             commands.entity(e).try_put(Autocasts {
@@ -421,6 +465,7 @@ fn collect_autocasts(
                 inv_version: inv.version,
                 dev_version,
                 skills_seen,
+                chance_eq,
                 ..default()
             });
         }
@@ -455,13 +500,12 @@ fn run_autocasts(
                     Option<&gd_game_core::casting::Caster>,
                     &mut Autocasts,
                     &gd_game_core::player::Loadout,
+                    Option<&SkillLinks>,
+                    Option<&EffectiveSkills>,
                 ),
                 With<Player>,
             >,
-            Query<
-                (&Casting, Option<&gd_game_core::casting::CastWrapper>),
-                (With<Player>, Added<Casting>),
-            >,
+            MessageReader<BuffApplied>,
             Query<
                 (Entity, &Transform),
                 (
@@ -469,6 +513,7 @@ fn run_autocasts(
                     Without<gd_game_core::combat::Dead>,
                 ),
             >,
+            Query<&Transform, Without<Player>>,
             Query<&gd_game_core::casting::Shields, With<Player>>,
             MessageWriter<ProcCast>,
             MessageWriter<Triggered>,
@@ -502,8 +547,8 @@ fn run_autocasts(
 ) {
     let (a0, a1) = s.p0();
     buff_autocasts(a0, a1);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = s.p1();
-    trigger_autocasts(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p1();
+    trigger_autocasts(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
     let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p2();
     trigger_skill_autocasts(a0, a1, a2, a3, a4, a5, a6, a7, a8);
 }
@@ -559,26 +604,152 @@ fn buff_autocasts(
     }
 }
 
-/// Which cast trigger a skill pulls when it applies its buff / debuff (the callers of
-/// `SkillActivated::ApplyBuffOnTarget`): `Skill_BuffOther` / `Skill_ChargedBuffOther` buff,
-/// `Skill_AttackBuff(Radius)` / `Skill_AttackProjectileDebuf` debuff, `Skill_BuffRadius(Toggled)`
-/// by its `debufSkill` (`Skill_BuffRadius::Load`). Other skills, self buffs included, pull neither.
-/// PORT: fires once per cast, not per buffed character.
-fn buff_trigger(db: &gd_formats::vfs::Database, rec: &gd_formats::arz::Record) -> Option<Trigger> {
-    match rec.class.as_str() {
-        "Skill_BuffOther" | "Skill_ChargedBuffOther" => Some(Trigger::CastBuff),
-        "Skill_AttackBuff" | "Skill_AttackBuffRadius" | "Skill_AttackProjectileDebuf" => {
-            Some(Trigger::CastDebuf)
-        }
-        "Skill_BuffRadius" | "Skill_BuffRadiusToggled" => {
-            Some(if crate::auras::is_debuf(db, rec) {
-                Trigger::CastDebuf
-            } else {
-                Trigger::CastBuff
-            })
-        }
+/// One trigger event of the player this frame: what its controllers' `AttackingEnemy`, `HitByEnemy`, `EnemyDeath`,
+/// `CastingBuff`, ... calls pass.
+struct Event<'a> {
+    trigger: Trigger,
+    /// The skill that attacked / killed (the default attack for a plain swing); none for the rest.
+    used: Option<Sym>,
+    /// The skill `used` belongs to ([`attack_counts`]).
+    parent: Option<Sym>,
+    /// The enemy the trigger names: the one attacked / killed, the attacker of a hit taken, the one debuffed.
+    enemy: Option<Entity>,
+    /// The ally it names: the one buffed.
+    ally: Option<Entity>,
+    /// A weapon attack: it carries the attacker's weapon ids.
+    weapon: bool,
+    /// The damage types of the hit taken.
+    types: Option<&'a [gd_sim::attributes::CombatType]>,
+}
+
+impl Event<'static> {
+    const NONE: Self = Self {
+        trigger: Trigger::Other,
+        used: None,
+        parent: None,
+        enemy: None,
+        ally: None,
+        weapon: false,
+        types: None,
+    };
+}
+
+/// Whether an attack made with `used` counts for a controller of the skills `list` (the check of
+/// `SkillAutoCastController::AttackingEnemy` / `EnemyDeath` on a skill-level controller): `used` is listed, or
+/// `SkillAutoCastController::IsGrantingSkill` — `parent` (a `SkillBuff`'s applying skill, a `Skill_WPAttack`'s pool
+/// skill) is listed, `used` is a secondary of a listed skill (`links`) or one it grants (`grantedSkills`), or a listed
+/// skill is active (`active`) and not a `Skill_BuffAttackRadiusDrop`.
+pub(crate) fn attack_counts(
+    db: &Database,
+    links: Option<&SkillLinks>,
+    list: &[Sym],
+    used: Sym,
+    parent: Option<Sym>,
+    active: impl Fn(Sym) -> bool,
+) -> bool {
+    list.contains(&used)
+        || parent.is_some_and(|p| list.contains(&p))
+        || list.iter().any(|&s| {
+            links.is_some_and(|l| l.all_secondaries_of(s).any(|&(x, _)| x == used))
+                || db.get(s.as_str()).is_some_and(|r| {
+                    r.strs_iter("grantedSkills")
+                        .any(|g| Sym::get(g) == Some(used))
+                })
+        })
+        || list.iter().any(|&s| {
+            active(s)
+                && db
+                    .get(s.as_str())
+                    .is_some_and(|r| r.class != "Skill_BuffAttackRadiusDrop")
+        })
+}
+
+
+/// `Skill::CanModifyChanceToRun`: false for the summons, the curses and projectile debuffs, the aura toggles and
+/// `Skill_OnHitAttackRadius`.
+fn can_modify_chance(class: &str) -> bool {
+    !matches!(
+        class,
+        "Skill_AktaiosMirage"
+            | "Skill_AttackBuff"
+            | "Skill_AttackBuffRadius"
+            | "Skill_AttackProjectileDebuf"
+            | "Skill_BuffRadiusToggled"
+            | "Skill_OnHitAttackRadius"
+            | "Skill_SpawnMiniPet"
+            | "Skill_SpawnPet"
+            | "Skill_SpawnPetMonster"
+            | "Skill_SpawnQuestPet"
+            | "Skill_TargetedSpawnPet"
+    )
+}
+
+/// The engine's `autoCastEquation`, its variables in slots `procRate`, `cooldown`, `attackDuration`.
+fn chance_equation(data: &gd_game_core::data::GameData) -> Option<Expr> {
+    let engine = data.engine();
+    let src = engine.record.as_ref()?.str("autoCastEquation")?;
+    Expr::parse_with(src, &|n| match n {
+        "procRate" => Some(0),
+        "cooldown" => Some(1),
+        "attackDuration" => Some(2),
         _ => None,
+    })
+    .ok()
+}
+
+/// A celestial power's chance after an attack with `used` (module docs: `SkillAutoCastController::ModifyChanceToRun`,
+/// `GameEngine::CalculateNewChanceToRun`): `chance` itself, or the equation's result when it is larger, at most 100.
+fn scaled_chance(
+    eq: &Expr,
+    db: &Database,
+    loadout: &Loadout,
+    effective: Option<&EffectiveSkills>,
+    links: Option<&SkillLinks>,
+    used: Sym,
+    chance: f32,
+) -> f32 {
+    let Some(rec) = db.get(used.as_str()) else {
+        return chance;
+    };
+    // `CalculateNewChanceToRun` runs for an integer chance above 0 only.
+    if chance.trunc() <= 0.0 || !can_modify_chance(&rec.class) {
+        return chance;
     }
+    let profile = gd_sim::skills::profile_record_ref(db, used.as_str()).unwrap_or(rec);
+    let li = effective
+        .map_or(1, |e| loadout.skill_level(db, &e.0, used))
+        .max(1) as usize
+        - 1;
+    let mods = || {
+        links
+            .map_or(&[][..], |l| l.mods_of(used))
+            .iter()
+            .filter_map(|&(m, ml)| db.get(m.as_str()).map(|r| (r, ml)))
+    };
+    let sum =
+        |k: &str| level_f(profile, k, li) + mods().map(|(r, l)| level_f(r, k, l)).sum::<f32>();
+    // The cooldown with the modifiers' counts when positive, never less than the profile's own.
+    let total = sum("skillCooldownTime");
+    let cooldown = if total > 0.0 {
+        level_f(profile, "skillCooldownTime", li).max(total)
+    } else {
+        0.0
+    };
+    let cdr = gd_game_core::casting::own_skill_attribute(
+        core::iter::once((profile, li)).chain(mods()),
+        "skillCooldownReduction",
+    );
+    let reduced = (1.0 - 0.01 * cdr) * cooldown;
+    if reduced <= 0.0 {
+        return chance;
+    }
+    let cooldown = reduced.max(cooldown);
+    let raw = chance.trunc();
+    let result = eq.eval_slots(
+        &[raw, cooldown.trunc(), sum("skillActiveDuration").trunc()],
+        &|_| None,
+    ) as i32 as f32;
+    raw.max(result).min(100.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -596,14 +767,13 @@ pub(crate) fn trigger_autocasts(
             &Combatant,
             Option<&gd_game_core::casting::Caster>,
             &mut Autocasts,
-            &gd_game_core::player::Loadout,
+            &Loadout,
+            Option<&SkillLinks>,
+            Option<&EffectiveSkills>,
         ),
         With<Player>,
     >,
-    casts: Query<
-        (&Casting, Option<&gd_game_core::casting::CastWrapper>),
-        (With<Player>, Added<Casting>),
-    >,
+    mut applied: MessageReader<BuffApplied>,
     others: Query<
         (Entity, &Transform),
         (
@@ -611,17 +781,21 @@ pub(crate) fn trigger_autocasts(
             Without<gd_game_core::combat::Dead>,
         ),
     >,
+    allies: Query<&Transform, Without<Player>>,
     shields: Query<&gd_game_core::casting::Shields, With<Player>>,
     mut procs: MessageWriter<ProcCast>,
     mut triggered: MessageWriter<Triggered>,
 ) {
-    let Some((me, tf, cb, caster, mut auto, loadout)) = players.single_mut() else {
+    let Some((me, tf, cb, caster, mut auto, loadout, links, effective)) = players.single_mut()
+    else {
         landed.clear();
         made.clear();
         linked.clear();
         killed.clear();
+        applied.clear();
         return;
     };
+    let db = &data.db;
     let auto = &mut *auto;
     let dt = time.delta_secs();
     auto.cooldowns.tick(dt);
@@ -633,28 +807,27 @@ pub(crate) fn trigger_autocasts(
         }
     }
     auto.active.retain(|a| a.1 > 0.0);
-    // (trigger, skill used, enemy involved, weapon attack, hit damage types)
-    let mut events: Vec<(
-        Trigger,
-        Option<Sym>,
-        Option<Entity>,
-        bool,
-        Option<&[gd_sim::attributes::CombatType]>,
-    )> = Vec::new();
+    let mut events: Vec<Event> = Vec::new();
     for m in made.read() {
         if m.attacker == me {
             let used = m
                 .skill
                 .or_else(|| Some(gd_game_core::casting::default_attack()));
-            events.push((Trigger::AttackEnemy, used, Some(m.target), m.weapon, None));
-            if m.critical {
-                events.push((
-                    Trigger::AttackEnemyCrit,
-                    used,
-                    Some(m.target),
-                    m.weapon,
-                    None,
-                ));
+            let parent = m.parent;
+            for (on, trigger) in [
+                (true, Trigger::AttackEnemy),
+                (m.critical, Trigger::AttackEnemyCrit),
+            ] {
+                if on {
+                    events.push(Event {
+                        trigger,
+                        used,
+                        parent,
+                        enemy: Some(m.target),
+                        weapon: m.weapon,
+                        ..Event::NONE
+                    });
+                }
             }
         }
     }
@@ -663,38 +836,46 @@ pub(crate) fn trigger_autocasts(
             let used = m
                 .skill
                 .or_else(|| Some(gd_game_core::casting::default_attack()));
-            events.push((Trigger::AttackEnemy, used, Some(m.target), m.weapon, None));
-            if m.critical {
-                events.push((
-                    Trigger::AttackEnemyCrit,
-                    used,
-                    Some(m.target),
-                    m.weapon,
-                    None,
-                ));
+            for (on, trigger) in [
+                (true, Trigger::AttackEnemy),
+                (m.critical, Trigger::AttackEnemyCrit),
+            ] {
+                if on {
+                    events.push(Event {
+                        trigger,
+                        used,
+                        enemy: Some(m.target),
+                        weapon: m.weapon,
+                        ..Event::NONE
+                    });
+                }
             }
         }
     }
     for h in landed.read() {
         if h.target == me {
             let types = Some(h.types.as_slice());
-            events.push((Trigger::HitByEnemy, None, Some(h.attacker), false, types));
-            events.push((
-                if h.melee {
-                    Trigger::HitByMelee
-                } else {
-                    Trigger::HitByProjectile
-                },
-                None,
-                Some(h.attacker),
-                false,
-                types,
-            ));
-            if h.critical {
-                events.push((Trigger::HitByCrit, None, Some(h.attacker), false, types));
-            }
-            if h.blocked {
-                events.push((Trigger::Block, None, Some(h.attacker), false, types));
+            for (on, trigger) in [
+                (true, Trigger::HitByEnemy),
+                (
+                    true,
+                    if h.melee {
+                        Trigger::HitByMelee
+                    } else {
+                        Trigger::HitByProjectile
+                    },
+                ),
+                (h.critical, Trigger::HitByCrit),
+                (h.blocked, Trigger::Block),
+            ] {
+                if on {
+                    events.push(Event {
+                        trigger,
+                        enemy: Some(h.attacker),
+                        types,
+                        ..Event::NONE
+                    });
+                }
             }
         }
     }
@@ -703,28 +884,30 @@ pub(crate) fn trigger_autocasts(
         if let Some((e, skill)) = k.killer
             && e == me
         {
-            events.push((
-                Trigger::OnKill,
-                Some(skill.unwrap_or_else(gd_game_core::casting::default_attack)),
-                None,
-                false,
-                None,
-            ));
+            events.push(Event {
+                trigger: Trigger::OnKill,
+                used: Some(skill.unwrap_or_else(gd_game_core::casting::default_attack)),
+                ..Event::NONE
+            });
         }
     }
-    for (c, w) in &casts {
-        // A hot slot cast runs as the wrapper's buff record: the wrapper's class decides.
-        let name = w
-            .filter(|w| w.buff == c.skill)
-            .map_or(c.skill, |w| w.wrapper);
-        let Some(t) = data
-            .db
-            .get(name.as_str())
-            .and_then(|r| buff_trigger(&data.db, r))
-        else {
-            continue;
-        };
-        events.push((t, Some(name), None, false, None));
+    // `CastingBuff` / `CastingDebuf`: one per character buffed / debuffed, naming it.
+    for b in applied.read() {
+        if b.caster == me {
+            events.push(if b.debuf {
+                Event {
+                    trigger: Trigger::CastDebuf,
+                    enemy: Some(b.target),
+                    ..Event::NONE
+                }
+            } else {
+                Event {
+                    trigger: Trigger::CastBuff,
+                    ally: Some(b.target),
+                    ..Event::NONE
+                }
+            });
+        }
     }
     if cb.life > 0.0
         && auto
@@ -732,7 +915,10 @@ pub(crate) fn trigger_autocasts(
             .iter()
             .any(|a| a.trigger == Trigger::LifeMonitor && life_pct <= a.param)
     {
-        events.push((Trigger::LifeMonitor, None, None, false, None));
+        events.push(Event {
+            trigger: Trigger::LifeMonitor,
+            ..Event::NONE
+        });
     }
     let energy_pct = caster.map_or(100.0, |c| {
         100.0 * c.energy / cb.profile.sheet.energy.max(1.0)
@@ -746,40 +932,68 @@ pub(crate) fn trigger_autocasts(
     {
         let below = auto.list.iter().any(|a| a.trigger == t && pct < a.param);
         if below && !auto.low[k] {
-            events.push((t, None, None, false, None));
+            events.push(Event {
+                trigger: t,
+                ..Event::NONE
+            });
         }
         auto.low[k] = below;
     }
-    triggered.write_batch(events.iter().filter(|e| e.0 != Trigger::LifeMonitor).map(
-        |(t, used, ..)| Triggered {
-            trigger: *t,
-            used: *used,
-        },
-    ));
+    triggered.write_batch(
+        events
+            .iter()
+            .filter(|e| e.trigger != Trigger::LifeMonitor)
+            .map(|e| Triggered {
+                trigger: e.trigger,
+                used: e.used,
+                parent: e.parent,
+            }),
+    );
     if events.is_empty() {
         return;
     }
     for a in auto.list.clone() {
-        for (t, used, enemy, weapon, hit_types) in &events {
-            if a.trigger != *t {
+        if !auto.cooldowns.usable(a.skill) || auto.active.iter().any(|c| c.0 == a.skill) {
+            continue;
+        }
+        for ev in &events {
+            let t = ev.trigger;
+            if a.trigger != t {
                 continue;
             }
             if a.trigger == Trigger::LifeMonitor && life_pct > a.param {
                 continue;
             }
-            if a.weapon && matches!(t, Trigger::AttackEnemy | Trigger::AttackEnemyCrit) && !weapon {
-                continue;
-            }
-            // Bound powers: only their skill (`CastingBuff` / `CastingDebuf` do not check);
-            // hits taken count while the bound skill is active (`Skill.active`).
-            let taken = t.taken();
-            let active = |b: Sym| loadout.skill_active(&data.db, b);
-            if let Some(b) = a.bound
-                && !matches!(t, Trigger::CastBuff | Trigger::CastDebuf)
-                && !(taken && active(b))
-                && *used != Some(b)
+            if a.weapon
+                && matches!(t, Trigger::AttackEnemy | Trigger::AttackEnemyCrit)
+                && !ev.weapon
             {
                 continue;
+            }
+            let attack = matches!(
+                t,
+                Trigger::AttackEnemy | Trigger::AttackEnemyCrit | Trigger::OnKill
+            );
+            // `SkillServices_Character::AttackingEnemy` / `EnemyDeath`: not for the controller's own skill.
+            if attack && ev.used.is_some_and(|u| u == a.skill || u == a.profile) {
+                continue;
+            }
+            // Bound powers (skill-level controllers): an attack counts when its skill is the bound one's or granted
+            // by it ([`attack_counts`]); hits taken count while the bound skill is active (`Skill.active`); the
+            // other triggers (`CastingBuff` / `CastingDebuf` / `Update`) do not check.
+            let active = |b: Sym| loadout.skill_active(db, b);
+            if let Some(b) = a.bound {
+                let counts = if t.taken() {
+                    active(b)
+                } else if attack {
+                    ev.used
+                        .is_some_and(|u| attack_counts(db, links, &[b], u, ev.parent, active))
+                } else {
+                    true
+                };
+                if !counts {
+                    continue;
+                }
             }
             if a.shield {
                 // The shield's own absorb pool blocks it while anything is left
@@ -792,7 +1006,7 @@ pub(crate) fn trigger_autocasts(
                 }
                 // Only a hit carrying a qualifying damage type counts
                 // (`SkillProfile::IsQualifyingDamage`; no qualifiers: any damage).
-                let Some(types) = hit_types else { continue };
+                let Some(types) = ev.types else { continue };
                 if types.is_empty()
                     || (!a.qualifiers.is_empty()
                         && !types.iter().any(|ty| a.qualifiers.contains(ty)))
@@ -800,23 +1014,31 @@ pub(crate) fn trigger_autocasts(
                     continue;
                 }
             }
-            if !auto.cooldowns.usable(a.skill) || auto.active.iter().any(|c| c.0 == a.skill) {
-                continue;
-            }
+            // `Character::AttackTarget`'s `ModifyChanceToRun`: a bound celestial power's chance follows the
+            // attacking skill's cooldown and duration.
+            let chance = match (&auto.chance_eq, a.bound, ev.used) {
+                (Some(eq), Some(_), Some(u))
+                    if a.roll == 0
+                        && matches!(t, Trigger::AttackEnemy | Trigger::AttackEnemyCrit) =>
+                {
+                    scaled_chance(eq, db, loadout, effective, links, u, a.chance)
+                }
+                _ => a.chance,
+            };
             let passes = match a.roll {
-                1 => gd_game_core::rng::u32(0..=100) as f32 <= a.chance,
-                2 => 0.1 + gd_game_core::rng::f32() * 99.9 <= a.chance,
-                _ => controller_roll(a.chance),
+                1 => gd_game_core::rng::u32(0..=100) as f32 <= chance,
+                2 => 0.1 + gd_game_core::rng::f32() * 99.9 <= chance,
+                _ => controller_roll(chance),
             };
             if !passes {
                 continue;
             }
-            let Some(rec) = data.db.get(a.skill.as_str()) else {
+            let Some(rec) = db.get(a.skill.as_str()) else {
                 continue;
             };
             let li = (a.level - 1) as usize;
             // The enemy involved, else the nearest in range.
-            let foe = enemy.and_then(|e| others.get(e).ok()).or_else(|| {
+            let foe = ev.enemy.and_then(|e| others.get(e).ok()).or_else(|| {
                 others
                     .iter()
                     .filter(|(_, t)| t.translation.distance(tf.translation) <= a.radius)
@@ -828,12 +1050,17 @@ pub(crate) fn trigger_autocasts(
             });
             let (point, target) = match a.target {
                 Target::Caster => (tf.translation, None),
-                // The buffed character for `CastBuff`, else the first friend within the
-                // radius: the player stands inside its own.
-                Target::Ally if matches!(t, Trigger::CastBuff) || a.radius > 0.0 => {
-                    (tf.translation, None)
-                }
-                Target::Ally => continue,
+                // The character the trigger names (the buffed one for `CastBuff`), else the first friend within
+                // the radius (`FindAllyTarget`): the player stands inside its own.
+                Target::Ally => match ev.ally {
+                    Some(e) if e == me => (tf.translation, None),
+                    Some(e) => match allies.get(e) {
+                        Ok(at) => (at.translation, Some(e)),
+                        Err(_) => continue,
+                    },
+                    None if a.radius > 0.0 => (tf.translation, None),
+                    None => continue,
+                },
                 Target::Enemy => match foe {
                     Some((e, t)) => (t.translation, Some(e)),
                     None => continue,
@@ -843,7 +1070,7 @@ pub(crate) fn trigger_autocasts(
                     None => continue,
                 },
             };
-            let (cd, charges) = proc_cooldown(&data.db, rec, a.skill, li, a.item, cb);
+            let (cd, charges) = proc_cooldown(db, rec, a.skill, li, a.item, cb);
             auto.cooldowns.start(a.skill, cd, charges);
             if a.block > 0.0 {
                 auto.active.push((a.skill, a.block));
@@ -974,23 +1201,24 @@ pub(crate) fn trigger_skill_autocasts(
     mut procs: MessageWriter<ProcCast>,
 ) {
     let dt = time.delta_secs();
-    // (owner, trigger, skill used, character involved)
-    let mut events: Vec<(Entity, Trigger, Option<Sym>, Entity)> = Vec::new();
-    let mut attack = |attacker: Entity, target: Entity, skill: Option<Sym>, critical: bool| {
-        if !owners.contains(attacker) {
-            return;
-        }
-        let used = skill.or_else(|| Some(gd_game_core::casting::default_attack()));
-        if critical {
-            events.push((attacker, Trigger::AttackEnemyCrit, used, target));
-        }
-        events.push((attacker, Trigger::AttackEnemy, used, target));
-    };
+    // (owner, trigger, skill used, character involved, the skill `used` belongs to)
+    let mut events: Vec<(Entity, Trigger, Option<Sym>, Entity, Option<Sym>)> = Vec::new();
+    let mut attack =
+        |attacker: Entity, target: Entity, skill: Option<Sym>, parent: Option<Sym>, critical: bool| {
+            if !owners.contains(attacker) {
+                return;
+            }
+            let used = skill.or_else(|| Some(gd_game_core::casting::default_attack()));
+            if critical {
+                events.push((attacker, Trigger::AttackEnemyCrit, used, target, parent));
+            }
+            events.push((attacker, Trigger::AttackEnemy, used, target, parent));
+        };
     for m in made.read() {
-        attack(m.attacker, m.target, m.skill, m.critical);
+        attack(m.attacker, m.target, m.skill, m.parent, m.critical);
     }
     for m in linked.read() {
-        attack(m.attacker, m.target, m.skill, m.critical);
+        attack(m.attacker, m.target, m.skill, None, m.critical);
     }
     for h in landed.read() {
         if !owners.contains(h.target) {
@@ -1008,7 +1236,7 @@ pub(crate) fn trigger_skill_autocasts(
             (Trigger::Block, h.blocked),
         ] {
             if on {
-                events.push((h.target, t, None, h.attacker));
+                events.push((h.target, t, None, h.attacker, None));
             }
         }
     }
@@ -1023,18 +1251,28 @@ pub(crate) fn trigger_skill_autocasts(
                 || auras.is_some_and(|a| a.0.iter().any(|x| x.skill == s))
         };
         for a in auto.list.clone() {
-            for (_, t, used, other) in events.iter().filter(|e| e.0 == me) {
+            if !auto.cooldowns.usable(a.skill) {
+                continue;
+            }
+            for (_, t, used, other, grand) in events.iter().filter(|e| e.0 == me) {
                 if a.trigger != *t {
                     continue;
                 }
-                // Bound to the parent (controller type 2).
+                // `SkillServices_Character::AttackingEnemy`: not for the controller's own skill.
+                if used.is_some_and(|u| u == a.skill || u == a.profile) {
+                    continue;
+                }
+                // Bound to the parent (controller type 2): its attacks and the ones it grants
+                // ([`attack_counts`]), hits taken while it is active.
                 let Some(parent) = a.bound else { continue };
                 let bound_ok = if t.taken() {
                     active(parent)
                 } else {
-                    *used == Some(parent)
+                    used.is_some_and(|u| {
+                        attack_counts(&data.db, None, &[parent], u, *grand, active)
+                    })
                 };
-                if !bound_ok || !auto.cooldowns.usable(a.skill) {
+                if !bound_ok {
                     continue;
                 }
                 if !controller_roll(a.chance) {

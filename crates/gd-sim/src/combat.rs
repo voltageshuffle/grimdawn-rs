@@ -14,6 +14,12 @@
 //!   takes the armor (`CombatAttributeDamage_BonusPhysical::Execute` → `CombatManager::DesignerCalculatePhysicalDamageDefense`
 //!   on the protection its `ReduceDamage` summed) like weapon damage; Pierce and the elemental types stay
 //!   `CombatAttributeAbsDamage`, which armor does not touch.
+//! - An attack's physical damage is merged before its conversions (`CombatAttributeAccumulator::MergePhysicalDamage`,
+//!   [`merge_physical`]): once any weapon-style base physical damage has a pierce ratio, all Physical hits and all
+//!   other base physical damage fold into the first such one, so its pierce ratio splits the flat physical bonuses
+//!   too (and a gated `DamageAttribute_Physical`'s own ratio is lost unless it is the first). A global-chance
+//!   group's AND attributes roll their values before its XOR pick (`DamageAttributeStore::AddDamageToAccumulator`,
+//!   `gd_sim::actor::GlobalGroup`).
 //! - `ReduceAbsoluteDamage` (racial defense %) is implemented by `CombatAttributeAbsDamage` and its subclasses
 //!   only (every other `CombatAttribute*` vtable slot is the empty function): weapon damage, Physical hits, DoTs,
 //!   debuffs and most crowd control are not reduced by it, and `TakeAttack`'s one call is the only reader of the
@@ -414,6 +420,50 @@ impl WeaponDamage {
         self.pierce_ratio_modifier = 0.0;
         self.pierce_modifier = 0.0;
     }
+}
+
+/// `CombatAttributeAccumulator::MergePhysicalDamage` (`Skill::CollectCombatParameters`, `Player::CalculateDamageValues`:
+/// after every damage attribute is collected, before the conversions). The first weapon-style base physical damage
+/// (`CombatAttributeDamage_BasePhysical`) with a pierce ratio above 0 takes in all the others (`MergePhysicalDamage`
+/// of the class): every other base physical damage and every Physical hit (`CombatAttributeDamage_BonusPhysical`:
+/// `offensiveBonusPhysical…`) adds its rolled value, min and max to it and is dropped, so the target's pierce ratio
+/// then covers them (their own ratios are lost). Without such a target nothing merges.
+pub fn merge_physical(damage: &mut Vec<Damage>) {
+    let Some(target) = damage
+        .iter()
+        .position(|d| matches!(d, Damage::Weapon(w) if w.pierce_ratio > 0.0))
+    else {
+        return;
+    };
+    let physical = |d: &Damage| match d {
+        Damage::Weapon(w) => Some(w.physical),
+        Damage::Hit(h) if h.ty == CombatType::Physical => Some([h.value, h.min, h.max]),
+        _ => None,
+    };
+    let Damage::Weapon(w) = &damage[target] else {
+        unreachable!()
+    };
+    let mut sum = w.physical;
+    let mut at = target;
+    for (i, d) in damage.iter().enumerate() {
+        if i != target
+            && let Some(v) = physical(d)
+        {
+            for j in 0..3 {
+                sum[j] += v[j];
+            }
+            at -= usize::from(i < target);
+        }
+    }
+    let mut i = 0;
+    damage.retain(|d| {
+        i += 1;
+        i - 1 == target || physical(d).is_none()
+    });
+    let Damage::Weapon(w) = &mut damage[at] else {
+        unreachable!()
+    };
+    w.physical = sum;
 }
 
 /// A damage-over-time or debuff (`CombatAttributeDurDamage` /

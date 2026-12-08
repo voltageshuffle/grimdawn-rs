@@ -1004,7 +1004,7 @@ impl Loadout {
                 .collect();
             add(active_cost(prof, level as usize - 1, &mods));
         }
-        for (r, li) in self.buffs.stat_records(db, &[]) {
+        self.buffs.each_stat_record(db, &[], |r, li, wrapper, own| {
             // A running buff's stat record is its profile: its own record, a wrapper's buff record, or a learned
             // modifier.
             if buff_self(&r.class)
@@ -1012,14 +1012,15 @@ impl Loadout {
                 || gd_sim::skills::is_modifier_class(&r.class)
             {
                 let mut cost = active_cost(&r, li, &[]);
-                // `SkillBuff::Update`: the percent life cost × the owner's `Skill::GetPotionScale` (a potion
-                // buff's; 1 for every other buff).
-                if cost[2] > 0.0 {
-                    cost[2] *= gd_sim::skills::buff_potion_scale(db, trees, book, &r.name);
+                // `SkillBuff::Update`: the percent life cost × the owner's `Skill::GetPotionScale`: the wrapper
+                // that applied the buff (a potion buff's; 1 for every other buff), not the buff record, which the
+                // health and energy potion's wrappers share.
+                if own && cost[2] > 0.0 {
+                    cost[2] *= gd_sim::skills::potion_scale(db, trees, book, wrapper);
                 }
                 add(cost);
             }
-        }
+        });
         c
     }
 }

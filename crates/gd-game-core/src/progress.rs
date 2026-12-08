@@ -20,9 +20,6 @@ pub struct PointsGained {
 pub struct PlayerProgress {
     pub progress: Progress,
     pub gold: u64,
-    /// Experience (after the bonus %) received from a gravestone: source 1 of `Character::ReceiveExperience`,
-    /// which skips `SkillManager::AddExperience`. `power_experience` takes it off the growth of the experience.
-    pub redeemed: u64,
 }
 
 impl PlayerProgress {
@@ -43,9 +40,9 @@ impl PlayerProgress {
                 experience: xp,
                 attribute_points: attr_pts,
                 skill_points: skill_pts,
+                power_xp: 0,
             },
             gold,
-            redeemed: 0,
         }
     }
 }

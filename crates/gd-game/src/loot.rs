@@ -13,6 +13,16 @@
 //! Picking up (`CharPickUpConfigCmd::Execute`, [`pick_up`]): a Broken or already-carried
 //! `cannotPickUpMultiple` item is refused; otherwise `OnPickup` fires and the item leaves the ground
 //! BEFORE it is placed, then [`give_item`] (`Player::GiveItemToCharacter`).
+//!
+//! Kill drops (`ControllerMonster::DropLoot`): the misc slots (`ControllerMonster::GetDropMiscItems`) and lore notes
+//! of the monster's container list, and the Ascendant reagents of a `giveXP` monster (`Monster::GiveExperience`);
+//! its worn gear drops only with `dropItems` (`Monster::CharacterIsDying`). Monsters drop no gold: `Character::Load`
+//! reads the record's `goldGenerator`, but only a container filled by `LootContainer::LoadLootTable` (chests,
+//! destructibles, shrines) ever runs a `GoldGenerator` (`LootContainer::GenerateLootJob`), so the records'
+//! `goldGenerator` on monsters is dead data. `ItemDropper::Update` destroys every item of the monster's container
+//! list whose record has `preventEasyDrops` (`Item.preventEasyDrops`: the rare crafting materials) while the player
+//! is more than 12 levels above the monster. A container's gold needs a `goldGenerator` and a `goldGeneratorChance`
+//! above 0 ([`container_gold`]).
 use crate::combat::MonsterKilled;
 use crate::movement::MovePath;
 use crate::nav::Nav;
@@ -74,6 +84,24 @@ impl ContainerLoot<'_> {
             &mut self.dropped.0,
             rng,
         )
+    }
+}
+
+/// A container's gold piles at its `level` (the equations' `generatorLevel`): `LootContainer::GenerateLootJob` runs the
+/// generator only for a non-empty `goldGenerator` with a `goldGeneratorChance` above 0 (both read by
+/// `LootContainer::LoadLootTable`; a missing chance is 0), then `GoldGenerator::RunGenerator` rolls that chance.
+pub fn container_gold(
+    db: &gd_formats::vfs::Database,
+    rec: &gd_formats::arz::Record,
+    level: u32,
+    rng: &mut Rng,
+) -> Vec<u32> {
+    let chance = rec.f32("goldGeneratorChance").unwrap_or(0.0);
+    match rec.str("goldGenerator") {
+        Some(generator) if chance > 0.0 => {
+            gd_sim::progress::gold_drop(db, generator, chance, level as i32, rng)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -267,11 +295,11 @@ pub fn on_kill(
     worn: Query<&crate::monsters::Worn>,
     session: crate::session::Session,
     codex: Res<crate::lore::LoreCodex>,
-    (rt, monsters, challenged, bodies): (
+    (rt, challenged, bodies, dungeon_marks): (
         Option<NonSend<gd_game_core::story::StoryRuntime>>,
-        Query<&gd_game_core::monsters::Monster>,
         Query<&crate::challenge_areas::InChallengeArea>,
         Query<(&Transform, &gd_game_core::character::Character)>,
+        Query<(), With<crate::monsters::InEndlessDungeon>>,
     ),
 ) {
     // A new session rolls a fresh loot stream.
@@ -282,31 +310,48 @@ pub fn on_kill(
     let rng = rng.get_or_insert_with(|| Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF)));
     for ev in events.read() {
         let player_level = progress.progress.level;
-        // `PlayerManagerServer::HandleBonus`: + round(amount × mod).
         let asc = session.ascendant();
+        // `ControllerMonster::GetDropMiscItems`: a dungeon monster's loot loader has the altar off (no
+        // `doubleRareWeightModifier`).
         let params = session.loot(ev.level.max(1) as u32, player_level as u32);
-        // The gear it wore (Broken pieces are destroyed, not dropped), then the misc slots.
+        let dungeon = dungeon_marks.contains(ev.entity);
+        let params = if dungeon {
+            gd_sim::items::LootParams {
+                double_rare: 0.0,
+                ..params
+            }
+        } else {
+            params
+        };
+        let rec = data.db.get(&ev.record);
+        // The gear it wore: `Monster::CharacterIsDying` drops it only with `dropItems` (missing: true), and
+        // `Monster::DropIfNotBroken` destroys Broken pieces.
+        let drops_gear = rec
+            .as_ref()
+            .and_then(|r| r.f32("dropItems"))
+            .is_none_or(|v| v != 0.0);
         let mut items: Vec<Item> = match worn.get(ev.entity) {
-            Ok(w) => w
+            Ok(w) if drops_gear => w
                 .items
                 .iter()
                 .zip(&w.resolved)
                 .filter(|(_, r)| rarity(r) != Classification::Broken)
                 .map(|(i, _)| i.clone())
                 .collect(),
-            Err(_) => Vec::new(),
+            _ => Vec::new(),
         };
+        // `ControllerMonster::DropLoot`'s container list: the misc slots, then the lore notes.
+        let mut loot: Vec<Item> = Vec::new();
         // `Monster.challengeArea`: its weights and extra drop.
         let area = challenged.get(ev.entity).ok().map(|a| a.record.as_str());
-        items.extend(
+        loot.extend(
             gd_sim::items::loot::monster_misc_in(idb, &ev.record, &params, area, rng)
                 .iter()
                 .map(|d| d.to_item()),
         );
-        let rec = data.db.get(&ev.record);
         // Lore notes (`rand() % 101`); one already read is rolled and seeded but not dropped.
         if let Some(r) = &rec {
-            items.extend(
+            loot.extend(
                 crate::lore::monster_note_drops(r, || gd_game_core::rng::u32(0..101))
                     .into_iter()
                     .map(|n| Item {
@@ -318,29 +363,34 @@ pub fn on_kill(
                     .filter(|it| !codex.knows(&it.base_name)),
             );
         }
+        // `ItemDropper::Update`: the container list loses every item whose record has `preventEasyDrops`
+        // (`Item.preventEasyDrops`) when the player's level is more than 12 above the monster's.
+        let easy = player_level - ev.level > 12;
+        let prevented = |name: &str| {
+            easy && data
+                .db
+                .get(name)
+                .is_some_and(|r| r.bool("preventEasyDrops"))
+        };
+        loot.retain(|i| !prevented(&i.base_name));
+        items.extend(loot);
         let mut drops = items;
         // A Shattered Realm dungeon monster (`ControllerMonster::DropLoot`): with `disableMonsterDrops`
         // only `allowedItems` drop and no gold; essences are used at once; no ascended drops or reagents.
-        let dungeon = rt.as_ref().and_then(|rt| {
-            let story = rt.story.borrow();
-            let d = story.endless.dungeon.as_ref()?;
-            let slot = monsters.get(ev.entity).ok()?.slot;
-            if !story
-                .endless
-                .activated
-                .iter()
-                .any(|(_, k)| *k == (slot.0, slot.1))
-            {
-                return None;
-            }
-            gd_story::endless::Ruleset::load(
-                &data.db,
-                &d.ruleset,
-                gd_story::endless::Ruleset::slot(&session.mode()),
-            )
-        });
-        if let (Some(rs), Some(rt)) = (&dungeon, &rt) {
-            if rs.disable_monster_drops {
+        if let Some(rt) = &rt
+            && dungeon
+        {
+            let ruleset = {
+                let story = rt.story.borrow();
+                story.endless.dungeon.as_ref().and_then(|d| {
+                    gd_story::endless::Ruleset::load(
+                        &data.db,
+                        &d.ruleset,
+                        gd_story::endless::Ruleset::slot(&session.mode()),
+                    )
+                })
+            };
+            if let Some(rs) = ruleset.filter(|rs| rs.disable_monster_drops) {
                 drops.retain(|i| rs.allowed_items.contains(&i.base_name.to_ascii_lowercase()));
             }
             let (essences, rest): (Vec<Item>, Vec<Item>) = drops.into_iter().partition(|i| {
@@ -355,18 +405,6 @@ pub fn on_kill(
                 .essence_queue
                 .extend(essences.into_iter().map(|i| i.base_name));
         }
-        let gold = rec
-            .as_ref()
-            .and_then(|r| {
-                r.str("goldGenerator")
-                    .map(|g| (g, r.f32("goldGeneratorChance").unwrap_or(100.0)))
-            })
-            .map(|(g, chance)| gd_sim::progress::gold_drop(&data.db, g, chance, ev.level, rng))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|g| gd_sim::ascendant::apply_bonus(g as u64, asc.gold) as u32)
-            .filter(|_| !dungeon.as_ref().is_some_and(|rs| rs.disable_monster_drops))
-            .collect::<Vec<_>>();
         // Mastery tables by the player's masteries (class number − 1, `Skill_Mastery::Load`).
         let trees = data.skill_trees();
         let masteries: Vec<usize> = players
@@ -378,7 +416,7 @@ pub fn on_kill(
                     .collect()
             })
             .unwrap_or_default();
-        for it in drops.iter_mut().filter(|_| dungeon.is_none()) {
+        for it in drops.iter_mut().filter(|_| !dungeon) {
             let Some(r) = gd_sim::items::resolve(idb, it) else {
                 continue;
             };
@@ -403,11 +441,16 @@ pub fn on_kill(
             .as_ref()
             .and_then(|r| r.str("monsterClassification"))
             .unwrap_or("");
+        // `ControllerMonster::DropLoot`: only a monster that gives experience (`Monster::GiveExperience`).
+        let gives_xp = rec
+            .as_ref()
+            .and_then(|r| r.f32("giveXP"))
+            .is_none_or(|v| v != 0.0);
         for (item, chance) in gd_sim::ascendant::reagent_drops(&data.db, asc, session.mode(), class)
             .into_iter()
-            .filter(|_| dungeon.is_none())
+            .filter(|_| !dungeon && gives_xp)
         {
-            if gd_sim::ascendant::roll_float(rng, chance) {
+            if gd_sim::ascendant::roll_float(rng, chance) && !prevented(&item) {
                 debug!(
                     "ascension reagent {} ({chance:.1} %)",
                     item.rsplit('/').next().unwrap_or("")
@@ -420,12 +463,11 @@ pub fn on_kill(
                 });
             }
         }
-        if !drops.is_empty() || !gold.is_empty() {
+        if !drops.is_empty() {
             info!(
-                "{}: {} items, gold {:?}",
+                "{}: {} items",
                 ev.record.rsplit('/').next().unwrap_or(""),
-                drops.len(),
-                gold
+                drops.len()
             );
         }
         // The dying body's drop point, else its feet.
@@ -437,7 +479,7 @@ pub fn on_kill(
                 .and_then(|c| c.str("lootDropAttachPointName"));
             monster_drop_point(tf, ch, attach)
         });
-        drop_loot_by(&mut commands, idb, drop, drops, &gold, Dropper::MONSTER);
+        drop_loot_by(&mut commands, idb, drop, drops, &[], Dropper::MONSTER);
     }
 }
 
@@ -1178,6 +1220,7 @@ fn take_ground_item(
     inv: &mut Option<ResMut<gd_game_core::inventory::Inventory>>,
     progress: &mut PlayerProgress,
     data: &GameData,
+    gold_mod: f32,
     cb: &Combatant,
     req: &gd_game_core::inventory::Requirements,
     ch: &gd_game_core::character::Character,
@@ -1192,7 +1235,12 @@ fn take_ground_item(
     placed: Option<&crate::lore::PlacedNote>,
 ) -> bool {
     if gi.gold > 0 {
-        let gold = gold_with_bonus(gi.gold, cb.profile.sheet.gold_bonus);
+        // `OneShot_Gold::Use` hands the pile over as a `Bonus`: `PlayerManagerServer::HandleBonus` adds the Ascendant
+        // gold modifier, then `Character::TakeBonus` the character's increased gold.
+        let gold = gold_with_bonus(
+            gd_sim::ascendant::apply_bonus(gi.gold as u64, gold_mod) as u32,
+            cb.profile.sheet.gold_bonus,
+        );
         add_gold(&mut progress.gold, gold as i64);
         info!("picked up {gold} gold ({} total)", progress.gold);
         texts.write(crate::floating::FloatingText::money(
@@ -1282,10 +1330,11 @@ pub fn pick_up(
         MessageWriter<crate::floating::FloatingText>,
         MessageWriter<ItemPickedUp>,
     ),
-    (time, options, mut period): (
+    (time, options, mut period, session): (
         Res<Time>,
         Res<gd_game_core::options::GameOptions>,
         Local<f32>,
+        crate::session::Session,
     ),
     mut callbacks: MessageReader<gd_game_core::character::AnimCallback>,
 ) {
@@ -1363,6 +1412,7 @@ pub fn pick_up(
                 &mut inv,
                 &mut progress,
                 &data,
+                session.ascendant().gold,
                 cb,
                 req,
                 &ch,
@@ -1419,6 +1469,7 @@ pub fn pick_up(
             &mut inv,
             &mut progress,
             &data,
+            session.ascendant().gold,
             cb,
             req,
             &ch,

@@ -6,17 +6,22 @@
 //!   `ultimateExperienceEquation`; with a non-zero difficulty ramp (Veteran, the Crucible) on Normal
 //!   `challengeExperienceEquation`),
 //!   variables `monsterLevel`, `monsterExperience`, `averagePartyLevel`;
-//!   reward `(int)(max(v, 0) + 0.5)`. Only monsters with `giveXP`.
+//!   reward `(int)(max(v, 0) + 0.5)`. Only monsters with `giveXP` (default true when the record lacks it, as
+//!   `Monster::Load` reads it; every stock monster sets it).
 //! - `Character::ReceiveExperience`: `+ (int)(bonus% * 0.01 * xp + 0.5)`
 //!   (CharAttr 55; `ScriptableAction_GiveLevel::Execute` sends it the experience missing to the next level, so
 //!   the bonus applies there too), then `ExperienceLevelControl::AddExperience`: the total is cumulative; while
 //!   `level < maxLevel` and `total >= (int)(eq(playerLevel = level) + 0.5)`,
 //!   level up, `+characterModifierPoints` attribute points and
-//!   `skillModifierPoints[min(newLevel - 2, len - 1)]` skill points. At `maxLevel` the game then sets the total
-//!   to `eq(playerLevel = maxLevel - 1)`; PORT: the total keeps growing (the celestial powers' experience is the
-//!   growth of it), the bar reads full either way.
-//! - `GoldGenerator::RunGenerator`: with chance `goldGeneratorChance`
-//!   (default 100, ≤ 0 = always), amount `IGenerate` between the two
+//!   `skillModifierPoints[min(newLevel - 2, len - 1)]` skill points. Once `level >= maxLevel` the game sets the
+//!   total to `eq(playerLevel = maxLevel - 1)` after every gain (the HUD bar reads full; a death at the maximum
+//!   level costs nothing, as `Player::CharacterIsDying` floors the experience at the same value). The amount
+//!   received, after the bonus, is not the total's growth: `Character::ReceiveExperience` also hands it to
+//!   `SkillManager::AddExperience` (the celestial powers) for every source but the gravestone's (source 1):
+//!   [`Progress::power_xp`]. An amount of 0 does nothing at all.
+//! - Container gold: a generator is run only when `goldGeneratorChance` is above 0
+//!   (`LootContainer::GenerateLootJob`); `GoldGenerator::RunGenerator` rolls that chance, then picks an amount
+//!   `IGenerate` between the two
 //!   `goldAmountEquation`s (each `(int)(v + 0.5)` clamped to
 //!   `[goldValueMin, goldValueMax]`), split by `GoldGenerator::SplitGold` into
 //!   `rand[goldSplitMin, goldSplitMax]` piles of at least `goldSplitSizeMin`.
@@ -45,7 +50,7 @@ pub fn experience_reward(
 ) -> u32 {
     let difficulty = mode.difficulty;
     let Some(rec) = db.get(monster) else { return 0 };
-    if !rec.bool("giveXP") {
+    if rec.get("giveXP").is_some() && !rec.bool("giveXP") {
         return 0;
     }
     let Some(f) = db.get("records/game/experienceformulas.dbr") else {
@@ -82,6 +87,9 @@ pub struct Progress {
     pub experience: u64,
     pub attribute_points: i32,
     pub skill_points: i32,
+    /// Experience received (after the bonus %) that `SkillManager::AddExperience` has not given the celestial
+    /// powers yet: every gain but a gravestone's ([`Progress::redeem_experience`]).
+    pub power_xp: u64,
 }
 
 impl Progress {
@@ -104,13 +112,25 @@ impl Progress {
         xp.max(0) as u64
     }
 
-    /// Adds experience (before the bonus %); returns the levels gained.
+    /// `Character::ReceiveExperience` (any source but 1): `xp` (before the bonus %) is added and also queued for
+    /// the celestial powers. Returns the levels gained.
     pub fn add_experience(&mut self, levels: &LevelTable, xp: u32, bonus_pct: f32) -> i32 {
+        let xp = Self::with_bonus(xp, bonus_pct);
+        self.power_xp += xp;
+        self.grant(levels, xp)
+    }
+
+    /// `Character::ReceiveExperience` with source 1 (`GameEngine::PlayerExperienceRedemption`): as
+    /// [`Self::add_experience`], but the celestial powers get nothing.
+    pub fn redeem_experience(&mut self, levels: &LevelTable, xp: u32, bonus_pct: f32) -> i32 {
         self.grant(levels, Self::with_bonus(xp, bonus_pct))
     }
 
-    /// Adds raw experience and applies the level-ups; returns the levels gained.
+    /// `ExperienceLevelControl::AddExperience` of an amount after the bonus; returns the levels gained.
     fn grant(&mut self, levels: &LevelTable, xp: u64) -> i32 {
+        if xp == 0 {
+            return 0;
+        }
         self.experience = self.experience.saturating_add(xp);
         let mut gained = 0;
         while self.level < levels.max_level
@@ -124,22 +144,32 @@ impl Progress {
                 self.skill_points = (self.skill_points + levels.skill_points[i]).max(0);
             }
         }
+        if self.level >= levels.max_level {
+            self.experience = Self::level_start(levels, self.level);
+        }
         gained
     }
 
-    /// `ScriptableAction_GiveLevel::Execute`: `n` times, `Character::ReceiveExperience` takes the experience still
-    /// missing to the next level's threshold (so the experience bonus % applies to it and may carry past the
-    /// threshold). Returns the levels gained.
+    /// The experience at the start of `level`, `eq(playerLevel = level - 1)` (0 for level 1): what
+    /// `ExperienceLevelControl::AddExperience` pins the total to at the maximum level and the floor
+    /// `Player::CharacterIsDying` keeps the experience above.
+    pub fn level_start(levels: &LevelTable, level: i32) -> u64 {
+        if level <= 1 {
+            0
+        } else {
+            Self::threshold(levels, (level - 1).min(levels.max_level))
+        }
+    }
+
+    /// `ScriptableAction_GiveLevel::Execute`: `n` times, `Character::ReceiveExperience` (source 0) takes the
+    /// experience still missing to the next level's threshold (so the experience bonus % applies to it and may
+    /// carry past the threshold); at the maximum level that is the step from the pinned total to the next
+    /// threshold. Returns the levels gained.
     pub fn give_levels(&mut self, levels: &LevelTable, n: u32, bonus_pct: f32) -> i32 {
         let mut gained = 0;
         for _ in 0..n {
             let need = Self::threshold(levels, self.level).saturating_sub(self.experience);
-            let g = self.add_experience(levels, need.min(u32::MAX as u64) as u32, bonus_pct);
-            if g == 0 {
-                // Max level: the remaining iterations change nothing.
-                break;
-            }
-            gained += g;
+            gained += self.add_experience(levels, need.min(u32::MAX as u64) as u32, bonus_pct);
         }
         gained
     }
@@ -147,11 +177,7 @@ impl Progress {
     /// `UIPlayerHud::Update`'s bar ratio: (xp − last level's) / (next level's − last level's) in f32 from the
     /// integer values; 0 when the span is not positive.
     pub fn fraction(&self, levels: &LevelTable) -> f32 {
-        let lo = if self.level <= 1 {
-            0
-        } else {
-            Self::threshold(levels, self.level - 1)
-        } as f32;
+        let lo = Self::level_start(levels, self.level) as f32;
         let span = Self::threshold(levels, self.level) as f32 - lo;
         if span <= 0.0 {
             0.0
@@ -161,7 +187,7 @@ impl Progress {
     }
 }
 
-/// Gold piles dropped by a generator record for a monster of `level`.
+/// Gold piles from a generator record at container `level`; callers gate the generator's chance above 0.
 pub fn gold_drop(
     db: &Database,
     generator: &str,

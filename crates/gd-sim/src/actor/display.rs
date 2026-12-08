@@ -112,7 +112,7 @@ pub fn skill_tooltip_damage(
     };
     p.totals.retain(flat);
     for g in &mut p.global_groups {
-        g.all.retain(flat);
+        g.all.iter_mut().for_each(|a| a.retain(flat));
         g.one_of.iter_mut().for_each(|m| m.1.retain(flat));
     }
     // The clone shares the live profile's memoized cache; this filtered copy
@@ -218,10 +218,13 @@ pub fn display_damage_hands<'o>(
 }
 
 /// The LMB / RMB rollover's damage lines of a skill (Grim Dawn.exe `SkillRollover::BuildDamageLines`): instant types
-/// then durations; the right hand's types first, each combined with the left's same (type, kind)
-/// (`Player::CombineHandDamage`: the lower min and the higher max of two non-zero hands), then the left's own; lines
-/// with a zero max are dropped. The weapon's damage counts as its physical and pierce parts. `off`: a dual wielder's
-/// off-hand swing, filtered as in [`display_damage_hands`]. PORT: the order within a hand is the attributes' order.
+/// then durations; the right hand's types first, each combined with the left's same (type, kind): the hands' sums,
+/// × 0.75 when the right holds damage of it (`SkillActivatedWeapon::CalculateDPS`, the skill's `CalculateDPS`
+/// virtual that `BuildDamageLines` calls per line; the 0.75 is the one the DPS applies to two hands), then the left's
+/// own; lines with a zero max are dropped. The weapon's damage counts as its physical and pierce parts. `off`: a
+/// dual wielder's off-hand swing, filtered as in [`display_damage_hands`]. The order within a hand is
+/// `CombatAttributeAccumulator::GetDamageTypes`' (sorted, de-duplicated `CombatAttributeType`s: [`CombatType`]'s
+/// discriminants are the game's values), instant types then durations.
 pub fn display_breakdown(
     rules: &Rules,
     main: &Profile,
@@ -249,7 +252,7 @@ pub fn display_breakdown(
                 _ => add(false, s.1, s.2, s.3),
             }
         }
-        out.sort_by_key(|l| l.0);
+        out.sort_by_key(|l| (l.0, l.1));
         out
     }
     let a = shown_damage_split(rules, main.into(), skill);
@@ -275,9 +278,11 @@ pub fn display_breakdown(
             .position(|l| l.0 == dot && l.1 == ty)
             .map(|i| left.remove(i));
         let (min, max) = match l {
-            Some(l) if (l.2, l.3) != (0.0, 0.0) && (a, b) != (0.0, 0.0) => (a.min(l.2), b.max(l.3)),
-            Some(l) if (a, b) == (0.0, 0.0) => (l.2, l.3),
-            _ => (a, b),
+            // `SkillActivatedWeapon::CalculateDPS` (the skill's `CalculateDPS` virtual, which `BuildDamageLines`
+            // calls per line): the two hands' sums; with a matched left entry and a right max above 0, × 0.75.
+            Some(l) if b > 0.0 => ((a + l.2) * 0.75, (b + l.3) * 0.75),
+            Some(l) => (a + l.2, b + l.3),
+            None => (a, b),
         };
         out.push((dot, ty, min, max));
     }

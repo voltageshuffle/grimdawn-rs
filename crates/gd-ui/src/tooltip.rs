@@ -122,6 +122,7 @@ struct Gfx<'w> {
     seq: ResMut<'w, gd_ui_kit::UiSeqCounter>,
     stack: Res<'w, crate::stack::StackWindow>,
     confirm: Res<'w, crate::apply::InvConfirm>,
+    markets: Res<'w, gd_game::trade::Markets>,
 }
 
 struct Placed {
@@ -674,28 +675,34 @@ fn hover(
             }
         }
         // A bag item while a merchant is open: `GameEngine::CreateUIPlayerSellText`
-        // -> `Market::GetSellValueText` (class 2): `MarketValue` ("Sell Value  N"), or
-        // `CanNotBeSoldHere` at 0 (PORT: the buyback variant
-        // `MarketValuePreviousTransaction` is not needed: buyback items are the
-        // merchant's and show their cost).
+        // -> `Market::GetSellValueText` (class 2): `MarketValue` ("Sell Value  N"), for a purchase that a
+        // sale refunds ([`gd_game::trade::sell_value`]) `MarketValuePreviousTransaction`, or `CanNotBeSoldHere`
+        // at 0.
         if price.is_none()
             && spot == Spot::Inventory
-            && let Some(gd_game::trade::TradeOpen::Vendor { market, .. }) = &gfx.trade.open
+            && let Some(gd_game::trade::TradeOpen::Vendor { key, market, .. }) = &gfx.trade.open
         {
             let difficulty = gfx
                 .loaded
                 .as_ref()
                 .map(|c| c.0.info.difficulty())
                 .unwrap_or(0);
-            let discount = gfx
-                .trade
-                .faction
-                .as_ref()
-                .map_or(0, gd_game::trade::FactionView::discount);
-            let sell = gd_sim::items::market::prices(&idb, market, &item, difficulty, discount)
-                .map_or(0, |p| p.1);
+            let (sell, refund) = gd_game::trade::sell_value(
+                &gfx.markets,
+                &idb,
+                key,
+                market,
+                &item,
+                difficulty,
+                gfx.trade.discount,
+            );
             let text = if sell > 0 {
-                fonts.tags.get("MarketValue").map(|f| {
+                let tag = if refund {
+                    "MarketValuePreviousTransaction"
+                } else {
+                    "MarketValue"
+                };
+                fonts.tags.get(tag).map(|f| {
                     gd_sim::items::tooltip::format_rich(
                         f,
                         &[gd_sim::items::tooltip::Arg::Num(sell as f32)],

@@ -122,6 +122,9 @@ pub struct AttackMade {
     pub target: Entity,
     /// The skill used (None: a plain weapon swing).
     pub skill: Option<Sym>,
+    /// The weapon-pool skill a picked pool attack belongs to (`Skill_WPAttack`'s parent skill, what
+    /// `SkillAutoCastController::IsGrantingSkill` follows).
+    pub parent: Option<Sym>,
     /// Crit multiplier > 1.
     pub critical: bool,
     /// A weapon attack: it carries the attacker's weapon ids; spells pass none.

@@ -77,9 +77,10 @@ pub struct Projectile {
     pub(crate) hostile: bool,
     /// Its caster's side, kept for when the caster is gone.
     pub(crate) side: Option<crate::combat::Side>,
-    /// `projectileFragmentsName` with `...LaunchNumberMin/Max`: fragments fly off level with
-    /// the ground, 360° / count apart plus ±30° jitter (`ProjectileBase::ProcessFragmentation`).
-    pub(super) fragments: Vec<(String, u32, u32)>,
+    /// `projectileFragmentsName` with `...LaunchNumberMin/Max` and `projectileFragmentRadius`: fragments
+    /// fly off level with the ground, 360° / count apart plus ±30° jitter, starting the radius out
+    /// (`ProjectileBase::ProcessFragmentation`).
+    pub(super) fragments: Vec<(String, u32, u32, f32)>,
     /// Never hits this entity (a fragment's parent target).
     pub(super) exclude: Option<Entity>,
     /// Chance (%) to pierce a target and fly on (`projectilePiercing`).
@@ -90,10 +91,19 @@ pub struct Projectile {
     pub(crate) origin: Vec3,
     /// A `Skill_AttackProjectileDebuf`'s buff, landed on what it hits instead of an attack.
     pub(super) debuf: Option<ProjectileDebuf>,
-    /// The ray radius it hits with: `actorRadius` × (1 + growth / 2); a target counts when the
+    /// The ray radius it hits with, now: `radius` × (1 + `grow` / 2); a target counts when the
     /// ray from the last position passes within its bounding box
     /// (`ProjectileBase::GetTargetsAlongPath`).
     pub(crate) touch: f32,
+    /// `actorRadius`.
+    pub(super) radius: f32,
+    /// `ProjectileBase.growth`: `projectileScaleFactor` per second since launch, up to the factor
+    /// (`ProjectileBase::UpdateSelf`; `grow_max` is the factor, 0: it never grows).
+    pub(super) grow: f32,
+    pub(super) grow_max: f32,
+    /// `minimumDistance` (`ProjectileFireballLike::Load`, `ProjectileGrenade::Load`): a target nearer
+    /// than this to the launch point is not found along the path.
+    pub(super) min_distance: f32,
     /// `explodeOnMiss`: stopped by the world (or at the end of its flight) it still explodes.
     pub(crate) explode_on_miss: bool,
     /// Its skill is a `Skill_AttackProjectileSpawnPet`: its end summons.

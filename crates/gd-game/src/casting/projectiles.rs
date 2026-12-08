@@ -53,11 +53,14 @@ const GRENADE_GRAVITY: f32 = 14.0;
 /// with the speed that reaches the target (at most `projectileVelocity`, at least 5). The first
 /// ground contact (water ignored) plays `projectileBounceSound` and starts the countdown (uniform
 /// `projectileMissTTLMin` / `Max`); the second freezes it. Unless `harmlessInFlight`, touching an
-/// enemy (in flight or lying) shortens the countdown to its hit TTL. At the end the usual impact
-/// runs, then the `aeProjectileName` area. Walls (physics meshes, closed doors) are contacts like
-/// the ground. PORT: no rigid body: bounce height is `restitution` × fall speed, sliding slowed by
-/// `friction`; a wall sends it back level-wise at `restitution` × its speed; a scenery hit within
-/// 0.3 m of the ground is the ground contact.
+/// enemy in flight starts the countdown at 0 (`ProjectileGrenade::UpdateSelf`: the state is "landed" and the
+/// countdown the lesser of its value, 0 at launch, and the hit TTL: it goes off at once); once it has landed,
+/// touching an enemy shortens the countdown to the hit TTL, harmless or not. A touched enemy within
+/// `minimumDistance` of the launch point freezes the whole update (countdown included) for that frame.
+/// At the end the usual impact runs, then the `aeProjectileName` area. Walls (physics meshes, closed
+/// doors) are contacts like the ground. PORT: no rigid body: bounce height is `restitution` × fall
+/// speed, sliding slowed by `friction`; a wall sends it back level-wise at `restitution` × its speed; a
+/// scenery hit within 0.3 m of the ground is the ground contact.
 #[derive(Component)]
 pub(crate) struct Grenade {
     harmless: bool,
@@ -69,6 +72,55 @@ pub(crate) struct Grenade {
     contacts: u8,
     countdown: Option<f32>,
     frozen: bool,
+}
+
+/// `ProjectileExploding`: a physics body that does no path targeting at all (`UpdateSelf` only runs the
+/// end): its first contact with the world (`CollisionCallback`, any collision but type 7) stops it
+/// (`ProjectileStop`), and the next update explodes it where it is: `ProcessExplosion` (`explosion` radius
+/// around its coordinates, no known-target filter; no radius, no damage) and `ProcessFragmentation` at that
+/// point, then deletes it. `useTrajectory` (default on) launches it on the arc of a grenade
+/// (`ProjectileExploding::ProjectileGo`: `MoveTrajectory` at `launchAngle`, gravity on); off it flies
+/// straight (`MoveStraightLine`, no gravity) at the target's hit point and on until it meets the world.
+/// `arc` is that flag.
+#[derive(Component)]
+pub(crate) struct Exploding {
+    arc: bool,
+}
+
+/// Launches that `ProjectileBase::MoveTrajectory`: `ProjectileGrenade` and a `ProjectileExploding` with
+/// `useTrajectory` (default on).
+pub(crate) fn arcs(prec: &Record) -> bool {
+    match prec.class.as_str() {
+        "ProjectileGrenade" => true,
+        "ProjectileExploding" => prec.f32("useTrajectory").is_none_or(|f| f != 0.0),
+        _ => false,
+    }
+}
+
+/// The level distance an arc covers (`ProjectileBase::MoveTrajectory`): to the target point (a living target
+/// character's coordinates, else the aimed point); a target at the launch point (squared distance at most
+/// 0.0001) launches `projectileDistance` ahead instead.
+pub(crate) fn arc_range(start: Vec3, point: Vec3, projectile_distance: f32) -> f32 {
+    let delta = point - start;
+    if delta.length_squared() <= 0.0001 {
+        projectile_distance
+    } else {
+        delta.with_y(0.0).length()
+    }
+}
+
+/// A drop's flight distance: an arcing record lands at its target point like any arc ([`arc_range`]);
+/// else it travels a bit past the landing spot, so the ground test sees it land.
+pub(crate) fn drop_range(prec: &Record, start: Vec3, point: Vec3) -> f32 {
+    if arcs(prec) {
+        arc_range(
+            start,
+            point,
+            prec.f32("projectileDistance").unwrap_or(0.0).max(1.0),
+        )
+    } else {
+        (point - start).length() + 2.0
+    }
 }
 
 /// `ProjectileBase::GetTargetsAlongPath`: a ray from `prev` along `step`, max(|step|, 1) m long,
@@ -124,9 +176,9 @@ pub(crate) fn grenade_velocity(prec: &Record, flat_dir: Vec3, dist: f32, dy: f32
         .unwrap_or(30.0)
         .clamp(10.0, 80.0)
         .to_radians();
-    let d = dist.max(0.1);
+    let d = dist;
     let denom = 2.0 * a.cos().powi(2) * (d * a.tan() - dy);
-    let v = if denom > 0.0 {
+    let v = if d >= 0.0001 && denom > 0.0 {
         (d * d * GRENADE_GRAVITY / denom).sqrt()
     } else {
         5.0
@@ -151,14 +203,25 @@ pub(crate) fn spawn_projectile(
     mods: &ProjMods,
     left_hand: bool,
 ) -> Entity {
-    let grenade = prec.class == "ProjectileGrenade";
-    let vel = if grenade {
-        let dy = vel.normalize_or_zero().y * dist;
+    let arc = arcs(prec);
+    // An arc's `dist` is the level distance to the target point (`arc_range`), its slope the target's.
+    let vel = if arc {
+        let level = vel.with_y(0.0).length();
+        let dy = if level > 0.0 {
+            vel.y / level * dist
+        } else {
+            cast.point.y - start.y
+        };
         grenade_velocity(prec, vel, dist, dy)
     } else {
         vel
     };
-    let dist = if grenade { 1.0e6 } else { dist };
+    // Neither ballistic projectiles nor ProjectileExploding stop at projectileDistance.
+    let dist = if arc || prec.class == "ProjectileExploding" {
+        f32::INFINITY
+    } else {
+        dist
+    };
     // An inverse appears out on its ring.
     let flight = flight_of(prec, start, vel, cast.target);
     let at = flight
@@ -195,7 +258,7 @@ pub(crate) fn spawn_projectile(
     let spawns_pet = skill_rec
         .as_ref()
         .is_some_and(|s| s.class == "Skill_AttackProjectileSpawnPet");
-    let mut fragments: Vec<(String, u32, u32)> = skill_rec
+    let mut fragments: Vec<(String, u32, u32, f32)> = skill_rec
         .and_then(|s| {
             let name = mods
                 .fragments_name
@@ -205,7 +268,8 @@ pub(crate) fn spawn_projectile(
             (!name.eq_ignore_ascii_case(&prec.name)).then(|| {
                 let lo = level_f(s, "projectileFragmentsLaunchNumberMin", li).max(0.0) as u32;
                 let hi = (level_f(s, "projectileFragmentsLaunchNumberMax", li) as u32).max(lo);
-                (name, lo, hi)
+                // `projectileFragmentRadius`: how far out from the split point the fragments start.
+                (name, lo, hi, level_f(s, "projectileFragmentRadius", li))
             })
         })
         .into_iter()
@@ -213,8 +277,14 @@ pub(crate) fn spawn_projectile(
     // Fragments don't split again (`ProjectileFragmenting` records are not fragments).
     let fragment = prec.name.contains("fragment") && prec.class != "ProjectileFragmenting";
     if !fragment {
-        fragments.extend(mods.fragments.iter().cloned());
+        fragments.extend(
+            mods.fragments
+                .iter()
+                .map(|(n, lo, hi)| (n.clone(), *lo, *hi, 0.0)),
+        );
     }
+    // `Actor::GetRadius` without the scale vector: the ray's thickness base (`GetTargetsAlongPath`).
+    let radius = prec.f32("actorRadius").unwrap_or(0.0).max(0.0);
     commands.entity(proj).insert((
         Projectile {
             attacker,
@@ -240,7 +310,11 @@ pub(crate) fn spawn_projectile(
             pierce: mods.pierce,
             passed: Vec::new(),
             origin: start,
-            touch: prec.f32("actorRadius").unwrap_or(0.0).max(0.0),
+            touch: radius,
+            radius,
+            grow: 0.0,
+            grow_max: prec.f32("projectileScaleFactor").unwrap_or(0.0).max(0.0),
+            min_distance: prec.f32("minimumDistance").unwrap_or(0.0),
             explode_on_miss: prec.bool("explodeOnMiss"),
             spawns_pet,
             debuf: None,
@@ -250,6 +324,9 @@ pub(crate) fn spawn_projectile(
     ));
     if let Some(f) = fragmenting_of(prec) {
         commands.entity(proj).put(f);
+    }
+    if prec.class == "ProjectileExploding" {
+        commands.entity(proj).put(Exploding { arc });
     }
     // `ProjectileGo` of the self-steering classes, with the owner's centre of mass at launch.
     if let Some(flight) = flight {
@@ -310,7 +387,7 @@ pub(crate) fn spawn_projectile(
             t.rotation = q * t.rotation;
         }
     });
-    if grenade {
+    if prec.class == "ProjectileGrenade" {
         let draw = |lo: &str, hi: &str| {
             let (a, b) = (prec.f32(lo).unwrap_or(0.0), prec.f32(hi).unwrap_or(0.0));
             a.min(b) + (a.max(b) - a.min(b)) * gd_game_core::rng::f32()
@@ -502,6 +579,19 @@ pub(super) struct FlyScratch {
     grid: crate::combat::grid::BodyGrid,
 }
 
+/// One frame of every flying projectile (`ProjectileFireballLike::UpdateSelf` and the classes built on it,
+/// `ProjectileArrowLike`, `ProjectileGrenade`, `ProjectileExploding`):
+/// - Hits: the first target not yet hit whose body box the ray of the last step meets (`GetTargetsAlongPath`,
+///   thickness `actorRadius` × (1 + growth / 2), growth = `projectileScaleFactor` per second up to the factor;
+///   targets within `minimumDistance` of the launch point are skipped). A hit stops it unless the pierce roll
+///   (`0.1 + [0, 100)` below the chance) lets it fly on. PORT: the game rolls once per frame and, on a pass, hits
+///   every new target on the step at once; here the first target, the roll per hit.
+/// - The explosion (`projectileExplosionRadius`) and the fragments are centred on the target hit
+///   (`ProcessExplosion` / `ProcessFragmentation` at its coordinates), the secondaries' hit point and a grenade
+///   or a stop are the projectile's own. A miss explodes only with `explodeOnMiss` (a grenade's end and an
+///   exploding projectile always do) and then splits only if the explosion found a foe.
+/// - `ProjectileExploding` has no path targeting: it explodes on the world, a lob (`useTrajectory`, default on)
+///   after the arc of a grenade ([`arcs`]); no radius, no damage.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fly_projectiles(
     mut commands: Commands,
@@ -519,6 +609,7 @@ pub(super) fn fly_projectiles(
             Option<&mut Flight>,
             Option<&mut Fragmenting>,
             Option<&mut crate::orbit::Orbiting>,
+            Option<&Exploding>,
         ),
         Without<Combatant>,
     >,
@@ -552,8 +643,14 @@ pub(super) fn fly_projectiles(
     } = &mut *scratch;
     let mut list = Vec::new();
     let mut indexed = false;
-    for (e, mut tf, mut p, mut grenade, mut flight, mut fragmenting, mut orbiting) in &mut q {
+    for (e, mut tf, mut p, mut grenade, mut flight, mut fragmenting, mut orbiting, lob) in &mut q {
         let p = &mut *p;
+        // `ProjectileBase::UpdateSelf`: `projectileScaleFactor` per second, up to the factor; the ray
+        // thickens by half of it (`GetTargetsAlongPath`).
+        if p.grow_max > 0.0 {
+            p.grow = (p.grow + p.grow_max * dt).min(p.grow_max);
+            p.touch = p.radius * (1.0 + p.grow * 0.5);
+        }
         let side = crate::combat::Side::lookup_kept(&sides, p.attacker, p.hostile, &mut p.side);
         // By the `passed` list as the frame began (`steer` may clear it); empty for all but piercers.
         passed.clear();
@@ -579,9 +676,18 @@ pub(super) fn fly_projectiles(
                 && !passed.contains(m)
                 && !rehit.contains(m)
         };
-        if let Some(g) = grenade.as_deref()
-            && !g.frozen
-        {
+        // `ProjectileBase::ProcessPathTargets` (`minimumDistance`): a target nearer than that to the launch
+        // point is not found along the path.
+        let (origin, min_distance) = (p.origin, p.min_distance);
+        let far_enough = |i: usize| {
+            min_distance <= 0.0
+                || (list[i].1.translation - origin).length_squared() >= min_distance * min_distance
+        };
+        if let Some(g) = grenade.as_deref() {
+            if !g.frozen {
+                p.vel.y -= GRENADE_GRAVITY * dt;
+            }
+        } else if lob.is_some_and(|x| x.arc) {
             p.vel.y -= GRENADE_GRAVITY * dt;
         }
         // A self-steering class sets this frame's velocity, or stops; an orbiter steers its
@@ -652,7 +758,7 @@ pub(super) fn fly_projectiles(
             f.left -= dt;
             if f.left <= 0.0 {
                 f.left = f.every;
-                split(&mut commands, &data, p, tf.translation, None);
+                split(&mut commands, &data, &nav, &world_coll, p, tf.translation, None);
             }
         }
         let mut grenade_boom = false;
@@ -719,18 +825,26 @@ pub(super) fn fly_projectiles(
                     p.vel.z *= k;
                 }
             }
-            // An enemy on its path (in flight or lying) shortens the countdown to the hit TTL.
-            if !g.harmless || g.frozen || g.contacts > 0 {
+            // `ProjectileGrenade::UpdateSelf`: before its first contact only without `harmlessInFlight`,
+            // after it always: an enemy on its path shortens the countdown to the hit TTL (0 before the
+            // first contact: it goes off at once). A touched enemy within `minimumDistance` of the launch
+            // point ends the update there.
+            let mut skip = false;
+            if !g.harmless || g.contacts > 0 {
                 let from = tf.translation - step;
                 grid.near(from, path_reach(step, p.touch), near);
-                let touched = near
-                    .iter()
-                    .any(|&i| can_hit(i) && along_path(from, step, p.touch, grid.body(i)));
-                if touched && !g.harmless {
-                    g.countdown = Some(g.countdown.map_or(g.hit_ttl, |c| c.min(g.hit_ttl)));
+                let mut touched = false;
+                for &i in near.iter() {
+                    if can_hit(i) && along_path(from, step, p.touch, grid.body(i)) {
+                        touched = true;
+                        skip |= !far_enough(i);
+                    }
+                }
+                if touched && !skip {
+                    g.countdown = Some(g.countdown.unwrap_or(0.0).min(g.hit_ttl));
                 }
             }
-            if let Some(c) = &mut g.countdown {
+            if !skip && let Some(c) = &mut g.countdown {
                 *c -= dt;
                 grenade_boom = *c <= 0.0;
             }
@@ -758,14 +872,14 @@ pub(super) fn fly_projectiles(
                         })
                 })
                 .flatten()
-        } else if p.drop || stopped {
+        } else if p.drop || stopped || lob.is_some() {
             None
         } else {
             let from = tf.translation - step;
             grid.near(from, path_reach(step, p.touch), near);
-            near.iter()
-                .copied()
-                .find(|&i| can_hit(i) && along_path(from, step, p.touch, grid.body(i)))
+            near.iter().copied().find(|&i| {
+                can_hit(i) && far_enough(i) && along_path(from, step, p.touch, grid.body(i))
+            })
         };
         let hit_monster = hit.map(|i| list[i].0);
         // It stops where its path meets terrain, a scenery physics mesh or a closed door, unless it
@@ -817,12 +931,27 @@ pub(super) fn fly_projectiles(
                 }
             }
         }
+        // A lob also ends on the world it meets (a wall, or the ground under it): its collision tells the
+        // owner's controller as any (`ProjectileBase::CollisionCallback`).
+        let lob_ground = lob.is_some() && wall.is_none() && {
+            let at = tf.translation;
+            nav.0
+                .ground([at.x, at.y + 1.0, at.z])
+                .or_else(|| world_coll.terrain_ground(at))
+                .is_some_and(|g| at.y <= g + 0.1)
+        };
+        if lob_ground {
+            commands.write_message(crate::melee::ProjectileCollided {
+                attacker: p.attacker,
+            });
+        }
         let landed = grenade_boom
             || (p.drop
                 && nav
                     .0
                     .ground((tf.translation).to_array())
-                    .is_some_and(|g| tf.translation.y <= g + 0.1));
+                    .is_some_and(|g| tf.translation.y <= g + 0.1))
+            || (lob.is_some() && (wall.is_some() || lob_ground));
         if hit_monster.is_none() && !landed && wall.is_none() && p.left > 0.0 {
             continue;
         }
@@ -832,8 +961,11 @@ pub(super) fn fly_projectiles(
             p,
             attackers.get(p.attacker).ok().and_then(|(_, _, l)| l),
         );
-        // A miss only explodes with `explodeOnMiss`.
-        let boom = hit_monster.is_some() || landed || (p.explode_on_miss && p.explosion > 0.0);
+        // A miss only explodes with `explodeOnMiss`; a `ProjectileExploding` always explodes.
+        let boom = hit_monster.is_some()
+            || landed
+            || lob.is_some()
+            || (p.explode_on_miss && p.explosion > 0.0);
         // Its sound at the target hit, else where it stopped (PORT: a drop's landing counts as a hit).
         {
             use crate::combat_sounds::ProjectileEvent as Ev;
@@ -849,15 +981,20 @@ pub(super) fn fly_projectiles(
             }
         }
         let mut targets: Vec<Entity> = hit_monster.into_iter().collect();
+        // `ProjectileFireballLike::UpdateSelf`: the explosion and the fragments are centred on the target
+        // hit (`ProcessExplosion` / `ProcessFragmentation` at its coordinates), not on the projectile; a
+        // grenade or a stop explodes where it is.
+        let blast = match hit {
+            Some(i) if grenade.is_none() => list[i].1.translation,
+            _ => tf.translation,
+        };
         if p.explosion > 0.0 && boom {
-            grid.near(tf.translation, p.explosion, near);
+            grid.near(blast, p.explosion, near);
             for &i in near.iter() {
                 let t = list[i].0;
                 if Some(t) == hit_monster
                     || !can_hit(i)
-                    || !grid
-                        .body(i)
-                        .meets_sphere(tf.translation.to_array(), p.explosion)
+                    || !grid.body(i).meets_sphere(blast.to_array(), p.explosion)
                 {
                     continue;
                 }
@@ -892,6 +1029,7 @@ pub(super) fn fly_projectiles(
                 }
             }
         }
+        let any_target = !targets.is_empty();
         // Burst / ring range falloff by the distance flown, the same for every target.
         let scale = if targets.is_empty() {
             1.0
@@ -935,6 +1073,7 @@ pub(super) fn fly_projectiles(
                     mods: mods.clone(),
                     devotion,
                     secs: (secs * 1000.0) as i32 as f32 / 1000.0,
+                    cast: true,
                 });
             }
         } else if p.debuf.is_none() {
@@ -1010,15 +1149,18 @@ pub(super) fn fly_projectiles(
                 lf("projectileExplosionRadius"),
             );
         }
-        if boom {
-            split(&mut commands, &data, p, tf.translation, hit_monster);
+        // A fireball-like's miss with `explodeOnMiss` splits only if its explosion found a foe
+        // (`ProjectileFireballLike::UpdateSelf`, state 3: `ProcessFragmentation` under `ProcessExplosion`'s found
+        // flag); a hit, a grenade or an exploding projectile always does.
+        if boom && (hit_monster.is_some() || landed || lob.is_some() || any_target) {
+            split(&mut commands, &data, &nav, &world_coll, p, blast, hit_monster);
         }
         // Piercing (rolls 0.1–100 against the chance): fly on; fragments split at every hit and each
         // target is hit once.
         if let Some(m) = hit_monster
             && p.left > 0.0
             && p.pierce > 0.0
-            && gd_game_core::rng::f32() * 100.0 < p.pierce
+            && 0.1 + gd_game_core::rng::f32() * 100.0 < p.pierce
         {
             if orbiting.is_none() {
                 p.passed.push(m);
@@ -1028,7 +1170,7 @@ pub(super) fn fly_projectiles(
         }
         // `ProjectileFragmenting` with `fragmentOnStop`: one more split as it ends.
         if fragmenting.as_deref().is_some_and(|f| f.on_stop) {
-            split(&mut commands, &data, p, tf.translation, None);
+            split(&mut commands, &data, &nav, &world_coll, p, tf.translation, None);
         }
         // `ProjectileBase::SpecialSecondaryActivation`: the skill's special secondaries at its
         // position, no targets, on a hit and at the end alike; only `ProjectileHoming` and
@@ -1053,16 +1195,24 @@ pub(super) fn fly_projectiles(
     }
 }
 
-/// `ProjectileBase::ProcessFragmentation`: each set splits at `at` into fragments flying off level
-/// with the ground; `target` is never hit by them.
+/// `ProjectileBase::ProcessFragmentation`: the origin is at least 1 m above the floor; each set
+/// splits there into fragments flying off level, `projectileFragmentRadius` (default 0) out from it.
+/// `target` is never hit by them.
 fn split(
     commands: &mut Commands,
     data: &GameData,
+    nav: &Nav,
+    world_coll: &crate::collision::WorldCollision,
     p: &Projectile,
     at: Vec3,
     target: Option<Entity>,
 ) {
-    for (name, lo, hi) in &p.fragments {
+    let at = nav
+        .0
+        .ground([at.x, at.y + 1.0, at.z])
+        .or_else(|| world_coll.terrain_ground(at))
+        .map_or(at, |floor| at.with_y(at.y.max(floor + 1.0)));
+    for (name, lo, hi, offset) in &p.fragments {
         let Some(frec) = data.db.get(name) else {
             continue;
         };
@@ -1095,7 +1245,7 @@ fn split(
                 frec,
                 p.attacker,
                 &cast,
-                at + dir * 0.3,
+                at + dir * *offset,
                 dir * speed,
                 dist,
                 0.0,

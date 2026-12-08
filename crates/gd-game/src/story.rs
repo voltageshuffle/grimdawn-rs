@@ -64,15 +64,14 @@ impl Plugin for StoryPlugin {
 }
 
 /// Every monster death goes to the quest kill counters (`gd_story::story::Kill`), credited by
-/// [`crate::combat::KillCredit`]; a monster of the Shattered Realm's running dungeon never counts.
-/// PORT: the dungeon test is the monster's proxy being one the running dungeon activated; the
-/// engine tests the monster's region when it enters the world.
+/// [`crate::combat::KillCredit`]; a monster flagged `inEndlessDungeon`
+/// ([`crate::monsters::InEndlessDungeon`], tested by region when it enters the world) never counts.
 pub fn count_story_kills(
     rt: Option<NonSend<StoryRuntime>>,
     data: Res<GameData>,
     mut kills: MessageReader<crate::combat::MonsterKilled>,
     credit: crate::combat::KillCredit,
-    monsters: Query<&gd_game_core::monsters::Monster>,
+    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
 ) {
     let Some(rt) = rt else {
         kills.clear();
@@ -80,13 +79,7 @@ pub fn count_story_kills(
     };
     let mut story = rt.story.borrow_mut();
     for k in kills.read() {
-        let in_dungeon = monsters.get(k.entity).is_ok_and(|m| {
-            story
-                .endless
-                .activated
-                .iter()
-                .any(|(_, key)| *key == (m.slot.0, m.slot.1))
-        });
+        let in_dungeon = dungeon.contains(k.entity);
         story.on_kill(&gd_story::story::Kill {
             by_player: credit.of(k),
             in_dungeon,
@@ -846,7 +839,7 @@ fn story_mirrors(
             Res<GameData>,
             MessageReader<crate::combat::MonsterKilled>,
             crate::combat::KillCredit,
-            Query<&gd_game_core::monsters::Monster>,
+            Query<(), With<crate::monsters::InEndlessDungeon>>,
         ),
         (
             Option<NonSend<StoryRuntime>>,

@@ -637,6 +637,13 @@ impl<'w, 's> FireCtx<'w, 's> {
         while wi < work.len() {
             let (entity, mut cast, name) = work[wi].clone();
             wi += 1;
+            // Secondary buffs carry their applying wrapper separately from the shared buff record. Consume it
+            // before the weapon-pool parent logic below.
+            let buff_owner = if cast.kind == Kind::Buff {
+                cast.parent.take().map(|p| p.0)
+            } else {
+                None
+            };
             let Ok((
                 tf,
                 _,
@@ -1360,6 +1367,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                                 mods: mods.clone(),
                                 devotion: devotion_level,
                                 secs,
+                                cast: true,
                             });
                             struck.push(t);
                         }
@@ -1468,13 +1476,20 @@ impl<'w, 's> FireCtx<'w, 's> {
                     .max(1.0) as usize;
                     let speed = prec.f32("projectileVelocity").unwrap_or(20.0).max(1.0)
                         * proj_speed(cb, lf("skillProjectileSpeedModifier"));
-                    let dist = prec.f32("projectileDistance").unwrap_or(MAX_RANGE).max(1.0);
+                    let range = prec.f32("projectileDistance").unwrap_or(MAX_RANGE).max(1.0);
                     let hand = if name == "LeftHandHit" || name == "proc-left" {
                         "L Hand"
                     } else {
                         "R Hand"
                     };
                     let start = launch_coords(data, tf, chars.get(entity).ok(), rec, hand);
+                    // An arc (`ProjectileGrenade`, `ProjectileExploding` with `useTrajectory`) lands at
+                    // the target point (`ProjectileBase::MoveTrajectory`), not at its range.
+                    let dist = if super::projectiles::arcs(prec) {
+                        super::projectiles::arc_range(start, cast.point, range)
+                    } else {
+                        range
+                    };
                     // `Skill_AttackProjectileBurst::ActivateNow`: `targetingMode` `Target` with a
                     // target aims at its `Target` attach point (PORT: bind pose). Else the request
                     // point itself, no height lift: the shot descends onto low breakables.
@@ -1735,7 +1750,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                             &cast,
                             start,
                             (p - start).normalize_or(Vec3::NEG_Y) * speed,
-                            (p - start).length() + 2.0,
+                            drop_range(prec, start, p),
                             explosion,
                             true,
                             &ProjMods::default(),
@@ -1880,7 +1895,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     let Some(mut loadout) = loadout else {
                         continue;
                     };
-                    loadout.buffs.add(cast.skill, li, dur);
+                    loadout.buffs.add_from(cast.skill, li, dur, buff_owner);
                     if let Ok(l) = links.get(entity) {
                         let mods = l.0.mods_of(cast.skill).to_vec();
                         debug!(

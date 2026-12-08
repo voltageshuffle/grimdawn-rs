@@ -19,6 +19,10 @@
 //!
 //! The ruleset's per-difficulty fields are read at the session's mode (`gd_story::endless::Ruleset::slot`).
 //!
+//! A monster standing in a dungeon region is flagged `inEndlessDungeon` at its `Monster::InitialUpdate`, whatever
+//! spawned it ([`crate::monsters::in_dungeon_at`]); the flag selects the dungeon's balance pak and the overrides of
+//! [`dungeon_monsters`].
+//!
 //! Buff shrines: a shrine proxy activated after the dungeon used every accessory pool places no shrine
 //! ([`spawn_activated_shrines`]); `EndlessBuffShrine::RequestToUse`: the player casts the shrine's
 //! `Skill_BuffOther`, so its pets within 30 m get it too ([`use_shrine`]); the dispels reach the pets of
@@ -582,7 +586,11 @@ pub fn dying_penalty(
             &mut gd_game_core::combat::Combatant,
             &crate::combat::MonsterAi,
         ),
-        (Without<Dead>, Without<crate::combat::Allied>),
+        (
+            Without<Dead>,
+            Without<crate::combat::Allied>,
+            With<crate::monsters::InEndlessDungeon>,
+        ),
     >,
 ) {
     if died.is_empty() {
@@ -611,7 +619,8 @@ pub fn dying_penalty(
     info!("endless: died, bonus timer -{} ms", rs.dying_penalty_ms);
     st.game.survival.timer_subtract(rs.dying_penalty_ms);
     // `Monster::OnKilledPlayer`: every monster that was after the player heals `healthGainOnKillPct` % of
-    // its max life (from `healthGainOnKillDifficulty`), through `Character::TakeBonus` →
+    // its max life (from `healthGainOnKillDifficulty`; only a monster flagged `inEndlessDungeon` and not of the
+    // player's faction has it: `Monster::InitialUpdate`), through `Character::TakeBonus` →
     // `CharacterBio::GetBonusLifeAmount`, so its heal modifiers apply ([`gd_game_core::casting::bonus_life`]).
     if rs.health_gain_pct > 0.0 && mode.0.challenge >= rs.health_gain_challenge {
         for (mut cb, ai) in &mut monsters {
@@ -1116,6 +1125,83 @@ pub fn force_floor(
     }
 }
 
+/// What a ruleset overrides on its dungeon's monsters (`EndlessDungeon_Generator::LoadFromDatabase`).
+pub struct DungeonOverrides {
+    /// `factionOverride`; none when empty.
+    faction: Option<gd_game_core::monsters::FactionPack>,
+    /// `viewDistanceOverride`, `distressCallRangeOverride`.
+    view: f32,
+    distress_range: f32,
+    /// `roamBehaviorOverride` is `Roam` (default `NeverRoam`).
+    roam: bool,
+}
+
+/// `Monster::InitialUpdate` for a monster flagged `inEndlessDungeon` ([`crate::monsters::InEndlessDungeon`], set
+/// wherever it spawned): unless it is of the player's faction its faction pack becomes the ruleset's
+/// `factionOverride`, so the dungeon's monsters of every stock faction are friends and no longer fight each other;
+/// one standing in the boss floor also takes `viewDistanceOverride` (the controller's `ViewDistance`),
+/// `distressCallRangeOverride` and `roamBehaviorOverride`. PORT: the distress call / response group overrides are
+/// not modelled (`ShouldCareAboutDistressCall`'s group test is always true); the boss-floor monsters' boss tracker
+/// is the progress rule of [`progress`]. The engine reads the dungeon at the monster's `InitialUpdate`; here
+/// the system runs once the flagged monster exists.
+pub fn dungeon_monsters(
+    rt: Option<NonSend<StoryRuntime>>,
+    layout: Option<Res<gd_game_core::save::MapLayout>>,
+    data: Res<gd_game_core::data::GameData>,
+    mut fresh: gd_game_core::session::NewSession,
+    mut cached: Local<Option<(u32, DungeonOverrides)>>,
+    mut monsters: Query<
+        (&Transform, &mut crate::combat::MonsterAi),
+        Added<crate::monsters::InEndlessDungeon>,
+    >,
+) {
+    if fresh.begun() {
+        *cached = None;
+    }
+    if monsters.is_empty() {
+        return;
+    }
+    let Some(rt) = rt else { return };
+    let story = rt.story.borrow();
+    let Some(d) = story.endless.dungeon.as_ref() else {
+        return;
+    };
+    if cached.as_ref().is_none_or(|(id, _)| *id != d.id) {
+        let r = data.db.get(&d.ruleset);
+        let f = |k: &str| r.as_ref().and_then(|r| r.f32(k)).unwrap_or(0.0);
+        *cached = Some((
+            d.id,
+            DungeonOverrides {
+                faction: r
+                    .as_ref()
+                    .and_then(|r| r.str("factionOverride"))
+                    .and_then(|p| gd_game_core::monsters::FactionPack::of_pack(&data.db, p)),
+                view: f("viewDistanceOverride"),
+                distress_range: f("distressCallRangeOverride"),
+                roam: r.as_ref().and_then(|r| r.str("roamBehaviorOverride")) == Some("Roam"),
+            },
+        ));
+    }
+    let o = &cached.as_ref().unwrap().1;
+    for (tf, mut ai) in &mut monsters {
+        // `GetOriginalFaction` 0 / the player's own faction: no override at all.
+        if ai.faction.is_none_or(|p| p.mine() == 0) {
+            continue;
+        }
+        if o.faction.is_some() {
+            ai.faction = o.faction;
+        }
+        if layout.as_ref().is_some_and(|l| {
+            gd_game_core::levels::region_at(&l.0, tf.translation)
+                .is_some_and(|r| story.endless.is_boss_region(r))
+        }) {
+            ai.view = o.view;
+            ai.override_distress_range(o.distress_range);
+            ai.patrol.settings.roam = o.roam;
+        }
+    }
+}
+
 /// The story's generator reads the world map ([`gd_game_core::save::MapLayout`]), pre-built here; while a
 /// dungeon exists the player's map region is kept in `Player::region` (the first region whose box holds the
 /// player on the ground plane).
@@ -1206,6 +1292,10 @@ impl Plugin for EndlessPlugin {
                     .chain()
                     .run_if(resource_exists::<ProxyStates>),
             );
+        app.add_systems(
+            Update,
+            dungeon_monsters.after(activate_proxies),
+        );
         #[cfg(feature = "dev")]
         app.add_systems(Update, force_floor.before(crate::story::tick_story));
         app.add_systems(
@@ -1313,7 +1403,11 @@ fn shrine_upkeep(
                     &mut gd_game_core::combat::Combatant,
                     &crate::combat::MonsterAi,
                 ),
-                (Without<Dead>, Without<crate::combat::Allied>),
+                (
+                    Without<Dead>,
+                    Without<crate::combat::Allied>,
+                    With<crate::monsters::InEndlessDungeon>,
+                ),
             >,
         ),
     )>,

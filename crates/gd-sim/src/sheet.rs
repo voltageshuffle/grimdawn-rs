@@ -75,7 +75,7 @@ pub fn dash(min: f32, max: f32, unit: &str) -> String {
 /// accumulators); `dual` = `SkillManager::IsLeftHandWeapon` (a weapon, not a
 /// shield or off-hand, in the left hand). Without it the right hand's;
 /// with it the one that has damage, or the lower min and the higher max.
-fn both_hands(left: (f32, f32), right: (f32, f32), dual: bool) -> (f32, f32) {
+pub fn both_hands(left: (f32, f32), right: (f32, f32), dual: bool) -> (f32, f32) {
     if left == (0.0, 0.0) || !dual {
         right
     } else if right == (0.0, 0.0) {
@@ -441,6 +441,28 @@ pub fn resistance_reduction(debuffs: &actor::Debuffs) -> ReductionInfo {
     }
 }
 
+/// What the sheet reads off the character's debuffs. `damage`: its own outgoing damage is reduced
+/// (`Character::Get{Physical,Elemental,Total}DamageReductionPercent` + `GetTotalDamageReductionAbsolute` ≠ 0, debuff
+/// types 30, 31, 28, 29): `CharacterWindow::UpdatePage2` puts `^r` in front of the two mouse skills' damage text.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reductions {
+    pub resistance: ReductionInfo,
+    pub damage: bool,
+}
+
+impl Reductions {
+    pub fn new(debuffs: &actor::Debuffs) -> Self {
+        Self {
+            resistance: resistance_reduction(debuffs),
+            damage: debuffs.get(T::PhysicalDamageReductionPercent)
+                + debuffs.get(T::ElementalDamageReductionPercent)
+                + debuffs.get(T::TotalDamageReductionPercent)
+                + debuffs.get(T::TotalDamageReductionAbsolute)
+                != 0.0,
+        }
+    }
+}
+
 /// The maximum-resistance bonus of a resistance type: its own
 /// `defensive<X>MaxResist` plus the expansions of `defensiveAllMaxResist`
 /// (types 2, 4, 5, 6, 7, 8, 9, 10, 11, 15 = `ALL_RESISTANCES`,
@@ -746,7 +768,9 @@ pub fn augment_rows(all: u32, masteries: [u32; 10]) -> BTreeMap<String, String> 
 /// defence accumulator after `ProcessDefense` (`pet`).
 /// The pet's buff skills (`SkillManager::GetBuffSkill` list) contribute before its pet bonuses, followed by
 /// the pet game-balance pak and player mutators. The window requests buffs only from the skill manager, not
-/// the pet's base character or damage stores. PORT: pet bonus potion scaling is not represented.
+/// the pet's base character or damage stores. No potion scaling: `GameEngine::GetPetBonusPotionScale` is only applied by
+/// `ContributePetBonusOffensiveDamageAttributes` / `ContributePetBonusRetaliationAttributes`; the char,
+/// offensive-modifier, defence and skill contributions the rows read ignore it.
 pub fn pet_rows(
     bonuses: &[(Record, usize)],
     pet_buffs: &[(Record, usize)],

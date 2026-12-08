@@ -1,8 +1,9 @@
 //! Unlocked tutorial pages (`player.gdc` block 15: page numbers in unlock order).
 //!
 //! `GameEngine::UnlockTutorialPage`: a page not yet unlocked is appended; with its `show` flag the
-//! engine sends event 54 ([`TutorialTip`]). Callers: the scripts' `UnlockTutorial` (show) and
-//! `StaticTeleporter::BindToCharacter` (page 9, show).
+//! engine sends event 54 ([`TutorialTip`]). Callers include scripts, riftgate binding, character entry and death,
+//! constitution regeneration and depletion, shrine discovery, faction rank, level ten, loot, Shattered Realm
+//! boss completion, devotion and the loot filter.
 //! PORT: the engine ignores pages past its page count (not traced).
 use crate::prelude::*;
 

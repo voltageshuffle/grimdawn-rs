@@ -80,7 +80,20 @@ pub fn craft(
     }
     let idb = data.item_db();
     let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
-    let items = bp.craft(&idb, params, enhancement, &mut rng);
+    let mut items = bp.craft(&idb, params, enhancement, &mut rng);
+    // `CreateArtifactConfigCmd::Execute`: `forcedRelicCompletion` completes a made component
+    // (`ItemRelic::MakeComplete`: its `completedRelicLevel`).
+    if data
+        .db
+        .get(&bp.record)
+        .is_some_and(|r| r.bool("forcedRelicCompletion"))
+    {
+        for it in &mut items {
+            if let Some(r) = data.db.get(&it.base_name).filter(|r| r.class == "ItemRelic") {
+                it.var1 = gd_sim::items::components::shards_needed(r);
+            }
+        }
+    }
     if items.is_empty() {
         return Err("the blueprint made nothing");
     }
@@ -158,8 +171,10 @@ pub enum Refusal {
 }
 
 /// Dismantles `item`: equipment only, `unlocked` (the story's token), its cost in iron bits and one Dynamite; gives
-/// the scrap picked by `itemWeights` and the item's component back (else a rarity bonus roll). `Ok`: the cost and
-/// the results; `Err`: why not and the item back.
+/// the scrap (`itemWeights` picks its count, `UIEnchanterDismantleTab::RollBonus`) and the item's component back,
+/// else a bonus roll of its `ascendantItemBonus` (an ascendant item) or of its rarity's entry
+/// (`EnchanterDismantleConfigCmd::Execute` hands the items out). `Ok`: the cost and the results; `Err`: why not and
+/// the item back.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::result_large_err)]
 pub fn dismantle_item(
@@ -210,20 +225,23 @@ pub fn dismantle_item(
         .map(|w| *w as u32)
         .collect();
     let sum: u32 = weights.iter().sum();
+    // `UIEnchanterDismantleTab::RollBonus`: the scrap count is one more than the index of the weight the roll
+    // (0..=sum) falls in, 0 when it is past them all; `EnchanterDismantleConfigCmd::Execute` gives the first scrap
+    // whatever the count.
     let roll = rng.next() % (sum + 1);
     let mut acc = 0;
-    let n = weights
+    let count = weights
         .iter()
         .position(|w| {
             acc += w;
             roll < acc
         })
-        .unwrap_or(0) as u32;
-    if let Some(scrap) = table.str("itemGenerated").filter(|_| n > 0) {
+        .map_or(0, |i| i as u32 + 1);
+    if let Some(scrap) = table.str("itemGenerated") {
         out.scrap = Some(Item {
             base_name: scrap.to_owned(),
             seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
-            stack_count: n,
+            stack_count: count.max(1),
             ..Default::default()
         });
     }
@@ -236,15 +254,19 @@ pub fn dismantle_item(
             ..Default::default()
         });
     } else if let Some(r) = &resolved {
-        // The rarity picks the entry; other classes get no bonus. (`UIEnchanterDismantleTab::RollBonus` first picks
-        // `ascendantItemBonus` for an ascendant item, but the rarity branch always replaces it.)
-        let key = match gd_sim::items::loot::rarity(r) {
-            gd_sim::items::Classification::Common => Some("common"),
-            gd_sim::items::Classification::Magical => Some("magic"),
-            gd_sim::items::Classification::Rare => Some("rare"),
-            gd_sim::items::Classification::Epic => Some("epic"),
-            gd_sim::items::Classification::Legendary => Some("legendary"),
-            _ => None,
+        // An ascendant item (`ItemEquipment::HasAscendantBonus`) uses `ascendantItemBonus`, any other the entry of
+        // its rarity; other classes get no bonus.
+        let key = if !item.ascendant_name.is_empty() {
+            Some("ascendant")
+        } else {
+            match gd_sim::items::loot::rarity(r) {
+                gd_sim::items::Classification::Common => Some("common"),
+                gd_sim::items::Classification::Magical => Some("magic"),
+                gd_sim::items::Classification::Rare => Some("rare"),
+                gd_sim::items::Classification::Epic => Some("epic"),
+                gd_sim::items::Classification::Legendary => Some("legendary"),
+                _ => None,
+            }
         };
         let chance = key
             .and_then(|key| table.f32(&format!("{key}ItemBonusWeight")))

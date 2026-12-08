@@ -130,7 +130,7 @@ fn service_answers(
         }
     }
     for answer in answers.read() {
-        let (open, record, faction) = match answer {
+        let (open, record, faction, discount) = match answer {
             ServiceAnswer::Closed => {
                 if trade.open.take().is_some() {
                     trade.illusion = Default::default();
@@ -142,7 +142,8 @@ fn service_answers(
                 open,
                 record,
                 faction,
-            } => (open, record, faction),
+                discount,
+            } => (open, record, faction, discount),
         };
         match open {
             TradeOpen::Illusionist { .. } => trade.illusion = Default::default(),
@@ -174,6 +175,7 @@ fn service_answers(
         }
         trade.open = Some(open.clone());
         trade.faction = faction.clone();
+        trade.discount = *discount;
         trade.npc_record = record.clone();
         trade.tab = 0;
         trade.search = TradeSearch::default();

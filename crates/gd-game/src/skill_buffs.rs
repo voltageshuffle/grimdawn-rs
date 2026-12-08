@@ -220,6 +220,10 @@ pub struct DebufTarget {
     pub devotion: u32,
     /// Seconds (the transfer's whole milliseconds).
     pub secs: f32,
+    /// Called from `SkillActivated::ApplyBuffOnTarget` (the transfer's trigger flag): the caster's `CastDebuf`
+    /// autocast trigger fires once the buff is put on a target other than the caster
+    /// ([`crate::autocast::BuffApplied`]). The contagion spread's `DebufTarget` calls pass none.
+    pub cast: bool,
 }
 
 /// A debuff's attack on its holder, made by `crate::combat` as the caster's `TakeAttack` style 4.
@@ -230,6 +234,10 @@ pub struct DebuffTick {
     /// Its defensive ability rolls the multiplier (the target but for a `SkillBuff_DebufRadius`'s other targets).
     pub holder: Entity,
     pub buff: Sym,
+    /// The skill that applied the buff (`SkillBuff.parentSkillId`): the owner of its potion scale
+    /// (`SkillBuff::GetPotionScale`) and what `SkillAutoCastController::IsGrantingSkill` follows. PORT: a dispel's
+    /// own attack names its buff.
+    pub skill: Sym,
     pub level_index: usize,
     /// The buff's modifiers (the transfer's).
     pub mods: Arc<[(Sym, usize)]>,
@@ -550,6 +558,14 @@ fn land(
     let Ok((t, tf, cb, buffs, _)) = targets.get_mut(d.target) else {
         return;
     };
+    // `Character::DebufTarget`: the caster's `CastingDebuf` per debuffed character other than itself.
+    if d.cast && d.caster != d.target {
+        commands.write_message(crate::autocast::BuffApplied {
+            caster: d.caster,
+            target: d.target,
+            debuf: true,
+        });
+    }
     let b = ReceivedBuff {
         devotion: d.devotion,
         ..ReceivedBuff::new(
@@ -656,6 +672,7 @@ fn spread(
                     mods: b.mods.clone(),
                     devotion: b.devotion,
                     secs,
+                    cast: false,
                 });
                 left -= 1;
                 limit -= 1;
@@ -753,6 +770,7 @@ fn install_dispels(
                 target: i.holder,
                 holder: i.holder,
                 buff: i.buff,
+                skill: i.buff,
                 level_index: i.level_index,
                 mods: Arc::from(i.mods.as_slice()),
             });
@@ -1279,6 +1297,7 @@ fn run_debuffs(
                 target: holder,
                 holder,
                 buff: b.buff,
+                skill: b.skill,
                 level_index: b.level_index,
                 mods: Arc::from(b.mods.as_slice()),
             });
@@ -1304,6 +1323,7 @@ fn run_debuffs(
                     target: t,
                     holder,
                     buff: b.buff,
+                    skill: b.skill,
                     level_index: b.level_index,
                     mods: mods.clone(),
                 });

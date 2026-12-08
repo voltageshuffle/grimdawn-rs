@@ -47,10 +47,7 @@ pub(super) fn trade_clicks(
     };
     let idb = &data.item_db();
     let difficulty = loaded.as_ref().map(|c| c.0.info.difficulty()).unwrap_or(0);
-    let discount = trade
-        .faction
-        .as_ref()
-        .map_or(0, gd_game::trade::FactionView::discount);
+    let discount = trade.discount;
     let Some(open) = trade.open.clone() else {
         if trade.hover.is_some() || trade.prompt.is_some() {
             trade.hover = None;

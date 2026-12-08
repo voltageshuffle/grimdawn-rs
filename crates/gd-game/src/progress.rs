@@ -9,6 +9,9 @@
 //! - 50: `ScriptableAction_GiveAttribPoint::Execute` (any amount); `ItemDifficultyUnlock::Use` when its attribute
 //!   points are > 0; `TakeBonus` (`bonusAttributePoints`, none stock).
 //! - No event: `ScriptableAction_GiveSkillPoint::Execute` and the Lua `GiveSkillPoints` only add the points.
+//!
+//! Reaching level 10 (`ExperienceLevelControl::AddExperience`, only for the main player) unlocks tutorial page 20
+//! with its tip (`GameEngine::UnlockTutorialPage`): [`LEVEL_TEN_TUTORIAL`].
 use crate::combat::MonsterKilled;
 use crate::prelude::*;
 use gd_game_core::combat::Combatant;
@@ -47,7 +50,11 @@ impl Plugin for ProgressPlugin {
 pub(crate) type LevelUpOut<'w> = (
     MessageWriter<'w, LeveledUp>,
     MessageWriter<'w, PointsGained>,
+    MessageWriter<'w, crate::tutorials::UnlockTutorial>,
 );
+
+/// The tutorial page unlocked on reaching level 10.
+pub const LEVEL_TEN_TUTORIAL: u32 = 0x14;
 
 pub(crate) type LevelUpQuery<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Combatant), With<Player>>;
@@ -75,7 +82,10 @@ pub fn init_progress(
 }
 
 /// `PlayerManagerServer::HandleBonus` suppresses the base XP reward for monsters flagged
-/// `InEndlessDungeon`. Other kills use the player's damage share, then the altar and personal XP bonuses.
+/// `InEndlessDungeon`. Other kills use the player's damage share, then the altar and personal XP bonuses. The
+/// bonus reaches `Character::TakeBonus` with source 0, which receives the experience only while
+/// `Character::IsAlive`: a kill after the player's death (a pet's, a damage over time) gives none, though the
+/// notification texts still show (`PlayerManagerServer::SendExperienceNotification`).
 #[allow(clippy::too_many_arguments)]
 pub fn kill_experience(
     mut events: MessageReader<MonsterKilled>,
@@ -91,10 +101,11 @@ pub fn kill_experience(
         MessageWriter<crate::floating::FloatingText>,
         MessageWriter<gd_game_core::story::CinematicText>,
     ),
-    (credit, attackers, dungeon_monsters): (
+    (credit, attackers, dungeon_monsters, dead): (
         crate::combat::KillCredit,
         Query<&gd_game_core::combat::Attackers>,
         Query<(), With<crate::monsters::InEndlessDungeon>>,
+        Query<(), (With<gd_game_core::player::Player>, With<gd_game_core::combat::Dead>)>,
     ),
 ) {
     for ev in events.read() {
@@ -147,6 +158,9 @@ pub fn kill_experience(
                 kind: 5,
                 front: false,
             });
+        }
+        if !dead.is_empty() {
+            continue;
         }
         let gained = progress
             .progress
@@ -248,6 +262,9 @@ pub(crate) fn level_up(
     commands: &mut Commands,
 ) {
     let level = progress.progress.level;
+    if (level - gained + 1..=level).contains(&10) {
+        out.2.write(crate::tutorials::UnlockTutorial(LEVEL_TEN_TUTORIAL));
+    }
     info!(
         "level up: {level} ({} attribute, {} skill points unspent)",
         progress.progress.attribute_points, progress.progress.skill_points

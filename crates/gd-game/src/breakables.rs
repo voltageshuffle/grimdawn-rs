@@ -7,9 +7,12 @@
 //!   max(`actorRadius`, 0.5) × |scale vector|, height h = max(`actorHeight` × scale y, 3)
 //!   (`NavMesh::AddObstacleCylinder`), from 0.5 h below the origin, 1.5 h tall.
 //! - `Destructible::TakeAttack`: no defensive ability, dodge or armour; the damage values are summed raw off the life.
-//! - Broken, they vanish at once and stay broken for the session; `breakEffects` play; with `lootChance` % they
-//!   drop their `lootTable` and gold at the container level (`LootContainer::GetItemLevel`). The broken pieces
-//!   are the dressing's ([`Broke`]). A story object's breakable runs its `onBroken` hook.
+//! - Broken, they vanish at once and stay broken for the session; `breakEffects` play. `Destructible::Load` rolls
+//!   `IGenerate(0, 100) <= lootChance` (an int, missing: 0, so even 0 passes one time in 101) once when the object
+//!   loads: only on a pass does it get its `lootTable` and its gold generator (`LootContainer::LoadLootTable`), and
+//!   both drop at the container level (`LootContainer::GetItemLevel`), the gold only with a `goldGeneratorChance`
+//!   above 0 ([`crate::loot::container_gold`]). PORT: the roll is made when it breaks. The broken pieces are the
+//!   dressing's ([`Broke`]). A story object's breakable runs its `onBroken` hook.
 use crate::nav::Nav;
 use crate::prelude::*;
 use gd_game_core::combat::{Combatant, Dead};
@@ -196,30 +199,23 @@ pub fn break_objects(
         let limits = world.level_limits(Some(b.key.0), at, difficulty);
         let level = gd_sim::items::loot::container_level(rec, player_level, difficulty, limits, 0);
         let idb = &data.item_db();
-        let drops = if rng.unit() * 100.0 < rec.f32("lootChance").unwrap_or(0.0) {
-            loot.drops(
-                idb,
-                &b.record,
-                level,
-                player_level as u32,
-                Some(at),
-                &mut rng,
+        // `Destructible::Load`: no pass, no loot table and no gold generator.
+        let loaded = (rng.next() % 101) as i32 <= rec.i32("lootChance").unwrap_or(0);
+        let (drops, gold) = if loaded {
+            (
+                loot.drops(
+                    idb,
+                    &b.record,
+                    level,
+                    player_level as u32,
+                    Some(at),
+                    &mut rng,
+                ),
+                crate::loot::container_gold(&data.db, rec, level, &mut rng),
             )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let gold = rec
-            .str("goldGenerator")
-            .map(|g| {
-                gd_sim::progress::gold_drop(
-                    &data.db,
-                    g,
-                    rec.f32("goldGeneratorChance").unwrap_or(0.0),
-                    level as i32,
-                    &mut rng,
-                )
-            })
-            .unwrap_or_default();
         debug!(
             "broke {} at {at:?} (level {level}): {} items, gold {gold:?}",
             b.record.rsplit('/').next().unwrap_or(""),

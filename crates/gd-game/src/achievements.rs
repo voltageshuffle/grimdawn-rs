@@ -16,8 +16,8 @@
 //! PORT: tokens are seen as new entries in the story player's set. The engine's periodic checks wait for a Steam
 //! sync; here the loaded save stands in for it: tokens held at story start and what the session's first periodic
 //! check finds unlock silently ([`SyncAchievement`]). `Stat` counters are the loaded save's plus this session's
-//! [`crate::play_stats::PlayCounts`]. The dungeon test is the monster's proxy being one the running dungeon
-//! activated. `NUM_PETS_ACTIVE` counts the player's live pets.
+//! [`crate::play_stats::PlayCounts`]. The dungeon test uses the monster's `InEndlessDungeon` flag.
+//! `NUM_PETS_ACTIVE` counts the player's live pets.
 use crate::prelude::*;
 
 pub const ENGINE: &str = "records/game/gameengine.dbr";
@@ -444,8 +444,7 @@ fn achievement_checks(
                 Res<gd_game_core::session::Choice>,
             ),
             crate::combat::KillCredit,
-            Query<&gd_game_core::monsters::Monster>,
-            Option<NonSend<gd_game_core::story::StoryRuntime>>,
+            Query<(), With<crate::monsters::InEndlessDungeon>>,
             Res<Achievements>,
             ResMut<KillCounts>,
             MessageWriter<UnlockAchievement>,
@@ -493,8 +492,8 @@ fn achievement_checks(
     script_events(a0, a1, a2, a3);
     let (a0, a1, a2, a3, a4, a5) = s.p1();
     token_events(a0, a1, a2, a3, a4, a5);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) = s.p2();
-    kill_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) = s.p2();
+    kill_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
     let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) = s.p3();
     periodic_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
     let (a0, a1, a2, a3, a4, a5) = s.p4();
@@ -592,8 +591,7 @@ fn kill_events(
         Res<gd_game_core::session::Choice>,
     ),
     credit: crate::combat::KillCredit,
-    monsters: Query<&gd_game_core::monsters::Monster>,
-    rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
     state: Res<Achievements>,
     mut counts: ResMut<KillCounts>,
     mut out: MessageWriter<UnlockAchievement>,
@@ -611,18 +609,7 @@ fn kill_events(
         if !give_xp {
             continue;
         }
-        // `InEndlessDungeon`.
-        let in_dungeon = rt.as_ref().is_some_and(|rt| {
-            let story = rt.story.borrow();
-            monsters.get(k.entity).is_ok_and(|m| {
-                story
-                    .endless
-                    .activated
-                    .iter()
-                    .any(|(_, key)| *key == (m.slot.0, m.slot.1))
-            })
-        });
-        if in_dungeon {
+        if dungeon.contains(k.entity) {
             continue;
         }
         let groups = list.get();

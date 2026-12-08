@@ -63,6 +63,8 @@ pub struct Trade {
     pub collapsed: Vec<usize>,
     pub npc_record: String,
     pub faction: Option<FactionView>,
+    /// The open merchant's price discount (%, `gd_game::trade::ServiceVisit::discount`).
+    pub discount: i32,
     pub panel: Panel,
     pub slot: Option<Item>,
     /// The dismantle tab's take-only result boxes `dismantleBox1` (scrap) / `dismantleBox2` (bonus or the

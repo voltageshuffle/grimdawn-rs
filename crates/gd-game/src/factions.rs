@@ -2,17 +2,20 @@
 //! `AdjustValue` / `SetValue`).
 //!
 //! - Values come from the character file and are written back.
-//! - Kills: only the player's or his pets' ([`crate::combat::KillCredit`]), never a monster of the running
-//!   Shattered Realm dungeon, and only when the monster's experience reward for the player is above 0
+//! - Kills: only the player's or his pets' ([`crate::combat::KillCredit`]), never a monster flagged `inEndlessDungeon`
+//!   ([`crate::monsters::InEndlessDungeon`], a Shattered Realm dungeon region), and only when the monster's experience reward for the player is above 0
 //!   ([`gd_sim::progress::experience_reward`]). The victim's `myFaction` pack gives its `killPenalty<Class>` to
 //!   that faction and `killBonus1..3<Class>` to the `killBonusNFaction` factions (bonuses only to unlocked or
-//!   starting factions; the penalty skipped for a locked `noRepGainIfNegativeFactions` one). Class keys:
+//!   starting factions; the penalty skipped for a locked `noRepGainIfNegativeFactions` one; the bonus slots end at
+//!   the first without a faction). Class keys:
 //!   Common / Champion / Hero, Boss for Boss / Quest / SuperBoss. A gain scales by the positive boost, a loss
 //!   by the negative one, then × (1 + the altar's reputation modifier); gains are dropped for
 //!   `noRepGainFactions` and, below 0, `noRepGainIfNegativeFactions`. Past a class's reduction start rank the
 //!   change shrinks (only the part beyond the rank when it crosses). The result clamps to the first and last
-//!   `factionValueN`. No Crucible gate: its own `gamefactions.dbr` applies.
-//! - Story scripts: `GiveFaction` / `SetFaction` / `UnlockFaction`; `GetFaction` reads these values by the
+//!   `factionValueN`. No Crucible gate: its own `gamefactions.dbr` applies. A bonus of 1 or more from a Hero or
+//!   higher kill announces itself (`tagRepAwarded`, the amount truncated) unless the faction is at the maximum.
+//! - Story scripts: `GiveFaction` (the quest action and the Lua call: the faction is unlocked first, as
+//!   `AdjustFactionConfigCmd::Execute` does) / `SetFaction` / `UnlockFaction`; `GetFaction` reads these values by the
 //!   script's upper-case name.
 //! - Writs / bounties ([`gd_rules::faction::Booster`], [`BoosterUsed`]): refused unless allowed; a writ sets the
 //!   positive boost (clamped to `maxBoosterValue`) and clears the negative one, a bounty the reverse.
@@ -201,25 +204,26 @@ pub(crate) struct Rules {
     starting: Vec<usize>,
 }
 
+/// The factions a record list names (`;`-separated, any case) as save indices.
+fn names(gf: Option<&gd_formats::arz::Record>, key: &str) -> Vec<usize> {
+    gf.map(|g| {
+        g.strs(key)
+            .iter()
+            .flat_map(|x| x.split(';'))
+            .filter_map(index_of_name)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 fn rules(data: &gd_game_core::data::GameData) -> Rules {
     let gf = data.db.get(gd_rules::faction::GAME_FACTIONS);
     let v = |n: u32| gf.as_ref().and_then(|g| g.f32(&format!("factionValue{n}")));
-    let list = |key: &str| -> Vec<usize> {
-        gf.as_ref()
-            .map(|g| {
-                g.strs(key)
-                    .iter()
-                    .flat_map(|x| x.split(';'))
-                    .filter_map(index_of_name)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     Rules {
         limits: (v(1).unwrap_or(-25000.0), v(8).unwrap_or(25000.0)),
-        no_gain: list("noRepGainFactions"),
-        no_gain_if_negative: list("noRepGainIfNegativeFactions"),
-        starting: list("startingFactions"),
+        no_gain: names(gf, "noRepGainFactions"),
+        no_gain_if_negative: names(gf, "noRepGainIfNegativeFactions"),
+        starting: names(gf, "startingFactions"),
     }
 }
 
@@ -245,8 +249,7 @@ fn faction_standing(
             MessageWriter<gd_game_core::story::CinematicText>,
             crate::combat::KillCredit,
             (
-                Option<NonSend<gd_game_core::story::StoryRuntime>>,
-                Query<&gd_game_core::monsters::Monster>,
+                Query<(), With<crate::monsters::InEndlessDungeon>>,
                 Option<Res<gd_game_core::progress::PlayerProgress>>,
             ),
             (Local<Option<Rules>>, gd_game_core::session::NewSession),
@@ -276,8 +279,10 @@ fn faction_ranks(
             (
                 Local<Option<gd_rules::faction::Levels>>,
                 Local<Vec<(Option<usize>, bool)>>,
+                Local<Vec<usize>>,
             ),
             MessageWriter<gd_game_core::story::CinematicText>,
+            MessageWriter<crate::tutorials::UnlockTutorial>,
             gd_game_core::session::NewSession,
         ),
         (
@@ -301,8 +306,8 @@ fn faction_ranks(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4) = s.p0();
-    rank_changes(a0, a1, a2, a3, a4);
+    let (a0, a1, a2, a3, a4, a5) = s.p0();
+    rank_changes(a0, a1, a2, a3, a4, a5);
     let (a0, a1, a2, a3, a4, a5) = s.p1();
     turn_creatures(a0, a1, a2, a3, a4, a5);
 }
@@ -451,9 +456,8 @@ pub(crate) fn kill_reputation(
     session: crate::session::Session,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
     credit: crate::combat::KillCredit,
-    (rt, monsters, progress): (
-        Option<NonSend<gd_game_core::story::StoryRuntime>>,
-        Query<&gd_game_core::monsters::Monster>,
+    (dungeon, progress): (
+        Query<(), With<crate::monsters::InEndlessDungeon>>,
         Option<Res<gd_game_core::progress::PlayerProgress>>,
     ),
     (mut cached, mut fresh): (Local<Option<Rules>>, gd_game_core::session::NewSession),
@@ -472,17 +476,8 @@ pub(crate) fn kill_reputation(
         if !credit.of(k) {
             continue;
         }
-        // `InEndlessDungeon`.
-        let in_dungeon = rt.as_ref().is_some_and(|rt| {
-            let story = rt.story.borrow();
-            monsters.get(k.entity).is_ok_and(|m| {
-                story
-                    .endless
-                    .activated
-                    .iter()
-                    .any(|(_, key)| *key == (m.slot.0, m.slot.1))
-            })
-        });
+        // `inEndlessDungeon`.
+        let in_dungeon = dungeon.contains(k.entity);
         if in_dungeon {
             continue;
         }
@@ -533,11 +528,12 @@ pub(crate) fn kill_reputation(
             }
         }
         for n in 1..=3 {
+            // `FactionPack::Adjust` stops at the first bonus slot whose faction does not resolve.
             let Some(i) = pack
                 .str(&format!("killBonus{n}Faction"))
                 .and_then(index_of_name)
             else {
-                continue;
+                break;
             };
             let mut b = pack.f32(&format!("killBonus{n}{class}")).unwrap_or(0.0);
             if !(f.list.get(i).is_some_and(|x| x.unlocked != 0) || rules.starting.contains(&i)) {
@@ -555,10 +551,13 @@ pub(crate) fn kill_reputation(
                         .unwrap_or(0.0),
                 );
             }
+            let at_max = f.value(i) >= rules.limits.1;
             let d = f.adjust(i, b, rep, rules);
-            // `FactionPack::AdjustValue`: a bonus of at least 1 from a Hero or higher kill shows
-            // `tagReputationBonus` over `tagRepAwarded(amount, faction)`.
+            // `FactionPack::AdjustValue`: a bonus of at least 1 from a Hero or higher kill, while the faction is
+            // below `GameEngine::GetMaxReputationValue`, shows `tagReputationBonus` over
+            // `tagRepAwarded((int)amount, faction)`.
             if d >= 1.0
+                && !at_max
                 && class != "Common"
                 && class != "Champion"
                 && let Some(tag_name) = gd_rules::faction::tag(i)
@@ -567,7 +566,7 @@ pub(crate) fn kill_reputation(
                     head: "tagReputationBonus".into(),
                     sub: "tagRepAwarded".into(),
                     sub_args: vec![
-                        gd_game_core::floating::TextArg::Num(d.round()),
+                        gd_game_core::floating::TextArg::Num(d.trunc()),
                         gd_game_core::floating::TextArg::Tag(tag_name.clone()),
                     ],
                     kind: 3,
@@ -578,19 +577,22 @@ pub(crate) fn kill_reputation(
     }
 }
 
-/// `FactionPack::SetValue`: when a faction's rank changes, `tagFactionUpdated` over
-/// `tagFactionStatusChange(rank, faction)` (`tagFactionNegativeStatusChange` below 0). PORT: seen from the values
-/// when they change; the first sight only records the ranks; the rank name's colour code is not inserted; hidden
-/// factions are not checked.
+/// `FactionPack::SetValue`: when a faction's rank changes, unless `GameEngine::IsHiddenFaction`, tutorial page
+/// [`RANK_TUTORIAL`] and `tagFactionUpdated` over `tagFactionStatusChange(rank, faction)`
+/// (`tagFactionNegativeStatusChange` below 0). PORT: seen from the values when they change; the first sight only
+/// records the ranks; the rank name's colour code is not inserted.
 pub fn rank_changes(
     f: Res<PlayerFactions>,
     data: Res<gd_game_core::data::GameData>,
-    // Each faction's level and sign (a negative value in the neutral level shows the alternate tag).
-    (mut levels, mut ranks): (
+    // Each faction's level and sign (a negative value in the neutral level shows the alternate tag), and the
+    // `hiddenFactions`.
+    (mut levels, mut ranks, mut hidden): (
         Local<Option<gd_rules::faction::Levels>>,
         Local<Vec<(Option<usize>, bool)>>,
+        Local<Vec<usize>>,
     ),
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
     mut fresh: gd_game_core::session::NewSession,
 ) {
     if fresh.begun() {
@@ -602,6 +604,7 @@ pub fn rank_changes(
             return;
         };
         *levels = Some(gd_rules::faction::Levels::from_record(gf));
+        *hidden = names(Some(gf), "hiddenFactions");
     }
     let Some(levels) = levels.as_ref() else {
         return;
@@ -613,8 +616,10 @@ pub fn rank_changes(
         let now = (levels.level_of(v), v < 0.0);
         if !first
             && now != *old
+            && !hidden.contains(&i)
             && let Some(tag_name) = gd_rules::faction::tag(i)
         {
+            tutorial.write(crate::tutorials::UnlockTutorial(RANK_TUTORIAL));
             let tag = levels.tag(v);
             if !tag.is_empty() {
                 cinematic.write(gd_game_core::story::CinematicText {
@@ -637,6 +642,9 @@ pub fn rank_changes(
         *old = now;
     }
 }
+
+/// The tutorial page a visible faction's rank change unlocks.
+pub const RANK_TUTORIAL: u32 = 0x35;
 
 /// A reputation change turns the creatures of that faction at once: every `FactionManager::IsFoe` reads the packs
 /// live. The port caches it as `combat::Allied`, re-decided for the fighting monsters of each faction whose player
@@ -748,6 +756,15 @@ fn story_factions(
                     }
                     f.version += 1;
                 } else {
+                    // `AdjustFactionConfigCmd::Execute` (`GiveFaction`): the faction is unlocked and flagged
+                    // modified first, then `AdjustValue` without the altar's modifier or an announcement.
+                    if let Some(x) = f.list.get_mut(i)
+                        && x.unlocked == 0
+                    {
+                        x.unlocked = 1;
+                        x.modified = 1;
+                        f.version += 1;
+                    }
                     f.adjust(i, *delta, 0.0, rules);
                 }
                 info!("faction {faction} -> {}", f.value(i));

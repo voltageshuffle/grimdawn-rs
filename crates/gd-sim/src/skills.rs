@@ -1827,7 +1827,9 @@ pub fn granted_level(grants: &[ItemSkillGrant], skill: Sym) -> u32 {
 /// `Skill.parents`, which in a potion tree is the potion), read as its `GetSkillData`: the profile at its level
 /// plus every learned modifier. 1 for every other skill and every skill whose parent has no potency. It scales the
 /// secondary's own offensive damage attributes and `weaponDamagePct` (`Skill::CollectLocalOffensiveDamageAttributes`,
-/// `Skill::CollectLocalWeaponDamage`) and its buff's `skillActivePercentLifeCost` ([`buff_potion_scale`]).
+/// `Skill::CollectLocalWeaponDamage`) and the `skillActivePercentLifeCost` of the buff it applies (`SkillBuff::Update`).
+/// The buff's owner is the wrapper that applied it (`SkillBuff.parentSkillId`), not the buff record: several wrappers
+/// (the health and energy potion's modifiers) share one `buffSkillName`, so callers pass the wrapper.
 pub fn potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, skill: Sym) -> f32 {
     let Some(r) = db.get(skill.as_str()) else {
         return 1.0;
@@ -1855,22 +1857,6 @@ pub fn potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, skill: 
     }
     let x = transfusion + potency;
     if x > 0.0 { (100.0 + x) * 0.01 } else { 1.0 }
-}
-
-/// `SkillBuff::GetPotionScale` of the buff record `buff`: its owner's ([`potion_scale`]), the potion-tree
-/// `SkillSecondary` wrapper whose `buffSkillName` it is; 1 when none. Cold (searches the potion trees).
-pub fn buff_potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, buff: &str) -> f32 {
-    trees
-        .potion_parents
-        .keys()
-        .copied()
-        .find(|&s| {
-            db.get(s.as_str()).is_some_and(|r| {
-                is_secondary_class(&r.class)
-                    && profile_name(r).is_some_and(|n| n.eq_ignore_ascii_case(buff))
-            })
-        })
-        .map_or(1.0, |s| potion_scale(db, trees, book, s))
 }
 
 /// The classes whose own stats count while learned (and enabled): [`SkillBook::stat_sources`].

@@ -207,6 +207,7 @@ fn hook_debuff(
         secs: (gd_game_core::casting::level_f(brec, "skillActiveDuration", 0) * 1000.0) as i32
             as f32
             / 1000.0,
+        cast: false,
     });
 }
 

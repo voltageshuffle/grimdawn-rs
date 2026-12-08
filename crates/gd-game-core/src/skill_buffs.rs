@@ -209,19 +209,30 @@ pub struct TimedBuffs {
     pub list: Vec<(Sym, usize, f32)>,
     /// Buff → its learned modifiers (record, level index); empty for monsters and pets.
     pub mods: SymMap<Vec<(Sym, usize)>>,
+    /// Shared buff record → secondary wrapper that applied this instance, when distinct.
+    owners: SymMap<Sym>,
     /// Buff → its full duration (s).
     full: SymMap<f32>,
 }
 
 impl TimedBuffs {
     pub fn add(&mut self, skill: Sym, li: usize, secs: f32) {
+        self.add_from(skill, li, secs, None);
+    }
+
+    /// Add or replace one buff instance, retaining the secondary that applied its shared record.
+    pub fn add_from(&mut self, skill: Sym, li: usize, secs: f32, owner: Option<Sym>) {
         if let Some(i) = self.list.iter().position(|b| b.0 == skill) {
             let (old, ..) = self.list.remove(i);
             self.mods.remove(&old);
             self.full.remove(&old);
+            self.owners.remove(&old);
         }
         self.list.push((skill, li, secs));
         self.full.insert(skill, secs);
+        if let Some(owner) = owner {
+            self.owners.insert(skill, owner);
+        }
     }
 
     pub fn running(&self, skill: Sym) -> bool {
@@ -252,6 +263,7 @@ impl TimedBuffs {
             for g in &gone {
                 self.mods.remove(g);
                 self.full.remove(g);
+                self.owners.remove(g);
             }
         }
         gone
@@ -275,6 +287,7 @@ impl TimedBuffs {
         for g in &gone {
             self.mods.remove(g);
             self.full.remove(g);
+            self.owners.remove(g);
         }
         gone
     }
@@ -284,6 +297,18 @@ impl TimedBuffs {
     /// that name holds the player) gives nothing.
     pub fn stat_records(&self, db: &Database, replaced: &[Sym]) -> Vec<(Record, usize)> {
         let mut out = Vec::new();
+        self.each_stat_record(db, replaced, |r, li, _, _| out.push((r, li)));
+        out
+    }
+
+    /// [`Self::stat_records`] one by one, with the applying secondary when recorded (otherwise the entry), and
+    /// whether this is the entry's own profile record rather than a modifier.
+    pub fn each_stat_record(
+        &self,
+        db: &Database,
+        replaced: &[Sym],
+        mut f: impl FnMut(Record, usize, Sym, bool),
+    ) {
         for &(s, li, _) in &self.list {
             let Some(r) = db.get_owned(s.as_str()) else {
                 continue;
@@ -295,19 +320,19 @@ impl TimedBuffs {
             {
                 continue;
             }
+            let owner = self.owners.get(&s).copied().unwrap_or(s);
             match buff.and_then(|b| db.get_owned(b)) {
-                Some(p) => out.push((p, li)),
-                None => out.push((r, li)),
+                Some(p) => f(p, li, owner, true),
+                None => f(r, li, owner, true),
             }
             if let Some(mods) = self.mods.get(&s) {
                 for (m, ml) in mods {
                     if let Some(r) = db.get_owned(m.as_str()) {
-                        out.push((r, *ml));
+                        f(r, *ml, owner, false);
                     }
                 }
             }
         }
-        out
     }
 }
 

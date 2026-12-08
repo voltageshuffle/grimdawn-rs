@@ -2,6 +2,12 @@
 //! `Player::CalculateSkillDps`): the number is the left-mouse skill's, rounded; the rollover lists
 //! the weapon attack and both mouse skills. The formulas are `gd_sim::dps`. The skill's cooldown reduction counts
 //! only its unconditional values (`GetTotalSkillAttribute` without the chance roll).
+//! The damage per hit of a mouse skill is the sum of its rollover lines ([`SheetDps::hits`]); the Weapon Damage row
+//! combines the weapon attack's two hands (`CharacterWindow::CombineHandDamage`). PORT: `CharacterWindow::UpdatePage1`
+//! also adds `Player::CalculateSkillDps` of each learned secondary to the page's number (`Player::CalculateDps`, the
+//! item comparison's, does not). A `SkillSecondary` class derives from `Skill`, not `SkillActivated`, and gets no rate
+//! or cooldown in that call, so only `SkillSecondary_BuffAttackRadiusDuration` (its average per use, ×0.95) adds
+//! anything; it is not added here.
 use crate::prelude::*;
 // The accumulator counts a global-chance "one of" group (Elemental Infusion's cold / fire /
 // lightning burn) as its first attribute only (`DamageAttributeStore::AddDamageToAccumulator`),
@@ -28,7 +34,8 @@ use gd_sim::stats::level_value;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SheetDps {
     pub weapon: f32,
-    /// The "Weapon Damage" row of the Damage Per Hit block.
+    /// The "Weapon Damage" row of the Damage Per Hit block: the weapon attack's two hand accumulators combined by
+    /// `CharacterWindow::CombineHandDamage`.
     pub weapon_hit: (f32, f32),
     /// Main-hand and off-hand damage per hit (`CalculateSkillDps`'s two accumulators; off-hand zero
     /// without dual wield): the Weapon Damage rollover.
@@ -37,7 +44,8 @@ pub struct SheetDps {
     pub attacks_per_second: f32,
     pub left: Option<(String, f32)>,
     pub right: Option<(String, f32)>,
-    /// Damage per hit (min, max) of the left / right mouse skill.
+    /// Damage per hit (min, max) of the left / right mouse skill: the sum of its [`Self::breakdown`] lines
+    /// (`CharacterWindow::BuildSkillDamageRollover`: dual wielders' 0.75 × the two hands, secondaries included).
     pub hits: [(f32, f32); 2],
     /// (duration, type, min, max) lines of the LMB / RMB rollovers, learned secondaries merged in.
     pub breakdown: [Vec<(bool, gd_sim::attributes::CombatType, f32, f32)>; 2],
@@ -355,10 +363,15 @@ fn skill_dps(
         info.rate
     );
     let hands = [(info.min[0], info.max[0]), (info.min[1], info.max[1])];
+    // `CharacterWindow::BuildSkillDamageRollover`: the damage per hit is the sum of the rollover's lines
+    // (`SkillRollover::BuildDamageLines` adds each line's `CalculateDPS` result), secondaries included.
+    let hit = breakdown
+        .iter()
+        .fold((0.0, 0.0), |(a, b), l| (a + l.2, b + l.3));
     Some((
         rec.str("skillDisplayName").unwrap_or_default().to_owned(),
         finish(dps, cooldown, cdr),
-        (min1, max1),
+        hit,
         hands,
         breakdown,
     ))
@@ -366,8 +379,9 @@ fn skill_dps(
 
 pub fn calculate(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> SheetDps {
     let w = skill_dps(i, cache, default_attack());
-    let (weapon, weapon_hit, weapon_hands) =
-        w.map_or((0.0, (0.0, 0.0), [(0.0, 0.0); 2]), |w| (w.1, w.2, w.3));
+    let (weapon, weapon_hands) = w.map_or((0.0, [(0.0, 0.0); 2]), |w| (w.1, w.3));
+    // The Weapon Damage row: `CharacterWindow::CombineHandDamage` of the attack's two hand accumulators.
+    let weapon_hit = gd_sim::sheet::both_hands(weapon_hands[1], weapon_hands[0], true);
     let slot = |n: usize| i.caster.slots[n].filter(|s| !s.as_str().is_empty());
     let one = |n: usize| slot(n).and_then(|s| skill_dps(i, cache, s));
     let split = |v: Option<SkillValues>| match v {

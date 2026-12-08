@@ -12,8 +12,8 @@
 //!
 //! Whose events count: the controller's skill list is the installing modifier's parents (`Skill.parentSkills`),
 //! else the skill itself. `AttackingEnemy` / `EnemyDeath` take the attacking / killing skill when it is one of them,
-//! or granted by one (`IsGrantingSkill`), or while one of them is active
-//! ([`gd_game_core::player::Loadout::skill_active`]): an aura's modifier fires on any attack while the aura runs.
+//! or granted by one ([`crate::autocast::attack_counts`]: `SkillAutoCastController::IsGrantingSkill`, which also
+//! counts any attack while one of them is active, an aura's modifier fires on any attack while the aura runs).
 //! `HitByEnemy` (hits taken, blocks) needs one of them active. A refresh may fire from attacks of the skill it
 //! refreshes.
 //!
@@ -307,9 +307,9 @@ fn apply_refreshes(
     });
     for ev in events.read() {
         for r in refreshers.list.iter().filter(|r| r.trigger == ev.trigger) {
-            let active = || r.skills.iter().any(|&s| loadout.skill_active(&data.db, s));
+            let active = |s: Sym| loadout.skill_active(&data.db, s);
             let counts = if ev.trigger.taken() {
-                active()
+                r.skills.iter().any(|&s| active(s))
             } else if matches!(
                 ev.trigger,
                 Trigger::AttackEnemy | Trigger::AttackEnemyCrit | Trigger::OnKill
@@ -317,11 +317,14 @@ fn apply_refreshes(
                 let used = ev
                     .used
                     .unwrap_or_else(gd_game_core::casting::default_attack);
-                r.skills.contains(&used)
-                    || r.skills
-                        .iter()
-                        .any(|&s| links.all_secondaries_of(s).any(|&(sec, _)| sec == used))
-                    || active()
+                crate::autocast::attack_counts(
+                    &data.db,
+                    Some(links),
+                    &r.skills,
+                    used,
+                    ev.parent,
+                    active,
+                )
             } else {
                 true
             };

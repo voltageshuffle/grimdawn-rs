@@ -528,13 +528,6 @@ pub fn build_links(
         let scale = gd_sim::skills::potion_scale(&data.db, trees, &book, s);
         if scale != 1.0 {
             links.potion_scale.insert(s, scale);
-            if let Some(b) = data
-                .db
-                .get(s.as_str())
-                .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
-            {
-                links.potion_scale.insert(b, scale);
-            }
         }
     }
     links

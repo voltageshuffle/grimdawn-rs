@@ -12,6 +12,9 @@
 //!   the skill's bonus first ([`crate::casting::Bonus`]). A skill without a duration has only that pass.
 //! - A new buff goes to the front of [`ReceivedBuffs::list`](gd_game_core::skill_buffs::ReceivedBuffs). A new
 //!   buff on another character starts the record's `charFxPakOtherNames` there.
+//! - Each target of a pass is one `SkillActivated::ApplyBuffOnTarget`: the player's `CastBuff` / `CastDebuf`
+//!   autocast triggers fire once per target ([`crate::autocast::BuffApplied`]), the caster itself included for a
+//!   buff; a debuff aura puts nothing on an invincible target (`Character::DebufTarget`) and fires nothing there.
 //!
 //! Emitters: the player (switched-on toggles with `SkillLinks` modifiers, running timed buffs), pets
 //! (`Pet::emissions`) and monsters (`MonsterSkills::emissions`).
@@ -232,6 +235,7 @@ pub fn pulse_auras(
     devotion: Option<Res<crate::devotion::DevotionState>>,
     mut activated: MessageReader<Activated>,
     players: Query<Entity, (With<Player>, With<ReceivedBuffs>)>,
+    invincible: Query<(), With<crate::combat::Invincible>>,
     mut scratch: Local<AuraScratch>,
 ) {
     let sc = &mut *scratch;
@@ -392,6 +396,10 @@ pub fn pulse_auras(
                 Bonus::of_record(&data.db, r, em.level_index, &em.mods)
             });
         let grid = grid.expect("built for the passes");
+        // `Skill_BuffRadius::TargetResult` → `SkillActivated::ApplyBuffOnTarget` per target: the caster's
+        // `CastBuff` / `CastDebuf` trigger ([`crate::autocast::BuffApplied`]); only the player has item or
+        // devotion controllers.
+        let from_player = targets.get(from).is_ok_and(|x| x.4);
         grid.near(at, em.radius, &mut sc.near);
         if let Some(&i) = sc.index.get(&from)
             && let Err(k) = sc.near.binary_search(&i)
@@ -421,6 +429,13 @@ pub fn pulse_auras(
                             buffs.changed = true;
                         }
                     }
+                    if from_player && !em.debuf {
+                        commands.write_message(crate::autocast::BuffApplied {
+                            caster: from,
+                            target: t,
+                            debuf: false,
+                        });
+                    }
                     bonus.queue(&mut commands, t);
                     continue;
                 }
@@ -432,6 +447,17 @@ pub fn pulse_auras(
             }
             if !grid.body(i).meets_sphere(at.to_array(), em.radius) {
                 continue;
+            }
+            // `Character::DebufTarget`: nothing on an invincible target (and no `CastingDebuf`).
+            if em.debuf && invincible.contains(t) {
+                continue;
+            }
+            if from_player {
+                commands.write_message(crate::autocast::BuffApplied {
+                    caster: from,
+                    target: t,
+                    debuf: em.debuf,
+                });
             }
             bonus.queue(&mut commands, t);
             let b = ReceivedBuff {

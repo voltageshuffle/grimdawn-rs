@@ -422,9 +422,10 @@ pub fn sync_actors(
         Option<Res<gd_game_core::progress::PlayerProgress>>,
         Res<crate::patrol::PatrolGroups>,
     ),
-    (nav, mut anims): (
+    (nav, mut anims, layout): (
         Res<crate::nav::Nav>,
         ResMut<gd_game_core::character::AnimCache>,
+        Option<Res<gd_game_core::save::MapLayout>>,
     ),
     mut spawner: crate::creature::Spawner,
     (mut clips, mut new): (
@@ -556,6 +557,11 @@ pub fn sync_actors(
                 continue;
             }
             let level = progress.as_ref().map_or(1, |p| p.progress.level);
+            let story = rt.story.borrow();
+            let dungeon = layout
+                .as_deref()
+                .filter(|_| story.endless.dungeon.is_some())
+                .map(|l| (&story.endless, &*l.0));
             let es = crate::monsters::spawn_story_proxy(
                 &mut commands,
                 &spawner.data,
@@ -581,7 +587,9 @@ pub fn sync_actors(
                     st.entities.proxy_ignore_boss.contains(&id)
                 },
                 &mut bosses,
+                dungeon,
             );
+            drop(story);
             for &e in &es {
                 commands.entity(e).put(StoryProxyChild(id));
             }

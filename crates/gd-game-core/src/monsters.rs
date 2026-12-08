@@ -23,11 +23,12 @@ pub struct FactionPack {
 
 impl FactionPack {
     pub fn of(db: &gd_formats::vfs::Database, record: &str) -> Option<Self> {
-        let pack = db
-            .get(record)?
-            .str("factions")
-            .filter(|p| !p.is_empty())
-            .and_then(|p| db.get(p))?;
+        Self::of_pack(db, db.get(record)?.str("factions")?)
+    }
+
+    /// The pack of the faction pack record `pack` (empty: none).
+    pub fn of_pack(db: &gd_formats::vfs::Database, pack: &str) -> Option<Self> {
+        let pack = Some(pack).filter(|p| !p.is_empty()).and_then(|p| db.get(p))?;
         let mine = pack
             .str("myFaction")
             .and_then(crate::factions::index_of_name)?;

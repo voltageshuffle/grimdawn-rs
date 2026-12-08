@@ -29,7 +29,8 @@ pub struct SkillLinks {
     /// Skill → the modifier replacing its weapon requirements.
     pub weapon_override: SymMap<Sym>,
     /// Potion secondary → its `Skill::GetPotionScale` as a multiplier ([`gd_sim::skills::potion_scale`]), only
-    /// those not 1; keyed by the secondary and its `buffSkillName`.
+    /// those not 1; keyed by the secondary (never its `buffSkillName`, which wrappers share): a buff's attack looks
+    /// up the wrapper that applied it.
     pub potion_scale: SymMap<f32>,
 }
 

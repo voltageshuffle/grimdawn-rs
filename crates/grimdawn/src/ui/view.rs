@@ -405,7 +405,7 @@ pub fn collect(
                 .filter(|(_, _, _, _, (t, _))| *t == aff_tick)
                 .map(|(_, _, _, _, (_, r))| *r)
                 .unwrap_or_else(|| {
-                    gd_sim::sheet::resistance_reduction(
+                    gd_sim::sheet::Reductions::new(
                         &afflictions
                             .as_ref()
                             .map(|a| a.debuffs())
@@ -1053,7 +1053,7 @@ pub struct SheetCache(
         gd_sim::sheet::LastFoes,
         (
             Option<anvil_ecs::change_detection::Tick>,
-            gd_sim::combat::ReductionInfo,
+            gd_sim::sheet::Reductions,
         ),
     )>,
     alloc::collections::BTreeMap<String, String>,
@@ -1151,7 +1151,7 @@ fn sheet(
         Vec<(gd_formats::arz::Record, usize)>,
         Vec<(gd_formats::arz::Record, usize)>,
     )>,
-    reduction: &gd_sim::combat::ReductionInfo,
+    reduction: &gd_sim::sheet::Reductions,
     foes: &gd_sim::sheet::LastFoes,
 ) -> (
     alloc::collections::BTreeMap<String, String>,
@@ -1162,7 +1162,7 @@ fn sheet(
         rules,
         dps.number(),
         dps.attacks_per_second,
-        reduction,
+        &reduction.resistance,
         foes,
         dps.weapon_hands,
     );
@@ -1181,7 +1181,12 @@ fn sheet(
     for (n, sk) in [&dps.left, &dps.right].into_iter().enumerate() {
         if let Some((tag, _)) = sk {
             stats.insert(format!("list.SkillTag{n}"), tag.clone());
-            stats.insert(format!("list.SkillDmg{n}"), SheetDps::hit_text(dps.hits[n]));
+            // `CharacterWindow::UpdatePage2`: red while the character's outgoing damage is reduced.
+            let red = if reduction.damage { "^r" } else { "" };
+            stats.insert(
+                format!("list.SkillDmg{n}"),
+                format!("{red}{}", SheetDps::hit_text(dps.hits[n])),
+            );
         }
     }
     // The Weapon Damage row (`CharacterWindow::CombineHandDamage`'s rounded pair): `IntFormat` only when both ends

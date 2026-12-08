@@ -85,7 +85,7 @@ pub(super) fn storms(
                 &s.cast,
                 start,
                 (p - start).normalize_or(Vec3::NEG_Y) * speed,
-                (p - start).length() + 2.0,
+                drop_range(prec, start, p),
                 s.explosion,
                 true,
                 &ProjMods::default(),

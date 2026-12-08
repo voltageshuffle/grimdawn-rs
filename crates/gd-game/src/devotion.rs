@@ -15,7 +15,8 @@
 //!   (`SkillManager::ReadProperties`), must be a skill with a level, and the profile needs more than one
 //!   `skillExperienceLevels` entry; an unbound power gains none).
 //!
-//! A shrine counts as discovered within 50 m of the player (`StaticShrine::UpdateSelf`, not `bindRadius`); a
+//! A shrine counts as discovered within 50 m of the player (`StaticShrine::UpdateSelf`, not `bindRadius`; there it also
+//! unlocks tutorial page [`SHRINE_TUTORIAL`]); a
 //! `<difficulty>Locked` shrine stays locked until a quest script calls `shrine:SetLocked(false)`
 //! ([`story_devotion`]); the XP reward goes through `Character::ReceiveExperience` (source 2, as quest XP); the
 //! loot is thrown one item at a time from the shrine's drop point (`StaticShrine::GetLootDropCoords`).
@@ -894,33 +895,22 @@ pub fn story_devotion(
     }
 }
 
-/// Bound celestial powers gain the experience the player receives: the growth of the session's `experience` since
-/// the last frame (`last` restarts each session, so a loaded character's experience is not a gain).
-#[allow(clippy::too_many_arguments)] // the engine system params
+/// Bound celestial powers gain the experience the player receives (`SkillManager::AddExperience`, called by
+/// `Character::ReceiveExperience` with the amount after the bonus % for every source but the gravestone's):
+/// [`gd_sim::progress::Progress::power_xp`], queued by every gain since the last frame. A loaded character's
+/// experience is not a gain.
 pub fn power_experience(
     mut p: ResMut<gd_game_core::progress::PlayerProgress>,
     mut s: ResMut<DevotionState>,
     players: Query<&gd_game_core::player::Loadout, With<Player>>,
     data: Res<gd_game_core::data::GameData>,
-    mut fresh: gd_game_core::session::NewSession,
-    mut last: Local<Option<u64>>,
     mut levels: Local<Vec<i32>>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
 ) {
-    if fresh.begun() {
-        *last = None;
-    }
-    let xp = p.progress.experience;
-    let prev = last.replace(xp).unwrap_or(xp);
-    if xp <= prev {
+    if p.progress.power_xp == 0 {
         return;
     }
-    // A gravestone's experience (source 1) gives the powers nothing.
-    let skip = core::mem::take(&mut p.redeemed);
-    let gain = (xp - prev).saturating_sub(skip).min(u32::MAX as u64) as u32;
-    if gain == 0 {
-        return;
-    }
+    let gain = core::mem::take(&mut p.progress.power_xp).min(u32::MAX as u64) as u32;
     let Some(loadout) = players.single() else {
         return;
     };
@@ -977,23 +967,39 @@ pub fn power_experience(
     }
 }
 
+/// The tutorial page a shrine within `DISCOVER_RANGE` unlocks.
+pub const SHRINE_TUTORIAL: u32 = 0x38;
+
+/// A shrine counts as discovered within `DISCOVER_RANGE` (`StaticShrine::UpdateSelf`), which also unlocks tutorial
+/// page [`SHRINE_TUTORIAL`]; a monster totem's `MonsterShrine::UpdateSelf` does neither.
 pub fn discover_shrines(
     mut s: ResMut<DevotionState>,
     shrines: Query<(&GlobalTransform, &Shrine)>,
     players: Query<&Transform, With<Player>>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
+    (mut near, mut fresh): (Local<bool>, gd_game_core::session::NewSession),
 ) {
+    if fresh.begun() {
+        *near = false;
+    }
     let Some(ptf) = players.single() else {
         return;
     };
+    let mut any = false;
     for (gt, sh) in &shrines {
-        if !sh.totem
-            && gt.translation().distance(ptf.translation) <= DISCOVER_RANGE
-            && !s.discovered.contains(&sh.uid)
-        {
-            s.discovered.push(sh.uid);
-            debug!("devotion: shrine discovered at {:?}", gt.translation());
+        if !sh.totem && gt.translation().distance(ptf.translation) <= DISCOVER_RANGE {
+            any = true;
+            if !s.discovered.contains(&sh.uid) {
+                s.discovered.push(sh.uid);
+                debug!("devotion: shrine discovered at {:?}", gt.translation());
+            }
         }
     }
+    // The engine unlocks it every frame in range; the page unlocks once, so only the way in is sent.
+    if any && !*near {
+        tutorial.write(crate::tutorials::UnlockTutorial(SHRINE_TUTORIAL));
+    }
+    *near = any;
 }
 
 /// Within reach of the clicked shrine: say why it can't be used, or open its window (a monster totem starts its
@@ -1152,6 +1158,8 @@ impl ShrineFights<'_> {
             None,
             false,
             &mut self.bosses,
+            // A devotion shrine stands in the main world, never in a Shattered Realm region.
+            None,
         );
         info!("devotion: shrine fight, {} monsters", mobs.len());
         sh.fight = Some(mobs);

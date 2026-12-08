@@ -387,6 +387,7 @@ fn combat_texts(
             attacker: c.attacker,
             target: c.target,
             skill: None,
+            parent: None,
             critical: c.hit.critical,
             weapon: false,
             melee: false,

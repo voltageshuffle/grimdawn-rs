@@ -35,6 +35,9 @@
 //!   or a restore pool present stand in for those calls; a buff cast without an energy payment, food and a
 //!   `Bonus` from a script do not taint here. The flag is on the player's [`Caster`], so a new session starts it
 //!   afresh.
+//! - Tutorials (`CharacterBio::Update`, main player): in that out-of-combat, undamaged tick, hurt (life below the
+//!   maximum) unlocks page [`REGEN_TUTORIAL`], and a constitution of 1 or less page [`DEPLETED_TUTORIAL`], whether
+//!   or not anything was drained.
 use crate::combat::{AttackMade, CounterHit, LinkedAttack};
 use crate::points::SpendAttribute;
 use crate::prelude::*;
@@ -43,6 +46,11 @@ use gd_game_core::combat::{CombatSet, Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{Loadout, Player, player_record};
 use gd_game_core::progress::LeveledUp;
+
+/// The tutorial page that explains accelerated life regeneration.
+pub const REGEN_TUTORIAL: u32 = 0x2C;
+/// The tutorial page for a used-up constitution.
+pub const DEPLETED_TUTORIAL: u32 = 0x2D;
 
 /// The player's constitution (engine `CharacterBio.constitution`).
 #[derive(Component, Debug, Clone, Copy)]
@@ -142,6 +150,7 @@ fn constitution_tick(
     mut counters: MessageReader<CounterHit>,
     mut leveled: MessageReader<LeveledUp>,
     mut potions: MessageReader<UsePotion>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
     mut points: MessageReader<SpendAttribute>,
     mut commands: Commands,
     breakables: Query<(), With<gd_game_core::world::Breakable>>,
@@ -158,10 +167,12 @@ fn constitution_tick(
     >,
     (mut cached, mut fresh): (Local<Option<Rates>>, gd_game_core::session::NewSession),
     (mut attacked, mut touched): (Local<Vec<Entity>>, Local<Vec<Entity>>),
+    mut tutorial_active: Local<[bool; 2]>,
 ) {
     // A new session may run another mod's records.
     if fresh.begun() {
         *cached = None;
+        *tutorial_active = [false; 2];
     }
     let (idle, percents) = *cached.get_or_insert_with(|| rates(&data));
     let dt = time.delta_secs();
@@ -190,6 +201,7 @@ fn constitution_tick(
             c.restore = true;
         }
     }
+    let mut tutorial_now = [false; 2];
     for (e, mut cb, mut c, loadout, mut caster, dead) in &mut q {
         if dead {
             c.restore = true;
@@ -244,11 +256,22 @@ fn constitution_tick(
             c.combat_left = (c.combat_left - dt).max(0.0);
         }
         let percent = percents[loadout.female as usize];
-        if cb.life > 0.0 && c.out_of_combat() && !damaged && c.current > 0.0 && max_life > cb.life {
-            let heal = (percent * 0.01 * max_life * dt).min(c.current);
-            c.current -= (100.0 / max_life) * heal;
-            cb.life = (cb.life + heal).min(max_life);
+        if cb.life > 0.0 && c.out_of_combat() && !damaged {
+            let hurt = max_life > cb.life;
+            if hurt && c.current > 0.0 {
+                let heal = (percent * 0.01 * max_life * dt).min(c.current);
+                c.current -= (100.0 / max_life) * heal;
+                cb.life = (cb.life + heal).min(max_life);
+            }
+            tutorial_now[0] |= hurt;
+            tutorial_now[1] |= c.current <= 1.0;
         }
         c.last_life = cb.life;
     }
+    for (i, page) in [REGEN_TUTORIAL, DEPLETED_TUTORIAL].into_iter().enumerate() {
+        if tutorial_now[i] && !tutorial_active[i] {
+            tutorial.write(crate::tutorials::UnlockTutorial(page));
+        }
+    }
+    *tutorial_active = tutorial_now;
 }

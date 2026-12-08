@@ -2,11 +2,14 @@
 //! level, rounded `(int)(v + 0.5)` then clamped to the integers `deathPenaltyMin/Max`, `GameEngine::GetPlayerDeathExperiencePenalty`), registered for redemption (`GameEngine::RegisterExperienceLoss`). A
 //! gravestone (`records/ui/inworld/gravemarker.dbr`) marks the spot; using it gives back loss ×
 //! `RedemptionMultiplier` (`GameEngine::PlayerExperienceRedemption`, received as source 1: the experience bonus
-//! applies, the celestial powers gain nothing, [`PlayerProgress::redeemed`]) and removes it; levels gained go through `progress::level_up`. Dying again replaces the
-//! stone and the registered loss.
+//! applies, the celestial powers gain nothing, [`gd_sim::progress::Progress::redeem_experience`]) and removes it; levels
+//! gained go through `progress::level_up`. Dying again replaces the stone and the registered loss.
 //!
-//! `Player::CharacterIsDying`: experience never drops below the start of the current level, and the registered
-//! loss is what was actually taken. The registered loss lives only in `GameEngine` (never saved), so after a
+//! `Player::CharacterIsDying`: experience never drops below the start of the current level
+//! ([`gd_sim::progress::Progress::level_start`]), and the registered loss is what was actually taken: nothing at
+//! the maximum level, where `ExperienceLevelControl::AddExperience` keeps the total at that floor. The stone
+//! comes whatever the loss (`ControllerPlayer::CharacterIsDying` → `GameEngine::CreateGravestone`; a zero one
+//! redeems nothing). The registered loss lives only in `GameEngine` (never saved), so after a
 //! reload the engine's stone gives nothing back. PORT: the stone is not persisted either: it lasts the session.
 //!
 //! Softcore characters come back at the difficulty's current respawn point (`Player::GetClosestRespawnPoint`):
@@ -16,6 +19,8 @@
 //! (`ControllerPlayer::CharacterIsDying`): the penalty and the stone happen as usual, the death count goes up, the
 //! game saves at once and shows the Game Over dialog (`tagGameOver`); no respawn. There is no "dead" save flag:
 //! the character list shows a hardcore character with a non-zero death count as dead.
+//!
+//! The main player's respawn (`ControllerPlayer::RespawnMe`) unlocks tutorial page [`RESPAWN_TUTORIAL`].
 use crate::prelude::*;
 use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;
@@ -40,6 +45,7 @@ impl Plugin for DeathPlugin {
                     .run_if(resource_exists::<PlayerProgress>)
                     .run_if(resource_exists::<CombatRules>)
                     .before(crate::player::rebuild_profile),
+                respawn_tutorial,
             )
                 .chain()
                 .after(gd_game_core::player::PlayerSet),
@@ -54,6 +60,9 @@ impl Plugin for DeathPlugin {
         );
     }
 }
+
+/// The tutorial page a respawn unlocks.
+pub const RESPAWN_TUTORIAL: u32 = 0x17;
 
 pub const GRAVE: &str = "records/ui/inworld/gravemarker.dbr";
 const FORMULAS: &str = "records/game/experienceformulas.dbr";
@@ -108,11 +117,7 @@ pub fn on_death(
         info!("death: the hardcore character is dead");
     }
     let p = &mut progress.progress;
-    let start = if p.level <= 1 {
-        0
-    } else {
-        gd_sim::progress::Progress::threshold(&rules.0.levels, p.level - 1)
-    };
+    let start = gd_sim::progress::Progress::level_start(&rules.0.levels, p.level);
     let loss = death_penalty(&data.db, p.level).min(p.experience.saturating_sub(start));
     p.experience -= loss;
     let mult = data
@@ -125,8 +130,9 @@ pub fn on_death(
     for g in &graves {
         commands.entity(g).try_despawn();
     }
-    // No gravestone in the Crucible (`CreateGravestone` only when `GameInfo::GetMode() != 1`).
-    if redeem == 0 || choice.survival.is_some() {
+    // No gravestone in the Crucible (`ControllerPlayer::CharacterIsDying` creates it only when
+    // `GameInfo::GetMode() != 1`).
+    if choice.survival.is_some() {
         return;
     }
     let tf = Transform::from_translation(tf.translation);
@@ -137,6 +143,19 @@ pub fn on_death(
         crate::player_orders::Interactable::fixed(0.5),
         Name::new("gravestone"),
     ));
+}
+
+/// `ControllerPlayer::RespawnMe`: the player's [`Dead`] ended with the respawn.
+pub fn respawn_tutorial(
+    mut respawned: RemovedComponents<Dead>,
+    players: Query<(), With<Player>>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
+) {
+    for e in respawned.read() {
+        if players.contains(e) {
+            tutorial.write(crate::tutorials::UnlockTutorial(RESPAWN_TUTORIAL));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,10 +201,9 @@ pub fn use_grave(
     // the experience bonus applies, the celestial powers get nothing.
     let bonus = crate::progress::xp_bonus(&sheet);
     let redeem = g.redeem.min(u32::MAX as u64) as u32;
-    progress.redeemed += gd_sim::progress::Progress::with_bonus(redeem, bonus);
     let gained = progress
         .progress
-        .add_experience(&rules.0.levels, redeem, bonus);
+        .redeem_experience(&rules.0.levels, redeem, bonus);
     if gained > 0 {
         crate::progress::level_up(
             gained,

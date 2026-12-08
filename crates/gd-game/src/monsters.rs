@@ -65,10 +65,23 @@ pub struct MonsterState {
 /// A monster flagged `Character.inEndlessDungeon`: its game balance reads the dungeon's adjustment pak instead of
 /// the altar's Ascendant paks ([`gd_sim::actor::monster_full`]). Spawned from [`MonsterState::in_dungeon`]; a summon
 /// and a death actor inherit it from the monster that made them (the engine tests the region at
-/// `Monster::InitialUpdate`, where they appear). PORT: a story-spawned monster (`spawn_story_proxy`) has no level
-/// to test, so it is never flagged.
+/// `Monster::InitialUpdate`, where they appear). A story-spawned monster (`spawn_story_proxy`) is tested the same
+/// way, by the map region holding its position ([`in_dungeon_at`]).
 #[derive(Component)]
 pub struct InEndlessDungeon;
+
+/// `Monster::InitialUpdate`: `IsRegionInDungeon` for the region the monster stands in, whatever made it (a level's
+/// proxy, a script's proxy, a summon). PORT: the region is the first map region holding `p`
+/// ([`gd_game_core::levels::region_at`]); `dungeon` is the story's dungeon state and the world map, `None` without
+/// a dungeon.
+pub fn in_dungeon_at(
+    dungeon: Option<(&gd_story::story::Endless, &gd_formats::map::MapFile)>,
+    p: Vec3,
+) -> bool {
+    dungeon.is_some_and(|(e, map)| {
+        gd_game_core::levels::region_at(map, p).is_some_and(|r| e.in_dungeon(r, false))
+    })
+}
 
 /// The pool each "Unified Entities" group chose this session (`GameEngine.unifiedEntityChoices`):
 /// its proxies and set pieces share the choice.
@@ -977,6 +990,17 @@ pub fn equip_monsters(
     let player_level = current_player_level(progress.as_deref(), loaded.as_deref()) as u32;
     for (e, m, mut cb, in_dungeon) in &mut q {
         let params = session.loot(m.level.max(1) as u32, player_level);
+        // `Character::CreateItemFromLootTable`: a dungeon monster (`Character.inEndlessDungeon`) has the altar off
+        // (no `doubleRareWeightModifier`) and takes no `equippedItemDropModifier`.
+        let params = if in_dungeon {
+            gd_sim::items::LootParams {
+                double_rare: 0.0,
+                equipped_drop: 0.0,
+                ..params
+            }
+        } else {
+            params
+        };
         let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
         let (items, resolved): (Vec<_>, Vec<_>) =
             gd_sim::items::loot::monster_worn(idb, &m.record, &params, &mut rng)
@@ -1688,7 +1712,7 @@ impl Plugin for MonstersPlugin {
 /// monsters as story monsters of `id` (slot level `usize::MAX`), without per-session memory.
 /// `limits_at` is `Proxy.Create`'s vec (`Proxy::SetLimitsLocation`): the area limits are read
 /// there, the monsters still place at `position`; `ignore_boss`: the bosses spawn without
-/// registering in [`HeroBosses`].
+/// registering in [`HeroBosses`]; `dungeon`: the story's dungeon state and the world map ([`in_dungeon_at`]).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_story_proxy(
     commands: &mut Commands,
@@ -1707,6 +1731,7 @@ pub fn spawn_story_proxy(
     limits_at: Option<Vec3>,
     ignore_boss: bool,
     bosses: &mut HeroBosses,
+    dungeon: Option<(&gd_story::story::Endless, &gd_formats::map::MapFile)>,
 ) -> Vec<Entity> {
     if !proxy_faction_allows(&data.db, factions, record) {
         return Vec::new();
@@ -1785,12 +1810,19 @@ pub fn spawn_story_proxy(
             level: m.level,
             slot: (usize::MAX, id, i),
         });
-        if let Some(p) = gd_sim::actor::monster(
+        let in_dungeon = in_dungeon_at(dungeon, pos);
+        if in_dungeon {
+            commands.entity(e).put(InEndlessDungeon);
+        }
+        if let Some(p) = gd_sim::actor::monster_full(
             &data.db,
             &rules.0,
             &m.record,
             m.level,
             gd_sim::actor::Side::Monster,
+            in_dungeon,
+            &[],
+            &[],
         ) {
             let radius = gd_game_core::combat::get_radius(data.db.get(&m.record), 0.5);
             let mut ai = crate::combat::MonsterAi::from_record(data, &m.record, pos);

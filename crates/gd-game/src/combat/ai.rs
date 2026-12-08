@@ -867,6 +867,11 @@ impl MonsterAi {
             .extend(self.anger.iter().map(|a| (a.0, a.1 + forgive)));
     }
 
+    /// The Shattered Realm's boss floor `distressCallRangeOverride` (`Monster::InitialUpdate`).
+    pub fn override_distress_range(&mut self, range: f32) {
+        self.distress.range = range;
+    }
+
     /// In "AlertBeforePursue": its event handlers are empty.
     pub fn alerting(&self) -> bool {
         self.alert.on.is_some()

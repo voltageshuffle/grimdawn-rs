@@ -14,8 +14,8 @@
 //! same way, and the end puts back its record's pack and its owner.
 //! Port ([`join_converted`], [`unjoin_converted`]): the monster's `MonsterAi::faction` takes the attacker's pack
 //! and its `Allied` mark the attacker's side ([`FoeLists`], `Side`); it follows the attacker and its anger, enemy
-//! and target are cleared; the end puts back the record's pack, the spawn mark and the saved leader. A converted
-//! pet gets [`JoinedPack`] and [`Converted`]; the end removes both. PORT: the leader-turned-foe check runs for a
+//! and target are cleared; the end puts back the pre-convert pack (including a dungeon override), the spawn mark
+//! and the saved leader. A converted pet gets [`JoinedPack`] and [`Converted`]; the end removes both. PORT: the leader-turned-foe check runs for a
 //! monster leader only.
 //! While joined: the owner's pet orders do not reach it (a stance change still applies); its buff-other goes to
 //! its joined pack's leaderless friends (`ChooseBestAllyToBuff`); controller targeting reads it as any monster
@@ -44,6 +44,8 @@ pub struct Converted {
     pub left: f32,
     /// `Monster.previousLeader`, its leader again at the end.
     pub leader: Option<Entity>,
+    /// The monster's faction pack before joining; pets restore their own separately.
+    pub faction: Option<gd_game_core::monsters::FactionPack>,
 }
 
 pub(super) fn converted_allies(
@@ -152,6 +154,7 @@ pub(super) fn join_converted(
                     ev.target, ev.attacker
                 );
                 let leader = ai.patrol.leader;
+                let faction = ai.faction;
                 ai.faction = pack;
                 ai.patrol.join(ev.attacker);
                 ai.anger.clear();
@@ -164,7 +167,7 @@ pub(super) fn join_converted(
                 } else {
                     e.try_strip::<Allied>();
                 }
-                e.try_put(Converted { left: secs, leader });
+                e.try_put(Converted { left: secs, leader, faction });
                 joined.insert(ev.target);
             }
             // A player's pet: a monster's convert joins it to that monster's pack and makes the monster its leader.
@@ -178,6 +181,7 @@ pub(super) fn join_converted(
                     Converted {
                         left: secs,
                         leader: Some(p.owner),
+                        faction: None,
                     },
                     JoinedPack {
                         pack,
@@ -226,7 +230,7 @@ pub(super) fn unjoin_converted(
             continue;
         }
         debug!("convert {e}: back to its own side");
-        ai.faction = gd_game_core::monsters::FactionPack::of(&data.db, &monster.record);
+        ai.faction = conv.faction;
         ai.patrol.leader = conv.leader;
         ai.anger.clear();
         ai.enemy = None;
