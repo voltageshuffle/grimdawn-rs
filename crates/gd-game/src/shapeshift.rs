@@ -192,7 +192,8 @@ fn toggle(
         loadout.granted.extend(granted.iter().map(|&g| (g, level)));
         loadout.form = Some((m.skill, allowed_classes));
         // A timed-buff entry with no end: it leaves with the form. Its modifiers' stats count while it runs
-        // (`SkillActivatedBuffSelf::CollectPassiveCharAttributes`: a Wereraven modifier's cold and crit damage).
+        // (`SkillBuff::CollectPassiveCharAttributes` adds them through `Skill::AddModifierCharAttributes`: a Wereraven
+        // modifier's cold and crit damage).
         loadout.buffs.add(m.skill, m.level_index, f32::INFINITY);
         if let Some(l) = links {
             loadout

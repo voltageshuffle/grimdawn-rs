@@ -791,7 +791,8 @@ fn mastery_pane(
         // `UISkillPane::Update`: `^r` before the level text when learned + bonus is above the ultimate level.
         let excess = gd_sim::skill_tooltip::bonus_excess(&tip, skill.as_str());
         let f11 = lvl == 0;
-        // The icon goes through the `grayscale75` shader (`SkillButton::Draw` flag +1171, set by `UISkillPane::Update`):
+        // The icon goes through the `grayscale75` shader (`SkillButton.grayscale` flag of `SkillButton::Draw`, set by
+        // `UISkillPane::Update`):
         // unlearned (f11) in normal mode; in reclamation mode (`gd_sim::reclamation::Flags`) grey for f1 / f2 / f4 / f5.
         // The border is drawn after it by `ButtonStatic::Render`, plain (only the hot slots' disabled state dims it).
         let rf = class_tree.and_then(|t| reclaim_flags(ui, values, &trees, t, skill, full));

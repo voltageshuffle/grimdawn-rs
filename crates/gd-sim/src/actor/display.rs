@@ -1,11 +1,53 @@
 //! What the character sheet, the skill tooltips and the attack rollovers show
 //! of a profile's attacks: [`collect_damage`] on the display accumulator (no
 //! rolls; a chance weighs its attribute).
+//!
+//! A dual wielder's two hands: `Player::CalculateSkillDps` fills one accumulator per hand (the character's armour,
+//! skill and misc flat damage plus that hand's weapon) and then calls `CombatAttributeAccumulator::FilterSameSource`
+//! on the off-hand's. Only `CombatAttributeDurDamage` answers its `FilterForSameSource` (the base class is an empty
+//! stub), so the character's flat hits stay in both hands (the Weapon Damage row of a dual wielder's off-hand holds
+//! them too); only a damage over time the main hand already has (same type, base duration and source) is dropped
+//! from the off-hand. [`filter_same_source`].
 use super::*;
 
 /// One damage attribute of the sheet's accumulator: (kind, type, min, max,
-/// base duration); kind 0 hit, 1 weapon, 2 damage over time.
-pub type Shown = (u8, CombatType, f32, f32, f32);
+/// base duration, source key); kind 0 hit, 1 weapon, 2 damage over time; the source key
+/// ([`combat::DotDamage::source`]) is 0 but for a damage over time.
+pub type Shown = (u8, CombatType, f32, f32, f32, u64);
+
+/// `CombatAttributeAccumulator::FilterSameSource`: the off-hand accumulator drops each damage-over-time attribute
+/// the main hand's already holds and the main hand's attribute takes the larger min / max
+/// (`CombatAttributeDurDamage::FilterForSameSource`: same type, a non-zero base duration the same, same source
+/// owner). Every other attribute class answers "no" (the base `FilterForSameSource` is a stub), so a hit or
+/// weapon attribute both hands hold, the character's flat damage among them, stays in both accumulators.
+fn filter_same_source(main: &mut [Shown], off: &mut Vec<Shown>) {
+    off.retain(|s| {
+        if s.0 != 2 || s.4 == 0.0 {
+            return true;
+        }
+        match main
+            .iter_mut()
+            .find(|m| m.0 == 2 && m.1 == s.1 && m.4 == s.4 && m.5 == s.5)
+        {
+            Some(m) => {
+                m.2 = m.2.max(s.2);
+                m.3 = m.3.max(s.3);
+                false
+            }
+            None => true,
+        }
+    });
+}
+
+/// Whether a duration attribute counts in `CombatAttributeAccumulator::GetMinMaxDamage`: only the
+/// `CombatAttributeDurDamage` / `CombatAttributeDurDamageElemental` ones (the `DamageAttributeDur_*` of the damage
+/// types, bleeding, trauma and life / mana leech) add their per-second min / max, mana leech excepted (type 21). The
+/// fixed-duration debuffs (`DamageAttributeDurFixed`: slows, resistance / damage / OA / DA reductions, fumbles)
+/// create a `CombatAttributeDurFixedDamage`, whose `GetMinMaxDamage` is an empty stub, so they count nothing.
+#[inline]
+fn counts_in_min_max(ty: CombatType) -> bool {
+    is_dot_damage(ty) || ty == CombatType::LifeLeech
+}
 
 fn shown_damage(rules: &Rules, atk: Attacker<'_>, skill: &Option<SkillUse>) -> Vec<Shown> {
     let mut rng = Rng(0);
@@ -28,10 +70,13 @@ fn shown_damage(rules: &Rules, atk: Attacker<'_>, skill: &Option<SkillUse>) -> V
                 w.physical[1] + w.pierce[1],
                 w.physical[2] + w.pierce[2],
                 0.0,
+                0,
             )),
-            combat::Damage::Hit(h) if is_dot_damage(h.ty) => v.push((0, h.ty, h.min, h.max, 0.0)),
-            combat::Damage::Dot(x) if x.ty != CombatType::ManaLeech => {
-                v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration))
+            combat::Damage::Hit(h) if is_dot_damage(h.ty) => {
+                v.push((0, h.ty, h.min, h.max, 0.0, 0))
+            }
+            combat::Damage::Dot(x) if counts_in_min_max(x.ty) => {
+                v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration, x.source))
             }
             _ => {}
         }
@@ -58,16 +103,25 @@ pub fn sheet_damage<'a>(rules: &Rules, atk: impl Into<Attacker<'a>>) -> Vec<Show
     for d in &damage {
         match d {
             combat::Damage::Weapon(w) => {
-                v.push((1, CombatType::Physical, w.physical[1], w.physical[2], 0.0));
-                v.push((1, CombatType::Pierce, w.pierce[1], w.pierce[2], 0.0));
+                v.push((
+                    1,
+                    CombatType::Physical,
+                    w.physical[1],
+                    w.physical[2],
+                    0.0,
+                    0,
+                ));
+                v.push((1, CombatType::Pierce, w.pierce[1], w.pierce[2], 0.0, 0));
             }
-            combat::Damage::Hit(h) => v.push((0, h.ty, h.min, h.max, 0.0)),
-            combat::Damage::Dot(x) => v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration)),
+            combat::Damage::Hit(h) => v.push((0, h.ty, h.min, h.max, 0.0, 0)),
+            combat::Damage::Dot(x) => {
+                v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration, x.source))
+            }
             combat::Damage::LifeLeech { min, max, .. } => {
-                v.push((0, CombatType::LifeLeech, *min, *max, 0.0))
+                v.push((0, CombatType::LifeLeech, *min, *max, 0.0, 0))
             }
             combat::Damage::PercentCurrentLife { min, max, .. } => {
-                v.push((0, CombatType::PercentCurrentLife, *min, *max, 0.0))
+                v.push((0, CombatType::PercentCurrentLife, *min, *max, 0.0, 0))
             }
             combat::Damage::Reflex { .. } => {}
         }
@@ -78,7 +132,8 @@ pub fn sheet_damage<'a>(rules: &Rules, atk: impl Into<Attacker<'a>>) -> Vec<Show
 /// The damage one attack shows on the character sheet: `(min, max)` summed over damage attributes after the
 /// modifiers, conversions and attribute scaling (`Player::CalculateSkillDps`, then
 /// `CombatAttributeAccumulator::GetMinMaxDamage`), rolling nothing against chances. Duration attributes add their
-/// per-second min / max except mana leech; mana burn, disruption, life leech, % current life and reflexes count nothing.
+/// per-second min / max but mana leech and the fixed-duration debuffs ([`counts_in_min_max`]); the instant mana
+/// burn, disruption, life leech, % current life and reflexes count nothing.
 pub fn display_damage(rules: &Rules, atk: &Profile, skill: &Option<SkillUse>) -> (f32, f32) {
     shown_damage(rules, atk.into(), skill)
         .iter()
@@ -111,6 +166,7 @@ pub fn skill_tooltip_damage(
         })
     };
     p.totals.retain(flat);
+    p.dot_sources.clear();
     for g in &mut p.global_groups {
         g.all.iter_mut().for_each(|a| a.retain(flat));
         g.one_of.iter_mut().for_each(|m| m.1.retain(flat));
@@ -142,8 +198,8 @@ pub fn skill_tooltip_damage(
 /// The numbers of a skill's "N% Retaliation Damage (a - b)" line (`Skill::CollectRetaliationDamage`): with
 /// `retaliationDamagePct` > 0, the skill's own retaliation attributes plus the character's × that %, then the
 /// retaliation modifiers, conversions (any %) and `ModifyDamage`; each bound `floor(x + 0.5)`. Not scaled by
-/// attributes. Duration attributes add their per-second min / max except mana leech
-/// (`CombatAttributeDurDamage::GetMinMaxDamage`).
+/// attributes. Duration attributes add their per-second min / max as in [`display_damage`]
+/// ([`counts_in_min_max`]).
 pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f32, f32) {
     let pct = skill.retaliation_pct();
     if pct <= 0.0 {
@@ -182,7 +238,7 @@ pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f
                 lo += h.min;
                 hi += h.max;
             }
-            combat::Damage::Dot(x) if x.ty != CombatType::ManaLeech => {
+            combat::Damage::Dot(x) if counts_in_min_max(x.ty) => {
                 lo += x.dps[1];
                 hi += x.dps[2];
             }
@@ -192,29 +248,19 @@ pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f
     ((lo + 0.5).floor(), (hi + 0.5).floor())
 }
 
-/// [`display_damage`] of a dual wielder's two accumulators: the second hand's drops the attributes the first already
-/// holds (`CombatAttributeAccumulator::FilterSameSource`; matched by kind, type, values and duration).
+/// [`display_damage`] of a dual wielder's two accumulators: the second hand's drops the damage over time the first
+/// already holds ([`filter_same_source`]).
 pub fn display_damage_hands<'o>(
     rules: &Rules,
     main: &Profile,
     off: impl Into<Attacker<'o>>,
     skill: &Option<SkillUse>,
 ) -> ((f32, f32), (f32, f32)) {
-    let a = shown_damage(rules, main.into(), skill);
-    let mut pool = a.clone();
-    let mut second = (0.0, 0.0);
-    for s in shown_damage(rules, off.into(), skill) {
-        match pool.iter().position(|p| *p == s) {
-            Some(i) => {
-                pool.swap_remove(i);
-            }
-            None => second = (second.0 + s.2, second.1 + s.3),
-        }
-    }
-    (
-        a.iter().fold((0.0, 0.0), |(x, y), s| (x + s.2, y + s.3)),
-        second,
-    )
+    let mut a = shown_damage(rules, main.into(), skill);
+    let mut b = shown_damage(rules, off.into(), skill);
+    filter_same_source(&mut a, &mut b);
+    let sum = |v: &[Shown]| v.iter().fold((0.0, 0.0), |(x, y), s| (x + s.2, y + s.3));
+    (sum(&a), sum(&b))
 }
 
 /// The LMB / RMB rollover's damage lines of a skill (Grim Dawn.exe `SkillRollover::BuildDamageLines`): instant types
@@ -255,21 +301,13 @@ pub fn display_breakdown(
         out.sort_by_key(|l| (l.0, l.1));
         out
     }
-    let a = shown_damage_split(rules, main.into(), skill);
+    let mut a = shown_damage_split(rules, main.into(), skill);
+    let mut own = off.map(|off| shown_damage_split(rules, off, skill));
+    if let Some(own) = &mut own {
+        filter_same_source(&mut a, own);
+    }
     let right = lines(&a);
-    let left = off.map(|off| {
-        let mut pool = a.clone();
-        let mut own = Vec::new();
-        for s in shown_damage_split(rules, off, skill) {
-            match pool.iter().position(|p| *p == s) {
-                Some(i) => {
-                    pool.swap_remove(i);
-                }
-                None => own.push(s),
-            }
-        }
-        lines(&own)
-    });
+    let left = own.map(|own| lines(&own));
     let mut out = Vec::new();
     let mut left = left.unwrap_or_default();
     for (dot, ty, a, b) in right {
@@ -348,12 +386,21 @@ fn shown_damage_split(rules: &Rules, atk: Attacker<'_>, skill: &Option<SkillUse>
     for d in &damage {
         match d {
             combat::Damage::Weapon(w) => {
-                v.push((1, CombatType::Physical, w.physical[1], w.physical[2], 0.0));
-                v.push((0, CombatType::Pierce, w.pierce[1], w.pierce[2], 0.0));
+                v.push((
+                    1,
+                    CombatType::Physical,
+                    w.physical[1],
+                    w.physical[2],
+                    0.0,
+                    0,
+                ));
+                v.push((0, CombatType::Pierce, w.pierce[1], w.pierce[2], 0.0, 0));
             }
-            combat::Damage::Hit(h) if is_dot_damage(h.ty) => v.push((0, h.ty, h.min, h.max, 0.0)),
+            combat::Damage::Hit(h) if is_dot_damage(h.ty) => {
+                v.push((0, h.ty, h.min, h.max, 0.0, 0))
+            }
             combat::Damage::Dot(x) if is_dot_damage(x.ty) => {
-                v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration))
+                v.push((2, x.ty, x.dps[1], x.dps[2], x.base_duration, x.source))
             }
             _ => {}
         }

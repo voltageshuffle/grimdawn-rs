@@ -36,6 +36,8 @@ mod player_state;
 mod points;
 mod progress;
 mod quest_kills;
+mod real_parity;
+mod real_saves;
 mod riftgates;
 mod save;
 mod session_cycle;

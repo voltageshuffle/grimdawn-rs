@@ -1,0 +1,351 @@
+SAVE	F06	94	298	218	282
+EQ	head	records/items/gearhead/b107a_head.dbr	-	-	-	-	-	1
+EQ	feet	records/items/upgraded/gearfeet/d002_feet.dbr	-	-	-	records/items/enchants/c16a_enchant.dbr	-	1
+EQ	waist	records/items/gearaccessories/waist/b201b_waist.dbr	-	-	records/items/materia/compa_viscousvenom.dbr	records/items/enchants/c302a_enchant.dbr	-	1
+EQ	amulet	records/items/upgraded/gearaccessories/necklaces/d022_necklace.dbr	-	-	records/items/materia/compa_focusingprism.dbr	records/items/enchants/b314a_enchant.dbr	-	1
+EQ	ring1	records/items/gearaccessories/rings/c057_ring.dbr	-	-	-	-	-	1
+EQ	ring2	records/items/gearaccessories/rings/d102_ring.dbr	-	-	-	-	-	1
+EQ	medal	records/items/gearaccessories/medals/c022_medal.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass01/_classtraining_class01.dbr	18
+SK	records/skills/playerclass01/cadence1.dbr	5
+SK	records/skills/playerclass01/cadence1b.dbr	1
+SK	records/skills/playerclass01/cadence2.dbr	1
+SK	records/skills/playerclass01/passive1.dbr	4
+SK	records/skills/playerclass01/passiveshield.dbr	3
+SK	records/skills/playerclass01/passive2.dbr	1
+SK	records/skills/playerclass01/blitz1.dbr	11
+SK	records/skills/playerclass01/fieldcommand1.dbr	1
+SK	records/skills/playerclass01/weaponpool1.dbr	1
+SK	records/skills/playerclass01/weaponpool2.dbr	5
+SK	records/skills/playerclass01/willtolive1.dbr	12
+SK	records/skills/playerclass01/overguard1.dbr	5
+SK	records/skills/playerclass01/overguard1b.dbr	1
+SK	records/skills/playerclass02/_classtraining_class02.dbr	44
+SK	records/skills/playerclass02/blastshield1.dbr	1
+SK	records/skills/playerclass02/blastshield2.dbr	7
+SK	records/skills/playerclass02/flamestrike1.dbr	2
+SK	records/skills/playerclass02/flamestrike2b.dbr	1
+SK	records/skills/playerclass02/flamestrike2c.dbr	2
+SK	records/skills/playerclass02/flamestrike2.dbr	11
+SK	records/skills/playerclass02/blackwater1.dbr	2
+SK	records/skills/playerclass02/blackwater2.dbr	12
+SK	records/skills/playerclass02/blackwater3.dbr	12
+SK	records/skills/playerclass02/mortartrap1.dbr	13
+SK	records/skills/playerclass02/mortartrap3_petmod.dbr	1
+SK	records/skills/playerclass02/vindictiveflame1.dbr	7
+SK	records/skills/playerclass02/vindictiveflame2.dbr	11
+SK	records/skills/playerclass02/passive1.dbr	8
+SAVE	F13	64	202	146	242
+EQ	head	records/items/faction/head/f010a_head.dbr	-	-	-	-	-	1
+EQ	legs	records/items/gearlegs/a05_legs01.dbr	records/items/lootaffixes/prefix/ad007a_res_piercecold_01.dbr	records/items/lootaffixes/suffix/a031a_off_dmg%lightning_02_fo.dbr	-	-	-	1
+EQ	shoulders	records/items/faction/shoulders/f013a_shoulder.dbr	-	-	-	-	-	1
+EQ	feet	records/items/gearfeet/b003_feet.dbr	-	-	-	-	-	1
+EQ	waist	records/items/gearaccessories/waist/d214_waist.dbr	-	-	-	-	-	1
+EQ	amulet	records/items/gearaccessories/necklaces/c104_necklace.dbr	-	-	-	-	-	1
+EQ	ring1	records/items/gearaccessories/rings/c002_ring.dbr	-	-	-	-	-	1
+EQ	ring2	records/items/gearaccessories/rings/c006_ring.dbr	-	-	-	-	-	1
+EQ	medal	records/items/gearaccessories/medals/c027_medal.dbr	-	-	-	-	-	1
+EQ	weapon1	records/items/gearweapons/axe1h/b006a_axe.dbr	-	-	-	-	-	1
+EQ	weapon2	records/items/gearweapons/blunt1h/d208_blunt.dbr	-	-	-	-	-	1
+EQ	relic	records/items/gearrelic/b104_relic.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass03/_classtraining_class03.dbr	34
+SK	records/skills/playerclass03/witchfire1.dbr	7
+SK	records/skills/playerclass03/witchfire1b.dbr	2
+SK	records/skills/playerclass03/witchfire2.dbr	8
+SK	records/skills/playerclass03/evileye1.dbr	6
+SK	records/skills/playerclass03/evileye1b.dbr	1
+SK	records/skills/playerclass03/evileye3.dbr	8
+SK	records/skills/playerclass03/sigilofdestruction1.dbr	8
+SK	records/skills/playerclass03/sigilofdestruction2.dbr	9
+SK	records/skills/playerclass03/pox1.dbr	1
+SK	records/skills/playerclass03/bondsofbysmiel1.dbr	8
+SK	records/skills/playerclass03/curse1.dbr	1
+SK	records/skills/playerclass03/curse2.dbr	5
+SK	records/skills/playerclass02/_classtraining_class02.dbr	22
+SK	records/skills/playerclass02/flamestrike1.dbr	2
+SK	records/skills/playerclass02/flamestrike2b.dbr	1
+SK	records/skills/playerclass02/flamestrike2c.dbr	2
+SK	records/skills/playerclass02/flamestrike2.dbr	12
+SK	records/skills/playerclass02/stunjacks1.dbr	6
+SK	records/skills/playerclass02/stunjacks1b.dbr	1
+SK	records/skills/playerclass02/stunjacks2.dbr	12
+SK	records/skills/playerclass02/grenado1.dbr	8
+SK	records/skills/playerclass02/blackwater1.dbr	10
+SK	records/skills/playerclass02/blackwater2.dbr	1
+DEV	records/skills/devotion/tier1_15a.dbr
+DEV	records/skills/devotion/tier1_21a.dbr
+DEV	records/skills/devotion/tier1_21b.dbr
+DEV	records/skills/devotion/tier1_21c.dbr
+DEV	records/skills/devotion/tier1_21e_skill.dbr
+DEV	records/skills/devotion/tier1_21d.dbr
+DEV	records/skills/devotion/tier1_15b.dbr
+DEV	records/skills/devotion/tier1_46a.dbr
+DEV	records/skills/devotion/tier1_46c.dbr
+DEV	records/skills/devotion/tier1_46b.dbr
+DEV	records/skills/devotion/tier1_46d.dbr
+DEV	records/skills/devotion/tier1_13a.dbr
+DEV	records/skills/devotion/tier1_13b.dbr
+DEV	records/skills/devotion/tier1_07a.dbr
+DEV	records/skills/devotion/tier1_07b.dbr
+DEV	records/skills/devotion/tier1_07c.dbr
+DEV	records/skills/devotion/tier1_35a.dbr
+DEV	records/skills/devotion/tier1_35b.dbr
+DEV	records/skills/devotion/tier1_35c.dbr
+DEV	records/skills/devotion/tier1_32a.dbr
+DEV	records/skills/devotion/tier1_32b.dbr
+DEV	records/skills/devotion/tier1_32e.dbr
+DEV	records/skills/devotion/tier1_32d.dbr
+DEV	records/skills/devotion/tier1_32c.dbr
+DEV	records/skills/devotion/tier1_25a.dbr
+DEV	records/skills/devotion/tier1_25b.dbr
+DEV	records/skills/devotion/tier1_25c.dbr
+DEV	records/skills/devotion/tier1_25d.dbr
+DEV	records/skills/devotion/tier1_25e_skill.dbr
+DEV	records/skills/devotion/tier1_15d.dbr
+DEV	records/skills/devotion/tier1_11a.dbr
+DEV	records/skills/devotion/tier1_11b.dbr
+DEV	records/skills/devotion/tier1_15c.dbr
+DEV	records/skills/devotion/tier1_36a.dbr
+DEV	records/skills/devotion/tier1_36b.dbr
+DEV	records/skills/devotion/tier1_36c.dbr
+DEV	records/skills/devotion/tier1_33a.dbr
+DEV	records/skills/devotion/tier1_33b.dbr
+DEV	records/skills/devotion/tier1_33c.dbr
+DEV	records/skills/devotion/tier1_29a.dbr
+DEV	records/skills/devotion/tier1_29b.dbr
+DEV	records/skills/devotion/tier1_29c.dbr
+DEV	records/skills/devotion/tier1_29d.dbr
+DEV	records/skills/devotion/tier1_29e_skill.dbr
+DEV	records/skills/devotion/tier1_17a.dbr
+SAVE	F14	45	122	154	194
+EQ	head	records/items/gearhead/b313a_head.dbr	-	-	-	-	-	1
+EQ	chest	records/items/geartorso/c003_torso.dbr	-	-	-	-	-	1
+EQ	legs	records/items/gearlegs/b002a_legs.dbr	-	-	-	-	-	1
+EQ	shoulders	records/items/gearshoulders/b011a_shoulder.dbr	-	-	-	-	-	1
+EQ	feet	records/items/faction/feet/f004a_feet.dbr	-	-	-	-	-	1
+EQ	waist	records/items/faction/accessories/waist/f001a_waist.dbr	-	-	-	-	-	1
+EQ	amulet	records/items/faction/accessories/necklaces/f008a_necklace.dbr	-	-	-	-	-	1
+EQ	ring1	records/items/gearaccessories/rings/b308b_ring.dbr	-	-	-	-	-	1
+EQ	ring2	records/items/gearaccessories/rings/b303b_ring.dbr	-	-	-	-	-	1
+EQ	weapon1	records/items/gearweapons/axe1h/c004_axe.dbr	-	-	-	-	-	1
+EQ	weapon2	records/items/gearweapons/guns1h/b201b_gun1h.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass06/_classtraining_class06.dbr	21
+SK	records/skills/playerclass06/savagery1.dbr	13
+SK	records/skills/playerclass06/savagery1b.dbr	3
+SK	records/skills/playerclass06/savagery2.dbr	3
+SK	records/skills/playerclass06/savagestrike1.dbr	3
+SK	records/skills/playerclass06/natureblessing1.dbr	1
+SK	records/skills/playerclass06/naturesblessing2.dbr	10
+SK	records/skills/playerclass06/summon_briarthorn1.dbr	10
+SK	records/skills/playerclass06/summon_briarthorn3_petmodifier.dbr	1
+SK	records/skills/playerclass06/totem1.dbr	6
+SK	records/skills/playerclass06/totem2_petmodifier.dbr	1
+SK	records/skills/playerclass06/devouringswarm1.dbr	1
+SK	records/skills/playerclass06/squall1.dbr	3
+SK	records/skills/playerclass01/_classtraining_class01.dbr	20
+SK	records/skills/playerclass01/cadence1.dbr	5
+SK	records/skills/playerclass01/cadence1b.dbr	3
+SK	records/skills/playerclass01/cadence2.dbr	2
+SK	records/skills/playerclass01/cadence3.dbr	1
+SK	records/skills/playerclass01/passive1.dbr	1
+SK	records/skills/playerclass01/passiveshield.dbr	4
+SK	records/skills/playerclass01/passive2.dbr	10
+SK	records/skills/playerclass01/blitz1.dbr	6
+SK	records/skills/playerclass01/bladearc1.dbr	4
+SAVE	F15	84	202	194	194
+EQ	chest	records/items/geartorso/b007a_torso.dbr	-	-	-	-	-	1
+EQ	legs	records/items/gearlegs/a04_legs01.dbr	records/items/lootaffixes/prefix/ad015a_res_lightningpoison_04.dbr	records/items/lootaffixes/suffix/a008b_ch_life_02.dbr	-	-	-	1
+EQ	feet	records/items/gearfeet/a07_feet02.dbr	records/items/lootaffixes/prefix/b_ar013_ar_b.dbr	records/items/lootaffixes/suffix/b_ar304_ar_b.dbr	-	-	-	1
+EQ	waist	records/items/gearaccessories/waist/d204_waist.dbr	-	-	-	-	-	1
+EQ	amulet	records/items/gearaccessories/necklaces/c305_necklace.dbr	-	-	-	-	-	1
+EQ	ring1	records/items/gearaccessories/rings/b304e_ring.dbr	-	-	-	-	-	1
+EQ	weapon1	records/items/gearweapons/swords1h/b204b_sword.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass02/_classtraining_class02.dbr	39
+SK	records/skills/playerclass02/blastshield1.dbr	1
+SK	records/skills/playerclass02/flamestrike1.dbr	12
+SK	records/skills/playerclass02/flamestrike2c.dbr	3
+SK	records/skills/playerclass02/flamestrike3.dbr	4
+SK	records/skills/playerclass02/grenado1.dbr	7
+SK	records/skills/playerclass02/grenado1b.dbr	1
+SK	records/skills/playerclass02/grenado2.dbr	2
+SK	records/skills/playerclass02/blackwater1.dbr	9
+SK	records/skills/playerclass02/blackwater1b.dbr	1
+SK	records/skills/playerclass02/thermitemines1.dbr	16
+SK	records/skills/playerclass07/_classtraining_class07.dbr	42
+SK	records/skills/playerclass07/wordofpain1.dbr	1
+SK	records/skills/playerclass07/wordofpain2.dbr	4
+SK	records/skills/playerclass07/wordofpain3.dbr	11
+SK	records/skills/playerclass07/voiceofcommand1.dbr	2
+SK	records/skills/playerclass07/auraconviction1.dbr	1
+SK	records/skills/playerclass07/auracensure1.dbr	1
+SK	records/skills/playerclass07/purifyingflame1.dbr	11
+SK	records/skills/playerclass07/purifyingflame1b.dbr	1
+SK	records/skills/playerclass07/purifyingflame2.dbr	2
+SK	records/skills/playerclass07/icerune.dbr	10
+SK	records/skills/playerclass07/icerune2_petmodifier.dbr	1
+SK	records/skills/playerclass07/lightningnet1.dbr	1
+SK	records/skills/playerclass07/lightningnet1b.dbr	1
+SK	records/skills/playerclass07/hunteraura1.dbr	1
+SK	records/skills/playerclass07/hunteraura1b.dbr	1
+SK	records/skills/playerclass07/hunteraura2.dbr	6
+SK	records/skills/playerclass07/hunteraura3.dbr	8
+SK	records/skills/playerclass07/passive02.dbr	10
+SK	records/skills/playerclass07/wpattack01.dbr	5
+DEV	records/skills/devotion/tier1_15e.dbr
+DEV	records/skills/devotion/tier1_43a.dbr
+DEV	records/skills/devotion/tier1_23a.dbr
+DEV	records/skills/devotion/tier1_42a.dbr
+DEV	records/skills/devotion/tier1_42b.dbr
+DEV	records/skills/devotion/tier1_42c.dbr
+DEV	records/skills/devotion/tier1_42d.dbr
+DEV	records/skills/devotion/tier1_05a.dbr
+DEV	records/skills/devotion/tier1_05b.dbr
+DEV	records/skills/devotion/tier1_05c.dbr
+DEV	records/skills/devotion/tier1_05d.dbr
+DEV	records/skills/devotion/tier1_05e_skill.dbr
+DEV	records/skills/devotion/tier1_41a.dbr
+DEV	records/skills/devotion/tier1_04a.dbr
+DEV	records/skills/devotion/tier1_04b.dbr
+DEV	records/skills/devotion/tier1_16a.dbr
+DEV	records/skills/devotion/tier1_09a.dbr
+DEV	records/skills/devotion/tier1_09b.dbr
+DEV	records/skills/devotion/tier1_09c.dbr
+DEV	records/skills/devotion/tier1_09d.dbr
+DEV	records/skills/devotion/tier1_09e_skill.dbr
+DEV	records/skills/devotion/tier1_15b.dbr
+DEV	records/skills/devotion/tier1_28a.dbr
+DEV	records/skills/devotion/tier1_28b.dbr
+DEV	records/skills/devotion/tier1_28c.dbr
+DEV	records/skills/devotion/tier1_28e.dbr
+DEV	records/skills/devotion/tier1_28d.dbr
+DEV	records/skills/devotion/tier1_15a.dbr
+DEV	records/skills/devotion/tier1_34a.dbr
+DEV	records/skills/devotion/tier1_34b.dbr
+DEV	records/skills/devotion/tier1_34d.dbr
+DEV	records/skills/devotion/tier1_34c.dbr
+DEV	records/skills/devotion/tier1_34e.dbr
+DEV	records/skills/devotion/tier1_44a.dbr
+SAVE	F16	98	266	170	298
+EQ	shoulders	records/items/gearshoulders/b303e_shoulder.dbr	-	-	-	-	-	1
+EQ	hands	records/items/gearhands/d101_hands.dbr	-	-	-	-	-	1
+EQ	waist	records/items/faction/accessories/waist/f005a_waist.dbr	-	-	-	-	-	1
+EQ	amulet	records/items/gearaccessories/necklaces/c003_necklace.dbr	-	-	-	-	-	1
+EQ	ring1	records/items/gearaccessories/rings/c013_ring.dbr	-	-	-	-	-	1
+EQ	ring2	records/items/gearaccessories/rings/b308e_ring.dbr	-	-	-	-	-	1
+EQ	medal	records/items/gearaccessories/medals/b005b_medal.dbr	-	-	-	-	-	1
+EQ	weapon1	records/items/gearweapons/caster/a05_dagger006.dbr	-	records/items/lootaffixes/suffix/b_wpn019_melee1h_f.dbr	-	-	-	1
+EQ	weapon2	records/items/gearweapons/caster/d203_scepter.dbr	-	-	-	-	-	1
+EQ	relic	records/items/gearrelic/c012_relic.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass09/_classtraining_class09.dbr	36
+SK	records/skills/playerclass09/aegis1.dbr	4
+SK	records/skills/playerclass09/aegis1b.dbr	1
+SK	records/skills/playerclass09/aegis3.dbr	8
+SK	records/skills/playerclass09/judgment1.dbr	5
+SK	records/skills/playerclass09/judgment2.dbr	11
+SK	records/skills/playerclass09/presenceofvirtue1.dbr	1
+SK	records/skills/playerclass09/summon_celestialguardian1.dbr	5
+SK	records/skills/playerclass09/viremight1.dbr	6
+SK	records/skills/playerclass09/viremight1b.dbr	1
+SK	records/skills/playerclass09/viremight2.dbr	2
+SK	records/skills/playerclass09/viremight3.dbr	9
+SK	records/skills/playerclass09/eyeofreckoning1.dbr	16
+SK	records/skills/playerclass10/_classtraining_class10.dbr	39
+SK	records/skills/playerclass10/amatokpact1.dbr	1
+SK	records/skills/playerclass10/onslaught1.dbr	8
+SK	records/skills/playerclass10/onslaught3.dbr	1
+SK	records/skills/playerclass10/rallyingcry1.dbr	1
+SK	records/skills/playerclass10/rallyingcry1b.dbr	1
+SK	records/skills/playerclass10/bonechillingcry1.dbr	1
+SK	records/skills/playerclass10/wereraven1_skill01_icicles.dbr	14
+SK	records/skills/playerclass10/wereraven1b.dbr	1
+SK	records/skills/playerclass10/wereraven1_skill02_icering.dbr	7
+SK	records/skills/playerclass10/werewolf1.dbr	7
+SK	records/skills/playerclass10/werewolf1b.dbr	1
+SK	records/skills/playerclass10/werewolf1_skill01_claws.dbr	13
+SK	records/skills/playerclass10/werewolf2.dbr	1
+SK	records/skills/playerclass10/werewolf1_skill02_charge.dbr	1
+SK	records/skills/playerclass10/passive01.dbr	10
+SK	records/skills/playerclass10/wpattack02.dbr	6
+SK	records/skills/playerclass10/passive02.dbr	1
+SAVE	F09	95	218	218	194
+EQ	legs	records/items/gearlegs/b304a_legs.dbr	-	-	-	-	-	1
+EQ	hands	records/items/gearhands/c203_hands.dbr	-	-	records/items/materia/compa_enchantedearth.dbr	records/items/enchants/c13a_enchant.dbr	-	1
+EQ	medal	records/items/gearaccessories/medals/b302c_medal.dbr	-	-	-	records/items/enchants/runes/c202_rune.dbr	-	1
+EQ	weapon1	records/items/gearweapons/swords1h/a05_sword001.dbr	records/items/lootaffixes/prefix/ao004b_cold_08.dbr	records/items/lootaffixes/suffix/b_wpn010_melee1h_g.dbr	-	records/items/enchants/b57a_enchant.dbr	-	1
+EQ	relic	records/items/gearrelic/d204_relic.dbr	-	-	-	-	records/items/lootaffixes/completionrelics/ac07a_phycunspi.dbr	1
+SK	records/skills/playerclass10/_classtraining_class10.dbr	16
+SK	records/skills/playerclass10/onslaught1.dbr	12
+SK	records/skills/playerclass10/onslaught1b.dbr	1
+SK	records/skills/playerclass10/onslaught2.dbr	7
+SK	records/skills/playerclass10/rallyingcry1.dbr	1
+SK	records/skills/playerclass10/rallyingcry1b.dbr	1
+SK	records/skills/playerclass10/wereraven1.dbr	2
+SK	records/skills/playerclass10/werewolf1.dbr	11
+SK	records/skills/playerclass10/werewolf1b.dbr	1
+SK	records/skills/playerclass10/werewolf1_skill01_claws.dbr	15
+SK	records/skills/playerclass10/werewolf1_skill02_charge.dbr	14
+SK	records/skills/playerclass10/passive01.dbr	12
+SK	records/skills/playerclass10/wpattack01.dbr	4
+SK	records/skills/playerclass10/passive03.dbr	7
+SK	records/skills/playerclass05/_classtraining_class05.dbr	7
+SK	records/skills/playerclass05/chillingsurge.dbr	1
+SK	records/skills/playerclass05/passive01.dbr	10
+SK	records/skills/playerclass05/razorwind1.dbr	16
+SAVE	F18	64	210	202	146
+EQ	head	records/items/gearhead/a04_head002.dbr	records/items/lootaffixes/prefix/b_ar104_ar_a.dbr	-	-	-	-	1
+EQ	chest	records/items/geartorso/a03_torso004.dbr	records/items/lootaffixes/prefix/b_ar002_ar.dbr	-	-	-	-	1
+EQ	legs	records/items/gearlegs/b101a_legs.dbr	-	-	-	-	-	1
+EQ	feet	records/items/faction/feet/f004a_feet.dbr	-	-	-	-	-	1
+EQ	amulet	records/items/gearaccessories/necklaces/b001b_necklace.dbr	-	-	-	-	-	1
+EQ	ring1	records/items/gearaccessories/rings/d003_ring.dbr	-	-	-	-	-	1
+EQ	ring2	records/items/gearaccessories/rings/c013_ring.dbr	-	-	-	-	-	1
+EQ	medal	records/items/gearaccessories/medals/c102_medal.dbr	-	-	-	-	-	1
+SK	records/skills/playerclass04/_classtraining_class04.dbr	36
+SK	records/skills/playerclass04/phantomblade.dbr	14
+SK	records/skills/playerclass04/phantomblade_mod1.dbr	10
+SK	records/skills/playerclass04/phantomblade_mod2.dbr	11
+SK	records/skills/playerclass04/bladebarrier1.dbr	9
+SK	records/skills/playerclass04/passive2.dbr	3
+SK	records/skills/playerclass04/passive3.dbr	11
+SK	records/skills/playerclass04/nightbladeenchant1.dbr	8
+SK	records/skills/playerclass04/nightbladeenchant1b.dbr	1
+SK	records/skills/playerclass04/nightbladeenchant2.dbr	1
+SK	records/skills/playerclass04/wpattack0.dbr	1
+SK	records/skills/playerclass07/_classtraining_class07.dbr	24
+SK	records/skills/playerclass07/wordofpain1.dbr	1
+SK	records/skills/playerclass07/wordofpain2.dbr	8
+SK	records/skills/playerclass07/auracensure1.dbr	1
+SK	records/skills/playerclass07/icerune.dbr	11
+SK	records/skills/playerclass07/icerune2_petmodifier.dbr	1
+SK	records/skills/playerclass07/icerune3_petmodifier.dbr	1
+SK	records/skills/playerclass07/lightningnet1.dbr	1
+SK	records/skills/playerclass07/lightningnet2.dbr	10
+SK	records/skills/playerclass07/concussiverune1.dbr	8
+SK	records/skills/playerclass07/concussiverune2_petmodifier.dbr	1
+DEV	records/skills/devotion/tier1_15d.dbr
+DEV	records/skills/devotion/tier1_27a.dbr
+DEV	records/skills/devotion/tier1_27b.dbr
+DEV	records/skills/devotion/tier1_27c.dbr
+DEV	records/skills/devotion/tier1_41a.dbr
+DEV	records/skills/devotion/tier1_41b.dbr
+DEV	records/skills/devotion/tier1_41c.dbr
+DEV	records/skills/devotion/tier1_41d.dbr
+DEV	records/skills/devotion/tier1_03a.dbr
+DEV	records/skills/devotion/tier1_03b.dbr
+DEV	records/skills/devotion/tier1_03d.dbr
+DEV	records/skills/devotion/tier1_03c.dbr
+DEV	records/skills/devotion/tier1_12a.dbr
+DEV	records/skills/devotion/tier1_12b.dbr
+DEV	records/skills/devotion/tier1_12d.dbr
+DEV	records/skills/devotion/tier1_12c.dbr
+DEV	records/skills/devotion/tier1_10a.dbr
+DEV	records/skills/devotion/tier1_10b.dbr
+DEV	records/skills/devotion/tier1_10c.dbr
+DEV	records/skills/devotion/tier1_10d.dbr
+DEV	records/skills/devotion/tier1_10e_skill.dbr
+DEV	records/skills/devotion/tier1_02a.dbr
+DEV	records/skills/devotion/tier1_02b.dbr
+DEV	records/skills/devotion/tier1_02c.dbr
+DEV	records/skills/devotion/tier1_02e_skill.dbr
+DEV	records/skills/devotion/tier1_02d.dbr
+DEV	records/skills/devotion/tier2_29a.dbr

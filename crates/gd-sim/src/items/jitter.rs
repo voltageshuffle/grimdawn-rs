@@ -138,7 +138,8 @@ impl Roll<'_> {
     }
 }
 
-/// `CharAttribute/DamageAttribute::Scale`: `(int)((v*pct)*0.01) + v`.
+/// `CharAttribute/DamageAttribute/SkillAttribute::Scale`: `(int)((v*pct)*0.01) + v`. The disassembly truncates the
+/// product (`cvttss2si`) before the add.
 pub fn scale(v: f32, pct: f32) -> f32 {
     (((v * pct) * PCT) as i32) as f32 + v
 }

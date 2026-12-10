@@ -57,7 +57,8 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
         anvil_scene::transform::TransformPlugin,
         crate::GameLogicPlugin,
     ))
-    .insert_resource(data);
+    .insert_resource(data)
+    .add_systems(Update, rearm_player.after(gd_game_core::player::PlayerSet));
     app.world_mut().resource_mut::<RealTime>().fix_step(FRAME);
     let labels: [InternedScheduleLabel; 8] = [
         First.intern(),
@@ -454,4 +455,44 @@ fn player_character(data: &GameData, gdc: Option<&Gdc>, female: bool) -> Charact
         scale,
         1,
     )
+}
+
+/// The renderer's part the headless app lacks (the binary's `rebuild_body` → `Character::rearm`): new attached weapons
+/// (`EquipManager::GetHandState`, `Character::SetAnimation`) switch the player's animation set, so a sifted-off
+/// off-hand weapon (`WeaponSet__Sift`) leaves the one-handed set, as the sheet's attacks per second reads it.
+fn rearm_player(
+    mut changed: MessageReader<gd_game_core::inventory::EquipmentChanged>,
+    data: Res<GameData>,
+    inv: Option<Res<gd_game_core::inventory::Inventory>>,
+    mut players: Query<&mut Character, With<Player>>,
+) {
+    let Some(ev) = changed.read().last() else {
+        return;
+    };
+    let (Some(inv), Ok(mut c)) = (inv, players.get_mut(ev.player)) else {
+        return;
+    };
+    let worn = |i: usize| {
+        inv.is_attached(i)
+            .then(|| inv.equipped[i].as_ref())
+            .flatten()
+    };
+    let class =
+        |it: &gd_formats::save::item::Item| data.db.get(&it.base_name).map(|r| r.class.clone());
+    use gd_formats::inventory::EquipSlot;
+    use gd_game_core::inventory::slot_index;
+    let right = worn(slot_index(EquipSlot::MainHand)).and_then(|it| {
+        let own = class(it).and_then(|c| WeaponType::from_class(&c));
+        gd_sim::equip::hand_state_right(&data.db, it, own)
+    });
+    let left = worn(slot_index(EquipSlot::OffHand))
+        .and_then(class)
+        .filter(|c| gd_formats::inventory::hand_types(c).1 != 0)
+        .and_then(|c| WeaponType::from_class(&c));
+    let hand = gd_sim::equip::HandState::from_weapons(right, left);
+    if hand != c.hand {
+        let rec = data.db.get(&c.record).expect("player record");
+        let set = gd_game_core::character::anim_set_for(&data, rec, hand);
+        c.rearm(hand, alloc::sync::Arc::new(set));
+    }
 }

@@ -1,0 +1,6 @@
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=lld-link", "-Clink-arg=/ENTRY:dll_main", "-Clink-arg=/NODEFAULTLIB", "-Ctarget-feature=+crt-static"]

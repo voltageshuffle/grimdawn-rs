@@ -77,16 +77,16 @@ pub fn player_record(female: bool) -> &'static str {
     }
 }
 
-/// Splits a saved bio `[physique, cunning, spirit, life, energy]` into the base without the spent attribute points,
-/// and those points: per attribute `(saved − initial) / increment` rounded down (at most 10 000), the initial values
-/// being the pc record's `characterStrength` / `characterDexterity` / `characterIntelligence`. Adding the points
-/// back gives the saved values again.
+/// Splits a saved `[physique, cunning, spirit]` into the base without the spent attribute points, and those points:
+/// per attribute `(saved − initial) / increment` rounded down (at most 10 000), the initial values being the pc
+/// record's `characterStrength` / `characterDexterity` / `characterIntelligence`. Adding the points back gives the
+/// saved values again. The base life and energy come from the attributes (`BioStore::update_health_and_mana`).
 pub fn split_bio(
     db: &Database,
     levels: &gd_sim::stats::LevelTable,
     female: bool,
-    saved: [f32; 5],
-) -> ([f32; 5], gd_sim::stats::AllocatedPoints) {
+    saved: [f32; 3],
+) -> ([f32; 3], gd_sim::stats::AllocatedPoints) {
     use gd_sim::attributes::CharAttr;
     let Some(initial) = db.get(player_record(female)).map(|r| {
         let b = gd_sim::stats::BioStore::from_record(r);
@@ -94,7 +94,7 @@ pub fn split_bio(
     }) else {
         return (saved, Default::default());
     };
-    let [p, c, s, life, energy] = saved;
+    let [p, c, s] = saved;
     let points = |v: f32, init: f32, inc: i32| {
         if inc > 0 {
             ((v - init) / inc as f32).floor().clamp(0.0, 10_000.0) as u32
@@ -112,10 +112,6 @@ pub fn split_bio(
         p - share(a.physique, levels.strength_increment),
         c - share(a.cunning, levels.dexterity_increment),
         s - share(a.spirit, levels.intelligence_increment),
-        life - (a.physique as i32 * levels.life_increment
-            + a.cunning as i32 * levels.life_increment_dexterity
-            + a.spirit as i32 * levels.life_increment_intelligence) as f32,
-        energy - share(a.spirit, levels.mana_increment),
     ];
     (base, a)
 }
@@ -432,9 +428,9 @@ pub fn skill_book_from_save(db: &Database, gdc: Option<&Gdc>) -> SkillBook {
 pub struct Loadout {
     pub female: bool,
     pub items: Vec<Item>,
-    /// The bio base Physique / Cunning / Spirit / Life / Energy without the spent attribute points; None for a new
-    /// character (the pc record's).
-    pub bio: Option<[f32; 5]>,
+    /// The bio base Physique / Cunning / Spirit without the spent attribute points; None for a new character (the pc
+    /// record's).
+    pub bio: Option<[f32; 3]>,
     /// Every attribute point spent, the save's and this session's, on top of `bio`.
     pub allocated: gd_sim::stats::AllocatedPoints,
     pub skills: SkillBook,
@@ -510,12 +506,8 @@ impl Loadout {
         let (bio, allocated) = match gdc {
             Some(g) => {
                 let b = &g.bio;
-                let (bio, allocated) = split_bio(
-                    db,
-                    levels,
-                    female,
-                    [b.physique, b.cunning, b.spirit, b.health, b.energy],
-                );
+                let (bio, allocated) =
+                    split_bio(db, levels, female, [b.physique, b.cunning, b.spirit]);
                 (Some(bio), allocated)
             }
             None => (None, Default::default()),
@@ -694,7 +686,9 @@ impl Loadout {
     /// (passives, toggles: [`gd_sim::skills::STAT`]) that are switched on: like the learned modifiers of
     /// [`SkillBook::stat_sources`] they add to the parent's stats (`CollectPassiveCharAttributes` runs over the
     /// skill's modifier list, gear ones included), a debuff aura's only its penalty store. A modifier of a
-    /// transmuter-exclusive call is off while that learned transmuter is ([`crate::weapon_pool`] `build_links`).
+    /// transmuter-exclusive call is off while that learned transmuter is ([`crate::weapon_pool`] `build_links`). A parent
+    /// or modifier whose weapon requirements fail for the worn weapons is not enabled (`Skill::IsSkillEnabled`) and
+    /// gives nothing.
     fn gear_stat_modifiers(
         &self,
         db: &Database,
@@ -742,6 +736,15 @@ impl Loadout {
                     {
                         continue;
                     }
+                    // The parent and the modifier collect only while `Skill::IsSkillEnabled` (the worn weapons
+                    // qualify), as the learned modifiers of `SkillBook::stat_sources`.
+                    let (hr, hl) = book.hands;
+                    if [tr, &mr].iter().any(|r| {
+                        gd_sim::skills::enabled_gated(&r.class)
+                            && !gd_sim::weapon_pool::qualifies(r, None, hr, hl)
+                    }) {
+                        continue;
+                    }
                     let learned = book.modifiers_of(db, trees, target);
                     let off = pairs.iter().any(|&(t, _)| {
                         t != target
@@ -756,6 +759,9 @@ impl Loadout {
                     out.push((
                         if gd_sim::skills::is_debuff_aura(db, tr) {
                             gd_sim::skills::penalty_only(mr)
+                        } else if tr.class == "Skill_OnHitAttackRadius" {
+                            // Its offensive and conversion collectors are the empty ones (as in `stat_sources`).
+                            gd_sim::skills::without_offense(mr)
                         } else {
                             mr
                         },
@@ -770,10 +776,11 @@ impl Loadout {
     /// The character stats of the worn items' and sets' passive skills (`Skill_Passive`, `Skill_PassiveDualWieldWeapon`
     /// as an item's `itemSkillName`), each record once at its highest granted level: `SkillManager::GetCharAttributes`
     /// runs `CollectPassiveCharAttributes` over the item list too, like the learned ones'. A learned copy counts
-    /// through [`SkillBook::stat_sources`] alone. A dual-wield passive is available only while the hands hold its
-    /// weapons (`Skill_PassiveDualWieldWeapon::SetAvailability`: `dualWieldOnly` with two one-handed melee
-    /// weapons, `dualRangedOnly` with two one-handed ranged ones). Any other passive needs its weapon requirements
-    /// to hold for the worn weapons `worn` ((right, left): `Skill::SetAvailability`, [`gd_sim::weapon_pool::qualifies`]).
+    /// through [`SkillBook::stat_sources`] alone. A dual-wield passive is available only in its hand state
+    /// (`Skill_PassiveDualWieldWeapon::SetAvailability`: `dualWieldOnly` in `DualMelee`, `dualRangedOnly` in
+    /// `DualRanged`, [`gd_sim::equip::HandState::from_weapons`]: the left hand decides, so an axe with a one-handed
+    /// gun in the left hand is dual ranged). Every passive also needs its weapon requirements to hold for the worn
+    /// weapons `worn` ((right, left): `Skill::SetAvailability`, [`gd_sim::weapon_pool::qualifies`]).
     fn item_passive_stats(
         &self,
         db: &Database,
@@ -782,11 +789,11 @@ impl Loadout {
             Option<gd_sim::equip::WeaponType>,
         ),
     ) -> Vec<(gd_formats::arz::Record, usize)> {
-        use gd_sim::equip::WeaponType as W;
+        use gd_sim::equip::HandState;
         let grants = gd_sim::skills::item_skill_grants(db, &self.items);
         let mut out: Vec<(gd_formats::arz::Record, usize)> = Vec::new();
         let mut seen: Vec<Sym> = Vec::new();
-        let mut hands: Option<(usize, usize)> = None;
+        let hand_state = HandState::from_weapons(worn.0, worn.1);
         for g in &grants {
             if seen.contains(&g.skill) || self.skills.level(g.skill) > 0 {
                 continue;
@@ -800,20 +807,13 @@ impl Loadout {
             }
             seen.push(g.skill);
             if dual {
-                let (melee, ranged) = *hands.get_or_insert_with(|| {
-                    let ty = |i: &Item| db.get(&i.base_name).and_then(|r| W::from_class(&r.class));
-                    let types: Vec<W> = self.items.iter().filter_map(ty).collect();
-                    (
-                        types.iter().filter(|t| t.one_handed_melee()).count(),
-                        types.iter().filter(|t| **t == W::Ranged1h).count(),
-                    )
-                });
-                let on = (r.bool("dualWieldOnly") && melee >= 2)
-                    || (r.bool("dualRangedOnly") && ranged >= 2);
+                let on = (r.bool("dualWieldOnly") && hand_state == HandState::DualMelee)
+                    || (r.bool("dualRangedOnly") && hand_state == HandState::DualRanged);
                 if !on {
                     continue;
                 }
-            } else if !gd_sim::weapon_pool::qualifies(&r, None, worn.0, worn.1) {
+            }
+            if !gd_sim::weapon_pool::qualifies(&r, None, worn.0, worn.1) {
                 continue;
             }
             out.push((

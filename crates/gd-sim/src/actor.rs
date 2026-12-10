@@ -23,7 +23,8 @@
 //! its slots by the owner object + attribute (
 //! `DamageAttributeDur::AddDamageToAccumulator`), so distinct
 //! sources stack and only the same source's re-application keeps max. The
-//! summed `totals` keep the DoT fields for the offense sheet, whose display accumulator sums every source; the
+//! summed `totals` keep the DoT fields for the modifiers and debuffs; the sheet's offense rows
+//! (`Player::CollectDamageValues` over one accumulator entry per source, rows picked by base duration) and its
 //! retaliation rows read each source's own entry ([`Profile::dot_sources`]).
 //!
 //! Stat assembly of the player (`CharacterBio::UpdateResources`): the character attribute passes run bio base,
@@ -37,7 +38,11 @@
 //! An armor entry (`DefenseAttribute_BaseProtectionAbsorption::AddToAccumulator`) is protection plus bonus
 //! protection (`defensiveBonusProtection`: affixes, components, augments, devotions): the item's own entry
 //! keeps its body region, the entries of its component, augment, completion bonus and ascendant affix (generic
-//! stores, no region) and of sets / passives count for every region ([`item_armor`]).
+//! stores, no region) and of sets / passives count for every region ([`item_armor`]) when a hit picks its
+//! protection (`CombatAttributeDefense_AbsorptionProtection::Execute`: region 0 matches every region), but the
+//! sheet's armor window sums each worn slot's own accumulator (`CombatAttributeAccumulator::GetTotalDefenseType`
+//! adds every armor entry whatever its region), so a component's or augment's armor sits in its piece's region
+//! there ([`Profile::slot_armor`]).
 //!
 //! Which gear's flat damage an attack reads: the equipment's percent modifiers and retaliation come from every
 //! worn item (`Character::GetEquipOffensiveModifierAttributes`, `ItemEquipment::GetOffensiveModifierAttributes`),
@@ -58,6 +63,8 @@
 //! `SkillActivated::Apply*Damage` paths pass the skip flag false), the sheet's right-hand damage
 //! (`Player::CalculateDamageValues`), and every `LeftHandHit` swing of a dual wielder, but not the sheet's left-hand
 //! accumulator ([`finish`], [`collect_damage`]). The pc record holds no hand damage.
+//! A named weapon (any `Weapon` id above 0) never gets it, whatever its damage types (`CollectAvailableOffensiveDamageAttributes`
+//! adds the hand hit only for weapon id 0).
 //!
 //! Monster speed caps (`Monster::Load`, `Monster::CapRunSpeed`): Boss, Quest and SuperBoss take the `boss*` caps.
 //!
@@ -104,6 +111,11 @@ pub struct Profile {
     pub totals: Stats,
     pub protection: f32,
     pub armor_regions: Vec<(Region, f32)>,
+    /// The part of [`Self::protection`] that the character sheet's armor window counts in an armor piece's
+    /// region: the armor of the component, augment and completion bonus of a head / chest / hands / legs / feet /
+    /// shoulders piece (`CharacterWindow::UpdatePage1` totals each worn slot's own accumulator,
+    /// `ItemEquipment::GetDefenseAttributes`; the hits still see those entries as regionless).
+    pub slot_armor: Vec<(Region, f32)>,
     pub absorption: f32,
     pub resistances: Vec<(CombatType, f32)>,
     pub attack_speed: f32,
@@ -480,8 +492,17 @@ fn set_own_armor(t: &mut Stats, own: f32) {
     }
 }
 
+/// A hand's own flat damage field: flat damage / DoT values (a chance-gated one's `field@chance` instance key too,
+/// [`crate::items::resolve::totals_of`]) and the weapon's pierce ratio.
 fn is_hand_flat(key: Sym) -> bool {
     use crate::attributes::AttrFamily as F;
+    let key = match key.as_str().split_once('@') {
+        Some((f, _)) => match Sym::get(f) {
+            Some(k) => k,
+            None => return false,
+        },
+        None => key,
+    };
     def_of(key).is_some_and(|d| {
         let s = syms(d);
         matches!(d.family, F::Offense | F::OffenseBase | F::OffenseDuration)
@@ -519,6 +540,8 @@ pub struct CombatCache {
     gated: Vec<(Sym, f32, f32)>,
     /// Chance-gated offense instances ([`chance_instances`]).
     offense_instances: Vec<ChanceInstance>,
+    /// The off-hand reading's chance-gated offense instances (`totals` − main hand + off hand), when dual wielding.
+    offense_instances_off: Option<Vec<ChanceInstance>>,
     /// Chance-gated retaliation instances ([`chance_instances`]).
     retaliation_instances: Vec<(f32, Stats)>,
     /// Whether any retaliation attribute is present in `totals` (a zero
@@ -626,34 +649,55 @@ impl Profile {
         self.combat_cache.call_once(|| {
             use crate::attributes::AttrFamily as F;
             let t = |k: Sym| self.totals.val(k);
-            let offense_instances: Vec<ChanceInstance> = chance_instances(
-                &self.totals,
-                &[
-                    F::OffenseBase,
-                    F::Offense,
-                    F::OffenseDuration,
-                    F::OffenseCrowdControl,
-                ],
-            )
-            .into_iter()
-            .map(|(chance, fields)| {
-                // A group is one attribute class at one chance.
-                let owner = fields
-                    .keys()
-                    .next()
-                    .and_then(|&k| def_of(k))
-                    .map_or(0, |d| {
-                        anvil_platform::collections::hash_one((d.class, chance.to_bits()))
-                    });
-                let dense = dense_from(|k| fields.val(k));
-                ChanceInstance {
-                    chance,
-                    fields,
-                    owner,
-                    dense,
+            let instances = |totals: &Stats| -> Vec<ChanceInstance> {
+                chance_instances(
+                    totals,
+                    &[
+                        F::OffenseBase,
+                        F::Offense,
+                        F::OffenseDuration,
+                        F::OffenseCrowdControl,
+                    ],
+                )
+                .into_iter()
+                .map(|(chance, fields)| {
+                    // A group is one attribute class at one chance.
+                    let owner = fields
+                        .keys()
+                        .next()
+                        .and_then(|&k| def_of(k))
+                        .map_or(0, |d| {
+                            anvil_platform::collections::hash_one((d.class, chance.to_bits()))
+                        });
+                    let dense = dense_from(|k| fields.val(k));
+                    ChanceInstance {
+                        chance,
+                        fields,
+                        owner,
+                        dense,
+                    }
+                })
+                .collect()
+            };
+            let offense_instances = instances(&self.totals);
+            // The off-hand reading swaps the hands' own gated instances like `gear_off` swaps their flat fields.
+            let offense_instances_off = self.dual.as_ref().map(|h| {
+                let keyed = |k: &Sym| k.as_str().contains('@');
+                let mut s: Stats = self
+                    .totals
+                    .iter()
+                    .filter(|(k, _)| keyed(k))
+                    .map(|(k, v)| (*k, *v))
+                    .collect();
+                for (k, v) in h.main.iter().filter(|(k, _)| keyed(k)) {
+                    s.add(*k, -*v);
                 }
-            })
-            .collect();
+                for (k, v) in h.off.iter().filter(|(k, _)| keyed(k)) {
+                    s.add(*k, *v);
+                }
+                s.retain(|_, v| *v != 0.0);
+                instances(&s)
+            });
             let retaliation_instances = chance_instances(
                 &self.totals,
                 &[
@@ -716,6 +760,7 @@ impl Profile {
                     })
                     .collect(),
                 offense_instances,
+                offense_instances_off,
                 retaliation_instances,
                 has_retaliation,
                 defenses: build_defenses(self),
@@ -788,19 +833,7 @@ pub fn conversion_type(name: &str) -> Option<CombatType> {
 /// A record's conversions at a level (`conversionInType`/`OutType`/
 /// `Percentage`, and the `…2` pair), appended into `v`.
 fn conversions_of_into(rec: &Record, li: usize, v: &mut Vec<(CombatType, CombatType, f32)>) {
-    const CONVERSION_FIELDS: [[&str; 3]; 2] = [
-        [
-            "conversionPercentage",
-            "conversionInType",
-            "conversionOutType",
-        ],
-        [
-            "conversionPercentage2",
-            "conversionInType2",
-            "conversionOutType2",
-        ],
-    ];
-    for [pct, in_type, out_type] in CONVERSION_FIELDS {
+    for [pct, in_type, out_type] in crate::items::resolve::CONVERSION_FIELDS {
         let pct = level_value(rec, pct, li).unwrap_or(0.0);
         if pct <= 0.0 {
             continue;
@@ -842,6 +875,13 @@ fn chance_key(
     let s = syms(d);
     let own_chance = match d.family {
         F::OffenseModifier if s.modifier == Some(field) => s.chance,
+        // `DamageAttributeDurMod::AddModifierToAccumulator` rolls and weighs its value and duration modifier on the
+        // instance's chance as `DamageAttributeAbsMod` does its modifier.
+        F::OffenseDurationModifier
+            if s.modifier == Some(field) || s.duration_modifier == Some(field) =>
+        {
+            s.chance
+        }
         F::Offense
         | F::OffenseBase
         | F::OffenseDuration
@@ -1360,6 +1400,7 @@ fn finish(
         // The bonus protection of sets, passives and devotions (items' is folded in beforehand, `item_armor`).
         protection: t(stat!("defensiveProtection")) + t(stat!("defensiveBonusProtection")),
         armor_regions: Vec::new(),
+        slot_armor: Vec::new(),
         absorption: if t(stat!("defensiveAbsorption")) > 0.0 {
             t(stat!("defensiveAbsorption"))
         } else {
@@ -1600,11 +1641,13 @@ pub fn monster_full(
             t.retain(|k, _| !is_hand_flat(*k));
         }
         totals.add(stat!("defensiveProtection"), extra);
+        let gated = i.is_weapon;
         for (&k, &v) in &t {
             if Some(n) != main
-                && (k == stat!("offensivePhysicalMin")
-                    || k == stat!("offensivePhysicalMax")
-                    || k == stat!("offensivePierceRatioMin"))
+                && (k == stat!("offensivePierceRatioMin")
+                    || (gated
+                        && (k == stat!("offensivePhysicalMin")
+                            || k == stat!("offensivePhysicalMax"))))
             {
                 continue;
             }
@@ -1751,9 +1794,10 @@ fn armor_region(class: &str) -> Option<Region> {
 /// The player ([`player_from_items`]): bio base values (from the save, or the
 /// pc record for a new character), equipped items' resolved attribute totals
 /// and item-set bonuses' character attributes (item-set pass).
-/// `bio_values` are the base Physique/Cunning/Spirit/Life/Energy without any
+/// `bio_values` are the base Physique/Cunning/Spirit without any
 /// spent attribute point (the save's with them split off), `allocated` every
-/// point spent, the save's and this session's ([`BioStore::allocate`] adds them);
+/// point spent, the save's and this session's ([`BioStore::allocate`] adds them); the base Life / Energy are
+/// rebuilt from the attributes ([`BioStore::update_health_and_mana`]);
 /// `skills` are learned stat skills (`skills::SkillBook::stat_sources`);
 /// `item_dots` the DoT sources of each entry of `items` ([`attr_dot_sources`]).
 #[allow(clippy::too_many_arguments)]
@@ -1762,7 +1806,7 @@ fn player_inner(
     rules: &Rules,
     pc_record: &str,
     level: i32,
-    bio_values: Option<[f32; 5]>,
+    bio_values: Option<[f32; 3]>,
     allocated: AllocatedPoints,
     items: &[(Option<Region>, Stats)],
     item_char: &[&dyn Fn(&mut CharAttrAccumulator)],
@@ -1774,21 +1818,24 @@ fn player_inner(
 ) -> Option<Profile> {
     let rec = db.get(pc_record)?;
     let mut bio = BioStore::from_record(rec);
-    let original =
-        [CharAttr::Physique, CharAttr::Cunning, CharAttr::Spirit].map(|a| bio.base.get(a));
-    if let Some([p, c, s, l, e]) = bio_values {
-        use crate::attributes::CharAttr::*;
-        for (a, v) in [
-            (Physique, p),
-            (Cunning, c),
-            (Spirit, s),
-            (Life, l),
-            (Energy, e),
-        ] {
+    let original = [
+        CharAttr::Physique,
+        CharAttr::Cunning,
+        CharAttr::Spirit,
+        CharAttr::Life,
+        CharAttr::Energy,
+    ]
+    .map(|a| bio.base.value[a as usize]);
+    if let Some(v) = bio_values {
+        for (a, v) in [CharAttr::Physique, CharAttr::Cunning, CharAttr::Spirit]
+            .into_iter()
+            .zip(v)
+        {
             bio.base.value[a as usize] = v;
         }
     }
     bio.allocate(&rules.levels, allocated);
+    bio.update_health_and_mana(&rules.rates, original);
     let mut totals = Stats::default();
     let mut groups = Vec::new();
     let mut dots = Vec::new();
@@ -1870,7 +1917,7 @@ fn player_inner(
         p.sheet.base = crate::stats::BioBase {
             attributes: [Physique, Cunning, Spirit, Life, Energy].map(|a| bio.base.get(a)),
             regen: [bio.base.get(LifeRegen), bio.base.get(EnergyRegen)],
-            original,
+            original: [original[0], original[1], original[2]],
         };
     }
     p.armor_regions = regions.into_iter().collect();
@@ -2424,15 +2471,26 @@ fn global_parts(
     }
 }
 
-/// Chance-gated modifiers (`field@chance`, [`chance_key`]) that apply to
-/// this attack (on the sheet: all, × chance / 100). Flat damage
-/// instances roll in `collect_damage` / `retaliation_parts`, not here.
-fn gated_mods(atk: &Profile, rng: &mut Rng, display: bool, out: &mut Vec<(usize, f32)>) {
-    let chance_weight = |c: f32| if c > 0.0 && c < 100.0 { c * 0.01 } else { 1.0 };
+/// Chance-gated modifiers (`field@chance`, [`chance_key`]) that apply to this attack. The sheet's damage accumulator
+/// (`Player::CalculateDamageValues(true)` sets its `CombatDisplayAccumulator::SetModifyProcs` flag) weighs each by
+/// its chance: `DamageAttributeAbsMod::AddModifierToAccumulator` scales the value by
+/// `CombatDisplayAccumulator::GetChanceMultiplier`, chance / 100 for a chance strictly between 0 and 100. The
+/// sheet's modifier rows read the totals without them. A skill tooltip's store text (`tooltip`) has no accumulator:
+/// none apply. Flat damage instances roll in `collect_damage` / `retaliation_parts`, not here.
+fn gated_mods(
+    atk: &Profile,
+    rng: &mut Rng,
+    display: bool,
+    tooltip: bool,
+    out: &mut Vec<(usize, f32)>,
+) {
     out.clear();
+    if tooltip {
+        return;
+    }
     for (i, (_, chance, v)) in atk.combat_cache().gated.iter().enumerate() {
         if display {
-            out.push((i, *v * chance_weight(*chance)));
+            out.push((i, *v * (*chance * 0.01)));
         } else if rng.unit() * 100.0 < *chance {
             out.push((i, *v));
         }
@@ -2564,11 +2622,12 @@ fn dot_mod(get: impl Fn(Sym) -> f32, ty: CombatType) -> (f32, f32) {
 /// value % and duration % (`Player::CollectDamageModifiers` /
 /// `CollectDamageDurationModifiers` → `CombatAttributeAccumulator::
 /// GetTotalDamageModifierType` (type, hit / DoT) / `GetTotalDurationModifierType`,
-/// over the accumulator `CalculateDamageModifiers` fills).
+/// over the accumulator `CalculateDamageModifiers` fills). That accumulator never gets
+/// `CombatDisplayAccumulator::SetModifyProcs`, so a chance-gated modifier counts nothing there
+/// (`GetChanceMultiplier` 0), unlike on the damage rows ([`gated_mods`]).
 pub struct DisplayModifiers<'a> {
     profile: &'a Profile,
     group_mods: GroupMods,
-    gated: Vec<(usize, f32)>,
 }
 
 impl<'a> DisplayModifiers<'a> {
@@ -2577,28 +2636,18 @@ impl<'a> DisplayModifiers<'a> {
         let mut group_mods = GroupMods::default();
         let mut group_damage = Vec::new();
         global_parts(atk, &mut rng, true, &mut group_mods, &mut group_damage);
-        let mut gated = Vec::new();
-        gated_mods(atk, &mut rng, true, &mut gated);
         DisplayModifiers {
             profile: atk,
             group_mods,
-            gated,
         }
     }
     fn get(&self, k: Sym) -> f32 {
-        let gated = &self.profile.combat_cache().gated;
         self.profile.totals.val(k)
             + self
                 .group_mods
                 .iter()
                 .find(|x| x.0 == k)
                 .map_or(0.0, |x| x.1)
-            + self
-                .gated
-                .iter()
-                .filter(|&&(i, _)| gated[i].0 == k)
-                .map(|&(_, v)| v)
-                .sum::<f32>()
     }
     pub fn hit(&self, ty: CombatType) -> f32 {
         hit_mod(|k| self.get(k), ty)
@@ -2673,7 +2722,7 @@ fn collect_damage(
         formulas: &rules.formulas,
         vars,
     };
-    gated_mods(atk.profile, rng, display, &mut sc.gated);
+    gated_mods(atk.profile, rng, display, tooltip, &mut sc.gated);
     // The skill's own modifiers (its record, its modifiers, its parent) and
     // the character's: `Skill::CollectCombatParameters` applies the skill's
     // (`ModifyDamage`) before the skill's and the character's conversions,
@@ -2720,8 +2769,8 @@ fn collect_damage(
     // hits, then OffenseDuration DoTs / debuffs, then OffenseCrowdControl): the interleaved `rng.unit()` draws and
     // f32 operations follow that order. `instance_weight`: a chance-gated instance already rolled (or weighted, on
     // the sheet); `None` rolls each attribute's own chance. `owner`: the source's DoT slot key base
-    // ([`dot_source_key`]); `collect_dots`: false for the summed gear source in play (its DoTs come per owner from
-    // `dot_sources`; the sheet keeps the sum).
+    // ([`dot_source_key`]); `collect_dots`: false for the summed gear source (its damage DoTs come per owner from
+    // `dot_sources`, in play and on the sheet).
     let collect_source = |vals: &[SlotVals; OFFENSE_SLOTS],
                           scale: f32,
                           skip_base_physical: bool,
@@ -2882,13 +2931,13 @@ fn collect_damage(
         }
     };
     // The gear source: the summed `totals` (the off-hand reading on a dual wielder's off-hand
-    // swing). Its DoTs come per owner below in play; the sheet keeps the sum (`collect_dots`).
+    // swing). Its damage DoTs come per owner below, in play and on the sheet alike (`collect_dots`).
     let gear_vals = if atk.hands.is_some() {
         cache.gear_off.as_ref().unwrap()
     } else {
         &cache.gear
     };
-    collect_source(gear_vals, weapon_scale, true, None, rng, damage, 0, display);
+    collect_source(gear_vals, weapon_scale, true, None, rng, damage, 0, false);
     // The skill's own damage (its record, learned modifiers and parent at their levels). With no
     // skill every field is 0, so the source rolls nothing — skipped.
     if let Some(l) = loc.as_ref() {
@@ -2940,8 +2989,12 @@ fn collect_damage(
     }
     // The gear's and passives' DoTs per owning source (item instance / record): distinct owners
     // stack in the defender's DotManager, the same owner's re-application keeps max.
-    // A dual wielder's swing deals its hand's weapon's DoTs, not the other hand's.
-    if !display {
+    // A dual wielder's swing deals its hand's weapon's DoTs, not the other hand's. The sheet's accumulator
+    // (`CombatDisplayAccumulator`) holds one entry per source too (`SkillManager::
+    // CollectAvailableOffensiveDamageAttributes`), each with its own duration: `Player::CollectDamageValues`
+    // sums the entries of the row's duration (`CombatAttributeDurDamage::GetMinMaxDamage`), so two sources'
+    // equal-duration DoTs add their damage and keep that duration.
+    {
         let (hand_ds, hand_dense): (&[DotSource], &[[SlotVals; OFFENSE_SLOTS]]) =
             match atk.profile.dual.as_ref() {
                 Some(h) if atk.hands.is_some() => (&h.off_dots, &cache.off_dots),
@@ -2961,7 +3014,11 @@ fn collect_damage(
     // The character's chance-gated instances (`field@chance`, `chance_key`): one roll each, as the engine's
     // per-source attribute instances (`DamageAttributeAbs::AddDamageToAccumulator`).
     if weapon_scale > 0.0 {
-        for inst in &cache.offense_instances {
+        let instances = match &cache.offense_instances_off {
+            Some(off) if atk.hands.is_some() => off,
+            _ => &cache.offense_instances,
+        };
+        for inst in instances {
             let c = inst.chance;
             let weight = if display {
                 chance_weight(c)
@@ -3560,7 +3617,7 @@ pub fn player_from_items(
     rules: &Rules,
     pc_record: &str,
     level: i32,
-    bio: Option<[f32; 5]>,
+    bio: Option<[f32; 3]>,
     allocated: AllocatedPoints,
     items: &[crate::items::ResolvedItem],
     skills: &[(Record, usize)],
@@ -3585,9 +3642,18 @@ pub fn player_from_items(
         }
     });
     let dual_melee = dual_melee && off.is_some();
+    // The sheet's left-hand accumulator exists for any weapon in the left hand, whatever its category
+    // (`Player::CalculateDamageValues` collects `SkillManager::CollectAvailableOffensiveDamageAttributes` for the
+    // left weapon id; `CharacterWindow::CombineHandDamage` with `SkillManager::IsLeftHandWeapon`); only the
+    // dual-wield speed rules above need a matching pair.
+    let left = items
+        .iter()
+        .enumerate()
+        .position(|(n, i)| Some(n) != main && is_main_hand(i));
     let mut owners: Vec<u64> = items.iter().map(|i| item_dot_owner(&i.item)).collect();
     let mut hands = HandFlats::default();
     let mut extra_armor = 0.0;
+    let mut slot_armor: Vec<(Region, f32)> = Vec::new();
     // Each entry's DoT sources ([`attr_dot_sources`]): a shield deals none, and a dual wielder's weapons keep
     // theirs for their own hand.
     let mut item_dots: Vec<Vec<DotSource>> = Vec::with_capacity(items.len() + 2);
@@ -3604,7 +3670,12 @@ pub fn player_from_items(
                 dots = shield_dot_sources(&i.attrs, owners[n]);
             }
             extra_armor += extra;
-            if Some(n) == main && off.is_some() {
+            if let Some(r) = armor_region(&i.class)
+                && extra > 0.0
+            {
+                slot_armor.push((r, extra));
+            }
+            if Some(n) == main && left.is_some() {
                 hands.main_dots = core::mem::take(&mut dots);
                 hands.main = t
                     .iter()
@@ -3612,7 +3683,7 @@ pub fn player_from_items(
                     .map(|(k, v)| (*k, *v))
                     .collect();
             }
-            if Some(n) == off {
+            if Some(n) == left {
                 hands.off = t
                     .iter()
                     .filter(|(k, _)| is_hand_flat(**k))
@@ -3623,12 +3694,12 @@ pub fn player_from_items(
                 t.retain(|k, _| !is_hand_flat(*k));
             }
             if Some(n) != main {
-                for k in [
-                    stat!("offensivePhysicalMin"),
-                    stat!("offensivePhysicalMax"),
-                    stat!("offensivePierceRatioMin"),
-                ] {
-                    t.remove(&k);
+                // A non-weapon's flat physical (`DamageAttribute_Physical`) is a base physical that merges into the
+                // main weapon's (`Character::GetEquipArmorDamageAttributes`); only a weapon's stays in its hand.
+                t.remove(&stat!("offensivePierceRatioMin"));
+                if i.is_weapon {
+                    t.remove(&stat!("offensivePhysicalMin"));
+                    t.remove(&stat!("offensivePhysicalMax"));
                 }
             }
             item_dots.push(dots);
@@ -3685,6 +3756,7 @@ pub fn player_from_items(
         main.is_some(),
         item_dots,
     )?;
+    p.slot_armor = slot_armor;
     // `owners`: the items' ids, then the sets'.
     p.global_groups.extend(
         items
@@ -3703,7 +3775,7 @@ pub fn player_from_items(
     for set in &sets {
         p.conversions.extend(attr_conversions(&set.bonus));
     }
-    if main.is_some() && off.is_some() {
+    if main.is_some() && left.is_some() {
         p.dual = Some(Box::new(hands));
     }
     p.shield = worn_shield(db, items);

@@ -8,7 +8,10 @@
 //! ([`super::jitter::item_stream`]), which values each class jitters and with
 //! which percentage ([`JITTER_CAP`]; the skill base values roll last), the
 //! (min, max-min) storage of damage ranges, the damage scale by
-//! `lootRandomizerScale + attributeScalePercent`, requirement precedence (record
+//! `lootRandomizerScale + attributeScalePercent` (`DamageAttributeStore::ScaleAttributes`: `(int)((v*pct)*0.01) + v`
+//! per value, `SkillAttribute::Scale` truncates the product,
+//! the minimum of a (min, range) pair only, and not for the classes whose `ScaleAttribute` is an empty stub, e.g.
+//! `DamageAttributeAbsMod_CritDamageModifier`; [`scale_is_noop`]), requirement precedence (record
 //! field, then equation, level = max with the affixes'), the equation variables
 //! ([`equation_var`]; `totalAttCount` is [`total_att_count`], `ItemEquipment::GetTotalAttrCostCount`).
 //! A relic (`ItemArtifact`) and its completion bonus load through `AttributePak::LoadFromTable` (the `_Skill`
@@ -19,6 +22,10 @@
 //! `defensiveProtection` alone (the cost info and the first tooltip line read it) and every other share
 //! in `defensiveBonusProtection`; readers that want armour add both. The same loaders build the `_Min` / `_Max` store sets of
 //! the details view ([`attr_bounds`], [`Roll::Bound`]).
+//! A component (`ItemRelic`), augment (`ItemEnchantment`) and ascendant affix (`AttributePak`) add their own
+//! conversions after the equipment's (`ItemEquipment::GetConversionAttributes`: [`pak_conversions`]) and their min-only
+//! flat damage / DoT reads as a range of its minimum ([`fill_max`]). A `%` damage modifier with its own chance is its
+//! own `field@chance` total ([`totals_of`]).
 use super::db::{Fields, ItemDb};
 use super::jitter::{Roll, item_stream, scale};
 use super::order::EQUIPMENT_ORDER;
@@ -365,6 +372,30 @@ fn dmg_kind(class: &str) -> DmgKind {
         DmgKind::Dur
     } else {
         DmgKind::Abs
+    }
+}
+
+/// Classes whose `ScaleAttribute` is a no-op (`DamageAttributeStore::ScaleAttributes` calls it on every
+/// attribute; these classes' vtable slot is an empty stub): the crit damage modifier, the damage
+/// multipliers, the `Dur_` reductions / fumbles / abilities and the `Abs_` / `Reflex_` status
+/// attributes. The `Dur_` ones that scale are the damage types and the speeds.
+fn scale_is_noop(class: &str) -> bool {
+    let Some(n) = class.strip_prefix("DamageAttribute") else {
+        return false;
+    };
+    match n {
+        "AbsMod_CritDamageModifier" | "DurMod_DamageMultiplier" => true,
+        "Abs_Disruption" | "Abs_LifeLeech" | "Abs_Confusion" | "Abs_Convert" | "Abs_Fear"
+        | "Abs_Taunt" => true,
+        _ => {
+            n.starts_with("Reflex_")
+                || n.strip_prefix("Dur_").is_some_and(|d| {
+                    d.contains("Reduction")
+                        || d.contains("Fumble")
+                        || d.contains("Ability")
+                        || d == "DamageMultiplier"
+                })
+        }
     }
 }
 
@@ -834,7 +865,12 @@ pub fn resolve_records(
             attrs.extend(bonus);
             continue;
         }
+        let from = attrs.len();
         attrs.extend(record_attrs(r, src));
+        fill_max(&mut attrs[from..]);
+        if matches!(src, Source::Relic | Source::Augment | Source::Ascendant) {
+            attrs.extend(pak_conversions(r, src));
+        }
     }
 
     let cls_of =
@@ -1191,7 +1227,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                 .unwrap_or(0.0)
         });
     for (d, class) in &mut damage {
-        if pct != 0.0 {
+        if pct != 0.0 && !scale_is_noop(class) {
             d.scale(pct);
         }
         if let Some(def) = class_def(class) {
@@ -1307,6 +1343,69 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
     out
 }
 
+/// A component's, augment's or completion bonus's min-only flat damage or DoT is a range of its minimum: the store keeps
+/// (min, max(max - min, 0)) per attribute (`DamageAttributeAbs::LoadFromTable`, `DamageAttributeDur::LoadFromTable`), so an
+/// absent maximum reads as the minimum before anything is summed (as [`crate::actor`] does for records).
+fn fill_max(attrs: &mut [Attr]) {
+    for a in attrs {
+        let Some(d) = class_def(a.class) else {
+            continue;
+        };
+        for (lo, hi) in [(d.min, d.max), (d.duration_min, d.duration_max)] {
+            let (Some(lo), Some(hi)) = (lo, hi) else {
+                continue;
+            };
+            let Some(min) = a.get(lo).filter(|m| *m > 0.0) else {
+                continue;
+            };
+            match a.values.iter_mut().find(|(k, _)| &**k == hi) {
+                Some((_, v)) => *v = v.max(min),
+                None => a.values.push((Cow::Borrowed(hi), min)),
+            }
+        }
+    }
+}
+
+/// A record's two conversions' `[percentage, in type, out type]` fields.
+pub(crate) const CONVERSION_FIELDS: [[&str; 3]; 2] = [
+    [
+        "conversionPercentage",
+        "conversionInType",
+        "conversionOutType",
+    ],
+    [
+        "conversionPercentage2",
+        "conversionInType2",
+        "conversionOutType2",
+    ],
+];
+
+/// The conversions of a component, augment or ascendant affix (`ItemRelic`, `ItemEnchantment`, `AttributePak`
+/// `GetConversionAttributes`: the object's own `ConversionAttributeStore`, read from its record at the object's
+/// level, unjittered). `ItemEquipment::GetConversionAttributes` collects them after its own store.
+fn pak_conversions(r: &Record, source: Source) -> Vec<Attr> {
+    let mut out = Vec::new();
+    for [pct_f, in_f, out_f] in CONVERSION_FIELDS {
+        let in_t = r.string(in_f);
+        let pct = r.float(pct_f);
+        if in_t.is_empty() || pct == 0.0 {
+            continue;
+        }
+        out.push(Attr {
+            global: None,
+            store: StoreKind::Conversion,
+            class: "ConversionAttribute",
+            source,
+            values: vec![
+                (pct_f.into(), pct),
+                (format!("{in_f}:{in_t}").into(), 0.0),
+                (format!("{out_f}:{}", r.string(out_f)).into(), 0.0),
+            ],
+        });
+    }
+    out
+}
+
 /// Every catalogued attribute field of a record at level index 0, unjittered
 /// (relics, components, augments, set bonuses at a given index).
 pub fn record_attrs(r: &Record, source: Source) -> Vec<Attr> {
@@ -1380,6 +1479,7 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
 /// affix share, its base array never; plus `skillAugmentCount` ([`augment_count`]).
 fn total_att_count<'a>(
     attrs: impl Iterator<Item = &'a Attr>,
+    base: &Record,
     affixes: &[Option<&Record>; 3],
 ) -> u32 {
     let mut n = 0;
@@ -1408,20 +1508,20 @@ fn total_att_count<'a>(
             }
         };
     }
-    n + augment_count(affixes[0], affixes[1])
+    n + augment_count([Some(base), affixes[0], affixes[1]])
 }
 
-/// `skillAugmentCount` (`ItemSkillAugment::Load` per prefix then suffix record, summed by
-/// `ItemEquipment::InitializeItem` into the item's cost info; the base record and the modifier load none):
-/// a skill slot (`augmentSkillName1..6`) counts when its level list is non-empty and its name is non-empty
-/// and no earlier slot of the prefix / suffix carries the same name (exact compare), a mastery slot
-/// (`augmentMasteryName1..3`) likewise against the mastery names; each record with a non-empty
+/// `skillAugmentCount`: `ItemSkillAugment::Load` runs on the base record (`ItemEquipment::Load`) and then on the
+/// prefix and suffix (`ItemEquipment::InitializeItem`) into one `ItemSkillAugment` that nothing resets, so its counter
+/// spans all three; the modifier loads none. A skill slot (`augmentSkillName1..6`) counts when its level list is
+/// non-empty and its name is non-empty and no earlier slot of these records carries the same name (exact compare), a
+/// mastery slot (`augmentMasteryName1..3`) likewise against the mastery names; each record with a non-empty
 /// `augmentAllLevel` list counts one.
-fn augment_count(prefix: Option<&Record>, suffix: Option<&Record>) -> u32 {
-    let mut skills: [&str; 12] = [""; 12];
-    let mut masteries: [&str; 6] = [""; 6];
+fn augment_count(records: [Option<&Record>; 3]) -> u32 {
+    let mut skills: [&str; 18] = [""; 18];
+    let mut masteries: [&str; 9] = [""; 9];
     let (mut ns, mut nm, mut n) = (0, 0, 0);
-    for r in [prefix, suffix].into_iter().flatten() {
+    for r in records.into_iter().flatten() {
         for i in 1..=6 {
             let slot = |name: &str, level: &str| {
                 let has = r.get(&format!("{level}{i}")).is_some_and(|l| !l.is_empty());
@@ -1533,7 +1633,7 @@ fn equation_var(
             })
             .sum(),
         "damageAvgPierceRatio" => total("offensivePierceRatioMin"),
-        "totalAttCount" => total_att_count(own(), affixes) as f32,
+        "totalAttCount" => total_att_count(own(), base, affixes) as f32,
         "defenseAttrArmor" => total("defensiveProtection"),
         "shieldBlockChance" => {
             if shield {
@@ -1626,13 +1726,36 @@ fn requirements(
     }
 }
 
-/// The summed values of `attrs` without a global-chance flag, by field.
+/// The summed values of `attrs` without a global-chance flag, by field. An attribute with its own chance is its own
+/// instance, kept apart from the unconditional ones under `field@chance` as a record's is (`actor::chance_key`): a `%`
+/// damage modifier (`DamageAttributeAbsMod::AddModifierToAccumulator`), a DoT modifier (`DamageAttributeDurMod`) and a
+/// flat damage attribute
+/// (`DamageAttributeAbs::AddDamageToAccumulator`, its min / max / chance fields) each roll per attack and the sheet's
+/// damage accumulator weighs each by its own chance (`CombatDisplayAccumulator::GetChanceMultiplier`), so a gated
+/// 15 fire next to an ungated 4 - 7 fire shows 4 + 4.5 - 7 + 4.5, not (19 - 22) × 30 %.
 pub fn totals_of(attrs: &[Attr]) -> crate::stat_map::Stats {
+    use crate::attributes::{AttrFamily, lookup};
     use crate::stat_map::StatsExt;
     let mut m = crate::stat_map::Stats::default();
     for a in attrs.iter().filter(|a| a.global.is_none()) {
         for (k, v) in &a.values {
-            m.add(gd_formats::sym::Sym::new(k), *v);
+            let gate = lookup(k)
+                .filter(|d| match d.family {
+                    AttrFamily::OffenseModifier => d.modifier == Some(&**k),
+                    // `DamageAttributeDurMod::AddModifierToAccumulator`: the value and duration modifier alike.
+                    AttrFamily::OffenseDurationModifier => {
+                        d.modifier == Some(&**k) || d.duration_modifier == Some(&**k)
+                    }
+                    AttrFamily::Offense => [d.min, d.max, d.chance].contains(&Some(&**k)),
+                    _ => false,
+                })
+                .and_then(|d| d.chance)
+                .and_then(|c| a.get(c))
+                .filter(|c| *c > 0.0 && *c < 100.0);
+            match gate {
+                Some(c) => m.add(gd_formats::sym::Sym::new(&format!("{k}@{c}")), *v),
+                None => m.add(gd_formats::sym::Sym::new(k), *v),
+            }
         }
     }
     m

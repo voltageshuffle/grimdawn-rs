@@ -1875,15 +1875,17 @@ pub struct SlotCharge {
 #[derive(Component)]
 pub struct SlotIcon;
 
-/// The hot slots' disabled state. `UIPlayerHud::Update` disables every hot slot button (`sub_140218370`: the 40 skill
-/// slots, the potions, evade and the two mouse slots; also `PlayerHotSlotCtrl`'s disable-hot-slots override) while any
-/// of the skills, devotion, trade (`hudMarketWindow`, `hudFactionMarketWindow`, both enchanter windows, `hudCaravanWindow`,
-/// `hudTransmuterWindow`, `hudItemAscensionWindow`), stack, potions, options or exit window is visible (or the
-/// `HandleKey` modifier flag at `UIPlayerHud+29428`, set by one key action only: not ported); the character
-/// window does not. A disabled button takes no key press (`HotSlotButton::Update` drops its pressed state while
-/// `+1040` is set), so the hot slot, potion and evade keys do nothing then; it draws its up bitmap, the slot's icon,
-/// tinted 0.6 (`ButtonStatic::Render`, `xmmword_14031A9A0`, [`hot_slot_dim`]). The mouse buttons are not gated
-/// here: a click on one of those windows is the UI's already, and the world around them stays clickable.
+/// The hot slots' disabled state. `UIPlayerHud::Update` disables every hot slot button
+/// (`UIPlayerHud::SetHotSlotsDisabled`: the 40 skill slots, the potions, evade and the two mouse slots; also
+/// `PlayerHotSlotCtrl`'s disable-hot-slots override) while any of the skills, devotion, trade (`hudMarketWindow`,
+/// `hudFactionMarketWindow`, both enchanter windows, `hudCaravanWindow`, `hudTransmuterWindow`,
+/// `hudItemAscensionWindow`), stack, potions, options or exit window is visible (or the `HandleKey` modifier flag
+/// `UIPlayerHud.hotSlotKeyModifier`, set by one key action only: not ported); the character window does not. A
+/// disabled button takes no key press (`HotSlotButton::Update` drops its pressed state while
+/// `HotSlotButton.disabled` is set), so the hot slot, potion and evade keys do nothing then; it draws its up bitmap,
+/// the slot's icon, tinted 0.6 (`ButtonStatic::Render`, `ButtonStatic::disabledTint`, [`hot_slot_dim`]). The mouse
+/// buttons are not gated here: a click on one of those windows is the UI's already, and the world around them stays
+/// clickable.
 #[derive(SystemParam)]
 pub struct HotSlotsGate<'w> {
     panels: Res<'w, super::UiPanels>,

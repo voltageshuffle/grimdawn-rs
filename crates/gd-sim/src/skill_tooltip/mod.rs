@@ -600,8 +600,8 @@ const QUALIFIERS: [(&str, &str); 11] = [
 /// accumulator `CollectWeaponParameters` builds per weapon
 /// (the skill's local damage, the hand's weapon scaled by the weapon %,
 /// modifiers, conversions, `ModifyDamage`), each attribute's `GetMinMaxValues`
-/// summed, `floor(x + 0.5)`. The off-hand's attributes the main hand already
-/// holds are dropped (`FilterSameSource`). PORT: the off-hand is the
+/// summed, `floor(x + 0.5)`. The off-hand's damage over time the main hand already
+/// holds is dropped (`FilterSameSource`). PORT: the off-hand is the
 /// profile's dual-wield hand; weapon-pool parents (`Skill_WPAttack`) and the
 /// spell / buff branches use the same accumulator. Zeros without a player.
 fn weapon_numbers(
@@ -1554,6 +1554,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
         totals: _,
         protection,
         armor_regions,
+        slot_armor,
         absorption,
         resistances,
         attack_speed,
@@ -1585,6 +1586,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
         totals,
         protection: *protection,
         armor_regions: armor_regions.clone(),
+        slot_armor: slot_armor.clone(),
         absorption: *absorption,
         resistances: resistances.clone(),
         attack_speed: *attack_speed,

@@ -2,3 +2,6 @@ target/
 target-head/
 trace-*.json
 local.env
+re/*/idb
+/parity/
+__pycache__/

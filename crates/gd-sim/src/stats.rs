@@ -8,8 +8,8 @@
 //! `ExperienceLevelControl::Load` rates, `CombatManager::DesignerCalculateOffensiveAbility` /
 //! `DesignerCalculateDefensiveAbility` and `CombatManager::ResolveEquationVariable`,
 //! `CharacterBio::UpdateResources` pass order, `CharacterBio::UpdateHealthAndMana` (a player's base
-//! life / energy = the pc record's + the points spent times the rates, what [`BioStore::allocate`]
-//! adds), `Character::GetReserveMana`, `CharacterBio::GetBonusLifeAmount`.
+//! life / energy are rebuilt from the base attributes, the save's stored life / energy never count:
+//! [`BioStore::update_health_and_mana`]), `Character::GetReserveMana`, `CharacterBio::GetBonusLifeAmount`.
 //!
 //! Hostile slows (`CharAttributeAccumulator::ExecuteDefense`): `SkillBuff_Debuf::CollectPassiveCharAttributes`
 //! raises the accumulator's debuff flag around its buff record's `CharAttributeStore` and
@@ -861,8 +861,7 @@ pub struct AllocatedPoints {
 
 impl BioStore {
     /// `Character::IncrementBase{Strength,Dexterity,Intelligence}` add `*Increment` to the bio
-    /// store. The life and energy that come with a point are separate `IncrementBaseLife(n)` /
-    /// `IncrementBaseMana(n)` commands issued by the exe's UI.
+    /// store. Base life and energy come from [`Self::update_health_and_mana`].
     pub fn allocate(&mut self, levels: &LevelTable, pts: AllocatedPoints) {
         // One command per point, each `value += (float)increment`; a corrupt save's counts are
         // capped at MAX_ALLOCATED so the loop stays bounded.
@@ -874,16 +873,26 @@ impl BioStore {
             }
         };
         add(CharAttr::Physique, pts.physique, levels.strength_increment);
-        add(CharAttr::Life, pts.physique, levels.life_increment);
         add(CharAttr::Cunning, pts.cunning, levels.dexterity_increment);
-        add(CharAttr::Life, pts.cunning, levels.life_increment_dexterity);
         add(CharAttr::Spirit, pts.spirit, levels.intelligence_increment);
-        add(
-            CharAttr::Life,
-            pts.spirit,
-            levels.life_increment_intelligence,
-        );
-        add(CharAttr::Energy, pts.spirit, levels.mana_increment);
+    }
+
+    /// `CharacterBio::UpdateHealthAndMana` (a player's `CharacterBio::InitialUpdate`): the base life and energy are
+    /// rebuilt from the base attributes over the pc record's `original` Physique / Cunning / Spirit / Life / Energy,
+    /// `life = ((max(Δphysique, 0) × life/physique + life₀) + max(Δcunning, 0) × life/cunning) + max(Δspirit, 0) ×
+    /// life/spirit`, `energy = max(Δspirit, 0) × energy/spirit + energy₀` (f32, this order). So a save whose stored
+    /// life / energy disagree with its attributes (an attribute off the increment grid) shows the rebuilt values.
+    pub fn update_health_and_mana(&mut self, rates: &AttributeRates, original: [f32; 5]) {
+        let b = &mut self.base.value;
+        let gain = |a: CharAttr, o: f32| (b[a as usize] - o).max(0.0);
+        let dp = gain(CharAttr::Physique, original[0]);
+        let dc = gain(CharAttr::Cunning, original[1]);
+        let ds = gain(CharAttr::Spirit, original[2]);
+        b[CharAttr::Life as usize] = dp * rates.life_per_physique
+            + original[3]
+            + dc * rates.life_per_cunning
+            + ds * rates.life_per_spirit;
+        b[CharAttr::Energy as usize] = ds * rates.energy_per_spirit + original[4];
     }
 }
 

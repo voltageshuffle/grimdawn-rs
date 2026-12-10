@@ -74,6 +74,8 @@ Only port what is reachable. A new visual field is not worth a renderer change u
 - `scripts/with-env scripts/check-re-refs` against **both** tables: no addresses left in comments, no cited
   name missing from the table.
 - `cargo clippy --workspace --all-targets`, then `scripts/with-env cargo test --workspace` on the new data.
+- Stats: run the real-game harness on the whole spec and refresh the `real_parity` values (`docs/parity.md`, "A new
+  game version").
 - Bump `game-version` under `[workspace.metadata.grimdawn]` in the root `Cargo.toml` and the version in `README.md`:
   release titles and notes name it, and `scripts/release-notes` refuses to run while the two differ.
 - New findings go in the implementing module's doc comment; new names go in the table

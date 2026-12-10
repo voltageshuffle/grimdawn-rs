@@ -8,7 +8,11 @@
 //!   character's own damage through the combat's accumulator: modifiers,
 //!   conversions, attribute scaling), summed per type; the DoT rows only
 //!   count DoTs whose base duration is the row's (3 s; bleed's 3 s, internal
-//!   trauma's and poison's 5 s). Both ends `floor(x + 0.5)`, "a - b"
+//!   trauma's and poison's 5 s; the accumulator holds one entry per source, each with its own duration, so two
+//!   sources of one type add on the row of their common duration, `CombatAttributeDurDamage::GetMinMaxDamage`; a
+//!   converted DoT keeps its source's duration, `CombatAttributeAccumulator::ConvertCombatAttributes` /
+//!   `CombatAttributeDurDamage::Copy`, so an Internal Trauma converted to cold is a 5 s cold DoT that the 3 s row never
+//!   shows). Both ends `floor(x + 0.5)`, "a - b"
 //!   (`tagFormatDash`) or one number when equal; the life steal / % health
 //!   rows the same in % (`tagFormatDashPercent` / `tagFormatPercent`).
 //! - modifier rows: `CollectDamageModifiers(type, hit / DoT)` /
@@ -686,8 +690,10 @@ pub fn numbers_and_rollovers(
 /// passes them: Ice 5, Poison 7, Piercing 4, Life 9 = Vitality, Spirit 11 = Aether, Stun 2 = Physical,
 /// Disruption 10 = Chaos; shown after the player cap (80 + `defensive<X>MaxResist`) and the
 /// character's resistance reduction ([`resistance`]), at most 100, `%.0f`-rounded as `tagFormatPercent`
-/// prints them). Attributes the window shows through `IntFormat` are `(int)` casts (truncated):
-/// `CharacterWindow::UpdatePage1`, `CharacterWindow::UpdatePage2`.
+/// prints them). Attributes the window shows through `IntFormat` are `(int)` casts (truncated): every call of
+/// the `IntFormat` setter in `CharacterWindow::UpdatePage1` is fed by a `cvttss2si` (Physique / Cunning / Spirit,
+/// Offensive / Defensive Ability, the armour-less numbers), health and energy go through `truncf` / `itow`, so a
+/// fraction of 0.5 or more is dropped: `CharacterWindow::UpdatePage1`, `CharacterWindow::UpdatePage2`.
 fn numbers(
     p: &Profile,
     rules: &Rules,
@@ -1355,12 +1361,29 @@ pub fn armor_breakdown(p: &Profile, rules: &Rules) -> ArmorBreakdown {
             _ => None,
         })
         .collect();
-    let general: f32 = entries.iter().filter(|e| e.0.is_none()).map(|e| e.1).sum();
+    let mut general: f32 = entries.iter().filter(|e| e.0.is_none()).map(|e| e.1).sum();
+    // A piece's component / augment armor is part of the general entry for hits, but its slot's for the window.
+    let pmod = p.combat_cache().defenses().iter().find_map(|d| match d {
+        Defense::Armor {
+            protection_modifier,
+            ..
+        } => Some(*protection_modifier),
+        _ => None,
+    });
+    let moved = |x: f32| x + x.abs() * pmod.unwrap_or(0.0) * 0.01;
+    for (_, x) in &p.slot_armor {
+        general -= moved(*x);
+    }
     let mut out = ArmorBreakdown::default();
     let mut total = general;
     for (row, region) in out.rows.iter_mut().zip(ARMOR_REGIONS) {
         let pieces = || entries.iter().filter(move |e| e.0 == Some(region));
-        let armor: f32 = pieces().map(|e| e.1).sum();
+        let armor: f32 = pieces().map(|e| e.1).sum::<f32>()
+            + p.slot_armor
+                .iter()
+                .filter(|s| s.0 == region)
+                .map(|s| moved(s.1))
+                .sum::<f32>();
         let chance = rules
             .formulas
             .regions

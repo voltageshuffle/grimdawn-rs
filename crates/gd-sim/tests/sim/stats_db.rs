@@ -44,6 +44,15 @@ fn level1_player() {
             ..Default::default()
         },
     );
+    let original = [
+        gd_sim::attributes::CharAttr::Physique,
+        gd_sim::attributes::CharAttr::Cunning,
+        gd_sim::attributes::CharAttr::Spirit,
+        gd_sim::attributes::CharAttr::Life,
+        gd_sim::attributes::CharAttr::Energy,
+    ]
+    .map(|a| bio.base.get(a));
+    bio2.update_health_and_mana(&rates, original);
     let s2 = CharacterSheet::compute(
         &accumulate(&bio2, &rates, &Contributions::default()),
         2,

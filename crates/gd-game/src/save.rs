@@ -175,21 +175,25 @@ fn build_gdc(
     // character's is the template's).
     let l = &rules.levels;
     let a = loadout.allocated;
-    let [physique, cunning, spirit, life, energy] = loadout.bio.unwrap_or([
-        g.bio.physique,
-        g.bio.cunning,
-        g.bio.spirit,
-        g.bio.health,
-        g.bio.energy,
-    ]);
+    let [physique, cunning, spirit] =
+        loadout
+            .bio
+            .unwrap_or([g.bio.physique, g.bio.cunning, g.bio.spirit]);
     g.bio.physique = physique + (a.physique as i32 * l.strength_increment) as f32;
     g.bio.cunning = cunning + (a.cunning as i32 * l.dexterity_increment) as f32;
     g.bio.spirit = spirit + (a.spirit as i32 * l.intelligence_increment) as f32;
-    g.bio.health = life
-        + (a.physique as i32 * l.life_increment
-            + a.cunning as i32 * l.life_increment_dexterity
-            + a.spirit as i32 * l.life_increment_intelligence) as f32;
-    g.bio.energy = energy + (a.spirit as i32 * l.mana_increment) as f32;
+    // Life and energy are the ones `CharacterBio::UpdateHealthAndMana` rebuilds from these attributes.
+    if let Some(r) = db.get(gd_game_core::player::player_record(loadout.female)) {
+        use gd_sim::attributes::CharAttr::*;
+        let mut b = gd_sim::stats::BioStore::from_record(r);
+        let original = [Physique, Cunning, Spirit, Life, Energy].map(|x| b.base.value[x as usize]);
+        b.base.value[Physique as usize] = g.bio.physique;
+        b.base.value[Cunning as usize] = g.bio.cunning;
+        b.base.value[Spirit as usize] = g.bio.spirit;
+        b.update_health_and_mana(&rules.rates, original);
+        g.bio.health = b.base.value[Life as usize];
+        g.bio.energy = b.base.value[Energy as usize];
+    }
     g.info.money = progress.gold.min(u32::MAX as u64) as u32;
     // `Player::SaveNewFormatData` writes the current set (`GetAlternateConfig`).
     g.info.alternate_config = inv.alternate as u8;

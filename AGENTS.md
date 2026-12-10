@@ -82,7 +82,8 @@ equally fast, take the simpler. Never take the slower one because it is safer, m
 - **No new tests by default.** A bug fix or feature gets no test: verify it with a throwaway check (deleted
   afterwards) or a game run. Add a test only when the user asks, or for a save format change (data-loss risk).
   Never a regression test for one bug, one record or one edge case. Tests read nothing outside the repo except
-  the game install (`GD_ROOT`), and need no GPU, window or audio device.
+  the game install (`GD_ROOT`), and need no GPU, window or audio device; the `#[ignore]`d parity tools in
+  `real_saves` may read and write the paths their environment variables name (docs/parity.md).
 
 ## Layout
 | Crate | Holds |
@@ -111,6 +112,7 @@ Module doc comments are the reference for formats and rules: read them before re
 | New systems, states, gating, requests, session lifecycle, UI rebuilds | `docs/architecture.md` |
 | Running the game, tests, hooks, smoke runs | `docs/running.md` |
 | Decompiling the real game | `docs/reverse-engineering.md` |
+| Stats parity with the real game: the `real_parity` test, the real-game harness | `docs/parity.md` |
 | Porting to a new game version | `docs/updating.md` |
 | Changing the engine (Anvil) or moving its submodule pointer | `docs/running.md` "Updating Anvil", then `engine/AGENTS.md` |
 

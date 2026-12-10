@@ -26,15 +26,22 @@
 //! 1;10, one step per level-up in `SkillManager::UpdateMasteriesAllowed`
 //! from `Character::ReceiveExperience`). Stats: [`SkillBook::stat_sources`]
 //! (masteries, passives, switched-on toggles with their buff records, and
-//! their modifiers, any `Skill_Modifier` class, transmuters included); every other skill acts when cast.
+//! their modifiers, any `Skill_Modifier` class, transmuters included); every other skill acts when cast. A class
+//! counts through the passive collectors its vtable really overrides, the rest being `Skill`'s empty ones: a
+//! `Skill_OnHitAttackRadius` (Vindictive Flame, Counterstrike) has the character, skill, retaliation, retaliation
+//! modifier, defense and racial defense ones only, so its own `offensive*` hit damage never reaches the sheet's
+//! damage rows ([`without_offense`]); `Skill_BuffRadius(Toggled)` only the character one; `SkillSecondary_PetModifier`
+//! and the `Skill_Transmuter` / `Skill_Modifier` of a skill that is no stat source none (a pet's modifier or aura
+//! reaches the owner only as a buff while that pet exists; a transmuter's `skillManaCostReduction` is its skill's own).
 //! A passive, a mastery bar and a modifier count only while `Skill::IsSkillEnabled`, the availability
 //! `Skill::SetAvailability` leaves (`Skill::Update` stores it for the main player): its weapon requirements
 //! (`QualifyingWeapon`, `QualifyingHandState`; Shield Training, the two-hander and dual-wield passives) must
 //! hold for the worn weapons ([`SkillBook::hands`]). A skill's level is `Skill::GetCurrentLevel`: the points
 //! spent plus the item bonus levels, capped at `max(skillUltimateLevel, skillMaxLevel)`, 0 while no point is
-//! spent; the bonuses (`SkillManager::SetSkillLevelAugment`, `SetMasteryAugment`, `SetAllSkillAugment`) raise
-//! every skill object, the mastery bar included, so the mastery bar's level (`characterLife` ..., index
-//! level − 1) is capped at its `skillMaxLevel`. Item augments read `augmentSkillName1..6` and
+//! spent; the bonuses (`SkillManager::SetSkillLevelAugment`, `SetMasteryAugment`, `SetAllSkillAugment`) call
+//! the virtual `Skill::IncrementAugmentedSkillLevel` of every skill object they reach, but `Skill_Mastery`'s
+//! slot is an empty stub: a mastery bar never takes an item bonus (its `characterStrength` ... come from
+//! the points spent, index level − 1, however many "+ all skills" the gear has). Item augments read `augmentSkillName1..6` and
 //! `augmentMasteryName1..3` (`ItemSkillAugment::Load`).
 //!
 //! [`SkillTrees`] holds the class trees and what is derived from them (bases,
@@ -1871,7 +1878,7 @@ pub const STAT: [&str; 5] = [
 /// The classes whose passive stats gate on `Skill::IsSkillEnabled` (the availability `Skill::SetAvailability`
 /// leaves, weapons included): the mastery bar and `Skill_Passive` (`Skill_Passive::CollectPassiveCharAttributes`)
 /// and the `Skill_Modifier` family (`Skill_Modifier::CollectModifierCharAttributes`).
-fn enabled_gated(class: &str) -> bool {
+pub fn enabled_gated(class: &str) -> bool {
     matches!(class, "Skill_Mastery" | "Skill_Passive") || is_skill_modifier_class(class)
 }
 
@@ -1937,7 +1944,7 @@ impl SkillBook {
     }
 
     /// Adds the skill bonuses of equipped items (`SkillManager::SetSkillLevelAugment`,
-    /// `SetMasteryAugment`: every skill of the mastery and the mastery bar,
+    /// `SetMasteryAugment`: every skill of the mastery (not the mastery bar, [`SkillBook::with_item_bonuses`]),
     /// `SetAllSkillAugment`).
     pub fn with_item_bonuses(
         &self,
@@ -1974,6 +1981,11 @@ impl SkillBook {
                 *bonus.entry(s).or_insert(0) += all;
             }
         }
+        // `Skill_Mastery` ignores `IncrementAugmentedSkillLevel` (empty vtable slot).
+        bonus.retain(|s, _| {
+            db.get(s.as_str())
+                .is_none_or(|r| r.class != "Skill_Mastery")
+        });
         SkillBook {
             skills: self.skills.clone(),
             inactive: self.inactive.clone(),
@@ -2263,6 +2275,16 @@ impl SkillBook {
                 } else {
                     r
                 };
+                // `Skill_OnHitAttackRadius` leaves the offensive collectors out (see [`without_offense`]).
+                let r = if r.class == "Skill_OnHitAttackRadius"
+                    || pr
+                        .as_ref()
+                        .is_some_and(|pr| pr.class == "Skill_OnHitAttackRadius")
+                {
+                    without_offense(r)
+                } else {
+                    r
+                };
                 stat.then(|| (r, (l - 1) as usize))
             })
             // Toggled auras keep their effect in a linked buff record.
@@ -2386,6 +2408,29 @@ pub fn penalty_only(r: Record) -> Record {
             PENALTY_FIELDS.iter().any(|f| k.eq_ignore_ascii_case(f))
                 || k.eq_ignore_ascii_case("Class")
                 || k.eq_ignore_ascii_case("templateName")
+        })
+        .cloned()
+        .collect();
+    Record::new(r.name, r.class, fields)
+}
+
+/// What `Skill_OnHitAttackRadius` adds to its character while on: its vtable's passive collectors are
+/// `CollectPassiveCharAttributes` (skill and penalty stores), `CollectPassiveSkillAttributes`, the retaliation,
+/// retaliation modifier, defense and racial bonus defense ones, each with its modifiers' (`AddModifier*`); the
+/// offensive damage, offensive modifier, conversion and racial bonus damage slots are the empty `Skill` ones. Its
+/// `offensive*` fields (Vindictive Flame's fire / physical hit, stun) are the radius attack it casts on a hit
+/// (`Skill_OnHitAttackRadius::OnHitActivation`), never the character's damage rows. The record without them.
+pub fn without_offense(r: Record) -> Record {
+    let fields = r
+        .fields
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.as_ref();
+            !(k.starts_with("offensive")
+                || k.starts_with("conversion")
+                || k.eq_ignore_ascii_case("weaponDamagePct")
+                || k.eq_ignore_ascii_case("racialBonusPercentDamage")
+                || k.eq_ignore_ascii_case("racialBonusAbsoluteDamage"))
         })
         .cloned()
         .collect();

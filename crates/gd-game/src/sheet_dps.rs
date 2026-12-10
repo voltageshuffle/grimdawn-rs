@@ -150,8 +150,11 @@ pub fn weapon_anim_rate(
     if dur > 0.0 { 1.0 / dur } else { 1.0 }
 }
 
-/// `CharacterWindow::UpdatePage2`: `CalculateAttackSpeed(1) × 0.01 / UnarmedAnimSpeed`, then −5 %;
-/// with a weapon this is [`weapon_attack_rate`].
+/// `CharacterWindow::UpdatePage2`: `CalculateAttackSpeed(1) × 0.01 / UnarmedAnimSpeed`, then −5 %.
+/// `Player::CalculateAttackSpeed(1)` is `GetAttackSpeed / base attack speed × (unarmed / weapon Attack animation
+/// duration) × 100` and `Player::GetUnarmedAnimSpeed` is the unarmed set's `AnimationSet::GetAnimSpeed`, so the
+/// row is [`weapon_attack_rate`] × 0.95: 1.50 unarmed or one-handed (19 frames at 30 fps), 1.36 with the 21-frame
+/// sets, at 100 % attack speed.
 pub fn attacks_per_second(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> f32 {
     let r = weapon_attack_rate(i, cache);
     r + r * -0.05

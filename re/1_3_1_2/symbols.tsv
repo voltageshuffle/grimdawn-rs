@@ -1,6 +1,8 @@
 # name	kind	module	value	origin
 AlphaMode::Blend	extern	Bevy		extern
 ClusterConfig::None	extern	Bevy		extern
+CombatAttributeAccumulator::ConvertCombatAttributes	fn	Game.dll	0x1801197a0	export
+CombatAttributeDurDamage::Copy	fn	Game.dll	0x1801143b0	export
 Display::None	extern	Bevy		extern
 Msaa::Off	extern	Bevy		extern
 PlaybackMode::Despawn	extern	Bevy		extern
@@ -1260,16 +1262,19 @@ CombatAttributeDamage_BonusPhysical::ScaleDamage	fn	Game.dll	0x180113920	export
 CombatAttributeDefense_AbsorptionProtection::Execute	fn	Game.dll	0x1801181b0	export
 CombatAttributeDur_DamageMultiplier::Execute	fn	Game.dll	0x180114b80	export
 CombatAttributeDurDamage.baseDuration	field	Game.dll	+40	ours
+CombatAttributeDurDamage::FilterForSameSource	fn	Game.dll	0x180114410	export
 CombatAttributeDurDamage::GetMinMaxDamage	fn	Game.dll	0x1801142a0	export
 CombatAttributeDurDamage::Process	fn	Game.dll	0x180113f20	export
 CombatAttributeDurDamage::ReduceDamage	fn	Game.dll	0x1801138a0	export
 CombatAttributeDurDamageElemental::Process	fn	Game.dll	0x180114690	export
 CombatAttributeDurDefense::Process	fn	Game.dll	0x180115460	export
+CombatAttributeDurFixedDamage::vftable	global	Game.dll	0x180732018	export
 CombatAttributeInfluenceDamage_Convert::Execute	fn	Game.dll	0x180118ab0	export
 CombatAttributeInfluenceDamage_Taunt::Execute	fn	Game.dll	0x1801189e0	export
 CombatAttributeReflexDamage::Execute	fn	Game.dll	0x180114c90	export
 CombatDisplayAccumulator.randomState	field	Game.dll	+128	ours
 CombatDisplayAccumulator::GetChanceMultiplier	fn	Game.dll	0x18011b7c0	export
+CombatDisplayAccumulator::SetModifyProcs	fn	Game.dll	0x180016a10	export
 CombatFilter.on	field	Game.dll	+32	ours
 CombatManager.attacker	field	Game.dll	+364	ours
 CombatManager.blockCooldown	field	Game.dll	+720	ours
@@ -1691,10 +1696,13 @@ DamageAttributeDur::AddToStore	fn	Game.dll	0x18018fe60	export
 DamageAttributeDur::GetText	fn	Game.dll	0x1801907e0	export
 DamageAttributeDur::LoadFromTable	fn	Game.dll	0x18018f970	export
 DamageAttributeDur::MergeDamage	fn	Game.dll	0x18018ff40	export
+DamageAttributeDurFixed::AddDamageToAccumulator	fn	Game.dll	0x180192750	export
 DamageAttributeDurFixed::GetText	fn	Game.dll	0x180192a40	export
+DamageAttributeDurMod::AddModifierToAccumulator	fn	Game.dll	0x18018bda0	export
 DamageAttributeDurMod::GetText	fn	Game.dll	0x18018c2e0	export
 DamageAttributeStore::AddDamageToAccumulator	fn	Game.dll	0x1801a4730	export
 DamageAttributeStore::AddModifierToAccumulator	fn	Game.dll	0x1801a4a20	export
+DamageAttributeStore::ScaleAttributes	fn	Game.dll	0x1801a4cb0	export
 DamageAttributeStore::CreateAttribute	fn	Game.dll	0x1801ad620	ours
 DamageAttributeStore::CreateGlobalText	fn	Game.dll	0x1801a34b0	export
 DamageAttributeStore::GetAttributeId	fn	Game.dll	0x1801a57f0	export
@@ -2577,7 +2585,9 @@ Player::AddRespawnUID	fn	Game.dll	0x1803d1900	export
 Player::AddTeleportUID	fn	Game.dll	0x1803d17b0	export
 Player::AutoSave	fn	Game.dll	0x1803e09e0	export
 Player::CalculateRetaliationValues	fn	Game.dll	0x1803cc3d0	export
+Player::CalculateAttackSpeed	fn	Game.dll	0x1803cbb00	ours
 Player::CalculateSkillDps	fn	Game.dll	0x1803de890	export
+Player::GetUnarmedAnimSpeed	fn	Game.dll	0x1803e0820	ours
 Player::CalculateSkillValues	fn	Game.dll	0x1803cc760	ours
 Player::CanMoveTo	fn	Game.dll	0x1803cca00	export
 Player::CapAttackSpeed	fn	Game.dll	0x1803e3d30	export
@@ -3366,6 +3376,7 @@ SkillAttribute::Jitter	fn	Game.dll	0x18051cd60	export
 SkillAttribute::LoadPrefixTable	fn	Game.dll	0x18051aeb0	export
 SkillAttribute::LoadPrefixTableMin	fn	Game.dll	0x18051b060	export
 SkillAttribute::MinJitter	fn	Game.dll	0x18018a8c0	export
+SkillAttribute::Scale	fn	Game.dll	0x1800cc0b0	export
 SkillAttributeAccumulator::GetValue	fn	Game.dll	0x18051d5d0	export
 SkillAttributeStore::AddJitter	fn	Game.dll	0x18051e0b0	export
 SkillAttributeStore_Skill::Load	fn	Game.dll	0x18051e330	export
@@ -4867,3 +4878,29 @@ WorldActorDescription::ShouldShow	fn	Grim Dawn.exe	0x1402836e0	ours
 WorldActorDescription::Update	fn	Grim Dawn.exe	0x140282aa0	ours
 lex_scan	fn	lua51.dll	0x18002f580	ours
 TextureDataOrder::LayerMajor	extern	wgpu		extern
+ItemEquipment::GetConversionAttributes	fn	Game.dll	0x18033f230	export
+ItemRelic::GetConversionAttributes	fn	Game.dll	0x180348380	export
+ItemEnchantment::GetConversionAttributes	fn	Game.dll	0x180339670	export
+AttributePak::GetConversionAttributes	fn	Game.dll	0x180044ad0	export
+DamageAttributeAbsMod::AddModifierToAccumulator	fn	Game.dll	0x18018a500	export
+Player::CalculateDamageModifiers	fn	Game.dll	0x1803cbd20	export
+Player::CalculateDamageValues	fn	Game.dll	0x1803cbdc0	export
+SkillManager::SetMasteryAugment	fn	Game.dll	0x180535880	export
+Skill::IncrementAugmentedSkillLevel	fn	Game.dll	0x18047fc50	export
+AltarOfferConfigCmd::Execute	fn	Game.dll	0x1800e9ac0	export
+CombatAttributeAccumulator::GetTotalDefenseType	fn	Game.dll	0x18011a630	export
+EffectEntity::Reset	fn	Engine.dll	0x180062ba0	export
+GraphicsMeshInstance::IsTransparent	fn	Engine.dll	0x1800c8b00	export
+ItemArtifactFormula::GetReagentBaseCount	fn	Game.dll	0x18032da00	export
+ItemEquipment::GetDefenseAttributes	fn	Game.dll	0x18033f1b0	export
+SkillActivated::ApplyRangedDamage	fn	Game.dll	0x180517c20	export
+SkillManager::CancelSkillAction	fn	Game.dll	0x1805328b0	export
+SkillManager::GetDefaultSkillId	fn	Game.dll	0x18052d0a0	export
+Skill_WPAttack::CreateTargetFx	fn	Game.dll	0x180515750	export
+Skill::AddModifierCharAttributes	fn	Game.dll	0x180491d70	export
+SkillButton::Draw	fn	Grim Dawn.exe	0x14023e1c0	ours
+SkillButton.grayscale	field	Grim Dawn.exe	+1171	ours
+UIPlayerHud::SetHotSlotsDisabled	fn	Grim Dawn.exe	0x140218370	ours
+UIPlayerHud.hotSlotKeyModifier	field	Grim Dawn.exe	+29428	ours
+HotSlotButton.disabled	field	Grim Dawn.exe	+1040	ours
+ButtonStatic::disabledTint	global	Grim Dawn.exe	0x14031a9a0	ours
