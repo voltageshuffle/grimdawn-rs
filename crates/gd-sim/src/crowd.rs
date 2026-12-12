@@ -43,8 +43,8 @@ pub const MONSTER_SEPARATION: f32 = 1.1;
 pub const ARRIVE_DIST: f32 = 0.025;
 /// `CrowdAgentParams.stuckSpeed` / `stuckTime`: a moving agent slower than this (m/s) for more than [`STUCK_MS`]
 /// fails its path (reason 3).
-pub const STUCK_SPEED: f32 = 1.1;
-pub const STUCK_MS: f32 = 400.0;
+pub(crate) const STUCK_SPEED: f32 = 1.1;
+pub(crate) const STUCK_MS: f32 = 400.0;
 /// `CrowdAgentParams.height` stands in for `Actor::GetHeight` in the neighbour query (PORT: 2 m for everyone).
 pub const HEIGHT: f32 = 2.0;
 
@@ -54,7 +54,7 @@ pub fn plan_range(r: f32, max_r: f32) -> f32 {
 }
 
 /// The neighbour range of a still agent's collision pass (`max(4 r, r + the largest radius)`).
-pub fn collide_range(r: f32, max_r: f32) -> f32 {
+pub(crate) fn collide_range(r: f32, max_r: f32) -> f32 {
     (4.0 * r).max(r + max_r)
 }
 
@@ -69,7 +69,7 @@ pub fn grid_cell(max_r: f32) -> f32 {
 /// is pushed unless the neighbour moves too with a higher priority; a still one only by a still neighbour of higher
 /// priority (a running player slides off a standing monster, a standing player shoves the standing monsters out).
 /// (`Monster::CrowdAgentDepenetrate`: never for a `forceCollision` one, nor while its Spawn animation plays.)
-pub fn depenetrated_by(
+pub(crate) fn depenetrated_by(
     moving: bool,
     priority: i32,
     other_moving: bool,

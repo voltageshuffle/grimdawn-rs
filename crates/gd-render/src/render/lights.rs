@@ -273,7 +273,7 @@ pub fn light_from_record(rec: &gd_formats::arz::Record, position: Vec3) -> Optio
     let c = |k| rgb(rec, k);
     let f = |k: &str| rec.f32(k).unwrap_or(0.0);
     let shadow_priority = rec.i32("shadowPriority").unwrap_or(0);
-    match rec.class.as_str() {
+    match rec.class {
         "FireLight" => {
             let flicker = Flicker::from_record(rec, c(COLOR));
             Some(LightCpu {

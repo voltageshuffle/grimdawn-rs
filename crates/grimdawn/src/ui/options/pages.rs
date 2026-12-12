@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 use gd_ui::state::options::Tab;
 
 /// A page's columns of controls, in flow order (column-major). The coordinates are unset here; [`layout`]
@@ -7,13 +8,13 @@ use gd_ui::state::options::Tab;
 /// PORT: the engine's page builder (`OptionsWindow::Load`) walks a fixed row cursor with hard-coded column
 /// offsets; the port lays each tab out as columns of fixed-height rows, so an omitted option leaves no gap.
 pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
-    fn check(k: &'static str, t: &'static str) -> Ctl {
+    fn check(k: Opt, t: &'static str) -> Ctl {
         Ctl::Check(k, t, 0.0, 0.0)
     }
-    fn check_left(k: &'static str, t: &'static str) -> Ctl {
+    fn check_left(k: Opt, t: &'static str) -> Ctl {
         Ctl::CheckLeft(k, t, 0.0, 0.0, 0.0)
     }
-    fn slider(k: &'static str, t: &'static str) -> Ctl {
+    fn slider(k: Opt, t: &'static str) -> Ctl {
         Ctl::Slider(k, t, 0.0, 0.0, 0.0, 0.0)
     }
     fn drop(s: Shown, t: &'static str) -> Ctl {
@@ -22,121 +23,119 @@ pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
     match tab {
         Tab::Gameplay => vec![
             vec![
-                check("classicCasting", "tagGameplayOption29"),
-                check("targetLock", "tagGameplayOption20"),
-                check("gamepadTargetLock", "tagGameplayOption31"),
-                check("evadeFollowCursor", "tagGameplayOption36"),
-                check("lockMapRotation", "tagGameplayOption15"),
-                check("lockItemPickup", "tagGameplayOption11"),
-                check("dayNightCycle", "tagGameplayOption34"),
-                check("quickBuy", "tagGameplayOption02"),
+                check(Opt::ClassicCasting, "tagGameplayOption29"),
+                check(Opt::TargetLock, "tagGameplayOption20"),
+                check(Opt::GamepadTargetLock, "tagGameplayOption31"),
+                check(Opt::EvadeFollowCursor, "tagGameplayOption36"),
+                check(Opt::LockMapRotation, "tagGameplayOption15"),
+                check(Opt::LockItemPickup, "tagGameplayOption11"),
+                check(Opt::DayNightCycle, "tagGameplayOption34"),
+                check(Opt::QuickBuy, "tagGameplayOption02"),
             ],
             vec![
-                check("breakingMoveTo", "tagGameplayOption27"),
-                check("cameraShake", "tagGameplayOption25"),
-                check("gore", "tagGameplayOption16"),
+                check(Opt::BreakingMoveTo, "tagGameplayOption27"),
+                check(Opt::CameraShake, "tagGameplayOption25"),
+                check(Opt::Gore, "tagGameplayOption16"),
                 // (`tagGameplayOption17`, `blood`, only with more than one entry: its list gets one, so never shown.)
-                slider("corpsePersistence", "tagGameplayOption19"),
-                slider("inactiveUpdateRate", "tagGameplayOption23"),
-                slider("autoLootRadius", "tagGameplayOption32"),
+                slider(Opt::CorpsePersistence, "tagGameplayOption19"),
+                slider(Opt::InactiveUpdateRate, "tagGameplayOption23"),
+                slider(Opt::AutoLootRadius, "tagGameplayOption32"),
                 drop(Shown::Language, "tagGameplayOption09"),
                 drop(Shown::MainMenu, "tagHUDOption20"),
             ],
         ],
         Tab::Interface => vec![
             vec![
-                check("tutorialTips", "tagGameplayOption18"),
-                check("screenEffects", "tagHUDOption21"),
-                check("errorMessages", "tagGameplayOption30"),
-                check("extraRollovers", "tagGameplayOption05"),
-                check("showMonsterLevelOnRollover", "tagGameplayOption06"),
-                check("displayDamage", "tagGameplayOption04"),
-                check("critMultipliers", "tagGameplayOption22"),
-                check("autoItemTooltips", "tagGameplayOption03"),
-                check("sortConfirmBypass", "tagHUDOption09"),
-                check("newItemHighlight", "tagHUDOption22"),
+                check(Opt::TutorialTips, "tagGameplayOption18"),
+                check(Opt::ScreenEffects, "tagHUDOption21"),
+                check(Opt::ErrorMessages, "tagGameplayOption30"),
+                check(Opt::ExtraRollovers, "tagGameplayOption05"),
+                check(Opt::ShowMonsterLevelOnRollover, "tagGameplayOption06"),
+                check(Opt::DisplayDamage, "tagGameplayOption04"),
+                check(Opt::CritMultipliers, "tagGameplayOption22"),
+                check(Opt::AutoItemTooltips, "tagGameplayOption03"),
+                check(Opt::SortConfirmBypass, "tagHUDOption09"),
+                check(Opt::NewItemHighlight, "tagHUDOption22"),
                 // PORT: the HUD FPS counter lives with the other interface toggles (the engine has no tag for it).
-                check("showFPS", "Show FPS"),
+                check(Opt::ShowFPS, "Show FPS"),
             ],
             vec![
-                check("targetOutline", "tagGameplayOption14"),
-                check("showTime", "tagHUDOption19"),
-                check("hotbarCooldownCounter", "tagHUDOption14"),
-                check("toggledAurasSelf", "tagHUDOption15"),
-                check("toggledAurasOther", "tagHUDOption16"),
-                check("toggledWeaponEffects", "tagHUDOption17"),
-                check("detailItemTooltips", "tagHUDOption23"),
-                check("standardHUD", "tagHUDOption24"),
-                check("transferConfirmBypass", "tagHUDOption25"),
-                check("largeCursor", "tagHUDOption26"),
+                check(Opt::TargetOutline, "tagGameplayOption14"),
+                check(Opt::ShowTime, "tagHUDOption19"),
+                check(Opt::HotbarCooldownCounter, "tagHUDOption14"),
+                check(Opt::ToggledAurasSelf, "tagHUDOption15"),
+                check(Opt::ToggledAurasOther, "tagHUDOption16"),
+                check(Opt::ToggledWeaponEffects, "tagHUDOption17"),
+                check(Opt::DetailItemTooltips, "tagHUDOption23"),
+                check(Opt::StandardHUD, "tagHUDOption24"),
+                check(Opt::TransferConfirmBypass, "tagHUDOption25"),
+                check(Opt::LargeCursor, "tagHUDOption26"),
             ],
         ],
         Tab::HealthBars => vec![
             vec![
-                check("playerLocalBar", "tagHUDOption06"),
-                check("playerBars", "tagHUDOption01"),
-                check("playerHealth", "tagHUDOption02"),
-                check("petBars", "tagHUDOption07"),
-                check("monsterBars", "tagHUDOption03"),
-                check("monsterHealth", "tagHUDOption04"),
-                check("monsterBarsUndamaged", "tagHUDOption08"),
-                check("monsterIcons", "tagHUDOption05"),
+                check(Opt::PlayerLocalBar, "tagHUDOption06"),
+                check(Opt::PlayerBars, "tagHUDOption01"),
+                check(Opt::PlayerHealth, "tagHUDOption02"),
+                check(Opt::PetBars, "tagHUDOption07"),
+                check(Opt::MonsterBars, "tagHUDOption03"),
+                check(Opt::MonsterHealth, "tagHUDOption04"),
+                check(Opt::MonsterBarsUndamaged, "tagHUDOption08"),
+                check(Opt::MonsterIcons, "tagHUDOption05"),
             ],
             vec![
-                check("healthBarsPercent", "tagHUDOption12"),
-                check("playerBarsLarge", "tagHUDOption18"),
-                check("monsterBarsLarge", "tagHUDOption10"),
-                check("bossBarsLarge", "tagHUDOption11"),
-                check("monsterBarsDebuffs", "tagHUDOption13"),
+                check(Opt::HealthBarsPercent, "tagHUDOption12"),
+                check(Opt::PlayerBarsLarge, "tagHUDOption18"),
+                check(Opt::MonsterBarsLarge, "tagHUDOption10"),
+                check(Opt::BossBarsLarge, "tagHUDOption11"),
+                check(Opt::MonsterBarsDebuffs, "tagHUDOption13"),
             ],
         ],
         Tab::Audio => vec![vec![
             drop(Shown::OutputDevice, "tagAudioOption07"),
             drop(Shown::InputDevice, "tagAudioOption09"),
-            check("voicechatEnabled", "tagAudioOption11"),
-            check("voicechatPushToTalk", "tagAudioOption13"),
-            check("micLoopback", "tagAudioOption10"),
-            slider("masterVolume", "tagAudioOption01"),
-            slider("musicVolume", "tagAudioOption02"),
-            slider("effectsVolume", "tagAudioOption03"),
-            slider("ambientVolume", "tagAudioOption04"),
-            slider("dialogVolume", "tagAudioOption05"),
-            slider("voiceVolume", "tagAudioOption12"),
-            check("errorSpeech", "tagAudioOption08"),
+            check(Opt::VoicechatEnabled, "tagAudioOption11"),
+            check(Opt::VoicechatPushToTalk, "tagAudioOption13"),
+            check(Opt::MicLoopback, "tagAudioOption10"),
+            slider(Opt::MasterVolume, "tagAudioOption01"),
+            slider(Opt::MusicVolume, "tagAudioOption02"),
+            slider(Opt::EffectsVolume, "tagAudioOption03"),
+            slider(Opt::AmbientVolume, "tagAudioOption04"),
+            slider(Opt::DialogVolume, "tagAudioOption05"),
+            slider(Opt::VoiceVolume, "tagAudioOption12"),
+            check(Opt::ErrorSpeech, "tagAudioOption08"),
         ]],
         Tab::Video => vec![
             vec![
                 drop(Shown::RenderDevice, "tagVideoOption30"),
                 drop(Shown::WindowMode, "tagVideoOption29"),
                 drop(Shown::Resolution, "tagVideoOption01"),
-                // Anti-aliasing (the DirectX 11 deferred path): a check box with its label on the left.
-                check_left("fxaa", "tagVideoOption13"),
+                check_left(Opt::Fxaa, "tagVideoOption13"),
                 drop(Shown::Aniso, "tagVideoOption25"),
-                drop(Shown::Quality("textureQuality"), "tagVideoOption02"),
+                drop(Shown::Quality(Opt::TextureQuality), "tagVideoOption02"),
                 drop(Shown::Shadows, "tagVideoOption03"),
-                slider("uiScale", "tagVideoOption23"),
-                // "Fullscreen Gamma" (`gamma`): the exclusive fullscreen gamma ramp.
-                slider("gamma", "tagVideoOption10"),
+                slider(Opt::UiScale, "tagVideoOption23"),
+                slider(Opt::Gamma, "tagVideoOption10"),
             ],
             vec![
-                drop(Shown::Quality("detailLevel"), "tagVideoOption24"),
-                drop(Shown::Quality("reflectionQuality"), "tagVideoOption04"),
-                drop(Shown::Quality("fxQuality"), "tagVideoOption27"),
-                drop(Shown::Quality("lightingQuality"), "tagVideoOption28"),
+                drop(Shown::Quality(Opt::DetailLevel), "tagVideoOption24"),
+                drop(Shown::Quality(Opt::ReflectionQuality), "tagVideoOption04"),
+                drop(Shown::Quality(Opt::FxQuality), "tagVideoOption27"),
+                drop(Shown::Quality(Opt::LightingQuality), "tagVideoOption28"),
                 drop(Shown::Weather, "tagVideoOption26"),
                 drop(Shown::ColorBlind, "tagVideoOption12"),
-                check("syncToRefresh", "tagVideoOption11"),
-                check("detailObjects", "tagVideoOption09"),
-                check("ambientocclusion", "tagVideoOption15"),
+                check(Opt::SyncToRefresh, "tagVideoOption11"),
+                check(Opt::DetailObjects, "tagVideoOption09"),
+                check(Opt::Ambientocclusion, "tagVideoOption15"),
                 // PORT: the frame limiter (literal English label; the engine has no tag for it).
                 drop(Shown::MaxFps, "FPS Limit"),
             ],
             vec![
-                check("advancedEffects", "tagVideoOption08"),
-                check("depthOfField", "tagVideoOption05"),
-                check("softParticles", "tagVideoOption06"),
-                check("hdrLighting", "tagVideoOption16"),
-                check("fog", "tagVideoOption32"),
+                check(Opt::AdvancedEffects, "tagVideoOption08"),
+                check(Opt::DepthOfField, "tagVideoOption05"),
+                check(Opt::SoftParticles, "tagVideoOption06"),
+                check(Opt::HdrLighting, "tagVideoOption16"),
+                check(Opt::Fog, "tagVideoOption32"),
             ],
         ],
         // The key list fills the page above; the movement dropdown sits along its bottom edge. PORT: no gamepad, so
@@ -152,11 +151,11 @@ pub(super) fn ctls(tab: Tab) -> Vec<Ctl> {
 
 /// The layout environment `build` measures with, in reference units: the page's content size (`pageExtent*`),
 /// the check-box and dropdown-arrow texture widths, and a label-width measure.
-pub(super) struct Env<'a> {
+pub(super) struct Env<M: FnMut(&str) -> f32> {
     pub size: Vec2,
     pub check_w: f32,
     pub arrow_w: f32,
-    pub measure: &'a mut dyn FnMut(&str) -> f32,
+    pub measure: M,
 }
 
 /// Side margin inside the page, gap between a label and its control, and the column gap range.
@@ -203,12 +202,11 @@ fn tab_metrics(tab: Tab) -> (f32, f32, bool) {
 /// Places a tab's controls: sizes the columns to their widest left labels, spreads them across the page
 /// (shrinking dropdown boxes when they would not fit), and sets every control just past its label, clamped
 /// inside the page's right edge. Returns the controls in flow order with page-local reference coordinates.
-pub(super) fn layout(tab: Tab, env: &mut Env) -> Vec<Ctl> {
+pub(super) fn layout<M: FnMut(&str) -> f32>(tab: Tab, env: &mut Env<M>) -> Vec<Ctl> {
     let mut cols = page(tab);
     let (row_h, top, bottom) = tab_metrics(tab);
     let n = cols.len();
     let usable = env.size.x - 2.0 * PAD;
-    // The widest left label per column (a check box's label sits right of it, so does not push the column).
     let mut label_max = vec![0.0f32; n];
     for (i, col) in cols.iter().enumerate() {
         for c in col {
@@ -305,9 +303,8 @@ pub(super) fn layout(tab: Tab, env: &mut Env) -> Vec<Ctl> {
     cols.into_iter().flatten().collect()
 }
 
-/// The environment a dropdown's rows / shown text read besides the draft: the audio device lists, the render
-/// adapter list, the mounted localisations, the effective primary monitor and the localisation tag table.
-/// `screen` is the window's physical size, the resolution fallback when there is no monitor.
+/// What a dropdown's rows / shown text read besides the draft: the audio device lists, render adapters, mounted
+/// localisations, primary monitor and tag table. `screen` (physical size) is the resolution fallback.
 pub(super) struct ChoiceCtx<'a> {
     devices: &'a gd_audio::devices::AudioDevices,
     pub adapters: &'a crate::render_devices::RenderAdapters,
@@ -339,9 +336,9 @@ impl<'a> ChoiceCtx<'a> {
 
 /// A device dropdown's rows: row 0 "Default" sets index 0 (the system default), row k + 1 sets the list's entry k.
 fn device_rows(
-    k: &'static str,
+    k: Opt,
     entries: &[gd_audio::devices::AudioDeviceEntry],
-) -> Vec<(String, Vec<(&'static str, Value)>)> {
+) -> Vec<(String, Vec<(Opt, Value)>)> {
     core::iter::once(("Default".to_string(), vec![(k, Value::Int(0))]))
         .chain(
             entries
@@ -363,8 +360,8 @@ fn device_shown(index: i32, entries: &[gd_audio::devices::AudioDeviceEntry]) -> 
 /// The stored `language` option string (e.g. "English"); the factory default when the value is missing or
 /// not a string.
 pub(super) fn language_option(o: &GameOptions) -> &str {
-    match o.get("language") {
-        Some(Value::Str(s)) => s,
+    match o.get(Opt::Language) {
+        Value::Str(s) => s,
         _ => "English",
     }
 }
@@ -406,8 +403,8 @@ fn mode_label(w: u32, h: u32, millihertz: u32) -> String {
 
 /// The stored `resolution` when it passes the window-size clamp ([`crate::settings::window_size`]).
 fn stored_resolution(o: &GameOptions) -> Option<(u32, u32)> {
-    match o.get("resolution") {
-        Some(Value::Vec2(w, h)) => crate::settings::window_size(*w, *h),
+    match o.get(Opt::Resolution) {
+        Value::Vec2(w, h) => crate::settings::window_size(*w, *h),
         _ => None,
     }
 }
@@ -417,8 +414,8 @@ fn stored_resolution(o: &GameOptions) -> Option<(u32, u32)> {
 /// mode row carries it, the window's physical size is appended as the last row.
 /// PORT: a row writes `resolution` only (the engine also writes `refreshRate`).
 /// PORT: no synthetic common resolutions; the list is the monitor's modes (and that fallback row).
-fn resolution_rows(o: &GameOptions, ctx: &ChoiceCtx) -> Vec<(String, Vec<(&'static str, Value)>)> {
-    let mut rows: Vec<(String, Vec<(&'static str, Value)>)> = Vec::new();
+fn resolution_rows(o: &GameOptions, ctx: &ChoiceCtx) -> Vec<(String, Vec<(Opt, Value)>)> {
+    let mut rows: Vec<(String, Vec<(Opt, Value)>)> = Vec::new();
     if let Some(m) = ctx.monitor {
         let mut modes: Vec<(u32, u32, u32)> = m
             .video_modes
@@ -438,10 +435,13 @@ fn resolution_rows(o: &GameOptions, ctx: &ChoiceCtx) -> Vec<(String, Vec<(&'stat
             if rows.iter().any(|(l, _)| *l == label) {
                 continue;
             }
-            rows.push((label, vec![("resolution", Value::Vec2(w as i32, h as i32))]));
+            rows.push((
+                label,
+                vec![(Opt::Resolution, Value::Vec2(w as i32, h as i32))],
+            ));
         }
     }
-    let carries = |rows: &[(String, Vec<(&'static str, Value)>)], w: u32, h: u32| {
+    let carries = |rows: &[(String, Vec<(Opt, Value)>)], w: u32, h: u32| {
         rows.iter().any(|(_, sets)| {
             matches!(sets.first(), Some((_, Value::Vec2(rw, rh))) if (*rw as u32, *rh as u32) == (w, h))
         })
@@ -452,7 +452,7 @@ fn resolution_rows(o: &GameOptions, ctx: &ChoiceCtx) -> Vec<(String, Vec<(&'stat
         let (w, h) = (ctx.screen.x as u32, ctx.screen.y as u32);
         rows.push((
             format!("{} x {}", w, h),
-            vec![("resolution", Value::Vec2(w as i32, h as i32))],
+            vec![(Opt::Resolution, Value::Vec2(w as i32, h as i32))],
         ));
     }
     rows
@@ -509,7 +509,6 @@ fn label(ctx: &ChoiceCtx, key: &str, fallback: &str) -> String {
 /// display names and the host's device / resolution / render-device labels stay invariant.
 pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
     match s {
-        // An unknown spelling shows the factory default.
         Shown::Language => gd_formats::text::LANGUAGES
             .iter()
             .find(|l| l.option == language_option(o))
@@ -521,12 +520,12 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
             "Forgotten Gods",
             "Fangs of Asterkarn",
         ]
-        .get(o.int("mainMenu").clamp(0, 3) as usize)
+        .get(o.int(Opt::MainMenu).clamp(0, 3) as usize)
         .copied()
         .unwrap_or_default()
         .into(),
-        Shown::OutputDevice => device_shown(o.int("soundDevice"), &ctx.devices.output),
-        Shown::InputDevice => device_shown(o.int("captureDevice"), &ctx.devices.input),
+        Shown::OutputDevice => device_shown(o.int(Opt::SoundDevice), &ctx.devices.output),
+        Shown::InputDevice => device_shown(o.int(Opt::CaptureDevice), &ctx.devices.input),
         // The stored `device` index clamped to the adapter list (out of range → row 0); no adapter
         // enumerated (headless) keeps the placeholder.
         Shown::RenderDevice => {
@@ -534,23 +533,22 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
             if entries.is_empty() {
                 "[1] Vulkan".into()
             } else {
-                let i = o.int("device").clamp(0, entries.len() as i32 - 1) as usize;
+                let i = o.int(Opt::Device).clamp(0, entries.len() as i32 - 1) as usize;
                 adapter_label(i, &entries[i])
             }
         }
         // `OptionsWindow::AddWindowModeDropBox`: 0 Fullscreen, 1 Windowed, 2 Windowed (Borderless).
         Shown::WindowMode => {
-            let (tag, en) = WINDOW_MODE[o.int("screenMode").clamp(0, 2) as usize];
+            let (tag, en) = WINDOW_MODE[o.int(Opt::ScreenMode).clamp(0, 2) as usize];
             label(ctx, tag, en)
         }
         Shown::Resolution => resolution_shown(o, ctx),
-        Shown::Aniso => match o.int("anisotropicFiltering") {
+        Shown::Aniso => match o.int(Opt::AnisotropicFiltering) {
             n if n <= 1 => label(ctx, "tagOptionOff", "Off"),
             n => format!("{n}x"),
         },
         Shown::Quality(_) | Shown::Weather | Shown::Shadows => {
             let i = selected(s, o);
-            // The engine shows the selected item's text.
             let (tag, en) = match s {
                 Shown::Quality(_) => (QUALITY[i].0, quality_english(QUALITY[i].0)),
                 _ if i == 0 => ("tagOptionOff", "Off"),
@@ -559,16 +557,16 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
             label(ctx, tag, en)
         }
         Shown::ColorBlind => {
-            let (tag, en) = COLOR_BLIND[o.int("colorblind").clamp(0, 3) as usize];
+            let (tag, en) = COLOR_BLIND[o.int(Opt::Colorblind).clamp(0, 3) as usize];
             label(ctx, tag, en)
         }
         Shown::Movement => {
-            let (tag, en) = MOVEMENT[o.int("movementType").clamp(0, 2) as usize];
+            let (tag, en) = MOVEMENT[o.int(Opt::MovementType).clamp(0, 2) as usize];
             label(ctx, tag, en)
         }
         // PORT: the frame-limiter cap; a value no row carries shows as its number (like a resolution).
         Shown::MaxFps => {
-            let n = o.int("maxFPS");
+            let n = o.int(Opt::MaxFPS);
             if n <= 0 {
                 label(ctx, "tagOptionOff", "Off")
             } else {
@@ -607,8 +605,8 @@ fn quality_english(tag: &str) -> &'static str {
 /// Low..Very High (4); detailLevel (5); shadows Low..Ultra (5) after Off.
 pub(super) fn level_count(s: Shown) -> usize {
     match s {
-        Shown::Quality("textureQuality") => 3,
-        Shown::Quality("detailLevel") | Shown::Shadows => 5,
+        Shown::Quality(Opt::TextureQuality) => 3,
+        Shown::Quality(Opt::DetailLevel) | Shown::Shadows => 5,
         _ => 4,
     }
 }
@@ -620,11 +618,9 @@ pub(super) fn levels<T>(n: usize, f: impl Fn((&'static str, &'static str)) -> T)
 
 /// The quality in the file as an index. `Options::LoadFile`: "low" 0, "high" 2, "very high" 3,
 /// "ultra" 4, anything else 1 (medium).
-pub(super) fn quality_level(o: &GameOptions, k: &str) -> usize {
-    match o.get(k) {
-        Some(Value::Quality(q)) => QUALITY.iter().position(|(_, v)| v == q).unwrap_or(1),
-        _ => 1,
-    }
+pub(super) fn quality_level(o: &GameOptions, k: Opt) -> usize {
+    let q = o.quality(k);
+    QUALITY.iter().position(|(_, v)| *v == q).unwrap_or(1)
 }
 
 /// The list item a dropdown shows as selected. `OptionsWindow::Load`: the stored quality index clamped to the entry
@@ -635,13 +631,13 @@ pub(super) fn selected(s: Shown, o: &GameOptions) -> usize {
     match s {
         Shown::MaxFps => FPS_CAPS
             .iter()
-            .position(|&n| n == o.int("maxFPS"))
+            .position(|&n| n == o.int(Opt::MaxFPS))
             .map_or(0, |i| i + 1),
         Shown::Quality(k) => quality_level(o, k).min(max),
-        Shown::Weather if !o.flag("weatherEnabled") => 0,
-        Shown::Weather => quality_level(o, "weatherQuality").min(max) + 1,
-        Shown::Shadows if !o.flag("shadows") => 0,
-        Shown::Shadows => quality_level(o, "shadowQuality").min(max) + 1,
+        Shown::Weather if !o.flag(Opt::WeatherEnabled) => 0,
+        Shown::Weather => quality_level(o, Opt::WeatherQuality).min(max) + 1,
+        Shown::Shadows if !o.flag(Opt::Shadows) => 0,
+        Shown::Shadows => quality_level(o, Opt::ShadowQuality).min(max) + 1,
         _ => 0,
     }
 }
@@ -653,8 +649,8 @@ pub(super) fn choices(
     s: Shown,
     o: &GameOptions,
     ctx: &ChoiceCtx,
-) -> Vec<(String, Vec<(&'static str, Value)>)> {
-    let ints = |k: &'static str, names: &[&str]| {
+) -> Vec<(String, Vec<(Opt, Value)>)> {
+    let ints = |k: Opt, names: &[&str]| {
         names
             .iter()
             .enumerate()
@@ -662,7 +658,7 @@ pub(super) fn choices(
             .collect()
     };
     // (display tag, English fallback) pairs; the pick still sets the row's index.
-    let tagged_ints = |k: &'static str, rows: &[(&str, &str)]| {
+    let tagged_ints = |k: Opt, rows: &[(&str, &str)]| {
         rows.iter()
             .enumerate()
             .map(|(i, &(tag, en))| (label(ctx, tag, en), vec![(k, Value::Int(i as i32))]))
@@ -670,7 +666,7 @@ pub(super) fn choices(
     };
     match s {
         Shown::MainMenu => ints(
-            "mainMenu",
+            Opt::MainMenu,
             &[
                 "Grim Dawn",
                 "Ashes of Malmouth",
@@ -678,17 +674,17 @@ pub(super) fn choices(
                 "Fangs of Asterkarn",
             ],
         ),
-        Shown::WindowMode => tagged_ints("screenMode", &WINDOW_MODE),
-        Shown::ColorBlind => tagged_ints("colorblind", &COLOR_BLIND),
-        Shown::Movement => tagged_ints("movementType", &MOVEMENT),
+        Shown::WindowMode => tagged_ints(Opt::ScreenMode, &WINDOW_MODE),
+        Shown::ColorBlind => tagged_ints(Opt::Colorblind, &COLOR_BLIND),
+        Shown::Movement => tagged_ints(Opt::MovementType, &MOVEMENT),
         Shown::MaxFps => core::iter::once((
             label(ctx, "tagOptionOff", "Off"),
-            vec![("maxFPS", Value::Int(0))],
+            vec![(Opt::MaxFPS, Value::Int(0))],
         ))
         .chain(
             FPS_CAPS
                 .iter()
-                .map(|&n| (format!("{n}"), vec![("maxFPS", Value::Int(n))])),
+                .map(|&n| (format!("{n}"), vec![(Opt::MaxFPS, Value::Int(n))])),
         )
         .collect(),
         Shown::Aniso => [1, 2, 4, 8, 16]
@@ -700,7 +696,7 @@ pub(super) fn choices(
                     } else {
                         format!("{n}x")
                     },
-                    vec![("anisotropicFiltering", Value::Int(n))],
+                    vec![(Opt::AnisotropicFiltering, Value::Int(n))],
                 )
             })
             .collect(),
@@ -712,42 +708,47 @@ pub(super) fn choices(
         }),
         Shown::Weather => core::iter::once((
             label(ctx, "tagOptionOff", "Off"),
-            vec![("weatherEnabled", Value::Bool(false))],
+            vec![(Opt::WeatherEnabled, Value::Bool(false))],
         ))
         .chain(levels(level_count(s), |(tag, v)| {
             (
                 label(ctx, tag, quality_english(tag)),
                 vec![
-                    ("weatherEnabled", Value::Bool(true)),
-                    ("weatherQuality", Value::Quality(v.to_string())),
+                    (Opt::WeatherEnabled, Value::Bool(true)),
+                    (Opt::WeatherQuality, Value::Quality(v.to_string())),
                 ],
             )
         }))
         .collect(),
         Shown::Shadows => core::iter::once((
             label(ctx, "tagOptionOff", "Off"),
-            vec![("shadows", Value::Bool(false))],
+            vec![(Opt::Shadows, Value::Bool(false))],
         ))
         .chain(levels(level_count(s), |(tag, v)| {
             (
                 label(ctx, tag, quality_english(tag)),
                 vec![
-                    ("shadows", Value::Bool(true)),
-                    ("shadowQuality", Value::Quality(v.to_string())),
+                    (Opt::Shadows, Value::Bool(true)),
+                    (Opt::ShadowQuality, Value::Quality(v.to_string())),
                 ],
             )
         }))
         .collect(),
-        Shown::OutputDevice => device_rows("soundDevice", &ctx.devices.output),
+        Shown::OutputDevice => device_rows(Opt::SoundDevice, &ctx.devices.output),
         // PORT: the engine binds this list to `soundDevice` (an `OptionsWindow::Load` bug), not replicated.
-        Shown::InputDevice => device_rows("captureDevice", &ctx.devices.input),
+        Shown::InputDevice => device_rows(Opt::CaptureDevice, &ctx.devices.input),
         Shown::Resolution => resolution_rows(o, ctx),
         Shown::RenderDevice => ctx
             .adapters
             .entries
             .iter()
             .enumerate()
-            .map(|(i, e)| (adapter_label(i, e), vec![("device", Value::Int(i as i32))]))
+            .map(|(i, e)| {
+                (
+                    adapter_label(i, e),
+                    vec![(Opt::Device, Value::Int(i as i32))],
+                )
+            })
             .collect(),
         Shown::Language => ctx
             .languages
@@ -755,7 +756,7 @@ pub(super) fn choices(
             .map(|l| {
                 (
                     l.name.to_string(),
-                    vec![("language", Value::Str(l.option.to_string()))],
+                    vec![(Opt::Language, Value::Str(l.option.to_string()))],
                 )
             })
             .collect(),
@@ -786,6 +787,6 @@ pub(super) fn rollover_tag(label: &str) -> String {
 
 /// A slider option's value as 0..1 and back. PORT: corpse persistence / background FPS / auto loot radius are
 /// taken as 0..1 too.
-pub(super) fn slider_get(o: &GameOptions, k: &str) -> f32 {
+pub(super) fn slider_get(o: &GameOptions, k: Opt) -> f32 {
     o.float(k).clamp(0.0, 1.0)
 }

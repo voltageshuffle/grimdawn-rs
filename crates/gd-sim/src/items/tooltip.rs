@@ -86,7 +86,7 @@ pub fn format_rich(fmt: &str, args: &[Arg]) -> String {
 }
 
 /// [`format`] keeping the text's own spacing (a tag's double spaces; only the ends are trimmed).
-pub fn format_spaced(fmt: &str, args: &[Arg]) -> String {
+pub(crate) fn format_spaced(fmt: &str, args: &[Arg]) -> String {
     let mut s = expand(fmt, args, false, false);
     trim_in_place(&mut s);
     s
@@ -208,15 +208,13 @@ fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
     out.s
 }
 
-/// One numeric argument as the engine's param prints it (`conv` the tag's letter, `plus` its `+`,
-/// `prec` its `.N`): `f`, `g` (and `s`) the float param, printed as C `%.Nf` (`%+.Nf`) with only a
-/// final `.0` dropped (`LocalizationManager::FloatParamToString`: `%.1f` of 3 is `3`, `%.2f` of
-/// 1.5 is `1.50`); `d` the int param, with a `+` only above 0 (`LocalizationManager::IntParamToString`);
-/// `t` (a text param the game never feeds a number) a whole number or one decimal.
-/// Ties: `FloatParamToString` prints through `__stdio_common_vswprintf_s` of the UCRT (imported as `api-ms-win-crt-stdio`,
-/// default printf options: no legacy flag changes rounding), which since Windows 10 2004 rounds an exactly
-/// representable tie to even (12.5 → "12", 0.125 → `%.2f` "0.12"; an f32 widens to f64 exactly): the same as Rust's
-/// `{:.N}`. The ucrtbase 10.0.10240 the install bundles (apiset names resolve to the system's on Windows 10+) rounded ties up.
+/// One numeric argument as the engine's param prints it (`conv` the tag's letter, `plus` its `+`, `prec` its `.N`):
+/// `f`, `g` (and `s`) the float param, printed as C `%.Nf` (`%+.Nf`) with only a final `.0` dropped
+/// (`LocalizationManager::FloatParamToString`: `%.1f` of 3 is `3`, `%.2f` of 1.5 is `1.50`); `d` the int param, with a
+/// `+` only above 0 (`IntParamToString`); `t` (a text param the game never feeds a number) a whole number or one
+/// decimal. Ties: `FloatParamToString` prints through the UCRT's `__stdio_common_vswprintf_s`, which since Windows 10
+/// 2004 rounds an exactly representable tie to even (12.5 → "12", 0.125 → `%.2f` "0.12"): the same as Rust's `{:.N}`.
+/// The ucrtbase 10.0.10240 the install bundles rounded ties up.
 pub(crate) fn number(conv: char, plus: bool, prec: usize, v: f32) -> String {
     use core::fmt::Write as _;
     let mut s = String::new();
@@ -308,7 +306,7 @@ fn armor_lines(tags: &TagTable, a: &Attr, base: Option<f32>, rich: bool) -> [Opt
 /// `player_speed` is that getter: the player's accumulated `AttackSpeed` value × (1 + its
 /// modifier %) × (1 + its multiplier); `anim_rate` the weapon animation's
 /// `GetFrameRate / GetLength`, 1 without one.
-pub fn attack_speed_line(
+pub(crate) fn attack_speed_line(
     tags: &TagTable,
     value: f32,
     player_speed: f32,
@@ -373,27 +371,18 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
     // `tagConversion<out>`), or `tagDamageRemoval` (percent, in) when the out type has no
     // name; nothing at 0 %.
     if a.class == "ConversionAttribute" {
-        let pct = a
-            .values
-            .iter()
-            .find(|(k, _)| k.starts_with("conversionPercentage"))
-            .map(|x| x.1)?;
+        let pct = a.values.first().map(|x| x.1)?;
         if pct * 0.01 <= 0.0 {
             return None;
         }
-        let ty = |p: &str| {
-            a.values
-                .iter()
-                .find_map(|(k, _)| {
-                    k.strip_prefix(p)
-                        .and_then(|r| r.split_once(':'))
-                        .map(|(_, n)| n)
-                })
+        let conv = a.conv?;
+        let ty = |n: &str| {
+            Some(n)
                 .filter(|n| !n.is_empty())
                 .and_then(|n| t(&format!("tagConversion{n}")))
         };
-        let inp = ty("conversionInType")?;
-        return Some(match ty("conversionOutType") {
+        let inp = ty(conv.from)?;
+        return Some(match ty(conv.to) {
             Some(out) => render(
                 t("tagDamageConversion")?,
                 &[Arg::Num(pct), Arg::Str(inp), Arg::Str(out)],
@@ -408,7 +397,7 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
     }
     // By field: merged stores use a generic class (`CharAttribute`) and one
     // class can cover several fields.
-    let (f0, first) = a.values.first().map(|(k, v)| (&**k, *v))?;
+    let (f0, first) = a.values.first().map(|(k, v)| (k.as_str(), *v))?;
     let def = crate::attributes::lookup(f0).or_else(|| crate::attributes::class_def(a.class))?;
     let v = |f: Option<&str>| f.and_then(|f| a.get(f)).unwrap_or(0.0);
     match a.class {
@@ -635,7 +624,7 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
 ///   mana burn defenses: an empty `CreateRangeNumbers`.
 ///
 /// `rich` keeps the `^X` colour codes ([`format_rich`]).
-pub fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool) -> Option<String> {
+pub(crate) fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool) -> Option<String> {
     fn t<'a>(tags: &'a TagTable, k: &'a str) -> &'a str {
         tags.get(k).unwrap_or(k)
     }
@@ -677,8 +666,8 @@ pub fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool) -> Opt
                 return None;
             }
             let regen = min.values.first().is_some_and(|(k, _)| {
-                k.eq_ignore_ascii_case("characterLifeRegen")
-                    || k.eq_ignore_ascii_case("characterManaRegen")
+                k.as_str().eq_ignore_ascii_case("characterLifeRegen")
+                    || k.as_str().eq_ignore_ascii_case("characterManaRegen")
             });
             let f = if regen {
                 "Float1Format"
@@ -688,12 +677,7 @@ pub fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool) -> Opt
             return join(vec![pair(f, a, b)]);
         }
         "ConversionAttribute" => {
-            let pct = |a: &Attr| {
-                a.values
-                    .iter()
-                    .find(|(k, _)| k.starts_with("conversionPercentage"))
-                    .map_or(0.0, |x| x.1)
-            };
+            let pct = |a: &Attr| a.values.first().map_or(0.0, |x| x.1);
             let (a, b) = (pct(min), pct(max));
             if a == 0.0 && b == 0.0 {
                 return None;
@@ -890,34 +874,34 @@ pub const CLASS_KEYS: [&str; 85] = [
 ];
 
 pub mod tc {
-    pub const DEFAULT: u8 = 0;
+    pub(crate) const DEFAULT: u8 = 0;
     pub const ITEM_BANNER: u8 = 2;
-    pub const DESCRIPTION: u8 = 17;
+    pub(crate) const DESCRIPTION: u8 = 17;
     pub const BASE_STATS: u8 = 18;
-    pub const BONUSES: u8 = 19;
-    pub const REQUIREMENTS: u8 = 20;
-    pub const SET_NAME: u8 = 21;
-    pub const SET_DESCRIPTION: u8 = 22;
-    pub const SET_COMPONENT_MISSING: u8 = 23;
-    pub const SET_COMPONENT_HAVE: u8 = 24;
-    pub const SET_BONUSES: u8 = 26;
-    pub const SET_BONUSES_OFF: u8 = 28;
-    pub const RELIC_NAME: u8 = 29;
-    pub const RELIC_NUMBER: u8 = 31;
-    pub const RELIC_DESCRIPTION: u8 = 32;
-    pub const RELIC_BONUS: u8 = 33;
-    pub const DIRECTIONS: u8 = 35;
-    pub const SKILL_HEADING: u8 = 36;
+    pub(crate) const BONUSES: u8 = 19;
+    pub(crate) const REQUIREMENTS: u8 = 20;
+    pub(crate) const SET_NAME: u8 = 21;
+    pub(crate) const SET_DESCRIPTION: u8 = 22;
+    pub(crate) const SET_COMPONENT_MISSING: u8 = 23;
+    pub(crate) const SET_COMPONENT_HAVE: u8 = 24;
+    pub(crate) const SET_BONUSES: u8 = 26;
+    pub(crate) const SET_BONUSES_OFF: u8 = 28;
+    pub(crate) const RELIC_NAME: u8 = 29;
+    pub(crate) const RELIC_NUMBER: u8 = 31;
+    pub(crate) const RELIC_DESCRIPTION: u8 = 32;
+    pub(crate) const RELIC_BONUS: u8 = 33;
+    pub(crate) const DIRECTIONS: u8 = 35;
+    pub(crate) const SKILL_HEADING: u8 = 36;
     pub const SKILL_NAME: u8 = 37;
     pub const SKILL_DESCRIPTION: u8 = 39;
-    pub const ENCHANTMENT_NAME: u8 = 43;
-    pub const ENCHANTMENT_NAME_LINE: u8 = 11;
-    pub const FORMULA_DESCRIPTION: u8 = 58;
-    pub const FORMULA_REAGENTS: u8 = 59;
-    pub const FORMULA_REAGENT_HAVE: u8 = 60;
-    pub const ARTIFACT_CLASS: u8 = 66;
-    pub const ARTIFACT_BONUS_TITLE: u8 = 67;
-    pub const ARTIFACT_CRAFT: u8 = 69;
+    pub(crate) const ENCHANTMENT_NAME: u8 = 43;
+    pub(crate) const ENCHANTMENT_NAME_LINE: u8 = 11;
+    pub(crate) const FORMULA_DESCRIPTION: u8 = 58;
+    pub(crate) const FORMULA_REAGENTS: u8 = 59;
+    pub(crate) const FORMULA_REAGENT_HAVE: u8 = 60;
+    pub(crate) const ARTIFACT_CLASS: u8 = 66;
+    pub(crate) const ARTIFACT_BONUS_TITLE: u8 = 67;
+    pub(crate) const ARTIFACT_CRAFT: u8 = 69;
 }
 
 pub fn blank() -> Line {
@@ -939,7 +923,7 @@ pub fn blank() -> Line {
 /// met with it = `MeetsRequirementWithReduction` (label, reduced need, need,
 /// percent); else `FailsRequirementWithReduction` when the percent is above 0,
 /// else `FailsRequirement`.
-pub fn requirement_lines(
+pub(crate) fn requirement_lines(
     tags: &TagTable,
     r: &super::resolve::Requirements,
     have: Have,
@@ -1012,7 +996,7 @@ pub fn requirement_lines(
 /// (`ItemEquipment::AreRequirementsMet`, `ItemRelic::AreRequirementsMet` shared by
 /// `ItemArtifact` / `ItemEnchantment`): the level against attribute 54's reduction, each
 /// attribute against its [`super::req_reduction::Reduction::for_class`] one.
-pub fn requirements_met(r: &super::resolve::Requirements, have: Have, class: &str) -> bool {
+pub(crate) fn requirements_met(r: &super::resolve::Requirements, have: Have, class: &str) -> bool {
     use super::req_reduction::met;
     let pct = have.reduction.for_class(class);
     met(have.level, r.level as f32, have.reduction.level())
@@ -1025,7 +1009,7 @@ pub fn store_rank(a: &Attr) -> u8 {
     let reduction = a.store == StoreKind::Char
         && a.values
             .first()
-            .is_some_and(|(k, _)| k.ends_with("ReqReduction"));
+            .is_some_and(|(k, _)| k.as_str().ends_with("reqreduction"));
     match a.store {
         StoreKind::Damage => 0,
         StoreKind::Conversion => 1,
@@ -1045,7 +1029,7 @@ pub fn stat_lines(tags: &TagTable, item: &ResolvedItem, keep: impl Fn(&Attr) -> 
 /// details view) each non-global attribute of the item's own stores gets its
 /// [`range_numbers`] appended. The armour attribute writes two lines ([`armor_lines`]): the base
 /// protection with the base lines, the rest first among the defense store's bonus lines.
-pub fn stat_lines_ranged_speed(
+pub(crate) fn stat_lines_ranged_speed(
     tags: &TagTable,
     item: &ResolvedItem,
     keep: impl Fn(&Attr) -> bool,

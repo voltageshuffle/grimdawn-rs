@@ -1,5 +1,8 @@
 //! Headless gameplay: the game's state and rules as ECS components, resources and systems.
 //! Tests build an `App` with the minimal plugin tuple + [`GameLogicPlugin`] (see [`testing`]).
+//!
+//! Binary size: a system with a large body carries `#[inline(never)]`: the ECS inlines a system into both
+//! `run_unsafe` and `run_without_applying_deferred`, which would duplicate the body.
 #![allow(clippy::type_complexity)]
 #![no_std]
 extern crate alloc;
@@ -8,7 +11,7 @@ extern crate std;
 
 pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -18,6 +21,7 @@ pub mod prelude {
     pub use anvil_utils::prelude::*;
     pub use gd_formats::sym::Sym;
     pub use gd_formats::sym::{SymMap, SymSet};
+    pub use gd_game_core::combat::Profiles;
     pub use log::{debug, error, info, warn};
 }
 
@@ -149,7 +153,7 @@ impl Plugin for GameLogicPlugin {
             .init_default::<gd_game_core::creature::BodyCache>()
             .init_default::<monsters::ProxyStates>()
             .init_default::<monsters::UnifiedPools>()
-            .init_default::<monsters::ProfileCache>()
+            .init_default::<gd_game_core::combat::Profiles>()
             .init_default::<collision::WorldCollision>()
             .init_default::<gd_game_core::options::GameOptions>()
             .add_systems(First, creature::collect_body_loads)

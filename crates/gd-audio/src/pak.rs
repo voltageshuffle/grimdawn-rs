@@ -10,10 +10,8 @@
 use super::Sounds;
 use super::cache::Loaded;
 use super::listener::{Listener, SoundClass, VOICES, sound};
-use super::mixer::{OnEnd, PlaysWhilePaused, attach_voice, voice_of};
+use super::mixer::{OnEnd, PlaysWhilePaused, Voice, attach_voice, voice_of};
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_sound::mix::EarGains;
 use gd_formats::arz::Record;
 use gd_game_core::data::GameData;
 
@@ -28,12 +26,13 @@ pub fn playback_speed(freq: f32, rate: Option<u32>) -> f32 {
         .map_or(1.0, |r| (freq / r as f32).max(0.05))
 }
 
-/// A `SoundPak` record as `SoundPak::Load` reads it.
+/// A `SoundPak` record as `SoundPak::Load` reads it. Its variants (file ids and `weightN`, default 25) are
+/// `len` entries of `Sounds::pak_files` / `pak_weights` from `first`.
+#[derive(Clone, Copy)]
 pub struct PakInfo {
     pub(super) class: SoundClass,
-    /// Normalized file keys and their `weightN` (default 25).
-    pub names: Vec<String>,
-    weights: Vec<u32>,
+    first: u32,
+    len: u32,
     pub volume: f32,
     /// `fallOff` as written (a one-shot defaults to 0, a loop to 10).
     pub(super) falloff: Option<f32>,
@@ -44,18 +43,35 @@ pub struct PakInfo {
 }
 
 impl PakInfo {
-    fn read(rec: &Record) -> Self {
-        let names: Vec<String> = numbered(rec, "soundName")
-            .into_iter()
-            .map(|n| gd_formats::vfs::normalize(&n))
-            .collect();
-        let weights = (1..=names.len())
-            .map(|i| rec.i32(&format!("weight{i}")).unwrap_or(25).max(0) as u32)
-            .collect();
+    pub(super) fn pitch(&self, positional: bool, roll: u32) -> f32 {
+        pitch_hz(self.pitch_up, self.pitch_step, positional, roll)
+    }
+}
+
+impl Sounds {
+    /// The `SoundPak` record named `name`, read once per name address (record strings are `'static`).
+    pub fn pak(&mut self, data: &GameData, name: &'static str) -> Option<PakInfo> {
+        let key = (name.as_ptr() as usize, name.len());
+        if let Some(p) = self.paks.get(&key) {
+            return *p;
+        }
+        let info = data.db.get(name).map(|rec| self.read_pak(rec));
+        self.paks.insert(key, info);
+        info
+    }
+
+    fn read_pak(&mut self, rec: &Record) -> PakInfo {
+        let first = self.pak_files.len() as u32;
+        for (i, n) in numbered(rec, "soundName").iter().enumerate() {
+            let id = self.file_id(n);
+            self.pak_files.push(id);
+            self.pak_weights
+                .push(rec.i32(&format!("weight{}", i + 1)).unwrap_or(25).max(0) as u32);
+        }
         PakInfo {
             class: volume_set(rec.str("volumeSet")),
-            names,
-            weights,
+            first,
+            len: self.pak_files.len() as u32 - first,
             volume: rec.f32("volume").unwrap_or(1.0),
             falloff: rec.f32("fallOff"),
             force2d: rec.bool("force2d"),
@@ -65,26 +81,21 @@ impl PakInfo {
         }
     }
 
-    /// The variant `PickSound` takes for `roll` (None without variants).
-    pub(super) fn pick(&self, roll: u32) -> Option<&str> {
-        self.names
-            .get(pick_sound(&self.weights, roll))
-            .map(String::as_str)
+    /// The file ids of every variant of `info`.
+    pub(super) fn pak_variants(&self, info: &PakInfo) -> &[u32] {
+        &self.pak_files[info.first as usize..(info.first + info.len) as usize]
     }
 
-    pub(super) fn pitch(&self, positional: bool, roll: u32) -> f32 {
-        pitch_hz(self.pitch_up, self.pitch_step, positional, roll)
+    /// `SoundPak::PickSound`: the file id of the variant `roll` picks.
+    pub fn pick(&self, info: &PakInfo, roll: u32) -> Option<u32> {
+        let i = info.first as usize;
+        let n = info.len as usize;
+        (n > 0).then(|| self.pak_files[i + pick_sound(&self.pak_weights[i..i + n], roll)])
     }
-}
 
-impl Sounds {
-    pub fn pak(&mut self, data: &GameData, name: &str) -> Option<Arc<PakInfo>> {
-        if let Some(p) = self.paks.get(name) {
-            return p.clone();
-        }
-        let info = data.db.get(name).map(|r| Arc::new(PakInfo::read(r)));
-        self.paks.insert(name.to_owned(), info.clone());
-        info
+    /// The pak's first variant (a looping ambience plays one).
+    pub fn pak_first(&self, info: &PakInfo) -> Option<u32> {
+        (info.len > 0).then(|| self.pak_files[info.first as usize])
     }
 }
 
@@ -102,7 +113,7 @@ pub fn play_pak(
     commands: &mut Commands,
     data: &GameData,
     sounds: &mut Sounds,
-    pak: &str,
+    pak: &'static str,
     at: Option<Vec3>,
 ) -> Option<Entity> {
     start_pak(commands, data, sounds, pak, at, None)
@@ -112,36 +123,36 @@ fn start_pak(
     commands: &mut Commands,
     data: &GameData,
     sounds: &mut Sounds,
-    pak: &str,
+    pak: &'static str,
     at: Option<Vec3>,
     on: Option<Entity>,
 ) -> Option<Entity> {
     let info = sounds.pak(data, pak)?;
-    let name = info.pick(gd_game_core::rng::u32(..))?;
-    start_named(commands, data, sounds, pak, &info, name, at, on, 0)
+    let file = sounds.pick(&info, gd_game_core::rng::u32(..))?;
+    start_named(commands, data, sounds, pak, info, file, at, on, 0)
 }
 
 /// How many frames a one-shot waits for its file's background read before it is dropped.
 pub(super) const PENDING_FRAMES: u8 = 20;
 
 pub(super) struct PendingPlay {
-    pak: String,
-    name: String,
+    pak: &'static str,
+    file: u32,
     at: Option<Vec3>,
     on: Option<Entity>,
     frames: u8,
 }
 
-/// [`start_pak`] once the pak's file `name` is picked; a file not loaded yet is read in the background and the play
+/// [`start_pak`] once the pak's `file` is picked; a file not loaded yet is read in the background and the play
 /// waits for it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn start_named(
     commands: &mut Commands,
     data: &GameData,
     sounds: &mut Sounds,
-    pak: &str,
-    info: &PakInfo,
-    name: &str,
+    pak: &'static str,
+    info: PakInfo,
+    file: u32,
     at: Option<Vec3>,
     on: Option<Entity>,
     frames: u8,
@@ -178,13 +189,13 @@ fn start_named(
             heard_at = Some((pos, falloff));
         }
     }
-    let file = match sounds.file_or_fetch(data, name) {
-        Ok(file) => file,
+    let loaded = match sounds.fetch(data, file) {
+        Ok(loaded) => loaded,
         Err(on_its_way) => {
             if on_its_way && frames < PENDING_FRAMES {
                 sounds.pending.push(PendingPlay {
-                    pak: pak.to_owned(),
-                    name: name.to_owned(),
+                    pak,
+                    file,
                     at,
                     on,
                     frames: frames + 1,
@@ -194,20 +205,19 @@ fn start_named(
         }
     };
     let place = heard_at
-        .filter(|_| file.mono)
+        .filter(|_| loaded.mono)
         .map(|(pos, falloff)| Positioned {
             target: on,
             at: pos,
             falloff: falloff.max(0.1),
-            ears: EarGains::default(),
         });
-    let speed = file.speed(info.pitch(positional, gd_game_core::rng::u32(..)));
+    let speed = loaded.speed(info.pitch(positional, gd_game_core::rng::u32(..)));
     debug!("start {pak} at speed {speed:.3}");
     sounds.listener.voices += 1;
     let e = start_voice(
         commands,
         &sounds.listener,
-        file,
+        loaded,
         info.class,
         info.volume,
         OnEnd::Despawn,
@@ -236,14 +246,14 @@ pub(super) fn replay_pending(
         return;
     }
     for p in core::mem::take(&mut sounds.pending) {
-        if let Some(info) = sounds.pak(&data, &p.pak) {
+        if let Some(info) = sounds.pak(&data, p.pak) {
             start_named(
                 &mut commands,
                 &data,
                 sounds,
-                &p.pak,
-                &info,
-                &p.name,
+                p.pak,
+                info,
+                p.file,
                 p.at,
                 p.on,
                 p.frames,
@@ -253,7 +263,7 @@ pub(super) fn replay_pending(
 }
 
 /// Starts a file, as a 3D voice at `place` or else plain. `volume` is the sound's own.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn start_voice(
     commands: &mut Commands,
     listener: &Listener,
@@ -269,8 +279,7 @@ pub(super) fn start_voice(
         attach_voice(commands, e, voice_of(file, false, None));
         return e;
     };
-    place.ears.set(listener.gains(place.at, place.falloff));
-    let voice = voice_of(file, false, Some(place.ears.clone()));
+    let voice = voice_of(file, false, Some(listener.gains(place.at, place.falloff)));
     let e = commands
         .spawn((place, sound(class, volume, end, speed)))
         .id();
@@ -354,24 +363,25 @@ pub struct Positioned {
     pub(super) target: Option<Entity>,
     pub(super) at: Vec3,
     pub(super) falloff: f32,
-    pub(super) ears: EarGains,
 }
 
 pub(super) fn positioned_sounds(
-    mut q: Query<&mut Positioned>,
+    mut q: Query<(&mut Positioned, Option<&Voice>)>,
     at: Query<&GlobalTransform>,
     sounds: &Sounds,
 ) {
     if sounds.listener.ears.is_none() {
         return;
     }
-    for mut p in &mut q {
+    for (mut p, voice) in &mut q {
         match p.target.map(|t| at.get(t)) {
             Some(Ok(g)) => p.at = g.translation(),
             Some(Err(_)) => p.target = None,
             None => {}
         }
-        p.ears.set(sounds.listener.gains(p.at, p.falloff));
+        if let Some(voice) = voice {
+            voice.set_ears(sounds.listener.gains(p.at, p.falloff));
+        }
     }
 }
 
@@ -384,7 +394,7 @@ pub(super) fn play_requests(
 ) {
     for ev in events.read() {
         debug!("play {}", ev.pak);
-        start_pak(&mut commands, &data, sounds, &ev.pak, ev.at, None);
+        start_pak(&mut commands, &data, sounds, ev.pak, ev.at, None);
     }
     for ev in tracked.read() {
         debug!("play {} on {}", ev.pak, ev.on);
@@ -392,7 +402,7 @@ pub(super) fn play_requests(
             &mut commands,
             &data,
             sounds,
-            &ev.pak,
+            ev.pak,
             Some(ev.at),
             Some(ev.on),
         );
@@ -415,7 +425,9 @@ pub(super) fn story_sounds(
                     .find(|(a, _)| a.0 == id)
                     .map(|(_, t)| t.translation())
             });
-            start_pak(&mut commands, &data, sounds, record, pos, None);
+            if let Some(rec) = data.db.get(record) {
+                start_pak(&mut commands, &data, sounds, rec.name, pos, None);
+            }
         }
     }
 }
@@ -441,7 +453,7 @@ pub(super) fn periodic_sounds(
             &mut commands,
             &data,
             sounds,
-            &p.pak,
+            p.pak,
             Some(gt.translation()),
             None,
         );
@@ -454,25 +466,29 @@ const FOOTPRINT_RANGE: f32 = 40.0;
 
 /// The sounds and footprints of characters' animation callbacks: played at the character, footprints placed like a
 /// particle's decal (only with `detailObjects`). The paper doll makes none.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn character_callbacks(
     mut commands: Commands,
     data: Res<GameData>,
     mut callbacks: MessageReader<gd_game_core::character::AnimCallback>,
     chars: Query<
-        (&gd_game_core::character::Character, &GlobalTransform),
+        (
+            &gd_game_core::character::Character,
+            &gd_game_core::character::CharPose,
+            &GlobalTransform,
+        ),
         Without<gd_game_core::character::DollBody>,
     >,
     players: Query<&GlobalTransform, With<gd_game_core::player::Player>>,
     coll: Res<gd_game::collision::WorldCollision>,
-    mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut out: MessageWriter<gd_game_core::visuals::PlaySound>,
     mut tracked: MessageWriter<gd_game_core::visuals::PlaySoundOn>,
 ) {
     use gd_game::char_sounds::{self, Surface};
     let player = players.iter().next().map(|g| g.translation());
     for cb in callbacks.read() {
-        let Ok((c, g)) = chars.get(cb.entity) else {
+        let Ok((c, pose, g)) = chars.get(cb.entity) else {
             continue;
         };
         let at = g.translation();
@@ -514,15 +530,15 @@ pub(super) fn character_callbacks(
             continue;
         }
         // `GetFootCoords`: the toe bone, else the character's own coords.
-        let foot = bodies.toe(&c.body, left).and_then(|i| {
-            c.posed()
+        let foot = pose.toe(left).and_then(|i| {
+            pose.posed(c.mesh(&meshes))
                 .get(i)
                 .map(|m| g.transform_point(Vec3::from(m.origin)))
         });
         let (_, rot, _) = g.to_scale_rotation_translation();
         debug!("{}: footprint {decal}", cb.entity);
         commands.spawn((
-            gd_game_core::visuals::DropDecal(decal.into()),
+            gd_game_core::visuals::DropDecal(gd_formats::sym::Sym::new(decal)),
             Transform::from_translation(foot.unwrap_or(at)).with_rotation(rot),
         ));
     }

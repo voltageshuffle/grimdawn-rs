@@ -87,7 +87,7 @@ fn shown_damage(rules: &Rules, atk: Attacker<'_>, skill: &Option<SkillUse>) -> V
 /// The character's own damage attributes as the sheet's page II rows read them (`Player::CalculateDamageValues(true)`,
 /// then `CollectDamageValues` with the "include" flag): the weapon's physical and pierce parts as type 2 / 4 hits,
 /// typed hits, life leech and % current life, DoTs per second with their base duration.
-pub fn sheet_damage<'a>(rules: &Rules, atk: impl Into<Attacker<'a>>) -> Vec<Shown> {
+pub(crate) fn sheet_damage<'a>(rules: &Rules, atk: impl Into<Attacker<'a>>) -> Vec<Shown> {
     let mut rng = Rng(0);
     let (damage, _, _) = collect_damage(
         rules,
@@ -145,35 +145,30 @@ pub fn display_damage(rules: &Rules, atk: &Profile, skill: &Option<SkillUse>) ->
 /// taken out of the profile here. No character conversions apply, the skill's own only at ≥ 100 %
 /// (`ConvertCombatAttributeForDisplay`).
 /// Returns (kind: 0 hit / 2 damage over time, type, min, max).
-pub fn skill_tooltip_damage(
+pub(crate) fn skill_tooltip_damage(
     rules: &Rules,
     atk: &Profile,
     skill: SkillUse,
 ) -> Vec<(u8, CombatType, f32, f32)> {
-    use crate::attributes::{AttrFamily as F, lookup};
+    use crate::attributes::AttrFamily as F;
     let mut p = atk.clone();
     p.physical = (0.0, 0.0);
     p.dual = None;
-    let flat = |k: &Sym, _: &mut f32| {
-        let key = k.as_str();
-        let field = key.split_once('@').map_or(key, |(f, _)| f);
-        !lookup(field).is_some_and(|d| {
+    let not_flat = |k: Sym| {
+        !def_of(k).is_some_and(|d| {
+            let s = syms(d);
             matches!(d.family, F::OffenseBase | F::Offense | F::OffenseDuration)
-                && [d.min, d.max, d.chance, d.duration_min, d.duration_max]
-                    .iter()
-                    .flatten()
-                    .any(|f| f.eq_ignore_ascii_case(field))
+                && [s.min, s.max, s.chance, s.duration_min, s.duration_max].contains(&Some(k))
         })
     };
+    let flat = |k: &Sym, _: &mut f32| not_flat(*k);
     p.totals.retain(flat);
+    p.gated.retain(|g| not_flat(g.field));
     p.dot_sources.clear();
     for g in &mut p.global_groups {
         g.all.iter_mut().for_each(|a| a.retain(flat));
         g.one_of.iter_mut().for_each(|m| m.1.retain(flat));
     }
-    // The clone shares the live profile's memoized cache; this filtered copy
-    // needs its own (or it would read, or fill in, the unfiltered one).
-    p.combat_cache = Arc::new(Once::new());
     let mut rng = Rng(0);
     let (damage, _, _) = collect_damage(
         rules,
@@ -200,7 +195,7 @@ pub fn skill_tooltip_damage(
 /// retaliation modifiers, conversions (any %) and `ModifyDamage`; each bound `floor(x + 0.5)`. Not scaled by
 /// attributes. Duration attributes add their per-second min / max as in [`display_damage`]
 /// ([`counts_in_min_max`]).
-pub fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f32, f32) {
+pub(crate) fn display_retaliation(rules: &Rules, atk: &Profile, skill: &SkillUse) -> (f32, f32) {
     let pct = skill.retaliation_pct();
     if pct <= 0.0 {
         return (0.0, 0.0);
@@ -271,7 +266,7 @@ pub fn display_damage_hands<'o>(
 /// dual wielder's off-hand swing, filtered as in [`display_damage_hands`]. The order within a hand is
 /// `CombatAttributeAccumulator::GetDamageTypes`' (sorted, de-duplicated `CombatAttributeType`s: [`CombatType`]'s
 /// discriminants are the game's values), instant types then durations.
-pub fn display_breakdown(
+pub(crate) fn display_breakdown(
     rules: &Rules,
     main: &Profile,
     off: Option<Attacker<'_>>,
@@ -354,7 +349,7 @@ pub fn display_breakdown_with_secondaries(
 /// (`CharacterWindow::BuildSkillDamageRollover`): every list line adds the min / max of each
 /// secondary line with its (duration, type) and drops it; what is left is
 /// appended.
-pub fn merge_secondary_lines(out: &mut Vec<DamageLine>, mut sec: Vec<DamageLine>) {
+pub(crate) fn merge_secondary_lines(out: &mut Vec<DamageLine>, mut sec: Vec<DamageLine>) {
     for l in out.iter_mut() {
         sec.retain(|s| {
             let same = s.0 == l.0 && s.1 == l.1;

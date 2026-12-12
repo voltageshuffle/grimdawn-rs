@@ -25,8 +25,9 @@ use gd_game_core::player::Player;
 #[derive(Resource, Default)]
 pub struct DreadCount(pub u32, pub Option<Entity>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn dread(
+    mut profiles: ResMut<Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
     mut killed: MessageReader<MonsterKilled>,
@@ -54,7 +55,7 @@ pub fn dread(
     if kills == 0 || count.1.is_some_and(|e| alive.get(e).is_ok()) {
         return;
     }
-    let db = assets.data.db.clone();
+    let db = assets.data.db;
     let disable = db
         .get("records/game/gameengine.dbr")
         .and_then(|r| r.str("superBossDisableToken").map(str::to_owned))
@@ -62,13 +63,13 @@ pub fn dread(
     let disabled = !disable.is_empty()
         && rt
             .as_ref()
-            .is_some_and(|rt| rt.story.borrow().player.tokens.contains(&disable));
+            .is_some_and(|rt| rt.story.player.tokens.contains(&disable));
     let (st, mode) = (session.ascendant(), session.mode());
     if disabled && st.super_boss_chance <= 0.0 && st.super_boss_spawn <= 0.0 {
         return;
     }
     count.0 += kills;
-    let need = gd_sim::ascendant::super_boss_kills(&db, st);
+    let need = gd_sim::ascendant::super_boss_kills(db, st);
     #[cfg(feature = "dev")]
     let (need, forced) = (
         hooks.gameplay.dread_kills.unwrap_or(need),
@@ -76,7 +77,7 @@ pub fn dread(
     );
     #[cfg(not(feature = "dev"))]
     let forced = false;
-    let chance = gd_sim::ascendant::super_boss_chance(&db, st, mode);
+    let chance = gd_sim::ascendant::super_boss_chance(db, st, mode);
     if count.0 < need || chance <= 0.0 {
         return;
     }
@@ -85,7 +86,7 @@ pub fn dread(
     if roll > chance && !forced {
         return;
     }
-    let Some(record) = gd_sim::ascendant::super_boss_record(&db, st, mode) else {
+    let Some(record) = gd_sim::ascendant::super_boss_record(db, st, mode) else {
         return;
     };
     let dir = Vec3::new(
@@ -105,10 +106,10 @@ pub fn dread(
     let Some(rec) = db.get(&record) else { return };
     // `Character::Load` → `ExperienceLevelControl::ApplyLevel`: the record's `charLevel` equation at the
     // player level, clamped to `[minLevel, maxLevel]`.
-    let level = crate::monsters::placed_char_level(&db, &record, pcb.profile.level);
+    let level = crate::monsters::placed_char_level(db, &record, profiles[pcb.profile].level);
     // `Monster::InitialUpdate`: it appears in the player's region.
     let in_dungeon = rt.as_ref().is_some_and(|rt| {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         s.player
             .region
             .is_some_and(|r| s.endless.in_dungeon(r, false))
@@ -122,9 +123,9 @@ pub fn dread(
         return;
     };
     let Some(prof) = gd_sim::actor::monster_full(
-        &db,
+        db,
         &rules.0,
-        &record,
+        Sym::new(rec.name),
         level,
         gd_sim::actor::Side::Monster,
         in_dungeon,
@@ -140,14 +141,11 @@ pub fn dread(
     ai.enable_spawn_animation();
     commands.entity(e).insert((
         gd_game_core::monsters::Monster {
-            record: record.clone(),
+            record: Sym::new(rec.name),
             level,
             slot: (usize::MAX, 0, 0),
         },
-        Combatant::new(
-            alloc::sync::Arc::new(prof),
-            gd_game_core::combat::get_radius(Some(rec), 0.5),
-        ),
+        profiles.combatant(prof, gd_game_core::combat::get_radius(Some(rec), 0.5)),
         ai,
     ));
     if in_dungeon {
@@ -233,7 +231,7 @@ impl Plugin for AscendantPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<DreadCount>()
             .init_default::<AltarState>()
-            .add_msg::<AltarOpen>()
+            .add_message::<AltarOpen>()
             .add_systems(
                 Update,
                 use_altar
@@ -241,8 +239,8 @@ impl Plugin for AscendantPlugin {
                     .after(gd_game_core::player::PlayerSet)
                     .before(AscendantStage::Altar),
             )
-            .add_msg::<AltarOffer>()
-            .add_msg::<AltarAnswer>()
+            .add_message::<AltarOffer>()
+            .add_message::<AltarAnswer>()
             .add_systems(
                 Update,
                 offer_to_altar
@@ -291,14 +289,14 @@ fn offer_to_altar(
         }
         for r in &m.provide {
             inv.add_to_bags(gd_formats::save::item::Item {
-                base_name: r.clone(),
+                base_name: r.as_str().into(),
                 stack_count: 1,
                 seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                 ..Default::default()
             });
         }
         answers.write(AltarAnswer(activate_altar(
-            &data.db,
+            data.db,
             mode.0,
             &m.placed,
             &mut inv,
@@ -310,7 +308,7 @@ fn offer_to_altar(
 
 #[derive(Component, Clone, Debug)]
 pub struct Altar {
-    pub record: String,
+    pub record: Sym,
     /// `Actor::GetRadius`.
     pub radius: f32,
 }
@@ -330,11 +328,10 @@ pub fn spawn_altar(
                 tf,
                 GlobalTransform::from(tf),
                 Altar {
-                    record: record.to_owned(),
+                    record: Sym::new(rec.name),
                     radius,
                 },
                 crate::player_orders::Interactable::fixed(radius),
-                Name::new("ascendant altar"),
             ))
             .id(),
     )
@@ -346,12 +343,12 @@ pub struct AltarOpen(pub Entity);
 
 /// How far the open altar window stays open (`AltarWindow::CloseIfFar`): the use range at the walk's end.
 pub fn altar_reach(db: &gd_formats::vfs::Database, a: &Altar, player_radius: f32) -> f32 {
-    let usable = gd_game_core::combat::fixed_usable_range(db.get(&a.record));
+    let usable = gd_game_core::combat::fixed_usable_range(db.get_sym(a.record));
     gd_game_core::player_orders::usable_range(player_radius, a.radius, usable, true)
 }
 
 /// Within reach of the interacted altar: stop and use it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_altar(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     #[cfg(feature = "dev")] mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -402,7 +399,7 @@ pub fn use_altar(
     let Ok((_, gt, a)) = altars.get(e) else {
         return;
     };
-    let usable = gd_game_core::combat::fixed_usable_range(data.db.get(&a.record));
+    let usable = gd_game_core::combat::fixed_usable_range(data.db.get_sym(a.record));
     let range = gd_game_core::player_orders::usable_range(
         pcb.radius,
         a.radius,
@@ -418,7 +415,7 @@ pub fn use_altar(
     let offer = hooks.items.altar_offer.is_some();
     #[cfg(not(feature = "dev"))]
     let offer = false;
-    if !(offer || may_use_altar(&data.db, rt.as_deref())) {
+    if !(offer || may_use_altar(data.db, rt.as_deref())) {
         return;
     }
     if altar.activated {
@@ -438,8 +435,7 @@ pub fn may_use_altar(
         .get("records/game/gameengine.dbr")
         .and_then(|r| r.str("ascendantToken").map(str::to_owned))
         .unwrap_or_default();
-    let allowed =
-        token.is_empty() || rt.is_some_and(|rt| rt.story.borrow().player.tokens.contains(&token));
+    let allowed = token.is_empty() || rt.is_some_and(|rt| rt.story.player.tokens.contains(&token));
     if !allowed {
         info!("ascendant: the altar needs {token}");
     }
@@ -455,11 +451,11 @@ pub fn may_use_altar(
 pub fn apply_altar(
     session: crate::session::Session,
     rules: Option<ResMut<gd_game_core::rules::CombatRules>>,
-    rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    rt: Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
-    mut profiles: ResMut<crate::monsters::ProfileCache>,
+    mut profiles: ResMut<gd_game_core::combat::Profiles>,
     // (dungeon stamp, ruleset slot) -> its adjustment pak.
-    mut pak: Local<Option<((u32, u32), Option<String>)>>,
+    mut pak: Local<Option<((u32, u32), Option<Sym>)>>,
     mut fresh: gd_game_core::session::NewSession,
 ) {
     let state = &session.altar;
@@ -468,39 +464,40 @@ pub fn apply_altar(
     }
     // The dungeon pak's column: none without a dungeon, without a pak, or at tier 0.
     let column = rt.as_ref().and_then(|rt| {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         let d = s.endless.dungeon.as_ref()?;
         let slot = gd_story::endless::Ruleset::slot(&session.mode());
         let key = (d.id, slot as u32);
         if pak.as_ref().is_none_or(|(k, _)| *k != key) {
-            let name = gd_story::endless::Ruleset::load(&data.db, &d.ruleset, slot)
-                .and_then(|r| r.difficulty_adjustment);
+            let name = gd_story::endless::Ruleset::load(data.db, &d.ruleset, slot)
+                .and_then(|r| data.db.get(r.difficulty_adjustment.as_deref()?))
+                .map(|r| Sym::new(r.name));
             *pak = Some((key, name));
         }
-        pak.as_ref()?.1.as_ref()?;
+        pak.as_ref()?.1?;
         gd_sim::ascendant::adjustment_column(s.endless.generated)
     });
     if let Some(mut rules) = rules {
-        let dungeon = column.and_then(|c| Some((pak.as_ref()?.1.as_deref()?, c)));
+        let dungeon = column.and_then(|c| Some((pak.as_ref()?.1?, c)));
         let same_dungeon = match dungeon {
             Some((name, c)) => matches!(
                 rules.0.dungeon_paks.as_slice(),
-                [(p, col, gd_sim::ascendant::Scope::All)] if p == name && *col == c
+                [(p, col, gd_sim::ascendant::Scope::All)] if *p == name && *col == c
             ),
             None => rules.0.dungeon_paks.is_empty(),
         };
         if !same_dungeon || rules.0.ascendant_paks != state.formulas.monster_paks {
-            let r = alloc::sync::Arc::make_mut(&mut rules.0);
+            let r = &mut rules.0;
             r.ascendant_paks = state.formulas.monster_paks.clone();
             r.dungeon_paks = dungeon
-                .map(|(name, c)| (name.to_owned(), c, gd_sim::ascendant::Scope::All))
+                .map(|(name, c)| (name, c, gd_sim::ascendant::Scope::All))
                 .into_iter()
                 .collect();
-            profiles.0.clear();
+            profiles.clear_monsters();
         }
     }
-    if let Some(rt) = rt {
-        let mut story = rt.story.borrow_mut();
+    if let Some(mut rt) = rt {
+        let story = &mut rt.story;
         if story.game.ascendant_tokens != state.formulas.tokens {
             story.game.ascendant_tokens = state.formulas.tokens.clone();
         }

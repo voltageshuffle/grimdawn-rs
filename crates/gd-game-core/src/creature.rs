@@ -10,9 +10,9 @@
 //! creatures.
 use crate::data::GameData;
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{Assets, Handle};
 use gd_formats::msh::Mesh as Msh;
+use gd_formats::sym::Sym;
 use gd_sim::equip::WeaponType;
 
 /// Equipment slot of an item record (`EquipManager::AttachItemAction`).
@@ -29,6 +29,17 @@ pub enum Slot {
 }
 
 impl Slot {
+    pub const ALL: [Slot; 8] = [
+        Slot::RightHand,
+        Slot::LeftHand,
+        Slot::Head,
+        Slot::Chest,
+        Slot::Shoulders,
+        Slot::Hands,
+        Slot::Legs,
+        Slot::Feet,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Slot::RightHand => "RightHand",
@@ -59,24 +70,34 @@ pub fn slot_of(class: &str) -> Option<Slot> {
 
 /// A creature's look: body mesh, the variant's base / bump texture, and the
 /// item worn in each slot (default pieces, then the rolled gear).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CreatureLook {
-    pub mesh: String,
-    pub base_texture: Option<String>,
-    pub bump_texture: Option<String>,
-    pub items: HashMap<Slot, String>,
+    pub mesh: &'static str,
+    pub base_texture: Option<&'static str>,
+    pub bump_texture: Option<&'static str>,
+    /// The item record worn in each slot, by `Slot as usize`.
+    pub items: [Option<&'static str>; Slot::ALL.len()],
 }
 
 impl CreatureLook {
+    pub fn item(&self, slot: Slot) -> Option<&'static str> {
+        self.items[slot as usize]
+    }
+
+    pub fn worn(&self) -> impl Iterator<Item = (Slot, &'static str)> + '_ {
+        Slot::ALL
+            .into_iter()
+            .filter_map(|s| Some((s, self.item(s)?)))
+    }
+
     pub fn weapons(
         &self,
         db: &gd_formats::vfs::Database,
     ) -> (Option<WeaponType>, Option<WeaponType>) {
         let w = |s: Slot| {
-            self.items
-                .get(&s)
+            self.item(s)
                 .and_then(|p| db.get(p))
-                .and_then(|r| WeaponType::from_class(&r.class))
+                .and_then(|r| WeaponType::from_class(r.class))
         };
         (w(Slot::RightHand), w(Slot::LeftHand))
     }
@@ -85,7 +106,7 @@ impl CreatureLook {
 /// The look of `record`'s `variant` (`variant` stands in for the object id
 /// that selects the mesh / texture and seeds the gear rolls).
 pub fn creature_look(
-    db: &Arc<gd_formats::vfs::Database>,
+    db: &gd_formats::vfs::Database,
     record: &str,
     variant: u32,
 ) -> Option<CreatureLook> {
@@ -107,44 +128,48 @@ pub fn creature_look(
         ("defaultHandsPiece", Slot::Hands),
     ] {
         if let Some(p) = rec.str(key) {
-            look.items.insert(slot, p.to_owned());
+            look.items[slot as usize] = Some(p);
         }
     }
     // Worn equipment: each slot's `chanceToEquip<Slot>` roll, then its
     // `loot<Slot>Item<n>` entry (item records or loot tables).
-    let idb = gd_sim::items::ItemDb::new(db.clone());
+    let idb = db;
     let mut rng = gd_rules::Rng(variant.wrapping_mul(2_654_435_761).max(1) & 0x7FFF_FFFF);
     let params = gd_sim::items::LootParams::at_level(10);
-    for (loc, s, hand) in [
-        (7usize, "RightHand", Some(Slot::RightHand)),
-        (6, "LeftHand", Some(Slot::LeftHand)),
-        (0, "Head", None),
-        (2, "Chest", None),
-        (14, "Shoulders", None),
-        (5, "Hands", None),
-        (3, "Legs", None),
-        (4, "Feet", None),
+    for (loc, chance_key, hand) in [
+        (7usize, "chanceToEquipRightHand", Some(Slot::RightHand)),
+        (6, "chanceToEquipLeftHand", Some(Slot::LeftHand)),
+        (0, "chanceToEquipHead", None),
+        (2, "chanceToEquipChest", None),
+        (14, "chanceToEquipShoulders", None),
+        (5, "chanceToEquipHands", None),
+        (3, "chanceToEquipLegs", None),
+        (4, "chanceToEquipFeet", None),
     ] {
-        let chance = rec.f32(&format!("chanceToEquip{s}")).unwrap_or(0.0);
+        let chance = rec.f32(chance_key).unwrap_or(0.0);
         if chance <= 0.0 || !gd_sim::items::loot::chance_roll(chance, &mut rng) {
             continue;
         }
-        if let Some(roll) = gd_sim::items::loot::loot_loader(&idb, rec, loc, &params, &mut rng)
+        if let Some(roll) = gd_sim::items::loot::loot_loader(idb, rec, loc, &params, &mut rng)
             && let Some(r) = db.get(&roll.base)
-            && let Some(cs) = slot_of(&r.class)
+            && let Some(cs) = slot_of(r.class)
         {
             // A weapon goes to the hand its roll was for; a shield / focus is always left, armour its own slot.
             let slot = match (hand, cs) {
                 (Some(h), Slot::RightHand) => h,
                 (_, s) => s,
             };
-            look.items.insert(slot, roll.base);
+            look.items[slot as usize] = Some(r.name);
         }
     }
     Some(look)
 }
 
-pub fn creature_mesh(db: &gd_formats::vfs::Database, record: &str, variant: u32) -> Option<String> {
+pub fn creature_mesh(
+    db: &gd_formats::vfs::Database,
+    record: &str,
+    variant: u32,
+) -> Option<&'static str> {
     look_mesh(db.get(record)?, variant).map(|(m, ..)| m)
 }
 
@@ -152,8 +177,8 @@ pub fn creature_mesh(db: &gd_formats::vfs::Database, record: &str, variant: u32)
 fn look_mesh(
     rec: &gd_formats::arz::Record,
     variant: u32,
-) -> Option<(String, Option<String>, Option<String>)> {
-    let mesh = rec.str("mesh")?.to_owned();
+) -> Option<(&'static str, Option<&'static str>, Option<&'static str>)> {
+    let mesh = rec.str("mesh")?;
     let (ms, bs, ns) = (
         rec.strs("monsterMesh"),
         rec.strs("monsterBaseTexture"),
@@ -161,34 +186,25 @@ fn look_mesh(
     );
     Some(if !ms.is_empty() {
         let i = variant as usize % ms.len();
-        (
-            ms[i].to_owned(),
-            bs.get(i).map(|b| (*b).to_owned()),
-            ns.get(i).map(|n| (*n).to_owned()),
-        )
+        (ms[i], bs.get(i).copied(), ns.get(i).copied())
     } else if !bs.is_empty() {
         let i = variant as usize % bs.len();
-        (
-            mesh,
-            Some(bs[i].to_owned()),
-            ns.get(i).map(|n| (*n).to_owned()),
-        )
+        (mesh, Some(bs[i]), ns.get(i).copied())
     } else if !ns.is_empty() {
-        (mesh, None, Some(ns[variant as usize % ns.len()].to_owned()))
+        (mesh, None, Some(ns[variant as usize % ns.len()]))
     } else {
         (mesh, None, None)
     })
 }
 
-/// Parsed meshes (skeleton, attach points, hit boxes) by path, shared with the render models. A mesh lives
-/// while a holder does ([`crate::weak_cache`]); [`BodyCache::ready`] parses it in the background.
+/// Parsed meshes (skeleton, attach points, hit boxes) by path, shared with the render models: the meshes live in
+/// `Assets<Msh>`, this names them. A mesh lives while a holder does ([`crate::weak_cache`]);
+/// [`BodyCache::ready`] parses it in the background.
 #[derive(Resource, Default)]
 pub struct BodyCache {
     pub cache: crate::weak_cache::WeakCache<Msh>,
-    pub loading: Vec<anvil_tasks::Job<(String, Option<Msh>)>>,
-    pub in_flight: anvil_platform::collections::HashSet<String>,
-    /// Toe bone indices by mesh address; the kept `Weak` pins the allocation, so the address stays unique.
-    pub toes: HashMap<usize, (alloc::sync::Weak<Msh>, [Option<usize>; 2])>,
+    pub loading: Vec<anvil_tasks::Job<(Sym, Option<Msh>)>>,
+    pub in_flight: anvil_platform::collections::HashSet<Sym>,
 }
 
 impl BodyCache {
@@ -196,57 +212,43 @@ impl BodyCache {
         self.cache.live()
     }
 
-    pub fn get(&mut self, data: &GameData, path: &str) -> Option<Arc<Msh>> {
-        let key = gd_formats::vfs::normalized(path);
-        self.cache.get_or_load(&key, || {
+    pub fn get(
+        &mut self,
+        meshes: &mut Assets<Msh>,
+        data: &GameData,
+        path: &str,
+    ) -> Option<Handle<Msh>> {
+        let key = Sym::new(path);
+        self.cache.get_or_load(meshes, key, || {
             data.vfs
-                .read(&key)
+                .read(key.as_str())
                 .and_then(|b| Msh::parse(&b))
                 .inspect_err(|e| warn!("mesh {key}: {e:#}"))
                 .ok()
         })
     }
 
-    pub fn loaded(&self, key: &str) -> Option<Option<Arc<Msh>>> {
+    pub fn loaded(&self, key: Sym) -> Option<Option<Handle<Msh>>> {
         self.cache.get(key)
     }
 
-    pub fn put(&mut self, key: &str, msh: &Arc<Msh>) {
+    pub fn put(&mut self, key: Sym, msh: &Handle<Msh>) {
         self.cache.insert(key, Some(msh));
-    }
-
-    /// The body's toe bone index (`GetFootCoords`: `BN_LToe` / `BN_RToe`, case-insensitive).
-    pub fn toe(&mut self, body: &Arc<Msh>, left: bool) -> Option<usize> {
-        let addr = Arc::as_ptr(body) as usize;
-        if let Some((mesh, toes)) = self.toes.get(&addr)
-            && mesh.strong_count() > 0
-        {
-            return toes[usize::from(!left)];
-        }
-        let find = |name: &str| {
-            body.bones
-                .iter()
-                .position(|b| b.name.eq_ignore_ascii_case(name))
-        };
-        let toes = [find("BN_LToe"), find("BN_RToe")];
-        self.toes.retain(|_, (mesh, _)| mesh.strong_count() > 0);
-        self.toes.insert(addr, (Arc::downgrade(body), toes));
-        toes[usize::from(!left)]
     }
 
     /// Whether the mesh at `path` is parsed (or failed). Otherwise its parse starts in the background
     /// and the caller spawns on a later frame.
     pub fn ready(&mut self, data: &GameData, path: &str) -> bool {
-        let key = gd_formats::vfs::normalized(path);
-        if self.cache.get_kept(&key).is_some() {
+        let key = Sym::new(path);
+        if self.cache.get_kept(key).is_some() {
             return true;
         }
-        if self.in_flight.insert(key.to_string()) {
-            let (key, data) = (key.into_owned(), data.clone());
+        if self.in_flight.insert(key) {
+            let data = *data;
             self.loading.push(anvil_tasks::Job::spawn(move || {
                 let msh = data
                     .vfs
-                    .read(&key)
+                    .read(key.as_str())
                     .and_then(|b| Msh::parse(&b))
                     .inspect_err(|e| warn!("mesh {key}: {e:#}"))
                     .ok();
@@ -260,13 +262,12 @@ impl BodyCache {
         self.cache.clear();
         self.loading.clear();
         self.in_flight.clear();
-        self.toes.clear();
     }
 }
 
 #[derive(Component, Clone, Debug)]
 pub struct BodyRequest {
-    pub record: String,
+    pub record: Sym,
     pub look: CreatureLook,
 }
 

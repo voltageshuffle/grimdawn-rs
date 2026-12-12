@@ -29,38 +29,36 @@ pub(super) fn start_warm_up(
 ) {
     if let Some(pak) = rec.str("skillWarmUpSound") {
         commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
+            pak,
             at: Some(at.translation),
         });
     }
-    let data = data.clone();
+    let data = *data;
     let rec = rec.clone();
     commands.queue(move |w: &mut World| {
         let mods = warm_up_modifiers(w, caster, skill);
         // Gear modifiers that are off (`IsSkillEnabled`) still start their paks, at level index 0.
-        let off: Vec<(Sym, usize)> = w
+        let off = w
             .get::<gd_game_core::weapon_pool::SkillLinks>(caster)
-            .map(|l| l.off_mods_of(skill).to_vec())
-            .unwrap_or_default();
+            .map_or(&[][..], |l| l.off_mods_of(skill));
         let db = &data.db;
         // `CreateWarmUpFx`: the skill's world pak, then each modifier's.
-        let paks: Vec<String> = gd_game_core::skill_fx::level_str(&rec, "warmupFxPakName", li)
+        let warmup = |r: &Record, li| {
+            gd_game_core::skill_fx::baked(r).lvl(gd_game_core::skill_fx::Lvl::Warmup, li)
+        };
+        let paks: Vec<Sym> = warmup(&rec, li)
             .into_iter()
             .chain(
                 mods.iter()
                     .map(|(m, mli, _)| (m, mli))
                     .chain(off.iter().map(|(m, mli)| (m, mli)))
-                    .filter_map(|(m, mli)| {
-                        db.get(m.as_str()).and_then(|r| {
-                            gd_game_core::skill_fx::level_str(r, "warmupFxPakName", *mli)
-                        })
-                    }),
+                    .filter_map(|(m, mli)| db.get_sym(*m).and_then(|r| warmup(r, *mli))),
             )
             .collect();
         if !paks.is_empty() {
             let mut c = w.commands();
             for pak in &paks {
-                spawn_fx(&mut c, &data, pak, at);
+                spawn_fx(&mut c, &data, *pak, at);
             }
             w.flush();
         }
@@ -69,22 +67,15 @@ pub(super) fn start_warm_up(
             .iter()
             .filter(|m| m.2)
             .chain(mods.iter().filter(|m| !m.2))
-            .find_map(|(m, ..)| {
-                db.get(m.as_str())
-                    .filter(|r| r.str("warmUpEffectName").is_some_and(|n| !n.is_empty()))
-            });
+            .find_map(|(m, ..)| db.get_sym(*m).filter(|r| warm_up_effect(r).is_some()));
         let from = owner.unwrap_or(&rec);
-        let effect = from
-            .str("warmUpEffectName")
-            .filter(|n| !n.is_empty())
-            .map(|n| {
-                (
-                    pak_effects(&data, n),
-                    from.str("warmUpEffectAttachPoint")
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_owned),
-                )
-            });
+        let effect = warm_up_effect(from).map(|n| {
+            (
+                data.db.get_sym(n).and_then(|r| CharPak::of(&data, r)),
+                from.str("warmUpEffectAttachPoint")
+                    .filter(|p| !p.is_empty()),
+            )
+        });
         if let Some(old) = w
             .get_entity_mut(caster)
             .ok()
@@ -100,27 +91,27 @@ pub(super) fn start_warm_up(
         }
         let Ok(_) = w.get_entity(caster) else { return };
         let mut fx = Vec::new();
-        for (n, point) in effect.iter().flat_map(|(effects, point)| {
-            effects
-                .iter()
-                .map(move |(n, p)| (n, p.as_ref().or(point.as_ref())))
+        for (n, point) in effect.iter().flat_map(|(pak, point)| {
+            pak.iter()
+                .flat_map(|p| &*p.effects)
+                .map(move |&(n, p)| (n.sym(), p.or(*point)))
         }) {
             let bind = point.and_then(|p| {
                 w.get::<Character>(caster)
-                    .and_then(|c| attach_point_bind(&c.body, p))
+                    .and_then(|c| attach_point_bind(c.mesh(w.resource::<Assets<Msh>>()), p))
             });
             let at = bind.unwrap_or(Vec3::Y);
-            gd_game_core::visuals::notify_world(w, n);
+            gd_game_core::visuals::notify_world(w, n.as_str());
             let spec = gd_game_core::visuals::EffectSpec {
                 despawn_when_complete: true,
-                ..gd_game_core::visuals::EffectSpec::record(n.clone())
+                ..gd_game_core::visuals::EffectSpec::record(n)
             };
             // Riding the posed attach point (`Actor::Attach` by name), as the other character effects do.
             let marker = gd_game_core::visuals::BuffFx {
                 owner: caster,
                 skill,
                 toggled: false,
-                point: bind.and(point.cloned()),
+                point: bind.and(point),
             };
             let f = w
                 .spawn((spec, Transform::from_translation(at), marker))
@@ -163,4 +154,10 @@ pub(super) fn end_warm_ups(
             .entity(e)
             .try_remove::<(WarmUp, gd_game_core::visuals::Hidden)>();
     }
+}
+
+/// `rec`'s baked `warmUpEffectName`, an empty field read as none.
+fn warm_up_effect(rec: &Record) -> Option<Sym> {
+    gd_game_core::skill_fx::name(rec, gd_game_core::skill_fx::One::WarmUpEffect)
+        .filter(|s| !s.as_str().is_empty())
 }

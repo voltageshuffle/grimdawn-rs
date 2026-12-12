@@ -34,8 +34,8 @@ pub struct ReclamationPlugin;
 
 impl Plugin for ReclamationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ReclaimRequest>()
-            .add_msg::<ReclaimAnswer>()
+        app.add_message::<ReclaimRequest>()
+            .add_message::<ReclaimAnswer>()
             .add_systems(Update, init_reclamation)
             .add_systems(
                 Update,
@@ -54,7 +54,7 @@ fn ready(state: Option<Res<SkillReclamation>>, progress: Option<Res<PlayerProgre
 
 /// The interact order's spirit guide in reach: [`ReclaimRequest::Open`]
 /// (`NpcSkillReallocator::OnPlayerInteract`).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn reach_spirit_guide(
     data: Res<GameData>,
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
@@ -74,7 +74,7 @@ fn reach_spirit_guide(
     };
     let Some(e) = interact.0 else { return };
     let Ok((gt, ch)) = npcs.get(e) else { return };
-    let rec = data.db.get(&ch.record);
+    let rec = data.db.get_sym(ch.record);
     if !rec.is_some_and(is_spirit_guide) {
         return;
     }
@@ -158,7 +158,7 @@ pub fn init_reclamation(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn flags_for(
     data: &gd_game_core::data::GameData,
     loadout: &Loadout,
@@ -176,9 +176,9 @@ pub fn flags_for(
         return gd_sim::reclamation::Flags::default();
     };
     gd_sim::reclamation::flags(
-        &data.db,
+        data.db,
         &loadout.skills,
-        &trees,
+        trees,
         t,
         skill,
         gold,
@@ -249,7 +249,7 @@ fn open(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn run_reclamation(
     mut commands: Commands,
@@ -274,7 +274,7 @@ fn run_reclamation(
             ReclaimRequest::Open(npc) => {
                 if !npcs
                     .get(*npc)
-                    .is_ok_and(|(_, c)| data.db.get(&c.record).is_some_and(is_spirit_guide))
+                    .is_ok_and(|(_, c)| data.db.get_sym(c.record).is_some_and(is_spirit_guide))
                 {
                     continue;
                 }
@@ -321,7 +321,7 @@ fn run_reclamation(
                     info!("reclamation: cannot refund {skill}: {f:?}");
                     continue;
                 }
-                let cost = gd_sim::reclamation::charge(&data.db, state.used, 1);
+                let cost = gd_sim::reclamation::charge(data.db, state.used, 1);
                 if progress.gold < cost {
                     continue;
                 }
@@ -344,7 +344,7 @@ fn run_reclamation(
     if let Some(npc) = state.npc {
         let far = npcs.get(npc).map_or(true, |(gt, c)| {
             gt.translation().distance(ptf.translation)
-                > crate::conversation::close_distance(data.db.get(&c.record))
+                > crate::conversation::close_distance(data.db.get_sym(c.record))
         });
         if far {
             close(&mut state, &mut answers, &mut saves, &mut says);

@@ -32,9 +32,9 @@ const DEFAULT_ORDER: &str = "{%_s0}{%_s1}{%_s2}{%_s3}{%_s4}";
 /// adjective, in the form of part `M`'s gender (the base name's `[fs]` / `[ms]`…, masculine
 /// singular when it has none). The `_` flag writes a space before a non-empty part when
 /// something precedes it. A `$` and the braces of the tag file are not output.
-pub fn compose(tags: &TagTable, n: &NameTags) -> String {
+pub(crate) fn compose(tags: &TagTable, n: &NameTags) -> String {
     let parts: [&str; 5] =
-        [&n.prefix, &n.quality, &n.style, &n.base, &n.suffix].map(|t| lookup(tags, t));
+        [n.prefix, n.quality, n.style, n.base, n.suffix].map(|t| lookup(tags, t));
     let genders = parts.map(gender::marker);
     let order = tags.get("tagItemNameOrder").unwrap_or(DEFAULT_ORDER);
     let mut out = String::new();
@@ -117,13 +117,13 @@ pub fn record_name(tags: &TagTable, rec: &gd_formats::arz::Record) -> String {
 /// equipment name (quality, style and base tag, `tagItemNameOrder`), else
 /// [`record_name`].
 pub fn record_description(tags: &TagTable, rec: &gd_formats::arz::Record) -> String {
-    if !super::resolve::is_equipment_class(&rec.class) {
+    if !super::resolve::is_equipment_class(rec.class) {
         return record_name(tags, rec);
     }
     let n = NameTags {
-        quality: rec.str("itemQualityTag").unwrap_or("").to_string(),
-        style: rec.str("itemStyleTag").unwrap_or("").to_string(),
-        base: rec.str("itemNameTag").unwrap_or("").to_string(),
+        quality: rec.str("itemQualityTag").unwrap_or(""),
+        style: rec.str("itemStyleTag").unwrap_or(""),
+        base: rec.str("itemNameTag").unwrap_or(""),
         ..Default::default()
     };
     strip_markup(&compose(tags, &n))

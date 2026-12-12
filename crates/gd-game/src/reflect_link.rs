@@ -36,7 +36,7 @@ pub struct ReflectLinkPlugin;
 
 impl Plugin for ReflectLinkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<StartLink>().add_systems(
+        app.add_message::<StartLink>().add_systems(
             Update,
             (start_links, update_links)
                 .chain()
@@ -58,7 +58,7 @@ fn start_links(
     targets: Query<&GlobalTransform, (With<gd_game_core::combat::Combatant>, Without<Dead>)>,
 ) {
     for ev in events.read() {
-        let Some(rec) = data.db.get(ev.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(ev.skill) else {
             continue;
         };
         let Some(target) = ev.target else {

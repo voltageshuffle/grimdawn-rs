@@ -24,19 +24,21 @@
 //! the details view ([`attr_bounds`], [`Roll::Bound`]).
 //! A component (`ItemRelic`), augment (`ItemEnchantment`) and ascendant affix (`AttributePak`) add their own
 //! conversions after the equipment's (`ItemEquipment::GetConversionAttributes`: [`pak_conversions`]) and their min-only
-//! flat damage / DoT reads as a range of its minimum ([`fill_max`]). A `%` damage modifier with its own chance is its
-//! own `field@chance` total ([`totals_of`]).
-use super::db::{Fields, ItemDb};
+//! flat damage / DoT reads as a range of its minimum ([`fill_max`]). Field names are interned once here
+//! ([`Attr::values`]); what a worn item adds to a profile is summed once per item ([`ResolvedItem::sums`]).
 use super::jitter::{Roll, item_stream, scale};
 use super::order::EQUIPMENT_ORDER;
 use crate::attributes::{AttrFamily, FieldDef, class_def};
 use crate::catalog::FIELDS;
 use crate::prelude::*;
-use crate::stats::CharAttrAccumulator;
-use alloc::borrow::Cow;
+use crate::stat;
+use crate::stat_map::syms;
+use crate::stats::{level_value, nonzero_values};
 use gd_formats::arz::{RawValue, Record};
 use gd_formats::save::item::Item;
-use spin::LazyLock;
+use gd_formats::sym::Sym;
+use gd_formats::vfs::Database;
+use spin::{LazyLock, Once};
 
 /// Attribute store of `ItemEquipment` (creation order = this order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -84,7 +86,7 @@ pub const STORE_JITTER: f32 = 20.0;
 /// Loaders that call the plain `Jitter` directly do not clamp:
 /// `CharAttribute::LoadPrefixTable`, `SkillAttribute::LoadPrefixTable` and the
 /// conversion store.
-pub const JITTER_CAP: f32 = 50.0;
+pub(crate) const JITTER_CAP: f32 = 50.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Source {
@@ -104,10 +106,20 @@ pub struct Attr {
     pub store: StoreKind,
     pub class: &'static str,
     pub source: Source,
-    pub values: Vec<(Cow<'static, str>, f32)>,
+    pub values: Vec<(Sym, f32)>,
     /// Set for a damage attribute flagged `<stem>Global`: it joins its
     /// store's global-chance group instead of counting on its own.
     pub global: Option<Global>,
+    /// A conversion attribute's damage types (its `values` hold the percentage).
+    pub conv: Option<ConvTypes>,
+}
+
+/// The `conversionInType` / `conversionOutType` names of a conversion, as the record writes them (`to` empty: the
+/// conversion removes the damage).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConvTypes {
+    pub from: &'static str,
+    pub to: &'static str,
 }
 
 /// A global-chance damage attribute (`DamageAttribute::HasGlobalChance`):
@@ -129,7 +141,14 @@ impl Attr {
     pub fn get(&self, field: &str) -> Option<f32> {
         self.values
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(field))
+            .find(|(k, _)| k.as_str().eq_ignore_ascii_case(field))
+            .map(|(_, v)| *v)
+    }
+
+    pub(crate) fn get_sym(&self, field: Sym) -> Option<f32> {
+        self.values
+            .iter()
+            .find(|(k, _)| *k == field)
             .map(|(_, v)| *v)
     }
 }
@@ -192,7 +211,7 @@ impl Classification {
     /// Display colour class (`GameEngine::GetItemColorText` index,
     /// `Item::GetDropClassification`): `self`, or 16/17 for "double rare" (both
     /// affixes Rare; 17 when the base record itself is Rare).
-    pub fn color_index(
+    pub(crate) fn color_index(
         self,
         base: Classification,
         prefix: Option<Classification>,
@@ -227,11 +246,11 @@ impl Classification {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NameTags {
-    pub prefix: String,
-    pub quality: String,
-    pub style: String,
-    pub base: String,
-    pub suffix: String,
+    pub prefix: &'static str,
+    pub quality: &'static str,
+    pub style: &'static str,
+    pub base: &'static str,
+    pub suffix: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -245,7 +264,7 @@ pub struct Requirements {
 #[derive(Debug, Clone)]
 pub struct ResolvedItem {
     pub item: Item,
-    pub class: String,
+    pub class: &'static str,
     pub is_weapon: bool,
     /// The item's classification: the highest of base and affixes (a
     /// component / relic / blueprint / augment class forces its own).
@@ -257,16 +276,33 @@ pub struct ResolvedItem {
     pub requirements: Requirements,
     pub name: NameTags,
     pub attrs: Vec<Attr>,
-    pub item_set: Option<String>,
-    pub bitmap: String,
+    pub item_set: Option<&'static str>,
+    pub bitmap: &'static str,
     pub max_stack: u32,
+    /// What the item adds to a profile, summed on first use ([`Self::sums`]).
+    pub(crate) sums: ItemMemo,
+}
+
+/// The cache slot of a [`ResolvedItem`]'s [`ItemSums`]: `attrs` never change after resolve.
+#[derive(Debug, Default)]
+pub(crate) struct ItemMemo(Once<crate::actor::ItemSums>);
+
+impl Clone for ItemMemo {
+    fn clone(&self) -> Self {
+        Self(
+            self.0
+                .get()
+                .cloned()
+                .map_or_else(Once::new, Once::initialized),
+        )
+    }
 }
 
 pub fn is_equipment_class(class: &str) -> bool {
     class.starts_with("Armor") || class.starts_with("Weapon")
 }
 
-pub fn is_weapon_class(class: &str) -> bool {
+pub(crate) fn is_weapon_class(class: &str) -> bool {
     class.starts_with("Weapon")
 }
 
@@ -283,7 +319,7 @@ pub fn engine_max_stack(info: Option<&Record>) -> u32 {
 /// Equipment, relics (`ItemArtifact`) and the formula classes never stack; components
 /// and charms (`ItemRelic` / `ItemCharm`) stack only when complete, else 1.
 pub fn max_stack(rec: &Record, item: &Item, engine: u32) -> u32 {
-    let stacks = match rec.class.as_str() {
+    let stacks = match rec.class {
         c if is_equipment_class(c) => false,
         "ItemArtifact"
         | "ItemArtifactFormula"
@@ -304,7 +340,7 @@ pub fn max_stack(rec: &Record, item: &Item, engine: u32) -> u32 {
     }
 }
 
-pub fn requirement_prefix(class: &str) -> Option<&'static str> {
+pub(crate) fn requirement_prefix(class: &str) -> Option<&'static str> {
     Some(match class {
         "ArmorProtective_Head" => "head",
         "ArmorProtective_Chest" => "chest",
@@ -428,14 +464,14 @@ fn ranges(min: &[f32], max: &[f32]) -> Vec<(f32, f32)> {
 }
 
 fn load_dmg(def: &FieldDef, kind: DmgKind, t: &Record, source: Source) -> Option<DmgInst> {
-    let v = |f: Option<&str>| f.map(|f| t.values(f)).unwrap_or_default();
+    let v = |f: Option<&str>| f.map(|f| nonzero_values(t, f)).unwrap_or_default();
     let chance = def
         .chance
-        .map(|c| t.value_at(c, 0).unwrap_or(0.0))
+        .map(|c| level_value(t, c, 0).unwrap_or(0.0))
         .unwrap_or(0.0);
     let tag = |sfx: &str| {
         def.global_stem()
-            .is_some_and(|stem| t.float(&format!("{stem}{sfx}")) != 0.0)
+            .is_some_and(|stem| t.f32(&format!("{stem}{sfx}")).unwrap_or(0.0) != 0.0)
     };
     let (global, xor) = (tag("Global"), tag("XOR"));
     let mut inst = DmgInst {
@@ -455,7 +491,7 @@ fn load_dmg(def: &FieldDef, kind: DmgKind, t: &Record, source: Source) -> Option
             (!inst.pairs.is_empty()).then_some(inst)
         }
         DmgKind::Physical => {
-            inst.mods = t.raw_values("offensivePierceRatio");
+            inst.mods = t.f32s("offensivePierceRatio");
             inst.pairs = ranges(
                 &v(Some("offensivePhysicalMin")),
                 &v(Some("offensivePhysicalMax")),
@@ -600,28 +636,35 @@ impl DmgInst {
         def: &FieldDef,
         global_chance: Option<f32>,
     ) -> Attr {
+        let s = syms(def);
         let mut values = Vec::new();
-        let mut push = |f: Option<&'static str>, v: Option<f32>| {
+        let mut push = |f: Option<Sym>, v: Option<f32>| {
             if let (Some(f), Some(v)) = (f, v) {
-                values.push((Cow::Borrowed(f), v));
+                values.push((f, v));
             }
         };
         let (min_f, max_f) = if self.kind == DmgKind::Physical {
-            (Some("offensivePhysicalMin"), Some("offensivePhysicalMax"))
+            (
+                Some(stat!("offensivePhysicalMin")),
+                Some(stat!("offensivePhysicalMax")),
+            )
         } else {
-            (def.min, def.max)
+            (s.min, s.max)
         };
         push(min_f, self.pairs.first().map(|p| p.0));
         push(max_f, self.pairs.first().map(|p| p.0 + p.1));
-        push(def.duration_min, self.pairs2.first().map(|p| p.0));
-        push(def.duration_max, self.pairs2.first().map(|p| p.0 + p.1));
+        push(s.duration_min, self.pairs2.first().map(|p| p.0));
+        push(s.duration_max, self.pairs2.first().map(|p| p.0 + p.1));
         match self.kind {
-            DmgKind::Physical => push(Some("offensivePierceRatio"), self.mods.first().copied()),
-            _ => push(def.modifier, self.mods.first().copied()),
+            DmgKind::Physical => push(
+                Some(stat!("offensivePierceRatio")),
+                self.mods.first().copied(),
+            ),
+            _ => push(s.modifier, self.mods.first().copied()),
         }
-        push(def.duration_modifier, self.mods2.first().copied());
+        push(s.duration_modifier, self.mods2.first().copied());
         if self.chance != 0.0 {
-            push(def.chance, Some(self.chance));
+            push(s.chance, Some(self.chance));
         }
         Attr {
             store,
@@ -632,6 +675,7 @@ impl DmgInst {
                 chance,
                 xor: self.xor,
             }),
+            conv: None,
         }
     }
 }
@@ -655,7 +699,7 @@ fn create_dmg(
     for (i, a) in t.affixes.iter().enumerate() {
         let Some(a) = a else { continue };
         if let Some(mut x) = load_dmg(def, kind, a, AFFIX_SOURCES[i]) {
-            x.add_jitter(a.float("lootRandomizerJitter"), rng);
+            x.add_jitter(a.f32("lootRandomizerJitter").unwrap_or(0.0), rng);
             slots[i + 1] = Some(x);
         }
     }
@@ -701,10 +745,10 @@ fn create_def(
         return Vec::new();
     };
     let load = |r: &Record, source| {
-        let values = r.values(field);
+        let values = nonzero_values(r, field);
         let chance = def
             .chance
-            .map(|c| r.value_at(c, 0).unwrap_or(0.0))
+            .map(|c| level_value(r, c, 0).unwrap_or(0.0))
             .unwrap_or(0.0);
         (!values.is_empty()).then_some(DefInst {
             values,
@@ -728,7 +772,7 @@ fn create_def(
     for (i, a) in t.affixes.iter().enumerate() {
         let Some(a) = a else { continue };
         if let Some(mut x) = load(a, AFFIX_SOURCES[i]) {
-            jit(&mut x, a.float("lootRandomizerJitter"), rng);
+            jit(&mut x, a.f32("lootRandomizerJitter").unwrap_or(0.0), rng);
             slots[i + 1] = Some(x);
         }
     }
@@ -745,7 +789,7 @@ fn create_def(
     slots.into_iter().flatten().map(|d| (d, def)).collect()
 }
 
-pub fn resolve(db: &ItemDb, item: &Item) -> Option<ResolvedItem> {
+pub fn resolve(db: &Database, item: &Item) -> Option<ResolvedItem> {
     let base = db.get(&item.base_name)?;
     Some(resolve_records(
         db,
@@ -765,9 +809,9 @@ pub struct AttrBounds {
     pub max: Vec<Attr>,
 }
 
-pub fn attr_bounds(db: &ItemDb, item: &Item) -> Option<AttrBounds> {
+pub(crate) fn attr_bounds(db: &Database, item: &Item) -> Option<AttrBounds> {
     let base = db.get(&item.base_name)?;
-    if !is_equipment_class(&base.class) {
+    if !is_equipment_class(base.class) {
         return None;
     }
     let t = Tables {
@@ -778,7 +822,7 @@ pub fn attr_bounds(db: &ItemDb, item: &Item) -> Option<AttrBounds> {
             db.get(&item.modifier_name),
         ],
     };
-    let is_weapon = is_weapon_class(&base.class);
+    let is_weapon = is_weapon_class(base.class);
     let set = |max| {
         let mut out = Vec::new();
         build_attrs(&t, is_weapon, false, &mut Roll::Bound { max }, &mut out);
@@ -790,16 +834,16 @@ pub fn attr_bounds(db: &ItemDb, item: &Item) -> Option<AttrBounds> {
     })
 }
 
-pub fn resolve_records(
-    db: &ItemDb,
+pub(crate) fn resolve_records(
+    db: &Database,
     item: &Item,
     base: &Record,
     prefix: Option<&Record>,
     suffix: Option<&Record>,
     modifier: Option<&Record>,
 ) -> ResolvedItem {
-    let class = base.class.clone();
-    let is_weapon = is_weapon_class(&class);
+    let class = base.class;
+    let is_weapon = is_weapon_class(class);
     // `ItemArtifact::InitializeItem`: a relic loads only its own table (and the
     // completion bonus below); saved prefix / suffix / modifier names never apply.
     let affixes = if class == "ItemArtifact" {
@@ -811,7 +855,7 @@ pub fn resolve_records(
     let mut attrs = Vec::new();
     // Relics (`ItemArtifact`) roll their own attributes like equipment
     // (`InitializeItem` seeds an `AttributePak` from the item seed).
-    if is_equipment_class(&class) || class == "ItemArtifact" {
+    if is_equipment_class(class) || class == "ItemArtifact" {
         let relic = class == "ItemArtifact";
         build_attrs(
             &t,
@@ -832,21 +876,23 @@ pub fn resolve_records(
     // ascendant affix loads through `AttributePak::LoadFromTable` (no RNG).
     // `ItemArtifact::InitializeItem` gives a relic saved without a completion bonus one from its seed.
     let rolled = (class == "ItemArtifact" && item.relic_bonus.is_empty())
-        .then(|| super::components::seed_bonus(db, base, item.seed));
-    let relic_bonus = rolled.as_ref().unwrap_or(&item.relic_bonus);
+        .then(|| super::components::seed_bonus(db, base, item.seed).into());
+    let relic_bonus = rolled.unwrap_or(item.relic_bonus);
     for (name, src) in [
-        (&item.relic_name, Source::Relic),
+        (item.relic_name, Source::Relic),
         (relic_bonus, Source::RelicBonus),
-        (&item.augment_name, Source::Augment),
-        (&item.ascendant_name, Source::Ascendant),
+        (item.augment_name, Source::Augment),
+        (item.ascendant_name, Source::Ascendant),
     ] {
         if src == Source::RelicBonus && class != "ItemArtifact" {
             continue;
         }
-        let Some(r) = db.get(name) else { continue };
-        if src == Source::RelicBonus && r.float("lootRandomizerJitter") > 0.0 {
+        let Some(r) = db.get(name.as_str()) else {
+            continue;
+        };
+        if src == Source::RelicBonus && r.f32("lootRandomizerJitter").unwrap_or(0.0) > 0.0 {
             let seed = item.seed;
-            let empty = Record::default();
+            let empty = Record::new("", "", Vec::new());
             let t = Tables {
                 base: &empty,
                 affixes: [Some(r), None, None],
@@ -873,9 +919,10 @@ pub fn resolve_records(
         }
     }
 
-    let cls_of =
-        |r: Option<&Record>| r.map(|r| Classification::parse(r.string("itemClassification")));
-    let base_classification = Classification::parse(base.string("itemClassification"));
+    let cls_of = |r: Option<&Record>| {
+        r.map(|r| Classification::parse(r.str("itemClassification").unwrap_or("")))
+    };
+    let base_classification = Classification::parse(base.str("itemClassification").unwrap_or(""));
     let mut classification = base_classification;
     let (pc, sc) = (cls_of(prefix), cls_of(suffix));
     for c in [pc, sc].into_iter().flatten() {
@@ -884,7 +931,7 @@ pub fn resolve_records(
     // The class forces its own classification, whatever the record says:
     // `ItemRelic::Load` 8, `ItemArtifact::Load` 10, `ItemArtifactFormula::Load` 11,
     // `ItemNote::Load` 13, `ItemEnchantment::Load` 14.
-    classification = match class.as_str() {
+    classification = match class {
         "ItemRelic" => Classification::Relic,
         "ItemArtifact" => Classification::Artifact,
         "ItemArtifactFormula" => Classification::ArtifactFormula,
@@ -895,22 +942,22 @@ pub fn resolve_records(
     let name = NameTags {
         prefix: prefix
             .filter(|_| !base.bool("hidePrefixName"))
-            .map(|r| r.string("lootRandomizerName").to_string())
+            .map(|r| r.str("lootRandomizerName").unwrap_or(""))
             .unwrap_or_default(),
-        quality: base.string("itemQualityTag").to_string(),
-        style: base.string("itemStyleTag").to_string(),
+        quality: base.str("itemQualityTag").unwrap_or(""),
+        style: base.str("itemStyleTag").unwrap_or(""),
         // `Item::GetGameDescription`: a non-equipment item without `itemNameTag` is
         // named by its record's `description`.
-        base: match base.string("itemNameTag") {
-            "" if !is_equipment_class(&class) => base.string("description").to_string(),
-            tag => tag.to_string(),
+        base: match base.str("itemNameTag").unwrap_or("") {
+            "" if !is_equipment_class(class) => base.str("description").unwrap_or(""),
+            tag => tag,
         },
         suffix: suffix
             .filter(|_| !base.bool("hideSuffixName"))
-            .map(|r| r.string("lootRandomizerName").to_string())
+            .map(|r| r.str("lootRandomizerName").unwrap_or(""))
             .unwrap_or_default(),
     };
-    let item_level = base.int("itemLevel").max(0) as u32;
+    let item_level = base.i32("itemLevel").unwrap_or(0).max(0) as u32;
     let mut out = ResolvedItem {
         item: {
             let mut it = item.clone();
@@ -929,46 +976,42 @@ pub fn resolve_records(
         requirements: Requirements::default(),
         name,
         attrs,
-        item_set: base.str("itemSetName").map(str::to_string),
+        item_set: base.str("itemSetName"),
         // Components (`ItemRelic`) have no `bitmap`: `relicBitmap` when complete,
         // `shardBitmap` while partial (`ItemRelic::GetBitmap`).
         bitmap: {
-            let b = base.string("bitmap");
-            let art = base.string("artifactBitmap");
-            let formula = base.string("artifactFormulaBitmapName");
+            let b = base.str("bitmap").unwrap_or("");
+            let art = base.str("artifactBitmap").unwrap_or("");
+            let formula = base.str("artifactFormulaBitmapName").unwrap_or("");
             if base.class == "ItemNote" {
                 // `ItemNote::GetBitmap`: `noteBitmap`.
-                base.string("noteBitmap").to_string()
+                base.str("noteBitmap").unwrap_or("")
             } else if !b.is_empty() {
-                b.to_string()
+                b
             } else if !formula.is_empty() {
                 // `ItemArtifactFormula::Load`: `artifactFormulaBitmapName`.
-                formula.to_string()
+                formula
             } else if !art.is_empty() {
                 // `ItemArtifact::Load`: `artifactBitmap`.
-                art.to_string()
+                art
             } else {
-                let need = base.int("completedRelicLevel").max(1) as u32;
+                let need = base.i32("completedRelicLevel").unwrap_or(0).max(1) as u32;
                 let complete = item.var1.max(1) >= need;
-                let k = if complete {
-                    "relicBitmap"
+                let (k, other) = if complete {
+                    ("relicBitmap", "shardBitmap")
                 } else {
-                    "shardBitmap"
+                    ("shardBitmap", "relicBitmap")
                 };
-                let b = base.string(k);
+                let b = base.str(k).unwrap_or("");
                 if b.is_empty() {
-                    base.string(if complete {
-                        "shardBitmap"
-                    } else {
-                        "relicBitmap"
-                    })
-                    .to_string()
+                    base.str(other).unwrap_or("")
                 } else {
-                    b.to_string()
+                    b
                 }
             }
         },
         max_stack: max_stack(base, item, engine_max_stack(db.get(GAME_ITEM_INFO))),
+        sums: ItemMemo::default(),
     };
     out.requirements = requirements(db, item, &out, base, prefix, suffix);
     out
@@ -1047,15 +1090,13 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
     // (`CharAttributeStore_Min::Load` and siblings: `GetFloat(.., 20.0)`).
     // A relic's pak jitters through `AddJitter`, which clamps the percentage to [0, 50].
     let affix_pct = |a: &Record| {
-        let p = a.float("lootRandomizerJitter");
+        let p = a.f32("lootRandomizerJitter").unwrap_or(0.0);
         if relic { p.clamp(0.0, JITTER_CAP) } else { p }
     };
     let store_pct = if rng.seeded() {
         STORE_JITTER
     } else {
-        t.base
-            .value_at("lootRandomizerJitter", 0)
-            .unwrap_or(STORE_JITTER)
+        level_value(t.base, "lootRandomizerJitter", 0).unwrap_or(STORE_JITTER)
     };
     let mut damage: Vec<(DmgInst, &'static str)> = Vec::new();
     // Equipment skill attributes whose base array still takes the store's
@@ -1076,26 +1117,27 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
             (StoreKind::Char, Creator::BaseAttackSpeed) => {
                 // `CharAttributeVal_BaseAttackSpeed`: only the modifier table loads, no jitter.
                 let f = "characterBaseAttackSpeed";
-                let base = t.base.values(f);
-                let m = t.affixes[2].map_or(0.0, |r| r.float(f));
+                let base = nonzero_values(t.base, f);
+                let m = t.affixes[2].map_or(0.0, |r| r.f32(f).unwrap_or(0.0));
                 let v = base.first().copied().unwrap_or(0.0) + m;
                 attrs.push(Attr {
                     global: None,
                     store: StoreKind::Char,
                     class: "CharAttributeVal_BaseAttackSpeed",
                     source: Source::Base,
-                    values: vec![(Cow::Borrowed(f), v)],
+                    values: vec![(Sym::new(f), v)],
+                    conv: None,
                 });
             }
             (StoreKind::Char, Creator::Char { field, jitter }) => {
                 // `CharAttributeStore::CreateAttribute`: affixes load (and jitter with their
                 // `lootRandomizerJitter` if the store passed a percentage) before the base
                 // array is jittered.
-                let mut base = t.base.values(field);
+                let mut base = nonzero_values(t.base, field);
                 let mut parts = [0.0f32; 3];
                 for (i, a) in t.affixes.iter().enumerate() {
                     if let Some(a) = a {
-                        let v = a.float(field);
+                        let v = a.f32(field).unwrap_or(0.0);
                         // `_Min` / `_Max`: gated by the store percentage, the affix's own
                         // one applied (`CharAttribute::LoadPrefixTableMin`).
                         parts[i] = if *jitter && store_pct > 0.0 {
@@ -1118,15 +1160,16 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Char,
                     class: "CharAttribute",
                     source: Source::Base,
-                    values: vec![(Cow::Borrowed(*field), v)],
+                    values: vec![(Sym::new(field), v)],
+                    conv: None,
                 });
             }
             (StoreKind::Skill, Creator::Skill { field }) => {
-                let mut base = t.base.values(field);
+                let mut base = nonzero_values(t.base, field);
                 let mut parts = [0.0f32; 3];
                 for (i, a) in t.affixes.iter().enumerate() {
                     if let Some(a) = a {
-                        parts[i] = rng.skill(a.float(field), affix_pct(a));
+                        parts[i] = rng.skill(a.f32(field).unwrap_or(0.0), affix_pct(a));
                     }
                 }
                 if base.is_empty() && parts == [0.0; 3] {
@@ -1149,12 +1192,13 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Skill,
                     class: "SkillAttribute",
                     source: Source::Base,
-                    values: vec![(Cow::Borrowed(*field), v)],
+                    values: vec![(Sym::new(field), v)],
+                    conv: None,
                 });
             }
             (StoreKind::Damage, Creator::BasePhysical) => {
-                let min = t.base.float("offensivePhysicalMin");
-                let max = t.base.float("offensivePhysicalMax");
+                let min = t.base.f32("offensivePhysicalMin").unwrap_or(0.0);
+                let max = t.base.f32("offensivePhysicalMax").unwrap_or(0.0);
                 let range = (max - min).max(0.0);
                 attrs.push(Attr {
                     global: None,
@@ -1162,13 +1206,14 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     class: "DamageAttribute_BasePhysical",
                     source: Source::Base,
                     values: vec![
-                        ("offensivePhysicalMin".into(), min),
-                        ("offensivePhysicalMax".into(), min + range),
+                        (stat!("offensivePhysicalMin"), min),
+                        (stat!("offensivePhysicalMax"), min + range),
                         (
-                            "offensivePierceRatioMin".into(),
-                            t.base.float("offensivePierceRatioMin"),
+                            stat!("offensivePierceRatioMin"),
+                            t.base.f32("offensivePierceRatioMin").unwrap_or(0.0),
                         ),
                     ],
+                    conv: None,
                 });
             }
             (StoreKind::Damage | StoreKind::Retaliation, Creator::Class { class, jitter }) => {
@@ -1187,12 +1232,11 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
             (StoreKind::Defense, Creator::Armor) => attrs.push(armor(t, store_pct, rng)),
             (StoreKind::Defense, Creator::Class { class, jitter }) => {
                 for (d, def) in create_def(class, *jitter, t, store_pct, rng) {
-                    let mut values = vec![(
-                        Cow::Borrowed(def.value.unwrap()),
-                        d.values.first().copied().unwrap_or(0.0),
-                    )];
-                    if let (Some(c), true) = (def.chance, d.chance != 0.0) {
-                        values.push((Cow::Borrowed(c), d.chance));
+                    let s = syms(def);
+                    let mut values =
+                        vec![(s.value.unwrap(), d.values.first().copied().unwrap_or(0.0))];
+                    if let (Some(c), true) = (s.chance, d.chance != 0.0) {
+                        values.push((c, d.chance));
                     }
                     attrs.push(Attr {
                         store: StoreKind::Defense,
@@ -1200,6 +1244,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                         source: d.source,
                         values,
                         global: None,
+                        conv: None,
                     });
                 }
             }
@@ -1209,21 +1254,20 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
     }
     // Damage scale (`InitializeItem`: prefix + suffix `lootRandomizerScale` + base
     // `attributeScalePercent`; damage store only).
-    let pct = t.affixes[0].map_or(0.0, |r| r.float("lootRandomizerScale"))
-        + t.affixes[1].map_or(0.0, |r| r.float("lootRandomizerScale"));
-    let pct = pct + t.base.float("attributeScalePercent");
+    let pct = t.affixes[0].map_or(0.0, |r| r.f32("lootRandomizerScale").unwrap_or(0.0))
+        + t.affixes[1].map_or(0.0, |r| r.f32("lootRandomizerScale").unwrap_or(0.0));
+    let pct = pct + t.base.f32("attributeScalePercent").unwrap_or(0.0);
     let global_chance = t
         .affixes
         .iter()
         .rev()
         .flatten()
-        .map(|a| a.float("offensiveGlobalChance"))
+        .map(|a| a.f32("offensiveGlobalChance").unwrap_or(0.0))
         .find(|c| *c > 0.0)
         .unwrap_or_else(|| {
             t.base
-                .values("offensiveGlobalChance")
-                .first()
-                .copied()
+                .f32s_iter("offensiveGlobalChance")
+                .next()
                 .unwrap_or(0.0)
         });
     for (d, class) in &mut damage {
@@ -1248,23 +1292,16 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
 /// the affix values are, at the store percentage clamped to [0, 50], in the
 /// order prefix/suffix/modifier protection, then the three bonus values.
 fn armor(t: &Tables, store_pct: f32, rng: &mut Roll) -> Attr {
-    let base_p = t
-        .base
-        .values("defensiveProtection")
-        .first()
-        .copied()
-        .unwrap_or(0.0);
-    let base_b = t
-        .base
-        .values("defensiveBonusProtection")
-        .first()
-        .copied()
-        .unwrap_or(0.0);
+    let first = |k: &str| t.base.f32s_iter(k).next().unwrap_or(0.0);
+    let (base_p, base_b) = (
+        first("defensiveProtection"),
+        first("defensiveBonusProtection"),
+    );
     let mut ap = [0.0f32; 6];
     for (i, a) in t.affixes.iter().enumerate() {
         if let Some(a) = a {
-            ap[i] = a.float("defensiveProtection");
-            ap[i + 3] = a.float("defensiveBonusProtection");
+            ap[i] = a.f32("defensiveProtection").unwrap_or(0.0);
+            ap[i + 3] = a.f32("defensiveBonusProtection").unwrap_or(0.0);
         }
     }
     let pct = store_pct.clamp(0.0, JITTER_CAP);
@@ -1279,13 +1316,14 @@ fn armor(t: &Tables, store_pct: f32, rng: &mut Roll) -> Attr {
         class: "DefenseAttribute_BaseProtectionAbsorption",
         source: Source::Base,
         values: vec![
-            ("defensiveProtection".into(), base_p),
+            (stat!("defensiveProtection"), base_p),
             (
-                "defensiveBonusProtection".into(),
+                stat!("defensiveBonusProtection"),
                 // `DefenseAttribute_BaseProtectionAbsorption::CreateText`'s sum order.
                 (((ap[1] + ap[0]) + ap[2]) + base_b + ap[3] + ap[4]) + ap[5],
             ),
         ],
+        conv: None,
     }
 }
 
@@ -1305,11 +1343,11 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
         let pct = if k == 0 {
             STORE_JITTER
         } else {
-            tab.float("lootRandomizerJitter")
+            tab.f32("lootRandomizerJitter").unwrap_or(0.0)
         };
         for sfx in ["", "2"] {
-            let pcts = tab.values(&format!("conversionPercentage{sfx}"));
-            let in_t = tab.string(&format!("conversionInType{sfx}"));
+            let pcts = nonzero_values(tab, &format!("conversionPercentage{sfx}"));
+            let in_t = tab.str(&format!("conversionInType{sfx}")).unwrap_or("");
             if pcts.is_empty() || in_t.is_empty() {
                 continue;
             }
@@ -1325,18 +1363,11 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
                 store: StoreKind::Conversion,
                 class: "ConversionAttribute",
                 source: sources[k],
-                values: vec![
-                    (format!("conversionPercentage{sfx}").into(), v),
-                    (format!("conversionInType{sfx}:{in_t}").into(), 0.0),
-                    (
-                        format!(
-                            "conversionOutType{sfx}:{}",
-                            tab.string(&format!("conversionOutType{sfx}"))
-                        )
-                        .into(),
-                        0.0,
-                    ),
-                ],
+                values: vec![(Sym::new(&format!("conversionPercentage{sfx}")), v)],
+                conv: Some(ConvTypes {
+                    from: in_t,
+                    to: tab.str(&format!("conversionOutType{sfx}")).unwrap_or(""),
+                }),
             });
         }
     }
@@ -1351,16 +1382,17 @@ fn fill_max(attrs: &mut [Attr]) {
         let Some(d) = class_def(a.class) else {
             continue;
         };
-        for (lo, hi) in [(d.min, d.max), (d.duration_min, d.duration_max)] {
+        let s = syms(d);
+        for (lo, hi) in [(s.min, s.max), (s.duration_min, s.duration_max)] {
             let (Some(lo), Some(hi)) = (lo, hi) else {
                 continue;
             };
-            let Some(min) = a.get(lo).filter(|m| *m > 0.0) else {
+            let Some(min) = a.get_sym(lo).filter(|m| *m > 0.0) else {
                 continue;
             };
-            match a.values.iter_mut().find(|(k, _)| &**k == hi) {
+            match a.values.iter_mut().find(|(k, _)| *k == hi) {
                 Some((_, v)) => *v = v.max(min),
-                None => a.values.push((Cow::Borrowed(hi), min)),
+                None => a.values.push((hi, min)),
             }
         }
     }
@@ -1386,8 +1418,8 @@ pub(crate) const CONVERSION_FIELDS: [[&str; 3]; 2] = [
 fn pak_conversions(r: &Record, source: Source) -> Vec<Attr> {
     let mut out = Vec::new();
     for [pct_f, in_f, out_f] in CONVERSION_FIELDS {
-        let in_t = r.string(in_f);
-        let pct = r.float(pct_f);
+        let in_t = r.str(in_f).unwrap_or("");
+        let pct = r.f32(pct_f).unwrap_or(0.0);
         if in_t.is_empty() || pct == 0.0 {
             continue;
         }
@@ -1396,11 +1428,11 @@ fn pak_conversions(r: &Record, source: Source) -> Vec<Attr> {
             store: StoreKind::Conversion,
             class: "ConversionAttribute",
             source,
-            values: vec![
-                (pct_f.into(), pct),
-                (format!("{in_f}:{in_t}").into(), 0.0),
-                (format!("{out_f}:{}", r.string(out_f)).into(), 0.0),
-            ],
+            values: vec![(Sym::new(pct_f), pct)],
+            conv: Some(ConvTypes {
+                from: in_t,
+                to: r.str(out_f).unwrap_or(""),
+            }),
         });
     }
     out
@@ -1408,23 +1440,24 @@ fn pak_conversions(r: &Record, source: Source) -> Vec<Attr> {
 
 /// Every catalogued attribute field of a record at level index 0, unjittered
 /// (relics, components, augments, set bonuses at a given index).
-pub fn record_attrs(r: &Record, source: Source) -> Vec<Attr> {
+pub(crate) fn record_attrs(r: &Record, source: Source) -> Vec<Attr> {
     record_attrs_at(r, source, 0)
 }
 
 pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<Attr> {
     let mut out = Vec::new();
     for def in FIELDS {
+        let s = syms(def);
         let mut values = Vec::new();
-        for f in def.fields() {
-            if let Some(x) = r.value_at(f, level_index)
+        for (f, sym) in def.fields().zip(s.fields()) {
+            if let Some(x) = level_value(r, f, level_index)
                 && x != 0.0
             {
-                values.push((Cow::Borrowed(f), x));
+                values.push((sym, x));
             }
         }
         // ranges: report max as given
-        if !values.is_empty() && !values.iter().all(|(k, _)| Some(&**k) == def.chance) {
+        if !values.is_empty() && !values.iter().all(|(k, _)| Some(*k) == s.chance) {
             let store = match def.family {
                 AttrFamily::CharacterValue
                 | AttrFamily::CharacterModifier
@@ -1448,7 +1481,7 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
             if def.class == "DamageAttribute_BasePhysical" {
                 continue;
             }
-            let at = |f: &str| r.value_at(f, level_index).unwrap_or(0.0);
+            let at = |f: &str| level_value(r, f, level_index).unwrap_or(0.0);
             let tag = |sfx: &str| {
                 def.global_stem()
                     .is_some_and(|stem| at(&format!("{stem}{sfx}")) != 0.0)
@@ -1463,6 +1496,7 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
                 source,
                 values,
                 global,
+                conv: None,
             });
         }
     }
@@ -1492,7 +1526,7 @@ fn total_att_count<'a>(
                 affixes
                     .iter()
                     .flatten()
-                    .filter(|r| r.float(f) > 0.0)
+                    .filter(|r| r.f32(f.as_str()).unwrap_or(0.0) > 0.0)
                     .count() as u32
             }),
             StoreKind::Defense if a.class == "DefenseAttribute_BaseProtectionAbsorption" => {
@@ -1547,7 +1581,7 @@ fn augment_count(records: [Option<&Record>; 3]) -> u32 {
 }
 
 /// The `GetCostInfo` count of one damage / retaliation attribute ([`total_att_count`]).
-fn damage_count(a: &Attr, d: &FieldDef, get: &dyn Fn(Option<&str>) -> f32) -> u32 {
+fn damage_count(a: &Attr, d: &FieldDef, get: &impl Fn(Option<&str>) -> f32) -> u32 {
     let chance = get(d.chance);
     let scale = |v: f32| if chance > 0.0 { v * (chance * 0.01) } else { v };
     let avg = |lo: f32, hi: f32| {
@@ -1576,17 +1610,14 @@ fn damage_count(a: &Attr, d: &FieldDef, get: &dyn Fn(Option<&str>) -> f32) -> u3
     }
 }
 
-/// Variables for the requirement/cost equations (`ItemEquipment::ResolveEquationVariable`:
-/// `itemLevel` from the item, the rest from the `GetCostInfo` totals of every store):
-/// `damageAvgBase` sums `DamageAttribute_BasePhysical` (min + max) / 2 and every
-/// `DamageAttributeAbsBase*` (the mean of min and max when both are positive, else their
-/// sum, × chance / 100 when it has a chance); `damageAvgPierceRatio` sums the pierce ratio
-/// of base and bonus physical damage; `defenseAttrArmor` sums the first value of each
-/// `DefenseAttribute_BaseProtectionAbsorption`; `charAttackSpeed` the base attack speed
-/// values; `shieldBlockChance` / `shieldBlockDefense` are the shield record's
-/// `defensiveBlockChance` / `defensiveBlock`, 0 elsewhere. Component, augment and
-/// ascendant attributes count in none of them (`InitializeItem` evaluates before
-/// `AddRelic` / `AddEnchantment` / `AddAscendantBonus`).
+/// Variables for the requirement/cost equations (`ItemEquipment::ResolveEquationVariable`: `itemLevel` from the item,
+/// the rest from the `GetCostInfo` totals of every store): `damageAvgBase` sums `DamageAttribute_BasePhysical`
+/// (min + max) / 2 and every `DamageAttributeAbsBase*` (the mean of min and max when both are positive, else their
+/// sum, × chance / 100 when it has a chance); `damageAvgPierceRatio` the pierce ratio of base and bonus physical
+/// damage; `defenseAttrArmor` the first value of each `DefenseAttribute_BaseProtectionAbsorption`; `charAttackSpeed`
+/// the base attack speed values; `shieldBlockChance` / `shieldBlockDefense` the shield record's `defensiveBlockChance`
+/// / `defensiveBlock`, 0 elsewhere. Component, augment and ascendant attributes count in none (`InitializeItem`
+/// evaluates before `AddRelic` / `AddEnchantment` / `AddAscendantBonus`).
 fn equation_var(
     item: &ResolvedItem,
     base: &Record,
@@ -1637,14 +1668,14 @@ fn equation_var(
         "defenseAttrArmor" => total("defensiveProtection"),
         "shieldBlockChance" => {
             if shield {
-                base.float("defensiveBlockChance")
+                base.f32("defensiveBlockChance").unwrap_or(0.0)
             } else {
                 0.0
             }
         }
         "shieldBlockDefense" => {
             if shield {
-                base.float("defensiveBlock")
+                base.f32("defensiveBlock").unwrap_or(0.0)
             } else {
                 0.0
             }
@@ -1667,7 +1698,7 @@ fn join_key<'a>(buf: &'a mut [u8], parts: &[&str]) -> Option<&'a str> {
 }
 
 fn requirements(
-    db: &ItemDb,
+    db: &Database,
     saved: &Item,
     item: &ResolvedItem,
     base: &Record,
@@ -1675,14 +1706,14 @@ fn requirements(
     suffix: Option<&Record>,
 ) -> Requirements {
     let explicit = [
-        base.int("levelRequirement"),
-        base.int("strengthRequirement"),
-        base.int("dexterityRequirement"),
-        base.int("intelligenceRequirement"),
+        base.i32("levelRequirement").unwrap_or(0),
+        base.i32("strengthRequirement").unwrap_or(0),
+        base.i32("dexterityRequirement").unwrap_or(0),
+        base.i32("intelligenceRequirement").unwrap_or(0),
     ];
     let mut out = explicit;
     let affixes = [prefix, suffix, db.get(&saved.modifier_name)];
-    if let Some(pfx) = requirement_prefix(&item.class) {
+    if let Some(pfx) = requirement_prefix(item.class) {
         let costs = base
             .str("itemCostName")
             .and_then(|n| db.get(n))
@@ -1708,14 +1739,14 @@ fn requirements(
         }
     }
     let lvl = out[0]
-        .max(prefix.map_or(0, |p| p.int("levelRequirement")))
-        .max(suffix.map_or(0, |s| s.int("levelRequirement")))
+        .max(prefix.map_or(0, |p| p.i32("levelRequirement").unwrap_or(0)))
+        .max(suffix.map_or(0, |s| s.i32("levelRequirement").unwrap_or(0)))
         .max(
             [&saved.relic_name, &saved.augment_name]
                 .into_iter()
                 .filter(|n| !n.is_empty())
                 .filter_map(|n| db.get(n))
-                .map(|r| r.int("levelRequirement"))
+                .map(|r| r.i32("levelRequirement").unwrap_or(0))
                 .fold(0, i32::max),
         );
     Requirements {
@@ -1726,48 +1757,12 @@ fn requirements(
     }
 }
 
-/// The summed values of `attrs` without a global-chance flag, by field. An attribute with its own chance is its own
-/// instance, kept apart from the unconditional ones under `field@chance` as a record's is (`actor::chance_key`): a `%`
-/// damage modifier (`DamageAttributeAbsMod::AddModifierToAccumulator`), a DoT modifier (`DamageAttributeDurMod`) and a
-/// flat damage attribute
-/// (`DamageAttributeAbs::AddDamageToAccumulator`, its min / max / chance fields) each roll per attack and the sheet's
-/// damage accumulator weighs each by its own chance (`CombatDisplayAccumulator::GetChanceMultiplier`), so a gated
-/// 15 fire next to an ungated 4 - 7 fire shows 4 + 4.5 - 7 + 4.5, not (19 - 22) × 30 %.
-pub fn totals_of(attrs: &[Attr]) -> crate::stat_map::Stats {
-    use crate::attributes::{AttrFamily, lookup};
-    use crate::stat_map::StatsExt;
-    let mut m = crate::stat_map::Stats::default();
-    for a in attrs.iter().filter(|a| a.global.is_none()) {
-        for (k, v) in &a.values {
-            let gate = lookup(k)
-                .filter(|d| match d.family {
-                    AttrFamily::OffenseModifier => d.modifier == Some(&**k),
-                    // `DamageAttributeDurMod::AddModifierToAccumulator`: the value and duration modifier alike.
-                    AttrFamily::OffenseDurationModifier => {
-                        d.modifier == Some(&**k) || d.duration_modifier == Some(&**k)
-                    }
-                    AttrFamily::Offense => [d.min, d.max, d.chance].contains(&Some(&**k)),
-                    _ => false,
-                })
-                .and_then(|d| d.chance)
-                .and_then(|c| a.get(c))
-                .filter(|c| *c > 0.0 && *c < 100.0);
-            match gate {
-                Some(c) => m.add(gd_formats::sym::Sym::new(&format!("{k}@{c}")), *v),
-                None => m.add(gd_formats::sym::Sym::new(k), *v),
-            }
-        }
-    }
-    m
-}
-
 impl ResolvedItem {
-    pub fn totals(&self) -> crate::stat_map::Stats {
-        totals_of(&self.attrs)
-    }
-
-    pub fn add_char_attributes(&self, acc: &mut CharAttrAccumulator) {
-        crate::actor::add_char_attrs(&self.attrs, acc);
+    /// What the item adds to a profile, summed on first use.
+    pub(crate) fn sums(&self, db: &Database) -> &crate::actor::ItemSums {
+        self.sums
+            .0
+            .call_once(|| crate::actor::ItemSums::of(self, db))
     }
 
     pub fn display_color_index(&self) -> u32 {
@@ -1788,12 +1783,12 @@ impl ResolvedItem {
 /// augment's own costs. Other items: `itemCost` × (1 + `itemCostScalePercent` / 100),
 /// rounded, × stack size. u32 arithmetic: the stack product and the sum with the
 /// inserted costs wrap.
-pub fn item_cost(db: &ItemDb, item: &Item) -> u32 {
+pub fn item_cost(db: &Database, item: &Item) -> u32 {
     let Some(base) = db.get(&item.base_name) else {
         return 0;
     };
-    let first_cost = |r: &Record| r.int("itemCost") as f32;
-    let c = base.class.as_str();
+    let first_cost = |r: &Record| r.i32("itemCost").unwrap_or(0) as f32;
+    let c = base.class;
     let eq = if c.starts_with("ArmorProtective_") {
         "armorCostEquation"
     } else if c.starts_with("ArmorJewelry_") {
@@ -1812,12 +1807,14 @@ pub fn item_cost(db: &ItemDb, item: &Item) -> u32 {
         "weaponCostEquation"
     } else {
         let fixed = first_cost(base);
-        let own = (fixed * base.float("itemCostScalePercent") * 0.01 + fixed + 0.50001) as u32;
+        let own = (fixed * base.f32("itemCostScalePercent").unwrap_or(0.0) * 0.01 + fixed + 0.50001)
+            as u32;
         return own.wrapping_mul(item.stack_count.max(1));
     };
     let (prefix, suffix) = (db.get(&item.prefix_name), db.get(&item.suffix_name));
-    let market = |a: Option<&Record>| a.map_or(0.0, |a| a.float("marketAdjustmentPercent"));
-    let scale = market(prefix) + market(suffix) + base.float("itemCostScalePercent");
+    let market =
+        |a: Option<&Record>| a.map_or(0.0, |a| a.f32("marketAdjustmentPercent").unwrap_or(0.0));
+    let scale = market(prefix) + market(suffix) + base.f32("itemCostScalePercent").unwrap_or(0.0);
     let fixed = first_cost(base);
     // `ItemEquipment::GetItemCost`: a fixed `itemCost` truncates its scale term before
     // adding it (the equation cost does not).
@@ -1832,8 +1829,9 @@ pub fn item_cost(db: &ItemDb, item: &Item) -> u32 {
             .map_or(0.0, |e| {
                 let modifier = db.get(&item.modifier_name);
                 let r = resolve_records(db, item, base, prefix, suffix, modifier);
-                let affix =
-                    |a: Option<&Record>| a.map_or(0, |a| a.int("lootRandomizerCost")) as f32;
+                let affix = |a: Option<&Record>| {
+                    a.map_or(0, |a| a.i32("lootRandomizerCost").unwrap_or(0)) as f32
+                };
                 e.eval(&|n| match n {
                     "itemPrefixCost" => Some(affix(prefix)),
                     "itemSuffixCost" => Some(affix(suffix)),
@@ -1850,7 +1848,7 @@ pub fn item_cost(db: &ItemDb, item: &Item) -> u32 {
 /// entry (level 0 wraps to it), plus the `petBonusCost` of its `petBonusName` record,
 /// scaled by 1 + (that record's `marketAdjustmentPercent` + `itemCostScalePercent`) / 100,
 /// truncated. u32, wrapping.
-fn inserted_costs(db: &ItemDb, item: &Item) -> u32 {
+fn inserted_costs(db: &Database, item: &Item) -> u32 {
     let inserted = |n: &str, level: u32| {
         let Some(x) = db.get(n) else { return 0 };
         let list = x.get("itemCost").unwrap_or_default();
@@ -1861,10 +1859,11 @@ fn inserted_costs(db: &ItemDb, item: &Item) -> u32 {
         };
         let mut market = 0.0;
         if let Some(p) = x.str("petBonusName").and_then(|p| db.get(p)) {
-            c = c.wrapping_add(p.int("petBonusCost") as u32);
-            market = p.float("marketAdjustmentPercent");
+            c = c.wrapping_add(p.i32("petBonusCost").unwrap_or(0) as u32);
+            market = p.f32("marketAdjustmentPercent").unwrap_or(0.0);
         }
-        ((market + x.float("itemCostScalePercent")) * c as f32 * 0.01 + c as f32) as u32
+        ((market + x.f32("itemCostScalePercent").unwrap_or(0.0)) * c as f32 * 0.01 + c as f32)
+            as u32
     };
     inserted(&item.relic_name, item.var1)
         .wrapping_add(inserted(&item.augment_name, item.unk_augment))

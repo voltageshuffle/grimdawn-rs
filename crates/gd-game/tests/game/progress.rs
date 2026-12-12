@@ -1,5 +1,4 @@
 //! Headless checks of experience, level-ups and story progress rewards.
-use gd_game::combat::MonsterKilled;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
 use gd_game_core::combat::Combatant;
@@ -27,13 +26,7 @@ fn kill(g: &mut TestGame, record: &str, level: i32) {
     let mut by = gd_game_core::combat::Attackers::default();
     by.register(p, p, 1.0, true);
     let entity = g.app.world_mut().spawn(by).id();
-    g.app.world_mut().write_message(MonsterKilled {
-        record: record.into(),
-        level,
-        position: Vec3::ZERO,
-        entity,
-        killer: Some((p, None)),
-    });
+    g.kill(record, level, Vec3::ZERO, entity, Some(p));
 }
 
 /// Experience = reward × the player's share of the damage (`HandleBonus` × `GetExperienceMultiplier`):
@@ -103,8 +96,8 @@ fn level_up_refills_life() {
     g.step();
     assert_eq!(g.progress().progress.level, next);
     let cb = g.get::<Combatant>(p);
-    assert_eq!(cb.profile.level, next);
-    assert_eq!(cb.life, cb.profile.sheet.life);
+    assert_eq!(g.profile(p).level, next);
+    assert_eq!(cb.life, g.profile(p).sheet.life);
     let msgs = g.app.world().resource::<Messages<LeveledUp>>();
     assert!(
         msgs.iter_current_update_messages()

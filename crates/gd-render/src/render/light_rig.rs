@@ -60,6 +60,7 @@ use crate::character::{Body, WeaponOf};
 use crate::hover::{HoverGlow, LabelGlow};
 use crate::prelude::*;
 use anvil_scene::mesh::MeshTag;
+use gd_formats::options::Opt;
 use gd_game_core::character::Character;
 use gd_game_core::character::DollBody;
 
@@ -79,10 +80,7 @@ impl Plugin for LightRigPlugin {
 
 /// `lightingQuality` as `Options::GetQuality(6)` (0 low .. 3 very high).
 pub fn lighting_quality(options: &gd_game_core::options::GameOptions) -> u32 {
-    match options.get("lightingQuality") {
-        Some(gd_formats::options::Value::Quality(q)) => super::shadow::quality_index(q),
-        _ => 1,
-    }
+    super::shadow::quality_index(options.quality(Opt::LightingQuality))
 }
 
 #[derive(Component)]
@@ -110,7 +108,7 @@ fn load_characters(
         if !in_world_scene(doll) {
             continue;
         }
-        let rec = data.db.get(&c.record);
+        let rec = data.db.get_sym(c.record);
         let lq_highlight = rec
             .as_ref()
             .and_then(|r| r.f32("lqLightingHighlight"))
@@ -139,7 +137,7 @@ fn update_tags(
 
 /// Puts each character's [`mesh_tag`] on its meshes: all of them when the tag changes, a new mesh when it
 /// appears under a character (or one of its weapons).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn tag_meshes(
     mut commands: Commands,
     chars: Query<(Entity, Ref<CharacterLighting>, Option<Ref<Body>>)>,

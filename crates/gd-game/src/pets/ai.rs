@@ -1,11 +1,12 @@
 use super::*;
 use crate::combat::{side_of, side_ref_of};
+use crate::monster_skills::SKILL_USE_TOLERANCE;
 use anvil_ecs::system::SystemParam;
 
 /// `ControllerMonster::Update`'s `WheneverPossible` self-buff poll (s).
 pub(super) const SELF_BUFF_POLL: f32 = 4.0;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn start_pet_cast(
     commands: &mut Commands,
     e: Entity,
@@ -16,12 +17,15 @@ pub(super) fn start_pet_cast(
     target: Entity,
     at: Vec3,
 ) {
-    let Some(rec) = data.db.get(a.skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(a.skill) else {
         return;
     };
-    let special = rec.str("skillSpecialAnimationName").map(str::to_owned);
-    if !ch.start_cast(&rec.class, special) {
-        ch.start_cast("Skill_AttackSpell", None);
+    let special = rec.str("skillSpecialAnimationName");
+    if !ch.start_cast(&gd_sim::skills::skill_class(rec), special) {
+        ch.start_cast(
+            &gd_sim::skills::SkillClassInfo::of_class("Skill_AttackSpell", false),
+            None,
+        );
     }
     // `AttackAction::Execute`: the pet turns to its target.
     ch.begin_cast(tf, Some((target, at)), at);
@@ -34,7 +38,7 @@ pub(super) fn start_pet_cast(
         hostile: false,
         parent: None,
     });
-    if let Some(fx) = rec.str("skillActivatedAuraName") {
+    if let Some(fx) = gd_game_core::skill_fx::activated_aura(rec) {
         spawn_fx(
             commands,
             data,
@@ -71,9 +75,12 @@ struct OtherPet {
 pub(super) struct PetScratch {
     friends: Vec<(Entity, Vec3, f32, f32, crate::combat::Side, bool)>,
     pet_sides: Vec<OtherPet>,
+    /// `buffed[from..to]`: the candidates that already have the buff of the pet `caster`.
+    have: Vec<(Entity, usize, usize)>,
+    buffed: Vec<Entity>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn pet_ai(
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -86,7 +93,8 @@ pub(super) fn pet_ai(
     owners: Query<&Transform, (With<Combatant>, Without<Pet>)>,
     mut slot_q: crate::melee::SlotQuery,
     charges: PetCharges,
-    (rooted, sleepers, mut lists): (
+    (profiles, rooted, sleepers, mut lists): (
+        Res<Profiles>,
         Query<(), With<crate::movement::Rooted>>,
         crate::combat::Sleepers,
         Local<PetScratch>,
@@ -145,7 +153,6 @@ pub(super) fn pet_ai(
     }
     let dt = time.delta_secs();
     let mut slots = crate::melee::Slots::new(&mut slot_q, &mut scratch);
-    // Its owner's side, or the pack a monster's convert joined it to.
     let joined_side = |j: Option<&crate::combat::JoinedPack>| {
         j.map_or(crate::combat::Side::Player, |j| {
             crate::combat::Side::Monster {
@@ -157,18 +164,25 @@ pub(super) fn pet_ai(
     // Buff-other candidates (`ChooseBestAllyToBuff`): friends of the pet's side with no leader or quest
     // pets, and per pet with an ally buff those that already have it (`IsSkillBuffActive`). Listed only
     // when such a pet exists.
-    let mut have: Vec<(Entity, Vec<Entity>)> = Vec::new();
+    let PetScratch {
+        friends,
+        pet_sides,
+        have,
+        buffed,
+    } = &mut *lists;
+    have.clear();
+    buffed.clear();
     for (caster, _, pet, ..) in &pets {
         let Some((_, _, inner, _)) = &pet.buff_other else {
             continue;
         };
-        let mut on: Vec<Entity> = Vec::new();
+        let from = buffed.len();
         for (e, _, _, _, l, auras, ms) in &allies {
             if l.is_some_and(|l| l.buffs.list.iter().any(|b| &b.0 == inner))
                 || auras.is_some_and(|a| a.list.iter().any(|b| &b.buff == inner))
                 || ms.is_some_and(|m| m.buffs.list.iter().any(|b| &b.0 == inner))
             {
-                on.push(e);
+                buffed.push(e);
             }
         }
         for (e, _, other, ..) in &pets {
@@ -177,15 +191,14 @@ pub(super) fn pet_ai(
                     .get(e)
                     .is_ok_and(|a| a.list.iter().any(|b| &b.buff == inner))
             {
-                on.push(e);
+                buffed.push(e);
             }
         }
-        have.push((caster, on));
+        have.push((caster, from, buffed.len()));
     }
-    let PetScratch { friends, pet_sides } = &mut *lists;
     friends.clear();
     if !have.is_empty() {
-        let frac = |cb: &Combatant| cb.life / cb.profile.sheet.life.max(1.0);
+        let frac = |cb: &Combatant| cb.life / profiles[cb.profile].sheet.life.max(1.0);
         friends.extend(allies.iter().map(|(e, tf, cb, sd, ..)| {
             let by_leader = crate::monster_skills::buff_candidate_by_leader(sd.0, None);
             (
@@ -209,7 +222,8 @@ pub(super) fn pet_ai(
             )
         }));
     }
-    let life_pct = |cb: &Combatant| cb.life.max(0.0) / cb.profile.sheet.life.max(1.0) * 100.0;
+    let life_pct =
+        |cb: &Combatant| cb.life.max(0.0) / profiles[cb.profile].sheet.life.max(1.0) * 100.0;
     pet_sides.clear();
     pet_sides.extend(pets.iter().map(|(e, tf, pet, cb, _, _, j)| OtherPet {
         e,
@@ -243,7 +257,6 @@ pub(super) fn pet_ai(
             .ok()
             .or_else(|| pet_sides.iter().find(|p| p.e == m).map(|p| p.at))
     };
-    // The hit-anger gate decays before this frame's hits, so one armed now keeps 500 ms.
     for (.., mut pet, _, _, _, _) in &mut pets {
         if pet.anger_timer > 0.0 {
             pet.anger_timer -= dt;
@@ -279,7 +292,6 @@ pub(super) fn pet_ai(
             commands.entity(e).try_despawn();
             continue;
         };
-        // A converted pet follows the monster that converted it while the join lasts.
         let leader = joined.map_or(pet.owner, |j| j.leader);
         let otf = owners.get(leader).unwrap_or(otf);
         let side = joined_side(joined);
@@ -314,7 +326,6 @@ pub(super) fn pet_ai(
                     continue;
                 }
             } else if ch.state == CharState::Scripted {
-                // PORT: "End" is the scripted animation leaving its state.
                 continue;
             }
             pet.startup = false;
@@ -331,8 +342,9 @@ pub(super) fn pet_ai(
         // `manaOverStorageLimit` are 0, so the restore pool stays empty (`CharacterBio::AddManaSlow` caps it at 0:
         // absorbed energy is lost) and the drain pool [`Pet::spend`] fills is emptied whole by the next update.
         if cb.life > 0.0 {
-            pet.energy = ((pet.energy + cb.profile.sheet.energy_regen_per_sec * dt) - pet.drain)
-                .clamp(0.0, cb.profile.sheet.usable_energy());
+            pet.energy = ((pet.energy + profiles[cb.profile].sheet.energy_regen_per_sec * dt)
+                - pet.drain)
+                .clamp(0.0, profiles[cb.profile].sheet.usable_energy());
             pet.drain = 0.0;
         }
         let found_enemy = pet.found_enemy;
@@ -394,7 +406,6 @@ pub(super) fn pet_ai(
                 if mult <= 0.0 || !in_pursuit(mt, me) || ignored(m) {
                     continue;
                 }
-                // `pathingViewDistance` (a failed search passes).
                 if ctl.pathing_view > 0.0
                     && let Some(path) = nav.0.find_path(
                         slots.scratch,
@@ -419,7 +430,6 @@ pub(super) fn pet_ai(
                 add_anger(&mut pet.anger, m, r * secs * mult);
             }
         }
-        // Down or getting up: no state is requested until the get-up clip has ended.
         if matches!(ch.state, CharState::KnockedDown | CharState::GettingUp) {
             continue;
         }
@@ -430,7 +440,6 @@ pub(super) fn pet_ai(
             continue;
         }
         let mut pursuit = marked.map(|p| (p.skill, p.bonus, p.cap));
-        // The Attack state sees its attack begin and end.
         let busy = casting || matches!(ch.state, CharState::Attack | CharState::Cast);
         if pursuit.is_some() && (busy || !charge || pet.melee.st != crate::melee::St::Pursue) {
             commands
@@ -462,23 +471,13 @@ pub(super) fn pet_ai(
         // `initial2SkillName`, used on itself (e.g. the Concussive Rune's opening nova).
         if !pet.initial_casts.is_empty() {
             let (s, li) = pet.initial_casts.remove(0);
-            if let Some(r) = data.db.get(s.as_str()) {
+            if let Some(r) = data.db.get_sym(s) {
                 debug!(
                     "pet {e}: initial skill {}",
                     s.as_str().rsplit('/').next().unwrap_or("")
                 );
-                let a = PetAttack {
-                    skill: s,
-                    level_index: li,
-                    kind: kind_of(r),
-                    range: 0.0,
-                    chance: 100.0,
-                    band: None,
-                    delay: 0.0,
-                    timer: 0.0,
-                    timeout: 0.0,
-                };
-                pet.used(&data, &cb, s, li);
+                let a = PetAttack::of(r, s, li, kind_of(r), 0.0);
+                pet.used(&profiles, &data, &cb, s, li);
                 let here = tf.translation;
                 pet.path.clear();
                 start_pet_cast(&mut commands, e, &data, &mut tf, &mut ch, &a, e, here);
@@ -499,10 +498,10 @@ pub(super) fn pet_ai(
             b => found || (ended && has_target) || (b == 3 && poll),
         };
         if buff_now && let Some((s, li, toggle)) = pet.next_self_buff() {
-            let Some(r) = data.db.get(s.as_str()) else {
+            let Some(r) = data.db.get_sym(s) else {
                 continue;
             };
-            pet.used(&data, &cb, s, li);
+            pet.used(&profiles, &data, &cb, s, li);
             if toggle {
                 debug!(
                     "pet {e}: toggles {}",
@@ -512,30 +511,19 @@ pub(super) fn pet_ai(
                 pet.dirty = true;
                 if !r.bool("instantCast")
                     && ch.start_cast(
-                        &r.class,
-                        r.str("skillSpecialAnimationName").map(str::to_owned),
+                        &gd_sim::skills::skill_class(r),
+                        r.str("skillSpecialAnimationName"),
                     )
                 {
                     pet.path.clear();
                     continue;
                 }
             } else {
-                // A timed self buff is cast on itself.
                 debug!(
                     "pet {e}: casts {}",
                     s.as_str().rsplit('/').next().unwrap_or("")
                 );
-                let a = PetAttack {
-                    skill: s,
-                    level_index: li,
-                    kind: Kind::Buff,
-                    range: 0.0,
-                    chance: 100.0,
-                    band: None,
-                    delay: 0.0,
-                    timer: 0.0,
-                    timeout: 0.0,
-                };
+                let a = PetAttack::of(r, s, li, Kind::Buff, 0.0);
                 let here = tf.translation;
                 pet.path.clear();
                 start_pet_cast(&mut commands, e, &data, &mut tf, &mut ch, &a, e, here);
@@ -548,10 +536,10 @@ pub(super) fn pet_ai(
             && let Some((skill, li, inner, secs)) = pet.buff_other.filter(|b| pet.ready(b.0))
         {
             let me = tf.translation;
-            let buffed = have
+            let already = have
                 .iter()
                 .find(|h| h.0 == e)
-                .map_or(&[][..], |h| h.1.as_slice());
+                .map_or(&[][..], |h| &buffed[h.1..h.2]);
             let sphere = crate::monster_skills::BuffSphere {
                 side: &side,
                 at: me,
@@ -561,7 +549,7 @@ pub(super) fn pet_ai(
             let cands = friends.iter().filter(|f| {
                 f.0 != e
                     && crate::monster_skills::buff_ally_candidate(&sphere, f.1, f.4.as_ref(), f.5)
-                    && !buffed.contains(&f.0)
+                    && !already.contains(&f.0)
             });
             let pick = match ctl.buff_targeting {
                 0 => cands.min_by(|a, b| a.1.distance(me).total_cmp(&b.1.distance(me))),
@@ -574,7 +562,7 @@ pub(super) fn pet_ai(
                     skill.as_str().rsplit('/').next().unwrap_or(""),
                     t.0
                 );
-                pet.used(&data, &cb, skill, li);
+                pet.used(&profiles, &data, &cb, skill, li);
                 ch.turn.look_at(t.1);
                 let cast = crate::monster_skills::AllyCast {
                     caster: e,
@@ -649,7 +637,6 @@ pub(super) fn pet_ai(
         let mut want = CharState::Idle;
         let mut goal: Option<Vec3> = None;
         if pet.moving.is_some() || pet.dodging {
-            // "Move" / "DodgeAttack": "Idle" at the path's end.
             let speed = run_speed(&ch);
             let mut path = core::mem::take(&mut pet.path);
             if !rooted.contains(e)
@@ -686,11 +673,7 @@ pub(super) fn pet_ai(
                 && !ended
                 && pet.held.is_some_and(|i| {
                     let s = &pet.specials[i];
-                    !close(s.range)
-                        && data
-                            .db
-                            .get(s.skill.as_str())
-                            .is_some_and(|r| !crate::melee::SkillMove::of_class(&r.class).rechooses)
+                    !close(s.range) && !s.mv.rechooses
                 });
             if choose && !kept {
                 pet.held = pet.specials.iter().position(|s| {
@@ -709,7 +692,6 @@ pub(super) fn pet_ai(
                 start_pet_cast(&mut commands, e, &data, &mut tf, &mut ch, &a, t, mt);
                 continue;
             }
-            // The primary skill, or the plain melee swing (`meleeRange` reach).
             let radii = cb.radius + mcb;
             let primary = pet
                 .held
@@ -717,41 +699,22 @@ pub(super) fn pet_ai(
                 .or_else(|| pet.primary.clone())
                 .filter(|a| a.range > 0.0);
             let approach = match &primary {
-                Some(a) => {
-                    let rec = data.db.get(a.skill.as_str());
-                    crate::melee::Approach {
-                        key: Some(a.skill),
-                        reach: radii + a.range + SKILL_USE_TOLERANCE,
-                        range: a.range,
-                        melee: !matches!(
-                            rec.as_ref().and_then(|r| r.str("distanceProfile")),
-                            Some("Short" | "Moderate" | "Long" | "Maximum" | "Boss")
-                        ),
-                        plain: false,
-                        mv: rec.as_ref().map_or_else(Default::default, |r| {
-                            crate::melee::SkillMove::of_class(&r.class)
-                        }),
-                        charge_limit: rec
-                            .as_ref()
-                            .filter(|r| {
-                                matches!(
-                                    r.class.as_str(),
-                                    "Skill_AttackWeaponCharge"
-                                        | "Skill_AttackWeaponBlink"
-                                        | "Skill_AttackPathCharge"
-                                )
-                            })
-                            .and_then(|r| r.f32("maxDistanceBuffer").filter(|b| *b != 0.0))
-                            .and_then(|b| {
-                                charges
-                                    .starts
-                                    .get(e)
-                                    .ok()
-                                    .and_then(|s| s.0.get(&a.skill).copied())
-                                    .map(|at| (at, b))
-                            }),
-                    }
-                }
+                Some(a) => crate::melee::Approach {
+                    key: Some(a.skill),
+                    reach: radii + a.range + SKILL_USE_TOLERANCE,
+                    range: a.range,
+                    melee: a.melee,
+                    plain: false,
+                    mv: a.mv,
+                    charge_limit: a.charge_buffer.and_then(|b| {
+                        charges
+                            .starts
+                            .get(e)
+                            .ok()
+                            .and_then(|s| s.0.get(&a.skill).copied())
+                            .map(|at| (at, b))
+                    }),
+                },
                 None => crate::melee::Approach {
                     key: None,
                     reach: cb.radius
@@ -788,7 +751,6 @@ pub(super) fn pet_ai(
             if pet.melee.take_swing_reset() {
                 cb.cooldown = 0.0;
             }
-            // The Pursue's move carries its skill: a weapon charge warms up on it.
             let key = pet.melee.key();
             let pursue = act == crate::melee::Act::Run
                 && pet.melee.st == crate::melee::St::Pursue
@@ -835,7 +797,6 @@ pub(super) fn pet_ai(
                 crate::melee::Act::Stand => {
                     if pet.melee.in_attack() {
                         ch.turn.look_at(mt);
-                        // Once the swing timer has run out, wherever the target now is.
                         if let Some(a) = primary
                             && cb.cooldown <= 0.0
                         {
@@ -849,7 +810,6 @@ pub(super) fn pet_ai(
                     }
                 }
                 crate::melee::Act::Run => {
-                    // A warmed-up weapon charge: the pace's clip at the warmed-up run speed.
                     let paced = crate::combat::pace_speed(&ch, pet.melee.pace(), &pet.walk);
                     let (speed, state, rate) = match &pursuit {
                         Some((_, bonus, cap)) if paced.1 != CharState::Idle => {
@@ -885,7 +845,6 @@ pub(super) fn pet_ai(
             // defence slot.
             let far = tf.translation.distance(owner);
             if !ctl.class.can_move() {
-                // A stationary controller's FollowLeader / DefendLeader go "Idle".
                 pet.following = false;
                 pet.path.clear();
             } else if slots.take_lost(e) && pet.following {

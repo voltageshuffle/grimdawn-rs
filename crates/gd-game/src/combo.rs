@@ -57,7 +57,7 @@ impl ComboUse {
     pub fn new(skill: Sym, rec: &Record, cooldown: f32) -> Self {
         Self {
             skill,
-            eligible: cooldown > 0.0 && gd_sim::combo::class_takes_multiplier(&rec.class),
+            eligible: cooldown > 0.0 && gd_sim::skills::skill_class(rec).takes_multiplier,
             multiplier: None,
         }
     }
@@ -73,9 +73,8 @@ fn init(
         && let Some(data) = &data
     {
         let t = data
-            .engine()
-            .record
-            .as_ref()
+            .db
+            .get(gd_game_core::rules::GAME_ENGINE)
             .map(ComboTable::from_engine)
             .unwrap_or_default();
         commands.insert_resource(ComboRules(t));
@@ -182,7 +181,14 @@ fn look(
         }
         match want {
             Some(a) => {
-                crate::casting::attach_buff_fx(&mut commands, &data, a, e, fx_key(), false);
+                crate::casting::attach_buff_fx(
+                    &mut commands,
+                    &data,
+                    Sym::new(a),
+                    e,
+                    fx_key(),
+                    false,
+                );
             }
             None => {
                 for (f, b) in &fx {
@@ -231,14 +237,14 @@ pub fn before_hit(
 
 /// After a hit: `SpendComboCharges` (`reduction`: `skillComboChargeSpendReduction`), then
 /// `IncrementComboCharge` from the gaining skill and its modifiers at their levels (`gain`).
-#[allow(clippy::too_many_arguments)]
-pub fn on_hit(
+#[allow(clippy::too_many_arguments)] // the engine system params
+pub fn on_hit<'a>(
     table: &ComboTable,
     combo: &mut Combo,
     hit: HitCombo,
     reduction: f32,
     rng: &mut Rng,
-    gain: &[(&Record, usize)],
+    gain: impl IntoIterator<Item = (&'a Record, usize)>,
     melee: bool,
     attack_speed: f32,
 ) {

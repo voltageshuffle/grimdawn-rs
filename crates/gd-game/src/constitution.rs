@@ -112,13 +112,14 @@ impl Plugin for ConstitutionPlugin {
 }
 
 fn constitution_init(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     q: Query<(Entity, &Combatant), (With<Player>, Without<Constitution>)>,
 ) {
     for (e, cb) in &q {
         commands.entity(e).try_put(Constitution {
-            modifier_seen: cb.profile.sheet.constitution_modifier,
-            ..Constitution::full(cb.profile.sheet.constitution, cb.life)
+            modifier_seen: profiles[cb.profile].sheet.constitution_modifier,
+            ..Constitution::full(profiles[cb.profile].sheet.constitution, cb.life)
         });
     }
 }
@@ -141,8 +142,9 @@ fn rates(data: &GameData) -> Rates {
     (idle, [percent(false), percent(true)])
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn constitution_tick(
+    profiles: Res<Profiles>,
     time: Res<Time>,
     data: Res<GameData>,
     mut attacks: MessageReader<AttackMade>,
@@ -207,7 +209,7 @@ fn constitution_tick(
             c.restore = true;
             continue;
         }
-        let sheet = &cb.profile.sheet;
+        let sheet = &profiles[cb.profile].sheet;
         let (limit, max_life, modifier) =
             (sheet.constitution, sheet.life, sheet.constitution_modifier);
         // Life lost since the last update (`CharacterBio::SubtractLife`), not a lowered maximum.

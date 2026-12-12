@@ -54,9 +54,12 @@ use crate::collision::WorldCollision;
 use crate::combat::{AttackMade, CounterHit, Overkill};
 use crate::nav::Nav;
 use crate::prelude::*;
+use anvil_scene::assets::Assets;
 use gd_formats::arz::Record;
+use gd_formats::msh::Mesh as Msh;
+use gd_formats::options::Opt;
 use gd_game_core::afflictions::AfflictionStage;
-use gd_game_core::character::{AnimCallback, CharState, Character, CharacterStage};
+use gd_game_core::character::{AnimCallback, CharPose, CharState, Character, CharacterStage};
 use gd_game_core::combat::{CombatSet, Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::player::Player;
@@ -68,7 +71,7 @@ pub struct RagdollPlugin;
 impl Plugin for RagdollPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<RagdollView>()
-            .add_msg::<BodyDecal>()
+            .add_message::<BodyDecal>()
             // Before the afflictions apply their knockdowns (the knocking hit's motion is kept).
             .add_systems(
                 Update,
@@ -120,27 +123,7 @@ pub enum RagdollStage {
     Throw,
 }
 
-/// `PhysicsUtil::GetEffectEnum` (Engine.dll).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RagdollEffect {
-    /// 0: the bodies keep the character's motion.
-    Crumple,
-    /// 1: thrown along the motion's direction.
-    TakeHit,
-    /// 2: thrown every which way.
-    Random,
-}
-
-impl RagdollEffect {
-    /// "Crumple" 0, "Random" 2, anything else (empty too) 1.
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "Crumple" => RagdollEffect::Crumple,
-            "Random" => RagdollEffect::Random,
-            _ => RagdollEffect::TakeHit,
-        }
-    }
-}
+pub use gd_formats::anm::RagdollEffect;
 
 /// The motion of the last hit on a character or prop (`Character.ragdollMotion`).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -198,7 +181,7 @@ pub struct Ragdoll {
     pub alive: bool,
     pub left: f32,
     /// `ragdollDecal`, and the seconds until a contact may drop it again.
-    pub decal: Option<String>,
+    pub decal: Option<Sym>,
     pub cooldown: f32,
     clock: Clock,
 }
@@ -228,7 +211,7 @@ impl RagdollView {
 /// normal, yaw random).
 #[derive(Message, Clone, Debug)]
 pub struct BodyDecal {
-    pub record: String,
+    pub record: Sym,
     pub at: Vec3,
     pub rotation: Quat,
 }
@@ -236,17 +219,12 @@ pub struct BodyDecal {
 /// `CombatManager::TakeAttack`: `physicsStrengthEquation` of the attack's absolute `damage` and the
 /// defender's `maxLife`, clamped (no equation: 0 before the clamp).
 pub fn physics_strength(f: &CombatFormulas, damage: f32, max_life: f32) -> f32 {
-    let v = f.physics_strength.as_ref().map_or(0.0, |e| {
-        e.eval(&|n: &str| {
-            if n.eq_ignore_ascii_case("damage") {
-                Some(damage)
-            } else if n.eq_ignore_ascii_case("maxLife") {
-                Some(max_life)
-            } else {
-                None
-            }
-        })
-    });
+    let vars = gd_sim::stats::CombatVars {
+        damage,
+        max_life,
+        ..Default::default()
+    };
+    let v = f.physics_strength.as_ref().map_or(0.0, |e| vars.eval(e));
     v.max(f.physics_strength_min).min(f.physics_strength_max)
 }
 
@@ -256,7 +234,7 @@ pub fn physics_strength(f: &CombatFormulas, damage: f32, max_life: f32) -> f32 {
 pub fn attack_motion(
     data: &GameData,
     skill: Option<(&Record, usize)>,
-    clip_effect: Option<&str>,
+    clip_effect: Option<RagdollEffect>,
     from: &Transform,
     to: Vec3,
 ) -> RagdollMotion {
@@ -288,7 +266,10 @@ pub fn attack_motion(
     } else {
         Vec3::ZERO
     };
-    let effect = RagdollEffect::parse(field("ragDollEffect").or(clip_effect).unwrap_or(""));
+    let effect = field("ragDollEffect")
+        .map(RagdollEffect::parse)
+        .or(clip_effect)
+        .unwrap_or(RagdollEffect::TakeHit);
     let level = |k: &str| rec.map_or(0.0, |r| gd_game_core::casting::level_f(r, k, li));
     let mut amplification = level("ragDollAmplification");
     let radius = level("projectileExplosionRadius");
@@ -408,23 +389,23 @@ fn slow(v: &mut Vec3, by: f32) {
 impl Ragdoll {
     /// `Character::PhysicsSetup`; `alive`: a knockdown. `None` when the mesh has no ragdoll bodies. The
     /// bodies lie where this frame's pose puts them.
+    #[allow(clippy::too_many_arguments, reason = "borrowed state passed flat")]
     pub fn throw(
         data: &GameData,
+        meshes: &Assets<Msh>,
         nav: &Nav,
         ch: &Character,
+        pose: &CharPose,
         tf: &Transform,
         mut motion: RagdollMotion,
         alive: bool,
     ) -> Option<Self> {
-        let posed = ch.posed();
+        let body = ch.mesh(meshes);
+        let posed = pose.posed(body);
         let mut bodies: Vec<(Vec3, f32)> = Vec::new();
         let (mut mass, mut friction, mut fall_sound) = (0.0f32, 0.0f32, false);
-        for b in ch.body.rigid_bodies() {
-            let (Some(p), Some(c)) = (ch.body.bone_index(&b.parent), ch.body.bone_index(&b.child))
-            else {
-                continue;
-            };
-            let (Some(pp), Some(cp)) = (posed.get(p), posed.get(c)) else {
+        for b in body.rigid_bodies() {
+            let (Some(pp), Some(cp)) = (posed.get(b.parent), posed.get(b.child)) else {
                 continue;
             };
             let ends = Vec3::from(pp.transform_point(b.parent_origin))
@@ -443,7 +424,7 @@ impl Ragdoll {
             motion.strength *= reach(nav, tf.translation, motion.dir * flight);
         }
         let (vel, spin) = initial_velocity(&motion, &bodies, ch.root_velocity);
-        let rec = data.db.get(&ch.record);
+        let rec = data.db.get_sym(ch.record);
         let left = rec
             .and_then(|r| r.f32("physicsTimeLimit"))
             .filter(|t| *t > 0.0)
@@ -456,7 +437,7 @@ impl Ragdoll {
             fell: false,
             alive,
             left,
-            decal: rec.and_then(|r| r.str("ragdollDecal")).map(str::to_owned),
+            decal: rec.and_then(|r| r.str("ragdollDecal")).map(Sym::new),
             cooldown: 0.0,
             clock: Clock::default(),
         })
@@ -501,10 +482,12 @@ impl Ragdoll {
 }
 
 /// `Character::SetRagdollData` (a physics prop keeps the direction too, `PhysicsDecoration::TakeAttack`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn store_motion(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
+    anims: Res<gd_game_core::character::AnimCache>,
     rules: Res<gd_game_core::rules::CombatRules>,
     mut made: MessageReader<AttackMade>,
     mut counters: MessageReader<CounterHit>,
@@ -537,12 +520,12 @@ fn store_motion(
                 .rev()
                 .find(|l| l.0 == m.attacker && l.1 == m.target && l.2 == s)
                 .map_or(0, |l| l.3);
-            data.db.get(s.as_str()).map(|r| (r, li))
+            data.db.get_sym(s).map(|r| (r, li))
         });
         let clip = ach
             .and_then(|c| c.channel.current.as_ref())
-            .and_then(|c| c.anim.ragdoll())
-            .and_then(|b| b.str("effectType"));
+            .and_then(|c| anims.store.get(&c.anim)?.ragdoll())
+            .and_then(|b| b.effect);
         hits.push((
             m.target,
             attack_motion(&data, skill, clip, atf, ttf.translation),
@@ -562,10 +545,10 @@ fn store_motion(
             continue;
         }
         let motion = RagdollMotion {
-            strength: physics_strength(&rules.0.formulas, damage, cb.profile.sheet.life),
+            strength: physics_strength(&rules.0.formulas, damage, profiles[cb.profile].sheet.life),
             ..motion
         }
-        .overridden(ch.and_then(|c| data.db.get(&c.record)));
+        .overridden(ch.and_then(|c| data.db.get_sym(c.record)));
         match stored {
             Some(mut s) => *s = motion,
             None => {
@@ -576,11 +559,12 @@ fn store_motion(
 }
 
 /// `DefaultDeathHandler::Execute`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn death_ragdolls(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     view: Res<RagdollView>,
     nav: Res<Nav>,
     options: Res<gd_game_core::options::GameOptions>,
@@ -590,6 +574,7 @@ fn death_ragdolls(
             Entity,
             &Transform,
             &Character,
+            &CharPose,
             Option<&RagdollMotion>,
             Option<&mut Ragdoll>,
             Has<Overkill>,
@@ -599,9 +584,9 @@ fn death_ragdolls(
     >,
 ) {
     let mut running = active.iter().count();
-    let gore = options.flag("gore");
-    for (e, tf, ch, motion, ragdoll, overkill, is_player) in &mut dying {
-        let rec = data.db.get(&ch.record);
+    let gore = options.flag(Opt::Gore);
+    for (e, tf, ch, pose, motion, ragdoll, overkill, is_player) in &mut dying {
+        let rec = data.db.get_sym(ch.record);
         let sees = view.sees(tf.translation);
         if sees == Some(false) && !is_player {
             commands.entity(e).try_put(gd_game_core::visuals::Hidden);
@@ -620,7 +605,7 @@ fn death_ragdolls(
             continue;
         }
         let motion = motion.copied().unwrap_or_default();
-        if let Some(r) = Ragdoll::throw(&data, &nav, ch, tf, motion, false) {
+        if let Some(r) = Ragdoll::throw(&data, &meshes, &nav, ch, pose, tf, motion, false) {
             commands.entity(e).try_put(r);
             running += 1;
         }
@@ -631,19 +616,20 @@ fn death_ragdolls(
 fn late_crumples(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     view: Res<RagdollView>,
     nav: Res<Nav>,
     mut callbacks: MessageReader<AnimCallback>,
-    bodies: Query<(&Transform, &Character, Has<Ragdoll>), With<Dead>>,
+    bodies: Query<(&Transform, &Character, &CharPose, Has<Ragdoll>), With<Dead>>,
 ) {
     for cb in callbacks.read() {
         if cb.name != gd_formats::anm::Callback::RagDoll {
             continue;
         }
-        let Ok((tf, ch, running)) = bodies.get(cb.entity) else {
+        let Ok((tf, ch, pose, running)) = bodies.get(cb.entity) else {
             continue;
         };
-        let Some(rec) = data.db.get(&ch.record) else {
+        let Some(rec) = data.db.get_sym(ch.record) else {
             continue;
         };
         // `Character::ShouldDoRagDoll`.
@@ -661,7 +647,7 @@ fn late_crumples(
             amplification: 0.0,
         }
         .overridden(Some(rec));
-        if let Some(r) = Ragdoll::throw(&data, &nav, ch, tf, motion, false) {
+        if let Some(r) = Ragdoll::throw(&data, &meshes, &nav, ch, pose, tf, motion, false) {
             commands.entity(cb.entity).try_put(r);
         }
     }
@@ -672,12 +658,14 @@ fn late_crumples(
 fn knock_downs(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     nav: Res<Nav>,
     mut down: Query<
         (
             Entity,
             &Transform,
             &mut Character,
+            &CharPose,
             &KnockedDown,
             Option<&RagdollMotion>,
             Has<Ragdoll>,
@@ -685,7 +673,7 @@ fn knock_downs(
         (Added<KnockedDown>, Without<Dead>),
     >,
 ) {
-    for (e, tf, mut ch, k, motion, running) in &mut down {
+    for (e, tf, mut ch, pose, k, motion, running) in &mut down {
         if k.up {
             continue;
         }
@@ -702,19 +690,20 @@ fn knock_downs(
         if running {
             continue;
         }
-        if let Some(r) = Ragdoll::throw(&data, &nav, &ch, tf, motion, true) {
+        if let Some(r) = Ragdoll::throw(&data, &meshes, &nav, &ch, pose, tf, motion, true) {
             commands.entity(e).try_put(r);
         }
     }
 }
 
 /// The simulation ends at rest, hidden, or out of time.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn fly(
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     coll: Res<WorldCollision>,
     nav: Res<Nav>,
     mut bodies: Query<(
@@ -722,13 +711,14 @@ fn fly(
         &mut Ragdoll,
         &mut Transform,
         &Character,
+        &CharPose,
         Has<gd_game_core::visuals::Hidden>,
     )>,
     mut sounds: MessageWriter<gd_game_core::visuals::PlaySound>,
     mut decals: MessageWriter<BodyDecal>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut r, mut tf, ch, hidden) in &mut bodies {
+    for (e, mut r, mut tf, ch, pose, hidden) in &mut bodies {
         let r = &mut *r;
         r.left -= dt;
         r.cooldown = (r.cooldown - dt).max(0.0);
@@ -757,8 +747,8 @@ fn fly(
         // `Character::CollisionCallback`.
         let surface = coll.surface_below(pos);
         if r.fall_sound && !r.fell && surface != WATER {
-            let at = ch
-                .posed_point("Target")
+            let at = pose
+                .posed_point(ch.mesh(&meshes), "Target")
                 .map_or(pos + Vec3::Y, |p| tf.transform_point(p));
             let heard = crate::char_sounds::callback(
                 &data,
@@ -776,10 +766,10 @@ fn fly(
         if !r.alive
             && r.cooldown <= 0.0
             && !matches!(surface, 7 | 9)
-            && let Some(decal) = &r.decal
+            && let Some(decal) = r.decal
         {
             decals.write(BodyDecal {
-                record: decal.clone(),
+                record: decal,
                 at: Vec3::new(pos.x, ground, pos.z),
                 rotation: Quat::from_rotation_arc(Vec3::Y, normal)
                     * Quat::from_rotation_y(gd_game_core::rng::f32() * core::f32::consts::TAU),

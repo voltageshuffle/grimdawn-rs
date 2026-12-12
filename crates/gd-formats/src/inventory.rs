@@ -27,15 +27,12 @@
 //! returns true only when an item moved; the item order (the sack's id map) never changes. Its callers retry
 //! a layout that moved nothing or did not fit with the next one, at most four more times
 //! (`PlayerInventoryCtrl::SortPrimarySack` / `SortSecondarySack`, the caravan's `StashTab::SortSelectedSack`).
-use crate::map::Source as _;
+use crate::arc::{Archive, Entry};
 use crate::save::item::Item;
 use crate::tex::Tex;
-use crate::vfs::{Vfs, normalized};
-use alloc::borrow::Cow;
-use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
-use anvil_platform::collections::HashMap;
-use anvil_platform::sync::Mutex;
-use spin::LazyLock;
+use crate::vfs::Vfs;
+use alloc::{string::String, vec, vec::Vec};
+use core::sync::atomic::Ordering;
 
 pub const CELL_PX: u32 = 32;
 pub const MAX_SACKS: usize = 6;
@@ -55,59 +52,44 @@ impl Footprint {
     }
 }
 
-type FootprintCache = LazyLock<Mutex<HashMap<String, HashMap<String, Option<Footprint>>>>>;
-
-/// Footprints by install root, then by bitmap path (mod-prefixed while a mod is mounted).
-/// `None` is cached too: a missing or broken bitmap stays 1×1.
-static FOOTPRINTS: FootprintCache = LazyLock::new(Default::default);
-
+/// The footprint of the bitmap at `bitmap`, cached in the file's [`Vfs::entry_slot`] (0 unknown, 1 missing
+/// or broken: stays 1×1, else `w << 32 | h`); `None` for a path no mounted archive has.
 pub fn bitmap_footprint(vfs: &Vfs, bitmap: &str) -> Option<Footprint> {
-    let path = normalized(bitmap);
-    let key = |m: Option<&str>| -> Cow<str> {
-        match m {
-            Some(m) => Cow::Owned(format!("{m}\0{path}")),
-            None => Cow::Borrowed(path.as_ref()),
+    let (arc, e, slot) = vfs.entry_slot(bitmap)?;
+    match slot.load(Ordering::Relaxed) {
+        0 => {
+            let fp = read_footprint(arc, e);
+            slot.store(
+                fp.map_or(1, |f| u64::from(f.w) << 32 | u64::from(f.h)),
+                Ordering::Relaxed,
+            );
+            fp
         }
-    };
-    if let Some(&fp) = FOOTPRINTS
-        .lock()
-        .get(&vfs.root)
-        .and_then(|m| m.get(key(vfs.active_mod()).as_ref()))
-    {
-        return fp;
+        1 => None,
+        v => Some(Footprint {
+            w: (v >> 32) as u32,
+            h: v as u32,
+        }),
     }
-    let stamp = vfs.mod_stamp();
-    let mounted = vfs.active_mod().map(str::to_owned);
-    let fp = read_footprint(vfs, bitmap);
-    // A mod swap mid-read (even away and back) must not cache the bitmap under the key it was
-    // read from: keep the value for this call only when the stamp is unchanged, else re-read next call.
-    if vfs.mod_stamp() == stamp {
-        FOOTPRINTS
-            .lock()
-            .entry(vfs.root.clone())
-            .or_default()
-            .insert(key(mounted.as_deref()).into_owned(), fp);
-    }
-    fp
 }
 
 /// The footprint from the bitmap's header alone when provable ([`Tex::header_dims`]),
 /// else from the whole file — identical results either way.
-fn read_footprint(vfs: &Vfs, bitmap: &str) -> Option<Footprint> {
-    if let Some(fp) = header_footprint(vfs, bitmap) {
+fn read_footprint(arc: &Archive, e: &Entry) -> Option<Footprint> {
+    if let Some(fp) = header_footprint(arc, e) {
         return Some(fp);
     }
-    let tex = Tex::parse_owned(vfs.read(bitmap).ok()?).ok()?;
+    let tex = Tex::parse_owned(arc.read(e).ok()?).ok()?;
     let f = tex.frames.first()?;
     Some(Footprint::from_pixels(f.width, f.height))
 }
 
 /// TEX header (12) + frame 0's DDS header (128); the dims sit at DDS + 12..20.
-fn header_footprint(vfs: &Vfs, bitmap: &str) -> Option<Footprint> {
-    let mut r = vfs.open_entry(bitmap).ok()?;
+fn header_footprint(arc: &Archive, e: &Entry) -> Option<Footprint> {
+    let mut r = arc.open_entry(e).ok()?;
     let mut hdr = [0u8; 140];
     r.read_exact_at(0, &mut hdr).ok()?;
-    let len = r.byte_len().ok()?;
+    let len = r.len();
     let (w, h) = Tex::header_dims(&hdr, len)?;
     Some(Footprint::from_pixels(w, h))
 }
@@ -216,11 +198,10 @@ impl<T: Clone> Sack<T> {
     }
 }
 
-/// Top-left cell of the footprint of a held item of `size` over a grid of
-/// `grid` cells with the cursor at `cursor` (x, y in cells from the grid's top-left).
-/// `InventorySack::GetConflicts` + `AlignRect` (Game.dll): the rect is the item's size centred on the
-/// cursor (offset half a cell), clamped into the grid, then truncated to
-/// whole cells.
+/// Top-left cell of the footprint of a held item of `size` over a `grid` with the cursor at
+/// `cursor` (cells from the grid's top-left). `InventorySack::GetConflicts` + `AlignRect`
+/// (Game.dll): the item's size centred on the cursor (half-cell offset), clamped into the grid,
+/// truncated to whole cells.
 pub fn drop_cell(cursor: [f32; 2], grid: (u32, u32), size: Footprint) -> (u32, u32) {
     let f = |v: f32, s: u32, n: u32| {
         (v - s as f32 * 0.5 + 0.5)
@@ -237,10 +218,9 @@ pub fn overlaps<T>(q: &Placed<T>, x: u32, y: u32, size: Footprint) -> bool {
         && q.y < y.saturating_add(size.h)
 }
 
-/// Puts `held` (footprint `size`) on `sack` with its footprint centred on
-/// `cursor` ([`drop_cell`]), swapping out the one item it overlaps: `Ok`
-/// holds that item (None: the place was free). Two or more overlapped, or
-/// the place does not fit: `Err` hands `held` back (the sack unchanged).
+/// Puts `held` (footprint `size`) on `sack` centred on `cursor` ([`drop_cell`]), swapping out the
+/// one item it overlaps: `Ok` holds that item (None: the place was free). Two or more overlapped,
+/// or no fit: `Err` hands `held` back (sack unchanged).
 pub fn place_held<T: Clone>(
     sack: &mut Sack<T>,
     held: T,
@@ -307,10 +287,10 @@ pub fn sort_rank(class: &str) -> u32 {
     }
 }
 
-/// Auto-sort of one grid (module doc), the callers' retry included: layout `first` (any number; its low two bits
-/// are the layout's flags), else the next ones, at most four more. `key` gives an item's (rank, name), asked once per
-/// item. `Some(n)`: the `n`-th retry (0 = `first` itself) moved items, now at their new cells; `None`: no
-/// layout moved anything or fitted every item, the sack is unchanged.
+/// Auto-sort of one grid (module doc), the callers' retry included: layout `first` (its low two
+/// bits are the layout's flags), else the next ones, at most four more. `key` gives an item's
+/// (rank, name), asked once per item. `Some(n)`: the `n`-th retry (0 = `first`) moved items, now
+/// at their new cells; `None`: nothing moved or fitted, the sack is unchanged.
 pub fn sort_sack<T>(
     sack: &mut Sack<T>,
     first: u32,
@@ -420,14 +400,12 @@ pub enum EquipSlot {
     OffHand,
 }
 
-/// Which slots an item record class may go into (
-/// `EquipmentCtrl::ValidateItemType`: each armour slot accepts
-/// one item type, the class's virtual type constant; `CanItemBePlaced`
-/// tests the hands against the class's right/left hand type
-/// masks: two-handers, staves and the hunting spear have no left-hand type,
-/// shields/off-hands no right-hand type, other one-handers both, the left
-/// gated by dual wielding). The chest piece
-/// also fits the unused "Clothing" location, which the port has no slot for.
+/// Which slots an item record class may go into (`EquipmentCtrl::ValidateItemType`: each armour
+/// slot accepts one item type, the class's virtual type constant; `CanItemBePlaced` tests the
+/// hands against the class's right/left hand type masks: two-handers, staves and the hunting
+/// spear have no left-hand type, shields/off-hands no right-hand type, other one-handers both,
+/// the left gated by dual wielding). The chest piece also fits the unused "Clothing" location,
+/// which the port has no slot for.
 pub fn slots_for_class(class: &str) -> &'static [EquipSlot] {
     use EquipSlot::*;
     match class {
@@ -453,10 +431,10 @@ pub fn slots_for_class(class: &str) -> &'static [EquipSlot] {
     }
 }
 
-/// A weapon class's hand types (right, left): Game.dll, `Item::GetRightHandType` /
-/// `GetLeftHandType` per class. 0 = never fits that hand; [`HANDS_TWO`] types are
-/// two-handed (the engine stores such an item in both hands). PORT: `WeaponHunting_Spear` (right 0x8, one-handed,
-/// pairs only with a shield or focus) has no stock record, so it is untested.
+/// A weapon class's hand types (right, left; `Item::GetRightHandType` / `GetLeftHandType`, Game.dll).
+/// 0 = never fits that hand; [`HANDS_TWO`] types are two-handed (stored in both hands). PORT:
+/// `WeaponHunting_Spear` (right 0x8, one-handed, pairs only with a shield or focus) has no stock
+/// record, so it is untested.
 pub fn hand_types(class: &str) -> (u32, u32) {
     match class {
         "WeaponHunting_Ranged1h" => (0x80, 0x40),
@@ -492,14 +470,14 @@ pub fn other_hand_mask(held: u32) -> u32 {
     }
 }
 
-/// `WeaponSet__PlaceRight` / `WeaponSet__PlaceLeft` (`CanItemBePlaced`
-/// non-strict, `AutoInsertItem`'s `CanPlaceRightHandEmpty` / `…LeftHandEmpty` strict): whether an
-/// item of hand type `t` (for the target hand) fits it, with `here` the target hand's held type and `other` the
-/// other hand's (0 = empty), `dual` the character's dual-wield mask (`SetAllowDualWeapons`: 0x1 melee, 0x40
-/// pistols). Strict: the target hand is empty, the other holds no two-hander, a two-hander needs the other empty
-/// too. Then the allowed types are `~gate & 0x3ff` (gate: 0x1 without dual melee, 0x40 without dual pistols),
-/// ANDed with the other hand's [`other_hand_mask`] unless either is two-handed. The requirements test is the
-/// caller's. Non-strict, an occupied target swaps and a displaced two-hander / other hand goes to the bags.
+/// `WeaponSet__PlaceRight` / `PlaceLeft` (`CanItemBePlaced` non-strict, `AutoInsertItem`'s
+/// `CanPlaceRightHandEmpty` / `…LeftHandEmpty` strict): whether an item of hand type `t` fits the
+/// target hand, with `here` its held type, `other` the other hand's (0 = empty), `dual` the
+/// dual-wield mask (`SetAllowDualWeapons`: 0x1 melee, 0x40 pistols). Strict: the target hand is
+/// empty, the other holds no two-hander, a two-hander needs the other empty too. Then the allowed
+/// types are `~gate & 0x3ff` (gate: 0x1 without dual melee, 0x40 without dual pistols), ANDed with
+/// [`other_hand_mask`] unless either is two-handed. The requirements test is the caller's.
+/// Non-strict, an occupied target swaps and a displaced two-hander / other hand goes to the bags.
 pub fn hand_fits(t: u32, here: u32, other: u32, dual: u32, strict: bool) -> bool {
     let two = is_two_handed_type(t);
     if strict && (here != 0 || is_two_handed_type(other) || (two && other != 0)) {

@@ -2,6 +2,7 @@
 use super::Sounds;
 use super::mixer::{OnEnd, Voice, VoiceStart};
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_game_core::camera::CameraFocus;
 use gd_game_core::options::GameOptions;
 use gd_sim::sound3d::{distance_gain, ear_gains};
@@ -54,7 +55,7 @@ impl Listener {
         if self.volumes_read && !options.is_changed() {
             return false;
         }
-        self.master = options.float("masterVolume");
+        self.master = options.float(Opt::MasterVolume);
         for c in SoundClass::ALL {
             self.class[c as usize] = options.float(c.option());
         }
@@ -122,12 +123,12 @@ impl SoundClass {
         SoundClass::Dialog,
     ];
 
-    pub fn option(self) -> &'static str {
+    pub fn option(self) -> Opt {
         match self {
-            SoundClass::Music => "musicVolume",
-            SoundClass::Effects => "effectsVolume",
-            SoundClass::Ambient => "ambientVolume",
-            SoundClass::Dialog => "dialogVolume",
+            SoundClass::Music => Opt::MusicVolume,
+            SoundClass::Effects => Opt::EffectsVolume,
+            SoundClass::Ambient => Opt::AmbientVolume,
+            SoundClass::Dialog => Opt::DialogVolume,
         }
     }
 }

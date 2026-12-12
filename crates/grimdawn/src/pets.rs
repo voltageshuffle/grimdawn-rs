@@ -76,7 +76,7 @@ fn stance_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn world_input(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -108,18 +108,15 @@ pub fn world_input(
     let Some(owner) = players.single() else {
         return;
     };
-    // What an order may attack: the characters the player's side calls foes.
     let foes = || {
         monsters
             .iter()
             .filter(|m| gd_game::combat::Side::Player.foe(side_ref_of(&m.3)))
             .map(|m| (m.0, m.1, m.2))
     };
-    // Gone or dead pets drop out.
     selection
         .0
         .retain(|e| pets.get(*e).is_ok_and(|(_, p, _, _)| p.owner == owner));
-    // The click that gave an order (or toggled a pet) moves nobody while held.
     if *swallow {
         if buttons.pressed(MouseButton::Left) {
             capture.0 = true;
@@ -170,7 +167,6 @@ pub fn world_input(
                 });
                 (near.map(|m| m.0), near.map_or(me, |m| m.1.translation()))
             }
-            // A click there: the monster under it, else the ground.
             Some(xz) => match foes().find(|m| m.1.translation().xz().distance(xz) < 1.5) {
                 Some(m) => (Some(m.0), m.1.translation()),
                 None => (
@@ -202,7 +198,6 @@ pub fn world_input(
     capture.0 = true;
     *swallow = true;
     if pet_key {
-        // The Target Pet key: toggle the own pet under the cursor.
         let mine = pets
             .iter()
             .filter(|(_, p, _, _)| p.owner == owner)

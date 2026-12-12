@@ -35,6 +35,7 @@
 use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
 use anvil_scene::mesh::Indices;
+use gd_formats::sym::Sym;
 
 pub struct LightningPlugin;
 
@@ -164,29 +165,30 @@ fn spawn_bolts(
     let cam = cams.iter().next().map(|c| c.translation());
     for (e, b) in &new {
         commands.entity(e).try_despawn();
-        gd_game_core::visuals::notify(&mut commands, &b.record);
-        let db = assets.data.db.clone();
-        let Some(rec) = db.get(&b.record) else {
+        gd_game_core::visuals::notify(&mut commands, b.record.as_str());
+        let db = assets.data.db;
+        let Some(rec) = db.get_sym(b.record) else {
             continue;
         };
-        if rec.class == "Lightning2" {
-            spawn_bolt2(&mut commands, &mut assets, rec, b);
+        let info = BoltInfo::of(rec);
+        let BoltInfo::One(Bolt1Info {
+            texture,
+            color,
+            width,
+            stretch,
+            time: (lo, hi),
+            count,
+            from_sky,
+        }) = *info
+        else {
+            if let BoltInfo::Two(two) = &*info {
+                spawn_bolt2(&mut commands, &mut assets, two, b);
+            }
             continue;
-        }
-        let img = rec
-            .str("Texture")
-            .and_then(|p| assets.textures.get(&assets.data, p, &mut assets.images));
-        // `Load`: colours default to 0.
-        let c = |k: &str| rec.i32(k).unwrap_or(0) as f32 / 255.0;
-        let color = Vec3::new(c("Red256"), c("Green256"), c("Blue256")) * c("Alpha256");
-        let width = rec.f32("Width").unwrap_or(1.0).max(0.05);
-        let stretch = rec.f32("TextureStretch").unwrap_or(5.0).max(0.1);
-        let (lo, hi) = (
-            rec.f32("timeMin").unwrap_or(0.3),
-            rec.f32("timeMax").unwrap_or(0.5),
-        );
-        for _ in 0..rec.i32("numberOfBolts").unwrap_or(1).max(1) {
-            let from = if rec.bool("fromSky") {
+        };
+        let img = texture.and_then(|p| assets.textures.get(&assets.data, p, &mut assets.images));
+        for _ in 0..count {
+            let from = if from_sky {
                 b.to + Vec3::Y * 20.0
             } else {
                 b.from
@@ -251,7 +253,6 @@ fn spawn_bolts(
                     points: n,
                     drawn: (u32::MAX, u32::MAX),
                 },
-                Name::new("lightning"),
             ));
         }
     }
@@ -316,8 +317,8 @@ struct Bolt2 {
     color: Vec3,
     line_width: f32,
     texture_length: f32,
-    strike_effect: String,
-    strike_decal: String,
+    strike_effect: Sym,
+    strike_decal: &'static str,
     /// `lightningLife` left, ms (`Lightning2.lifeLeft`).
     life_ms: i32,
     /// Until the next `Generate`, ms (`Lightning2.regenTimer`).
@@ -332,27 +333,99 @@ struct Bolt2 {
 /// Engine.dll `Lightning2::lightningLife` (ms).
 const LIGHTNING2_LIFE_MS: i32 = 200;
 
+/// A `Lightning2` record's values, read once per record ([`BoltInfo::of`]).
+struct Bolt2Info {
+    texture: Sym,
+    from_sky: bool,
+    color: Vec3,
+    line_width: f32,
+    texture_length: f32,
+    strike_effect: Sym,
+    strike_decal: &'static str,
+}
+
+/// A lightning record's values and class, read once per record ([`BoltInfo::of`]).
+enum BoltInfo {
+    /// `Lightning2`.
+    Two(Bolt2Info),
+    /// Any other class: the bolts of the older `Lightning` record.
+    One(Bolt1Info),
+}
+
+/// The values [`spawn_bolts`] reads of a non-`Lightning2` record.
+struct Bolt1Info {
+    texture: Option<Sym>,
+    /// `Red256` / `Green256` / `Blue256` × `Alpha256`; colours default to 0 (`Load`).
+    color: Vec3,
+    width: f32,
+    stretch: f32,
+    /// `timeMin` / `timeMax`, seconds.
+    time: (f32, f32),
+    count: u32,
+    from_sky: bool,
+}
+
+impl BoltInfo {
+    fn of(rec: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<BoltInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || {
+            if rec.class == "Lightning2" {
+                return Self::Two(Bolt2Info::bake(rec));
+            }
+            let c = |k: &str| rec.i32(k).unwrap_or(0) as f32 / 255.0;
+            Self::One(Bolt1Info {
+                texture: rec.str("Texture").map(Sym::new),
+                color: Vec3::new(c("Red256"), c("Green256"), c("Blue256")) * c("Alpha256"),
+                width: rec.f32("Width").unwrap_or(1.0).max(0.05),
+                stretch: rec.f32("TextureStretch").unwrap_or(5.0).max(0.1),
+                time: (
+                    rec.f32("timeMin").unwrap_or(0.3),
+                    rec.f32("timeMax").unwrap_or(0.5),
+                ),
+                count: rec.i32("numberOfBolts").unwrap_or(1).max(1) as u32,
+                from_sky: rec.bool("fromSky"),
+            })
+        })
+    }
+}
+
+impl Bolt2Info {
+    fn bake(rec: &gd_formats::arz::Record) -> Self {
+        // `Load`: a missing float reads 0, the strings fall back to the engine's defaults.
+        let f = |k: &str| rec.f32(k).unwrap_or(0.0);
+        Self {
+            texture: Sym::new(
+                rec.str("texture")
+                    .unwrap_or("FX/Textures/lightningbolt128_02.tex"),
+            ),
+            from_sky: rec.bool("fromSky"),
+            color: Vec3::new(f("color.r"), f("color.g"), f("color.b")),
+            line_width: f("lineWidth"),
+            texture_length: f("textureLength"),
+            strike_effect: Sym::new(
+                rec.str("strikeEffect")
+                    .unwrap_or("records/fx/ambient/fx_lightningblast.dbr"),
+            ),
+            strike_decal: rec
+                .str("strikeDecal")
+                .unwrap_or("records/fx/decals/decal_blackchar.dbr"),
+        }
+    }
+}
+
 fn spawn_bolt2(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
-    rec: &gd_formats::arz::Record,
+    info: &Bolt2Info,
     b: &PendingBolt,
 ) {
-    // `Load`: a missing float reads 0, the strings fall back to the engine's defaults.
-    let f = |k: &str| rec.f32(k).unwrap_or(0.0);
-    let img = assets.textures.get(
-        &assets.data,
-        rec.str("texture")
-            .unwrap_or("FX/Textures/lightningbolt128_02.tex"),
-        &mut assets.images,
-    );
+    let mat = crate::beams::ribbon_material(info.texture, true, assets);
     // `SetEnd` with `fromSky`: the bolt starts 20 m above its end.
-    let start = if rec.bool("fromSky") {
+    let start = if info.from_sky {
         b.to + Vec3::Y * 20.0
     } else {
         b.from
     };
-    let mat = assets.materials.add(RibbonMaterial::new(img, true));
     commands.spawn((
         MeshMaterial3d(mat),
         crate::gfx::weather_ribbon::Ribbon,
@@ -362,17 +435,11 @@ fn spawn_bolt2(
         Bolt2 {
             start,
             delta: b.to - start,
-            color: Vec3::new(f("color.r"), f("color.g"), f("color.b")),
-            line_width: f("lineWidth"),
-            texture_length: f("textureLength"),
-            strike_effect: rec
-                .str("strikeEffect")
-                .unwrap_or("records/fx/ambient/fx_lightningblast.dbr")
-                .to_owned(),
-            strike_decal: rec
-                .str("strikeDecal")
-                .unwrap_or("records/fx/decals/decal_blackchar.dbr")
-                .to_owned(),
+            color: info.color,
+            line_width: info.line_width,
+            texture_length: info.texture_length,
+            strike_effect: info.strike_effect,
+            strike_decal: info.strike_decal,
             life_ms: LIGHTNING2_LIFE_MS,
             regen_ms: 0,
             tex_offset: 0.0,
@@ -380,7 +447,6 @@ fn spawn_bolt2(
             mesh: None,
             carry: 0.0,
         },
-        Name::new("lightning2"),
     ));
 }
 
@@ -576,11 +642,11 @@ fn update_bolts2(
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &data,
-                &b.strike_effect,
+                b.strike_effect,
                 Transform::from_translation(strike),
             );
             commands.spawn((
-                gd_game_core::visuals::PendingDecal(b.strike_decal.clone()),
+                gd_game_core::visuals::PendingDecal(b.strike_decal),
                 Transform::from_translation(strike),
             ));
         }

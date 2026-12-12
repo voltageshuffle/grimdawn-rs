@@ -41,13 +41,13 @@ fn main() -> anyhow::Result<()> {
             .get(1)
             .map(|p| p.to_ascii_lowercase())
             .unwrap_or_default();
-        let mut counts = alloc::collections::BTreeMap::<String, (usize, String)>::new();
+        let mut counts = alloc::collections::BTreeMap::<&str, (usize, String)>::new();
         for n in db
             .names()
             .filter(|n| n.to_ascii_lowercase().starts_with(&prefix))
         {
             if let Some(r) = db.get(n) {
-                let e = counts.entry(r.class.clone()).or_insert((0, n.to_owned()));
+                let e = counts.entry(r.class).or_insert((0, n.to_owned()));
                 e.0 += 1;
             }
         }
@@ -88,13 +88,13 @@ fn main() -> anyhow::Result<()> {
                     if o.class != r.class {
                         changes.push(format!("  class: {} -> {}", o.class, r.class));
                     }
-                    for (k, v) in r.fields.iter() {
+                    for (k, v) in r.fields().iter() {
                         match o.get(k) {
-                            Some(ov) if ov == v.as_slice() => {}
+                            Some(ov) if ov == &v[..] => {}
                             ov => changes.push(format!("  {k}: {ov:?} -> {v:?}")),
                         }
                     }
-                    for (k, v) in o.fields.iter() {
+                    for (k, v) in o.fields().iter() {
                         if r.get(k).is_none() {
                             changes.push(format!("  {k}: {v:?} -> None"));
                         }
@@ -138,7 +138,7 @@ fn main() -> anyhow::Result<()> {
             continue;
         };
         println!("== {} ({})", rec.name, rec.class);
-        for (k, v) in rec.fields.iter() {
+        for (k, v) in rec.fields().iter() {
             println!("{k} = {v:?}");
         }
     }

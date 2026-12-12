@@ -67,8 +67,8 @@ impl Dodge {
 pub struct NotifyTimer(f32);
 
 /// `ProjectileBase::UpdateSelf`'s notification and `ControllerMonster::ProjectileNotification`.
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // the engine system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn notify_monsters(
     mut commands: Commands,
     time: Res<Time>,

@@ -103,7 +103,7 @@ pub struct SkillLayout {
 
 fn button_sound(ui: &mut Ui, r: URect, rec: &str) {
     if let Some(b) = ui.record(rec) {
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
     }
 }
 
@@ -118,7 +118,7 @@ fn chosen(ui: &Ui, values: &HudValues) -> Vec<(u32, String)> {
 /// The (class number, tree) of the pane each slot shows, `None` for its selection pane: the slot's pick, else the
 /// chosen masteries no slot shows fill the empty slots in order.
 fn slots(ui: &Ui, values: &HudValues, picks: &[Option<String>; 2]) -> [Option<(u32, String)>; 2] {
-    let trees = class_trees(&ui.data.db);
+    let trees = class_trees(ui.data.db);
     let mut slots = picks
         .clone()
         .map(|p| p.and_then(|p| trees.iter().find(|(_, t)| *t == p).cloned()));
@@ -141,7 +141,7 @@ pub fn build(
 ) {
     let Some(m) = ui.record(MASTER) else { return };
     let field = |k: &str| m.str(k).map(str::to_string).unwrap_or_default();
-    let w = WindowDef::from_record(&m).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let w = WindowDef::from_record(m).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let o = Vec2::new(w.x, w.y);
     ui.sound_blocker(w);
     let mut layout = SkillLayout {
@@ -276,14 +276,14 @@ pub fn build(
                 .and_then(|p| ui.record(&p))
             && let Some(r) = super::widgets::static_button(
                 ui,
-                &ur,
+                ur,
                 pane_o,
                 true,
                 false,
                 super::widgets::Label::Record,
             )
         {
-            ui.record_button_sound(r, &ur);
+            ui.record_button_sound(r, ur);
             layout.hits.push((SkillHit::UndoPick(slot as u8), r));
         }
         let pending = values
@@ -297,7 +297,7 @@ pub fn build(
             .and_then(|ur| {
                 let r = super::widgets::static_button(
                     ui,
-                    &ur,
+                    ur,
                     pane_o,
                     pending,
                     false,
@@ -308,7 +308,7 @@ pub fn build(
         if let Some((ur, r)) = undo
             && pending
         {
-            ui.record_button_sound(r, &ur);
+            ui.record_button_sound(r, ur);
             layout.hits.push((SkillHit::Undo(pane.1.clone()), r));
         }
         if let Some(r) = base
@@ -316,7 +316,7 @@ pub fn build(
             .and_then(|b| b.str("pointsRemaining").map(str::to_string))
             .and_then(|p| ui.record(&p))
         {
-            let tb = TextBox::from_record(&r);
+            let tb = TextBox::from_record(r);
             let n = values.skill_points;
             let text = if n == 0 {
                 format!("^r{}", ui.fonts.tag("NoSkillPointsAvailable"))
@@ -326,16 +326,13 @@ pub fn build(
                 } else {
                     "SkillPointsAvailable"
                 };
-                ui.fonts
-                    .tag(tag)
-                    .replace("{%d0}", &n.to_string())
-                    .replace("%d0", &n.to_string())
+                super::floating::format_tag(ui.fonts.tag(tag), &[i64::from(n)])
             };
             ui.text(&tb, pane_o, &text);
         }
     }
     if in_mastery && values.reclaim.is_some() {
-        reclaim_texts(ui, values, base.as_ref(), pane_o);
+        reclaim_texts(ui, values, base, pane_o);
     }
     ui.commands.insert_resource(layout);
 }
@@ -353,13 +350,14 @@ fn reclaim_texts(
 ) {
     let Some(r) = &values.reclaim else { return };
     let field = |k: &str| base.and_then(|b| b.str(k).map(str::to_string));
-    let money = super::character::money_text(values.gold);
+    let money = super::overhead::thousands(values.gold as i64);
     let gold = if values.gold == 0 {
         format!("^r{money}")
     } else {
         money
     };
-    let cost = super::character::money_text(gd_sim::reclamation::current_cost(&ui.data.db, r.used));
+    let cost =
+        super::overhead::thousands(gd_sim::reclamation::current_cost(ui.data.db, r.used) as i64);
     for (label, bitmap, number, text) in [
         (
             "playerGoldText",
@@ -375,33 +373,13 @@ fn reclaim_texts(
         ),
     ] {
         if let Some(lr) = field(label).and_then(|p| ui.record(&p)) {
-            let tb = TextBox::from_record(&lr);
-            if let Some(b) = lr.str("bitmapName").map(str::to_string)
-                && let Some((h, size)) = ui.image(&b)
-            {
-                let (w, hgt) = (ui.sc(size.x as f32), ui.sc(size.y as f32));
-                let c = Vec2::new(
-                    po.x + ui.sc(tb.rect.x + tb.rect.w * 0.5),
-                    po.y + ui.sc(tb.rect.y + tb.rect.h * 0.5),
-                );
-                ui.quad(
-                    h,
-                    URect::new(c.x - w * 0.5, c.y - hgt * 0.5, w, hgt),
-                    None,
-                    Color::WHITE,
-                );
-            }
-            let t = lr
-                .str("textTag")
-                .map(|t| ui.fonts.tag(t).to_string())
-                .unwrap_or_default();
-            ui.text(&tb, po, &t);
+            super::reclamation::label(ui, lr, po);
         }
         if let Some(Widget::Bitmap { bitmap, x, y }) = field(bitmap).and_then(|p| ui.widget(&p)) {
             ui.bitmap(&bitmap, x, y, po);
         }
         if let Some(nr) = field(number).and_then(|p| ui.record(&p)) {
-            ui.text(&TextBox::from_record(&nr), po, &text);
+            ui.text(&TextBox::from_record(nr), po, &text);
         }
     }
 }
@@ -416,7 +394,7 @@ fn reclaim_flags(
 ) -> Option<gd_sim::reclamation::Flags> {
     let r = values.reclaim.as_ref()?;
     Some(gd_sim::reclamation::flags(
-        &ui.data.db,
+        ui.data.db,
         &values.skills,
         trees,
         tree,
@@ -469,11 +447,7 @@ fn mastery_pane(
     let frac = tier_fraction(mlevel, tiers);
     let full = masteries_allowed(values.level as i32) <= trees.masteries(&values.skills);
     let cannot_raise = |skill: Sym| {
-        class_tree.and_then(|t| {
-            values
-                .skills
-                .cannot_raise(&data.db, &trees, t, skill, level)
-        })
+        class_tree.and_then(|t| values.skills.cannot_raise(data.db, trees, t, skill, level))
     };
     let bar = ui.record(&f("masteryBar"));
     let bar_image = bar
@@ -558,10 +532,10 @@ fn mastery_pane(
     }
     let level_box = ui
         .record("records/ui/skills/classcommon/skillbuttons_skilllevelstyle.dbr")
-        .map(|r| TextBox::from_record(&r));
+        .map(TextBox::from_record);
     let base = ui.record(BASE_PANE);
-    let bs = |k: &str| base.as_ref().and_then(|b| b.str(k).map(str::to_string));
-    let buttons: Vec<(String, gd_formats::arz::Record)> = t
+    let bs = |k: &str| base.and_then(|b| b.str(k).map(str::to_string));
+    let buttons: Vec<(String, &gd_formats::arz::Record)> = t
         .strs("tabSkillButtons")
         .into_iter()
         .filter_map(|b| ui.record(b).map(|r| (b.to_string(), r)))
@@ -574,7 +548,7 @@ fn mastery_pane(
         else {
             continue;
         };
-        let tb = TextBox::from_record(&r);
+        let tb = TextBox::from_record(r);
         if let Some(style) = tb.style.clone() {
             ui.text_colored(&tb, &style, po, &lv.to_string(), Some(pt_rgb));
         }
@@ -614,7 +588,7 @@ fn mastery_pane(
             .filter_map(|(_, br)| {
                 let skill = Sym::new(br.str("skillName")?);
                 let rec = ui.data.db.get(skill.as_str())?;
-                let disp = gd_sim::skills::display_record_ref(&ui.data.db, skill.as_str());
+                let disp = gd_sim::skills::display_record_ref(ui.data.db, skill.as_str());
                 let tier = disp
                     .as_ref()
                     .and_then(|d| d.i32("skillTier"))
@@ -658,7 +632,7 @@ fn mastery_pane(
                     // the transmuter classes override it to true.
                     branch: rec.i32("isBranchSkill").unwrap_or(0) != 0
                         || matches!(
-                            rec.class.as_str(),
+                            rec.class,
                             "Skill_Transmuter"
                                 | "Skill_ProjectileTransmuter"
                                 | "Skill_SpawnPetTransmuter"
@@ -746,7 +720,7 @@ fn mastery_pane(
         let Some(skill) = br.str("skillName").map(Sym::new) else {
             continue;
         };
-        let Some(sr) = gd_sim::skills::display_record_ref(&ui.data.db, skill.as_str()) else {
+        let Some(sr) = gd_sim::skills::display_record_ref(ui.data.db, skill.as_str()) else {
             continue;
         };
         let (x, y) = (
@@ -760,7 +734,7 @@ fn mastery_pane(
         // equipment bonus, capped at the ultimate level) and `GetMaxLevel`
         // (GrimDawn.exe `UISkillPane::Update`). Blank while the mastery is
         // too low for the skill's tier.
-        let shown = values.skills.effective_level(&ui.data.db, skill);
+        let shown = values.skills.effective_level(ui.data.db, skill);
         let own = ui.data.db.get(skill.as_str());
         let max = own
             .as_ref()
@@ -776,13 +750,13 @@ fn mastery_pane(
         let f2 = why == Some("needs the parent skill")
             || values
                 .skills
-                .dependency_or_exclusive_blocked(&ui.data.db, &trees, skill);
+                .dependency_or_exclusive_blocked(ui.data.db, trees, skill);
         let tip = gd_sim::skill_tooltip::SkillTipCtx {
-            db: &data.db,
-            tags: &ui.fonts.tags,
+            db: data.db,
+            tags: ui.fonts.tags,
             book: &values.skills,
             player: None,
-            trees: &trees,
+            trees,
             pet_bonuses: &[],
         };
         let f3 = gd_sim::skill_tooltip::is_maxed(&tip, skill.as_str());
@@ -795,7 +769,7 @@ fn mastery_pane(
         // `UISkillPane::Update`):
         // unlearned (f11) in normal mode; in reclamation mode (`gd_sim::reclamation::Flags`) grey for f1 / f2 / f4 / f5.
         // The border is drawn after it by `ButtonStatic::Render`, plain (only the hot slots' disabled state dims it).
-        let rf = class_tree.and_then(|t| reclaim_flags(ui, values, &trees, t, skill, full));
+        let rf = class_tree.and_then(|t| reclaim_flags(ui, values, trees, t, skill, full));
         let gray = rf.map_or(f11, |rf| rf.grayed());
         let mut hit: Option<URect> = None;
         if let Some(border) = br.str("bitmapNameUp").map(str::to_string)
@@ -930,7 +904,6 @@ fn select_pane(
     {
         ui.bitmap(&bitmap, x, y, po);
     }
-    // The described mastery's image and text, else the record's image and the default text.
     let described =
         |k: &str| hover.and_then(|i| t.strs(k).get(usize::from(i)).map(|s| s.to_string()));
     let (image, text) = match (
@@ -948,13 +921,14 @@ fn select_pane(
     {
         ui.bitmap(&image.unwrap_or(bitmap), x, y, po);
     }
-    let rec = |ui: &Ui, k: &str| t.str(k).and_then(|p| ui.record(p));
-    if let Some(sw) = rec(ui, "masterySelectedMasteryDescriptionScrollWindow")
-        && let Some(d) = rec(ui, "masterySelectedMasteryDescription")
+    let db = &ui.data.db;
+    let rec = |k: &str| t.str(k).and_then(|p| db.get(p));
+    if let Some(sw) = rec("masterySelectedMasteryDescriptionScrollWindow")
+        && let Some(d) = rec("masterySelectedMasteryDescription")
         && let Some(style) = d.str("style").map(str::to_string)
     {
         let num = |k: &str| sw.f32(k).unwrap_or(0.0);
-        let tb = TextBox::from_record(&d);
+        let tb = TextBox::from_record(d);
         let w = ui.sc(num("width") - 20.0);
         let x = po.x + ui.sc(num("positionX") + tb.rect.x);
         let mut y = po.y + ui.sc(num("positionY") + tb.rect.y);
@@ -965,7 +939,7 @@ fn select_pane(
             y += lh;
         }
     }
-    let trees = class_trees(&ui.data.db);
+    let trees = class_trees(ui.data.db);
     let free = masteries_allowed(level) > usize::from(slot);
     let texts: Vec<String> = t
         .strs("masteryMasteryText")
@@ -993,7 +967,7 @@ fn select_pane(
             continue;
         };
         layout.masteries.push((i as u8, r));
-        if usable && let Some(mastery) = tree_skills(&ui.data.db, tree).first().copied() {
+        if usable && let Some(mastery) = tree_skills(ui.data.db, tree).first().copied() {
             button_sound(ui, r, &b);
             layout.hits.push((
                 SkillHit::Pick {
@@ -1010,7 +984,7 @@ fn select_pane(
                 .map(|t| ui.fonts.tag(t).to_string())
                 .unwrap_or_default();
             let _ = r;
-            ui.text(&TextBox::from_record(&tr), po, &tag);
+            ui.text(&TextBox::from_record(tr), po, &tag);
         }
     }
 }
@@ -1030,7 +1004,7 @@ impl Above<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -1108,7 +1082,6 @@ pub fn clicks(
         SkillHit::Undo(tree) => {
             undo.write(gd_game::points::UndoSkillPoints { tree: tree.clone() });
         }
-        // Both replace that slot's pane alone: a new selection pane describes nothing yet.
         SkillHit::Pick { slot, tree, .. } => {
             panels.mastery_picks[usize::from(*slot)] = Some(tree.clone());
             panels.mastery_hover = None;
@@ -1143,9 +1116,10 @@ type TipKey = (
     Option<(super::reclamation::ReclaimView, u64)>,
 );
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn tooltip(
+    profiles: Res<gd_game_core::combat::Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
     panels: Res<super::UiPanels>,
@@ -1227,16 +1201,17 @@ pub fn tooltip(
             .next()
             .map(|(_, l)| gd_game::pets::pet_bonuses(data, l))
             .unwrap_or_default();
+        let pet_bonuses: Vec<_> = pet_bonuses.iter().map(|(r, li)| (&**r, *li)).collect();
         let trees = data.skill_trees();
         let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-            db: &data.db,
-            trees: &trees,
-            tags: &fonts.tags,
+            db: data.db,
+            trees,
+            tags: fonts.tags,
             book: &values.skills,
             player: rules
                 .as_ref()
                 .zip(player.iter().next())
-                .map(|(r, (c, _))| (&*r.0, &*c.profile)),
+                .map(|(r, (c, _))| (&r.0, &profiles[c.profile])),
             pet_bonuses: &pet_bonuses,
         };
         let chosen = trees.masteries(&values.skills);
@@ -1247,9 +1222,9 @@ pub fn tooltip(
             && let Some(t) = trees.tree(tree)
         {
             let f = gd_sim::reclamation::flags(
-                &data.db,
+                data.db,
                 &values.skills,
-                &trees,
+                trees,
                 t,
                 *skill,
                 values.gold,
@@ -1257,7 +1232,7 @@ pub fn tooltip(
                 full,
                 r.is_bound(*skill),
             );
-            reasons.reclaim = Some((f.tip(), gd_sim::reclamation::current_cost(&data.db, r.used)));
+            reasons.reclaim = Some((f.tip(), gd_sim::reclamation::current_cost(data.db, r.used)));
         }
         gd_sim::skill_tooltip::skill_lines(&ctx, skill.as_str(), Some(&reasons))
     };

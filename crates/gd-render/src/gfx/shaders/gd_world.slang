@@ -1,10 +1,15 @@
 // The port's forward world surface: the engine's gamma-space lit pass, self-contained on
 // the gfx view/mesh modules. Ambient hemisphere, directional and point lights come from
-// the environment record; the doll light rig rides in view.color_grading.
+// the environment record; the doll light rig is view.rig.
 //
 // Everything arrives through `WorldPush`: the view / globals, the per-draw `DrawData` array (indexed by the draw's
 // firstInstance), the env record, the shadow receiver record, the grass offsets and the material record (re-pushed
 // when the material changes).
+//
+// Permutations beyond the pass states (gfx/world.rs `WorldVariant`): `GD_RARE` compiles in the snow, glacial, icey,
+// detail and dissolve paths (only materials with one of those flags use it), `GD_DOLL` the doll view's lighting (only
+// the offscreen drawers). Compiled out, the common lit path needs far fewer registers: more pixels in flight
+// (−0.5 ms of a 2 ms world pass in a tree field).
 import anvil_bindless;
 import anvil_view;
 import anvil_mesh;
@@ -49,6 +54,8 @@ struct WorldPush {
     // Per-grass-point disturbance (xy) and disturbance plus wind (zw).
     float4* grass;
     WorldMaterial* material;
+    // Per draw (indexed like `draws`): the env lights whose sphere meets the draw's bounds (gfx/world.rs).
+    uint2* light_masks;
     uint shadow_sun;
     uint shadow_points;
     uint grass_count;
@@ -68,6 +75,8 @@ struct WorldVarying {
     // The draw's mesh tag and model origin height (the fragment stage's share of its DrawData).
     nointerpolation uint tag : TEXCOORD6;
     nointerpolation float origin_y : TEXCOORD7;
+    // The draw's point-light mask (`WorldPush.light_masks`).
+    nointerpolation uint2 lights : TEXCOORD8;
 };
 
 static const uint KIND_LIT = 0u;
@@ -177,6 +186,7 @@ WorldVarying vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     o.color = v.color;
     o.tag = d.tag;
     o.origin_y = origin.y;
+    o.lights = pc.light_masks[instance];
     return o;
 }
 
@@ -186,9 +196,14 @@ float spec_term(float3 N, float3 L, float3 V, float power)
     return exp2(log2(max(saturate(dot(V, R)), 1e-8)) * power);
 }
 
+// A doll (paper-doll / character portrait) view: only the offscreen drawers compile it in (`GD_DOLL`).
 bool is_doll_view()
 {
-    return pc.view->color_grading.exposure > 0.5;
+#if GD_DOLL
+    return pc.view->rig.on > 0.5;
+#else
+    return false;
+#endif
 }
 
 // The glow camera is marked by its exposure (ev100 0 → 0.83); the main view keeps 0.
@@ -210,14 +225,14 @@ float glow_view_alpha(float blend_alpha)
 
 float3 shade_doll(float4 p, float3 N, float3 albedo, float ambient_add, float3 spec, float power)
 {
-    ColorGrading g = pc.view->color_grading;
-    float3 hemi = lerp(g.gamma.xyz, g.lift.xyz, dot(N, float3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
+    DollRig g = pc.view->rig;
+    float3 hemi = lerp(g.ground.xyz, g.sky.xyz, dot(N, float3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
     float3 c = min(albedo * (hemi + ambient_add), float3(1.0));
     float3 V = normalize(pc.view->world_position.xyz - p.xyz);
-    float3 L = normalize(mul(pc.view->world_from_view, float4(g.contrast.xyz, 0.0)).xyz);
+    float3 L = normalize(mul(pc.view->world_from_view, float4(g.dir.xyz, 0.0)).xyz);
     float d = dot(N, L);
     float s = spec_term(N, L, V, power);
-    c += min((saturate(d) * albedo + s * spec) * g.gain.xyz, float3(1.0));
+    c += min((saturate(d) * albedo + s * spec) * g.light.xyz, float3(1.0));
     return c;
 }
 
@@ -246,7 +261,8 @@ float3 shade(GdParams material, float4 p, float3 N, float3 albedo, float ambient
     return c;
 }
 
-float3 shade_points(float4 p, float3 N, float3 albedo, float3 spec, float power)
+// The point lights of the draw's mask (`lights`, bit i = env light i): the rest cannot reach it (their `a` is 0).
+float3 shade_points(float4 p, float3 N, float3 albedo, float3 spec, float power, uint2 lights)
 {
     float3 c = float3(0.0);
     if (is_doll_view()) {
@@ -254,22 +270,30 @@ float3 shade_points(float4 p, float3 N, float3 albedo, float3 spec, float power)
     }
     float4* env = pc.env;
     float3 V = normalize(pc.view->world_position.xyz - p.xyz);
-    // The host keeps n_lights <= MAX_LIGHTS (render/env.rs).
+    // The host keeps n_lights <= MAX_LIGHTS (render/env.rs); a mask without bounds has every bit set.
     uint n_lights = uint(env[3].w);
-    for (uint i = 0u; i < n_lights; i++) {
-        float4 lp = env[5u + 2u * i];
-        float4 lc = env[6u + 2u * i];
-        float3 lv = lp.xyz - p.xyz;
-        float dist = length(lv);
-        float a = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
-        if (a > 0.0) {
-            float3 L = lv / dist;
-            float4 extra = env[5u + 2u * n_lights + i];
-            float3 t = saturate(dot(N, L)) * albedo;
-            if (extra.y > 0.5) {
-                t += spec_term(N, L, V, power) * spec;
+    for (uint w = 0u; w < 2u; w++) {
+        uint bits = lights[w];
+        while (bits != 0u) {
+            uint i = firstbitlow(bits) + 32u * w;
+            bits &= bits - 1u;
+            if (i >= n_lights) {
+                break;
             }
-            c += min(t * lc.rgb * a * point_shadow(pc.shadow, pc.shadow_points, i, p.xyz), float3(env[4].x));
+            float4 lp = env[5u + 2u * i];
+            float4 lc = env[6u + 2u * i];
+            float3 lv = lp.xyz - p.xyz;
+            float dist = length(lv);
+            float a = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
+            if (a > 0.0) {
+                float3 L = lv / dist;
+                float4 extra = env[5u + 2u * n_lights + i];
+                float3 t = saturate(dot(N, L)) * albedo;
+                if (extra.y > 0.5) {
+                    t += spec_term(N, L, V, power) * spec;
+                }
+                c += min(t * lc.rgb * a * point_shadow(pc.shadow, pc.shadow_points, i, p.xyz), float3(env[4].x));
+            }
         }
     }
     return c;
@@ -327,15 +351,21 @@ float4 fragment(WorldVarying v) : SV_Target0
     } else if (has(material, FLAG_BLENDED_FADE) || has(material, FLAG_VERTEX_ALPHA)) {
         if (alpha < 0.1) { discard; }
     }
+#if GD_RARE
     if (has(material, FLAG_DISSOLVE) && base.a * (tex_sample(3, uv).r - material.fade.z + 0.5) < 0.5) {
         discard;
     }
+#endif
+#if GD_RARE
     if (has(material, FLAG_ICEY)) {
         base = float4(lerp(base.rgb, tex_sample(3, uv).rgb, material.fade.w), base.a);
     }
+#endif
+#if GD_RARE
     if (has(material, FLAG_DETAIL)) {
         base = float4(min(base.rgb * tex_sample(3, v.uv_b).rgb * 2.0, float3(1.0)), base.a);
     }
+#endif
     float4 nrm = tex_sample(1, uv);
     float power = material.specular.w;
     float3 Nv = normalize(v.world_normal);
@@ -346,6 +376,7 @@ float4 fragment(WorldVarying v) : SV_Target0
         Bn = -v.world_tangent.w * cross(Nv, T);
     }
     float snow_s = 0.0;
+#if GD_RARE
     if (has(material, FLAG_SNOW)) {
         float s = saturate((Nv.y - material.snow.y) / (1.0 - material.snow.y));
         snow_s = s;
@@ -376,6 +407,7 @@ float4 fragment(WorldVarying v) : SV_Target0
         base = float4(lerp(base.rgb, sc, cov), base.a);
         power = lerp(power, 20.0, cov);
     }
+#endif
     float3 n = 2.0 * (nrm.rgb - float3(0.5));
     float3 N = normalize(n.x * T + n.y * Bn + n.z * Nv);
     if (!has(material, FLAG_HAS_TANGENTS)) {
@@ -385,6 +417,7 @@ float4 fragment(WorldVarying v) : SV_Target0
     float3 spec = nrm.a * material.specular.rgb;
     base = float4(base.rgb * vcol, base.a);
     float3 albedo = min(base.rgb * dc2 * dc2, float3(1.0));
+#if GD_RARE
     if (has(material, FLAG_GLACIAL)) {
         float3 g = float3(1.0);
 #if GD_TAGGED
@@ -411,6 +444,7 @@ float4 fragment(WorldVarying v) : SV_Target0
         albedo = clamp(ice, float3(0.0), float3(1.0));
         spec += min(fr, 0.25) * k * top;
     }
+#endif
     if (has(material, FLAG_UNLIT)) {
         albedo = base.rgb;
         N = float3(-1.0);
@@ -451,16 +485,18 @@ float4 fragment(WorldVarying v) : SV_Target0
     float3 c = shade(material, v.world_position, N, albedo, material.diffuse.w + highlight, spec, power);
 #if GD_FADE_COLOUR
     if (material.fade.x >= 0.5) {
-        c += shade_points(v.world_position, N, albedo, spec, power) / material.fade.x;
+        c += shade_points(v.world_position, N, albedo, spec, power, v.lights) / material.fade.x;
     }
 #else
-    c += shade_points(v.world_position, N, albedo, spec, power);
+    c += shade_points(v.world_position, N, albedo, spec, power, v.lights);
 #endif
+#if GD_RARE
     if (has(material, FLAG_DISSOLVE)) {
         float x = saturate(tex_sample(3, uv).r - material.fade.z);
         float3 n2 = tex_sample(3, uv * 2.0 + float2(cos(t * 0.5), sin(t * 0.5))).rgb;
         c = max(c + ((x > 0.0) ? (0.25 - x) * material.dissolve.rgb * n2 * 4.0 : float3(0.0)), float3(0.0));
     }
+#endif
     return float4(min(c + glow, float3(env[4].x)), alpha);
 #endif
 }

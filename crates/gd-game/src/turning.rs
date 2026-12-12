@@ -28,7 +28,7 @@ use gd_sim::turn::{Turned, rotate_towards};
 
 /// Runs in `PostUpdate` before transform propagation, after the frame's animation callbacks; targets
 /// are root entities, so their `Transform` is this frame's position.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn turn_characters(
     time: Res<Time>,
     mut calls: MessageReader<AnimCallback>,

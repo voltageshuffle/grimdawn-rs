@@ -8,24 +8,22 @@
 //! Same wyrand sequence as `fastrand`'s generator for a seed; unseeded, each
 //! thread starts from a clock-and-thread-index seed. Seeded determinism holds only for the
 //! headless single-threaded `TestGame`.
-use anvil_platform::thread::{self, LocalKey};
+use anvil_platform::thread;
 use anvil_platform::time::Instant;
 use core::cell::Cell;
 use core::ops::RangeBounds;
 
-static RNG: LocalKey<Cell<fastrand::Rng>> = LocalKey::new(|| {
-    Cell::new(fastrand::Rng::with_seed(
-        Instant::now().as_nanos() ^ ((thread::index() as u64) << 32),
-    ))
-});
+#[thread_local]
+static RNG: Cell<Option<fastrand::Rng>> = Cell::new(None);
 
+#[inline]
 fn with<T>(f: impl FnOnce(&mut fastrand::Rng) -> T) -> T {
-    RNG.with(|c| {
-        let mut r = c.replace(fastrand::Rng::with_seed(0));
-        let out = f(&mut r);
-        c.set(r);
-        out
-    })
+    let mut r = RNG.take().unwrap_or_else(|| {
+        fastrand::Rng::with_seed(Instant::now().as_nanos() ^ ((thread::index() as u64) << 32))
+    });
+    let out = f(&mut r);
+    RNG.set(Some(r));
+    out
 }
 
 pub fn seed(seed: u64) {

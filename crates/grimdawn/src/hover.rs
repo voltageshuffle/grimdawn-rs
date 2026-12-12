@@ -73,11 +73,11 @@
 //! The widget's fade (`UIActorDescription.fadeState`) never runs: it always draws at full alpha.
 use crate::prelude::*;
 use crate::record_facts::{RecordFacts, icon_override};
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
 use anvil_scene::primitives::Aabb;
 use anvil_scene::skin::SkinnedMesh;
 use anvil_scene::visibility::{NoFrustumCulling, RenderLayers};
+use gd_formats::options::Opt;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget};
 use gd_game::combat::side_ref_of;
 use gd_game_core::data::GameData;
@@ -85,7 +85,7 @@ use gd_render::hover::HoverGlow;
 use gd_render::render::material::GdMaterial;
 use gd_render::render::post::{GLOW_LAYER, OutlineGlow};
 use gd_sim::bounds;
-use gd_ui::state::hover::{HoverPoint, Hovered, Interact, Kind};
+use gd_ui::state::hover::{HoverPoint, Hovered, Interact, Kind, Name};
 use gd_ui_kit::Ui;
 use gd_ui_kit::text::FontCache;
 
@@ -100,7 +100,6 @@ impl Plugin for HoverPlugin {
             .init_default::<HoverPoint>()
             .add_systems(
                 Update,
-                // `pick` runs in every state (the menu's cursor reads `Hovered`); the overlays are in-game only.
                 (
                     (deco_spheres, pick).chain(),
                     (outline, describe, animate_fill)
@@ -191,7 +190,7 @@ fn hook_debuff(
     let Some(rec) = data.db.get(skill) else {
         return;
     };
-    let buff = Sym::new(gd_sim::skills::profile_name(rec).unwrap_or(skill));
+    let buff = gd_game_core::casting::profile_sym(rec).unwrap_or_else(|| Sym::new(skill));
     let Some(brec) = data.db.get(buff.as_str()) else {
         return;
     };
@@ -202,7 +201,7 @@ fn hook_debuff(
         buff,
         skill: Sym::new(skill),
         level_index: 0,
-        mods: Vec::new(),
+        mods: &[],
         devotion: 0,
         secs: (gd_game_core::casting::level_f(brec, "skillActiveDuration", 0) * 1000.0) as i32
             as f32
@@ -230,7 +229,6 @@ const NAME_ROOT: RootTag = RootTag("hover name");
 
 pub(crate) fn ray_box(ray: Ray3d, gt: &GlobalTransform, b: &bounds::Aabb) -> Option<f32> {
     let inv = gt.affine().inverse();
-    // Not normalised: t stays the world distance along the ray.
     let t = b.ray_entry(
         inv.transform_point3(ray.origin).to_array(),
         inv.transform_vector3(*ray.direction).to_array(),
@@ -351,7 +349,7 @@ fn deco_spheres(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn pick(
     window: Res<Window>,
@@ -439,7 +437,6 @@ fn pick(
     if fresh.begun() {
         *lock = HeldLock::default();
     }
-    // A described decoration's hit: the nearest of its parts' mesh boxes along the ray.
     let deco_hit = |probe: Probe, e: Entity, sphere: Option<&DecoSphere>| match probe {
         Probe::Pick(p) => (p == e).then_some(0.0),
         Probe::Ray(ray) => {
@@ -470,7 +467,7 @@ fn pick(
     let [object_c, friend_c, enemy_c] = facts.colours(&data);
     let ppos = player.single().map_or(Vec3::ZERO, |p| p.1.translation());
     let target_pet_key = bindings.pressed(gd_ui_kit::keys::TARGET_PET, &keys);
-    let story = rt.as_ref().map(|rt| rt.story.borrow());
+    let story = rt.as_ref().map(|rt| &rt.story);
     // `Npc::IsAvailableForConversations` / `IsOfInterest` of a story NPC.
     let npc_state = |a: Option<&gd_game_core::story::StoryActor>| -> (bool, bool) {
         let Some((s, o, id)) = a.and_then(|a| {
@@ -486,35 +483,37 @@ fn pick(
     let hooked = hooks.ui.hover.as_deref().and_then(|v| {
         let cam = cams.single()?;
         let project = |p: Vec3| cam.0.world_to_viewport(cam.1, p + Vec3::Y).ok();
-        let near = |it: &mut dyn Iterator<Item = Vec3>| {
+        fn near(it: impl Iterator<Item = Vec3>, ppos: Vec3) -> Option<Vec3> {
             it.min_by(|a, b| a.distance(ppos).total_cmp(&b.distance(ppos)))
-        };
+        }
         match v {
             "monster" => near(
-                &mut foes
-                    .iter()
+                foes.iter()
                     .filter(|f| player_foe(&f.4))
                     .map(|f| f.1.translation()),
+                ppos,
             )
             .and_then(project),
             "breakable" => near(
-                &mut breakables
+                breakables
                     .iter()
                     .filter(|b| b.3.targetable)
                     .map(|b| b.1.translation()),
+                ppos,
             )
             .and_then(project),
-            "decoration" => near(&mut described.iter().map(|d| d.1.translation()))
+            "decoration" => near(described.iter().map(|d| d.1.translation()), ppos)
                 .and_then(|p| cam.0.world_to_viewport(cam.1, p + Vec3::Y * 2.0).ok()),
             "npc" => near(
-                &mut friends
+                friends
                     .iter()
                     .filter(|f| {
                         !player_foe(&f.6)
-                            && facts.of(&data, fonts, &f.2.record).npc
+                            && facts.of(&data, fonts, f.2.record.as_str()).npc
                             && npc_state(f.3).0
                     })
                     .map(|f| f.1.translation()),
+                ppos,
             )
             .and_then(project),
             _ => {
@@ -529,13 +528,11 @@ fn pick(
     let hooked = None;
     let cursor = hooked.or(win.cursor_position());
     point.set_if_neq(HoverPoint(cursor));
-    // No main player (the main menu): nothing is hovered, but the pointer stays known.
     let Some((me, _, ppath, pcb)) = player.single() else {
         hovered.set_if_neq(Hovered::default());
         return;
     };
-    // Keyboard Only: the controller targeting's pick (a ground item is the label selection, no hover).
-    let probe = if options.int("movementType") == 2 {
+    let probe = if options.int(Opt::MovementType) == 2 {
         match controller.0 {
             gd_game::controller_target::Pick::Item(_) => None,
             p => p.entity().map(Probe::Pick),
@@ -557,7 +554,7 @@ fn pick(
     }
     let rule = match probe {
         Some(Probe::Ray(_)) => held_pick(&HeldInput {
-            target_lock: options.flag("targetLock"),
+            target_lock: options.flag(Opt::TargetLock),
             running: running.is_some(),
             repeated: (any_held && !pressed) || move_held.0,
             remembered: lock.remembered,
@@ -609,21 +606,19 @@ fn pick(
                 }
             });
         let enemy = enemy_override.unwrap_or(foe.is_some());
-        let object = |e: Entity, rec: &str| {
+        let object = |e: Entity, rec: &'static str| {
             let r = data.db.get(rec);
             let tag = r.and_then(|r| r.str("description")).unwrap_or_default();
-            let name: Arc<str> = fonts.tag(tag).into();
             let icon = r.and_then(|r| r.str("interactIconOverride").and_then(icon_override));
             Hovered {
                 entity: Some(e),
-                name,
+                name: Name::Tag(tag),
                 outline: Some(object_c),
                 interact: marks(Interact::None, enemy, icon),
                 ..default()
             }
         };
         let next = probe.and_then(|probe| {
-            // 1. Containers.
             if let Some((e, rec)) = nearest(
                 probe,
                 chests
@@ -640,26 +635,23 @@ fn pick(
             ) {
                 return Some(object(e, rec));
             }
-            // 2. Enemies (picked above).
             match foe {
                 Some((e, _, Ok((m, converted)))) => {
-                    let f = facts.of(&data, fonts, &m.record);
+                    let f = facts.of(&data, fonts, m.record.as_str());
                     let interact = marks(Interact::Attack, true, f.icon);
                     return Some(Hovered {
                         entity: Some(e),
-                        name: f.name.clone(),
+                        name: Name::Record(m.record.as_str()),
                         kind: Kind::Character,
                         interact,
                         // `InGameUI::OutlineHoverTarget` asks `IsFriend` of the original faction: a converted
                         // pet keeps the friend colour.
                         outline: Some(if converted { friend_c } else { enemy_c }),
-                        race: f.race.clone(),
                         classification: f.classification,
                     });
                 }
-                // A breakable: the object colour with the mouse.
                 Some((e, _, Err(b))) => {
-                    let o = object(e, &b.record);
+                    let o = object(e, b.record.as_str());
                     let interact = if o.interact == Interact::None {
                         Interact::Attack
                     } else {
@@ -673,7 +665,6 @@ fn pick(
                 }
                 None => {}
             }
-            // 3. Other characters.
             let mut best: Option<(f32, Hovered)> = None;
             for (e, gt, ch, actor, vis, pet, sd) in &friends {
                 if player_foe(&sd) {
@@ -682,7 +673,7 @@ fn pick(
                 if pet.is_some_and(|p| p.owner == me) && !target_pet_key {
                     continue;
                 }
-                let f = facts.of(&data, fonts, &ch.record);
+                let f = facts.of(&data, fonts, ch.record.as_str());
                 let radius = gd_game_core::combat::body_radius(f.radius);
                 let Some(t) = probe.hit(e, gt.translation() + Vec3::Y, radius + 0.4) else {
                     continue;
@@ -704,7 +695,7 @@ fn pick(
                     };
                     Hovered {
                         entity: Some(e),
-                        name: f.name.clone(),
+                        name: Name::Record(ch.record.as_str()),
                         kind: Kind::Npc,
                         interact: marks(mark, enemy, f.icon),
                         outline: interest.then_some(friend_c),
@@ -713,11 +704,10 @@ fn pick(
                 } else {
                     Hovered {
                         entity: Some(e),
-                        name: f.name.clone(),
+                        name: Name::Record(ch.record.as_str()),
                         kind: Kind::Character,
                         interact: marks(Interact::None, enemy, f.icon),
                         outline: Some(friend_c),
-                        race: f.race.clone(),
                         classification: f.classification,
                     }
                 };
@@ -732,12 +722,11 @@ fn pick(
                 if best.as_ref().is_some_and(|b| b.0 <= t) {
                     continue;
                 }
-                let name = fonts.tag(&d.tag).into();
                 best = Some((
                     t,
                     Hovered {
                         entity: Some(e),
-                        name,
+                        name: Name::Tag(d.tag),
                         outline: Some(object_c),
                         interact: marks(Interact::None, enemy, None),
                         ..default()
@@ -747,10 +736,9 @@ fn pick(
             if let Some((_, h)) = best {
                 return Some(h);
             }
-            // 4. Other fixed items.
             let doors = doors
                 .iter()
-                .filter(|(_, _, d)| data.db.get(&d.record).is_some_and(|r| d.is_of_interest(r)))
+                .filter(|(_, _, d)| d.is_of_interest())
                 .map(|(e, gt, d)| {
                     (
                         e,
@@ -796,7 +784,6 @@ fn pick(
                             gd_game::riftgates::PORTAL_RECORD,
                         )
                     });
-            // The ascendant altar (always of interest).
             let altars = altars.iter().map(|(e, gt, a)| {
                 (
                     e,
@@ -843,7 +830,7 @@ fn pick(
                 if rec == gd_game::riftgates::PORTAL_RECORD
                     || rec == gd_game::endless::EXIT_GATE_RECORD
                 {
-                    h.name = fonts.tag("tagRiftgatePersonal").into();
+                    h.name = Name::Tag("tagRiftgatePersonal");
                 }
                 h
             })
@@ -853,9 +840,9 @@ fn pick(
     // An ally under the cursor while an enemy-target skill runs (`GetTargetType` 2 and `IsRunningSkill`): the
     // object is dropped (`InGameUI::HandleMouseEvent`: the ally pick is set, then the object cleared).
     let enemy_skill_running = running.is_some_and(|c| {
-        data.db.get(c.skill.as_str()).is_some_and(|r| {
-            gd_sim::skills::target_type(&r.class) == gd_sim::skills::TargetType::Enemy
-        })
+        data.db
+            .get(c.skill.as_str())
+            .is_some_and(|r| gd_sim::skills::target_type(r) == gd_sim::skills::TargetType::Enemy)
     });
     let ally_touched = |probe: Option<Probe>, facts: &mut RecordFacts| {
         probe.is_some_and(|probe| {
@@ -863,7 +850,7 @@ fn pick(
                 if player_foe(&sd) || (pet.is_some_and(|p| p.owner == me) && !target_pet_key) {
                     return false;
                 }
-                let f = facts.of(&data, fonts, &ch.record);
+                let f = facts.of(&data, fonts, ch.record.as_str());
                 if f.npc && (!npc_state(actor).0 || vis == Some(&Visibility::Hidden)) {
                     return false;
                 }
@@ -880,14 +867,12 @@ fn pick(
     let (next, enemy) = match rule {
         HeldPick::Locked(e) => match resolve(facts, Some(Probe::Pick(e)), Some(last_enemy)) {
             (Some(h), enemy) => (Some(h), enemy),
-            // Gone (dead, broken, despawned): as if nothing were remembered.
             _ if lock.primary => (None, false),
             _ => resolve(facts, probe, None),
         },
         HeldPick::Nothing => (None, false),
         HeldPick::Fresh => {
             let (next, enemy) = resolve(facts, probe, None);
-            // The combat enemy is set before the object is dropped.
             if next.is_some() && enemy_skill_running && ally_touched(probe, facts) {
                 (None, enemy)
             } else {
@@ -943,7 +928,7 @@ struct Outlined {
 
 /// The outline pass's objects: the hover target (palette class 1, with `targetOutline`) and the ground items with a
 /// listed label (classes 2 / 3).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn outline(
     mut commands: Commands,
     hovered: Res<Hovered>,
@@ -964,7 +949,7 @@ fn outline(
     let hover = hovered
         .entity
         .zip(hovered.outline)
-        .filter(|_| options.flag("targetOutline"));
+        .filter(|_| options.flag(Opt::TargetOutline));
     let st = &mut *state;
     st.want.clear();
     st.want.extend(hover.map(|h| (h.0, 1)));
@@ -1002,7 +987,6 @@ fn outline(
         }
     }
     glow.set_if_neq(OutlineGlow(palette));
-    // Every frame: parts that appeared since (bodies load over several frames) or changed mesh or material.
     for &(root, class) in want {
         children.for_each_descendant(root, |e| {
             let Ok((mesh, material, skin)) = parts.get(e) else {
@@ -1063,9 +1047,10 @@ type Shown = (
     u32,
 );
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn describe(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut commands: Commands,
     hovered: Res<Hovered>,
     window: Res<Window>,
@@ -1079,7 +1064,12 @@ fn describe(
     )>,
     player: Query<&gd_game_core::combat::Combatant, With<gd_game_core::player::Player>>,
     mut assets: gd_ui_kit::UiAssets,
-    (mut shown, mut fresh): (Local<Option<Shown>>, gd_game_core::session::NewSession),
+    (mut shown, mut fresh, mut facts, mut texts): (
+        Local<Option<Shown>>,
+        gd_game_core::session::NewSession,
+        ResMut<RecordFacts>,
+        Local<(String, String)>,
+    ),
     options: Res<gd_game_core::options::GameOptions>,
     values: Res<gd_ui::HudValues>,
     mut fills: Query<&mut HoverFill>,
@@ -1095,12 +1085,17 @@ fn describe(
         .and_then(|e| lives.get(e).ok());
     let ratio = live
         .filter(|l| l.1 || l.2 || hovered.kind == Kind::Breakable)
-        .map(|l| (l.0.life / l.0.profile.sheet.life.max(1.0)).clamp(0.02, 1.0));
+        .map(|l| (l.0.life / profiles[l.0.profile].sheet.life.max(1.0)).clamp(0.02, 1.0));
     let level = live
-        .filter(|_| hovered.kind == Kind::Character && options.flag("showMonsterLevelOnRollover"))
-        .map(|l| l.0.profile.level);
-    let plevel = player.single().map(|p| p.profile.level).unwrap_or(1);
-    let strip: &[gd_ui::status::TargetDebuff] = if options.flag("monsterBarsDebuffs") {
+        .filter(|_| {
+            hovered.kind == Kind::Character && options.flag(Opt::ShowMonsterLevelOnRollover)
+        })
+        .map(|l| profiles[l.0.profile].level);
+    let plevel = player
+        .single()
+        .map(|p| profiles[p.profile].level)
+        .unwrap_or(1);
+    let strip: &[gd_ui::status::TargetDebuff] = if options.flag(Opt::MonsterBarsDebuffs) {
         &values.target_debuffs
     } else {
         &[]
@@ -1115,7 +1110,15 @@ fn describe(
             && sh.5 == strip
             && sh.6 == s.to_bits()
     });
-    let clear = hovered.entity.is_none() || hovered.name.is_empty() || size.x == 0;
+    let (name, race) = match hovered.name {
+        Name::None => ("", ""),
+        Name::Tag(t) => (assets.fonts.tag(t), ""),
+        Name::Record(r) => {
+            let f = facts.of(&data, &assets.fonts, r);
+            (f.name.as_str(), f.race.as_str())
+        }
+    };
+    let clear = hovered.entity.is_none() || name.is_empty() || size.x == 0;
     gd_ui_kit::retire_roots(&mut commands, roots.of(NAME_ROOT), frame.0, !same, clear);
     if same {
         if let Some(ratio) = ratio {
@@ -1142,6 +1145,12 @@ fn describe(
     let (Some(desc), Some(name_rec)) = (data.db.get(DESC), data.db.get(NAME_BOX)) else {
         return;
     };
+    texts.0.clear();
+    texts.0.push_str(name);
+    texts.1.clear();
+    if hovered.kind == Kind::Character {
+        texts.1.push_str(race);
+    }
     let root = gd_ui_kit::spawn_frame_root(&mut commands, NAME_ROOT, frame.0, 4, &mut assets.seq);
     let mut ui = assets.ui(
         &mut commands,
@@ -1167,11 +1176,10 @@ fn describe(
     text(
         &mut ui,
         &TextBox::from_record(name_rec),
-        &hovered.name,
+        &texts.0,
         Color::WHITE,
     );
     let sub = |k: &str| desc.str(k).map(str::to_owned).unwrap_or_default();
-    // A `Destructible`: `healthBar` at life / max life and the tier-1 border, nothing else.
     if hovered.kind == Kind::Breakable {
         if let Some(ratio) = ratio
             && let Some(Widget::BarGraph(bar)) = ui.widget(&sub("healthBar"))
@@ -1184,15 +1192,10 @@ fn describe(
     if hovered.kind != Kind::Character {
         return;
     }
-    if !hovered.race.is_empty()
+    if !texts.1.is_empty()
         && let Some(r) = data.db.get(&sub("raceTextBox"))
     {
-        text(
-            &mut ui,
-            &TextBox::from_record(r),
-            &hovered.race,
-            Color::WHITE,
-        );
+        text(&mut ui, &TextBox::from_record(r), &texts.1, Color::WHITE);
     }
     if let Some(ratio) = ratio {
         let wide = size.x >= 1920;
@@ -1273,12 +1276,15 @@ fn debuff_strip(
     );
     let (mut x, mut y, mut sum) = (left, top, 0.0f32);
     for icon in icons {
-        let Some((img, size)) = ui.image(&icon.icon) else {
+        let Some((img, size)) = ui.image_sym(icon.icon) else {
             continue;
         };
         let (w, h) = (ui.sc(size.x as f32), ui.sc(size.y as f32));
         ui.quad_stretch(img, URect::new(x, y, w, h), Color::WHITE);
-        if let Some(text) = &icon.text {
+        if let Some(secs) = icon.secs {
+            debug_assert!(secs < 10);
+            let digit = [b'0' + secs];
+            let text = core::str::from_utf8(&digit).unwrap_or_default();
             let lh = ui.line_height(&style);
             ui.text_line_tinted(
                 &style,

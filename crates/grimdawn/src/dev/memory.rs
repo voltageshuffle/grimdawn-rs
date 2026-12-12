@@ -109,7 +109,7 @@ fn gpu_bytes(img: &Image) -> u64 {
         .sum()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn log(
     hooks: Res<Hooks>,
@@ -250,7 +250,7 @@ struct Restart {
     done: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn exit_and_restart(
     hooks: Res<Hooks>,
     time: Res<RealTime>,

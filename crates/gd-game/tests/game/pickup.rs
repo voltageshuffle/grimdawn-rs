@@ -37,7 +37,7 @@ fn inv(g: &mut TestGame) -> Mut<'_, Inventory> {
 }
 
 /// [`Inventory::give`] with the player's requirements.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 fn give(g: &mut TestGame, it: Item) -> Result<(), Item> {
     let p = g.player();
     let req = *g.get::<Requirements>(p);
@@ -72,7 +72,7 @@ fn record(g: &mut TestGame, class: &str) -> String {
 fn worn(g: &mut TestGame, s: EquipSlot) -> Option<String> {
     inv(g).equipped[slot_index(s)]
         .as_ref()
-        .map(|i| i.base_name.clone())
+        .map(|i| i.base_name.to_string())
 }
 
 fn in_bags(g: &mut TestGame, record: &str) -> Vec<usize> {

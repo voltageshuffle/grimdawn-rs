@@ -45,13 +45,13 @@
 //! the search marks per tab what [`search_market`] finds. A merchant's stock is kept per [`market_key`] and
 //! rolled again after [`refresh_minutes`]. Prices: [`prices`] (with the faction discount), [`stock_price`] (the
 //! buyback tab charges the stored sale price).
-use super::ItemDb;
 use super::loot::{LootParams, LootRoll, roll_table_names};
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use gd_formats::arz::Record;
 use gd_formats::inventory::Sack;
 use gd_formats::save::item::Item;
+use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
 /// A market category: its list field and its `marketNum<X>Min/Max` name
@@ -106,7 +106,7 @@ pub fn market_file(npc: &Record, difficulty: usize) -> Option<&str> {
 /// The market's stock rolled with `params` (at its `parent_level`). No Broken items and
 /// no randomizer weight modifiers (`MarketMiniMart::Refresh`: `SetNoBrokenItems(true, false)`).
 pub fn roll_market(
-    db: &ItemDb,
+    db: &Database,
     market: &Record,
     params: &LootParams,
     rng: &mut Rng,
@@ -115,7 +115,7 @@ pub fn roll_market(
 }
 
 pub fn roll_categories(
-    db: &ItemDb,
+    db: &Database,
     record: &Record,
     categories: &[Category],
     params: &LootParams,
@@ -133,7 +133,7 @@ pub fn roll_categories(
 }
 
 fn refresh(
-    db: &ItemDb,
+    db: &Database,
     record: &Record,
     (field, num): Category,
     params: &LootParams,
@@ -183,7 +183,7 @@ fn refresh(
     };
     if db
         .get(first)
-        .is_some_and(|r| matches!(r.class.as_str(), "LootMasterTable" | "LevelTable"))
+        .is_some_and(|r| matches!(r.class, "LootMasterTable" | "LevelTable"))
     {
         for _ in 0..n {
             // `LoadItem`: up to 5 tries while `AddIfUnique` refuses the pick,
@@ -201,9 +201,9 @@ fn refresh(
         for name in record.strs(field) {
             add(
                 LootRoll {
-                    base: name.to_owned(),
-                    prefix: String::new(),
-                    suffix: String::new(),
+                    base: name.into(),
+                    prefix: "",
+                    suffix: "",
                     seed: 0,
                 },
                 rng,
@@ -399,7 +399,7 @@ pub fn discounted(price: u32, discount: i32) -> u64 {
 /// `GetFactionDiscountMultiplier`: the buy price × (1 − discount / 100),
 /// rounded half up ([`discounted`]); a plain sell price is not affected).
 pub fn prices(
-    idb: &ItemDb,
+    idb: &Database,
     market: &str,
     item: &Item,
     difficulty: usize,
@@ -417,11 +417,11 @@ pub fn prices(
 /// buyback cell) and its price: the buyback tab charges the stored sale price (`Market::GetBuyPrice`:
 /// without the faction discount or the `marketCostAdjustment` markup), the rest [`prices`]' buy price with
 /// the faction `discount`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat price inputs")]
 pub fn stock_price(
     pages: &[Sack<Item>],
     buyback: Option<&HashMap<(u32, u32), u64>>,
-    idb: &ItemDb,
+    idb: &Database,
     market: &str,
     tab: usize,
     cell: (u32, u32),

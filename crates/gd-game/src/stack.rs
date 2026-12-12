@@ -75,7 +75,7 @@ pub struct StackPlugin;
 
 impl Plugin for StackPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<SplitRequest>().add_systems(
+        app.add_message::<SplitRequest>().add_systems(
             Update,
             apply_splits
                 .run_if(resource_exists::<Inventory>)

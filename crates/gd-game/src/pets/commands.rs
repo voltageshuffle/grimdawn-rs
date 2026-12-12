@@ -1,7 +1,8 @@
 use super::*;
 use crate::combat::side_ref_of;
+use alloc::borrow::Cow;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn pet_commands(
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -47,7 +48,7 @@ pub(super) fn pet_commands(
         };
         if data
             .db
-            .get(skill.as_str())
+            .get_sym(skill)
             .is_some_and(|r| r.class == PET_ATTACK_CLASS)
         {
             list.push(PetCommand {
@@ -146,7 +147,6 @@ pub(super) fn request_attack(
     leader: Vec3,
     slots: &mut crate::melee::Slots,
 ) {
-    // "Move" ignores it (its slot 17 is empty).
     if pet.moving.is_some() || pet.dodging {
         debug!("pet {e}: attack order on {foe} ignored while moving");
         return;
@@ -164,7 +164,6 @@ pub(super) fn request_attack(
     if !pet.anger.iter().any(|a| a.0 == foe) {
         pet.anger.push((foe, 0.0));
     }
-    // "Pursue" from the start.
     pet.melee.leave(slots, e);
     pet.path.clear();
     pet.following = false;
@@ -172,7 +171,7 @@ pub(super) fn request_attack(
 }
 
 /// `DefaultRequestMoveResponse`: forget the fight and run to `point`; unreachable leaves it idle.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn request_move(
     pet: &mut Pet,
     cb: &mut Combatant,
@@ -187,7 +186,6 @@ pub(super) fn request_move(
     cb.target = None;
     pet.melee.leave(slots, e);
     pet.following = false;
-    // A stationary controller's "Move" is the stub that goes "Idle".
     pet.path = if pet.ctl.class.can_move() {
         nav.0
             .find_path(
@@ -219,7 +217,7 @@ pub(super) fn apply_stance(
 ) -> bool {
     let Some(ctl) = data
         .db
-        .get(&pet.record)
+        .get_sym(pet.record)
         .and_then(|r| PetController::of_stance(data, r, stance))
     else {
         return false;
@@ -280,11 +278,13 @@ pub(super) fn stop_summon_skills(
     mut stops: MessageReader<StopSummonSkill>,
     died: Query<Entity, Added<Dead>>,
     mut pets: Query<(Entity, &Pet, &mut Combatant, &mut Character), Without<Dead>>,
+    mut stopped_skills: Local<Vec<StopSummonSkill>>,
 ) {
-    let stops: Vec<_> = stops.read().cloned().collect();
+    stopped_skills.clear();
+    stopped_skills.extend(stops.read().cloned());
     for (e, pet, mut cb, mut ch) in &mut pets {
         let owner_died = died.contains(pet.owner);
-        let stopped = stops
+        let stopped = stopped_skills
             .iter()
             .any(|s| s.owner == pet.owner && s.skill == pet.summon);
         if stopped && pet.quest && !owner_died {
@@ -326,6 +326,7 @@ pub(super) fn release_and_disband_pets(
             MessageWriter<ReleasePet>,
         ),
         (
+            Res<Profiles>,
             Commands,
             MessageReader<DisbandPet>,
             MessageReader<ReleasePet>,
@@ -335,32 +336,32 @@ pub(super) fn release_and_disband_pets(
 ) {
     let (a0, a1, a2, a3, a4) = s.p0();
     release_augment_pets(a0, a1, a2, a3, a4);
-    let (a0, a1, a2, a3) = s.p1();
-    disband_pets(a0, a1, a2, a3);
+    let (p, a0, a1, a2, a3) = s.p1();
+    disband_pets(p, a0, a1, a2, a3);
 }
 
 /// [`DisbandPet`] (flag false) and [`ReleasePet`]: `ReleasePetConfigCmd::Execute`.
 pub(super) fn disband_pets(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut disband: MessageReader<DisbandPet>,
     mut release: MessageReader<ReleasePet>,
     mut pets: Query<(&Pet, &mut Combatant, &mut Character), Without<Dead>>,
 ) {
-    let reqs: Vec<ReleasePet> = disband
+    let reqs = disband
         .read()
         .map(|d| ReleasePet {
             pet: d.pet,
             suppress_dying_skill: false,
         })
-        .chain(release.read().copied())
-        .collect();
+        .chain(release.read().copied());
     for req in reqs {
         let Ok((pet, mut cb, mut ch)) = pets.get_mut(req.pet) else {
             continue;
         };
         let overkill = pet
             .gib_threshold
-            .is_some_and(|t| cb.life.max(0.0) >= cb.profile.sheet.life * t as f32 * 0.01);
+            .is_some_and(|t| cb.life.max(0.0) >= profiles[cb.profile].sheet.life * t as f32 * 0.01);
         if overkill {
             commands.entity(req.pet).try_put(crate::combat::Overkill);
         }
@@ -390,16 +391,16 @@ impl AugmentsRemoved {
 
 /// The records of a worn item that hold skill bonuses, each its own container (same list as
 /// `gd_sim::skills::item_skill_bonuses`).
-fn bonus_records(it: &gd_formats::save::item::Item) -> [&String; 8] {
+fn bonus_records(it: &gd_formats::save::item::Item) -> [gd_formats::name::Name; 8] {
     [
-        &it.base_name,
-        &it.prefix_name,
-        &it.suffix_name,
-        &it.modifier_name,
-        &it.relic_name,
-        &it.relic_bonus,
-        &it.augment_name,
-        &it.ascendant_name,
+        it.base_name,
+        it.prefix_name,
+        it.suffix_name,
+        it.modifier_name,
+        it.relic_name,
+        it.relic_bonus,
+        it.augment_name,
+        it.ascendant_name,
     ]
 }
 
@@ -445,11 +446,10 @@ pub fn removed_augments(
             .position(|n| n.seed == o.seed && n.base_name.eq_ignore_ascii_case(&o.base_name))
             .map(|i| kept.swap_remove(i));
         for (k, rec) in bonus_records(o).into_iter().enumerate() {
-            if rec.is_empty() || same.is_some_and(|n| bonus_records(n)[k].eq_ignore_ascii_case(rec))
-            {
+            if rec.is_empty() || same.is_some_and(|n| bonus_records(n)[k].sym() == rec.sym()) {
                 continue;
             }
-            if let Some(r) = db.get(rec) {
+            if let Some(r) = db.get(rec.as_str()) {
                 add(&mut out, r, 0);
             }
         }
@@ -457,7 +457,7 @@ pub fn removed_augments(
     let after = gd_sim::items::sets::worn_sets(db, new);
     for (set, was) in gd_sim::items::sets::worn_sets(db, old) {
         let now = after.iter().find(|(s, _)| *s == set).map_or(0, |x| x.1);
-        let Some(rec) = db.get(&set) else {
+        let Some(rec) = db.get(set) else {
             continue;
         };
         let left = if now < was {
@@ -485,10 +485,10 @@ pub fn released_by_augments(
     // `Skill::ReleasePets`: the skill's own pets and its base skills' (`Skill.baseSkills`).
     let hangs_on_summon = |s: Sym| {
         links.is_some_and(|l| {
-            [&l.mods, &l.secondaries].iter().any(|m| {
-                m.get(&summon)
+            l.mods_of(summon).iter().any(|(c, _)| *c == s)
+                || l.secondaries
+                    .get(&summon)
                     .is_some_and(|v| v.iter().any(|(c, _)| *c == s))
-            })
         })
     };
     if r.skills
@@ -529,7 +529,7 @@ pub(super) fn release_augment_pets(
         for (e, pet) in &pets {
             if pet.owner == r.owner
                 && !pet.quest
-                && released_by_augments(&trees, &loadout.skills, links, r, pet.summon)
+                && released_by_augments(trees, &loadout.skills, links, r, pet.summon)
             {
                 debug!("pet {e}: its skill's bonus came off ({})", pet.summon);
                 release.write(ReleasePet {
@@ -575,12 +575,8 @@ impl Pet {
         self.path.last().copied()
     }
 
-    pub fn record(&self) -> &str {
-        &self.record
-    }
-
-    pub fn stance(&self) -> Stance {
-        self.stance
+    pub fn record(&self) -> &'static str {
+        self.record.as_str()
     }
 
     pub fn most_hated(&self) -> Option<Entity> {
@@ -638,7 +634,7 @@ impl Pet {
     /// Its auras (it is its own target): switched-on radius toggles and running `Skill_BuffRadius` buffs.
     pub fn emissions(&self, db: &gd_formats::vfs::Database) -> Vec<crate::auras::Emission> {
         let toggles = self.toggled.iter().filter(|(s, _)| {
-            db.get(s.as_str())
+            db.get_sym(*s)
                 .is_some_and(|r| r.class == "Skill_BuffRadiusToggled")
         });
         let timed = self
@@ -646,23 +642,23 @@ impl Pet {
             .list
             .iter()
             .filter(|b| {
-                db.get(b.0.as_str())
+                db.get_sym(b.0)
                     .is_some_and(|r| r.class == "Skill_BuffRadius")
             })
             .map(|b| (&b.0, &b.1));
         toggles
             .map(|(s, li)| (s, li))
             .chain(timed)
-            .filter_map(|(s, li)| crate::auras::emission(db, *s, *li, Vec::new(), true))
+            .filter_map(|(s, li)| crate::auras::emission(db, *s, *li, &[], true))
             .collect()
     }
 
     /// The stats of its toggles and timed buffs other than radius buffs (those reach it as aura
     /// buffs): each record and its `buffSkillName` record.
-    pub(super) fn self_stats(
+    pub(super) fn self_stats<'a>(
         &self,
-        db: &gd_formats::vfs::Database,
-    ) -> Vec<(gd_formats::arz::Record, usize)> {
+        db: &'a gd_formats::vfs::Database,
+    ) -> Vec<(&'a gd_formats::arz::Record, usize)> {
         let mut out = Vec::new();
         for (s, li) in self
             .toggled
@@ -670,16 +666,16 @@ impl Pet {
             .copied()
             .chain(self.buffs.list.iter().map(|b| (b.0, b.1)))
         {
-            let Some(r) = db.get_owned(s.as_str()) else {
+            let Some(r) = db.get_sym(s) else {
                 continue;
             };
             if matches!(
-                r.class.as_str(),
+                r.class,
                 "Skill_BuffRadiusToggled" | "Skill_BuffAttackRadiusToggled" | "Skill_BuffRadius"
             ) {
                 continue;
             }
-            if let Some(b) = gd_sim::skills::profile_name(&r).and_then(|b| db.get_owned(b)) {
+            if let Some(b) = gd_sim::skills::profile_name(r).and_then(|b| db.get(b)) {
                 out.push((b, li));
             }
             out.push((r, li));
@@ -688,14 +684,22 @@ impl Pet {
     }
 
     /// Every buff skill on it (`SkillManager::GetBuffSkill` list): its own and the aura buffs received.
-    pub fn buff_stats(
+    pub fn buff_stats<'a>(
         &self,
-        db: &gd_formats::vfs::Database,
+        db: &'a gd_formats::vfs::Database,
         received: Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
-    ) -> Vec<(gd_formats::arz::Record, usize)> {
-        let mut out = self.self_stats(db);
+    ) -> Vec<(Cow<'a, gd_formats::arz::Record>, usize)> {
+        let mut out: Vec<_> = self
+            .self_stats(db)
+            .into_iter()
+            .map(|(r, li)| (Cow::Borrowed(r), li))
+            .collect();
         if let Some(a) = received {
-            out.extend(a.stat_records(db));
+            out.extend(
+                a.stat_records(db)
+                    .into_iter()
+                    .map(|(r, li)| (Cow::Owned(r), li)),
+            );
         }
         out
     }
@@ -719,14 +723,20 @@ impl Pet {
         !self.cooldowns.iter().any(|c| c.0 == skill)
     }
 
-    pub(super) fn used(&mut self, data: &GameData, cb: &Combatant, skill: Sym, li: usize) {
-        let cd = data.db.get(skill.as_str()).map_or(0.0, |r| {
+    pub(super) fn used(
+        &mut self,
+        profiles: &Profiles,
+        data: &GameData,
+        cb: &Combatant,
+        skill: Sym,
+        li: usize,
+    ) {
+        let cd = data.db.get_sym(skill).map_or(0.0, |r| {
             crate::casting::cooldown_for(
                 r,
                 li,
                 &[],
-                cb.profile
-                    .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
+                profiles[cb.profile].skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
             )
         });
         if cd > 0.0 {
@@ -745,7 +755,7 @@ impl Pet {
         names.sort();
         names.dedup();
         for n in names {
-            if db.get(n.as_str()).is_some_and(gd_sim::skills::disruptable) {
+            if db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {
                 gd_game_core::casting::replace_cooldown(&mut self.cooldowns, n, secs);
             }
         }

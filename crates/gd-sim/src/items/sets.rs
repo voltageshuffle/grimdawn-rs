@@ -30,56 +30,56 @@
 //! PORT: an equation with variables takes the set record's `itemLevel` as
 //! `itemLevel` (the set's variable table, `ItemSet.variableTable`, is not traced; no stock
 //! set uses one).
-use super::db::ItemDb;
 use super::resolve::{Attr, ResolvedItem, Source, record_attrs_at};
 use crate::prelude::*;
-use alloc::collections::BTreeMap;
+use alloc::borrow::Cow;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
-use gd_formats::vfs::{Database, normalize};
+use gd_formats::vfs::{Database, normalized};
 
 /// The sets of the worn items with their piece counts (distinct members,
-/// `Character::GetNumberOfItemsInSet`): (set record, lower-case; count),
-/// in record order.
-pub fn worn_sets(db: &Database, items: &[Item]) -> Vec<(String, u32)> {
-    member_counts(items.iter().filter_map(|it| {
-        let set = db.get(&it.base_name)?.str("itemSetName")?;
-        Some((set, it.base_name.as_str()))
-    }))
+/// `Character::GetNumberOfItemsInSet`): (set record name, count), in record order. A set
+/// without a record is none.
+pub fn worn_sets(db: &Database, items: &[Item]) -> Vec<(&'static str, u32)> {
+    count_members(
+        items
+            .iter()
+            .filter_map(|it| {
+                let set = db.get(db.get(&it.base_name)?.str("itemSetName")?)?;
+                Some((set.name, normalized(&it.base_name)))
+            })
+            .collect(),
+    )
 }
 
-/// Distinct members per set (`Character::GetNumberOfItemsInSet`) from
-/// (set record, member base record) pairs: (set record, lower-case; count),
-/// in record order. An empty set name is no set.
-fn member_counts<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, u32)> {
-    let mut counts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (set, base) in pairs.filter(|(set, _)| !set.is_empty()) {
-        let base = normalize(base);
-        let e = counts.entry(normalize(set)).or_default();
-        if !e.contains(&base) {
-            e.push(base);
+/// Distinct members per set from (set, member base record) pairs, in set order.
+fn count_members<S: Ord>(mut pairs: Vec<(S, Cow<'_, str>)>) -> Vec<(S, u32)> {
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut out: Vec<(S, u32)> = Vec::new();
+    for (set, _) in pairs {
+        match out.last_mut() {
+            Some((s, n)) if *s == set => *n += 1,
+            _ => out.push((set, 1)),
         }
     }
-    counts
-        .into_iter()
-        .map(|(s, m)| (s, m.len() as u32))
-        .collect()
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetSkill {
-    pub set: String,
+    pub set: &'static str,
     pub skill: Sym,
     /// `itemSkillAutoController` (none: a hot slot / toggle skill).
-    pub controller: Option<String>,
+    pub controller: Option<&'static str>,
     pub level: u32,
 }
 
 pub fn set_skills(db: &Database, items: &[Item]) -> Vec<SetSkill> {
     let mut out = Vec::new();
     for (set, n) in worn_sets(db, items) {
-        let Some(rec) = db.get(&set) else {
+        let Some(rec) = db.get(set) else {
             continue;
         };
         let Some(skill) = rec.str("itemSkillName").filter(|s| !s.is_empty()) else {
@@ -96,12 +96,9 @@ pub fn set_skills(db: &Database, items: &[Item]) -> Vec<SetSkill> {
             .map(|e| e.eval(&|v| v.eq_ignore_ascii_case("itemLevel").then_some(item_level)))
             .unwrap_or(1.0);
         out.push(SetSkill {
-            set: set.clone(),
+            set,
             skill: Sym::new(skill),
-            controller: rec
-                .str("itemSkillAutoController")
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+            controller: rec.str("itemSkillAutoController").filter(|s| !s.is_empty()),
             level: level.max(1.0) as u32,
         });
     }
@@ -113,16 +110,16 @@ pub fn set_skills(db: &Database, items: &[Item]) -> Vec<SetSkill> {
 /// every count change from a non-zero one and `GrantItemSkills` grants them anew, so
 /// an active one's cooldown starts and it stays off until its auto toggle.
 pub fn regranted_set_skills(
-    before: &[(String, u32)],
-    after: &[(String, u32)],
+    before: &[(&str, u32)],
+    after: &[(&str, u32)],
     granted: &[SetSkill],
 ) -> Vec<Sym> {
-    let count = |v: &[(String, u32)], set: &str| v.iter().find(|x| x.0 == set).map_or(0, |x| x.1);
+    let count = |v: &[(&str, u32)], set: &str| v.iter().find(|x| x.0 == set).map_or(0, |x| x.1);
     granted
         .iter()
         .filter(|g| {
-            let was = count(before, &g.set);
-            was > 0 && was != count(after, &g.set)
+            let was = count(before, g.set);
+            was > 0 && was != count(after, g.set)
         })
         .map(|g| g.skill)
         .collect()
@@ -134,7 +131,7 @@ pub fn regranted_set_skills(
 pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillBonuses {
     let (mut skills, mut masteries, mut all) = (Vec::new(), Vec::new(), 0);
     for (set, n) in worn_sets(db, items) {
-        let Some(rec) = db.get(&set) else {
+        let Some(rec) = db.get(set) else {
             continue;
         };
         let li = n as usize - 1;
@@ -171,7 +168,7 @@ pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillB
 /// `setMembers` count when it is 0 (`ItemSet::GetUIDisplayText`). Not the distinct
 /// piece count: `setMembers` may list variants of one piece, each with its own
 /// member line.
-pub fn set_size(rec: &Record) -> usize {
+pub(crate) fn set_size(rec: &Record) -> usize {
     match rec.i32("setSize").unwrap_or(0) {
         n if n > 0 => n as usize,
         _ => rec.strs("setMembers").len(),
@@ -180,27 +177,68 @@ pub fn set_size(rec: &Record) -> usize {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveSet {
-    pub record: String,
-    pub name_tag: String,
+    pub record: &'static str,
+    pub name_tag: &'static str,
     pub equipped: u32,
-    pub bonus: Vec<Attr>,
+    pub bonus: Cow<'static, [Attr]>,
 }
 
-pub fn active_sets(db: &ItemDb, equipped: &[&ResolvedItem]) -> Vec<ActiveSet> {
+/// Set bonuses of the levels (piece counts − 1) below this are memoised per set record; a higher count is read
+/// from the record each time.
+const MEMO_LEVELS: usize = 16;
+
+/// A set record's name and its non-zero bonus attributes per level, filled on first use.
+struct SetBonuses {
+    record: &'static str,
+    name_tag: &'static str,
+    levels: [spin::Once<Box<[Attr]>>; MEMO_LEVELS],
+}
+
+fn set_bonus(rec: &Record, level: usize) -> Vec<Attr> {
+    record_attrs_at(rec, Source::Base, level)
+        .into_iter()
+        .filter(|a| a.values.iter().any(|(_, v)| *v != 0.0))
+        .collect()
+}
+
+pub(crate) fn active_sets(db: &Database, equipped: &[&ResolvedItem]) -> Vec<ActiveSet> {
     let pairs = equipped
         .iter()
-        .filter_map(|it| Some((it.item_set.as_deref()?, it.item.base_name.as_str())));
+        .filter_map(|it| {
+            let set = it.item_set.filter(|s| !s.is_empty())?;
+            Some((normalized(set), normalized(&it.item.base_name)))
+        })
+        .collect();
+    static BONUSES: gd_formats::arz::Side<SetBonuses> = gd_formats::arz::Side::new();
     let mut out = Vec::new();
-    for (set, n) in member_counts(pairs) {
+    for (set, n) in count_members(pairs) {
         let Some(rec) = db.get(&set) else { continue };
+        let level = (n as usize).saturating_sub(1);
+        let make = || SetBonuses {
+            record: Sym::new(&set).as_str(),
+            name_tag: rec.str("setName").unwrap_or(""),
+            levels: [const { spin::Once::new() }; MEMO_LEVELS],
+        };
+        let Some(memo) = BONUSES.get(rec, make) else {
+            out.push(ActiveSet {
+                record: Sym::new(&set).as_str(),
+                name_tag: rec.str("setName").unwrap_or(""),
+                equipped: n,
+                bonus: Cow::Owned(set_bonus(rec, level)),
+            });
+            continue;
+        };
+        let bonus = match memo.levels.get(level) {
+            Some(cell) => {
+                Cow::Borrowed(&**cell.call_once(|| set_bonus(rec, level).into_boxed_slice()))
+            }
+            None => Cow::Owned(set_bonus(rec, level)),
+        };
         out.push(ActiveSet {
-            record: set,
-            name_tag: rec.str("setName").unwrap_or("").to_string(),
+            record: memo.record,
+            name_tag: memo.name_tag,
             equipped: n,
-            bonus: record_attrs_at(rec, Source::Base, (n as usize).saturating_sub(1))
-                .into_iter()
-                .filter(|a| a.values.iter().any(|(_, v)| *v != 0.0))
-                .collect(),
+            bonus,
         });
     }
     out

@@ -3,6 +3,8 @@
 //! projectile models and effect decals get their meshes. The casting rules
 //! are `gd_game::casting`.
 use crate::prelude::*;
+use gd_formats::options::Opt;
+use gd_formats::sym::Sym;
 pub use gd_game::casting::*;
 use gd_game::combat::MonsterAi;
 use gd_game::combat::side_ref_of;
@@ -31,7 +33,6 @@ impl Plugin for CastingViewPlugin {
                     .after(gd_game_core::inventory::InventorySet)
                     .before(potions),
             );
-        // After the input systems, which clear the previous frame's just-flags.
         app.add_systems(
             PreUpdate,
             release_mouse_on_focus_loss.after(anvil_app::input::InputSystems),
@@ -198,7 +199,7 @@ fn under_cursor(
 /// press and one for the frame, and the cursor record (`gd_game::hotbar::WorldCursor`): [`CursorOverWorld`] with
 /// the character under the cursor, else the ground point (the record stays when the ray hits no ground).
 /// Keyboard Only leaves the record to the controller targeting (`InGameUI::HandleMouseEvent`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub fn world_cursor(
     mut clicked: MessageReader<anvil_app::input::MouseButtonInput>,
@@ -233,10 +234,8 @@ pub fn world_cursor(
         return;
     }
     let held = buttons.any_pressed([MouseButton::Left, MouseButton::Right]);
-    // A left press's primary action on an item, an NPC or a fixed actor (`SelectPrimaryAction`); in Keyboard
-    // Only on the cursor record or the selected label.
     let on_object = label.0.is_some()
-        || if options.int("movementType") == 2 {
+        || if options.int(Opt::MovementType) == 2 {
             matches!(controller.0, gd_game::controller_target::Pick::Npc(_))
         } else {
             hovered.entity.is_some()
@@ -257,7 +256,7 @@ pub fn world_cursor(
         held,
         object: false,
     });
-    if options.int("movementType") == 2 {
+    if options.int(Opt::MovementType) == 2 {
         return;
     }
     let Some(me) = players.single() else { return };
@@ -289,7 +288,7 @@ pub fn world_cursor(
 /// character under the cursor or the ground point ([`UseArmedSlot`], `InGameUI::HandleMouseEvent`); the press
 /// is the armed slot's until the button is let go, except that the held Move key ([`MoveKeyHeld`], Classic
 /// movement) walks meanwhile. PORT: the engine's one event without the walk is not kept.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn armed_click(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -310,7 +309,7 @@ pub fn armed_click(
 ) {
     let held = buttons.any_pressed([MouseButton::Left, MouseButton::Right]);
     if *swallow {
-        match armed_hold(held, move_held.0 && options.int("movementType") == 0) {
+        match armed_hold(held, move_held.0 && options.int(Opt::MovementType) == 0) {
             ArmedHold::Capture => {
                 capture.0 = true;
                 return;
@@ -344,7 +343,7 @@ pub fn armed_click(
         return;
     };
     let (target, point) = match under_cursor(&hovered, ray, &pickable, me) {
-        _ if options.int("movementType") == 2 => {
+        _ if options.int(Opt::MovementType) == 2 => {
             (record.target, record.point.unwrap_or(tf.translation))
         }
         Some((e, at)) => (Some(e), at),
@@ -403,9 +402,8 @@ fn move_key_hook(
 }
 
 /// Hotbar keys 1–0 (of the row shown) become `gd_game::hotbar::HotSlotKey` presses and releases; a release goes
-/// to the slot its press used. Not while the UI has the input or the hot slots are disabled
-/// (`gd_ui::hud::HotSlotsGate`).
-#[allow(clippy::too_many_arguments)]
+/// to the slot its press used. Not while the UI has the input or `gd_ui::hud::HotSlotsGate` disables the slots.
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn hot_slot_keys(
     keys: Res<ButtonInput<KeyCode>>,
     bindings: Res<gd_ui_kit::keys::KeyBindings>,
@@ -426,7 +424,6 @@ fn hot_slot_keys(
     if fresh.begun() {
         *pressed = [None; 10];
     }
-    // Held state, not `just_released`: a key-swallowing window resets `pressed` without a release edge.
     for (i, p) in pressed.iter_mut().enumerate() {
         if let Some(slot) = *p
             && !bindings.pressed(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys)
@@ -467,7 +464,7 @@ fn hot_slot_keys(
 
 /// The mouse buttons become [`CastRequest`]s at the character under the cursor, else the ground point. While a
 /// slot is armed the mouse buttons are its ([`armed_click`]).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // flat borrowed state and tuple queries
 #[inline(never)]
 pub fn cast_input(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -507,22 +504,18 @@ pub fn cast_input(
     }
     // A held Move key owns the held buttons (only a press acts as one: [`MoveKeyHeld`]), in Classic movement.
     if move_held.0
-        && options.int("movementType") == 0
+        && options.int(Opt::MovementType) == 0
         && !buttons.any_just_pressed([MouseButton::Left, MouseButton::Right])
     {
         return;
     }
     let mut slot = None;
-    // Only while the world command gate is open (`gd_game::movement::MouseCommand`): not after a press the UI
-    // took, nor after an interaction press.
     let mouse = armed.0.is_none() && gate.open();
     if mouse && buttons.pressed(MouseButton::Right) {
         slot = Some(SLOT_RIGHT);
     }
-    // Stationary Attack + left, or any left click in the keyboard movement modes: the left skill at the cursor
-    // without moving (`SelectPrimaryAction`).
     let force = mouse
-        && (keys.stationary() || options.int("movementType") > 0)
+        && (keys.stationary() || options.int(Opt::MovementType) > 0)
         && buttons.pressed(MouseButton::Left);
     if slot.is_none() && force {
         slot = Some(SLOT_LEFT);
@@ -530,7 +523,6 @@ pub fn cast_input(
     let Some((me, tf, caster)) = players.single() else {
         return;
     };
-    // Test hook: `GD_CAST=slot@secs`, consulted once the player exists.
     let tested = cfg!(feature = "dev") && slot.is_none();
     #[cfg(feature = "dev")]
     let slot = slot.or_else(|| test_cast(&mut script, &hooks));
@@ -550,9 +542,7 @@ pub fn cast_input(
     let Ok(ray) = cam.viewport_to_world(cam_gt, cursor) else {
         return;
     };
-    // Force Move skips the pick.
     let mut hit = under_cursor(&hovered, ray, &pickable, me).filter(|_| !keys.force_move());
-    // The test hook aims at the nearest monster within 20 m.
     if tested {
         hit = pickable
             .0
@@ -580,18 +570,17 @@ pub fn cast_input(
         && !gd_game::hotbar::move_slot_keeps(
             false,
             target.is_some_and(|t| matches!(pickable.0.get(t), Ok((_, _, _, Some(_), _)))),
-            options.flag("breakingMoveTo"),
+            options.flag(Opt::BreakingMoveTo),
         )
     {
         target = None;
     }
     // Keyboard Only (`movementType` 2): the press uses the controller's cursor record
     // (`InGameUI::HandleMouseEvent` reads `GetMouseRepeatData` back).
-    if !tested && options.int("movementType") == 2 {
+    if !tested && options.int(Opt::MovementType) == 2 {
         target = record.target;
         point = record.point.unwrap_or(tf.translation);
     }
-    // Test hook `GD_CAST_AT=x,z`.
     #[cfg(feature = "dev")]
     if tested && let Some(Vec2 { x, y: z }) = hooks.gameplay.cast_at {
         target = None;
@@ -669,8 +658,7 @@ fn projectile_meshes(
         tf.translation = p.translation;
         tf.rotation = p.rotation;
         let Some(m) = new else { continue };
-        // `ProjectileMesh` stays until the model and its glow texture are in (or the model cannot load).
-        let model = match assets.model_ready(&m.0) {
+        let model = match assets.model_ready_sym(m.0) {
             gd_render::model::Ready::Loading => continue,
             gd_render::model::Ready::Failed => {
                 commands.entity(e).try_strip::<ProjectileMesh>();
@@ -678,26 +666,33 @@ fn projectile_meshes(
             }
             gd_render::model::Ready::Done(model) => model,
         };
-        if let Some(glow) = &m.2 {
-            let data = assets.data.clone();
+        let glow = m.2;
+        if let Some(glow) = glow {
+            let data = *assets.data;
             if !assets.textures.ready(&data, glow) {
                 continue;
             }
         }
         commands.entity(e).try_strip::<ProjectileMesh>();
-        match &m.2 {
+        match glow {
             Some(glow) => {
-                gd_render::model::spawn_model_with(&mut commands, e, &model, |_, def| {
-                    assets.mats.reglow(
-                        &assets.data,
-                        def,
-                        glow,
-                        &mut assets.textures,
-                        &mut assets.images,
-                    )
-                });
+                gd_render::model::spawn_model_with(
+                    &mut commands,
+                    e,
+                    &assets.models,
+                    &model,
+                    |_, def| {
+                        assets.mats.reglow(
+                            &assets.data,
+                            def,
+                            glow,
+                            &mut assets.textures,
+                            &mut assets.images,
+                        )
+                    },
+                );
             }
-            None => gd_render::model::spawn_model(&mut commands, e, &model),
+            None => assets.spawn_model(&mut commands, e, &model),
         }
         tf.scale = Vec3::splat(m.1);
     }
@@ -715,6 +710,13 @@ fn decals_step(
         Query<(Entity, &ColdDecal)>,
         ResMut<DecalTextureLoads>,
         Res<gd_game_core::options::GameOptions>,
+        Local<
+            anvil_platform::collections::HashMap<
+                (usize, bool, bool),
+                Option<gd_render::decal::DecalRecord>,
+            >,
+        >,
+        MessageReader<gd_game_core::data::ModChanged>,
     ),
     b: (
         Commands,
@@ -729,7 +731,7 @@ fn decals_step(
         )>,
         Res<gd_game_core::options::GameOptions>,
         ResMut<DropDecals>,
-        Local<anvil_platform::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>>,
+        Local<anvil_platform::collections::HashMap<usize, Option<gd_render::decal::DecalRecord>>>,
         MessageReader<gd_game_core::data::ModChanged>,
         (
             Res<gd_game_core::levels::Levels>,
@@ -749,6 +751,8 @@ fn decals_step(
         &mut decal_mats,
         a.5,
         a.6,
+        a.7,
+        a.8,
     );
     #[cfg(feature = "dev")]
     drop_decals(
@@ -785,7 +789,7 @@ fn decals_step(
 /// `Decal::Load` / `UpdateSelf`: `life` (s, missing reads 0) ≤ 0 never removes the decal; an owned decal goes
 /// with its effect. PORT: a one-shot effect's decal without a `life` gets 3 s (the engine keeps it forever).
 /// PORT: a decal whose textures are not loaded yet waits ([`ColdDecal`]) and is placed on a later frame.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn fx_decals(
     mut commands: Commands,
     coll: Res<crate::collision::WorldCollision>,
@@ -796,11 +800,21 @@ fn fx_decals(
     decal_mats: &mut gd_render::decal::DecalMats,
     mut loads: ResMut<DecalTextureLoads>,
     options: Res<gd_game_core::options::GameOptions>,
+    mut records: Local<
+        anvil_platform::collections::HashMap<
+            (usize, bool, bool),
+            Option<gd_render::decal::DecalRecord>,
+        >,
+    >,
+    mut mod_changed: MessageReader<gd_game_core::data::ModChanged>,
 ) {
+    if mod_changed.read().next().is_some() {
+        records.clear();
+    }
     let a = &mut *assets;
-    loads.0.retain(|key, t| match t.poll() {
+    loads.0.retain_mut(|(key, t)| match t.poll() {
         Some(img) => {
-            a.textures.put(key, img, &mut a.images);
+            a.textures.put(*key, img, &mut a.images);
             false
         }
         None => true,
@@ -824,41 +838,46 @@ fn fx_decals(
     }
     for (e, d, tf, owner) in &new {
         commands.entity(e).try_despawn();
-        if !options.flag("detailObjects") {
+        if !options.flag(Opt::DetailObjects) {
             continue;
         }
         let owner = owner.map(|o| o.0);
-        let Some(fx) = assets.data.db.get(&d.0) else {
+        let db = &assets.data.db;
+        let Some(fx) = db.get(d.0) else {
             continue;
         };
         // A `Decal` record itself (a `Lightning2` strike decal); else `EffectEntity::Load`: `decalChance` %, one
         // of the `decal` list.
-        let (pick, decal_rotate) = if fx.class == "Decal" {
-            (d.0.clone(), false)
+        let (rec, decal_rotate) = if fx.class == "Decal" {
+            (fx, false)
         } else {
             let chance = fx.i32("decalChance").filter(|&c| c != 0).unwrap_or(100);
             let list = fx.strs("decal");
             if list.is_empty() || gd_game_core::rng::i32(0..=100) > chance {
                 continue;
             }
-            (
-                list[gd_game_core::rng::usize(..list.len())].to_owned(),
-                fx.i32("decalRotate").unwrap_or(0) != 0,
-            )
+            let Some(rec) = db.get(list[gd_game_core::rng::usize(..list.len())]) else {
+                continue;
+            };
+            (rec, fx.i32("decalRotate").unwrap_or(0) != 0)
         };
-        let Some(rec) = assets.data.db.get(&pick) else {
+        // Keyed by the interned record name's address and the adjustments below.
+        let strike = fx.class == "Decal";
+        let key = (rec.name.as_ptr() as usize, strike, owner.is_some());
+        let pick = rec.name;
+        let Some(dec) = &*records.entry(key).or_insert_with(|| {
+            let mut dec = gd_render::decal::DecalRecord::from_record(rec)?;
+            // `Lightning2::Generate` sets the strike decal's `Decal.minNormalAngle` to −π/2: every mesh face.
+            if strike {
+                dec.min_normal_y = (-core::f32::consts::FRAC_PI_2).sin();
+            }
+            if dec.timing.life_ms <= 0 && owner.is_none() {
+                dec.timing.life_ms = 3000;
+            }
+            Some(dec)
+        }) else {
             continue;
         };
-        let Some(mut dec) = gd_render::decal::DecalRecord::from_record(rec) else {
-            continue;
-        };
-        // `Lightning2::Generate` sets the strike decal's `Decal.minNormalAngle` to −π/2: every mesh face.
-        if fx.class == "Decal" {
-            dec.min_normal_y = (-core::f32::consts::FRAC_PI_2).sin();
-        }
-        if dec.timing.life_ms <= 0 && owner.is_none() {
-            dec.timing.life_ms = 3000;
-        }
         let rot = if decal_rotate {
             Quat::from_rotation_y(gd_game_core::rng::f32() * core::f32::consts::TAU)
         } else {
@@ -869,9 +888,9 @@ fn fx_decals(
             "fx decal {pick} at {c} (terrain {:?})",
             coll.terrain_ground(c)
         );
-        if !decal_textures_ready(&dec, assets, &mut loads) {
+        if !decal_textures_ready(dec, assets, &mut loads) {
             commands.spawn(ColdDecal {
-                dec,
+                dec: dec.clone(),
                 at: c,
                 rot,
                 owner,
@@ -884,7 +903,7 @@ fn fx_decals(
             &recv,
             assets,
             decal_mats,
-            &dec,
+            dec,
             c,
             rot,
             owner,
@@ -901,9 +920,7 @@ struct ColdDecal {
 }
 
 #[derive(Resource, Default)]
-struct DecalTextureLoads(
-    anvil_platform::collections::HashMap<String, anvil_tasks::Job<Option<(Image, u8)>>>,
-);
+struct DecalTextureLoads(Vec<(Sym, anvil_tasks::Job<Option<(Image, u8)>>)>);
 
 /// Whether the textures `decal::spawn` takes for `dec` (texture, bump, glow; UNORM) are loaded (or failed); the
 /// ones that are not start decoding in the background.
@@ -913,33 +930,32 @@ fn decal_textures_ready(
     loads: &mut DecalTextureLoads,
 ) -> bool {
     let mut ready = true;
-    for t in core::iter::once(dec.texture.as_str())
-        .chain(dec.bump.as_deref())
-        .chain(dec.glow.as_deref())
+    for t in core::iter::once(dec.texture)
+        .chain(dec.bump)
+        .chain(dec.glow)
     {
-        if assets.textures.cached(t) {
+        let key = t;
+        if assets.textures.cached(key) {
             continue;
         }
         ready = false;
-        let key = gd_formats::vfs::normalized(t);
-        if loads.0.contains_key(key.as_ref()) {
+        if loads.0.iter().any(|(k, _)| *k == key) {
             continue;
         }
-        let key = key.into_owned();
-        let data = (*assets.data).clone();
-        let k = key.clone();
+        let data = *assets.data;
         let task = anvil_tasks::Job::spawn(move || {
-            gd_render::textures::decode(&data, &k)
-                .inspect_err(|e| warn!("texture {k}: {e:#}"))
+            let name = key.as_str();
+            gd_render::textures::decode(&data, name)
+                .inspect_err(|e| warn!("texture {name}: {e:#}"))
                 .ok()
         });
-        loads.0.insert(key, task);
+        loads.0.push((key, task));
     }
     ready
 }
 
 /// Places the effect decal `dec` at `c` with local Z `rot * Z` ([`ground_patch`]), fading with `owner`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn place_fx_decal(
     commands: &mut Commands,
     coll: &crate::collision::WorldCollision,
@@ -956,7 +972,7 @@ fn place_fx_decal(
     };
     let mesh = assets.meshes.add(mesh);
     let a = assets;
-    for layer in gd_render::decal::spawn(
+    gd_render::decal::spawn(
         commands,
         dec,
         mesh,
@@ -965,9 +981,7 @@ fn place_fx_decal(
         &mut a.images,
         decal_mats,
         Some(owner),
-    ) {
-        commands.entity(layer).insert(Name::new("fx decal"));
-    }
+    );
 }
 
 /// The decal mesh of `dec` centred at `c` with local Z `rot * Z`: the terrain under it and (unless
@@ -988,14 +1002,7 @@ fn ground_patch(
             (x >= 0 && z >= 0 && (x as u32) < tw && (z as u32) < th)
                 .then(|| heights[(z as u32 * tw + x as u32) as usize])
         };
-        patch.gather(
-            &gd_render::decal::Surface::Terrain {
-                origin,
-                height: &height,
-            },
-            c,
-            ext,
-        );
+        patch.gather_terrain(origin, height, c, ext);
     }
     if !dec.terrain_only {
         recv.gather(&mut patch, c, ext, dec, dynamic);
@@ -1019,7 +1026,7 @@ pub(crate) struct DropDecals(
 /// terrain normal ([`GroundTilt`]), a body's contact decal to the contact normal. PORT: one ring for the whole
 /// world instead of one per region; `Emitter::UpdateParticles` also drops the decal where
 /// `Terrain::IsPointVisible` fails (not ported).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn drop_decals(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -1037,7 +1044,7 @@ fn drop_decals(
     assets: &mut gd_render::character::CharAssets,
     decal_mats: &mut gd_render::decal::DecalMats,
     mut records: Local<
-        anvil_platform::collections::HashMap<String, Option<gd_render::decal::DecalRecord>>,
+        anvil_platform::collections::HashMap<usize, Option<gd_render::decal::DecalRecord>>,
     >,
     mut mod_changed: MessageReader<gd_game_core::data::ModChanged>,
     (levels, layout, live): (
@@ -1047,7 +1054,6 @@ fn drop_decals(
     ),
 ) {
     const RING: usize = 256;
-    // The parsed decal records are the mounted mod's.
     if mod_changed.read().next().is_some() {
         records.clear();
     }
@@ -1056,20 +1062,20 @@ fn drop_decals(
     }
     for (e, d, tf, grow, tilt) in &new {
         commands.entity(e).try_despawn();
-        if !options.flag("detailObjects") {
+        if !options.flag(Opt::DetailObjects) {
             continue;
         }
         #[cfg(feature = "dev")]
         if hooks.render.no_decals {
             continue;
         }
-        let Some(dec) = &*records.entry_ref(&*d.0).or_insert_with(|| {
-            assets
-                .data
-                .db
-                .get(&d.0)
-                .and_then(gd_render::decal::DecalRecord::from_record)
-        }) else {
+        let Some(rec) = assets.data.db.get_sym(d.0) else {
+            continue;
+        };
+        let Some(dec) = &*records
+            .entry(rec.name.as_ptr() as usize)
+            .or_insert_with(|| gd_render::decal::DecalRecord::from_record(rec))
+        else {
             continue;
         };
         let mut c = tf.translation;
@@ -1089,7 +1095,6 @@ fn drop_decals(
             });
         let Some(y) = floor else { continue };
         c.y = y;
-        // One mesh per size, placed (and grown) by the transform.
         let mesh = placed
             .2
             .entry((dec.width.to_bits(), dec.height.to_bits()))
@@ -1126,7 +1131,7 @@ fn drop_decals(
         let level = layout.as_ref().and_then(|m| levels.level_at(&m.0, c));
         for l in &layers {
             let mut ec = commands.entity(*l);
-            ec.insert((Name::new("particle decal"), at));
+            ec.insert(at);
             if let Some(g) = grow {
                 ec.insert(*g);
             }

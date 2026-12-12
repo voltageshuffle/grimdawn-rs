@@ -181,9 +181,9 @@ impl WindowDef {
 
 /// `records/ui/styles/text/*.dbr` (`fontstyle.tpl`, loader
 /// `StyleManager::LoadStyle` Engine).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontStyle {
-    pub font: String,
+    pub font: crate::sym::Sym,
     /// Point size from the record (default 16).
     pub size: u32,
     /// Engine minimum after UI scaling (`lowResMinimumFontSize`, default 8).
@@ -199,13 +199,11 @@ impl FontStyle {
     pub fn from_record(r: &Record) -> Self {
         let c = |k: &str| r.f32(k).unwrap_or(1.0);
         let color0 = [c("fontColor0.R"), c("fontColor0.G"), c("fontColor0.B")];
-        // `StyleManager::LoadStyle` (Engine.dll): each
-        // `fontColor1` channel defaults to the style's own `fontColor0`
-        // channel (the loader passes it as the getter's default), not 1.0:
-        // a style without `fontColor1` is one flat colour.
+        // `StyleManager::LoadStyle`: `fontColor1` channels default to the style's own `fontColor0`
+        // channel, not 1.0 (a style without `fontColor1` is one flat colour).
         let c1 = |k: &str, i: usize| r.f32(k).unwrap_or(color0[i]);
         Self {
-            font: r.str("fontName").unwrap_or("fonts/jura.fnt").to_string(),
+            font: crate::sym::Sym::new(r.str("fontName").unwrap_or("fonts/jura.fnt")),
             size: r.i32("fontSize").unwrap_or(16).max(1) as u32,
             min_size: r.i32("lowResMinimumFontSize").unwrap_or(8).max(1) as u32,
             color0,
@@ -285,11 +283,8 @@ impl BarGraph {
         };
         let r = ratio.clamp(0.0, 1.0);
         match (self.vertical, self.reverse) {
-            // fill from the bottom
             (true, false) => Rect::new(ox, oy + (1.0 - r) * ch, cw - sx, ch * r - sy),
-            // fill from the top
             (true, true) => Rect::new(ox, oy, cw - sx, ch * r - sy),
-            // fill from the right
             (false, true) => Rect::new(ox + (1.0 - r) * cw, oy, cw * r - sx, ch - sy),
             (false, false) => Rect::new(ox, oy, cw * r - sx, ch - sy),
         }

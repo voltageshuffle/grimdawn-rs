@@ -3,7 +3,7 @@
 //!
 //! Engine.dll `Options::Options`: the option table
 //! (name → index in the bool / int / float / quality / vector / string
-//! arrays, [`table`]) and the defaults. The constructor fills the arrays
+//! arrays, [`Opt`]) and the defaults. The constructor fills the arrays
 //! first — floats all 0.5, ints all 1, int2 all (0, 0), qualities all 1
 //! (Medium; the enum is 0 Low, 1 Medium, 2 High, 3 Very High, 4 Ultra), bools
 //! a 77-bit `vector<bool>` resized with `true` (`Options::ResizeBools` →
@@ -24,7 +24,7 @@
 //! volume 0.6 on Audio) are not part of these factory defaults.
 //!
 //! `options.txt` lines are `name = value`, names padded to 26 columns, bools `true` / `false`, vectors as two
-//! numbers, strings quoted. [`table`] holds every option the engine's constructor sets (including some the port
+//! numbers, strings quoted. [`Opt`] holds every option the engine's constructor sets (including some the port
 //! does not act on, e.g. `networkAdapter`, `UPnPEnable`); every other line of a read file (the game's
 //! `antiAliasing`, `tripleBuffer`, `alphatocoverage`, `deferredrendering`, `refreshRate`,
 //! `windowPosition`, ...) is kept verbatim and written back, so a shared `options.txt` loses nothing.
@@ -35,10 +35,8 @@ use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
-use anvil_platform::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -89,151 +87,166 @@ fn q(s: &str) -> Value {
     Value::Quality(s.to_owned())
 }
 
-/// The engine's options in `Options::Options` order: (name, default).
-/// Bool / int / float indices (`Options::GetBool(n)` in the exe) in the
-/// comments where code cites them.
-pub fn table() -> &'static [(&'static str, Value)] {
-    static TABLE: spin::Once<Vec<(&'static str, Value)>> = spin::Once::new();
-    TABLE.call_once(build_table)
+/// Declares [`Opt`]: one id per option the engine's `Options::Options` constructor sets, in that order (the order
+/// of the file's lines and of an [`Options`]'s value array). Fields: variant, file name, default. Bool / int / float
+/// indices (`Options::GetBool(n)` in the exe) in the comments where code cites them.
+macro_rules! options {
+    ($($v:ident $name:literal $def:expr,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Opt {
+            $($v,)*
+        }
+
+        impl Opt {
+            pub const ALL: &[Opt] = &[$(Opt::$v),*];
+
+            /// The name in `options.txt`.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Opt::$v => $name,)*
+                }
+            }
+
+            /// The option a file line names; `None` for names the port does not know.
+            pub fn from_name(name: &str) -> Option<Opt> {
+                match name {
+                    $($name => Some(Opt::$v),)*
+                    _ => None,
+                }
+            }
+
+            fn default_value(self) -> Value {
+                match self {
+                    $(Opt::$v => $def,)*
+                }
+            }
+        }
+    };
 }
 
-/// Option name → its index in [`table`] (the order of an [`Options`]'s values).
-fn index_of(name: &str) -> Option<usize> {
-    static INDEX: spin::Once<HashMap<&'static str, u32>> = spin::Once::new();
-    let map = INDEX.call_once(|| {
-        table()
-            .iter()
-            .enumerate()
-            .map(|(i, (n, _))| (*n, i as u32))
-            .collect()
-    });
-    map.get(name).map(|&i| i as usize)
+options! {
+    QuickBuy "quickBuy" B(true), // bool 0
+    LockItemPickup "lockItemPickup" B(true), // bool 17
+    MapZoom "mapZoom" F(0.5), // float 5
+    ImportedCharacters "importedCharacters" B(false), // bool 18
+    LockMapRotation "lockMapRotation" B(false), // bool 23
+    CameraShake "cameraShake" B(true), // bool 8
+    Gore "gore" B(true), // bool 24
+    Questwidgetopen "questwidgetopen" B(true), // bool 25
+    CorpsePersistence "corpsePersistence" F(0.5), // float 9
+    Blood "blood" I(1), // int 4
+    ReportStats "reportStats" I(0), // int 6
+    TargetLock "targetLock" B(false), // bool 27
+    InactiveUpdateRate "inactiveUpdateRate" F(0.0), // float 10
+    CloudSaving "cloudSaving" B(true), // bool 29
+    GamepadSupport "gamepadSupport" B(true), // bool 32
+    BreakingMoveTo "breakingMoveTo" B(true), // bool 33
+    ClassicCasting "classicCasting" B(false), // bool 34
+    GamepadTargetLock "gamepadTargetLock" B(true), // bool 38
+    AutoLootRadius "autoLootRadius" F(0.5), // float 13
+    CritFeedback "critFeedback" B(true), // bool 53
+    DayNightCycle "dayNightCycle" B(true), // bool 60
+    ToggledAurasSelf "toggledAurasSelf" B(true), // bool 62
+    ToggledAurasOther "toggledAurasOther" B(true), // bool 63
+    ToggledWeaponEffects "toggledWeaponEffects" B(true), // bool 64
+    DetailItemTooltips "detailItemTooltips" B(false), // bool 68
+    EvadeFollowCursor "evadeFollowCursor" B(true), // bool 75
+    ShowMonsterLevelOnRollover "showMonsterLevelOnRollover" B(true), // bool 5
+    DisplayDamage "displayDamage" B(true), // bool 2
+    CritMultipliers "critMultipliers" B(false), // bool 3
+    TargetOutline "targetOutline" B(true), // bool 22
+    TutorialTips "tutorialTips" B(true), // bool 26
+    ErrorMessages "errorMessages" B(true), // bool 37
+    AutoItemTooltips "autoItemTooltips" B(true), // bool 1
+    ExtraRollovers "extraRollovers" B(true), // bool 4
+    SortConfirmBypass "sortConfirmBypass" B(false), // bool 47
+    HotbarCooldownCounter "hotbarCooldownCounter" B(false), // bool 59
+    ShowTime "showTime" B(false), // bool 65
+    MainMenu "mainMenu" I(0), // int 12
+    ScreenEffects "screenEffects" B(true), // bool 66
+    NewItemHighlight "newItemHighlight" B(true), // bool 67
+    StandardHUD "standardHUD" B(false), // bool 71
+    TransferConfirmBypass "transferConfirmBypass" B(true), // bool 73
+    MovementType "movementType" I(0), // int 13
+    LargeCursor "largeCursor" B(false), // bool 76
+    MonsterBars "monsterBars" B(true), // bool 41
+    PlayerBars "playerBars" B(true), // bool 39
+    PlayerLocalBar "playerLocalBar" B(false), // bool 45
+    PetBars "petBars" B(false), // bool 46
+    PlayerHealth "playerHealth" B(true), // bool 40
+    PlayerBarsLarge "playerBarsLarge" B(false), // bool 54
+    MonsterHealth "monsterHealth" B(true), // bool 42
+    MonsterIcons "monsterIcons" B(true), // bool 43
+    MonsterBarsUndamaged "monsterBarsUndamaged" B(false), // bool 44
+    MonsterBarsLarge "monsterBarsLarge" B(false), // bool 55
+    BossBarsLarge "bossBarsLarge" B(false), // bool 56
+    HealthBarsPercent "healthBarsPercent" B(false), // bool 57
+    MonsterBarsDebuffs "monsterBarsDebuffs" B(false), // bool 58
+    TextureQuality "textureQuality" q("medium"),
+    ShadowQuality "shadowQuality" q("medium"),
+    ReflectionQuality "reflectionQuality" q("medium"),
+    Shadows "shadows" B(true), // bool 16
+    WeatherQuality "weatherQuality" q("medium"),
+    WeatherEnabled "weatherEnabled" B(true), // bool 21
+    DepthOfField "depthOfField" B(true), // bool 19
+    SoftParticles "softParticles" B(true), // bool 20
+    HdrLighting "hdrLighting" B(false), // bool 70
+    DetailLevel "detailLevel" q("medium"),
+    Resolution "resolution" Value::Vec2(0, 0), // int2 0; (0, 0) auto-detects the monitor size
+    AnisotropicFiltering "anisotropicFiltering" I(1), // int 2
+    ScreenMode "screenMode" I(0), // int 5
+    Device "device" I(0), // int 7; the Vulkan adapter index, applied at next launch
+    SyncToRefresh "syncToRefresh" B(true), // bool 6
+    ShowFPS "showFPS" B(false),
+    MaxFPS "maxFPS" I(0),
+    DetailObjects "detailObjects" B(true), // bool 9
+    AdvancedEffects "advancedEffects" B(true), // bool 10
+    FxQuality "fxQuality" q("medium"),
+    LightingQuality "lightingQuality" q("medium"),
+    UiScale "uiScale" F(0.5), // float 11
+    Brightness "brightness" F(0.5), // float 6 (the fullscreen gamma ramp)
+    Contrast "contrast" F(0.5), // float 7
+    Gamma "gamma" F(0.5), // float 8, "Fullscreen Gamma"
+    Colorblind "colorblind" I(0),
+    Ambientocclusion "ambientocclusion" B(true), // bool 30
+    Fxaa "fxaa" B(true), // bool 52
+    Fog "fog" B(true), // bool 61
+    MasterVolume "masterVolume" F(1.0), // float 0
+    MusicVolume "musicVolume" F(1.0), // float 1
+    EffectsVolume "effectsVolume" F(1.0), // float 2
+    AmbientVolume "ambientVolume" F(1.0), // float 3
+    DialogVolume "dialogVolume" F(1.0), // float 4
+    RockOn "rockOn" B(false), // bool 13 (cleared by the ctor)
+    SpeakerType "speakerType" I(1), // int 9
+    SoundDevice "soundDevice" I(0),
+    ErrorSpeech "errorSpeech" B(true), // bool 36
+    CaptureDevice "captureDevice" I(0),
+    MicLoopback "micLoopback" B(false), // bool 48
+    VoiceVolume "voiceVolume" F(1.0), // float 12
+    VoicechatEnabled "voicechatEnabled" B(false), // bool 49
+    VoicechatPushToTalk "voicechatPushToTalk" B(false), // bool 50
+    NetworkAdapter "networkAdapter" Value::Str(String::new()),
+    NetworkMTU "networkMTU" I(1400),
+    UPnPEnable "UPnPEnable" B(true), // bool 28
+    Language "language" Value::Str("English".into()),
+    Datapath "datapath" Value::Str(String::new()),
+    Developer "developer" B(false), // bool 12
+    ForceSingleProcessorMode "forceSingleProcessorMode" B(false), // bool 11
+    MaxResourceThreads "maxResourceThreads" I(1),
+    SkipCompatibilityChecks "skipCompatibilityChecks" B(false), // bool 14
+    UseArchives "useArchives" B(true), // bool 15
+    SetupComplete "setupComplete" B(false), // bool 35
+    V1200FirstRun "v1200FirstRun" B(false), // bool 69
+    V1300FirstRun "v1300FirstRun" B(false), // bool 72
+    Gdx3FirstRun "gdx3FirstRun" B(false), // bool 74
 }
 
-fn build_table() -> Vec<(&'static str, Value)> {
-    vec![
-        ("quickBuy", B(true)),                   // bool 0
-        ("lockItemPickup", B(true)),             // bool 17
-        ("mapZoom", F(0.5)),                     // float 5
-        ("importedCharacters", B(false)),        // bool 18
-        ("lockMapRotation", B(false)),           // bool 23
-        ("cameraShake", B(true)),                // bool 8
-        ("gore", B(true)),                       // bool 24
-        ("questwidgetopen", B(true)),            // bool 25
-        ("corpsePersistence", F(0.5)),           // float 9
-        ("blood", I(1)),                         // int 4
-        ("reportStats", I(0)),                   // int 6
-        ("targetLock", B(false)),                // bool 27
-        ("inactiveUpdateRate", F(0.0)),          // float 10
-        ("cloudSaving", B(true)),                // bool 29
-        ("gamepadSupport", B(true)),             // bool 32
-        ("breakingMoveTo", B(true)),             // bool 33
-        ("classicCasting", B(false)),            // bool 34
-        ("gamepadTargetLock", B(true)),          // bool 38
-        ("autoLootRadius", F(0.5)),              // float 13
-        ("critFeedback", B(true)),               // bool 53
-        ("dayNightCycle", B(true)),              // bool 60
-        ("toggledAurasSelf", B(true)),           // bool 62
-        ("toggledAurasOther", B(true)),          // bool 63
-        ("toggledWeaponEffects", B(true)),       // bool 64
-        ("detailItemTooltips", B(false)),        // bool 68
-        ("evadeFollowCursor", B(true)),          // bool 75
-        ("showMonsterLevelOnRollover", B(true)), // bool 5
-        ("displayDamage", B(true)),              // bool 2
-        ("critMultipliers", B(false)),           // bool 3
-        ("targetOutline", B(true)),              // bool 22
-        ("tutorialTips", B(true)),               // bool 26
-        ("errorMessages", B(true)),              // bool 37
-        ("autoItemTooltips", B(true)),           // bool 1
-        ("extraRollovers", B(true)),             // bool 4
-        ("sortConfirmBypass", B(false)),         // bool 47
-        ("hotbarCooldownCounter", B(false)),     // bool 59
-        ("showTime", B(false)),                  // bool 65
-        ("mainMenu", I(0)),                      // int 12
-        ("screenEffects", B(true)),              // bool 66
-        ("newItemHighlight", B(true)),           // bool 67
-        ("standardHUD", B(false)),               // bool 71
-        ("transferConfirmBypass", B(true)),      // bool 73
-        ("movementType", I(0)),                  // int 13
-        ("largeCursor", B(false)),               // bool 76
-        ("monsterBars", B(true)),                // bool 41
-        ("playerBars", B(true)),                 // bool 39
-        ("playerLocalBar", B(false)),            // bool 45
-        ("petBars", B(false)),                   // bool 46
-        ("playerHealth", B(true)),               // bool 40
-        ("playerBarsLarge", B(false)),           // bool 54
-        ("monsterHealth", B(true)),              // bool 42
-        ("monsterIcons", B(true)),               // bool 43
-        ("monsterBarsUndamaged", B(false)),      // bool 44
-        ("monsterBarsLarge", B(false)),          // bool 55
-        ("bossBarsLarge", B(false)),             // bool 56
-        ("healthBarsPercent", B(false)),         // bool 57
-        ("monsterBarsDebuffs", B(false)),        // bool 58
-        ("textureQuality", q("medium")),
-        ("shadowQuality", q("medium")),
-        ("reflectionQuality", q("medium")),
-        ("shadows", B(true)), // bool 16
-        ("weatherQuality", q("medium")),
-        ("weatherEnabled", B(true)), // bool 21
-        ("depthOfField", B(true)),   // bool 19
-        ("softParticles", B(true)),  // bool 20
-        ("hdrLighting", B(false)),   // bool 70
-        ("detailLevel", q("medium")),
-        ("resolution", Value::Vec2(0, 0)), // int2 0; (0, 0) auto-detects the monitor size
-        ("anisotropicFiltering", I(1)),    // int 2
-        ("screenMode", I(0)),              // int 5
-        ("device", I(0)), // int 7; the Vulkan adapter index, applied at next launch
-        ("syncToRefresh", B(true)), // bool 6
-        ("showFPS", B(false)),
-        ("maxFPS", I(0)),
-        ("detailObjects", B(true)),   // bool 9
-        ("advancedEffects", B(true)), // bool 10
-        ("fxQuality", q("medium")),
-        ("lightingQuality", q("medium")),
-        ("uiScale", F(0.5)),    // float 11
-        ("brightness", F(0.5)), // float 6 (the fullscreen gamma ramp)
-        ("contrast", F(0.5)),   // float 7
-        ("gamma", F(0.5)),      // float 8, "Fullscreen Gamma"
-        ("colorblind", I(0)),
-        ("ambientocclusion", B(true)), // bool 30
-        ("fxaa", B(true)),             // bool 52
-        ("fog", B(true)),              // bool 61
-        ("masterVolume", F(1.0)),      // float 0
-        ("musicVolume", F(1.0)),       // float 1
-        ("effectsVolume", F(1.0)),     // float 2
-        ("ambientVolume", F(1.0)),     // float 3
-        ("dialogVolume", F(1.0)),      // float 4
-        ("rockOn", B(false)),          // bool 13 (cleared by the ctor)
-        ("speakerType", I(1)),         // int 9
-        ("soundDevice", I(0)),
-        ("errorSpeech", B(true)), // bool 36
-        ("captureDevice", I(0)),
-        ("micLoopback", B(false)),         // bool 48
-        ("voiceVolume", F(1.0)),           // float 12
-        ("voicechatEnabled", B(false)),    // bool 49
-        ("voicechatPushToTalk", B(false)), // bool 50
-        ("networkAdapter", Value::Str(String::new())),
-        ("networkMTU", I(1400)),
-        ("UPnPEnable", B(true)), // bool 28
-        ("language", Value::Str("English".into())),
-        ("datapath", Value::Str(String::new())),
-        ("developer", B(false)),                // bool 12
-        ("forceSingleProcessorMode", B(false)), // bool 11
-        ("maxResourceThreads", I(1)),
-        ("skipCompatibilityChecks", B(false)), // bool 14
-        ("useArchives", B(true)),              // bool 15
-        ("setupComplete", B(false)),           // bool 35
-        ("v1200FirstRun", B(false)),           // bool 69
-        ("v1300FirstRun", B(false)),           // bool 72
-        ("gdx3FirstRun", B(false)),            // bool 74
-    ]
-}
-
-/// An `options.txt`: the [`table`] options' values and the lines the port does not know.
+/// An `options.txt`: the [`Opt`] options' values and the lines the port does not know.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
+    /// Indexed by [`Opt`].
     values: Vec<Value>,
-    /// Lines of a read file whose name is not in [`table`] (e.g. `tripleBuffer`, `refreshRate`), kept verbatim
+    /// Lines of a read file whose name is not an [`Opt`] (e.g. `tripleBuffer`, `refreshRate`), kept verbatim
     /// and written back after the known ones.
     unknown: Vec<String>,
 }
@@ -241,7 +254,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            values: table().iter().map(|(_, v)| v.clone()).collect(),
+            values: Opt::ALL.iter().map(|o| o.default_value()).collect(),
             unknown: Vec::new(),
         }
     }
@@ -257,7 +270,8 @@ impl Options {
                 continue;
             };
             let k = k.trim();
-            if let Some(old) = index_of(k).map(|i| &mut o.values[i]) {
+            if let Some(opt) = Opt::from_name(k) {
+                let old = &mut o.values[opt as usize];
                 if let Some(nv) = old.parse_like(v) {
                     *old = nv;
                 }
@@ -271,8 +285,8 @@ impl Options {
     pub fn write(&self) -> String {
         use core::fmt::Write;
         let mut s = String::new();
-        for ((name, _), v) in table().iter().zip(&self.values) {
-            writeln!(s, "{name:<26}= {}", v.write()).unwrap();
+        for (opt, v) in Opt::ALL.iter().zip(&self.values) {
+            writeln!(s, "{:<26}= {}", opt.name(), v.write()).unwrap();
         }
         for line in &self.unknown {
             s.push_str(line);
@@ -281,36 +295,41 @@ impl Options {
         s
     }
 
-    pub fn get(&self, name: &str) -> Option<&Value> {
-        index_of(name).map(|i| &self.values[i])
+    pub fn get(&self, opt: Opt) -> &Value {
+        &self.values[opt as usize]
     }
 
-    pub fn flag(&self, name: &str) -> bool {
-        debug_assert!(index_of(name).is_some(), "unknown option {name}");
-        matches!(self.get(name), Some(Value::Bool(true)))
+    /// The text of a quality option (`""` for any other kind of value).
+    pub fn quality(&self, opt: Opt) -> &str {
+        match self.get(opt) {
+            Value::Quality(q) => q,
+            _ => "",
+        }
     }
 
-    pub fn float(&self, name: &str) -> f32 {
-        debug_assert!(index_of(name).is_some(), "unknown option {name}");
-        match self.get(name) {
-            Some(Value::Float(f)) => *f,
-            Some(Value::Int(i)) => *i as f32,
+    pub fn flag(&self, opt: Opt) -> bool {
+        matches!(self.get(opt), Value::Bool(true))
+    }
+
+    pub fn float(&self, opt: Opt) -> f32 {
+        match self.get(opt) {
+            Value::Float(f) => *f,
+            Value::Int(i) => *i as f32,
             _ => 0.0,
         }
     }
 
-    pub fn int(&self, name: &str) -> i32 {
-        match self.get(name) {
-            Some(Value::Int(i)) => *i,
-            Some(Value::Float(f)) => *f as i32,
+    pub fn int(&self, opt: Opt) -> i32 {
+        match self.get(opt) {
+            Value::Int(i) => *i,
+            Value::Float(f) => *f as i32,
             _ => 0,
         }
     }
 
-    pub fn set(&mut self, name: &str, v: Value) -> bool {
-        let Some(old) = index_of(name).map(|i| &mut self.values[i]) else {
-            return false;
-        };
+    /// Stores `v` unless it is a different kind of value than the option holds.
+    pub fn set(&mut self, opt: Opt, v: Value) -> bool {
+        let old = &mut self.values[opt as usize];
         if core::mem::discriminant(old) != core::mem::discriminant(&v) {
             return false;
         }
@@ -352,7 +371,7 @@ mod tests {
     fn unknown_lines_survive_a_round_trip() {
         let text = "gamma                     = 0.37\nmasterVolume              = 0.5\ntripleBuffer              = true\ndeferredrendering         = false\nresolution                = 1280 720\nrefreshRate               = 144 1\nbrightness                = 0.61\nantiAliasing              = 4\nfutureOption              = \"x y\"\n";
         let mut o = Options::parse(text);
-        assert!(o.set("masterVolume", Value::Float(0.25)));
+        assert!(o.set(Opt::MasterVolume, Value::Float(0.25)));
         let out = o.write();
         for l in text
             .lines()

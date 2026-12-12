@@ -24,7 +24,7 @@ impl Story {
     /// Loads the quest state of `difficulty` (and, if current, the runtime state, counters, tokens and active
     /// list; in-progress tasks are re-begun with force, running no incentives). Load the current difficulty last.
     pub fn load_quests(&mut self, save: &gdd::Quests, difficulty: usize) {
-        let defs = self.quests.defs.clone();
+        let defs = self.quests.defs_detached();
         let current = difficulty == self.difficulty();
         for sq in &save.quests {
             let Some(qi) = defs.by_id(sq.id) else {
@@ -198,10 +198,7 @@ impl Story {
             tokens: match template {
                 // Keep the file's token order when the set is unchanged.
                 Some(t)
-                    if t.tokens
-                        .iter()
-                        .cloned()
-                        .collect::<alloc::collections::BTreeSet<_>>()
+                    if t.tokens.iter().cloned().collect::<super::state::Tokens>()
                         == self.player.tokens =>
                 {
                     t.tokens.clone()

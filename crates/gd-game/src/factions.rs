@@ -22,15 +22,15 @@
 use crate::combat::MonsterKilled;
 use crate::prelude::*;
 use gd_formats::save::gdc::Faction;
-use gd_game_core::factions::index_of_name;
 use gd_game_core::story::StoryEffect;
+use gd_rules::faction::type_of;
 use gd_story::story::state::Effect;
 
 pub struct FactionsPlugin;
 
 impl Plugin for FactionsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<BoosterUsed>()
+        app.add_message::<BoosterUsed>()
             .add_systems(
                 Update,
                 (
@@ -120,13 +120,6 @@ impl PlayerFactions {
     }
 }
 
-/// `SURVIVORS`, `USER4`.
-pub fn script_name(i: usize) -> Option<String> {
-    gd_rules::faction::KEYS
-        .get(i)
-        .map(|k| k.trim_start_matches("faction").to_ascii_uppercase())
-}
-
 /// The `factions` pack's `myFaction`.
 pub fn my_faction(db: &gd_formats::vfs::Database, record: &str) -> Option<String> {
     let pack = db
@@ -189,8 +182,8 @@ pub fn faction_tip(
     let rank_tag = gd_rules::faction::Levels::from_record(gf).tag(value);
     let name_tag = gd_rules::faction::tag(faction)?;
     (!rank_tag.is_empty()).then_some(FactionTip {
-        name_tag,
-        rank_tag,
+        name_tag: name_tag.to_owned(),
+        rank_tag: rank_tag.to_owned(),
         quest_req,
     })
 }
@@ -199,6 +192,8 @@ pub fn faction_tip(
 pub(crate) struct Rules {
     /// `FactionClamp`: the first and last `factionValueN`.
     limits: (f32, f32),
+    /// `factionValue1..8`, the rank starts ([`gd_game_core::monsters::RANKS`], `GameEngine::GetFactionLevelValue`).
+    ranks: [Option<f32>; 8],
     no_gain: Vec<usize>,
     no_gain_if_negative: Vec<usize>,
     starting: Vec<usize>,
@@ -210,10 +205,17 @@ fn names(gf: Option<&gd_formats::arz::Record>, key: &str) -> Vec<usize> {
         g.strs(key)
             .iter()
             .flat_map(|x| x.split(';'))
-            .filter_map(index_of_name)
+            .filter_map(type_of)
             .collect()
     })
     .unwrap_or_default()
+}
+
+impl Rules {
+    /// The start of `rank` ([`gd_game_core::monsters::RankCut::rank`], 1-based; 0: none).
+    fn rank_start(&self, rank: u8) -> Option<f32> {
+        self.ranks[usize::from(rank.checked_sub(1)?)]
+    }
 }
 
 fn rules(data: &gd_game_core::data::GameData) -> Rules {
@@ -221,6 +223,7 @@ fn rules(data: &gd_game_core::data::GameData) -> Rules {
     let v = |n: u32| gf.as_ref().and_then(|g| g.f32(&format!("factionValue{n}")));
     Rules {
         limits: (v(1).unwrap_or(-25000.0), v(8).unwrap_or(25000.0)),
+        ranks: core::array::from_fn(|i| v(i as u32 + 1)),
         no_gain: names(gf, "noRepGainFactions"),
         no_gain_if_negative: names(gf, "noRepGainIfNegativeFactions"),
         starting: names(gf, "startingFactions"),
@@ -229,7 +232,7 @@ fn rules(data: &gd_game_core::data::GameData) -> Rules {
 
 /// A faction writ / bounty was used from the bags: its record.
 #[derive(Message, Clone, Debug)]
-pub struct BoosterUsed(pub String);
+pub struct BoosterUsed(pub gd_formats::name::Name);
 
 /// The faction boosters, the kill reputation, then the story's faction effects.
 #[inline(never)]
@@ -248,26 +251,23 @@ fn faction_standing(
             crate::session::Session,
             MessageWriter<gd_game_core::story::CinematicText>,
             crate::combat::KillCredit,
-            (
-                Query<(), With<crate::monsters::InEndlessDungeon>>,
-                Option<Res<gd_game_core::progress::PlayerProgress>>,
-            ),
-            (Local<Option<Rules>>, gd_game_core::session::NewSession),
+            Query<(), With<crate::monsters::InEndlessDungeon>>,
         ),
-        (
-            MessageReader<StoryEffect>,
-            ResMut<PlayerFactions>,
-            Res<gd_game_core::data::GameData>,
-            (Local<Option<Rules>>, gd_game_core::session::NewSession),
-        ),
+        (MessageReader<StoryEffect>, ResMut<PlayerFactions>),
     )>,
+    data: Res<gd_game_core::data::GameData>,
+    (mut cached, mut fresh): (Local<Option<Rules>>, gd_game_core::session::NewSession),
 ) {
+    if fresh.begun() {
+        *cached = None;
+    }
     let (a0, a1, a2, a3) = s.p0();
     use_boosters(a0, a1, a2, a3);
-    let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p1();
-    kill_reputation(a0, a1, a2, a3, a4, a5, a6, a7);
-    let (a0, a1, a2, a3) = s.p2();
-    story_factions(a0, a1, a2, a3);
+    let rules = &*cached.get_or_insert_with(|| rules(&data));
+    let (a0, a1, a2, a3, a4, a5, a6) = s.p1();
+    kill_reputation(a0, a1, a2, a3, a4, a5, a6, rules);
+    let (a0, a1) = s.p2();
+    story_factions(a0, a1, rules);
 }
 
 /// The rank change announcements, then the creatures' turns.
@@ -351,33 +351,9 @@ fn use_boosters(
             if b.negative { "losses" } else { "gains" }
         );
         if let Some(pak) = rec.str("useSound").filter(|p| !p.is_empty()) {
-            sound.write(gd_game_core::visuals::PlaySound {
-                pak: pak.to_owned(),
-                at: None,
-            });
+            sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
     }
-}
-
-/// `GameEngine::GetFactionLevelValue`: the rank names pick `factionValue1..8` in order (any case).
-fn rank_start(data: &gd_game_core::data::GameData, rank: &str) -> Option<f32> {
-    const RANKS: [&str; 8] = [
-        "nemesis",
-        "hated",
-        "despised",
-        "tolerated",
-        "friendly",
-        "respected",
-        "honored",
-        "revered",
-    ];
-    let n = RANKS
-        .iter()
-        .position(|r| r.eq_ignore_ascii_case(rank.trim()))?
-        + 1;
-    data.db
-        .get(gd_rules::faction::GAME_FACTIONS)?
-        .f32(&format!("factionValue{n}"))
 }
 
 /// `Adjust`'s rank reduction: `delta` shrinks by `reduction` once `value` is past `start`; when the change
@@ -435,7 +411,7 @@ pub fn init_factions(
     }
     #[cfg(feature = "dev")]
     for (name, v) in &hooks.gameplay.faction {
-        if let Some(i) = index_of_name(name)
+        if let Some(i) = type_of(name)
             && let Some(f) = list.get_mut(i)
         {
             f.value = *v;
@@ -448,27 +424,20 @@ pub fn init_factions(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn kill_reputation(
+#[allow(clippy::too_many_arguments)] // the engine system params
+fn kill_reputation(
     mut killed: MessageReader<MonsterKilled>,
     mut f: ResMut<PlayerFactions>,
     data: Res<gd_game_core::data::GameData>,
     session: crate::session::Session,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
     credit: crate::combat::KillCredit,
-    (dungeon, progress): (
-        Query<(), With<crate::monsters::InEndlessDungeon>>,
-        Option<Res<gd_game_core::progress::PlayerProgress>>,
-    ),
-    (mut cached, mut fresh): (Local<Option<Rules>>, gd_game_core::session::NewSession),
+    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
+    rules: &Rules,
 ) {
-    if fresh.begun() {
-        *cached = None;
-    }
     if killed.is_empty() {
         return;
     }
-    let rules = &*cached.get_or_insert_with(|| rules(&data));
     // `OnCreatureDeath` hands `Adjust` the altar's reputation modifier (`GetAscendantReputationMod`).
     let rep = session.ascendant().reputation;
     for k in killed.read() {
@@ -477,79 +446,48 @@ pub(crate) fn kill_reputation(
             continue;
         }
         // `inEndlessDungeon`.
-        let in_dungeon = dungeon.contains(k.entity);
-        if in_dungeon {
+        if dungeon.contains(k.entity) {
             continue;
         }
         // `HandleFaction`: the victim's `GetExperienceReward` for the player must be above 0.
-        let player_level = progress.as_ref().map_or(1, |p| p.progress.level);
-        if gd_sim::progress::experience_reward(
-            &data.db,
-            &k.record,
-            k.level,
-            player_level,
-            session.mode(),
-        ) == 0
-        {
+        if k.xp == 0 {
             continue;
         }
-        let Some(rec) = data.db.get(&k.record) else {
+        let Some(rec) = data.db.get_sym(k.record) else {
             continue;
         };
-        let Some(pack) = rec.str("factions").and_then(|p| data.db.get(p)) else {
+        let info = gd_game_core::monsters::MonsterInfo::of(data.db, rec);
+        let Some(pack) = &info.pack else {
             continue;
         };
-        let class = match rec.str("monsterClassification").unwrap_or("Common") {
-            "Champion" => "Champion",
-            "Hero" => "Hero",
-            "Boss" | "Quest" | "SuperBoss" => "Boss",
-            _ => "Common",
-        };
-        let lower = class.to_ascii_lowercase();
-        debug!("kill {} ({class}): faction pack {}", k.record, pack.name);
-        if let Some(me) = pack.str("myFaction").and_then(index_of_name) {
-            let mut p = pack.f32(&format!("killPenalty{class}")).unwrap_or(0.0);
+        let class = k.class.pack_class();
+        let tier = &pack.tiers[class];
+        debug!(
+            "kill {} ({}): faction pack {}",
+            k.record,
+            gd_game_core::monsters::PACK_CLASSES[class],
+            pack.name
+        );
+        if let Some(me) = pack.me {
+            let mut p = tier.penalty;
             let locked = rules.no_gain_if_negative.contains(&me)
                 && !f.list.get(me).is_some_and(|x| x.unlocked != 0);
             if p != 0.0 && !locked {
-                if let Some(start) = pack
-                    .str(&format!("{lower}KillPenaltyReductionStart"))
-                    .and_then(|r| rank_start(&data, r))
-                {
-                    p = reduce(
-                        p,
-                        f.value(me),
-                        start,
-                        pack.f32(&format!("{lower}KillPenaltyReduction"))
-                            .unwrap_or(0.0),
-                    );
+                if let Some(start) = rules.rank_start(tier.penalty_cut.rank) {
+                    p = reduce(p, f.value(me), start, tier.penalty_cut.reduction);
                 }
                 f.adjust(me, p, rep, rules);
             }
         }
-        for n in 1..=3 {
+        for n in 0..pack.bonus_len {
             // `FactionPack::Adjust` stops at the first bonus slot whose faction does not resolve.
-            let Some(i) = pack
-                .str(&format!("killBonus{n}Faction"))
-                .and_then(index_of_name)
-            else {
-                break;
-            };
-            let mut b = pack.f32(&format!("killBonus{n}{class}")).unwrap_or(0.0);
+            let i = pack.bonus_faction[n];
+            let mut b = tier.bonus[n];
             if !(f.list.get(i).is_some_and(|x| x.unlocked != 0) || rules.starting.contains(&i)) {
                 continue;
             }
-            if let Some(start) = pack
-                .str(&format!("{lower}MonsterGainReductionStart"))
-                .and_then(|r| rank_start(&data, r))
-            {
-                b = reduce(
-                    b,
-                    f.value(i),
-                    start,
-                    pack.f32(&format!("{lower}MonsterGainReduction"))
-                        .unwrap_or(0.0),
-                );
+            if let Some(start) = rules.rank_start(tier.gain_cut.rank) {
+                b = reduce(b, f.value(i), start, tier.gain_cut.reduction);
             }
             let at_max = f.value(i) >= rules.limits.1;
             let d = f.adjust(i, b, rep, rules);
@@ -558,8 +496,7 @@ pub(crate) fn kill_reputation(
             // `tagRepAwarded((int)amount, faction)`.
             if d >= 1.0
                 && !at_max
-                && class != "Common"
-                && class != "Champion"
+                && class >= 2
                 && let Some(tag_name) = gd_rules::faction::tag(i)
             {
                 cinematic.write(gd_game_core::story::CinematicText {
@@ -567,7 +504,7 @@ pub(crate) fn kill_reputation(
                     sub: "tagRepAwarded".into(),
                     sub_args: vec![
                         gd_game_core::floating::TextArg::Num(d.trunc()),
-                        gd_game_core::floating::TextArg::Tag(tag_name.clone()),
+                        gd_game_core::floating::TextArg::Tag(tag_name.into()),
                     ],
                     kind: 3,
                     front: false,
@@ -631,8 +568,8 @@ pub fn rank_changes(
                     }
                     .into(),
                     sub_args: vec![
-                        gd_game_core::floating::TextArg::Tag(tag),
-                        gd_game_core::floating::TextArg::Tag(tag_name),
+                        gd_game_core::floating::TextArg::Tag(tag.into()),
+                        gd_game_core::floating::TextArg::Tag(tag_name.into()),
                     ],
                     kind: 3,
                     front: false,
@@ -675,7 +612,7 @@ pub fn turn_creatures(
     }
     let now: Vec<i8> = (0..gd_rules::faction::FACTION_COUNT)
         .map(|t| {
-            let v = crate::monsters::player_value(&data.db, Some(&f), t);
+            let v = crate::monsters::player_value(data.db, Some(&f), t);
             (v > 0.0) as i8 - (v < 0.0) as i8
         })
         .collect();
@@ -687,7 +624,7 @@ pub fn turn_creatures(
             if signs.get(t) == now.get(t) {
                 continue;
             }
-            let want = crate::monsters::is_friendly(&data.db, Some(&f), &m.record);
+            let want = crate::monsters::is_friendly(data.db, Some(&f), m.record.as_str());
             if want != allied {
                 debug!("faction change turns {} {e}: allied {want}", m.record);
                 if want {
@@ -704,39 +641,32 @@ pub fn turn_creatures(
 /// Mirrors the values into the story's `GetFaction` when they changed.
 pub fn sync_story(
     factions: Res<PlayerFactions>,
-    rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    rt: Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
     mut fresh: gd_game_core::session::NewSession,
     mut seen: Local<u64>,
 ) {
     if fresh.begun() {
         *seen = 0;
     }
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
     if factions.version == *seen {
         return;
     }
     *seen = factions.version;
-    let mut s = rt.story.borrow_mut();
-    for (i, x) in factions.list.iter().enumerate() {
-        if let Some(n) = script_name(i) {
-            s.player.factions.insert(n, x.value);
-        }
+    let s = &mut rt.story;
+    for (slot, x) in s.player.factions.0.iter_mut().zip(&factions.list) {
+        *slot = x.value;
     }
 }
 
 fn story_factions(
     mut events: MessageReader<StoryEffect>,
     mut f: ResMut<PlayerFactions>,
-    data: Res<gd_game_core::data::GameData>,
-    (mut cached, mut fresh): (Local<Option<Rules>>, gd_game_core::session::NewSession),
+    rules: &Rules,
 ) {
-    if fresh.begun() {
-        *cached = None;
-    }
     if events.is_empty() {
         return;
     }
-    let rules = &*cached.get_or_insert_with(|| rules(&data));
     let lim = rules.limits;
     for StoryEffect(e) in events.read() {
         match e {
@@ -745,7 +675,7 @@ fn story_factions(
                 delta,
                 set,
             } => {
-                let Some(i) = index_of_name(faction) else {
+                let Some(i) = type_of(faction) else {
                     warn!("story: unknown faction {faction}");
                     continue;
                 };
@@ -770,7 +700,7 @@ fn story_factions(
                 info!("faction {faction} -> {}", f.value(i));
             }
             Effect::UnlockFaction(name) => {
-                if let Some(i) = index_of_name(name)
+                if let Some(i) = type_of(name)
                     && let Some(x) = f.list.get_mut(i)
                 {
                     x.unlocked = 1;

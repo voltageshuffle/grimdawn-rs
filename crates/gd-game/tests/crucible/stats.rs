@@ -10,14 +10,12 @@ fn defenses_built_and_power_ups_count_and_save() {
     };
     let base = {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let sv = &rt.story.borrow().game.survival;
+        let sv = &rt.story.game.survival;
         (sv.defenses_built, sv.power_ups)
     };
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        rt.host
-            .lua
-            .load(
+    g.with_story(|rt| {
+        rt.host.with_lua(&mut rt.story, |lua| {
+            lua.load(
                 r#"local p = Game.GetLocalPlayer()
                 p:GiveToken("SURVIVALMODE_DEFENSEBUILT")
                 p:GiveToken("SURVIVALMODE_DEFENSEBUILT")
@@ -26,11 +24,12 @@ fn defenses_built_and_power_ups_count_and_save() {
             )
             .exec()
             .unwrap();
-    }
+        });
+    });
     g.steps(2);
     let now = {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let sv = &rt.story.borrow().game.survival;
+        let sv = &rt.story.game.survival;
         (sv.defenses_built, sv.power_ups)
     };
     assert_eq!(now, (base.0 + 2, base.1 + 1));

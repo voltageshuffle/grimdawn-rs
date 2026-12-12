@@ -1,100 +1,98 @@
-//! Path-keyed caches of shared values that do not keep them alive: an entry is found again while something outside
-//! the cache holds its `Arc`, and its memory is freed when the last holder drops it.
+//! Path-keyed caches of assets that do not keep them alive: an entry is found again while something outside the
+//! cache holds a [`Handle`], and the asset is freed when the last holder drops it.
 //!
 //! PORT: the engine unloads a resource 5 s after its last release (Engine.dll `BaseResourceManager.unloadDelayMs`);
-//! the port drops a value the moment its last user does. What has to stay warm holds the `Arc` itself, or sits in a
+//! the port drops a value the moment its last user does. What has to stay warm holds the [`Handle`] itself, or sits in a
 //! cache's [`Recent`] set.
 use crate::prelude::*;
-use alloc::sync::{Arc, Weak};
 use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{Asset, Assets, Handle, WeakHandle};
+use gd_formats::sym::Sym;
 
-const PRUNE_MIN: usize = 64;
+/// One path's entry: never loaded, failed, or the weak handle of the value loaded.
+enum Slot<T> {
+    Unseen,
+    Failed,
+    Loaded(WeakHandle<T>),
+}
 
-/// Values by normalized path, held weakly, plus the last [`WeakCache::with_recent`] values handed out held strongly.
-/// A file that failed to load stays failed (`None`) until [`WeakCache::clear`].
-pub struct WeakCache<T> {
-    map: HashMap<String, Option<Weak<T>>>,
-    /// Twice the live entries after a prune.
-    prune_at: usize,
-    recent: Recent<Arc<T>>,
+/// Values by interned path ([`Sym::index`] is the slot), held weakly, plus the last [`WeakCache::with_recent`]
+/// values handed out held strongly. A file that failed to load stays failed until [`WeakCache::clear`]. The values
+/// live in the type's [`Assets`]; the cache only names them.
+pub struct WeakCache<T: Asset> {
+    slots: Vec<Slot<T>>,
+    recent: Recent<Handle<T>>,
 }
 
 pub const RECENT: usize = 64;
 
-impl<T> Default for WeakCache<T> {
+impl<T: Asset> Default for WeakCache<T> {
     fn default() -> Self {
         Self::with_recent(RECENT)
     }
 }
 
-impl<T> WeakCache<T> {
+impl<T: Asset> WeakCache<T> {
     pub fn with_recent(recent: usize) -> Self {
         Self {
-            map: HashMap::default(),
-            prune_at: PRUNE_MIN,
+            slots: Vec::new(),
             recent: Recent::new(recent),
         }
     }
 
     pub fn live(&self) -> usize {
-        self.map
-            .values()
-            .filter(|w| w.as_ref().is_some_and(|w| w.strong_count() > 0))
+        self.slots
+            .iter()
+            .filter(|s| matches!(s, Slot::Loaded(w) if w.is_alive()))
             .count()
     }
 
     pub fn clear(&mut self) {
-        self.map.clear();
+        self.slots.clear();
         self.recent.clear();
-        self.prune_at = PRUNE_MIN;
     }
 
     /// `Some(value)` for a live entry, `Some(None)` for a file that failed to load, `None` when the path was never
     /// loaded or its value has gone.
-    pub fn get(&self, key: &str) -> Option<Option<Arc<T>>> {
-        match self.map.get(key)? {
-            None => Some(None),
-            Some(w) => w.upgrade().map(Some),
+    pub fn get(&self, key: Sym) -> Option<Option<Handle<T>>> {
+        match self.slots.get(key.index())? {
+            Slot::Unseen => None,
+            Slot::Failed => Some(None),
+            Slot::Loaded(w) => w.upgrade().map(Some),
         }
     }
 
     /// Records `value` (`None`: the load failed) for `key`.
-    pub fn insert(&mut self, key: &str, value: Option<&Arc<T>>) {
-        let weak = value.map(Arc::downgrade);
-        if let Some(slot) = self.map.get_mut(key) {
-            *slot = weak;
-            return;
+    pub fn insert(&mut self, key: Sym, value: Option<&Handle<T>>) {
+        let i = key.index();
+        if i >= self.slots.len() {
+            self.slots.resize_with(i + 1, || Slot::Unseen);
         }
-        if self.map.len() >= self.prune_at {
-            self.map
-                .retain(|_, w| w.as_ref().is_none_or(|w| w.strong_count() > 0));
-            self.prune_at = (self.map.len() * 2).max(PRUNE_MIN);
-        }
-        self.map.insert(key.to_owned(), weak);
+        self.slots[i] = match value {
+            Some(h) => Slot::Loaded(h.downgrade()),
+            None => Slot::Failed,
+        };
     }
 
-    pub fn insert_kept(&mut self, key: &str, value: &Arc<T>) {
+    pub fn insert_kept(&mut self, key: Sym, value: &Handle<T>) {
         self.insert(key, Some(value));
         self.recent.keep(value);
     }
 
-    /// The value of `key`, made by `load` (and recorded) when it is not alive; kept warm either way.
-    pub fn get_or_load(&mut self, key: &str, load: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
-        let value = match self.get(key) {
+    /// The value of `key`, made by `load` (added to `assets` and recorded) when it is not alive; kept warm either way.
+    pub fn get_or_load(
+        &mut self,
+        assets: &mut Assets<T>,
+        key: Sym,
+        load: impl FnOnce() -> Option<T>,
+    ) -> Option<Handle<T>> {
+        match self.get_kept(key) {
             Some(hit) => hit,
-            None => {
-                let value = load().map(Arc::new);
-                self.insert(key, value.as_ref());
-                value
-            }
-        };
-        if let Some(v) = &value {
-            self.recent.keep(v);
+            None => self.put(assets, key, load()),
         }
-        value
     }
 
-    pub fn get_kept(&mut self, key: &str) -> Option<Option<Arc<T>>> {
+    pub fn get_kept(&mut self, key: Sym) -> Option<Option<Handle<T>>> {
         let hit = self.get(key)?;
         if let Some(v) = &hit {
             self.recent.keep(v);
@@ -102,8 +100,9 @@ impl<T> WeakCache<T> {
         Some(hit)
     }
 
-    pub fn put(&mut self, key: &str, value: Option<T>) -> Option<Arc<T>> {
-        let value = value.map(Arc::new);
+    /// Adds `value` to `assets` and records it for `key` (`None`: the load failed), kept warm.
+    pub fn put(&mut self, assets: &mut Assets<T>, key: Sym, value: Option<T>) -> Option<Handle<T>> {
+        let value = value.map(|v| assets.add(v));
         self.insert(key, value.as_ref());
         if let Some(v) = &value {
             self.recent.keep(v);
@@ -160,9 +159,9 @@ pub trait Shared: Clone {
     }
 }
 
-impl<T: ?Sized> Shared for Arc<T> {
+impl<T: Asset> Shared for Handle<T> {
     fn id(&self) -> usize {
-        Arc::as_ptr(self).cast::<()>() as usize
+        anvil_platform::collections::hash_one(Handle::id(self)) as usize
     }
 }
 

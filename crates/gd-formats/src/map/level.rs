@@ -14,7 +14,7 @@ use super::terrain::{Impassable, Terrain};
 use super::water::Water;
 use super::{ABBox, chunks};
 use crate::util::Reader;
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, vec::Vec};
 use anyhow::{Context, Result, bail};
 
 pub mod chunk {
@@ -107,7 +107,8 @@ pub struct UnknownChunk {
 pub struct Level {
     pub version: u8,
     pub bbox: Option<ABBox>,
-    pub records: Vec<String>,
+    /// The entities' record names, interned.
+    pub records: Vec<crate::sym::Sym>,
     pub entities: Vec<Entity>,
     /// Terrain kind (u32 at the start of chunk 6): 0 Terrain, 1 GridRegion,
     /// 2 TerrainRT (heightfield, all stock levels), 3 GridRegionRandom.
@@ -203,18 +204,21 @@ impl Level {
         Ok(lvl)
     }
 
-    pub fn record_of(&self, e: &Entity) -> &str {
-        self.records
-            .get(e.record as usize)
-            .map(|s| s.as_str())
-            .unwrap_or("")
+    /// `e`'s record (`read_entities` checked the index).
+    pub fn record_sym(&self, e: &Entity) -> crate::sym::Sym {
+        self.records[e.record as usize]
+    }
+
+    /// [`Self::record_sym`]'s normalised text.
+    pub fn record_of(&self, e: &Entity) -> &'static str {
+        self.record_sym(e).as_str()
     }
 }
 
 fn read_entities(c: &mut Reader, lvl: &mut Level) -> Result<()> {
     let n = c.i32()?;
     for _ in 0..n.max(0) {
-        lvl.records.push(c.string()?);
+        lvl.records.push(crate::sym::Sym::new(&c.string()?));
     }
     let count = c.u32()? as usize;
     lvl.entities.reserve(c.capacity(count, 56));

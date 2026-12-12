@@ -24,7 +24,7 @@ pub struct CauldronPlugin;
 
 impl Plugin for CauldronPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<PotionRequest>()
+        app.add_message::<PotionRequest>()
             .init_default::<PotionWindow>()
             .add_systems(
                 Update,
@@ -143,7 +143,7 @@ pub fn reach_cauldron(
     };
     let Some(e) = interact.0 else { return };
     let Ok((gt, ch)) = npcs.get(e) else { return };
-    let rec = data.db.get(&ch.record);
+    let rec = data.db.get_sym(ch.record);
     if !rec.is_some_and(is_cauldron) {
         return;
     }
@@ -176,7 +176,7 @@ pub fn run_window(
                 if let Some(e) = npc
                     && !npcs
                         .get(*e)
-                        .is_ok_and(|(_, c)| data.db.get(&c.record).is_some_and(is_cauldron))
+                        .is_ok_and(|(_, c)| data.db.get_sym(c.record).is_some_and(is_cauldron))
                 {
                     continue;
                 }
@@ -191,7 +191,7 @@ pub fn run_window(
                 window.version += 1;
             }
             PotionRequest::Container(skill) if window.open => {
-                match gd_sim::potions::choose_container(&data.db, &mut loadout.skills, *skill) {
+                match gd_sim::potions::choose_container(data.db, &mut loadout.skills, *skill) {
                     Ok(()) => {
                         info!(
                             "potions window: container {}",
@@ -210,7 +210,7 @@ pub fn run_window(
                 }
             }
             PotionRequest::Modifier { skill, slot } if window.open => {
-                let trees = gd_sim::potions::trees(&data.db);
+                let trees = gd_sim::potions::trees(data.db);
                 let enabled = trees
                     .iter()
                     .find(|t| t.modifiers.iter().any(|m| m == skill))
@@ -219,8 +219,7 @@ pub fn run_window(
                     info!("potions window: no container chosen for {skill}");
                     continue;
                 }
-                match gd_sim::potions::place_modifier(&data.db, &mut loadout.skills, *skill, *slot)
-                {
+                match gd_sim::potions::place_modifier(data.db, &mut loadout.skills, *skill, *slot) {
                     Ok(()) => {
                         info!(
                             "potions window: modifier {} in slot {slot}",
@@ -244,7 +243,7 @@ pub fn run_window(
     if let Some(e) = window.cauldron.filter(|_| window.open) {
         let far = npcs.get(e).map_or(true, |(gt, c)| {
             gt.translation().distance(ptf.translation)
-                > crate::conversation::close_distance(data.db.get(&c.record))
+                > crate::conversation::close_distance(data.db.get_sym(c.record))
         });
         if far {
             close(&mut window);
@@ -261,7 +260,7 @@ fn wipe_switched_off(
     at: Vec3,
     loadout: &mut Loadout,
 ) {
-    let off: Vec<Sym> = gd_sim::potions::trees(&data.db)
+    let off: Vec<Sym> = gd_sim::potions::trees(data.db)
         .iter()
         .flat_map(|t| t.containers.iter().chain(&t.modifiers))
         .filter(|s| loadout.skills.level(**s) == 0)

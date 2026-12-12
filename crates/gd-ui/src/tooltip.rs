@@ -44,6 +44,7 @@ use crate::{HudValues, UiPanels};
 use alloc::borrow::Cow;
 use anvil_ecs::system::SystemParam;
 use anvil_platform::collections::HashMap;
+use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_formats::ui::layout_text;
 use gd_game::loot::GroundItem;
@@ -174,7 +175,7 @@ fn layout(
     let pad = |px: f32| (px * s) as i32 as f32;
     let right = pad(6.0);
     let default_style = gd_formats::ui::FontStyle {
-        font: "fonts/jura.fnt".into(),
+        font: gd_formats::sym::Sym::new("fonts/jura.fnt"),
         size: 16,
         min_size: 8,
         color0: [1.0; 3],
@@ -182,10 +183,10 @@ fn layout(
         flags: 0,
     };
     let mut sample_w = 0.0;
-    if let Some(f) = fonts.font(&gfx.data, &default_style.font) {
+    if let Some(f) = fonts.font(&gfx.data, default_style.font) {
         let sample = wrap_sample(screen_w);
         let size = default_style.scaled_size(s);
-        let v = f.bitmap(size, 0, sample);
+        let v = fonts.loaded(f).bitmap(size, 0, sample);
         sample_w = layout_text(
             v.font(),
             size,
@@ -215,25 +216,27 @@ fn layout(
         let (Some(path), indent) = fonts.class_style(&gfx.data, l.class) else {
             continue;
         };
-        let Some(mut st) = line_style(gfx, fonts, &path) else {
+        let Some(mut st) = line_style(gfx, fonts, path) else {
             continue;
         };
         if let Some(c) = recolor {
             (st.color0, st.color1) = (c, c);
         }
-        let Some(f) = fonts.font(&gfx.data, &st.font) else {
+        let Some(f) = fonts.font(&gfx.data, st.font) else {
             continue;
         };
         let size = st.scaled_size(s);
         let left = pad(indent + 6.0);
         let icon = l.icon.as_ref().and_then(|(path, scale)| {
-            let h = gfx.tex.get(&gfx.data, path, &mut gfx.images)?;
+            let h = gfx
+                .tex
+                .get(&gfx.data, gd_formats::sym::Sym::new(path), &mut gfx.images)?;
             let sz = gfx.images.get(&h)?.size();
             let px = |v: u32| (v as f32 * scale * s) as i32 as f32;
             Some((h, Vec2::new(px(sz.x), px(sz.y))))
         });
         let line_h = {
-            let v = f.bitmap(size, st.flags, "A");
+            let v = fonts.loaded(f).bitmap(size, st.flags, "A");
             layout_text(v.font(), size, st.flags, "A", (st.color0, st.color1)).height as f32
         };
         if l.text.is_empty() && icon.is_none() {
@@ -252,7 +255,6 @@ fn layout(
                 max_total - left - right
             }
         };
-        // The colour in effect carries over a `^n` break.
         let mut carry = String::new();
         let mut first = true;
         for part in text.split('\n') {
@@ -260,7 +262,7 @@ fn layout(
             carry = active_color(&part_c);
             let max_w = room(first).trunc();
             let measure = |t: &str| {
-                let v = f.bitmap(size, st.flags, t);
+                let v = fonts.loaded(f).bitmap(size, st.flags, t);
                 bitmap_width(v.font(), size, st.flags, t)
             };
             for row in wrap_by(&part_c, max_w, measure) {
@@ -277,9 +279,7 @@ fn layout(
                     x += isz.x + right;
                     h = h.max(isz.y);
                 }
-                let v = f.bitmap(size, st.flags, &row);
-                match fonts.rasterize_cached(&mut gfx.images, v.font(), v.atlas(), &st, size, &row)
-                {
+                match fonts.rasterize_cached(&mut gfx.images, f, &st, size, &row) {
                     Some(ti) => {
                         width = width.max(x + ti.layout.width as f32 + right);
                         h = h.max(ti.layout.height as f32);
@@ -321,9 +321,10 @@ fn owned(h: &Hovered) -> Option<(Item, Spot, Option<u64>)> {
     h.as_ref().map(|(i, s, p)| ((**i).clone(), *s, *p))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn hover(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut commands: Commands,
     window: Res<Window>,
     hovered_label: Res<crate::state::loot::HoveredLabel>,
@@ -355,7 +356,6 @@ fn hover(
         mut dps,
         bindings,
         stash,
-        anims,
         mut waited,
         mut shown_version,
         styles,
@@ -367,7 +367,6 @@ fn hover(
         Local<DpsJobs>,
         Res<gd_ui_kit::keys::KeyBindings>,
         Option<Res<gd_game_core::stash::Stash>>,
-        Res<gd_game_core::character::AnimCache>,
         Local<(Option<(Item, Spot, Option<u64>)>, gd_ui_kit::tip::TipDelay)>,
         Local<(u64, u32)>,
         Res<gd_game::item_style::ItemStyles>,
@@ -381,7 +380,6 @@ fn hover(
     let (win, Some(inv), mut fonts) = (&*window, inv, fonts) else {
         return;
     };
-    let anim_frames = anims.shared();
     let cursor = gd_ui_kit::cursor_px(win).map(|p| p / win.scale_factor());
     let mut hovered: Hovered = None;
     if let Some(c) = cursor
@@ -420,7 +418,7 @@ fn hover(
             hovered = Some((Cow::Borrowed(item), Spot::Inventory, None));
         } else if let Some((item, price)) = &gfx.trade.hover {
             hovered = Some((Cow::Borrowed(item), Spot::Inventory, *price));
-        } else if (options.flag("autoItemTooltips")
+        } else if (options.flag(Opt::AutoItemTooltips)
             || bindings.pressed(gd_ui_kit::keys::GROUND_TOOLTIP, &keys))
             && let Some(e) = hovered_label.0
         {
@@ -433,7 +431,7 @@ fn hover(
     }
     #[cfg(feature = "dev")]
     if let Some(v) = hooks.items.hover_item.as_deref() {
-        let mut it = v.split(',').map(str::to_string);
+        let mut it = v.split(',').map(gd_formats::name::Name::from);
         let mut n = || it.next().unwrap_or_default();
         let (base_name, relic_name, prefix_name, suffix_name) = (n(), n(), n(), n());
         let item = Item {
@@ -455,8 +453,6 @@ fn hover(
         };
         hovered = Some((Cow::Owned(item), spot, price));
     }
-    // The game menu takes the mouse; nor under a modal question or the stack window
-    // (whose buttons the tooltip would cover).
     if gfx.pause.menu
         || crate::apply::question_up(&inv, &gfx.trade, &gfx.confirm)
         || cursor.is_some_and(|c| gfx.stack.covers(c * win.scale_factor()))
@@ -477,7 +473,7 @@ fn hover(
     let tip_shown = waited.1.tick(gfx.time.delta_secs() * 1000.0, &gfx.pause);
     // The details flag (`QuestRewardItemIcon::GetRolloverText` computes it): Ctrl, the left trigger or
     // the option `detailItemTooltips`; a change rebuilds the text.
-    let details_option = options.flag("detailItemTooltips");
+    let details_option = options.flag(Opt::DetailItemTooltips);
     let scroll_pick = gfx.pick.as_ref().is_some_and(|p| p.scroll.is_some());
     let details = details_option
         || scroll_pick
@@ -492,12 +488,11 @@ fn hover(
             commands.entity(e).try_despawn();
         }
         *shown = owned(&hovered);
-        drop(hovered);
         let Some((item, spot, price)) = shown.clone() else {
             return;
         };
-        let idb = gfx.data.item_db();
-        let sheet = players.single().map(|c| &c.0.profile.sheet);
+        let idb = gfx.data.db;
+        let sheet = players.single().map(|c| &profiles[c.0.profile].sheet);
         let have = Have {
             level: progress.as_ref().map_or(1.0, |p| p.progress.level as f32),
             physique: sheet.as_ref().map_or(0.0, |s| s.physique),
@@ -505,46 +500,37 @@ fn hover(
             spirit: sheet.as_ref().map_or(0.0, |s| s.spirit),
             reduction: players
                 .single()
-                .map_or_else(Default::default, |c| c.0.profile.req_reduction),
+                .map_or_else(Default::default, |c| profiles[c.0.profile].req_reduction),
         };
         // Set counts read what is worn (the Loadout source), not a detached slot's item.
         let equipped = inv.worn();
         // The skill modifier blocks' numbers go through the player's profile.
         let player = players.single().map(|p| p.0);
         let skill_ctx = gd_sim::skill_tooltip::SkillTipCtx {
-            db: &gfx.data.db,
-            trees: &gfx.data.skill_trees(),
-            tags: &fonts.tags,
+            db: gfx.data.db,
+            trees: gfx.data.skill_trees(),
+            tags: fonts.tags,
             book: &gfx.hud.skills,
             player: gfx
                 .rules
                 .as_ref()
                 .zip(player)
-                .map(|(r, c)| (&*r.0, &*c.profile)),
+                .map(|(r, c)| (&r.0, &profiles[c.profile])),
             pet_bonuses: &[],
-        };
-        // `GameEngine::IsItemInFormulas` (`ItemArtifactFormula::GetUIDisplayText`): the
-        // account's learned blueprints (`formulas.gst`).
-        let known = |record: &str| {
-            stash.as_ref().is_some_and(|s| {
-                s.formulas
-                    .formula_records()
-                    .iter()
-                    .any(|l| l.eq_ignore_ascii_case(record))
-            })
         };
         // The base attack speed line's animation factor: the player's weapon
         // attack animation (`CharAttributeVal_BaseAttackSpeed::CreateText`).
         let weapon_anim_rate = players.single().map(|(_, _, _, _, character)| {
-            gd_game::sheet_dps::weapon_anim_rate(&gfx.data, &character.anims, &anim_frames)
+            gd_game::sheet_dps::weapon_anim_rate(&gfx.data, character.anims)
         });
         let ctx = TipCtx {
-            db: &idb,
-            tags: &fonts.tags,
+            db: idb,
+            tags: fonts.tags,
             have,
             equipped: &equipped,
             suppress_directions: price.is_some(),
-            formula_known: Some(&known),
+            // `GameEngine::IsItemInFormulas` (`ItemArtifactFormula::GetUIDisplayText`).
+            formula_known: stash.as_ref().map(|s| &s.formulas),
             skills: Some(&skill_ctx),
             details,
             details_option,
@@ -554,7 +540,7 @@ fn hover(
         };
         let ty = |it: &Item| {
             idb.get(&it.base_name)
-                .map_or(0, |r| gd_sim::items::illusion::item_type(&r.class))
+                .map_or(0, |r| gd_sim::items::illusion::item_type(r.class))
         };
         let compared: Vec<Item> = match spot {
             Spot::Equipped => Vec::new(),
@@ -578,8 +564,7 @@ fn hover(
             && let (Some((cb, loadout, caster, links, character)), Some(rules)) =
                 (players.single(), gfx.rules.as_ref())
         {
-            // `compare_dps` runs on the task pool; the tooltip waits for it (nothing drawn meanwhile).
-            let sig = (inv.version, cb.profile.level);
+            let sig = (inv.version, profiles[cb.profile].level);
             if dps.sig != sig {
                 dps.sig = sig;
                 dps.done.clear();
@@ -591,16 +576,14 @@ fn hover(
             } else {
                 if dps.job.as_ref().is_none_or(|(k, _)| *k != key) {
                     let (data, rules, profile) =
-                        (gfx.data.clone(), rules.0.clone(), cb.profile.clone());
+                        (*gfx.data, rules.0.clone(), profiles[cb.profile].clone());
                     let (loadout, caster, links) =
                         (loadout.clone(), caster.clone(), links.cloned());
-                    let (record, anims) = (character.record.clone(), character.anims.clone());
-                    let frames = anim_frames.clone();
+                    let (record, anims) = (character.record, character.anims.clone());
                     let (now, with) = (inv.weapon_gear(None), inv.weapon_gear(Some(&item)));
                     let off = inv.weapon_gear_offhand(&item);
                     let task = anvil_tasks::Job::spawn(move || {
-                        // `compare_dps` derives each tried gear's effective skills itself.
-                        let effective = loadout.effective_skills(&data.db, &data.skill_trees());
+                        let effective = loadout.effective_skills(data.db, data.skill_trees());
                         let inputs = gd_game::sheet_dps::Inputs {
                             data: &data,
                             rules: &rules,
@@ -609,14 +592,13 @@ fn hover(
                             effective: &effective,
                             caster: &caster,
                             links: links.as_ref(),
-                            record: &record,
+                            record: record.as_str(),
                             anims: &anims,
                         };
-                        let main =
-                            gd_game::sheet_dps::compare_dps(&inputs, &frames, &now, &with, details);
+                        let main = gd_game::sheet_dps::compare_dps(&inputs, &now, &with, details);
                         // The off-hand compare: the candidate in the off hand against the gear as worn.
                         let off = off.and_then(|g| {
-                            gd_game::sheet_dps::compare_dps(&inputs, &frames, &now, &g, details)
+                            gd_game::sheet_dps::compare_dps(&inputs, &now, &g, details)
                         });
                         (main, off)
                     });
@@ -630,7 +612,6 @@ fn hover(
                         (dps_delta, dps_offhand) = v;
                     }
                     None => {
-                        // Not ready: ask again next frame.
                         *shown = None;
                         return;
                     }
@@ -643,7 +624,7 @@ fn hover(
             ..ctx
         };
         let mut lines = item_tooltip(&ctx_dps, &item);
-        let name_color = style_name(&styles, &inv, &idb, &item, &mut lines);
+        let name_color = style_name(&styles, &inv, idb, &item, &mut lines);
         if lines.is_empty() {
             return;
         }
@@ -689,9 +670,9 @@ fn hover(
                 .unwrap_or(0);
             let (sell, refund) = gd_game::trade::sell_value(
                 &gfx.markets,
-                &idb,
-                key,
-                market,
+                idb,
+                *key,
+                *market,
                 &item,
                 difficulty,
                 gfx.trade.discount,
@@ -743,7 +724,7 @@ fn hover(
                     ..ctx
                 };
                 let mut l = item_tooltip(&ctx, e);
-                let c = style_name(&styles, &inv, &idb, e, &mut l);
+                let c = style_name(&styles, &inv, idb, e, &mut l);
                 l.insert(0, banner(&fonts, "tagItemCompareEquipped"));
                 (l, Spot::Equipped, c)
             })
@@ -753,7 +734,6 @@ fn hover(
             .iter()
             .map(|(l, sp, c)| spawn_box(&mut commands, &mut gfx, &mut fonts, (l, *c), *sp, win))
             .collect();
-        // Side by side, 16 px apart (physical px at the UI scale).
         let gap = 16.0
             * gfx
                 .scale
@@ -770,7 +750,6 @@ fn hover(
         }
         return;
     }
-    // Follow the cursor, kept inside the window; shown once its style's delay has passed.
     let Some(c) = cursor else { return };
     if !tip_shown {
         return;
@@ -801,7 +780,7 @@ fn hover(
 fn style_name(
     styles: &gd_game::item_style::ItemStyles,
     inv: &Inventory,
-    idb: &gd_sim::items::ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &Item,
     lines: &mut [Line],
 ) -> Option<[f32; 3]> {
@@ -834,7 +813,7 @@ fn spawn_box(
         .factor(win.physical_size().x, win.physical_size().y);
     let inv = 1.0 / win.scale_factor();
     let style_path = spot.style();
-    let db = gfx.data.db.clone();
+    let db = gfx.data.db;
     let rec = db.get(style_path);
     let f = |k: &str, d: f32| rec.as_ref().and_then(|r| r.f32(k)).unwrap_or(d);
     let bg = Color::srgba(

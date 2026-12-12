@@ -9,7 +9,36 @@
 //! The "nothing to reclaim" message box is the dialog manager's ok box.
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
+use gd_formats::ui::{Rect as URect, TextBox};
 use gd_game::reclamation::{ReclaimAnswer, ReclaimRequest, SkillReclamation, is_spirit_guide};
+
+/// A reclaim label (`textTag`, cut to its text box, over its `bitmapName` art centred on the box; PORT: the art's
+/// `bitmapX/YPadding` use is not traced).
+pub(crate) fn label(ui: &mut super::Ui, label: &gd_formats::arz::Record, o: Vec2) {
+    let tb = TextBox::from_record(label);
+    if let Some((h, size)) = label.str("bitmapName").and_then(|b| ui.image(b)) {
+        let (w, hgt) = (ui.sc(size.x as f32), ui.sc(size.y as f32));
+        let c = Vec2::new(
+            o.x + ui.sc(tb.rect.x + tb.rect.w * 0.5),
+            o.y + ui.sc(tb.rect.y + tb.rect.h * 0.5),
+        );
+        ui.quad(
+            h,
+            URect::new(c.x - w * 0.5, c.y - hgt * 0.5, w, hgt),
+            None,
+            Color::WHITE,
+        );
+    }
+    let t = label
+        .str("textTag")
+        .map(|t| ui.fonts.tag(t).to_string())
+        .unwrap_or_default();
+    let t = match tb.style.as_deref() {
+        Some(st) => ui.truncate_line(st, ui.sc(tb.rect.w), &t),
+        None => t,
+    };
+    ui.text(&tb, o, &t);
+}
 
 pub struct ReclamationUiPlugin;
 
@@ -113,7 +142,7 @@ fn spirit_guide_inputs(
     answers(b.0, b.1, b.2, b.3, b.4);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn click_spirit_guide(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: crate::state::casting::ClickKeys,
@@ -134,7 +163,7 @@ fn click_spirit_guide(
     let Some(e) = hovered.entity else { return };
     if npcs
         .get(e)
-        .is_ok_and(|c| data.db.get(&c.record).is_some_and(is_spirit_guide))
+        .is_ok_and(|c| data.db.get_sym(c.record).is_some_and(is_spirit_guide))
     {
         orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
     }
@@ -152,30 +181,15 @@ fn use_spirit_guide(
     mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
     mut tested: Local<bool>,
 ) {
-    if *tested || !hooks.gameplay.use_spirit_guide {
-        return;
-    }
-    let Some(tf) = players.single() else {
-        return;
-    };
-    let near = npcs
-        .iter()
-        .filter(|(_, gt, c)| {
-            gt.translation().distance(tf.translation) < 40.0
-                && data.db.get(&c.record).is_some_and(is_spirit_guide)
-        })
-        .min_by(|a, b| {
-            a.1.translation()
-                .distance(tf.translation)
-                .total_cmp(&b.1.translation().distance(tf.translation))
-        });
-    if let Some((e, gt, _)) = near {
-        *tested = true;
-        info!(
-            "GD_USE_SPIRIT_GUIDE: walking to the spirit guide at {}",
-            gt.translation()
+    if !*tested && hooks.gameplay.use_spirit_guide {
+        super::window::interact_nearest(
+            "SPIRIT_GUIDE",
+            &mut tested,
+            &npcs,
+            &players,
+            &mut orders,
+            |c| data.db.get_sym(c.record).is_some_and(is_spirit_guide),
         );
-        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
     }
 }
 
@@ -229,7 +243,7 @@ impl NoPointsBox {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build_box(
     mut commands: Commands,
     window: Res<Window>,
@@ -270,7 +284,6 @@ fn build_box(
         Vec2::new(size.x as f32, size.y as f32),
     );
     state.rects = super::confirm::ok_box(&mut ui, "tagReclaimNoPoints", (None, false));
-    // The box takes every click while up: no HUD button under it plays its sound.
     ui.sound_blocker(gd_formats::ui::Rect::new(
         0.0,
         0.0,
@@ -290,7 +303,6 @@ fn box_live(
     let (win, Some((ok, close)), Some(root)) = (&*window, state.rects, roots.one(BOX_ROOT)) else {
         return;
     };
-    // The game menu / Options over the box takes the pointer.
     let hit = super::cursor_px(win).filter(|_| !pause.menu).and_then(|p| {
         if super::contains(&ok, p) {
             Some(super::confirm::Hit::Yes)

@@ -60,9 +60,9 @@ fn dress_altars(
     mut a: CharAssets,
 ) {
     for (e, altar) in &new {
-        let db = a.data.db.clone();
+        let db = a.data.db;
         let model = match db
-            .get(&altar.record)
+            .get_sym(altar.record)
             .and_then(|r| r.str("mesh"))
             .map(|m| a.model_ready(m))
         {
@@ -72,7 +72,7 @@ fn dress_altars(
         };
         commands.entity(e).try_put(AltarLooks::default());
         if let Some(model) = model {
-            gd_render::model::spawn_model(&mut commands, e, &model);
+            a.spawn_model(&mut commands, e, &model);
         }
     }
 }
@@ -88,7 +88,7 @@ fn altar_looks(
             continue;
         }
         looks.shown = Some(altar.activated);
-        let Some(rec) = data.db.get(&a.record) else {
+        let Some(rec) = data.db.get_sym(a.record) else {
             continue;
         };
         if let Some(fx) = looks.fx.take() {
@@ -176,7 +176,7 @@ fn close_far(
     };
     let far = altars.get(e).map_or(true, |(gt, a)| {
         tf.translation.distance(gt.translation())
-            > gd_game::ascendant::altar_reach(&data.db, a, pcb.radius)
+            > gd_game::ascendant::altar_reach(data.db, a, pcb.radius)
     });
     if far {
         menu.open = false;
@@ -214,7 +214,7 @@ fn altar_key(
     if !bindings.just_pressed(gd_ui_kit::keys::ALTAR_WINDOW, &keys)
         || dialog.view.is_some()
         || rift_map.open
-        || !(hooked || gd_game::ascendant::may_use_altar(&data.db, rt.as_deref()))
+        || !(hooked || gd_game::ascendant::may_use_altar(data.db, rt.as_deref()))
     {
         return;
     }

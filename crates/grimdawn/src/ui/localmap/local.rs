@@ -69,14 +69,14 @@ pub(super) struct LocalBuilt {
     label: Option<Option<(String, Vec2)>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub(super) fn local_map(
     mut commands: Commands,
     window: Res<Window>,
     data: Res<GameData>,
     time: Res<RealTime>,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     fog: Option<Res<gd_game::fog::FogOfWar>>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     (rift, options, pause): (
@@ -105,7 +105,6 @@ pub(super) fn local_map(
             nodes.roots.despawn(&mut commands, LOCAL_ROOT);
             win_state.layout = LocalLayout::default();
         }
-        // The map image stays: opening again shows it at once.
         *built = LocalBuilt {
             cache: built.cache.take(),
             ..Default::default()
@@ -118,7 +117,6 @@ pub(super) fn local_map(
         *b = (*b - dt).max(0.0);
     }
     let blink_sig: [i32; 21] = win_state.blink.map(|b| (b * 0.02) as i32);
-    // Zoom easing (0.06 m per ms).
     let step = time.delta_secs() * 1000.0 * 0.06;
     let (z, zt) = (win_state.zoom, win_state.zoom_to);
     win_state.zoom = if (z - zt).abs() <= step {
@@ -149,42 +147,37 @@ pub(super) fn local_map(
     let centre =
         Vec2::new(cam.target.x, cam.target.z) + a.right * win_state.pan.x + a.up * win_state.pan.y;
     let view = view_of(centre, a, mpp, pane.w, pane.h);
-    let story = rt.as_ref().map(|r| r.story.borrow());
+    let story = rt.as_ref().map(|r| &r.story);
     let pl = player
         .single()
         .map(|t| (t.translation, t.rotation * Vec3::Z));
-    // The view turns with the camera: the pane's half-diagonal covers it at any angle.
     let radius = 0.5 * pane.w.hypot(pane.h) * mpp + GATHER_MARGIN;
-    let mut icons = gather(
+    let mut icons = Vec::new();
+    gather(
         &data,
         &assets.fonts,
-        story.as_deref(),
+        story,
         pl,
         &mut src,
         centre,
         radius,
+        &mut icons,
     );
-    icons.retain(|i| i.kind == 0 || fog.as_ref().is_none_or(|f| !f.is_in_fog(&world.map, i.at)));
+    icons.retain(|i| i.kind == 0 || fog.as_ref().is_none_or(|f| !f.is_in_fog(&world.0, i.at)));
     let dungeon = story
         .as_ref()
         .and_then(|s| s.endless.dungeon.as_ref().map(|d| d.id));
-    // The map image: the view scrolls across the cache; while the zoom eases (a new scale every frame) it is drawn
-    // without a margin.
     let px = UVec2::new(pane.w as u32, pane.h as u32);
-    let in_dungeon = |i: usize| {
-        story
-            .as_ref()
-            .is_some_and(|s| s.endless.in_dungeon(i, false))
-    };
     let (o, drawn) = MapCache::update(
         &mut built.cache,
         &mut MapSource {
             tiles: &mut tiles,
-            map: &world.map,
+            map: &world.0,
+            vfs: data.vfs,
             fog: fog.as_deref(),
             fog_new: fog.as_ref().is_some_and(|f| f.is_added()),
             minimap: false,
-            in_dungeon: &in_dungeon,
+            endless: story.map(|s| &s.endless),
             dungeon,
         },
         &view,
@@ -202,7 +195,6 @@ pub(super) fn local_map(
     if drawn && let Some(img) = assets.images.get_mut(&target) {
         img.data = Some(cache.rgba.clone());
     }
-    // Icons are placed on the view the image is cut at (whole pixels), so they step with the map under them.
     let shown = cache.shown(o);
     let isz = (24.0 * s).round();
     let placed: Vec<(Vec2, MapIcon, f32)> = icons
@@ -223,11 +215,12 @@ pub(super) fn local_map(
             Some((p + off + Vec2::new(pane.x, pane.y), i, angle))
         })
         .collect();
-    // The game menu / Options holds the cursor: no icon name under it.
     let cursor = gd_ui_kit::cursor_px(win).filter(|_| !pause.menu);
     let hover = cursor.and_then(|c| {
         placed.iter().rposition(|(p, i, _)| {
-            i.kind != 14 && !i.name.is_empty() && (c - *p).length() < isz * 0.5
+            i.kind != 14
+                && (c - *p).length() < isz * 0.5
+                && !src.label(&i.name, &assets.fonts, story).is_empty()
         })
     });
     let src_rect = Rect::new(
@@ -324,7 +317,7 @@ pub(super) fn local_map(
         }
         let o = Vec2::new(wr.x, wr.y);
         if let Some(t) = ui.record(AREA_TITLE) {
-            let tb = TextBox::from_record(&t);
+            let tb = TextBox::from_record(t);
             let name = ui.fonts.tag(&values.area_tag).to_owned();
             if !values.area_tag.is_empty() {
                 ui.text(&tb, o, &name);
@@ -344,7 +337,7 @@ pub(super) fn local_map(
             // PORT: a labelled button grows to fit its label (the stock one is
             // fixed at its bitmap's width).
             let tex_w = ui.sc(sz.x as f32);
-            let w = gd_ui_kit::widgets::button_width(ui, &b, tex_w, label);
+            let w = gd_ui_kit::widgets::button_width(ui, b, tex_w, label);
             let r = URect::new(
                 o.x + ui.sc(b.f32("bitmapPositionX").unwrap_or(0.0)),
                 o.y + ui.sc(b.f32("bitmapPositionY").unwrap_or(0.0)),
@@ -356,12 +349,10 @@ pub(super) fn local_map(
             } else {
                 ui.quad(img, r, None, Color::WHITE);
             }
-            // The record's soundNameDown on press.
             ui.record_path_button_sound(r, path);
             Some(r)
         };
         for (n, k) in LEGEND.into_iter().enumerate() {
-            // `bitmapNameInFocus` under the mouse.
             let path = format!("records/ui/mapaerial/iconbutton_{k}.dbr");
             if let Some(b) = ui.record(&path) {
                 let key = if win_state.legend_hover == Some(n) {
@@ -382,7 +373,7 @@ pub(super) fn local_map(
                 }
             }
             if let Some(t) = ui.record(&format!("records/ui/mapaerial/iconbutton_{k}text.dbr")) {
-                let tb = TextBox::from_record(&t);
+                let tb = TextBox::from_record(t);
                 let text = ui.fonts.tag(t.str("textTag").unwrap_or("")).to_owned();
                 // PORT: the stock legend text overflows its fixed box on a long
                 // localised label; here it truncates to the box's width.
@@ -444,8 +435,12 @@ pub(super) fn local_map(
     win_state.layout.window = Some(wr);
     win_state.layout.pane = pane;
     win_state.layout.mpp = mpp;
-    // The hovered icon's name, 3 px right of it, 5 px below its top.
-    let label = hover.map(|h| (placed[h].1.name.clone(), placed[h].0.round()));
+    let label = hover.map(|h| {
+        (
+            src.label(&placed[h].1.name, ui.fonts, story).into_owned(),
+            placed[h].0.round(),
+        )
+    });
     if built.label.as_ref() != Some(&label) {
         ui.root = nodes.relayer(ui.commands, ui.seq, root, LocalLayer::Label);
         if let Some((name, p)) = &label {

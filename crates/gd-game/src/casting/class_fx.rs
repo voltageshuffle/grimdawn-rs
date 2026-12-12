@@ -43,6 +43,7 @@ type Cones<'w, 's> = Query<'w, 's, (Entity, &'static mut ConeFx)>;
 struct ConeCaster<'a> {
     tf: &'a Transform,
     character: &'a Character,
+    pose: &'a CharPose,
     point: &'a str,
     ch: &'a Channel,
     target: Option<Vec3>,
@@ -51,6 +52,7 @@ struct ConeCaster<'a> {
 /// Returns the emit point, aim point, effect rotation and `GetMaxConeLength`.
 fn cone_frame(
     data: &GameData,
+    meshes: &Assets<Msh>,
     coll: &crate::collision::WorldCollision,
     rec: &Record,
     c: ConeCaster,
@@ -58,14 +60,18 @@ fn cone_frame(
     let ConeCaster {
         tf,
         character,
+        pose,
         point,
         ch,
         target,
     } = c;
-    let emit = tf.transform_point(character.posed_point(point).unwrap_or(Vec3::Y));
+    let emit = tf.transform_point(
+        pose.posed_point(character.mesh(meshes), point)
+            .unwrap_or(Vec3::Y),
+    );
     let half_height = data
         .db
-        .get(&character.record)
+        .get_sym(character.record)
         .and_then(|r| r.f32("actorHeight"))
         .unwrap_or(0.0)
         * character.scale
@@ -89,18 +95,23 @@ pub(super) fn channel_charge_fx(
             Commands,
             Res<Time>,
             Res<GameData>,
+            Res<Assets<Msh>>,
             Res<crate::collision::WorldCollision>,
-            Query<(
-                Entity,
-                &Transform,
-                &Character,
-                Option<&Channel>,
-                Option<&mut ChannelFx>,
-                Option<&gd_game_core::weapon_pool::SkillLinks>,
-                Option<&Loadout>,
-                Option<&mut Caster>,
-            )>,
-            Query<(&Transform, &Character), Without<Dead>>,
+            Query<
+                (
+                    Entity,
+                    &Transform,
+                    &Character,
+                    &CharPose,
+                    Option<&Channel>,
+                    Option<&mut ChannelFx>,
+                    Option<&gd_game_core::weapon_pool::SkillLinks>,
+                    Option<&Loadout>,
+                ),
+                Or<(With<Channel>, With<ChannelFx>)>,
+            >,
+            Query<(&Transform, &Character, Option<&mut Caster>)>,
+            Query<(&Transform, &Character, &CharPose), Without<Dead>>,
             Cones,
             Query<&mut Transform, (With<EffectSpec>, Without<Character>)>,
             Query<
@@ -127,30 +138,39 @@ pub(super) fn channel_charge_fx(
             )>,
         ),
     )>,
+    want: Local<Vec<(Sym, u32)>>,
+    mut mods: Local<Vec<(&'static Record, usize)>>,
 ) {
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) = s.p0();
-    channel_fx(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p0();
+    channel_fx(
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, &mut mods,
+    );
     let (a0, a1, a2) = s.p1();
-    charge_fx(a0, a1, a2);
+    charge_fx(a0, a1, a2, want, &mut mods);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn channel_fx(
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     coll: Res<crate::collision::WorldCollision>,
-    mut q: Query<(
-        Entity,
-        &Transform,
-        &Character,
-        Option<&Channel>,
-        Option<&mut ChannelFx>,
-        Option<&gd_game_core::weapon_pool::SkillLinks>,
-        Option<&Loadout>,
-        Option<&mut Caster>,
-    )>,
-    targets: Query<(&Transform, &Character), Without<Dead>>,
+    mut q: Query<
+        (
+            Entity,
+            &Transform,
+            &Character,
+            &CharPose,
+            Option<&Channel>,
+            Option<&mut ChannelFx>,
+            Option<&gd_game_core::weapon_pool::SkillLinks>,
+            Option<&Loadout>,
+        ),
+        Or<(With<Channel>, With<ChannelFx>)>,
+    >,
+    mut owners: Query<(&Transform, &Character, Option<&mut Caster>)>,
+    targets: Query<(&Transform, &Character, &CharPose), Without<Dead>>,
     mut cones: Cones,
     mut placed: Query<&mut Transform, (With<EffectSpec>, Without<Character>)>,
     foes: Query<
@@ -164,16 +184,17 @@ pub(super) fn channel_fx(
     >,
     sides: Query<crate::combat::SideData>,
     mut hits: MessageWriter<SkillHit>,
+    mods: &mut Vec<(&'static Record, usize)>,
 ) {
     let dt = time.delta_secs();
-    for (e, tf, character, ch, fx, links, loadout, mut caster) in &mut q {
+    for (e, tf, character, pose, ch, fx, links, loadout) in &mut q {
         let ch = ch.filter(|c| {
-            data.db.get(c.skill.as_str()).is_some_and(|r| {
-                matches!(
-                    r.class.as_str(),
-                    "Skill_AttackSpellCone" | "Skill_AttackRadiusSpin" | "Skill_AttackRadiusGrow"
-                )
-            })
+            matches!(
+                c.kind,
+                gd_game_core::casting::ChannelKind::Cone
+                    | gd_game_core::casting::ChannelKind::Spin
+                    | gd_game_core::casting::ChannelKind::Grow
+            )
         });
         let Some(ch) = ch else {
             if let Some(fx) = fx {
@@ -182,20 +203,20 @@ pub(super) fn channel_fx(
             }
             continue;
         };
-        let Some(rec) = data.db.get(ch.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(ch.skill) else {
             continue;
         };
-        let mods = gd_game_core::skill_fx::override_mods(
-            &data.db,
-            links,
-            loadout.map(|l| &l.skills),
-            ch.skill,
-        );
         // `GetValidTarget`: a living character target's `Target` point.
         let target = ch
             .target
             .and_then(|t| targets.get(t).ok())
-            .map(|(ttf, tch)| ttf.transform_point(tch.posed_point("Target").unwrap_or(Vec3::Y)));
+            .map(|(ttf, tch, tpose)| {
+                ttf.transform_point(
+                    tpose
+                        .posed_point(tch.mesh(&meshes), "Target")
+                        .unwrap_or(Vec3::Y),
+                )
+            });
         let mut fx = match fx {
             Some(fx) if fx.skill == ch.skill => fx,
             other => {
@@ -206,21 +227,27 @@ pub(super) fn channel_fx(
                     skill: ch.skill,
                     fx: None,
                     step: None,
-                    point: rec.str("emitPointName").unwrap_or("L Hand").to_owned(),
+                    point: rec.str("emitPointName").unwrap_or("L Hand"),
                 };
-                if rec.class == "Skill_AttackRadiusSpin"
-                    && let Some(aura) =
-                        gd_game_core::skill_fx::spin_aura(rec, ch.level_index, &mods)
+                gd_game_core::skill_fx::override_mods_into(
+                    data.db,
+                    links,
+                    loadout.map(|l| &l.skills),
+                    ch.skill,
+                    mods,
+                );
+                if ch.kind == gd_game_core::casting::ChannelKind::Spin
+                    && let Some(aura) = gd_game_core::skill_fx::spin_aura(rec, ch.level_index, mods)
                 {
-                    new.fx = Some(spawn_on(&mut commands, e, ch.skill, &aura, Vec3::ZERO));
+                    new.fx = Some(spawn_on(&mut commands, e, ch.skill, aura, Vec3::ZERO));
                 }
                 // `ActivateNow`: pays the energy once; no entry without a cone effect record.
-                if rec.class == "Skill_AttackSpellCone"
+                if ch.kind == gd_game_core::casting::ChannelKind::Cone
                     && let Some(record) =
-                        gd_game_core::skill_fx::cone_effect(rec, ch.level_index, &mods)
+                        gd_game_core::skill_fx::cone_effect(rec, ch.level_index, mods)
                 {
                     let cost = level_f(rec, "skillManaCost", ch.level_index);
-                    if let Some(c) = caster.as_deref_mut() {
+                    if let Ok((_, _, Some(mut c))) = owners.get_mut(e) {
                         if c.energy < cost {
                             commands.entity(e).try_strip::<Channel>();
                             continue;
@@ -229,12 +256,14 @@ pub(super) fn channel_fx(
                     }
                     let (emit, aim, rotation, max) = cone_frame(
                         &data,
+                        &meshes,
                         &coll,
                         rec,
                         ConeCaster {
                             tf,
                             character,
-                            point: &new.point,
+                            pose,
+                            point: new.point,
                             ch,
                             target,
                         },
@@ -265,17 +294,19 @@ pub(super) fn channel_fx(
                 continue;
             }
         };
-        match rec.class.as_str() {
-            "Skill_AttackSpellCone" => {
+        match ch.kind {
+            gd_game_core::casting::ChannelKind::Cone => {
                 if let Some((_, mut c)) = fx.fx.and_then(|f| cones.get_mut(f).ok()) {
                     (c.emit, c.aim, c.rotation, c.max) = cone_frame(
                         &data,
+                        &meshes,
                         &coll,
                         rec,
                         ConeCaster {
                             tf,
                             character,
-                            point: &fx.point,
+                            pose,
+                            point: fx.point,
                             ch,
                             target,
                         },
@@ -283,14 +314,21 @@ pub(super) fn channel_fx(
                     c.caster_rot = tf.rotation;
                 }
             }
-            "Skill_AttackRadiusGrow" => {
+            gd_game_core::casting::ChannelKind::Grow => {
                 let radius = grow_radius(rec, ch.level_index, ch.held, character.spell_speed);
                 let step = gd_game_core::skill_fx::grow_step(rec, radius);
                 if fx.step != Some(step) {
                     fx.step = Some(step);
                     stop(&mut commands, &mut cones, fx.fx.take());
-                    if let Some(n) = gd_game_core::skill_fx::grow_effect(rec, step, &mods) {
-                        gd_game_core::visuals::notify(&mut commands, &n);
+                    gd_game_core::skill_fx::override_mods_into(
+                        data.db,
+                        links,
+                        loadout.map(|l| &l.skills),
+                        ch.skill,
+                        mods,
+                    );
+                    if let Some(n) = gd_game_core::skill_fx::grow_effect(rec, step, mods) {
+                        gd_game_core::visuals::notify(&mut commands, n.as_str());
                         fx.fx = Some(
                             commands
                                 .spawn((
@@ -309,15 +347,14 @@ pub(super) fn channel_fx(
         }
     }
     for (f, mut c) in &mut cones {
-        let owner = q.get_mut(c.owner).ok();
+        let owner = owners.get_mut(c.owner).ok();
         if owner.is_none() {
             c.retract = c.retract.or(Some(0.0));
         }
-        let Some(rec) = data.db.get(c.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(c.skill) else {
             commands.entity(f).try_despawn();
             continue;
         };
-        // State 1: the delay, then the effect starts emitting where the cone is.
         let placement = Transform {
             translation: c.emit,
             rotation: c.rotation,
@@ -332,13 +369,13 @@ pub(super) fn channel_fx(
             if c.delay > 0.0 {
                 continue;
             }
-            gd_game_core::visuals::notify(&mut commands, &c.record);
+            gd_game_core::visuals::notify(&mut commands, c.record.as_str());
             c.effect = Some(
                 commands
                     .spawn((
                         EffectSpec {
                             despawn_when_complete: true,
-                            ..EffectSpec::record(c.record.clone())
+                            ..EffectSpec::record(c.record)
                         },
                         placement,
                     ))
@@ -346,7 +383,6 @@ pub(super) fn channel_fx(
             );
         }
         if c.retract.is_some() {
-            // State 4: the effect stays; at the length it stops emitting (state 5).
             if c.retract(dt) {
                 if let Some(fx) = c.effect {
                     commands.entity(fx).try_put(StopEmitting);
@@ -355,19 +391,17 @@ pub(super) fn channel_fx(
                 continue;
             }
         } else {
-            // State 2: the length grows and the effect follows the caster.
             let max = c.max;
             c.grow(dt, max);
             if let Some(mut t) = c.effect.and_then(|fx| placed.get_mut(fx).ok()) {
                 *t = placement;
             }
         }
-        // The timer runs in states 2 and 4.
         c.tick -= dt;
         if c.tick > 0.0 {
             continue;
         }
-        let (_, otf, character, .., caster) = match owner {
+        let (otf, character, caster) = match owner {
             Some(o) => o,
             None => {
                 c.tick = super::spell_beams::strike_period(rec, None);
@@ -416,25 +450,24 @@ pub(super) fn charge_fx(
         Option<&gd_game_core::weapon_pool::SkillLinks>,
         Option<&Loadout>,
     )>,
+    mut want: Local<Vec<(Sym, u32)>>,
+    mods: &mut Vec<(&'static Record, usize)>,
 ) {
     for (e, charges, shown, links, loadout) in &mut q {
-        let want: Vec<(Sym, u32)> = charges
-            .0
-            .iter()
-            .filter(|(s, _)| {
-                data.db
-                    .get(s.as_str())
-                    .is_some_and(|r| r.class == "Skill_WeaponPool_ChargedScaling")
-            })
-            .map(|(s, c)| (*s, c.count))
-            .collect();
+        want.clear();
+        want.extend(
+            charges
+                .0
+                .iter()
+                .filter(|(_, c)| c.scaling)
+                .map(|(s, c)| (*s, c.count)),
+        );
         let Some(mut shown) = shown else {
             if want.iter().any(|w| w.1 > 0) {
                 commands.entity(e).try_put(ChargeFx::default());
             }
             continue;
         };
-        // A skill whose charge changed (or is gone) stops its effect.
         shown.0.retain(|(s, n, f)| {
             let same = want.iter().any(|(w, c)| *w == *s && c == n);
             if !same {
@@ -442,21 +475,22 @@ pub(super) fn charge_fx(
             }
             same
         });
-        for (skill, count) in want {
+        for &(skill, count) in want.iter() {
             if count == 0 || shown.0.iter().any(|(s, ..)| *s == skill) {
                 continue;
             }
-            let Some(rec) = data.db.get(skill.as_str()) else {
+            let Some(rec) = data.db.get_sym(skill) else {
                 continue;
             };
-            let mods = gd_game_core::skill_fx::override_mods(
-                &data.db,
+            gd_game_core::skill_fx::override_mods_into(
+                data.db,
                 links,
                 loadout.map(|l| &l.skills),
                 skill,
+                mods,
             );
-            if let Some(aura) = gd_game_core::skill_fx::charge_aura(rec, count, &mods) {
-                let f = spawn_on(&mut commands, e, skill, &aura, Vec3::ZERO);
+            if let Some(aura) = gd_game_core::skill_fx::charge_aura(rec, count, mods) {
+                let f = spawn_on(&mut commands, e, skill, aura, Vec3::ZERO);
                 shown.0.push((skill, count, f));
             }
         }

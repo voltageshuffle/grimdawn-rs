@@ -6,7 +6,7 @@ use alloc::collections::BTreeMap;
 use anvil_platform::collections::HashMap;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use gd_formats::arc::Arc;
+use gd_formats::arc::Archive;
 use gd_formats::map::{Level, MapFile};
 use gd_formats::vfs::Database;
 use std::path::{Path, PathBuf};
@@ -185,12 +185,15 @@ fn open_map(path: &Path) -> Result<MapFile> {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("arc"))
     {
-        let a = Arc::open(arc).with_context(|| format!("open {arc}"))?;
+        let a = Archive::open(arc).with_context(|| format!("open {arc}"))?;
         let e = a
             .find(entry)
             .or_else(|| a.find(&entry.replace('/', "\\")))
             .with_context(|| format!("{entry} not found in {arc}"))?;
-        return MapFile::from_source(s.into_owned(), a.open_entry(e)?);
+        return MapFile::from_source(
+            s.into_owned(),
+            gd_formats::map::Source::Entry(a.open_entry(e)?),
+        );
     }
     MapFile::open(path.to_str().unwrap())
 }

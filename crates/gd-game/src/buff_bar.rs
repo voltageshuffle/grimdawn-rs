@@ -129,13 +129,13 @@ fn round(rec: &Record) -> bool {
 
 /// The buff record a `Skill_BuffRadius` / `Skill_BuffOther` / toggled aura puts on its targets.
 fn buff_of<'a>(db: &'a Database, rec: &'a Record) -> Option<(Sym, &'a Record)> {
-    let b = gd_sim::skills::profile_name(rec)?;
-    db.get(b).map(|r| (Sym::new(b), r))
+    let b = gd_game_core::casting::profile_sym(rec)?;
+    db.get_sym(b).map(|r| (b, r))
 }
 
 /// (debuff, round, passive); round is its own `roundBitmap`, `parent_round` or a passive.
 fn flags(rec: &Record, parent_round: bool) -> (bool, bool, bool) {
-    let passive = is_passive(&rec.class);
+    let passive = is_passive(rec.class);
     (
         gd_game_core::skill_buffs::is_debuff(rec),
         round(rec) || parent_round || passive,
@@ -228,10 +228,10 @@ impl PlayerIcons {
             if *l == 0 {
                 continue;
             }
-            let Some(rec) = db.get(s.as_str()) else {
+            let Some(rec) = db.get_sym(*s) else {
                 continue;
             };
-            let c = rec.class.as_str();
+            let c = rec.class;
             let li = (*l as usize).saturating_sub(1);
             let kind = if self_trackable(c) && loadout.skill_active(db, *s) {
                 SkillKind::SelfBuff { plain: plain(c) }
@@ -247,11 +247,11 @@ impl PlayerIcons {
                 }
             } else if c == "Skill_TargetedSpawnPet" && rec.bool("trackSpawns") {
                 // Skill_TargetedSpawnPet::TrackableTotalTime: GetPetLimit(level), the modifier-summed limit.
-                let mods: Vec<(gd_formats::arz::Record, usize)> = links
+                let mods: Vec<(&gd_formats::arz::Record, usize)> = links
                     .map(|l| {
                         l.mods_of(*s)
                             .iter()
-                            .filter_map(|(m, ml)| db.get_owned(m.as_str()).map(|r| (r, *ml)))
+                            .filter_map(|(m, ml)| db.get_sym(*m).map(|r| (r, *ml)))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -282,7 +282,7 @@ impl PlayerIcons {
             if *l == 0 {
                 continue;
             }
-            let Some(rec) = db.get(s.as_str()) else {
+            let Some(rec) = db.get_sym(*s) else {
                 continue;
             };
             if rec.class != "Skill_BuffRadiusToggled"
@@ -393,7 +393,7 @@ impl PlayerIcons {
         // Item and sub skills: the timed buffs not matched above. Step 2's temp skills go after the auras' buffs.
         let temp = |rec: &Record| {
             matches!(
-                rec.class.as_str(),
+                rec.class,
                 "Skill_BuffRadius" | "Skill_BuffOther" | "Skill_ChargedBuffOther"
             ) && buff_of(db, rec).is_some()
                 || rec.class.starts_with("SkillBuff")
@@ -402,7 +402,7 @@ impl PlayerIcons {
             if used.contains(&i) || !left.is_finite() {
                 continue;
             }
-            let Some(rec) = db.get(s.as_str()) else {
+            let Some(rec) = db.get_sym(*s) else {
                 continue;
             };
             if !temp(rec) {
@@ -416,13 +416,13 @@ impl PlayerIcons {
         }
         // Allies' auras' buffs, unless the player's own aura has the same buff.
         for b in received.map(|r| r.list.as_slice()).unwrap_or_default() {
-            let Some(brec) = db.get(b.buff.as_str()) else {
+            let Some(brec) = db.get_sym(b.buff) else {
                 continue;
             };
             if brec.bool("hideFromUI") || w.out[auras_from..w.n].iter().any(|a| b.buff == a.key) {
                 continue;
             }
-            let parent = db.get(b.skill.as_str()).is_some_and(round);
+            let parent = db.get_sym(b.skill).is_some_and(round);
             // `SkillBuff::TrackableTotalTime` is 0 for ≤ 1500 ms (an aura pass's buff): no timer.
             let track = if b.total > crate::auras::BUFF_SECS {
                 Track::Duration(b.left)
@@ -437,7 +437,7 @@ impl PlayerIcons {
             if used.contains(&i) || !left.is_finite() {
                 continue;
             }
-            let Some(rec) = db.get(s.as_str()) else {
+            let Some(rec) = db.get_sym(*s) else {
                 continue;
             };
             if !temp(rec) {
@@ -445,7 +445,7 @@ impl PlayerIcons {
             }
             if let Some((b, brec)) = buff_of(db, rec).filter(|_| {
                 matches!(
-                    rec.class.as_str(),
+                    rec.class,
                     "Skill_BuffRadius" | "Skill_BuffOther" | "Skill_ChargedBuffOther"
                 )
             }) {
@@ -495,21 +495,18 @@ pub fn pet_icons<'a>(
         }
     };
     for (s, _) in pet.map(|p| p.toggled()).unwrap_or_default() {
-        if let Some(rec) = db.get(s.as_str()).filter(|r| self_trackable(&r.class)) {
+        if let Some(rec) = db.get_sym(*s).filter(|r| self_trackable(r.class)) {
             add(rec);
         }
     }
     for a in damage.map(|d| d.0.as_slice()).unwrap_or_default() {
-        if let Some(rec) = db
-            .get(a.skill.as_str())
-            .filter(|r| self_trackable(&r.class))
-        {
+        if let Some(rec) = db.get_sym(a.skill).filter(|r| self_trackable(r.class)) {
             add(rec);
         }
     }
     let timed = pet.map(|p| p.buffs()).unwrap_or_default();
     for (s, _, _) in timed {
-        if let Some(rec) = db.get(s.as_str()).filter(|r| self_trackable(&r.class)) {
+        if let Some(rec) = db.get_sym(*s).filter(|r| self_trackable(r.class)) {
             add(rec);
         }
     }
@@ -519,13 +516,13 @@ pub fn pet_icons<'a>(
             && !gd_game_core::skill_buffs::is_debuff(r)
     };
     for (s, _, _) in timed.iter().rev() {
-        if let Some(rec) = db.get(s.as_str()).filter(|r| shown(r)) {
+        if let Some(rec) = db.get_sym(*s).filter(|r| shown(r)) {
             add(rec);
         }
     }
     for b in received.map(|r| r.list.as_slice()).unwrap_or_default() {
         if let Some(rec) = db
-            .get(b.buff.as_str())
+            .get_sym(b.buff)
             .filter(|r| !r.bool("hideFromUI") && !gd_game_core::skill_buffs::is_debuff(r))
         {
             add(rec);

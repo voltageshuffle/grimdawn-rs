@@ -43,7 +43,6 @@
 //! PORT: the broken mesh loads in the background (`CharAssets::model_ready`); one not built at the break is
 //! spawned on a later frame ([`PendingDebris`]), while the break sound and effects play at once.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_scene::math::Affine3A;
 pub use gd_game::breakables::*;
 pub use gd_game_core::world::Breakable;
@@ -90,8 +89,8 @@ fn dress_breakables(
     a: &mut CharAssets,
 ) {
     for (e, b) in &new {
-        let db = a.data.db.clone();
-        let rec = db.get(&b.record);
+        let db = a.data.db;
+        let rec = db.get_sym(b.record);
         if rec.is_some_and(|r| !a.record_ready(r)) {
             continue;
         }
@@ -106,8 +105,8 @@ fn dress_breakables(
 
 fn debris(mut commands: Commands, mut broke: MessageReader<Broke>, mut a: CharAssets) {
     for b in broke.read() {
-        let db = a.data.db.clone();
-        if let Some(rec) = db.get(&b.record) {
+        let db = a.data.db;
+        if let Some(rec) = db.get_sym(b.record) {
             spawn_debris(&mut commands, &mut a, rec, b.transform, (b.dir, b.force));
         }
     }
@@ -131,8 +130,8 @@ struct Debris {
     /// at the destructible's own position). PORT: a piece's landing is its
     /// first contact. `Destructible::PlayBodyFallSound`: a landing on water (surface 7) plays
     /// `splashSound` instead. PORT: the piece's surface is the one under it at its landing (`surface_below`).
-    impact: Option<String>,
-    splash: Option<String>,
+    impact: Option<&'static str>,
+    splash: Option<&'static str>,
     parts: Vec<Entity>,
     /// The fade materials: per-instance copies of the parts' `bonefadeskinned`
     /// materials ([`FLAG_BONE_FADE`]), made when the fade starts; `Some([])` when the mesh has none (it stays opaque).
@@ -140,7 +139,11 @@ struct Debris {
 }
 
 /// The pak of a piece's first landing on `surface` (`PlayBodyFallSound`: water is `splashSound`).
-fn fall_pak<'a>(surface: u32, impact: Option<&'a str>, splash: Option<&'a str>) -> Option<&'a str> {
+fn fall_pak(
+    surface: u32,
+    impact: Option<&'static str>,
+    splash: Option<&'static str>,
+) -> Option<&'static str> {
     if surface == gd_sim::surface::Surface::Water as u32 {
         splash
     } else {
@@ -218,7 +221,6 @@ impl Debris {
                         ),
                         _ => (Vec3::ZERO, Vec3::ZERO),
                     };
-                    // The box's inertia about its axes: m (b² + c²) / 3 of the half extents.
                     let h2 = Vec3::from(half) * Vec3::from(half);
                     let inertia =
                         Vec3::new(h2.y + h2.z, h2.x + h2.z, h2.x + h2.y) * (self.mass / 3.0);
@@ -256,8 +258,9 @@ fn frame_rotation(c: &gd_formats::msh::Coords) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn fly_debris(
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut commands: Commands,
     time: Res<Time>,
     mut q: Query<(
@@ -283,7 +286,7 @@ fn fly_debris(
         }
         let Some(skel) = skel else { continue };
         if d.pieces.is_empty() {
-            d.pieces = d.launch(&skel.msh, root);
+            d.pieces = d.launch(gd_game_core::character::mesh_of(&meshes, &skel.msh), root);
             debug!("debris: {} pieces, mode {}", d.pieces.len(), d.mode);
         }
         let steps = d.clock.steps(dt);
@@ -294,7 +297,6 @@ fn fly_debris(
             if steps == 0 || p.still >= SLEEP_TIME {
                 continue;
             }
-            // The world near the box and where this frame's steps can take it.
             let span = steps as f32 * drop_body::STEP;
             let (lo, hi) = body.aabb();
             let reach = Vec3::splat(drop_body::CONTACT_THRESHOLD + 0.1)
@@ -304,7 +306,6 @@ fn fly_debris(
             tris.clear();
             coll.triangles_near(lo, hi, &mut tris);
             tris.sort_by_key(|t| t.owner);
-            // No collision loaded there: a floor at the nav ground under the box.
             let c = Vec3::from(body.pos);
             if tris.is_empty()
                 && let Some(y) = nav.0.ground([c.x, c.y + 0.5, c.z])
@@ -337,9 +338,9 @@ fn fly_debris(
                         falloff: true,
                         splash: if water { 2 } else { 0 },
                     });
-                    if let Some(pak) = fall_pak(surface, d.impact.as_deref(), d.splash.as_deref()) {
+                    if let Some(pak) = fall_pak(surface, d.impact, d.splash) {
                         commands.write_message(gd_game_core::visuals::PlaySound {
-                            pak: pak.to_owned(),
+                            pak,
                             at: Some(root.translation()),
                         });
                     }
@@ -356,9 +357,13 @@ fn fly_debris(
                 }
             }
         }
-        // The bones follow their bodies: turned about the body's centre at the break, then moved with it.
         let root_m = root.affine();
-        for (i, (p, b)) in d.pieces.iter().zip(&skel.msh.bones).enumerate() {
+        for (i, (p, b)) in d
+            .pieces
+            .iter()
+            .zip(&gd_game_core::character::mesh_of(&meshes, &skel.msh).bones)
+            .enumerate()
+        {
             let moved = p.body.as_ref().map_or(Affine3A::IDENTITY, |body| {
                 Affine3A::from_rotation_translation(
                     Quat::from_array(body.rot) * p.rot0.inverse(),
@@ -403,10 +408,10 @@ fn spawn_debris(
 ) {
     if let Some(mesh) = rec.str("brokenMesh") {
         match assets.model_ready(mesh) {
-            Ready::Done(model) => spawn_broken(commands, rec, &model, tf, push),
+            Ready::Done(model) => spawn_broken(commands, assets, rec, &model, tf, push),
             Ready::Loading => {
                 commands.spawn(PendingDebris {
-                    record: rec.name.clone(),
+                    record: rec.name,
                     tf,
                     push,
                 });
@@ -418,7 +423,7 @@ fn spawn_debris(
     // position, after the break effects. PORT: the looping `intactSound` (no stock record sets it) is not played.
     if let Some(pak) = rec.str("breakSound").filter(|p| !p.is_empty()) {
         commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
+            pak,
             at: Some(tf.translation),
         });
     }
@@ -435,7 +440,7 @@ fn spawn_debris(
 /// spawns it once built.
 #[derive(Component)]
 struct PendingDebris {
-    record: String,
+    record: &'static str,
     tf: Transform,
     push: (Vec3, f32),
 }
@@ -446,13 +451,13 @@ fn pending_debris(
     a: &mut CharAssets,
 ) {
     for (e, p) in &pending {
-        let db = a.data.db.clone();
-        if let Some(rec) = db.get(&p.record)
+        let db = a.data.db;
+        if let Some(rec) = db.get(p.record)
             && let Some(mesh) = rec.str("brokenMesh")
         {
             match a.model_ready(mesh) {
                 Ready::Loading => continue,
-                Ready::Done(model) => spawn_broken(&mut commands, rec, &model, p.tf, p.push),
+                Ready::Done(model) => spawn_broken(&mut commands, a, rec, &model, p.tf, p.push),
                 Ready::Failed => {}
             }
         }
@@ -462,8 +467,9 @@ fn pending_debris(
 
 fn spawn_broken(
     commands: &mut Commands,
+    assets: &CharAssets,
     rec: &gd_formats::arz::Record,
-    model: &Arc<gd_render::model::ModelAsset>,
+    model: &Handle<gd_render::model::ModelAsset>,
     tf: Transform,
     (dir, push): (Vec3, f32),
 ) {
@@ -485,7 +491,6 @@ fn spawn_broken(
         3 => (tf.rotation * dir).normalize_or(Vec3::Y),
         _ => Vec3::Y,
     };
-    // `PickStatics` (module doc).
     let mut statics: Vec<String> = rec
         .strs("fixedStatics")
         .into_iter()
@@ -507,23 +512,12 @@ fn spawn_broken(
     }
     statics.extend(random.into_iter().take(n).map(str::to_owned));
     let ne = commands
-        .spawn((
-            tf,
-            Visibility::default(),
-            gd_render::model::ExternalPose,
-            Name::new("broken"),
-        ))
+        .spawn((tf, Visibility::default(), gd_render::model::ExternalPose))
         .id();
-    let parts = gd_render::model::spawn_model_with(commands, ne, model, |_, m| m.clone());
+    let parts = assets.spawn_model_with(commands, ne, model, |_, m| m.clone());
     let debris = Debris {
-        impact: rec
-            .str("impactSound")
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        splash: rec
-            .str("splashSound")
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
+        impact: rec.str("impactSound").filter(|s| !s.is_empty()),
+        splash: rec.str("splashSound").filter(|s| !s.is_empty()),
         pieces: Vec::new(),
         clock: drop_body::Clock::default(),
         age: 0.0,
@@ -568,7 +562,7 @@ fn test_debris(
         return;
     }
     *timer = 3.0;
-    let db = assets.data.db.clone();
+    let db = assets.data.db;
     if let Some(r) = db.get(&rec) {
         spawn_debris(
             &mut commands,

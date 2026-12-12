@@ -7,31 +7,32 @@
 //!   (`-2^2` = -4); unary `+` is skipped;
 //! - arithmetic is f32 (`powf` for `^`); unresolved variables read as 0.
 //!
-//! PORT: the engine builds an RPN list and evaluates it iteratively; the port
-//! builds a tree evaluated recursively, so [`Expr::parse`] rejects trees deeper
-//! than [`MAX_DEPTH`].
+//! An [`Expr`] is the RPN list the parser makes (flat ops, evaluated on a fixed stack; [`Expr::parse`] rejects
+//! equations needing more than [`MAX_STACK`] operands at once).
 //!
-//! [`Expr::parse_with`] resolves variable names to slots at parse time for
-//! [`Expr::eval_slots`].
-use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
+//! [`Expr::parse_with`] resolves variable names to slots at parse time for [`Expr::eval_slots`] (the hot
+//! combat formulas); the others read their variables by name through [`Expr::eval`].
+use alloc::{boxed::Box, vec::Vec};
 
 // `^` takes its base from game data (0 or negative are possible): the correctly rounded kernel, not the fast domain-limited `powf`.
 use anvil_platform::math::Precise as _;
 use anyhow::{Result, bail};
 
+/// A parsed equation: RPN ops and the names of its by-name variables.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
-    Num(f32),
-    Var(String),
-    /// A variable [`Expr::parse_with`] resolved: its slot in the values of
-    /// [`Expr::eval_slots`], and its name for [`Expr::eval`].
-    Slot(u8, String),
-    Neg(Box<Expr>),
-    Bin(Op, Box<Expr>, Box<Expr>),
+pub struct Expr {
+    ops: Box<[Op]>,
+    /// `Op::Var(i)` reads `names[i]`.
+    names: Box<[Box<str>]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Op {
+enum Op {
+    Num(f32),
+    /// A variable [`Expr::parse_with`] resolved: its slot in the values of [`Expr::eval_slots`].
+    Slot(u8),
+    Var(u16),
+    Neg,
     Add,
     Sub,
     Mul,
@@ -40,13 +41,14 @@ pub enum Op {
 }
 
 impl Op {
+    #[inline]
     fn apply(self, a: f32, b: f32) -> f32 {
         match self {
             Op::Add => a + b,
             Op::Sub => a - b,
             Op::Mul => a * b,
             Op::Div => a / b,
-            Op::Pow => a.powf_precise(b),
+            _ => a.powf_precise(b),
         }
     }
 }
@@ -64,7 +66,7 @@ impl StackOp {
             StackOp::Bin(Op::Add | Op::Sub) => 0,
             StackOp::Bin(Op::Mul | Op::Div) => 1,
             StackOp::Neg => 2,
-            StackOp::Bin(Op::Pow) => 3,
+            StackOp::Bin(_) => 3,
             StackOp::Paren => 4,
         }
     }
@@ -77,44 +79,59 @@ impl StackOp {
     }
 }
 
-/// Deepest tree [`Expr::parse`] accepts (`eval` and drop recurse per level).
-pub const MAX_DEPTH: u32 = 256;
+/// The most operands [`Expr::parse`] accepts on the evaluation stack at once.
+pub const MAX_STACK: usize = 64;
 
-fn push(out: &mut Vec<(Expr, u32)>, e: Expr, depth: u32) -> Result<()> {
-    if depth > MAX_DEPTH {
-        bail!("equation nested deeper than {MAX_DEPTH}");
-    }
-    out.push((e, depth));
-    Ok(())
+/// The RPN list under construction and its operand count.
+struct Out {
+    ops: Vec<Op>,
+    depth: usize,
 }
 
-fn reduce(op: StackOp, out: &mut Vec<(Expr, u32)>) -> Result<()> {
-    match op {
-        StackOp::Neg => {
-            let (a, d) = out
-                .pop()
-                .ok_or_else(|| anyhow::anyhow!("missing operand"))?;
-            push(out, Expr::Neg(Box::new(a)), d + 1)?;
+impl Out {
+    fn leaf(&mut self, op: Op) -> Result<()> {
+        self.depth += 1;
+        if self.depth > MAX_STACK {
+            bail!("equation needs more than {MAX_STACK} operands at once");
         }
-        StackOp::Bin(o) => {
-            let (Some((b, db)), Some((a, da))) = (out.pop(), out.pop()) else {
-                bail!("missing operand")
-            };
-            push(out, Expr::Bin(o, Box::new(a), Box::new(b)), da.max(db) + 1)?;
-        }
-        StackOp::Paren => bail!("unbalanced '('"),
+        self.ops.push(op);
+        Ok(())
     }
-    Ok(())
+
+    fn reduce(&mut self, op: StackOp) -> Result<()> {
+        match op {
+            StackOp::Neg if self.depth >= 1 => self.ops.push(Op::Neg),
+            StackOp::Bin(o) if self.depth >= 2 => {
+                self.depth -= 1;
+                self.ops.push(o);
+            }
+            StackOp::Paren => bail!("unbalanced '('"),
+            _ => bail!("missing operand"),
+        }
+        Ok(())
+    }
 }
 
 impl Expr {
+    /// A constant.
+    pub fn num(n: f32) -> Expr {
+        Expr {
+            ops: Box::new([Op::Num(n)]),
+            names: Box::new([]),
+        }
+    }
+
     pub fn parse(src: &str) -> Result<Expr> {
         Self::parse_with(src, &|_| None)
     }
 
-    pub fn parse_with(src: &str, slot: &dyn Fn(&str) -> Option<u8>) -> Result<Expr> {
+    pub fn parse_with(src: &str, slot: &impl Fn(&str) -> Option<u8>) -> Result<Expr> {
         let b = src.as_bytes();
-        let mut out: Vec<(Expr, u32)> = Vec::new();
+        let mut out = Out {
+            ops: Vec::new(),
+            depth: 0,
+        };
+        let mut names: Vec<Box<str>> = Vec::new();
         let mut ops: Vec<StackOp> = Vec::new();
         let mut expect_operand = true;
         let mut i = 0;
@@ -125,7 +142,7 @@ impl Expr {
                 while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
                     i += 1;
                 }
-                out.push((Expr::Num(gd_formats::util::atof(&src[s..i]) as f32), 1));
+                out.leaf(Op::Num(gd_formats::util::atof(&src[s..i]) as f32))?;
                 expect_operand = false;
                 continue;
             }
@@ -135,11 +152,17 @@ impl Expr {
                     i += 1;
                 }
                 let name = &src[s..i];
-                let e = match slot(name) {
-                    Some(k) => Expr::Slot(k, name.to_owned()),
-                    None => Expr::Var(name.to_owned()),
+                let op = match slot(name) {
+                    Some(k) => Op::Slot(k),
+                    None => {
+                        names.push(name.into());
+                        let Ok(k) = u16::try_from(names.len() - 1) else {
+                            bail!("too many variables in \"{src}\"")
+                        };
+                        Op::Var(k)
+                    }
                 };
-                out.push((e, 1));
+                out.leaf(op)?;
                 expect_operand = false;
                 continue;
             }
@@ -152,7 +175,7 @@ impl Expr {
                 b')' => loop {
                     match ops.pop() {
                         Some(StackOp::Paren) => break,
-                        Some(op) => reduce(op, &mut out)?,
+                        Some(op) => out.reduce(op)?,
                         None => bail!("unbalanced ')' in \"{src}\""),
                     }
                 },
@@ -184,7 +207,7 @@ impl Expr {
                                 break;
                             }
                             ops.pop();
-                            reduce(top, &mut out)?;
+                            out.reduce(top)?;
                         }
                     }
                     ops.push(new);
@@ -195,34 +218,61 @@ impl Expr {
             i += 1;
         }
         while let Some(op) = ops.pop() {
-            reduce(op, &mut out)?;
+            out.reduce(op)?;
         }
-        if out.len() != 1 {
+        if out.depth != 1 {
             bail!("malformed equation \"{src}\"");
         }
-        Ok(out.pop().unwrap().0)
+        Ok(Expr {
+            ops: out.ops.into(),
+            names: names.into(),
+        })
     }
 
-    pub fn eval(&self, vars: &dyn Fn(&str) -> Option<f32>) -> f32 {
-        match self {
-            Expr::Num(n) => *n,
-            Expr::Var(v) | Expr::Slot(_, v) => vars(v).unwrap_or(0.0),
-            Expr::Neg(a) => -a.eval(vars),
-            Expr::Bin(op, a, b) => op.apply(a.eval(vars), b.eval(vars)),
+    /// Runs the ops; `leaf` reads a `Slot` or `Var`. `parse` guarantees the stack never under- or overflows.
+    #[inline]
+    fn run(&self, leaf: impl Fn(Op) -> f32) -> f32 {
+        let mut st = [0.0f32; MAX_STACK];
+        let mut sp = 0;
+        for &op in &*self.ops {
+            match op {
+                Op::Num(n) => {
+                    st[sp] = n;
+                    sp += 1;
+                }
+                Op::Slot(_) | Op::Var(_) => {
+                    st[sp] = leaf(op);
+                    sp += 1;
+                }
+                Op::Neg => st[sp - 1] = -st[sp - 1],
+                _ => {
+                    sp -= 1;
+                    st[sp - 1] = op.apply(st[sp - 1], st[sp]);
+                }
+            }
         }
+        st[0]
     }
 
-    /// Evaluates with slot variables read from `values` (0 past its end) and
-    /// the rest resolved by `slot` (an expression parsed without it).
-    pub fn eval_slots(&self, values: &[f32], slot: &dyn Fn(&str) -> Option<u8>) -> f32 {
-        let get = |k: u8| values.get(usize::from(k)).copied().unwrap_or(0.0);
-        match self {
-            Expr::Num(n) => *n,
-            Expr::Slot(k, _) => get(*k),
-            Expr::Var(v) => slot(v).map_or(0.0, get),
-            Expr::Neg(a) => -a.eval_slots(values, slot),
-            Expr::Bin(op, a, b) => op.apply(a.eval_slots(values, slot), b.eval_slots(values, slot)),
-        }
+    /// Evaluates with every variable read by name from `vars` (`None` reads 0). For an expression parsed
+    /// without slots ([`Expr::parse`]).
+    pub fn eval(&self, vars: &impl Fn(&str) -> Option<f32>) -> f32 {
+        self.run(|op| match op {
+            Op::Var(i) => vars(&self.names[usize::from(i)]).unwrap_or(0.0),
+            _ => {
+                debug_assert!(false, "slot read by name");
+                0.0
+            }
+        })
+    }
+
+    /// Evaluates with slot variables read from `values`; the by-name variables (unresolved by
+    /// [`Expr::parse_with`]) read 0. `values` has every slot `parse_with` resolved to.
+    pub fn eval_slots(&self, values: &[f32]) -> f32 {
+        self.run(|op| match op {
+            Op::Slot(k) => values[usize::from(k)],
+            _ => 0.0,
+        })
     }
 }
 

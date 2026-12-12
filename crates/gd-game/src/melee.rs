@@ -74,7 +74,7 @@ pub struct MeleePlugin;
 
 impl Plugin for MeleePlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ProjectileCollided>().add_systems(
+        app.add_message::<ProjectileCollided>().add_systems(
             Update,
             projectile_collisions.before(gd_game_core::combat::CombatSet),
         );
@@ -294,7 +294,7 @@ pub fn sync_slots(
             s.radius = cb.radius;
             continue;
         }
-        let rec = monster.and_then(|m| data.db.get(&m.record));
+        let rec = monster.and_then(|m| data.db.get_sym(m.record));
         let count = |key: &str| {
             rec.as_ref()
                 .and_then(|r| r.i32(key))

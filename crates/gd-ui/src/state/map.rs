@@ -76,13 +76,16 @@ impl MapWindow {
     pub fn covers(&self, rift: &RiftgateMap, p: Vec2) -> bool {
         self.local_shown(rift) && self.layout.window.is_some_and(|r| contains(&r, p))
     }
-    pub fn legend_rollover(&self, rift: &RiftgateMap) -> Option<(URect, String)> {
+    /// The legend icon under the cursor: its rect and [`LEGEND`] index.
+    pub fn legend_hover(&self, rift: &RiftgateMap) -> Option<(URect, usize)> {
         let i = self.legend_hover.filter(|_| self.local_shown(rift))?;
         let r = self.layout.legend.iter().find(|(k, _)| *k == i)?.1;
-        Some((
-            r,
-            format!("records/ui/mapaerial/iconbutton_{}rollover.dbr", LEGEND[i]),
-        ))
+        Some((r, i))
+    }
+
+    /// The rollover record of the [`LEGEND`] entry `i`.
+    pub fn legend_record(i: usize) -> String {
+        format!("records/ui/mapaerial/iconbutton_{}rollover.dbr", LEGEND[i])
     }
 
     pub fn switch(&mut self, rift: &RiftgateMap) {

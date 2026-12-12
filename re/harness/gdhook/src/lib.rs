@@ -56,7 +56,14 @@ struct SockAddrIn {
 
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn CreateThread(sa: *mut c_void, stack: usize, f: unsafe extern "system" fn(*mut c_void) -> u32, p: *mut c_void, flags: u32, id: *mut u32) -> H;
+    fn CreateThread(
+        sa: *mut c_void,
+        stack: usize,
+        f: unsafe extern "system" fn(*mut c_void) -> u32,
+        p: *mut c_void,
+        flags: u32,
+        id: *mut u32,
+    ) -> H;
     fn VirtualProtect(a: *mut c_void, n: usize, prot: u32, old: *mut u32) -> i32;
     fn VirtualAlloc(a: *mut c_void, n: usize, kind: u32, prot: u32) -> *mut u8;
     fn VirtualQuery(a: *const c_void, m: *mut Mbi, n: usize) -> usize;
@@ -68,8 +75,19 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> H;
     fn GetEnvironmentVariableA(name: *const u8, buf: *mut u8, size: u32) -> u32;
     fn GetTickCount() -> u32;
-    fn AddVectoredExceptionHandler(first: u32, f: unsafe extern "system" fn(*mut *mut u8) -> i32) -> H;
-    fn CreateFileA(name: *const u8, access: u32, share: u32, sa: *mut c_void, disp: u32, flags: u32, tmpl: H) -> H;
+    fn AddVectoredExceptionHandler(
+        first: u32,
+        f: unsafe extern "system" fn(*mut *mut u8) -> i32,
+    ) -> H;
+    fn CreateFileA(
+        name: *const u8,
+        access: u32,
+        share: u32,
+        sa: *mut c_void,
+        disp: u32,
+        flags: u32,
+        tmpl: H,
+    ) -> H;
     fn WriteFile(h: H, buf: *const u8, len: u32, written: *mut u32, ov: *mut c_void) -> i32;
     fn CloseHandle(h: H) -> i32;
     fn GetCurrentProcessId() -> u32;
@@ -242,11 +260,22 @@ unsafe fn out_wstr(p: *const u16) {
                 0x5c => out_bytes(b"\\\\"),
                 0..=0x1f => {
                     let h = b"0123456789abcdef";
-                    out_bytes(&[b'\\', b'u', b'0', b'0', h[(c >> 4) as usize], h[(c & 15) as usize]]);
+                    out_bytes(&[
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        h[(c >> 4) as usize],
+                        h[(c & 15) as usize],
+                    ]);
                 }
                 0x20..=0x7f => out_bytes(&[c as u8]),
                 0x80..=0x7ff => out_bytes(&[0xc0 | (c >> 6) as u8, 0x80 | (c & 0x3f) as u8]),
-                0x800..=0xffff => out_bytes(&[0xe0 | (c >> 12) as u8, 0x80 | ((c >> 6) & 0x3f) as u8, 0x80 | (c & 0x3f) as u8]),
+                0x800..=0xffff => out_bytes(&[
+                    0xe0 | (c >> 12) as u8,
+                    0x80 | ((c >> 6) & 0x3f) as u8,
+                    0x80 | (c & 0x3f) as u8,
+                ]),
                 _ => out_bytes(&[
                     0xf0 | (c >> 18) as u8,
                     0x80 | ((c >> 12) & 0x3f) as u8,
@@ -308,7 +337,8 @@ type UpdatePageFn = unsafe extern "system" fn(usize, u32);
 unsafe extern "system" fn read_play_menu_hook(this: usize) -> usize {
     unsafe {
         PLAY_MENU = this;
-        let f: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(READ_PLAY_MENU_TRAMP);
+        let f: unsafe extern "system" fn(usize) -> usize =
+            core::mem::transmute(READ_PLAY_MENU_TRAMP);
         f(this)
     }
 }
@@ -416,7 +446,10 @@ unsafe extern "system" fn veh(ep: *mut *mut u8) -> i32 {
         log_hex(*(rec.add(40) as *const u64));
         log_bytes(b"\ncmd ");
         log_bytes(&CMD[..CMD_LEN]);
-        let names: [&[u8]; 16] = [b"rax", b"rcx", b"rdx", b"rbx", b"rsp", b"rbp", b"rsi", b"rdi", b"r8", b"r9", b"r10", b"r11", b"r12", b"r13", b"r14", b"r15"];
+        let names: [&[u8]; 16] = [
+            b"rax", b"rcx", b"rdx", b"rbx", b"rsp", b"rbp", b"rsi", b"rdi", b"r8", b"r9", b"r10",
+            b"r11", b"r12", b"r13", b"r14", b"r15",
+        ];
         for (i, n) in names.iter().enumerate() {
             log_bytes(b"\n");
             log_bytes(n);
@@ -448,7 +481,15 @@ unsafe extern "system" fn veh(ep: *mut *mut u8) -> i32 {
         let h = if (*path)[0] == 0 {
             -1isize as H
         } else {
-            CreateFileA((*path).as_ptr(), 0x40000000, 1, null_mut(), 2, 0x80, null_mut())
+            CreateFileA(
+                (*path).as_ptr(),
+                0x40000000,
+                1,
+                null_mut(),
+                2,
+                0x80,
+                null_mut(),
+            )
         };
         if h as isize != -1 {
             let mut w = 0u32;
@@ -463,7 +504,9 @@ unsafe extern "system" fn veh(ep: *mut *mut u8) -> i32 {
 fn cmd_is(name: &[u8]) -> bool {
     unsafe {
         let c = &CMD[..CMD_LEN];
-        c.len() >= name.len() && &c[..name.len()] == name && (c.len() == name.len() || c[name.len()] == b' ')
+        c.len() >= name.len()
+            && &c[..name.len()] == name
+            && (c.len() == name.len() || c[name.len()] == b' ')
     }
 }
 
@@ -659,10 +702,12 @@ unsafe fn run_command() {
             let mut player = 0usize;
             let mut region = 0usize;
             if ge != 0 {
-                let gmp: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
+                let gmp: unsafe extern "system" fn(usize) -> usize =
+                    core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
                 player = gmp(ge);
                 if player != 0 {
-                    let gr: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(ENGINE + RVA_ENTITY_GET_REGION);
+                    let gr: unsafe extern "system" fn(usize) -> usize =
+                        core::mem::transmute(ENGINE + RVA_ENTITY_GET_REGION);
                     region = gr(player);
                 }
             }
@@ -708,17 +753,20 @@ unsafe fn run_command() {
             // The cached character attributes (GetTotalCharAttribute) stay the load-time snapshot, taken with every
             // passive enabled, while the restoration hold is set. Release it the way the game does.
             let ge = *((GAME + RVA_G_GAME_ENGINE) as *const usize);
-            let gmp: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
+            let gmp: unsafe extern "system" fn(usize) -> usize =
+                core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
             let player = if ge == 0 { 0 } else { gmp(ge) };
             if player == 0 {
                 out_bytes(b"{\"ok\":0,\"err\":\"no main player\"}");
                 return;
             }
-            let bio_of: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(GAME + RVA_GET_CHARACTER_BIO);
+            let bio_of: unsafe extern "system" fn(usize) -> usize =
+                core::mem::transmute(GAME + RVA_GET_CHARACTER_BIO);
             let bio = bio_of(player);
             let held = *((bio + BIO_RESTORATION_HOLD) as *const u8);
             if held != 0 {
-                let clear: unsafe extern "system" fn(usize, usize) = core::mem::transmute(GAME + RVA_CLEAR_RESTORATION_HOLD);
+                let clear: unsafe extern "system" fn(usize, usize) =
+                    core::mem::transmute(GAME + RVA_CLEAR_RESTORATION_HOLD);
                 clear(bio, player);
             }
             out_bytes(b"{\"ok\":1,\"was_held\":");
@@ -726,15 +774,19 @@ unsafe fn run_command() {
             out_bytes(b"}");
         } else if cmd_is(b"raw") {
             let ge = *((GAME + RVA_G_GAME_ENGINE) as *const usize);
-            let gmp: unsafe extern "system" fn(usize) -> usize = core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
+            let gmp: unsafe extern "system" fn(usize) -> usize =
+                core::mem::transmute(GAME + RVA_GET_MAIN_PLAYER);
             let player = if ge == 0 { 0 } else { gmp(ge) };
             if player == 0 {
                 out_bytes(b"{\"ok\":0,\"err\":\"no main player\"}");
                 return;
             }
-            let total: unsafe extern "system" fn(usize, u32) -> f32 = core::mem::transmute(GAME + RVA_TOTAL_CHAR_ATTRIBUTE);
-            let oa: unsafe extern "system" fn(usize, f32) -> f32 = core::mem::transmute(GAME + RVA_DESIGNER_OA);
-            let da: unsafe extern "system" fn(usize, f32) -> f32 = core::mem::transmute(GAME + RVA_DESIGNER_DA);
+            let total: unsafe extern "system" fn(usize, u32) -> f32 =
+                core::mem::transmute(GAME + RVA_TOTAL_CHAR_ATTRIBUTE);
+            let oa: unsafe extern "system" fn(usize, f32) -> f32 =
+                core::mem::transmute(GAME + RVA_DESIGNER_OA);
+            let da: unsafe extern "system" fn(usize, f32) -> f32 =
+                core::mem::transmute(GAME + RVA_DESIGNER_DA);
             out_bytes(b"{\"ok\":1,\"attr\":[");
             for t in 0..6u32 {
                 if t != 0 {
@@ -795,7 +847,8 @@ unsafe fn run_command() {
 // ---- Server thread ----
 unsafe fn env_port() -> u16 {
     let mut buf = [0u8; 16];
-    let n = unsafe { GetEnvironmentVariableA(c"GDHOOK_PORT".as_ptr().cast(), buf.as_mut_ptr(), 16) } as usize;
+    let n = unsafe { GetEnvironmentVariableA(c"GDHOOK_PORT".as_ptr().cast(), buf.as_mut_ptr(), 16) }
+        as usize;
     let mut v: u32 = 0;
     for &c in &buf[..n.min(16)] {
         if c.is_ascii_digit() {
@@ -815,9 +868,18 @@ unsafe fn install() {
         RENDER_TRAMP = trampoline(ENGINE + RVA_ENGINE_RENDER, RENDER_STOLEN);
         GAME_UPDATE_TRAMP = trampoline(GAME + RVA_GAME_UPDATE, GAME_UPDATE_STOLEN);
         READ_PLAY_MENU_TRAMP = trampoline(EXE + RVA_READ_PLAY_MENU, READ_PLAY_MENU_STOLEN);
-        write_code(EXE + RVA_READ_PLAY_MENU, &abs_jmp(read_play_menu_hook as *const () as usize));
-        write_code(ENGINE + RVA_ENGINE_RENDER, &abs_jmp(render_hook as *const () as usize));
-        write_code(GAME + RVA_GAME_UPDATE, &abs_jmp(game_update_hook as *const () as usize));
+        write_code(
+            EXE + RVA_READ_PLAY_MENU,
+            &abs_jmp(read_play_menu_hook as *const () as usize),
+        );
+        write_code(
+            ENGINE + RVA_ENGINE_RENDER,
+            &abs_jmp(render_hook as *const () as usize),
+        );
+        write_code(
+            GAME + RVA_GAME_UPDATE,
+            &abs_jmp(game_update_hook as *const () as usize),
+        );
         let fg = fake_foreground as *const () as usize;
         patch_iat(ENGINE, b"GetForegroundWindow", fg);
         patch_iat(EXE, b"GetForegroundWindow", fg);
@@ -831,7 +893,12 @@ unsafe fn serve(client: usize) {
         let line = &mut LINE;
         let mut len = 0usize;
         loop {
-            let n = recv(client, line.as_mut_ptr().add(len), (line.len() - len) as i32, 0);
+            let n = recv(
+                client,
+                line.as_mut_ptr().add(len),
+                (line.len() - len) as i32,
+                0,
+            );
             if n <= 0 {
                 return;
             }
@@ -878,7 +945,12 @@ unsafe extern "system" fn server_thread(_: *mut c_void) -> u32 {
         let s = socket(2, 1, 6);
         let one: u32 = 1;
         setsockopt(s, 0xffff, 0x0004, (&one as *const u32).cast(), 4); // SO_REUSEADDR
-        let a = SockAddrIn { family: 2, port: env_port().to_be(), addr: u32::from_be_bytes([127, 0, 0, 1]).to_be(), zero: [0; 8] };
+        let a = SockAddrIn {
+            family: 2,
+            port: env_port().to_be(),
+            addr: u32::from_be_bytes([127, 0, 0, 1]).to_be(),
+            zero: [0; 8],
+        };
         if bind(s, &a, core::mem::size_of::<SockAddrIn>() as i32) != 0 || listen(s, 4) != 0 {
             return 1;
         }
@@ -903,7 +975,10 @@ static ARM: AtomicU32 = AtomicU32::new(0);
 
 #[inline(never)]
 unsafe fn arm() {
-    if ARM.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    if ARM
+        .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return;
     }
     unsafe {
@@ -917,7 +992,11 @@ unsafe fn arm() {
             return;
         }
         let path = &raw mut CRASH_PATH;
-        let n = GetEnvironmentVariableA(c"GDHOOK_CRASH_LOG".as_ptr().cast(), (*path).as_mut_ptr(), 519);
+        let n = GetEnvironmentVariableA(
+            c"GDHOOK_CRASH_LOG".as_ptr().cast(),
+            (*path).as_mut_ptr(),
+            519,
+        );
         if n == 0 || n >= 519 {
             (*path)[0] = 0;
         }

@@ -12,6 +12,7 @@
 use super::GdDefaults;
 use crate::prelude::*;
 use anvil_gfx::buffer::ShaderBuffer;
+use gd_formats::options::Opt;
 use gd_game_core::day_clock::{DayNightCycle, TimeOfDay};
 use gd_game_core::save::MapLayout;
 
@@ -149,7 +150,6 @@ fn player_light(
                 Visibility::Hidden,
                 DayNightColors { day, night },
                 PlayerLight { base: radius },
-                Name::new("player light"),
             ))
             .id();
         commands.entity(p).add_child(light);
@@ -160,6 +160,7 @@ fn player_light_tuning(
     a: (
         Query<(&PlayerLight, &ChildOf, &mut PointLight)>,
         Query<&gd_game_core::combat::Combatant>,
+        Res<gd_game_core::combat::Profiles>,
     ),
     b: (
         Res<gd_game_core::options::GameOptions>,
@@ -167,19 +168,22 @@ fn player_light_tuning(
         Commands,
     ),
 ) {
-    player_light_radius(a.0, a.1);
+    player_light_radius(a.0, a.1, a.2);
     player_light_shadow(b.0, b.1, b.2);
 }
 
 fn player_light_radius(
     mut lights: Query<(&PlayerLight, &ChildOf, &mut PointLight)>,
     owners: Query<&gd_game_core::combat::Combatant>,
+    profiles: Res<gd_game_core::combat::Profiles>,
 ) {
     for (light, parent, mut point) in &mut lights {
         let Ok(c) = owners.get(parent.parent()) else {
             continue;
         };
-        let radius = gd_sim::stats::light_radius(light.base, c.profile.sheet.light_radius).max(0.0);
+        let radius =
+            gd_sim::stats::light_radius(light.base, profiles[c.profile].sheet.light_radius)
+                .max(0.0);
         if point.range != radius {
             point.range = radius;
             point.intensity = 40_000.0 * radius;
@@ -194,10 +198,7 @@ fn player_light_shadow(
     lights: Query<(Entity, Option<&super::point_shadow::ShadowPriority>), With<PlayerLight>>,
     mut commands: Commands,
 ) {
-    let want = matches!(
-        options.get("lightingQuality"),
-        Some(gd_formats::options::Value::Quality(q)) if super::shadow::quality_index(q) == 3
-    );
+    let want = super::shadow::quality_index(options.quality(Opt::LightingQuality)) == 3;
     for (e, cur) in &lights {
         match (want, cur) {
             (true, None) => {
@@ -221,7 +222,7 @@ fn advance_time_of_day(
     clock: Res<gd_game_core::day_clock::DayClock>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
-    let cycle = options.flag("dayNightCycle");
+    let cycle = options.flag(Opt::DayNightCycle);
     // Screenshot runs keep noon (`GD_TIME` picks another hour).
     #[cfg(feature = "dev")]
     let cycle = cycle && hooks.shot.path.is_none();
@@ -455,7 +456,7 @@ pub struct Ambiance {
 }
 
 impl Ambiance {
-    /// `weights(layer, radius)` = [`gd_game_core::levels::Levels::sector_weights`];
+    /// `weights(layer, radius, out)` = [`gd_game_core::levels::Levels::sector_weights`] into `out`;
     /// `transform_deg` = `gameengine.dbr` `lightingTransformation`;
     /// `fog_clamp` = [`depth_fog_clamp`]; `cell` = the layer-4 (day / night) id of the cell under the target
     /// ([`Self::is_day`]); `weather` = the weather increments
@@ -466,9 +467,11 @@ impl Ambiance {
     /// `AmbianceManager::UpdateModifierSlot` adds the density (then clamps to 0..1), the distance to
     /// the depth fog's start before the depth-fog clamp (the end stays) and the
     /// colour (clamped 0..1).
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     fn compute<'t>(
         tables: &'t Tables,
-        weights: impl Fn(usize, f32) -> Vec<([i32; 4], f32)>,
+        buf: &mut Vec<([i32; 4], f32)>,
+        mut weights: impl FnMut(usize, f32, &mut Vec<([i32; 4], f32)>),
         time: f32,
         transform_deg: f32,
         fog_clamp: f32,
@@ -484,7 +487,8 @@ impl Ambiance {
         let area_cycle = cell
             .and_then(|g| tables.daynight.iter().find(|(id, ..)| *id == g))
             .map_or(&default_cycle, |(.., c)| c);
-        for (g, w) in weights(4, 20.0) {
+        weights(4, 20.0, buf);
+        for &(g, w) in buf.iter() {
             if let Some((_, n, c)) = tables.daynight.iter().find(|(id, _, _)| *id == g) {
                 let (l, s, gr) = c.lighting(time);
                 light += w * l;
@@ -517,7 +521,8 @@ impl Ambiance {
         let (mut fog_color, mut depth_density, mut height_density) = (Vec3::ZERO, 0.0, 0.0);
         let (mut depth, mut height) = (Vec2::ZERO, Vec2::ZERO);
         let mut rest = 1.0;
-        for (g, w) in weights(0, 20.0) {
+        weights(0, 20.0, buf);
+        for &(g, w) in buf.iter() {
             if let Some((_, m)) = tables.modifiers.iter().find(|(id, ..)| *id == g) {
                 lm += w * m.light;
                 sm += w * m.sky;
@@ -550,7 +555,8 @@ impl Ambiance {
         );
 
         let mut bloom = Vec3::ZERO;
-        for (g, w) in weights(5, 5.0) {
+        weights(5, 5.0, buf);
+        for &(g, w) in buf.iter() {
             if let Some((_, b)) = tables.bloom.iter().find(|(id, _)| *id == g) {
                 bloom += w * *b;
             }
@@ -559,7 +565,8 @@ impl Ambiance {
 
         let (mut adjust, mut tint) = (Vec3::ZERO, Vec3::ZERO);
         let mut rest = 1.0;
-        for (g, w) in weights(8, 5.0) {
+        weights(8, 5.0, buf);
+        for &(g, w) in buf.iter() {
             if let Some((_, a, t)) = tables.adjustment.iter().find(|(id, ..)| *id == g) {
                 adjust += w * *a;
                 tint += w * *t;
@@ -614,9 +621,10 @@ struct Cache {
     lights: Vec<(f32, GpuLight)>,
     gpu_lights: Vec<GpuLight>,
     vec4s: Vec<[f32; 4]>,
+    weights: Vec<([i32; 4], f32)>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_env(
     world: Option<Res<MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
@@ -713,14 +721,15 @@ fn update_env(
     let Cache {
         tables,
         current: logged,
+        weights,
         ..
     } = &mut *cache;
     let (amb, is_day, day_name) = Ambiance::compute(
         tables.as_ref().unwrap(),
-        |layer, r| {
-            sector_levels
-                .map(|l| l.sector_weights(target, layer, r))
-                .unwrap_or_default()
+        weights,
+        |layer, r, out| match sector_levels {
+            Some(l) => l.sector_weights(target, layer, r, out),
+            None => out.clear(),
         },
         t,
         transform_deg,
@@ -775,14 +784,18 @@ fn update_env(
             ..video
         };
         let v = super::post::GammaOut::from_ambiance(&amb, cam_distance, video)
-            .with_post_effects(options.as_ref().is_none_or(|o| o.flag("advancedEffects")))
-            .with_colorblind(options.as_ref().map_or(0, |o| o.int("colorblind")));
+            .with_post_effects(
+                options
+                    .as_ref()
+                    .is_none_or(|o| o.flag(Opt::AdvancedEffects)),
+            )
+            .with_colorblind(options.as_ref().map_or(0, |o| o.int(Opt::Colorblind)));
         let v = match options.as_ref() {
             Some(o) => v.with_gamma_ramp(
-                o.int("screenMode") == 0,
-                o.float("brightness"),
-                o.float("contrast"),
-                o.float("gamma"),
+                o.int(Opt::ScreenMode) == 0,
+                o.float(Opt::Brightness),
+                o.float(Opt::Contrast),
+                o.float(Opt::Gamma),
             ),
             None => v,
         };
@@ -791,7 +804,7 @@ fn update_env(
         }
     }
     let dir = amb.light_dir;
-    let hdr = options.as_ref().is_some_and(|o| o.flag("hdrLighting"));
+    let hdr = options.as_ref().is_some_and(|o| o.flag(Opt::HdrLighting));
     let light_gain = if hdr { HDR_LIGHTING_FACTOR } else { 1.0 };
     let mut env = EnvGpu {
         sun_dir: dir,

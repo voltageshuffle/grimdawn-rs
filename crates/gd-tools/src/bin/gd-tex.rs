@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use gd_formats::{arc::Arc, fnt::Font, ssh, tex::Tex, text::TagTable};
+use gd_formats::{arc::Archive, fnt::Font, ssh, tex::Tex, text::TagTable};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -56,11 +56,11 @@ enum Cmd {
 
 fn load(spec: &str) -> Result<(String, Vec<u8>)> {
     if let Some((arc, entry)) = spec.split_once("::") {
-        let a = Arc::open(arc)?;
+        let a = Archive::open(arc)?;
         let e = a
             .find(entry)
             .with_context(|| format!("{entry} not in {arc}"))?;
-        Ok((e.name.clone(), a.read(e)?))
+        Ok((e.name.to_owned(), a.read(e)?))
     } else {
         Ok((
             spec.to_string(),
@@ -178,7 +178,7 @@ fn scan(inputs: &[PathBuf], verbose: bool) -> Result<()> {
                 let mut t = TagTable::default();
                 t.add_file(data);
                 add(&mut counts, "text: tag files", 1);
-                *counts.entry("text: tags".into()).or_default() += t.tags.len();
+                *counts.entry("text: tags".into()).or_default() += t.len();
                 *counts
                     .entry("text: duplicate keys (ignored)".into())
                     .or_default() += t.duplicates;
@@ -378,7 +378,7 @@ fn main() -> Result<()> {
                 for (pi, pass) in t.passes.iter().enumerate() {
                     println!("    pass {pi}");
                     for st in &pass.states {
-                        println!("      {}", p.describe(st));
+                        println!("      {}", describe(p, st));
                     }
                 }
             }
@@ -413,7 +413,7 @@ fn main() -> Result<()> {
             })?;
             println!(
                 "{} tags, {} duplicates, {} malformed",
-                t.tags.len(),
+                t.len(),
                 t.duplicates,
                 t.malformed
             );
@@ -425,4 +425,134 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn describe(p: &ssh::Profile, s: &ssh::StateAssign) -> String {
+    let pname = |i: u32| {
+        p.params
+            .get(i as usize)
+            .map(|p| p.name.as_str())
+            .unwrap_or("?")
+    };
+    let v = p.int_of(s);
+    let e = |f: fn(i32) -> &'static str| v.map(f).unwrap_or("?").to_string();
+    let (name, val) = match s.state {
+        0 => (
+            "Texture",
+            format!(
+                "t{} = {}",
+                s.index,
+                if s.literal {
+                    format!("{:?}", p.state_value(s))
+                } else {
+                    pname(s.value).into()
+                }
+            ),
+        ),
+        1 => ("VertexShader", pname(s.value).into()),
+        2 => ("PixelShader", pname(s.value).into()),
+        3 => ("SrcBlend", e(blend_factor)),
+        4 => ("DstBlend", e(blend_factor)),
+        5 => ("DepthFunc", e(compare_func)),
+        6 => ("AlphaTestFunc(D3D9 only)", e(compare_func)),
+        7 => ("AlphaRef(D3D9 only)", format!("{v:?}")),
+        8 => ("ColorWrite", format!("{}", v.unwrap_or(-1) != 0)),
+        9 => ("DepthWrite", format!("{}", v.unwrap_or(-1) != 0)),
+        10 => ("AddressU", format!("s{} {}", s.index, e(address_mode))),
+        11 => ("AddressV", format!("s{} {}", s.index, e(address_mode))),
+        15 => ("MinFilter", format!("s{} {}", s.index, e(filter))),
+        16 => ("MagFilter", format!("s{} {}", s.index, e(filter))),
+        17 => ("MipFilter", format!("s{} {}", s.index, e(filter))),
+        18 => ("CullMode", e(cull_mode)),
+        19 => ("AlphaWrite", format!("{}", v.unwrap_or(-1) != 0)),
+        20 => ("DepthBias", format!("{:?}", p.state_value(s))),
+        21 => ("DepthSlopeBias", format!("{:?}", p.state_value(s))),
+        22 => ("BlendFactor", format!("{:?}", p.state_value(s))),
+        23 => ("BlendOp", e(blend_op)),
+        24 => ("StencilFunc", e(compare_func)),
+        25 => ("StencilRef", format!("{:?}", p.state_value(s))),
+        26 => ("StencilMask", format!("{:?}", p.state_value(s))),
+        27 => ("StencilPassOp", e(stencil_op)),
+        28 => ("StencilFailOp", e(stencil_op)),
+        29 => (
+            "SamplerState6(ignored by D3D11)",
+            format!("s{} {v:?}", s.index),
+        ),
+        30 => ("AlphaToCoverage", format!("{}", v.unwrap_or(-1) != 0)),
+        _ => ("Unknown", format!("{s:?}")),
+    };
+    format!("{name}: {val}")
+}
+
+/// Engine `RenderBlendFactor` → name (Direct3D11.dll `ConvertRenderBlendFactor`).
+fn blend_factor(v: i32) -> &'static str {
+    match v {
+        0 => "One",
+        2 => "DstColor",
+        3 => "SrcColor",
+        5 => "DstAlpha",
+        6 => "SrcAlpha",
+        7 => "OneMinusDstAlpha",
+        8 => "OneMinusSrcAlpha",
+        9 => "OneMinusDstColor",
+        10 => "OneMinusSrcColor",
+        11 => "BlendFactor",
+        12 => "OneMinusBlendFactor",
+        _ => "Zero",
+    }
+}
+/// Depth/stencil test function (`SetDepthTestFunction`). 7+ disables the test.
+fn compare_func(v: i32) -> &'static str {
+    match v {
+        0 => "Never",
+        1 => "Equal",
+        2 => "Less",
+        3 => "LessEqual",
+        4 => "Greater",
+        5 => "GreaterEqual",
+        6 => "NotEqual",
+        _ => "Always",
+    }
+}
+/// `SetCullingMode` (D3D11 default winding: clockwise = front).
+fn cull_mode(v: i32) -> &'static str {
+    match v {
+        1 => "Front",
+        2 => "Back",
+        _ => "None",
+    }
+}
+/// Sampler address mode (`SetSamplerState`).
+fn address_mode(v: i32) -> &'static str {
+    match v {
+        1 => "Clamp",
+        2 => "Border",
+        _ => "Wrap",
+    }
+}
+/// Sampler filter: 4 = point, anything else linear.
+fn filter(v: i32) -> &'static str {
+    if v == 4 { "Point" } else { "Linear" }
+}
+fn blend_op(v: i32) -> &'static str {
+    match v {
+        1 => "Subtract",
+        2 => "ReverseSubtract",
+        3 => "Min",
+        4 => "Max",
+        _ => "Add",
+    }
+}
+/// `SetStencilWriteMode`.
+fn stencil_op(v: i32) -> &'static str {
+    match v {
+        1 => "Replace",
+        2 => "IncrementWrap",
+        3 => "DecrementWrap",
+        4 => "Zero",
+        5 => "Invert",
+        6 => "IncrementClamp",
+        7 => "DecrementClamp",
+        _ => "Keep",
+    }
 }

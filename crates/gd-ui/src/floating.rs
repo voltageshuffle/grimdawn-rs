@@ -51,6 +51,7 @@ use crate::prelude::*;
 use gd_game::floating::FloatingText;
 use gd_game_core::data::GameData;
 use gd_game_core::floating::TextArg;
+use gd_render::model::BodyPoint;
 
 const MAX_TEXTS: usize = 20;
 
@@ -84,6 +85,8 @@ struct Entry {
     raster_offset: Vec2,
     raster_size: Vec2,
     node: Entity,
+    /// The object's `HeadEffect` point, resolved on its body mesh once.
+    head: BodyPoint,
 }
 
 #[derive(Resource)]
@@ -148,42 +151,60 @@ pub fn format_tag(text: &str, args: &[i64]) -> String {
 
 pub fn format_text(fonts: &FontCache, tag: &str, args: &[TextArg]) -> String {
     use gd_sim::items::tooltip::{Arg, format};
-    let strs: Vec<String> = args
-        .iter()
-        .map(|a| {
-            if let TextArg::Tag(t) = a {
-                format(fonts.tag(t), &[])
-            } else {
-                String::new()
-            }
-        })
-        .collect();
-    let args: Vec<Arg> = args
-        .iter()
-        .zip(&strs)
-        .map(|(a, s)| {
+    let out = if args.len() <= 4 && args.iter().all(|a| matches!(a, TextArg::Num(_))) {
+        let mut buf = [Arg::Num(0.0); 4];
+        for (b, a) in buf.iter_mut().zip(args) {
             if let TextArg::Num(v) = a {
-                Arg::Num(*v)
-            } else {
-                Arg::Str(s.trim())
+                *b = Arg::Num(*v);
             }
-        })
-        .collect();
-    format(fonts.tag(tag), &args).trim().to_owned()
+        }
+        format(fonts.tag(tag), &buf[..args.len()])
+    } else {
+        let strs: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if let TextArg::Tag(t) = a {
+                    format(fonts.tag(t), &[])
+                } else {
+                    String::new()
+                }
+            })
+            .collect();
+        let args: Vec<Arg> = args
+            .iter()
+            .zip(&strs)
+            .map(|(a, s)| {
+                if let TextArg::Num(v) = a {
+                    Arg::Num(*v)
+                } else {
+                    Arg::Str(s.trim())
+                }
+            })
+            .collect();
+        format(fonts.tag(tag), &args)
+    };
+    let t = out.trim();
+    if t.len() == out.len() {
+        out
+    } else {
+        t.to_owned()
+    }
 }
 
 fn head(
     chars: &Query<(&GlobalTransform, Option<&gd_render::character::Character>)>,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+    point: &mut BodyPoint,
     e: Entity,
 ) -> Option<Vec3> {
     let (gt, ch) = chars.get(e).ok()?;
     Some(
-        ch.and_then(|c| gd_game_core::casting::attach_point_bind(&c.body, "HeadEffect"))
+        ch.and_then(|c| point.bind(c, meshes))
             .map_or(gt.translation() + Vec3::Y * 1.6, |l| gt.transform_point(l)),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn add_texts(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -205,20 +226,18 @@ fn add_texts(
         if list.entries.len() >= MAX_TEXTS {
             continue;
         }
-        gd_game_core::visuals::notify(&mut commands, &ev.style);
-        let text = format_text(&fonts, &ev.tag, &ev.args);
+        gd_game_core::visuals::notify(&mut commands, ev.style);
+        let text = format_text(&fonts, ev.tag, &ev.args);
         if text.is_empty() {
             continue;
         }
-        let Some(style) = fonts.style(&data, &ev.style) else {
+        let Some(style) = fonts.style(&data, ev.style) else {
             continue;
         };
-        let Some(font) = fonts.font(&data, &style.font) else {
+        let Some(font) = fonts.font(&data, style.font) else {
             continue;
         };
-        let v = font.bitmap(style.size, style.flags, &text);
-        let Some(ti) =
-            fonts.rasterize_transient(&mut images, v.font(), v.atlas(), &style, style.size, &text)
+        let Some(ti) = fonts.rasterize_transient(&mut images, font, &style, style.size, &text)
         else {
             continue;
         };
@@ -313,6 +332,7 @@ fn add_texts(
             raster_offset: ti.offset,
             raster_size: ti.size.as_vec2(),
             node,
+            head: BodyPoint::new("HeadEffect"),
         });
     }
 }
@@ -320,6 +340,7 @@ fn add_texts(
 fn update_texts(
     mut commands: Commands,
     time: Res<Time>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut list: ResMut<FloatingTexts>,
     chars: Query<(&GlobalTransform, Option<&gd_render::character::Character>)>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
@@ -336,7 +357,7 @@ fn update_texts(
         if e.delay > 0.0 {
             e.delay -= dt;
             if e.delay <= 0.0
-                && let Some(p) = e.entity.and_then(|o| head(&chars, o))
+                && let Some(p) = e.entity.and_then(|o| head(&chars, &meshes, &mut e.head, o))
             {
                 e.position = p;
             }
@@ -346,7 +367,7 @@ fn update_texts(
                 commands.entity(e.node).try_despawn();
                 return false;
             }
-            if let Some(p) = e.entity.and_then(|o| head(&chars, o)) {
+            if let Some(p) = e.entity.and_then(|o| head(&chars, &meshes, &mut e.head, o)) {
                 e.position = p;
             }
             let grow = |e: &mut Entry| {
@@ -391,7 +412,6 @@ fn update_texts(
         };
         let shown = e.delay <= 0.0
             && cam.is_some_and(|(cam, ct)| {
-                // World height of the line and its projected size (px).
                 let centre = e.position + e.offset;
                 let h = e.size * e.scale * 0.009;
                 let (Ok(c), Ok(top)) = (

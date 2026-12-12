@@ -22,7 +22,7 @@ pub struct OptionsWindow {
     pub tab: Tab,
     pub draft: Option<GameOptions>,
     pub scroll: usize,
-    pub drag: Option<&'static str>,
+    pub drag: Option<gd_formats::options::Opt>,
     /// The key-binding list's thumb being dragged: the press's offset from the thumb's top (physical px).
     pub key_grab: Option<f32>,
     pub dropdown: Option<usize>,

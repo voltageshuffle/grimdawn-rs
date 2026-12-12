@@ -44,6 +44,6 @@ fn first_entry(
     if !first_time_in_game(loaded.as_deref()) {
         return;
     }
-    clock.set(gd_game_core::day_clock::new_character_time(&data.db));
+    clock.set(gd_game_core::day_clock::new_character_time(data.db));
     tutorials.write(crate::tutorials::UnlockTutorial(7));
 }

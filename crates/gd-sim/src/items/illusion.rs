@@ -43,7 +43,7 @@ use gd_formats::save::item::Item;
 
 /// `records/items/transmutes/invisible_{head,shoulders,medal}.dbr`: listed
 /// first (`TransmuteWindow::CompareAppearances`).
-pub const INVISIBLE: [&str; 3] = [
+pub(crate) const INVISIBLE: [&str; 3] = [
     "records/items/transmutes/invisible_head.dbr",
     "records/items/transmutes/invisible_shoulders.dbr",
     "records/items/transmutes/invisible_medal.dbr",
@@ -92,7 +92,7 @@ pub fn takes_illusion(item_type: u32) -> bool {
 
 /// `GetWeaponType` of a weapon class (0 for non-weapons), from the
 /// per-class constants (Game.dll, the `GetWeaponType` virtual).
-pub fn weapon_type(class: &str) -> u32 {
+pub(crate) fn weapon_type(class: &str) -> u32 {
     match class {
         "WeaponMelee_Axe" => 2,
         "WeaponMelee_Sword" => 3,
@@ -163,7 +163,7 @@ pub fn same_look(a_name: &str, a: &Record, b_name: &str, b: &Record) -> bool {
     if a_name.eq_ignore_ascii_case(b_name) {
         return true;
     }
-    if item_type(&a.class) != item_type(&b.class) {
+    if item_type(a.class) != item_type(b.class) {
         return false;
     }
     let mesh = |r: &Record| {

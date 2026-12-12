@@ -27,11 +27,11 @@
 //!   refused on use (`ItemArtifactFormula::AllowUse`: "cannot" sound, kept), dropped when
 //!   `formulas.gst` is read (`GameEngine::StreamPlayerFormulas`) and from a crafter's list (exe
 //!   `CraftList::LoadCrafter`). Only sandbox / test records fail in stock data.
-use super::ItemDb;
 use super::loot::{LootParams, randomizer_pick, roll_table};
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
+use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,7 +85,7 @@ impl Blueprint {
     /// each with a bonus from the crafter's `enhancement` table.
     pub fn craft(
         &self,
-        db: &ItemDb,
+        db: &Database,
         p: &LootParams,
         enhancement: Option<&str>,
         rng: &mut Rng,
@@ -96,7 +96,7 @@ impl Blueprint {
         };
         let mut item = roll.to_item();
         if let Some(t) = enhancement.filter(|t| !t.is_empty()) {
-            item.modifier_name = randomizer_pick(db, t, level, rng);
+            item.modifier_name = randomizer_pick(db, t, level, rng).into();
         }
         vec![item; self.quantity as usize]
     }
@@ -161,19 +161,19 @@ pub fn made_item(rec: &Record) -> Option<&str> {
 ///
 /// `ItemRandomSetFormula` overrides only `Load` (it adds `randomItemSets`), so it inherits
 /// `ItemSetFormula::IsBluePrintValid`. PORT: "an item" is [`is_item_class`].
-pub fn formula_valid(db: &(impl super::RecordSource + ?Sized), rec: &Record) -> bool {
+pub fn formula_valid(db: &Database, rec: &Record) -> bool {
     let listed = |k: &str| {
         rec.get(&format!("reagent{k}Quantity"))
             .is_some_and(|v| !v.is_empty())
     };
     let reagents = ["1", "2", "3", "4", "5", "6"].into_iter().any(listed);
     let base = rec.i32("reagentBaseQuantity").unwrap_or(0) != 0;
-    match rec.class.as_str() {
+    match rec.class {
         "ItemArtifactFormula" => {
             let Some(made) = made_item(rec) else {
                 return false;
             };
-            (reagents || base) && db.record(made).is_some_and(|r| is_item_class(&r.class))
+            (reagents || base) && db.get(made).is_some_and(|r| is_item_class(r.class))
         }
         "ItemSetFormula" | "ItemAscensionFormula" | "ItemRandomSetFormula" => reagents || base,
         "ItemRerollFormula" => reagents,
@@ -185,7 +185,7 @@ pub fn formula_valid(db: &(impl super::RecordSource + ?Sized), rec: &Record) -> 
 /// Whether records of `class` are items (`Item::CreateItem` makes an object of them).
 /// PORT: the engine tests the class's `classInfo` chain; the port matches the stock
 /// item class families (`Armor*`, `Weapon*`, `Item*`, `OneShot_*`, `QuestItem`).
-pub fn is_item_class(class: &str) -> bool {
+pub(crate) fn is_item_class(class: &str) -> bool {
     ["Armor", "Weapon", "Item", "OneShot_"]
         .iter()
         .any(|p| class.starts_with(p))

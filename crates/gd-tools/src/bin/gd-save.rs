@@ -8,7 +8,7 @@
 //! `--out` writes the re-encoded files there (mirroring the input file names).
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use gd_formats::arc::Arc;
+use gd_formats::arc::Archive;
 use gd_formats::save::gdc::{EQUIP_SLOT_NAMES, Gdc};
 use gd_formats::save::item::Item;
 use gd_formats::save::{Kind, SaveFile};
@@ -43,13 +43,13 @@ impl Names {
         for layer in LAYERS.iter().rev() {
             let dir = root.join(layer).join("resources");
             // gdx3 (GOG) names its archives in lower case.
-            let Ok(arc) = Arc::open(dir.join("Text_EN.arc").to_str().unwrap())
-                .or_else(|_| Arc::open(dir.join("text_en.arc").to_str().unwrap()))
+            let Ok(arc) = Archive::open(dir.join("Text_EN.arc").to_str().unwrap())
+                .or_else(|_| Archive::open(dir.join("text_en.arc").to_str().unwrap()))
             else {
                 continue;
             };
             for e in &arc.entries {
-                if TagTable::is_tag_file(&e.name) {
+                if TagTable::is_tag_file(e.name) {
                     tags.add_file(&arc.read(e)?);
                 }
             }
@@ -65,11 +65,7 @@ impl Names {
     }
 
     fn item(&self, it: &Item) -> String {
-        let missing: Vec<&str> = it
-            .records()
-            .into_iter()
-            .filter(|r| self.db.get(r).is_none())
-            .collect();
+        let missing: Vec<&str> = it.records().filter(|r| self.db.get(r).is_none()).collect();
         let name = |rec: &str| -> Option<String> {
             let r = self.db.get(rec)?;
             let tag = r

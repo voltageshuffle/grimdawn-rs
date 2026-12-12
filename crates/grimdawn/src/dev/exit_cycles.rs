@@ -13,11 +13,13 @@ use gd_ui::state::session::AppState;
 struct Restart;
 
 pub(super) fn plugin(app: &mut App) {
+    if app.world().resource::<Hooks>().audit.exit_cycles.is_none() {
+        return;
+    }
     app.add_systems(
         Update,
         (
             exit_cycles,
-            // Starts the next session once `exit_cycles` flagged it.
             (gd_game::session::load_save, |mut commands: Commands| {
                 commands.remove_resource::<Restart>()
             })
@@ -57,7 +59,7 @@ struct Cycle {
     since: Option<f32>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn exit_cycles(
     hooks: Res<Hooks>,
     state: Res<State<AppState>>,
@@ -72,13 +74,12 @@ fn exit_cycles(
         return;
     };
     let secs = hooks.audit.exit_secs;
-
     let now = time.elapsed_secs();
-    let rss_mb = anvil_platform::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<f32>().ok())
-        .map_or(0.0, |pages| pages * 4096.0 / 1.0e6);
     let stop = |what: &str, done: u32| {
+        let rss_mb = anvil_platform::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(1)?.parse::<f32>().ok())
+            .map_or(0.0, |pages| pages * 4096.0 / 1.0e6);
         info!(
             "exit-cycle: {what} after {done} exits: rss {rss_mb:.0} MB, {} entities",
             entities.iter().count()

@@ -3,6 +3,7 @@
 //! [`gd_rules`]; the story / Lua layer and Shattered Realm generator live in
 //! `gd_story`.
 #![no_std]
+#![feature(thread_local)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
@@ -43,6 +44,7 @@ pub mod jukebox;
 pub mod loot_toss;
 pub mod minimap_raster;
 pub mod nav;
+pub(crate) mod paged;
 pub mod patrol;
 pub mod pattern;
 pub mod potions;

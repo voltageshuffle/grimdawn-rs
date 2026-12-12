@@ -8,11 +8,11 @@ pub struct VisualsPlugin;
 
 impl Plugin for VisualsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<PlaySound>()
-            .add_msg::<gd_game_core::visuals::CameraShake>()
-            .add_msg::<PlaySoundOn>()
-            .add_msg::<gd_game_core::visuals::PointDisturbance>()
-            .add_msg::<gd_game_core::visuals::LineDisturbance>()
+        app.add_message::<PlaySound>()
+            .add_message::<gd_game_core::visuals::CameraShake>()
+            .add_message::<PlaySoundOn>()
+            .add_message::<gd_game_core::visuals::PointDisturbance>()
+            .add_message::<gd_game_core::visuals::LineDisturbance>()
             .add_observer(stop_sounds);
         #[cfg(feature = "dev")]
         app.add_systems(
@@ -32,7 +32,7 @@ fn stop_sounds(
         && let Ok(tf) = at.get(s.on)
     {
         out.write(PlaySound {
-            pak: s.pak.clone(),
+            pak: s.pak,
             at: Some(tf.translation),
         });
     }
@@ -47,10 +47,10 @@ fn shot_feed(
     mut procs: MessageReader<gd_game_core::casting::ProcCast>,
 ) {
     for s in sounds.read() {
-        notify(&mut commands, &s.pak);
+        notify(&mut commands, s.pak);
     }
     for s in tracked.read() {
-        notify(&mut commands, &s.pak);
+        notify(&mut commands, s.pak);
     }
     for p in procs.read() {
         notify(&mut commands, p.cast.skill.as_str());

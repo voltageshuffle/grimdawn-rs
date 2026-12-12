@@ -16,7 +16,7 @@ pub struct ChargePursuit {
 /// the charge start) and `Skill_AttackWeapon::WarmUpStart` (warm-up sound and effects, cooldown start), and
 /// `ForceSpeedUpdate`s the run. The hit is the Attack state's use of the skill at the path's end; the warm-up ends
 /// with the move (`MoveToAction::Finish`). PORT: the cooldown starts at the AI's use as for every monster skill.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub fn begin_pursuit_charge(
     commands: &mut Commands,
     data: &GameData,
@@ -27,7 +27,7 @@ pub fn begin_pursuit_charge(
     tf: &Transform,
     hostile: bool,
 ) -> bool {
-    let Some(rec) = data.db.get(skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(skill) else {
         return false;
     };
     if !warms_up(rec) {
@@ -88,8 +88,8 @@ pub(super) fn note_charge_starts(
     }
 }
 
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // ECS query tuple
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 #[inline(never)]
 pub(super) fn charges(
     mut commands: Commands,
@@ -216,7 +216,6 @@ pub(super) fn charges(
                 continue;
             }
         }
-        // The warmed-up move clip carries it: the player's the Charge clip, an AI's the Run clip.
         let clip = if player {
             CharState::Charge
         } else {
@@ -229,7 +228,6 @@ pub(super) fn charges(
         }
         ch.state = state;
         ch.move_rate = Some(rate);
-        // It stops at reach: the next frame's arrival hits (no step past it into the target).
         let mut budget = (speed * dt).min(to.length() - cb.reach(tcb));
         while budget > 0.0 && !c.path.is_empty() {
             let d = (c.path[0] - tf.translation).with_y(0.0);

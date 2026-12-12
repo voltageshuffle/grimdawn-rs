@@ -61,7 +61,6 @@ fn unchanged_character_round_trips() {
 #[test]
 fn crucible_tokens_go_to_the_character() {
     use gd_game_core::session::{Choice, LoadedCharacter};
-    use gd_game_core::story::StoryRuntime;
     let tmp = TempDir::new("save_crucible_tokens");
     let Some(path) = saved_character(&tmp) else {
         return;
@@ -81,12 +80,9 @@ fn crucible_tokens_go_to_the_character() {
         (player, tokens)
     };
     let grant = |g: &mut TestGame| {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        rt.story
-            .borrow_mut()
-            .player
-            .tokens
-            .insert("CRUCIBLE_TEST".into());
+        g.with_story(|rt| {
+            rt.story.player.tokens.insert("CRUCIBLE_TEST");
+        });
     };
     grant(&mut g);
     assert_eq!(save(&mut g).1, before, "campaign tokens stay in quests.gdd");

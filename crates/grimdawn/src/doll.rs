@@ -35,9 +35,7 @@
 //! Port: a second camera per view renders the doll's render layer into an
 //! image ([`DollView::layer`]) drawn by the UI pass's over pipeline (the target
 //! is UNORM, so its gamma-space colours pass through as they are). The light
-//! rig rides in that camera's `ColorGrading` (read by `gd_world.slang`
-//! `shade_doll`: gain = light colour, lift = sky, gamma = ground, contrast =
-//! direction to the light, exposure 1 marks the view).
+//! rig rides in that camera's `DollRig` (read by `gd_world.slang` `shade_doll`).
 //! PORT: the view clears to transparent and is drawn over the window (the
 //! engine's background texture draw does not show; why is unchecked). Worn
 //! items' mesh effects are drawn on the doll's layer (`fx::items`); a held item
@@ -45,7 +43,7 @@
 //! (`CharacterWindowScene::HandleItemClick`). PORT: the inventory doll always plays the
 //! human hand-state idle on the human rig, rather than playing a form clip on it when a form changes.
 use crate::prelude::*;
-use anvil_gfx::grading::ColorGrading;
+use anvil_gfx::view::DollRig;
 use anvil_scene::camera::RenderTarget;
 use anvil_scene::light::NotShadowCaster;
 use anvil_scene::visibility::RenderLayers;
@@ -109,7 +107,7 @@ fn doll_step(
             &mut Camera,
             &mut Transform,
             &mut Projection,
-            &mut ColorGrading,
+            &mut DollRig,
             &mut RenderTarget,
         )>,
         Option<Res<crate::menu::MainMenu>>,
@@ -140,7 +138,6 @@ fn rotate_input(
     let cursor = gd_ui_kit::cursor_px(&window);
     let notches: f32 = wheel.read().map(|e| e.y.signum()).sum();
     let dt = time.delta_secs() * 1000.0;
-    // The menu swallows `ButtonInput`: its character turns by `menu_drag`.
     for d in dolls
         .0
         .iter_mut()
@@ -197,7 +194,7 @@ fn rotate_input(
 /// on the record's `mmPlayerRotation` Y; the release ends it, wherever it happens. Reads raw button messages.
 /// PORT: "taken by a widget" is a press on a [`crate::menu::MenuLayout`] rect; the action-0 rotation
 /// (`MainMenu::RotateCharacter`; its binding unchecked) is not ported.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn menu_drag(
     dolls: &mut Dolls,
     mut clicks: MessageReader<anvil_app::input::MouseButtonInput>,
@@ -297,7 +294,6 @@ fn rotate_looks(
                 ImageNode::new(img),
                 UiSeq(seq.tick()),
                 GlobalZIndex(5),
-                Name::new("doll rotate button"),
             ))
             .id();
         d.button_look = Some(((i, down), e));
@@ -319,7 +315,7 @@ fn looks(
             if view == DollView::Illusionist
                 && let Some((_, l)) = trade.illusion.picks.iter().find(|(s, _)| *s == slot)
             {
-                look.illusion.clone_from(l);
+                look.illusion = l.as_str().into();
             }
             Some(look)
         })
@@ -328,7 +324,7 @@ fn looks(
 
 /// Shows / hides each view, rebuilds its body when the look changes and
 /// keeps its camera on the view's rect, angle and light rig.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn sync_dolls(
     mut commands: Commands,
     dolls: &mut Dolls,
@@ -342,7 +338,7 @@ fn sync_dolls(
         &mut Camera,
         &mut Transform,
         &mut Projection,
-        &mut ColorGrading,
+        &mut DollRig,
         &mut RenderTarget,
     )>,
     menu: Option<Res<crate::menu::MainMenu>>,
@@ -403,9 +399,7 @@ fn sync_dolls(
                         items,
                     );
                     if let Some(b) = d.body {
-                        commands
-                            .entity(b)
-                            .insert((Name::new(format!("doll {}", view.name())), DollBody(view)));
+                        commands.entity(b).insert(DollBody(view));
                         if let Some(tf) = place {
                             commands.entity(b).insert((tf, GlobalTransform::from(tf)));
                         }
@@ -454,7 +448,7 @@ fn sync_dolls(
             far: sv.far,
             aspect_ratio: size.x as f32 / size.y as f32,
         };
-        let grading = sv.grading();
+        let rig = sv.rig();
         match d.camera.and_then(|c| cams.get_mut(c).ok()) {
             Some((mut cam, mut t, mut p, mut g, mut target)) => {
                 cam.is_active = true;
@@ -463,8 +457,8 @@ fn sync_dolls(
                 }
                 *t = tf;
                 *p = proj;
-                if *g != grading {
-                    *g = grading;
+                if *g != rig {
+                    *g = rig;
                 }
             }
             None => {
@@ -479,9 +473,8 @@ fn sync_dolls(
                             RenderTarget::Image(image.clone()),
                             RenderLayers::layer(view.layer()),
                             proj,
-                            grading,
+                            rig,
                             tf,
-                            Name::new(format!("doll camera {}", view.name())),
                         ))
                         .id(),
                 );

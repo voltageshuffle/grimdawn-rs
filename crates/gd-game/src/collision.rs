@@ -17,17 +17,19 @@
 //! those triangles / boxes and the terrain heightfield. Closed doors' hit boxes also stop
 //! projectiles, though Game.dll shows no physics body behind it.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{Assets, Handle};
 use anvil_scene::math::Affine3A;
 use core::ops::ControlFlow;
 use gd_formats::msh::{Mesh as Msh, PhysicsMesh};
+use gd_game_core::character::mesh_of;
 use gd_sim::nav::Obstacle;
 use gd_sim::surface::{Ground, NO_SURFACE};
 
 enum Shape {
     Mesh {
-        mesh: Arc<PhysicsMesh>,
+        /// Index into [`WorldCollision::physics`].
+        mesh: u32,
         inv: Affine3A,
     },
     Boxes(Vec<Obstacle>),
@@ -43,7 +45,12 @@ impl Instance {
     /// First contact of the segment `a → b`: the segment parameter, the `PhysicsSurface` and
     /// what was hit. No normal: the callers that only need the hit (`surface_below`, `segment_hit`)
     /// skip the per-face inverse-transpose.
-    fn first_hit(&self, a: Vec3, b: Vec3) -> Option<(f32, u32, &'static str)> {
+    fn first_hit(
+        &self,
+        physics: &[PhysicsMesh],
+        a: Vec3,
+        b: Vec3,
+    ) -> Option<(f32, u32, &'static str)> {
         let d = b - a;
         if !seg_aabb(a, d, self.min, self.max) {
             return None;
@@ -51,6 +58,7 @@ impl Instance {
         let mut best: Option<(f32, u32, &'static str)> = None;
         match &self.shape {
             Shape::Mesh { mesh, inv } => {
+                let mesh = &physics[*mesh as usize];
                 let (la, ld) = (inv.transform_point3(a), inv.transform_vector3(d));
                 if !seg_aabb(la, ld, mesh.min.into(), mesh.max.into()) {
                     return None;
@@ -79,7 +87,12 @@ impl Instance {
 
     /// [`Self::first_hit`] with the face's world normal, turned towards `a` (a hit box gives
     /// −(b − a)). The normal is computed once, for the nearest face only.
-    fn first_hit_normal(&self, a: Vec3, b: Vec3) -> Option<(f32, u32, &'static str, Vec3)> {
+    fn first_hit_normal(
+        &self,
+        physics: &[PhysicsMesh],
+        a: Vec3,
+        b: Vec3,
+    ) -> Option<(f32, u32, &'static str, Vec3)> {
         let d = b - a;
         if !seg_aabb(a, d, self.min, self.max) {
             return None;
@@ -87,6 +100,7 @@ impl Instance {
         let back = -d.normalize_or(Vec3::NEG_Y);
         match &self.shape {
             Shape::Mesh { mesh, inv } => {
+                let mesh = &physics[*mesh as usize];
                 let (la, ld) = (inv.transform_point3(a), inv.transform_vector3(d));
                 if !seg_aabb(la, ld, mesh.min.into(), mesh.max.into()) {
                     return None;
@@ -127,9 +141,10 @@ impl Instance {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum MeshKind {
-    Physics(Arc<PhysicsMesh>),
+    /// Index into [`WorldCollision::physics`].
+    Physics(u32),
     HitBoxes,
     None,
 }
@@ -258,7 +273,9 @@ struct LevelCollision {
 pub struct WorldCollision {
     /// Ordered by level index: overlapping levels resolve deterministically.
     levels: Vec<(usize, LevelCollision)>,
-    meshes: HashMap<String, MeshKind>,
+    meshes: SymMap<MeshKind>,
+    /// The distinct physics meshes of the loaded levels, by [`MeshKind::Physics`] / [`Shape::Mesh`] index.
+    physics: Vec<PhysicsMesh>,
 }
 
 /// Segment (a → a + d) against an AABB: whether it may touch it.
@@ -347,12 +364,13 @@ impl WorldCollision {
         index: usize,
         origin: Vec3,
         terrain: Option<(u32, u32, Vec<f32>)>,
-        objects: impl Iterator<Item = (String, Arc<Msh>, Affine3A)>,
+        meshes: &Assets<Msh>,
+        objects: impl Iterator<Item = (&'static str, Handle<Msh>, Affine3A)>,
     ) {
         let (width, height, heights) = terrain.unwrap_or((0, 0, Vec::new()));
         let instances = Bins::new(
             objects
-                .filter_map(|(path, msh, tf)| self.instance(path, &msh, tf))
+                .filter_map(|(path, msh, tf)| self.instance(path, mesh_of(meshes, &msh), tf))
                 .collect(),
         );
         debug!(
@@ -385,11 +403,12 @@ impl WorldCollision {
     pub fn add_surfaces(
         &mut self,
         index: usize,
-        objects: impl Iterator<Item = (String, Arc<Msh>, Affine3A)>,
+        meshes: &Assets<Msh>,
+        objects: impl Iterator<Item = (&'static str, Handle<Msh>, Affine3A)>,
     ) {
         let floors = Bins::new(
             objects
-                .filter_map(|(path, msh, tf)| self.instance(path, &msh, tf))
+                .filter_map(|(path, msh, tf)| self.instance(path, mesh_of(meshes, &msh), tf))
                 .collect(),
         );
         if let Some(lv) = self.level_mut(index) {
@@ -398,27 +417,27 @@ impl WorldCollision {
     }
 
     /// One placed object's shape: its physics mesh, else its solid hit boxes (none: neither).
-    fn instance(&mut self, path: String, msh: &Msh, tf: Affine3A) -> Option<Instance> {
-        let kind = self
-            .meshes
-            .entry(path)
-            .or_insert_with(
-                || match msh.physics.as_ref().filter(|m| !m.tris.is_empty()) {
-                    Some(m) => MeshKind::Physics(m.clone()),
-                    None if solid_hit_boxes(msh).next().is_some() => MeshKind::HitBoxes,
-                    None => MeshKind::None,
-                },
-            )
-            .clone();
+    fn instance(&mut self, path: &str, msh: &Msh, tf: Affine3A) -> Option<Instance> {
+        let kind = *self.meshes.entry(Sym::new(path)).or_insert_with(|| {
+            match msh.physics.as_ref().filter(|m| !m.tris.is_empty()) {
+                Some(m) => {
+                    self.physics.push(m.clone());
+                    MeshKind::Physics(self.physics.len() as u32 - 1)
+                }
+                None if solid_hit_boxes(msh).next().is_some() => MeshKind::HitBoxes,
+                None => MeshKind::None,
+            }
+        });
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         let shape = match kind {
             MeshKind::None => return None,
             MeshKind::Physics(mesh) => {
+                let bounds = &self.physics[mesh as usize];
                 for i in 0..8 {
                     let c = Vec3::select(
                         BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0),
-                        mesh.max.into(),
-                        mesh.min.into(),
+                        bounds.max.into(),
+                        bounds.min.into(),
                     );
                     let w = tf.transform_point3(c);
                     min = min.min(w);
@@ -445,12 +464,14 @@ impl WorldCollision {
     pub fn add_los_boxes(
         &mut self,
         index: usize,
-        objects: impl Iterator<Item = (Arc<Msh>, Affine3A)>,
+        meshes: &Assets<Msh>,
+        objects: impl Iterator<Item = (Handle<Msh>, Affine3A)>,
     ) {
         let Some(lv) = self.level_mut(index) else {
             return;
         };
         for (msh, tf) in objects {
+            let msh = mesh_of(meshes, &msh);
             if !msh
                 .hit_boxes
                 .iter()
@@ -459,7 +480,7 @@ impl WorldCollision {
                 continue;
             }
             let bind: Vec<_> = msh.bones.iter().map(|b| b.abs).collect();
-            let boxes = crate::obstacles::placed_hit_boxes(&msh, &Mat4::from(tf), &bind, |h| {
+            let boxes = crate::obstacles::placed_hit_boxes(msh, &Mat4::from(tf), &bind, |h| {
                 h.name.eq_ignore_ascii_case("BlockLOS")
             });
             let (min, max) = boxes_bounds(&boxes);
@@ -523,7 +544,7 @@ impl WorldCollision {
                 }
             }
             let _flow = lv.instances.along(a, b, |_, ins| {
-                if let Some((t, _, _, n)) = ins.first_hit_normal(a, b)
+                if let Some((t, _, _, n)) = ins.first_hit_normal(&self.physics, a, b)
                     && t > 0.0
                     && best.is_none_or(|x| t < x.0)
                 {
@@ -580,7 +601,7 @@ impl WorldCollision {
             }
             for bins in [&lv.instances, &lv.floors] {
                 let _flow = bins.along(a, b, |_, ins| {
-                    if let Some((t, s, _)) = ins.first_hit(a, b)
+                    if let Some((t, s, _)) = ins.first_hit(&self.physics, a, b)
                         && t < near
                     {
                         (near, surface) = (t, s);
@@ -629,7 +650,7 @@ impl WorldCollision {
                 }
             }
             let _flow = lv.instances.along(a, b, |_, ins| {
-                if let Some((t, _, kind)) = ins.first_hit(a, b)
+                if let Some((t, _, kind)) = ins.first_hit(&self.physics, a, b)
                     && best.is_none_or(|x| t < x.0)
                 {
                     best = Some((t, kind));
@@ -678,6 +699,7 @@ impl WorldCollision {
                 let owner = level | (i as u64 + 1);
                 match &ins.shape {
                     Shape::Mesh { mesh, inv } => {
+                        let mesh = &self.physics[*mesh as usize];
                         let fwd = inv.inverse();
                         for t in &mesh.tris {
                             let v =

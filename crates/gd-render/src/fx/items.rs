@@ -13,11 +13,11 @@
 //! PORT: a weapon's effects are children of the weapon's root (hidden with it by `HideRightHand` etc.), an armour
 //! piece's of its part; each frame [`follow`] writes their world frame from the posed weapon / bone, after
 //! `character::pose_bodies` and before the effect systems. A paper doll's get its render layer ([`super::FxView`]).
-use super::{FxSystems, FxView, mesh_effect_points, spawn_effect_record};
+use super::{FxSystems, FxView, mesh_effect_points, spawn_effect};
 use crate::character::WeaponOf;
 use crate::model::{ModelAsset, attach_frame, coords_to_affine};
 use crate::prelude::*;
-use alloc::sync::Arc;
+use anvil_scene::assets::{AssetId, Assets, Handle as AssetHandle};
 use anvil_scene::math::Affine3A;
 use gd_formats::msh::Mesh as Msh;
 use gd_game_core::character::Character;
@@ -46,7 +46,7 @@ pub struct ItemFx {
 
 pub enum Anchor {
     Weapon(Entity),
-    Bone(Arc<Msh>, usize),
+    Bone(AssetHandle<Msh>, usize),
     Owner,
 }
 
@@ -71,13 +71,15 @@ pub fn attach_weapon(commands: &mut Commands, model: &ModelAsset, owner: Entity,
 pub fn attach_armour(
     commands: &mut Commands,
     model: &ModelAsset,
-    msh: &Arc<Msh>,
+    meshes: &Assets<Msh>,
+    msh: &AssetHandle<Msh>,
     owner: Entity,
     part: Entity,
 ) {
     for (record, local, parent, mesh) in mesh_effect_points(model) {
         let anchor = match parent.and_then(|p| {
-            msh.bones
+            gd_game_core::character::mesh_of(meshes, msh)
+                .bones
                 .iter()
                 .position(|b| b.name.eq_ignore_ascii_case(p))
         }) {
@@ -98,28 +100,36 @@ pub fn attach_armour(
     }
 }
 
-fn spawn(commands: &mut Commands, record: &str, fx: ItemFx, parent: Entity, mesh: bool) {
+fn spawn(
+    commands: &mut Commands,
+    record: gd_formats::sym::Sym,
+    fx: ItemFx,
+    parent: Entity,
+    mesh: bool,
+) {
     let e = if mesh {
         commands
             .spawn((
-                gd_game_core::visuals::FxMeshRequest(record.to_owned()),
+                gd_game_core::visuals::FxMeshRequest(record),
                 Transform::IDENTITY,
             ))
             .id()
     } else {
-        spawn_effect_record(commands, record, Transform::IDENTITY)
+        spawn_effect(commands, record, Transform::IDENTITY)
     };
     commands.entity(e).put(fx);
     commands.entity(parent).add_child(e);
 }
 
 /// Places every item effect at its weapon / bone this frame; a doll's effects take the doll's render layer.
+#[allow(clippy::too_many_arguments, reason = "engine system params")]
 pub(crate) fn follow(
     mut commands: Commands,
     owners: Query<
         (
             &GlobalTransform,
             &Character,
+            &gd_game_core::character::CharPose,
             Option<&gd_game_core::character::DollBody>,
         ),
         Without<ItemFx>,
@@ -137,10 +147,11 @@ pub(crate) fn follow(
         (&Transform, &mut GlobalTransform),
         (Without<ItemFx>, Without<Character>, Without<WeaponOf>),
     >,
+    meshes: Res<Assets<Msh>>,
     mut scratch: Local<Vec<gd_formats::msh::Coords>>,
     // This frame's poses of other meshes with their owners' keys: ((owner, mesh), range in `posed`).
     mut poses: Local<(
-        Vec<((Entity, usize), (usize, usize))>,
+        Vec<((Entity, AssetId<Msh>), (usize, usize))>,
         Vec<gd_formats::msh::Coords>,
     )>,
 ) {
@@ -148,7 +159,7 @@ pub(crate) fn follow(
     keys.clear();
     posed.clear();
     for (e, f, tf, mut g, has_view, children) in &mut fx {
-        let Ok((root, c, doll)) = owners.get(f.owner) else {
+        let Ok((root, c, cpose, doll)) = owners.get(f.owner) else {
             continue;
         };
         let frame = match &f.anchor {
@@ -158,14 +169,18 @@ pub(crate) fn follow(
             }
             Anchor::Bone(msh, i) => {
                 // The body's own bones are posed already; another mesh is posed with the owner's keys.
-                let abs = if Arc::ptr_eq(msh, &c.body) {
-                    c.posed()
+                let abs = if *msh == c.body {
+                    cpose.posed(c.mesh(&meshes))
                 } else {
-                    let key = (f.owner, Arc::as_ptr(msh) as usize);
+                    let key = (f.owner, msh.id());
                     let (start, len) = match keys.iter().find(|(k, _)| *k == key) {
                         Some((_, r)) => *r,
                         None => {
-                            gd_sim::anim::pose_abs_into(msh, &c.pose, &mut scratch);
+                            gd_sim::anim::pose_abs_into(
+                                gd_game_core::character::mesh_of(&meshes, msh),
+                                &cpose.pose,
+                                &mut scratch,
+                            );
                             let r = (posed.len(), scratch.len());
                             posed.extend_from_slice(&scratch);
                             keys.push((key, r));

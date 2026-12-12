@@ -147,7 +147,7 @@ pub fn targeted_spots(
         };
     }
     let count = burst.max(1.0) as usize;
-    let profile = gd_sim::skills::profile_record_ref(db, &skill.name).unwrap_or(skill);
+    let profile = gd_sim::skills::profile_record_ref(db, skill.name).unwrap_or(skill);
     let point_mode =
         gd_sim::skills::targeting_mode(profile) == gd_sim::skills::TargetingMode::Point;
     let floor = |x: f32, z: f32, y: f32| nav.0.ground([x, y + 2.0, z]);
@@ -199,7 +199,7 @@ pub fn hit_spots(
         _ => at,
     };
     if !chaos {
-        let profile = gd_sim::skills::profile_record_ref(db, &skill.name).unwrap_or(skill);
+        let profile = gd_sim::skills::profile_record_ref(db, skill.name).unwrap_or(skill);
         let point_mode =
             gd_sim::skills::targeting_mode(profile) == gd_sim::skills::TargetingMode::Point;
         if point_mode || target.is_none() {

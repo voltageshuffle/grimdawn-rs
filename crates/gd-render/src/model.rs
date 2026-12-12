@@ -49,14 +49,14 @@
 use crate::prelude::*;
 use crate::render::material::{MaterialAssets, MeshFacts, PartMaterial};
 use crate::textures::Textures;
-use alloc::sync::Arc;
 use anvil_scene::math::{Affine3A, Vec3A};
 use anvil_scene::mesh::Indices;
 use anvil_scene::primitives::Aabb;
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use gd_formats::anm::Animation;
 use gd_formats::msh::{AttachPoint, Coords, Mesh as Msh};
-use gd_game_core::character::{AnimCallback, Character, SharedAnims};
+use gd_formats::sym::Sym;
+use gd_game_core::character::{AnimCache, AnimCallback, CharPose, Character, mesh_of};
 use gd_game_core::data::GameData;
 use gd_game_core::data::ModChanged;
 use gd_sim::anim::{self, AnimChannel, AnimType, Pose};
@@ -65,11 +65,13 @@ pub struct ModelPlugin;
 
 impl Plugin for ModelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_default::<ModelCache>()
+        app.init_assets::<ModelAsset>()
+            .init_assets::<Msh>()
+            .init_default::<ModelCache>()
             .init_default::<gd_game_core::character::AnimCache>()
             .init_default::<crate::render::terrain::TerrainLayers>()
-            .add_msg::<gd_game_core::data::ModChanged>()
-            .add_msg::<AnimGibs>()
+            .add_message::<gd_game_core::data::ModChanged>()
+            .add_message::<AnimGibs>()
             .configure_sets(First, gd_game_core::data::DataReloadSet)
             .add_systems(
                 First,
@@ -103,11 +105,6 @@ impl Plugin for ModelPlugin {
                         .before(crate::fx::FxSystems),
                 ),
             );
-        let shared = app
-            .world_mut()
-            .resource::<gd_game_core::character::AnimCache>()
-            .shared();
-        app.world_mut().resource_mut::<ModelCache>().anims = shared;
         // `gd_game::session::set_mod_data` runs the same drop synchronously with the mod swap; the `First` run is the
         // backstop for a mount that bypassed it.
         app.world_mut()
@@ -118,7 +115,7 @@ impl Plugin for ModelPlugin {
 /// GPU-ready parts of a model, shared by every instance (each part holds it, [`ModelRef`]). A part is the face
 /// sets of one material and fading section merged (module doc).
 pub struct ModelAsset {
-    pub msh: Arc<Msh>,
+    pub msh: Handle<Msh>,
     pub parts: Vec<(Handle<Mesh>, PartMaterial)>,
     pub part_materials: Vec<u32>,
     /// Mesh section (`Msh::sections` index, the face set's +64 int) of each
@@ -128,28 +125,33 @@ pub struct ModelAsset {
     pub skinned_bounds: Aabb,
     pub mesh: MeshFacts,
     pub inverse_bindposes: Option<Handle<SkinnedMeshInverseBindposes>>,
-    pub creations: Arc<[crate::fx::MeshCreation]>,
+    pub creations: Vec<crate::fx::MeshCreation>,
+    /// A skinned model's bone frames in mesh space, bind pose (the joints' start).
+    pub joint_frames: Vec<Affine3A>,
 }
 
 impl ModelAsset {
-    pub fn msh_material(&self, i: u32) -> Option<&gd_formats::msh::Material> {
-        self.msh.materials.get(i as usize)
+    pub fn msh_material<'a>(
+        &self,
+        meshes: &'a Assets<Msh>,
+        i: u32,
+    ) -> Option<&'a gd_formats::msh::Material> {
+        meshes.get(&self.msh)?.materials.get(i as usize)
     }
 }
 
 /// On each part entity of a spawned model: the model, kept while the instance lives ([`ModelCache`] holds it
 /// weakly).
 #[derive(Component)]
-pub struct ModelRef(pub Arc<ModelAsset>);
+pub struct ModelRef(pub Handle<ModelAsset>);
 
 #[derive(Resource, Default)]
 pub struct ModelCache {
     models: gd_game_core::weak_cache::WeakCache<ModelAsset>,
-    anims: SharedAnims,
     mounted: Option<String>,
-    loading: Vec<anvil_tasks::Job<(String, Option<ModelCpu>)>>,
-    in_flight: anvil_platform::collections::HashSet<String>,
-    fresh: gd_game_core::weak_cache::Fresh<Arc<ModelAsset>>,
+    loading: Vec<anvil_tasks::Job<(Sym, Option<(Msh, ModelCpu)>)>>,
+    in_flight: anvil_platform::collections::HashSet<Sym>,
+    fresh: gd_game_core::weak_cache::Fresh<Handle<ModelAsset>>,
 }
 
 /// The render caches keyed by asset path (models, animations, textures, effects, terrain layers, shaders and grass
@@ -164,18 +166,16 @@ pub fn drop_on_mod_change(world: &mut World) {
         return;
     }
     let active = active.map(str::to_owned);
-    let anims = world
-        .resource::<gd_game_core::character::AnimCache>()
-        .shared();
     let mut cache = world.resource_mut::<ModelCache>();
     cache.models.clear();
     cache.loading.clear();
     cache.in_flight.clear();
     cache.fresh.clear();
-    // Re-link the shared anim store (a session's mod mount replaces `AnimCache`) and clear it.
-    anims.lock().clear();
-    cache.anims = anims;
     cache.mounted = active;
+    world
+        .resource_mut::<gd_game_core::character::AnimCache>()
+        .clips
+        .clear();
     if let Some(mut t) = world.get_resource_mut::<Textures>() {
         t.clear();
     }
@@ -183,7 +183,7 @@ pub fn drop_on_mod_change(world: &mut World) {
         fx.clear();
     }
     world
-        .resource::<crate::render::terrain::TerrainLayers>()
+        .resource_mut::<crate::render::terrain::TerrainLayers>()
         .clear();
     world
         .resource_mut::<crate::render::material::MaterialCache>()
@@ -193,7 +193,7 @@ pub fn drop_on_mod_change(world: &mut World) {
 
 #[derive(Component)]
 pub struct Skeleton {
-    pub msh: Arc<Msh>,
+    pub msh: Handle<Msh>,
     pub joints: Vec<Entity>,
     pub inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
 }
@@ -217,7 +217,7 @@ impl SkinPalette {
 /// channel. `time` is seconds into the clip, written back each frame as the channel advances.
 #[derive(Component)]
 pub struct Animator {
-    pub anim: Arc<Animation>,
+    pub anim: Handle<Animation>,
     pub time: f32,
     pub speed: f32,
     pub looped: bool,
@@ -237,7 +237,7 @@ pub(crate) struct ObjectAnim {
     /// frame in view samples it again, even a settled clip.
     unsampled: bool,
     /// (anim, time, speed, looped) the channel was last synced with.
-    synced: Option<(Arc<Animation>, f32, f32, bool)>,
+    synced: Option<(Handle<Animation>, f32, f32, bool)>,
     events: anim::ChannelEvents,
 }
 
@@ -245,7 +245,7 @@ pub(crate) struct ObjectAnim {
 /// the same frame (after the set, before this frame's bounds and visibility).
 #[derive(Message)]
 pub struct AnimGibs {
-    pub record: String,
+    pub record: Sym,
     pub at: Vec3,
 }
 
@@ -264,10 +264,43 @@ pub struct ModelSpawnSet;
 #[derive(Component)]
 pub struct AnimFx {
     pub root: Entity,
-    pub record: String,
-    pub point: AttachPoint,
+    pub record: Sym,
+    /// The attach point's name ([`AttachPoint::sym`]), its parent bone and frame.
+    pub attach: Sym,
+    pub parent_bone: Option<usize>,
+    pub coords: Coords,
     pub detach: bool,
     pub scale: f32,
+}
+
+/// What an animation event does with a record, baked once per record ([`AnimEntityInfo::of`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimEntityKind {
+    Effect,
+    Gib,
+    FxMesh,
+    Other,
+}
+
+struct AnimEntityInfo {
+    kind: AnimEntityKind,
+    /// An `FxMesh`'s `scale`.
+    scale: f32,
+}
+
+impl AnimEntityInfo {
+    fn of(rec: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<AnimEntityInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || Self {
+            kind: match rec.class {
+                "EffectEntity" => AnimEntityKind::Effect,
+                "GibEffectEntity" => AnimEntityKind::Gib,
+                "FxMesh" => AnimEntityKind::FxMesh,
+                _ => AnimEntityKind::Other,
+            },
+            scale: rec.f32("scale").unwrap_or(1.0),
+        })
+    }
 }
 
 /// An effect or light at a bone-parented attach point of `root`'s mesh
@@ -295,6 +328,53 @@ pub fn attach_frame(
     match stationary {
         Some(root) => world * Affine3A::from_quat(root.rotation().inverse()),
         None => world,
+    }
+}
+
+/// A named attach point of a character's body mesh, resolved to its index when first read and again only when the
+/// body mesh changes (a form swap): the readers' per-frame cost is the pose lookup, not a name scan.
+#[derive(Clone)]
+pub struct BodyPoint {
+    name: &'static str,
+    body: Option<anvil_scene::assets::AssetId<Msh>>,
+    index: Option<usize>,
+}
+
+impl BodyPoint {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            body: None,
+            index: None,
+        }
+    }
+
+    fn point<'a>(
+        &mut self,
+        c: &Character,
+        meshes: &'a Assets<Msh>,
+    ) -> Option<(&'a Msh, &'a AttachPoint)> {
+        let body = c.mesh(meshes);
+        if self.body != Some(c.body.id()) {
+            self.body = Some(c.body.id());
+            self.index = body.attach_index(self.name);
+        }
+        Some((body, &body.attach[self.index?]))
+    }
+
+    /// The point's origin in model space on `c`'s posed body (`Actor::GetAttachPointCoords`).
+    pub fn posed(&mut self, c: &Character, p: &CharPose, meshes: &Assets<Msh>) -> Option<Vec3> {
+        let (body, point) = self.point(c, meshes)?;
+        Some(Vec3::from(point.coords_in(p.posed(body)).origin))
+    }
+
+    /// The point's origin in model space in the bind pose.
+    pub fn bind(&mut self, c: &Character, meshes: &Assets<Msh>) -> Option<Vec3> {
+        let (body, point) = self.point(c, meshes)?;
+        let parent = point
+            .parent_bone
+            .map_or(Coords::IDENTITY, |i| body.bones[i].abs);
+        Some(Vec3::from(parent.mul(&point.coords).origin))
     }
 }
 
@@ -329,10 +409,11 @@ pub struct DetachEffects;
 
 /// Fires the entity events the objects' channel advances crossed this frame
 /// (module doc): `animate_skeletons` just collected them.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // engine system params / bundled query tuples
 fn anim_entities(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut roots: Query<
         (
             Entity,
@@ -352,80 +433,107 @@ fn anim_entities(
             continue;
         }
         for ev in st.events.entities.drain(..) {
-            let (entity, attach) = (ev.entity.as_str(), ev.attach.as_str());
             if ev.create {
-                let Some(point) = skel.msh.attach_point(attach) else {
+                let msh = mesh_of(&meshes, &skel.msh);
+                let Some(point) = msh.attach_index_sym(ev.attach).map(|i| &msh.attach[i]) else {
                     continue;
                 };
-                let world = attach_world(point, gt, None, Some(skel), &joints, None);
-                create_attached(&mut commands, &data, e, point, world, entity, detach);
+                let world = attach_world(
+                    point.parent_bone,
+                    &point.coords,
+                    gt,
+                    None,
+                    Some(skel),
+                    &meshes,
+                    &joints,
+                    None,
+                );
+                create_attached(&mut commands, &data, e, point, world, ev.entity, detach);
             } else {
-                remove_attached(&mut commands, &made, e, entity, attach);
+                remove_attached(&mut commands, &made, e, ev.entity, ev.attach);
             }
         }
     }
 }
 
-/// Fires the entity events each character's advance crossed this frame ([`Character::events`], module doc).
+/// Fires the entity events each character's advance crossed this frame ([`CharPose::events`], module doc).
 fn character_anim_entities(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut chars: Query<(
         Entity,
         &GlobalTransform,
-        &mut Character,
+        &Character,
+        &mut CharPose,
         Has<gd_game_core::character::DollBody>,
     )>,
     joints: Query<&GlobalTransform, Without<Skeleton>>,
     made: Query<(Entity, &AnimFx)>,
 ) {
-    for (e, gt, mut c, doll) in &mut chars {
-        if c.events.entities.is_empty() {
+    for (e, gt, c, mut p, doll) in &mut chars {
+        if p.events.entities.is_empty() {
             continue;
         }
         // Paper dolls fire nothing (module doc); clear so events do not pile up.
-        let mut events = core::mem::take(&mut c.events.entities);
+        let mut events = core::mem::take(&mut p.events.entities);
         if !doll {
             for ev in &events {
-                let (entity, attach) = (ev.entity.as_str(), ev.attach.as_str());
                 if ev.create {
-                    let Some(point) = c.body.attach_point(attach) else {
+                    let msh = c.mesh(&meshes);
+                    let Some(point) = msh.attach_index_sym(ev.attach).map(|i| &msh.attach[i])
+                    else {
                         continue;
                     };
-                    let world = attach_world(point, gt, Some(&c), None, &joints, None);
-                    create_attached(&mut commands, &data, e, point, world, entity, false);
+                    let world = attach_world(
+                        point.parent_bone,
+                        &point.coords,
+                        gt,
+                        Some((c, &p)),
+                        None,
+                        &meshes,
+                        &joints,
+                        None,
+                    );
+                    create_attached(&mut commands, &data, e, point, world, ev.entity, false);
                 } else {
-                    remove_attached(&mut commands, &made, e, entity, attach);
+                    remove_attached(&mut commands, &made, e, ev.entity, ev.attach);
                 }
             }
         }
         events.clear();
-        c.events.entities = events;
+        p.events.entities = events;
     }
 }
 
 /// `point`'s world frame on `root` as posed now: a character's posed bones, an
 /// object model's posed joint, or the point in the root's space without a
 /// parent bone (`Actor::GetAttachedCoordsInRegion`, module doc); `stationary`: [`attach_frame`].
+#[allow(clippy::too_many_arguments)] // the point's two fields and the root's pose sources
 fn attach_world<F: anvil_ecs::query::QueryFilter>(
-    point: &AttachPoint,
+    parent_bone: Option<usize>,
+    coords: &Coords,
     root: &GlobalTransform,
-    character: Option<&Character>,
+    character: Option<(&Character, &CharPose)>,
     skel: Option<&Skeleton>,
+    meshes: &Assets<Msh>,
     joints: &Query<&GlobalTransform, F>,
     stationary: Option<&GlobalTransform>,
 ) -> Affine3A {
-    if let Some(c) = character {
-        let local = coords_to_affine(&point.coords_in(c.posed()));
+    if let Some((c, p)) = character {
+        let abs = p.posed(c.mesh(meshes));
+        let bone = parent_bone
+            .and_then(|i| abs.get(i))
+            .unwrap_or(&Coords::IDENTITY);
+        let local = coords_to_affine(&bone.mul(coords));
         return attach_frame(root.affine(), local, stationary);
     }
-    let anchor = point
-        .parent_bone
+    let anchor = parent_bone
         .zip(skel)
         .and_then(|(b, s)| s.joints.get(b))
         .and_then(|j| joints.get(*j).ok())
         .unwrap_or(root);
-    attach_frame(anchor.affine(), coords_to_affine(&point.coords), stationary)
+    attach_frame(anchor.affine(), coords_to_affine(coords), stationary)
 }
 
 /// `Entity::CreateAttachedEntity` of an animation event (module doc). Attach
@@ -437,22 +545,25 @@ fn create_attached(
     root: Entity,
     point: &AttachPoint,
     world: Affine3A,
-    record: &str,
+    record: Sym,
     detach: bool,
 ) {
-    let Some(rec) = data.db.get(record) else {
+    let Some(rec) = data.db.get_sym(record) else {
         return;
     };
+    let info = AnimEntityInfo::of(rec);
     let tf = Transform::from_matrix(Mat4::from(world));
     let fx = |scale| AnimFx {
         root,
-        record: record.to_owned(),
-        point: point.clone(),
+        record,
+        attach: point.sym,
+        parent_bone: point.parent_bone,
+        coords: point.coords,
         detach,
         scale,
     };
-    match rec.class.as_str() {
-        "EffectEntity" | "GibEffectEntity" => {
+    match info.kind {
+        AnimEntityKind::Effect | AnimEntityKind::Gib => {
             let mut spec = gd_game_core::visuals::EffectSpec::record(record);
             spec.despawn_when_complete = true;
             commands.spawn((
@@ -462,22 +573,22 @@ fn create_attached(
                 Visibility::default(),
                 fx(1.0),
             ));
-            if rec.class == "GibEffectEntity" {
+            if info.kind == AnimEntityKind::Gib {
                 commands.write_message(AnimGibs {
-                    record: record.to_owned(),
+                    record,
                     at: tf.translation,
                 });
             }
         }
-        "FxMesh" => {
+        AnimEntityKind::FxMesh => {
             commands.spawn((
-                gd_game_core::visuals::FxMeshRequest(record.to_owned()),
+                gd_game_core::visuals::FxMeshRequest(record),
                 tf,
                 GlobalTransform::from(tf),
-                fx(rec.f32("scale").unwrap_or(1.0)),
+                fx(info.scale),
             ));
         }
-        _ => {}
+        AnimEntityKind::Other => {}
     }
 }
 
@@ -487,20 +598,14 @@ fn remove_attached(
     commands: &mut Commands,
     made: &Query<(Entity, &AnimFx)>,
     root: Entity,
-    record: &str,
-    attach: &str,
+    record: Sym,
+    attach: Sym,
 ) {
-    let same = |a: &str, b: &str| {
-        a.len() == b.len()
-            && a.bytes().zip(b.bytes()).all(|(x, y)| {
-                x.eq_ignore_ascii_case(&y) || matches!((x, y), (b'\\', b'/') | (b'/', b'\\'))
-            })
-    };
-    if let Some((e, _)) = made.iter().find(|(_, f)| {
-        f.root == root
-            && same(&f.record, record)
-            && (attach.is_empty() || f.point.name.eq_ignore_ascii_case(attach))
-    }) {
+    let any_point = attach.as_str().is_empty();
+    if let Some((e, _)) = made
+        .iter()
+        .find(|(_, f)| f.root == root && f.record == record && (any_point || f.attach == attach))
+    {
         commands.entity(e).try_despawn();
     }
 }
@@ -512,7 +617,7 @@ fn remove_attached(
 /// can itself be such an effect (an animated `FxMesh` firing its own events):
 /// parents go first, and a child is carried by its parent's move this pass
 /// (the parent's joints were posed from its old frame).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // engine system params / bundled query tuples
 fn follow_anim_fx(
     mut commands: Commands,
     mut fx: Query<
@@ -524,7 +629,8 @@ fn follow_anim_fx(
         ),
         Without<gd_game_core::visuals::FxMeshRequest>,
     >,
-    roots: Query<(Option<&Character>, Option<&Skeleton>)>,
+    meshes: Res<Assets<Msh>>,
+    roots: Query<(Option<(&Character, &CharPose)>, Option<&Skeleton>)>,
     mut globals: Query<&mut GlobalTransform>,
     mut order: Local<Vec<(u8, Entity)>>,
     mut moved: Local<anvil_ecs::entity::EntityHashMap<(GlobalTransform, Affine3A)>>,
@@ -558,7 +664,17 @@ fn follow_anim_fx(
                     .unwrap_or((now, Affine3A::IDENTITY));
                 let stationary = stationary.then_some(&now);
                 Some(
-                    carry * attach_world(&f.point, &root, c, s, &globals.as_readonly(), stationary),
+                    carry
+                        * attach_world(
+                            f.parent_bone,
+                            &f.coords,
+                            &root,
+                            c,
+                            s,
+                            &meshes,
+                            &globals.as_readonly(),
+                            stationary,
+                        ),
                 )
             }
             _ => None,
@@ -601,39 +717,38 @@ impl ModelCache {
         self.models.live()
     }
 
-    /// The parsed animation at `path`, from the shared gd-game store ([`SharedAnims`]).
-    pub fn anim(&mut self, data: &GameData, path: &str) -> Option<Arc<Animation>> {
-        gd_game_core::character::shared_anim(&self.anims, data, path)
-    }
-
     /// The render model of the mesh at `path`, built once while an instance holds it ([`ModelRef`]). The parsed
-    /// mesh is gd-game's (`gd_game_core::creature::BodyCache`), so a character's `Character::body` and its body
-    /// part's `Skeleton::msh` are the same `Arc`. Loads on the spot; see [`ModelCache::model_ready`].
-    #[allow(clippy::too_many_arguments)]
+    /// mesh is gd-game's (`gd_game_core::creature::BodyCache`), so a character's `Character::body` and the model's
+    /// `ModelAsset::msh` are the same handle. Loads on the spot; see [`ModelCache::model_ready`].
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn model(
         &mut self,
         data: &GameData,
         bodies: &mut gd_game_core::creature::BodyCache,
         path: &str,
+        models: &mut Assets<ModelAsset>,
+        msh_assets: &mut Assets<Msh>,
         meshes: &mut Assets<Mesh>,
         mats: &mut MaterialAssets,
         bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
         textures: &mut Textures,
         images: &mut Assets<Image>,
-    ) -> Option<Arc<ModelAsset>> {
-        let key = gd_formats::vfs::normalized(path);
-        self.models.get_or_load(&key, || {
-            bodies.get(data, &key).map(|msh| {
-                finish_model(
-                    model_cpu(data, msh, false),
-                    data,
-                    meshes,
-                    mats,
-                    bindposes,
-                    textures,
-                    images,
-                )
-            })
+    ) -> Option<Handle<ModelAsset>> {
+        let key = Sym::new(path);
+        self.models.get_or_load(models, key, || {
+            let handle = bodies.get(msh_assets, data, path)?;
+            let msh = msh_assets.get(&handle)?;
+            Some(finish_model(
+                model_cpu(data, msh, false),
+                msh,
+                handle,
+                data,
+                meshes,
+                mats,
+                bindposes,
+                textures,
+                images,
+            ))
         })
     }
 
@@ -644,39 +759,43 @@ impl ModelCache {
         data: &GameData,
         bodies: &gd_game_core::creature::BodyCache,
         path: &str,
-    ) -> Ready<Arc<ModelAsset>> {
-        let key = gd_formats::vfs::normalized(path);
-        match self.models.get_kept(&key) {
+    ) -> Ready<Handle<ModelAsset>> {
+        self.model_ready_sym(data, bodies, Sym::new(path))
+    }
+
+    /// [`Self::model_ready`] of an interned path (the per-frame check of a model still loading).
+    pub fn model_ready_sym(
+        &mut self,
+        data: &GameData,
+        bodies: &gd_game_core::creature::BodyCache,
+        key: Sym,
+    ) -> Ready<Handle<ModelAsset>> {
+        match self.models.get_kept(key) {
             Some(Some(m)) => return Ready::Done(m),
             Some(None) => return Ready::Failed,
             None => {}
         }
-        if self.in_flight.contains(key.as_ref()) {
+        if self.in_flight.contains(&key) {
             return Ready::Loading;
         }
-        // A mesh gd-game already parsed (a creature's body) only has its textures and parts built here.
-        let msh = match bodies.loaded(&key) {
-            Some(None) => {
-                self.models.insert(&key, None);
-                return Ready::Failed;
-            }
-            Some(Some(m)) => Some(m),
-            None => None,
-        };
-        let key = key.into_owned();
-        self.in_flight.insert(key.clone());
-        let data = data.clone();
+        if let Some(None) = bodies.loaded(key) {
+            self.models.insert(key, None);
+            return Ready::Failed;
+        }
+        self.in_flight.insert(key);
+        let data = *data;
         self.loading.push(anvil_tasks::Job::spawn(move || {
-            let msh = msh.or_else(|| {
-                data.vfs
-                    .read(&key)
-                    .and_then(|b| Msh::parse(&b))
-                    .inspect_err(|e| warn!("mesh {key}: {e:#}"))
-                    .ok()
-                    .map(Arc::new)
+            let msh = data
+                .vfs
+                .read(key.as_str())
+                .and_then(|b| Msh::parse(&b))
+                .inspect_err(|e| warn!("mesh {key}: {e:#}"))
+                .ok();
+            let parsed = msh.map(|m| {
+                let cpu = model_cpu(&data, &m, true);
+                (m, cpu)
             });
-            let cpu = msh.map(|m| model_cpu(&data, m, true));
-            (key, cpu)
+            (key, parsed)
         }));
         Ready::Loading
     }
@@ -710,11 +829,13 @@ pub fn finish_budget(fast: Option<Res<LoadFast>>) -> core::time::Duration {
 /// Finishes the models read in the background ([`ModelCache::model_ready`], within [`finish_budget`]):
 /// files their meshes and textures and
 /// adds their GPU assets, kept warm until the waiting spawns take them. Stops after [`finish_budget`] is spent.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn collect_model_loads(
     mut cache: ResMut<ModelCache>,
     data: Res<GameData>,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    mut models: ResMut<Assets<ModelAsset>>,
+    mut msh_assets: ResMut<Assets<Msh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: MaterialAssets,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
@@ -734,33 +855,44 @@ pub fn collect_model_loads(
         if done > 0 && anvil_platform::time::Instant::now() >= deadline {
             break;
         }
-        let Some((key, cpu)) = cache.loading[i].poll() else {
+        let Some((key, parsed)) = cache.loading[i].poll() else {
             i += 1;
             continue;
         };
         drop(cache.loading.swap_remove(i));
         cache.in_flight.remove(&key);
         done += 1;
-        let Some(mut cpu) = cpu else {
-            cache.models.insert(&key, None);
+        let Some((msh, cpu)) = parsed else {
+            cache.models.insert(key, None);
             continue;
         };
         // One parsed mesh per path: a body gd-game parsed meanwhile is the one the model keeps.
-        match bodies.loaded(&key) {
-            Some(Some(m)) => cpu.msh = m,
-            _ => bodies.put(&key, &cpu.msh),
-        }
-        let model = Arc::new(finish_model(
+        let (handle, spare) = match bodies.loaded(key) {
+            Some(Some(h)) => (h, Some(msh)),
+            _ => {
+                let h = msh_assets.add(msh);
+                bodies.put(key, &h);
+                (h, None)
+            }
+        };
+        let msh = match &spare {
+            Some(m) => m,
+            None => msh_assets.get(&handle).expect("just added"),
+        };
+        let model = finish_model(
             cpu,
+            msh,
+            handle,
             &data,
             &mut meshes,
             &mut mats,
             &mut bindposes,
             &mut textures,
             &mut images,
-        ));
-        cache.models.insert_kept(&key, &model);
-        cache.fresh.hold(model);
+        );
+        let handle = models.add(model);
+        cache.models.insert_kept(key, &handle);
+        cache.fresh.hold(handle);
     }
 }
 
@@ -803,14 +935,16 @@ pub fn msh_tangents(msh: &Msh) -> Vec<[f32; 4]> {
 /// bind poses, the mesh's creations and (for a background load) its materials' textures decoded. [`finish_model`]
 /// adds the GPU assets and materials.
 struct ModelCpu {
-    msh: Arc<Msh>,
     facts: MeshFacts,
     parts: Vec<CpuPart>,
     bounds: Option<Aabb>,
     inverse_bindposes: Option<Vec<Mat4>>,
-    creations: Arc<[crate::fx::MeshCreation]>,
-    textures: Vec<(String, Option<(Image, u8)>)>,
-    shaders: Vec<(String, Option<crate::render::material::ShaderInfo>)>,
+    creations: Vec<crate::fx::MeshCreation>,
+    textures: Vec<(gd_formats::sym::Sym, Option<(Image, u8)>)>,
+    shaders: Vec<(
+        gd_formats::sym::Sym,
+        Option<crate::render::material::ShaderInfo>,
+    )>,
 }
 
 /// One part of a [`ModelCpu`]: the face sets of one material and fading section merged into one mesh over the
@@ -826,12 +960,12 @@ fn gather<T: Copy>(src: &[T], used: &[u32]) -> Vec<T> {
     used.iter().map(|&u| src[u as usize]).collect()
 }
 
-fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu {
+fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
     let v = &msh.vertices;
     let skinned = !v.bone_weights.is_empty() && !msh.bones.is_empty();
     let n = msh.num_vertices as usize;
 
-    let tangents = msh_tangents(&msh);
+    let tangents = msh_tangents(msh);
     let joints = skinned.then(|| msh.global_bone_indices());
     // Vertex colours drive the foliage wind and tint the vertex-colour shaders (`FLAG_VERTEX_COLOR`,
     // `FLAG_VERTEX_ALPHA`); only those parts get them. B8G8R8A8 (Direct3D11.dll
@@ -867,7 +1001,7 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
     let fades: Vec<bool> = msh
         .materials
         .iter()
-        .map(|m| transparent_variant_exists(&data.vfs, &m.shader))
+        .map(|m| transparent_variant_exists(data.vfs, &m.shader))
         .collect();
     // The face sets merged by (material, fading section), in face-set order (module doc): their triangles in the
     // mesh's vertex numbering.
@@ -965,13 +1099,13 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
     let mut textures = Vec::new();
     let mut analysed = Vec::new();
     if decode_textures {
-        let mut keys: Vec<String> = msh
+        let mut keys: Vec<gd_formats::sym::Sym> = msh
             .materials
             .iter()
             .flat_map(|m| &m.params)
             .filter_map(|p| match &p.value {
                 gd_formats::msh::ParamValue::Texture(t) if !t.is_empty() => {
-                    Some(gd_formats::vfs::normalized(t).into_owned())
+                    Some(gd_formats::sym::Sym::new(t))
                 }
                 _ => None,
             })
@@ -983,18 +1117,22 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
             .map(|k| {
                 // A mesh-embedded path that does not resolve is a leftover the records override
                 // ([`Textures::get_embedded`]): not a warning.
-                let img = crate::textures::decode(data, &k)
+                let img = crate::textures::decode(data, k.as_str())
                     .inspect_err(|e| debug!("texture {k}: {e:#}"))
                     .ok();
                 (k, img)
             })
             .collect();
-        let mut shaders: Vec<&str> = msh.materials.iter().map(|m| m.shader.as_str()).collect();
+        let mut shaders: Vec<gd_formats::sym::Sym> = msh
+            .materials
+            .iter()
+            .map(|m| gd_formats::sym::Sym::new(&m.shader))
+            .collect();
         shaders.sort_unstable();
         shaders.dedup();
         analysed = shaders
             .into_iter()
-            .map(|s| crate::render::material::analyse_shader(data, s, skinned))
+            .map(|s| (s, crate::render::material::analyse_shader(data, s, skinned)))
             .collect();
     }
     ModelCpu {
@@ -1011,15 +1149,17 @@ fn model_cpu(data: &GameData, msh: Arc<Msh>, decode_textures: bool) -> ModelCpu 
                 .map(|b| coords_to_mat4(&b.abs.inverse()))
                 .collect()
         }),
-        creations: crate::fx::mesh_creations(data, &msh),
+        creations: crate::fx::mesh_creations(data, msh),
         textures,
         shaders: analysed,
-        msh,
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "engine system params")]
 fn finish_model(
     cpu: ModelCpu,
+    msh: &Msh,
+    body: Handle<Msh>,
     data: &GameData,
     meshes: &mut Assets<Mesh>,
     mats: &mut MaterialAssets,
@@ -1028,7 +1168,6 @@ fn finish_model(
     images: &mut Assets<Image>,
 ) -> ModelAsset {
     let ModelCpu {
-        msh,
         facts,
         parts: cpu_parts,
         bounds,
@@ -1038,7 +1177,7 @@ fn finish_model(
         shaders,
     } = cpu;
     for (key, img) in decoded {
-        textures.put(&key, img, images);
+        textures.put(key, img, images);
     }
     for (path, info) in shaders {
         mats.cache.put_shader(path, info);
@@ -1087,12 +1226,17 @@ fn finish_model(
     }
     ModelAsset {
         creations,
-        msh,
+        msh: body,
         parts,
         part_materials,
         part_sections,
         skinned_bounds: bounds.unwrap_or_default(),
         mesh: facts,
+        joint_frames: if inverse_bindposes.is_some() {
+            msh.bones.iter().map(|b| coords_to_affine(&b.abs)).collect()
+        } else {
+            Vec::new()
+        },
         inverse_bindposes: inverse_bindposes
             .map(|b| bindposes.add(SkinnedMeshInverseBindposes::from(b))),
     }
@@ -1121,8 +1265,13 @@ fn conservative_bounds(positions: &[[f32; 3]]) -> Aabb {
 pub struct ExternalPose;
 
 /// Spawns a model instance as children of `root`; its parts hold the model ([`ModelRef`]).
-pub fn spawn_model(commands: &mut Commands, root: Entity, model: &Arc<ModelAsset>) {
-    spawn_model_with(commands, root, model, |_, m| m.clone());
+pub fn spawn_model(
+    commands: &mut Commands,
+    root: Entity,
+    models: &Assets<ModelAsset>,
+    model: &Handle<ModelAsset>,
+) {
+    spawn_model_with(commands, root, models, model, |_, m| m.clone());
 }
 
 /// [`spawn_model`] under a root spawned after this frame's transform propagation with its world
@@ -1131,10 +1280,11 @@ pub fn spawn_model(commands: &mut Commands, root: Entity, model: &Arc<ModelAsset
 pub fn spawn_model_at(
     commands: &mut Commands,
     root: Entity,
-    model: &Arc<ModelAsset>,
+    models: &Assets<ModelAsset>,
+    model: &Handle<ModelAsset>,
     at: &GlobalTransform,
 ) {
-    spawn_parts(commands, root, model, |_, m| m.clone(), Some(at));
+    spawn_parts(commands, root, models, model, |_, m| m.clone(), Some(at));
 }
 
 /// `commands.entity(parent).add_child(child)` that survives a parent another system despawned in the same
@@ -1155,10 +1305,11 @@ pub fn try_add_child(commands: &mut Commands, parent: Entity, child: Entity) {
 pub fn spawn_model_with(
     commands: &mut Commands,
     root: Entity,
-    model: &Arc<ModelAsset>,
+    models: &Assets<ModelAsset>,
+    model: &Handle<ModelAsset>,
     material: impl FnMut(u32, &PartMaterial) -> PartMaterial,
 ) -> Vec<Entity> {
-    spawn_parts(commands, root, model, material, None)
+    spawn_parts(commands, root, models, model, material, None)
 }
 
 /// [`spawn_model_with`]; `at`: the root's world frame, written to the parts and joints at once
@@ -1166,32 +1317,27 @@ pub fn spawn_model_with(
 fn spawn_parts(
     commands: &mut Commands,
     root: Entity,
-    model: &Arc<ModelAsset>,
+    models: &Assets<ModelAsset>,
+    handle: &Handle<ModelAsset>,
     mut material: impl FnMut(u32, &PartMaterial) -> PartMaterial,
     at: Option<&GlobalTransform>,
 ) -> Vec<Entity> {
+    let model = models.get(handle).expect("a held model is stored");
     let mut out = Vec::new();
-    let joints: Vec<Entity> = match &model.inverse_bindposes {
-        Some(_) => model
-            .msh
-            .bones
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let mesh = coords_to_affine(&b.abs);
-                let mut joint = commands.spawn(GlobalTransform::from(
-                    at.map_or(mesh, |g| g.affine() * mesh),
-                ));
-                #[cfg(feature = "dev")]
-                joint.insert(Name::new(b.name.clone()));
-                if i == 0 {
-                    joint.insert(SkinPalette::default());
-                }
-                joint.id()
-            })
-            .collect(),
-        None => Vec::new(),
-    };
+    let joints: Vec<Entity> = model
+        .joint_frames
+        .iter()
+        .enumerate()
+        .map(|(i, mesh)| {
+            let mut joint = commands.spawn(GlobalTransform::from(
+                at.map_or(*mesh, |g| g.affine() * *mesh),
+            ));
+            if i == 0 {
+                joint.insert(SkinPalette::default());
+            }
+            joint.id()
+        })
+        .collect();
     if !joints.is_empty() {
         // Linked to the root once it is known to exist (a root despawned this frame takes them along).
         let linked = joints.clone();
@@ -1213,7 +1359,7 @@ fn spawn_parts(
         let mut e = commands.spawn((
             Mesh3d(mesh.clone()),
             Transform::IDENTITY,
-            ModelRef(model.clone()),
+            ModelRef(handle.clone()),
         ));
         material(*mi, mat).insert(&mut e);
         if let Some(g) = at {
@@ -1259,7 +1405,7 @@ pub struct Joints(Vec<Entity>);
 /// characters, module doc); a skeleton with none (a skinned prop placed without an `animation`) stays at the bind
 /// pose, written only when the skeleton is new or its root moved. A settled one-shot (an opened chest or door) keeps
 /// its last pose. Off view, the channel advances but nothing is posed (module doc).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(crate) fn animate_skeletons(
     time: Res<Time>,
     mut roots: Query<
@@ -1274,6 +1420,8 @@ pub(crate) fn animate_skeletons(
     mut joints: Query<&mut GlobalTransform, Without<Skeleton>>,
     mut palettes: Query<&mut SkinPalette>,
     bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
+    meshes: Res<Assets<Msh>>,
+    anims: Res<AnimCache>,
     cameras: Query<(&Camera, &anvil_scene::primitives::Frustum)>,
     mut out: MessageWriter<AnimCallback>,
     mut buf: Local<Vec<Coords>>,
@@ -1284,7 +1432,8 @@ pub(crate) fn animate_skeletons(
     let frusta = &*frusta;
     for (e, root_tf, skel, animator) in &mut roots {
         let root = root_tf.affine();
-        let near = || match skel.msh.bounding_box {
+        let msh = mesh_of(&meshes, &skel.msh);
+        let near = || match msh.bounding_box {
             Some((lo, hi)) => {
                 let (lo, hi) = (Vec3A::from(lo), Vec3A::from(hi));
                 let m = root.matrix3;
@@ -1307,7 +1456,7 @@ pub(crate) fn animate_skeletons(
                 // otherwise piles up a cross-fade every frame or two.
                 let (changed, seek) = match &st.synced {
                     Some((anim, t, s, l)) => {
-                        let same = Arc::ptr_eq(anim, &a.anim) && *s == a.speed && *l == a.looped;
+                        let same = *anim == a.anim && *s == a.speed && *l == a.looped;
                         (!same || *t != a.time, same)
                     }
                     None => (true, false),
@@ -1327,7 +1476,7 @@ pub(crate) fn animate_skeletons(
                         continue;
                     }
                     if st.stale {
-                        pose_object(&skel.msh, &st.pose, &mut st.abs);
+                        pose_object(msh, &st.pose, &mut st.abs);
                         st.stale = false;
                     }
                     &st.abs
@@ -1335,7 +1484,8 @@ pub(crate) fn animate_skeletons(
                     let st = st.into_inner();
                     if changed {
                         if !seek {
-                            st.channel.play(a.anim.clone(), a.looped, a.speed, 200.0);
+                            st.channel
+                                .play(&anims.store, a.anim.clone(), a.looped, a.speed, 200.0);
                         }
                         st.channel.seek(a.time * 1000.0);
                         st.synced = Some((a.anim.clone(), a.time, a.speed, a.looped));
@@ -1343,15 +1493,16 @@ pub(crate) fn animate_skeletons(
                     if near() {
                         st.unsampled = false;
                         st.channel
-                            .update(dt_ms, &skel.msh, &mut st.pose, &mut st.events);
+                            .update(dt_ms, msh, &anims.store, &mut st.pose, &mut st.events);
                         // Objects pin root motion themselves (`pose_object`): put the
                         // sampled root translation back for the pose.
-                        if let Some(ri) = skel.msh.root_bone {
+                        if let Some(ri) = msh.root_bone {
                             st.pose.set_root_translation(ri, st.events.root_translation);
                         }
                     } else {
                         st.unsampled = true;
-                        st.channel.advance_clock(dt_ms, &mut st.events);
+                        st.channel
+                            .advance_clock(dt_ms, &anims.store, &mut st.events);
                     }
                     // The same callback path as characters (the engine walks the
                     // callback array for every actor, doors and chests included).
@@ -1375,7 +1526,7 @@ pub(crate) fn animate_skeletons(
                         st.stale = true;
                         continue;
                     }
-                    pose_object(&skel.msh, &st.pose, &mut st.abs);
+                    pose_object(msh, &st.pose, &mut st.abs);
                     st.stale = false;
                     &st.abs
                 }
@@ -1383,7 +1534,7 @@ pub(crate) fn animate_skeletons(
             None if !root_tf.is_changed() && !skel.is_changed() => continue,
             None => {
                 buf.clear();
-                buf.extend(skel.msh.bones.iter().map(|b| b.abs));
+                buf.extend(msh.bones.iter().map(|b| b.abs));
                 &buf
             }
         };
@@ -1407,7 +1558,7 @@ pub(crate) fn animate_skeletons(
 /// An object's mesh-space pose from its channel's blended keys (root translation included) into
 /// `abs` ([`animate_skeletons`]). Root motion is applied by the movement code, not the pose: the
 /// root-motion bone's translation is pinned to the bind pose.
-fn pose_object(msh: &Arc<Msh>, pose: &Pose, abs: &mut Vec<Coords>) {
+fn pose_object(msh: &Msh, pose: &Pose, abs: &mut Vec<Coords>) {
     anim::pose_abs_into(msh, pose, abs);
     if let Some(ri) = msh.root_bone
         && let Some(&posed) = abs.get(ri)

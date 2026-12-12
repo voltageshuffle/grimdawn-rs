@@ -37,6 +37,9 @@ const RING_STEP: f32 = 2.5;
 const PER_RING: u32 = 24;
 
 pub(super) fn plugin(app: &mut App) {
+    if app.world().resource::<Hooks>().gameplay.stress.is_none() {
+        return;
+    }
     app.add_systems(
         Update,
         (keep_foes, kill_batch, fx_bursts, travel)
@@ -61,7 +64,7 @@ struct Foes {
 
 /// Keeps `n` live stress foes around the player: spawns the missing ones once the nav mesh covers their
 /// spot (story slot: never culled). The player's own kills and the batch kills both feed this.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn keep_foes(
     hooks: Res<Hooks>,
     mut commands: Commands,
@@ -80,7 +83,7 @@ fn keep_foes(
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
     factions: Option<Res<gd_game::factions::PlayerFactions>>,
-    mut profiles: ResMut<gd_game::monsters::ProfileCache>,
+    mut profiles: ResMut<gd_game_core::combat::Profiles>,
     mut local: Local<Foes>,
 ) {
     let (Some(n), Some(rules), Some(ptf), Some(_)) = (
@@ -97,17 +100,15 @@ fn keep_foes(
     }
     let level = gd_game::monsters::current_player_level(progress.as_deref(), loaded.as_deref());
     let base = ptf.translation;
-    // A bounded spawn budget per frame: the bodies / profiles warm up over a few frames instead of one.
     for _ in 0..missing.min(24) {
         let i = local.next;
         let p = ring_pos(base, i);
         let Some(y) = nav.0.ground([p.x, base.y + 50.0, p.z]) else {
-            // Off the nav mesh (a wall, the map's edge): try the next slot next frame.
             local.next += 1;
             continue;
         };
         let m = gd_game::monsters::MonsterState {
-            record: FOES[(i as usize) % FOES.len()].to_owned(),
+            record: Sym::new(FOES[(i as usize) % FOES.len()]),
             level,
             position: Vec3::new(p.x, y, p.z),
             yaw: 0.0,
@@ -121,6 +122,7 @@ fn keep_foes(
             &mut commands,
             &assets.data,
             &mut assets.bodies,
+            &mut assets.msh,
             &rules,
             factions.as_deref(),
             &mut profiles,
@@ -140,7 +142,6 @@ struct StressFoe;
 /// Every [`KILL_EVERY`]: kills a third of the stress foes through the real death path (gibs, loot, death
 /// FX, kill messages); `keep_foes` respawns them. Only the stress foes — never the level's own monsters.
 fn kill_batch(
-    hooks: Res<Hooks>,
     time: Res<RealTime>,
     mut since: Local<f32>,
     mut commands: Commands,
@@ -155,11 +156,8 @@ fn kill_batch(
         (With<StressFoe>, Without<gd_game_core::combat::Dead>),
     >,
     mut states: ResMut<gd_game::monsters::ProxyStates>,
-    mut killed: MessageWriter<gd_game::combat::MonsterKilled>,
+    mut killed: gd_game::combat::KillWriter,
 ) {
-    if hooks.gameplay.stress.is_none() {
-        return;
-    }
     *since += time.delta_secs();
     if *since < KILL_EVERY {
         return;
@@ -188,7 +186,6 @@ fn kill_batch(
 
 /// Every [`FX_EVERY`]: a burst of impact effects around the player, each self-despawning when done.
 fn fx_bursts(
-    hooks: Res<Hooks>,
     time: Res<RealTime>,
     mut commands: Commands,
     player: Query<&Transform, With<gd_game_core::player::Player>>,
@@ -196,9 +193,6 @@ fn fx_bursts(
     mut since: Local<f32>,
     mut serial: Local<u32>,
 ) {
-    if hooks.gameplay.stress.is_none() {
-        return;
-    }
     *since += time.delta_secs();
     if *since < FX_EVERY {
         return;
@@ -214,7 +208,8 @@ fn fx_bursts(
         let x = base.x + a.cos() * r;
         let z = base.z + a.sin() * r;
         let y = nav.0.ground([x, base.y + 50.0, z]).unwrap_or(base.y);
-        let mut spec = gd_game_core::visuals::EffectSpec::pfx(BURSTS[(i as usize) % BURSTS.len()]);
+        let mut spec =
+            gd_game_core::visuals::EffectSpec::pfx(Sym::new(BURSTS[(i as usize) % BURSTS.len()]));
         spec.despawn_when_complete = true;
         spec.no_loop = true;
         commands.spawn((
@@ -228,16 +223,12 @@ fn fx_bursts(
 /// Every [`TRAVEL_EVERY`]: travels to the next riftgate of the map (the memory tour's route), so levels
 /// stream in and out and their assets load / unload under the fighting load.
 fn travel(
-    hooks: Res<Hooks>,
     time: Res<RealTime>,
     index: Option<Res<gd_game::riftgates::WaypointIndex>>,
     pending: Res<gd_game::teleport::PendingTravel>,
     mut out: MessageWriter<gd_game::riftgates::GateTravel>,
     mut local: Local<(Vec<Vec3>, usize, Option<f32>)>,
 ) {
-    if hooks.gameplay.stress.is_none() {
-        return;
-    }
     let Some(index) = index else { return };
     if local.0.is_empty() {
         let mut gates: Vec<_> = index

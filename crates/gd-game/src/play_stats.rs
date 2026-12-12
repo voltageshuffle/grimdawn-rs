@@ -24,7 +24,7 @@ pub struct PlayStatsPlugin;
 
 impl Plugin for PlayStatsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<PlayStat>()
+        app.add_message::<PlayStat>()
             .init_default::<PlayCounts>()
             .add_systems(
                 Update,
@@ -40,6 +40,7 @@ impl Plugin for PlayStatsPlugin {
 fn count_kills_levels_events(
     mut s: ParamSet<(
         (
+            Res<Profiles>,
             MessageReader<MonsterKilled>,
             ResMut<PlayCounts>,
             Query<&AttacksTaken>,
@@ -47,10 +48,7 @@ fn count_kills_levels_events(
             Res<GameData>,
             crate::session::Session,
             Res<gd_game_core::session::Choice>,
-            (
-                Option<Res<gd_game_core::progress::PlayerProgress>>,
-                Option<Res<gd_game_core::session::LoadedCharacter>>,
-            ),
+            Option<Res<gd_game_core::session::LoadedCharacter>>,
             Query<&Combatant>,
         ),
         (
@@ -60,8 +58,8 @@ fn count_kills_levels_events(
         (MessageReader<PlayStat>, ResMut<PlayCounts>, Res<GameData>),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p0();
-    count_kills(a0, a1, a2, a3, a4, a5, a6, a7, a8);
+    let (p, a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p0();
+    count_kills(p, a0, a1, a2, a3, a4, a5, a6, a7, a8);
     let (a0, a1) = s.p1();
     count_levels(a0, a1);
     let (a0, a1, a2) = s.p2();
@@ -72,7 +70,7 @@ fn count_kills_levels_events(
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub enum PlayStat {
     /// The crafting command made items; the first one's record.
-    Crafted(String),
+    Crafted(gd_formats::name::Name),
     /// The player opened the container of this record.
     ChestOpened(String),
     /// The player used a one-shot of this class.
@@ -88,7 +86,7 @@ pub enum PlayStat {
 /// The greatest monster killed on a difficulty (`Set/GetGreatestMonsterKilled*`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Greatest {
-    pub name: String,
+    pub name: alloc::borrow::Cow<'static, str>,
     pub level: u32,
     pub life_and_mana: u32,
 }
@@ -107,8 +105,8 @@ pub struct PlayCounts {
     pub greatest_damage_received: f32,
     pub lore_notes: u32,
     /// The last monster hit / that hit: (difficulty, description tag, its DA resp. the attack's OA).
-    pub last_hit: Option<(usize, String, f32)>,
-    pub last_hit_by: Option<(usize, String, f32)>,
+    pub last_hit: Option<(usize, &'static str, f32)>,
+    pub last_hit_by: Option<(usize, &'static str, f32)>,
     pub boss_kills: [u32; 3],
     pub ultimate_veteran_boss_kills: u32,
     pub experience_from_kills: u32,
@@ -150,13 +148,13 @@ impl PlayCounts {
         if let Some((d, name, v)) = &self.last_hit
             && let Some(p) = stats.per_difficulty.get_mut(*d)
         {
-            p.last_monster_hit = name.clone();
+            p.last_monster_hit = (*name).into();
             stats.last_hit = *v;
         }
         if let Some((d, name, v)) = &self.last_hit_by
             && let Some(p) = stats.per_difficulty.get_mut(*d)
         {
-            p.last_monster_hit_by = name.clone();
+            p.last_monster_hit_by = (*name).into();
             stats.last_hit_by = *v;
         }
         for (a, b) in stats.boss_kills.iter_mut().zip(self.boss_kills) {
@@ -195,7 +193,7 @@ impl PlayCounts {
             if let Some(g) = g
                 && let Some(p) = stats.per_difficulty.get_mut(d)
             {
-                p.greatest_monster_killed_name = g.name.clone();
+                p.greatest_monster_killed_name = g.name.as_ref().into();
                 p.greatest_monster_killed_level = g.level;
                 p.greatest_monster_killed_life_and_mana = g.life_and_mana;
             }
@@ -211,12 +209,25 @@ impl PlayCounts {
             .or_else(|| {
                 let p = loaded?.per_difficulty.get(difficulty)?;
                 Some(Greatest {
-                    name: p.greatest_monster_killed_name.clone(),
+                    name: p.greatest_monster_killed_name.clone().into(),
                     level: p.greatest_monster_killed_level,
                     life_and_mana: p.greatest_monster_killed_life_and_mana,
                 })
             })
             .unwrap_or_default()
+    }
+
+    /// `level × (life + mana)` of [`Self::greatest`], borrowed.
+    fn greatest_worth(&self, loaded: Option<&PlayStats>, difficulty: usize) -> u32 {
+        match self.greatest.get(difficulty) {
+            Some(Some(g)) => g.level.wrapping_mul(g.life_and_mana),
+            _ => loaded
+                .and_then(|l| l.per_difficulty.get(difficulty))
+                .map_or(0, |p| {
+                    p.greatest_monster_killed_level
+                        .wrapping_mul(p.greatest_monster_killed_life_and_mana)
+                }),
+        }
     }
 
     /// The character window's last foes of `difficulty`: this session's, else the loaded stats'
@@ -238,14 +249,15 @@ impl PlayCounts {
                 )
             })
         };
-        let pick =
-            |own: &'a Option<(usize, String, f32)>, saved: (&'a str, f32)| -> (&'a str, f32) {
-                match own {
-                    Some((d, n, v)) if *d == difficulty => (n.as_str(), *v),
-                    Some((_, _, v)) => (saved.0, *v),
-                    None => saved,
-                }
-            };
+        let pick = |own: &'a Option<(usize, &'static str, f32)>,
+                    saved: (&'a str, f32)|
+         -> (&'a str, f32) {
+            match own {
+                Some((d, n, v)) if *d == difficulty => (*n, *v),
+                Some((_, _, v)) => (saved.0, *v),
+                None => saved,
+            }
+        };
         LastFoesRef {
             hit: pick(
                 &self.last_hit,
@@ -284,11 +296,6 @@ impl LastFoesRef<'_> {
 /// A monster's count of attacks taken (`PlayStats.attacksTaken`), read when it dies.
 #[derive(Component, Default)]
 pub struct AttacksTaken(u32);
-
-/// `Monster::GiveExperience`: the record's `giveXP` (missing: true).
-fn gives_experience(rec: Option<&gd_formats::arz::Record>) -> bool {
-    rec.and_then(|r| r.f32("giveXP")).is_none_or(|v| v != 0.0)
-}
 
 /// The play time, then the attacks made and taken.
 fn count_time_and_attacks(
@@ -331,7 +338,7 @@ fn count_play_time(
 
 /// The attacks' counters (`CombatManager::TakeAttack`: hits, crits, `RecordHit`'s last foes,
 /// `TallyDamageInflicted`) and `TallyDamageReceived` from the life subtractions.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn count_attacks(
     mut made: MessageReader<AttackMade>,
     mut lifes: MessageReader<crate::combat::LifeSubtracted>,
@@ -344,15 +351,18 @@ fn count_attacks(
 ) {
     use gd_sim::combat::MissReason as M;
     let difficulty = mode.0.difficulty;
-    let set_tag = |slot: &mut Option<(usize, String, f32)>, rec: &str, v: f32| {
-        let r = data.db.get(rec);
-        let tag = r.as_ref().and_then(|r| r.str("description")).unwrap_or("");
+    let set_tag = |slot: &mut Option<(usize, &'static str, f32)>, rec: Sym, v: f32| {
+        let tag = data
+            .db
+            .get_sym(rec)
+            .and_then(|r| r.str("description"))
+            .unwrap_or("");
         match slot {
-            Some((d, name, val)) if name.as_str() == tag => {
+            Some((d, name, val)) if *name == tag => {
                 *d = difficulty;
                 *val = v;
             }
-            _ => *slot = Some((difficulty, tag.to_owned(), v)),
+            _ => *slot = Some((difficulty, tag, v)),
         }
     };
     for m in made.read() {
@@ -382,11 +392,11 @@ fn count_attacks(
             continue;
         }
         if by_player && let Ok(mon) = monsters.get(m.target) {
-            set_tag(&mut counts.last_hit, &mon.record, m.defensive_ability);
+            set_tag(&mut counts.last_hit, mon.record, m.defensive_ability);
         } else if players.contains(m.target)
             && let Ok(mon) = monsters.get(m.attacker)
         {
-            set_tag(&mut counts.last_hit_by, &mon.record, m.offensive_ability);
+            set_tag(&mut counts.last_hit_by, mon.record, m.offensive_ability);
         }
     }
     for l in lifes.read() {
@@ -397,8 +407,9 @@ fn count_attacks(
 }
 
 /// `IncrementKills` and the greatest monster.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn count_kills(
+    profiles: Res<Profiles>,
     mut killed: MessageReader<MonsterKilled>,
     mut counts: ResMut<PlayCounts>,
     taken: Query<&AttacksTaken>,
@@ -406,10 +417,7 @@ fn count_kills(
     data: Res<GameData>,
     session: crate::session::Session,
     choice: Res<gd_game_core::session::Choice>,
-    (progress, loaded): (
-        Option<Res<gd_game_core::progress::PlayerProgress>>,
-        Option<Res<gd_game_core::session::LoadedCharacter>>,
-    ),
+    loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
     bodies: Query<&Combatant>,
 ) {
     let mode = session.mode();
@@ -420,55 +428,40 @@ fn count_kills(
         if !credit.of(k) {
             continue;
         }
-        let rec = data.db.get(&k.record);
         counts.kills += 1;
-        let class = match rec.as_ref().and_then(|r| r.str("monsterClassification")) {
-            Some("Hero") => 2,
-            Some("Boss") => 3,
-            Some("Quest") => 4,
-            Some("SuperBoss") => 5,
-            _ => 0,
-        };
-        if class >= 2 {
+        use gd_game_core::monsters::Class;
+        let hero = k.class == Class::Hero;
+        let champion = hero || k.class.is_boss();
+        if champion {
             counts.champion_kills += 1;
         }
-        if class == 2 {
+        if hero {
             counts.hero_kills += 1;
         }
-        let player_level = progress.as_ref().map_or(1, |p| p.progress.level);
-        counts.experience_from_kills =
-            counts
-                .experience_from_kills
-                .wrapping_add(gd_sim::progress::experience_reward(
-                    &data.db,
-                    &k.record,
-                    k.level,
-                    player_level,
-                    mode,
-                ));
+        counts.experience_from_kills = counts.experience_from_kills.wrapping_add(k.xp);
         counts.hits_inflicted = counts.hits_inflicted.wrapping_add(attacks);
-        if gives_experience(rec) && !crucible {
-            if class == 3 || class == 5 {
+        if k.give_xp && !crucible {
+            if matches!(k.class, Class::Boss | Class::SuperBoss) {
                 counts.boss_kills[difficulty] += 1;
             }
-            if class >= 3 && mode.ultimate_veteran() {
+            if k.class.is_boss() && mode.ultimate_veteran() {
                 counts.ultimate_veteran_boss_kills += 1;
             }
         }
         let Ok(body) = bodies.get(k.entity) else {
             continue;
         };
-        let sheet = &body.profile.sheet;
+        let sheet = &profiles[body.profile].sheet;
         let level = k.level.max(0) as u32;
         let worth = ((sheet.life + sheet.energy) * level as f32) as i64 as u32;
-        let stored = counts.greatest(loaded.as_ref().map(|c| &c.0.stats), difficulty);
-        if worth > stored.level.wrapping_mul(stored.life_and_mana) {
+        if worth > counts.greatest_worth(loaded.as_ref().map(|c| &c.0.stats), difficulty) {
             counts.greatest[difficulty] = Some(Greatest {
-                name: rec
-                    .as_ref()
+                name: data
+                    .db
+                    .get_sym(k.record)
                     .and_then(|r| r.str("description"))
                     .unwrap_or_default()
-                    .to_owned(),
+                    .into(),
                 level,
                 life_and_mana: (sheet.life + sheet.energy) as i64 as u32,
             });

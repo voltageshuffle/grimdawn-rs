@@ -30,10 +30,10 @@ use anvil_scene::math::{Mat4, Vec4};
 use anvil_scene::transform::GlobalTransform;
 use gd_formats::pfx::Blend;
 
+use super::state;
 use crate::fx::render::ParticleMaterial;
 use crate::render::distort::{DistortMaterial, PostObjectStyle};
 use anvil_gfx::buffer::ShaderBufferFrame;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
@@ -68,7 +68,7 @@ pub struct DistortFrame {
 /// [`PostObjectStyle`], as `hold_distortion`) and the `Blend::Distort` emitters
 /// (`postRenderStyle`). Meshes keep their query order (the engine's sorted phase);
 /// emitters follow, sorted by shader queue order then emitter index.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn collect(
     meshes: &Query<(
         Entity,
@@ -248,18 +248,16 @@ struct RecordedDraw {
 struct MeshSlot {
     buffer: gpu::Buffer,
     record: DistortMeshMaterial,
-    base: gpu::TextureView,
-    bump: gpu::TextureView,
 }
 
 impl DistortPass {
     /// Record `RenderPostObjects`: per non-empty style group, copy the frame (`hdr`) and draw the group into
     /// `hdr_view` refracting the copy. Returns whether anything was drawn. `depth` is the scene depth (tested,
     /// never written).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn record(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         defaults: &crate::render::GdDefaults,
@@ -272,43 +270,39 @@ impl DistortPass {
         buffers: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         arena: &mut gpu::FrameArena,
         shader_buffers: &mut ShaderBufferFrame,
-        default_bones: &gpu::Buffer,
-        hdr: &gpu::Texture,
-        hdr_view: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        default_bones: gpu::Buffer,
+        hdr: gpu::Texture,
+        hdr_view: gpu::TextureView,
+        depth: gpu::TextureView,
         encoder: &mut gpu::CommandEncoder,
     ) -> bool {
         if draws.is_empty() {
             return false;
         }
-        let (width, height) = (hdr.width().max(1), hdr.height().max(1));
+        let size = gfx.texture_size(hdr);
+        let (width, height) = (size.width.max(1), size.height.max(1));
+        let format = gfx.texture_format(hdr);
+        let default_bones_address = gfx.buffer_address(default_bones);
         if self
             .frame
             .as_ref()
             .is_none_or(|f| f.width != width || f.height != height)
         {
             let make = |usage: gpu::TextureUsages| {
-                let texture = gfx.device.create_texture(&gpu::TextureDescriptor {
-                    label: Some("anvil_gfx_distort_frame"),
-                    size: gpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    format: hdr.format(),
-                    usage,
-                });
-                let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+                let (texture, view) =
+                    state::texture(gfx, "anvil_gfx_distort_frame", width, height, format, usage);
                 Target { texture, view }
             };
+            if let Some(old) = self.frame.take() {
+                gfx.destroy_texture(old.sample.texture);
+            }
             self.frame = Some(FrameCopy {
                 width,
                 height,
                 sample: make(gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST),
             });
         }
-        let frame_index = self.frame.as_ref().expect("just built").sample.view.index();
+        let frame_index = gfx.view_index(self.frame.as_ref().expect("just built").sample.view);
         let reverse_z = view.clip_from_view.z_axis.z == 0.0;
         let depth_compare = if reverse_z {
             gpu::vk::CompareOp::GREATER_OR_EQUAL
@@ -361,36 +355,27 @@ impl DistortPass {
                             ripple_scale: mat.params.ripple_scale,
                             ripple_amplitude: mat.params.ripple_amplitude,
                         },
-                        base: base.view.index(),
-                        bump: bump.view.index(),
+                        base: base.view_index,
+                        bump: bump.view_index,
                         base_smp: base.sampler_index,
                         bump_smp: bump.sampler_index,
                     };
                     let address = match &mut self.materials[used] {
                         Some(m) => {
                             if bytemuck::bytes_of(&m.record) != bytemuck::bytes_of(&record) {
-                                gfx.device
-                                    .write_buffer(&m.buffer, 0, bytemuck::bytes_of(&record));
+                                gfx.write_buffer(m.buffer, 0, bytemuck::bytes_of(&record));
                                 m.record = record;
-                                m.base = base.view.clone();
-                                m.bump = bump.view.clone();
                             }
-                            m.buffer.address()
+                            gfx.buffer_address(m.buffer)
                         }
                         slot => {
-                            let buffer =
-                                gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                                    label: Some("anvil_gfx_distort_material"),
-                                    contents: bytemuck::bytes_of(&record),
-                                    usage: gpu::BufferUsages::COPY_DST,
-                                });
-                            let address = buffer.address();
-                            *slot = Some(MeshSlot {
-                                buffer,
-                                record,
-                                base: base.view.clone(),
-                                bump: bump.view.clone(),
+                            let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
+                                label: Some("anvil_gfx_distort_material"),
+                                contents: bytemuck::bytes_of(&record),
+                                usage: gpu::BufferUsages::COPY_DST,
                             });
+                            let address = gfx.buffer_address(buffer);
+                            *slot = Some(MeshSlot { buffer, record });
                             address
                         }
                     };
@@ -400,7 +385,7 @@ impl DistortPass {
                             count,
                             true,
                         ),
-                        None => (default_bones.address(), 1, false),
+                        None => (default_bones_address, 1, false),
                     };
                     self.mesh_records.push(DrawData {
                         world_from_local: draw.world_from_local,
@@ -410,8 +395,7 @@ impl DistortPass {
                     });
                     let variant = MeshVariant { skinned, ..variant };
                     if !self.mesh_variants.contains_key(&variant) {
-                        let Ok(p) = self.build_mesh(gfx, hdr.format(), depth_compare, variant)
-                        else {
+                        let Ok(p) = self.build_mesh(gfx, format, depth_compare, variant) else {
                             self.mesh_records.pop();
                             continue;
                         };
@@ -437,7 +421,7 @@ impl DistortPass {
                         continue;
                     }
                     if self.particle_pipeline.is_none() {
-                        let Ok(p) = self.build_particles(gfx, hdr.format(), depth_compare) else {
+                        let Ok(p) = self.build_particles(gfx, format, depth_compare) else {
                             continue;
                         };
                         self.particle_pipeline = Some(self.pipelines.len() as u32);
@@ -447,7 +431,7 @@ impl DistortPass {
                         world_from_local: draw.world_from_local,
                         params: mat.params,
                         particles: shader_buffers.address(arena, buffers, mat.particles.id()),
-                        tex: tex.view.index(),
+                        tex: tex.view_index,
                         smp: tex.sampler_index,
                     });
                     (
@@ -490,10 +474,10 @@ impl DistortPass {
                 height,
                 depth_or_array_layers: 1,
             };
-            encoder.copy_texture(hdr, &frame.sample.texture, 0, extent);
+            encoder.copy_texture(hdr, frame.sample.texture, 0, extent);
             any = true;
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
-                reads: &[&frame.sample.texture],
+                reads: &[frame.sample.texture],
                 colors: &[gpu::Attachment {
                     view: hdr_view,
                     load: gpu::Load::Load,
@@ -521,7 +505,7 @@ impl DistortPass {
                     continue;
                 };
                 if bound != Some(draw.pipeline) {
-                    pass.set_pipeline(&self.pipelines[draw.pipeline as usize]);
+                    pass.set_pipeline(self.pipelines[draw.pipeline as usize]);
                     bound = Some(draw.pipeline);
                 }
                 let draws = if draw.particles {
@@ -552,7 +536,7 @@ impl DistortPass {
 
     fn build_mesh(
         &self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_compare: gpu::vk::CompareOp,
         v: MeshVariant,
@@ -564,30 +548,20 @@ impl DistortPass {
         ];
         let shader = super::shader::get("gd_distort_mesh", &defs)?;
         let (src, dst) = v.states.blend.unwrap_or((0, 8));
-        let target = [Some(gpu::ColorTargetState {
+        // Alpha write off (state 19 = 0): the target's alpha is kept.
+        let target = state::target(
             format,
-            blend: Some(gpu::BlendState {
-                color: gpu::BlendComponent {
-                    src_factor: super::world::blend_factor(src),
-                    dst_factor: super::world::blend_factor(dst),
-                    operation: gpu::vk::BlendOp::ADD,
-                },
-                // Alpha write off (state 19 = 0): the target's alpha is kept.
-                alpha: keep_alpha(),
-            }),
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: gpu::TextureFormat::Depth32Float,
-            depth_write_enabled: v.states.depth_write,
+            Some(state::blend(
+                super::world::blend_factor(src),
+                super::world::blend_factor(dst),
+                state::KEEP_ALPHA,
+            )),
+        );
+        let depth = state::depth(
+            gpu::TextureFormat::Depth32Float,
             depth_compare,
-            bias: gpu::DepthBiasState::default(),
-        };
-        let cull_mode = match v.states.cull {
-            1 => gpu::vk::CullModeFlags::FRONT,
-            2 => gpu::vk::CullModeFlags::BACK,
-            _ => gpu::vk::CullModeFlags::NONE,
-        };
+            v.states.depth_write,
+        );
         Ok(pipeline::create(
             gfx,
             "anvil_gfx_distort_mesh",
@@ -597,40 +571,30 @@ impl DistortPass {
             &[vertex_layout()],
             &target,
             Some(depth),
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode,
-                front_face: gpu::vk::FrontFace::COUNTER_CLOCKWISE,
-            },
+            state::prim(
+                state::cull(v.states.cull),
+                gpu::vk::FrontFace::COUNTER_CLOCKWISE,
+            ),
         ))
     }
 
     fn build_particles(
         &self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_compare: gpu::vk::CompareOp,
     ) -> Result<gpu::RenderPipeline, alloc::string::String> {
         let shader = super::shader::get("gd_distort_particles", &[])?;
         // particledistort*: One / Zero, alpha write off.
-        let target = [Some(gpu::ColorTargetState {
+        let target = state::target(
             format,
-            blend: Some(gpu::BlendState {
-                color: gpu::BlendComponent {
-                    src_factor: gpu::vk::BlendFactor::ONE,
-                    dst_factor: gpu::vk::BlendFactor::ZERO,
-                    operation: gpu::vk::BlendOp::ADD,
-                },
-                alpha: keep_alpha(),
-            }),
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: gpu::TextureFormat::Depth32Float,
-            depth_write_enabled: false,
-            depth_compare,
-            bias: gpu::DepthBiasState::default(),
-        };
+            Some(state::blend(
+                gpu::vk::BlendFactor::ONE,
+                gpu::vk::BlendFactor::ZERO,
+                state::KEEP_ALPHA,
+            )),
+        );
+        let depth = state::depth(gpu::TextureFormat::Depth32Float, depth_compare, false);
         Ok(pipeline::create(
             gfx,
             "anvil_gfx_distort_particles",
@@ -640,19 +604,7 @@ impl DistortPass {
             &[vertex_layout()],
             &target,
             Some(depth),
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode: gpu::vk::CullModeFlags::NONE,
-                front_face: gpu::vk::FrontFace::COUNTER_CLOCKWISE,
-            },
+            gpu::PrimitiveState::default(),
         ))
-    }
-}
-
-fn keep_alpha() -> gpu::BlendComponent {
-    gpu::BlendComponent {
-        src_factor: gpu::vk::BlendFactor::ZERO,
-        dst_factor: gpu::vk::BlendFactor::ONE,
-        operation: gpu::vk::BlendOp::ADD,
     }
 }

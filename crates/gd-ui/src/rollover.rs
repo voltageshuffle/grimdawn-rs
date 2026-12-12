@@ -99,6 +99,7 @@
 //! The key names are the bound keys' primary, else the secondary, else
 //! `tagKeybindUnassigned` (defaults 33 = DIK_L, 34 = DIK_W). The text area has a 7 px
 //! padding, as the item tooltips.
+use super::hud::HudSlot;
 use super::text::FontCache;
 use super::{HudValues, Ui};
 use crate::prelude::*;
@@ -156,7 +157,7 @@ pub fn menu_tip_text(ui: &mut Ui, text: &str) -> Vec2 {
     let r = URect::new(0.0, 0.0, size.x + 20.0, size.y + 20.0);
     ui.solid(r, Color::BLACK);
     if let Some(b) = ui.record("records/ui/styles/rollover/style_genericrolloverbox.dbr") {
-        ui.border(&b, "", r, 1.0);
+        ui.border(b, "", r, 1.0);
     }
     for (i, l) in lines.iter().enumerate() {
         ui.text_line_colored(
@@ -179,7 +180,7 @@ pub fn menu_tip_origin(p: Vec2, text: Vec2, screen: Vec2) -> Vec2 {
     Vec2::new(a.x - 10.0, a.y - 10.0 - text.y * 0.5)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn button_tip(
     mut commands: Commands,
     window: Res<Window>,
@@ -233,7 +234,6 @@ fn button_tip(
         Visibility::Hidden,
         super::tip::TipDelay::menu(TAG.to_owned(), MENU_TIP_DELAY),
     ));
-    // The style's font size and the paddings are not UI-scaled.
     let mut ui = assets.ui(
         &mut commands,
         &data,
@@ -266,84 +266,70 @@ pub(super) enum Placement {
     Above,
 }
 
-const MENU_BUTTONS: [&str; 6] = [
-    "hudCharacterButton",
-    "hudAchievementsButton",
-    "hudSkillsButton",
-    "hudQuestButton",
-    "hudMiniMapButton",
-    "hudFactionButton",
-];
-
 /// (button, rollover, key actions of lines 1 and 2: 0 none). The rollover is the HUD table's field, or a record path
 /// (`records/...`).
-const BUTTONS: [(&str, &str, u32, u32); 13] = [
+const BUTTONS: [(HudSlot, &str, u32, u32); 13] = [
     // `UIPlayerHud::Load` hard-codes this rollover; key action 43 set by `UIPlayerHud::UIPlayerHud`; tested first.
     (
-        "hotSlotSelectUpButton",
+        HudSlot::RowSelect,
         "records/ui/hud/hud_hotslotswaprollover.dbr",
         super::keys::QUICKBAR_SWITCH,
         0,
     ),
     // The group button has no window or key here; faction key action 52, achievements 53 (`UIPlayerHud::UIPlayerHud`).
     (
-        "hudCharacterButton",
+        HudSlot::Character,
         "hudCharacterButtonRollover",
         super::keys::CHARACTER,
         0,
     ),
     (
-        "hudSkillsButton",
+        HudSlot::Skills,
         "hudSkillsButtonRollover",
         super::keys::SKILLS,
         0,
     ),
     (
-        "hudQuestButton",
+        HudSlot::Quest,
         "hudQuestButtonRollover",
         super::keys::CODEX,
         0,
     ),
     (
-        "hudMiniMapButton",
+        HudSlot::MiniMap,
         "hudMiniMapButtonRollover",
         super::keys::MAP,
         0,
     ),
     (
-        "hudFactionButton",
+        HudSlot::Faction,
         "hudFactionButtonRollover",
         super::keys::FACTIONS,
         0,
     ),
     (
-        "hudAchievementsButton",
+        HudSlot::Achievements,
         "hudAchievementsButtonRollover",
         super::keys::ACHIEVEMENTS,
         0,
     ),
-    ("hudTeleportButton", "hudTeleportButtonRollover", 33, 0),
+    (HudSlot::Teleport, "hudTeleportButtonRollover", 33, 0),
+    (HudSlot::ActiveTeleport, "hudTeleportButtonRollover", 33, 0),
     (
-        "hudActiveTeleportButton",
-        "hudTeleportButtonRollover",
-        33,
-        0,
-    ),
-    (
-        "hudButtonWeaponSwap",
+        HudSlot::WeaponSwap,
         "hudButtonWeaponSwapRollover",
         super::keys::WEAPON_SWAP,
         0,
     ),
-    ("hudCompassButton", "hudCompassButtonRollover", 0, 0),
+    (HudSlot::Compass, "hudCompassButtonRollover", 0, 0),
     (
-        "hudLootFilterButton",
+        HudSlot::LootFilter,
         "hudLootFilterButtonRollover",
         super::keys::LOOT_FILTER,
         super::keys::HIDE_ALL_ITEMS,
     ),
     (
-        "hudMenuOptionsButton",
+        HudSlot::MenuOptions,
         "hudMenuOptionsButtonRollover",
         super::keys::GAME_MENU,
         0,
@@ -359,30 +345,89 @@ fn bound_key(bindings: &super::keys::KeyBindings, fonts: &FontCache, action: u32
     }
 }
 
-const BARS: [(&str, &str); 3] = [
-    ("hudManaBar", "hudManaBarRollover"),
-    ("hudHealthBar", "hudHealthBarRollover"),
-    ("hudExperienceBar", "hudExperienceBarRollover"),
+const BARS: [(HudSlot, &str); 3] = [
+    (HudSlot::ManaBar, "hudManaBarRollover"),
+    (HudSlot::HealthBar, "hudHealthBarRollover"),
+    (HudSlot::ExperienceBar, "hudExperienceBarRollover"),
 ];
 
 #[derive(Clone, PartialEq)]
 enum Line1 {
+    /// The hover [`HitId`] of the shown rollover, unchanged since it was built: nothing is rebuilt.
+    Same,
     Key(String, String),
     Text(String),
     Lines(Vec<(String, String, bool)>),
     Armor(gd_sim::sheet::ArmorBreakdown),
 }
 
-fn bar_text(field: &str, v: &HudValues, vit: &super::HudVitals) -> (&'static str, Vec<String>) {
-    match field {
-        "hudHealthBar" => (
+/// What a rollover built from the HUD (a button, a bar, a sheet row) hovers: with the same id and unchanged inputs
+/// the shown rollover is still right, so a frame builds none of its text.
+#[derive(Clone, Copy, PartialEq)]
+enum HitId {
+    Button(HudSlot),
+    /// A bar and the numbers its text shows ([`bar_numbers`]).
+    Bar(HudSlot, [i64; 3]),
+    /// A sheet row, by its rect's bits.
+    Sheet([u32; 4]),
+    /// An orb HUD level-up button.
+    LevelUp(HudSlot),
+    /// A pane zone, by its rect's bits.
+    Zone([u32; 4]),
+    /// A map legend icon ([`crate::state::map::LEGEND`] index).
+    Legend(usize),
+    /// The conversation window's faction icon.
+    DialogFaction,
+    /// A trade window's search box, by [`SearchKind`].
+    Search(SearchKind),
+    /// The caravan's buy tab: the next page's cost and whether the gold covers it.
+    Buy(i64, bool),
+    /// A faction window part.
+    Faction(super::factions::Part),
+    /// A loot filter checkbox or button.
+    LootTip(super::lootfilter::Tip),
+}
+
+/// Which trade window's search box a [`HitId::Search`] hovers.
+#[derive(Clone, Copy, PartialEq)]
+enum SearchKind {
+    Caravan,
+    Crafter,
+    FactionVendor,
+    Vendor,
+}
+
+/// The numbers [`bar_text`] formats.
+fn bar_numbers(slot: HudSlot, v: &HudValues, vit: &super::HudVitals) -> [i64; 3] {
+    match slot {
+        HudSlot::HealthBar => [
+            super::overhead::life_int(vit.health),
+            i64::from(vit.health_max as i32),
+            0,
+        ],
+        HudSlot::ManaBar => [
+            i64::from(vit.energy.max(0.0) as i32),
+            i64::from(vit.energy_max as i32),
+            i64::from(vit.energy_reserved as i32),
+        ],
+        _ => [
+            v.experience_points as i64,
+            v.experience_next as i64,
+            i64::from(v.max_level),
+        ],
+    }
+}
+
+fn bar_text(slot: HudSlot, v: &HudValues, vit: &super::HudVitals) -> (&'static str, Vec<String>) {
+    match slot {
+        HudSlot::HealthBar => (
             "Line1FormatTag",
             vec![
                 super::overhead::life_int(vit.health).to_string(),
                 (vit.health_max as i32).to_string(),
             ],
         ),
-        "hudManaBar" => (
+        HudSlot::ManaBar => (
             "Line1FormatTag",
             vec![
                 (vit.energy.max(0.0) as i32).to_string(),
@@ -477,7 +522,7 @@ fn sheet_lines(
     let rec = ui.record(roll)?;
     let tpl = rec.str("templateName").unwrap_or("");
     if tpl.ends_with("simplerollover.tpl") {
-        return skill_lines(ui, &rec, key, values);
+        return skill_lines(ui, rec, key, values);
     }
     let multi = [
         "rolloverline5.tpl",
@@ -489,11 +534,11 @@ fn sheet_lines(
     if !multi && !tpl.ends_with("rolloverline2.tpl") {
         return None;
     }
-    let computed = values.rollovers.get(key);
+    let computed = values.rollovers.get_named(key);
     let first = match computed {
         Some(r) => r.lines[0],
         None => {
-            let nums = row_numbers(values.stats.get(key)?);
+            let nums = row_numbers(values.stats.get_named(key)?);
             (
                 nums.first().copied().unwrap_or(0.0),
                 nums.get(1).copied().unwrap_or(0.0),
@@ -591,7 +636,7 @@ fn skill_lines(
     let st = rec.str("defaultTextStyle").unwrap_or("").to_owned();
     let title = ui
         .fonts
-        .tag(values.stats.get(&format!("list.SkillTag{n}"))?)
+        .tag(values.stats.get_named(&format!("list.SkillTag{n}"))?)
         .to_owned();
     let mut out = vec![(st.clone(), title, false)];
     for &(dot, ty, min, max) in values.skill_breakdown.get(n)? {
@@ -732,7 +777,7 @@ fn push_wrapped(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn hud_rollover(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -748,6 +793,7 @@ fn hud_rollover(
         f32,
         bool,
         Option<(Vec2, URect)>,
+        Option<(HitId, u64)>,
     )>,
     (panels, layout, inv, trade, trade_layout, stash): (
         Res<super::UiPanels>,
@@ -808,7 +854,7 @@ fn hud_rollover(
         1.0 / win.scale_factor(),
         Vec2::new(size.x as f32, size.y as f32),
     );
-    let shown_teleport = values.teleport.map(super::hud::teleport_field);
+    let shown_teleport = values.teleport.map(super::hud::teleport_slot);
     #[cfg(feature = "dev")]
     let (test, sheet_hover) = (
         hooks.ui.hud_hover.as_deref(),
@@ -817,32 +863,45 @@ fn hud_rollover(
     #[cfg(not(feature = "dev"))]
     let (test, sheet_hover): (Option<&str>, Option<&str>) = (None, None);
     let mut hit = None;
+    let mut hit_id = None;
+    let generation = ui.fonts.generation;
+    // The shown rollover of `id` is still right: the same hover, nothing it reads changed.
+    let (shown_now, last_id) = (state.2, state.4);
+    let still =
+        |id: HitId, changed: bool| shown_now && !changed && last_id == Some((id, generation));
     // A HUD rect hovers only while no registered window blocker / button is in front of it (`widgets::frontmost`).
     let cursor_p = super::cursor_px(win);
     let front = cursor_p.and_then(|p| super::widgets::frontmost(p, &button_sounds, &gz));
     let in_front = |r: &URect| front.is_none_or(|f| f.rect == *r);
-    for (field, roll, key, key2) in BUTTONS {
-        if field.contains("Teleport") && shown_teleport != Some(field) {
+    for (slot, roll, key, key2) in BUTTONS {
+        if matches!(slot, HudSlot::Teleport | HudSlot::ActiveTeleport)
+            && shown_teleport != Some(slot)
+        {
             continue;
         }
-        if menu.blocks_hud(&pause, field) {
+        if menu.blocks_hud(&pause, slot) {
             continue;
         }
-        let menu_button = MENU_BUTTONS.contains(&field);
-        if menu_button && !(ui.classic_hud || values.menu_folder.buttons) {
+        if slot.is_menu_button() && !(ui.classic_hud || values.menu_folder.buttons) {
             continue;
         }
-        let Some(r) = hud_layout.rect(field) else {
+        let Some(r) = hud_layout.rect(slot) else {
             continue;
         };
-        let cursor = if test == Some(field) {
+        let cursor = if test == Some(slot.field()) {
             Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5))
         } else {
             cursor_p.filter(|_| in_front(&r))
         };
         if let Some(p) = cursor.filter(|p| super::contains(&r, *p)) {
+            let id = HitId::Button(slot);
+            if still(id, values.is_changed() || bindings.is_changed()) {
+                hit = Some((None, Line1::Same, p, Placement::LeftOf));
+                break;
+            }
+            hit_id = Some(id);
             // The disabled weapon-swap button explains itself (`UIPlayerHud::HandleMouseEvent`).
-            let roll = if field == "hudButtonWeaponSwap" && !values.weapon_swap {
+            let roll = if slot == HudSlot::WeaponSwap && !values.weapon_swap {
                 "hudButtonWeaponSwapRolloverSpecial"
             } else {
                 roll
@@ -871,17 +930,28 @@ fn hud_rollover(
     // `textStyleName`, the window in its `rolloverStyleName`, placement mode 3. PORT: anchored at the button's top centre.
     if hit.is_none() && !pause.menu && !ui.classic_hud {
         let points = [values.attribute_points, values.skill_points];
-        for (field, n) in super::hud::LEVEL_UP_BUTTONS.into_iter().zip(points) {
-            let Some(r) = hud_layout.rect(field).filter(|_| n > 0) else {
+        for (slot, n) in HudSlot::LEVEL_UP_BUTTONS.into_iter().zip(points) {
+            let Some(r) = hud_layout.rect(slot).filter(|_| n > 0) else {
                 continue;
             };
-            let over = test == Some(field)
+            let over = test == Some(slot.field())
                 || (in_front(&r) && cursor_p.is_some_and(|p| super::contains(&r, p)));
+            let id = HitId::LevelUp(slot);
+            if over && still(id, false) {
+                hit = Some((
+                    None,
+                    Line1::Same,
+                    Vec2::new(r.x + r.w * 0.5, r.y),
+                    Placement::Above,
+                ));
+                break;
+            }
             if over
-                && let Some(path) = rollover_record(&ui, ui.hud_master(), field)
+                && let Some(path) = rollover_record(&ui, ui.hud_master(), slot.field())
                 && let Some(rec) = ui.record(&path)
                 && let Some(tag) = rec.str("rolloverTag")
             {
+                hit_id = Some(id);
                 let simple = ui.fonts.tag("SimpleStringFormat").to_owned();
                 let text = fill(&simple, &[ui.fonts.tag(tag)]);
                 let style = rec.str("textStyleName").unwrap_or("").to_owned();
@@ -895,7 +965,6 @@ fn hud_rollover(
             }
         }
     }
-    // The menu or a modal question took the mouse: a hit without a rollover stops every test below.
     if (pause.menu || crate::apply::question_up(&inv, &trade, &confirm)) && hit.is_none() {
         hit = Some((
             None,
@@ -908,9 +977,9 @@ fn hud_rollover(
     if hit.is_none()
         && ui.classic_hud
         && level_up.0
-        && let Some(r) = hud_layout.rect(super::hud::LEVEL_UP_BUTTON)
+        && let Some(r) = hud_layout.rect(HudSlot::LevelUp)
     {
-        let test_hit = test == Some("playerPortraitLevelUpIndicatorButton");
+        let test_hit = test == Some(HudSlot::LevelUp.field());
         let cursor = if test_hit {
             Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5))
         } else {
@@ -929,23 +998,30 @@ fn hud_rollover(
             ));
         }
     }
-    for (field, roll) in BARS {
+    for (slot, roll) in BARS {
         if hit.is_some() {
             break;
         }
-        let Some(r) = hud_layout.rect(field) else {
+        let Some(r) = hud_layout.rect(slot) else {
             continue;
         };
-        let cursor = if test == Some(field) {
+        let cursor = if test == Some(slot.field()) {
             Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5))
         } else {
             cursor_p.filter(|_| in_front(&r))
         };
-        if let Some(p) = cursor.filter(|p| super::contains(&r, *p))
-            && let Some(rec) = rollover_record(&ui, ui.hud_master(), roll)
-            && let Some(rr) = ui.record(&rec)
-        {
-            let (fmt_field, args) = bar_text(field, &values, &vitals);
+        if let Some(p) = cursor.filter(|p| super::contains(&r, *p)) {
+            let id = HitId::Bar(slot, bar_numbers(slot, &values, &vitals));
+            if still(id, false) {
+                hit = Some((None, Line1::Same, p, Placement::LeftOf));
+                continue;
+            }
+            hit_id = Some(id);
+            let Some(rec) = rollover_record(&ui, ui.hud_master(), roll) else {
+                continue;
+            };
+            let Some(rr) = ui.record(&rec) else { continue };
+            let (fmt_field, args) = bar_text(slot, &values, &vitals);
             let fmt = rr
                 .str(fmt_field)
                 .map(|t| ui.fonts.tag(t).to_owned())
@@ -978,6 +1054,12 @@ fn hud_rollover(
             cursor_p.filter(|_| in_front(&z.rect))
         };
         if let Some(p) = cursor.filter(|p| super::contains(&z.rect, *p)) {
+            let id = HitId::Zone([z.rect.x, z.rect.y, z.rect.w, z.rect.h].map(f32::to_bits));
+            if still(id, pane_zones.is_changed()) {
+                hit = Some((None, Line1::Same, p, Placement::LeftOf));
+                continue;
+            }
+            hit_id = Some(id);
             let line1 = match &z.lines {
                 Some(lines) => Line1::Lines(lines.clone()),
                 None => Line1::Key(String::new(), String::new()),
@@ -1075,19 +1157,29 @@ fn hud_rollover(
                     .map(|(r, _, _)| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5))
             })
             .or(super::cursor_px(win))
-        && let Some((_, roll, key)) = layout
+        && let Some((row, roll, key)) = layout
             .sheet_rows(&panels.sheet_scroll)
             .find(|(r, _, _)| super::contains(r, p))
-        && let Some(line1) = if ui.record(roll).is_some_and(|r| {
-            r.str("templateName")
-                .is_some_and(|t| t.ends_with("combinedarmorrolloverwindow.tpl"))
-        }) {
-            Some(Line1::Armor(values.armor.clone()))
-        } else {
-            sheet_lines(&ui, roll, key, &values).map(Line1::Lines)
-        }
     {
-        hit = Some((Some(roll.clone()), line1, p, Placement::RightOf));
+        let id = HitId::Sheet([row.x, row.y, row.w, row.h].map(f32::to_bits));
+        if still(id, values.is_changed()) {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        } else {
+            // The armor window is rebuilt at the cursor, never followed: no id.
+            let armor = ui.record(roll).is_some_and(|r| {
+                r.str("templateName")
+                    .is_some_and(|t| t.ends_with("combinedarmorrolloverwindow.tpl"))
+            });
+            let line1 = if armor {
+                Some(Line1::Armor(values.armor.clone()))
+            } else {
+                hit_id = Some(id);
+                sheet_lines(&ui, roll, key, &values).map(Line1::Lines)
+            };
+            if let Some(line1) = line1 {
+                hit = Some((Some(roll.clone()), line1, p, Placement::RightOf));
+            }
+        }
     }
     if focus_rect != *focused {
         focused.clone_from(&focus_rect);
@@ -1108,15 +1200,21 @@ fn hud_rollover(
         }
     }
     if hit.is_none()
-        && let Some((r, path)) = map.legend_rollover(&rift)
+        && let Some((r, i)) = map.legend_hover(&rift)
     {
         let p = super::cursor_px(win).unwrap_or(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5));
-        hit = Some((
-            Some(path),
-            Line1::Key(String::new(), String::new()),
-            p,
-            Placement::RightOf,
-        ));
+        let id = HitId::Legend(i);
+        if still(id, false) {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        } else {
+            hit_id = Some(id);
+            hit = Some((
+                Some(crate::state::map::MapWindow::legend_record(i)),
+                Line1::Key(String::new(), String::new()),
+                p,
+                Placement::RightOf,
+            ));
+        }
     }
     // `ConversationWindow::GetFactionRollover`; mode 2 at the cursor (`UIWindow::DrawRollover`).
     if hit.is_none()
@@ -1126,12 +1224,17 @@ fn hud_rollover(
         && super::contains(&ir, p)
         && let Some(rec) = ui.record(super::dialog::RECORD)
     {
-        hit = Some((
-            Some(super::dialog::RECORD.to_owned()),
-            Line1::Lines(super::dialog::faction_lines(&ui, &rec, tip)),
-            p,
-            Placement::RightOf,
-        ));
+        if still(HitId::DialogFaction, conv.is_changed()) {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        } else {
+            hit_id = Some(HitId::DialogFaction);
+            hit = Some((
+                Some(super::dialog::RECORD.to_owned()),
+                Line1::Lines(super::dialog::faction_lines(&ui, rec, tip)),
+                p,
+                Placement::RightOf,
+            ));
+        }
     }
     // The trade windows' search box: `marketSearchRollover`, the caravan's `searchBoxRollover`, the crafting
     // panel's `crafterRollover`. PORT: the engine's placement is not read; mode 2.
@@ -1140,29 +1243,40 @@ fn hud_rollover(
         && let Some(p) = super::cursor_px(win)
         && super::contains(&r, p)
     {
-        let (master, field) = match &trade.open {
-            Some(gd_game::trade::TradeOpen::Stash { .. }) => {
-                ("records/ui/caravan/caravan_window.dbr", "searchBoxRollover")
-            }
+        let (kind, master, field) = match &trade.open {
+            Some(gd_game::trade::TradeOpen::Stash { .. }) => (
+                SearchKind::Caravan,
+                "records/ui/caravan/caravan_window.dbr",
+                "searchBoxRollover",
+            ),
             Some(gd_game::trade::TradeOpen::Crafter { .. }) => (
+                SearchKind::Crafter,
                 "records/ui/inventor/craftingpanel/crafting_table.dbr",
                 "crafterRollover",
             ),
+            _ if trade.faction.is_some() => (
+                SearchKind::FactionVendor,
+                "records/ui/vendors/faction_vendor_mastertable.dbr",
+                "marketSearchRollover",
+            ),
             _ => (
-                if trade.faction.is_some() {
-                    "records/ui/vendors/faction_vendor_mastertable.dbr"
-                } else {
-                    "records/ui/vendors/vendor_mastertable.dbr"
-                },
+                SearchKind::Vendor,
+                "records/ui/vendors/vendor_mastertable.dbr",
                 "marketSearchRollover",
             ),
         };
-        hit = Some((
-            rollover_record(&ui, master, field),
-            Line1::Key(String::new(), String::new()),
-            p,
-            Placement::RightOf,
-        ));
+        let id = HitId::Search(kind);
+        if still(id, false) {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        } else {
+            hit_id = Some(id);
+            hit = Some((
+                rollover_record(&ui, master, field),
+                Line1::Key(String::new(), String::new()),
+                p,
+                Placement::RightOf,
+            ));
+        }
     }
     // The caravan window's buy tab. PORT: no engine rollover found; built from the stock parts: `tagCaravanExpand`
     // in the title style, then `tagCaravanCost` in `CanAffordFontStyle` / `CannotAffordFontStyle`, mode 2.
@@ -1177,29 +1291,36 @@ fn hud_rollover(
         .filter(|p| super::contains(&r, *p))
         && let Some(cost) = stash
             .as_deref()
-            .and_then(|s| gd_game_core::stash::next_page_cost(&data.db, s, trade.transfer))
+            .and_then(|s| gd_game_core::stash::next_page_cost(data.db, s, trade.transfer))
         && let Some(window) = ui.record("records/ui/caravan/caravan_window.dbr")
         && let Some(sw) = window.str("StashWindow").and_then(|s| ui.record(s))
     {
-        let afford = sw
-            .str(if values.gold >= cost {
-                "CanAffordFontStyle"
-            } else {
-                "CannotAffordFontStyle"
-            })
-            .unwrap_or_default()
-            .to_owned();
-        let title = "records/ui/styles/text/style_rollover_title.dbr".to_owned();
-        let cost_text = super::floating::format_tag(ui.fonts.tag("tagCaravanCost"), &[cost as i64]);
-        hit = Some((
-            window.str("StashRollover").map(str::to_owned),
-            Line1::Lines(vec![
-                (title, ui.fonts.tag("tagCaravanExpand").to_owned(), false),
-                (afford, cost_text, false),
-            ]),
-            p,
-            Placement::RightOf,
-        ));
+        let id = HitId::Buy(cost as i64, values.gold >= cost);
+        if still(id, false) {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        } else {
+            hit_id = Some(id);
+            let afford = sw
+                .str(if values.gold >= cost {
+                    "CanAffordFontStyle"
+                } else {
+                    "CannotAffordFontStyle"
+                })
+                .unwrap_or_default()
+                .to_owned();
+            let title = "records/ui/styles/text/style_rollover_title.dbr".to_owned();
+            let cost_text =
+                super::floating::format_tag(ui.fonts.tag("tagCaravanCost"), &[cost as i64]);
+            hit = Some((
+                window.str("StashRollover").map(str::to_owned),
+                Line1::Lines(vec![
+                    (title, ui.fonts.tag("tagCaravanExpand").to_owned(), false),
+                    (afford, cost_text, false),
+                ]),
+                p,
+                Placement::RightOf,
+            ));
+        }
     }
     // Mode 3 at the pointer (`FactionsWindow::PlaceRollover`).
     if hit.is_none()
@@ -1209,31 +1330,56 @@ fn hud_rollover(
             .record(super::factions::RECORD)
             .and_then(|m| m.str("factionBarRollover").map(str::to_owned))
     {
-        hit = Some((Some(roll), Line1::Lines(lines.clone()), p, Placement::Above));
+        let id = HitId::Faction(part);
+        if still(id, factions.is_changed()) {
+            hit = Some((None, Line1::Same, p, Placement::Above));
+        } else {
+            hit_id = Some(id);
+            hit = Some((Some(roll), Line1::Lines(lines.clone()), p, Placement::Above));
+        }
     }
     // The loot filter window's checkboxes and Defaults button: their `...Info` text in the default rollover style.
     if hit.is_none()
         && let Some(p) = super::cursor_px(win)
-        && let Some(tag) = loot.tip_tag(p)
-        && ui.fonts.tags.get(&tag).is_some()
+        && let Some(tip) = loot.tip_at(p)
     {
-        let text = ui
-            .fonts
-            .tag(&tag)
-            .replace("{^N}", "\n")
-            .replace("{^n}", "\n");
-        let desc = "records/ui/styles/text/style_rollover_description.dbr";
-        let lines = text
-            .split('\n')
-            .map(|para| (desc.to_owned(), para.to_owned(), true))
-            .collect();
-        hit = Some((
-            Some(super::lootfilter::RECORD.to_owned()),
-            Line1::Lines(lines),
-            p,
-            Placement::RightOf,
-        ));
+        let id = HitId::LootTip(tip);
+        let shown = still(id, false);
+        let tag = (!shown).then(|| loot.tip_tag(tip));
+        if let Some(tag) = tag.filter(|tag| ui.fonts.tags.get(tag).is_some()) {
+            hit_id = Some(id);
+            let text = ui
+                .fonts
+                .tag(&tag)
+                .replace("{^N}", "\n")
+                .replace("{^n}", "\n");
+            let desc = "records/ui/styles/text/style_rollover_description.dbr";
+            let lines = text
+                .split('\n')
+                .map(|para| (desc.to_owned(), para.to_owned(), true))
+                .collect();
+            hit = Some((
+                Some(super::lootfilter::RECORD.to_owned()),
+                Line1::Lines(lines),
+                p,
+                Placement::RightOf,
+            ));
+        } else if shown {
+            hit = Some((None, Line1::Same, p, Placement::RightOf));
+        }
     }
+    if let Some((_, Line1::Same, now, _)) = hit {
+        // The shown rollover follows the cursor each frame, as below.
+        let built = state.3;
+        if let Some(old) = state.0.as_mut()
+            && old.1 != now
+        {
+            old.1 = now;
+            follow_cursor(&mut nodes, built, now, size, win.scale_factor());
+        }
+        return;
+    }
+    state.4 = hit_id.map(|id| (id, generation));
     let key = hit
         .as_ref()
         .and_then(|(rec, l1, p, _)| rec.as_deref().map(|r| (r, *p, l1)));
@@ -1241,7 +1387,6 @@ fn hud_rollover(
         state.1 = 0.0;
         state.2 = false;
     }
-    // Only the anchor moved: keep the nodes and move the root. The armour window places itself, so it rebuilds.
     let same_content = match (key, &state.0) {
         (Some(a), Some(b)) => {
             a.0 == b.0 && *a.2 == b.2 && (!matches!(a.2, Line1::Armor(_)) || a.1 == b.1)
@@ -1260,19 +1405,7 @@ fn hud_rollover(
     {
         // `UIPlayerHud::UpdateRollover` follows the cursor each frame.
         old.1 = now;
-        if let Some((built, r)) = built {
-            let (sw, sh) = (size.x as f32, size.y as f32);
-            let d = now - built;
-            let dx = d.x.clamp(-r.x, (sw - r.x - r.w).max(-r.x));
-            let dy = d.y.clamp(-r.y, (sh - r.y - r.h).max(-r.y));
-            let inv = 1.0 / win.scale_factor();
-            for (tag, mut node) in &mut nodes {
-                if *tag == ROLLOVER_ROOT {
-                    node.left = Val::Px(dx * inv);
-                    node.top = Val::Px(dy * inv);
-                }
-            }
-        }
+        follow_cursor(&mut nodes, built, now, size, win.scale_factor());
     }
     let Some((Some(path), line1_arg, _, placement)) = hit else {
         return;
@@ -1296,7 +1429,7 @@ fn hud_rollover(
     };
     ui.root = gd_ui_kit::spawn_root(ui.commands, ROLLOVER_ROOT, 210, ui.seq);
     if let Line1::Armor(armor) = &line1_arg {
-        super::armor_window::draw(&mut ui, &rec, armor, anchor);
+        super::armor_window::draw(&mut ui, rec, armor, anchor);
         return;
     }
     let tag = |ui: &Ui, k: &str| {
@@ -1319,7 +1452,7 @@ fn hud_rollover(
             key2,
         ),
         Line1::Text(t) => (t, String::new()),
-        Line1::Armor(_) => return,
+        Line1::Armor(_) | Line1::Same => return,
         Line1::Lines(all) => {
             for (st, t, wrap) in all {
                 if wrap {
@@ -1350,8 +1483,30 @@ fn hud_rollover(
         let t = tag(&ui, "Line3Tag");
         push_wrapped(&mut ui, &mut lines, &t, &st3, chars);
     }
-    let outer = draw_window(&mut ui, style.as_ref(), &lines, anchor, placement);
+    let outer = draw_window(&mut ui, style, &lines, anchor, placement);
     state.3 = Some((anchor, outer));
+}
+
+/// Moves the built rollover (`built`: its anchor and outer box) with the cursor, kept on screen.
+fn follow_cursor(
+    nodes: &mut Query<(&RootTag, &mut Node)>,
+    built: Option<(Vec2, URect)>,
+    now: Vec2,
+    size: UVec2,
+    scale_factor: f32,
+) {
+    let Some((built, r)) = built else { return };
+    let (sw, sh) = (size.x as f32, size.y as f32);
+    let d = now - built;
+    let dx = d.x.clamp(-r.x, (sw - r.x - r.w).max(-r.x));
+    let dy = d.y.clamp(-r.y, (sh - r.y - r.h).max(-r.y));
+    let inv = 1.0 / scale_factor;
+    for (tag, mut node) in nodes {
+        if *tag == ROLLOVER_ROOT {
+            node.left = Val::Px(dx * inv);
+            node.top = Val::Px(dy * inv);
+        }
+    }
 }
 
 /// A `RolloverStyleUIHelp` window holding `lines` (style, text; leading / trailing empty ones dropped,
@@ -1398,7 +1553,6 @@ pub(super) fn draw_window(
             }
             x -= ow;
         }
-        // Mode 2: moved left and up when it would leave the right edge.
         Placement::RightOf => {
             if x + ow > ui.screen.x {
                 x = ui.screen.x - ow;

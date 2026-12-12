@@ -17,8 +17,6 @@
 use super::dialog::Dialogs;
 use super::quest::{QuestDef, QuestDefs, normalize_path};
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::collections::HashMap;
 use anyhow::Context;
 use gd_formats::cnv::Conversation;
 use gd_formats::qst::{Quest, Texts};
@@ -61,7 +59,7 @@ pub fn dialogs(vfs: &Vfs, language: &str) -> Dialogs {
         .filter(|p| p.starts_with("conversations/") && p.ends_with(".cnv"))
         .collect();
     paths.sort();
-    let mut defs = HashMap::default();
+    let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let conv = vfs
             .read(path)
@@ -79,7 +77,7 @@ pub fn dialogs(vfs: &Vfs, language: &str) -> Dialogs {
         {
             conv.texts = Texts::from_lines(lines);
         }
-        defs.insert(normalize_path(path), Arc::new(conv));
+        files.push((normalize_path(path), conv));
     }
-    Dialogs::new(defs)
+    Dialogs::new(files)
 }

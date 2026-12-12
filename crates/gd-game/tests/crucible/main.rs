@@ -5,7 +5,6 @@ extern crate alloc;
 use gd_game::conversation::{Conversation, ConversationRequest};
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
-use gd_game_core::combat::Combatant;
 use gd_game_core::skill_buffs::ReceivedBuffs;
 use gd_game_core::story::{StoryActor, StoryRuntime};
 use gd_story::story::state::{Coords, ObjClass, WorldObject};
@@ -34,9 +33,9 @@ fn setup() -> Option<(TestGame, Entity, Entity)> {
         .get(POWERUPS)
         .and_then(|r| r.str("conversation").map(str::to_owned))
         .expect("the Crucible's power-ups NPC (overlay record)");
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        let mut story = rt.story.borrow_mut();
+    g.with_story(|rt| {
+        let story = &mut rt.story;
+        let conversation = story.dialogs.index_of(&conversation);
         story.entities.insert(
             NPC,
             ObjClass::Npc,
@@ -46,17 +45,17 @@ fn setup() -> Option<(TestGame, Entity, Entity)> {
             },
             true,
             WorldObject {
-                record: POWERUPS.into(),
+                record: gd_formats::sym::Sym::new(POWERUPS),
                 locked: false,
                 open: false,
                 broken: false,
-                conversation: Some(conversation),
+                conversation,
                 available_for_conversation: true,
                 scripted: false,
             },
         );
         story.player.tribute = 150;
-    }
+    });
     g.app
         .world_mut()
         .spawn((Transform::from_xyz(2.0, 0.0, 0.0), StoryActor(NPC)));
@@ -80,7 +79,6 @@ fn tribute(g: &TestGame) -> u32 {
         .world()
         .non_send::<StoryRuntime>()
         .story
-        .borrow()
         .player
         .tribute
 }
@@ -133,14 +131,14 @@ fn the_four_blessings() {
     ];
     for (i, (row, name)) in blessings.iter().enumerate() {
         let buff = format!("records/skills/powerups/{name}_buff.dbr");
-        let before = g.get::<Combatant>(p).profile.clone();
+        let before = g.profile(p).clone();
         let t = tribute(&g);
         click(&mut g, &["What are my options?", row]);
         g.steps(3);
         assert_eq!(tribute(&g), t - 12, "{row}: 12 tributes spent");
         assert!(has_buff(&g, p, &buff), "{row}: the player is blessed");
         assert!(has_buff(&g, hound, &buff), "{row}: the pet is blessed too");
-        let after = g.get::<Combatant>(p).profile.clone();
+        let after = g.profile(p).clone();
         let (b, a) = (&before.sheet, &after.sheet);
         match i {
             0 => assert!(
@@ -171,7 +169,6 @@ fn the_four_blessings() {
             .world()
             .non_send::<StoryRuntime>()
             .story
-            .borrow()
             .player
             .tokens
             .contains("SURVIVALMODE_POWERUPACTIVE");

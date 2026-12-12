@@ -51,6 +51,7 @@ pub struct Converted {
 pub(super) fn converted_allies(
     mut s: ParamSet<(
         (
+            Res<Profiles>,
             Commands,
             MessageReader<Influenced>,
             Res<GameData>,
@@ -91,14 +92,15 @@ pub(super) fn converted_allies(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4) = s.p0();
-    join_converted(a0, a1, a2, a3, a4);
+    let (p, a0, a1, a2, a3, a4) = s.p0();
+    join_converted(p, a0, a1, a2, a3, a4);
     let (a0, a1, a2, a3, a4, a5, a6) = s.p1();
     unjoin_converted(a0, a1, a2, a3, a4, a5, a6);
 }
 
 /// `Monster::JoinMe` for a hit's convert.
 pub(super) fn join_converted(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut events: MessageReader<Influenced>,
     data: Res<GameData>,
@@ -126,13 +128,12 @@ pub(super) fn join_converted(
         let Ok((acb, aai, _, _, _, a_allied, ajoined)) = q.get(ev.attacker) else {
             continue;
         };
-        let level = acb.profile.level;
-        // The attacker's faction pack: a monster's own (or a converted pet's joined one), else the player's.
+        let level = profiles[acb.profile].level;
         let (pack, allied) = match (aai, ajoined) {
             (Some(ai), _) => (ai.faction, a_allied),
             (None, Some(j)) => (j.pack, j.allied),
             (None, None) => (
-                Some(crate::monsters::player_pack(&data.db, Some(&factions))),
+                Some(crate::monsters::player_pack(data.db, Some(&factions))),
                 true,
             ),
         };
@@ -144,7 +145,7 @@ pub(super) fn join_converted(
             debug!("convert {}: already joined", ev.target);
             continue;
         }
-        if level + 5 < cb.profile.level {
+        if level + 5 < profiles[cb.profile].level {
             continue;
         }
         match (ai, pet) {
@@ -174,7 +175,6 @@ pub(super) fn join_converted(
                 });
                 joined.insert(ev.target);
             }
-            // A player's pet: a monster's convert joins it to that monster's pack and makes the monster its leader.
             (None, Some(p)) if !allied => {
                 debug!(
                     "convert pet {} joins {} for {secs:.1} s",
@@ -241,14 +241,13 @@ pub(super) fn unjoin_converted(
         ai.aggro = false;
         cb.target = None;
         let mut ec = commands.entity(e);
-        if crate::monsters::is_friendly(&data.db, Some(&factions), &monster.record) {
+        if crate::monsters::is_friendly(data.db, Some(&factions), monster.record.as_str()) {
             ec.try_put(Allied);
         } else {
             ec.try_strip::<Allied>();
         }
         ec.try_strip::<Converted>();
     }
-    // A converted pet: the same countdown and leader check; the end puts back its record's pack and its owner.
     for (e, mut conv, joined, mut cb) in &mut pets {
         let foe = leaders
             .get(joined.leader)
@@ -277,6 +276,7 @@ pub(super) fn disrupt_and_suicide(
             Query<&mut crate::pets::Pet>,
         ),
         (
+            Res<Profiles>,
             Commands,
             Query<
                 (
@@ -291,14 +291,14 @@ pub(super) fn disrupt_and_suicide(
                 (With<Suicide>, Without<Dead>),
             >,
             ResMut<ProxyStates>,
-            MessageWriter<MonsterKilled>,
+            super::KillWriter,
         ),
     )>,
 ) {
     let (a0, a1, a2, a3, a4) = s.p0();
     disrupt_skills(a0, a1, a2, a3, a4);
-    let (a0, a1, a2, a3) = s.p1();
-    suicides(a0, a1, a2, a3);
+    let (p, a0, a1, a2, a3) = s.p1();
+    suicides(p, a0, a1, a2, a3);
 }
 
 /// `SkillManager::ApplyCooldownDamage` for a hit's disruption.
@@ -328,31 +328,26 @@ pub(super) fn disrupt_skills(
                 .map(|s| s.0)
                 .collect();
             names.extend(
-                gd_sim::skills::item_skill_grants(&data.db, &loadout.items)
+                gd_sim::skills::item_skill_grants(data.db, &loadout.items)
                     .into_iter()
                     .map(|g| g.skill),
             );
             names.extend(loadout.granted.iter().map(|g| g.0));
-            // The default attacks (the book lists the kick) are not in the manager's skill lists.
             names.retain(|n| !n.as_str().starts_with("records/skills/default/"));
             names.sort_unstable();
             names.dedup();
             for n in names {
-                if data
-                    .db
-                    .get(n.as_str())
-                    .is_some_and(gd_sim::skills::disruptable)
-                {
+                if data.db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {
                     caster.cooldowns.replace(n, secs);
                 }
             }
             if let Some(mut a) = autocasts {
-                a.disrupt(&data.db, secs);
+                a.disrupt(data.db, secs);
             }
         } else if let Ok(mut ms) = monsters.get_mut(ev.target) {
-            ms.disrupt(&data.db, secs);
+            ms.disrupt(data.db, secs);
         } else if let Ok(mut pet) = pets.get_mut(ev.target) {
-            pet.disrupt(&data.db, secs);
+            pet.disrupt(data.db, secs);
         }
     }
 }

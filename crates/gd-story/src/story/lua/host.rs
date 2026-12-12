@@ -3,32 +3,27 @@ use super::*;
 
 impl ScriptHost {
     fn eval_lua_condition(&self, function: &str, args: &[LuaValue]) -> LuaRet {
-        let args = self.lua_values(args);
-        match self.call(function, args).and_then(|v| v.into_iter().next()) {
-            Some(Value::Boolean(b)) => LuaRet::Bool(b),
-            Some(Value::Number(n)) => LuaRet::Number(n),
-            Some(Value::String(s)) => LuaRet::Str(s.to_string_lossy()),
-            _ => LuaRet::Nil,
-        }
+        self.scoped(|| {
+            let args = self.lua_values(args);
+            self.call_in(function, args).unwrap_or(LuaRet::Nil)
+        })
     }
 
     /// Evaluates the conditions `fill` collects from the story into the reused scratch lists.
-    fn eval_lua_conds(
-        &self,
-        fill: impl FnOnce(&Story, &mut HashSet<u64>, &mut Vec<alloc::sync::Arc<LuaCond>>),
-    ) {
-        let (mut seen, mut conds) = core::mem::take(&mut *self.ctx.conds.borrow_mut());
-        fill(&self.ctx.story.borrow(), &mut seen, &mut conds);
-        for c in &conds {
+    fn eval_lua_conds(&self, fill: impl FnOnce(&Story, &mut [bool], &mut Vec<u32>)) {
+        let (mut seen, mut pending) = (self.ctx.seen.take(), self.ctx.pending.take());
+        seen.resize(self.ctx.conds.len(), false);
+        fill(self.ctx.story(), &mut seen, &mut pending);
+        for &h in &pending {
+            let c = &self.ctx.conds[h as usize];
             let r = self.eval_lua_condition(&c.function, &c.args);
-            self.ctx.story.borrow_mut().lua_results.insert(c.key, r);
+            self.ctx.story().lua_results.insert(c.key, r);
         }
-        // Drop the `Arc`s so retired quest data is not kept alive by the scratch.
-        conds.clear();
-        *self.ctx.conds.borrow_mut() = (seen, conds);
+        self.ctx.seen.set(seen);
+        self.ctx.pending.set(pending);
     }
 
-    pub fn eval_quest_lua_conditions(&self) {
+    fn eval_quest_lua_conditions(&self) {
         self.eval_lua_conds(Story::pending_lua_conditions);
     }
 
@@ -40,96 +35,102 @@ impl ScriptHost {
 
     /// One frame: quests (with Lua conditions), update registrations, area triggers against the player,
     /// queued Lua actions; all in one budget scope.
-    pub fn update(&self, dt_ms: i32) {
-        let _scope = self.ctx.enter_scope();
-        {
-            let mut s = self.ctx.story.borrow_mut();
-            s.game.time_ms += dt_ms.max(0) as u64;
-        }
-        if self.ctx.story.borrow().quests.timer_ms - dt_ms <= 0 {
+    pub fn update(&self, story: &mut Story, dt_ms: i32) {
+        let _bound = self.bind(story);
+        let ctx = &*self.ctx;
+        let _scope = ctx.enter_scope();
+        // No frame is in flight: nothing holds a copy of a retired registration's function.
+        with(&ctx.retired, |r| {
+            for f in r.drain(..) {
+                f.free(&self.lua);
+            }
+        });
+        let story = ctx.story();
+        story.game.time_ms += dt_ms.max(0) as u64;
+        if story.quests.timer_ms - dt_ms <= 0 {
             self.eval_quest_lua_conditions();
         }
-        self.ctx.story.borrow_mut().update_quests(dt_ms);
-        self.run_queued();
+        ctx.story().update_quests(dt_ms);
+        self.run_queued_in();
 
-        let mut due = core::mem::take(&mut *self.ctx.due.borrow_mut());
+        let mut due = ctx.due.take();
         // `LuaManager::Update` (Engine.dll): a positive countdown
         // drops by the frame time; at <= 0 the function runs with the
         // object id and the countdown restarts at the period.
-        for r in self.ctx.updates.borrow_mut().iter_mut() {
-            if r.timer > 0 {
-                r.timer -= dt_ms;
+        with(&ctx.updates, |updates| {
+            for r in updates {
+                if r.timer > 0 {
+                    r.timer -= dt_ms;
+                }
+                if r.timer <= 0 {
+                    r.timer = r.period;
+                    due.push(Due {
+                        id: r.id,
+                        name: r.name,
+                        func: r.func,
+                    });
+                }
             }
-            if r.timer <= 0 {
-                r.timer = r.period;
-                due.push((r.id, r.function.clone(), r.func.clone()));
-            }
-        }
+        });
         if !due.is_empty() {
             self.eval_event_lua_conditions();
         }
-        for (id, name, f) in due.drain(..) {
-            self.call_function(&name, &f, id);
+        for d in due.drain(..) {
+            self.scoped(|| {
+                if let Err(e) = self.call_function(&d.func, d.id) {
+                    let name = with(&ctx.update_names, |n| n[d.name as usize].clone());
+                    self.log(format!("Lua error in {name}: {e}"));
+                }
+            });
         }
-        *self.ctx.due.borrow_mut() = due;
+        ctx.due.set(due);
 
-        let mut calls = core::mem::take(&mut *self.ctx.calls.borrow_mut());
-        let hooked = self
-            .ctx
-            .story
-            .borrow_mut()
-            .update_triggers(dt_ms, &mut calls);
+        let mut calls = ctx.calls.take();
+        let hooked = ctx.story().update_triggers(dt_ms, &mut calls);
+        let names = ctx.hook_names.take();
         for h in hooked {
             self.eval_event_lua_conditions();
             // `AreaTrigger::ShouldTrigger` → `AreaTrigger::CallHook`: accepted only on a boolean true; an error,
             // a missing function or any other result rejects.
+            let function = &names[h.function as usize];
             let accepted = h
                 .inside
                 .into_iter()
-                .filter(|&id| {
-                    matches!(
-                        self.call(&h.function, id)
-                            .and_then(|v| v.into_iter().next()),
-                        Some(Value::Boolean(true))
-                    )
-                })
+                .filter(|&id| matches!(self.call_in(function, id), Some(LuaRet::Bool(true))))
                 .collect();
-            self.ctx
-                .story
-                .borrow_mut()
-                .fire_trigger(h.trigger, accepted, &mut calls);
+            ctx.story().fire_trigger(h.trigger, accepted, &mut calls);
         }
         if !calls.is_empty() {
             self.eval_event_lua_conditions();
         }
         for c in calls.drain(..) {
-            self.call(&c.function, c.entity);
+            self.call_in(&names[c.function as usize], c.entity);
         }
-        *self.ctx.calls.borrow_mut() = calls;
-        self.run_queued();
+        ctx.hook_names.set(names);
+        ctx.calls.set(calls);
+        self.run_queued_in();
     }
 
     /// A world object came into existence: registers it (class/conversation from its record, triggers for
     /// `BoxTrigger`s) and calls its `onAddToWorld` hook with the object id.
-    pub fn add_object(&self, id: u32, record: &str, coords: Coords) {
+    pub fn add_object(&self, story: &mut Story, id: u32, rec: Sym, coords: Coords) {
+        let _bound = self.bind(story);
         let env = &self.ctx.env;
-        let rec = record.to_ascii_lowercase();
-        let class = self.ctx.class_of(&rec);
-        let conversation = env
-            .record_field(&rec, "conversation")
-            .filter(|s| !s.is_empty());
+        let facts = env.script_record(rec);
+        let class = facts.class;
+        let conversation = facts
+            .conversation
+            .and_then(|c| self.ctx.story().dialogs.index_of(c));
         // The lock / open state starts from the record; a `FixedItemDoor` reads no `open`.
-        let flag = |k: &str| env.record_field(&rec, k).is_some_and(|v| v.trim() == "1");
-        let item_door = env.record_field(&rec, "Class").as_deref() == Some("FixedItemDoor");
-        self.ctx.story.borrow_mut().entities.insert(
+        self.ctx.story().entities.insert(
             id,
             class,
             coords,
             true,
             WorldObject {
-                record: rec.clone(),
-                locked: flag("locked"),
-                open: !item_door && flag("open"),
+                record: rec,
+                locked: facts.locked,
+                open: facts.open,
                 broken: false,
                 conversation,
                 available_for_conversation: true,
@@ -139,166 +140,147 @@ impl ScriptHost {
         // A level-placed proxy publishes its state like a script-placed one: `delayedRun` holds it back until
         // `Proxy:Run()`, else it is active and `AllKilled` is false until the host reports its monsters dead.
         if class == ObjClass::Proxy {
-            let mut s = self.ctx.story.borrow_mut();
-            if env
-                .record_field(&rec, "delayedRun")
-                .is_some_and(|v| v != "0" && !v.is_empty())
-            {
+            let s = self.ctx.story();
+            if facts.delayed {
                 s.host_facts.proxies_delayed.insert(id);
             } else {
                 s.host_facts.proxies_active.insert(id);
             }
         }
         if class == ObjClass::AreaTrigger {
-            let get = |k: &str| env.record_field(&rec, k);
-            let t = AreaTrigger::from_record(id, &rec, coords, &get);
-            self.ctx.story.borrow_mut().triggers.push(t);
+            let t = with(&self.ctx.hook_names, |names| {
+                let mut intern = |n: &str| match names.iter().position(|x| &**x == n) {
+                    Some(i) => i as u32,
+                    None => {
+                        names.push(n.into());
+                        names.len() as u32 - 1
+                    }
+                };
+                AreaTrigger::from_record(
+                    id,
+                    rec,
+                    coords,
+                    |k| env.record_field(rec.as_str(), k),
+                    &mut intern,
+                )
+            });
+            self.ctx.story().triggers.push(t);
         }
         // `Entity::LoadScriptHooks`: event 0 `onAddToWorld`, 2 `onInitialUpdate`. PORT: the engine fires the
         // latter on the object's first update (caller not located); here right after.
-        for hook in ["onAddToWorld", "onInitialUpdate"] {
-            if let Some(f) = env.record_field(&rec, hook).filter(|s| !s.is_empty()) {
+        self.call_hooks(rec, &["onAddToWorld", "onInitialUpdate"], id);
+        self.run_queued_in();
+    }
+
+    /// Calls each of the record's non-empty `hooks` with `arg`; whether any ran.
+    fn call_hooks(&self, rec: Sym, hooks: &[&str], arg: u32) -> bool {
+        let mut ran = false;
+        for hook in hooks {
+            if let Some(f) = self.ctx.env.record_str(rec, hook) {
                 self.eval_event_lua_conditions();
-                self.call(&f, id);
+                self.call_in(f, arg);
+                ran = true;
             }
         }
-        self.run_queued();
+        ran
     }
 
     /// Streamed out: the record's `onRemoveFromWorld` then `onDestroy` hooks, then forget it
     /// (`Level::UnloadEntities`, then `Level::DestroyAllEntities`).
-    pub fn remove_object(&self, id: u32) {
-        let rec = self
-            .ctx
-            .story
-            .borrow()
-            .entities
-            .get(id)
-            .map(|e| e.record.clone());
+    pub fn remove_object(&self, story: &mut Story, id: u32) {
+        let _bound = self.bind(story);
+        let rec = self.ctx.story().entities.get(id).map(|e| e.record);
         if let Some(rec) = rec {
-            for hook in ["onRemoveFromWorld", "onDestroy"] {
-                if let Some(f) = self
-                    .ctx
-                    .env
-                    .record_field(&rec, hook)
-                    .filter(|s| !s.is_empty())
-                {
-                    self.eval_event_lua_conditions();
-                    self.call(&f, id);
-                }
-            }
+            self.call_hooks(rec, &["onRemoveFromWorld", "onDestroy"], id);
         }
-        let mut s = self.ctx.story.borrow_mut();
+        let s = self.ctx.story();
         s.entities.remove(id);
         s.triggers.retain(|t| t.id != id);
         s.host_facts.proxies_active.remove(&id);
         s.host_facts.proxies_delayed.remove(&id);
     }
 
-    pub fn object_hook(&self, id: u32, hook: &str) {
-        self.object_hook_arg(id, hook, id);
+    pub fn object_hook(&self, story: &mut Story, id: u32, hook: &str) {
+        self.object_hook_arg(story, id, hook, id);
     }
 
     /// Calls object `id`'s record hook with `arg` (a proxy's `onSpawn` gets the spawned entity's id).
-    pub fn object_hook_arg(&self, id: u32, hook: &str, arg: u32) {
-        let rec = self
-            .ctx
-            .story
-            .borrow()
-            .entities
-            .get(id)
-            .map(|e| e.record.clone());
+    pub fn object_hook_arg(&self, story: &mut Story, id: u32, hook: &str, arg: u32) {
+        let _bound = self.bind(story);
+        self.object_hook_in(id, hook, arg);
+    }
+
+    fn object_hook_in(&self, id: u32, hook: &str, arg: u32) {
+        let rec = self.ctx.story().entities.get(id).map(|e| e.record);
         if let Some(rec) = rec
-            && let Some(f) = self
-                .ctx
-                .env
-                .record_field(&rec, hook)
-                .filter(|s| !s.is_empty())
+            && self.call_hooks(rec, &[hook], arg)
         {
-            self.eval_event_lua_conditions();
-            self.call(&f, arg);
-            self.run_queued();
+            self.run_queued_in();
         }
     }
 
     /// A use of a door or lever: its `onInteract` hook with (object id, user id). Returns whether the hook
     /// returned boolean `true`, which stops the use (`Entity::RunUseHook`).
-    pub fn interact_hook(&self, id: u32) -> bool {
+    pub fn interact_hook(&self, story: &mut Story, id: u32) -> bool {
+        let _bound = self.bind(story);
         let (rec, user) = {
-            let s = self.ctx.story.borrow();
-            (s.entities.get(id).map(|e| e.record.clone()), s.player.id)
+            let s = self.ctx.story();
+            (s.entities.get(id).map(|e| e.record), s.player.id)
         };
-        let Some(f) = rec
-            .and_then(|rec| self.ctx.env.record_field(&rec, "onInteract"))
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(f) = rec.and_then(|rec| self.ctx.env.record_str(rec, "onInteract")) else {
             return false;
         };
         self.eval_event_lua_conditions();
-        let handled = self
-            .call(&f, (id, user))
-            .is_some_and(|v| matches!(v.into_iter().next(), Some(Value::Boolean(true))));
-        self.run_queued();
+        let handled = matches!(self.call_in(f, (id, user)), Some(LuaRet::Bool(true)));
+        self.run_queued_in();
         handled
     }
 
     /// A creature died: kill counters + its `onDie` hook.
-    pub fn on_kill(&self, id: u32) {
-        let rec = self
-            .ctx
-            .story
-            .borrow()
-            .entities
-            .get(id)
-            .map(|e| e.record.clone());
+    pub fn on_kill(&self, story: &mut Story, id: u32) {
+        let _bound = self.bind(story);
+        let rec = self.ctx.story().entities.get(id).map(|e| e.record);
         if let Some(rec) = rec {
             self.ctx
-                .story
-                .borrow_mut()
-                .on_kill(&crate::story::Kill::record_only(&rec));
-            self.on_died(id);
+                .story()
+                .on_kill(&crate::story::Kill::record_only(rec));
+            self.object_hook_in(id, "onDie", id);
         }
     }
 
-    pub fn on_died(&self, id: u32) {
-        self.object_hook(id, "onDie");
+    pub fn on_died(&self, story: &mut Story, id: u32) {
+        self.object_hook(story, id, "onDie");
     }
 
     fn eval_conversation_lua(&self, npc: u32) {
         self.eval_lua_conds(|s, _, out| {
             out.clear();
-            let path = s.entities.cold(npc).and_then(|e| e.conversation.as_deref());
-            if let Some(list) = path.and_then(|p| s.dialogs.lua_conds(p)) {
-                out.extend_from_slice(list);
+            if let Some(c) = s.entities.cold(npc).and_then(|e| e.conversation) {
+                out.extend_from_slice(s.dialogs.lua_conds(c));
             }
         });
     }
 
     /// Player interacts with an NPC: its conversation's Lua conditions are evaluated, then the first available
     /// speech is shown.
-    pub fn talk(&self, npc: u32) -> Option<crate::story::DialogView> {
+    pub fn talk(&self, story: &mut Story, npc: u32) -> Option<crate::story::DialogView> {
+        let _bound = self.bind(story);
         self.eval_conversation_lua(npc);
         self.eval_event_lua_conditions();
-        let v = self.ctx.story.borrow_mut().talk(npc);
-        self.run_queued();
+        let v = self.ctx.story().talk(npc);
+        self.run_queued_in();
         v
     }
 
-    pub fn choose(&self, response: u32) -> Option<crate::story::DialogView> {
-        let npc = self
-            .ctx
-            .story
-            .borrow()
-            .dialogs
-            .session
-            .as_ref()
-            .map(|s| s.npc);
+    pub fn choose(&self, story: &mut Story, response: u32) -> Option<crate::story::DialogView> {
+        let _bound = self.bind(story);
+        let npc = self.ctx.story().dialogs.session.as_ref().map(|s| s.npc);
         if let Some(npc) = npc {
             self.eval_conversation_lua(npc);
         }
         self.eval_event_lua_conditions();
-        let v = self.ctx.story.borrow_mut().choose(response);
-        self.run_queued();
+        let v = self.ctx.story().choose(response);
+        self.run_queued_in();
         v
     }
 }

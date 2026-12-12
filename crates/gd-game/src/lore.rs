@@ -59,7 +59,7 @@ pub fn init_lore(
             c.0.notes
                 .notes
                 .iter()
-                .filter(|n| is_note(&data.db, n))
+                .filter(|n| is_note(data.db, n))
                 .cloned()
                 .collect()
         })
@@ -76,7 +76,7 @@ pub struct LoreNoteRead {
 }
 
 #[derive(Message, Clone, Debug)]
-pub struct UseNote(pub String);
+pub struct UseNote(pub gd_formats::name::Name);
 
 /// A note placed in a level; taken ones are remembered in `ChestStates::opened` under its key.
 #[derive(Component, Clone, Copy, Debug)]
@@ -105,7 +105,7 @@ pub fn monster_note_drops(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn read_notes(
     mut used: MessageReader<UseNote>,
     mut codex: ResMut<LoreCodex>,
@@ -122,14 +122,14 @@ pub fn read_notes(
         };
         if codex.knows(record) {
             out.write(LoreNoteRead {
-                record: record.clone(),
+                record: record.as_str().to_owned(),
                 new: false,
                 xp: 0,
             });
             continue;
         }
         inv.remove_by_record(record, 1);
-        codex.notes.push(record.clone());
+        codex.notes.push(record.as_str().to_owned());
         stats.lore_notes += 1;
         let difficulty = mode.0.difficulty;
         let xp = experience_bonus(rec, difficulty);
@@ -143,7 +143,7 @@ pub fn read_notes(
             record.rsplit('/').next().unwrap_or("")
         );
         out.write(LoreNoteRead {
-            record: record.clone(),
+            record: record.as_str().to_owned(),
             new: true,
             xp,
         });
@@ -162,7 +162,7 @@ pub fn spawn_placed_note(
     }
     let tf = Transform::from_translation(at);
     let item = gd_formats::save::item::Item {
-        base_name: record.to_owned(),
+        base_name: record.into(),
         stack_count: 1,
         seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
         ..Default::default()
@@ -175,10 +175,8 @@ pub fn spawn_placed_note(
                 crate::loot::GroundItem {
                     item: Some(item),
                     gold: 0,
-                    yaw: 0.0,
                 },
                 PlacedNote(key),
-                Name::new("lore note"),
             ))
             .id(),
     )
@@ -196,8 +194,8 @@ pub struct LorePlugin;
 
 impl Plugin for LorePlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<LoreNoteRead>()
-            .add_msg::<UseNote>()
+        app.add_message::<LoreNoteRead>()
+            .add_message::<UseNote>()
             .add_systems(
                 Update,
                 (

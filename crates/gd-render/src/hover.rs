@@ -4,7 +4,6 @@
 //! the hover / list changes.
 use crate::prelude::*;
 
-/// On the hovered actor (`hover.rs`'s pick), character or object.
 #[derive(Component)]
 pub struct HoverGlow;
 

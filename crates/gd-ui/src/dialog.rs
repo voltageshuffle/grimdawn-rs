@@ -115,7 +115,6 @@ impl Plugin for DialogUiPlugin {
                     .after(build)
                     .in_set(gd_ui_kit::UiPlaySet),
             );
-        // Live while a conversation is open or the window is still fading out.
         super::window::add_window(
             app,
             build,
@@ -172,17 +171,13 @@ fn rows(view: &DialogView, fonts: &FontCache) -> Vec<(String, &'static str, Row)
         .collect()
 }
 
-fn plain(text: &str) -> String {
-    text.replace("{^n}", "\n").replace("^n", "\n")
-}
-
 #[derive(Default)]
 struct Fade {
     alpha: f32,
     view: Option<DialogView>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -299,11 +294,11 @@ fn build(
     let base = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, s);
     let name_box = ui
         .record(&field("nameBox"))
-        .map(|r| TextBox::from_record(&r))
+        .map(TextBox::from_record)
         .unwrap_or_default();
     let text_box = ui
         .record(&field("textBox"))
-        .map(|r| TextBox::from_record(&r))
+        .map(TextBox::from_record)
         .unwrap_or_default();
     let name_style = name_box.style.clone().unwrap_or_default();
     let text_style = text_box.style.clone().unwrap_or_default();
@@ -326,7 +321,7 @@ fn build(
     let text_lines = ui.wrap_lines(
         &text_style,
         ui.sc(text_box.rect.w),
-        &plain(view.page_text()),
+        &super::quests::plain(view.page_text()),
     );
     let text_lh = ui.font_px(&text_style);
     let text_h = text_lines.len() as f32 * text_lh;
@@ -337,7 +332,11 @@ fn build(
         let icon = ui.image(&field(bitmap));
         let icon_w = icon.as_ref().map_or(0.0, |(_, sz)| ui.sc(sz.x as f32));
         let icon_h = icon.as_ref().map_or(0.0, |(_, sz)| ui.sc(sz.y as f32));
-        let lines = ui.wrap_lines(&option_style, base.w - text_x - icon_w, &plain(&text));
+        let lines = ui.wrap_lines(
+            &option_style,
+            base.w - text_x - icon_w,
+            &super::quests::plain(&text),
+        );
         let h = (lines.len() as f32 * opt_lh).max(icon_h);
         if i > 0 {
             replies_h += option_gap;
@@ -349,8 +348,6 @@ fn build(
     let inner = (base.h - portrait_y - pad_bottom).max(content);
     let h = (pad_top + inner + pad_bottom).round();
     let r = URect::new(base.x, base.y + base.h - h, base.w, h);
-    // The fading parts in one fade group; the name, speech, faction icon, portrait view and close button
-    // are drawn outside it, opaque.
     let group = fade_group(&mut ui, root, a);
     let c = |k: &str| rec.f32(k).unwrap_or(0.0) / 255.0;
     ui.solid(
@@ -477,7 +474,7 @@ fn build(
         );
         ui.quad(img, br, None, Color::WHITE);
         if !closing {
-            ui.record_button_sound(br, &b);
+            ui.record_button_sound(br, b);
         }
         layout.close = (!closing).then_some(br);
     }
@@ -496,7 +493,7 @@ pub fn faction_lines(
     let fmt = |tag: &str, a: Vec<TextArg>| super::floating::format_text(ui.fonts, tag, &a);
     let mut standing = fmt(
         "tagFactionStanding",
-        vec![TextArg::Tag(tip.rank_tag.clone())],
+        vec![TextArg::Tag(tip.rank_tag.clone().into())],
     );
     if let Some(req) = tip.quest_req {
         standing = format!(
@@ -507,7 +504,10 @@ pub fn faction_lines(
     vec![
         (
             rec.str("rolloverTitleStyle").unwrap_or("").to_string(),
-            fmt("tagFaction", vec![TextArg::Tag(tip.name_tag.clone())]),
+            fmt(
+                "tagFaction",
+                vec![TextArg::Tag(tip.name_tag.clone().into())],
+            ),
             false,
         ),
         (
@@ -518,7 +518,7 @@ pub fn faction_lines(
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn clicks(
     #[cfg(feature = "dev")] (hooks, time, mut opened, mut seen): (
         Res<gd_game_core::hooks::Hooks>,
@@ -646,7 +646,6 @@ struct PortraitGlow {
 
 #[derive(Resource, Default)]
 pub struct Portrait {
-    /// (entity, story id).
     shot: Option<(Entity, u32)>,
     target: Option<(UVec2, Handle<Image>)>,
     camera: Option<Entity>,
@@ -666,12 +665,16 @@ fn portrait_target(
     sv: &SceneView,
     rec: &gd_formats::arz::Record,
     gt: &GlobalTransform,
-    ch: &gd_render::character::Character,
+    (ch, pose): (
+        &gd_render::character::Character,
+        &gd_render::character::CharPose,
+    ),
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
 ) -> Vec3 {
     let point = rec
         .str("targetPointName")
         .filter(|n| !n.is_empty())
-        .and_then(|n| ch.posed_point(n))
+        .and_then(|n| pose.posed_point(ch.mesh(meshes), n))
         .unwrap_or(sv.target_point);
     gt.transform_point(point)
 }
@@ -697,17 +700,19 @@ fn untag(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn portrait(
     mut commands: Commands,
     conv: Res<Conversation>,
     data: Res<GameData>,
+    body_meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut p: ResMut<Portrait>,
     actors: Query<(
         Entity,
         &gd_game_core::story::StoryActor,
         &GlobalTransform,
         &gd_render::character::Character,
+        &gd_render::character::CharPose,
         Option<&gd_render::character::Body>,
     )>,
     children: Query<&Children>,
@@ -726,7 +731,7 @@ fn portrait(
 ) {
     let npc = conv.view.as_ref().map(|v| v.npc);
     let found = npc.and_then(|id| actors.iter().find(|a| a.1.0 == id));
-    let Some((e, actor, gt, ch, body)) = found else {
+    let Some((e, actor, gt, ch, pose, body)) = found else {
         let glow_cam = p.glow.as_ref().map(|g| g.camera);
         for c in p.camera.into_iter().chain(glow_cam) {
             if let Ok((mut cam, _)) = cams.get_mut(c)
@@ -763,13 +768,11 @@ fn portrait(
     let mut tag = |m: Entity| {
         let Ok(l) = layers.get(m) else { return };
         let l = l.cloned().unwrap_or_default();
-        // The hover outline's copies (glow view only) stay out.
         if l == RenderLayers::layer(gd_render::render::post::GLOW_LAYER)
             || l.intersects(&RenderLayers::layer(PORTRAIT_LAYER))
         {
             return;
         }
-        // A mesh the main glow view draws is in the portrait's glow view too.
         let glows = l.intersects(&RenderLayers::layer(gd_render::render::post::GLOW_LAYER));
         let l = l.with(PORTRAIT_LAYER);
         let l = if glows {
@@ -800,7 +803,7 @@ fn portrait(
     let point = match p.locked_target.filter(|_| !fresh) {
         Some(t) => t,
         None => {
-            let t = portrait_target(&sv, rec, gt, ch);
+            let t = portrait_target(&sv, rec, gt, (ch, pose), &body_meshes);
             p.locked_target = Some(t);
             t
         }
@@ -840,9 +843,8 @@ fn portrait(
                         RenderLayers::layer(PORTRAIT_LAYER).with(PORTRAIT_COMPOSITE_LAYER),
                         proj,
                         // Constant per record: the engine warns on every change.
-                        sv.grading(),
+                        sv.rig(),
                         tf,
-                        Name::new("conversation portrait camera"),
                     ))
                     .id(),
             );
@@ -872,7 +874,6 @@ fn portrait(
         [c.x as u8, c.y as u8, c.z as u8, 255]
     };
     let texels = [px(sky), px(ground)];
-    // Far enough to be behind the NPC, inside the far plane.
     let dist = sv.far * 0.8;
     let place = tf * Transform::from_xyz(0.0, 0.0, -dist);
     match &mut p.background {
@@ -903,7 +904,6 @@ fn portrait(
                     RenderLayers::layer(PORTRAIT_LAYER),
                     NoFrustumCulling,
                     anvil_scene::light::NotShadowCaster,
-                    Name::new("conversation portrait background"),
                 ))
                 .id();
             p.background = Some((bg, image, texels));
@@ -938,7 +938,6 @@ fn portrait_glow(
         ));
         let camera = commands
             .spawn((
-                // Alpha 0: no outline mask in the portrait.
                 Camera {
                     order: -4,
                     clear_color: Color::NONE,
@@ -949,7 +948,6 @@ fn portrait_glow(
                 RenderLayers::layer(PORTRAIT_GLOW_LAYER),
                 *proj,
                 tf,
-                Name::new("conversation portrait glow camera"),
             ))
             .id();
         let composite = commands
@@ -961,7 +959,6 @@ fn portrait_glow(
                 NoFrustumCulling,
                 RenderLayers::layer(PORTRAIT_COMPOSITE_LAYER),
                 Transform::default(),
-                Name::new("conversation portrait glow composite"),
             ))
             .id();
         p.glow = Some(PortraitGlow {

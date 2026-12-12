@@ -3,12 +3,13 @@
 //! state itself (character choice, [`LoadedCharacter`]) is `gd_game::session`.
 use crate::prelude::*;
 pub use gd_game::session::*; // incl. `in_game`, which `AppState` mirrors
+use gd_game_core::save::MapLayout;
 pub use gd_game_core::session::*;
 use gd_ui::state::session::AppState;
 use gd_world::StreamedMap;
 
 /// `AppState` follows the session resources (PreUpdate, so the transition applies the same frame).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn sync_state(
     ready: Option<Res<SessionReady>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
@@ -17,6 +18,7 @@ fn sync_state(
     state: Res<State<AppState>>,
     mut next: ResMut<NextState<AppState>>,
     world: Option<Res<StreamedMap>>,
+    layout: Option<Res<MapLayout>>,
     levels: Option<Res<gd_game_core::levels::Levels>>,
     start: Option<Res<PlayerStart>>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -26,8 +28,8 @@ fn sync_state(
     let want = if in_game(ready, progress, inventory, players) {
         // Lift the cover only once the spawn area is fully streamed in, like a teleport; once playing,
         // stay playing. The test arena replaces the streamed levels, so it does not wait.
-        let area_ready = || match (&world, &levels, &start) {
-            (Some(w), Some(l), Some(sp)) => w.area_ready(l, sp.0),
+        let area_ready = || match (&world, &levels, &start, &layout) {
+            (Some(w), Some(l), Some(sp), Some(m)) => w.area_ready(&m.0, l, sp.0),
             _ => true,
         };
         #[cfg(feature = "dev")]
@@ -71,19 +73,21 @@ impl Plugin for SessionPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn resolve_start(
     mut commands: Commands,
-    world: Option<Res<StreamedMap>>,
+    layout: Option<Res<MapLayout>>,
     character: Option<Res<LoadedCharacter>>,
     start: Option<Res<PlayerStart>>,
     ready: Option<Res<SessionReady>>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     choice: Res<gd_game_core::session::Choice>,
+    groups: Res<gd_game::unique::InstanceGroups>,
 ) {
     if start.is_some() || ready.is_none() {
         return;
     }
-    let Some(world) = world else { return };
+    let Some(layout) = layout else { return };
     #[cfg(feature = "dev")]
     let hooked = hooks
         .session
@@ -94,9 +98,10 @@ fn resolve_start(
     let hooked = None;
     if let Some(p) = hooked.or_else(|| {
         gd_game::save::player_start(
-            &world.map,
-            world.spawn_point(),
-            character.as_deref().map(|c| &*c.0),
+            &layout.0,
+            &groups.0,
+            layout.spawn_point(),
+            character.as_deref().map(|c| &c.0),
             &choice,
         )
     }) {

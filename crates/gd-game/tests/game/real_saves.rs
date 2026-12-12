@@ -10,7 +10,6 @@ use gd_formats::save::gdc::{EQUIP_SLOT_NAMES, Gdc, Skill as GSkill};
 use gd_formats::save::item::Item;
 use gd_game::sheet_dps::SheetDpsValues;
 use gd_game::testing::{TempDir, TestGame, data};
-use gd_game_core::combat::Combatant;
 use gd_game_core::inventory::{Inventory, Requirements};
 use gd_game_core::player::Loadout;
 
@@ -58,11 +57,11 @@ fn parse(text: &str) -> Vec<Spec> {
     v
 }
 
-fn dash(s: &str) -> String {
+fn dash(s: &str) -> gd_formats::name::Name {
     if s == "-" {
-        String::new()
+        gd_formats::name::Name::EMPTY
     } else {
-        s.to_owned()
+        s.into()
     }
 }
 
@@ -120,7 +119,7 @@ fn sheet(game: &mut TestGame, steps: usize) -> (BTreeMap<String, String>, Vec<St
     let rows = super::real_parity::sheet_rows(
         &game.data(),
         &game.rules(),
-        &game.get::<Combatant>(player).profile,
+        game.profile(player),
         &game.app.world().resource::<SheetDpsValues>().0,
         &game.get::<Loadout>(player).items,
     );
@@ -224,7 +223,7 @@ fn generate() {
                 assert!(r == "-" || db.get(r).is_some(), "{}: no record {r}", sp.id);
             }
             let it = Item {
-                base_name: base.clone(),
+                base_name: base.as_str().into(),
                 prefix_name: dash(pre),
                 suffix_name: dash(suf),
                 relic_name: dash(comp),
@@ -379,7 +378,7 @@ fn export_tables() {
     for n in names {
         let r = db.get(n).unwrap();
         let mut f = String::new();
-        for (k, v) in r.fields.iter() {
+        for (k, v) in r.fields().iter() {
             let vals: Vec<String> = v
                 .iter()
                 .filter_map(|x| match x {
@@ -419,7 +418,7 @@ fn export_tables() {
                 "{pane}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 i + 1,
                 sk.as_str(),
-                rec.map_or("?", |r| r.class.as_str()),
+                rec.map_or("?", |r| r.class),
                 disp.and_then(|r| r.str("skillDisplayName"))
                     .and_then(|t| tags.get(t))
                     .unwrap_or(""),
@@ -469,7 +468,7 @@ fn export_tables() {
                 "records/ui/character/characterinfotab{t}/charinfo_mastertable_tab{t}.dbr"
             ))
             .unwrap();
-        for (k, v) in m.fields.iter() {
+        for (k, v) in m.fields().iter() {
             if let Some(gd_formats::arz::RawValue::Str(tg)) = v.first()
                 && tg.starts_with("tag")
             {
@@ -490,7 +489,7 @@ fn export_tables() {
                 c.required,
                 c.given,
                 st.skill.as_str(),
-                db.get(st.skill.as_str()).map_or("-", |r| r.class.as_str()),
+                db.get(st.skill.as_str()).map_or("-", |r| r.class),
             )
             .unwrap();
         }

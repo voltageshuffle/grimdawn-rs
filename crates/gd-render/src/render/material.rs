@@ -26,6 +26,7 @@ use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
 use gd_formats::msh::{Material as MshMaterial, ParamValue};
 use gd_formats::ssh::{Profile, Ssh, Value};
+use gd_formats::sym::{Sym, SymTable};
 use gd_game_core::data::GameData;
 
 pub const KIND_LIT: u32 = 0;
@@ -550,48 +551,21 @@ fn analyse_passes(ssh: &Ssh, path: &str) -> Option<ShaderInfo> {
 /// [`MaterialAssets::reglow`]), dropped with it ([`evict_variants`]).
 #[derive(Resource, Default)]
 pub struct MaterialCache {
-    shaders: HashMap<String, Option<ShaderInfo>>,
+    shaders: SymTable<Option<ShaderInfo>>,
     /// [`MaterialAssets::grass`] by (texture, `bladeHeight` bits, fringe pass): one per pass for every level.
-    grass: HashMap<(String, u32, bool), Handle<GdMaterial>>,
+    grass: HashMap<(Sym, u32, bool), Handle<GdMaterial>>,
     variants: HashMap<MaterialKey, Vec<(Variant, PartMaterial)>>,
-    /// Shaders analysed in the background ([`MaterialCache::shader_ready`]), by normalised path.
-    shader_loads: HashMap<String, anvil_tasks::Job<(String, Option<ShaderInfo>)>>,
+    /// Shaders analysed in the background ([`MaterialCache::shader_ready`]), by path.
+    shader_loads: Vec<(Sym, anvil_tasks::Job<Option<ShaderInfo>>)>,
 }
 
-/// A stored variant key; reshade names are lowercase.
+/// A variant's key: the shader / glow overrides, the replacement textures or the glow texture (a material has a few
+/// variants, so the lookup is a scan of `u32`s).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Variant {
-    Reshade(String, String),
-    Retexture(String, String),
-    Glow(String),
-}
-
-/// A variant looked up by borrowed texture / shader names (a material has a few variants, so the lookup is a scan).
-#[derive(Clone, Copy)]
-enum VariantKey<'a> {
-    Reshade(&'a str, &'a str),
-    Retexture(&'a str, &'a str),
-    Glow(&'a str),
-}
-
-impl VariantKey<'_> {
-    fn owned(self) -> Variant {
-        match self {
-            Self::Reshade(a, b) => Variant::Reshade(a.to_ascii_lowercase(), b.to_ascii_lowercase()),
-            Self::Retexture(a, b) => Variant::Retexture(a.to_owned(), b.to_owned()),
-            Self::Glow(a) => Variant::Glow(a.to_owned()),
-        }
-    }
-
-    fn matches(self, v: &Variant) -> bool {
-        match (self, v) {
-            (Self::Reshade(a, b), Variant::Reshade(x, y)) => {
-                a.eq_ignore_ascii_case(x) && b.eq_ignore_ascii_case(y)
-            }
-            (Self::Retexture(a, b), Variant::Retexture(x, y)) => a == x && b == y,
-            (Self::Glow(a), Variant::Glow(x)) => a == x,
-            _ => false,
-        }
-    }
+    Reshade(Option<Sym>, Option<Sym>),
+    Retexture(Option<Sym>, Option<Sym>),
+    Glow(Sym),
 }
 
 impl MaterialCache {
@@ -605,67 +579,64 @@ impl MaterialCache {
         shader: &str,
         skinned: bool,
     ) -> Option<ShaderInfo> {
-        let path = gd_formats::vfs::normalize(&shader.replace('\\', "/").to_ascii_lowercase());
-        if let Some(v) = self.shaders.get(&path) {
+        let key = Sym::new(shader);
+        if let Some(v) = self.shaders.get(key) {
             return v.clone();
         }
-        let (path, info) = analyse_shader(data, shader, skinned);
-        self.shaders.insert(path, info.clone());
+        let info = analyse_shader(data, key, skinned);
+        self.shaders.insert(key, info.clone());
         info
     }
 
-    pub fn put_shader(&mut self, path: String, info: Option<ShaderInfo>) {
-        self.shaders.entry(path).or_insert(info);
+    pub fn put_shader(&mut self, key: Sym, info: Option<ShaderInfo>) {
+        if self.shaders.get(key).is_none() {
+            self.shaders.insert(key, info);
+        }
     }
 
     /// Whether `shader` is analysed (or unusable). Otherwise its analysis runs in the background and this is
     /// false: a spawn whose override names a new shader waits a few frames.
-    pub fn shader_ready(&mut self, data: &GameData, shader: &str, skinned: bool) -> bool {
-        let path = gd_formats::vfs::normalize(&shader.replace('\\', "/").to_ascii_lowercase());
-        if self.shaders.contains_key(&path) {
+    pub fn shader_ready(&mut self, data: &GameData, key: Sym, skinned: bool) -> bool {
+        if self.shaders.get(key).is_some() {
             return true;
         }
-        if let Some(task) = self.shader_loads.get_mut(&path) {
-            let Some((key, info)) = task.poll() else {
+        if let Some(i) = self.shader_loads.iter().position(|(k, _)| *k == key) {
+            let Some(info) = self.shader_loads[i].1.poll() else {
                 return false;
             };
-            self.shader_loads.remove(&path);
-            self.shaders.entry(key).or_insert(info);
+            drop(self.shader_loads.swap_remove(i));
+            self.put_shader(key, info);
             return true;
         }
-        let (shader, data) = (shader.to_owned(), data.clone());
-        self.shader_loads.insert(
-            path,
-            anvil_tasks::Job::spawn(move || analyse_shader(&data, &shader, skinned)),
-        );
+        let data = *data;
+        self.shader_loads.push((
+            key,
+            anvil_tasks::Job::spawn(move || analyse_shader(&data, key, skinned)),
+        ));
         false
     }
 }
 
-/// The `.ssh` analysis of `shader` and its cache key, on any thread ([`MaterialCache::shader_info`]'s load). The
-/// engine lowercases the path and swaps static/skinned variants to match the mesh; we fall back the same way.
-pub fn analyse_shader(
-    data: &GameData,
-    shader: &str,
-    skinned: bool,
-) -> (String, Option<ShaderInfo>) {
-    let path = gd_formats::vfs::normalize(&shader.replace('\\', "/").to_ascii_lowercase());
+/// The `.ssh` analysis of `shader`, on any thread ([`MaterialCache::shader_info`]'s load). The engine lowercases the
+/// path and swaps static/skinned variants to match the mesh; we fall back the same way.
+pub fn analyse_shader(data: &GameData, shader: Sym, skinned: bool) -> Option<ShaderInfo> {
+    let path = shader.as_str();
     let swapped = if skinned {
         path.replace("static", "skinned")
     } else {
         path.replace("skinned", "static")
     };
-    let info = [path.as_str(), swapped.as_str()].iter().find_map(|p| {
+    let info = [path, swapped.as_str()].iter().find_map(|p| {
         data.vfs
             .read(p)
             .ok()
             .and_then(|b| Ssh::parse(&b).ok())
-            .and_then(|s| analyse(&s, &path))
+            .and_then(|s| analyse(&s, path))
     });
     if info.is_none() {
         warn!("shader {path}: no usable technique");
     }
-    (path, info)
+    info
 }
 
 /// A material asset of any of the three model material types, the [`MaterialCache::variants`] key.
@@ -677,18 +648,13 @@ enum MaterialKey {
 }
 
 impl MaterialCache {
-    fn variant(&self, of: MaterialKey, v: VariantKey) -> Option<PartMaterial> {
+    fn variant(&self, of: MaterialKey, v: Variant) -> Option<PartMaterial> {
         let list = self.variants.get(&of)?;
-        list.iter()
-            .find(|(k, _)| v.matches(k))
-            .map(|(_, m)| m.clone())
+        list.iter().find(|(k, _)| *k == v).map(|(_, m)| m.clone())
     }
 
-    fn add_variant(&mut self, of: MaterialKey, v: VariantKey, m: &PartMaterial) {
-        self.variants
-            .entry(of)
-            .or_default()
-            .push((v.owned(), m.clone()));
+    fn add_variant(&mut self, of: MaterialKey, v: Variant, m: &PartMaterial) {
+        self.variants.entry(of).or_default().push((v, m.clone()));
     }
 }
 
@@ -798,22 +764,17 @@ pub struct MeshFacts {
 /// parameters are bound by name (`SetShaderParameters`), so the glow shows only
 /// when the shader has a `glowTexture`.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Reshade<'a> {
-    pub shader: Option<&'a str>,
-    pub glow: Option<&'a str>,
+pub struct Reshade {
+    pub shader: Option<Sym>,
+    pub glow: Option<Sym>,
 }
 
-/// The variant key of a [`Reshade`] and its trimmed shader / glow overrides; `None` without an override.
-fn reshade_key<'a>(ov: &Reshade<'a>) -> Option<(VariantKey<'a>, Option<&'a str>, Option<&'a str>)> {
-    fn some(s: Option<&str>) -> Option<&str> {
-        s.map(str::trim).filter(|s| !s.is_empty())
+impl Reshade {
+    /// The variant key; `None` without an override.
+    fn key(self) -> Option<Variant> {
+        (self.shader.is_some() || self.glow.is_some())
+            .then_some(Variant::Reshade(self.shader, self.glow))
     }
-    let (shader, glow) = (some(ov.shader), some(ov.glow));
-    if shader.is_none() && glow.is_none() {
-        return None;
-    }
-    let key = VariantKey::Reshade(shader.unwrap_or(""), glow.unwrap_or(""));
-    Some((key, shader, glow))
 }
 
 /// The 2D texture parameters [`MaterialAssets::msh_material`] reads (UNORM), for [`MaterialAssets::variant_ready`].
@@ -873,7 +834,7 @@ impl MaterialAssets<'_> {
     ) -> PartMaterial {
         let tex = |name: &str, textures: &mut Textures, images: &mut Assets<Image>| {
             m.texture(name)
-                .and_then(|t| textures.get_embedded(data, t, images))
+                .and_then(|t| textures.get_embedded(data, gd_formats::sym::Sym::new(t), images))
         };
         let info = self
             .cache
@@ -888,7 +849,7 @@ impl MaterialAssets<'_> {
         let defaults = &*self.defaults;
         let (base, base_alpha) = match m
             .texture("baseTexture")
-            .and_then(|t| textures.get_embedded_alpha(data, t, images))
+            .and_then(|t| textures.get_embedded_alpha(data, gd_formats::sym::Sym::new(t), images))
         {
             Some((h, a)) => (Some(h), a),
             None => (None, 255),
@@ -945,7 +906,13 @@ impl MaterialAssets<'_> {
                     base: base.unwrap_or_else(|| defaults.white.clone()),
                     // The shader's default bump map (flat, alpha 1).
                     bump: bump
-                        .or_else(|| textures.get(data, "system/textures/flatbmp.tex", images))
+                        .or_else(|| {
+                            textures.get(
+                                data,
+                                gd_formats::sym::Sym::new("system/textures/flatbmp.tex"),
+                                images,
+                            )
+                        })
                         .unwrap_or_else(|| defaults.white.clone()),
                     states: info.states,
                     post_object,
@@ -957,7 +924,7 @@ impl MaterialAssets<'_> {
                     base: base.unwrap_or_else(|| defaults.white.clone()),
                     envmap: m
                         .texture("envmapTexture")
-                        .and_then(|t| textures.get_cube(data, t, images))
+                        .and_then(|t| textures.get_cube(data, gd_formats::sym::Sym::new(t), images))
                         .unwrap_or_else(|| defaults.black_cube.clone()),
                     states: info.states,
                 };
@@ -1083,7 +1050,7 @@ impl MaterialAssets<'_> {
 
     /// `def`, the material of msh material `m`, drawn with [`Reshade`]'s overrides (apply before
     /// [`MaterialAssets::retexture`]).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn reshade(
         &mut self,
         data: &GameData,
@@ -1094,9 +1061,10 @@ impl MaterialAssets<'_> {
         textures: &mut Textures,
         images: &mut Assets<Image>,
     ) -> PartMaterial {
-        let Some((key, shader, glow)) = reshade_key(&ov) else {
+        let Some(key) = ov.key() else {
             return def.clone();
         };
+        let Reshade { shader, glow } = ov;
         // A hidden part has no material to key on: its (rare) reshade is built each time.
         let id = def.id();
         if let Some(v) = id.and_then(|id| self.cache.variant(id, key)) {
@@ -1104,10 +1072,10 @@ impl MaterialAssets<'_> {
         }
         let mut m = m.clone();
         if let Some(sh) = shader {
-            m.shader = sh.to_owned();
+            m.shader = sh.as_str().to_owned();
         }
         if let Some(g) = glow {
-            let v = ParamValue::Texture(g.to_owned());
+            let v = ParamValue::Texture(g.as_str().to_owned());
             match m.params.iter_mut().find(|p| p.name == "glowTexture") {
                 Some(p) => p.value = v,
                 None => m.params.push(gd_formats::msh::MaterialParam {
@@ -1129,7 +1097,7 @@ impl MaterialAssets<'_> {
     /// starts loading in the background; the decoded textures go into `held`, so a caller waiting on several keeps
     /// the ones already in. Not covered: an override to a cube-map portal shader (its `envmapTexture` decodes on the
     /// spot).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn variant_ready(
         &mut self,
         data: &GameData,
@@ -1137,36 +1105,34 @@ impl MaterialAssets<'_> {
         m: &MshMaterial,
         mesh: MeshFacts,
         ov: Reshade,
-        base: Option<&str>,
-        bump: Option<&str>,
+        base: Option<Sym>,
+        bump: Option<Sym>,
         textures: &mut Textures,
         held: &mut Vec<Handle<Image>>,
     ) -> bool {
         let mut ready = true;
-        for p in [base, bump]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        {
+        for p in [base, bump].into_iter().flatten() {
             ready &= textures.ready_held(data, p, held);
         }
-        let Some((key, shader, glow)) = reshade_key(&ov) else {
+        let Some(key) = ov.key() else {
             return ready;
         };
+        let Reshade { shader, glow } = ov;
         if def
             .id()
             .is_some_and(|id| self.cache.variant(id, key).is_some())
         {
             return ready;
         }
-        ready &= self
-            .cache
-            .shader_ready(data, shader.unwrap_or(m.shader.as_str()), mesh.skinned);
+        ready &= self.cache.shader_ready(
+            data,
+            shader.unwrap_or_else(|| Sym::new(m.shader.as_str())),
+            mesh.skinned,
+        );
         for name in RESHADE_TEXTURES {
             let t = match name {
-                "glowTexture" => glow.or_else(|| m.texture(name)),
-                _ => m.texture(name),
+                "glowTexture" => glow.or_else(|| m.texture(name).map(Sym::new)),
+                _ => m.texture(name).map(Sym::new),
             };
             if let Some(t) = t {
                 ready &= textures.ready_held(data, t, held);
@@ -1182,25 +1148,19 @@ impl MaterialAssets<'_> {
         &mut self,
         data: &GameData,
         def: &PartMaterial,
-        base: Option<&str>,
-        bump: Option<&str>,
+        base: Option<Sym>,
+        bump: Option<Sym>,
         textures: &mut Textures,
         images: &mut Assets<Image>,
     ) -> PartMaterial {
-        let base = base.map(str::trim).unwrap_or("");
-        let bump = bump.map(str::trim).unwrap_or("");
-        let Some(id) = def.id().filter(|_| !base.is_empty() || !bump.is_empty()) else {
+        let Some(id) = def.id().filter(|_| base.is_some() || bump.is_some()) else {
             return def.clone();
         };
-        let key = VariantKey::Retexture(base, bump);
+        let key = Variant::Retexture(base, bump);
         if let Some(v) = self.cache.variant(id, key) {
             return v;
         }
-        let mut load = |p: &str| {
-            (!p.is_empty())
-                .then(|| textures.get_alpha(data, p, images))
-                .flatten()
-        };
+        let mut load = |p: Option<Sym>| p.and_then(|p| textures.get_alpha(data, p, images));
         let (base, bump) = (load(base), load(bump).map(|(h, _)| h));
         if base.is_none() && bump.is_none() {
             return def.clone();
@@ -1251,14 +1211,14 @@ impl MaterialAssets<'_> {
         &mut self,
         data: &GameData,
         def: &PartMaterial,
-        glow: &str,
+        glow: Sym,
         textures: &mut Textures,
         images: &mut Assets<Image>,
     ) -> PartMaterial {
         let PartMaterial::Gd(h) = def else {
             return def.clone();
         };
-        let (id, key) = (MaterialKey::Gd(h.id()), VariantKey::Glow(glow));
+        let (id, key) = (MaterialKey::Gd(h.id()), Variant::Glow(glow));
         if let Some(v) = self.cache.variant(id, key) {
             return v;
         }
@@ -1283,13 +1243,13 @@ impl MaterialAssets<'_> {
     pub fn grass(
         &mut self,
         data: &GameData,
-        texture: &str,
+        texture: Sym,
         fringe: bool,
         blade_height: f32,
         textures: &mut Textures,
         images: &mut Assets<Image>,
     ) -> Handle<GdMaterial> {
-        let key = (texture.to_ascii_lowercase(), blade_height.to_bits(), fringe);
+        let key = (texture, blade_height.to_bits(), fringe);
         if let Some(h) = self.cache.grass.get(&key) {
             return h.clone();
         }

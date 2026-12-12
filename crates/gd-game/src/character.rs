@@ -2,21 +2,26 @@
 //! (advance → finish → drive), the idle controllers and the background clip loads.
 use crate::constitution::Constitution;
 use crate::prelude::*;
+use anvil_scene::assets::{AssetApp, Assets};
 use anvil_scene::transform::TransformSystems;
 use gd_formats::anm::{Animation, Callback};
+use gd_formats::msh::Mesh as Msh;
 use gd_game_core::character::{
-    AnimCache, AnimCallback, CharState, Character, CharacterStage, HeldAnims, IdleMode,
-    LONG_IDLE_AFTER_MS,
+    AnimCache, AnimCallback, AttackHold, CharCold, CharPose, CharState, Character, CharacterStage,
+    IdleMode, LONG_IDLE_AFTER_MS, mesh_of,
 };
 use gd_game_core::data::GameData;
 use gd_sim::anim::{self, AnimType, SpeedKind};
+
+const COLD: &str = "a character has its cold part";
 
 pub struct CharacterPlugin;
 
 impl Plugin for CharacterPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<AnimCallback>()
+        app.add_message::<AnimCallback>()
             .init_default::<AnimCache>()
+            .init_assets::<Msh>()
             .add_systems(First, collect_anim_loads)
             // Callbacks dispatch before the gameplay readers: a hit point crossed this frame lands its damage
             // this frame (the engine's inline dispatch).
@@ -67,12 +72,11 @@ impl Plugin for CharacterPlugin {
     }
 }
 
-/// Files the clips parsed in the background, kept warm until their creatures hold them.
+/// Frees the clips whose last handle dropped and files the clips parsed in the background, kept warm until their
+/// creatures hold them.
 fn collect_anim_loads(mut cache: ResMut<AnimCache>) {
-    if cache.loading.is_empty() {
-        return;
-    }
     let cache = &mut *cache;
+    cache.flush();
     let mut i = 0;
     while i < cache.loading.len() {
         let Some((key, a)) = cache.loading[i].poll() else {
@@ -81,65 +85,52 @@ fn collect_anim_loads(mut cache: ResMut<AnimCache>) {
         };
         drop(cache.loading.swap_remove(i));
         cache.in_flight.remove(&key);
-        let mut store = cache.anims.lock();
-        if store.get(&key).is_none() {
-            store.put(&key, a);
+        if cache.clips.get(key).is_none() {
+            cache.clips.put(&mut cache.store, key, a);
         }
     }
 }
 
-/// Parses a new character's whole clip set in the background and hands it the clips ([`HeldAnims`]) (PORT: the
-/// analogue of the engine's background `ResourceLoader`). A clip played before its set lands is parsed on the spot.
+/// Parses a new character's clips that are not parsed yet in the background and hands it every clip
+/// ([`CharCold::clips`]) as it lands (PORT: the analogue of the engine's background `ResourceLoader`). A clip
+/// played before its set lands is parsed on the spot.
 fn preload_anims(
-    mut commands: Commands,
     data: Res<GameData>,
     mut cache: ResMut<AnimCache>,
-    new: Query<(Entity, &Character), Added<Character>>,
+    mut chars: ParamSet<(
+        Query<(Entity, &Character, &mut CharCold), Added<Character>>,
+        Query<(&Character, &mut CharCold)>,
+    )>,
 ) {
     use anvil_tasks::Job;
     let cache = &mut *cache;
-    for (e, c) in &new {
-        let mut keys: Vec<String> = c
-            .anims
-            .slots
-            .iter()
-            .chain(c.anims.specials.values())
-            .flat_map(|s| &s.entries)
-            .map(|a| gd_formats::vfs::normalized(&a.path).into_owned())
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let mut held = Vec::with_capacity(keys.len());
-        {
-            let mut store = cache.anims.lock();
-            keys.retain(|k| match store.get_kept(k) {
-                Some(Some(a)) => {
-                    held.push(a);
-                    false
-                }
-                Some(None) => false,
-                None => true,
-            });
+    for (e, c, mut k) in &mut chars.p0() {
+        let mut missing: Vec<(u16, &'static str)> = Vec::new();
+        for (i, p) in c.anims.paths.iter().enumerate() {
+            match cache.clips.get_kept(*p) {
+                Some(hit) => k.clips[i] = hit,
+                None => missing.push((i as u16, p.as_str())),
+            }
         }
-        if keys.is_empty() {
-            commands.entity(e).try_put(HeldAnims { _clips: held });
+        if missing.is_empty() {
             continue;
         }
-        let data = data.clone();
+        let data = *data;
         let task = Job::spawn(move || {
-            keys.into_iter()
-                .map(|k| {
+            missing
+                .into_iter()
+                .map(|(i, k)| {
                     let a = data
                         .vfs
-                        .read(&k)
+                        .read(k)
                         .and_then(|b| Animation::parse(&b))
                         .inspect_err(|err| warn!("animation {k}: {err:#}"))
                         .ok();
-                    (k, a)
+                    (i, a)
                 })
                 .collect()
         });
-        cache.preloads.push((e, held, task));
+        cache.preloads.push((e, c.anims, task));
     }
     let mut i = 0;
     while i < cache.preloads.len() {
@@ -147,18 +138,25 @@ fn preload_anims(
             i += 1;
             continue;
         };
-        let (e, mut held, _) = cache.preloads.swap_remove(i);
-        let mut store = cache.anims.lock();
-        for (k, a) in parsed {
-            // A clip the character played meanwhile was parsed on the spot: keep that one.
-            match store.get_kept(&k) {
-                Some(Some(a)) => held.push(a),
-                Some(None) => {}
-                None => held.extend(store.put(&k, a)),
+        let (e, set, _) = cache.preloads.swap_remove(i);
+        let mut q = chars.p1();
+        let mut own = q
+            .get_mut(e)
+            .ok()
+            .filter(|(c, _)| core::ptr::eq(c.anims, set));
+        for (i, a) in parsed {
+            let clip = match cache.clips.get_kept(set.paths[usize::from(i)]) {
+                Some(hit) => hit,
+                None => cache
+                    .clips
+                    .put(&mut cache.store, set.paths[usize::from(i)], a),
+            };
+            if let Some((_, k)) = &mut own
+                && k.clips[usize::from(i)].is_none()
+            {
+                k.clips[usize::from(i)] = clip;
             }
         }
-        drop(store);
-        commands.entity(e).try_put(HeldAnims { _clips: held });
     }
 }
 
@@ -166,16 +164,19 @@ fn preload_anims(
 #[cfg(feature = "dev")]
 fn start_hooks(
     hooks: Res<gd_game_core::hooks::Hooks>,
-    mut new: Query<&mut Character, Added<Character>>,
+    mut new: Query<(Entity, &mut Character), Added<Character>>,
+    mut commands: Commands,
 ) {
-    for mut c in &mut new {
+    for (e, mut c) in &mut new {
         c.state = match hooks.render.char_state.as_deref() {
             Some("run") => CharState::Run,
             Some("attack") => CharState::Attack,
             Some("death") => CharState::Death,
             _ => CharState::Idle,
         };
-        c.hold = hooks.render.char_hold;
+        if let Some(h) = hooks.render.char_hold {
+            commands.entity(e).insert(AttackHold(h));
+        }
     }
 }
 
@@ -187,69 +188,84 @@ fn start_hooks(
 /// Characters advance in parallel; the callbacks then go out in query order.
 pub fn advance_animations(
     time: Res<Time>,
-    mut chars: Query<(Entity, &Transform, &mut Character)>,
+    meshes: Res<Assets<Msh>>,
+    cache: Res<AnimCache>,
+    mut chars: Query<(
+        Entity,
+        &Transform,
+        &mut Character,
+        &mut CharPose,
+        Option<&AttackHold>,
+    )>,
     mut out: MessageWriter<AnimCallback>,
 ) {
     let dt_ms = time.delta_secs() * 1000.0;
-    chars.par_iter_mut().for_each(|(_, root_tf, mut c)| {
-        // `ControllerPlayer::Update`.
-        c.attack_delay = (c.attack_delay - dt_ms).max(0.0);
-        if c.channel.settled() {
-            if c.root_velocity != Vec3::ZERO {
-                c.root_velocity = Vec3::ZERO;
+    chars
+        .par_iter_mut()
+        .for_each(|(_, root_tf, mut c, mut p, hold)| {
+            // `ControllerPlayer::Update`.
+            if c.attack_delay > 0.0 {
+                c.attack_delay = (c.attack_delay - dt_ms).max(0.0);
             }
-            return;
-        }
-        let c = &mut *c;
-        let mut dt = dt_ms;
-        if let (Some(h), CharState::Attack, Some(cur)) = (c.hold, c.state, &c.channel.current) {
-            let len_ms = cur.anim.num_frames.saturating_sub(1) as f32 * 1000.0
-                / cur.anim.frame_rate.max(1) as f32;
-            if cur.time_ms >= h * len_ms {
-                dt = 0.0;
-            }
-        }
-        let k = c.time_scale();
-        c.channel
-            .update(dt * k, &c.body, &mut c.pose, &mut c.events);
-        // The absolute pose is rebuilt by the frame's first reader (gd-render's pose_bodies for a
-        // visible character, a gameplay attach-point / bounds read otherwise).
-        c.mark_pose_stale();
-        // Characters are root entities: the local transform is the current one.
-        let root = root_tf.compute_affine();
-        let v = anim::root_velocity_object(&c.body, c.events.root_velocity, 1.0);
-        c.root_velocity = root.transform_vector3(Vec3::from(v)) * k;
-        for &name in &c.events.callbacks {
-            match name {
-                Callback::RightHandHit | Callback::LeftHandHit => {
-                    debug!(
-                        "{}: {} at frame {:.1}",
-                        c.record,
-                        name.name(),
-                        c.channel.frame()
-                    );
+            if c.channel.settled() {
+                if c.root_velocity != Vec3::ZERO {
+                    c.root_velocity = Vec3::ZERO;
                 }
-                // `AttackAction::AnimationCallback`.
-                Callback::AllowInterrupt => c.allow_interrupt = true,
-                // The recovery is cancelable (`ControllerPlayerStateJumpToUseSkill::RequestSkillAction` refuses
-                // only the warm-up).
-                Callback::StopJump if c.playing == AnimType::Evade => {
-                    c.evade_warmup = false;
-                    c.allow_interrupt = true;
-                }
-                Callback::End => c.pending.push(c.playing),
-                _ => {}
+                return;
             }
-        }
-    });
-    for (entity, _, mut c) in &mut chars {
-        if c.events.callbacks.is_empty() {
+            let c = &mut *c;
+            let p = &mut *p;
+            let mut dt = dt_ms;
+            if let (Some(AttackHold(h)), CharState::Attack, Some(cur)) =
+                (hold, c.state, &c.channel.current)
+            {
+                let len_ms =
+                    cur.num_frames.saturating_sub(1) as f32 * 1000.0 / cur.frame_rate.max(1) as f32;
+                if cur.time_ms >= h * len_ms {
+                    dt = 0.0;
+                }
+            }
+            let k = c.time_scale();
+            let mesh = mesh_of(&meshes, &c.body);
+            c.channel
+                .update(dt * k, mesh, &cache.store, &mut p.pose, &mut p.events);
+            // The absolute pose is rebuilt by the frame's first reader (gd-render's pose_bodies for a
+            // visible character, a gameplay attach-point / bounds read otherwise).
+            p.mark_stale();
+            let root = root_tf.compute_affine();
+            let v = anim::root_velocity_object(mesh, p.events.root_velocity, 1.0);
+            c.root_velocity = root.transform_vector3(Vec3::from(v)) * k;
+            for &name in &p.events.callbacks {
+                match name {
+                    Callback::RightHandHit | Callback::LeftHandHit => {
+                        debug!(
+                            "{}: {} at frame {:.1}",
+                            c.record,
+                            name.name(),
+                            c.channel.frame()
+                        );
+                    }
+                    // `AttackAction::AnimationCallback`.
+                    Callback::AllowInterrupt => c.allow_interrupt = true,
+                    // The recovery is cancelable (`ControllerPlayerStateJumpToUseSkill::RequestSkillAction` refuses
+                    // only the warm-up).
+                    Callback::StopJump if c.playing == AnimType::Evade => {
+                        c.evade_warmup = false;
+                        c.allow_interrupt = true;
+                    }
+                    Callback::End => c.pending.push(c.playing),
+                    _ => {}
+                }
+            }
+        });
+    for (entity, _, mut c, mut p, _) in &mut chars {
+        if p.events.callbacks.is_empty() {
             continue;
         }
         let c = &mut *c;
         c.sent_play = c.plays;
         let cast = c.state == CharState::Cast;
-        for &name in &c.events.callbacks {
+        for &name in &p.events.callbacks {
             out.write(AnimCallback {
                 entity,
                 anim: c.playing,
@@ -257,7 +273,7 @@ pub fn advance_animations(
                 cast,
             });
         }
-        c.events.callbacks.clear();
+        p.events.callbacks.clear();
     }
 }
 
@@ -311,7 +327,7 @@ pub fn npc_chat(
         debug!("{}: chat idle", c.record);
         let turns = data
             .db
-            .get(&c.record)
+            .get_sym(c.record)
             .and_then(|r| r.f32("rotateWhenChatting"))
             .is_none_or(|v| v != 0.0);
         if let (true, Some(p)) = (turns, players.single()) {
@@ -325,33 +341,44 @@ pub fn npc_chat(
 
 /// Finishes the actions whose "End" callback came, before the frame's requesters run (the engine's
 /// `CharacterHandlerUpdate` order), so a swing that ends this frame chains into the next with no idle frame.
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub fn finish_actions(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut cache: ResMut<AnimCache>,
-    mut chars: Query<(&mut Character, Option<&Transform>)>,
+    mut chars: Query<(Entity, &mut Character, Option<&Transform>)>,
+    mut cold: Query<&mut CharCold>,
     mut ends: Local<Vec<AnimType>>,
 ) {
     let dt = time.delta_secs() * 1000.0;
-    for (mut c, tf) in &mut chars {
+    for (e, mut c, tf) in &mut chars {
         let c = &mut *c;
-        c.derive_motion(&data, &mut cache, tf.map_or(1.0, |t| t.scale.x));
+        let scale = tf.map_or(1.0, |t| t.scale.x);
+        if !c.motion_ready(scale) {
+            let mut k = cold.get_mut(e).expect(COLD);
+            c.derive_motion(&mut k, &data, &mut cache, &meshes);
+        }
         c.move_rate = None;
         if c.state != CharState::Idle {
             c.idle = IdleMode::Combat;
         }
         c.idle_timer.0 += dt;
         if c.state == CharState::Death {
-            c.queued = None;
+            cold.get_mut(e).expect(COLD).queued = None;
             c.attack_delay = 0.0;
         }
         ends.clear();
         ends.extend(c.pending.drain(..));
+        if ends.is_empty() {
+            continue;
+        }
+        let mut k = cold.get_mut(e).expect(COLD);
         for &t in ends.iter() {
             match (c.state, t) {
                 (CharState::Idle, t) if c.idle == c.idle_playing => {
-                    c.idle_end(&data, &mut cache, t)
+                    c.idle_end(&mut k, &data, &mut cache, t)
                 }
                 (
                     CharState::Cast,
@@ -373,7 +400,6 @@ pub fn finish_actions(
                     // re-set the same state this frame (the swing chain).
                     c.playing = AnimType::None;
                 }
-                // The proc's special ended: the swing is over.
                 (CharState::Attack, AnimType::Special) => {
                     c.state = CharState::Idle;
                     c.playing = AnimType::None;
@@ -383,6 +409,7 @@ pub fn finish_actions(
                 // wraps). No loop clip: the action is over.
                 (CharState::Channel, AnimType::ChannelStart) => {
                     if !c.play(
+                        &mut k,
                         &data,
                         &mut cache,
                         AnimType::Channel,
@@ -396,6 +423,7 @@ pub fn finish_actions(
                 }
                 (CharState::Channel2, AnimType::Channel2Start) => {
                     if !c.play(
+                        &mut k,
                         &data,
                         &mut cache,
                         AnimType::Channel2,
@@ -409,6 +437,7 @@ pub fn finish_actions(
                 }
                 (CharState::Spin, AnimType::SpinStart) => {
                     if !c.play(
+                        &mut k,
                         &data,
                         &mut cache,
                         AnimType::Spin,
@@ -437,6 +466,7 @@ pub fn finish_actions(
                     if hooks.render.char_state.as_deref() == Some("attack") {
                         c.swing_special = None;
                         c.play(
+                            &mut k,
                             &data,
                             &mut cache,
                             AnimType::Attack,
@@ -464,15 +494,20 @@ pub fn finish_actions(
 pub fn drive_characters(
     data: Res<GameData>,
     mut cache: ResMut<AnimCache>,
-    mut chars: Query<(&mut Character, Has<gd_game_core::casting::Channel>)>,
+    mut chars: Query<(Entity, &mut Character, Has<gd_game_core::casting::Channel>)>,
+    mut cold: Query<&mut CharCold>,
 ) {
-    for (mut c, channel) in &mut chars {
-        let c = &mut *c;
-        if !channel {
+    for (e, mut c, channel) in &mut chars {
+        // Writes go through the `Mut` only when something changes: no change tick for a steady character.
+        if !channel
+            && matches!(
+                c.state,
+                CharState::Channel | CharState::Channel2 | CharState::Spin
+            )
+        {
             c.end_channel();
         }
-        // The proc's special belongs to its swing (a plain swing's pool roll sets it again before this runs).
-        if c.state != CharState::Attack {
+        if c.state != CharState::Attack && c.swing_special.is_some() {
             c.swing_special = None;
         }
         let wanted = if c.state == CharState::Scripted {
@@ -483,16 +518,14 @@ pub fn drive_characters(
             && matches!(c.playing, AnimType::GetUpFaceDown | AnimType::GetUpFaceUp)
             && c.channel.current.as_ref().is_some_and(|a| a.speed == 0.0)
         {
-            // A corpse that died lying keeps its held frame.
             true
         } else if c.state == CharState::Attack && c.playing == AnimType::Special {
-            // A cast's Special left over from an interrupted cast is not the swing.
             c.swing_special.is_some()
         } else {
             c.plays_own_clip()
         };
         if !wanted {
-            c.enter_state(&data, &mut cache);
+            enter(&mut c, &mut cold, e, &data, &mut cache);
         } else if let Some(playing) = c.move_clip_rate() {
             let (rate, fixed) = c.move_caller(c.state);
             if (playing - rate).abs() > 1e-4 {
@@ -504,4 +537,17 @@ pub fn drive_characters(
             }
         }
     }
+}
+
+/// A state change: starts the clip of the new state (the cold half is looked up only here).
+#[cold]
+#[inline(never)]
+fn enter(
+    c: &mut Character,
+    cold: &mut Query<&mut CharCold>,
+    e: Entity,
+    data: &GameData,
+    cache: &mut AnimCache,
+) {
+    c.enter_state(&mut cold.get_mut(e).expect(COLD), data, cache);
 }

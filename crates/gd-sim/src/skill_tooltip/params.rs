@@ -130,10 +130,10 @@ fn target_radius_tag(class: &str) -> &'static str {
 /// no modifier and it adds no charges (the check on the pet's skill).
 fn uses_mod_tags(rec: &Record, prof: &Record, level: u32) -> bool {
     if rec.class == "SkillSecondary_PetModifier" {
-        return is_tooltip_modifier_class(&prof.class)
+        return is_tooltip_modifier_class(prof.class)
             || level_f(rec, "cooldownCharges", level) != 0.0;
     }
-    is_tooltip_modifier_class(&rec.class)
+    is_tooltip_modifier_class(rec.class)
 }
 
 /// The period of a channelled skill's cost (`Skill_AttackSpellCone` /
@@ -142,7 +142,7 @@ fn uses_mod_tags(rec: &Record, prof: &Record, level: u32) -> bool {
 /// cost then reads per use.
 fn cost_period(ctx: &SkillTipCtx, rec: &Record, prof: &Record) -> f32 {
     if !matches!(
-        rec.class.as_str(),
+        rec.class,
         "Skill_AttackSpellBeam" | "Skill_AttackSpellCone" | "Skill_AttackSpellDrain"
     ) {
         return 0.0;
@@ -161,12 +161,12 @@ fn cost_period(ctx: &SkillTipCtx, rec: &Record, prof: &Record) -> f32 {
 /// object's own record (classes), `prof` its profile; potion lines ([`PARAMS`]'
 /// `PotionCooldownCharges`), combo lines ([`combo_lines`]) and a pet modifier's `...Mod` tags
 /// ([`uses_mod_tags`]) included.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat tooltip inputs")]
 pub(super) fn param_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
@@ -247,7 +247,6 @@ pub(super) fn param_lines(
     let char_mana_cut = ctx.player.filter(|_| reduce).map_or(0.0, |(_, p)| {
         p.skill_attribute(crate::actor::SkillAttr::ManaCostReduction)
     });
-    let mod_refs: Vec<(&Record, usize)> = mods.iter().map(|(m, ml)| (m, *ml)).collect();
     // Level 0 is all zero (`GetSkillModifierData(0)`).
     let energy = |lv: u32| {
         if lv == 0 {
@@ -256,7 +255,7 @@ pub(super) fn param_lines(
         crate::actor::skill_energy_cost(
             prof,
             lv as usize - 1,
-            &mod_refs,
+            mods,
             rec.class == "Skill_ChargePotion",
             char_mana_cut,
             |_| false,
@@ -322,7 +321,7 @@ pub(super) fn param_lines(
             (v, label)
         };
         let label = if label == "@TargetRadius" {
-            target_radius_tag(&rec.class)
+            target_radius_tag(rec.class)
         } else {
             label
         };

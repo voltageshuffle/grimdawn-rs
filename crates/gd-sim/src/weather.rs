@@ -14,6 +14,7 @@
 //! ground fog, the direction of the fog distance adjustment.
 use crate::crt::CrtRand;
 use crate::prelude::*;
+use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
 use gd_rules::Rng;
@@ -95,7 +96,7 @@ impl Kind {
     }
 
     /// The spawn delay in ms at intensity `i` (0..1) `WeatherSystem::SetIntensity` (before the quality factor).
-    pub fn delta_ms(self, i: f32) -> f32 {
+    pub(crate) fn delta_ms(self, i: f32) -> f32 {
         match self {
             Self::Rain => 20.0 - 18.0 * i,
             Self::Snow => 30.0 - 27.0 * i,
@@ -107,7 +108,7 @@ impl Kind {
     }
 
     /// Loop-sound volume factor (`WeatherSystem::GetLoopVolume`): rain is louder.
-    pub fn volume_factor(self) -> f32 {
+    pub(crate) fn volume_factor(self) -> f32 {
         if self == Self::Rain { 1.2 } else { 1.0 }
     }
 }
@@ -115,12 +116,14 @@ impl Kind {
 /// A `weathersystem*.dbr` (loader `WeatherSystem::Load`).
 #[derive(Clone, Debug)]
 pub struct Template {
-    pub name: String,
+    pub name: &'static str,
+    /// [`Self::name`] interned: what a climate's systems name.
+    pub id: Sym,
     pub kind: Kind,
-    pub texture: String,
+    pub texture: &'static str,
     pub additive: bool,
     /// SoundPak record.
-    pub sound: String,
+    pub sound: &'static str,
     pub size: f32,
     pub speed: f32,
     /// Seconds (the engine stores ms).
@@ -131,12 +134,14 @@ pub struct Template {
 
 impl Template {
     pub fn from_record(r: &gd_formats::arz::Record) -> Option<Self> {
+        let name = r.str("name")?;
         Some(Self {
-            name: r.str("name")?.to_owned(),
+            name,
+            id: Sym::new(name),
             kind: Kind::parse(r.str("type")?)?,
-            texture: r.str("texture").unwrap_or("").to_owned(),
+            texture: r.str("texture").unwrap_or(""),
             additive: r.str("blending") == Some("Additive"),
-            sound: r.str("sound").unwrap_or("").to_owned(),
+            sound: r.str("sound").unwrap_or(""),
             size: r.f32("particleSize").unwrap_or(0.0),
             speed: r.f32("particleSpeed").unwrap_or(0.0),
             life: r.f32("particleLife").unwrap_or(0.0),
@@ -151,7 +156,7 @@ impl Template {
 pub struct Templates {
     pub list: Vec<Template>,
     /// `windSound` SoundPak record.
-    pub wind_sound: String,
+    pub wind_sound: &'static str,
 }
 
 impl Templates {
@@ -167,11 +172,11 @@ impl Templates {
             .collect();
         Self {
             list,
-            wind_sound: m.str("windSound").unwrap_or("").to_owned(),
+            wind_sound: m.str("windSound").unwrap_or(""),
         }
     }
-    pub fn find(&self, name: &str) -> Option<&Template> {
-        self.list.iter().find(|t| t.name == name)
+    pub fn find(&self, id: Sym) -> Option<&Template> {
+        self.list.iter().find(|t| t.id == id)
     }
 }
 
@@ -198,7 +203,7 @@ impl When {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Climate {
     /// (system name, min, max intensity).
-    pub systems: Vec<(String, f32, f32)>,
+    pub systems: Vec<(Sym, f32, f32)>,
     pub darkness: f32,
     pub wind: f32,
     pub fog_density: f32,
@@ -215,7 +220,7 @@ impl Climate {
                 break;
             };
             let pct = |k: &str| r.f32(&format!("{k}Intensity{n}")).unwrap_or(0.0) * 0.01;
-            systems.push((name.to_owned(), pct("min"), pct("max")));
+            systems.push((Sym::new(name), pct("min"), pct("max")));
         }
         let c = |ch: &str| r.f32(&format!("fogColorAdjustment.{ch}")).unwrap_or(0.0) * 0.01;
         Self {
@@ -310,7 +315,7 @@ pub fn pick(entries: &[Entry], is_day: bool, rng: &mut Rng) -> Option<usize> {
 }
 
 /// The re-roll timer after a pick `Update`: 30000 + rnd % 60001 ms.
-pub fn reroll_ms(rng: &mut Rng) -> i32 {
+pub(crate) fn reroll_ms(rng: &mut Rng) -> i32 {
     30_000 + (rng.draw() % 60_001) as i32
 }
 
@@ -325,7 +330,7 @@ pub struct Adjust {
 
 impl Adjust {
     /// `WeatherManager::UpdateAmbience`: darkness / density / colour ease at 0.1 / s, the distance at 1.0 / s.
-    pub fn ease_to(&mut self, target: &Adjust, dt: f32) {
+    pub(crate) fn ease_to(&mut self, target: &Adjust, dt: f32) {
         let step = |v: &mut f32, t: f32, rate: f32| {
             let d = rate * dt;
             *v += (t - *v).clamp(-d, d);
@@ -465,14 +470,14 @@ fn norm(v: [f32; 3]) -> [f32; 3] {
 }
 
 #[derive(Clone, Copy)]
-pub struct Frame<'a> {
+pub struct Frame<'a, G> {
     /// The camera focus (world), the centre of every spawn area.
     pub cam: [f32; 3],
     pub wind_dir: [f32; 2],
     pub wind_factor: f32,
     pub dt_ms: f32,
     /// The world's floor: the quality 3 rain ray and the gusts' height (None: no world).
-    pub ground: Option<&'a dyn Ground>,
+    pub ground: Option<&'a G>,
 }
 
 pub trait Ground {
@@ -531,7 +536,7 @@ impl ParticleSystem {
     /// The rain gust state, counted down once per update. Gusts exist only while
     /// `(windFactor - 1) / 2 >= 0.5`; a gust lasts `100 + rnd % 401` ms and tilts the base by `0.3 * (1 + noise)` on x / z.
     /// PORT: the calm phase is `1000 + rnd % 9001` ms, the noise a signed unit float per axis.
-    fn update_gust(&mut self, f: &Frame<'_>, rng: &mut Rng) {
+    fn update_gust<G: Ground>(&mut self, f: &Frame<'_, G>, rng: &mut Rng) {
         if (f.wind_factor - 1.0) / 2.0 < 0.5 {
             self.gusting = false;
             return;
@@ -553,7 +558,7 @@ impl ParticleSystem {
 
     /// The rain tilt vector (`RainWeatherSystem::GetTilt`): base `(0.3 wx, -1, 0.3 wz)` normalised, plus the gust
     /// offset while [`Self::update_gust`] has a gust blowing.
-    fn rain_tilt(&self, f: &Frame<'_>) -> [f32; 3] {
+    fn rain_tilt<G>(&self, f: &Frame<'_, G>) -> [f32; 3] {
         let [wx, wz] = f.wind_dir;
         let [ox, oz] = if self.gusting {
             self.gust_offset
@@ -564,7 +569,7 @@ impl ParticleSystem {
     }
 
     /// `WeatherSystem::SetIntensity`: the spawn delay is `int(deltaFn(i) * Q)` ms.
-    pub fn set_intensity(&mut self, i: f32, quality: u8) {
+    pub(crate) fn set_intensity(&mut self, i: f32, quality: u8) {
         self.active = self.intensity > 0.0 || i > 0.0;
         if i <= 0.0 {
             self.active = false;
@@ -591,7 +596,7 @@ impl ParticleSystem {
     }
 
     /// Generic update: age and move the particles, then spawn (at most 500 a frame, up to [`MAX_PARTICLES`]).
-    pub fn update(&mut self, f: &Frame<'_>, rng: &mut Rng) {
+    pub fn update<G: Ground>(&mut self, f: &Frame<'_, G>, rng: &mut Rng) {
         let dt = f.dt_ms.min(100.0);
         self.died.clear();
         let t = &self.template;
@@ -652,7 +657,7 @@ impl ParticleSystem {
     }
 
     /// One new particle, by the type's spawn rules.
-    fn spawn(&mut self, f: &Frame<'_>, rng: &mut Rng) -> Particle {
+    fn spawn<G: Ground>(&mut self, f: &Frame<'_, G>, rng: &mut Rng) -> Particle {
         let Template {
             kind,
             size,
@@ -977,14 +982,16 @@ impl Gust {
 pub struct Weather {
     pub rng: Rng,
     pub templates: Templates,
-    /// The set record in use (`""` = none: "no climate").
-    pub set_name: String,
+    /// The set record in use (`None`: "no climate").
+    pub set_name: Option<Sym>,
     set: ClimateSet,
     no_climate: bool,
     choice: Option<usize>,
     timer_ms: f32,
     /// Chosen climate's systems with their current intensity.
-    pub used: Vec<(String, f32)>,
+    pub used: Vec<(Sym, f32)>,
+    /// The largest intensity of the lightning templates in [`Weather::used`], set when they are.
+    lightning_level: f32,
     pub wind: Wind,
     pub adjust: Adjust,
     pub systems: Vec<ParticleSystem>,
@@ -1006,12 +1013,13 @@ impl Weather {
         Self {
             rng,
             templates,
-            set_name: String::new(),
+            set_name: None,
             set: ClimateSet::default(),
             no_climate: true,
             choice: None,
             timer_ms: 90_000.0,
             used: vec![],
+            lightning_level: 0.0,
             wind,
             adjust: Adjust::default(),
             systems: vec![],
@@ -1043,7 +1051,7 @@ impl Weather {
     /// `None` is "no sector data": no choice, no re-roll until a set appears.
     pub fn change_climate(
         &mut self,
-        name: &str,
+        name: Option<Sym>,
         set: Option<ClimateSet>,
         is_day: bool,
         quality: u8,
@@ -1051,9 +1059,9 @@ impl Weather {
         if name == self.set_name {
             return;
         }
-        self.set_name = name.to_owned();
+        self.set_name = name;
         match set {
-            Some(s) if !name.is_empty() => {
+            Some(s) if name.is_some() => {
                 self.set = s;
                 self.no_climate = false;
                 self.reroll(is_day, quality);
@@ -1080,21 +1088,29 @@ impl Weather {
     /// system is stopped.
     fn apply(&mut self, quality: u8) {
         self.used.clear();
-        let systems = self
-            .climate()
-            .map(|c| c.systems.clone())
-            .unwrap_or_default();
-        for (name, lo, hi) in systems {
-            let v = lo + self.rng.unit() * (hi - lo);
-            self.used.push((name, v.clamp(0.0, 1.0)));
+        if let Some(c) = self.choice.and_then(|i| self.set.entries.get(i)) {
+            for &(name, lo, hi) in &c.climate.systems {
+                let v = lo + self.rng.unit() * (hi - lo);
+                self.used.push((name, v.clamp(0.0, 1.0)));
+            }
         }
+        self.lightning_level = self
+            .used
+            .iter()
+            .filter(|(n, _)| {
+                self.templates
+                    .find(*n)
+                    .is_some_and(|t| t.kind == Kind::Lightning)
+            })
+            .map(|(_, v)| *v)
+            .fold(0.0, f32::max);
         for s in &mut self.systems {
-            if !self.used.iter().any(|(n, _)| *n == s.template.name) {
+            if !self.used.iter().any(|(n, _)| *n == s.template.id) {
                 s.stop();
             }
         }
-        for (name, v) in self.used.clone() {
-            let Some(t) = self.templates.find(&name).cloned() else {
+        for &(name, v) in &self.used {
+            let Some(t) = self.templates.find(name) else {
                 continue; // "WeatherManager - No template for weather type"
             };
             if t.kind == Kind::Lightning {
@@ -1104,11 +1120,11 @@ impl Weather {
             match self
                 .systems
                 .iter_mut()
-                .find(|s| s.template.name == name && s.active)
+                .find(|s| s.template.id == name && s.active)
             {
                 Some(s) => s.set_intensity(v, quality),
                 None => {
-                    let mut s = ParticleSystem::new(t, quality);
+                    let mut s = ParticleSystem::new(t.clone(), quality);
                     self.next_id += 1;
                     s.id = self.next_id;
                     s.set_intensity(v, quality);
@@ -1119,19 +1135,11 @@ impl Weather {
     }
 
     pub fn lightning_intensity(&self) -> f32 {
-        self.used
-            .iter()
-            .filter(|(n, _)| {
-                self.templates
-                    .find(n)
-                    .is_some_and(|t| t.kind == Kind::Lightning)
-            })
-            .map(|(_, v)| *v)
-            .fold(0.0, f32::max)
+        self.lightning_level
     }
 
     /// `ClimateWeather::GetMeanIntensity`: the mean of the chosen climate's intensities that are > 0 (0 when none is).
-    pub fn mean_intensity(&self) -> f32 {
+    pub(crate) fn mean_intensity(&self) -> f32 {
         let (sum, n) = self
             .used
             .iter()
@@ -1142,7 +1150,7 @@ impl Weather {
     }
 
     /// The target adjustments: [`Weather::mean_intensity`] times the climate's values.
-    pub fn target_adjust(&self) -> Adjust {
+    pub(crate) fn target_adjust(&self) -> Adjust {
         let Some(c) = self.climate() else {
             return Adjust::default();
         };
@@ -1156,13 +1164,13 @@ impl Weather {
     }
 
     /// `WeatherManager::Update`: re-roll on timer expiry (only with a climate), wind, ambience easing, systems.
-    pub fn update(
+    pub fn update<G: Ground>(
         &mut self,
         cam: [f32; 3],
         dt_ms: f32,
         is_day: bool,
         quality: u8,
-        ground: Option<&dyn Ground>,
+        ground: Option<&G>,
     ) {
         if !self.no_climate {
             self.timer_ms -= dt_ms;
@@ -1210,7 +1218,7 @@ impl Weather {
     /// `rnd * 40 - 20` m across, speed `5 + 6 rnd + 12 s` m/s, radius `3 + 4 rnd + 5 s` m, life
     /// `(rnd + 1) * 30000 / speed` ms, envelope `rnd & 1`. The particle modifier it registers is dead (type 1; the
     /// `ApplyModifier` handlers act on type 0 only), so weather particles are not pushed.
-    fn update_gusts(&mut self, cam: [f32; 3], dt: i32, ground: Option<&dyn Ground>) {
+    fn update_gusts<G: Ground>(&mut self, cam: [f32; 3], dt: i32, ground: Option<&G>) {
         let winds = &mut self.winds;
         self.gusts.retain_mut(|g| {
             g.life_ms -= dt;
@@ -1292,7 +1300,8 @@ impl Weather {
         self.lightning = Lightning::default();
         self.adjust = Adjust::default();
         self.used.clear();
-        self.set_name.clear();
+        self.lightning_level = 0.0;
+        self.set_name = None;
         self.set = ClimateSet::default();
         self.choice = None;
         self.no_climate = true;

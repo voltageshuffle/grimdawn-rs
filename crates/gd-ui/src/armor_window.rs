@@ -197,7 +197,7 @@ pub fn draw(ui: &mut Ui, rec: &gd_formats::arz::Record, armor: &ArmorBreakdown, 
         );
         let r = URect::new(origin.x, origin.y, size.x, size.y);
         ui.solid(r, bg);
-        ui.border(&st, "", r, 1.0);
+        ui.border(st, "", r, 1.0);
     }
     for (tb, pos) in titles.iter().zip(l.titles) {
         if let Some(tb) = tb {

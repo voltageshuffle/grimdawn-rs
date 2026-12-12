@@ -1,10 +1,10 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use gd_formats::{
-    arc::Arc,
+    arc::Archive,
     arz::{Arz, RawValue},
-    util::safe_join,
 };
+use gd_tools::safe_join;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -45,13 +45,13 @@ fn fmt_val(v: &RawValue) -> String {
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::ArcList { arc } => {
-            let a = Arc::open(arc.to_str().unwrap())?;
+            let a = Archive::open(arc.to_str().unwrap())?;
             for e in &a.entries {
                 println!("{:>10} {:>10} k{} {}", e.size, e.compressed, e.kind, e.name);
             }
         }
         Cmd::ArcExtract { arc, out, filter } => {
-            let a = Arc::open(arc.to_str().unwrap())?;
+            let a = Archive::open(arc.to_str().unwrap())?;
             for e in &a.entries {
                 if filter
                     .as_ref()
@@ -59,14 +59,14 @@ fn main() -> Result<()> {
                 {
                     continue;
                 }
-                let p = safe_join(out.to_str().unwrap(), &e.name)?;
+                let p = safe_join(out.to_str().unwrap(), e.name)?;
                 std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap())?;
                 std::fs::write(&p, a.read(e)?)?;
             }
         }
         Cmd::ArcCheck { arcs } => {
             for arc in arcs {
-                let a = Arc::open(arc.to_str().unwrap())?;
+                let a = Archive::open(arc.to_str().unwrap())?;
                 let mut bytes = 0u64;
                 for e in &a.entries {
                     bytes += a.read(e)?.len() as u64;
@@ -83,10 +83,10 @@ fn main() -> Result<()> {
             let db = Arz::open(arz.to_str().unwrap())?;
             for h in &db.records {
                 let rec = db.decode(h)?;
-                let p = safe_join(out.to_str().unwrap(), &rec.name)?;
+                let p = safe_join(out.to_str().unwrap(), rec.name)?;
                 std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap())?;
                 let mut s = format!("Class,{},\n", rec.class);
-                for (k, vs) in rec.fields.iter() {
+                for (k, vs) in rec.fields().iter() {
                     s += &format!(
                         "{k},{},\n",
                         vs.iter().map(fmt_val).collect::<Vec<_>>().join(";")
@@ -103,7 +103,7 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("no record"))?;
             let rec = db.decode(h)?;
             println!("Class={}", rec.class);
-            for (k, vs) in rec.fields.iter() {
+            for (k, vs) in rec.fields().iter() {
                 println!(
                     "{k} = {}",
                     vs.iter().map(fmt_val).collect::<Vec<_>>().join(";")

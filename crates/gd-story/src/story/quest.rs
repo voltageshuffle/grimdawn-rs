@@ -27,9 +27,10 @@
 use super::Story;
 use super::state::{DIFFICULTIES, Effect, MAX_TRIBUTE};
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::HashMap;
+use gd_formats::arz::Side;
 use gd_formats::qst::{Action, Comparator, Condition, ConditionEntry, Conditions, LuaArg, Quest};
+use gd_formats::sym::{Sym, SymMap};
 
 pub const STATE_AVAILABLE: u32 = 1;
 pub const STATE_IN_PROGRESS: u32 = 2;
@@ -43,7 +44,6 @@ pub const UPDATE_PERIOD_MS: i32 = 500;
 const BOUNTY_TUTORIAL_PAGE: u32 = 55;
 
 pub struct QuestDef {
-    /// Normalised resource path (`quests/mq_wakingtomisery.qst`).
     pub path: String,
     pub quest: Quest,
 }
@@ -51,25 +51,53 @@ pub struct QuestDef {
 #[derive(Default)]
 pub struct QuestDefs {
     pub list: Vec<QuestDef>,
-    by_path: HashMap<String, usize>,
+    by_path: PathIndex,
     by_id: HashMap<u32, usize>,
 }
 
+/// The bytes of a resource path as [`normalize_path`] writes them, without building the string.
+fn norm_bytes(p: &str) -> impl Iterator<Item = u8> + '_ {
+    p.trim_start_matches(['/', '\\']).bytes().map(|b| {
+        if b == b'\\' {
+            b'/'
+        } else {
+            b.to_ascii_lowercase()
+        }
+    })
+}
+
 pub fn normalize_path(p: &str) -> String {
-    p.replace('\\', "/")
-        .trim_start_matches('/')
-        .to_ascii_lowercase()
+    String::from_utf8(norm_bytes(p).collect()).expect("ASCII mapping keeps UTF-8")
+}
+
+/// Interned resource path → index.
+#[derive(Default)]
+pub(crate) struct PathIndex(SymMap<u32>);
+
+impl PathIndex {
+    pub fn insert(&mut self, path: &str, index: usize) {
+        self.0.insert(Sym::new(path), index as u32);
+    }
+    pub fn get(&self, path: &str) -> Option<usize> {
+        self.get_sym(Sym::get(path)?)
+    }
+    pub fn get_sym(&self, path: Sym) -> Option<usize> {
+        self.0.get(&path).map(|&i| i as usize)
+    }
 }
 
 impl QuestDefs {
     pub fn add(&mut self, def: QuestDef) {
         let i = self.list.len();
-        self.by_path.insert(def.path.clone(), i);
+        self.by_path.insert(&def.path, i);
         self.by_id.insert(def.quest.id, i);
         self.list.push(def);
     }
     pub fn by_path(&self, path: &str) -> Option<usize> {
-        self.by_path.get(&normalize_path(path)).copied()
+        self.by_path.get(path)
+    }
+    pub fn by_sym(&self, path: Sym) -> Option<usize> {
+        self.by_path.get_sym(path)
     }
     pub fn by_id(&self, id: u32) -> Option<usize> {
         self.by_id.get(&id).copied()
@@ -110,9 +138,9 @@ impl QuestDefs {
 ///   whose classification is one of the two; for 29 its original faction is (not -1000 and) one of the two.
 ///
 /// PORT: type 16 (no shipped quest) counts like 10.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Kill {
-    pub record: String,
+    pub record: Sym,
     /// The main player or his pet dealt the killing blow.
     pub by_player: bool,
     /// The victim is a monster of the Shattered Realm's running dungeon.
@@ -123,6 +151,29 @@ pub struct Kill {
     pub classification: u32,
     /// `myFaction` of the record's `factions` pack ([`gd_rules::faction::type_of`]); None = -1000.
     pub faction: Option<u32>,
+}
+
+/// A creature record's kill rule fields ([`Kill::of_record`]).
+#[derive(Clone, Copy)]
+struct KillBake {
+    classification: u32,
+    give_xp: bool,
+    /// The record's `factions` pack, whose `myFaction` is [`pack_faction`].
+    pack: Option<Sym>,
+}
+
+/// `myFaction` of a `factions` pack record ([`gd_rules::faction::type_of`]), baked per pack record (a mod may replace
+/// the pack without replacing the creature).
+fn pack_faction(db: &gd_formats::vfs::Database, pack: Sym) -> Option<u32> {
+    static FACTION: Side<Option<u32>> = Side::new();
+    let rec = db.get_sym(pack)?;
+    *FACTION
+        .get(rec, || {
+            rec.str("myFaction")
+                .and_then(gd_rules::faction::type_of)
+                .map(|f| f as u32)
+        })
+        .expect("a faction pack record has a slot")
 }
 
 /// `GameEngine::ResolveMonsterClassificationEnum`: exact, case-sensitive names; Common 0, Champion 1,
@@ -139,42 +190,56 @@ pub fn monster_classification(name: &str) -> u32 {
 }
 
 impl Kill {
-    /// The player's kill of a creature record, its rule fields read from the database (`Monster::Load`:
+    /// The player's kill of a creature record, its rule fields baked once per record (`Monster::Load`:
     /// `monsterClassification`, `giveXP`; `Character::Load`: the `factions` pack's `myFaction`).
-    pub fn of_record(db: &gd_formats::vfs::Database, record: &str) -> Self {
-        let rec = db.get(record);
-        let rec = rec.as_ref();
-        let faction = rec
-            .and_then(|r| db.get(r.str("factions")?))
-            .and_then(|p| p.str("myFaction").and_then(gd_rules::faction::type_of))
-            .map(|f| f as u32);
+    pub fn of_record(db: &gd_formats::vfs::Database, record: Sym) -> Self {
+        static BAKE: Side<KillBake> = Side::new();
+        let rec = db.get_sym(record);
+        let bake = rec.map_or(
+            KillBake {
+                classification: 0,
+                give_xp: true,
+                pack: None,
+            },
+            |rec| {
+                *BAKE
+                    .get(rec, || KillBake {
+                        classification: monster_classification(
+                            rec.str("monsterClassification").unwrap_or(""),
+                        ),
+                        give_xp: rec.f32("giveXP").is_none_or(|v| v != 0.0),
+                        pack: rec.str("factions").map(Sym::new),
+                    })
+                    .expect("a creature record has a slot")
+            },
+        );
         Self {
-            record: record.to_owned(),
+            record,
             by_player: true,
             in_dungeon: false,
-            give_xp: rec.and_then(|r| r.f32("giveXP")).is_none_or(|v| v != 0.0),
-            classification: monster_classification(
-                rec.and_then(|r| r.str("monsterClassification"))
-                    .unwrap_or(""),
-            ),
-            faction,
+            give_xp: bake.give_xp,
+            classification: bake.classification,
+            faction: bake.pack.and_then(|p| pack_faction(db, p)),
         }
     }
 
     /// The player's kill of a record no rule field is known of (a script's object): only types 10 / 16 can count it.
-    pub fn record_only(record: &str) -> Self {
+    pub fn record_only(record: Sym) -> Self {
         Self {
-            record: record.to_owned(),
+            record,
             by_player: true,
-            ..Self::default()
+            in_dungeon: false,
+            give_xp: false,
+            classification: 0,
+            faction: None,
         }
     }
 
-    /// Whether this (player's, out-of-dungeon) kill advances `cond`; `rec` = the normalised record.
-    fn counts_for(&self, cond: &Condition, rec: &str) -> bool {
+    /// Whether this (player's, out-of-dungeon) kill advances `cond`.
+    fn counts_for(&self, cond: &Condition) -> bool {
         match cond {
             Condition::KillCreature { records, .. } | Condition::KillCreature16 { records, .. } => {
-                records.iter().any(|r| r == rec)
+                records.contains(&self.record)
             }
             Condition::KillClassification { classes, .. } => {
                 self.give_xp && classes.contains(&self.classification)
@@ -215,23 +280,58 @@ pub struct QuestRt {
 }
 
 pub struct QuestLog {
-    pub defs: Arc<QuestDefs>,
+    /// Never changed once the log exists ([`Self::defs_detached`]).
+    pub defs: QuestDefs,
     pub rt: Vec<QuestRt>,
     /// Begun tasks, polled by `update` (quest index, task index).
     pub active: Vec<(usize, usize)>,
     pub timer_ms: i32,
+    /// Scratch copy of `active` for the tick.
+    tick: Vec<(usize, usize)>,
     /// PORT: bumped whenever a task state, an objective's satisfied flag or a counter changes (the UI's change signal).
     pub revision: u64,
     /// The quests whose [`QuestRt::changed`] is set, checked by `update_quests` (unordered).
     changed_quests: Vec<usize>,
-    /// `[quest][task]`: the `LuaScript` conditions of the task's incentive events (unique keys).
-    lua_incentives: Vec<Vec<Vec<Arc<LuaCond>>>>,
-    /// `[quest][task]`: the `LuaScript` conditions of the task's reward events (unique keys).
-    lua_rewards: Vec<Vec<Vec<Arc<LuaCond>>>>,
-    /// `[quest][task]`: the `LuaScript` conditions of the task's objectives (unique keys).
-    lua_objectives: Vec<Vec<Vec<Arc<LuaCond>>>>,
-    /// `[quest][task][objective]`: each condition entry's [`lua_key`] (0 for a non-Lua entry).
-    lua_objective_keys: Vec<Vec<Vec<Vec<u64>>>>,
+    /// Flat task index of each quest's first task (`task_base[qi] + ti`); one entry past the last quest.
+    task_base: Vec<u32>,
+    /// Per flat task: the [`LuaConds`] handles of the task's incentive events, reward events and objectives (unique).
+    lua_incentives: Csr<u32>,
+    lua_rewards: Csr<u32>,
+    lua_objectives: Csr<u32>,
+    /// The (quest, task) pairs with an incentive or reward `LuaScript` condition, in order: all that
+    /// `Story::event_lua_conditions` has to look at.
+    lua_event_tasks: Vec<(usize, usize)>,
+    /// Flat objective index of each flat task's first objective; one entry past the last task.
+    objective_base: Vec<u32>,
+    /// Per flat objective: each condition entry's [`lua_key`] (0 for a non-Lua entry).
+    lua_objective_keys: Csr<u64>,
+}
+
+/// Variable-length lists in one allocation: list `i` is `items[offs[i]..offs[i + 1]]`.
+pub(crate) struct Csr<T> {
+    offs: Vec<u32>,
+    pub(crate) items: Vec<T>,
+}
+
+impl<T> Default for Csr<T> {
+    fn default() -> Self {
+        Self {
+            offs: vec![0],
+            items: Vec::new(),
+        }
+    }
+}
+
+impl<T> Csr<T> {
+    pub(crate) fn close(&mut self) {
+        self.offs.push(self.items.len() as u32);
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.offs.len() == 1
+    }
+    pub(crate) fn get(&self, i: usize) -> &[T] {
+        &self.items[self.offs[i] as usize..self.offs[i + 1] as usize]
+    }
 }
 
 fn fresh_rt(q: &Quest) -> QuestRt {
@@ -259,77 +359,77 @@ fn fresh_rt(q: &Quest) -> QuestRt {
 }
 
 impl QuestLog {
-    pub fn new(defs: Arc<QuestDefs>) -> Self {
+    /// Bakes the quest runtime for `defs`; the `LuaScript` conditions it finds go to `conds`.
+    pub(super) fn new(defs: QuestDefs, conds: &mut LuaConds) -> Self {
         let rt = defs.list.iter().map(|d| fresh_rt(&d.quest)).collect();
-        let mut seen = HashSet::default();
-        let mut lua_incentives = Vec::with_capacity(defs.list.len());
-        let mut lua_rewards = Vec::with_capacity(defs.list.len());
-        for d in &defs.list {
-            let mut inc_q = Vec::with_capacity(d.quest.tasks.len());
-            let mut rew_q = Vec::with_capacity(d.quest.tasks.len());
-            for t in &d.quest.tasks {
-                seen.clear();
-                let mut inc = Vec::new();
+        let mut task_base = Vec::with_capacity(defs.list.len() + 1);
+        let mut objective_base = vec![0];
+        let (mut lua_incentives, mut lua_rewards, mut lua_objectives) =
+            (Csr::default(), Csr::default(), Csr::default());
+        let mut lua_objective_keys = Csr::default();
+        let mut lua_event_tasks = Vec::new();
+        let mut tasks = 0;
+        for (qi, d) in defs.list.iter().enumerate() {
+            task_base.push(tasks);
+            for (ti, t) in d.quest.tasks.iter().enumerate() {
+                tasks += 1;
+                let from = lua_incentives.items.len();
                 for e in &t.incentives {
-                    collect_lua_conds(e.conditions.as_ref(), &mut seen, &mut inc);
+                    conds.collect(e.conditions.as_ref(), &mut lua_incentives.items, from);
                 }
-                seen.clear();
-                let mut rew = Vec::new();
+                lua_incentives.close();
+                let from = lua_rewards.items.len();
                 for e in &t.rewards {
-                    collect_lua_conds(e.conditions.as_ref(), &mut seen, &mut rew);
+                    conds.collect(e.conditions.as_ref(), &mut lua_rewards.items, from);
                 }
-                inc_q.push(inc);
-                rew_q.push(rew);
+                lua_rewards.close();
+                if !lua_incentives.get(tasks as usize - 1).is_empty()
+                    || !lua_rewards.get(tasks as usize - 1).is_empty()
+                {
+                    lua_event_tasks.push((qi, ti));
+                }
+                let from = lua_objectives.items.len();
+                for o in &t.objectives {
+                    conds.collect(o.conditions.as_ref(), &mut lua_objectives.items, from);
+                    lua_objective_keys
+                        .items
+                        .extend(cond_lua_keys(o.conditions.as_ref()));
+                    lua_objective_keys.close();
+                }
+                lua_objectives.close();
+                objective_base.push(lua_objective_keys.offs.len() as u32 - 1);
             }
-            lua_incentives.push(inc_q);
-            lua_rewards.push(rew_q);
         }
-        let lua_objectives: Vec<Vec<Vec<Arc<LuaCond>>>> = defs
-            .list
-            .iter()
-            .map(|d| {
-                d.quest
-                    .tasks
-                    .iter()
-                    .map(|t| {
-                        seen.clear();
-                        let mut out = Vec::new();
-                        for o in &t.objectives {
-                            collect_lua_conds(o.conditions.as_ref(), &mut seen, &mut out);
-                        }
-                        out
-                    })
-                    .collect()
-            })
-            .collect();
-        let lua_objective_keys: Vec<Vec<Vec<Vec<u64>>>> = defs
-            .list
-            .iter()
-            .map(|d| {
-                d.quest
-                    .tasks
-                    .iter()
-                    .map(|t| {
-                        t.objectives
-                            .iter()
-                            .map(|o| cond_lua_keys(o.conditions.as_ref()))
-                            .collect()
-                    })
-                    .collect()
-            })
-            .collect();
+        task_base.push(tasks);
         Self {
             defs,
             rt,
             active: Vec::new(),
             timer_ms: UPDATE_PERIOD_MS,
+            tick: Vec::new(),
             revision: 0,
             changed_quests: Vec::new(),
+            task_base,
             lua_incentives,
             lua_rewards,
             lua_objectives,
+            lua_event_tasks,
+            objective_base,
             lua_objective_keys,
         }
+    }
+    /// `defs` with a lifetime free of the log, so a step can read quest data while it changes the story.
+    pub(super) fn defs_detached<'a>(&self) -> &'a QuestDefs {
+        // SAFETY: `defs` is never mutated or replaced after construction, so it outlives every step.
+        unsafe { &*core::ptr::from_ref(&self.defs) }
+    }
+    fn flat_task(&self, qi: usize, ti: usize) -> usize {
+        self.task_base[qi] as usize + ti
+    }
+    /// The [`lua_key`]s of the condition entries of objective `oi` (0: not a `LuaScript` condition).
+    fn objective_keys(&self, qi: usize, ti: usize, oi: usize) -> &[u64] {
+        let first = self.objective_base[self.flat_task(qi, ti)] as usize;
+        self.lua_objective_keys.get(first + oi)
     }
     fn mark_changed(&mut self, qi: usize) {
         self.revision += 1;
@@ -434,6 +534,37 @@ pub struct LuaCond {
     pub args: Vec<LuaValue>,
 }
 
+/// Every distinct `LuaScript` condition of the quests and conversations, interned by [`lua_key`]; its index is the
+/// condition's handle in the quest and dialog lists and in the script host's evaluation scratch.
+#[derive(Default)]
+pub struct LuaConds {
+    pub list: Vec<LuaCond>,
+    by_key: HashMap<u64, u32>,
+}
+
+impl LuaConds {
+    /// Appends to `out` the handles of the `LuaScript` conditions of `conds` that `out[from..]` lacks.
+    pub(crate) fn collect(&mut self, conds: Option<&Conditions>, out: &mut Vec<u32>, from: usize) {
+        for e in conds.iter().flat_map(|c| &c.list) {
+            if let Condition::LuaScript { function, args, .. } = &e.cond {
+                let key = lua_key(function, args);
+                let list = &mut self.list;
+                let handle = *self.by_key.entry(key).or_insert_with(|| {
+                    list.push(LuaCond {
+                        key,
+                        function: function.clone(),
+                        args: args.iter().map(lua_arg_value).collect(),
+                    });
+                    list.len() as u32 - 1
+                });
+                if !out[from..].contains(&handle) {
+                    out.push(handle);
+                }
+            }
+        }
+    }
+}
+
 /// The key under which a Lua condition's result is cached (`Story::lua_results`): a hash of the function and its
 /// raw arguments, stable across runs.
 pub fn lua_key(function: &str, args: &[LuaArg]) -> u64 {
@@ -446,40 +577,21 @@ pub fn lua_key(function: &str, args: &[LuaArg]) -> u64 {
     h.finish()
 }
 
-pub(crate) fn collect_lua_conds(
-    conds: Option<&Conditions>,
-    seen: &mut HashSet<u64>,
-    out: &mut Vec<Arc<LuaCond>>,
-) {
-    for e in conds.iter().flat_map(|c| &c.list) {
-        if let Condition::LuaScript { function, args, .. } = &e.cond {
-            let key = lua_key(function, args);
-            if seen.insert(key) {
-                out.push(Arc::new(LuaCond {
-                    key,
-                    function: function.clone(),
-                    args: args.iter().map(lua_arg_value).collect(),
-                }));
-            }
-        }
-    }
-}
-
-fn cond_lua_keys(conds: Option<&Conditions>) -> Vec<u64> {
+fn cond_lua_keys(conds: Option<&Conditions>) -> impl Iterator<Item = u64> + '_ {
     conds
-        .iter()
+        .into_iter()
         .flat_map(|c| &c.list)
         .map(|e| match &e.cond {
             Condition::LuaScript { function, args, .. } => lua_key(function, args),
             _ => 0,
         })
-        .collect()
 }
 
-fn push_lua_conds(list: &[Arc<LuaCond>], seen: &mut HashSet<u64>, out: &mut Vec<Arc<LuaCond>>) {
-    for c in list {
-        if seen.insert(c.key) {
-            out.push(c.clone());
+/// Appends to `out` the handles of `list` not yet `seen` (indexed by handle).
+fn push_lua_conds(list: &[u32], seen: &mut [bool], out: &mut Vec<u32>) {
+    for &c in list {
+        if !core::mem::replace(&mut seen[c as usize], true) {
+            out.push(c);
         }
     }
 }
@@ -498,7 +610,7 @@ impl Story {
         if !force && (state == STATE_IN_PROGRESS || state == STATE_COMPLETE) {
             return;
         }
-        let defs = self.quests.defs.clone();
+        let defs = self.quests.defs_detached();
         let task = &defs.list[qi].quest.tasks[ti];
         if state == STATE_AVAILABLE {
             // `Quest2Task::Start`: a repeatable quest's task (the bounties) unlocks tutorial page 55
@@ -556,7 +668,7 @@ impl Story {
 
     fn complete_task_index(&mut self, qi: usize, ti: usize, rewards: bool) {
         let d = self.difficulty();
-        let defs = self.quests.defs.clone();
+        let defs = self.quests.defs_detached();
         let quest = &defs.list[qi].quest;
         let rt = &mut self.quests.rt[qi].tasks[ti];
         let prev = rt.state;
@@ -612,7 +724,7 @@ impl Story {
     /// then pay that many times their amount (`ScriptableAction_GiveSkillPoint::ModifyValue`; every other action
     /// ignores it). Other events: `None`.
     fn adjust_rewards(&mut self, qi: usize, ti: usize, d: usize) -> Vec<Option<u32>> {
-        let defs = self.quests.defs.clone();
+        let defs = self.quests.defs_detached();
         let rt = &self.quests.rt[qi].tasks[ti];
         let n = (0..=d)
             .filter(|&k| !rt.rewarded[k] && !self.skipped(k))
@@ -637,10 +749,14 @@ impl Story {
             return;
         }
         self.quests.timer_ms = UPDATE_PERIOD_MS;
-        let active = self.quests.active.clone();
-        for (qi, ti) in active {
+        // `update_task` edits the active list: walk a reused copy.
+        let mut tick = core::mem::take(&mut self.quests.tick);
+        tick.clear();
+        tick.extend_from_slice(&self.quests.active);
+        for &(qi, ti) in &tick {
             self.update_task(qi, ti);
         }
+        self.quests.tick = tick;
         // Quest2::Update: repeatable quests reset once every task is complete. `Quest2::Reset` →
         // `Quest2Task::Reset` (complete tasks only): the current difficulty's state (`Quest2Task.state` and its
         // `Quest2Task.difficultyStates` entry) back to available and its objectives cleared (satisfied 0, counters
@@ -683,7 +799,7 @@ impl Story {
             self.quests.active.retain(|&a| a != (qi, ti));
             return;
         }
-        let defs = self.quests.defs.clone();
+        let defs = self.quests.defs_detached();
         let quest = &defs.list[qi].quest;
         let task = &quest.tasks[ti];
         if task.objectives.is_empty() {
@@ -694,7 +810,7 @@ impl Story {
             let sat = self.eval_conditions_keyed(
                 obj.conditions.as_ref(),
                 &self.quests.rt[qi].tasks[ti].objectives[oi].counters,
-                &self.quests.lua_objective_keys[qi][ti][oi],
+                self.quests.objective_keys(qi, ti, oi),
             );
             let ort = &mut self.quests.rt[qi].tasks[ti].objectives[oi];
             let before = ort.satisfied;
@@ -761,7 +877,7 @@ impl Story {
             }
             Condition::HasItem { item, count, extra } => (
                 self.player
-                    .item_count_in_stashes(item, extra.unwrap_or(false)),
+                    .item_count_in_stashes(item.as_str(), extra.unwrap_or(false)),
                 *count,
             ),
             _ => return None,
@@ -781,7 +897,7 @@ impl Story {
                 return true;
             };
             let counters = &self.quests.rt[qi].tasks[ti].objectives[oi].counters;
-            let keys = &self.quests.lua_objective_keys[qi][ti][oi];
+            let keys = self.quests.objective_keys(qi, ti, oi);
             let mut rest = c
                 .list
                 .iter()
@@ -842,7 +958,7 @@ impl Story {
         let p = &self.player;
         let cmp = e.comparator;
         let q = &self.quests;
-        let quest = |path: &str| q.defs.by_path(path);
+        let quest = |path: &Sym| q.defs.by_sym(*path);
         match &e.cond {
             Condition::OnQuest { quest: path, value } => match quest(path) {
                 Some(qi) => q.rt[qi].tasks.iter().any(|t| t.state == STATE_IN_PROGRESS) == *value,
@@ -901,11 +1017,11 @@ impl Story {
             ),
             Condition::Hardcore { value } => p.hardcore == *value,
             Condition::HasFaction { faction, value } => {
-                cmp.compare(p.faction(faction), *value as f32)
+                cmp.compare(p.faction_sym(*faction), *value as f32)
             }
             Condition::HasToken { token, value }
             | Condition::ServerHasToken { token, value }
-            | Condition::AnyoneHasToken { token, value } => p.tokens.contains(token) == *value,
+            | Condition::AnyoneHasToken { token, value } => p.tokens.contains_sym(*token) == *value,
             Condition::Money { value } => cmp.compare(p.money, *value),
             Condition::Tribute { value } => cmp.compare(p.tribute, *value),
             Condition::TotalDevotion { value } => cmp.compare(p.total_devotion, *value),
@@ -913,7 +1029,7 @@ impl Story {
             // `ScriptableCondition_HasItem::Evaluate`: `Player::GetItemCountInStashes`, its complete-only flag the
             // condition's bool (`ScriptableCondition_HasItem.completeOnly`, variant 1; else false).
             Condition::HasItem { item, count, extra } => cmp.compare(
-                p.item_count_in_stashes(item, extra.unwrap_or(false)),
+                p.item_count_in_stashes(item.as_str(), extra.unwrap_or(false)),
                 *count,
             ),
             Condition::KillCreature { count, .. }
@@ -926,13 +1042,11 @@ impl Story {
             // type 13 `Evaluate` = `xor al,al`; `Manual` is only satisfied by script.
             Condition::False13 { .. } | Condition::Manual => false,
             Condition::CheckRandomValue { name, value } => {
-                self.random_values.get(name) == Some(value)
+                self.random_values.current(name) == Some(*value)
             }
             Condition::OwnsDlc { value } => self.game.owned_dlc.contains(value),
             Condition::HasMastery { value, flag } => p.masteries.contains(value) == *flag,
-            Condition::SkillToggled { skill, value } => {
-                p.toggled_skills.contains(&skill.to_ascii_lowercase()) == *value
-            }
+            Condition::SkillToggled { skill, value } => p.toggled_skills.contains(skill) == *value,
             Condition::LuaScript {
                 function,
                 args,
@@ -969,60 +1083,54 @@ impl Story {
 
     /// Lua conditions the 500 ms quest tick pre-evaluates (results go to `lua_results`): active
     /// tasks' objectives, the events that can run now ([`Self::event_lua_conditions`]) and the
-    /// conversations of the NPCs in the world. Unique keys, in a fixed order. Fills `out` (cleared first);
-    /// `seen` is its scratch set.
-    pub fn pending_lua_conditions(&self, seen: &mut HashSet<u64>, out: &mut Vec<Arc<LuaCond>>) {
-        seen.clear();
+    /// conversations of the NPCs in the world. Unique [`LuaConds`] handles, in a fixed order. Fills `out`
+    /// (cleared first); `seen` is its scratch set (one flag per handle).
+    pub fn pending_lua_conditions(&self, seen: &mut [bool], out: &mut Vec<u32>) {
+        seen.fill(false);
         out.clear();
         for &(qi, ti) in &self.quests.active {
-            push_lua_conds(&self.quests.lua_objectives[qi][ti], seen, out);
+            let t = self.quests.flat_task(qi, ti);
+            push_lua_conds(self.quests.lua_objectives.get(t), seen, out);
         }
         self.push_event_lua_conditions(seen, out);
         // The conversations of NPCs in the world: a step's `LuaScript` condition decides
         // whether the NPC has anything to say (the Crucible's event NPC asks
         // `gd.survival.eventControl.eventStatus()`), so the dialog code reads `lua_results` too.
         for o in self.entities.iter() {
-            if !o.in_world {
-                continue;
-            }
-            if let Some(list) = o
-                .conversation
-                .as_deref()
-                .and_then(|c| self.dialogs.lua_conds(c))
+            if o.in_world
+                && let Some(c) = o.conversation
             {
-                push_lua_conds(list, seen, out);
+                push_lua_conds(self.dialogs.lua_conds(c), seen, out);
             }
         }
     }
 
     /// The Lua conditions of the quest events that can run now: AVAILABLE tasks' incentives
     /// (run at begin) and IN_PROGRESS tasks' rewards (run at complete). Fills `out` (cleared first);
-    /// `seen` is its scratch set.
-    pub fn event_lua_conditions(&self, seen: &mut HashSet<u64>, out: &mut Vec<Arc<LuaCond>>) {
-        seen.clear();
+    /// `seen` is as for [`Self::pending_lua_conditions`].
+    pub fn event_lua_conditions(&self, seen: &mut [bool], out: &mut Vec<u32>) {
+        seen.fill(false);
         out.clear();
         self.push_event_lua_conditions(seen, out);
     }
 
-    fn push_event_lua_conditions(&self, seen: &mut HashSet<u64>, out: &mut Vec<Arc<LuaCond>>) {
-        for (qi, q) in self.quests.rt.iter().enumerate() {
-            for (ti, t) in q.tasks.iter().enumerate() {
-                let list = match t.state {
-                    STATE_AVAILABLE => &self.quests.lua_incentives[qi][ti],
-                    STATE_IN_PROGRESS => &self.quests.lua_rewards[qi][ti],
-                    _ => continue,
-                };
-                push_lua_conds(list, seen, out);
-            }
+    fn push_event_lua_conditions(&self, seen: &mut [bool], out: &mut Vec<u32>) {
+        let q = &self.quests;
+        for &(qi, ti) in &q.lua_event_tasks {
+            let t = q.flat_task(qi, ti);
+            let list = match q.rt[qi].tasks[ti].state {
+                STATE_AVAILABLE => q.lua_incentives.get(t),
+                STATE_IN_PROGRESS => q.lua_rewards.get(t),
+                _ => continue,
+            };
+            push_lua_conds(list, seen, out);
         }
     }
 
-    /// A creature died: advance the kill counters of active objectives ([`Kill::counts_for`]).
     pub fn on_kill(&mut self, kill: &Kill) {
         if !kill.by_player || kill.in_dungeon {
             return;
         }
-        let rec = normalize_path(&kill.record);
         let QuestLog {
             defs,
             rt,
@@ -1033,7 +1141,7 @@ impl Story {
         for &(qi, ti) in active.iter() {
             for (oi, o) in defs.list[qi].quest.tasks[ti].objectives.iter().enumerate() {
                 for (ci, c) in o.conditions.iter().flat_map(|c| c.list.iter().enumerate()) {
-                    if kill.counts_for(&c.cond, &rec) {
+                    if kill.counts_for(&c.cond) {
                         rt[qi].tasks[ti].objectives[oi].counters[ci] += 1;
                         *revision += 1;
                     }
@@ -1076,11 +1184,9 @@ impl Story {
                 self.effects.push(Effect::GiveMoney(n));
             }
             Action::GiveFaction { faction, amount } => {
-                *self
-                    .player
-                    .factions
-                    .entry(faction.to_ascii_uppercase())
-                    .or_default() += *amount as f32;
+                if let Some(i) = Sym::get(faction).and_then(super::state::faction_slot) {
+                    self.player.factions.0[i] += *amount as f32;
+                }
                 self.effects.push(Effect::Faction {
                     faction: faction.clone(),
                     delta: *amount as f32,
@@ -1089,9 +1195,9 @@ impl Story {
                 self.effects.push(Effect::UnlockTutorial(51));
             }
             Action::SetFaction { faction, value } => {
-                self.player
-                    .factions
-                    .insert(faction.to_ascii_uppercase(), *value as f32);
+                if let Some(i) = Sym::get(faction).and_then(super::state::faction_slot) {
+                    self.player.factions.0[i] = *value as f32;
+                }
                 self.effects.push(Effect::Faction {
                     faction: faction.clone(),
                     delta: *value as f32,
@@ -1259,7 +1365,7 @@ impl Story {
     pub fn give_token(&mut self, token: &str) {
         // `Player::BestowToken` → `PlayStats::TokenGranted` (the Crucible's counters).
         self.game.survival.token_granted(token);
-        self.player.tokens.insert(token.to_string());
+        self.player.tokens.insert(token);
     }
 
     pub fn remove_token(&mut self, token: &str) {
@@ -1371,7 +1477,7 @@ mod tests {
                             7,
                             Comparator::Equal,
                             Condition::HasToken {
-                                token: "X".into(),
+                                token: Sym::new("X"),
                                 value: true,
                             },
                         ),
@@ -1393,7 +1499,7 @@ mod tests {
                             10,
                             Comparator::GreaterEqual,
                             Condition::KillCreature {
-                                records: vec!["records/boss.dbr".into()],
+                                records: vec![Sym::new("records/boss.dbr")],
                                 count: 2,
                             },
                         ),
@@ -1418,11 +1524,7 @@ mod tests {
             path: "quests/test.qst".into(),
             quest,
         });
-        Story::new(
-            Arc::new(defs),
-            Dialogs::default(),
-            Player::new_character(1, "T"),
-        )
+        Story::new(defs, Dialogs::default(), Player::new_character(1, "T"))
     }
 
     fn state(s: &Story, uid: u32) -> u32 {
@@ -1450,10 +1552,10 @@ mod tests {
             STATE_IN_PROGRESS,
             "reward began the next task"
         );
-        s.on_kill(&Kill::record_only("Records\\Boss.dbr"));
+        s.on_kill(&Kill::record_only(Sym::new("Records\\Boss.dbr")));
         s.update_quests(UPDATE_PERIOD_MS);
         assert_eq!(state(&s, 2), STATE_IN_PROGRESS);
-        s.on_kill(&Kill::record_only("records/boss.dbr"));
+        s.on_kill(&Kill::record_only(Sym::new("records/boss.dbr")));
         s.update_quests(UPDATE_PERIOD_MS);
         assert_eq!(state(&s, 2), STATE_COMPLETE);
         assert_eq!(s.player.experience, 5);

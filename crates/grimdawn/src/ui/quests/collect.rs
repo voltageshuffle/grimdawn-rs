@@ -7,12 +7,12 @@ use gd_ui_kit::text::FontCache;
 
 /// Builds [`QuestView`] from the story's quest log, in the repository's
 /// order (the world map's quest list hashed as the engine does).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn collect(
     mut fresh: gd_game_core::session::NewSession,
     rt: Option<NonSend<StoryRuntime>>,
     fonts: Res<FontCache>,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     (inv, stash): (
         Option<Res<gd_game_core::inventory::Inventory>>,
         Option<Res<gd_game_core::stash::Stash>>,
@@ -36,13 +36,12 @@ pub fn collect(
         *inputs = Default::default();
     }
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let log = &story.quests;
     if order.len() != log.defs.list.len() {
         let Some(world) = world else { return };
-        *order = log.defs.repository_order(&world.map.quests);
+        *order = log.defs.repository_order(&world.0.quests);
     }
-    // Nothing the view shows changes without one of these, so the hash below runs only when one moves.
     let key = (
         log.revision,
         inv.as_ref().map_or(0, |i| i.version),
@@ -55,8 +54,6 @@ pub fn collect(
     }
     *inputs = Some(key);
     let d = story.difficulty();
-    // The view is rebuilt only when this hash changes. The counts only of the quests the view lists: a task in
-    // progress or done.
     let mut h = anvil_platform::collections::hasher();
     (d, fonts.generation).hash(&mut h);
     for &qi in order.iter() {
@@ -108,8 +105,8 @@ pub fn collect(
                     .map(|(oi, (o, ort))| {
                         (
                             gd_game_core::story::objective_text(
-                                Some(&*fonts.tags),
-                                &story,
+                                fonts.tags,
+                                story,
                                 q.texts.get(o.text).to_owned(),
                                 (qi, ti, oi),
                                 o,

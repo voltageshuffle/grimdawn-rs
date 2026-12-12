@@ -296,7 +296,7 @@ const MAX_GRID_CANDIDATES: f32 = 1_048_576.0;
 
 impl NavBlock {
     /// `IsBlocked`: the XZ distance to a circle is `<= r + r_circle`.
-    pub fn is_blocked(&self, x: f32, z: f32, r: f32) -> bool {
+    pub(crate) fn is_blocked(&self, x: f32, z: f32, r: f32) -> bool {
         self.circles
             .iter()
             .any(|&(cx, cz, cr)| ((x - cx).powi(2) + (z - cz).powi(2)).sqrt() <= r + cr)

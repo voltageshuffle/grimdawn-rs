@@ -566,46 +566,39 @@ pub fn quick_move_worn(
 
 /// `Item::PlayDropSound`: the record's `brokenDropSound` (default
 /// `records/sounds/ui/spak_itemdropbrokendefault.dbr`) for a Broken item, else its `dropSound`.
-pub fn ui_drop_sound(db: &gd_formats::vfs::Database, item: &Item) -> Option<String> {
+pub fn ui_drop_sound(db: &gd_formats::vfs::Database, item: &Item) -> Option<&'static str> {
     let rec = db.get(&item.base_name)?;
     let broken = gd_sim::items::Classification::parse(rec.str("itemClassification").unwrap_or(""))
         == gd_sim::items::Classification::Broken;
     if broken {
         return Some(
             rec.str("brokenDropSound")
-                .filter(|p| !p.is_empty())
-                .unwrap_or("records/sounds/ui/spak_itemdropbrokendefault.dbr")
-                .to_owned(),
+                .unwrap_or("records/sounds/ui/spak_itemdropbrokendefault.dbr"),
         );
     }
     rec.str("dropSound")
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
 }
 
-fn engine_sound(data: &crate::data::GameData, field: &str) -> Option<String> {
-    data.db
-        .get("records/game/gameengine.dbr")
-        .and_then(|r| r.str(field).map(str::to_owned))
-        .filter(|p| !p.is_empty())
+fn engine_sound(data: &crate::data::GameData, field: &str) -> Option<&'static str> {
+    data.db.get(crate::rules::GAME_ENGINE)?.str(field)
 }
 
 /// `GameEngine::PlayErrorSound`: `genericErrorSound`.
-pub fn error_sound(data: &crate::data::GameData) -> Option<String> {
+pub fn error_sound(data: &crate::data::GameData) -> Option<&'static str> {
     engine_sound(data, "genericErrorSound")
 }
 
 /// `GameEngine::PlayMarketPurchaseSound`: `marketPurchaseSound`.
-pub fn market_purchase_sound(data: &crate::data::GameData) -> Option<String> {
+pub fn market_purchase_sound(data: &crate::data::GameData) -> Option<&'static str> {
     engine_sound(data, "marketPurchaseSound")
 }
 
 /// `GameEngine::PlayMarketSaleSound`: `marketSaleSound`.
-pub fn market_sale_sound(data: &crate::data::GameData) -> Option<String> {
+pub fn market_sale_sound(data: &crate::data::GameData) -> Option<&'static str> {
     engine_sound(data, "marketSaleSound")
 }
 
 /// The blueprint learn sound: `learnFormulaSoundName` (`ItemArtifactFormula::Use`).
-pub fn learn_formula_sound(data: &crate::data::GameData) -> Option<String> {
+pub fn learn_formula_sound(data: &crate::data::GameData) -> Option<&'static str> {
     engine_sound(data, "learnFormulaSoundName")
 }

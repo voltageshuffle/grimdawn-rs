@@ -86,7 +86,6 @@ fn parse(text: &str) -> Vec<(Option<usize>, String)> {
                     return (Some(i), rest.to_owned());
                 }
             }
-            // `<img` lines have no text; anything else is shown in the default style.
             if l.starts_with("<img") {
                 (None, String::new())
             } else {
@@ -111,7 +110,7 @@ fn alpha(r: f32) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn roll(
     mut commands: Commands,
@@ -142,7 +141,6 @@ fn roll(
     let win = &*window;
     let size = win.physical_size();
     let (w, h) = (size.x as f32, size.y as f32);
-    // Every message is read, so none carries over a frame.
     let pressed = clicks
         .read()
         .filter(|e| {
@@ -151,7 +149,6 @@ fn roll(
         .count()
         > 0;
     let menu_music = scene.as_ref().and_then(|s| s.music());
-    // The menu music's fade toward its target (the roll plays: 0).
     let target = if credits.open { 0.0 } else { 1.0 };
     if credits.menu_gain != target {
         let step = dt * FADE;
@@ -233,7 +230,6 @@ fn roll(
     let inv = 1.0 / win.scale_factor();
     let speed = if credits.fast { FAST } else { SPEED };
     credits.offset -= dt * speed;
-    // The root and the Back button once per (screen, scale); the line tops at that scale.
     let key = (size, s.to_bits());
     if built
         .as_ref()
@@ -273,7 +269,6 @@ fn roll(
     let Some(lines) = credits.lines.as_deref() else {
         return;
     };
-    // Each line in the band is its own fade group, spawned when it enters and despawned when it leaves.
     let off = credits.offset.floor();
     let mut want: Vec<(usize, f32, f32)> = Vec::new();
     for (i, ((style, text), top)) in lines.iter().zip(&b.tops).enumerate() {

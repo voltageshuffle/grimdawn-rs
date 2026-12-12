@@ -13,6 +13,7 @@
 //! a merchant buy without room. Picking up a ground item with full bags says nothing.
 //! PORT: `Skill::UseDefaultWhenUnavailable` (silent when short of energy) is not checked.
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_game_core::data::GameData;
 use gd_game_core::options::GameOptions;
 use gd_game_core::player::Player;
@@ -100,12 +101,12 @@ pub struct ErrorVoxPlugin;
 
 impl Plugin for ErrorVoxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ErrorVox>()
+        app.add_message::<ErrorVox>()
             .add_systems(Update, speak.run_if(resource_exists::<GameData>));
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn speak(
     mut commands: Commands,
     mut requests: MessageReader<ErrorVox>,
@@ -133,7 +134,7 @@ fn speak(
         return;
     };
     timers.tick(gd_game_core::session::frame_ms(&mut carry, &time));
-    let on = options.flag("errorSpeech");
+    let on = options.flag(Opt::ErrorSpeech);
     for r in requests.read() {
         if !on || !timers.admit(r.kind, &r.id) {
             continue;

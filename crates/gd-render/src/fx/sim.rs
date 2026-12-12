@@ -452,7 +452,7 @@ impl EmitterState {
             if age >= p.life {
                 let pos = p.pos;
                 self.particles.swap_remove(i);
-                if !d.drop_decal.is_empty() {
+                if d.drop_decal.is_some() {
                     self.dropped.push((pos, (self.rng.rand() % 360) as f32));
                 }
                 continue;

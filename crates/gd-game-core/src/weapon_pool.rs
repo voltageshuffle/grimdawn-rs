@@ -8,12 +8,13 @@ use gd_rules::Rng;
 use gd_sim::equip::WeaponType;
 
 use crate::casting::level_f;
+use crate::skill_buffs::{Mods, intern_mods};
 
 #[derive(Component, Default, Debug, Clone)]
 pub struct SkillLinks {
     /// Skill → its learned `Skill_Modifier` family modifiers (record, level index), whose fields add to
     /// the skill (`Skill.modifiers`).
-    pub mods: SymMap<Vec<(Sym, usize)>>,
+    pub mods: SymMap<Mods>,
     /// Skill → its learned `SkillSecondary_*` skills (`Skill.secondarySkills`): separate effects, not
     /// damage; the sheet's skill rollovers add their damage.
     pub secondaries: SymMap<Vec<(Sym, usize)>>,
@@ -22,7 +23,7 @@ pub struct SkillLinks {
     pub item_secondaries: SymMap<Vec<(Sym, usize)>>,
     /// Skill → its gear modifiers that are off (`Skill_Modifier::IsSkillEnabled`: exclusive to a learned
     /// transmuter): not in [`Self::mods`]; only the warm-up starts their paks.
-    pub off_mods: SymMap<Vec<(Sym, usize)>>,
+    pub off_mods: SymMap<Mods>,
     /// Usable pool skills: (record, level index, chance weight).
     pub pool: Vec<(Sym, usize, u32)>,
     pub hands: (Option<WeaponType>, Option<WeaponType>),
@@ -32,6 +33,8 @@ pub struct SkillLinks {
     /// those not 1; keyed by the secondary (never its `buffSkillName`, which wrappers share): a buff's attack looks
     /// up the wrapper that applied it.
     pub potion_scale: SymMap<f32>,
+    /// Skill → what its learned projectile modifiers add ([`crate::casting::ProjMods::learned`]); player only.
+    pub proj: SymMap<crate::casting::ProjMods>,
 }
 
 impl SkillLinks {
@@ -48,30 +51,28 @@ impl SkillLinks {
     pub fn of_list(db: &gd_formats::vfs::Database, skills: &[(Sym, u32)]) -> Self {
         let names: Vec<Sym> = skills.iter().map(|s| s.0).collect();
         let mut links = Self::default();
+        let mut mods: SymMap<Vec<(Sym, usize)>> = SymMap::default();
         for (i, (&(sk, level), base)) in skills
             .iter()
             .zip(gd_sim::skills::tree_bases(db, &names))
             .enumerate()
         {
-            let (Some(base), Some(r)) = (base, db.get(sk.as_str())) else {
+            let (Some(base), Some(r)) = (base, db.get_sym(sk)) else {
                 continue;
             };
             // `FindSkillId` only finds skills created before this one.
             if !names[..i].contains(&base) {
                 continue;
             }
-            let secondary = gd_sim::skills::is_secondary_class(&r.class);
+            let secondary = gd_sim::skills::is_secondary_class(r.class);
             let mut keys = vec![base];
-            if let Some(b) = db
-                .get(base.as_str())
-                .and_then(|br| gd_sim::skills::profile_name(br).map(Sym::new))
-            {
+            if let Some(b) = db.get_sym(base).and_then(crate::casting::profile_sym) {
                 keys.push(b);
             }
             let map = if secondary {
                 &mut links.secondaries
             } else {
-                &mut links.mods
+                &mut mods
             };
             for k in keys {
                 map.entry(k)
@@ -79,23 +80,41 @@ impl SkillLinks {
                     .push((sk, level.max(1) as usize - 1));
             }
         }
+        links.set_mods(mods, SymMap::default());
         links
+    }
+
+    /// Sets the modifier lists ([`Self::mods`], [`Self::off_mods`]) from the lists a rebuild collected.
+    pub fn set_mods(
+        &mut self,
+        mods: SymMap<Vec<(Sym, usize)>>,
+        off_mods: SymMap<Vec<(Sym, usize)>>,
+    ) {
+        let intern = |m: SymMap<Vec<(Sym, usize)>>| {
+            let mut out = SymMap::default();
+            for (k, v) in m {
+                out.insert(k, intern_mods(&v));
+            }
+            out
+        };
+        self.mods = intern(mods);
+        self.off_mods = intern(off_mods);
     }
 
     pub fn weapons_allow(&self, db: &gd_formats::vfs::Database, rec: &Record, skill: Sym) -> bool {
         let over = self
             .weapon_override
             .get(&skill)
-            .and_then(|m| db.get(m.as_str()));
+            .and_then(|m| db.get_sym(*m));
         gd_sim::weapon_pool::qualifies(rec, over, self.hands.0, self.hands.1)
     }
 
-    pub fn mods_of(&self, skill: Sym) -> &[(Sym, usize)] {
-        self.mods.get(&skill).map_or(&[], |v| v.as_slice())
+    pub fn mods_of(&self, skill: Sym) -> Mods {
+        self.mods.get(&skill).copied().unwrap_or(&[])
     }
 
-    pub fn off_mods_of(&self, skill: Sym) -> &[(Sym, usize)] {
-        self.off_mods.get(&skill).map_or(&[], |v| v.as_slice())
+    pub fn off_mods_of(&self, skill: Sym) -> Mods {
+        self.off_mods.get(&skill).copied().unwrap_or(&[])
     }
 
     pub fn all_secondaries_of(&self, skill: Sym) -> impl Iterator<Item = &(Sym, usize)> {
@@ -147,6 +166,8 @@ pub struct Charge {
     pub lockout: f32,
     /// Seconds before the charges expire (Cadence) / one is lost (Fervor).
     pub decay: f32,
+    /// The skill's class is `Skill_WeaponPool_ChargedScaling` (set by [`PoolCharges::step`]; the charge aura).
+    pub scaling: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,7 +191,10 @@ impl PoolCharges {
     }
 
     /// The hit of one attack of the pool skill `rec` (`finale`: [`Self::finale_ready`] at the attack's start).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "flat scalar args beat a params struct on this path"
+    )]
     pub fn step(
         &mut self,
         rec: &Record,
@@ -189,6 +213,7 @@ impl PoolCharges {
         }
         let level = level_f(rec, "skillChargeLevel", li).max(1.0) as u32;
         let c = self.0.entry(skill).or_default();
+        c.scaling = !finale;
         if finale && finale_start {
             if rec.bool("spendChargesOnMiss") {
                 *c = Charge::default();

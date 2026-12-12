@@ -89,10 +89,10 @@ pub fn ensure_skills(db: &Database, book: &mut SkillBook) {
         if book.skills.iter().any(|(s, _)| *s == n) {
             continue;
         }
-        let Some(r) = db.get(n.as_str()) else {
+        let Some(r) = db.get_sym(n) else {
             continue;
         };
-        if !is_potion_skill(&r.class) {
+        if !is_potion_skill(r.class) {
             continue;
         }
         // A missing `skillLocked` reads as locked.
@@ -156,8 +156,8 @@ pub fn trees(db: &Database) -> Vec<PotionTree> {
             let mut t = PotionTree::default();
             let mut secondary = Vec::new();
             for sk in crate::skills::tree_skills(db, tree) {
-                let rec = db.get(sk.as_str());
-                let class = rec.as_ref().map_or("", |r| r.class.as_str());
+                let rec = db.get_sym(sk);
+                let class = rec.as_ref().map_or("", |r| r.class);
                 if class == "Skill_PotionContainer" {
                     t.containers.push(sk);
                 } else if class.starts_with("SkillSecondary_") {
@@ -255,7 +255,7 @@ pub fn place_modifier(
         return Ok(());
     }
     let exclusive = |n: Sym| {
-        db.get(n.as_str())
+        db.get_sym(n)
             .is_some_and(|r| r.i32("exclusivePotionSkill").unwrap_or(0) != 0)
     };
     let keep = cur[1 - slot].filter(|&o| !(o == skill || (exclusive(skill) && exclusive(o))));
@@ -285,8 +285,8 @@ pub fn place_modifier(
 /// Chooses a container (at its unlock level) or modifier for its potion
 /// (hook `GD_POTION_SELECT`).
 pub fn select(db: &Database, book: &mut SkillBook, skill: Sym) -> Result<(), &'static str> {
-    let r = db.get(skill.as_str()).ok_or("no such skill")?;
-    if !is_potion_skill(&r.class) {
+    let r = db.get_sym(skill).ok_or("no such skill")?;
+    if !is_potion_skill(r.class) {
         return Err("not a potion container or modifier");
     }
     if r.class == "Skill_PotionContainer" {

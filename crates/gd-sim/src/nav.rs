@@ -393,6 +393,8 @@ pub struct PathScratch {
     coarse: HashMap<BlockKey, (f32, BlockKey)>,
     /// The block nodes the cell search may enter.
     corridor: HashSet<BlockKey>,
+    /// The cells of the found path, start to end, before smoothing.
+    cells: Vec<CellKey>,
     /// The last searches: (key, path found, the path).
     memo: Vec<(SearchKey, bool, Vec<[f32; 3]>)>,
     /// The [`PathScratch::memo`] entry the next search replaces.
@@ -431,9 +433,11 @@ impl Version {
 
 impl NavWorld {
     /// Global cell height of a set of layers: (bmax.y - bmin.y) / (hmax - hmin).
-    pub fn cell_height(layers: &[gd_formats::map::pathing::TileLayer]) -> f32 {
+    pub fn cell_height<'a>(
+        layers: impl IntoIterator<Item = &'a gd_formats::map::pathing::TileLayer>,
+    ) -> f32 {
         layers
-            .iter()
+            .into_iter()
             .find(|l| l.header.hmax > l.header.hmin)
             .map(|l| (l.header.bmax[1] - l.header.bmin[1]) / (l.header.hmax - l.header.hmin) as f32)
             .unwrap_or(0.2)
@@ -1537,6 +1541,7 @@ impl NavWorld {
             open,
             seen,
             corridor: blocks,
+            cells,
             ..
         } = scratch;
         open.clear();
@@ -1616,34 +1621,36 @@ impl NavWorld {
         if end == start && !found {
             return None;
         }
-        let mut cells = vec![end];
-        let mut c = end;
-        while c != start {
-            c = Cell::from_key(seen[&c.key()].1);
+        cells.clear();
+        cells.push(end.key());
+        let mut c = end.key();
+        while c != start.key() {
+            c = seen[&c].1;
             cells.push(c);
         }
         cells.reverse();
-        Some((self.smooth(&cells), found))
+        Some((self.smooth(cells), found))
     }
 
     /// Greedy string pulling: keep the farthest cell, at most `SMOOTH_REACH`
     /// cells ahead, reachable in a straight walkable line from the anchor.
-    fn smooth(&self, cells: &[Cell<'_>]) -> Vec<[f32; 3]> {
+    fn smooth(&self, cells: &[CellKey]) -> Vec<[f32; 3]> {
+        let cell = |i: usize| Cell::from_key(cells[i]);
         /// Look-ahead cap: bounds `line_walkable` calls to O(n·reach).
         const SMOOTH_REACH: usize = 32;
         let mut out = Vec::with_capacity(cells.len().min(16));
-        out.push(self.pos(cells[0]));
+        out.push(self.pos(cell(0)));
         let mut anchor = 0;
         while anchor < cells.len() - 1 {
             let mut next = anchor + 1;
             let last = (anchor + SMOOTH_REACH).min(cells.len() - 1);
             for j in (anchor + 2..=last).rev() {
-                if self.line_walkable(cells[anchor], cells[j]) {
+                if self.line_walkable(cell(anchor), cell(j)) {
                     next = j;
                     break;
                 }
             }
-            out.push(self.pos(cells[next]));
+            out.push(self.pos(cell(next)));
             anchor = next;
         }
         out

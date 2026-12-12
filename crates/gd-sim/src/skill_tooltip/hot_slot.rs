@@ -67,7 +67,6 @@ pub fn energy_cost(ctx: &SkillTipCtx, skill: &str, item_skill: bool) -> f32 {
         return 0.0;
     }
     let mods = learned_mods(ctx, skill, rec);
-    let mods: Vec<(&Record, usize)> = mods.iter().map(|(m, ml)| (m, *ml)).collect();
     let char_reduction = ctx.player.map_or(0.0, |(_, p)| {
         p.skill_attribute(crate::actor::SkillAttr::ManaCostReduction)
     });

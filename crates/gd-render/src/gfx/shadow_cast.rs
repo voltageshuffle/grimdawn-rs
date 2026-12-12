@@ -81,13 +81,12 @@ use crate::render::shadow::{
     MAX_SHADOW_DISTANCE, SHADOW_SOFTNESS, SceneBlocks, ShadowScene, SunShadowSettings,
     build_directional, map_size, to_shadow_clip,
 };
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_gfx::mesh::{GpuMesh, GpuMeshes, shadow_vertex_layout, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{ColorGradingUniform, GfxView};
+use anvil_gfx::view::{DollRig, GfxView};
 
 #[derive(Clone, Copy)]
 pub struct SunMap {
@@ -182,6 +181,11 @@ pub struct CastScratch {
     areas: Vec<(i64, usize)>,
     ids: Vec<(Vec3, f32)>,
     casters: usize,
+    groups: SkinGroups,
+    skinned: Vec<Caster>,
+    skinned_meshes: Vec<AssetId<Mesh>>,
+    /// The per-thread scan buffers, drained and reused every frame.
+    scans: anvil_platform::sync::PerThread<Scan>,
 }
 
 fn world_box(c: Vec3, h: Vec3, gt: &GlobalTransform) -> (Vec3, Vec3) {
@@ -269,15 +273,15 @@ fn hidden(vis: Option<&Visibility>, ivis: Option<&InheritedVisibility>) -> bool 
 
 const MIN_CASTERS_PER_TASK: usize = 256;
 
-struct Scan<'q> {
+struct Scan {
     statics: Vec<Caster>,
-    /// The skinned casters with their skins; their palettes are resolved once the scan is done.
-    skinned: Vec<(Caster, &'q SkinnedMesh)>,
+    /// The skinned casters; their palettes are resolved once the scan is done.
+    skinned: Vec<Caster>,
     bounds: Option<(Vec3, Vec3)>,
     boxes: Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
 }
 
-impl Scan<'_> {
+impl Scan {
     fn with_capacity(statics: usize) -> Self {
         Self {
             statics: Vec::with_capacity(statics),
@@ -317,7 +321,7 @@ fn frustum_corners(world_from_view: Mat4, fov: f32, aspect: f32, far: f32) -> [V
 
 /// Collect the frame's shadow scene from the main world (`Last`, after `PostUpdate`): casters + scene bounds, the
 /// sun's LiSPSM matrix and the point maps' assignment. `env` is the env buffer's vec4 rows.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect<'a>(
     meshes: &Query<(
         Entity,
@@ -379,7 +383,7 @@ pub fn collect<'a>(
     if !s.enabled {
         return out;
     }
-    let mut groups = SkinGroups::default();
+    scratch.groups.clear();
     let frustum = super::world::view_frustum(&view.uniform);
     let wfv = view.uniform.world_from_view;
     let eye = wfv.w_axis.truncate();
@@ -407,7 +411,7 @@ pub fn collect<'a>(
     let threads = pool.thread_num().max(1);
     let known_boxes = &scratch.mesh_boxes;
     let hint = scratch.casters / threads + 1;
-    let mut scans = anvil_platform::sync::PerThread::<Scan>::new();
+    let scans = &scratch.scans;
     meshes.par_iter().for_each(
         |(e, m, gt, mat, aabb, parent, layers, vis, ivis, skin, no_cast)| {
             if hidden(vis, ivis) || !layers.is_none_or(|l| l.intersects(&main_layer)) {
@@ -495,43 +499,50 @@ pub fn collect<'a>(
                     };
                     match skin {
                         None => scan.statics.push(caster),
-                        Some(skin) => scan.skinned.push((caster, skin)),
+                        Some(_) => scan.skinned.push(caster),
                     }
                 },
             );
         },
     );
-    let mut skinned: Vec<(Caster, &SkinnedMesh)> = Vec::new();
+    let mut skinned = core::mem::take(&mut scratch.skinned);
     let (mut statics, mut skins) = (0, 0);
-    for scan in scans.iter_mut() {
+    for scan in scratch.scans.iter_mut() {
         statics += scan.statics.len();
         skins += scan.skinned.len();
     }
     out.casters.reserve(statics + skins);
     skinned.reserve(skins);
-    for scan in scans.iter_mut() {
+    for scan in scratch.scans.iter_mut() {
         out.casters.append(&mut scan.statics);
         skinned.append(&mut scan.skinned);
         for (id, boxed) in scan.boxes.drain(..) {
             scratch.mesh_boxes.insert(id, boxed);
         }
-        if let Some((lo, hi)) = scan.bounds {
+        if let Some((lo, hi)) = scan.bounds.take() {
             extend_bounds(&mut bounds, lo, hi);
         }
     }
     // A visible main-view skin already has the identical world-space palette; the other
     // skeletons get one palette each (built after the loop).
-    let mut skinned_meshes = Vec::with_capacity(skinned.len());
-    for (mut c, skin) in skinned {
+    scratch.skinned_meshes.clear();
+    for mut c in skinned.drain(..) {
+        let skin = meshes.get(c.entity).unwrap().9.unwrap();
         c.palette = Some(match main_skin(main_skins, c.entity) {
             Some(d) => PaletteRef::Main(d.palette),
-            None => PaletteRef::Own(groups.group(skin)),
+            None => PaletteRef::Own(scratch.groups.group(c.entity, skin)),
         });
-        skinned_meshes.push(c.mesh);
+        scratch.skinned_meshes.push(c.mesh);
         out.casters.push(c);
     }
+    scratch.skinned = skinned;
     scratch.casters = out.casters.len();
-    out.own = groups.palettes(palettes, joints, bindposes);
+    out.own = scratch.groups.palettes(
+        |e| meshes.get(e).unwrap().9.unwrap(),
+        palettes,
+        joints,
+        bindposes,
+    );
     scratch.actors.clear();
     let own = &out.own;
     out.casters.retain(|c| {
@@ -635,7 +646,7 @@ pub fn collect<'a>(
     }
     // Only prepare buffers and bindings for casters used by at least one map.
     let sun_frustum = out.sun.and_then(|sun| SunFrustum::new(sun.clip));
-    for &mesh in &skinned_meshes {
+    for &mesh in &scratch.skinned_meshes {
         if let Some(asset) = mesh_assets.get(mesh) {
             scratch
                 .skin_boxes
@@ -677,28 +688,11 @@ pub fn collect<'a>(
         }
         mask
     };
-    let chunk = out
-        .casters
-        .len()
-        .div_ceil(threads)
-        .max(MIN_CASTERS_PER_TASK);
-    if chunk >= out.casters.len() {
-        for c in out.casters.iter_mut() {
+    pool.par_chunks_mut(&mut out.casters, MIN_CASTERS_PER_TASK, |_, part| {
+        for c in part {
             c.map_mask = mask_of(c);
         }
-    } else {
-        let mask_of = &mask_of;
-        let casters = out.casters.as_mut_slice();
-        pool.scope(|scope| {
-            for part in casters.chunks_mut(chunk) {
-                scope.spawn(async move {
-                    for c in part {
-                        c.map_mask = mask_of(c);
-                    }
-                });
-            }
-        });
-    }
+    });
     out.casters.retain(|c| c.map_mask != 0);
     out
 }
@@ -782,6 +776,13 @@ struct ShadowTargets {
     point_targets: Vec<gpu::TextureView>,
 }
 
+impl ShadowTargets {
+    fn destroy(&self, gfx: &gpu::Device) {
+        gfx.destroy_texture(self.views.sun_texture);
+        gfx.destroy_texture(self.views.points_texture);
+    }
+}
+
 const SUN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
 const POINT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
 
@@ -795,14 +796,14 @@ fn point_slot(i: usize, full: usize) -> (u32, u32) {
 }
 
 fn create_targets(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     sun_size: u32,
     point_size: u32,
     point_full: usize,
     point_half: usize,
 ) -> ShadowTargets {
     let texture = |label, size, layers, mips, format| {
-        gfx.device.create_texture(&gpu::TextureDescriptor {
+        gfx.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
             size: gpu::Extent3d {
                 width: size,
@@ -814,11 +815,14 @@ fn create_targets(
             usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         })
     };
-    let array_view = |t: &gpu::Texture| {
-        t.create_view(&gpu::TextureViewDescriptor {
-            dimension: Some(gpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        })
+    let array_view = |t: gpu::Texture| {
+        gfx.create_view(
+            t,
+            &gpu::TextureViewDescriptor {
+                dimension: Some(gpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            },
+        )
     };
     let sun = texture("anvil_gfx_shadow_sun", sun_size, 1, 1, SUN_FORMAT);
     let points = texture(
@@ -831,14 +835,17 @@ fn create_targets(
     let point_targets = (0..point_full + point_half)
         .map(|i| {
             let (layer, level) = point_slot(i, point_full);
-            points.create_view(&gpu::TextureViewDescriptor {
-                dimension: Some(gpu::TextureViewDimension::D2),
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                base_array_layer: layer,
-                array_layer_count: Some(1),
-                ..Default::default()
-            })
+            gfx.create_view(
+                points,
+                &gpu::TextureViewDescriptor {
+                    dimension: Some(gpu::TextureViewDimension::D2),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                },
+            )
         })
         .collect();
     ShadowTargets {
@@ -847,13 +854,18 @@ fn create_targets(
         point_full,
         point_half,
         views: ShadowViews {
-            sun: array_view(&sun),
-            points: array_view(&points),
+            sun: array_view(sun),
+            points: array_view(points),
+            sun_texture: sun,
+            points_texture: points,
         },
-        sun_target: sun.create_view(&gpu::TextureViewDescriptor {
-            dimension: Some(gpu::TextureViewDimension::D2),
-            ..Default::default()
-        }),
+        sun_target: gfx.create_view(
+            sun,
+            &gpu::TextureViewDescriptor {
+                dimension: Some(gpu::TextureViewDimension::D2),
+                ..Default::default()
+            },
+        ),
         point_targets,
     }
 }
@@ -891,13 +903,9 @@ pub(super) struct CastMaterial {
     pub(super) detail_smp: u32,
 }
 
-/// A material's record buffer and the views whose bindless indices it holds (kept alive so a slot is never freed
-/// and reused while the record names it).
 struct MaterialRecord {
     buffer: gpu::Buffer,
     uploaded: CastMaterial,
-    _base: gpu::TextureView,
-    _detail: gpu::TextureView,
 }
 
 struct CastItem {
@@ -949,10 +957,10 @@ impl ShadowCaster {
     /// Put the maps' views, the casters' records and the palettes the world did not upload (`palettes` is its
     /// per-entity table) in the frame arena, update the material records, build the pipelines, and return the
     /// receiver inputs.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         arena: &mut gpu::FrameArena,
         meshes: &GpuMeshes,
         textures: &GpuTextures,
@@ -966,7 +974,9 @@ impl ShadowCaster {
         self.failed = 0;
         let mut inputs = ShadowInputs::default();
         if scene.sun.is_none() && scene.points.is_empty() {
-            self.materials.clear();
+            for (_, m) in self.materials.drain() {
+                gfx.destroy_buffer(m.buffer);
+            }
             return inputs;
         }
         if self.pipelines.is_empty() {
@@ -981,6 +991,9 @@ impl ShadowCaster {
                     scene.point_half,
                 )
         }) {
+            if let Some(old) = self.targets.take() {
+                old.destroy(gfx);
+            }
             self.targets = Some(create_targets(
                 gfx,
                 scene.sun_size,
@@ -1077,7 +1090,13 @@ impl ShadowCaster {
             });
         }
         let seen = &self.seen_materials;
-        self.materials.retain(|id, _| seen.contains_key(id));
+        self.materials.retain(|id, m| {
+            let keep = seen.contains_key(id);
+            if !keep {
+                gfx.destroy_buffer(m.buffer);
+            }
+            keep
+        });
         self.records_addr = if self.records.is_empty() {
             0
         } else {
@@ -1089,8 +1108,7 @@ impl ShadowCaster {
                 sun.clip,
                 Vec4::new(0.0, 0.0, scene.sun_size as f32, scene.sun_size as f32),
                 0.0,
-                ColorGradingUniform::default(),
-                0,
+                DollRig::default(),
             );
             self.maps.push(MapPass {
                 layer: 0,
@@ -1111,8 +1129,7 @@ impl ShadowCaster {
                 Mat4::IDENTITY,
                 Vec4::new(width, width, width, width),
                 0.0,
-                ColorGradingUniform::default(),
-                0,
+                DollRig::default(),
             );
             self.maps.push(MapPass {
                 layer: i + 1,
@@ -1132,7 +1149,7 @@ impl ShadowCaster {
         inputs
     }
 
-    fn ensure_pipeline(&mut self, gfx: &GfxDevice, v: CastVariant) {
+    fn ensure_pipeline(&mut self, gfx: &gpu::Device, v: CastVariant) {
         let i = usize::from(v.0);
         if self.pipelines[i].is_some() || self.failed & (1 << i) != 0 {
             return;
@@ -1147,7 +1164,7 @@ impl ShadowCaster {
     /// samplers change) and return its address; `None` when the material or its base texture is not loaded.
     fn bind_material(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
         materials: &Assets<GdMaterial>,
         id: AssetId<GdMaterial>,
@@ -1157,29 +1174,24 @@ impl ShadowCaster {
         let detail = textures.get(mat.detail.id()).unwrap_or(base);
         let record = CastMaterial {
             params: mat.params,
-            base: base.view.index(),
-            detail: detail.view.index(),
+            base: base.view_index,
+            detail: detail.view_index,
             base_smp: base.sampler_index,
             detail_smp: detail.sampler_index,
         };
         let held = self.materials.entry(id).or_insert_with(|| MaterialRecord {
-            buffer: gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
+            buffer: gfx.create_buffer_init(&gpu::BufferInitDescriptor {
                 label: Some("anvil_gfx_shadow_material"),
                 contents: bytemuck::bytes_of(&record),
                 usage: gpu::BufferUsages::COPY_DST,
             }),
             uploaded: record,
-            _base: base.view.clone(),
-            _detail: detail.view.clone(),
         });
         if bytemuck::bytes_of(&held.uploaded) != bytemuck::bytes_of(&record) {
-            gfx.device
-                .write_buffer(&held.buffer, 0, bytemuck::bytes_of(&record));
+            gfx.write_buffer(held.buffer, 0, bytemuck::bytes_of(&record));
             held.uploaded = record;
-            held._base = base.view.clone();
-            held._detail = detail.view.clone();
         }
-        let addr = held.buffer.address();
+        let addr = gfx.buffer_address(held.buffer);
         self.seen_materials.insert(id, addr);
         Some(addr)
     }
@@ -1192,8 +1204,8 @@ impl ShadowCaster {
         };
         for (pass_index, map) in self.maps.iter().enumerate() {
             let target = match map.layer {
-                0 => &targets.sun_target,
-                i => &targets.point_targets[i - 1],
+                0 => targets.sun_target,
+                i => targets.point_targets[i - 1],
             };
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
                 reads: &[],
@@ -1239,7 +1251,7 @@ impl ShadowCaster {
             let v = d.shape.for_map(point);
             if variant != Some(v) {
                 variant = Some(v);
-                pipelined = match &self.pipelines[usize::from(v.0)] {
+                pipelined = match self.pipelines[usize::from(v.0)] {
                     Some(pipeline) => {
                         pass.set_pipeline(pipeline);
                         if !pushed {
@@ -1278,9 +1290,9 @@ impl ShadowCaster {
                     };
                     // The unskinned variants read the compact position+uv0 stream.
                     let buffer = if v.skinned() {
-                        &mesh.vertex_buffer
+                        mesh.vertex_buffer
                     } else {
-                        &mesh.shadow_buffer
+                        mesh.shadow_buffer
                     };
                     pass.set_vertex_buffer(0, buffer.range(0));
                     pass.set_index_buffer(mesh.index_buffer.range(0), mesh.index_format);
@@ -1294,7 +1306,7 @@ impl ShadowCaster {
 }
 
 fn build_pipeline(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     v: CastVariant,
 ) -> Result<gpu::RenderPipeline, alloc::string::String> {
     let defs = [

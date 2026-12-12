@@ -285,11 +285,18 @@ pub fn player_target(
 /// present, not per monster.
 pub(super) struct FoeLists<'a> {
     players: &'a [(Entity, Vec3, f32)],
-    /// The distinct packs of the targetable monsters.
     packs: &'a [Option<gd_game_core::monsters::FactionPack>],
     /// (entity, position, radius, index into `packs`) of the targetable monsters.
     rivals: &'a [(Entity, Vec3, f32, Option<usize>)],
-    sides: Vec<(Option<gd_game_core::monsters::FactionPack>, bool, Foes)>,
+    sides: &'a mut FoeSides,
+}
+
+/// The side lists of a [`FoeLists`], kept across frames for their allocations.
+#[derive(Default)]
+pub(super) struct FoeSides {
+    keys: Vec<(Option<gd_game_core::monsters::FactionPack>, bool)>,
+    /// Entries past `keys.len()` are spare.
+    foes: Vec<Foes>,
 }
 
 impl<'a> FoeLists<'a> {
@@ -297,12 +304,14 @@ impl<'a> FoeLists<'a> {
         players: &'a [(Entity, Vec3, f32)],
         packs: &'a [Option<gd_game_core::monsters::FactionPack>],
         rivals: &'a [(Entity, Vec3, f32, Option<usize>)],
+        sides: &'a mut FoeSides,
     ) -> Self {
+        sides.keys.clear();
         Self {
             players,
             packs,
             rivals,
-            sides: Vec::new(),
+            sides,
         }
     }
 
@@ -312,20 +321,22 @@ impl<'a> FoeLists<'a> {
         pack: &Option<gd_game_core::monsters::FactionPack>,
         allied: bool,
     ) -> usize {
-        if let Some(i) = self
-            .sides
-            .iter()
-            .position(|s| s.1 == allied && s.0 == *pack)
-        {
+        let s = &mut *self.sides;
+        if let Some(i) = s.keys.iter().position(|k| k.1 == allied && k.0 == *pack) {
             return i;
         }
-        let mut foes: Vec<(Entity, Vec3, f32)> = if allied {
-            Vec::new()
-        } else {
-            self.players.to_vec()
-        };
+        let i = s.keys.len();
+        s.keys.push((*pack, allied));
+        if s.foes.len() == i {
+            s.foes.push(Foes::default());
+        }
+        let f = &mut s.foes[i];
+        f.list.clear();
+        if !allied {
+            f.list.extend_from_slice(self.players);
+        }
         if pack.is_some() {
-            foes.extend(
+            f.list.extend(
                 self.rivals
                     .iter()
                     .filter(|r| {
@@ -336,35 +347,38 @@ impl<'a> FoeLists<'a> {
                     .map(|r| (r.0, r.1, r.2)),
             );
         }
-        self.sides.push((*pack, allied, Foes::new(foes)));
-        self.sides.len() - 1
+        f.index();
+        i
     }
 
     pub(super) fn get(&self, side: usize) -> &Foes {
-        &self.sides[side].2
+        &self.sides.foes[side]
+    }
+
+    pub(super) fn get_mut(&mut self, side: usize) -> &mut Foes {
+        &mut self.sides.foes[side]
     }
 }
 
 /// A side's foes: (entity, position, radius) in the list's order, indexed by entity and, on the first
 /// [`Foes::nearest`], by position.
+#[derive(Default)]
 pub(super) struct Foes {
     list: Vec<(Entity, Vec3, f32)>,
     by_entity: anvil_ecs::entity::EntityHashMap<usize>,
-    grid: core::cell::OnceCell<gd_sim::grid::Grid>,
+    grid: gd_sim::grid::Grid,
+    grid_ready: bool,
 }
 
 impl Foes {
-    pub(super) fn new(list: Vec<(Entity, Vec3, f32)>) -> Self {
-        let mut by_entity = anvil_ecs::entity::EntityHashMap::default();
-        by_entity.reserve(list.len());
-        for (i, f) in list.iter().enumerate() {
-            by_entity.entry(f.0).or_insert(i);
+    /// Indexes the freshly filled `list` by entity; the position grid waits for [`Self::nearest`].
+    fn index(&mut self) {
+        self.by_entity.clear();
+        self.by_entity.reserve(self.list.len());
+        for (i, f) in self.list.iter().enumerate() {
+            self.by_entity.entry(f.0).or_insert(i);
         }
-        Self {
-            list,
-            by_entity,
-            grid: core::cell::OnceCell::new(),
-        }
+        self.grid_ready = false;
     }
 
     pub(super) fn all(&self) -> &[(Entity, Vec3, f32)] {
@@ -377,16 +391,17 @@ impl Foes {
 
     /// The nearest foe within `range` of `me` (3D) and its distance, the first listed on a tie. `near` is scratch.
     pub(super) fn nearest(
-        &self,
+        &mut self,
         me: Vec3,
         range: f32,
         near: &mut Vec<usize>,
     ) -> Option<(Entity, f32)> {
-        self.grid
-            .get_or_init(|| {
-                gd_sim::grid::Grid::new(grid::CELL, self.list.iter().map(|f| grid::xz(f.1)))
-            })
-            .near(grid::xz(me), grid::pad(range), near);
+        if !self.grid_ready {
+            self.grid
+                .rebuild(grid::CELL, self.list.iter().map(|f| grid::xz(f.1)));
+            self.grid_ready = true;
+        }
+        self.grid.near(grid::xz(me), grid::pad(range), near);
         near.iter()
             .map(|&i| (self.list[i].0, self.list[i].1.distance(me)))
             .filter(|f| f.1 <= range)
@@ -414,7 +429,7 @@ pub struct AsTarget {
 }
 
 /// No Emote state: `ControllerMonsterStateEmote` needs animation slot 36, which no stock record fills.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct MonsterAi {
     pub home: Vec3,
     pub class: ControllerClass,
@@ -453,7 +468,7 @@ pub struct MonsterAi {
     pub(super) ally_anger: f32,
     pub(super) respond: f32,
     pub(super) respond_behavior: u8,
-    pub(super) race: Vec<String>,
+    pub(super) race: &'static [Sym],
     /// `pathingViewDistance` (0: off).
     pub(super) pathing_view: f32,
     pub(super) distress: Distress,
@@ -490,7 +505,7 @@ pub struct MonsterAi {
 pub struct Alert {
     anim_chance: i32,
     sound_chance: i32,
-    sound: Option<String>,
+    sound: Option<&'static str>,
     once: bool,
     /// "AlertBeforePursue" is the executing state, on this enemy.
     pub(super) on: Option<Entity>,
@@ -504,8 +519,7 @@ impl Alert {
             sound_chance: i("alertSoundChance"),
             sound: rec
                 .and_then(|r| r.str("alertSound"))
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+                .filter(|s| !s.is_empty()),
             once: true,
             on: None,
         }
@@ -519,18 +533,18 @@ impl Alert {
         can_play: bool,
         far: bool,
         diff: f32,
-    ) -> (bool, Option<String>) {
+    ) -> (bool, Option<&'static str>) {
         if (gd_game_core::rng::u32(..32768) % 100) < self.anim_chance.max(0) as u32
             && can_play
             && far
             && diff < 15.0
         {
             self.on = Some(enemy);
-            return (true, self.sound.clone());
+            return (true, self.sound);
         }
         if (gd_game_core::rng::u32(..32768) % 100) < self.sound_chance.max(0) as u32 && self.once {
             self.once = false;
-            return (false, self.sound.clone());
+            return (false, self.sound);
         }
         (false, None)
     }
@@ -574,24 +588,10 @@ pub(super) fn find_enemy(
         let ignore_pets = crate::anger_rolls::ignores_pets(ai, |e| pets.contains(&e), living);
         let ignore_sleeping = ai.ignore_sleeping;
         let skip = |e: Entity| (ignore_pets && pets.contains(&e)) || (ignore_sleeping && asleep(e));
-        let kept: Vec<(Entity, Vec3, f32)>;
-        let candidates = if ignore_pets || ignore_sleeping {
-            kept = foes.all().iter().filter(|f| !skip(f.0)).copied().collect();
-            &kept[..]
-        } else {
-            foes.all()
-        };
-        crate::flee::too_close_check(ai, me, candidates);
-        // `new_target` only reads the candidates on the anger list.
-        let on_list: Vec<(Entity, Vec3, f32)> = ai
-            .anger
-            .iter()
-            .filter_map(|a| foes.get(a.0))
-            .filter(|f| !skip(f.0))
-            .collect();
+        crate::flee::too_close_check(ai, me, foes.all().iter().filter(|f| !skip(f.0)));
         ai.enemy = new_target(
             &ai.anger,
-            &on_list,
+            |e| foes.get(e).filter(|f| !skip(f.0)).map(|f| f.1),
             me,
             ai.enemy,
             ai.tolerance,
@@ -620,7 +620,7 @@ pub(super) fn find_enemy(
 /// reaches the tolerance, the angriest first, or with `nearest` (the totem's comparator) the nearest.
 pub(super) fn new_target(
     anger: &[(Entity, f32)],
-    foes: &[(Entity, Vec3, f32)],
+    foe_pos: impl Fn(Entity) -> Option<Vec3>,
     me: Vec3,
     current: Option<Entity>,
     tolerance: f32,
@@ -629,11 +629,11 @@ pub(super) fn new_target(
     let valid = anger
         .iter()
         .filter_map(|(e, v)| {
-            foes.iter().find(|f| f.0 == *e).map(|f| {
+            foe_pos(*e).map(|pos| {
                 (
                     *e,
                     v * if Some(*e) == current { 1.3 } else { 1.0 },
-                    f.1.distance(me),
+                    pos.distance(me),
                 )
             })
         })
@@ -657,7 +657,7 @@ pub(crate) fn asleep(q: &Sleepers, e: Entity) -> bool {
 
 /// An interruptible `MoveAction` ends when its monster gets an enemy; like every end of "QuestMove" the spot
 /// becomes its spawn point.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // ECS query tuple
 pub fn quest_interrupt(
     mut commands: Commands,
     time: Res<Time>,
@@ -720,7 +720,8 @@ pub fn quest_interrupt(
             pack_index(&mut packs, &j.pack),
         )
     }));
-    let mut lists = FoeLists::new(&foes, &packs, &rivals);
+    let mut sides = FoeSides::default();
+    let mut lists = FoeLists::new(&foes, &packs, &rivals, &mut sides);
     for (e, tf, _, mv, mut ai, allied) in &mut q {
         if !mv.is_some_and(|m| m.interruptible) {
             continue;
@@ -771,7 +772,6 @@ pub fn quest_walk(
             }
             continue;
         }
-        // A swing or cast in progress finishes first, and a knockdown's get-up.
         if matches!(
             ch.state,
             CharState::Attack | CharState::Cast | CharState::KnockedDown | CharState::GettingUp
@@ -895,7 +895,35 @@ impl MonsterAi {
             && (self.pursuit <= 0.0 || home.distance(p) < self.pursuit)
     }
 
+    /// A monster of `record` standing at `home`: the record's [`Self::bake`]d controller values (once per record
+    /// and database layer) with the state of a fresh monster.
     pub fn from_record(data: &GameData, record: &str, home: Vec3) -> Self {
+        static BAKED: gd_formats::arz::Side<Box<MonsterAi>> = gd_formats::arz::Side::new();
+        let baked = data
+            .db
+            .get(record)
+            .and_then(|rec| BAKED.get(rec, || Box::new(Self::bake(data, record))));
+        let mut ai = baked.map_or_else(|| Self::bake(data, record), |b| (**b).clone());
+        ai.home = home;
+        // `ControllerMonster::ControllerMonster`: `rand() % 251` ms.
+        ai.anger_tick = gd_game_core::rng::u32(..251) as f32 / 1000.0;
+        ai
+    }
+
+    /// What the record and its controller give; `home` and `anger_tick` are [`Self::from_record`]'s.
+    fn bake(data: &GameData, record: &str) -> Self {
+        /// The record's `characterRacialProfile` races, interned once per record.
+        fn races(rec: &gd_formats::arz::Record) -> &'static [Sym] {
+            static RACES: gd_formats::arz::Side<Box<[Sym]>> = gd_formats::arz::Side::new();
+            RACES
+                .get(rec, || {
+                    rec.strs_iter("characterRacialProfile")
+                        .map(Sym::new)
+                        .collect()
+                })
+                .map_or(&[], |b| &**b)
+        }
+
         let rec = data.db.get(record);
         let ctl = rec
             .as_ref()
@@ -915,7 +943,7 @@ impl MonsterAi {
         };
         let class = ControllerClass::of(ctl.as_ref().and_then(|c| c.str("Class")));
         Self {
-            home,
+            home: Vec3::ZERO,
             class,
             hidden: (class == ControllerClass::Hidden).then(|| Hidden {
                 appear: f("appearDistance", 5.0),
@@ -960,13 +988,7 @@ impl MonsterAi {
             ally_anger: f("AllyAttackedAnger", 1.0),
             respond: f("ChanceToRespondToDistressCall", 100.0),
             respond_behavior,
-            race: rec
-                .map(|r| {
-                    r.strs_iter("characterRacialProfile")
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            race: rec.map_or(&[], races),
             pathing_view: f("pathingViewDistance", 0.0),
             distress: Distress {
                 on: rec
@@ -984,11 +1006,10 @@ impl MonsterAi {
                     .unwrap_or(1),
                 timer: 0.0,
             },
-            // `ControllerMonster::ControllerMonster`: `rand() % 251` ms.
-            anger_tick: gd_game_core::rng::u32(..251) as f32 / 1000.0,
+            anger_tick: 0.0,
             find_timer: 0.0,
             enemy: None,
-            faction: gd_game_core::monsters::FactionPack::of(&data.db, record),
+            faction: gd_game_core::monsters::FactionPack::of(data.db, record),
             as_target: AsTarget {
                 causes_anger: rb("causesAnger"),
                 targetable: rb("targetable"),
@@ -1054,7 +1075,7 @@ impl MonsterAi {
 }
 
 /// `ControllerMonsterStateFlee::DoFlee`: picks the point and runs there, or ends the state at once.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn do_flee(
     ai: &mut MonsterAi,
     me: Vec3,

@@ -27,7 +27,7 @@
 //! flipping the folder on either of its events); the "no HUD part" test is the HUD's hit rects ([`HudLayout`]), the
 //! folder background and the windows' [`crate::state::inventory::UiCapture`].
 use super::Ui;
-use super::hud::HudLayout;
+use super::hud::{HudLayout, HudSlot};
 use crate::prelude::*;
 use gd_formats::ui::{Rect as URect, Widget};
 
@@ -56,18 +56,8 @@ pub struct FolderView {
     pub buttons: bool,
 }
 
-pub const BUTTONS: [&str; 7] = [
-    "hudMiniMapButton",
-    "hudAchievementsButton",
-    "hudFactionButton",
-    "hudQuestButton",
-    "hudCharacterButton",
-    "hudSkillsButton",
-    "hudPartyButton",
-];
-
-pub const BUTTON: &str = "hudMenuFolderButton";
-pub const BACKGROUND: &str = "hudMenuFolderBitmap";
+const BUTTON: &str = HudSlot::MenuFolder.field();
+const BACKGROUND: &str = HudSlot::MenuFolderBackground.field();
 
 fn background(ui: &Ui) -> Option<(String, f32, f32)> {
     let rec = ui.record(ui.hud_master())?.str(BACKGROUND)?.to_string();

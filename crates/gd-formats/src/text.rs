@@ -27,15 +27,11 @@
 //! `Quest2::Load` / `Conversation::Build`); expansion overrides take precedence
 //! foa > fg > aom > root. `text_<code>/language.def` holds the language's
 //! settings ([`LanguageDef`], `LocalizationManager::InitializeLanguage`).
-use alloc::{
-    borrow::ToOwned,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use core::ops::Range;
 
 use crate::vfs::Vfs;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{Entry, HashMap};
 
 /// One language of the engine's list: the `language` option's stored string, the archive
 /// code (`Text_<CODE>.arc` → `text_<code>/` in the VFS) and the dropdown's display name
@@ -118,11 +114,9 @@ pub const LANGUAGES: &[Language] = &[
 ];
 
 /// The language's settings from `text_<code>/language.def`
-/// (`LocalizationManager::InitializeLanguage`): keys match case-insensitively,
-/// a non-empty `separators` replaces the default `.?!` wholesale (zh ships
-/// `。` only; ja/ko ship none, so the default applies), `wordmode=false`
-/// clears [`Self::word_mode`]. PORT: `word_mode` (CJK font word-wrap) is not
-/// applied.
+/// (`LocalizationManager::InitializeLanguage`): keys match case-insensitively, a non-empty
+/// `separators` replaces the default `.?!` (zh ships `。`; ja/ko none), `wordmode=false` clears
+/// [`Self::word_mode`]. PORT: `word_mode` (CJK font word-wrap) is not applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanguageDef {
     pub separators: String,
@@ -176,15 +170,12 @@ impl LanguageDef {
     }
 }
 
-/// The quest / conversation text override of `source_path` in language
-/// `code`: `text_<code>/<basename>.txt`, the basename between the last `/`
-/// and last `.` of the `.qst` / `.cnv` source path. Line i ↔ text index i of
-/// the embedded enUS table; UTF-8 (not the embedded table's latin1), empty
-/// lines significant (kept, no trim, no BOM strip). Engine.dll
-/// `PortableLocalization::Read` replaces the whole text table; expansion
-/// overrides take precedence foa > fg > aom > root (first existing wins).
-/// `None` when no override exists — PORT: the caller then keeps the embedded
-/// English (the engine fails the load instead).
+/// The quest / conversation text override of `source_path` in language `code`:
+/// `text_<code>/<basename>.txt` (basename between the last `/` and last `.`). Line i = text index
+/// i of the embedded enUS table; UTF-8, empty lines kept (no trim, no BOM strip). Engine.dll
+/// `PortableLocalization::Read` replaces the whole table; expansion overrides win foa > fg > aom >
+/// root. `None` when no override exists: PORT: the caller keeps the embedded English (the engine
+/// fails the load).
 pub fn load_text_override(vfs: &Vfs, code: &str, source_path: &str) -> Option<Vec<String>> {
     let base = &source_path[source_path.rfind('/').map_or(0, |i| i + 1)..];
     let stem = &base[..base.rfind('.').unwrap_or(base.len())];
@@ -207,14 +198,27 @@ pub fn load_text_override(vfs: &Vfs, code: &str, source_path: &str) -> Option<Ve
     None
 }
 
-#[derive(Debug, Clone, Default)]
+/// Tag → text. Each loaded file's keys and values live in one block of `blocks`; `tags` borrows from them
+/// (the `'static` is a lie bounded by `self`: blocks are never mutated or dropped before the table, and
+/// [`TagTable::get`] ties results to `&self`). Tables are rebuilt per mount and language, so the blocks are freed
+/// with the table.
+#[derive(Debug, Default)]
 pub struct TagTable {
-    pub tags: HashMap<String, String>,
+    tags: HashMap<&'static str, &'static str>,
+    blocks: Vec<String>,
     /// Count of keys seen again after their first definition (first one wins).
     pub duplicates: usize,
     /// Count of non-comment lines without `=`.
     pub malformed: usize,
 }
+
+/// No tags: what a cache holds before the session's tags load.
+pub static NO_TAGS: TagTable = TagTable {
+    tags: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(0)),
+    blocks: Vec::new(),
+    duplicates: 0,
+    malformed: 0,
+};
 
 impl TagTable {
     /// Should a file with this (base) name be loaded as a tag file?
@@ -228,15 +232,11 @@ impl TagTable {
             && !base.eq_ignore_ascii_case("tags_console.txt")
     }
 
-    /// Load order for tag files: newest expansion first (`tagsgdx3_*` …
-    /// `tagsgdx1_*`, then the base `tags_*`), and earlier files win (the
-    /// base game ships "?" placeholders for the expansion classes' names).
-    /// `LoadTags` takes the files in `FileSystem::GetMatchingFiles`
-    /// order (Engine.dll: each source in the order it was added,
-    /// unsorted), and the game adds the sources as gdx3, gdx2, gdx1, base
-    /// (`Grim Dawn.exe` `Game::Initialize`, `AddSource` appends). Within one layer
-    /// the archive's entry order applies; the port sorts by name, which is
-    /// equivalent as no base tag file repeats another's key.
+    /// Tag files load newest expansion first (`tagsgdx3_*` … `tagsgdx1_*`, then base `tags_*`) and
+    /// earlier files win (base ships "?" placeholders for the expansion classes' names): the
+    /// engine adds sources gdx3, gdx2, gdx1, base (`Game::Initialize`) and `LoadTags` takes
+    /// `FileSystem::GetMatchingFiles` order. Within a layer the port sorts by name, equivalent as
+    /// no base tag file repeats another's key.
     pub fn sort_files(paths: &mut [&str]) {
         let layer = |p: &str| {
             let base = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
@@ -250,6 +250,9 @@ impl TagTable {
     pub fn add_file(&mut self, bytes: &[u8]) {
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let text = String::from_utf8_lossy(bytes);
+        let mut block = String::with_capacity(text.len());
+        // Each tag's key range and value range in `block`.
+        let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
         for line in text.split('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
             if line.is_empty() || line.starts_with('#') {
@@ -259,17 +262,35 @@ impl TagTable {
                 self.malformed += 1;
                 continue;
             };
-            if self.tags.contains_key(k) {
-                self.duplicates += 1;
-                continue;
+            let key = block.len();
+            block.push_str(k);
+            let value = block.len();
+            block.extend(v.chars().filter(|&c| c != '{' && c != '}'));
+            spans.push((key..value, value..block.len()));
+        }
+        // SAFETY: the block's heap buffer is stable and `self.blocks` keeps it alive as long as `self.tags`.
+        let view: &'static str = unsafe { &*core::ptr::from_ref::<str>(block.as_str()) };
+        self.blocks.push(block);
+        for (k, v) in spans {
+            match self.tags.entry(&view[k]) {
+                Entry::Occupied(_) => self.duplicates += 1,
+                Entry::Vacant(e) => {
+                    e.insert(&view[v]);
+                }
             }
-            let v: String = v.chars().filter(|&c| c != '{' && c != '}').collect();
-            self.tags.insert(k.to_string(), v);
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.tags.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+    }
+
     pub fn get(&self, tag: &str) -> Option<&str> {
-        self.tags.get(tag).map(|s| s.as_str())
+        self.tags.get(tag).copied()
     }
 }
 
@@ -341,18 +362,16 @@ pub fn strip_markup(s: &str) -> String {
     out
 }
 
-/// The grammatical forms a localised string can carry: the `[xx]` markers in front of a variant
-/// (`InternalParam::StringToGender`: `ms`, `mp`, `fs`, `fp`, `ns`, `np` are 0..=5). German, French,
-/// Spanish and other tags use them in two ways:
-/// - a *noun* (an item's base name) starts with its own marker, `[fs]Hose`: the marker gives the
-///   noun's gender and is not shown ([`noun`], [`marker`]);
-/// - an *adjective* (an item's prefix / quality / style) lists one variant per form,
+/// The grammatical forms a localised string can carry: `[xx]` markers in front of a variant
+/// (`InternalParam::StringToGender`: `ms`, `mp`, `fs`, `fp`, `ns`, `np` = 0..=5), used two ways:
+/// - a *noun* (item base name) starts with its own marker, `[fs]Hose`: it gives the gender and is
+///   not shown ([`noun`], [`marker`]);
+/// - an *adjective* (prefix / quality / style) lists one variant per form,
 ///   `[ms]Abgenutzter[fs]Abgenutzte[ns]Abgenutztes[mp]…`, and the noun's gender picks one
-///   ([`adjective`], `LocalizationManager::BuildFinalString`'s `%Na<i>` parameter).
+///   ([`adjective`], `LocalizationManager::BuildFinalString`'s `%Na<i>`).
 ///
 /// Player-sex strings use only `[ms]` / `[fs]`, as `[ms]Soldat[fs]Soldatin` or the bracketed
-/// `[[ms]Sterblicher[fs]Sterbliche]` inside a sentence ([`genderize`],
-/// `LocalizationManager::GenderizeText`).
+/// `[[ms]Sterblicher[fs]Sterbliche]` ([`genderize`], `LocalizationManager::GenderizeText`).
 pub mod gender {
     use alloc::borrow::Cow;
     use alloc::string::String;

@@ -14,7 +14,7 @@
 //! (`docs/reverse-engineering.md`).
 use super::resolve::{Creator, StoreKind};
 
-pub static EQUIPMENT_ORDER: &[(StoreKind, Creator)] = &[
+pub(crate) static EQUIPMENT_ORDER: &[(StoreKind, Creator)] = &[
     (
         StoreKind::Char,
         Creator::WeaponOnly(&Creator::BaseAttackSpeed),

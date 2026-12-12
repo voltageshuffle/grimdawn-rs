@@ -5,7 +5,7 @@
 //! Generated; sorted by class name in byte order (`tooltip::class_tag`
 //! binary-searches it).
 
-pub const DISPLAY_TAGS: &[(&str, &str)] = &[
+pub(crate) const DISPLAY_TAGS: &[(&str, &str)] = &[
     ("CharAttributeMod_AttackSpeed", "tagCharAttackSpeedModifier"),
     (
         "CharAttributeMod_AttackSpeedCap",

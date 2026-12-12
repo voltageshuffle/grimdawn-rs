@@ -27,9 +27,13 @@
 //! [`Contributions::slow_resistance`], [`CharAttrAccumulator::slow_resistance`]). The scaling happens at
 //! add time in the pass order, like the engine.
 use crate::attributes::{AttrFamily, CHAR_ATTR_SLOTS, CharAttr, CombatType, family};
+use crate::items::resolve::Attr;
+use crate::paged::Paged;
 use crate::prelude::*;
+use anvil_platform::collections::HashMap;
+use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result, bail};
-use gd_formats::arz::{RawValue, Record};
+use gd_formats::arz::{Derived, RawValue, Record, Side};
 use gd_rules::expr::Expr;
 
 pub const PCT: f32 = 0.01;
@@ -58,13 +62,13 @@ impl Default for CharAttrAccumulator {
 }
 
 impl CharAttrAccumulator {
-    pub fn add_value(&mut self, a: CharAttr, v: f32) {
+    pub(crate) fn add_value(&mut self, a: CharAttr, v: f32) {
         self.value[a as usize] += v;
     }
     /// `characterTotalSpeedModifier` (`CharAttributeMod_TotalSpeed::AddToAccumulator`)
     /// adds its value to the run,
     /// attack and cast speed modifiers; the slot itself stays unused.
-    pub fn add_modifier(&mut self, a: CharAttr, v: f32) {
+    pub(crate) fn add_modifier(&mut self, a: CharAttr, v: f32) {
         if a == CharAttr::TotalSpeed {
             for t in [
                 CharAttr::RunSpeed,
@@ -81,7 +85,7 @@ impl CharAttrAccumulator {
     /// flag up: a negative run / attack / cast speed modifier, or a negative total speed value for each
     /// of the three, is multiplied by `1 - min(slow resistance, 100) * 0.01`
     /// (`CharAttributeAccumulator::ExecuteDefense`); any other modifier adds as [`Self::add_modifier`].
-    pub fn add_debuff_modifier(&mut self, a: CharAttr, v: f32) {
+    pub(crate) fn add_debuff_modifier(&mut self, a: CharAttr, v: f32) {
         if !matches!(
             a,
             CharAttr::TotalSpeed | CharAttr::RunSpeed | CharAttr::AttackSpeed | CharAttr::CastSpeed
@@ -96,7 +100,7 @@ impl CharAttrAccumulator {
         self.add_modifier(a, v);
     }
     /// `CharAttributeMod_LifeMultiplier::AddToAccumulator`: the record's percent × 0.01.
-    pub fn add_multiplier(&mut self, a: CharAttr, v: f32) {
+    pub(crate) fn add_multiplier(&mut self, a: CharAttr, v: f32) {
         self.multiplier[a as usize] += v * PCT;
     }
 
@@ -117,32 +121,64 @@ impl CharAttrAccumulator {
 
     /// Adds every `character*` field of a record (item, skill level, buff).
     /// `level_index` picks from per-level arrays like the engine
-    /// (`min(level - 1, len - 1)`).
-    pub fn add_record(&mut self, rec: &Record, level_index: usize) {
-        let debuff = rec.get(DEBUFF_MARK).is_some();
-        for (fam, f) in [
-            (
-                AttrFamily::CharacterValue,
-                Self::add_value as fn(&mut Self, CharAttr, f32),
-            ),
-            (
-                AttrFamily::CharacterModifier,
-                if debuff {
-                    Self::add_debuff_modifier
-                } else {
-                    Self::add_modifier
-                },
-            ),
-            (AttrFamily::CharacterMultiplier, Self::add_multiplier),
+    /// (`min(level - 1, len - 1)`). The fields a record holds at a level are read once ([`CharFields`]).
+    pub(crate) fn add_record(&mut self, rec: &Record, level_index: usize) {
+        match CHAR_FIELDS
+            .get(rec, Paged::default)
+            .and_then(|t| t.get(level_index, || CharFields::of(rec, level_index)))
+        {
+            Some(c) => self.add_fields(c),
+            None => self.add_fields(&CharFields::of(rec, level_index)),
+        }
+    }
+
+    fn add_fields(&mut self, c: &CharFields) {
+        for &(kind, attr, v) in &c.adds {
+            match kind {
+                CharKind::Value => self.add_value(attr, v),
+                CharKind::Modifier if c.debuff => self.add_debuff_modifier(attr, v),
+                CharKind::Modifier => self.add_modifier(attr, v),
+                CharKind::Multiplier => self.add_multiplier(attr, v),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CharKind {
+    Value,
+    Modifier,
+    Multiplier,
+}
+
+/// The `character*` fields of a record at a level index, in [`CharAttrAccumulator::add_record`]'s add order.
+struct CharFields {
+    debuff: bool,
+    adds: Vec<(CharKind, CharAttr, f32)>,
+}
+
+static CHAR_FIELDS: Side<Paged<CharFields, 16>> = Side::new();
+
+impl CharFields {
+    fn of(rec: &Record, level_index: usize) -> Self {
+        let mut adds = Vec::new();
+        for (fam, kind) in [
+            (AttrFamily::CharacterValue, CharKind::Value),
+            (AttrFamily::CharacterModifier, CharKind::Modifier),
+            (AttrFamily::CharacterMultiplier, CharKind::Multiplier),
         ] {
             for d in family(fam) {
                 let (Some(field), Some(attr)) = (d.value, d.char_attr()) else {
                     continue;
                 };
                 if let Some(v) = level_value(rec, field, level_index) {
-                    f(self, attr, v);
+                    adds.push((kind, attr, v));
                 }
             }
+        }
+        Self {
+            debuff: rec.get(DEBUFF_MARK).is_some(),
+            adds,
         }
     }
 }
@@ -156,7 +192,7 @@ pub const DEBUFF_MARK: &str = "debuffSource";
 /// of every source, `CombatAttributeAbsDefense::Process` with no modifier or reduction (the type is
 /// restricted) and the character's defense `cap` (`Character::GetDefenseAttributeCap`; a cap of 0 or less
 /// leaves it uncapped).
-pub fn slow_resistance(total: f32, cap: f32) -> f32 {
+pub(crate) fn slow_resistance(total: f32, cap: f32) -> f32 {
     if cap > 0.0 { cap.min(total) } else { total }
 }
 
@@ -178,8 +214,18 @@ pub fn level_value(rec: &Record, field: &str, level_index: usize) -> Option<f32>
     last
 }
 
+/// A field's numbers as the attribute loaders read them (`GetArray`): a single `0` entry means "no values".
+pub fn nonzero_values(rec: &Record, field: &str) -> Vec<f32> {
+    let v = rec.f32s(field);
+    if v.len() == 1 && v[0] == 0.0 {
+        Vec::new()
+    } else {
+        v
+    }
+}
+
 /// A per-level string field at `level_index` (the last entry past the end); empty is `None`.
-pub fn level_str<'r>(rec: &'r Record, field: &str, level_index: usize) -> Option<&'r str> {
+pub fn level_str(rec: &Record, field: &str, level_index: usize) -> Option<&'static str> {
     let v = rec.get(field)?;
     match v.get(level_index).or_else(|| v.last())? {
         RawValue::Str(s) if !s.is_empty() => Some(s),
@@ -187,34 +233,43 @@ pub fn level_str<'r>(rec: &'r Record, field: &str, level_index: usize) -> Option
     }
 }
 
-/// Per-record parsed field equations ([`Record::derived`] slot 2); a parse failure is cached as
-/// `None`.
+/// Per-record parsed field equations ([`EXPRS`]): an append-only list, one node per field
+/// asked for (a parse failure is cached as `None`).
 #[derive(Default)]
-pub(crate) struct RecordExprs(
-    anvil_platform::sync::Mutex<
-        anvil_platform::collections::HashMap<Box<str>, Option<alloc::sync::Arc<Expr>>>,
-    >,
-);
+pub(crate) struct RecordExprs(spin::Once<Box<ExprNode>>);
 
-/// [`Expr::parse`] of `src` cached on `rec` under `field` (slot 2); `None` on a parse error. The
+static EXPRS: Side<RecordExprs> = Side::new();
+
+struct ExprNode {
+    field: Box<str>,
+    expr: Option<Expr>,
+    next: spin::Once<Box<ExprNode>>,
+}
+
+/// [`Expr::parse`] of `src` cached on `rec` under `field`; `None` on a parse error. The
 /// caller reads the field's string first (absent / empty fields are not cached here).
-pub fn record_expr(rec: &Record, field: &str, src: &str) -> Option<alloc::sync::Arc<Expr>> {
-    match rec.derived::<2, _>(RecordExprs::default) {
-        Some(cache) => {
-            let mut m = cache.0.lock();
-            if let Some(e) = m.get(field) {
-                return e.clone();
-            }
-            let e = Expr::parse(src).ok().map(alloc::sync::Arc::new);
-            m.insert(field.into(), e.clone());
-            e
+pub fn record_expr<'r>(rec: &'r Record, field: &str, src: &str) -> Option<Derived<'r, Expr>> {
+    let Some(exprs) = EXPRS.get(rec, RecordExprs::default) else {
+        return Expr::parse(src).ok().map(Derived::Fresh);
+    };
+    let mut link = &exprs.0;
+    loop {
+        let n = link.call_once(|| {
+            Box::new(ExprNode {
+                field: field.into(),
+                expr: Expr::parse(src).ok(),
+                next: spin::Once::new(),
+            })
+        });
+        if *n.field == *field {
+            return n.expr.as_ref().map(Derived::Cached);
         }
-        None => Expr::parse(src).ok().map(alloc::sync::Arc::new),
+        link = &n.next;
     }
 }
 
 /// [`record_expr`] of `rec`'s string `field`; `None` when absent or unparsable.
-pub fn record_eq(rec: &Record, field: &str) -> Option<alloc::sync::Arc<Expr>> {
+pub(crate) fn record_eq<'r>(rec: &'r Record, field: &str) -> Option<Derived<'r, Expr>> {
     record_expr(rec, field, rec.str(field)?)
 }
 
@@ -271,8 +326,14 @@ pub struct LevelTable {
     pub skill_points: Vec<i32>,
     pub max_devotion_points: i32,
     pub max_level: i32,
-    pub experience_equation: Expr,
+    /// `experienceLevelEquation` (variable `playerLevel`, slot 0).
+    experience_equation: Expr,
+    /// `(int)(eq(playerLevel = level) + 0.5)` (at least 0) for `level` in `0..=min(max_level, BAKED_LEVELS - 1)`.
+    thresholds: Vec<u64>,
 }
+
+/// Levels of [`LevelTable::thresholds`] baked at load; a level past them (a saved level above `maxPlayerLevel`) is evaluated.
+const BAKED_LEVELS: i32 = 256;
 
 impl LevelTable {
     pub fn from_record(rec: &Record) -> Result<Self> {
@@ -292,7 +353,16 @@ impl LevelTable {
                 bail!("{}: {k} must be positive", rec.name);
             }
         }
+        let experience_equation = Expr::parse_with(
+            rec.str("experienceLevelEquation")
+                .context("experienceLevelEquation")?,
+            &|n| n.eq_ignore_ascii_case("playerLevel").then_some(0),
+        )?;
+        let max_level = i("maxPlayerLevel");
         Ok(Self {
+            thresholds: (0..=max_level.clamp(0, BAKED_LEVELS - 1))
+                .map(|l| Self::equation(&experience_equation, l))
+                .collect(),
             strength_increment: i("strengthIncrement"),
             dexterity_increment: i("dexterityIncrement"),
             intelligence_increment: i("intelligenceIncrement"),
@@ -307,12 +377,22 @@ impl LevelTable {
                 .map(|f| f as i32)
                 .collect(),
             max_devotion_points: i("maxDevotionPoints"),
-            max_level: i("maxPlayerLevel"),
-            experience_equation: Expr::parse(
-                rec.str("experienceLevelEquation")
-                    .context("experienceLevelEquation")?,
-            )?,
+            max_level,
+            experience_equation,
         })
+    }
+
+    fn equation(eq: &Expr, level: i32) -> u64 {
+        (eq.eval_slots(&[level as f32]) + 0.5).max(0.0) as u64
+    }
+
+    /// Total experience needed to leave `level`: `(int)(eq(playerLevel = level) + 0.5)`, at least 0.
+    #[inline]
+    pub fn threshold(&self, level: i32) -> u64 {
+        match self.thresholds.get(level as usize) {
+            Some(&t) => t,
+            None => Self::equation(&self.experience_equation, level),
+        }
     }
 
     /// Exact f32 rates (the `ExperienceLevelControl.*Increment` fields).
@@ -331,10 +411,7 @@ impl LevelTable {
     /// (`ExperienceLevelControl::GetExperienceForLevel`): `(int)(eq(playerLevel = level - 1) + 0.5)`,
     /// i.e. the cumulative total needed to *reach* `level`.
     pub fn experience_for_level(&self, level: i32) -> i64 {
-        let pl = (level - 1) as f32;
-        let v = self
-            .experience_equation
-            .eval(&|n| (n.eq_ignore_ascii_case("playerLevel")).then_some(pl));
+        let v = self.experience_equation.eval_slots(&[(level - 1) as f32]);
         (v + 0.5) as i64
     }
 }
@@ -609,10 +686,10 @@ impl CombatVars {
     }
 
     pub fn eval(&self, e: &Expr) -> f32 {
-        e.eval_slots(&self.values(), &Self::slot)
+        e.eval_slots(&self.values())
     }
 
-    pub fn for_character(acc: &CharAttrAccumulator, level: i32) -> Self {
+    pub(crate) fn for_character(acc: &CharAttrAccumulator, level: i32) -> Self {
         Self {
             strength: acc.get(CharAttr::Physique),
             dexterity: acc.get(CharAttr::Cunning),
@@ -709,18 +786,13 @@ impl EngineConstants {
 #[derive(Debug, Clone, Default)]
 pub struct BioStore {
     pub base: CharAttrAccumulator,
-    /// `characterLifeRegen`/`characterManaRegen` equations of the bio equation record
-    /// ([`Self::apply_equations`]). Only creatures without a bio record fall back to
-    /// the player-resource equations ([`PlayerRegen`]).
-    pub life_regen_equation: Option<Expr>,
-    pub mana_regen_equation: Option<Expr>,
     /// The record's flat regen values, restored when a bio record leaves a regen equation unset
     /// (the store keeps the flat value then).
     flat_regen: [f32; 2],
 }
 
 /// The attributes `CharAttributeStore_Bio::Load` reads from a creature record.
-pub const BIO_STORE_ATTRS: [CharAttr; 13] = [
+pub(crate) const BIO_STORE_ATTRS: [CharAttr; 13] = [
     CharAttr::Physique,
     CharAttr::Cunning,
     CharAttr::Spirit,
@@ -738,7 +810,7 @@ pub const BIO_STORE_ATTRS: [CharAttr; 13] = [
 
 /// Slots `CharacterBio::EvaluateEquations` fills from the bio
 /// equation record, in order.
-pub const BIO_EQUATION_SLOTS: [(CharAttr, &str); 9] = [
+pub(crate) const BIO_EQUATION_SLOTS: [(CharAttr, &str); 9] = [
     (CharAttr::Physique, "characterStrength"),
     (CharAttr::Cunning, "characterDexterity"),
     (CharAttr::Spirit, "characterIntelligence"),
@@ -779,76 +851,122 @@ impl BioStore {
         ];
         base.value[CharAttr::LifeRegen as usize] = 0.0;
         base.value[CharAttr::EnergyRegen as usize] = 0.0;
-        Self {
-            base,
-            life_regen_equation: None,
-            mana_regen_equation: None,
-            flat_regen,
-        }
+        Self { base, flat_regen }
     }
 
-    /// Evaluates a bio equation record at `char_level` (`charLevel`
-    /// variable `CharacterBio::ResolveEquationVariable`), replacing
-    /// the base values like `EvaluateEquations` does, the regen ones too (every other variable is
-    /// 0 then, `elapsedTime` included). A regen equation the record leaves unset keeps the creature
-    /// record's flat value and regens nothing.
-    pub fn apply_equations(&mut self, bio: &Record, char_level: i32) -> Result<()> {
+    /// Replaces the base values by a bio equation record's at `char_level` (`charLevel`
+    /// variable `CharacterBio::ResolveEquationVariable`), like `EvaluateEquations` does, the regen ones too (every
+    /// other variable is 0 then, `elapsedTime` included). A regen equation the record leaves unset keeps the
+    /// creature record's flat value and regens nothing.
+    pub(crate) fn apply_equations(&mut self, bio: &BioBake, char_level: i32) -> Result<()> {
         self.base.value[CharAttr::LifeRegen as usize] = self.flat_regen[0];
         self.base.value[CharAttr::EnergyRegen as usize] = self.flat_regen[1];
-        for (attr, field) in BIO_EQUATION_SLOTS {
-            let Some(src) = bio.get(field).and_then(|v| v.first()) else {
-                continue;
-            };
-            let e = match src {
-                RawValue::Str(s) if !s.is_empty() => match record_expr(bio, field, s) {
-                    Some(e) => (*e).clone(),
-                    None => Expr::parse(s).with_context(|| field.to_owned())?,
-                },
-                RawValue::Str(_) => continue,
-                other => Expr::Num(other.as_f32().unwrap_or(0.0)),
-            };
-            let lvl = char_level as f32;
-            self.base.value[attr as usize] =
-                e.eval(&|n| n.eq_ignore_ascii_case("charLevel").then_some(lvl));
-            match attr {
-                CharAttr::LifeRegen => self.life_regen_equation = Some(e),
-                CharAttr::EnergyRegen => self.mana_regen_equation = Some(e),
-                _ => {}
+        if let Some(field) = bio.bad {
+            bail!("{field}");
+        }
+        for ((attr, _), v) in BIO_EQUATION_SLOTS.iter().zip(bio.base_at(char_level)) {
+            if let Some(v) = v {
+                self.base.value[*attr as usize] = v;
             }
         }
         Ok(())
+    }
+}
+
+/// The variables of a bio equation, in slot order ([`BioBake`]): the equations read them by name in any case.
+/// `charLevel` is set when the base values are evaluated, all of them (with `elapsedTime` 1) in `apply_regen`.
+const BIO_VARS: [&str; 10] = [
+    "charlevel",
+    "liferegen",
+    "liferegenmod",
+    "lifetotal",
+    "manaregen",
+    "manaregenmod",
+    "manatotal",
+    "physique",
+    "intelligence",
+    "elapsedtime",
+];
+
+/// A bio equation record ([`BIO_EQUATION_SLOTS`]) parsed once ([`bio_bake`]) with its base values per character
+/// level.
+pub(crate) struct BioBake {
+    /// The equation of each slot; `None` when the record leaves it absent or empty.
+    eqs: [Option<Expr>; 9],
+    /// The first slot's field whose equation does not parse.
+    bad: Option<&'static str>,
+    /// Each level's evaluated slots (`CharacterBio::EvaluateEquations`).
+    levels: Mutex<HashMap<i32, [Option<f32>; 9]>>,
+}
+
+/// `bio`'s [`BioBake`].
+pub(crate) fn bio_bake(bio: &Record) -> Derived<'static, BioBake> {
+    static BAKES: Side<BioBake> = Side::new();
+    BAKES.get_or_fresh(bio, || BioBake::new(bio))
+}
+
+impl BioBake {
+    fn new(bio: &Record) -> Self {
+        let slot = |n: &str| {
+            BIO_VARS
+                .iter()
+                .position(|v| n.eq_ignore_ascii_case(v))
+                .map(|i| i as u8)
+        };
+        let mut eqs = [const { None }; 9];
+        let mut bad = None;
+        for (i, (_, field)) in BIO_EQUATION_SLOTS.iter().enumerate() {
+            let Some(src) = bio.get(field).and_then(|v| v.first()) else {
+                continue;
+            };
+            match src {
+                RawValue::Str(s) if !s.is_empty() => match Expr::parse_with(s, &slot) {
+                    Ok(e) => eqs[i] = Some(e),
+                    Err(_) => {
+                        bad.get_or_insert(*field);
+                    }
+                },
+                RawValue::Str(_) => {}
+                other => eqs[i] = Some(Expr::num(other.as_f32().unwrap_or(0.0))),
+            }
+        }
+        Self {
+            eqs,
+            bad,
+            levels: Mutex::default(),
+        }
+    }
+
+    /// The slots' values at `char_level`: every variable but `charLevel` is 0.
+    fn base_at(&self, char_level: i32) -> [Option<f32>; 9] {
+        *self.levels.lock().entry(char_level).or_insert_with(|| {
+            let mut vars = [0.0; BIO_VARS.len()];
+            vars[0] = char_level as f32;
+            self.eqs
+                .each_ref()
+                .map(|e| e.as_ref().map(|e| e.eval_slots(&vars)))
+        })
     }
 
     /// `CharacterBio::Update` evaluates both custom equations with the accumulated attributes and
     /// `CharacterBio::ResolveEquationVariable`'s other inputs. Each missing equation returns 0,
     /// not the player-resource rate. Store the rates evaluated at `elapsedTime = 1`.
     pub(crate) fn apply_regen(&self, sheet: &mut CharacterSheet, acc: &CharAttrAccumulator) {
-        let eval = |eq: &Option<Expr>| {
-            eq.as_ref().map_or(0.0, |e| {
-                e.eval(&|n| {
-                    let is = |k: &str| n.eq_ignore_ascii_case(k);
-                    match () {
-                        _ if is("charlevel") => Some(sheet.level as f32),
-                        _ if is("liferegen") => Some(sheet.life_regen),
-                        _ if is("liferegenmod") => Some(acc.modifier[CharAttr::LifeRegen as usize]),
-                        _ if is("lifetotal") => Some(sheet.life),
-                        _ if is("manaregen") => Some(sheet.energy_regen),
-                        _ if is("manaregenmod") => {
-                            Some(acc.modifier[CharAttr::EnergyRegen as usize])
-                        }
-                        _ if is("manatotal") => Some(sheet.usable_energy()),
-                        _ if is("physique") => Some(sheet.physique),
-                        _ if is("intelligence") => Some(sheet.spirit),
-                        _ if is("elapsedtime") => Some(1.0),
-                        _ => None,
-                    }
-                })
-            })
-        };
-        let life = eval(&self.life_regen_equation);
-        let mana = eval(&self.mana_regen_equation);
-        sheet.life_regen_per_sec = life;
-        sheet.energy_regen_per_sec = mana;
+        let vars = [
+            sheet.level as f32,
+            sheet.life_regen,
+            acc.modifier[CharAttr::LifeRegen as usize],
+            sheet.life,
+            sheet.energy_regen,
+            acc.modifier[CharAttr::EnergyRegen as usize],
+            sheet.usable_energy(),
+            sheet.physique,
+            sheet.spirit,
+            1.0,
+        ];
+        let eval = |i: usize| self.eqs[i].as_ref().map_or(0.0, |e| e.eval_slots(&vars));
+        sheet.life_regen_per_sec = eval(7);
+        sheet.energy_regen_per_sec = eval(8);
     }
 }
 
@@ -979,21 +1097,41 @@ pub struct BioBase {
     pub original: [f32; 3],
 }
 
-pub type Source<'a> = Box<dyn Fn(&mut CharAttrAccumulator) + 'a>;
-
 /// Accumulation order of `CharacterBio::UpdateResources`:
 /// bio store -> skills -> misc (item sets) -> game balance ->
-/// mutators -> equipment. Sources are closures that add their records; the
-/// profile builders put mutators in `game_balance` after the paks (same
-/// order, same raw add).
+/// mutators -> equipment. The profile builders put mutators in `game_balance` after the paks
+/// (same order, same raw add).
 #[derive(Default)]
 pub struct Contributions<'a> {
-    pub skills: Vec<Source<'a>>,
-    pub item_sets: Vec<Source<'a>>,
-    pub game_balance: Vec<Source<'a>>,
-    pub equipment: Vec<Source<'a>>,
+    /// Skill records at their level index.
+    pub skills: &'a [(&'a Record, usize)],
+    /// Resolved attributes of each active item set's bonus.
+    pub item_sets: Vec<&'a [Attr]>,
+    pub game_balance: Vec<(&'a Record, usize)>,
+    /// Resolved attributes of each worn item.
+    pub equipment: Vec<&'a [Attr]>,
     /// The holder's [`slow_resistance`], known before the skills pass like the engine's defense pre-pass.
     pub slow_resistance: f32,
+}
+
+/// The character attributes of resolved item / set attributes.
+fn add_attrs(acc: &mut CharAttrAccumulator, attrs: &[Attr]) {
+    for a in attrs {
+        for (k, v) in &a.values {
+            let Some(def) = crate::stat_map::def_of(*k) else {
+                continue;
+            };
+            let Some(attr) = def.char_attr() else {
+                continue;
+            };
+            match def.family {
+                AttrFamily::CharacterValue => acc.add_value(attr, *v),
+                AttrFamily::CharacterModifier => acc.add_modifier(attr, *v),
+                AttrFamily::CharacterMultiplier => acc.add_multiplier(attr, *v),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Builds the final accumulator. Only the skill, item-set and equipment
@@ -1006,10 +1144,16 @@ pub fn accumulate(
 ) -> CharAttrAccumulator {
     let mut acc = bio.base.clone();
     acc.slow_resistance = c.slow_resistance;
-    acc.contribute(rates, |a| c.skills.iter().for_each(|f| f(a)));
-    acc.contribute(rates, |a| c.item_sets.iter().for_each(|f| f(a)));
-    c.game_balance.iter().for_each(|f| f(&mut acc));
-    acc.contribute(rates, |a| c.equipment.iter().for_each(|f| f(a)));
+    acc.contribute(rates, |a| {
+        for (sk, li) in c.skills {
+            a.add_record(sk, *li);
+        }
+    });
+    acc.contribute(rates, |a| c.item_sets.iter().for_each(|s| add_attrs(a, s)));
+    for &(rec, li) in &c.game_balance {
+        acc.add_record(rec, li);
+    }
+    acc.contribute(rates, |a| c.equipment.iter().for_each(|s| add_attrs(a, s)));
     acc
 }
 
@@ -1026,44 +1170,45 @@ pub struct PlayerRegen {
 }
 
 impl PlayerRegen {
+    /// The equations parse with slots 0 = `physique`, 1 = `intelligence`, 2 = `elapsedTime` and 3 = the regen
+    /// variable (`lifeRegen` / `manaRegen`).
     pub fn from_record(rec: &Record) -> Self {
-        let p = |k: &str| rec.str(k).and_then(|s| Expr::parse(s).ok());
+        let p = |k: &str, regen_var: &str| {
+            let slot = |n: &str| {
+                ["physique", "intelligence", "elapsedtime", regen_var]
+                    .iter()
+                    .position(|v| n.eq_ignore_ascii_case(v))
+                    .map(|i| i as u8)
+            };
+            rec.str(k).and_then(|s| Expr::parse_with(s, &slot).ok())
+        };
         Self {
-            life: p("lifeRegenEquation"),
-            mana: p("manaRegenEquation"),
+            life: p("lifeRegenEquation", "liferegen"),
+            mana: p("manaRegenEquation", "manaregen"),
         }
     }
 }
 
 impl PlayerRegen {
-    fn eval(e: &Expr, regen_var: &str, regen: f32, physique: f32, intelligence: f32) -> f32 {
-        e.eval(&|n| {
-            let is = |k: &str| n.eq_ignore_ascii_case(k);
-            match () {
-                _ if is("physique") => Some(physique),
-                _ if is("intelligence") => Some(intelligence),
-                _ if is("elapsedtime") => Some(1.0),
-                _ if is(regen_var) => Some(regen),
-                _ => None,
-            }
-        })
+    fn eval(e: &Expr, regen: f32, physique: f32, intelligence: f32) -> f32 {
+        e.eval_slots(&[physique, intelligence, 1.0, regen])
     }
 
     /// `CharacterBio::GetLifeRegenValue(regen, mod, 1)`: the
     /// life equation at elapsedTime 1 with `lifeRegen` = `regen` (no equation: 0).
-    pub fn life_value(&self, regen: f32, physique: f32, intelligence: f32) -> f32 {
-        self.life.as_ref().map_or(0.0, |e| {
-            Self::eval(e, "liferegen", regen, physique, intelligence)
-        })
+    pub(crate) fn life_value(&self, regen: f32, physique: f32, intelligence: f32) -> f32 {
+        self.life
+            .as_ref()
+            .map_or(0.0, |e| Self::eval(e, regen, physique, intelligence))
     }
 
     /// `CharacterBio::GetManaRegenValue(regen, mod, 1, intelligence)`:
     /// the mana equation with `manaRegen` = `regen`; a non-zero
     /// `intelligence` replaces the bio's for the call.
-    pub fn mana_value(&self, regen: f32, physique: f32, intelligence: f32) -> f32 {
-        self.mana.as_ref().map_or(0.0, |e| {
-            Self::eval(e, "manaregen", regen, physique, intelligence)
-        })
+    pub(crate) fn mana_value(&self, regen: f32, physique: f32, intelligence: f32) -> f32 {
+        self.mana
+            .as_ref()
+            .map_or(0.0, |e| Self::eval(e, regen, physique, intelligence))
     }
 }
 
@@ -1072,7 +1217,7 @@ impl CharacterSheet {
         (self.energy - self.energy_reserve).max(0.0)
     }
 
-    pub fn apply_player_regen(&mut self, eq: &PlayerRegen) {
+    pub(crate) fn apply_player_regen(&mut self, eq: &PlayerRegen) {
         let (phys, spirit) = (self.physique, self.spirit);
         if eq.life.is_some() {
             self.life_regen_per_sec = eq.life_value(self.life_regen, phys, spirit);
@@ -1132,7 +1277,9 @@ pub fn record_resistances(rec: &Record) -> Vec<(CombatType, f32)> {
 /// `DefenseAttributeAbs_AllResistance::AddToAccumulator`,
 /// `DefenseAttributeAbs_TotalSpeed::AddToAccumulator`); zero fields are
 /// left out.
-pub fn expand_resistances(get: impl Fn(gd_formats::sym::Sym) -> f32) -> Vec<(CombatType, f32)> {
+pub(crate) fn expand_resistances(
+    get: impl Fn(gd_formats::sym::Sym) -> f32,
+) -> Vec<(CombatType, f32)> {
     let mut out = Vec::new();
     for d in family(AttrFamily::Defense) {
         let (Some(field), Some(ty)) = (crate::stat_map::syms(d).value, d.combat_type()) else {

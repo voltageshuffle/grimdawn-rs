@@ -7,7 +7,7 @@
 //!
 //! The windows coupled to the binary's audio mixer, world streaming or menu scene stay in `grimdawn::ui`;
 //! the presentation state they share with the input systems is [`state`].
-#![allow(clippy::type_complexity)]
+#![allow(clippy::type_complexity, reason = "Bevy query tuples")]
 #![no_std]
 
 extern crate alloc;
@@ -20,7 +20,7 @@ pub mod prelude {
         AppExtStates, DespawnOnExit, NextState, OnEnter, OnExit, State, States, in_state,
     };
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -111,8 +111,8 @@ pub struct HudValues {
     pub name: String,
     /// Character-window numbers by field name without the `tabN` prefix
     /// (e.g. `StrengthNumber`); missing ones show 0.
-    pub stats: alloc::collections::BTreeMap<String, String>,
-    pub rollovers: alloc::collections::BTreeMap<String, gd_sim::sheet::RollValues>,
+    pub stats: gd_sim::sheet::Rows<String>,
+    pub rollovers: gd_sim::sheet::Rows<gd_sim::sheet::RollValues>,
     pub armor: gd_sim::sheet::ArmorBreakdown,
     /// The left / right mouse skill's damage lines: the page II LMB / RMB rollovers.
     pub skill_breakdown: [Vec<(bool, gd_sim::attributes::CombatType, f32, f32)>; 2],
@@ -128,8 +128,8 @@ pub struct HudValues {
     pub hotbar: Vec<Option<String>>,
     /// Hotbar row shown on the number slots (0, or 1 while Ctrl is held).
     pub hotbar_row: usize,
-    /// The hot slots' key labels by HUD master field; a rebind is a layout change.
-    pub hotbar_labels: alloc::collections::BTreeMap<&'static str, String>,
+    /// The skill slots' key labels by [`hud::HudSlot`] index; a rebind is a layout change.
+    pub hotbar_labels: [String; hud::SKILL_SLOTS],
     pub pet_buffs: Vec<(Entity, Vec<String>)>,
     /// The hovered character's debuff icons (`monsterBarsDebuffs`).
     pub target_debuffs: Vec<status::TargetDebuff>,
@@ -187,7 +187,7 @@ impl Default for HudValues {
 
 /// The player values that change most frames, written in place by [`view::collect`]; their readers
 /// animate in place.
-#[derive(Resource, Clone, PartialEq)]
+#[derive(Resource, Clone, Default, PartialEq)]
 pub struct HudVitals {
     pub health: f32,
     pub health_max: f32,
@@ -206,25 +206,6 @@ pub struct HudVitals {
     /// `(life + PotionOverTime.life) / life_max` clamped to 0..1 (`Character::GetPotentialLife`).
     pub health_gain: f32,
     pub hot_slots: Vec<hud::HotSlotState>,
-}
-
-impl Default for HudVitals {
-    fn default() -> Self {
-        Self {
-            health: 0.0,
-            health_max: 0.0,
-            energy: 0.0,
-            energy_max: 0.0,
-            energy_reserved: 0.0,
-            constitution: 0.0,
-            constitution_max: 0.0,
-            status: Vec::new(),
-            cooldowns: Vec::new(),
-            damage_taken_debuff: 0.0,
-            health_gain: 0.0,
-            hot_slots: Vec::new(),
-        }
-    }
 }
 
 #[derive(Resource, Default, Clone, PartialEq)]
@@ -384,7 +365,7 @@ struct HudSig {
     row: usize,
     skills: gd_sim::skills::SkillBook,
     hotbar: Vec<Option<String>>,
-    hotbar_labels: alloc::collections::BTreeMap<&'static str, String>,
+    hotbar_labels: [String; hud::SKILL_SLOTS],
     loot_button: lootfilter::HudButton,
     menu_down: [bool; 2],
     weapon_swap: bool,
@@ -468,7 +449,8 @@ impl CharacterSig {
         }
     }
     fn skill_tags(v: &HudValues) -> [Option<&String>; 2] {
-        ["list.SkillTag0", "list.SkillTag1"].map(|k| v.stats.get(k))
+        use gd_sim::sheet::Row as R;
+        [R::ListSkillTag0, R::ListSkillTag1].map(|k| v.stats.get(k))
     }
     fn same(&self, l: &Live) -> bool {
         let v = l.values;
@@ -709,71 +691,68 @@ impl Plugin for UiPlugin {
         );
         #[cfg(feature = "dev")]
         app.add_systems(PreStartup, open_panels);
-        app
-            // Before the windows that reset the mouse.
-            .add_systems(
-                PreUpdate,
-                widgets::mouse_input
-                    .after(anvil_app::input::InputSystems)
-                    .before(gamemenu::GameMenuInputSet)
-                    .before(crate::state::options::OptionsInputSet),
+        app.add_systems(
+            PreUpdate,
+            widgets::mouse_input
+                .after(anvil_app::input::InputSystems)
+                .before(gamemenu::GameMenuInputSet)
+                .before(crate::state::options::OptionsInputSet),
+        )
+        .add_systems(Update, load_tags.before(HudSet))
+        .add_systems(
+            Update,
+            (
+                esc_dispatcher
+                    .after(window::WindowClicks)
+                    .after(crate::state::pets::PetInputSet),
+                hud::hud_input,
             )
-            .add_systems(Update, load_tags.before(HudSet))
-            .add_systems(
-                Update,
+                .in_set(gd_ui_kit::UiInputSet),
+        )
+        .add_systems(
+            Update,
+            gd_game::pause::apply_pause_key
+                .after(UiInputSet)
+                .before(gd_game_core::player::PlayerSet),
+        )
+        .add_systems(
+            Update,
+            trade::live_gold
+                .after(HudSet)
+                .after(crate::state::trade::TradeInputSet)
+                .in_set(UiPlaySet),
+        )
+        .add_systems(
+            Update,
+            (
                 (
-                    // After the window clicks (a modal box answers Esc first) and the pet input.
-                    esc_dispatcher
-                        .after(window::WindowClicks)
-                        .after(crate::state::pets::PetInputSet),
-                    hud::hud_input,
+                    swap_fresh_and_toggle_panels,
+                    rebuild,
+                    hud::button_states,
+                    hud::hot_slot_states,
+                    hud::hot_slot_dim,
+                    character::scroll_sheet,
+                    hud::animate_bars,
+                    hud::flash_bars,
                 )
-                    .in_set(gd_ui_kit::UiInputSet),
-            )
-            .add_systems(
-                Update,
-                gd_game::pause::apply_pause_key
-                    .after(UiInputSet)
-                    .before(gd_game_core::player::PlayerSet),
-            )
-            .add_systems(
-                Update,
-                trade::live_gold
-                    .after(HudSet)
-                    .after(crate::state::trade::TradeInputSet)
-                    .in_set(UiPlaySet),
-            )
-            .add_systems(
-                Update,
+                    .chain()
+                    .in_set(HudBuildSet),
                 (
-                    (
-                        swap_fresh_and_toggle_panels,
-                        rebuild,
-                        hud::button_states,
-                        hud::hot_slot_states,
-                        hud::hot_slot_dim,
-                        character::scroll_sheet,
-                        hud::animate_bars,
-                        hud::flash_bars,
-                    )
-                        .chain()
-                        .in_set(HudBuildSet),
-                    (
-                        hud::orb_texts,
-                        hud::pulse_hud,
-                        character::sheet_vitals,
-                        status::draw,
-                        cooldown::draw,
-                        status::hotbar_tooltip,
-                        status::buff_tooltip,
-                        skills::tooltip,
-                        hud::clock_and_fps,
-                    )
-                        .chain()
-                        .in_set(HudSet),
+                    hud::orb_texts,
+                    hud::pulse_hud,
+                    character::sheet_vitals,
+                    status::draw,
+                    cooldown::draw,
+                    status::hotbar_tooltip,
+                    status::buff_tooltip,
+                    skills::tooltip,
+                    hud::clock_and_fps,
                 )
-                    .chain(),
-            );
+                    .chain()
+                    .in_set(HudSet),
+            )
+                .chain(),
+        );
     }
 }
 
@@ -814,7 +793,7 @@ pub fn load_tags(
     mut fonts: ResMut<FontCache>,
     mut values: ResMut<HudValues>,
     player: Query<&gd_game_core::player::Loadout, With<gd_game_core::player::Player>>,
-    mut loaded: Local<Option<(Option<String>, String)>>,
+    mut loaded: Local<Option<(Option<String>, &'static str)>>,
 ) {
     let male = player.single().is_none_or(|l| !l.female);
     if fonts.male != male {
@@ -825,11 +804,11 @@ pub fn load_tags(
     let lang = data.language();
     let same = loaded
         .as_ref()
-        .is_some_and(|(m, l)| m.as_deref() == active && l == &lang);
+        .is_some_and(|(m, l)| m.as_deref() == active && *l == lang);
     if !same {
         *loaded = Some((active.map(str::to_owned), lang));
         fonts.load_tags(&data);
-        values.hotbar_labels.clear();
+        values.hotbar_labels.iter_mut().for_each(String::clear);
     }
 }
 
@@ -853,7 +832,7 @@ fn toggle_panels(
 /// case 52, `CursorHandlerEnchant::Escape`; INFERENCE Esc follows the same focus model): the open modals
 /// front-to-back, then the focus stack of open windows; with nothing open it opens the game menu. The
 /// PreUpdate input systems that swallow the keyboard leave Escape alive for it ([`keys::reset_but_escape`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn esc_dispatcher(
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -996,7 +975,6 @@ fn esc_dispatcher(
         false
     };
     if !closed {
-        // Nothing open: the game menu (it replaces the pause key's pause).
         windows.menu.open = true;
         pause_out.write(gd_game_core::pause::PauseKey(Some(false)));
     }
@@ -1037,7 +1015,7 @@ fn docked(
 }
 
 /// Builds the groups whose signature changed; a closed window's group is despawned and its layout cache reset.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn rebuild(
     mut commands: Commands,
@@ -1099,7 +1077,6 @@ fn rebuild(
     let s = assets.scale(size);
     let screen = Vec2::new(size.x as f32, size.y as f32);
     let spawn = |commands: &mut Commands, seq: &mut gd_ui_kit::UiSeqCounter, g: Group| {
-        // Even local z: the odd one between `Hud` and `Character` is [`HUD_OVERLAY_Z`].
         let z = 2 * Group::ALL.iter().position(|x| *x == g).unwrap_or(0) as i32;
         commands
             .spawn((

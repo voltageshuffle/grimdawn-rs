@@ -55,7 +55,7 @@ pub struct SavePlugin;
 
 impl Plugin for SavePlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<SaveRequest>()
+        app.add_message::<SaveRequest>()
             .init_default::<BoxedItems>()
             .init_default::<gd_game_core::stash::SharedFiles>()
             .add_systems(Update, save_game.in_set(SaveStage::Save))
@@ -93,7 +93,7 @@ fn free_cell(
         .find_map(|b| sacks[b].find_position(size).map(|c| (b, c)))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn build_gdc(
     template: &Gdc,
     progress: &PlayerProgress,
@@ -278,8 +278,8 @@ fn build_gdc(
                     s.sublevel = *u;
                 }
                 if db
-                    .get(name.as_str())
-                    .is_some_and(|r| gd_sim::skills::is_toggle(&r.class))
+                    .get_sym(name)
+                    .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
                 {
                     s.skill_active = active as u8;
                 }
@@ -294,8 +294,8 @@ fn build_gdc(
                 sublevel: loadout.skills.unlock.get(&name).copied().unwrap_or(0),
                 skill_active: (active
                     && db
-                        .get(name.as_str())
-                        .is_some_and(|r| gd_sim::skills::is_toggle(&r.class)))
+                        .get_sym(name)
+                        .is_some_and(|r| gd_sim::skills::is_toggle(r.class)))
                     as u8,
                 skill_transition: 0,
                 autocast_skill: String::new(),
@@ -468,6 +468,7 @@ pub fn start_hook(hook: &[f32]) -> Option<Vec3> {
 /// Where the player starts a session (None: a new character on a map without a spawn point).
 pub fn player_start(
     map: &gd_formats::map::MapFile,
+    groups: &gd_formats::map::sector::InstanceGroups,
     map_spawn: Option<Vec3>,
     loaded: Option<&Gdc>,
     choice: &gd_game_core::session::Choice,
@@ -485,8 +486,7 @@ pub fn player_start(
     // PORT: a save without `map.dat` (the engine fails such a load) starts at its current respawn point
     // (`Player::GetClosestRespawnPoint`: the uid's instance-group entity data), else the map's spawn point.
     let want = gd_formats::map::uid_words(&ch.respawns.current[diff]);
-    let found = map
-        .instance_groups
+    let found = groups
         .entity_data(&want)
         .and_then(|e| e.world)
         .map(Vec3::from);
@@ -737,7 +737,7 @@ fn contents_hash(inv: &Inventory) -> u64 {
 }
 
 /// [`AutoSave`]'s per-frame part of `Player::UpdateSelf`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn autosave(
     time: Res<Time>,
     mut auto: ResMut<AutoSave>,
@@ -761,7 +761,7 @@ pub fn autosave(
         })
         .count()
         > 0;
-    let tokens = rt.map(|rt| rt.story.borrow().player.tokens.len());
+    let tokens = rt.map(|rt| rt.story.player.tokens.len());
     let token_added = matches!((auto.tokens, tokens), (Some(a), Some(b)) if b > a);
     auto.tokens = tokens;
     if quest_updated || token_added {
@@ -805,7 +805,7 @@ pub fn autosave(
     auto.dirty = false;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn save_game(
     mut requests: MessageReader<SaveRequest>,
@@ -830,7 +830,7 @@ pub fn save_game(
         ),
         With<Player>,
     >,
-    story: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    mut story: Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
     travel: Option<Res<crate::riftgates::TravelState>>,
     stash: Option<Res<gd_game_core::stash::Stash>>,
     factions: Option<Res<crate::factions::PlayerFactions>>,
@@ -905,7 +905,7 @@ pub fn save_game(
         return;
     };
     let template = match (&loaded, &new_character) {
-        (Some(l), _) => l.0.as_ref(),
+        (Some(l), _) => &l.0,
         (None, Some(n)) => &n.0,
         (None, None) => {
             warn!("save: no session character");
@@ -923,7 +923,7 @@ pub fn save_game(
         factions.as_deref(),
         devotion.as_deref(),
         unlock.map(|u| u.0),
-        &data.db,
+        data.db,
         &boxed.0,
     );
     g.info.last_difficulty = gd_game_core::session::last_difficulty(game_mode.0, &choice);
@@ -933,7 +933,7 @@ pub fn save_game(
         for (set, page) in c.pages() {
             write_hotbar(
                 &mut g,
-                &data.db,
+                data.db,
                 set,
                 &crate::weapon_sets::save_order(page, inv.alternate),
             );
@@ -950,8 +950,8 @@ pub fn save_game(
     }
     counts.apply(&mut g.stats);
     // The Crucible's records.
-    if let Some(rt) = &story {
-        let mut st = rt.story.borrow_mut();
+    if let Some(rt) = story.as_mut() {
+        let st = &mut rt.story;
         st.game.survival.merge_records();
         let sv = &st.game.survival;
         g.info.greatest_survival_difficulty = sv.greatest_difficulty;
@@ -1080,7 +1080,7 @@ pub fn save_game(
         }
     }
     if let Some(rt) = &story {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         let current = s.difficulty();
         let src_folder = choice.save_file(&choice.map_folder());
         for (d, name) in DIFFICULTY_DIRS.iter().enumerate() {
@@ -1190,10 +1190,10 @@ pub fn new_character(
         rng ^= rng << 5;
         rng
     };
-    let gear = |roll: &mut dyn FnMut() -> u32, base: &str| EquipSlot {
+    let gear = |seed: u32, base: &str| EquipSlot {
         item: Item {
             base_name: base.into(),
-            seed: roll(),
+            seed,
             stack_count: 1,
             ..Item::default()
         },
@@ -1208,8 +1208,8 @@ pub fn new_character(
         attached: 0,
     };
 
-    let chest = gear(&mut roll, "records/items/geartorso/a00_torso003.dbr");
-    let legs = gear(&mut roll, "records/items/gearlegs/a00_legs01.dbr");
+    let chest = gear(roll(), "records/items/geartorso/a00_torso003.dbr");
+    let legs = gear(roll(), "records/items/gearlegs/a00_legs01.dbr");
     let legs_seed = legs.item.seed;
     let mut equipment = vec![empty(0), empty(0), chest, legs];
     equipment.extend((0..8).map(|_| empty(legs_seed)));
@@ -1217,14 +1217,8 @@ pub fn new_character(
         WeaponSet {
             flag: 0,
             slots: [
-                gear(
-                    &mut roll,
-                    "records/items/gearweapons/blunt1h/a00_blunt001.dbr",
-                ),
-                gear(
-                    &mut roll,
-                    "records/items/gearweapons/shields/a00_shield01.dbr",
-                ),
+                gear(roll(), "records/items/gearweapons/blunt1h/a00_blunt001.dbr"),
+                gear(roll(), "records/items/gearweapons/shields/a00_shield01.dbr"),
             ],
         },
         WeaponSet {

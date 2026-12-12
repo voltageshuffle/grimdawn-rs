@@ -39,7 +39,6 @@
 //! suppressed) a blank and `tagCraftingLearn`.
 //! `ItemEnchantment`, `ItemSet`, `OneShot_Potion` and `QuestItem::GetUIDisplayText`
 //! follow the same structure.
-use super::db::{Fields, ItemDb};
 use super::resolve::{
     Classification, ResolvedItem, Source, StoreKind, is_equipment_class, record_attrs,
     record_attrs_at, resolve,
@@ -54,17 +53,19 @@ use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_formats::text::TagTable;
 use gd_formats::text::gender;
+use gd_formats::vfs::Database;
 use gd_formats::vfs::normalize;
 
 #[derive(Clone, Copy)]
 pub struct TipCtx<'a> {
-    pub db: &'a ItemDb,
+    pub db: &'a Database,
     pub tags: &'a TagTable,
     pub have: Have,
     pub equipped: &'a [Item],
     /// `Item::SuppressTextDirections`: the vendor hover hides directions.
     pub suppress_directions: bool,
-    pub formula_known: Option<&'a dyn Fn(&str) -> bool>,
+    /// The account's learned blueprints (`formulas.gst`); `None` knows none.
+    pub formula_known: Option<&'a gd_formats::save::tagged::Tagged>,
     /// The skill tooltip context (the main player's skills and profile): the
     /// skill modifier blocks' numbers pass through it; `None` shows the
     /// modifier records' raw values.
@@ -149,7 +150,7 @@ fn tag_text<'a>(ctx: &'a TipCtx, key: &'a str) -> alloc::borrow::Cow<'a, str> {
 /// with each `gameiteminfo.dbr` block's class: 0..5 -> 3..8, 6 and 15 -> 9,
 /// 8 -> 10, 9 -> 12, 10 -> 14, 11 -> 13, 12 -> 15, 13 -> 16, 14 -> 11
 /// `ItemNameEnchantment`, the double rares 16 / 17 -> 5 like Rare).
-pub fn name_class(c: Classification) -> u8 {
+pub(crate) fn name_class(c: Classification) -> u8 {
     match c {
         Classification::Common => 3,
         Classification::Magical => 4,
@@ -184,7 +185,7 @@ fn classification_word<'a>(ctx: &'a TipCtx, c: Classification) -> &'a str {
 /// The name text: `tagItemNameOrder` pieces for equipment (markup kept), the
 /// record's name tag otherwise; `tagItemNameAndStack` style stack suffix.
 fn display_name(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> String {
-    let mut name = if is_equipment_class(&r.class) {
+    let mut name = if is_equipment_class(r.class) {
         super::naming::compose(ctx.tags, &r.name)
     } else {
         raw_record_name(ctx, base)
@@ -207,7 +208,7 @@ fn raw_record_name(ctx: &TipCtx, rec: &Record) -> String {
 fn name_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Line {
     // A double rare (16/17) draws as Rare ([`name_class`]). These classes force their own
     // classification (`Item*::Load`); PORT: quest items as Quest.
-    let c = match r.class.as_str() {
+    let c = match r.class {
         "ItemRelic" => Classification::Relic,
         "ItemArtifact" => Classification::Artifact,
         "ItemArtifactFormula" => Classification::ArtifactFormula,
@@ -230,8 +231,8 @@ fn name_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Line {
 /// `<class>AscendedSymbol` by its display class ([`Classification::color_index`]); else a
 /// double rare of a rare base (17) `doubleRareMonsterInfrequentSymbol`, a double rare (16)
 /// `doubleRareSymbol`, a rare base (monster infrequent) `monsterInfrequentSymbol`, else none.
-pub fn symbol_bitmap(ctx: &TipCtx, r: &ResolvedItem) -> Option<String> {
-    if !crate::items::resolve::is_equipment_class(&r.class) {
+pub(crate) fn symbol_bitmap(ctx: &TipCtx, r: &ResolvedItem) -> Option<String> {
+    if !crate::items::resolve::is_equipment_class(r.class) {
         return None;
     }
     let info = ctx.db.get("records/game/gameiteminfo.dbr")?;
@@ -267,13 +268,13 @@ pub fn symbol_bitmap(ctx: &TipCtx, r: &ResolvedItem) -> Option<String> {
 /// `reagentBaseBaseName` of a valid blueprint in `gameascendant.dbr`'s `awakenedRecipes`.
 /// PORT: validity checks only that `artifactName` loads (every stock awakened blueprint has
 /// reagents).
-fn pre_awakened(db: &super::ItemDb, base: &str) -> bool {
+fn pre_awakened(db: &Database, base: &str) -> bool {
     let Some(asc) = db.get(crate::ascendant::GAME_ASCENDANT) else {
         return false;
     };
     asc.strs("awakenedRecipes").iter().any(|f| {
         db.get(f).is_some_and(|f| {
-            db.get(f.string("artifactName")).is_some()
+            db.get(f.str("artifactName").unwrap_or("")).is_some()
                 && f.strs("reagentBaseBaseName")
                     .first()
                     .is_some_and(|n| n.eq_ignore_ascii_case(base))
@@ -285,7 +286,7 @@ fn item_head(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let mut out = vec![name_line(ctx, r, base)];
     push_text(
         &mut out,
-        &tag_text(ctx, base.string("itemText")),
+        &tag_text(ctx, base.str("itemText").unwrap_or("")),
         tc::DESCRIPTION,
     );
     if base.bool("soulbound") {
@@ -349,7 +350,7 @@ fn skill_lines(ctx: &TipCtx, item: Option<&Item>, skills: &[(String, bool)]) -> 
     let mut body = Vec::new();
     for (name, auto) in skills {
         let Some(sk) = ctx.db.get(name) else { continue };
-        let disp = tag(ctx, sk.string("skillDisplayName")).to_string();
+        let disp = tag(ctx, sk.str("skillDisplayName").unwrap_or("")).to_string();
         if disp.is_empty() {
             continue;
         }
@@ -364,7 +365,7 @@ fn skill_lines(ctx: &TipCtx, item: Option<&Item>, skills: &[(String, bool)]) -> 
         body.push(line(format!("{disp}{suffix}"), tc::SKILL_NAME));
         push_text(
             &mut body,
-            &tag_text(ctx, sk.string("skillBaseDescription")),
+            &tag_text(ctx, sk.str("skillBaseDescription").unwrap_or("")),
             tc::SKILL_DESCRIPTION,
         );
         if sk.class == "Skill_BuffSelfToggled" {
@@ -421,11 +422,11 @@ fn skill_details(ctx: &TipCtx, item: &Item, skill: &str) -> Vec<Line> {
 fn item_skills(recs: &[&Record]) -> Vec<(String, bool)> {
     let mut v = Vec::new();
     for r in recs {
-        let n = r.string("itemSkillName");
+        let n = r.str("itemSkillName").unwrap_or("");
         if !n.is_empty() {
             v.push((
                 n.to_string(),
-                !r.string("itemSkillAutoController").is_empty(),
+                !r.str("itemSkillAutoController").unwrap_or("").is_empty(),
             ));
         }
     }
@@ -469,17 +470,20 @@ fn pet_bonus_block(ctx: &TipCtx, rec: &Record, level: u32, caller: u8) -> Vec<Li
 /// `defensiveBlockChance` is above 0, `tagShieldBlockInfo` (chance, `defensiveBlock`) and
 /// `ShieldBlockRecoveryTime` (`blockRecoveryTime`), class 18. `blockAbsorption` is not printed.
 fn shield_lines(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
-    let chance = base.float("defensiveBlockChance");
+    let chance = base.f32("defensiveBlockChance").unwrap_or(0.0);
     if !r.class.starts_with("WeaponArmor_Shield") || chance <= 0.0 {
         return Vec::new();
     }
     let info = format(
         tag(ctx, "tagShieldBlockInfo"),
-        &[Arg::Num(chance), Arg::Num(base.float("defensiveBlock"))],
+        &[
+            Arg::Num(chance),
+            Arg::Num(base.f32("defensiveBlock").unwrap_or(0.0)),
+        ],
     );
     let recovery = format(
         tag(ctx, "ShieldBlockRecoveryTime"),
-        &[Arg::Num(base.float("blockRecoveryTime"))],
+        &[Arg::Num(base.f32("blockRecoveryTime").unwrap_or(0.0))],
     );
     vec![line(info, tc::BASE_STATS), line(recovery, tc::BASE_STATS)]
 }
@@ -517,7 +521,7 @@ fn resolved_tooltip(ctx: &TipCtx, item: &Item, r: &ResolvedItem) -> Vec<Line> {
     let Some(base) = ctx.db.get(&item.base_name) else {
         return Vec::new();
     };
-    let mut out = match r.class.as_str() {
+    let mut out = match r.class {
         c if is_equipment_class(c) => equipment(ctx, r, base, false),
         "ItemRelic" => relic(ctx, r, base),
         "ItemArtifact" => artifact(ctx, r, base, false),
@@ -539,7 +543,7 @@ pub fn item_search_text(ctx: &TipCtx, item: &Item) -> Vec<Line> {
     let Some(r) = resolve(ctx.db, item) else {
         return Vec::new();
     };
-    if !is_equipment_class(r.class.as_str()) {
+    if !is_equipment_class(r.class) {
         return resolved_tooltip(ctx, item, &r);
     }
     let Some(base) = ctx.db.get(&item.base_name) else {
@@ -552,7 +556,7 @@ fn generic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let mut out = item_head(ctx, r, base);
     let mut tail = Vec::new();
     // Directions by class (`tagScrollDirections`, `tagNoteHelp` ...).
-    let dir = match r.class.as_str() {
+    let dir = match r.class {
         "OneShot_Scroll" => Some("tagScrollDirections"),
         "ItemNote" => Some("tagNoteHelp"),
         "OneShot_Food" => Some("tagPotionDirections"),
@@ -574,7 +578,7 @@ fn generic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     if r.max_stack > 1 && !ctx.suppress_directions {
         tail.push(line(tag(ctx, "tagCombineStacks"), tc::DIRECTIONS));
@@ -605,7 +609,7 @@ fn potion(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     out.push(blank());
     let t = |k: &str| ctx.tags.get(k).unwrap_or("");
     let mut fx: Vec<String> = Vec::new();
-    let n = |f: &str| base.float(f);
+    let n = |f: &str| base.f32(f).unwrap_or(0.0);
     if n("bonusAttributePoints") != 0.0 {
         fx.push(format_rich(
             t("tagBonusAttribPoint"),
@@ -678,7 +682,7 @@ fn potion(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     if !ctx.suppress_directions {
         out.push(blank());
@@ -703,7 +707,7 @@ fn potion(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
 fn quality_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Option<Line> {
     let weapon = r.class.starts_with("Weapon");
     let ty = if weapon {
-        match super::illusion::weapon_type(&r.class) {
+        match super::illusion::weapon_type(r.class) {
             2 => "tagOneHandedAxe",
             3 => "tagOneHandedSword",
             4 => "tagOneHandedMace",
@@ -722,7 +726,7 @@ fn quality_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Option<Line> {
             _ => "tagWeaponUnknown",
         }
     } else {
-        match super::illusion::item_type(&r.class) {
+        match super::illusion::item_type(r.class) {
             1 => "tagHead",
             2 => "tagAmulet",
             3 => "tagChest",
@@ -768,7 +772,7 @@ fn quality_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Option<Line> {
     let armor_class = if weapon {
         ""
     } else {
-        match base.string("armorClassification") {
+        match base.str("armorClassification").unwrap_or("") {
             "Caster" => gender::adjective(tag(ctx, "tagArmorClass01"), g),
             "Light" => gender::adjective(tag(ctx, "tagArmorClass02"), g),
             "Heavy" => gender::adjective(tag(ctx, "tagArmorClass03"), g),
@@ -853,7 +857,7 @@ fn augment_lines(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
     }
     let name = |skill: &str| {
         skill_display(ctx, skill)
-            .map(|d| tag(ctx, d.string("skillDisplayName")).to_string())
+            .map(|d| tag(ctx, d.str("skillDisplayName").unwrap_or("")).to_string())
             .unwrap_or_default()
     };
     let mut out = Vec::new();
@@ -888,8 +892,10 @@ fn augment_lines(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
 fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
     let mut out = Vec::new();
     for sfx in ["", "2"] {
-        let pct = rec.float(&format!("conversionPercentage{sfx}"));
-        let in_t = rec.string(&format!("conversionInType{sfx}"));
+        let pct = rec
+            .f32(&format!("conversionPercentage{sfx}"))
+            .unwrap_or(0.0);
+        let in_t = rec.str(&format!("conversionInType{sfx}")).unwrap_or("");
         if pct <= 0.0 || in_t.is_empty() {
             continue;
         }
@@ -897,19 +903,15 @@ fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
             store: StoreKind::Conversion,
             class: "ConversionAttribute",
             source: Source::Base,
-            values: vec![
-                (format!("conversionPercentage{sfx}").into(), pct),
-                (format!("conversionInType{sfx}:{in_t}").into(), 0.0),
-                (
-                    format!(
-                        "conversionOutType{sfx}:{}",
-                        rec.string(&format!("conversionOutType{sfx}"))
-                    )
-                    .into(),
-                    0.0,
-                ),
-            ],
+            values: vec![(
+                gd_formats::sym::Sym::new(&format!("conversionPercentage{sfx}")),
+                pct,
+            )],
             global: None,
+            conv: Some(super::resolve::ConvTypes {
+                from: in_t,
+                to: rec.str(&format!("conversionOutType{sfx}")).unwrap_or(""),
+            }),
         });
     }
     out
@@ -923,8 +925,7 @@ fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
 /// PORT: the lines are `skill_tooltip::stat_lines` of the modifier record, numbers without
 /// the player's conversions; `SkillModifierContainer::IsTransmuterExcluded` is not ported.
 fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
-    let mut map: alloc::collections::BTreeMap<String, Vec<String>> =
-        alloc::collections::BTreeMap::new();
+    let mut map: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
     for r in recs {
         for n in 1..=8 {
             let (Some(target), Some(m)) = (
@@ -935,20 +936,27 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
             ) else {
                 continue;
             };
-            let e = map.entry(target.to_string()).or_default();
+            let i = match map.binary_search_by_key(&target, |e| e.0) {
+                Ok(i) => i,
+                Err(i) => {
+                    map.insert(i, (target, Vec::new()));
+                    i
+                }
+            };
+            let e = &mut map[i].1;
             if !e.iter().any(|x| x.eq_ignore_ascii_case(m)) {
-                e.push(m.to_string());
+                e.push(m);
             }
         }
     }
     let mut out = Vec::new();
     for (target, mods) in map {
-        let Some(disp) = skill_display(ctx, &target) else {
+        let Some(disp) = skill_display(ctx, target) else {
             continue;
         };
-        let name = tag(ctx, disp.string("skillDisplayName")).to_string();
+        let name = tag(ctx, disp.str("skillDisplayName").unwrap_or("")).to_string();
         // Grey (`SkillModifierContainer::GetGrayText`): name class 81, lines 82 without colours.
-        let gray = unlearned(ctx, &target);
+        let gray = unlearned(ctx, target);
         let (name_class, body_class) = if gray {
             (GRAY_STATS2, GRAY_STATS3)
         } else {
@@ -992,7 +1000,7 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
             out.push(line(" ", 1));
         }
         let mut name_line = line(name, name_class);
-        name_line.icon = modifier_block_icon(ctx, &target).map(|b| (b, 0.65));
+        name_line.icon = modifier_block_icon(ctx, target).map(|b| (b, 0.65));
         out.push(name_line);
         out.extend(body);
     }
@@ -1015,7 +1023,7 @@ fn blank_before_blocks(ctx: &TipCtx, out: &mut Vec<Line>) {
 fn modifier_block_icon(ctx: &TipCtx, target: &str) -> Option<String> {
     let rec = ctx.db.get(target)?;
     let rec = match ctx.skills {
-        Some(sk) if crate::skills::is_modifier_class(&rec.class) => sk
+        Some(sk) if crate::skills::is_modifier_class(rec.class) => sk
             .trees
             .parent(Sym::new(target), false)
             .and_then(|p| ctx.db.get(p.as_str()))
@@ -1070,12 +1078,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
             .and_then(|s| s.player)
             .map(|(_, p)| p.speed_caps[1].raw)
             .zip(ctx.weapon_anim_rate),
-        base_protection: Some(
-            base.values("defensiveProtection")
-                .first()
-                .copied()
-                .unwrap_or(0.0),
-        ),
+        base_protection: Some(base.f32s_iter("defensiveProtection").next().unwrap_or(0.0)),
     };
     let first = stat_lines_ranged_speed(
         ctx.tags,
@@ -1102,7 +1105,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
     // PORT).
     let weapon_armor = r.class.starts_with("WeaponArmor");
     if r.class.starts_with("Weapon") && !weapon_armor {
-        let speed = base.string("characterBaseAttackSpeedTag");
+        let speed = base.str("characterBaseAttackSpeedTag").unwrap_or("");
         if let Some(word) = speed.strip_prefix("Character")
             && let Some(t) = ctx.tags.get(&format!("tag{word}"))
         {
@@ -1183,7 +1186,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
         crate::skill_tooltip::class::PET_BONUS,
     ));
     out.extend(skill_lines(ctx, Some(item), &item_skills(&recs)));
-    if let Some(set) = r.item_set.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(set) = r.item_set.filter(|s| !s.is_empty()) {
         let block = set_lines(ctx, set);
         if !block.is_empty() {
             out.push(blank());
@@ -1203,7 +1206,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     if !search {
         details_hint(ctx, &mut out);
@@ -1227,7 +1230,7 @@ fn component_bonus(ctx: &TipCtx, rec: &Record, level_index: usize, class: u8) ->
 }
 
 fn relic_levels(rec: &Record, var1: u32) -> (u32, u32) {
-    let need = rec.int("completedRelicLevel").max(1) as u32;
+    let need = rec.i32("completedRelicLevel").unwrap_or(0).max(1) as u32;
     (var1.max(1), need)
 }
 
@@ -1235,7 +1238,10 @@ fn relic_levels(rec: &Record, var1: u32) -> (u32, u32) {
 /// `tagComponentComplete`) when complete, else `tagComponentNumber[Rare]`.
 fn relic_class_line(ctx: &TipCtx, rec: &Record, var1: u32, class: u8) -> Line {
     let (level, need) = relic_levels(rec, var1);
-    let word = classification_word(ctx, Classification::parse(rec.string("itemClassification")));
+    let word = classification_word(
+        ctx,
+        Classification::parse(rec.str("itemClassification").unwrap_or("")),
+    );
     let text = if level >= need {
         format!("{word}{}", tag(ctx, "tagComponentComplete"))
     } else if word.is_empty() {
@@ -1280,7 +1286,7 @@ fn relic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let mut out = vec![name_line(ctx, r, base)];
     push_text(
         &mut out,
-        &tag_text(ctx, base.string("itemText")),
+        &tag_text(ctx, base.str("itemText").unwrap_or("")),
         tc::RELIC_DESCRIPTION,
     );
     out.push(relic_class_line(ctx, base, item.var1, tc::RELIC_NUMBER));
@@ -1292,13 +1298,13 @@ fn relic(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     if !ctx.suppress_directions {
         out.push(blank());
         // `ItemRelic::GetUIDisplayText`: `AreRequirementsMet` gives the apply hint (a partial
         // component too), else a complete one cannot be used and a partial one combines.
-        let key = if requirements_met(&r.requirements, ctx.have, &r.class) {
+        let key = if requirements_met(&r.requirements, ctx.have, r.class) {
             "tagComponentHelp"
         } else if level >= need {
             "tagComponentError"
@@ -1323,7 +1329,7 @@ fn artifact(ctx: &TipCtx, r: &ResolvedItem, base: &Record, preview: bool) -> Vec
     let mut out = vec![name_line(ctx, r, base)];
     push_text(
         &mut out,
-        &tag_text(ctx, base.string("itemText")),
+        &tag_text(ctx, base.str("itemText").unwrap_or("")),
         tc::RELIC_DESCRIPTION,
     );
     out.push(blank());
@@ -1352,7 +1358,7 @@ fn artifact(ctx: &TipCtx, r: &ResolvedItem, base: &Record, preview: bool) -> Vec
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     details_hint(ctx, &mut out);
     out
@@ -1399,9 +1405,12 @@ fn enchantment_bound(ctx: &TipCtx, rec: &Record, level: u32) -> Vec<Line> {
 /// `TripleStringFormat2(faction tag, word, kNameTag)` for a faction augment
 /// (`ItemEnchantment.faction` from `factionSource`, -1000 = none).
 fn enchant_class_text(ctx: &TipCtx, rec: &Record) -> String {
-    let word = classification_word(ctx, Classification::parse(rec.string("itemClassification")));
+    let word = classification_word(
+        ctx,
+        Classification::parse(rec.str("itemClassification").unwrap_or("")),
+    );
     let name = gender::noun(tag(ctx, "tagEnchantmentName"));
-    match faction_tag(rec.string("factionSource")) {
+    match faction_tag(rec.str("factionSource").unwrap_or("")) {
         None => format!("{word}{name}"),
         Some(f) => format!("{} {word}{name}", tag(ctx, &f)),
     }
@@ -1438,7 +1447,7 @@ fn enchantment(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let mut out = vec![name_line(ctx, r, base)];
     push_text(
         &mut out,
-        &tag_text(ctx, base.string("itemText")),
+        &tag_text(ctx, base.str("itemText").unwrap_or("")),
         tc::RELIC_DESCRIPTION,
     );
     if base.bool("soulbound") {
@@ -1453,11 +1462,11 @@ fn enchantment(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         ctx.tags,
         &r.requirements,
         ctx.have,
-        &r.class,
+        r.class,
     ));
     if !ctx.suppress_directions {
         out.push(blank());
-        let met = requirements_met(&r.requirements, ctx.have, &r.class);
+        let met = requirements_met(&r.requirements, ctx.have, r.class);
         out.push(line(
             tag(
                 ctx,
@@ -1477,7 +1486,7 @@ fn enchantment(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
 fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     let mut out = vec![name_line(ctx, r, base)];
     // Description (class 58, colour codes stripped).
-    let desc = gd_formats::text::strip_markup(&tag_text(ctx, base.string("itemText")));
+    let desc = gd_formats::text::strip_markup(&tag_text(ctx, base.str("itemText").unwrap_or("")));
     push_text(&mut out, &desc, tc::FORMULA_DESCRIPTION);
     out.push(blank());
     out.push(line(
@@ -1497,7 +1506,7 @@ fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
             .first()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        let q = base.int(&qty).max(0) as u32;
+        let q = base.i32(&qty).unwrap_or(0).max(0) as u32;
         let Some(rr) = ctx.db.get(&rec_name) else {
             continue;
         };
@@ -1520,18 +1529,22 @@ fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     // The crafted item ([`super::crafting::made_item`]; `forcedRelicCompletion` makes a
     // component complete). PORT: a loot table left as the made item is not expanded.
     let target = super::crafting::made_item(base).unwrap_or_default();
-    let known = ctx.formula_known.is_some_and(|f| f(&r.item.base_name));
+    let known = ctx.formula_known.is_some_and(|f| {
+        f.formula_records()
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&r.item.base_name))
+    });
     if let Some(trec) = ctx.db.get(target)
         && !trec.class.starts_with("Loot")
     {
         out.push(blank());
         let var1 = if base.bool("forcedRelicCompletion") {
-            trec.int("completedRelicLevel").max(1) as u32
+            trec.i32("completedRelicLevel").unwrap_or(0).max(1) as u32
         } else {
             0
         };
         let inner = Item {
-            base_name: target.to_string(),
+            base_name: target.into(),
             var1,
             stack_count: 1,
             ..Default::default()
@@ -1570,10 +1583,13 @@ fn set_lines(ctx: &TipCtx, set: &str) -> Vec<Line> {
     let Some(rec) = ctx.db.get(set) else {
         return Vec::new();
     };
-    let mut out = vec![line(tag(ctx, rec.string("setName")), tc::SET_NAME)];
+    let mut out = vec![line(
+        tag(ctx, rec.str("setName").unwrap_or("")),
+        tc::SET_NAME,
+    )];
     push_text(
         &mut out,
-        &tag_text(ctx, rec.string("setDescription")),
+        &tag_text(ctx, rec.str("setDescription").unwrap_or("")),
         tc::SET_DESCRIPTION,
     );
     let members = rec.strs("setMembers");

@@ -47,18 +47,13 @@ fn dress_marks(
         for &obj in old.map_or(&[][..], |o| &o.0) {
             commands.entity(obj).try_despawn();
         }
-        let db = a.data.db.clone();
+        let db = a.data.db;
         let Some(rec) = db.get(&mark.0) else {
             continue;
         };
         debug!("npc mark {} on {npc:?}", mark.0);
         let obj = commands
-            .spawn((
-                Transform::default(),
-                Visibility::default(),
-                MarkOf(npc),
-                Name::new(mark.0.clone()),
-            ))
+            .spawn((Transform::default(), Visibility::default(), MarkOf(npc)))
             .id();
         a.spawn_record_model(&mut commands, obj, rec);
     }
@@ -67,6 +62,7 @@ fn dress_marks(
 /// Floats each mark over its NPC's head, facing the camera. Runs after propagation, so it writes the mark's
 /// and its mesh parts' `GlobalTransform` directly to avoid a frame of lag.
 fn place_marks(
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut objects: Query<(
         &MarkOf,
         &mut Transform,
@@ -85,7 +81,7 @@ fn place_marks(
         let Ok((ngt, ch)) = npcs.get(m.0) else {
             continue;
         };
-        let head = gd_game_core::casting::attach_point_bind(&ch.body, "Head")
+        let head = gd_game_core::casting::attach_point_bind(ch.mesh(&meshes), "Head")
             .map_or(ngt.translation(), |l| ngt.transform_point(l));
         let scale = ngt.scale().y;
         let at = head + Vec3::Y * 3.0 * scale;
@@ -95,7 +91,6 @@ fn place_marks(
             rotation: Quat::from_rotation_y(d.x.atan2(d.z)),
             scale: Vec3::splat(scale),
         };
-        // Written only when moved: a write flags the transforms changed for the renderer.
         tf.set_if_neq(t);
         let g = GlobalTransform::from(t);
         gt.set_if_neq(g);

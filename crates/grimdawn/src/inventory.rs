@@ -19,6 +19,7 @@
 //! - A bag item never goes to the ground from a click (`BagWidget_HandleMouseEvent` has no drop branch).
 use crate::prelude::*;
 use gd_formats::inventory::{Footprint, Sack, overlaps};
+use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::player::{Loadout, Player};
@@ -61,7 +62,7 @@ impl Plugin for InventoryPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -114,7 +115,6 @@ fn clicks(
     };
     let Some(inv) = inv else { return };
     if !panels.character {
-        // Closing the window ends the apply mode; the held item goes back to a bag.
         *bar_hold = None;
         if inv.applying.is_some() || inv.held.is_some() {
             requests.write(InvRequest::Closed);
@@ -142,7 +142,6 @@ fn clicks(
             )
         }
     };
-    // The local map / quest journal draw above this window.
     if stack.covers(p) || above.covers(p) {
         return;
     }
@@ -152,7 +151,6 @@ fn clicks(
         return;
     }
     capture.0 = true;
-    // A held sheet-bar part keeps scrolling / dragging without a new press.
     if let Some((t, hold)) = bar_hold.as_mut() {
         if buttons.pressed(MouseButton::Left)
             && let Some(sl) = layout.sheet_list.as_ref().filter(|sl| sl.tab == *t)
@@ -176,12 +174,9 @@ fn clicks(
     if !left && !right {
         return;
     }
-    // Apply mode's confirmation and every other Yes/No question take the clicks: a click under it must not swap
-    // the held item.
     if question_up(&inv, &trade, &confirm) {
         return;
     }
-    // The close button: the held item goes back to a bag next frame.
     if left && on_close {
         panels.character = false;
         return;
@@ -196,7 +191,6 @@ fn clicks(
         }
         return;
     }
-    // Page II / III list: section headers fold; the shared bar scrolls.
     if left && let Some(sl) = layout.sheet_list.clone() {
         let t = sl.tab as usize;
         let cur = panels.sheet_scroll[t].clamp(0.0, sl.max);
@@ -227,12 +221,12 @@ fn clicks(
                 &data,
                 "reagentDepositButton",
             ))
-            .and_then(|r| r.str("soundNameDown").map(str::to_owned))
+            .and_then(|r| r.str("soundNameDown"))
         {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
         if inv.held.is_none() && !players.is_empty() {
-            if options.flag("transferConfirmBypass") {
+            if options.flag(Opt::TransferConfirmBypass) {
                 *confirm = gd_ui::apply::InvConfirm::Reagents;
             } else {
                 deposit.write(gd_game_core::stash::DepositReagents);
@@ -244,7 +238,7 @@ fn clicks(
     // `tagCaravanSort`; not while an item is held (`CharacterWindow::OnButtonEvent`).
     if left && let Some((b, _)) = layout.sort_buttons.iter().find(|(_, r)| contains(r, p)) {
         if inv.held.is_none() && !players.is_empty() {
-            if options.flag("sortConfirmBypass") {
+            if options.flag(Opt::SortConfirmBypass) {
                 sort.write(gd_game_core::inventory::SortBag(*b));
             } else {
                 *confirm = gd_ui::apply::InvConfirm::Sort(*b);
@@ -277,10 +271,7 @@ fn clicks(
             continue;
         }
         let (cx, cy) = (((p.x - r.x) / cell) as u32, ((p.y - r.y) / cell) as u32);
-        // Every bag click hides the stack window first; Ctrl + left click on a stack of more than one opens it
-        // there, on anything else does nothing.
         stack.hide();
-        // The apply mode's handler takes both buttons first.
         if inv.applying.is_some() && inv.held.is_none() {
             apply.write(gd_game_core::inventory::ApplyRequest::Click(Some(
                 gd_game_core::inventory::ItemLoc::Bag {
@@ -319,8 +310,8 @@ fn clicks(
                     let tab_takes = matches!(t.open, Some(TradeOpen::Ascension { .. }))
                         || match t.panel {
                             Panel::Craft => false,
-                            Panel::Dismantle => !t.confirm,
-                            Panel::Recover | Panel::Convert | Panel::Reroll => true,
+                            Panel::Dismantle | Panel::Recover => !t.confirm,
+                            Panel::Convert | Panel::Reroll => true,
                         };
                     match t.accepts(&placed.item, &data) {
                         Ok(()) if tab_takes && t.slot.is_none() => {
@@ -368,11 +359,9 @@ fn clicks(
             }
             return;
         }
-        // A merchant is open: right click sells with `quickBuy`, else does nothing (`BagWidget_HandleMouseEvent`:
-        // `GetBool(0)` gates `PlayerSaleRequest`). With an item held (`SecondaryInventoryActivate`): sold with
-        // `quickBuy`, else put back.
+        // A merchant is open: right click sells with `quickBuy`, else does nothing; with an item held it is put back.
         if right && matches!(trade.open, Some(crate::trade::TradeOpen::Vendor { .. })) {
-            let quick = options.flag("quickBuy");
+            let quick = options.flag(Opt::QuickBuy);
             if inv.held.is_some() {
                 if quick && let Some(shop) = trade.shop(loaded.as_deref()) {
                     sell_held.write(gd_game::trade::SellHeld { shop });
@@ -417,7 +406,6 @@ fn clicks(
         });
         return;
     }
-    // A held item clicked on the paper doll goes to its slot, as a click on that slot.
     if left && layout.doll.is_some_and(|r| contains(&r, p)) && inv.held.is_some() {
         requests.write(InvRequest::Doll);
         return;
@@ -453,7 +441,7 @@ fn clicks(
         // A right press with a merchant open (`SecondaryEquipActivate`): `quickBuy` sells the held item or, with
         // none, the worn one; without it nothing.
         if right && matches!(trade.open, Some(crate::trade::TradeOpen::Vendor { .. })) {
-            if options.flag("quickBuy")
+            if options.flag(Opt::QuickBuy)
                 && let Some(shop) = trade.shop(loaded.as_deref())
             {
                 if inv.held.is_some() {
@@ -469,10 +457,9 @@ fn clicks(
     }
 }
 
-/// Rebuilds the player's body for its new equipment, each item drawn with its illusion; the entity and its
-/// gameplay state stay. The old body stays until every new part has loaded (`pending`); another change meanwhile
-/// only changes what it waits for.
-#[allow(clippy::too_many_arguments)]
+/// Rebuilds the player's body for its new equipment, each item drawn with its illusion. The old body stays until
+/// every new part has loaded (`pending`); another change meanwhile only changes what it waits for.
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn rebuild_body(
     mut commands: Commands,
     mut changed: MessageReader<gd_game_core::inventory::EquipmentChanged>,
@@ -481,6 +468,7 @@ fn rebuild_body(
         &Loadout,
         &character::Body,
         &mut character::Character,
+        &mut character::CharCold,
     )>,
     inv: Option<Res<Inventory>>,
     skels: Query<&gd_render::model::Skeleton>,
@@ -495,7 +483,7 @@ fn rebuild_body(
         pending.entry(ev.player).or_default();
     }
     pending.retain(|player, held| {
-        let Ok((tf, loadout, ch, mut c)) = players.get_mut(*player) else {
+        let Ok((tf, loadout, ch, mut c, mut cold)) = players.get_mut(*player) else {
             return false;
         };
         let Some(inv) = inv.as_deref() else {
@@ -515,7 +503,6 @@ fn rebuild_body(
         if !character::player_body_ready(&mut assets, loadout.female, &names, held) {
             return true;
         }
-        // A hidden hand (an animation's `Hide…Hand`) stays hidden on the new weapons.
         let hands_hidden = [
             ch.weapons.iter().any(|w| w.right && w.hand_hidden),
             ch.weapons.iter().any(|w| !w.right && w.hand_hidden),
@@ -529,7 +516,7 @@ fn rebuild_body(
             loadout.female,
             &names,
             hands_hidden,
-            &mut c,
+            (&mut c, &mut cold),
         );
         info!("equipment changed: {} items worn", names.len());
         false
@@ -538,7 +525,7 @@ fn rebuild_body(
 
 /// Mouse wheel over a character-sheet list scrolls it 20 × s px a notch, over the view or the bar. Not under the
 /// game menu / Options or a modal question.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn sheet_wheel(
     mut wheel: MessageReader<anvil_app::input::MouseWheel>,
     window: Res<Window>,
@@ -601,7 +588,7 @@ struct HeldOverlay;
 /// Placement preview of the held item (`CursorHandlerItemMove::GetInventoryHighlights`, `BagWidget::Render`): the
 /// footprint in green (0, 1, 0, 0.5) while it overlaps fewer than two items, the one overlapped item in blue
 /// (0, 0, 1, 0.5); with two or more, those items in red (1, 0, 0, 0.5) and no footprint.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn held_overlay(
     mut commands: Commands,
     mut nodes: Query<(Entity, &mut Node, &mut BackgroundColor), With<HeldOverlay>>,
@@ -742,7 +729,7 @@ struct HeldIcon(Item);
 
 /// The item on the cursor, drawn at the mouse position; the game cursor stays over it
 /// (`CursorHandler::GetGameCursorType` 1).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn held_icon(
     mut commands: Commands,
     inv: Option<Res<Inventory>>,
@@ -775,7 +762,11 @@ fn held_icon(
     if let Some(h) = held
         && !icons.iter().any(|(_, i, _)| i.0 == *h)
         && let Some(info) = inv.info(h)
-        && let Some(img) = tex.get(&data, &info.resolved.bitmap, &mut images)
+        && let Some(img) = tex.get(
+            &data,
+            gd_formats::sym::Sym::new(info.resolved.bitmap),
+            &mut images,
+        )
     {
         let s = scale.factor(win.physical_size().x, win.physical_size().y) / win.scale_factor();
         let size = images

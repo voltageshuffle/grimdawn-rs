@@ -70,6 +70,7 @@
 //! scroll text is left empty (the engine writes the item's name).
 use crate::evade::{EVADE, EvadeRequest};
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::vfs::Database;
 use gd_game_core::casting::{CastOnAlly, CastRequest, ENERGY_POTION, HEALTH_POTION, UsePotion};
 use gd_game_core::casting::{Caster, SLOT_LEFT, SLOTS};
@@ -81,16 +82,16 @@ pub struct HotbarPlugin;
 
 impl Plugin for HotbarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<BindSlot>()
-            .add_msg::<ActivateHotSlot>()
-            .add_msg::<DisarmHotSlot>()
-            .add_msg::<UseArmedSlot>()
-            .add_msg::<CursorOverWorld>()
-            .add_msg::<crate::controller_target::ControllerTarget>()
-            .add_msg::<crate::controller_target::UseObject>()
-            .add_msg::<HotSlotKey>()
-            .add_msg::<ShowSkillSet>()
-            .add_msg::<WorldMouse>()
+        app.add_message::<BindSlot>()
+            .add_message::<ActivateHotSlot>()
+            .add_message::<DisarmHotSlot>()
+            .add_message::<UseArmedSlot>()
+            .add_message::<CursorOverWorld>()
+            .add_message::<crate::controller_target::ControllerTarget>()
+            .add_message::<crate::controller_target::UseObject>()
+            .add_message::<HotSlotKey>()
+            .add_message::<ShowSkillSet>()
+            .add_message::<WorldMouse>()
             .init_default::<ArmedSlot>()
             .init_default::<NewMouseCommand>()
             .init_default::<WorldCursor>()
@@ -387,7 +388,7 @@ pub const REPEAT_LOCK: f32 = 0.05;
 
 /// A press requests the slot's option at the cursor record and holds a repeatable slot; the update repeats the
 /// front held slot once the lock is over and the player stands.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // the engine system params
 fn hot_slot_keys(
     mut keys: MessageReader<HotSlotKey>,
     mut held: ResMut<HeldHotSlots>,
@@ -419,7 +420,9 @@ fn hot_slot_keys(
     };
     // An empty record: in the keyboard movement modes the player's own coordinates. PORT: in Classic a point 5 m
     // ahead (the engine's request with an empty point was not traced).
-    let keyboard = options.as_ref().is_some_and(|o| o.int("movementType") > 0);
+    let keyboard = options
+        .as_ref()
+        .is_some_and(|o| o.int(Opt::MovementType) > 0);
     let empty = if keyboard {
         tf.translation
     } else {
@@ -446,11 +449,11 @@ fn hot_slot_keys(
             continue;
         };
         out.write(request(k.slot));
-        let repeatable = option_kind(&data.db, option.as_str()) != OptionKind::Scroll
+        let repeatable = option_kind(data.db, option.as_str()) != OptionKind::Scroll
             && data
                 .db
-                .get(option.as_str())
-                .is_some_and(|r| gd_sim::skills::repeatable(&r.class));
+                .get_sym(option)
+                .is_some_and(gd_sim::skills::repeatable);
         if repeatable {
             if held.slots.front() != Some(&k.slot) {
                 held.slots.push_front(k.slot);
@@ -495,7 +498,7 @@ pub struct UseArmedSlot {
 
 /// Every [`CastRequest`] drops the armed slot, [`DisarmHotSlot`] drops it, an [`ActivateHotSlot`] uses its option
 /// at once or arms it, [`UseArmedSlot`] / [`CastOnAlly`] take it and request its skill.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // the engine system params
 fn arming(
     mut armed: ResMut<ArmedSlot>,
     mut presses: MessageReader<ActivateHotSlot>,
@@ -534,9 +537,9 @@ fn arming(
         let Some(option) = caster.slots.get(p.slot).cloned().flatten() else {
             continue;
         };
-        let now = option_kind(&data.db, option.as_str()) != OptionKind::Skill
-            || data.db.get(option.as_str()).is_some_and(|r| {
-                gd_sim::skills::used_at_once(&r.class, r.bool("instantCast"), r.bool("pointBlank"))
+        let now = option_kind(data.db, option.as_str()) != OptionKind::Skill
+            || data.db.get_sym(option).is_some_and(|r| {
+                gd_sim::skills::used_at_once(r, r.bool("instantCast"), r.bool("pointBlank"))
             });
         if now {
             // At the player; an evade option aims by the cursor record itself.
@@ -628,10 +631,10 @@ pub fn choices(
         if out.iter().flatten().any(|o| *o == sk) {
             continue;
         }
-        let Some(rec) = db.get(sk.as_str()) else {
+        let Some(rec) = db.get_sym(sk) else {
             continue;
         };
-        let (primary, secondary, auto) = gd_sim::skills::hot_slot_flags(&rec.class);
+        let (primary, secondary, auto) = gd_sim::skills::hot_slot_flags(rec);
         if !(primary || secondary)
             || auto
             || (primary_slot && !primary)
@@ -641,7 +644,7 @@ pub fn choices(
         }
         let set_ok = rec.i32("skillSet").unwrap_or(0) == caster.shown
             || loadout.form.as_ref().is_none_or(|(_, allowed)| {
-                gd_sim::skills::global_skill_allowed(&rec.class, allowed)
+                gd_sim::skills::global_skill_allowed(rec.class, allowed)
             });
         if set_ok {
             out.push(Some(sk));
@@ -651,17 +654,17 @@ pub fn choices(
         return out;
     }
     if let Some(inv) = inv {
-        let mut scrolls: Vec<String> = inv
+        let mut scrolls: Vec<gd_formats::name::Name> = inv
             .bags
             .iter()
             .flat_map(|b| &b.items)
             .map(|p| &p.item.base_name)
             .filter(|n| db.get(n).is_some_and(|r| r.class == "OneShot_Scroll"))
-            .cloned()
+            .copied()
             .collect();
         scrolls.sort();
         scrolls.dedup();
-        out.extend(scrolls.into_iter().map(|s| Some(Sym::new(&s))));
+        out.extend(scrolls.into_iter().map(|s| Some(s.sym())));
     }
     out.push(None);
     out
@@ -682,7 +685,7 @@ fn bind_slots(
         }
         if let Some(o) = req.option
             && option_kind(db, o.as_str()) == OptionKind::Skill
-            && db.get(o.as_str()).is_none()
+            && db.get_sym(o).is_none()
         {
             warn!("hotbar slot {}: unknown option {o}", req.slot);
             continue;
@@ -699,7 +702,7 @@ fn bind_slots(
 
 /// [`BindSlot`]s; a used slot holding a potion, evade or scroll option does what the R / E keys, Space or a
 /// right click on the item in the bags do.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn use_options(
     mut binds: MessageReader<BindSlot>,
     mut requests: MessageReader<CastRequest>,
@@ -709,7 +712,7 @@ fn use_options(
     mut potions: MessageWriter<UsePotion>,
     mut evades: MessageWriter<EvadeRequest>,
 ) {
-    bind_slots(&data.db, &mut binds, &mut players);
+    bind_slots(data.db, &mut binds, &mut players);
     for req in requests.read() {
         let Some(caster) = players.single() else {
             continue;
@@ -717,7 +720,7 @@ fn use_options(
         let Some(rec) = caster.slots.get(req.slot).copied().flatten() else {
             continue;
         };
-        match option_kind(&data.db, rec.as_str()) {
+        match option_kind(data.db, rec.as_str()) {
             OptionKind::Skill => {}
             OptionKind::HealthPotion => {
                 potions.write(UsePotion::Health);
@@ -733,7 +736,7 @@ fn use_options(
             OptionKind::Scroll => {
                 let Some(inv) = inv.as_mut() else { continue };
                 // Not while the scroll cools down (the use would be refused anyway).
-                let cooling = data.db.get(rec.as_str()).is_some_and(|r| {
+                let cooling = data.db.get_sym(rec).is_some_and(|r| {
                     caster
                         .cooldowns
                         .contains_key(crate::consumables::scroll_key(r, rec))
@@ -741,7 +744,7 @@ fn use_options(
                 if !cooling && inv.used.is_empty() && inv.remove_by_record(rec.as_str(), 1) == 1 {
                     inv.used.push((
                         gd_formats::save::item::Item {
-                            base_name: rec.as_str().to_owned(),
+                            base_name: rec.as_str().into(),
                             stack_count: 1,
                             ..Default::default()
                         },

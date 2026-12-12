@@ -16,7 +16,6 @@ pub mod view;
 
 use crate::prelude::*;
 
-// Imported privately so the window modules keep their `super::` paths.
 use gd_formats::ui::{Rect as URect, Widget};
 use gd_ui_kit::{LiveText, TextAt, Ui, UiAssets, UiInputSet, contains, cursor_px, set_node_rect};
 use gd_ui_kit::{additive, keys, text, widgets};
@@ -59,6 +58,7 @@ impl Plugin for UiPlugin {
 pub fn reset_session(world: &mut World) {
     gd_ui::reset_session(world);
     world.insert_resource(localmap::MapTiles::default());
+    world.insert_resource(localmap::IconMemo::default());
     world.insert_resource(gd_ui::state::survival::SurvivalView::default());
     world.insert_resource(survival::EndlessView::default());
     world.insert_resource(survival::GlowState::default());
@@ -66,7 +66,6 @@ pub fn reset_session(world: &mut World) {
     world.insert_resource(survival::GlowOverlay::default());
     world.insert_resource(survival::SunderedOverlay::default());
     world.insert_resource(survival::MutatorView::default());
-    // Keeps the once-per-process main-menu tip flag.
     if let Some(mut tip) = world.get_resource_mut::<quicktip::QuickTip>() {
         tip.end_session();
     } else {

@@ -115,10 +115,10 @@ impl GameMenu {
         self.open && self.confirm.is_none()
     }
 
-    /// Whether the held game keeps the mouse from the HUD's `field`; only `hudMenuOptionsButton`
+    /// Whether the held game keeps the mouse from the HUD's `slot`; only the options button
     /// stays live while the menu is up alone.
-    pub fn blocks_hud(&self, pause: &GamePause, field: &str) -> bool {
-        pause.menu && (field != "hudMenuOptionsButton" || !self.alone())
+    pub fn blocks_hud(&self, pause: &GamePause, slot: super::hud::HudSlot) -> bool {
+        pause.menu && (slot != super::hud::HudSlot::MenuOptions || !self.alone())
     }
 }
 
@@ -190,7 +190,7 @@ impl OpenWindows<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn input(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
@@ -329,7 +329,7 @@ struct DimRoot;
 #[derive(Component)]
 struct BannerPart;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn draw_dim(
     mut commands: Commands,
     window: Res<Window>,
@@ -346,7 +346,6 @@ fn draw_dim(
     if fresh.begun() {
         built.reset();
     }
-    // Only the game window's pause (menu, options, key) moves the dim, not focus loss.
     let target = if pause.menu || pause.key { DIM } else { 0.0 };
     // The key pause shows the banner; the menu's pause hides it; it is armed again once the dim is gone.
     if pause.menu {
@@ -464,7 +463,7 @@ fn layer(commands: &mut Commands, seq: &mut gd_ui_kit::UiSeqCounter, l: Layer, z
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -512,8 +511,6 @@ fn build(
         hud_button,
         ..default()
     };
-    // The menu takes the whole screen's mouse; the HUD's options button sound is registered again
-    // in front of the blocker while the menu is up alone.
     if menu.open || menu.confirm.is_some() {
         ui.sound_blocker(URect::new(0.0, 0.0, ui.screen.x, ui.screen.y));
         if menu.alone()
@@ -530,7 +527,7 @@ fn build(
     } else if menu.open
         && let Some(rec) = ui.record(RECORD)
     {
-        let mut def = WindowDef::from_record(&rec);
+        let mut def = WindowDef::from_record(rec);
         let field = |k: &str| rec.str(k).unwrap_or("").to_string();
         // PORT: the buttons auto-size to their labels and the window grows by the widest growth;
         // the stock window is fixed and a long label overflows.
@@ -553,7 +550,7 @@ fn build(
                 continue;
             };
             let text = b.str("textTag").map(|t| ui.fonts.tag(t).to_string());
-            let w = super::widgets::button_width(&mut ui, &b, tex_w, text.as_deref());
+            let w = super::widgets::button_width(&mut ui, b, tex_w, text.as_deref());
             grow = grow.max(w - tex_w);
             buttons.push((b, part, tex_w, w));
         }
@@ -587,11 +584,11 @@ fn build(
         for (b, part, tex_w, w) in buttons {
             let ob = o + Vec2::new((grow - (w - tex_w)) * 0.5, 0.0);
             let label = super::widgets::Label::Record;
-            if let Some(br) = super::widgets::static_button(&mut ui, &b, ob, true, false, label) {
-                ui.record_button_sound(br, &b);
+            if let Some(br) = super::widgets::static_button(&mut ui, b, ob, true, false, label) {
+                ui.record_button_sound(br, b);
                 layout.buttons.push((br, part));
                 ui.root = layer(ui.commands, ui.seq, Layer::Button(part), Z + 1);
-                super::widgets::static_button(&mut ui, &b, ob, true, true, label);
+                super::widgets::static_button(&mut ui, b, ob, true, true, label);
                 ui.root = root;
             }
         }

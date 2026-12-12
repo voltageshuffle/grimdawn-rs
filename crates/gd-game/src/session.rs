@@ -10,7 +10,6 @@
 //! below 0).
 //! The bio block with the skill points is read before the skill block, so the refund survives the load.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_formats::save::gdc::Gdc;
 use gd_formats::sym::{Sym, SymSet};
 use gd_game_core::session::{Choice, GameMode, LoadedCharacter, SessionReady, last_difficulty};
@@ -45,19 +44,19 @@ impl Session<'_> {
 /// built from the other data, render caches included ([`gd_game_core::data::ModCacheDrop`]). No-op when that
 /// mod is already mounted.
 pub fn set_mod_data(world: &mut World, name: Option<&str>) -> anyhow::Result<()> {
-    let data = world.resource::<gd_game_core::data::GameData>().clone();
+    let data = *world.resource::<gd_game_core::data::GameData>();
     if data.active_mod() == name {
         return Ok(());
     }
     let mounted = data.set_mod(name);
-    if let Some(mut p) = world.get_resource_mut::<crate::monsters::ProfileCache>() {
-        p.0.clear();
+    if let Some(mut p) = world.get_resource_mut::<gd_game_core::combat::Profiles>() {
+        p.clear_monsters();
     }
     if let Some(mut b) = world.get_resource_mut::<gd_game_core::creature::BodyCache>() {
-        *b = Default::default();
+        b.clear();
     }
     if let Some(mut a) = world.get_resource_mut::<gd_game_core::character::AnimCache>() {
-        *a = Default::default();
+        a.clear();
     }
     if let Some(drop) = world.get_resource::<gd_game_core::data::ModCacheDrop>() {
         let drop = drop.0;
@@ -110,7 +109,7 @@ pub fn begin(
         }
         world.insert_resource(GameMode(mode));
         if let Some(mut g) = gdc {
-            let data = world.resource::<gd_game_core::data::GameData>().clone();
+            let data = *world.resource::<gd_game_core::data::GameData>();
             clamp_skill_levels(&data, &mut g);
             g.info.last_difficulty = last_difficulty(mode, &choice);
             choice.hardcore = g.header.hardcore != 0;
@@ -128,7 +127,7 @@ pub fn begin(
                     ""
                 }
             );
-            world.insert_resource(LoadedCharacter(Arc::new(g)));
+            world.insert_resource(LoadedCharacter(g));
             world.insert_resource(crate::save::AutoSave::default());
         } else {
             info!(
@@ -156,7 +155,9 @@ pub fn end_session_state(world: &mut World) {
     if let Err(e) = set_mod_data(world, None) {
         error!("session: {e:#}");
     }
-    world.insert_resource(crate::monsters::ProfileCache::default());
+    world
+        .resource_mut::<gd_game_core::combat::Profiles>()
+        .clear_monsters();
     remove::<gd_game_core::session::SessionReady>(world);
     remove::<gd_game_core::session::LoadedCharacter>(world);
     remove::<crate::save::NewCharacter>(world);
@@ -306,7 +307,7 @@ fn clamp_skill_levels(data: &gd_game_core::data::GameData, g: &mut Gdc) {
         }
         // The skill's `SkillProfile` record (`gd_sim::skills::profile_record_ref`): a buff wrapper's
         // `buffSkillName`, a pet modifier's pet skill.
-        let Some(max) = gd_sim::skills::profile_record_ref(&data.db, &s.name)
+        let Some(max) = gd_sim::skills::profile_record_ref(data.db, &s.name)
             .and_then(|r| r.i32("skillMaxLevel"))
         else {
             continue;

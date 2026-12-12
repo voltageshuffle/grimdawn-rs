@@ -62,6 +62,7 @@
 //! (the engine draws the world widgets before the UI).
 use super::Ui;
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget};
 use gd_game_core::data::GameData;
 use gd_game_core::player::Player;
@@ -145,7 +146,7 @@ fn spawn_widget_root(
 }
 
 fn health_text_at(ui: &mut Ui) -> Option<super::TextAt> {
-    let tb = TextBox::from_record(&ui.record(HEALTH_TEXT)?);
+    let tb = TextBox::from_record(ui.record(HEALTH_TEXT)?);
     Some(super::TextAt::Line {
         style: tb.style.clone()?,
         at: Vec2::new(ui.sc(tb.rect.x), ui.sc(tb.rect.y)),
@@ -166,6 +167,13 @@ pub fn life_int(life: f32) -> i64 {
 
 /// `1234567` → "1,234,567" (`UI::FormatThousands`).
 pub fn thousands(n: i64) -> String {
+    let mut out = String::new();
+    thousands_into(&mut out, n);
+    out
+}
+
+/// [`thousands`] appended to `out`.
+pub fn thousands_into(out: &mut String, n: i64) {
     let mut digits = [0u8; 20];
     let (mut v, mut len) = (n.unsigned_abs(), 0);
     loop {
@@ -176,7 +184,6 @@ pub fn thousands(n: i64) -> String {
             break;
         }
     }
-    let mut out = String::with_capacity(len + len / 3 + 1);
     if n < 0 {
         out.push('-');
     }
@@ -186,7 +193,6 @@ pub fn thousands(n: i64) -> String {
             out.push(',');
         }
     }
-    out
 }
 
 /// Top of the player's mesh bounds (msh chunk 10 max.y) and the record's
@@ -218,14 +224,17 @@ fn player_text(fonts: &super::text::FontCache, (cur, max): (i64, i64)) -> String
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn player_health(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     window: Res<Window>,
     data: Res<GameData>,
-    mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    (mut bodies, mut meshes): (
+        ResMut<gd_game_core::creature::BodyCache>,
+        ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    ),
     values: Res<super::HudVitals>,
     player: Query<&GlobalTransform, With<Player>>,
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
@@ -256,8 +265,8 @@ fn player_health(
         let rec = data.db.get(PLAYER_RECORD);
         let top = rec
             .and_then(|r| r.str("mesh"))
-            .and_then(|p| bodies.get(&data, p))
-            .and_then(|m| m.bounding_box)
+            .and_then(|p| bodies.get(&mut meshes, &data, p))
+            .and_then(|h| gd_game_core::character::mesh_of(&meshes, &h).bounding_box)
             .map(|(_, max)| max[1]);
         let f = |k: &str| rec.and_then(|r| r.i32(k)).unwrap_or(0) as f32;
         PlayerMetrics {
@@ -277,12 +286,12 @@ fn player_health(
     let numbers = (life_int(values.health), values.health_max.max(1.0) as i64);
     let ratio = (numbers.0 as f32 / numbers.1 as f32).clamp(0.02, 1.0);
     // `WorldActorDescription::ShouldShow`: the main player's entry exists only with `playerLocalBar`.
-    let local = options.flag("playerLocalBar");
+    let local = options.flag(Opt::PlayerLocalBar);
     let show = (
-        local && options.flag("playerHealth"),
-        local && options.flag("playerBars"),
+        local && options.flag(Opt::PlayerHealth),
+        local && options.flag(Opt::PlayerBars),
     );
-    let large = options.flag("playerBarsLarge");
+    let large = options.flag(Opt::PlayerBarsLarge);
     let key = (
         size,
         assets.scale(size).to_bits(),
@@ -356,8 +365,8 @@ fn player_health(
     });
 }
 
-/// A creature record's anchor metrics, classification and foe flag, cached per record path for the
-/// session; the foe flag is recomputed when the factions' version changes.
+/// A creature record's anchor metrics, classification and foe flag, cached per record (keyed by its interned
+/// `&'static str` address) for the session; the foe flag is recomputed when the factions' version changes.
 #[derive(Clone)]
 struct RecordFacts {
     /// `top_known` false while the mesh still loads (the bar uses 2 m meanwhile).
@@ -376,6 +385,7 @@ struct RecordFacts {
 fn mesh_top(
     data: &GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     record: &str,
 ) -> Option<Option<f32>> {
     let Some(p) = data.db.get(record).and_then(|r| r.str("mesh")) else {
@@ -386,9 +396,9 @@ fn mesh_top(
     }
     Some(
         bodies
-            .loaded(&gd_formats::vfs::normalized(p))
+            .loaded(gd_formats::sym::Sym::new(p))
             .flatten()
-            .and_then(|m| m.bounding_box)
+            .and_then(|h| gd_game_core::character::mesh_of(meshes, &h).bounding_box)
             .map(|(_, max)| max[1]),
     )
 }
@@ -396,11 +406,12 @@ fn mesh_top(
 fn record_facts(
     data: &GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     factions: Option<&gd_game::factions::PlayerFactions>,
     record: &str,
 ) -> RecordFacts {
     let rec = data.db.get(record);
-    let top = mesh_top(data, bodies, record);
+    let top = mesh_top(data, bodies, meshes, record);
     let f = |k: &str| rec.and_then(|r| r.i32(k)).unwrap_or(0) as f32;
     let classification = match rec
         .and_then(|r| r.str("monsterClassification"))
@@ -423,7 +434,7 @@ fn record_facts(
         desc_offset: f("worldDescOffset"),
         icon_offset: f("interactIconPosition"),
         classification,
-        foe: gd_game::monsters::is_foe(&data.db, factions, record),
+        foe: gd_game::monsters::is_foe(data.db, factions, record),
         foe_version: factions.map_or(0, |f| f.version),
     }
 }
@@ -470,6 +481,11 @@ struct Seen {
     numbers: Numbers,
 }
 
+/// The index of `owner` in `v`, sorted by entity ([`Result::Err`]: where it would go).
+fn find<T>(v: &[(Entity, T)], owner: Entity) -> Result<usize, usize> {
+    v.binary_search_by_key(&owner.to_bits(), |(e, _)| e.to_bits())
+}
+
 struct Drawn {
     root: Entity,
     look: Look,
@@ -480,35 +496,45 @@ struct Drawn {
 
 /// A monster's bar text: "(cur/max)" with thousands separators, the rounded percentage with
 /// `healthBarsPercent`, nothing without `monsterHealth`.
-fn monster_text((cur, max, health, percent): Numbers) -> String {
+fn monster_text(out: &mut String, (cur, max, health, percent): Numbers) {
+    out.clear();
     if !health {
-        String::new()
     } else if percent {
         let ratio = (cur as f32 / max as f32).clamp(0.02, 1.0);
-        format!("{}%", (ratio * 100.0 + 0.5) as i32)
+        thousands_into(out, i64::from((ratio * 100.0 + 0.5) as i32));
+        out.push('%');
     } else {
-        format!("({}/{})", thousands(cur), thousands(max))
+        out.push('(');
+        thousands_into(out, cur);
+        out.push('/');
+        thousands_into(out, max);
+        out.push(')');
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn monster_bars(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     window: Res<Window>,
     data: Res<GameData>,
-    mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    (mut bodies, meshes): (
+        ResMut<gd_game_core::creature::BodyCache>,
+        Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    ),
     subjects: BarSubjects,
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
     mut bars: Query<(Entity, &MonsterBar, &mut Node), Without<OverheadFill>>,
     frame: Res<anvil_app::frame::FrameCount>,
     options: Res<gd_game_core::options::GameOptions>,
     factions: Option<Res<gd_game::factions::PlayerFactions>>,
-    mut facts: Local<anvil_platform::collections::HashMap<String, RecordFacts>>,
-    (mut shown, mut live): (
-        Local<anvil_platform::collections::HashMap<Entity, Drawn>>,
-        Local<anvil_platform::collections::HashMap<Entity, Seen>>,
+    mut facts: Local<anvil_platform::collections::HashMap<usize, RecordFacts>>,
+    (mut shown, mut live, mut text_buf): (
+        Local<Vec<(Entity, Drawn)>>,
+        Local<Vec<(Entity, Seen)>>,
+        Local<String>,
     ),
     mut assets: gd_ui_kit::UiAssets,
     (mut fills, mut texts): (
@@ -530,16 +556,16 @@ fn monster_bars(
     let inv = 1.0 / win.scale_factor();
     let span = (gc.distance_max - gc.distance_min).max(1e-3);
     let zoom = 1.2 - (gc.distance - gc.distance_min) / span * 0.4;
-    let o = |k: &str| options.flag(k);
+    let o = |k: Opt| options.flag(k);
     let (bars_on, undamaged, health, icons, large, boss_large, percent, pets) = (
-        o("monsterBars"),
-        o("monsterBarsUndamaged"),
-        o("monsterHealth"),
-        o("monsterIcons"),
-        o("monsterBarsLarge"),
-        o("bossBarsLarge"),
-        o("healthBarsPercent"),
-        o("petBars"),
+        o(Opt::MonsterBars),
+        o(Opt::MonsterBarsUndamaged),
+        o(Opt::MonsterHealth),
+        o(Opt::MonsterIcons),
+        o(Opt::MonsterBarsLarge),
+        o(Opt::BossBarsLarge),
+        o(Opt::HealthBarsPercent),
+        o(Opt::PetBars),
     );
     let faction_version = factions.as_deref().map_or(0, |f| f.version);
     live.clear();
@@ -562,23 +588,16 @@ fn monster_bars(
             (_, Some(_)) if pets => (monster.map_or("", |m| m.record.as_str()), false),
             _ => continue,
         };
-        let f = match facts.get_mut(record) {
-            Some(f) => f,
-            None => {
-                facts.insert(
-                    record.to_owned(),
-                    record_facts(&data, &mut bodies, factions.as_deref(), record),
-                );
-                facts.get_mut(record).unwrap()
-            }
-        };
+        let f = facts.entry(record.as_ptr() as usize).or_insert_with(|| {
+            record_facts(&data, &mut bodies, &meshes, factions.as_deref(), record)
+        });
         if !f.top_known
-            && let Some(top) = mesh_top(&data, &mut bodies, record)
+            && let Some(top) = mesh_top(&data, &mut bodies, &meshes, record)
         {
             (f.top, f.top_known) = (top, true);
         }
         if f.foe_version != faction_version {
-            f.foe = gd_game::monsters::is_foe(&data.db, factions.as_deref(), record);
+            f.foe = gd_game::monsters::is_foe(data.db, factions.as_deref(), record);
             f.foe_version = faction_version;
         }
         if is_monster && !f.foe {
@@ -597,7 +616,7 @@ fn monster_bars(
         {
             continue;
         }
-        let max = c.profile.sheet.life.max(1.0).trunc();
+        let max = profiles[c.profile].sheet.life.max(1.0).trunc();
         let cur = life_int(c.life) as f32;
         let ratio = (cur / max).clamp(0.02, 1.0);
         let bar_mode = bars_on && (undamaged || cur < max || pet.is_some());
@@ -624,7 +643,7 @@ fn monster_bars(
         } else {
             continue;
         };
-        live.insert(
+        live.push((
             e,
             Seen {
                 anchor,
@@ -632,22 +651,25 @@ fn monster_bars(
                 fill: (ratio * 1000.0) as u32,
                 numbers: (cur as i64, max as i64, health, percent),
             },
-        );
+        ));
     }
-    // Old widgets: gone characters, and replaced ones once the new one drew.
+    live.sort_unstable_by_key(|(e, _)| e.to_bits());
     for (e, b, _) in &bars {
-        let current =
-            shown.get(&b.owner).is_some_and(|d| d.root == e) && live.contains_key(&b.owner);
-        if !current && (b.frame < frame.0 || !live.contains_key(&b.owner)) {
+        let alive = find(&live, b.owner).is_ok();
+        let current = alive && find(&shown, b.owner).is_ok_and(|i| shown[i].1.root == e);
+        if !current && (b.frame < frame.0 || !alive) {
             commands.entity(e).try_despawn();
         }
     }
-    shown.retain(|o, _| live.contains_key(o));
+    shown.retain(|(o, _)| find(&live, *o).is_ok());
     let s = assets.scale(size);
-    for (&owner, seen) in live.iter() {
-        if let Some(d) = shown.get_mut(&owner)
-            && d.look == seen.look
+    for (owner, seen) in live.iter() {
+        let owner = *owner;
+        let at = find(&shown, owner);
+        if let Ok(i) = at
+            && shown[i].1.look == seen.look
         {
+            let d = &mut shown[i].1;
             if let Ok((_, _, mut node)) = bars.get_mut(d.root) {
                 place_root(&mut node, seen.anchor, inv);
             }
@@ -659,8 +681,8 @@ fn monster_bars(
                 if let Some(e) = d.text
                     && let Ok(mut lt) = texts.get_mut(e)
                 {
-                    let text = monster_text(seen.numbers);
-                    lt.set(e, &text, &mut commands, &data, &mut assets);
+                    monster_text(&mut text_buf, seen.numbers);
+                    lt.set(e, &text_buf, &mut commands, &data, &mut assets);
                 }
             }
             continue;
@@ -678,28 +700,31 @@ fn monster_bars(
             inv,
             Vec2::new(size.x as f32, size.y as f32),
         );
-        let (fill, text) = draw_monster(&mut ui, seen);
-        shown.insert(
-            owner,
-            Drawn {
-                root,
-                look: seen.look,
-                fill,
-                text,
-                numbers: seen.numbers,
-            },
-        );
+        let (fill, text) = draw_monster(&mut ui, seen, &mut text_buf);
+        let drawn = Drawn {
+            root,
+            look: seen.look,
+            fill,
+            text,
+            numbers: seen.numbers,
+        };
+        match at {
+            Ok(i) => shown[i].1 = drawn,
+            Err(i) => shown.insert(i, (owner, drawn)),
+        }
     }
 }
 
-fn draw_monster(ui: &mut Ui, seen: &Seen) -> (Option<Entity>, Option<Entity>) {
+fn draw_monster(
+    ui: &mut Ui,
+    seen: &Seen,
+    text_buf: &mut String,
+) -> (Option<Entity>, Option<Entity>) {
     let classification = seen.look.classification;
     let Some(desc) = ui.record(DESC_WIDGET) else {
         return (None, None);
     };
     let field = |k: &str| desc.str(k).map(str::to_owned).unwrap_or_default();
-    // Icon fields by classification: Hero, Boss / SuperBoss (nemesis slot),
-    // Quest (boss slot).
     let icon_key = match classification {
         2 => Some("heroIcon"),
         3 | 5 => Some("nemesisIcon"),
@@ -723,7 +748,8 @@ fn draw_monster(ui: &mut Ui, seen: &Seen) -> (Option<Entity>, Option<Entity>) {
         }
         return (None, None);
     };
-    let text = health_text_at(ui).map(|at| ui.live_text(at, &monster_text(seen.numbers)));
+    monster_text(text_buf, seen.numbers);
+    let text = health_text_at(ui).map(|at| ui.live_text(at, text_buf));
     let Some(Widget::BarGraph(bar)) = ui.widget(&field(if large {
         "largeMonsterHealthBar"
     } else {
@@ -731,7 +757,6 @@ fn draw_monster(ui: &mut Ui, seen: &Seen) -> (Option<Entity>, Option<Entity>) {
     })) else {
         return (None, text);
     };
-    // The small hero icon's geometry places the bar (any classification).
     let small = |ui: &mut Ui, k: &str| match ui.widget(&field(k)) {
         Some(Widget::Bitmap { bitmap, x, y }) => ui.image(&bitmap).map(|(h, sz)| (h, x, y, sz)),
         _ => None,

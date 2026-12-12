@@ -30,6 +30,7 @@
 //! so the deferred renderer never multisamples and FXAA is its only anti-aliasing. The
 //! port always renders the engine's deferred way; the gfx targets are single-sampled.
 use crate::prelude::*;
+use gd_formats::options::Opt;
 
 pub struct PostPlugin;
 
@@ -150,10 +151,10 @@ impl Default for VideoOptions {
 impl VideoOptions {
     pub fn from_options(o: &gd_game_core::options::GameOptions) -> Self {
         Self {
-            fog: o.flag("fog"),
-            depth_of_field: o.flag("depthOfField"),
-            hdr: o.flag("hdrLighting"),
-            ambient_occlusion: o.flag("ambientocclusion"),
+            fog: o.flag(Opt::Fog),
+            depth_of_field: o.flag(Opt::DepthOfField),
+            hdr: o.flag(Opt::HdrLighting),
+            ambient_occlusion: o.flag(Opt::Ambientocclusion),
         }
     }
 }
@@ -167,7 +168,7 @@ fn apply_fxaa_option(
     options: Option<Res<gd_game_core::options::GameOptions>>,
     mut cams: Query<&mut Fxaa>,
 ) {
-    let on = options.as_ref().is_none_or(|o| o.flag("fxaa"));
+    let on = options.as_ref().is_none_or(|o| o.flag(Opt::Fxaa));
     for mut f in &mut cams {
         f.set_if_neq(Fxaa(on));
     }

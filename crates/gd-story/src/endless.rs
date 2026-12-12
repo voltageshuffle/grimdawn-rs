@@ -371,11 +371,13 @@ impl EndlessMap {
     /// Reads what the generator needs from the world map: region names and neighbours, the entrances and the
     /// proxy groups with each member's region and world position, found by scanning the `endlessdungeon` regions'
     /// levels for the members' uids. PORT: the engine keeps the entities loaded with the world.
-    pub fn from_world(map: &gd_formats::map::MapFile) -> Self {
+    pub fn from_world(
+        map: &gd_formats::map::MapFile,
+        groups: &gd_formats::map::sector::InstanceGroups,
+    ) -> Self {
         use anvil_platform::collections::{HashMap, HashSet};
         let mut wanted: HashSet<[u32; 4]> = HashSet::default();
-        for g in map
-            .instance_groups
+        for g in groups
             .iter()
             .filter(|g| g.kind.starts_with("Endless Dungeon"))
         {
@@ -417,7 +419,7 @@ impl EndlessMap {
             neighbours: gd_formats::map::links::neighbours(&map.regions),
             ..Self::default()
         };
-        for g in map.instance_groups.iter() {
+        for g in groups.iter() {
             if g.kind == "Endless Dungeon Entrances" {
                 out.entrances.extend(members(g));
             } else if let Some(k) = ProxyKind::of_group_kind(&g.kind) {
@@ -593,7 +595,10 @@ pub fn pick_proxies(
 
 /// `GameEngine::GenerateEndlessDungeon`: floor 0 active. `tier` is the dungeons generated count including this
 /// one; `id` the new stamp.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat scalar args beat a params struct on this path"
+)]
 pub fn generate(
     rs: &Ruleset,
     db: &Database,

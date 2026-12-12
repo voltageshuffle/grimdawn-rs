@@ -33,7 +33,7 @@ pub fn cull_level_members(
 
 /// `Last`: the loose world entities that appeared this frame take the level they stand in. `Last`, so the
 /// parenting queued with a spawn has been applied: an effect that follows its owner is the owner's.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn place_loose(
     mut commands: Commands,
     levels: Res<Levels>,

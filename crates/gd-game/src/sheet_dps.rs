@@ -11,6 +11,7 @@
 //! or cooldown in that call, so only `SkillSecondary_BuffAttackRadiusDuration` (its average per use, ×0.95) adds
 //! anything; it is not added here.
 use crate::prelude::*;
+use gd_formats::name::Name;
 // The accumulator counts a global-chance "one of" group (Elemental Infusion's cold / fire /
 // lightning burn) as its first attribute only (`DamageAttributeStore::AddDamageToAccumulator`),
 // and a min-only flat next to a ranged one sums to a range (`fill_max`).
@@ -24,7 +25,7 @@ use gd_game_core::player::Loadout;
 use gd_game_core::sheet_dps::Gear;
 use gd_game_core::weapon_pool::SkillLinks;
 use gd_sim::actor::{Profile, Rules, SkillUse, display_damage, display_damage_hands};
-use gd_sim::anim::{AnimType, skill_animation};
+use gd_sim::anim::AnimType;
 use gd_sim::dps::{
     Info, buff_radius_dps, channeled_dps, finale_dps, finish, spell_dps, spell_rate, spin_dps,
     weapon_dps, weapon_pool_dps, weapon_rate,
@@ -107,46 +108,28 @@ pub struct Inputs<'a> {
     pub anims: &'a gd_sim::anim::AnimSet,
 }
 
-/// Frame count and frame rate of an animation file, through the shared `.anm` store.
-fn frames(
-    data: &GameData,
-    cache: &gd_game_core::character::SharedAnims,
-    path: &str,
-) -> Option<(u32, u32)> {
-    let a = gd_game_core::character::shared_anim(cache, data, path)?;
-    Some((a.num_frames, a.frame_rate))
-}
-
 /// `Player::CalculateAttackSpeed(1)` / the worn set's mean Attack animation duration.
-fn weapon_attack_rate(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> f32 {
+fn weapon_attack_rate(i: &Inputs) -> f32 {
     let pc = i.data.db.get(i.record);
     let base = pc.as_ref().map_or(1.0, |r| {
         r.f32("characterAttackSpeed").unwrap_or(1.0)
             * (1.0 + r.f32("characterAttackSpeedModifier").unwrap_or(0.0) / 100.0)
     });
-    let dur = attack_anim_duration(i.data, i.anims, cache);
+    let dur = attack_anim_duration(i.data, i.anims);
     weapon_rate(i.profile.speeds[1], base, dur)
 }
 
 /// Frames / fps / record speed, averaged over the variants.
-fn attack_anim_duration(
-    data: &GameData,
-    set: &gd_sim::anim::AnimSet,
-    cache: &gd_game_core::character::SharedAnims,
-) -> f32 {
+fn attack_anim_duration(data: &GameData, set: &gd_sim::anim::AnimSet) -> f32 {
     set.slot(AnimType::Attack)
-        .mean_duration(|p| frames(data, cache, p))
+        .mean_duration(|p| data.clip_len(p))
 }
 
 /// The item tooltip's base attack speed factor (`CharAttributeVal_BaseAttackSpeed::CreateText`):
 /// the reciprocal of the Attack slot's duration. PORT: the variants' mean with the record speed
 /// folded in, where the engine uses the selected variant's raw rate; 1 without an animation.
-pub fn weapon_anim_rate(
-    data: &GameData,
-    anims: &gd_sim::anim::AnimSet,
-    cache: &gd_game_core::character::SharedAnims,
-) -> f32 {
-    let dur = attack_anim_duration(data, anims, cache);
+pub fn weapon_anim_rate(data: &GameData, anims: &gd_sim::anim::AnimSet) -> f32 {
+    let dur = attack_anim_duration(data, anims);
     if dur > 0.0 { 1.0 / dur } else { 1.0 }
 }
 
@@ -155,8 +138,8 @@ pub fn weapon_anim_rate(
 /// duration) × 100` and `Player::GetUnarmedAnimSpeed` is the unarmed set's `AnimationSet::GetAnimSpeed`, so the
 /// row is [`weapon_attack_rate`] × 0.95: 1.50 unarmed or one-handed (19 frames at 30 fps), 1.36 with the 21-frame
 /// sets, at 100 % attack speed.
-pub fn attacks_per_second(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> f32 {
-    let r = weapon_attack_rate(i, cache);
+pub fn attacks_per_second(i: &Inputs) -> f32 {
+    let r = weapon_attack_rate(i);
     r + r * -0.05
 }
 
@@ -171,28 +154,24 @@ type SkillValues = (
 
 /// `Player::CalculateSkillDps` for one hotbar skill (the default attack when it cannot be used with
 /// the worn weapons or is unknown).
-fn skill_dps(
-    i: &Inputs,
-    cache: &gd_game_core::character::SharedAnims,
-    skill: Sym,
-) -> Option<SkillValues> {
+fn skill_dps(i: &Inputs, skill: Sym) -> Option<SkillValues> {
     let data = i.data;
     let usable = |s: Sym| {
         data.db
-            .get(s.as_str())
-            .filter(|r| i.links.is_none_or(|l| l.weapons_allow(&data.db, r, s)))
+            .get_sym(s)
+            .filter(|r| i.links.is_none_or(|l| l.weapons_allow(data.db, r, s)))
     };
     // The rollover's secondaries are the hotbar skill's own learned ones, even when its damage
     // falls back to the default attack (`CharacterWindow::BuildSkillDamageRollover`).
-    let secondary_recs: Vec<(Record, usize)> = i
+    let secondary_recs: Vec<(&Record, usize)> = i
         .links
         .and_then(|l| l.secondaries.get(&skill))
         .into_iter()
         .flatten()
-        .filter_map(|(s, li)| data.db.get_owned(s.as_str()).map(|r| (r, *li)))
+        .filter_map(|(s, li)| data.db.get_sym(*s).map(|r| (r, *li)))
         .collect();
     let level = usable(skill)
-        .map(|r| (r, i.loadout.skill_level(&data.db, i.effective, skill)))
+        .map(|r| (r, i.loadout.skill_level(data.db, i.effective, skill)))
         .filter(|(_, l)| *l > 0);
     let (skill, rec, level) = match level {
         Some((r, l)) => (skill, r, l),
@@ -200,8 +179,8 @@ fn skill_dps(
             let d = default_skill(i);
             (
                 d,
-                data.db.get(d.as_str())?,
-                i.loadout.skill_level(&data.db, i.effective, d).max(1),
+                data.db.get_sym(d)?,
+                i.loadout.skill_level(data.db, i.effective, d).max(1),
             )
         }
     };
@@ -210,18 +189,18 @@ fn skill_dps(
     let data_rec = gd_sim::skills::profile_name(rec)
         .and_then(|n| data.db.get(n))
         .unwrap_or(rec);
-    let mods: Vec<(Record, usize)> = i
+    let mods: Vec<(&Record, usize)> = i
         .links
         .map(|l| {
             l.mods_of(skill)
                 .iter()
-                .filter_map(|(m, ml)| data.db.get_owned(m.as_str()).map(|r| (r, *ml)))
+                .filter_map(|(m, ml)| data.db.get_sym(*m).map(|r| (r, *ml)))
                 .collect()
         })
         .unwrap_or_default();
     let use_for = || {
         let mut u = SkillUse::new(data_rec, li);
-        u.mods = mods.iter().map(|(m, l)| (m, *l)).collect();
+        u.mods = &mods;
         u.hands = i.links.map(|l| l.hands);
         u
     };
@@ -230,31 +209,33 @@ fn skill_dps(
         level_value(data_rec, k, li).unwrap_or(0.0)
             + mods
                 .iter()
-                .map(|(r, l)| level_value(r, k, *l).unwrap_or(0.0))
+                .map(|&(r, l)| level_value(r, k, l).unwrap_or(0.0))
                 .sum::<f32>()
     };
     let cooldown = sum("skillCooldownTime");
     // `GetTotalSkillAttribute(skillCooldownReduction, false)`: the skill's own (record + modifiers) without the
     // chance-gated values (`SkillAttribute::GetTotalValue` puts a chance strictly between 0 and 100 in the rolled
     // part, which the sheet leaves out), `|v| * (modifier * 0.01) + v`, plus the character's.
-    let fixed = |k: &str| {
-        let chance = format!("{k}Chance");
+    let fixed = |k: &str, chance: &str| {
         let one = |r: &Record, l: usize| {
-            let c = level_value(r, &chance, l).unwrap_or(0.0);
+            let c = level_value(r, chance, l).unwrap_or(0.0);
             if c > 0.0 && c < 100.0 {
                 0.0
             } else {
                 level_value(r, k, l).unwrap_or(0.0)
             }
         };
-        one(data_rec, li) + mods.iter().map(|(r, l)| one(r, *l)).sum::<f32>()
+        one(data_rec, li) + mods.iter().map(|&(r, l)| one(r, l)).sum::<f32>()
     };
     let cdr = (i
         .profile
         .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction)
         + gd_sim::actor::skill_attribute_value(
-            fixed("skillCooldownReduction"),
-            fixed("skillCooldownReductionModifier"),
+            fixed("skillCooldownReduction", "skillCooldownReductionChance"),
+            fixed(
+                "skillCooldownReductionModifier",
+                "skillCooldownReductionModifierChance",
+            ),
         ))
         * 0.01;
     let mut info = Info {
@@ -265,7 +246,7 @@ fn skill_dps(
         active_duration: sum("skillActiveDuration"),
         ..Default::default()
     };
-    let (anim, weapon) = skill_animation(&rec.class)?;
+    let (anim, weapon) = gd_sim::skills::skill_class(rec).anim?;
     let dual_off = (weapon
         && i.links
             .and_then(|l| l.hands.1)
@@ -274,8 +255,8 @@ fn skill_dps(
     .flatten();
     let secondaries = secondary_recs
         .iter()
-        .map(|(r, li)| {
-            let mut u = SkillUse::new(r, *li);
+        .map(|&(r, li)| {
+            let mut u = SkillUse::new(r, li);
             u.hands = i.links.map(|l| l.hands);
             u
         })
@@ -289,7 +270,7 @@ fn skill_dps(
     );
     let set = i.anims;
     let speeds = i.profile.speeds;
-    let class = rec.class.as_str();
+    let class = rec.class;
     // `timeBetweenAttacks` (ms): an int the channelled classes load from their record (default 100).
     info.time_between_attacks = data_rec.i32("timeBetweenAttacks").unwrap_or(100) as f32;
     let dps = if weapon {
@@ -303,13 +284,13 @@ fn skill_dps(
             let ((a, b), (c, d)) = display_damage_hands(i.rules, i.profile, off, &Some(use_for()));
             (info.min, info.max) = ([a, c], [b, d]);
         }
-        let rate = weapon_attack_rate(i, cache);
+        let rate = weapon_attack_rate(i);
         info.rate = rate;
         // `Player::CalculateSkillDps` swaps the charged pool skills for their linked `Skill_WPAttack` (a
         // `SkillActivatedWeapon`); the other pool classes use `SkillActivatedWeaponPool::CalculateDPS`.
         if class == "Skill_WeaponPool_ChargedFinale" {
             // `Player::CalculateDps` / `CharacterWindow::UpdatePage1` pass the weapon attack's damage in.
-            let [(m1, x1), (m2, x2)] = skill_dps(i, cache, default_skill(i))?.3;
+            let [(m1, x1), (m2, x2)] = skill_dps(i, default_skill(i))?.3;
             (info.base_min, info.base_max) = ([m1, m2], [x1, x2]);
             finale_dps(&info)
         } else if matches!(
@@ -330,16 +311,16 @@ fn skill_dps(
             let special = i
                 .loadout
                 .skills
-                .special_animation(&data.db, &data.skill_trees(), skill);
+                .special_animation(data.db, data.skill_trees(), skill);
             let entry = special
                 .and_then(|n| {
                     set.specials
                         .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(&n))
+                        .find(|(k, _)| k.eq_ignore_ascii_case(n))
                         .and_then(|(_, s)| s.entries.first())
                 })
                 .or_else(|| set.slot(anim).entries.first());
-            if let Some((n, fps)) = entry.and_then(|e| frames(data, cache, &e.path)) {
+            if let Some((n, fps)) = entry.and_then(|e| data.clip_len(e.path.as_str())) {
                 info.rate = spell_rate(speeds[2], n, fps).unwrap_or(0.0);
                 info.cast_speed = speeds[2];
             }
@@ -394,14 +375,14 @@ fn default_skill(i: &Inputs) -> Sym {
         .unwrap_or_else(default_attack)
 }
 
-pub fn calculate(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> SheetDps {
+pub fn calculate(i: &Inputs) -> SheetDps {
     // The weapon attack's line is the default skill's (a form's first granted skill).
-    let w = skill_dps(i, cache, default_skill(i));
+    let w = skill_dps(i, default_skill(i));
     let (weapon, weapon_hands) = w.map_or((0.0, [(0.0, 0.0); 2]), |w| (w.1, w.3));
     // The Weapon Damage row: `CharacterWindow::CombineHandDamage` of the attack's two hand accumulators.
     let weapon_hit = gd_sim::sheet::both_hands(weapon_hands[1], weapon_hands[0], true);
     let slot = |n: usize| i.caster.slots[n].filter(|s| !s.as_str().is_empty());
-    let one = |n: usize| slot(n).and_then(|s| skill_dps(i, cache, s));
+    let one = |n: usize| slot(n).and_then(|s| skill_dps(i, s));
     let split = |v: Option<SkillValues>| match v {
         Some((tag, dps, hit, _, lines)) => (Some((tag, dps)), hit, lines),
         None => (None, (0.0, 0.0), Vec::new()),
@@ -412,7 +393,7 @@ pub fn calculate(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> Sh
         weapon,
         weapon_hit,
         weapon_hands,
-        attacks_per_second: attacks_per_second(i, cache),
+        attacks_per_second: attacks_per_second(i),
         left,
         right,
         hits: [left_hit, right_hit],
@@ -427,16 +408,17 @@ pub struct SheetDpsValues(pub SheetDps);
 #[derive(Default)]
 pub struct UpdateState {
     wait: f32,
-    /// The profile `Arc`'s address last seen.
-    profile: usize,
+    /// The profile last seen ([`gd_game_core::combat::Profiles::key`]).
+    profile: Option<(u32, u32)>,
     slots: Vec<Option<Sym>>,
     dirty: bool,
 }
 
 /// Recomputes when the profile, hotbar, skills or gear changed, at most twice a second, once the
 /// combat rules are loaded.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn update(
+    profiles: crate::prelude::Res<crate::prelude::Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     time: crate::prelude::Res<crate::prelude::Time>,
     data: crate::prelude::Res<GameData>,
@@ -454,7 +436,6 @@ pub fn update(
     >,
     mut out: crate::prelude::ResMut<SheetDpsValues>,
     mut state: crate::prelude::Local<UpdateState>,
-    cache: crate::prelude::Res<gd_game_core::character::AnimCache>,
 ) {
     if fresh.begun() {
         *state = Default::default();
@@ -463,11 +444,11 @@ pub fn update(
     let Some((cb, loadout, effective, caster, links, character)) = q.single() else {
         return;
     };
-    let ptr = alloc::sync::Arc::as_ptr(&cb.profile) as usize;
+    let ptr = profiles.key(cb.profile);
     if loadout.is_changed()
         || effective.is_changed()
         || links.as_ref().is_some_and(|l| l.is_changed())
-        || ptr != state.profile
+        || Some(ptr) != state.profile
         || caster.slots[..] != state.slots[..]
     {
         state.dirty = true;
@@ -476,24 +457,21 @@ pub fn update(
         return;
     }
     state.wait = 0.5;
-    state.profile = ptr;
+    state.profile = Some(ptr);
     state.slots.clear();
     state.slots.extend_from_slice(&caster.slots);
     state.dirty = false;
-    let v = calculate(
-        &Inputs {
-            data: &data,
-            rules: &rules.0,
-            profile: &cb.profile,
-            loadout: &loadout,
-            effective: &effective,
-            caster,
-            links: links.as_deref(),
-            record: &character.record,
-            anims: &character.anims,
-        },
-        &cache.shared(),
-    );
+    let v = calculate(&Inputs {
+        data: &data,
+        rules: &rules.0,
+        profile: &profiles[cb.profile],
+        loadout: &loadout,
+        effective: &effective,
+        caster,
+        links: links.as_deref(),
+        record: character.record.as_str(),
+        anims: character.anims,
+    });
     if v != out.0 {
         log::info!(
             "sheet DPS: weapon {:.0} left {:?} right {:?}",
@@ -521,11 +499,11 @@ impl crate::prelude::Plugin for SheetDpsPlugin {
 }
 
 /// `Player::CalculateDps` of the primary hot slot, or the weapon attack's without one.
-pub fn primary_dps(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> f32 {
+pub fn primary_dps(i: &Inputs) -> f32 {
     i.caster.slots[SLOT_LEFT]
         .filter(|s| !s.as_str().is_empty())
-        .and_then(|s| skill_dps(i, cache, s))
-        .or_else(|| skill_dps(i, cache, default_skill(i)))
+        .and_then(|s| skill_dps(i, s))
+        .or_else(|| skill_dps(i, default_skill(i)))
         .map_or(0.0, |v| v.1)
 }
 
@@ -533,13 +511,7 @@ pub fn primary_dps(i: &Inputs, cache: &gd_game_core::character::SharedAnims) -> 
 /// `Player::CalculateDps` of the primary skill before / after, each rounded half up, subtracted.
 /// `with_components`: the Ctrl state (no Ctrl strips the compared items' components and augments).
 /// Profile, animation set and skill links are rebuilt from the tried gear.
-pub fn compare_dps(
-    i: &Inputs,
-    cache: &gd_game_core::character::SharedAnims,
-    now: &Gear,
-    with: &Gear,
-    with_components: bool,
-) -> Option<f32> {
+pub fn compare_dps(i: &Inputs, now: &Gear, with: &Gear, with_components: bool) -> Option<f32> {
     let trees = i.data.skill_trees();
     let dps = |g: &Gear| -> Option<f32> {
         let data = i.data;
@@ -547,11 +519,11 @@ pub fn compare_dps(
         loadout.items = g.items.clone();
         if !with_components {
             for it in &mut loadout.items {
-                it.relic_name.clear();
-                it.augment_name.clear();
+                it.relic_name = Name::EMPTY;
+                it.augment_name = Name::EMPTY;
             }
         }
-        let effective = loadout.effective_skills(&data.db, &trees);
+        let effective = loadout.effective_skills(data.db, trees);
         let profile = loadout.profile(data, i.rules, i.profile.level)?;
         let rec = data.db.get(i.record)?;
         // The main hand is the first weapon of the gear (`Inventory::weapon_gear` puts it before the off hand).
@@ -564,7 +536,7 @@ pub fn compare_dps(
                     .is_some_and(|r| r.class.starts_with("Weapon"))
             })
             .map_or(g.hands.0, |main| {
-                gd_sim::equip::hand_state_right(&data.db, main, g.hands.0)
+                gd_sim::equip::hand_state_right(data.db, main, g.hands.0)
             });
         let anims = anim_set_for(
             data,
@@ -574,19 +546,15 @@ pub fn compare_dps(
                 g.hands.1,
             ),
         );
-        let links =
-            crate::weapon_pool::build_links(data, &trees, &loadout, &loadout.items, g.hands);
-        let v = primary_dps(
-            &Inputs {
-                profile: &profile,
-                loadout: &loadout,
-                effective: &effective,
-                links: Some(&links),
-                anims: &anims,
-                ..*i
-            },
-            cache,
-        );
+        let links = crate::weapon_pool::build_links(data, trees, &loadout, &loadout.items, g.hands);
+        let v = primary_dps(&Inputs {
+            profile: &profile,
+            loadout: &loadout,
+            effective: &effective,
+            links: Some(&links),
+            anims,
+            ..*i
+        });
         Some((v + 0.5).floor())
     };
     Some(dps(with)? - dps(now)?)

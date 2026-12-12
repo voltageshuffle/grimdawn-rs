@@ -1,19 +1,33 @@
 use super::*;
 
 /// One map icon. `offset`: a Custom quad's quest `areaOffsetX` / `Y` (px along / across its facing).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct MapIcon {
     pub at: Vec3,
     pub kind: u8,
-    pub name: String,
+    pub name: Label,
     pub facing: Option<Vec3>,
-    pub bitmap: Option<String>,
+    pub bitmap: Option<&'static str>,
     pub scale: f32,
     pub offset: Vec2,
 }
 
+/// An icon's name, resolved only for the hovered icon ([`MapSources::label`]): record tags stay unresolved (`Tag`,
+/// `Npc`: description and profession tags); `Item` and `Quest` are read from the ground item / the quest log;
+/// `Grave` is the grave's tag with the player's name.
+#[derive(Debug)]
+pub enum Label {
+    None,
+    Tag(&'static str),
+    Npc(&'static str, Option<&'static str>),
+    Item(Entity),
+    /// The [`RecIcon::id`] of the record whose in-progress quests name the icon.
+    Quest(u32),
+    Grave,
+}
+
 impl MapIcon {
-    pub(super) fn new(at: Vec3, kind: u8, name: String) -> Self {
+    pub(super) fn new(at: Vec3, kind: u8, name: Label) -> Self {
         Self {
             at,
             kind,
@@ -59,53 +73,230 @@ pub(super) fn nugget_type(name: &str) -> Option<u8> {
     })
 }
 
-/// `Actor::AppendDetailMapData`: the record's `mapNuggetType` with `mapNuggetCustom` as its bitmap; a Custom one
-/// needs the bitmap and draws at 0.75.
-pub(super) fn actor_icon(
-    rec: &gd_formats::arz::Record,
-    at: Vec3,
-    facing: Vec3,
-    name: String,
-) -> Option<MapIcon> {
-    let kind = nugget_type(rec.str("mapNuggetType")?)?;
-    let bitmap = rec
-        .str("mapNuggetCustom")
-        .filter(|b| !b.is_empty())
-        .map(str::to_owned);
-    if kind == 14 && bitmap.is_none() {
-        return None;
-    }
-    Some(MapIcon {
-        facing: Some(facing),
-        bitmap,
-        scale: if kind == 14 { 0.75 } else { 1.0 },
-        ..MapIcon::new(at, kind, name)
-    })
+/// A quest marker's area quad of a record ([`RecIcon::area`]).
+struct Area {
+    bitmap: &'static str,
+    /// The quad's own facing when `areaRotate` is set, else the entity's.
+    facing: Option<Vec3>,
+    offset: Vec2,
 }
 
-/// A quest marker's area quad (`QuestMarkerArea::Load` / `QuestMarkerArea::Test`): the record's `areaBitmap` as a
-/// Custom nugget (scale 1) at the entity, facing `areaRotation` degrees (world (cos r, 0, sin r)) when
-/// `areaRotate` is set, else the entity's facing, offset by `areaOffsetX` / `areaOffsetY`. Pushed before the star,
-/// so it draws under it.
-pub(super) fn area_icon(rec: &gd_formats::arz::Record, at: Vec3, facing: Vec3) -> Option<MapIcon> {
-    let bitmap = rec.str("areaBitmap").filter(|b| !b.is_empty())?.to_owned();
-    let facing = if rec.bool("areaRotate") {
-        let degrees = rec.f32("areaRotation").unwrap_or(0.0);
-        let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
-        Vec3::new(cos, 0.0, sin)
-    } else {
-        facing
-    };
-    let offset = Vec2::new(
-        rec.i32("areaOffsetX").unwrap_or(0) as f32,
-        rec.i32("areaOffsetY").unwrap_or(0) as f32,
-    );
-    Some(MapIcon {
-        facing: Some(facing),
-        bitmap: Some(bitmap),
-        offset,
-        ..MapIcon::new(at, 14, String::new())
-    })
+/// The record fields the map reads, taken once per record ([`ICONS`]).
+pub(super) struct RecIcon {
+    /// Dense id of the record's entry: indexes [`IconMemo::quests`].
+    id: u32,
+    /// `mapNuggetType`'s kind (`None` / unknown / a Custom one without bitmap: no icon).
+    nugget: Option<u8>,
+    /// `mapNuggetCustom`, non-empty.
+    custom: Option<&'static str>,
+    /// [`npc_kind`] of the record.
+    npc: Option<u8>,
+    is_npc: bool,
+    is_area_of_interest: bool,
+    quest_only: bool,
+    hide_icon: bool,
+    /// `monsterClassification` is Boss or up.
+    boss: bool,
+    desc: Option<&'static str>,
+    profession: Option<&'static str>,
+    area_desc: &'static str,
+    text_tag: &'static str,
+    /// `markerRange`; 0 is unbounded.
+    range: f32,
+    /// The marker's (`questFileN`, `taskUidN`), up to the first empty file.
+    quests: Box<[(&'static str, u32)]>,
+    area: Option<Area>,
+}
+
+/// [`RecIcon`] per record (`arz::Side`); `id`s are dense from 0.
+static ICONS: gd_formats::arz::Side<RecIcon> = gd_formats::arz::Side::new();
+static NEXT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+const QUEST_FILES: [&str; 10] = [
+    "questFile1",
+    "questFile2",
+    "questFile3",
+    "questFile4",
+    "questFile5",
+    "questFile6",
+    "questFile7",
+    "questFile8",
+    "questFile9",
+    "questFile10",
+];
+const TASK_UIDS: [&str; 10] = [
+    "taskUid1",
+    "taskUid2",
+    "taskUid3",
+    "taskUid4",
+    "taskUid5",
+    "taskUid6",
+    "taskUid7",
+    "taskUid8",
+    "taskUid9",
+    "taskUid10",
+];
+
+impl RecIcon {
+    /// `rec`'s icon data. Database records always have a side-table slot.
+    pub(super) fn of(rec: &gd_formats::arz::Record) -> Option<&'static RecIcon> {
+        ICONS.get(rec, || Self::read(rec))
+    }
+
+    fn read(rec: &gd_formats::arz::Record) -> Self {
+        let custom = rec.str("mapNuggetCustom").filter(|b| !b.is_empty());
+        let nugget = rec
+            .str("mapNuggetType")
+            .and_then(nugget_type)
+            .filter(|&k| k != 14 || custom.is_some());
+        let mut quests = Vec::new();
+        for (file_key, uid_key) in QUEST_FILES.iter().zip(&TASK_UIDS) {
+            let Some(file) = rec.str(file_key).filter(|f| !f.is_empty()) else {
+                break;
+            };
+            quests.push((file, rec.i32(uid_key).unwrap_or(0) as u32));
+        }
+        let area = rec
+            .str("areaBitmap")
+            .filter(|b| !b.is_empty())
+            .map(|bitmap| {
+                let facing = rec.bool("areaRotate").then(|| {
+                    let degrees = rec.f32("areaRotation").unwrap_or(0.0);
+                    let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
+                    Vec3::new(cos, 0.0, sin)
+                });
+                Area {
+                    bitmap,
+                    facing,
+                    offset: Vec2::new(
+                        rec.i32("areaOffsetX").unwrap_or(0) as f32,
+                        rec.i32("areaOffsetY").unwrap_or(0) as f32,
+                    ),
+                }
+            });
+        Self {
+            id: NEXT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            nugget,
+            custom,
+            npc: npc_kind(rec),
+            is_npc: rec.class == "Npc",
+            is_area_of_interest: rec.class == "AreaOfInterest",
+            quest_only: rec.bool("questOnly"),
+            hide_icon: rec.bool("hideMapIcon"),
+            boss: gd_story::story::quest::monster_classification(
+                rec.str("monsterClassification").unwrap_or(""),
+            ) >= 3,
+            desc: rec.str("description"),
+            profession: rec.str("professionTag"),
+            area_desc: rec.str("AreaDescription").unwrap_or(""),
+            text_tag: rec.str("textTag").unwrap_or(""),
+            range: rec.f32("markerRange").unwrap_or(0.0),
+            quests: quests.into_boxed_slice(),
+            area,
+        }
+    }
+
+    /// `Actor::AppendDetailMapData`: the record's `mapNuggetType` with `mapNuggetCustom` as its bitmap; a Custom
+    /// one draws at 0.75.
+    pub(super) fn actor_icon(&self, at: Vec3, facing: Vec3, name: Label) -> Option<MapIcon> {
+        let kind = self.nugget?;
+        Some(MapIcon {
+            facing: Some(facing),
+            bitmap: self.custom,
+            scale: if kind == 14 { 0.75 } else { 1.0 },
+            ..MapIcon::new(at, kind, name)
+        })
+    }
+
+    fn described(&self) -> Label {
+        Label::Tag(self.desc.unwrap_or(""))
+    }
+
+    fn npc_name(&self) -> Label {
+        Label::Npc(self.desc.unwrap_or(""), self.profession)
+    }
+
+    /// A quest marker's area quad (`QuestMarkerArea::Load` / `QuestMarkerArea::Test`): the record's `areaBitmap` as
+    /// a Custom nugget (scale 1) at the entity, facing `areaRotation` degrees (world (cos r, 0, sin r)) when
+    /// `areaRotate` is set, else the entity's facing, offset by `areaOffsetX` / `areaOffsetY`. Pushed before the
+    /// star, so it draws under it.
+    fn area_icon(&self, at: Vec3, facing: Vec3) -> Option<MapIcon> {
+        let a = self.area.as_ref()?;
+        Some(MapIcon {
+            facing: Some(a.facing.unwrap_or(facing)),
+            bitmap: Some(a.bitmap),
+            offset: a.offset,
+            ..MapIcon::new(at, 14, Label::None)
+        })
+    }
+}
+
+/// What the map keeps between frames: the quest tasks of each record resolved against the story's quest log, and
+/// the ground items' icons under the loot filter.
+#[derive(Resource, Default)]
+pub struct IconMemo {
+    /// Per [`RecIcon::id`]: the (quest, task) indices its marker's `questFileN` / `taskUidN` resolve to.
+    quests: Vec<Option<Box<[(u32, u32)]>>>,
+    /// The quest count `quests` was resolved against.
+    quests_of: usize,
+    /// Per ground item: its bitmap (`None`: hidden by the filter or no nugget for its rarity); outer `None`:
+    /// no item info.
+    items: anvil_platform::collections::HashMap<Entity, Option<Option<&'static str>>>,
+    /// `<rarity>ItemMapNugget` bitmaps by `display_color_index`.
+    nuggets: Option<[Option<&'static str>; 18]>,
+    exit_gate: Option<Sym>,
+}
+
+impl IconMemo {
+    fn pairs(&mut self, ri: &RecIcon, log: &gd_story::story::quest::QuestLog) -> &[(u32, u32)] {
+        if self.quests_of != log.defs.list.len() {
+            self.quests.clear();
+            self.quests_of = log.defs.list.len();
+        }
+        let i = ri.id as usize;
+        if i >= self.quests.len() {
+            self.quests.resize_with(i + 1, || None);
+        }
+        self.quests[i].get_or_insert_with(|| {
+            ri.quests
+                .iter()
+                .filter_map(|&(file, uid)| {
+                    let qi = log.defs.by_path(file)?;
+                    Some((qi as u32, log.task_index(qi, uid)? as u32))
+                })
+                .collect()
+        })
+    }
+
+    /// The marker of `ri` while one of its tasks is in progress (`QuestMarkerArea::Test`).
+    fn quest_marker(
+        &mut self,
+        ri: &RecIcon,
+        log: &gd_story::story::quest::QuestLog,
+        at: Vec3,
+        player: Vec3,
+    ) -> bool {
+        if ri.quests.is_empty()
+            || (ri.range > 0.0 && at.distance_squared(player) > ri.range * ri.range)
+        {
+            return false;
+        }
+        self.pairs(ri, log).iter().any(|&(qi, ti)| {
+            log.task_state(qi as usize, ti as usize) == gd_story::story::quest::STATE_IN_PROGRESS
+        })
+    }
+
+    fn nuggets(&mut self, data: &GameData) -> &[Option<&'static str>; 18] {
+        self.nuggets.get_or_insert_with(|| {
+            let rec = data.db.get("records/game/gameiteminfo.dbr");
+            core::array::from_fn(|i| {
+                let key = gd_ui::character::rarity_key(i as u32)?;
+                rec.as_ref()?
+                    .str(&format!("{key}ItemMapNugget"))
+                    .filter(|b| !b.is_empty())
+            })
+        })
+    }
 }
 
 pub(super) fn icon_texture(kind: u8, local: bool) -> Option<&'static str> {
@@ -134,7 +325,7 @@ pub(super) fn icon_texture(kind: u8, local: bool) -> Option<&'static str> {
 }
 
 pub(super) fn npc_kind(rec: &gd_formats::arz::Record) -> Option<u8> {
-    Some(match rec.class.as_str() {
+    Some(match rec.class {
         "NpcMerchant" | "NpcItemAscension" => 7,
         "NpcCrafter" => 15,
         "NpcEnchanter" => 11,
@@ -144,76 +335,6 @@ pub(super) fn npc_kind(rec: &gd_formats::arz::Record) -> Option<u8> {
         "Npc" if rec.bool("IncludeInMap") => 2,
         _ => return None,
     })
-}
-
-/// The quest names of the record's map marker while one of its tasks is in progress (`QuestMarkerArea::Test`).
-pub(super) fn quest_marker(
-    rec: &gd_formats::arz::Record,
-    story: &gd_story::story::Story,
-    at: Vec3,
-    player: Vec3,
-) -> Option<String> {
-    let range = rec.f32("markerRange").unwrap_or(0.0);
-    if range > 0.0 && at.distance_squared(player) > range * range {
-        return None;
-    }
-    const QUEST_FILES: [&str; 10] = [
-        "questFile1",
-        "questFile2",
-        "questFile3",
-        "questFile4",
-        "questFile5",
-        "questFile6",
-        "questFile7",
-        "questFile8",
-        "questFile9",
-        "questFile10",
-    ];
-    const TASK_UIDS: [&str; 10] = [
-        "taskUid1",
-        "taskUid2",
-        "taskUid3",
-        "taskUid4",
-        "taskUid5",
-        "taskUid6",
-        "taskUid7",
-        "taskUid8",
-        "taskUid9",
-        "taskUid10",
-    ];
-    let log = &story.quests;
-    let mut names: Vec<String> = Vec::new();
-    for (file_key, uid_key) in QUEST_FILES.iter().zip(&TASK_UIDS) {
-        let Some(file) = rec.str(file_key).filter(|f| !f.is_empty()) else {
-            break;
-        };
-        let uid = rec.i32(uid_key).unwrap_or(0) as u32;
-        let Some(qi) = log.defs.by_path(file) else {
-            continue;
-        };
-        let Some(ti) = log.task_index(qi, uid) else {
-            continue;
-        };
-        if log.task_state(qi, ti) == gd_story::story::quest::STATE_IN_PROGRESS {
-            let name = gd_formats::text::strip_markup(log.defs.list[qi].quest.name());
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    (!names.is_empty()).then(|| names.join("\n"))
-}
-
-pub(super) fn described(rec: &gd_formats::arz::Record, fonts: &FontCache) -> String {
-    fonts.tag(rec.str("description").unwrap_or("")).to_owned()
-}
-
-pub(super) fn npc_name(rec: &gd_formats::arz::Record, fonts: &FontCache) -> String {
-    let base = fonts.tag(rec.str("description").unwrap_or("")).to_owned();
-    match rec.str("professionTag").filter(|p| !p.is_empty()) {
-        Some(p) => format!("{base} - {}", fonts.tag(p)),
-        None => base,
-    }
 }
 
 pub(super) type Friends<'w, 's> = Query<
@@ -275,7 +396,15 @@ pub struct MapSources<'w, 's> {
     >,
     pub(super) exit_gates:
         Query<'w, 's, &'static GlobalTransform, With<gd_game::endless::EndlessGate>>,
-    pub(super) items: Query<'w, 's, (&'static GlobalTransform, &'static gd_game::loot::GroundItem)>,
+    pub(super) items: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static GlobalTransform,
+            &'static gd_game::loot::GroundItem,
+        ),
+    >,
     pub(super) graves: Query<'w, 's, &'static GlobalTransform, With<gd_game::death::Gravestone>>,
     pub(super) points: Query<
         'w,
@@ -289,31 +418,131 @@ pub struct MapSources<'w, 's> {
     pub(super) inv: Option<Res<'w, gd_game_core::inventory::Inventory>>,
     pub(super) filter: Option<Res<'w, gd_game::loot_filter::LootFilter>>,
     pub(super) styles: Res<'w, gd_game::item_style::ItemStyles>,
-    pub(super) loadout:
-        Query<'w, 's, &'static gd_game_core::player::Loadout, With<gd_game_core::player::Player>>,
+    pub(super) loadout: Query<
+        'w,
+        's,
+        Ref<'static, gd_game_core::player::Loadout>,
+        With<gd_game_core::player::Player>,
+    >,
     pub(super) values: Res<'w, gd_ui::HudValues>,
+    pub(super) memo: ResMut<'w, IconMemo>,
 }
 
-/// Appends the quest marker of an entity (`QuestMarkerArea::Test`: its area quad, then the star), else its own
-/// icon.
-pub(super) fn marker_or(
-    out: &mut Vec<MapIcon>,
-    rec: &gd_formats::arz::Record,
-    story: Option<&gd_story::story::Story>,
-    at: Vec3,
-    facing: Vec3,
-    player: Vec3,
-    own: impl FnOnce() -> Option<MapIcon>,
-) {
-    if let Some(quests) = story.and_then(|st| quest_marker(rec, st, at, player)) {
-        out.extend(area_icon(rec, at, facing));
-        out.push(MapIcon::new(at, 8, quests));
-    } else {
-        out.extend(own());
+impl MapSources<'_, '_> {
+    /// The hovered icon's name.
+    pub(super) fn label<'a>(
+        &'a self,
+        label: &'a Label,
+        fonts: &'a FontCache,
+        story: Option<&gd_story::story::Story>,
+    ) -> alloc::borrow::Cow<'a, str> {
+        use alloc::borrow::Cow;
+        match label {
+            Label::None => Cow::Borrowed(""),
+            Label::Tag(t) => Cow::Borrowed(fonts.tag(t)),
+            Label::Npc(d, None) => Cow::Borrowed(fonts.tag(d)),
+            Label::Npc(d, Some(p)) => Cow::Owned(format!("{} - {}", fonts.tag(d), fonts.tag(p))),
+            Label::Grave => Cow::Owned(
+                fonts
+                    .tag("tagGrave01")
+                    .replace("{%t0}", &self.values.name)
+                    .replace("%t0", &self.values.name),
+            ),
+            Label::Item(e) => Cow::Owned(
+                self.items
+                    .get(*e)
+                    .ok()
+                    .and_then(|(_, _, g)| g.item.as_ref())
+                    .zip(self.inv.as_deref())
+                    .and_then(|(item, inv)| inv.info(item))
+                    .map_or_else(String::new, |info| {
+                        gd_sim::items::naming::item_name(fonts.tags, &info.resolved)
+                    }),
+            ),
+            Label::Quest(id) => {
+                let (Some(st), Some(Some(pairs))) = (story, self.memo.quests.get(*id as usize))
+                else {
+                    return Cow::Borrowed("");
+                };
+                let log = &st.quests;
+                let mut names: Vec<String> = Vec::new();
+                for &(qi, ti) in pairs.iter() {
+                    if log.task_state(qi as usize, ti as usize)
+                        == gd_story::story::quest::STATE_IN_PROGRESS
+                    {
+                        let name =
+                            gd_formats::text::strip_markup(log.defs.list[qi as usize].quest.name());
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                Cow::Owned(names.join("\n"))
+            }
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Appends the quest marker of an entity if one of its quest tasks is in progress (`QuestMarkerArea::Test`: its
+/// area quad, then the star); false: the entity shows its own icon.
+fn marker(
+    out: &mut Vec<MapIcon>,
+    memo: &mut IconMemo,
+    story: Option<&gd_story::story::Story>,
+    ri: &RecIcon,
+    at: Vec3,
+    facing: Vec3,
+    player: Vec3,
+) -> bool {
+    let Some(st) = story else { return false };
+    if !memo.quest_marker(ri, &st.quests, at, player) {
+        return false;
+    }
+    out.extend(ri.area_icon(at, facing));
+    out.push(MapIcon::new(at, 8, Label::Quest(ri.id)));
+    true
+}
+
+/// A ground item's icon: the rarity's `<key>ItemMapNugget` bitmap when the loot filter passes it (the item
+/// styles' hide applies here too); `None` outer: the item has no info. Cached per item in [`IconMemo::items`].
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
+fn item_icon(
+    memo: &mut IconMemo,
+    inv: &gd_game_core::inventory::Inventory,
+    filter: Option<&gd_game::loot_filter::LootFilter>,
+    styles: &gd_game::item_style::ItemStyles,
+    loadout: Option<&gd_game_core::player::Loadout>,
+    data: &GameData,
+    e: Entity,
+    item: &gd_formats::save::item::Item,
+) -> Option<Option<&'static str>> {
+    if let Some(&v) = memo.items.get(&e) {
+        return v;
+    }
+    let v = inv.info(item).map(|info| {
+        let bitmap = memo
+            .nuggets(data)
+            .get(info.resolved.display_color_index() as usize)
+            .copied()
+            .flatten()?;
+        filter
+            .is_none_or(|f| {
+                f.passes(
+                    styles,
+                    inv,
+                    data,
+                    item,
+                    gd_sim::items::loot_filter::Mode::Filter,
+                    loadout,
+                )
+            })
+            .then_some(bitmap)
+    });
+    memo.items.insert(e, v);
+    v
+}
+
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn gather(
     data: &GameData,
     fonts: &FontCache,
@@ -322,41 +551,39 @@ pub(super) fn gather(
     src: &mut MapSources,
     centre: Vec2,
     radius: f32,
-) -> Vec<MapIcon> {
+    out: &mut Vec<MapIcon>,
+) {
+    if src.filter.as_ref().is_some_and(|f| f.is_changed())
+        || src.styles.is_changed()
+        || src.inv.as_ref().is_some_and(|i| i.is_changed())
+        || src.loadout.iter().any(|l| l.is_changed())
+        || src.memo.items.len() > 2048
+    {
+        src.memo.items.clear();
+    }
     let near = |p: Vec3| (Vec2::new(p.x, p.z) - centre).abs().max_element() <= radius;
     let ppos = player.map_or(Vec3::ZERO, |p| p.0);
-    let mut out = Vec::new();
+    out.clear();
     let forward = |t: &GlobalTransform| t.rotation() * Vec3::Z;
     // The main player's grave (`GameEngine::GetDetailMapData`).
     for t in &src.graves {
         let p = t.translation();
         if near(p) {
-            out.push(MapIcon::new(
-                p,
-                12,
-                fonts
-                    .tag("tagGrave01")
-                    .replace("{%t0}", &src.values.name)
-                    .replace("%t0", &src.values.name),
-            ));
+            out.push(MapIcon::new(p, 12, Label::Grave));
         }
     }
-    // Areas of interest: a quest marker, else (unless `questOnly`) type 6;
-    // static scenery: its `mapNuggetType`.
     for (t, m) in &src.points {
         let p = t.translation();
-        let Some(rec) = data.db.get(&m.record).filter(|_| near(p)) else {
+        let Some(rec) = data.db.get_sym(m.record).filter(|_| near(p)) else {
             continue;
         };
-        if rec.class == "AreaOfInterest" {
-            marker_or(&mut out, rec, story, p, forward(t), ppos, || {
-                (!rec.bool("questOnly")).then(|| {
-                    let name = fonts.tag(rec.str("AreaDescription").unwrap_or(""));
-                    MapIcon::new(p, 6, name.to_owned())
-                })
-            });
+        let Some(ri) = RecIcon::of(rec) else { continue };
+        if ri.is_area_of_interest {
+            if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) && !ri.quest_only {
+                out.push(MapIcon::new(p, 6, Label::Tag(ri.area_desc)));
+            }
         } else {
-            out.extend(actor_icon(rec, p, forward(t), described(rec, fonts)));
+            out.extend(ri.actor_icon(p, forward(t), ri.described()));
         }
     }
     // Monsters and the player's pets (`Monster::AppendDetailMapData`, campaign branch: alive, not hiding). Dungeon
@@ -370,7 +597,7 @@ pub(super) fn gather(
         if !near(p) || vis.is_some_and(|v| *v == Visibility::Hidden) {
             continue;
         }
-        let Some(rec) = data.db.get(&m.record) else {
+        let Some(ri) = data.db.get_sym(m.record).and_then(RecIcon::of) else {
             continue;
         };
         let in_dungeon = dungeon.is_some_and(|(s, _)| {
@@ -380,117 +607,121 @@ pub(super) fn gather(
                 .any(|(_, key)| *key == (m.slot.0, m.slot.1))
         });
         if !in_dungeon {
-            marker_or(&mut out, rec, story, p, forward(t), ppos, || {
-                actor_icon(rec, p, forward(t), described(rec, fonts))
-            });
+            if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
+                out.extend(ri.actor_icon(p, forward(t), ri.described()));
+            }
         } else if !reveal {
-            out.extend(actor_icon(rec, p, forward(t), described(rec, fonts)));
+            out.extend(ri.actor_icon(p, forward(t), ri.described()));
         } else if !allied {
-            let boss = gd_story::story::quest::monster_classification(
-                rec.str("monsterClassification").unwrap_or(""),
-            ) >= 3;
             out.push(MapIcon::new(
                 p,
-                if boss { 17 } else { 8 },
-                described(rec, fonts),
+                if ri.boss { 17 } else { 8 },
+                ri.described(),
             ));
         }
     }
-    // Breakables (`Destructible`: unbroken; broken ones are gone here).
     for (t, b) in &src.breakables {
         let p = t.translation();
-        let Some(rec) = data.db.get(&b.record).filter(|_| near(p)) else {
+        let Some(ri) = data
+            .db
+            .get_sym(b.record)
+            .filter(|_| near(p))
+            .and_then(RecIcon::of)
+        else {
             continue;
         };
-        marker_or(&mut out, rec, story, p, forward(t), ppos, || {
-            actor_icon(rec, p, forward(t), described(rec, fonts))
-        });
+        if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
+            out.extend(ri.actor_icon(p, forward(t), ri.described()));
+        }
     }
-    // Closed chests (`FixedItemContainer`, state 1).
     for (t, c) in &src.chests {
         let p = t.translation();
-        let Some(rec) = data.db.get(&c.record).filter(|_| near(p) && !c.opened) else {
+        let Some(ri) = data
+            .db
+            .get_sym(c.record)
+            .filter(|_| near(p) && !c.opened)
+            .and_then(RecIcon::of)
+        else {
             continue;
         };
-        marker_or(&mut out, rec, story, p, forward(t), ppos, || {
-            actor_icon(rec, p, forward(t), described(rec, fonts))
-        });
+        if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
+            out.extend(ri.actor_icon(p, forward(t), ri.described()));
+        }
     }
     // The Shattered Realm's buff shrines: the record's own Custom nugget (`Actor::AppendDetailMapData`).
     // PORT: always drawn, used or not (whether a used state changes it is not traced).
     for (t, s) in &src.endless_shrines {
         let p = t.translation();
-        if let Some(rec) = data.db.get(&s.record).filter(|_| near(p)) {
-            out.extend(actor_icon(rec, p, forward(t), described(rec, fonts)));
+        if let Some(ri) = data
+            .db
+            .get_sym(s.record)
+            .filter(|_| near(p))
+            .and_then(RecIcon::of)
+        {
+            out.extend(ri.actor_icon(p, forward(t), ri.described()));
         }
     }
     // The Shattered Realm's exit gates: `mapsymbol_exit` (`FixedItemDungeonTeleport::AppendDetailMapData`), named by
     // its `textTag`.
-    if let Some(rec) = data.db.get(gd_game::endless::EXIT_GATE_RECORD) {
-        let name = fonts.tag(rec.str("textTag").unwrap_or("")).to_owned();
-        for t in &src.exit_gates {
-            let p = t.translation();
-            if near(p) {
-                out.extend(actor_icon(rec, p, forward(t), name.clone()));
+    if !src.exit_gates.is_empty() {
+        let sym = *src
+            .memo
+            .exit_gate
+            .get_or_insert_with(|| Sym::new(gd_game::endless::EXIT_GATE_RECORD));
+        if let Some(ri) = data.db.get_sym(sym).and_then(RecIcon::of) {
+            for t in &src.exit_gates {
+                let p = t.translation();
+                if near(p) {
+                    out.extend(ri.actor_icon(p, forward(t), Label::Tag(ri.text_tag)));
+                }
             }
         }
     }
     // Ground items (`Item::AppendDetailMapData`): a quest marker, else the
     // rarity's `<key>ItemMapNugget` (type 19) when the loot filter passes it.
-    let info_rec = data.db.get("records/game/gameiteminfo.dbr");
     let loadout = src.loadout.iter().next();
-    for (t, g) in &src.items {
+    let loadout = loadout.as_deref();
+    for (e, t, g) in src.items.iter() {
         let p = t.translation();
         let (Some(item), true) = (&g.item, near(p)) else {
             continue;
         };
-        let Some(rec) = data.db.get(&item.base_name) else {
+        let Some(ri) = data.db.get_sym(item.base_name.sym()).and_then(RecIcon::of) else {
             continue;
         };
         let Some(inv) = src.inv.as_deref() else {
             continue;
         };
-        let Some(info) = inv.info(item) else { continue };
-        marker_or(&mut out, rec, story, p, forward(t), ppos, || {
-            let bitmap = gd_ui::character::rarity_key(info.resolved.display_color_index())
-                .and_then(|k| {
-                    info_rec
-                        .as_ref()?
-                        .str(&format!("{k}ItemMapNugget"))
-                        .filter(|b| !b.is_empty())
-                        .map(str::to_owned)
-                })?;
-            // The item styles' hide applies here too.
-            let passes = src.filter.as_ref().is_none_or(|f| {
-                f.passes(
-                    &src.styles,
-                    inv,
-                    data,
-                    item,
-                    gd_sim::items::loot_filter::Mode::Filter,
-                    loadout,
-                )
-            });
-            passes.then(|| MapIcon {
+        if marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
+            continue;
+        }
+        let filter = src.filter.as_deref();
+        if let Some(Some(bitmap)) = item_icon(
+            &mut src.memo,
+            inv,
+            filter,
+            &src.styles,
+            loadout,
+            data,
+            e,
+            item,
+        ) {
+            out.push(MapIcon {
                 bitmap: Some(bitmap),
-                ..MapIcon::new(
-                    p,
-                    19,
-                    gd_sim::items::naming::item_name(&fonts.tags, &info.resolved),
-                )
-            })
-        });
+                ..MapIcon::new(p, 19, Label::Item(e))
+            });
+        }
     }
     for (t, w) in &src.gates {
         let p = t.translation();
         if near(p) {
-            let name = data
+            let tag = data
                 .db
-                .get(&w.record)
-                .and_then(|r| r.str("description").map(|d| fonts.tag(d).to_owned()))
-                .unwrap_or_default();
+                .get_sym(w.record)
+                .and_then(RecIcon::of)
+                .and_then(|ri| ri.desc);
             // A respawn point only with a name (StaticRespawner::AppendDetailMapData).
-            if w.kind == WaypointKind::Riftgate || !name.is_empty() {
+            if w.kind == WaypointKind::Riftgate || tag.is_some_and(|t| !fonts.tag(t).is_empty()) {
                 out.push(MapIcon::new(
                     p,
                     if w.kind == WaypointKind::Riftgate {
@@ -498,7 +729,7 @@ pub(super) fn gather(
                     } else {
                         4
                     },
-                    name,
+                    tag.map_or(Label::None, Label::Tag),
                 ));
             }
         }
@@ -507,22 +738,23 @@ pub(super) fn gather(
     // with its bitmap until cleared); `hideMapIcon` hides either.
     for (t, s) in &src.shrines {
         let p = t.translation();
-        let Some(rec) = data
+        let Some(ri) = data
             .db
-            .get(&s.record)
-            .filter(|r| near(p) && !r.bool("hideMapIcon"))
+            .get_sym(s.record)
+            .filter(|_| near(p))
+            .and_then(RecIcon::of)
+            .filter(|ri| !ri.hide_icon)
         else {
             continue;
         };
-        let name = described(rec, fonts);
         if !s.totem {
-            out.push(MapIcon::new(p, 16, name));
+            out.push(MapIcon::new(p, 16, ri.described()));
         } else if s.is_of_interest(src.devotion.as_deref())
-            && let Some(b) = rec.str("mapNuggetCustom").filter(|b| !b.is_empty())
+            && let Some(b) = ri.custom
         {
             out.push(MapIcon {
-                bitmap: Some(b.to_owned()),
-                ..MapIcon::new(p, 19, name)
+                bitmap: Some(b),
+                ..MapIcon::new(p, 19, ri.described())
             });
         }
     }
@@ -536,30 +768,24 @@ pub(super) fn gather(
         {
             continue;
         }
-        let Some(rec) = data.db.get(&c.record) else {
+        let Some(ri) = data.db.get_sym(c.record).and_then(RecIcon::of) else {
             continue;
         };
-        if rec.class == "Npc"
-            && let Some(st) = story
-            && let Some(quests) = quest_marker(rec, st, p, ppos)
-        {
-            out.extend(area_icon(rec, p, forward(t)));
-            out.push(MapIcon::new(p, 8, quests));
+        if ri.is_npc && marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
             continue;
         }
-        if let Some(kind) = npc_kind(rec) {
+        if let Some(kind) = ri.npc {
             // NPCs turn with their facing (`DetailMapWidget::RenderMinimapIcons` cases 0–2).
             out.push(MapIcon {
                 facing: (kind == 2).then(|| forward(t)),
-                ..MapIcon::new(p, kind, npc_name(rec, fonts))
+                ..MapIcon::new(p, kind, ri.npc_name())
             });
         }
     }
     if let Some((p, f)) = player {
         out.push(MapIcon {
             facing: Some(f),
-            ..MapIcon::new(p, 0, String::new())
+            ..MapIcon::new(p, 0, Label::None)
         });
     }
-    out
 }

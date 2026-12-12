@@ -12,10 +12,9 @@ type Todo = (
     f32,
     bool,
     bool,
-    Option<(Entity, Arc<[(Sym, usize)]>, Sym)>,
+    Option<(Entity, gd_game_core::skill_buffs::Mods, Sym)>,
 );
 
-// Copied out: the ParamSet's two queries cannot be borrowed at once.
 struct Swing {
     attacker: Entity,
     at: Vec3,
@@ -27,23 +26,17 @@ struct Swing {
     primary: Option<(Entity, Vec3, f32)>,
 }
 
-/// The record `s` names, looked up once per run.
-fn lookup<'a>(
-    records: &mut SymMap<Option<&'a gd_formats::arz::Record>>,
-    db: &'a gd_formats::vfs::Database,
-    s: Sym,
-) -> Option<&'a gd_formats::arz::Record> {
-    *records.entry(s).or_insert_with(|| db.get(s.as_str()))
-}
-
-fn lookup_all<'a>(
-    records: &mut SymMap<Option<&'a gd_formats::arz::Record>>,
-    db: &'a gd_formats::vfs::Database,
+/// `out` refilled with the records `mods` name, with their level indexes.
+fn fill_records(
+    db: &'static gd_formats::vfs::Database,
     mods: &[(Sym, usize)],
-) -> Vec<(&'a gd_formats::arz::Record, usize)> {
-    mods.iter()
-        .filter_map(|&(m, li)| lookup(records, db, m).map(|r| (r, li)))
-        .collect()
+    out: &mut Vec<(&'static gd_formats::arz::Record, usize)>,
+) {
+    out.clear();
+    out.extend(
+        mods.iter()
+            .filter_map(|&(m, li)| db.get_sym(m).map(|r| (r, li))),
+    );
 }
 
 /// Energy absorbed by `who` (`TakeAttack`'s `characterEnergyAbsorptionPercent` share, a counter-attack's too):
@@ -63,7 +56,6 @@ fn absorb_energy(
     };
     if c.is_some() {
         let cap = gd_game_core::casting::resource_behavior(data).3 * usable;
-        // At the commands' flush, so several absorptions of one frame add up.
         commands.queue(move |w: &mut World| {
             if let Some(mut pool) = w.get_mut::<gd_game_core::casting::PotionOverTime>(who) {
                 pool.energy = (pool.energy + amount).min(cap);
@@ -89,9 +81,11 @@ pub(super) struct HitScratch {
     counter: gd_sim::actor::Hit,
     copy_damage: Vec<gd_sim::combat::Damage>,
     absorb: Vec<gd_sim::combat::Absorb>,
+    own_mods: Vec<(&'static gd_formats::arz::Record, usize)>,
+    parent_mods: Vec<(&'static gd_formats::arz::Record, usize)>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 #[inline(never)]
 pub(super) fn apply_hits(
     mut commands: Commands,
@@ -117,18 +111,18 @@ pub(super) fn apply_hits(
         Query<(Entity, &Transform, &Combatant, crate::combat::VictimSide), Without<Dead>>,
     )>,
     mut states: ResMut<ProxyStates>,
-    (mut rng, mut fresh, mut scratch): (
+    (profiles, mut rng, mut fresh, mut scratch): (
+        Res<Profiles>,
         Local<Option<Rng>>,
         gd_game_core::session::NewSession,
         Local<HitScratch>,
     ),
-    mut killed: MessageWriter<MonsterKilled>,
+    mut killed: KillWriter,
     (mut skill_hits, mut ticks, corpses): (
         MessageReader<gd_game_core::casting::SkillHit>,
         MessageReader<crate::skill_buffs::DebuffTick>,
         Query<(&Combatant, Option<&crate::afflictions::Afflictions>), With<Dead>>,
     ),
-    // (casting / ranged / invincible / dummy marks)
     marks: Query<(
         Has<gd_game_core::casting::Casting>,
         Has<gd_game_core::casting::RangedWeapon>,
@@ -174,6 +168,8 @@ pub(super) fn apply_hits(
         counter,
         copy_damage,
         absorb,
+        own_mods,
+        parent_mods,
     } = &mut *scratch;
     todo.clear();
     let mtd = data.engine().melee_target_distance;
@@ -194,7 +190,6 @@ pub(super) fn apply_hits(
             if ev.cast {
                 continue;
             }
-            // A confused monster's swing has no target: it hits whatever its cone catches.
             let primary = match acb.target {
                 Some(target) => {
                     let Ok((ttf, tcb, ..)) = q.get(target) else {
@@ -292,7 +287,6 @@ pub(super) fn apply_hits(
             None,
         ));
     }
-    // Debuffs' attacks on their holders.
     for t in ticks.read() {
         todo.push((
             t.caster,
@@ -303,12 +297,11 @@ pub(super) fn apply_hits(
             1.0,
             false,
             false,
-            Some((t.holder, t.mods.clone(), t.skill)),
+            Some((t.holder, t.mods, t.skill)),
         ));
     }
     let mut q = qs.p0();
-    let db: &gd_formats::vfs::Database = &data.db;
-    let mut records: SymMap<Option<&gd_formats::arz::Record>> = SymMap::default();
+    let db: &'static gd_formats::vfs::Database = data.db;
     for (attacker, target, skill, parent, left, damage_scale, projectile, fumbled, debuff) in
         todo.drain(..)
     {
@@ -335,9 +328,8 @@ pub(super) fn apply_hits(
         // The DoT slots it applies are keyed by that owner's items (`afflictions.rs` `receive`): its totems and
         // turrets share them.
         let key_source = scaling_owner.unwrap_or(attacker);
-        // What the attacker takes back is defended by its own profile: the owner swap is only the attack's collection.
-        let own_prof = acb.profile.clone();
-        let aprof = pcb.profile.clone();
+        let own_prof = &profiles[acb.profile];
+        let aprof = &profiles[pcb.profile];
         // A left-hand swing uses the off-hand weapon, and a charged `Skill_WeaponPool_ChargedScaling` attack leaves
         // its passive offensive modifiers out (`gd_sim::actor::Attacker`).
         let hand = left
@@ -349,11 +341,10 @@ pub(super) fn apply_hits(
             .and_then(|&(s, _)| hand.without_skill(s))
             .unwrap_or(hand);
         let adeb = aaff.map(|a| a.debuffs()).unwrap_or_default();
-        // A debuff's attack rolls against its holder's defensive ability.
         let holder_da = debuff.as_ref().and_then(|(h, ..)| q.get(*h).ok()).map(
             |(_, hcb, _, _, _, haff, ..)| {
                 gd_sim::actor::debuffed_defensive_ability(
-                    &hcb.profile,
+                    &profiles[hcb.profile],
                     &haff.map(|a| a.debuffs()).unwrap_or_default(),
                 )
             },
@@ -369,30 +360,31 @@ pub(super) fn apply_hits(
         if tcb.life <= 0.0 {
             continue;
         }
-        let tprof = tcb.profile.clone();
+        let tprof = &profiles[tcb.profile];
         let tdeb = taff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
-        let rec = skill.and_then(|(s, _)| lookup(&mut records, db, s));
+        let rec = skill.and_then(|(s, _)| db.get_sym(s));
         let weapon = rec.is_none_or(|r| {
             gd_game_core::casting::kind_of(r) == gd_game_core::casting::Kind::Weapon
         });
-        // The skill's learned modifiers and its weapon-pool parent (with its modifiers) add to it.
         let (alinks, charges) = links
             .get(attacker)
             .ok()
             .map_or((None, None), |(l, c)| (Some(l), c));
-        // A debuff's are the buff's own.
-        let own_mods = match &debuff {
-            Some((_, mods, _)) => lookup_all(&mut records, db, mods),
-            None => skill.zip(alinks).map_or_else(Vec::new, |((s, _), l)| {
-                lookup_all(&mut records, db, l.mods_of(s))
-            }),
-        };
+        match &debuff {
+            Some((_, mods, _)) => fill_records(db, mods, own_mods),
+            None => match skill.zip(alinks) {
+                Some(((s, _), l)) => fill_records(db, l.mods_of(s), own_mods),
+                None => own_mods.clear(),
+            },
+        }
         let parent_rec = parent.and_then(|(p, li)| {
-            let r = lookup(&mut records, db, p)?;
-            let pm = alinks.map_or_else(Vec::new, |l| lookup_all(&mut records, db, l.mods_of(p)));
-            Some((r, li, pm))
+            let r = db.get_sym(p)?;
+            match alinks {
+                Some(l) => fill_records(db, l.mods_of(p), parent_mods),
+                None => parent_mods.clear(),
+            }
+            Some((r, li))
         });
-        // Righteous Fervor's charges scale its own damage.
         let scale = |r: &gd_formats::arz::Record, s: Sym| charges.map_or(1.0, |c| c.scale(r, s));
         // Combo charges: the use's multiplier (`gd_sim::combo`).
         let hit_combo = match (combo_rules.as_deref(), combos.get_mut(attacker)) {
@@ -401,15 +393,13 @@ pub(super) fn apply_hits(
             }
             _ => Default::default(),
         };
-        let mut use_ = rec.zip(skill).map(|(r, (s, li))| gd_sim::actor::SkillUse {
-            record: r,
-            level_index: li,
-            mods: own_mods,
-            parent: parent.zip(parent_rec).map(|((ps, _), (pr, pli, pm))| {
-                Box::new(gd_sim::actor::SkillUse {
+        let parent_use =
+            parent
+                .zip(parent_rec)
+                .map(|((ps, _), (pr, pli))| gd_sim::actor::SkillUse {
                     record: pr,
                     level_index: pli,
-                    mods: pm,
+                    mods: parent_mods,
                     parent: None,
                     scale: scale(pr, ps),
                     damage_scale: 1.0,
@@ -417,8 +407,12 @@ pub(super) fn apply_hits(
                     combo: 0.0,
                     hands: alinks.map(|l| l.hands),
                     item_skill: false,
-                })
-            }),
+                });
+        let mut use_ = rec.zip(skill).map(|(r, (s, li))| gd_sim::actor::SkillUse {
+            record: r,
+            level_index: li,
+            mods: own_mods,
+            parent: parent_use.as_ref(),
             // `Skill::GetPotionScale` of a potion secondary (the links' table, resolved on loadout change; a
             // debuff's is its applying skill's, `SkillBuff::GetPotionScale`).
             scale: scale(r, s)
@@ -426,13 +420,12 @@ pub(super) fn apply_hits(
                     l.potion_scale_of(debuff.as_ref().map_or(s, |d| d.2))
                 }),
             damage_scale,
-            // Weapon attacks melee, projectiles ranged, other skills style 0.
             style: if let Some(holder_da) = holder_da {
                 // `SkillBuff_Debuf::Update`: style 4 with a multiplier of at least 1 rolled from the attack's
                 // OA and the holder's DA.
                 let pth = gd_sim::combat::probability_to_hit(
                     &rules.0.formulas,
-                    gd_sim::actor::debuffed_offensive_ability(&aprof, &adeb),
+                    gd_sim::actor::debuffed_offensive_ability(aprof, &adeb),
                     holder_da,
                 );
                 gd_sim::combat::AttackKind::Debuff(
@@ -451,15 +444,13 @@ pub(super) fn apply_hits(
             hands: alinks.map(|l| l.hands),
             item_skill: false,
         });
-        // Only a skill with an energy cost reads `item_skill` (the loadout scan is not free).
         if let (Some(u), Some((s, _))) = (use_.as_mut(), skill)
             && u.costs_energy()
         {
             u.item_skill = loadouts
                 .get(attacker)
-                .is_ok_and(|l| l.is_item_skill(&data.db, s));
+                .is_ok_and(|l| l.is_item_skill(data.db, s));
         }
-        // The target's absorb filters and reflect links run on each damage type in turn.
         let mut sh = shields.get_mut(target).ok();
         let tlinks = reflect_links.get(target).ok();
         let own_filters = sh.as_ref().map_or(0, |s| s.0.len());
@@ -474,7 +465,6 @@ pub(super) fn apply_hits(
                     ..Default::default()
                 }),
         );
-        // Mana burn takes from the target's current energy (monsters' energy is not tracked: full).
         let energy = casters
             .get(target)
             .ok()
@@ -486,7 +476,7 @@ pub(super) fn apply_hits(
             gd_sim::actor::attack_linked(
                 &rules.0,
                 swing,
-                &tprof,
+                tprof,
                 &mut tcb.life,
                 energy,
                 &mut tcb.block_cooldown_ms,
@@ -503,11 +493,9 @@ pub(super) fn apply_hits(
         // `Character::SubtractLife` takes nothing from an invincible character.
         if marks.get(target).is_ok_and(|m| m.2) {
             tcb.life = life_before;
-            // No life removed: leech is % of the life actually lost.
             hit.leeched = 0.0;
             hit.applied.clear();
         }
-        // A training dummy never dies.
         if marks.get(target).is_ok_and(|m| m.3) {
             tcb.life = tcb.life.max(1.0);
         }
@@ -522,7 +510,6 @@ pub(super) fn apply_hits(
             target,
             amount: hit.largest_applied(),
         });
-        // The defender's own master, for what it sends back (reflection, links, retaliation).
         let tmaster = casters
             .get(target)
             .ok()
@@ -540,16 +527,12 @@ pub(super) fn apply_hits(
         if let (Some(t), Ok((mut c, _))) = (combo_rules.as_deref(), combos.get_mut(attacker))
             && let Some(u) = use_.as_ref()
         {
-            let gain: Vec<(&gd_formats::arz::Record, usize)> = match u.parent.as_deref() {
-                Some(p) if crate::combo::gains_by_parent(u.record) => {
-                    core::iter::once((p.record, p.level_index))
-                        .chain(p.mods.iter().copied())
-                        .collect()
-                }
-                _ => core::iter::once((u.record, u.level_index))
-                    .chain(u.mods.iter().copied())
-                    .collect(),
+            let gaining = match u.parent {
+                Some(p) if crate::combo::gains_by_parent(u.record) => p,
+                _ => u,
             };
+            let gain = core::iter::once((gaining.record, gaining.level_index))
+                .chain(gaining.mods.iter().copied());
             let melee = weapon && !marks.get(attacker).is_ok_and(|m| m.1);
             let reduction =
                 aprof.skill_attribute(gd_sim::actor::SkillAttr::ComboChargeSpendReduction);
@@ -559,7 +542,7 @@ pub(super) fn apply_hits(
                 hit_combo,
                 reduction,
                 rng,
-                &gain,
+                gain,
                 melee,
                 aprof.attack_speed,
             );
@@ -577,15 +560,14 @@ pub(super) fn apply_hits(
             multiplier: hit.multiplier,
             tier: hit.tier,
             total: hit.total,
-            offensive_ability: gd_sim::actor::debuffed_offensive_ability(&aprof, &adeb),
-            defensive_ability: gd_sim::actor::debuffed_defensive_ability(&tprof, &tdeb),
+            offensive_ability: gd_sim::actor::debuffed_offensive_ability(aprof, &adeb),
+            defensive_ability: gd_sim::actor::debuffed_defensive_ability(tprof, &tdeb),
             debuff: debuff.is_some(),
         });
         if !hit.missed {
             // `TakeAttack` style 1 (`ApplyMeleeDamage`): a weapon attack that is not a projectile; style 2 is
             // `ApplyRangedDamage`, whoever fires it.
             let melee = !projectile && weapon;
-            // Gear, passive and skill taunt alike.
             let taunt = hit.influence.taunt;
             // The attack's damage types for the defender's on-hit procs
             // (`Skill_PassiveOnHitBuffShield::OnHitActivation`: `GetDamageTypes` of the attack's accumulator
@@ -593,12 +575,9 @@ pub(super) fn apply_hits(
             // the defenses, the racial pool and the absorb filters left of it; [`Hit::types`]).
             // Only a proc holder's hits carry them.
             let types = if has_procs {
-                gd_sim::attributes::CombatType::ALL
-                    .into_iter()
-                    .filter(|&ty| hit.types.checked_shr(ty as u32).is_some_and(|b| b & 1 != 0))
-                    .collect()
+                hit.types & COMBAT_TYPE_BITS
             } else {
-                Vec::new()
+                0
             };
             landed.write(HitLanded {
                 attacker,
@@ -657,15 +636,14 @@ pub(super) fn apply_hits(
             hit,
             tcb.life,
             tprof.sheet.life,
-            monster.map(|m| (m.record.rsplit('/').next().unwrap_or(""), m.level)),
+            monster.map(|m| (m.record.as_str().rsplit('/').next().unwrap_or(""), m.level)),
             skill.map(|s| s.0.as_str().rsplit('/').next().unwrap_or(""))
         );
         if tcb.life <= 0.0 {
-            // `gibThreshold` (record int, percent of the max life; absent: never).
             if let Some(m) = monster
                 && data
                     .db
-                    .get(&m.record)
+                    .get_sym(m.record)
                     .and_then(|r| r.i32("gibThreshold"))
                     .is_some_and(|t| hit.overkills(life_before, tprof.sheet.life * t as f32 * 0.01))
             {
@@ -695,7 +673,6 @@ pub(super) fn apply_hits(
             }
             .apply(&own_prof.sheet, &mut acb.life, None);
         }
-        // The target's reflect links pass their share on to each link's target.
         if !hit.link_copy.is_empty()
             && let Some(l) = tlinks
         {
@@ -709,10 +686,10 @@ pub(super) fn apply_hits(
                     continue;
                 }
                 let ldeb = laff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
-                let lprof = lcb.profile.clone();
+                let lprof = &profiles[lcb.profile];
                 gd_sim::actor::link_reflection(
                     &rules.0,
-                    &tprof,
+                    tprof,
                     &hit.link_copy,
                     link.reflect,
                     copy_damage,
@@ -733,8 +710,8 @@ pub(super) fn apply_hits(
                 let mut link_leech = 0.0;
                 if gd_sim::actor::reflect(
                     &rules.0,
-                    &tprof,
-                    &lprof,
+                    tprof,
+                    lprof,
                     &mut lcb.life,
                     copy_damage,
                     rng,
@@ -786,7 +763,6 @@ pub(super) fn apply_hits(
                         Some((target, Some(link.skill))),
                     );
                 }
-                // The link attack's leech heals its attacker (this target).
                 if link_leech > 0.0
                     && let Ok((_, mut tcb, ..)) = q.get_mut(target)
                     && tcb.life > 0.0
@@ -799,7 +775,6 @@ pub(super) fn apply_hits(
                 }
             }
         }
-        // Reflected damage back at the attacker (any attack style).
         let mut reflect_leech = 0.0;
         if !hit.reflected.is_empty()
             && let Ok((atf, mut acb, mut ach, amonster, a_is_player, mut aaff, mut aatk, ..)) =
@@ -807,12 +782,11 @@ pub(super) fn apply_hits(
             && acb.life > 0.0
         {
             let adeb = aaff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
-            // The reflection consumes the list and `hit.reflected` is not read again: swap, no copy.
             core::mem::swap(copy_damage, &mut hit.reflected);
             let made = gd_sim::actor::reflect(
                 &rules.0,
-                &tprof,
-                &own_prof,
+                tprof,
+                own_prof,
                 &mut acb.life,
                 copy_damage,
                 rng,
@@ -861,7 +835,6 @@ pub(super) fn apply_hits(
                     Some((target, None)),
                 );
             }
-            // The reflection's leech heals the reflector (even a dead attacker's).
             if reflect_leech > 0.0
                 && let Ok((_, mut tcb, ..)) = q.get_mut(target)
                 && tcb.life > 0.0
@@ -892,8 +865,8 @@ pub(super) fn apply_hits(
         }
         let made = gd_sim::actor::retaliate(
             &rules.0,
-            &tprof,
-            &own_prof,
+            tprof,
+            own_prof,
             &mut acb.life,
             rng,
             &tdeb,
@@ -950,7 +923,6 @@ pub(super) fn apply_hits(
                 Some((target, None)),
             );
         }
-        // The retaliation's leech heals its holder (the target).
         if ret_leech > 0.0
             && let Ok((_, mut tcb, ..)) = q.get_mut(target)
             && tcb.life > 0.0

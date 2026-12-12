@@ -97,7 +97,7 @@ pub fn death_penalty(db: &gd_formats::vfs::Database, level: i32) -> u64 {
 }
 /// The player died: the death penalty, and a gravestone where it fell holding the redeemable part (replacing an
 /// earlier one).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn on_death(
     mut commands: Commands,
     died: Query<&Transform, (With<Player>, Added<Dead>)>,
@@ -118,7 +118,7 @@ pub fn on_death(
     }
     let p = &mut progress.progress;
     let start = gd_sim::progress::Progress::level_start(&rules.0.levels, p.level);
-    let loss = death_penalty(&data.db, p.level).min(p.experience.saturating_sub(start));
+    let loss = death_penalty(data.db, p.level).min(p.experience.saturating_sub(start));
     p.experience -= loss;
     let mult = data
         .db
@@ -141,7 +141,6 @@ pub fn on_death(
         GlobalTransform::from(tf),
         Gravestone { redeem },
         crate::player_orders::Interactable::fixed(0.5),
-        Name::new("gravestone"),
     ));
 }
 
@@ -158,8 +157,9 @@ pub fn respawn_tutorial(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_grave(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     graves: Query<(&GlobalTransform, &Gravestone)>,
     // The player's radius comes from `sheet`: a second `Combatant` fetch would conflict with it.
@@ -199,7 +199,7 @@ pub fn use_grave(
     path.points.clear();
     // `GameEngine::PlayerExperienceRedemption` → `Character::TakeBonus` → `Character::ReceiveExperience` (source 1):
     // the experience bonus applies, the celestial powers get nothing.
-    let bonus = crate::progress::xp_bonus(&sheet);
+    let bonus = crate::progress::xp_bonus(&profiles, &sheet);
     let redeem = g.redeem.min(u32::MAX as u64) as u32;
     let gained = progress
         .progress
@@ -219,15 +219,16 @@ pub fn use_grave(
         g.redeem,
         if gained > 0 { " (level up)" } else { "" }
     );
+    static GRAVE_FX: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
     if let Some(fx) = data
         .db
         .get(GRAVE)
-        .and_then(|r| r.str("GraveEffect").map(str::to_owned))
+        .and_then(|r| *GRAVE_FX.get_or_fresh(r, || r.str("GraveEffect").map(Sym::new)))
     {
         gd_game_core::visuals::spawn_fx(
             &mut commands,
             &data,
-            &fx,
+            fx,
             Transform::from_translation(gt.translation()),
         );
     }
@@ -236,12 +237,13 @@ pub fn use_grave(
 
 #[cfg(feature = "dev")]
 pub fn test_god(
+    profiles: Res<Profiles>,
     hooks: Res<gd_game_core::hooks::Hooks>,
     mut players: Query<&mut gd_game_core::combat::Combatant, (With<Player>, Without<Dead>)>,
 ) {
     if let Some(pct) = hooks.gameplay.life_pct {
         for mut cb in &mut players {
-            cb.life = cb.profile.sheet.life * pct * 0.01;
+            cb.life = profiles[cb.profile].sheet.life * pct * 0.01;
         }
         return;
     }
@@ -249,7 +251,7 @@ pub fn test_god(
         return;
     }
     for mut cb in &mut players {
-        let max = cb.profile.sheet.life;
+        let max = profiles[cb.profile].sheet.life;
         if cb.life < max {
             cb.life = max;
         }

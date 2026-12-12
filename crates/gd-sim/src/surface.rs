@@ -56,20 +56,6 @@ impl Surface {
             _ => return None,
         })
     }
-
-    /// The name in the `foot<Surface>` / `footPrint<Surface>` fields.
-    pub fn name(self) -> &'static str {
-        match self {
-            Surface::Grass => "Grass",
-            Surface::Dirt => "Dirt",
-            Surface::Sand => "Sand",
-            Surface::Snow => "Snow",
-            Surface::Stone => "Stone",
-            Surface::Wood => "Wood",
-            Surface::Water => "Water",
-            Surface::Mud => "Mud",
-        }
-    }
 }
 
 /// `TerrainType::Load`: the `PhysicsSurface` of a `surfaceType` value.

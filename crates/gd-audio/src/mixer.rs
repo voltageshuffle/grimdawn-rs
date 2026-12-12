@@ -11,15 +11,12 @@ use super::cache::Loaded;
 use super::devices::{self, AudioDevices};
 use super::listener::{BaseVolume, SoundClass, VOICES, sound};
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::sync::Mutex;
-use anvil_sound::mix::{BusState, EarGains, LiveInput, Playback, Voice3d, VoiceCtl};
+use anvil_sound::mix::{BUS_RING, BusState, LiveInput, Playback, Voice3d, VoiceId, bus_channel};
 use anvil_sound::output::OUT_HZ;
-use anvil_sound::ring;
+use gd_formats::options::Opt;
 use gd_game_core::options::GameOptions;
 use gd_game_core::pause::GamePause;
 
-/// The stream name the sound server shows for the game.
 const APP_NAME: &core::ffi::CStr = c"Grim Dawn";
 
 /// Gives `e` its [`Voice`] (as its [`VoiceStart`] says) and hands the voice to the mixer. A voice the mixer cannot
@@ -29,29 +26,25 @@ pub(super) fn attach_voice(commands: &mut Commands, e: Entity, voice: Voice3d) {
         let Some(start) = w.get::<VoiceStart>(e).copied() else {
             return;
         };
-        let ctl = Arc::new(VoiceCtl::default());
-        // A file that does not decode never reaches the mixer: its voice is over at once.
-        let bus_voice = {
+        // A file that does not decode never reaches the mixer: its voice is over at once (`VoiceId::NONE`).
+        let started = {
             let mut sounds = w.resource_mut::<Sounds>();
-            voice.start(&mut sounds.starter, ctl.clone(), start.speed)
+            voice.start(&mut sounds.starter, start.speed)
         };
-        w.entity_mut(e).insert(Voice {
-            ctl: ctl.clone(),
-            end: start.end,
-        });
-        let sent = match (w.resource_mut::<Sounds>().bus.as_mut(), bus_voice) {
-            (Some(inbox), Some(v)) => inbox.push(v).is_ok(),
-            _ => false,
-        };
-        if !sent {
-            ctl.finish();
+        let id = started.as_ref().map_or(VoiceId::NONE, |s| s.1);
+        w.entity_mut(e).insert(Voice { id, end: start.end });
+        // No bus, or a full inbox that hands the voice back: it is dropped here, which ends it.
+        if let Some((v, _)) = started
+            && let Some(inbox) = w.resource_mut::<Sounds>().bus.as_mut()
+        {
+            drop(inbox.push(v));
         }
     });
 }
 
-/// The mixer's voice of a loaded sound file: a mono one heard in 3D (`ears` Some), or a 2D one.
-pub(super) fn voice_of(file: Loaded, looped: bool, ears: Option<EarGains>) -> Voice3d {
-    Voice3d::new(file.file, file.pcm, looped, ears)
+/// The mixer's voice of a loaded sound file: a mono one heard in 3D (`ears` Some: its first gains), or a 2D one.
+pub(super) fn voice_of(file: Loaded, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
+    Voice3d::new(file.sound, looped, ears)
 }
 
 /// A 2D file voice (menu / credits / weather music and loops), no pan; `looped` repeats inside the voice; the entity
@@ -115,7 +108,6 @@ pub enum OnEnd {
     Keep,
 }
 
-/// How [`attach_voice`] starts the entity's [`Voice`].
 #[derive(Component, Clone, Copy)]
 pub struct VoiceStart {
     pub(super) end: OnEnd,
@@ -125,7 +117,7 @@ pub struct VoiceStart {
 /// A sound entity's voice in the mixer. Removing it (or despawning the entity) stops the voice.
 #[derive(Component)]
 pub struct Voice {
-    ctl: Arc<VoiceCtl>,
+    id: VoiceId,
     end: OnEnd,
 }
 
@@ -138,21 +130,25 @@ pub struct PlaysWhilePaused;
 
 impl Voice {
     pub(super) fn set_volume(&self, v: f32) {
-        self.ctl.set_volume(v);
+        self.id.set_volume(v);
+    }
+
+    pub(super) fn set_ears(&self, g: [f32; 2]) {
+        self.id.set_ears(g);
     }
 
     fn set_paused(&self, paused: bool) {
-        self.ctl.set_paused(paused);
+        self.id.set_paused(paused);
     }
 
     fn finished(&self) -> bool {
-        self.ctl.finished()
+        self.id.finished()
     }
 }
 
 impl Drop for Voice {
     fn drop(&mut self) {
-        self.ctl.stop();
+        self.id.stop();
     }
 }
 
@@ -164,23 +160,24 @@ pub(super) const BUFFER_BYTES: usize = 4 << 20;
 /// playback); `device` is the index actually opened (0 = the default device, also the fallback of one that failed to
 /// open; -1 = none open).
 pub(super) struct BusSink {
-    /// Behind a mutex only for `Sync` (the resource holding it): never locked.
-    out: Mutex<Playback>,
+    out: Playback,
     device: i32,
 }
+
+const _: () = assert!(VOICES * 4 <= BUS_RING);
 
 /// Starts the mixer: the voice inbox and the mixing state, then the output stream on the options'
 /// `soundDevice` ([`open_bus`]).
 pub(super) fn start_bus(sounds: &mut Sounds, options: Res<GameOptions>, devices: &AudioDevices) {
-    let (inbox_tx, inbox) = ring::channel(VOICES * 4);
-    let (grave, grave_rx) = ring::channel(VOICES * 4);
+    let (inbox_tx, inbox) = bus_channel(VOICES * 4);
+    let (grave, grave_rx) = bus_channel(VOICES * 4);
     sounds.bus = Some(inbox_tx);
     sounds.grave = Some(grave_rx);
     sounds.bus_out = Some(BusSink {
-        out: Mutex::new(Playback::new(BusState::new(inbox, grave, VOICES * 4))),
+        out: Playback::new(BusState::new(inbox, grave, VOICES * 4)),
         device: -1,
     });
-    open_bus(sounds, devices, options.int("soundDevice"));
+    open_bus(sounds, devices, options.int(Opt::SoundDevice));
 }
 
 /// Opens the bus's output on the `soundDevice` index (0 = system default). A selected device that fails to open
@@ -190,7 +187,7 @@ fn open_bus(sounds: &mut Sounds, devices: &AudioDevices, index: i32) {
     let Some(sink) = sounds.bus_out.as_mut() else {
         return;
     };
-    let out = sink.out.get_mut();
+    let out = &mut sink.out;
     let selected = devices::selected_output(devices, index);
     let mut opened = index;
     let mut ok = selected
@@ -221,7 +218,7 @@ pub(super) fn switch_device(
     if !options.is_changed() {
         return;
     }
-    let index = options.int("soundDevice");
+    let index = options.int(Opt::SoundDevice);
     if sounds.bus_out.as_ref().is_some_and(|o| o.device == index) {
         return;
     }
@@ -243,7 +240,7 @@ pub(super) fn reap_voices(mut commands: Commands, voices: Query<(Entity, &Voice)
 /// `SoundManager::UnPause` unless game time is still paused). With a rate above 0 nothing is paused (the loop only
 /// sleeps).
 pub fn unfocused_mute(options: &GameOptions, focused: bool) -> bool {
-    !focused && (options.float("inactiveUpdateRate") * 30.0) as i32 <= 0
+    !focused && (options.float(Opt::InactiveUpdateRate) * 30.0) as i32 <= 0
 }
 
 /// The focus change ([`unfocused_mute`]) into `GamePause::unfocused`: the game time's pause and [`mix`]'s mute.

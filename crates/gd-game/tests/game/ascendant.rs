@@ -39,7 +39,7 @@ fn altar_takes_reagents_and_installs() {
         inv.remove_by_record(&reagent, have);
         assert!(
             activate_altar(
-                &db,
+                db,
                 mode,
                 core::slice::from_ref(&reagent),
                 &mut inv,
@@ -52,14 +52,14 @@ fn altar_takes_reagents_and_installs() {
         assert!(!state.activated);
         for _ in 0..q {
             inv.add_to_bags(Item {
-                base_name: reagent.clone(),
+                base_name: reagent.as_str().into(),
                 stack_count: 1,
                 seed: 1,
                 ..Default::default()
             });
         }
         let levels = activate_altar(
-            &db,
+            db,
             mode,
             core::slice::from_ref(&reagent),
             &mut inv,

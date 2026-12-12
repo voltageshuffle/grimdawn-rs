@@ -1,6 +1,6 @@
 //! The Lua 5.1.5 C API the binding uses, declared by hand (the C code is built by `build.rs` from the `lua-src` crate).
 //! `lua_Number` is `double`, `lua_Integer` is `ptrdiff_t`; both match the stock build.
-#![allow(non_camel_case_types)]
+#![allow(non_camel_case_types, reason = "C type names mirror lua.h")]
 
 use core::ffi::{c_char, c_int, c_void};
 
@@ -68,6 +68,7 @@ unsafe extern "C" {
     pub fn lua_pushnumber(l: *mut lua_State, n: f64);
     pub fn lua_pushlstring(l: *mut lua_State, s: *const c_char, len: usize);
     pub fn lua_pushboolean(l: *mut lua_State, b: c_int);
+    pub fn lua_pushlightuserdata(l: *mut lua_State, p: *mut c_void);
     pub fn lua_pushcclosure(l: *mut lua_State, f: lua_CFunction, n: c_int);
 
     pub fn lua_gettable(l: *mut lua_State, idx: c_int);

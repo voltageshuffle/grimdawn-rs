@@ -47,9 +47,11 @@
 //! [`SkillTrees`] holds the class trees and what is derived from them (bases,
 //! modifier parents, potion parents, enumerations, tier levels); every rule that needs a
 //! tree takes it. A skill class's constructor facts are one table ([`class_info`]).
+use crate::anim::AnimType;
 use crate::equip::WeaponType;
 use crate::prelude::*;
-use gd_formats::arz::Record;
+use alloc::borrow::Cow;
+use gd_formats::arz::{Derived, Record, Side};
 use gd_formats::sym::Sym;
 use gd_formats::sym::{SymMap, SymSet};
 use gd_formats::vfs::Database;
@@ -130,7 +132,7 @@ pub fn profile_name(rec: &Record) -> Option<&str> {
         "SkillSecondary_PetModifier",
     ];
     WRAPPERS
-        .contains(&rec.class.as_str())
+        .contains(&rec.class)
         .then(|| rec.str("buffSkillName"))
         .flatten()
 }
@@ -157,10 +159,10 @@ pub fn profile_record_ref<'a>(db: &'a Database, skill: &str) -> Option<&'a Recor
 /// `SkillProfile::GetSkillDependancies` of `skill`'s profile record: the
 /// `skillDependancy` names and `skillDependancyAll` (all must be learned, else
 /// any one). What [`SkillBook::dependency_unmet`] tests.
-pub fn skill_dependencies<'a>(
+pub(crate) fn skill_dependencies<'a>(
     db: &'a Database,
     skill: &str,
-) -> (impl Iterator<Item = &'a str> + use<'a>, bool) {
+) -> (impl Iterator<Item = &'static str> + use<'a>, bool) {
     let rec = profile_record_ref(db, skill);
     (
         rec.into_iter().flat_map(|r| r.strs_iter("skillDependancy")),
@@ -172,7 +174,7 @@ pub fn skill_dependencies<'a>(
 /// (`Skill::GetSkillModifierData`): `key` at the skill's level plus each modifier's
 /// at its own. No % part (`GetTotalSkillAttribute` covers only the 5
 /// skill-wide stats).
-pub fn summed_attribute(rec: &Record, li: usize, mods: &[(Record, usize)], key: &str) -> f32 {
+pub fn summed_attribute(rec: &Record, li: usize, mods: &[(&Record, usize)], key: &str) -> f32 {
     let lf = |r: &Record, l: usize| crate::stats::level_value(r, key, l).unwrap_or(0.0);
     lf(rec, li) + mods.iter().map(|(r, l)| lf(r, *l)).sum::<f32>()
 }
@@ -180,7 +182,7 @@ pub fn summed_attribute(rec: &Record, li: usize, mods: &[(Record, usize)], key: 
 /// `Skill::GetPetLimit`: the modifier-summed
 /// `petLimit` (0 = unlimited); `petBurstSpawn` sums the same way
 /// (`SkillProfile_Modifiers.petBurstSpawn`).
-pub fn pet_limit(rec: &Record, li: usize, mods: &[(Record, usize)]) -> f32 {
+pub fn pet_limit(rec: &Record, li: usize, mods: &[(&Record, usize)]) -> f32 {
     summed_attribute(rec, li, mods, "petLimit")
 }
 
@@ -203,7 +205,7 @@ pub fn spawn_time_to_live(
     let mut secs = level_f(skill, "spawnObjectsTimeToLive", level_index);
     let mut replaced = None;
     for (m, li, learned) in mods {
-        let Some(r) = db.get(m.as_str()) else {
+        let Some(r) = db.get_sym(*m) else {
             continue;
         };
         secs += level_f(r, "spawnObjectsTimeToLive", *li);
@@ -226,7 +228,7 @@ pub fn spawn_time_to_live(
 /// `spawnObjects` alone: `Skill_MonsterGenerator::SkillSpawnObject`
 /// (its stock `spawnObjectWeights` are dead data), the
 /// projectile / chaos / lightning spawners' `SpawnPet`.
-pub fn spawn_picks_weighted(class: &str) -> bool {
+pub(crate) fn spawn_picks_weighted(class: &str) -> bool {
     !matches!(
         class,
         "Skill_MonsterGenerator"
@@ -266,7 +268,7 @@ pub fn spawn_object(
     secondaries: &[Sym],
     item_secondaries: &[Sym],
     roll: impl FnOnce(u32) -> u32,
-) -> Option<String> {
+) -> Option<&'static str> {
     const MOD_KEYS: [[&str; 2]; 4] = [
         ["spawnObjects", "modSpawnObjects"],
         ["spawnObjects2", "modSpawnObjects2"],
@@ -274,21 +276,21 @@ pub fn spawn_object(
         ["spawnObjects4", "modSpawnObjects4"],
     ];
     let at = |k: &str| {
-        let mut name = crate::stats::level_str(skill, k, level_index).map(str::to_string);
+        let mut name = crate::stats::level_str(skill, k, level_index);
         if let Some([_, mk]) = MOD_KEYS.iter().find(|p| p[0] == k) {
             for (m, _) in mods {
-                let Some(r) = db.get(m.as_str()) else {
+                let Some(r) = db.get_sym(*m) else {
                     continue;
                 };
                 if let Some(s) = crate::stats::level_str(r, mk, level_index) {
-                    name = Some(s.to_string());
+                    name = Some(s);
                 }
             }
         }
         name
     };
     let mut pick = None;
-    if spawn_picks_weighted(&skill.class) {
+    if spawn_picks_weighted(skill.class) {
         let mut total = 0u32;
         let mut entries = Vec::new();
         const KEYS: [[&str; 2]; 4] = [
@@ -313,24 +315,20 @@ pub fn spawn_object(
         }
     }
     let mut pick = pick.or_else(|| at("spawnObjects"));
-    if spawn_picks_weighted(&skill.class) {
-        let changes_of = |list: &[Sym]| -> Vec<String> {
+    if spawn_picks_weighted(skill.class) {
+        let changes_of = |list: &[Sym]| -> Vec<&'static str> {
             list.iter()
-                .filter_map(|m| db.get(m.as_str()))
+                .filter_map(|m| db.get_sym(*m))
                 .filter(|r| r.class == "SkillSecondary_PetModifier")
-                .flat_map(|r| {
-                    r.strs_iter("petChanges")
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>()
-                })
+                .flat_map(|r| r.strs_iter("petChanges"))
                 .collect()
         };
         let mut changes = changes_of(secondaries);
         if changes.is_empty() {
             changes = changes_of(item_secondaries);
         }
-        if let Some(c) = changes.get(level_index.min(changes.len().saturating_sub(1))) {
-            pick = Some(c.clone());
+        if let Some(&c) = changes.get(level_index.min(changes.len().saturating_sub(1))) {
+            pick = Some(c);
         }
     }
     pick
@@ -357,7 +355,7 @@ pub fn loaded_skill_slot(rec: &Record, name: &str) -> usize {
 
 /// A pet's skills with their levels: the [`loaded_skills`] of its record at `skillLevel{n}` (a number or an
 /// equation of `charLevel`), `mods` (skill, level) naming the owner's pet modifiers' pet skills overriding it.
-pub fn pet_skill_levels(pet: &Record, level: i32, mods: &[(Sym, u32)]) -> Vec<(Sym, u32)> {
+pub(crate) fn pet_skill_levels(pet: &Record, level: i32, mods: &[(Sym, u32)]) -> Vec<(Sym, u32)> {
     let lvl = level as f32;
     loaded_skills(pet)
         .map(|(i, n)| {
@@ -383,7 +381,7 @@ pub fn pet_skill_level(
 /// One slot's `skillLevel{slot}` at `char_level`: a number or an equation in
 /// `charLevel` (`SkillManager::LoadSkills`); 0 when absent or unparsable.
 /// The caller truncates.
-pub fn skill_level_eq(rec: &Record, slot: usize, char_level: f32) -> f32 {
+pub(crate) fn skill_level_eq(rec: &Record, slot: usize, char_level: f32) -> f32 {
     let read = |key: &str| match rec.get(key).and_then(|v| v.first()) {
         Some(gd_formats::arz::RawValue::Str(s)) => gd_rules::expr::Expr::parse(s)
             .map_or(0.0, |e| {
@@ -398,7 +396,7 @@ pub fn skill_level_eq(rec: &Record, slot: usize, char_level: f32) -> f32 {
     if i >= SKILL_LEVEL_KEYS.len() {
         return read(&format!("skillLevel{slot}"));
     }
-    match rec.derived::<3, _>(|| skill_levels(rec)) {
+    match LEVELS.get(rec, || skill_levels(rec)) {
         Some(cache) => match &cache[i] {
             SkillLevel::Num(v) => *v,
             SkillLevel::Eq(e) => e.as_ref().map_or(0.0, |e| {
@@ -410,8 +408,10 @@ pub fn skill_level_eq(rec: &Record, slot: usize, char_level: f32) -> f32 {
     }
 }
 
-/// A record's `skillLevelN` ([`Record::derived`] slot 3): a number, an equation in
+/// A record's `skillLevelN` ([`LEVELS`]): a number, an equation in
 /// `charLevel`, or absent.
+static LEVELS: gd_formats::arz::Side<Box<[SkillLevel; 64]>> = gd_formats::arz::Side::new();
+
 enum SkillLevel {
     Absent,
     Num(f32),
@@ -422,20 +422,20 @@ enum SkillLevel {
 static SKILL_LEVEL_KEYS: LazyLock<[String; 64]> =
     LazyLock::new(|| core::array::from_fn(|i| format!("skillLevel{}", i + 1)));
 
-fn skill_levels(rec: &Record) -> [SkillLevel; 64] {
-    core::array::from_fn(
-        |i| match rec.get(&SKILL_LEVEL_KEYS[i]).and_then(|v| v.first()) {
+fn skill_levels(rec: &Record) -> Box<[SkillLevel; 64]> {
+    Box::new(core::array::from_fn(|i| {
+        match rec.get(&SKILL_LEVEL_KEYS[i]).and_then(|v| v.first()) {
             Some(gd_formats::arz::RawValue::Str(s)) => {
                 SkillLevel::Eq(gd_rules::expr::Expr::parse(s).ok())
             }
             Some(v) => SkillLevel::Num(v.as_f32().unwrap_or(0.0)),
             None => SkillLevel::Absent,
-        },
-    )
+        }
+    }))
 }
 
 /// Whether a pet bonus record reaches a pet of `pet_types` (`petTypeNames` of both).
-pub fn pet_bonus_applies(bonus: &Record, pet_types: &[String]) -> bool {
+pub fn pet_bonus_applies(bonus: &Record, pet_types: &[&str]) -> bool {
     let mut want = bonus.strs_iter("petTypeNames").peekable();
     want.peek().is_none()
         || pet_types.is_empty()
@@ -446,7 +446,7 @@ pub fn pet_bonus_applies(bonus: &Record, pet_types: &[String]) -> bool {
 /// `Skill_*Transmuter` (RTTI: `Skill_Transmuter`, `Skill_SpawnPetTransmuter`,
 /// `Skill_ProjectileModifier`, `Skill_ProjectileTransmuter`); the potion modifiers
 /// ([`is_potion_class`]) are among them. No secondaries.
-pub fn is_skill_modifier_class(class: &str) -> bool {
+pub(crate) fn is_skill_modifier_class(class: &str) -> bool {
     class == "Skill_Modifier"
         || (class.starts_with("Skill_")
             && (class.ends_with("Transmuter") || class.ends_with("Modifier")))
@@ -587,14 +587,14 @@ pub fn is_secondary_class(class: &str) -> bool {
 
 /// The potion classes (`Skill_PotionContainer`, `Skill_PotionModifier`): the player's potion
 /// trees, not the class trees.
-pub fn is_potion_class(class: &str) -> bool {
+pub(crate) fn is_potion_class(class: &str) -> bool {
     class.starts_with("Skill_Potion")
 }
 
 /// A skill the skill tooltip shows as a modifier of its parent (the `...Mod` tags, no learned
 /// modifiers of its own): the [`is_skill_modifier_class`] family but the potion modifiers, and
 /// `SkillSecondary_PetModifier`.
-pub fn is_tooltip_modifier_class(class: &str) -> bool {
+pub(crate) fn is_tooltip_modifier_class(class: &str) -> bool {
     (is_skill_modifier_class(class) && !is_potion_class(class))
         || class == "SkillSecondary_PetModifier"
 }
@@ -609,8 +609,8 @@ pub fn tree_bases(db: &Database, skills: &[Sym]) -> Vec<Option<Sym>> {
     skills
         .iter()
         .map(|&sk| {
-            let rec = db.get(sk.as_str());
-            let class = rec.as_ref().map(|r| r.class.as_str()).unwrap_or("");
+            let rec = db.get_sym(sk);
+            let class = rec.as_ref().map(|r| r.class).unwrap_or("");
             if class == "Skill_Mastery" {
                 last = None;
                 None
@@ -631,7 +631,7 @@ pub fn tree_bases(db: &Database, skills: &[Sym]) -> Vec<Option<Sym>> {
 }
 
 /// Mastery level each `skillTier` needs.
-pub fn tier_levels(db: &Database) -> Vec<u32> {
+pub(crate) fn tier_levels(db: &Database) -> Vec<u32> {
     db.get("records/game/gameengine.dbr")
         .map(|r| {
             r.f32s("skillMasteryTierLevel")
@@ -661,8 +661,8 @@ pub fn masteries_allowed(player_level: i32) -> usize {
 /// unless the class clears it. Game.dll constructors; classes not listed
 /// (passives, modifiers, transmuters, buffs, secondary skills, masteries,
 /// the `Skill_WPAttack…` pool attacks, `Skill_Kick`) are neither.
-pub fn hot_slot_flags(class: &str) -> (bool, bool, bool) {
-    let i = class_info(class);
+pub fn hot_slot_flags(rec: &Record) -> (bool, bool, bool) {
+    let i = skill_class(rec);
     (i.primary, i.secondary, i.auto_toggle)
 }
 
@@ -687,8 +687,8 @@ pub enum TargetType {
     Location,
 }
 
-pub fn target_type(class: &str) -> TargetType {
-    class_info(class).target
+pub fn target_type(rec: &Record) -> TargetType {
+    skill_class(rec).target
 }
 
 /// Whether disruption puts the skill on cooldown (`Skill.disruptable`, read by `Skill::ApplyDisruptionCooldownTime`).
@@ -700,7 +700,7 @@ pub fn target_type(class: &str) -> TargetType {
 /// The default attacks never meet it: `SkillManager::LoadDefaultSkills` keeps them out of the four lists
 /// `ApplyCooldownDamage` walks.
 pub fn disruptable(rec: &Record) -> bool {
-    class_info(&rec.class).disruptable && rec.i32("ignoreDisruption").unwrap_or(0) == 0
+    skill_class(rec).disruptable
 }
 
 /// How a skill gets to its target (`Skill_MoveType`, `Skill::GetMoveType` = `Skill.moveType`), set by the
@@ -724,7 +724,11 @@ pub enum MoveType {
     Evade,
 }
 
-pub fn move_type(class: &str) -> MoveType {
+pub fn move_type(rec: &Record) -> MoveType {
+    skill_class(rec).move_type
+}
+
+fn class_move_type(class: &str) -> MoveType {
     let is = |c: &str| class.eq_ignore_ascii_case(c);
     if is("Skill_AttackPathCharge") {
         MoveType::Charge
@@ -834,13 +838,14 @@ pub enum RequestAim {
 /// or a foe by faction). So a `Default` / `Target` spell needs a foe under
 /// the cursor; a `Point` one goes to the ground point even over a foe. Monsters and pets
 /// never ask.
-pub fn request_aim(class: &str, profile: &Record) -> RequestAim {
-    if !class_info(class).spell {
+pub fn request_aim(rec: &Record, profile: &Record) -> RequestAim {
+    let i = skill_class(rec);
+    if !i.spell {
         return RequestAim::AsAimed;
     }
     if targeting_mode(profile) == TargetingMode::Point
         || profile.bool("skillProjectileTargetGroundOnly")
-        || class.eq_ignore_ascii_case("Skill_DefensiveWall")
+        || i.defensive_wall
     {
         RequestAim::Point
     } else {
@@ -876,15 +881,14 @@ pub fn refused_out_of_range(profile: &Record) -> bool {
 /// (`Skill_BuffRadius::Load` too) and `Skill_SpawnPet::LoadResources`;
 /// `Skill_AttackBuffRadius::Load`: `pointBlank` → 1, `instantCast` → 2;
 /// `Skill_DefensiveLine::Load` → 0.
-pub fn used_at_once(class: &str, instant_cast: bool, point_blank: bool) -> bool {
-    let eq = |c: &str| c.eq_ignore_ascii_case(class);
-    if eq("Skill_DefensiveLine") {
+pub fn used_at_once(rec: &Record, instant_cast: bool, point_blank: bool) -> bool {
+    let i = skill_class(rec);
+    if i.defensive_line {
         return false;
     }
-    if eq("Skill_AttackBuffRadius") {
+    if i.attack_buff_radius {
         return point_blank || instant_cast;
     }
-    let i = class_info(class);
     i.at_once || (instant_cast && i.instant_loader)
 }
 
@@ -902,21 +906,22 @@ pub fn used_at_once(class: &str, instant_cast: bool, point_blank: bool) -> bool 
 /// (`Skill_ChargedBuffOther`), `Skill_DispelMagic`, `Skill_RefreshCooldown`,
 /// `Skill_OnHitBuffSelf`, `Skill_OnHitAttackRadius`, the passive on-hit / on-life
 /// buffs, `Skill_OnDeathSpawnActor` and the buff / radius secondaries.
-pub fn repeatable(class: &str) -> bool {
-    class_info(class).repeatable
+pub fn repeatable(rec: &Record) -> bool {
+    skill_class(rec).repeatable
 }
 
 /// The skill classes whose `Skill::ChainsAtEnd` answers 1 (Game.dll: the weapon-attack family, the weapon
 /// pools and the `Skill_AttackProjectile` family; every other class's slot is `return 0`). The action matrix reads
 /// it (`AttackAction::QueryActionPermission`): a skill of this kind requested during another one's
 /// cast waits for its "End" even past `AllowInterrupt`, and is dropped while another skill request is queued.
-pub fn chains_at_end(class: &str) -> bool {
-    class_info(class).chains_at_end
+pub fn chains_at_end(rec: &Record) -> bool {
+    skill_class(rec).chains_at_end
 }
 
-/// What the rules read of a skill class, set by its constructor (a subclass keeping its base's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClassInfo {
+/// What the rules read of a skill record's class, set by its constructor (a subclass keeping its base's),
+/// baked once per record ([`skill_class`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkillClassInfo {
     pub primary: bool,
     pub secondary: bool,
     pub auto_toggle: bool,
@@ -924,6 +929,7 @@ pub struct ClassInfo {
     /// `actor::active_cost` counts and whose tooltip says "auto-toggled" (`Skill::IsAutoToggle`).
     pub buff_self: bool,
     pub target: TargetType,
+    /// [`disruptable`]: the class's flag and no `ignoreDisruption` on the record.
     pub disruptable: bool,
     pub repeatable: bool,
     pub chains_at_end: bool,
@@ -933,6 +939,19 @@ pub struct ClassInfo {
     pub at_once: bool,
     /// [`used_at_once`]: the loader turns `instantCast` into activation mode 2.
     pub instant_loader: bool,
+    /// `Skill_DefensiveWall` ([`request_aim`]).
+    pub defensive_wall: bool,
+    /// `Skill_DefensiveLine` ([`used_at_once`]).
+    pub defensive_line: bool,
+    /// `Skill_AttackBuffRadius` ([`used_at_once`]).
+    pub attack_buff_radius: bool,
+    pub move_type: MoveType,
+    /// `crate::anim::class_animation`: type and whether it runs at the attack speed; `None` for passive classes.
+    pub anim: Option<(AnimType, bool)>,
+    /// `crate::anim::class_attack_turns`.
+    pub attack_turns: bool,
+    /// `crate::combo::class_takes_multiplier`.
+    pub takes_multiplier: bool,
 }
 
 /// One class's table entry; `None` / `false` where the class is in no list.
@@ -949,68 +968,94 @@ struct ClassEntry {
     instant_loader: bool,
 }
 
-/// [`ClassInfo`] of `class` (case-insensitive).
-pub fn class_info(class: &str) -> ClassInfo {
-    static TABLE: LazyLock<Vec<(String, ClassEntry)>> = LazyLock::new(|| {
-        let mut m: alloc::collections::BTreeMap<String, ClassEntry> = Default::default();
-        let mut mark = |list: &[&str], f: &dyn Fn(&str, &mut ClassEntry)| {
+/// [`SkillClassInfo`] of the record's class, baked on first use.
+pub fn skill_class(rec: &Record) -> Derived<'_, SkillClassInfo> {
+    static BAKED: Side<SkillClassInfo> = Side::new();
+    BAKED.get_or_fresh(rec, || {
+        SkillClassInfo::of_class(rec.class, rec.i32("ignoreDisruption").unwrap_or(0) != 0)
+    })
+}
+
+impl SkillClassInfo {
+    /// The info of a bare class (case-insensitive tables, case-sensitive animation matches).
+    pub fn of_class(class: &str, ignore_disruption: bool) -> Self {
+        let mut i = class_table_info(class);
+        i.disruptable &= !ignore_disruption;
+        i.defensive_wall = class.eq_ignore_ascii_case("Skill_DefensiveWall");
+        i.defensive_line = class.eq_ignore_ascii_case("Skill_DefensiveLine");
+        i.attack_buff_radius = class.eq_ignore_ascii_case("Skill_AttackBuffRadius");
+        i.move_type = class_move_type(class);
+        i.anim = crate::anim::class_animation(class);
+        i.attack_turns = crate::anim::class_attack_turns(class);
+        i.takes_multiplier = crate::combo::class_takes_multiplier(class);
+        i
+    }
+}
+
+fn class_table_info(class: &str) -> SkillClassInfo {
+    static TABLE: LazyLock<SymMap<ClassEntry>> = LazyLock::new(|| {
+        let mut m = SymMap::<ClassEntry>::default();
+        fn mark(m: &mut SymMap<ClassEntry>, list: &[&str], f: impl Fn(&str, &mut ClassEntry)) {
             for &c in list {
-                f(c, m.entry(c.to_ascii_lowercase()).or_default());
+                f(c, m.entry(Sym::new(c)).or_default());
             }
-        };
+        }
         // Earlier lists win (`get_or_insert`), as in the engine's checks.
-        mark(HOT_BOTH, &|_, e| {
+        mark(&mut m, HOT_BOTH, |_, e| {
             e.hot.get_or_insert((true, true, false));
         });
-        mark(HOT_SECONDARY, &|_, e| {
+        mark(&mut m, HOT_SECONDARY, |_, e| {
             e.hot.get_or_insert((false, true, false));
         });
-        mark(HOT_AUTO, &|_, e| {
+        mark(&mut m, HOT_AUTO, |_, e| {
             e.hot.get_or_insert((false, true, true));
         });
-        mark(TARGET_ALLY, &|_, e| {
+        mark(&mut m, TARGET_ALLY, |_, e| {
             e.target.get_or_insert(TargetType::Ally);
         });
-        mark(TARGET_LOCATION, &|_, e| {
+        mark(&mut m, TARGET_LOCATION, |_, e| {
             e.target.get_or_insert(TargetType::Location);
         });
-        mark(BUFF_SELF, &|c, e| {
+        mark(&mut m, BUFF_SELF, |c, e| {
             e.buff_self = true;
             e.target.get_or_insert(TargetType::Caster);
             // `Skill_Teleport` sets activation mode 0 but keeps the loader.
             e.at_once = c != "Skill_Teleport";
             e.instant_loader = true;
         });
-        mark(TARGET_NONE, &|_, e| {
+        mark(&mut m, TARGET_NONE, |_, e| {
             e.target.get_or_insert(TargetType::None);
         });
-        mark(SPAWN_PETS, &|_, e| {
+        mark(&mut m, SPAWN_PETS, |_, e| {
             e.at_once = true;
             e.instant_loader = true;
         });
-        mark(&["Skill_AttackRadius"], &|_, e| {
+        mark(&mut m, &["Skill_AttackRadius"], |_, e| {
             e.at_once = true;
             e.instant_loader = true;
         });
         mark(
+            &mut m,
             &["Skill_AttackProjectileRing", "Skill_DefensiveWall"],
-            &|_, e| {
+            |_, e| {
                 e.at_once = true;
             },
         );
-        mark(NEVER_DISRUPTED, &|_, e| e.never_disrupt = true);
-        mark(NOT_REPEATABLE, &|_, e| e.once = true);
-        mark(CHAINS_AT_END, &|_, e| e.chains = true);
-        mark(SPELLS, &|_, e| e.spell = true);
-        m.into_iter().collect()
+        mark(&mut m, NEVER_DISRUPTED, |_, e| e.never_disrupt = true);
+        mark(&mut m, NOT_REPEATABLE, |_, e| e.once = true);
+        mark(&mut m, CHAINS_AT_END, |_, e| e.chains = true);
+        mark(&mut m, SPELLS, |_, e| e.spell = true);
+        m
     });
-    let lower = class.bytes().map(|b| b.to_ascii_lowercase());
-    let e = TABLE
-        .binary_search_by(|(k, _)| k.bytes().cmp(lower.clone()))
-        .map_or_else(|_| ClassEntry::default(), |i| TABLE[i].1);
+    // The table interns its classes: force it before looking `class` up.
+    let table = &*TABLE;
+    let e = Sym::get(class)
+        .and_then(|s| table.get(&s))
+        .copied()
+        .unwrap_or_default();
     let skill = class.starts_with("Skill");
     let (primary, secondary, auto_toggle) = e.hot.unwrap_or_default();
-    ClassInfo {
+    SkillClassInfo {
         primary,
         secondary,
         auto_toggle,
@@ -1026,6 +1071,13 @@ pub fn class_info(class: &str) -> ClassInfo {
         spell: e.spell,
         at_once: e.at_once,
         instant_loader: e.instant_loader,
+        defensive_wall: false,
+        defensive_line: false,
+        attack_buff_radius: false,
+        move_type: MoveType::MoveTo,
+        anim: None,
+        attack_turns: false,
+        takes_multiplier: true,
     }
 }
 
@@ -1352,7 +1404,7 @@ pub fn is_toggle(class: &str) -> bool {
     class.ends_with("Toggled") || class == "Skill_OnHitAttackRadius"
 }
 
-pub fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
+pub(crate) fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
     let r = db.get(skills.first()?.as_str())?;
     let n = r
         .str("MasteryEnumeration")?
@@ -1383,7 +1435,7 @@ impl ClassTree {
     }
 
     /// `skill`'s base skills: one per place it appears in the tree that has one.
-    pub fn bases_of(&self, skill: Sym) -> impl Iterator<Item = Sym> + '_ {
+    pub(crate) fn bases_of(&self, skill: Sym) -> impl Iterator<Item = Sym> + '_ {
         self.skills
             .iter()
             .zip(&self.bases)
@@ -1443,11 +1495,8 @@ fn potion_parents(db: &Database) -> SymMap<Sym> {
         let Some(tree) = pc.str(key) else { continue };
         let mut base: Option<Sym> = None;
         for sk in tree_skills(db, tree) {
-            let class = db
-                .get(sk.as_str())
-                .map(|r| r.class.clone())
-                .unwrap_or_default();
-            if is_potion_class(&class) || is_modifier_class(&class) {
+            let class = db.get_sym(sk).map(|r| r.class).unwrap_or_default();
+            if is_potion_class(class) || is_modifier_class(class) {
                 if let Some(b) = base {
                     parents.entry(sk).or_insert(b);
                 }
@@ -1476,7 +1525,7 @@ impl SkillTrees {
             .find(|t| t.path.eq_ignore_ascii_case(path))
     }
 
-    pub fn mastery_tree(&self, mastery: Sym) -> Option<&ClassTree> {
+    pub(crate) fn mastery_tree(&self, mastery: Sym) -> Option<&ClassTree> {
         self.trees.iter().find(|t| t.mastery() == Some(mastery))
     }
 
@@ -1512,7 +1561,7 @@ impl SkillTrees {
 
     /// The mastery level `skill`'s tier needs (`Skill::GetMasteryLevelRequirement`:
     /// `skillTier` of the display record, else the skill's, default 1).
-    pub fn tier_requirement(&self, db: &Database, skill: Sym) -> u32 {
+    pub(crate) fn tier_requirement(&self, db: &Database, skill: Sym) -> u32 {
         let skill = skill.as_str();
         let tier = display_record_ref(db, skill)
             .and_then(|d| d.i32("skillTier"))
@@ -1627,16 +1676,16 @@ impl PartialEq for SkillBook {
 
 /// An item's records that carry skill bonuses, grants and modifiers: base, affixes, modifier,
 /// component, its completion bonus, augment, ascendant affix.
-fn item_records(it: &gd_formats::save::item::Item) -> [&String; 8] {
+fn item_records(it: &gd_formats::save::item::Item) -> [gd_formats::name::Name; 8] {
     [
-        &it.base_name,
-        &it.prefix_name,
-        &it.suffix_name,
-        &it.modifier_name,
-        &it.relic_name,
-        &it.relic_bonus,
-        &it.augment_name,
-        &it.ascendant_name,
+        it.base_name,
+        it.prefix_name,
+        it.suffix_name,
+        it.modifier_name,
+        it.relic_name,
+        it.relic_bonus,
+        it.augment_name,
+        it.ascendant_name,
     ]
 }
 
@@ -1655,7 +1704,7 @@ const MODIFIER_NAME_KEYS: [&str; 8] = [
 /// per `modifierSkillName{n}` of an item's records ([`item_records`]; stock: legendaries and ascendant
 /// affixes): `SkillManager::AddItemSkillModifiers` gives an item's modifier skills level 1 and
 /// `UpdatePetSkill` then sets the pet skill to that level, like a learned one's.
-pub fn gear_pet_modifiers(
+pub(crate) fn gear_pet_modifiers(
     db: &Database,
     items: &[gd_formats::save::item::Item],
 ) -> Vec<(Sym, u32)> {
@@ -1663,7 +1712,7 @@ pub fn gear_pet_modifiers(
         .iter()
         .flat_map(item_records)
         .filter(|n| !n.is_empty())
-        .filter_map(|n| db.get(n))
+        .filter_map(|n| db.get(n.as_str()))
         .flat_map(|r| MODIFIER_NAME_KEYS.iter().filter_map(move |k| r.str(k)))
         .filter_map(|m| {
             let mr = db.get(m)?;
@@ -1692,7 +1741,7 @@ static AUGMENT_KEYS: LazyLock<[[String; 4]; 6]> = LazyLock::new(|| {
 });
 
 /// The mastery augment slots `ItemSkillAugment::Load` reads.
-pub const MASTERY_SLOTS: usize = 3;
+pub(crate) const MASTERY_SLOTS: usize = 3;
 
 /// Skill bonuses of one item ([`item_records`]):
 /// `augmentSkillName/Level{n}`, `augmentMasteryName/Level{n}` and
@@ -1703,7 +1752,9 @@ pub fn item_skill_bonuses(db: &Database, item: &gd_formats::save::item::Item) ->
         if rec.is_empty() {
             continue;
         }
-        let Some(r) = db.get(rec) else { continue };
+        let Some(r) = db.get(rec.as_str()) else {
+            continue;
+        };
         for (i, [skill_name, skill_level, mastery_name, mastery_level]) in
             AUGMENT_KEYS.iter().enumerate()
         {
@@ -1762,7 +1813,7 @@ pub fn sheet_augments(
 pub struct ItemSkillGrant {
     pub skill: Sym,
     /// `itemSkillAutoController` (none: a hot slot / toggle skill).
-    pub controller: Option<String>,
+    pub controller: Option<&'static str>,
     pub level: u32,
     /// The granting item (index into the worn items); none for a set's.
     pub item: Option<usize>,
@@ -1783,7 +1834,9 @@ pub fn item_skill_grants(
             if name.is_empty() {
                 continue;
             }
-            let Some(r) = db.get(name) else { continue };
+            let Some(r) = db.get(name.as_str()) else {
+                continue;
+            };
             let Some(skill) = r.str("itemSkillName") else {
                 continue;
             };
@@ -1799,7 +1852,7 @@ pub fn item_skill_grants(
                 .unwrap_or(1.0);
             out.push(ItemSkillGrant {
                 skill: Sym::new(skill),
-                controller: r.str("itemSkillAutoController").map(str::to_owned),
+                controller: r.str("itemSkillAutoController"),
                 level: lv.max(1.0) as u32,
                 item: Some(i),
             });
@@ -1838,10 +1891,10 @@ pub fn granted_level(grants: &[ItemSkillGrant], skill: Sym) -> u32 {
 /// The buff's owner is the wrapper that applied it (`SkillBuff.parentSkillId`), not the buff record: several wrappers
 /// (the health and energy potion's modifiers) share one `buffSkillName`, so callers pass the wrapper.
 pub fn potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, skill: Sym) -> f32 {
-    let Some(r) = db.get(skill.as_str()) else {
+    let Some(r) = db.get_sym(skill) else {
         return 1.0;
     };
-    if !is_secondary_class(&r.class) {
+    if !is_secondary_class(r.class) {
         return 1.0;
     }
     let Some(parent) = trees.parent(skill, true) else {
@@ -1857,7 +1910,7 @@ pub fn potion_scale(db: &Database, trees: &SkillTrees, book: &SkillBook, skill: 
         v(prof, li, "modifierPotency"),
     );
     for (m, mli) in book.modifiers_of(db, trees, parent) {
-        if let Some(mr) = db.get(m.as_str()) {
+        if let Some(mr) = db.get_sym(m) {
             transfusion += v(mr, mli, "potionTransfusion");
             potency += v(mr, mli, "modifierPotency");
         }
@@ -1890,7 +1943,7 @@ fn worn_hands(
 ) -> (Option<WeaponType>, Option<WeaponType>) {
     let mut weapons = items.iter().filter_map(|it| {
         db.get(&it.base_name)
-            .and_then(|r| WeaponType::from_class(&r.class))
+            .and_then(|r| WeaponType::from_class(r.class))
     });
     match (weapons.next(), weapons.next()) {
         (Some(w @ (WeaponType::Shield | WeaponType::Offhand)), None) => (None, Some(w)),
@@ -1982,10 +2035,7 @@ impl SkillBook {
             }
         }
         // `Skill_Mastery` ignores `IncrementAugmentedSkillLevel` (empty vtable slot).
-        bonus.retain(|s, _| {
-            db.get(s.as_str())
-                .is_none_or(|r| r.class != "Skill_Mastery")
-        });
+        bonus.retain(|s, _| db.get_sym(*s).is_none_or(|r| r.class != "Skill_Mastery"));
         SkillBook {
             skills: self.skills.clone(),
             inactive: self.inactive.clone(),
@@ -2020,7 +2070,7 @@ impl SkillBook {
     /// `Skill::GetUltimateLevel`: `SkillProfile::LoadProfile` stores
     /// `max(skillUltimateLevel, skillMaxLevel)` of the skill's own record;
     /// u32::MAX when neither is set.
-    pub fn ultimate_level(&self, db: &Database, skill: Sym) -> u32 {
+    pub(crate) fn ultimate_level(&self, db: &Database, skill: Sym) -> u32 {
         let skill = skill.as_str();
         let own = db.get(skill);
         let both = |r: &Record| {
@@ -2056,7 +2106,7 @@ impl SkillBook {
     /// (`SkillProfile::GetSkillDependancies`: `skillDependancy` names; with `skillDependancyAll` any listed skill at level
     /// 0 fails it, else it fails only when none of them is learned; an empty list never fails). It also refuses the "+"
     /// click ([`Self::cannot_raise`]).
-    pub fn dependency_unmet(&self, db: &Database, skill: Sym) -> bool {
+    pub(crate) fn dependency_unmet(&self, db: &Database, skill: Sym) -> bool {
         let (deps, all) = skill_dependencies(db, skill.as_str());
         let mut deps = deps.peekable();
         if deps.peek().is_none() {
@@ -2071,7 +2121,7 @@ impl SkillBook {
     }
 
     /// `skill`'s [`ExclusiveRank`]: the points spent, its tree's mastery enumeration, the item bonus levels.
-    pub fn exclusive_rank(&self, trees: &SkillTrees, skill: Sym) -> ExclusiveRank {
+    pub(crate) fn exclusive_rank(&self, trees: &SkillTrees, skill: Sym) -> ExclusiveRank {
         ExclusiveRank {
             level: self.level(skill),
             mastery: trees.mastery_enumeration(skill),
@@ -2085,7 +2135,12 @@ impl SkillBook {
     /// active list (`SkillManager::GetActiveSkillList`; here a learned toggle that is on) that beats it as
     /// `ExclusiveSkillCheck` would ([`ExclusiveRank::beats`]: the higher level, on equal levels the higher mastery
     /// enumeration, both resolved, then the higher augmented level).
-    pub fn exclusive_conflict(&self, db: &Database, trees: &SkillTrees, skill: Sym) -> Option<Sym> {
+    pub(crate) fn exclusive_conflict(
+        &self,
+        db: &Database,
+        trees: &SkillTrees,
+        skill: Sym,
+    ) -> Option<Sym> {
         let exclusive =
             |n: Sym| profile_record_ref(db, n.as_str()).is_some_and(|r| r.bool("exclusiveSkill"));
         if !exclusive(skill) {
@@ -2098,7 +2153,7 @@ impl SkillBook {
                 lv > 0
                     && n != skill
                     && !self.switched_off(n)
-                    && db.get(n.as_str()).is_some_and(|r| is_toggle(&r.class))
+                    && db.get_sym(n).is_some_and(|r| is_toggle(r.class))
                     && exclusive(n)
                     && self.exclusive_rank(trees, n).beats(&mine)
             })
@@ -2222,18 +2277,15 @@ impl SkillBook {
     /// that name replaced on the player (`CreateUpdateSkillBuff`: one buff per name per holder). Such an aura
     /// keeps its own penalty store (the toggle's cost) but not its `SkillBuff` half: the buff record and its
     /// modifiers' skill stores, which the stronger buff supplies instead.
-    pub fn stat_sources(
+    pub fn stat_sources<'a>(
         &self,
-        db: &Database,
+        db: &'a Database,
         trees: &SkillTrees,
         replaced: &[Sym],
-    ) -> Vec<(Record, usize)> {
+    ) -> Vec<(Cow<'a, Record>, usize)> {
         let gone = |r: &Record| {
             !replaced.is_empty()
-                && matches!(
-                    r.class.as_str(),
-                    "Skill_BuffRadius" | "Skill_BuffRadiusToggled"
-                )
+                && matches!(r.class, "Skill_BuffRadius" | "Skill_BuffRadiusToggled")
                 && profile_name(r).is_some_and(|b| replaced.iter().any(|x| x.as_str() == b))
         };
         let parent = &trees.parents;
@@ -2247,24 +2299,24 @@ impl SkillBook {
                 if self.switched_off(s) || p.is_some_and(|p| self.switched_off(p)) {
                     return None;
                 }
-                let r = db.get_owned(s.as_str())?;
-                let modifier = is_skill_modifier_class(&r.class);
-                let pr = p.filter(|_| modifier).and_then(|p| db.get(p.as_str()));
+                let r = db.get_sym(s)?;
+                let modifier = is_skill_modifier_class(r.class);
+                let pr = p.filter(|_| modifier).and_then(|p| db.get_sym(p));
                 // A passive, a mastery bar and a modifier collect only while `Skill::IsSkillEnabled`: the
                 // availability `Skill::SetAvailability` leaves (the worn weapons qualify,
                 // `QualifyingWeapon` / `QualifyingHandState`). A toggle's gate is its on flag, which the
                 // weapons clear (`Skill_BuffSelfToggled::Update`).
                 let (hand_r, hand_l) = self.hands;
                 let unavailable = |r: &Record| {
-                    enabled_gated(&r.class)
+                    enabled_gated(r.class)
                         && !crate::weapon_pool::qualifies(r, None, hand_r, hand_l)
                 };
-                if unavailable(&r) || pr.as_ref().is_some_and(|pr| unavailable(pr)) {
+                if unavailable(r) || pr.as_ref().is_some_and(|pr| unavailable(pr)) {
                     return None;
                 }
-                let stat = STAT.contains(&r.class.as_str())
+                let stat = STAT.contains(&r.class)
                     || pr.as_ref().is_some_and(|pr| {
-                        p.is_some_and(|p| self.level(p) > 0) && STAT.contains(&pr.class.as_str())
+                        p.is_some_and(|p| self.level(p) > 0) && STAT.contains(&pr.class)
                     });
                 // A debuff aura's modifier: only its penalty store; so is a replaced aura's.
                 let r = if pr
@@ -2273,7 +2325,7 @@ impl SkillBook {
                 {
                     penalty_only(r)
                 } else {
-                    r
+                    Cow::Borrowed(r)
                 };
                 // `Skill_OnHitAttackRadius` leaves the offensive collectors out (see [`without_offense`]).
                 let r = if r.class == "Skill_OnHitAttackRadius"
@@ -2281,7 +2333,7 @@ impl SkillBook {
                         .as_ref()
                         .is_some_and(|pr| pr.class == "Skill_OnHitAttackRadius")
                 {
-                    without_offense(r)
+                    without_offense(&r)
                 } else {
                     r
                 };
@@ -2293,9 +2345,15 @@ impl SkillBook {
                 let buff = r
                     .class
                     .ends_with("Toggled")
-                    .then(|| profile_name(&r).and_then(|b| db.get_owned(b)))
+                    .then(|| profile_name(&r).and_then(|b| db.get(b)))
                     .flatten();
-                let buff = buff.map(|b| if keep_penalty { penalty_only(b) } else { b });
+                let buff = buff.map(|b| {
+                    if keep_penalty {
+                        penalty_only(b)
+                    } else {
+                        Cow::Borrowed(b)
+                    }
+                });
                 core::iter::once((r, li)).chain(buff.map(|b| (b, li)))
             })
             .collect()
@@ -2312,17 +2370,66 @@ impl SkillBook {
 /// `IgnoreDamageMultiplier` around the modifiers' part, so a modifier's `offensiveDamageMultModifier`
 /// (Savagery's transmuter) counts only in the skill's own attack. Returns the records filtered so (own record
 /// first, at `li`), and the offensive modifier fields' values they add (the skill's own attack leaves those
-/// out, [`crate::actor::Attacker::without_skill`]).
+/// out, [`crate::actor::Attacker::without_skill`]). The filtered records are memoised per source record
+/// ([`Variants`]).
 pub fn charged_scaling_passive(
     rec: &Record,
     li: usize,
-    mods: &[(Record, usize)],
-) -> (Vec<(Record, usize)>, crate::stat_map::Stats) {
+    mods: &[(&Record, usize)],
+) -> (Vec<(Cow<'static, Record>, usize)>, crate::stat_map::Stats) {
+    let mut out = Vec::with_capacity(1 + mods.len());
+    let mut offensive = crate::stat_map::Stats::default();
+    let mut push = |r: &Record, l: usize, own: bool| {
+        charged_variant(r, own, |kept, fields| {
+            for &k in fields {
+                let v = crate::stats::level_value(&kept, k.as_str(), l).unwrap_or(0.0);
+                crate::stat_map::StatsExt::add(&mut offensive, k, v);
+            }
+            out.push((kept, l));
+        });
+    };
+    push(rec, li, true);
+    for &(m, l) in mods {
+        push(m, l, false);
+    }
+    (out, offensive)
+}
+
+/// The filtered copies of one skill record, each made on first use and slotted ([`Record::derive`]), so the
+/// contribution and level caches keyed by slot hit on them.
+#[derive(Default)]
+struct Variants {
+    penalty: spin::Once<Record>,
+    no_offense: spin::Once<Record>,
+    /// [`charged_scaling_passive`]'s own record and modifier copies.
+    charged: [spin::Once<(Record, Vec<Sym>)>; 2],
+}
+
+static VARIANTS: Side<Box<Variants>> = Side::new();
+
+/// The memoised variant `pick`ed of `r`; a record without a slot has its filtered copy made for the call.
+fn variant(
+    r: &Record,
+    pick: fn(&Variants) -> &spin::Once<Record>,
+    make: fn(&Record) -> Record,
+) -> Cow<'static, Record> {
+    match VARIANTS.get(r, Default::default) {
+        Some(v) => Cow::Borrowed(pick(v).call_once(|| make(r))),
+        None => Cow::Owned(make(r)),
+    }
+}
+
+/// Hands `f` [`charged_scaling_passive`]'s kept record of `r` (the own one also keeps `offensiveDamageMultModifier`)
+/// and its offensive modifier fields.
+fn charged_variant<T>(
+    r: &Record,
+    own: bool,
+    f: impl FnOnce(Cow<'static, Record>, &[Sym]) -> T,
+) -> T {
     use crate::attributes::{AttrFamily as F, lookup};
-    // A new record (not `Arc::make_mut`): it copies only the kept fields and gets its own key index.
-    let keep = |r: &Record, own: bool| {
+    let make = |r: &Record| {
         let fields = r
-            .fields
+            .fields()
             .iter()
             .filter(|(k, _)| {
                 let fam = lookup(k).map(|d| d.family);
@@ -2335,28 +2442,35 @@ pub fn charged_scaling_passive(
                             | F::OffenseCrowdControl
                             | F::WeaponBase
                     )
-                ) && k.as_ref() != "weaponDamagePct"
-                    && (own || k.as_ref() != "offensiveDamageMultModifier")
+                ) && *k != "weaponDamagePct"
+                    && (own || *k != "offensiveDamageMultModifier")
             })
             .cloned()
             .collect();
-        Record::new(r.name.clone(), r.class.clone(), fields)
+        let rec = r.derive(fields);
+        let offensive = rec
+            .fields()
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    lookup(k).map(|d| d.family),
+                    Some(F::OffenseModifier | F::OffenseDurationModifier)
+                ) || *k == "offensiveDamageMultModifier"
+            })
+            .map(|(k, _)| Sym::new(k))
+            .collect();
+        (rec, offensive)
     };
-    let mut out = vec![(keep(rec, true), li)];
-    out.extend(mods.iter().map(|(m, l)| (keep(m, false), *l)));
-    let mut offensive = crate::stat_map::Stats::default();
-    for (r, l) in &out {
-        for (k, _) in r.fields.iter() {
-            let fam = lookup(k).map(|d| d.family);
-            if matches!(fam, Some(F::OffenseModifier | F::OffenseDurationModifier))
-                || k.as_ref() == "offensiveDamageMultModifier"
-            {
-                let v = crate::stats::level_value(r, k, *l).unwrap_or(0.0);
-                crate::stat_map::StatsExt::add(&mut offensive, Sym::new(k), v);
-            }
+    match VARIANTS.get(r, Default::default) {
+        Some(v) => {
+            let (rec, offensive) = v.charged[!own as usize].call_once(|| make(r));
+            f(Cow::Borrowed(rec), offensive)
+        }
+        None => {
+            let (rec, offensive) = make(r);
+            f(Cow::Owned(rec), &offensive)
         }
     }
-    (out, offensive)
 }
 
 impl SkillBook {
@@ -2379,13 +2493,13 @@ impl SkillBook {
         db: &Database,
         trees: &SkillTrees,
         skill: Sym,
-    ) -> Option<String> {
-        let name = |r: &Record| r.str("skillSpecialAnimationName").map(str::to_owned);
+    ) -> Option<&'static str> {
+        let name = |r: &Record| r.str("skillSpecialAnimationName");
         self.skills
             .iter()
             .filter(|&&(s, l)| l > 0 && trees.parent(s, false) == Some(skill))
-            .find_map(|&(s, _)| db.get(s.as_str()).and_then(name))
-            .or_else(|| db.get(skill.as_str()).and_then(name))
+            .find_map(|&(s, _)| db.get_sym(s).and_then(name))
+            .or_else(|| db.get_sym(skill).and_then(name))
     }
 }
 
@@ -2394,24 +2508,30 @@ impl SkillBook {
 /// reads exactly these two). `CharAttributeStore_Skill` (`SkillProfile.skillStore`,
 /// what a `SkillBuff` gives) reads none of the `characterManaLimitReserve…`
 /// fields.
-pub const PENALTY_FIELDS: [&str; 2] = [
+pub(crate) const PENALTY_FIELDS: [&str; 2] = [
     "characterManaLimitReserve",
     "characterManaLimitReserveModifier",
 ];
 
-/// The record with only its [`PENALTY_FIELDS`] (and its class / template).
-pub fn penalty_only(r: Record) -> Record {
-    let fields = r
-        .fields
-        .iter()
-        .filter(|(k, _)| {
-            PENALTY_FIELDS.iter().any(|f| k.eq_ignore_ascii_case(f))
-                || k.eq_ignore_ascii_case("Class")
-                || k.eq_ignore_ascii_case("templateName")
-        })
-        .cloned()
-        .collect();
-    Record::new(r.name, r.class, fields)
+/// The record with only its [`PENALTY_FIELDS`] (and its class / template), memoised ([`Variants`]).
+pub fn penalty_only(r: &Record) -> Cow<'static, Record> {
+    variant(
+        r,
+        |v| &v.penalty,
+        |r| {
+            let fields = r
+                .fields()
+                .iter()
+                .filter(|(k, _)| {
+                    PENALTY_FIELDS.iter().any(|f| k.eq_ignore_ascii_case(f))
+                        || k.eq_ignore_ascii_case("Class")
+                        || k.eq_ignore_ascii_case("templateName")
+                })
+                .cloned()
+                .collect();
+            r.derive(fields)
+        },
+    )
 }
 
 /// What `Skill_OnHitAttackRadius` adds to its character while on: its vtable's passive collectors are
@@ -2419,33 +2539,37 @@ pub fn penalty_only(r: Record) -> Record {
 /// retaliation modifier, defense and racial bonus defense ones, each with its modifiers' (`AddModifier*`); the
 /// offensive damage, offensive modifier, conversion and racial bonus damage slots are the empty `Skill` ones. Its
 /// `offensive*` fields (Vindictive Flame's fire / physical hit, stun) are the radius attack it casts on a hit
-/// (`Skill_OnHitAttackRadius::OnHitActivation`), never the character's damage rows. The record without them.
-pub fn without_offense(r: Record) -> Record {
-    let fields = r
-        .fields
-        .iter()
-        .filter(|(k, _)| {
-            let k = k.as_ref();
-            !(k.starts_with("offensive")
-                || k.starts_with("conversion")
-                || k.eq_ignore_ascii_case("weaponDamagePct")
-                || k.eq_ignore_ascii_case("racialBonusPercentDamage")
-                || k.eq_ignore_ascii_case("racialBonusAbsoluteDamage"))
-        })
-        .cloned()
-        .collect();
-    Record::new(r.name, r.class, fields)
+/// (`Skill_OnHitAttackRadius::OnHitActivation`), never the character's damage rows. The record without them,
+/// memoised ([`Variants`]).
+pub fn without_offense(r: &Record) -> Cow<'static, Record> {
+    variant(
+        r,
+        |v| &v.no_offense,
+        |r| {
+            let fields = r
+                .fields()
+                .iter()
+                .filter(|(k, _)| {
+                    !(k.starts_with("offensive")
+                        || k.starts_with("conversion")
+                        || k.eq_ignore_ascii_case("weaponDamagePct")
+                        || k.eq_ignore_ascii_case("racialBonusPercentDamage")
+                        || k.eq_ignore_ascii_case("racialBonusAbsoluteDamage"))
+                })
+                .cloned()
+                .collect();
+            r.derive(fields)
+        },
+    )
 }
 
 /// A radius-buff skill whose buff record sets `debufSkill` (the flag
 /// `Skill_BuffRadius::Load` reads from the buff's table into `Skill_BuffRadius.debuff`).
 pub fn is_debuff_aura(db: &Database, r: &Record) -> bool {
-    matches!(
-        r.class.as_str(),
-        "Skill_BuffRadius" | "Skill_BuffRadiusToggled"
-    ) && profile_name(r)
-        .and_then(|b| db.get(b))
-        .is_some_and(|b| b.bool("debufSkill"))
+    matches!(r.class, "Skill_BuffRadius" | "Skill_BuffRadiusToggled")
+        && profile_name(r)
+            .and_then(|b| db.get(b))
+            .is_some_and(|b| b.bool("debufSkill"))
 }
 
 /// Dual-wield weapon mask of the character's skills, `(record, level)` of every skill list (learned,
@@ -2458,7 +2582,7 @@ pub fn dual_mask(db: &Database, skills: impl IntoIterator<Item = (Sym, u32)>) ->
         if l == 0 {
             continue;
         }
-        let Some(r) = db.get(s.as_str()) else {
+        let Some(r) = db.get_sym(s) else {
             continue;
         };
         for (k, bits) in crate::weapon_pool::DUAL_WIELD_FLAGS {

@@ -71,7 +71,7 @@ pub enum WaypointKind {
 pub struct Waypoint {
     pub kind: WaypointKind,
     pub uid: Uid,
-    pub record: String,
+    pub record: Sym,
     pub radius: f32,
     /// `bindRadius`, default 5.
     pub bind_radius: f32,
@@ -114,10 +114,9 @@ pub fn riftgate_locks(
         return;
     }
     for (tf, mut w) in &mut gates {
-        if let Some(&(_, _, locked)) = locks
-            .iter()
-            .find(|(r, p, _)| r.eq_ignore_ascii_case(&w.record) && p.distance(tf.translation) < 1.0)
-            && w.locked != locked
+        if let Some(&(_, _, locked)) = locks.iter().find(|(r, p, _)| {
+            r.eq_ignore_ascii_case(w.record.as_str()) && p.distance(tf.translation) < 1.0
+        }) && w.locked != locked
         {
             w.locked = locked;
         }
@@ -273,7 +272,6 @@ pub fn portal_unlocked(
     token.is_empty()
         || rt.is_none_or(|r| {
             r.story
-                .borrow()
                 .player
                 .tokens
                 .iter()
@@ -422,7 +420,7 @@ pub fn bind_riftgates(
 
 /// Within reach of the clicked gate or personal portal: open the map with it in use. Other targets
 /// (Chthonic rifts, Shattered Realm gates and shrines) stay set for their own systems.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_gate(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     gates: Query<(&GlobalTransform, &Waypoint)>,
@@ -448,7 +446,11 @@ pub fn use_gate(
         gd_game_core::combat::fixed_use_range(data.db.get(record), pcb.radius, path_end)
     };
     let (at, reach, rift) = match (gates.get(e), portals.get(e)) {
-        (Ok((gt, w)), _) if !w.locked => (gt.translation(), reach_of(&w.record), Rift::Gate(w.uid)),
+        (Ok((gt, w)), _) if !w.locked => (
+            gt.translation(),
+            reach_of(w.record.as_str()),
+            Rift::Gate(w.uid),
+        ),
         // `FixedItemTeleport`: `actorRadius` 0, no `usableRange`: 1 m beyond the player's radius.
         (_, Ok((gt, p))) if p.closing.is_none() => (
             gt.translation(),
@@ -492,7 +494,7 @@ fn gate_pos(
 }
 
 /// The map's requests and its "at the gate" flag.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn travel_requests(
     mut reqs: MessageReader<RiftgateRequest>,
@@ -618,7 +620,7 @@ fn portal_and_rifts(
 }
 
 /// Opens a portal where the player stands when allowed and the button isn't waiting.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn hud_portal(
     mut reqs: MessageReader<OpenPortal>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -686,7 +688,6 @@ pub fn sync_portals(
                 closing: None,
             },
             crate::player_orders::Interactable::fixed(1.0),
-            Name::new("personal portal"),
         ));
     }
 }
@@ -697,10 +698,10 @@ impl Plugin for RiftgatesPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<RiftgateMap>()
             .init_default::<PersonalPortal>()
-            .add_msg::<RiftgateRequest>()
-            .add_msg::<GateTravel>()
-            .add_msg::<OpenPortal>()
-            .add_msg::<RiftgateLock>()
+            .add_message::<RiftgateRequest>()
+            .add_message::<GateTravel>()
+            .add_message::<OpenPortal>()
+            .add_message::<RiftgateLock>()
             .add_systems(Update, riftgate_locks.before(bind_riftgates))
             .add_systems(
                 Update,
@@ -792,7 +793,6 @@ pub fn spawn_dynamic_rift(
                 active: None,
             },
             crate::player_orders::Interactable::fixed(radius.min(2.0)),
-            Name::new("dynamic rift"),
         ))
         .id()
 }

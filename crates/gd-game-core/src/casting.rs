@@ -109,20 +109,20 @@ pub fn energy_potion() -> Sym {
 /// The player's main hand holds a ranged weapon: weapon attacks fire its `basicProjectileName`.
 #[derive(Component, Clone, Debug)]
 pub struct RangedWeapon {
-    pub projectile: String,
+    pub projectile: Sym,
     /// The off-hand pistol's projectile, when a second ranged weapon is equipped.
-    pub off_projectile: Option<String>,
+    pub off_projectile: Option<Sym>,
     /// The Long range profile (`GetWeaponRangeProfile`): `longRange` + the 0.5 tolerance; the game adds both
     /// radii on top (`Character::GetTargetDistance`).
     pub reach: f32,
 }
 
 impl RangedWeapon {
-    pub fn projectile_for(&self, left_hand: bool) -> &str {
+    pub fn projectile_for(&self, left_hand: bool) -> Sym {
         if left_hand {
-            self.off_projectile.as_deref().unwrap_or(&self.projectile)
+            self.off_projectile.unwrap_or(self.projectile)
         } else {
-            &self.projectile
+            self.projectile
         }
     }
 }
@@ -135,7 +135,6 @@ pub struct SkillHit {
     pub level_index: usize,
     pub parent: Option<(Sym, usize)>,
     pub scale: f32,
-    /// The attack was launched by the left-hand weapon callback.
     pub left_hand: bool,
     /// `TakeAttack` style 2: projectile block, deflect.
     pub projectile: bool,
@@ -203,7 +202,7 @@ pub enum Kind {
 }
 
 pub fn kind_of(rec: &Record) -> Kind {
-    let c = rec.class.as_str();
+    let c = rec.class;
     match c {
         "Skill_WPAttack_BasicAttack" => Kind::Weapon,
         // `Skill_Kick::TargetResult`: the record's own `weaponDamagePct` and flat offense, no weapon pool.
@@ -546,7 +545,6 @@ impl Caster {
 pub struct ProcCast {
     pub caster: Entity,
     pub cast: Casting,
-    /// The weapon-pool callback that triggered this proc used the left hand.
     pub left_hand: bool,
 }
 
@@ -586,36 +584,45 @@ pub struct SpellAttacker;
 #[derive(Clone, Default, Debug)]
 pub struct ProjMods {
     pub pierce: f32,
-    pub fragments: Vec<(String, u32, u32)>,
-    pub fragments_name: Option<String>,
-    pub effects: Vec<String>,
+    pub fragments: Vec<(Sym, u32, u32)>,
+    pub fragments_name: Option<Sym>,
+    /// [`crate::skill_fx::projectile_effects`]: the pool parent's, then the skill's.
+    pub effects: [Option<Sym>; 2],
 }
 
 impl ProjMods {
-    pub fn of(
+    /// The `pierce` and `fragments` the learned modifiers of `book` add to each skill they modify, in book
+    /// order; kept in [`SkillLinks::proj`](crate::weapon_pool::SkillLinks::proj) and rebuilt with it.
+    pub fn learned(
         db: &gd_formats::vfs::Database,
         parents: &SymMap<Sym>,
         book: &gd_sim::skills::SkillBook,
-        skill: Sym,
-    ) -> Self {
-        let mut m = ProjMods::default();
+    ) -> SymMap<ProjMods> {
+        let mut out = SymMap::<ProjMods>::default();
         for &(s, l) in &book.skills {
-            if l == 0 || parents.get(&s) != Some(&skill) {
+            let (Some(&skill), true) = (parents.get(&s), l != 0) else {
                 continue;
-            }
-            let Some(rec) = db.get(s.as_str()) else {
+            };
+            let Some(rec) = db.get_sym(s) else {
                 continue;
             };
             let li = book.effective_level(db, s).max(1) as usize - 1;
+            let m = out.entry(skill).or_default();
             m.pierce += level_f(rec, "projectilePiercing", li);
-            if let Some(name) = rec.str("projectileFragmentsName").filter(|n| !n.is_empty()) {
+            if let Some(name) = rec.str("projectileFragmentsName").map(Sym::new) {
                 let lo = level_f(rec, "projectileFragmentsLaunchNumberMin", li).max(0.0) as u32;
                 let hi = (level_f(rec, "projectileFragmentsLaunchNumberMax", li) as u32).max(lo);
-                m.fragments.push((name.to_owned(), lo, hi));
+                m.fragments.push((name, lo, hi));
             }
         }
-        m
+        out
     }
+}
+
+/// [`gd_sim::skills::profile_name`] of `rec` as a [`Sym`], interned once per record.
+pub fn profile_sym(rec: &Record) -> Option<Sym> {
+    static BAKED: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
+    *BAKED.get_or_fresh(rec, || gd_sim::skills::profile_name(rec).map(Sym::new))
 }
 
 pub fn level_f(rec: &Record, k: &str, li: usize) -> f32 {
@@ -625,7 +632,7 @@ pub fn level_f(rec: &Record, k: &str, li: usize) -> f32 {
 pub fn spell_left(data: &GameData, caster: &Caster) -> bool {
     caster.slots[SLOT_LEFT]
         .filter(|&s| s != default_attack())
-        .and_then(|s| data.db.get(s.as_str()))
+        .and_then(|s| data.db.get_sym(s))
         .is_some_and(|r| kind_of(r) != Kind::Unsupported)
 }
 
@@ -689,6 +696,9 @@ pub struct SkillNotReady;
 #[derive(Component)]
 pub struct Channel {
     pub skill: Sym,
+    pub kind: ChannelKind,
+    /// `gd_sim::turn::speed_multiplier` of the record (1 without one), read once at the start.
+    pub turn_mult: f32,
     pub level_index: usize,
     pub slot: usize,
     pub tick: f32,
@@ -698,6 +708,30 @@ pub struct Channel {
     pub aim: Option<Vec3>,
     pub held: f32,
     pub target: Option<Entity>,
+}
+
+/// The channelled classes that differ in how a tick acts, resolved from the record's class once at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelKind {
+    Beam,
+    Cone,
+    Spin,
+    Grow,
+    Drain,
+    Other,
+}
+
+impl ChannelKind {
+    pub fn of(class: &str) -> Self {
+        match class {
+            "Skill_AttackSpellBeam" => Self::Beam,
+            "Skill_AttackSpellCone" => Self::Cone,
+            "Skill_AttackRadiusSpin" => Self::Spin,
+            "Skill_AttackRadiusGrow" => Self::Grow,
+            "Skill_AttackSpellDrain" => Self::Drain,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// `Skill_AttackRadiusGrow::Update`: `skillTargetRadius` plus `radiusIncrement` per `timeBetweenGrow` ms
@@ -714,7 +748,10 @@ pub fn grow_radius(rec: &Record, li: usize, held: f32, spell_speed: f32) -> f32 
 /// The cone's frustum (`Skill_AttackSpellCone::BuildFrustum`): the near face at `near`, the far face at `far`,
 /// each `w0` / `w1` wide along `right` and `h` high along `up`, facing `fwd`. True when the box `b` meets it.
 /// PORT: a plane test against the foe's world box.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat scalar args beat a params struct on this path"
+)]
 pub fn cone_frustum_meets_box(
     near: Vec3,
     far: Vec3,
@@ -763,6 +800,16 @@ pub fn test_cast(
     Some(st.1.remove(i).1)
 }
 
+/// `f` on the record key `k` + `suffix`, built on the stack (stat names are short).
+fn with_suffix<R>(k: &str, suffix: &str, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 64];
+    let n = k.len() + suffix.len();
+    debug_assert!(n <= buf.len(), "stat key {k}{suffix} too long");
+    buf[..k.len()].copy_from_slice(k.as_bytes());
+    buf[k.len()..n].copy_from_slice(suffix.as_bytes());
+    f(core::str::from_utf8(&buf[..n]).unwrap_or_default())
+}
+
 /// A skill's own part of `Skill::GetTotalSkillAttribute`: `k` over its record and modifiers (each gated by its
 /// `{k}Chance`, a fresh roll per call), plus |that| × the same sum of `{k}Modifier` %.
 pub fn own_skill_attribute<'a>(
@@ -770,19 +817,21 @@ pub fn own_skill_attribute<'a>(
     k: &str,
 ) -> f32 {
     let rolled = |k: &str| {
-        recs.clone()
-            .map(|(r, l)| {
-                let c = level_f(r, &format!("{k}Chance"), l);
-                if c > 0.0 && c < 100.0 && crate::rng::f32() * 100.0 > c {
-                    0.0
-                } else {
-                    level_f(r, k, l)
-                }
-            })
-            .sum::<f32>()
+        with_suffix(k, "Chance", |chance_key| {
+            recs.clone()
+                .map(|(r, l)| {
+                    let c = level_f(r, chance_key, l);
+                    if c > 0.0 && c < 100.0 && crate::rng::f32() * 100.0 > c {
+                        0.0
+                    } else {
+                        level_f(r, k, l)
+                    }
+                })
+                .sum::<f32>()
+        })
     };
     let own = rolled(k);
-    let own_pct = rolled(&format!("{k}Modifier"));
+    let own_pct = with_suffix(k, "Modifier", rolled);
     gd_sim::actor::skill_attribute_value(own, own_pct)
 }
 
@@ -802,7 +851,16 @@ pub struct BeamNode {
     pub dirs: Vec<Vec3>,
     pub surface: Vec<bool>,
     /// `beamName`, `startEffect`, `endEffect` as `ActivateNow` resolved them.
-    pub effects: [Option<String>; 3],
+    pub effects: [Option<Sym>; 3],
+    /// The skill's per-frame values at `level_index`, read at the cast: `maxRange` (16 when unset), the
+    /// `emitPointName`, `travelSpeed`, `timeBetweenAttacks` (s), `beamThickness`, `passThrough` 0, `skillManaCost`.
+    pub range: f32,
+    pub emit_point: &'static str,
+    pub speed: f32,
+    pub period: f32,
+    pub thick: f32,
+    pub first_only: bool,
+    pub cost: f32,
 }
 
 impl BeamNode {
@@ -820,7 +878,7 @@ pub fn fan(data: &GameData, rec: &Record, li: usize, mods: &[(Sym, usize)]) -> (
         level_f(rec, k, li)
             + mods
                 .iter()
-                .filter_map(|(m, ml)| data.db.get(m.as_str()).map(|r| level_f(r, k, *ml)))
+                .filter_map(|(m, ml)| data.db.get_sym(*m).map(|r| level_f(r, k, *ml)))
                 .sum::<f32>()
     };
     ((sum("beamNumber") as usize).max(1), sum("beamAngle"))
@@ -833,7 +891,12 @@ pub struct ChaosBeam {
     pub skill: Sym,
     pub level_index: usize,
     pub parent: Option<(Sym, usize)>,
-    pub beam: String,
+    pub beam: &'static str,
+    /// The skill's `headVelocity` / `tailVelocity` (m/s), read at the cast.
+    pub head_v: f32,
+    pub tail_v: f32,
+    /// `Skill_AttackSpellChaosSpawnPet`: the hit summons.
+    pub spawns_pets: bool,
     pub start: Option<Vec3>,
     pub end: Vec3,
     pub head: f32,
@@ -851,7 +914,8 @@ impl ChaosBeam {
         skill: Sym,
         level_index: usize,
         parent: Option<(Sym, usize)>,
-        beam: String,
+        beam: &'static str,
+        skill_rec: &Record,
     ) -> Self {
         Self {
             caster,
@@ -860,6 +924,9 @@ impl ChaosBeam {
             level_index,
             parent,
             beam,
+            head_v: skill_rec.f32("headVelocity").unwrap_or(0.0),
+            tail_v: skill_rec.f32("tailVelocity").unwrap_or(0.0),
+            spawns_pets: skill_rec.class == "Skill_AttackSpellChaosSpawnPet",
             start: None,
             end: Vec3::ZERO,
             head: 0.0,
@@ -872,13 +939,7 @@ impl ChaosBeam {
 
     /// One `Update` step (states 1 and 2); `target`: its `Target` point and whether it is alive, if it still
     /// resolves. Returns `(arrived, done)`: the head arrived this step (the hit), the beam is done (state 3).
-    pub fn step(
-        &mut self,
-        dt: f32,
-        head_v: f32,
-        tail_v: f32,
-        target: Option<(Vec3, bool)>,
-    ) -> (bool, bool) {
+    pub fn step(&mut self, dt: f32, target: Option<(Vec3, bool)>) -> (bool, bool) {
         let start = self.start.unwrap_or(self.end);
         if !self.tailing {
             let Some((end, _)) = target else {
@@ -887,7 +948,7 @@ impl ChaosBeam {
             };
             self.end = end;
             let len = end.distance(start);
-            self.head = (self.head + dt * head_v).max(0.0).min(len);
+            self.head = (self.head + dt * self.head_v).max(0.0).min(len);
             self.top = if len > 0.0 {
                 (self.head / len).clamp(0.0, 1.0)
             } else {
@@ -900,7 +961,7 @@ impl ChaosBeam {
             self.end = end;
         }
         let len = self.end.distance(start);
-        self.tail = (self.tail + dt * tail_v).max(0.0).min(len);
+        self.tail = (self.tail + dt * self.tail_v).max(0.0).min(len);
         self.bottom = if len > 0.0 {
             (self.tail / len).clamp(0.0, 1.0)
         } else {
@@ -952,7 +1013,7 @@ pub struct PathCharge {
     /// `SpecialActivateSecondarySkills` runs there (a distance of 0: every frame).
     pub secondaries: Option<(f32, Vec3)>,
     /// Resolved at the cast (`fxChanges` over the level's `radiusEffectName`).
-    pub radius_fx: Option<String>,
+    pub radius_fx: Option<Sym>,
 }
 
 pub fn is_leap(class: &str) -> bool {
@@ -985,62 +1046,73 @@ impl Leap {
     }
 }
 
-/// A pak's effects with their attach points (the record itself when it is an effect, not a pak).
-pub fn pak_effects(data: &GameData, pak: &str) -> Vec<(String, Option<String>)> {
-    let Some(rec) = data.db.get(pak) else {
-        return Vec::new();
-    };
-    if rec.get("particleEffectNames").is_none() {
-        return vec![(pak.to_owned(), None)];
-    }
-    let points = rec.strs("particleEffectAttachPoints");
-    let mut out: Vec<(String, Option<String>)> = rec
-        .strs_iter("particleEffectNames")
-        .enumerate()
-        .map(|(i, n)| {
-            (
-                n.to_string(),
-                points
-                    .get(i)
-                    .map(|p| p.to_string())
-                    .filter(|p| !p.is_empty()),
-            )
-        })
-        .collect();
-    // `CharFxPak::LoadMesh`: its `meshEffectNames` ride the character too, at the record's `attachPoint`, else its
-    // origin (`PFxManager::AddMeshEffect`).
-    out.extend(rec.strs_iter("meshEffectNames").map(|m| {
-        let point = data
-            .db
-            .get(m)
-            .and_then(|r| r.str("attachPoint").map(str::to_owned))
-            .unwrap_or_default();
-        (format!("{MESH_PREFIX}{m}"), Some(point))
-    }));
-    out
+/// One effect of a character pak: a particle effect record, or a mesh effect (`PFxManager::AddMeshEffect`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PakFx {
+    Particle(Sym),
+    Mesh(Sym),
 }
 
-pub const MESH_PREFIX: &str = "mesh:";
+impl PakFx {
+    pub fn sym(self) -> Sym {
+        match self {
+            Self::Particle(n) | Self::Mesh(n) => n,
+        }
+    }
+}
 
-pub fn char_pak_sounds(data: &GameData, paks: &[String]) -> Vec<[Option<String>; 3]> {
-    let field = |r: &Record, k: &str| r.str(k).filter(|s| !s.is_empty()).map(str::to_owned);
-    paks.iter()
-        .filter_map(|p| data.db.get(p))
-        .map(|r| {
-            [
-                field(r, "startSound"),
-                field(r, "activeSound"),
-                field(r, "stopSound"),
-            ]
+/// A character effect pak record, read once ([`CharPak::of`]): its effects with their attach points (the record
+/// itself when it is an effect, not a pak) and its `startSound`, `activeSound`, `stopSound`.
+pub struct CharPak {
+    pub effects: Box<[(PakFx, Option<&'static str>)]>,
+    pub sounds: [Option<&'static str>; 3],
+}
+
+impl CharPak {
+    /// `None` for a record without a database slot.
+    pub fn of(data: &GameData, rec: &Record) -> Option<&'static CharPak> {
+        static BAKED: gd_formats::arz::Side<CharPak> = gd_formats::arz::Side::new();
+        BAKED.get(rec, || {
+            let sounds = [
+                rec.str("startSound"),
+                rec.str("activeSound"),
+                rec.str("stopSound"),
+            ];
+            if rec.get("particleEffectNames").is_none() {
+                return CharPak {
+                    effects: Box::new([(PakFx::Particle(Sym::new(rec.name)), None)]),
+                    sounds,
+                };
+            }
+            let points = rec.strs("particleEffectAttachPoints");
+            let mut effects: Vec<(PakFx, Option<&'static str>)> = rec
+                .strs_iter("particleEffectNames")
+                .enumerate()
+                .map(|(i, n)| (PakFx::Particle(Sym::new(n)), points.get(i).copied()))
+                .collect();
+            // `CharFxPak::LoadMesh`: its `meshEffectNames` ride the character too, at the record's `attachPoint`, else its
+            // origin (`PFxManager::AddMeshEffect`).
+            effects.extend(rec.strs_iter("meshEffectNames").map(|m| {
+                let point = data
+                    .db
+                    .get(m)
+                    .and_then(|r| r.str("attachPoint"))
+                    .unwrap_or_default();
+                (PakFx::Mesh(Sym::new(m)), Some(point))
+            }));
+            CharPak {
+                effects: effects.into(),
+                sounds,
+            }
         })
-        .collect()
+    }
 }
 
 /// `CharFxPak::Start` / `Stop`: the pak's sounds for a character effect started on `owner`; the loop and the stop
 /// sound hang from the pak's first effect entity.
 pub fn start_char_pak_sounds(
     w: &mut World,
-    sounds: &[[Option<String>; 3]],
+    sounds: &[[Option<&'static str>; 3]],
     owner: Entity,
     fx: &[Entity],
 ) {
@@ -1048,13 +1120,13 @@ pub fn start_char_pak_sounds(
         .get::<Transform>(owner)
         .map_or(Vec3::ZERO, |t| t.translation);
     for [start, active, stop] in sounds {
-        if let Some(pak) = start.clone() {
+        if let Some(pak) = *start {
             w.write_message(crate::visuals::PlaySound { pak, at: Some(at) });
         }
         let Some(first) = fx.first().copied() else {
             continue;
         };
-        if let Some(pak) = active.clone() {
+        if let Some(pak) = *active {
             w.spawn((
                 crate::visuals::SoundLoop {
                     pak,
@@ -1065,7 +1137,7 @@ pub fn start_char_pak_sounds(
                 ChildOf(first),
             ));
         }
-        if let Some(pak) = stop.clone() {
+        if let Some(pak) = *stop {
             w.entity_mut(first)
                 .insert(crate::visuals::StopSound { pak, on: owner });
         }
@@ -1102,7 +1174,7 @@ pub struct DamageAura {
     /// The storm hits `skillTargetNumber` random foes per tick (`Skill_BuffAttackRadiusLightning::Update`), each
     /// with a `lightningName` bolt from the owner.
     pub max_targets: Option<usize>,
-    pub bolt: Option<String>,
+    pub bolt: Option<Sym>,
     /// `cameraShakeDurationSecs` / `cameraShakeAmplitude`, sent per bolt.
     pub shake: Option<(f32, f32)>,
 }
@@ -1134,9 +1206,7 @@ impl DamageAura {
                 })
                 .filter(|s| s.0 > 0.0001),
             bolt: if storm {
-                rec.str("lightningName")
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_owned)
+                rec.str("lightningName").map(Sym::new)
             } else {
                 None
             },
@@ -1245,14 +1315,23 @@ pub struct PotionOverTime {
 /// `playerresourcebehavior.dbr`: (`healthFeedRate`, `healthOverStorageLimit`,
 /// `manaFeedRate`, `manaOverStorageLimit`).
 pub fn resource_behavior(data: &GameData) -> (f32, f32, f32, f32) {
-    let r = data.db.get("records/game/playerresourcebehavior.dbr");
-    let f = |k: &str, d: f32| r.as_ref().and_then(|r| r.f32(k)).unwrap_or(d);
-    (
-        f("healthFeedRate", 10.0).max(0.01),
-        f("healthOverStorageLimit", 1.0),
-        f("manaFeedRate", 10.0).max(0.01),
-        f("manaOverStorageLimit", 1.0),
-    )
+    static BAKED: gd_formats::arz::Side<(f32, f32, f32, f32)> = gd_formats::arz::Side::new();
+    let bake = |r: Option<&Record>| {
+        let f = |k: &str, d: f32| r.and_then(|r| r.f32(k)).unwrap_or(d);
+        (
+            f("healthFeedRate", 10.0).max(0.01),
+            f("healthOverStorageLimit", 1.0),
+            f("manaFeedRate", 10.0).max(0.01),
+            f("manaOverStorageLimit", 1.0),
+        )
+    };
+    match data
+        .db
+        .get_sym(gd_sim::stat!("records/game/playerresourcebehavior.dbr"))
+    {
+        Some(r) => *BAKED.get_or_fresh(r, || bake(Some(r))),
+        None => bake(None),
+    }
 }
 
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1267,7 +1346,7 @@ pub enum UsePotion {
 /// weapon charges walk.
 pub fn walks_into_range(rec: &Record, kind: Kind, walk: Walk) -> bool {
     if !walk.gate {
-        return gd_sim::skills::is_weapon_charge(&rec.class);
+        return gd_sim::skills::is_weapon_charge(rec.class);
     }
     (matches!(
         kind,
@@ -1306,7 +1385,7 @@ impl Walk {
 /// "ChargeToUseSkill": `Skill_AttackPathCharge` (move type 2) and the weapon charges (renamed by
 /// `DefaultRequestSkillAction`; see [`warms_up`]).
 pub fn charges_to_range(rec: &Record) -> bool {
-    rec.class == "Skill_AttackPathCharge" || gd_sim::skills::is_weapon_charge(&rec.class)
+    rec.class == "Skill_AttackPathCharge" || gd_sim::skills::is_weapon_charge(rec.class)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1324,7 +1403,7 @@ pub enum Use {
 /// the first pays. A charge cut short keeps what it paid. PORT: the push-through is not done (the port's player
 /// does not collide with characters).
 pub fn warms_up(rec: &Record) -> bool {
-    gd_sim::skills::is_weapon_charge(&rec.class) && rec.bool("skillAllowsWarmUp")
+    gd_sim::skills::is_weapon_charge(rec.class) && rec.bool("skillAllowsWarmUp")
 }
 
 /// A weapon skill's warm-up running on its caster, from `WarmUpStart` to `WarmUpEnd`:
@@ -1383,7 +1462,10 @@ pub struct Charge {
 impl Charge {
     /// `bonus`: its `characterRunSpeedModifier` %; `angle` / `number`: the arrival cone; `hostile`: the
     /// caster's side seeks foes.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "flat scalar args beat a params struct on this path"
+    )]
     pub fn new(
         rec: &Record,
         skill: Sym,
@@ -1426,7 +1508,7 @@ pub struct ChargeStarts(pub SymMap<Vec3>);
 pub struct Storm {
     pub cast: Casting,
     pub around_caster: bool,
-    pub projectile: String,
+    pub projectile: Sym,
     pub left: f32,
     pub interval: f32,
     pub timer: f32,
@@ -1478,7 +1560,7 @@ pub struct ConeFx {
     pub skill: Sym,
     pub level_index: usize,
     /// `coneName` / `fxChanges`, resolved by the activation.
-    pub record: String,
+    pub record: Sym,
     pub effect: Option<Entity>,
     pub delay: f32,
     pub tick: f32,
@@ -1558,7 +1640,7 @@ pub struct ChannelFx {
     pub skill: Sym,
     pub fx: Option<Entity>,
     pub step: Option<usize>,
-    pub point: String,
+    pub point: &'static str,
 }
 
 #[derive(Component, Default, Debug)]
@@ -1568,10 +1650,10 @@ pub fn spawn_on(
     commands: &mut Commands,
     owner: Entity,
     skill: Sym,
-    record: &str,
+    record: Sym,
     at: Vec3,
 ) -> Entity {
-    crate::visuals::notify(commands, record);
+    crate::visuals::notify(commands, record.as_str());
     let f = commands
         .spawn((
             EffectSpec {
@@ -1593,10 +1675,10 @@ pub fn spawn_on(
 
 pub fn ranged_weapon(data: &GameData, weapon: &str) -> Option<RangedWeapon> {
     let r = data.db.get(weapon).filter(|r| r.class.contains("Ranged"))?;
-    let p = r.str("basicProjectileName")?.to_owned();
+    let p = r.str("basicProjectileName")?;
     let long = data.engine().long_range();
     Some(RangedWeapon {
-        projectile: p,
+        projectile: Sym::new(p),
         off_projectile: None,
         reach: long + 0.5,
     })

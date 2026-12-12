@@ -127,8 +127,8 @@ fn budget_entries(
             continue;
         };
         let pooled = db
-            .get(parent.as_str())
-            .is_some_and(|p| POOLED.contains(&p.class.as_str()));
+            .get_sym(parent)
+            .is_some_and(|p| POOLED.contains(&p.class));
         add((!pooled).then_some(parent), o.max);
     }
     left
@@ -144,8 +144,8 @@ pub struct Refreshers {
 fn names(db: &gd_formats::vfs::Database, skill: Sym) -> Vec<Sym> {
     let mut v = vec![skill];
     if let Some(p) = db
-        .get(skill.as_str())
-        .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
+        .get_sym(skill)
+        .and_then(gd_game_core::casting::profile_sym)
     {
         v.push(p);
     }
@@ -161,7 +161,7 @@ fn controllers(
     li: usize,
     skills: Vec<Sym>,
 ) -> Vec<Refresher> {
-    let Some(r) = db.get(skill.as_str()) else {
+    let Some(r) = db.get_sym(skill) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -191,7 +191,7 @@ fn controllers(
     out
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn collect_refreshers(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
@@ -215,14 +215,14 @@ fn collect_refreshers(
     let effective = match effective {
         Some(e) => &e.0,
         None => {
-            rebuilt = loadout.effective_skills(db, &data.skill_trees());
+            rebuilt = loadout.effective_skills(db, data.skill_trees());
             &rebuilt
         }
     };
     // Modifiers (learned and gear) with the skills they modify.
     let mut mods: Vec<(Sym, usize, Vec<Sym>)> = Vec::new();
     for (&parent, list) in &links.mods {
-        for &(m, li) in list {
+        for &(m, li) in list.iter() {
             match mods.iter_mut().find(|x| x.0 == m) {
                 Some(x) => {
                     if !x.2.contains(&parent) {
@@ -307,7 +307,7 @@ fn apply_refreshes(
     });
     for ev in events.read() {
         for r in refreshers.list.iter().filter(|r| r.trigger == ev.trigger) {
-            let active = |s: Sym| loadout.skill_active(&data.db, s);
+            let active = |s: Sym| loadout.skill_active(data.db, s);
             let counts = if ev.trigger.taken() {
                 r.skills.iter().any(|&s| active(s))
             } else if matches!(
@@ -318,7 +318,7 @@ fn apply_refreshes(
                     .used
                     .unwrap_or_else(gd_game_core::casting::default_attack);
                 crate::autocast::attack_counts(
-                    &data.db,
+                    data.db,
                     Some(links),
                     &r.skills,
                     used,
@@ -386,15 +386,15 @@ fn apply_refreshes(
             let b = match refreshers.budgets.iter().position(|b| b.buff == name) {
                 Some(j) => j,
                 None => {
-                    let own = data.db.get(r.target[0].as_str()).map_or(0.0, |t| {
+                    let own = data.db.get_sym(r.target[0]).map_or(0.0, |t| {
                         let level =
-                            effective.map_or(1, |e| loadout.skill_level(&data.db, e, r.target[0]));
+                            effective.map_or(1, |e| loadout.skill_level(data.db, e, r.target[0]));
                         level_f(t, "refreshDurationMax", level.max(1) as usize - 1)
                     });
                     refreshers.budgets.push(Budget {
                         buff: name,
                         seen: time_left,
-                        left: budget_entries(&data.db, &refreshers.list, r, own),
+                        left: budget_entries(data.db, &refreshers.list, r, own),
                     });
                     refreshers.budgets.len() - 1
                 }

@@ -24,6 +24,7 @@
 //! PORT: the action's own callback handling is not consulted; the running sounds are not played.
 use crate::prelude::*;
 use gd_formats::anm::Callback;
+use gd_formats::arz::{Record, Side};
 use gd_game_core::character::Character;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
@@ -32,40 +33,125 @@ use gd_game_core::visuals::PlaySound;
 pub use gd_sim::surface::Surface;
 
 /// The form's `replacementSounds` entry when it has one, else the character record's.
-pub fn sound(data: &GameData, c: &Character, slot: &str) -> Option<String> {
-    let entry = |rec: &str| {
-        data.db
-            .get(rec)
-            .and_then(|r| r.str(slot).filter(|s| !s.is_empty()).map(str::to_owned))
-    };
+pub fn sound(data: &GameData, c: &Character, slot: &str) -> Option<&'static str> {
+    let entry = |r: &Record| r.str(slot).filter(|s| !s.is_empty());
     c.form_records()
-        .filter(|f| !f.sounds.is_empty())
-        .and_then(|f| entry(&f.sounds))
-        .or_else(|| entry(&c.record))
+        .and_then(|f| data.db.get_sym(f.sounds?))
+        .and_then(entry)
+        .or_else(|| data.db.get_sym(c.record).and_then(entry))
 }
 
-/// The form's `replacementFootsteps` set, else the character record's; in each
-/// `footPrint<Surface>`, else `footPrint`.
-pub fn footprint(data: &GameData, c: &Character, surface: Surface) -> Option<String> {
-    let key = format!("footPrint{}", surface.name());
-    let entry = |rec: &str| {
-        let r = data.db.get(rec)?;
-        let own = |k: &str| r.str(k).filter(|s| !s.is_empty()).map(str::to_owned);
-        own(&key).or_else(|| own("footPrint"))
-    };
-    c.form_records()
-        .filter(|f| !f.footsteps.is_empty())
-        .and_then(|f| entry(&f.footsteps))
-        .or_else(|| entry(&c.record))
+/// A character record's foot sounds and footprints per [`Surface`] (`foot<Surface>`; `footPrint<Surface>`
+/// else `footPrint`), read once.
+struct Feet {
+    sound: [Option<&'static str>; 8],
+    print: [Option<&'static str>; 8],
+}
+
+impl Feet {
+    /// `None` for a record without a database slot.
+    fn of(r: &Record) -> Option<&'static Feet> {
+        static BAKED: Side<Feet> = Side::new();
+        BAKED.get(r, || Self::bake(r))
+    }
+
+    fn bake(r: &Record) -> Feet {
+        let field = |k: &str| r.str(k).filter(|s| !s.is_empty());
+        let mut f = Feet {
+            sound: [None; 8],
+            print: [None; 8],
+        };
+        for s in SURFACES {
+            let (foot, print) = foot_keys(s);
+            f.sound[surface_ix(s)] = field(foot);
+            f.print[surface_ix(s)] = field(print).or_else(|| field("footPrint"));
+        }
+        f
+    }
+}
+
+/// The form's `replacementFootsteps` set's footprint when it has one, else the character record's.
+fn footprint(data: &GameData, c: &Character, s: Surface) -> Option<&'static str> {
+    let form = c
+        .form_records()
+        .and_then(|f| Feet::of(data.db.get_sym(f.footsteps?)?)?.print[surface_ix(s)]);
+    form.or_else(|| Feet::of(data.db.get_sym(c.record)?)?.print[surface_ix(s)])
+}
+
+/// The form's `replacementSounds` foot sound for `s`, else the character record's.
+fn foot_sound(data: &GameData, c: &Character, s: Surface) -> Option<&'static str> {
+    let form = c
+        .form_records()
+        .and_then(|f| Feet::of(data.db.get_sym(f.sounds?)?)?.sound[surface_ix(s)]);
+    form.or_else(|| Feet::of(data.db.get_sym(c.record)?)?.sound[surface_ix(s)])
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
-    pub sound: Option<String>,
+    pub sound: Option<&'static str>,
     /// `true`: the left foot.
-    pub footprint: Option<(String, bool)>,
+    pub footprint: Option<(&'static str, bool)>,
     /// Moves with the character (footsteps).
     pub tracked: bool,
+}
+
+const SURFACES: [Surface; 8] = [
+    Surface::Grass,
+    Surface::Dirt,
+    Surface::Sand,
+    Surface::Snow,
+    Surface::Stone,
+    Surface::Wood,
+    Surface::Water,
+    Surface::Mud,
+];
+
+/// The surface's slot in [`SURFACES`].
+fn surface_ix(s: Surface) -> usize {
+    match s {
+        Surface::Grass => 0,
+        Surface::Dirt => 1,
+        Surface::Sand => 2,
+        Surface::Snow => 3,
+        Surface::Stone => 4,
+        Surface::Wood => 5,
+        Surface::Water => 6,
+        Surface::Mud => 7,
+    }
+}
+
+/// The `foot<Surface>` and `footPrint<Surface>` fields.
+fn foot_keys(s: Surface) -> (&'static str, &'static str) {
+    match s {
+        Surface::Grass => ("footGrass", "footPrintGrass"),
+        Surface::Dirt => ("footDirt", "footPrintDirt"),
+        Surface::Sand => ("footSand", "footPrintSand"),
+        Surface::Snow => ("footSnow", "footPrintSnow"),
+        Surface::Stone => ("footStone", "footPrintStone"),
+        Surface::Wood => ("footWood", "footPrintWood"),
+        Surface::Water => ("footWater", "footPrintWater"),
+        Surface::Mud => ("footMud", "footPrintMud"),
+    }
+}
+
+/// The `<slot>Chance` field of a chance-rolled callback.
+fn chance_key(name: Callback) -> &'static str {
+    match name {
+        Callback::GenericSound1 => "genericSound1Chance",
+        Callback::GenericSound2 => "genericSound2Chance",
+        Callback::GenericSound3 => "genericSound3Chance",
+        Callback::GenericSound4 => "genericSound4Chance",
+        Callback::BodyFallSound => "bodyFallSoundChance",
+        Callback::VoiceSound1 => "voiceSound1Chance",
+        Callback::VoiceSound2 => "voiceSound2Chance",
+        Callback::VoiceSound3 => "voiceSound3Chance",
+        Callback::VoxSound => "voxSoundChance",
+        Callback::SpecialAttackSound1 => "specialAttackSound1Chance",
+        Callback::SpecialAttackSound2 => "specialAttackSound2Chance",
+        Callback::SpecialAttackSound3 => "specialAttackSound3Chance",
+        Callback::SpecialAttackSound4 => "specialAttackSound4Chance",
+        _ => unreachable!(),
+    }
 }
 
 pub fn is_footstep(name: Callback) -> bool {
@@ -104,15 +190,15 @@ pub fn callback(
         | Callback::VoiceSound1
         | Callback::VoiceSound2
         | Callback::VoiceSound3 => {
-            let Some(r) = data.db.get(&c.record) else {
+            let Some(r) = data.db.get_sym(c.record) else {
                 return Heard::default();
             };
             let Some(pak) = r.str(slot).filter(|s| !s.is_empty()) else {
                 return Heard::default();
             };
-            let chance = r.f32(&format!("{slot}Chance")).unwrap_or(0.0);
+            let chance = r.f32(chance_key(name)).unwrap_or(0.0);
             return Heard {
-                sound: (roll() <= chance).then(|| pak.to_owned()),
+                sound: (roll() <= chance).then_some(pak),
                 ..default()
             };
         }
@@ -123,8 +209,8 @@ pub fn callback(
         | Callback::SpecialAttackSound4 => {
             let chance = data
                 .db
-                .get(&c.record)
-                .and_then(|r| r.f32(&format!("{slot}Chance")))
+                .get_sym(c.record)
+                .and_then(|r| r.f32(chance_key(name)))
                 .unwrap_or(0.0);
             let s = sound(data, c, slot).filter(|_| chance <= 0.0 || roll() <= chance);
             return Heard {
@@ -137,9 +223,8 @@ pub fn callback(
     let Some(surface) = surface.into() else {
         return Heard::default();
     };
-    let foot = format!("foot{}", surface.name());
     Heard {
-        sound: sound(data, c, &foot),
+        sound: foot_sound(data, c, surface),
         footprint: footprint(data, c, surface).map(|d| (d, left)),
         tracked: true,
     }
@@ -151,7 +236,6 @@ pub enum LockedKind {
     Chest,
     Door,
     Shrine,
-    QuestObject,
 }
 
 impl LockedKind {
@@ -160,13 +244,12 @@ impl LockedKind {
             LockedKind::Chest => "lockedChestSound",
             LockedKind::Door => "lockedDoorSound",
             LockedKind::Shrine => "lockedShrineSound",
-            LockedKind::QuestObject => "lockedQuestObjectSound",
         }
     }
 }
 
 /// Override else own ([`sound`]).
-pub fn locked_vox(data: &GameData, c: &Character, kind: LockedKind) -> Option<String> {
+pub fn locked_vox(data: &GameData, c: &Character, kind: LockedKind) -> Option<&'static str> {
     sound(data, c, kind.slot())
 }
 
@@ -180,9 +263,10 @@ pub struct LowHealth {
 
 /// `Character::PlayLowHealthSoundIfNeeded` for living characters whose life changed (levels 0 when
 /// unset: never triggers). [`LowHealth`] is added at the first wound.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[inline(never)]
 pub fn low_health_vox(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
     mut chars: Query<
@@ -198,7 +282,7 @@ pub fn low_health_vox(
     mut out: MessageWriter<PlaySound>,
 ) {
     for (e, c, cb, gt, state) in &mut chars {
-        let max = cb.profile.sheet.life;
+        let max = profiles[cb.profile].sheet.life;
         if max <= 0.0 || cb.life <= 0.0 {
             continue;
         }
@@ -206,7 +290,7 @@ pub fn low_health_vox(
             Some(mut s) => s.step(cb.life, max),
             None if cb.life >= max => continue,
             None => {
-                let rec = data.db.get(&c.record);
+                let rec = data.db.get_sym(c.record);
                 let level = |k: &str| rec.and_then(|r| r.f32(k)).unwrap_or(0.0) * 0.01;
                 let mut s = LowHealth {
                     trigger: level("lowHealthTriggerLevel"),

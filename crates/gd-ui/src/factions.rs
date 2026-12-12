@@ -114,6 +114,59 @@ pub struct Pane {
     pub max: f32,
 }
 
+/// The two-pane windows' pointer scrolling (wheel, scroll bar press and hold) at cursor `p`. Returns whether a
+/// left press is left for the caller to handle on the window body. `max_floor` is the least scroll range a pane has.
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
+pub(super) fn scroll_input(
+    (p, s): (Vec2, f32),
+    window: URect,
+    buttons: &ButtonInput<MouseButton>,
+    wheel: &mut MessageReader<anvil_app::input::MouseWheel>,
+    dt_ms: f32,
+    (panes, bars): (&[Option<Pane>; 2], &[Option<super::window::Bar>; 2]),
+    scroll: &mut [f32; 2],
+    held: &mut Option<(usize, super::window::BarHold)>,
+    capture: &mut UiCapture,
+    max_floor: f32,
+) -> bool {
+    let max = |i: usize| panes[i].map_or(0.0, |p| p.max).max(max_floor);
+    if !buttons.pressed(MouseButton::Left) {
+        *held = None;
+    }
+    if let Some((i, hold)) = held.as_mut() {
+        scroll[*i] = super::window::bar_held(bars[*i], hold, p.y, dt_ms, scroll[*i], max(*i));
+        capture.0 = true;
+        wheel.clear();
+        return false;
+    }
+    if !contains(&window, p) {
+        wheel.clear();
+        return false;
+    }
+    capture.0 = true;
+    for w in wheel.read() {
+        let Some(i) = (0..2).find(|&i| panes[i].is_some_and(|pn| contains(&pn.clip, p))) else {
+            continue;
+        };
+        let step = match w.unit {
+            anvil_app::input::MouseScrollUnit::Line => (w.y * 120.0 * 0.2 * s).trunc(),
+            anvil_app::input::MouseScrollUnit::Pixel => w.y,
+        };
+        scroll[i] = (scroll[i] - step).clamp(0.0, max(i));
+    }
+    if !buttons.just_pressed(MouseButton::Left) {
+        return false;
+    }
+    for i in 0..2 {
+        if let Some((v, hold)) = bars[i].and_then(|b| b.press(p, s, scroll[i], max(i))) {
+            scroll[i] = v;
+            *held = Some((i, hold));
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Resource, Default)]
 pub struct FactionsLayout {
     pub window: Option<URect>,
@@ -229,7 +282,7 @@ fn rows(
         let Some(tag) = gd_rules::faction::tag(i) else {
             continue;
         };
-        let name = fonts.tag(&tag).to_owned();
+        let name = fonts.tag(tag).to_owned();
         map.insert(name.encode_utf16().collect(), (i, name));
     }
     map.into_values()
@@ -345,7 +398,7 @@ fn standing_lines(
     if tag.is_empty() {
         return Vec::new();
     }
-    let name = ui.fonts.tag(&tag).to_owned();
+    let name = ui.fonts.tag(tag).to_owned();
     let mut colour = gd_rules::faction::standing_colour(levels, v);
     let mut out = Vec::new();
     let (first, rewards_tier) = if h != 0 {
@@ -467,7 +520,7 @@ fn exclusive(
     *was = windows.snapshot();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -532,7 +585,6 @@ fn build(
             view.scroll[i] = view.scroll[i].clamp(0.0, p.max);
         }
     }
-    // The scroll is not keyed: `live` moves the thumbs.
     let bar_sig = layout.version;
     if !built_bars.changed(bar_sig) {
         return;
@@ -559,11 +611,11 @@ fn build(
         else {
             continue;
         };
-        let (window, clip) = pane_rects(&ui, &sw, o);
+        let (window, clip) = pane_rects(&ui, sw, o);
         let content = p.max + clip.h;
         if p.max > 0.0 || sw.bool("alwaysShowScroll") {
-            let len = ui.sc(num(&sw, "height") + num(&sw, "scrollbarSizeAdjust"));
-            let top = window.y + ui.sc(num(&sw, "scrollbarPositionAdjust"));
+            let len = ui.sc(num(sw, "height") + num(sw, "scrollbarSizeAdjust"));
+            let top = window.y + ui.sc(num(sw, "scrollbarPositionAdjust"));
             layout.bars[i] = super::window::scrollbar_live(
                 &mut ui,
                 sw.str("verticalScrollbar").unwrap_or(""),
@@ -587,11 +639,11 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
     ) else {
         return;
     };
-    let levels = Levels::from_record(&gf);
-    let packs = packs(ui.data, &gf);
-    let rows = rows(ui.fonts, factions, &gf);
+    let levels = Levels::from_record(gf);
+    let packs = packs(ui.data, gf);
+    let rows = rows(ui.fonts, factions, gf);
     let field = |k: &str| rec.str(k).unwrap_or("").to_owned();
-    let r = WindowDef::from_record(&rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let r = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let o = Vec2::new(r.x, r.y);
     layout.window = Some(r);
     let sel = selected.unwrap_or(0).min(rows.len().saturating_sub(1));
@@ -599,7 +651,7 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
     let value = |i: usize| factions.get(i).map_or(0.0, |f| f.value) as i32;
     let bitmap =
         |ui: &mut Ui, f: &str, at: Vec2, image: Option<&str>| bitmap_icon(ui, &field(f), at, image);
-    let text_rec = |ui: &mut Ui, f: &str| ui.record(&field(f)).map(|t| TextBox::from_record(&t));
+    let text_rec = |ui: &mut Ui, f: &str| ui.record(&field(f)).map(TextBox::from_record);
     let detail = sel.map(|row| rows[row].0);
     let sources: Vec<String> = detail
         .map(|i| {
@@ -655,10 +707,10 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
     if let Some(i) = detail {
         let v = value(i);
         let level_tag = levels.tag(v as f32);
-        let level_name = ui.fonts.tag(&level_tag).to_owned();
+        let level_name = ui.fonts.tag(level_tag).to_owned();
         let name = ui
             .fonts
-            .tag(&gd_rules::faction::tag(i).unwrap_or_default())
+            .tag(gd_rules::faction::tag(i).unwrap_or_default())
             .to_owned();
         if let Some(tb) = text_rec(ui, "factionTitleText") {
             let title = fmt(
@@ -669,8 +721,8 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
             let code = gd_rules::faction::standing_colour(&levels, v);
             ui.text(&tb, o, &colour_name(&title, &level_name, code));
         }
-        let large = packs.get(i).map(|p| p.large_icon.clone());
-        bitmap(ui, "factionSymbol", o, large.as_deref());
+        let large = packs.get(i).map(|p| p.large_icon);
+        bitmap(ui, "factionSymbol", o, large);
         if !sources.is_empty() {
             if let Some(tb) = text_rec(ui, "factionBountyBoxTitle") {
                 let t = tb
@@ -747,7 +799,7 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
     // Row layout: `FactionWindow::Load`.
     let outer = ui.root;
     if let Some(sw) = ui.record(&field("factionScrollWindow")) {
-        let (_, clip) = pane_rects(ui, &sw, o);
+        let (_, clip) = pane_rects(ui, sw, o);
         let inner = super::window::pane(ui, clip, 0.0);
         ui.commands.entity(inner).put(Scrolled {
             pane: 0,
@@ -787,7 +839,7 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
                 ui,
                 &field("factionSmallSymbol"),
                 at,
-                packs.get(*i).map(|p| p.icon.as_str()),
+                packs.get(*i).map(|p| p.icon),
             );
             for (k, positive, boost) in [
                 (
@@ -848,7 +900,7 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
                 let bat = Vec2::new(at.x + ui.sc(bar.x), (below + ui.sc(bar.y)).round());
                 if let Some(br) = draw_bar(ui, bar, bat, bv.frac()) {
                     row_bottom = row_bottom.max(br.y + br.h);
-                    let label = ui.fonts.tag(&levels.tag(v as f32)).to_owned();
+                    let label = ui.fonts.tag(levels.tag(v as f32)).to_owned();
                     if let Some(e) = bar_text(ui, bar, br, &label) {
                         ui.commands.entity(e).put(BarText {
                             row,
@@ -903,7 +955,7 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
         ui.root = outer;
     }
     if let (Some(sw), Some(i)) = (ui.record(&field("factionInfoBox")), detail) {
-        let (_, clip) = pane_rects(ui, &sw, o);
+        let (_, clip) = pane_rects(ui, sw, o);
         let inner = super::window::pane(ui, clip, 0.0);
         ui.commands.entity(inner).put(Scrolled {
             pane: 1,
@@ -912,10 +964,10 @@ fn draw(ui: &mut Ui, factions: &[Faction], selected: Option<usize>, layout: &mut
         });
         ui.root = inner;
         let style = field("factionInfoBoxStyle");
-        let w = ui.s * num(&rec, "factionInfoBoxWidth");
+        let w = ui.s * num(rec, "factionInfoBoxWidth");
         let text = paragraphs(
             ui.fonts
-                .tag(&gd_rules::faction::info_tag(i).unwrap_or_default()),
+                .tag(gd_rules::faction::info_tag(i).unwrap_or_default()),
         );
         let lh = ui.line_height(&style);
         let mut y = clip.y;
@@ -950,7 +1002,7 @@ fn bitmap_icon(ui: &mut Ui, rec: &str, at: Vec2, icon: Option<&str>) -> Option<U
     ui.bitmap(path, x, y, at).map(|(_, r)| r)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn live(
     window: Res<Window>,
@@ -980,14 +1032,8 @@ fn live(
         }
     }
     for (t, mut node) in &mut thumbs {
-        if t.owner != super::window::ScrollOwner::Factions {
-            continue;
-        }
-        let v = view.scroll[t.pane];
-        let off = t.travel * (v / t.max).clamp(0.0, 1.0);
-        let top = Val::Px(((t.base_y + off).round() + t.round_add) * t.inv);
-        if node.top != top {
-            node.top = top;
+        if t.owner == super::window::ScrollOwner::Factions {
+            t.place(&mut node, view.scroll[t.pane]);
         }
     }
     let win = &*window;
@@ -1042,7 +1088,7 @@ fn live(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -1071,60 +1117,29 @@ fn clicks(
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    let max = |i: usize| layout.panes[i].map_or(0.0, |p| p.max);
-    if !buttons.pressed(MouseButton::Left) {
-        *held = None;
-    }
-    if let Some((i, hold)) = held.as_mut() {
-        let v = super::window::bar_held(
-            layout.bars[*i],
-            hold,
-            p.y,
-            time.delta_secs() * 1000.0,
-            view.scroll[*i],
-            max(*i),
-        );
-        if v != view.scroll[*i] {
-            view.scroll[*i] = v;
-        }
-        capture.0 = true;
-        wheel.clear();
-        return;
-    }
-    if !contains(&wr, p) {
-        wheel.clear();
-        return;
-    }
-    capture.0 = true;
     let s = scale.factor(win.physical_size().x, win.physical_size().y);
-    for w in wheel.read() {
-        let Some(i) = (0..2).find(|&i| layout.panes[i].is_some_and(|pn| contains(&pn.clip, p)))
-        else {
-            continue;
-        };
-        let step = match w.unit {
-            anvil_app::input::MouseScrollUnit::Line => (w.y * 120.0 * 0.2 * s).trunc(),
-            anvil_app::input::MouseScrollUnit::Pixel => w.y,
-        };
-        let v = (view.scroll[i] - step).clamp(0.0, max(i));
-        if v != view.scroll[i] {
-            view.scroll[i] = v;
-        }
+    let mut scroll = view.scroll;
+    let body = scroll_input(
+        (p, s),
+        wr,
+        &buttons,
+        &mut wheel,
+        time.delta_secs() * 1000.0,
+        (&layout.panes, &layout.bars),
+        &mut scroll,
+        &mut held,
+        &mut capture,
+        0.0,
+    );
+    if scroll != view.scroll {
+        view.scroll = scroll;
     }
-    if !buttons.just_pressed(MouseButton::Left) {
+    if !body {
         return;
-    }
-    for i in 0..2 {
-        if let Some((v, hold)) = layout.bars[i].and_then(|b| b.press(p, s, view.scroll[i], max(i)))
-        {
-            view.scroll[i] = v;
-            *held = Some((i, hold));
-            return;
-        }
     }
     let rec = data.db.get(RECORD);
     let play = |sound: &mut MessageWriter<gd_game_core::visuals::PlaySound>,
-                pak: Option<String>| {
+                pak: Option<&'static str>| {
         if let Some(pak) = pak.filter(|p| !p.is_empty()) {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
@@ -1135,15 +1150,14 @@ fn clicks(
                 .as_ref()
                 .and_then(|r| r.str("factionCloseButton"))
                 .and_then(|b| data.db.get(b))
-                .and_then(|b| b.str("soundNameDown").map(str::to_owned));
+                .and_then(|b| b.str("soundNameDown"));
             play(&mut sound, pak);
             view.open = false;
         }
         Some(Part::Row(r) | Part::RowBar(r) | Part::Booster(r, _)) => {
             play(
                 &mut sound,
-                rec.as_ref()
-                    .and_then(|m| m.str("factionSoundNameDown").map(str::to_owned)),
+                rec.as_ref().and_then(|m| m.str("factionSoundNameDown")),
             );
             if view.selected != Some(r) {
                 view.selected = Some(r);

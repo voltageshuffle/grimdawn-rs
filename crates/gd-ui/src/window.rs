@@ -10,7 +10,7 @@
 use super::{UiInputSet, UiPlaySet};
 use crate::prelude::*;
 use anvil_ecs::schedule::IntoScheduleConfigs;
-use anvil_ecs::system::BoxedSystem;
+use anvil_ecs::system::ErasedSystem;
 
 /// The "built signature" of a window builder (a `Local<Rebuild<Sig>>`); `NewSession` calls [`Rebuild::reset`].
 pub struct Rebuild<S>(Option<S>);
@@ -59,8 +59,8 @@ pub struct WindowClicks;
 
 pub fn add_window<B, C, L>(
     app: &mut App,
-    build: impl IntoScheduleConfigs<BoxedSystem, B>,
-    clicks: impl IntoScheduleConfigs<BoxedSystem, C>,
+    build: impl IntoScheduleConfigs<ErasedSystem, B>,
+    clicks: impl IntoScheduleConfigs<ErasedSystem, C>,
     live: impl SystemCondition<L>,
 ) {
     app.add_systems(
@@ -186,7 +186,6 @@ impl Bar {
         if let Some(d) = arrow {
             return Some(((scroll + d).clamp(0.0, max), BarHold::new(Held::Arrow(d))));
         }
-        // Rounded as the draw rounds its ends.
         let top = self.thumb_top(scroll, max);
         let (y0, y1) = (top.round(), (top + self.thumb.h).round());
         let thumb = URect::new(self.thumb.x, y0, self.thumb.w, y1 - y0);
@@ -280,10 +279,21 @@ pub struct ScrollThumb {
     pub inv: f32,
 }
 
+impl ScrollThumb {
+    /// Moves the thumb to `scroll`, touching the node only when its position changes.
+    pub fn place(&self, node: &mut anvil_ecs::change_detection::Mut<Node>, scroll: f32) {
+        let off = self.travel * (scroll / self.max).clamp(0.0, 1.0);
+        let top = Val::Px(((self.base_y + off).round() + self.round_add) * self.inv);
+        if node.top != top {
+            node.top = top;
+        }
+    }
+}
+
 /// A vertical scroll bar (`scrollbar.tpl`) along the pane's right edge `right` (the pane loses its width;
 /// `UIScrollWindow::Load`), spanning `y .. y + len`, for `visible` px of `content` scrolled by `scroll`.
 /// PORT: thumb geometry and the buttons' looks are not decompiled.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn scrollbar_live(
     ui: &mut super::Ui,
     rec: &str,
@@ -344,7 +354,6 @@ pub fn scrollbar_live(
     if let Some(([first, mid, last], fh, lh)) =
         piece(ui, &field("scrollBar"), top.round(), (top + thumb).round())
     {
-        // The first and middle pieces round the thumb's top, the last rounds its bottom.
         let travel = track - thumb;
         for (e, base_y, round_add) in [(first, t0, 0.0), (mid, t0, fh), (last, t0 + thumb, -lh)] {
             ui.commands.entity(e).put(ScrollThumb {
@@ -539,7 +548,6 @@ impl Windows<'_> {
             Window::Skills => self.panels.skills,
             Window::Devotion => self.panels.devotion,
             Window::Journal => self.journal.open,
-            // The riftgate map is on the focus stack too: Esc closes it through `set_open(Map, false)`.
             Window::Map => self.map.open || self.rift.open,
             Window::Factions => self.factions.open,
             Window::Achievements => self.achievements.open,
@@ -685,5 +693,36 @@ pub fn set_button_look(l: &ButtonLook, img: &mut ImageNode, enabled: bool, hover
         && img.image != *h
     {
         img.image = h.clone();
+    }
+}
+
+/// Dev hook: once, orders the player to interact with the nearest NPC within 40 m that `wanted` accepts.
+#[cfg(feature = "dev")]
+pub(crate) fn interact_nearest(
+    label: &str,
+    tested: &mut bool,
+    npcs: &Query<
+        (Entity, &GlobalTransform, &gd_render::character::Character),
+        Without<gd_game_core::player::Player>,
+    >,
+    players: &Query<&Transform, With<gd_game_core::player::Player>>,
+    orders: &mut MessageWriter<gd_game::player_orders::PlayerOrder>,
+    wanted: impl Fn(&gd_render::character::Character) -> bool,
+) {
+    let Some(tf) = players.single() else {
+        return;
+    };
+    let near = npcs
+        .iter()
+        .filter(|(_, gt, c)| gt.translation().distance(tf.translation) < 40.0 && wanted(c))
+        .min_by(|a, b| {
+            a.1.translation()
+                .distance(tf.translation)
+                .total_cmp(&b.1.translation().distance(tf.translation))
+        });
+    if let Some((e, gt, _)) = near {
+        *tested = true;
+        info!("GD_USE_{label}: walking to it at {}", gt.translation());
+        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
     }
 }

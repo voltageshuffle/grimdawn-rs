@@ -5,7 +5,7 @@ use super::*;
 /// `spawnObjects` record of a summon at `level`, replaced by the last
 /// modifier's non-empty `modSpawnObjects` (`Skill::GetSpawnObject`,
 /// `Skill_Modifier::GetModifierSpawnObject1`; the last entry holds for later levels).
-fn spawn_record(prof: &Record, mods: &[(Record, usize)], level: u32) -> Option<String> {
+fn spawn_record(prof: &Record, mods: &[(&Record, usize)], level: u32) -> Option<String> {
     let pick = |r: &Record, f: &str| {
         crate::stats::level_str(r, f, level.max(1) as usize - 1).map(str::to_string)
     };
@@ -22,13 +22,13 @@ fn pet_limit_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
 ) -> Vec<TextLine> {
     let mut out = Vec::new();
-    let is_mod = is_tooltip_modifier_class(&rec.class);
+    let is_mod = is_tooltip_modifier_class(rec.class);
     let chaos = rec.class == "Skill_AttackSpellChaosSpawnPet";
     let sum = |f: &str, l: u32| total_f(prof, mods, f, l) as i32;
     let (burst, limit) = (sum("petBurstSpawn", level), sum("petLimit", level));
@@ -74,14 +74,14 @@ fn pet_ttl_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
 ) -> Vec<TextLine> {
     let listed: Vec<(Sym, usize, bool)> = mods
         .iter()
-        .map(|(m, li)| (Sym::new(&m.name), *li, true))
+        .map(|(m, li)| (Sym::new(m.name), *li, true))
         .collect();
     // Level 0 has no data (`GetSkillModifierData(0)` is all zero, as `level_f`).
     let ttl = |l: u32| {
@@ -104,7 +104,7 @@ fn pet_ttl_lines(
     if prev.is_some_and(|p| at(p) == Some(t)) {
         return Vec::new();
     }
-    let tag = if is_tooltip_modifier_class(&rec.class) && rec.class != "Skill_SpawnPetTransmuter" {
+    let tag = if is_tooltip_modifier_class(rec.class) && rec.class != "Skill_SpawnPetTransmuter" {
         "tagSkillPetTimeToLiveMod"
     } else {
         "tagSkillPetTimeToLive"
@@ -112,12 +112,12 @@ fn pet_ttl_lines(
     vec![line(class, ctx.fmt(tag, &[Arg::Num(t)]))]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat tooltip inputs")]
 pub(super) fn pet_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
@@ -160,7 +160,7 @@ fn pet_skills(ctx: &SkillTipCtx, pet: &Record, level: i32) -> Vec<(Sym, u32)> {
         .skills
         .iter()
         .filter_map(|&(s, _)| {
-            let r = ctx.db.get(s.as_str())?;
+            let r = ctx.db.get_sym(s)?;
             if r.class != "SkillSecondary_PetModifier" {
                 return None;
             }
@@ -184,11 +184,7 @@ fn pet_summary(
     let Some((rules, player)) = ctx.player else {
         return Vec::new();
     };
-    let types: Vec<String> = pet
-        .strs("petTypeNames")
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let types: Vec<&str> = pet.strs_iter("petTypeNames").collect();
     // `Monster::CreateUISummaryText`: the summon's own life / energy (`CharAttributeAccumulator::GetValue`
     // of its record, without the player's pet bonuses) × (1 + the pet bonuses' life / energy modifier %).
     // The flat part of a pet bonus is not in the shown numbers.
@@ -205,7 +201,7 @@ fn pet_summary(
     let Some(profile) = crate::actor::monster_with(
         ctx.db,
         rules,
-        record,
+        Sym::new(record),
         player.level,
         crate::actor::Side::Pet,
         &[],

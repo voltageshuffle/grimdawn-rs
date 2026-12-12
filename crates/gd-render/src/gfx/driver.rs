@@ -13,20 +13,39 @@ use anvil_scene::transform::GlobalTransform;
 
 use super::glow::{CompositeDraw, SceneGlow};
 use super::palette::SkinGroups;
+use super::state::MaterialStamps;
 use super::world::{SkinDraw, SkinFrame, SkinPose, WorldDraw, WorldFrame, WorldPipelines};
 use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use anvil_gfx::buffer::ShaderBufferFrame;
-use anvil_gfx::device::{GfxDevice, GfxSurface};
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::GpuMeshes;
 use anvil_gfx::texture::GpuTextures;
 use anvil_gfx::view::{GfxView, Globals, ViewAddrs};
 
+/// GPU timestamp marks a sub-drawer writes between its passes (dev `GD_GPU_TIMES`); nothing without `dev`.
+#[cfg(feature = "dev")]
+pub type GpuMarks<'a> = Option<&'a mut anvil_gfx::gputime::GpuTimes>;
+#[cfg(not(feature = "dev"))]
+pub type GpuMarks<'a> = core::marker::PhantomData<&'a ()>;
+
+/// Writes the `label` mark when GPU times are on.
+#[inline]
+pub fn gpu_mark(
+    _marks: &mut GpuMarks<'_>,
+    _encoder: &mut gpu::CommandEncoder,
+    _label: &'static str,
+) {
+    #[cfg(feature = "dev")]
+    if let Some(t) = _marks.as_deref_mut() {
+        t.mark(_encoder, _label);
+    }
+}
+
 #[derive(Resource)]
 pub struct GfxRenderer {
-    pub gfx: GfxDevice,
-    pub surface: GfxSurface,
+    pub gfx: gpu::Device,
+    pub surface: gpu::Surface,
     pub world_pipelines: WorldPipelines,
     pub world_frame: WorldFrame,
     #[cfg(feature = "dev")]
@@ -59,6 +78,7 @@ pub struct GfxRenderer {
     pub ui_frame: anvil_gfx::ui_draw::UiFrame,
     pub meshes: GpuMeshes,
     pub textures: GpuTextures,
+    pub stamps: MaterialStamps,
     pub shader_buffers: ShaderBufferFrame,
     grass_buffer: gpu::Buffer,
     grass_asset: Option<anvil_scene::assets::AssetId<anvil_gfx::buffer::ShaderBuffer>>,
@@ -87,8 +107,8 @@ pub struct GfxRenderer {
 
 impl GfxRenderer {
     pub fn new(
-        gfx: GfxDevice,
-        surface: GfxSurface,
+        gfx: gpu::Device,
+        surface: gpu::Surface,
         width: u32,
         height: u32,
     ) -> Result<Self, alloc::string::String> {
@@ -146,13 +166,13 @@ impl GfxRenderer {
         // of the swapchain (not the HDR target) so the blend runs on gamma bytes like the engine's.
         let ui_shader = anvil_gfx::shader::get("ui", &[])?;
         let ui_pipelines = anvil_gfx::ui_draw::UiPipelines::new(&gfx, ui_shader, surface.format());
-        let grass_buffer = gfx.device.create_buffer(&gpu::BufferDescriptor {
+        let grass_buffer = gfx.create_buffer(&gpu::BufferDescriptor {
             label: Some("anvil_gfx_grass_offsets"),
             size: 16,
             usage: gpu::BufferUsages::COPY_DST,
         });
         let null_shadow_views = super::shadow::ShadowViews::null(&gfx);
-        let default_bones = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
+        let default_bones = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_default_bones"),
             contents: bytemuck::bytes_of(&Mat4::IDENTITY),
             usage: gpu::BufferUsages::COPY_DST,
@@ -176,6 +196,7 @@ impl GfxRenderer {
             decal_pipelines,
             envmap_pipelines,
             envmap_frame: super::envmap::EnvmapFrame::default(),
+            stamps: MaterialStamps::default(),
             decal_frame: super::decal::DecalFrame::default(),
             water_pipelines,
             water_frame: super::water::WaterFrame::default(),
@@ -228,6 +249,17 @@ impl GfxRenderer {
         self.gpu_times = anvil_gfx::gputime::GpuTimes::new(&self.gfx, &mut self.surface);
     }
 
+    /// Dev frame timing (`GD_BENCH`): the latest whole-frame GPU time read back (ms, a frame or two behind;
+    /// `None` without `GD_GPU_TIMES` or before the first readback) and the CPU time spent blocked on the GPU
+    /// or presentation since the last call.
+    #[cfg(feature = "dev")]
+    pub fn frame_timing(&mut self) -> (Option<f32>, core::time::Duration) {
+        (
+            self.gpu_times.as_ref().and_then(|t| t.last_total_ms),
+            self.surface.take_blocked(),
+        )
+    }
+
     #[inline]
     fn gpu_begin(&mut self, _frame: &mut gpu::Frame) {
         #[cfg(feature = "dev")]
@@ -250,18 +282,17 @@ impl GfxRenderer {
             return;
         }
         self.surface.resize(width, height);
-        let (depth, depth_view) = depth_target(&self.gfx, width, height);
-        self.depth = depth;
-        self.depth_view = depth_view;
-        let (hdr, hdr_view) = super::tonemap::hdr_target(&self.gfx, width, height);
-        self.hdr = hdr;
-        self.hdr_view = hdr_view;
+        let gfx = self.gfx;
+        gfx.destroy_texture(self.depth);
+        gfx.destroy_texture(self.hdr);
+        gfx.destroy_texture(self.scene_depth);
+        self.reflection_target.destroy(&gfx);
+        (self.depth, self.depth_view) = depth_target(&gfx, width, height);
+        (self.hdr, self.hdr_view) = super::tonemap::hdr_target(&gfx, width, height);
         self.width = width;
-        let (scene_depth, scene_depth_view) = scene_depth_target(&self.gfx, width, height);
-        self.scene_depth = scene_depth;
-        self.scene_depth_view = scene_depth_view;
+        (self.scene_depth, self.scene_depth_view) = scene_depth_target(&gfx, width, height);
         self.reflection_target = super::reflection::ReflectionTarget::new(
-            &self.gfx,
+            &gfx,
             width,
             height,
             super::tonemap::HDR_FORMAT,
@@ -290,8 +321,11 @@ impl GfxRenderer {
             return;
         };
         let size = asset.buffer_size().max(16);
-        if self.grass_buffer.size() != size || self.grass_asset != Some(offsets.buffer.id()) {
-            self.grass_buffer = self.gfx.device.create_buffer(&gpu::BufferDescriptor {
+        if self.gfx.buffer_size(self.grass_buffer) != size
+            || self.grass_asset != Some(offsets.buffer.id())
+        {
+            self.gfx.destroy_buffer(self.grass_buffer);
+            self.grass_buffer = self.gfx.create_buffer(&gpu::BufferDescriptor {
                 label: Some("anvil_gfx_grass_offsets"),
                 size,
                 usage: gpu::BufferUsages::COPY_DST,
@@ -303,8 +337,8 @@ impl GfxRenderer {
                     values.clear();
                     values.extend(points);
                     if !values.is_empty() {
-                        self.gfx.device.write_buffer(
-                            &self.grass_buffer,
+                        self.gfx.write_buffer(
+                            self.grass_buffer,
                             u64::from(base) * 16,
                             bytemuck::cast_slice(&values),
                         );
@@ -315,8 +349,8 @@ impl GfxRenderer {
         let mut start = 0;
         for &(point, count) in &offsets.writes.ranges {
             let end = start + count as usize;
-            self.gfx.device.write_buffer(
-                &self.grass_buffer,
+            self.gfx.write_buffer(
+                self.grass_buffer,
                 u64::from(point) * 16,
                 bytemuck::cast_slice(&offsets.writes.values[start..end]),
             );
@@ -356,7 +390,7 @@ impl GfxRenderer {
     /// Render a frame. `None` when no surface texture was acquired. In dev builds `readback` also
     /// reads the frame back as tightly-packed rows (a GPU wait: screenshot frames only): the result
     /// is the swapchain image's width, height and pixels, or `None` without a readback.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render(
         &mut self,
         draws: &mut [WorldDraw],
@@ -373,7 +407,6 @@ impl GfxRenderer {
         view: &GfxView,
         env: &[[f32; 4]],
         time: f32,
-        frame_count: u32,
         mesh_assets: &Assets<Mesh>,
         mesh_bounds: &anvil_scene::mesh::MeshAabbs,
         mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
@@ -400,18 +433,19 @@ impl GfxRenderer {
         fxaa: bool,
         #[cfg(feature = "dev")] readback: bool,
     ) -> Option<FrameDone> {
-        let mut frame = self.surface.surface.begin_frame()?;
+        let mut frame = self.surface.begin_frame()?;
         self.gpu_begin(&mut frame);
         self.shader_buffers.clear();
         let scene_addr = super::post::PostChain::push_scene(&mut frame.arena, scene_effects);
-        let globals = Globals::new(time, frame_count);
+        let globals = Globals::new(time);
         let main_addrs = ViewAddrs::push(&mut frame.arena, &view.uniform, &globals);
         self.meshes
             .update(&self.gfx, mesh_assets, mesh_bounds, mesh_events.iter());
         self.textures
             .update(&self.gfx, image_assets, image_events.iter());
+        self.stamps.sync_textures(self.textures.generation());
         self.glow
-            .retain(|id| composites.iter().any(|c| c.glow == id));
+            .retain(&self.gfx, |id| composites.iter().any(|c| c.glow == id));
         let env_addr = frame.arena.push_slice(env).address;
         let reflection_changed = self.reflection_plane != reflection;
         let reflection_due = reflection.is_some()
@@ -453,11 +487,13 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             material_assets,
+            &self.stamps.world,
             env_addr,
-            &self.default_bones,
+            env,
+            self.default_bones,
             shadow_addr,
             shadow_views,
-            &self.grass_buffer,
+            self.grass_buffer,
         );
         let reflection_view = reflection.and_then(|(height, _)| {
             if reflection_due {
@@ -502,11 +538,13 @@ impl GfxRenderer {
                 &self.meshes,
                 &self.textures,
                 material_assets,
+                &self.stamps.world,
                 env_addr,
-                &self.default_bones,
+                env,
+                self.default_bones,
                 shadow_addr,
                 shadow_views,
-                &self.grass_buffer,
+                self.grass_buffer,
             );
             self.reflection_terrain_frame.prepare(
                 &self.gfx,
@@ -520,8 +558,9 @@ impl GfxRenderer {
                 &self.meshes,
                 &self.textures,
                 terrain_material_assets,
+                &self.stamps.terrain,
                 env_addr,
-                &self.default_bones,
+                self.default_bones,
                 shadow_addr,
                 shadow_views,
             );
@@ -538,8 +577,9 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             terrain_material_assets,
+            &self.stamps.terrain,
             env_addr,
-            &self.default_bones,
+            self.default_bones,
             shadow_addr,
             shadow_views,
         );
@@ -552,8 +592,9 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             decal_material_assets,
+            &self.stamps.decal,
             env_addr,
-            &self.default_bones,
+            self.default_bones,
         );
         self.water_frame.prepare(
             &self.gfx,
@@ -566,7 +607,7 @@ impl GfxRenderer {
             water_material_assets,
             env_addr,
             &self.reflection_target,
-            &self.default_bones,
+            self.default_bones,
         );
         self.envmap_frame.prepare(
             &self.gfx,
@@ -576,7 +617,8 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             envmap_material_assets,
-            &self.default_bones,
+            &self.stamps.envmap,
+            self.default_bones,
         );
         self.lava_frame.prepare(
             &self.gfx,
@@ -588,7 +630,7 @@ impl GfxRenderer {
             &self.textures,
             water_material_assets,
             env_addr,
-            &self.default_bones,
+            self.default_bones,
         );
         self.fx_frame.prepare(
             &self.gfx,
@@ -604,18 +646,19 @@ impl GfxRenderer {
             buffer_assets,
             &mut self.shader_buffers,
             &mut frame.arena,
-            Some(&self.scene_depth_view),
+            Some(self.scene_depth_view),
         );
         self.weather_frame.prepare(
+            &self.gfx,
             main_addrs,
             &view.uniform,
             weather_ribbon_draws,
             &self.meshes,
-            &self.textures,
+            &mut self.textures,
             buffer_assets,
             &mut self.shader_buffers,
             &mut frame.arena,
-            &self.scene_depth_view,
+            self.scene_depth_view,
         );
         self.ripple_frame.prepare(
             main_addrs,
@@ -643,8 +686,8 @@ impl GfxRenderer {
         if reflection_view.is_some() {
             self.reflection_terrain_frame.draw(
                 &mut frame.encoder,
-                &self.reflection_target.view,
-                &self.reflection_target.depth_view,
+                self.reflection_target.view,
+                self.reflection_target.depth_view,
                 &self.terrain_pipelines,
                 &self.meshes,
                 gpu::Load::Clear([0.0; 4]),
@@ -652,8 +695,8 @@ impl GfxRenderer {
             );
             self.reflection_frame.draw(
                 &mut frame.encoder,
-                &self.reflection_target.view,
-                &self.reflection_target.depth_view,
+                self.reflection_target.view,
+                self.reflection_target.depth_view,
                 &self.world_pipelines,
                 &self.meshes,
                 gpu::Load::Load,
@@ -674,13 +717,13 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             env_addr,
-            &self.default_bones,
-            &self.grass_buffer,
+            self.default_bones,
+            self.grass_buffer,
             shadow_addr,
             offscreen,
             time,
-            frame_count,
             material_assets,
+            &self.stamps,
             fx_material_assets,
             buffer_assets,
             &mut frame.arena,
@@ -695,7 +738,7 @@ impl GfxRenderer {
             let Some(target) = self.textures.get(off.target) else {
                 continue;
             };
-            let (format, view) = (target.format, &target.view);
+            let (format, view) = (target.format, target.view);
             self.glow
                 .blur(&self.gfx, &self.textures, c, None, &mut frame.encoder);
             self.glow.composite(
@@ -715,13 +758,12 @@ impl GfxRenderer {
             defaults,
             offscreen,
             time,
-            frame_count,
             distort_materials,
             fx_material_assets,
             buffer_assets,
             &mut frame.arena,
             &mut self.shader_buffers,
-            &self.default_bones,
+            self.default_bones,
             &mut frame.encoder,
         );
         self.gpu_mark(&mut frame.encoder, "glow_portrait");
@@ -734,14 +776,14 @@ impl GfxRenderer {
                 &self.meshes,
                 &self.textures,
                 env_addr,
-                &self.default_bones,
-                &self.grass_buffer,
+                self.default_bones,
+                self.grass_buffer,
                 shadow_addr,
                 glow,
                 time,
-                frame_count,
                 material_assets,
                 decal_material_assets,
+                &self.stamps,
                 fx_material_assets,
                 buffer_assets,
                 &mut frame.arena,
@@ -755,8 +797,8 @@ impl GfxRenderer {
         // the UNORM swapchain would clamp them to white).
         self.world_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.world_pipelines,
             &self.meshes,
             gpu::Load::Clear([0.0, 0.0, 0.0, 1.0]),
@@ -766,8 +808,8 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "world");
         self.terrain_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.terrain_pipelines,
             &self.meshes,
             gpu::Load::Load,
@@ -776,8 +818,8 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "terrain");
         self.world_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.world_pipelines,
             &self.meshes,
             gpu::Load::Load,
@@ -787,8 +829,8 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "world_rest");
         // SSAO samples an opaque depth copy; transparent passes retain the original depth.
         frame.encoder.copy_texture(
-            &self.depth,
-            &self.scene_depth,
+            self.depth,
+            self.scene_depth,
             0,
             gpu::Extent3d {
                 width: self.width,
@@ -796,30 +838,36 @@ impl GfxRenderer {
                 depth_or_array_layers: 1,
             },
         );
+        self.gpu_mark(&mut frame.encoder, "depth_copy");
         self.receiver_depth.record(
             &self.gfx,
             &mut frame.encoder,
-            &self.scene_depth_view,
+            self.scene_depth_view,
             self.width,
             self.height,
             view.uniform.world_position.truncate(),
         );
+        self.gpu_mark(&mut frame.encoder, "receiver");
         self.post.record_ao(
             &self.gfx,
             &mut frame.encoder,
-            &self.scene_depth_view,
-            &self.hdr_view,
+            self.scene_depth_view,
+            self.hdr_view,
             self.width,
             self.height,
             scene_effects,
             scene_addr,
+            #[cfg(feature = "dev")]
+            &mut self.gpu_times.as_mut(),
+            #[cfg(not(feature = "dev"))]
+            &mut GpuMarks::default(),
         );
         self.gpu_mark(&mut frame.encoder, "ao");
         // The blended drawers over the opaques: depth loaded, tested, never written.
         self.decal_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.decal_pipelines,
             &self.meshes,
             gpu::Load::Load,
@@ -827,8 +875,8 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "decal");
         self.water_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.water_pipelines,
             &self.meshes,
             gpu::Load::Load,
@@ -837,8 +885,8 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "water");
         self.lava_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.lava_pipelines,
             &self.meshes,
             gpu::Load::Load,
@@ -846,40 +894,41 @@ impl GfxRenderer {
         self.gpu_mark(&mut frame.encoder, "lava");
         self.ripple_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.ripple_pipelines,
         );
         self.gpu_mark(&mut frame.encoder, "ripple");
         self.envmap_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.envmap_pipelines,
             &self.meshes,
         );
         self.gpu_mark(&mut frame.encoder, "envmap");
         self.weather_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.weather_pipelines,
             &self.meshes,
         );
         self.gpu_mark(&mut frame.encoder, "weather");
         self.fx_frame.draw(
             &mut frame.encoder,
-            &self.hdr_view,
-            &self.depth_view,
+            self.hdr_view,
+            self.depth_view,
             &self.fx_pipelines,
             &self.meshes,
             gpu::Load::Load,
         );
         self.gpu_mark(&mut frame.encoder, "fx");
         self.post.record_fog(
+            &self.gfx,
             &mut frame.encoder,
-            &self.scene_depth_view,
-            &self.hdr_view,
+            self.scene_depth_view,
+            self.hdr_view,
             scene_effects,
             scene_addr,
         );
@@ -891,14 +940,14 @@ impl GfxRenderer {
                 &self.gfx,
                 &self.textures,
                 c,
-                Some(&self.scene_depth_view),
+                Some(self.scene_depth_view),
                 &mut frame.encoder,
             );
             self.glow.composite(
                 &self.gfx,
                 &self.textures,
                 c,
-                &self.hdr_view,
+                self.hdr_view,
                 format,
                 &mut frame.encoder,
             );
@@ -920,17 +969,18 @@ impl GfxRenderer {
             buffer_assets,
             &mut frame.arena,
             &mut self.shader_buffers,
-            &self.default_bones,
-            &self.hdr,
-            &self.hdr_view,
-            &self.depth_view,
+            self.default_bones,
+            self.hdr,
+            self.hdr_view,
+            self.depth_view,
             &mut frame.encoder,
         );
         self.gpu_mark(&mut frame.encoder, "distort");
         self.tonemap.record(
+            &self.gfx,
             &mut frame.encoder,
-            &self.hdr_view,
-            &frame.view,
+            self.hdr_view,
+            frame.view,
             hdr_lighting,
         );
         self.gpu_mark(&mut frame.encoder, "tonemap");
@@ -941,59 +991,69 @@ impl GfxRenderer {
             &mut frame.encoder,
             &mut frame.arena,
             &super::post::PostFrame {
-                out_texture: &frame.texture,
-                out_view: &frame.view,
-                depth_view: Some(&self.depth_view),
+                out_texture: frame.texture,
+                out_view: frame.view,
+                depth_view: Some(self.depth_view),
                 settings: post_settings,
                 fxaa,
             },
+            #[cfg(feature = "dev")]
+            &mut self.gpu_times.as_mut(),
+            #[cfg(not(feature = "dev"))]
+            &mut GpuMarks::default(),
         );
         self.gpu_mark(&mut frame.encoder, "post");
         self.ui_frame
             .prepare(&mut frame.arena, ui_quads, &self.textures);
         self.ui_frame.draw(
             &mut frame.encoder,
-            &frame.view,
+            frame.view,
             &self.ui_pipelines,
             &self.textures,
         );
         self.gpu_mark(&mut frame.encoder, "ui");
         #[cfg(not(feature = "dev"))]
         {
-            self.surface.surface.end_frame(frame);
+            self.surface.end_frame(frame);
             Some(())
         }
         #[cfg(feature = "dev")]
         {
-            let (w, h) = (frame.texture.width(), frame.texture.height());
+            let size = self.gfx.texture_size(frame.texture);
+            let (w, h) = (size.width, size.height);
             let bytes_per_row = w * 4;
             let buf = if !readback {
                 None
-            } else if !frame.texture.usage().contains(gpu::TextureUsages::COPY_SRC) {
+            } else if !self
+                .gfx
+                .texture_usage(frame.texture)
+                .contains(gpu::TextureUsages::COPY_SRC)
+            {
                 log::error!("gfx screenshot: the swapchain image cannot be copied (no COPY_SRC)");
                 None
             } else {
-                let buf = self.gfx.device.create_buffer(&gpu::BufferDescriptor {
+                let buf = self.gfx.create_buffer(&gpu::BufferDescriptor {
                     label: Some("anvil_gfx_readback"),
                     size: u64::from(bytes_per_row) * u64::from(h),
                     usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
                 });
                 frame
                     .encoder
-                    .copy_texture_to_buffer(&frame.texture, &buf, bytes_per_row);
+                    .copy_texture_to_buffer(frame.texture, buf, bytes_per_row);
                 Some(buf)
             };
-            self.surface.surface.end_frame(frame);
+            self.surface.end_frame(frame);
             let Some(buf) = buf else {
                 return Some(None);
             };
-            self.surface.surface.wait_last_frame();
+            self.surface.wait_last_frame();
             let mut packed = Vec::with_capacity((w * h * 4) as usize);
-            if let Some(mapped) = buf.mapped() {
+            if let Some(mapped) = self.gfx.buffer_mapped(buf) {
                 for row in mapped.chunks_exact(bytes_per_row as usize) {
                     packed.extend_from_slice(&row[..(w * 4) as usize]);
                 }
             }
+            self.gfx.destroy_buffer(buf);
             Some(Some((w, h, packed)))
         }
     }
@@ -1004,50 +1064,36 @@ type FrameDone = Option<(u32, u32, Vec<u8>)>;
 #[cfg(not(feature = "dev"))]
 type FrameDone = ();
 
-fn depth_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
-    // The first world pass clears depth before any read.
-    let tex = gfx
-        .device
-        .create_texture_undefined(&gpu::TextureDescriptor {
-            label: Some("anvil_gfx_depth"),
-            size: gpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            format: gpu::TextureFormat::Depth32Float,
-            // TEXTURE_BINDING: DoF; COPY_SRC: the scene-depth copy for the soft FX / glow blur.
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                | gpu::TextureUsages::TEXTURE_BINDING
-                | gpu::TextureUsages::COPY_SRC,
-        });
-    let view = tex.create_view(&gpu::TextureViewDescriptor::default());
-    (tex, view)
+fn depth_target(gfx: &gpu::Device, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
+    // The first world pass clears depth before any read. TEXTURE_BINDING: DoF; COPY_SRC: the scene-depth copy for
+    // the soft FX / glow blur.
+    super::state::texture_undefined(
+        gfx,
+        "anvil_gfx_depth",
+        width,
+        height,
+        gpu::TextureFormat::Depth32Float,
+        gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC,
+    )
 }
 
 /// The scene-depth copy target (the FX soft edges + the scene glow's occluded blur sample it;
 /// a render pass cannot sample its own depth attachment, so the driver copies after the opaques).
 fn scene_depth_target(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     width: u32,
     height: u32,
 ) -> (gpu::Texture, gpu::TextureView) {
-    let tex = gfx
-        .device
-        .create_texture_undefined(&gpu::TextureDescriptor {
-            label: Some("anvil_gfx_scene_depth"),
-            size: gpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            format: gpu::TextureFormat::Depth32Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-        });
-    let view = tex.create_view(&gpu::TextureViewDescriptor::default());
-    (tex, view)
+    super::state::texture_undefined(
+        gfx,
+        "anvil_gfx_scene_depth",
+        width,
+        height,
+        gpu::TextureFormat::Depth32Float,
+        gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+    )
 }
 
 /// Collect the scene's mesh draws + bone palettes. Runs after `PostUpdate`: palette[j] = joint_world ×
@@ -1056,7 +1102,7 @@ fn scene_depth_target(
 /// The draws, and the `SkinFrame` skin draws with them, are in ascending entity order
 /// (`shadow_cast::collect` binary-searches them). Skinned meshes of one skeleton (the parts of a
 /// model) share one palette, owned by the first part's entity.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect_draws<'a>(
     out: &mut Vec<WorldDraw>,
     scratch: &mut WorldCollect,
@@ -1092,6 +1138,8 @@ pub fn collect_draws<'a>(
         found,
         candidates,
         order,
+        resolved,
+        groups,
     } = scratch;
     candidates.clear();
     order.clear();
@@ -1154,18 +1202,24 @@ pub fn collect_draws<'a>(
     );
     order.sort_unstable();
     // One palette per skeleton.
-    let mut groups = SkinGroups::default();
+    groups.clear();
     for &(_, i) in order.iter() {
         let c = &mut candidates[i as usize];
         if c.skinned
             && let Ok(item) = meshes.get(c.entity)
             && let Some(skin) = item.7
         {
-            c.group = groups.group(skin) as u32;
+            c.group = groups.group(c.entity, skin) as u32;
         }
     }
-    let mut built = groups.palettes(palettes, joints, bindposes);
-    let mut resolved: Vec<Option<usize>> = alloc::vec![None; groups.len()];
+    let mut built = groups.palettes(
+        |e| meshes.get(e).unwrap().7.unwrap(),
+        palettes,
+        joints,
+        bindposes,
+    );
+    resolved.clear();
+    resolved.resize(groups.len(), None);
     let mut skins = SkinFrame::default();
     skins.palettes.reserve(groups.len());
     out.reserve(order.len());
@@ -1217,6 +1271,9 @@ pub struct WorldCollect {
     found: anvil_platform::sync::PerThread<Vec<Candidate>>,
     candidates: Vec<Candidate>,
     order: Vec<(u64, u32)>,
+    /// Per skin group: its palette's index in the frame's `SkinFrame`, once resolved.
+    resolved: Vec<Option<usize>>,
+    groups: SkinGroups,
 }
 
 const NO_GROUP: u32 = u32::MAX;

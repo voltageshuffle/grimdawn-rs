@@ -79,7 +79,7 @@ impl Illusions {
             rec = t;
             record = target;
         }
-        let ty = item_type(&rec.class);
+        let ty = item_type(rec.class);
         if !takes_illusion(ty) {
             return false;
         }
@@ -173,7 +173,7 @@ pub fn unlock_items(
         .chain(inv.equipped.iter().flatten().map(|i| i.base_name.as_str()))
         .collect();
     for r in records {
-        if ill.unlock(&data.db, r) {
+        if ill.unlock(data.db, r) {
             debug!("illusions: unlocked {r}");
         }
     }
@@ -187,12 +187,12 @@ pub fn choices(
     ill: &Illusions,
     item: &Item,
     female: bool,
-    name: &dyn Fn(&str) -> String,
+    name: impl Fn(&str) -> String,
 ) -> Vec<String> {
     let Some(rec) = db.get(&item.base_name) else {
         return Vec::new();
     };
-    let ty = item_type(&rec.class);
+    let ty = item_type(rec.class);
     if !takes_illusion(ty) {
         return Vec::new();
     }
@@ -204,7 +204,7 @@ pub fn choices(
             if !female && c.bool("preventMaleTransmute") {
                 return None;
             }
-            fits(&rec.class, &c.class).then(|| (sort_key(r, c, name(r)), r.clone()))
+            fits(rec.class, c.class).then(|| (sort_key(r, c, name(r)), r.clone()))
         })
         .collect();
     list.sort_by(|a, b| a.0.cmp(&b.0));
@@ -261,7 +261,11 @@ pub fn apply(
             (Some(a), Some(b)) => same_look(&it.base_name, a, look, b),
             _ => false,
         };
-        it.transmute_name = if own { String::new() } else { look.clone() };
+        it.transmute_name = if own {
+            gd_formats::name::Name::EMPTY
+        } else {
+            look.as_str().into()
+        };
         info!(
             "illusion: slot {:?} -> {}",
             SLOTS[*s],
@@ -290,7 +294,7 @@ pub fn apply_requests(
     let level = progress.progress.level.max(1) as u32;
     for r in requests.read() {
         let mut gold = progress.gold;
-        match apply(&data.db, &mut inv, &mut gold, level, &r.picks) {
+        match apply(data.db, &mut inv, &mut gold, level, &r.picks) {
             Ok(c) => info!("illusion: applied {} picks for {c}", r.picks.len()),
             Err(e) => info!("illusion: {e}"),
         }
@@ -300,11 +304,11 @@ pub fn apply_requests(
 
 /// A transmute set (`ItemTransmuterSet` record) was used.
 #[derive(Message, Clone, Debug)]
-pub struct UseTransmuteSet(pub String);
+pub struct UseTransmuteSet(pub gd_formats::name::Name);
 
 /// `ItemTransmuterSet::Use`: unlocks the set's looks, saves them when one is new, plays `useSound` and sends the
 /// cinematic text.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn use_sets(
     mut commands: Commands,
@@ -325,7 +329,7 @@ pub fn use_sets(
         let mut new = false;
         for r in rec.strs("transmuteDbrs") {
             let r = r.trim();
-            if !r.is_empty() && ill.unlock(&data.db, r) {
+            if !r.is_empty() && ill.unlock(data.db, r) {
                 debug!("illusions: unlocked {r}");
                 new = true;
             }
@@ -339,7 +343,7 @@ pub fn use_sets(
             }
         }
         if let Some(s) = rec.str("useSound").filter(|s| !s.is_empty()) {
-            inv.sounds.push(s.to_owned());
+            inv.sounds.push(s);
         }
         let Some(tag) = rec.str("transmuteTag").filter(|t| !t.is_empty()) else {
             continue;
@@ -376,8 +380,8 @@ pub struct IllusionPlugin;
 
 impl Plugin for IllusionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ApplyIllusions>()
-            .add_msg::<UseTransmuteSet>()
+        app.add_message::<ApplyIllusions>()
+            .add_message::<UseTransmuteSet>()
             .add_systems(
                 Update,
                 (

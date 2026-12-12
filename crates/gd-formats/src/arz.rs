@@ -1,42 +1,127 @@
 //! `.arz` game database (version 3): a string table plus LZ4-compressed
 //! records of typed key/value arrays.
 //!
-//! Field lookup ([`Record::get`]) is case-insensitive, first match wins. A record built by
-//! [`Record::new`] (every decoded one) carries a sorted hash index of its keys, so a lookup is
-//! a binary search; a record whose `fields` were replaced or edited since scans them in order.
+//! [`Arz::parse`] leaks the file bytes: the string table, class names, record names, field keys and
+//! string values of every decoded [`Record`] are `&'static str` slices of them (a non-UTF-8 string is
+//! converted once and leaked), so a decode copies no text and a record is a `Vec` of fields. Nothing is freed,
+//! so a database is opened once per process: the install's at start-up ([`crate::vfs::Database::open`]) and each
+//! mod's on its first mount (kept for later mounts).
 //!
-//! Decoded string values and field keys are `Arc<str>` shared with the archive's string table.
+//! Field lookup ([`Record::get`]) is case-insensitive, first match wins, by binary search in a sorted key-hash
+//! index built with the record ([`Arz`] hashes its string table once at open, so a decode looks its keys' hashes
+//! up). A field's values are [`Values`]: the single value nearly every field has is kept inline, so a decode
+//! allocates per record, not per field. [`Record::edit`] changes the fields and rebuilds the index.
 //!
-//! [`Record::derived`] memoizes a consumer's value derived from a record's fields in one of
-//! [`DERIVED_SLOTS`] fixed slots, addressed by a const-generic index (lock-free reads, a stable
-//! `&T`). Slot assignments (a consumer owns its index; a second type in the same slot reads `None`):
-//! - 0: gd-sim `actor::RecordContributions` (per-record stat contributions by level/owner).
-//! - 1: gd-sim `actor::RecordBakes` (per-level skill-use values: offense slots, modifier tables, field map).
-//! - 2: gd-sim `stats::RecordExprs` (parsed field equations: bio / proxy / loot).
-//! - 3: gd-sim `[skills::SkillLevel; 64]` (parsed `skillLevelN` numbers / equations).
-//!
-//! The derived cache is poisoned if its initializer panics.
+//! A consumer's value derived from a record's fields (parsed equations, baked loot tables, ...) lives in a
+//! typed side table, a `static` [`Side<T>`] per consumer kind: one dense `Vec<Once<T>>` per database layer
+//! (the install's records, and each mounted mod's), indexed by the record's dense slot in its layer. A
+//! decoded record stores its (layer, slot) ([`Record::slot`]); layers never share slots, so a mod's record
+//! and the install's record it replaces have separate values. [`Side::get`] is lock-free and the value is a
+//! stable `&T`. A record not decoded from a database (a clone, [`Record::new`], an [`Record::edit`]ed one)
+//! has no slot: [`Side::get`] is `None` and [`Side::get_or_fresh`] makes the value for the call.
 //!
 //! A record that claims more than [`MAX_RECORD`] decoded bytes is refused.
-use crate::util::{Reader, lz4_block};
-use alloc::{
-    boxed::Box,
-    format,
-    string::String,
-    sync::{Arc, Weak},
-    vec::Vec,
-};
+use crate::util::{Reader, latin1_static, lz4_block};
+use alloc::{boxed::Box, format, vec::Vec};
 use anyhow::{Context, Result, bail};
+use core::sync::atomic::{AtomicU32, Ordering};
 
-type DerivedSlot = spin::Once<Box<dyn core::any::Any + Send + Sync>>;
+/// Most database layers (the install's and each mod's) one process mounts; every [`Side`] has a table
+/// of this many layers, each allocated on first use.
+const MAX_LAYERS: usize = 1024;
+
+static LAYERS: AtomicU32 = AtomicU32::new(0);
+/// Record count of each layer.
+static LAYER_LEN: [AtomicU32; MAX_LAYERS] = [const { AtomicU32::new(0) }; MAX_LAYERS];
+
+/// A new layer id; its records are counted by [`set_layer_len`].
+pub(crate) fn alloc_layer() -> u32 {
+    let l = LAYERS.fetch_add(1, Ordering::Relaxed);
+    assert!((l as usize) < MAX_LAYERS, "too many database layers");
+    l
+}
+
+pub(crate) fn set_layer_len(layer: u32, len: u32) {
+    LAYER_LEN[layer as usize].store(len, Ordering::Relaxed);
+}
+
+/// Records [`Record::derive`] gives a slot, in one shared layer; later ones have none.
+const DERIVED_MAX: u32 = 8192;
+static DERIVED_LAYER: spin::Once<u32> = spin::Once::new();
+static DERIVED_NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A record's place in its database layer: `layer` is [`alloc_layer`]'s id, `index` the dense record index.
+#[derive(Debug, Clone, Copy)]
+pub struct Slot {
+    pub layer: u32,
+    pub index: u32,
+}
+
+/// A consumer's values derived from records, one `Once<T>` per record of each layer (see the module doc).
+pub struct Side<T>([spin::Once<Box<[spin::Once<T>]>>; MAX_LAYERS]);
+
+impl<T> Side<T> {
+    pub const fn new() -> Self {
+        Self([const { spin::Once::new() }; MAX_LAYERS])
+    }
+}
+
+impl<T> Default for Side<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Send + Sync> Side<T> {
+    fn cell(&self, rec: &Record) -> Option<&spin::Once<T>> {
+        let Slot { layer, index } = rec.slot?;
+        let table = self.0[layer as usize].call_once(|| {
+            (0..LAYER_LEN[layer as usize].load(Ordering::Relaxed))
+                .map(|_| spin::Once::new())
+                .collect()
+        });
+        Some(&table[index as usize])
+    }
+
+    /// `rec`'s value, made by `make` on first use; `None` for a record without a slot.
+    pub fn get<'a>(&'a self, rec: &Record, make: impl FnOnce() -> T) -> Option<&'a T> {
+        self.cell(rec).map(|c| c.call_once(make))
+    }
+
+    /// [`Self::get`], or the value `make` builds for this call when `rec` has no slot.
+    pub fn get_or_fresh<'a>(&'a self, rec: &Record, make: impl FnOnce() -> T) -> Derived<'a, T> {
+        match self.cell(rec) {
+            Some(c) => Derived::Cached(c.call_once(make)),
+            None => Derived::Fresh(make()),
+        }
+    }
+}
+
+/// A derived value: shared in its side table, or made for the call ([`Side::get_or_fresh`]).
+pub enum Derived<'a, T> {
+    Cached(&'a T),
+    Fresh(T),
+}
+
+impl<T> core::ops::Deref for Derived<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        match self {
+            Self::Cached(v) => v,
+            Self::Fresh(v) => v,
+        }
+    }
+}
 
 /// The most decoded bytes of one record (a hundredfold the largest known one).
 pub const MAX_RECORD: u32 = 4 << 20;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct RecordHeader {
     pub name: u32,
-    pub class: String,
+    pub class: &'static str,
     pub offset: u32,
     pub compressed: u32,
     pub size: u32,
@@ -44,57 +129,100 @@ pub struct RecordHeader {
 }
 
 pub struct Arz {
-    pub strings: Vec<Arc<str>>,
+    pub strings: Vec<&'static str>,
+    /// [`key_hash`] of each string, by string index.
+    hashes: Vec<u32>,
     pub records: Vec<RecordHeader>,
-    data: Vec<u8>,
+    data: &'static [u8],
 }
 
-#[derive(Debug, Clone, Default)]
+/// One database record: its fields in file order and their key index.
 pub struct Record {
-    pub name: String,
-    pub class: String,
-    pub fields: Arc<Vec<(Arc<str>, Vec<RawValue>)>>,
-    index: FieldIndex,
+    pub name: &'static str,
+    pub class: &'static str,
+    fields: Vec<(&'static str, Values)>,
+    /// `key hash << 32 | field index`, sorted.
+    keys: Vec<u64>,
+    /// `None` for a record not decoded from a database layer ([`Side`]).
+    slot: Option<Slot>,
 }
 
-/// The case-insensitive key index of a record's `fields` ([`Record::new`]): (key hash, field
-/// index), sorted. It holds a `Weak` of the fields it was built from and is used only while that
-/// is still `Record::fields`; the `Weak` also makes `Arc::make_mut` move the fields to a new
-/// allocation, so an edit can never leave a stale index (or [`Record::derived`] value) in use.
-#[derive(Clone, Default)]
-struct FieldIndex(Option<Arc<IndexOf>>);
-
-struct IndexOf {
-    of: Weak<Vec<(Arc<str>, Vec<RawValue>)>>,
-    keys: Box<[(u32, u32)]>,
-    derived: [DerivedSlot; DERIVED_SLOTS],
+/// A field's values, read as a `[RawValue]`: one inline (nearly every field of the stock data), else
+/// on the heap (none or several).
+#[derive(Clone, PartialEq)]
+pub enum Values {
+    One(RawValue),
+    Many(Vec<RawValue>),
 }
 
-/// Number of [`Record::derived`] slots (see the module doc for the assignments).
-pub const DERIVED_SLOTS: usize = 4;
+impl Default for Values {
+    fn default() -> Self {
+        Self::Many(Vec::new())
+    }
+}
 
-impl core::fmt::Debug for FieldIndex {
+impl core::ops::Deref for Values {
+    type Target = [RawValue];
+
+    #[inline]
+    fn deref(&self) -> &[RawValue] {
+        match self {
+            Self::One(v) => core::slice::from_ref(v),
+            Self::Many(v) => v,
+        }
+    }
+}
+
+impl core::ops::DerefMut for Values {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [RawValue] {
+        match self {
+            Self::One(v) => core::slice::from_mut(v),
+            Self::Many(v) => v,
+        }
+    }
+}
+
+impl From<Vec<RawValue>> for Values {
+    fn from(mut v: Vec<RawValue>) -> Self {
+        match v.len() {
+            1 => Self::One(v.pop().unwrap()),
+            _ => Self::Many(v),
+        }
+    }
+}
+
+impl From<RawValue> for Values {
+    fn from(v: RawValue) -> Self {
+        Self::One(v)
+    }
+}
+
+impl FromIterator<RawValue> for Values {
+    fn from_iter<I: IntoIterator<Item = RawValue>>(iter: I) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl core::fmt::Debug for Values {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "FieldIndex({})",
-            self.0.as_ref().map_or(0, |i| i.keys.len())
-        )
+        f.debug_list().entries(self.iter()).finish()
     }
 }
 
 /// FNV-1a of the ASCII-lowercased key (keys compare with `eq_ignore_ascii_case`).
+#[inline]
 fn key_hash(key: &str) -> u32 {
     key.bytes().fold(0x811c_9dc5, |h, b| {
         (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
     })
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RawValue {
     Int(i32),
     Float(f32),
-    Str(Arc<str>),
+    Str(&'static str),
     Bool(bool),
 }
 
@@ -105,7 +233,8 @@ impl Arz {
     }
 
     pub fn parse(data: Vec<u8>) -> Result<Self> {
-        let mut r = Reader::new(&data);
+        let data: &'static [u8] = data.leak();
+        let mut r = Reader::new(data);
         let magic = r.u16()?;
         let version = r.u16()?;
         if magic != 2 || version != 3 {
@@ -118,14 +247,15 @@ impl Arz {
         let str_size = r.u32()? as usize;
 
         let mut strings = Vec::new();
-        let mut r = Reader::at(&data, str_start);
+        let mut r = Reader::at(data, str_start);
         while r.pos < str_start + str_size {
             let n = r.u32()?;
             for _ in 0..n {
-                strings.push(r.string()?.into());
+                let len = r.u32()? as usize;
+                strings.push(latin1_static(r.bytes(len)?));
             }
         }
-        let mut r = Reader::at(&data, rec_start);
+        let mut r = Reader::at(data, rec_start);
         // A header is at least 28 bytes (an empty class name).
         let mut records = Vec::with_capacity(r.capacity(rec_count, 28));
         for _ in 0..rec_count {
@@ -136,7 +266,8 @@ impl Arz {
                     strings.len()
                 );
             }
-            let class = r.string()?;
+            let len = r.u32()? as usize;
+            let class = latin1_static(r.bytes(len)?);
             let Some(offset) = r.u32()?.checked_add(24) else {
                 bail!("record data offset overflows");
             };
@@ -152,19 +283,21 @@ impl Arz {
                 filetime,
             });
         }
+        let hashes = strings.iter().map(|s| key_hash(s)).collect();
         Ok(Self {
             strings,
+            hashes,
             records,
             data,
         })
     }
 
-    pub fn record_name(&self, h: &RecordHeader) -> &str {
-        &self.strings[h.name as usize]
+    pub fn record_name(&self, h: &RecordHeader) -> &'static str {
+        self.strings[h.name as usize]
     }
 
-    fn string(&self, i: u32) -> Result<&Arc<str>> {
-        self.strings.get(i as usize).with_context(|| {
+    fn string(&self, i: u32) -> Result<&'static str> {
+        self.strings.get(i as usize).copied().with_context(|| {
             format!(
                 "string {i} outside the string table ({})",
                 self.strings.len()
@@ -188,25 +321,42 @@ impl Arz {
         }
         let buf = lz4_block(src, h.size as usize)?;
         let mut r = Reader::new(&buf);
-        let mut fields = Vec::with_capacity(r.capacity(r.remaining() / 8, 8));
+        let cap = r.capacity(r.remaining() / 8, 8);
+        let mut fields = Vec::with_capacity(cap);
+        let mut keys = Vec::with_capacity(cap);
+        let value = |ty: u16, raw: u32| -> Result<RawValue> {
+            Ok(match ty {
+                0 => RawValue::Int(raw as i32),
+                1 => RawValue::Float(f32::from_bits(raw)),
+                2 => RawValue::Str(self.string(raw)?),
+                3 => RawValue::Bool(raw != 0),
+                _ => bail!("unknown value type {ty}"),
+            })
+        };
         while r.remaining() >= 8 {
             let ty = r.u16()?;
             let count = r.u16()? as usize;
             let key = r.u32()?;
-            let mut vals = Vec::with_capacity(r.capacity(count, 4));
-            for _ in 0..count {
-                let raw = r.u32()?;
-                vals.push(match ty {
-                    0 => RawValue::Int(raw as i32),
-                    1 => RawValue::Float(f32::from_bits(raw)),
-                    2 => RawValue::Str(self.string(raw)?.clone()),
-                    3 => RawValue::Bool(raw != 0),
-                    _ => bail!("unknown value type {ty}"),
-                });
-            }
-            fields.push((self.string(key)?.clone(), vals));
+            let vals = if count == 1 {
+                Values::One(value(ty, r.u32()?)?)
+            } else {
+                let mut vals = Vec::with_capacity(r.capacity(count, 4));
+                for _ in 0..count {
+                    vals.push(value(ty, r.u32()?)?);
+                }
+                Values::Many(vals)
+            };
+            let k = self.string(key)?;
+            keys.push(u64::from(self.hashes[key as usize]) << 32 | fields.len() as u64);
+            fields.push((k, vals));
         }
-        Ok(Record::new(self.record_name(h), h.class.clone(), fields))
+        keys.sort_unstable();
+        Ok(Record::with_keys(
+            self.record_name(h),
+            h.class,
+            fields,
+            keys,
+        ))
     }
 
     pub fn find(&self, name: &str) -> Option<&RecordHeader> {
@@ -216,71 +366,117 @@ impl Arz {
     }
 }
 
+fn index_of(fields: &[(&str, Values)]) -> Vec<u64> {
+    let mut keys: Vec<u64> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, (k, _))| u64::from(key_hash(k)) << 32 | i as u64)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+impl Clone for Record {
+    /// The clone has no [`Slot`].
+    fn clone(&self) -> Self {
+        Self::with_keys(
+            self.name,
+            self.class,
+            self.fields.clone(),
+            self.keys.clone(),
+        )
+    }
+}
+
+impl core::fmt::Debug for Record {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Record")
+            .field("name", &self.name)
+            .field("class", &self.class)
+            .field("fields", &self.fields)
+            .finish()
+    }
+}
+
 impl Record {
     pub fn new(
-        name: impl Into<String>,
-        class: impl Into<String>,
-        fields: Vec<(Arc<str>, Vec<RawValue>)>,
+        name: &'static str,
+        class: &'static str,
+        fields: Vec<(&'static str, Values)>,
     ) -> Self {
-        let mut keys: Box<[(u32, u32)]> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, (k, _))| (key_hash(k), i as u32))
-            .collect();
-        keys.sort_unstable();
-        let fields = Arc::new(fields);
-        let index = FieldIndex(Some(Arc::new(IndexOf {
-            of: Arc::downgrade(&fields),
-            keys,
-            derived: [const { DerivedSlot::new() }; DERIVED_SLOTS],
-        })));
+        let keys = index_of(&fields);
+        Self::with_keys(name, class, fields, keys)
+    }
+
+    /// A copy of `self` with `fields` (a filtered or rewritten record: same name and class), made once per source
+    /// record and kept by the caller (a [`Side`] table). It gets its own [`Slot`] in a shared layer of
+    /// [`DERIVED_MAX`] records, so its derived values are cached like a database record's; none when `self` has
+    /// no slot or the layer is full.
+    pub fn derive(&self, fields: Vec<(&'static str, Values)>) -> Self {
+        let mut rec = Self::new(self.name, self.class, fields);
+        if self.slot.is_some() {
+            let layer = *DERIVED_LAYER.call_once(|| {
+                let layer = alloc_layer();
+                set_layer_len(layer, DERIVED_MAX);
+                layer
+            });
+            let index = DERIVED_NEXT.fetch_add(1, Ordering::Relaxed);
+            if index < DERIVED_MAX {
+                rec.slot = Some(Slot { layer, index });
+            }
+        }
+        rec
+    }
+
+    /// `keys`: each field's `key hash << 32 | field index`, sorted.
+    fn with_keys(
+        name: &'static str,
+        class: &'static str,
+        fields: Vec<(&'static str, Values)>,
+        keys: Vec<u64>,
+    ) -> Self {
         Self {
-            name: name.into(),
-            class: class.into(),
+            name,
+            class,
             fields,
-            index,
+            keys,
+            slot: None,
         }
     }
 
-    /// A consumer's data derived from this record's fields, made by `make` on first use and shared by the
-    /// record's clones (the record's own cache). `IDX` is the consumer's fixed slot (module doc); reads are
-    /// lock-free and return a stable `&T`. `None` when the fields were replaced since the record was indexed,
-    /// or the slot already holds another type.
-    pub fn derived<const IDX: usize, T: core::any::Any + Send + Sync>(
-        &self,
-        make: impl FnOnce() -> T,
-    ) -> Option<&T> {
-        const { assert!(IDX < DERIVED_SLOTS, "derived slot index out of range") };
-        let ix = self
-            .index
-            .0
-            .as_deref()
-            .filter(|ix| core::ptr::eq(ix.of.as_ptr(), Arc::as_ptr(&self.fields)))?;
-        let value = ix.derived[IDX].call_once(|| Box::new(make()));
-        value.downcast_ref()
+    /// The fields in file order.
+    pub fn fields(&self) -> &[(&'static str, Values)] {
+        &self.fields
+    }
+
+    /// Changes the fields with `f`, then rebuilds the key index and drops the [`Slot`] (derived values of the old fields no longer apply).
+    pub fn edit(&mut self, f: impl FnOnce(&mut Vec<(&'static str, Values)>)) {
+        f(&mut self.fields);
+        self.keys = index_of(&self.fields);
+        self.slot = None;
+    }
+
+    pub fn slot(&self) -> Option<Slot> {
+        self.slot
+    }
+
+    pub(crate) fn set_slot(&mut self, slot: Slot) {
+        self.slot = Some(slot);
     }
 
     pub fn get(&self, key: &str) -> Option<&[RawValue]> {
-        let i = match self.index.0.as_deref() {
-            Some(ix) if core::ptr::eq(ix.of.as_ptr(), Arc::as_ptr(&self.fields)) => {
-                // Equal hashes are sorted by field index: the first matching key is the first field.
-                let h = key_hash(key);
-                ix.keys[ix.keys.partition_point(|e| e.0 < h)..]
-                    .iter()
-                    .take_while(|e| e.0 == h)
-                    .map(|e| e.1 as usize)
-                    .find(|&i| self.fields[i].0.eq_ignore_ascii_case(key))
-            }
-            _ => self
-                .fields
-                .iter()
-                .position(|(k, _)| k.eq_ignore_ascii_case(key)),
-        }?;
+        // Equal hashes are sorted by field index: the first matching key is the first field.
+        let h = u64::from(key_hash(key));
+        let i = self.keys[self.keys.partition_point(|&e| e >> 32 < h)..]
+            .iter()
+            .take_while(|&&e| e >> 32 == h)
+            .map(|&e| e as u32 as usize)
+            .find(|&i| self.fields[i].0.eq_ignore_ascii_case(key))?;
         Some(&self.fields[i].1)
     }
 
     /// First value as a string (empty strings count as missing).
-    pub fn str(&self, key: &str) -> Option<&str> {
+    pub fn str(&self, key: &str) -> Option<&'static str> {
         match self.get(key)?.first()? {
             RawValue::Str(s) if !s.is_empty() => Some(s),
             _ => None,
@@ -288,14 +484,14 @@ impl Record {
     }
 
     /// The non-empty string values of field `key`.
-    pub fn strs_iter(&self, key: &str) -> impl Iterator<Item = &str> {
+    pub fn strs_iter(&self, key: &str) -> impl Iterator<Item = &'static str> {
         self.get(key).unwrap_or(&[]).iter().filter_map(|v| match v {
-            RawValue::Str(s) if !s.is_empty() => Some(s.as_ref()),
+            RawValue::Str(s) if !s.is_empty() => Some(*s),
             _ => None,
         })
     }
 
-    pub fn strs(&self, key: &str) -> Vec<&str> {
+    pub fn strs(&self, key: &str) -> Vec<&'static str> {
         self.strs_iter(key).collect()
     }
 
@@ -345,15 +541,15 @@ mod index_tests {
 
     /// The lookup without the index: the first case-insensitive match in field order.
     fn linear<'a>(r: &'a Record, key: &str) -> Option<&'a [RawValue]> {
-        r.fields
+        r.fields()
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v.as_slice())
+            .map(|(_, v)| &v[..])
     }
 
     /// Every key of `r`, in its own, upper and lower case, plus a missing one, finds what the scan does.
     fn agrees(r: &Record) {
-        for (k, _) in r.fields.iter() {
+        for (k, _) in r.fields().iter() {
             for q in [
                 k.to_string(),
                 k.to_ascii_uppercase(),

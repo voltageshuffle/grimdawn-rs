@@ -16,7 +16,7 @@ use super::*;
 /// PORT: the restored shrines are `DevotionState::restored` resolved through
 /// the waypoint index (shrine records with a `journalTag`), standing for the
 /// instance-group test.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub(super) fn devotion_page(
     ui: &mut Ui,
     journal: &QuestJournal,
@@ -57,7 +57,7 @@ pub(super) fn devotion_page(
     ui.root = inner;
     let mut bottom = pane_r.y;
     if let Some(t) = ui.record(&field(jr, "devotionTitle")) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let (total, max) = devotion.map_or((0, 0), |d| (d.total, max_points));
         let text = crate::floating::format_tag(
             ui.fonts.tag("tagDevotionJournalTitle"),
@@ -69,7 +69,7 @@ pub(super) fn devotion_page(
     let icon = ui.record(&field(jr, "devotionBitmap"));
     let text_tb = ui
         .record(&field(jr, "devotionText"))
-        .map(|r| TextBox::from_record(&r));
+        .map(TextBox::from_record);
     let mut y = 0.0;
     for n in &names {
         let Some(b) = &icon else { break };
@@ -198,17 +198,17 @@ pub(super) fn codex_pages(
     let mut y = jpane.y;
     if let Some(n) = list.iter().find(|n| selected.as_ref() == Some(&n.rec)) {
         if let Some(t) = ui.record(&field(jr, "noteTitle")) {
-            let tb = TextBox::from_record(&t);
+            let tb = TextBox::from_record(t);
             ui.text(&tb, Vec2::new(o.x + jx, y), &n.title);
             y += ui.sc(tb.rect.y + tb.rect.h);
         }
         if let Some(t) = ui.record(&field(jr, "noteText")) {
-            let style = field(&t, "fontStyle");
+            let style = field(t, "fontStyle");
             let (x, w) = (
-                o.x + jx + ui.sc(num(&t, "positionX")),
-                ui.sc(num(&t, "textBoxWidth")),
+                o.x + jx + ui.sc(num(t, "positionX")),
+                ui.sc(num(t, "textBoxWidth")),
             );
-            y += ui.sc(num(&t, "positionY"));
+            y += ui.sc(num(t, "positionY"));
             let lh = ui
                 .fonts
                 .style(ui.data, &style)
@@ -253,16 +253,16 @@ pub(super) fn codex_pages(
         inv: ui.inv,
     });
     ui.root = inner;
-    let tx = o.x + lx + ui.sc(num(&tree, "position.X"));
-    let mut y = lpane.y + ui.sc(num(&tree, "position.Y"));
+    let tx = o.x + lx + ui.sc(num(tree, "position.X"));
+    let mut y = lpane.y + ui.sc(num(tree, "position.Y"));
     let (gmajor, minor, indent, tree_w) = (
-        ui.sc(num(&tree, "majorRowHeight")),
-        ui.sc(num(&tree, "minorRowHeight")),
-        ui.sc(num(&tree, "indentWidth")),
-        ui.sc(num(&tree, "treeWidth")),
+        ui.sc(num(tree, "majorRowHeight")),
+        ui.sc(num(tree, "minorRowHeight")),
+        ui.sc(num(tree, "indentWidth")),
+        ui.sc(num(tree, "treeWidth")),
     );
     let text_style = |ui: &Ui, k: &str| {
-        ui.record(&field(&tree, k))
+        ui.record(&field(tree, k))
             .and_then(|r| r.str("style").map(str::to_owned))
             .unwrap_or_default()
     };
@@ -270,10 +270,10 @@ pub(super) fn codex_pages(
         text_style(ui, "groupNameText"),
         text_style(ui, "noteNameText"),
     );
-    let selected_style = field(&tree, "selectedStyle");
-    let node = ui.image(&field(&tree, "nodeBitmap"));
+    let selected_style = field(tree, "selectedStyle");
+    let node = ui.image(&field(tree, "nodeBitmap"));
     let expand: Vec<_> = ui
-        .record(&field(&tree, "expandButton"))
+        .record(&field(tree, "expandButton"))
         .map(|r| {
             r.strs("bitmaps")
                 .into_iter()
@@ -286,10 +286,10 @@ pub(super) fn codex_pages(
         .collect();
     let color = |k: &str, b: &str| {
         Color::srgba(
-            num(&tree, &format!("{k}.R")) / 255.0,
-            num(&tree, &format!("{k}.G")) / 255.0,
-            num(&tree, b) / 255.0,
-            num(&tree, &format!("{k}.A")) / 255.0,
+            num(tree, &format!("{k}.R")) / 255.0,
+            num(tree, &format!("{k}.G")) / 255.0,
+            num(tree, b) / 255.0,
+            num(tree, &format!("{k}.A")) / 255.0,
         )
     };
     // The record spells the hover blue `hoverCover.B` (loaded as 0).
@@ -298,8 +298,8 @@ pub(super) fn codex_pages(
         color("hoverColor", "hoverColor.B"),
     );
     let (lpad, rpad) = (
-        ui.sc(num(&tree, "leftPaddingNode")),
-        ui.sc(num(&tree, "rightPaddingNode")),
+        ui.sc(num(tree, "leftPaddingNode")),
+        ui.sc(num(tree, "rightPaddingNode")),
     );
     let shade = |ui: &mut Ui, on: bool, c: Color, y: f32, h: f32| {
         if on && let Some((img, _)) = node.clone() {
@@ -362,23 +362,8 @@ pub(super) fn codex_pages(
             y += minor;
         }
     }
-    let content = y - lpane.y;
     ui.root = outer;
-    layout.panes[1] = (lpane, (content - lpane.h).max(0.0));
-    if content > lpane.h || lr.bool("alwaysShowScroll") {
-        let top = o.y + ly + ui.sc(num(lr, "scrollbarPositionAdjust"));
-        let len = ui.sc(num(lr, "height") + num(lr, "scrollbarSizeAdjust"));
-        layout.bars[1] = scrollbar_live(
-            ui,
-            &sb_rec(lr),
-            lpane.x + lpane.w,
-            top,
-            len,
-            (lpane.h, content, journal.scroll[1]),
-            ScrollOwner::Journal,
-            1,
-        );
-    }
+    lower_pane_scroll(ui, layout, lr, journal.scroll[1], (o.y + ly, lpane), y);
 }
 
 /// The help page (Help tab; `helpPage` upper, `helpIndex` lower),
@@ -470,7 +455,7 @@ pub(super) fn help_pages(
             if i > 0 {
                 y += ui.sc(n.i32("TopSpacing").unwrap_or(0) as f32);
             }
-            let style = field(&n, "TextStyle");
+            let style = field(n, "TextStyle");
             let mut text_h = 0.0;
             if let Some(tag) = n.str("TextTag").filter(|t| !t.is_empty()) {
                 let op = n.str("keyOperation").and_then(key_operation);
@@ -554,24 +539,24 @@ pub(super) fn help_pages(
         inv: ui.inv,
     });
     ui.root = inner;
-    let tx = o.x + lx + ui.sc(num(&tree, "position.X"));
-    let mut y = lpane.y + ui.sc(num(&tree, "position.Y"));
+    let tx = o.x + lx + ui.sc(num(tree, "position.X"));
+    let mut y = lpane.y + ui.sc(num(tree, "position.Y"));
     let (minor, tree_w) = (
-        ui.sc(num(&tree, "minorRowHeight")),
-        ui.sc(num(&tree, "treeWidth")),
+        ui.sc(num(tree, "minorRowHeight")),
+        ui.sc(num(tree, "treeWidth")),
     );
     let entry_style = ui
-        .record(&field(&tree, "entryNameText"))
+        .record(&field(tree, "entryNameText"))
         .and_then(|r| r.str("style").map(str::to_owned))
         .unwrap_or_default();
-    let selected_style = field(&tree, "selectedStyle");
-    let node = ui.image(&field(&tree, "nodeBitmap"));
+    let selected_style = field(tree, "selectedStyle");
+    let node = ui.image(&field(tree, "nodeBitmap"));
     let color = |k: &str, b: &str| {
         Color::srgba(
-            num(&tree, &format!("{k}.R")) / 255.0,
-            num(&tree, &format!("{k}.G")) / 255.0,
-            num(&tree, b) / 255.0,
-            num(&tree, &format!("{k}.A")) / 255.0,
+            num(tree, &format!("{k}.R")) / 255.0,
+            num(tree, &format!("{k}.G")) / 255.0,
+            num(tree, b) / 255.0,
+            num(tree, &format!("{k}.A")) / 255.0,
         )
     };
     let (sel_color, hover_color) = (
@@ -579,8 +564,8 @@ pub(super) fn help_pages(
         color("hoverColor", "hoverColor.B"),
     );
     let (lpad, rpad) = (
-        ui.sc(num(&tree, "leftPaddingNode")),
-        ui.sc(num(&tree, "rightPaddingNode")),
+        ui.sc(num(tree, "leftPaddingNode")),
+        ui.sc(num(tree, "rightPaddingNode")),
     );
     for (rec, name) in &pages {
         let on = sel.as_ref() == Some(rec);
@@ -622,23 +607,8 @@ pub(super) fn help_pages(
             .push((URect::new(tx, y, tree_w, minor), rec.clone()));
         y += minor;
     }
-    let content = y - lpane.y;
     ui.root = outer;
-    layout.panes[1] = (lpane, (content - lpane.h).max(0.0));
-    if content > lpane.h || lr.bool("alwaysShowScroll") {
-        let top = o.y + ly + ui.sc(num(lr, "scrollbarPositionAdjust"));
-        let len = ui.sc(num(lr, "height") + num(lr, "scrollbarSizeAdjust"));
-        layout.bars[1] = scrollbar_live(
-            ui,
-            &sb_rec(lr),
-            lpane.x + lpane.w,
-            top,
-            len,
-            (lpane.h, content, journal.scroll[1]),
-            ScrollOwner::Journal,
-            1,
-        );
-    }
+    lower_pane_scroll(ui, layout, lr, journal.scroll[1], (o.y + ly, lpane), y);
 }
 
 /// A `keyOperation` name's key action (`KeyBindings::GetActionByName`; unknown names map to 0).

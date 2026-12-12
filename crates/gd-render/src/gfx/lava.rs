@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 
+use super::state;
 use super::water::WaterDraw;
 use crate::water::WaterMaterial;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
@@ -25,34 +25,13 @@ pub struct LavaPipelines {
 
 impl LavaPipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_lava", &[])?;
-        let blend = Some(gpu::BlendState {
-            color: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::SRC_ALPHA,
-                dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-            alpha: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::ONE,
-                dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-        });
-        let target = [Some(gpu::ColorTargetState {
-            format,
-            blend,
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: depth_format,
-            depth_write_enabled: false,
-            depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
-            bias: gpu::DepthBiasState::default(),
-        };
+        let target = state::target(format, Some(state::src_alpha(state::OVER_ALPHA)));
+        let depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
         let pipeline = pipeline::create(
             gfx,
             "anvil_gfx_lava",
@@ -62,11 +41,7 @@ impl LavaPipelines {
             &[vertex_layout()],
             &target,
             Some(depth),
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode: gpu::vk::CullModeFlags::NONE,
-                front_face: gpu::vk::FrontFace::CLOCKWISE,
-            },
+            state::prim(gpu::vk::CullModeFlags::NONE, gpu::vk::FrontFace::CLOCKWISE),
         );
         Ok(Self { pipeline })
     }
@@ -114,17 +89,13 @@ pub struct LavaFrame {
     push: Option<LavaPush>,
 }
 
-struct CachedMaterial {
-    buffer: gpu::Buffer,
-    record: LavaMaterialRecord,
-    _views: [gpu::TextureView; 5],
-}
+type CachedMaterial = state::MaterialBuffer<LavaMaterialRecord>;
 
 impl LavaFrame {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         arena: &mut gpu::FrameArena,
         addrs: ViewAddrs,
         view: &ViewUniform,
@@ -133,13 +104,19 @@ impl LavaFrame {
         textures: &GpuTextures,
         materials: &Assets<WaterMaterial>,
         env: u64,
-        default_bones: &gpu::Buffer,
+        default_bones: gpu::Buffer,
     ) {
         self.draws.clear();
         self.scratch.clear();
         self.push = None;
-        self.materials
-            .retain(|id, _| materials.get(*id).is_some_and(|mat| mat.is_lava));
+        self.materials.retain(|id, m| {
+            let live = materials.get(*id).is_some_and(|mat| mat.is_lava);
+            if !live {
+                gfx.destroy_buffer(m.buffer);
+            }
+            live
+        });
+        let bones = gfx.buffer_address(default_bones);
         let frustum = super::world::view_frustum(view);
         for draw in draws {
             let Some(mat) = materials.get(draw.material) else {
@@ -176,45 +153,25 @@ impl LavaFrame {
                     tex_scale_dir: u.tex_scale_dir.to_array(),
                     scroll_time: u.scroll_time.to_array(),
                 },
-                noise: noise.view.index(),
-                lava: lava.view.index(),
-                lava_normal: lava_normal.view.index(),
-                ash: ash.view.index(),
-                ash_normal: ash_normal.view.index(),
+                noise: noise.view_index,
+                lava: lava.view_index,
+                lava_normal: lava_normal.view_index,
+                ash: ash.view_index,
+                ash_normal: ash_normal.view_index,
                 smp: images.map(|image| image.sampler_index),
                 _pad: [0; 2],
             };
-            let address = match self.materials.get_mut(&draw.material) {
-                Some(cached) => {
-                    if cached.record != record {
-                        gfx.device
-                            .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
-                        cached._views = images.map(|image| image.view.clone());
-                        cached.record = record;
-                    }
-                    cached.buffer.address()
-                }
-                None => {
-                    let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                        label: Some("anvil_gfx_lava_material"),
-                        contents: bytemuck::bytes_of(&record),
-                        usage: gpu::BufferUsages::COPY_DST,
-                    });
-                    let address = buffer.address();
-                    self.materials.insert(
-                        draw.material,
-                        CachedMaterial {
-                            buffer,
-                            record,
-                            _views: images.map(|image| image.view.clone()),
-                        },
-                    );
-                    address
-                }
-            };
+            let address = state::upload_material(
+                gfx,
+                "anvil_gfx_lava_material",
+                &mut self.materials,
+                draw.material,
+                record,
+                0,
+            );
             self.scratch.push(DrawData {
                 world_from_local: draw.world_from_local,
-                bones: default_bones.address(),
+                bones,
                 tag: u32::MAX,
                 bone_count: 1,
             });
@@ -234,8 +191,8 @@ impl LavaFrame {
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &LavaPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
@@ -243,21 +200,8 @@ impl LavaFrame {
         let Some(mut push) = self.push else {
             return;
         };
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[],
-            colors: &[gpu::Attachment {
-                view: target,
-                load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
-        pass.set_pipeline(&p.pipeline);
+        let mut pass = state::begin_scene(encoder, &[], target, load, depth, gpu::Load::Load);
+        pass.set_pipeline(p.pipeline);
         pass.push(0, &push);
         for (i, (mesh, material)) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(*mesh) else {

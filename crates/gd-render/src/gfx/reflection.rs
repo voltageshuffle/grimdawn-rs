@@ -3,7 +3,7 @@
 //! with reverse-Z depth. The mirrored view clips geometry below the water plane;
 //! its negative determinant reverses winding, so the scene pipelines must invert
 //! culling for this pass. Water samples the target in main-screen coordinates through its bindless index
-//! (`view.index()`, the shared linear clamp sampler).
+//! (`Device::view_index`, the shared linear clamp sampler).
 //! Engine.dll:
 //! - `Water::AddToScene` gives a layer / path a reflection
 //!   plane only when its `surfaceParams.z` (the lighting blend, `p[7]`) > 0.
@@ -29,19 +29,16 @@
 //!   specular or glow. `reflectPS` then samples the target at the water pixel's
 //!   screen uv (+ the bump distortion) and blends it over the sky reflection.
 
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::view::{GfxView, ViewUniform};
 use anvil_scene::math::{Mat4, Vec4};
+use gd_formats::options::Opt;
 
 pub const WIDTH: u32 = 512;
 pub const INTERVAL: u32 = 2;
 
 pub fn option_quality(options: &gd_game_core::options::GameOptions) -> u32 {
-    match options.get("reflectionQuality") {
-        Some(gd_formats::options::Value::Quality(q)) => crate::render::shadow::quality_index(q),
-        _ => 1,
-    }
+    crate::render::shadow::quality_index(options.quality(Opt::ReflectionQuality))
 }
 
 pub struct ReflectionTarget {
@@ -54,7 +51,7 @@ pub struct ReflectionTarget {
 
 impl ReflectionTarget {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         window_width: u32,
         window_height: u32,
         format: gpu::TextureFormat,
@@ -68,22 +65,22 @@ impl ReflectionTarget {
             height,
             depth_or_array_layers: 1,
         };
-        let color = gfx.device.create_texture(&gpu::TextureDescriptor {
+        let color = gfx.create_texture(&gpu::TextureDescriptor {
             label: Some("gd_reflection_color"),
             size,
             mip_level_count: 1,
             format,
             usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         });
-        let view = color.create_view(&Default::default());
-        let depth = gfx.device.create_texture(&gpu::TextureDescriptor {
+        let view = gfx.create_view(color, &Default::default());
+        let depth = gfx.create_texture(&gpu::TextureDescriptor {
             label: Some("gd_reflection_depth"),
             size,
             mip_level_count: 1,
             format: depth_format,
             usage: gpu::TextureUsages::RENDER_ATTACHMENT,
         });
-        let depth_view = depth.create_view(&Default::default());
+        let depth_view = gfx.create_view(depth, &Default::default());
         Self {
             color,
             view,
@@ -93,18 +90,24 @@ impl ReflectionTarget {
         }
     }
 
+    /// The textures go, and their views with them.
+    pub fn destroy(&self, gfx: &gpu::Device) {
+        gfx.destroy_texture(self.color);
+        gfx.destroy_texture(self.depth);
+    }
+
     /// Clear before drawing a reflected scene, or on disabling reflections so
     /// water cannot sample a previous scene. Depth uses the main view's reverse Z.
     pub fn clear(&self, encoder: &mut gpu::CommandEncoder) {
         let _pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[],
             colors: &[gpu::Attachment {
-                view: &self.view,
+                view: self.view,
                 load: gpu::Load::Clear([0.0; 4]),
                 store: true,
             }],
             depth: Some(gpu::DepthAttachment {
-                view: &self.depth_view,
+                view: self.depth_view,
                 load: gpu::Load::Clear(0.0),
                 store: true,
                 read_only: false,
@@ -150,7 +153,6 @@ pub fn reflected_view(main: &ViewUniform, height: f32, target_height: u32) -> Op
         projection,
         Vec4::new(0.0, 0.0, WIDTH as f32, target_height as f32),
         3.3333333,
-        main.color_grading,
-        main.frame_count,
+        main.rig,
     ))
 }

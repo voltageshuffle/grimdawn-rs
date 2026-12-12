@@ -23,27 +23,25 @@ fn challenger_and_gladiator() {
             .0;
         assert_eq!((m.difficulty, m.challenge), (d, 0));
         let objs = super::arenas::arena_objects(&g, ARENA);
-        let lua_d = {
-            let rt = g.app.world().non_send::<StoryRuntime>();
+        let lua_d = g.with_story(|rt| {
             for (id, rec, c) in &objs {
-                rt.host.add_object(*id, rec, *c);
+                rt.host
+                    .add_object(&mut rt.story, *id, gd_formats::sym::Sym::new(rec), *c);
             }
-            rt.host
-                .lua
-                .load("gd.survival.eventControl.startSurvivalModeEvent()")
-                .exec()
-                .unwrap();
-            rt.host
-                .lua
-                .load("return Game.GetGameDifficulty()")
-                .eval::<f64>()
-                .unwrap()
-        };
+            rt.host.with_lua(&mut rt.story, |lua| {
+                lua.load("gd.survival.eventControl.startSurvivalModeEvent()")
+                    .exec()
+                    .unwrap();
+                lua.load("return Game.GetGameDifficulty()")
+                    .eval::<f64>()
+                    .unwrap()
+            })
+        });
         assert_eq!(lua_d as usize, d);
         g.steps(2);
         let (wave, timer) = {
             let rt = g.app.world().non_send::<StoryRuntime>();
-            let sv = &rt.story.borrow().game.survival;
+            let sv = &rt.story.game.survival;
             (sv.wave_tier, sv.timer_ms)
         };
         assert_eq!(wave, 1);
@@ -71,24 +69,13 @@ fn challenger_and_gladiator() {
             .resource::<gd_game_core::rules::CombatRules>()
             .0
             .clone();
-        let pak = rules
-            .challenge
-            .as_ref()
-            .map(|r| r.name.to_ascii_lowercase());
+        let pak = rules.challenge.map(|r| r.as_str().to_owned());
         assert_eq!(pak, Some(want.to_ascii_lowercase()), "difficulty {d}");
         assert_eq!(rules.challenge_index, 0);
-        g.app
-            .world_mut()
-            .write_message(gd_game::combat::MonsterKilled {
-                record: ZOMBIE.into(),
-                level: 30,
-                position: Vec3::ZERO,
-                entity: Entity::PLACEHOLDER,
-                killer: Some((p, None)),
-            });
+        g.kill(ZOMBIE, 30, Vec3::ZERO, Entity::PLACEHOLDER, Some(p));
         g.steps(2);
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let score = rt.story.borrow().game.survival.score;
+        let score = rt.story.game.survival.score;
         assert_eq!(score, [1, 2, 4][d], "difficulty {d}");
     }
 }

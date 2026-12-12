@@ -47,8 +47,8 @@ pub struct ConsumablesPlugin;
 
 impl Plugin for ConsumablesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<DifficultyUnlockUsed>()
-            .add_msg::<UseAnswer>()
+        app.add_message::<DifficultyUnlockUsed>()
+            .add_message::<UseAnswer>()
             .add_systems(
                 Update,
                 use_consumables
@@ -82,6 +82,7 @@ fn use_consumables(
             MessageReader<UseAnswer>,
         ),
         (
+            Res<Profiles>,
             gd_game_core::session::NewSession,
             Commands,
             Res<GameData>,
@@ -116,7 +117,7 @@ fn use_consumables(
             ),
             (
                 Res<gd_game_core::session::Choice>,
-                Option<NonSend<gd_game_core::story::StoryRuntime>>,
+                Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
                 Option<Res<gd_game_core::session::DifficultyUnlock>>,
                 MessageWriter<DifficultyUnlockUsed>,
                 Option<ResMut<crate::devotion::DevotionUndo>>,
@@ -131,7 +132,7 @@ fn use_consumables(
         (
             MessageReader<DifficultyUnlockUsed>,
             Option<ResMut<gd_game_core::session::DifficultyUnlock>>,
-            Option<NonSend<gd_game_core::story::StoryRuntime>>,
+            Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
             Option<ResMut<crate::riftgates::TravelState>>,
             Option<Res<crate::riftgates::RiftgateGroup>>,
             MessageWriter<gd_game_core::story::StoryEffect>,
@@ -142,8 +143,8 @@ fn use_consumables(
 ) {
     let (a0, a1, a2, a3, a4, a5) = s.p0();
     ask_use(a0, a1, a2, a3, a4, a5);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p1();
-    use_items(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+    let (p, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p1();
+    use_items(p, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
     let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p2();
     apply_difficulty_unlocks(a0, a1, a2, a3, a4, a5, a6, a7);
 }
@@ -294,11 +295,11 @@ const UNLOCK_BAG: &str = "records/items/misc/inventorybag.dbr";
 /// the greatest difficulty, the cinematic text and the greatest becomes it; the skipped difficulties
 /// ([`gd_story::story::Story::skip_difficulties`]) get every riftgate of the world's `Riftgates` groups and the
 /// skill / attribute points of the `statQuests` tasks not done there; then five inventory bags.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_difficulty_unlocks(
     mut used: MessageReader<DifficultyUnlockUsed>,
     mut unlock: Option<ResMut<gd_game_core::session::DifficultyUnlock>>,
-    rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    mut rt: Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
     mut travel: Option<ResMut<crate::riftgates::TravelState>>,
     group: Option<Res<crate::riftgates::RiftgateGroup>>,
     mut effects: MessageWriter<gd_game_core::story::StoryEffect>,
@@ -311,19 +312,18 @@ pub fn apply_difficulty_unlocks(
         {
             cur.0 = u.unlocked;
             cinematic.write(gd_game_core::story::CinematicText {
-                head: "tagDifficultyUnlocked".to_owned(),
-                sub: "tagDifficultyLevelUnlocked".to_owned(),
-                sub_args: vec![gd_game_core::floating::TextArg::Tag(format!(
-                    "tagGameDifficultySetting0{}",
-                    u.unlocked + 1
-                ))],
+                head: "tagDifficultyUnlocked".into(),
+                sub: "tagDifficultyLevelUnlocked".into(),
+                sub_args: vec![gd_game_core::floating::TextArg::Tag(
+                    format!("tagGameDifficultySetting0{}", u.unlocked + 1).into(),
+                )],
                 kind: 7,
                 front: false,
             });
         }
-        let Some(rt) = &rt else { continue };
+        let Some(rt) = rt.as_mut() else { continue };
         let quests: Vec<&str> = u.quests.iter().map(String::as_str).collect();
-        let (skipped, skill, attrib) = rt.story.borrow_mut().skip_difficulties(u.unlocked, &quests);
+        let (skipped, skill, attrib) = rt.story.skip_difficulties(u.unlocked, &quests);
         info!(
             "difficulty unlock: skipped {skipped:?}, {skill} skill and {attrib} attribute points"
         );
@@ -546,7 +546,7 @@ fn test_use(
     for r in &hooks.gameplay.use_item {
         inv.used.push((
             gd_formats::save::item::Item {
-                base_name: r.to_owned(),
+                base_name: r.into(),
                 stack_count: 1,
                 ..Default::default()
             },
@@ -555,8 +555,9 @@ fn test_use(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub(crate) fn use_items(
+    profiles: Res<Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     data: Res<GameData>,
@@ -589,9 +590,9 @@ pub(crate) fn use_items(
         MessageWriter<gd_game_core::visuals::PlaySound>,
         Option<Res<crate::reclamation::SkillReclamation>>,
     ),
-    (choice, rt, unlock, mut unlocks, mut devotion_undo): (
+    (choice, mut rt, unlock, mut unlocks, mut devotion_undo): (
         Res<gd_game_core::session::Choice>,
-        Option<NonSend<gd_game_core::story::StoryRuntime>>,
+        Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
         Option<Res<gd_game_core::session::DifficultyUnlock>>,
         MessageWriter<DifficultyUnlockUsed>,
         Option<ResMut<crate::devotion::DevotionUndo>>,
@@ -623,14 +624,14 @@ pub(crate) fn use_items(
             give_back(&mut commands, &mut inv, &data, at, item, from);
             continue;
         };
-        match rec.class.as_str() {
+        match rec.class {
             "OneShot_Scroll" | "ItemUsableSkill" => {
                 let Some(skill) = rec.str("skillName").filter(|s| !s.is_empty()).map(Sym::new)
                 else {
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 };
-                let Some(srec) = data.db.get(skill.as_str()) else {
+                let Some(srec) = data.db.get_sym(skill) else {
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 };
@@ -681,7 +682,7 @@ pub(crate) fn use_items(
                 // `ItemUsableSkill` plays its `useSound`.
                 if !scroll && let Some(pak) = rec.str("useSound").filter(|p| !p.is_empty()) {
                     sound.write(gd_game_core::visuals::PlaySound {
-                        pak: pak.to_owned(),
+                        pak,
                         at: Some(tf.translation),
                     });
                 }
@@ -701,13 +702,13 @@ pub(crate) fn use_items(
                 });
             }
             "ItemNote" => {
-                notes.write(crate::lore::UseNote(item.base_name.clone()));
+                notes.write(crate::lore::UseNote(item.base_name));
             }
             "ItemTransmuterSet" => {
-                sets.write(crate::illusion::UseTransmuteSet(item.base_name.clone()));
+                sets.write(crate::illusion::UseTransmuteSet(item.base_name));
             }
             "OneShot_SkillUnlock" => {
-                if !gd_sim::potions::can_unlock(&data.db, &loadout.skills, rec) {
+                if !gd_sim::potions::can_unlock(data.db, &loadout.skills, rec) {
                     info!(
                         "nothing to unlock with {}",
                         item.base_name.rsplit('/').next().unwrap_or("")
@@ -715,7 +716,7 @@ pub(crate) fn use_items(
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
-                gd_sim::potions::apply_unlock(&data.db, &mut loadout.skills, rec);
+                gd_sim::potions::apply_unlock(data.db, &mut loadout.skills, rec);
                 add_account_unlock(&choice, &save_dir, &item.base_name);
                 let tag = if rec.i32("skillLevel").unwrap_or(0) <= 1 {
                     "potion modifier unlocked"
@@ -735,13 +736,9 @@ pub(crate) fn use_items(
                 };
                 let done = if rec.str("gameMode") == Some("Survival") {
                     choice.survival.is_some()
-                        && rt.as_ref().is_some_and(|rt| {
-                            rt.story
-                                .borrow_mut()
-                                .game
-                                .survival
-                                .unlock_difficulty(unlocked)
-                        })
+                        && rt
+                            .as_mut()
+                            .is_some_and(|rt| rt.story.game.survival.unlock_difficulty(unlocked))
                 } else {
                     choice.survival.is_none()
                         && unlock.as_ref().is_some_and(|u| unlocked as usize > u.0)
@@ -785,6 +782,7 @@ pub(crate) fn use_items(
                 }
                 let f = |k: &str| rec.f32(k).unwrap_or(0.0);
                 crate::casting::take_bonus(
+                    &profiles,
                     &data,
                     &mut commands,
                     e,
@@ -816,6 +814,7 @@ pub(crate) fn use_items(
                 };
                 let f = |k: &str| rec.f32(k).unwrap_or(0.0);
                 crate::casting::take_bonus(
+                    &profiles,
                     &data,
                     &mut commands,
                     e,
@@ -829,7 +828,7 @@ pub(crate) fn use_items(
                         f("bonusManaPercent"),
                     ),
                 );
-                let limit = cb.profile.sheet.constitution;
+                let limit = profiles[cb.profile].sheet.constitution;
                 let (pct, pts) = (f("bonusConstitutionPercent"), f("bonusConstitutionPoints"));
                 match constitution {
                     Some(mut c) => c.take_bonus(limit, pct, pts),
@@ -862,7 +861,7 @@ pub(crate) fn use_items(
                 }
                 if let Some(pak) = rec.str("useSound").filter(|p| !p.is_empty()) {
                     sound.write(gd_game_core::visuals::PlaySound {
-                        pak: pak.to_owned(),
+                        pak,
                         at: Some(tf.translation),
                     });
                 }
@@ -877,7 +876,7 @@ pub(crate) fn use_items(
                 resets.write(crate::points::ResetAttributes);
                 if let Some(pak) = rec.str("useSound").filter(|p| !p.is_empty()) {
                     sound.write(gd_game_core::visuals::PlaySound {
-                        pak: pak.to_owned(),
+                        pak,
                         at: Some(tf.translation),
                     });
                 }
@@ -890,7 +889,7 @@ pub(crate) fn use_items(
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
-                boosts.write(crate::factions::BoosterUsed(item.base_name.clone()));
+                boosts.write(crate::factions::BoosterUsed(item.base_name));
             }
             _ => {}
         }

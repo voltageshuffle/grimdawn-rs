@@ -48,7 +48,6 @@ use gd_game_core::data::GameData;
 use gd_game_core::player::{Loadout, Player, ProfileDirty};
 use gd_rules::Rng;
 use gd_sim::devotion::Devotions;
-use gd_sim::items::ItemDb;
 
 /// A celestial power bound to a skill.
 #[derive(Clone, Debug, PartialEq)]
@@ -140,11 +139,11 @@ pub struct DevotionRequestsPlugin;
 
 impl Plugin for DevotionRequestsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<TakeStar>()
-            .add_msg::<RemoveStar>()
-            .add_msg::<BindPower>()
-            .add_msg::<UndoDevotion>()
-            .add_msg::<CommitDevotionUndo>()
+        app.add_message::<TakeStar>()
+            .add_message::<RemoveStar>()
+            .add_message::<BindPower>()
+            .add_message::<UndoDevotion>()
+            .add_message::<CommitDevotionUndo>()
             .init_default::<DevotionUndo>()
             .add_systems(
                 Update,
@@ -302,7 +301,7 @@ fn devotion_point_requests(
 /// `DevotionWindow::OnStarClick`: opened plainly, a left click takes a star; opened by a spirit guide (reclaim
 /// mode) it refunds a taken one (`UseDevotionReclamationPoints(1)`, the point back, a power's binding dropped). So a
 /// [`TakeStar`] is refused in the mode and a [`RemoveStar`] outside it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn devotion_requests(
     mut commands: Commands,
     mut take: MessageReader<TakeStar>,
@@ -333,7 +332,7 @@ pub fn devotion_requests(
                         .then(|| loadout.item_skill_source(skill))
                         .flatten()
                 });
-                if loadout.skills.level(b.power) > 0 && state.bind(&data.db, b.power, skill, item) {
+                if loadout.skills.level(b.power) > 0 && state.bind(data.db, b.power, skill, item) {
                     info!("devotion: {} bound to {skill}", b.power);
                 }
             }
@@ -398,7 +397,7 @@ pub fn devotion_requests(
         ) else {
             continue;
         };
-        let (gold, aether) = reclaim_cost(&data.db, state.reclaimed);
+        let (gold, aether) = reclaim_cost(data.db, state.reclaimed);
         if progress.gold < gold || (aether > 0 && aether_held(&data, inv, stash) < aether) {
             info!("devotion: cannot remove {skill}: refund costs {gold} gold and {aether} aether");
             continue;
@@ -433,7 +432,7 @@ pub fn devotion_requests(
 }
 
 /// The window's undo or its close.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn undo_devotion(
     mut commands: Commands,
     mut undos: MessageReader<UndoDevotion>,
@@ -481,7 +480,7 @@ pub fn undo_devotion(
         {
             to_storage = false;
             let item = gd_formats::save::item::Item {
-                base_name: c.to_owned(),
+                base_name: c.into(),
                 seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                 stack_count: aether,
                 ..Default::default()
@@ -544,9 +543,9 @@ pub struct DevotionPlugin;
 impl Plugin for DevotionPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<ShrineWindow>()
-            .add_msg::<ShrineLock>()
-            .add_msg::<ShrineRequest>()
-            .add_msg::<ShrineCleansed>()
+            .add_message::<ShrineLock>()
+            .add_message::<ShrineRequest>()
+            .add_message::<ShrineCleansed>()
             .add_systems(
                 Update,
                 (
@@ -661,7 +660,7 @@ pub struct ShrineLock {
 #[derive(Component)]
 pub struct Shrine {
     pub uid: Uid,
-    pub record: String,
+    pub record: Sym,
     /// `Actor::GetRadius`: the use range's and the hover pick's.
     pub radius: f32,
     /// The record's `usableRange`.
@@ -711,7 +710,7 @@ pub fn spawn_shrine(
     }
     let shrine = Shrine {
         uid,
-        record: record.to_owned(),
+        record: Sym::new(rec.name),
         radius: gd_game_core::combat::get_radius(Some(rec), gd_game_core::combat::ACTOR_RADIUS),
         range: gd_game_core::combat::fixed_usable_range(Some(rec)),
         points: rec.i32("devotionPoints").unwrap_or(0).max(0) as u32,
@@ -736,16 +735,7 @@ pub fn spawn_shrine(
     let interact = crate::player_orders::Interactable::fixed(shrine.radius);
     Some(
         commands
-            .spawn((
-                tf,
-                GlobalTransform::from(tf),
-                shrine,
-                interact,
-                Name::new(format!(
-                    "shrine {}",
-                    record.rsplit('/').next().unwrap_or("")
-                )),
-            ))
+            .spawn((tf, GlobalTransform::from(tf), shrine, interact))
             .id(),
     )
 }
@@ -770,7 +760,7 @@ pub fn init_devotion(
         reclaimed: 0,
         powers: SymMap::default(),
         bindings: Vec::new(),
-        data: Devotions::load(&data.db),
+        data: Devotions::load(data.db),
         version: 1,
     };
     if let Some(c) = &loaded {
@@ -802,7 +792,7 @@ pub fn init_devotion(
             if k.autocast_skill.is_empty() || k.autocast_controller.is_empty() {
                 continue;
             }
-            if let Some(item) = gd_game_core::player::item_skill_binding_restored(&data.db, g, k) {
+            if let Some(item) = gd_game_core::player::item_skill_binding_restored(data.db, g, k) {
                 s.bindings.push(Binding {
                     skill: Sym::new(&k.skill_name),
                     power: Sym::new(&k.autocast_skill),
@@ -824,7 +814,7 @@ pub fn init_devotion(
 
 /// Story grants, and the scripts' `shrine:SetLocked`. The script's object is matched to the level's shrine by record
 /// and position; the state is remembered for shrines streamed in later.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn story_devotion(
     mut fresh: gd_game_core::session::NewSession,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
@@ -875,20 +865,20 @@ pub fn story_devotion(
     }
     for (tf, mut sh) in &mut shrines {
         let Some(&(_, _, locked)) = locks.iter().find(|(r, p, _)| {
-            r.eq_ignore_ascii_case(&sh.record) && p.distance(tf.translation) < 1.0
+            r.eq_ignore_ascii_case(sh.record.as_str()) && p.distance(tf.translation) < 1.0
         }) else {
             continue;
         };
         if sh.locked.is_some() != locked {
             sh.locked = locked.then(|| {
                 data.db
-                    .get(&sh.record)
+                    .get_sym(sh.record)
                     .and_then(|r| r.str("lockedTextTag").map(str::to_owned))
                     .unwrap_or_default()
             });
             info!(
                 "devotion: shrine {} {}",
-                sh.record.rsplit('/').next().unwrap_or(""),
+                sh.record.as_str().rsplit('/').next().unwrap_or(""),
                 if locked { "locked" } else { "unlocked" }
             );
         }
@@ -924,7 +914,7 @@ pub fn power_experience(
         .collect();
     for power in bound {
         // The profile record's table (a wrapper's `buffSkillName`, e.g. Dying God).
-        let Some(rec) = gd_sim::skills::profile_record_ref(&data.db, power.as_str()) else {
+        let Some(rec) = gd_sim::skills::profile_record_ref(data.db, power.as_str()) else {
             continue;
         };
         levels.clear();
@@ -944,9 +934,9 @@ pub fn power_experience(
             );
             // `SkillManager::AddExperience`: type 4, `tagDevotionUpdate`
             // over `tagDevotionSkillLevelUp(skill name, rank)`, or `tagDevotionSkillMaxLevel(name)` at the last rank.
-            let name = rec.str("skillDisplayName").unwrap_or_default().to_owned();
+            let name = rec.str("skillDisplayName").unwrap_or_default();
             let max = e.0 as usize >= levels.len();
-            let mut args = vec![gd_game_core::floating::TextArg::Tag(name)];
+            let mut args = vec![gd_game_core::floating::TextArg::Tag(name.into())];
             if !max {
                 args.push(gd_game_core::floating::TextArg::Num(e.0 as f32));
             }
@@ -1004,7 +994,7 @@ pub fn discover_shrines(
 
 /// Within reach of the clicked shrine: say why it can't be used, or open its window (a monster totem starts its
 /// fight at once).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_shrine(
     mut commands: Commands,
     #[cfg(feature = "dev")] mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -1123,7 +1113,9 @@ pub struct ShrineFights<'w> {
     world: Res<'w, gd_game_core::levels::Levels>,
     nav: Res<'w, Nav>,
     data: Res<'w, GameData>,
+    profiles: ResMut<'w, Profiles>,
     bodies: ResMut<'w, gd_game_core::creature::BodyCache>,
+    meshes: ResMut<'w, anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     session: crate::session::Session<'w>,
     factions: Option<Res<'w, crate::factions::PlayerFactions>>,
     bosses: ResMut<'w, crate::monsters::HeroBosses>,
@@ -1142,9 +1134,11 @@ impl ShrineFights<'_> {
             .max(1);
         let id = sh.uid[0] | 0x8000_0000;
         let mobs = crate::monsters::spawn_story_proxy(
+            &mut self.profiles,
             commands,
             &self.data,
             &mut self.bodies,
+            &mut self.meshes,
             &self.nav,
             rules,
             Some(&*self.world),
@@ -1169,7 +1163,7 @@ impl ShrineFights<'_> {
 /// The shrine window's requests: "Offer" takes one of each offering and restores the shrine, "Start" starts a
 /// proxy shrine's fight, Cancel closes it. The window also closes when the player walks farther than the shrine's
 /// `uiCloseDistance` or the shrine leaves the world.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn shrine_requests(
     mut commands: Commands,
@@ -1234,7 +1228,7 @@ pub fn shrine_requests(
     }
     if window.shrine.is_some()
         && ptf.translation.distance(at)
-            > crate::conversation::close_distance(fights.data.db.get(&sh.record))
+            > crate::conversation::close_distance(fights.data.db.get_sym(sh.record))
     {
         debug!("devotion: shrine window closed (walked away)");
         window.set(None, false);
@@ -1268,7 +1262,7 @@ fn restore(
     Some(gd_game_core::story::CinematicText {
         head: "tagDevotionShrine".into(),
         sub: match add {
-            0 => String::new(),
+            0 => "".into(),
             1 => "tagDevotionPointAwarded".into(),
             _ => "tagDevotionPointsAwarded".into(),
         },
@@ -1278,13 +1272,13 @@ fn restore(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn give_reward(
     commands: &mut Commands,
     data: &GameData,
     nav: &Nav,
     rewards: &mut MessageWriter<gd_game_core::story::StoryEffect>,
-    idb: &ItemDb,
+    idb: &gd_formats::vfs::Database,
     sh: &Shrine,
     (at, rot): (Vec3, Quat),
     player_level: i32,
@@ -1292,6 +1286,7 @@ fn give_reward(
     world: Option<&gd_game_core::levels::Levels>,
     container: &mut crate::loot::ContainerLoot,
     bodies: &mut gd_game_core::creature::BodyCache,
+    meshes: &mut anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
 ) {
     if sh.xp > 0 {
         rewards.write(gd_game_core::story::StoryEffect(
@@ -1310,12 +1305,18 @@ fn give_reward(
         drops.len()
     );
     // `StaticShrine::CleanseShrine`: tossed one per release from `GetLootDropCoords` / `GetLootDropRadius`.
-    let srec = data.db.get(&sh.record);
+    let srec = data.db.get_sym(sh.record);
     let body = srec
         .as_ref()
         .and_then(|r| r.str("mesh"))
-        .and_then(|m| bodies.get(data, m));
-    let drop = crate::loot::fixed_drop_point(nav, at, rot, body.as_deref());
+        .and_then(|m| bodies.get(meshes, data, m));
+    let drop = crate::loot::fixed_drop_point(
+        nav,
+        at,
+        rot,
+        body.as_ref()
+            .map(|h| gd_game_core::character::mesh_of(meshes, h)),
+    );
     let radius = srec
         .and_then(|r| r.f32("actorRadius"))
         .unwrap_or(gd_game_core::combat::ACTOR_RADIUS);
@@ -1331,7 +1332,7 @@ fn give_reward(
 
 /// Restores a shrine whose offerings were taken ([`ShrineCleansed`]) or
 /// whose fight ended (all its monsters dead, `AllKilled`), and pays it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn shrine_fights(
     mut commands: Commands,
@@ -1354,6 +1355,7 @@ pub fn shrine_fights(
     mut loot: crate::loot::ContainerLoot,
     mut cleansed: MessageReader<ShrineCleansed>,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut stats: MessageWriter<crate::play_stats::PlayStat>,
 ) {
     let offered: Vec<Entity> = cleansed.read().map(|c| c.0).collect();
@@ -1373,7 +1375,7 @@ pub fn shrine_fights(
             &data,
             &nav,
             &mut rewards,
-            &data.item_db(),
+            data.db,
             &sh,
             (gt.translation(), gt.rotation()),
             player_level,
@@ -1381,6 +1383,7 @@ pub fn shrine_fights(
             Some(&*world),
             &mut loot,
             &mut bodies,
+            &mut meshes,
         );
         if let Some(text) = reward {
             cinematic.write(text);

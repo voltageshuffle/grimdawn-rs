@@ -122,8 +122,10 @@ impl DayNightCycle {
     /// The stored cycle (`gd_formats::map::sector::DayNightData`) over the
     /// defaults, as `DayNightCycle::Read` does: v2 files take the night times
     /// from sunset / sunrise, zero azimuths keep the default ones.
-    // Filled field by field like the engine reader.
-    #[allow(clippy::field_reassign_with_default)]
+    #[allow(
+        clippy::field_reassign_with_default,
+        reason = "filled field by field like the engine reader"
+    )]
     pub fn from_data(d: &gd_formats::map::sector::DayNightData) -> Self {
         let mut c = Self::default();
         c.sunset = d.sunset;

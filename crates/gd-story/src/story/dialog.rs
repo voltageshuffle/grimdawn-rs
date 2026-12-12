@@ -30,76 +30,107 @@
 //! "Used" speech steps are saved per conversation in `conversations.gdd` as
 //! the list of step indices in the order they were shown.
 use super::Story;
-use super::quest::{LuaCond, collect_lua_conds};
+use super::quest::{Csr, LuaConds, PathIndex};
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::cnv::{Conversation, Step, StepType};
 
+/// The loaded conversations, immutable once built: indexed by position in path order.
+#[derive(Default)]
+pub struct Convs {
+    list: Vec<Conversation>,
+    paths: Vec<String>,
+    by_path: PathIndex,
+    /// PORT: on an id collision the smallest path wins (the engine's store is not ported).
+    by_id: HashMap<u32, u32>,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
-    pub defs: HashMap<String, Arc<Conversation>>,
-    /// PORT: on an id collision the smallest path wins (the engine's store is not ported).
-    by_id: HashMap<u32, Arc<Conversation>>,
+    convs: Convs,
     pub used: HashMap<u32, Vec<u16>>,
     /// Non-speech steps (type 8, or a link in speech position) already shown:
     /// `ConversationStep::IsUsed`, which `ConversationStep::Read` restores for
     /// type 1 speeches only. Not saved.
     pub shown: HashSet<(u32, u32)>,
     pub session: Option<Session>,
-    /// Normalised path → the `LuaScript` conditions of the conversation's steps (absent when none).
-    lua: HashMap<String, Vec<Arc<LuaCond>>>,
+    /// Per conversation: the [`LuaConds`] handles of its steps' `LuaScript` conditions ([`Self::bake_lua`]).
+    lua: Csr<u32>,
 }
 
 impl Dialogs {
-    pub fn new(defs: HashMap<String, Arc<Conversation>>) -> Self {
-        let mut paths: Vec<&String> = defs.keys().collect();
-        paths.sort_unstable();
-        let mut by_id = HashMap::with_capacity_and_hasher(defs.len(), Default::default());
-        let mut lua = HashMap::default();
-        let mut seen = HashSet::default();
-        for p in paths {
-            let c = &defs[p];
-            by_id.entry(c.id).or_insert_with(|| c.clone());
-            seen.clear();
-            let mut list = Vec::new();
-            for step in c.steps() {
-                collect_lua_conds(step.conditions.as_ref(), &mut seen, &mut list);
-            }
-            if !list.is_empty() {
-                lua.insert(p.clone(), list);
-            }
+    /// `files`: (normalised path, conversation).
+    pub fn new(mut files: Vec<(String, Conversation)>) -> Self {
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut convs = Convs {
+            by_id: HashMap::with_capacity_and_hasher(files.len(), Default::default()),
+            ..Convs::default()
+        };
+        for (i, (path, conv)) in files.into_iter().enumerate() {
+            convs.by_path.insert(&path, i);
+            convs.by_id.entry(conv.id).or_insert(i as u32);
+            convs.paths.push(path);
+            convs.list.push(conv);
         }
         Self {
-            defs,
-            by_id,
-            lua,
+            convs,
             ..Self::default()
         }
     }
-    pub fn by_id(&self, id: u32) -> Option<&Arc<Conversation>> {
-        self.by_id.get(&id)
+
+    /// Interns the conversations' `LuaScript` conditions into `conds` (once, by [`Story::new`]).
+    pub(super) fn bake_lua(&mut self, conds: &mut LuaConds) {
+        let mut lua = Csr::default();
+        for c in &self.convs.list {
+            let from = lua.items.len();
+            for step in c.steps() {
+                conds.collect(step.conditions.as_ref(), &mut lua.items, from);
+            }
+            lua.close();
+        }
+        self.lua = lua;
+    }
+
+    /// The conversations with a lifetime free of `self`, so a step can read one while it changes the story.
+    fn convs_detached<'a>(&self) -> &'a Convs {
+        // SAFETY: `convs` is not mutated or replaced after `new`, and the story owning it outlasts every step.
+        unsafe { &*core::ptr::from_ref(&self.convs) }
+    }
+
+    pub fn len(&self) -> usize {
+        self.convs.list.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.convs.list.is_empty()
+    }
+    pub fn paths(&self) -> &[String] {
+        &self.convs.paths
+    }
+    pub fn index_of(&self, path: &str) -> Option<u32> {
+        self.convs.by_path.get(path).map(|i| i as u32)
+    }
+    pub fn by_id(&self, id: u32) -> Option<&Conversation> {
+        let &i = self.convs.by_id.get(&id)?;
+        Some(&self.convs.list[i as usize])
     }
     pub fn is_used(&self, conv: u32, step: u32) -> bool {
         self.used
             .get(&conv)
             .is_some_and(|u| u.contains(&(step as u16)))
     }
-    pub fn lua_conds(&self, path: &str) -> Option<&[Arc<LuaCond>]> {
+    pub fn lua_conds(&self, conv: u32) -> &[u32] {
         if self.lua.is_empty() {
-            return None;
+            return &[];
         }
-        self.lua
-            .get(&super::quest::normalize_path(path))
-            .map(Vec::as_slice)
+        self.lua.get(conv as usize)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct Session {
-    pub conv: Arc<Conversation>,
+    /// Index into [`Dialogs`].
+    pub conv: u32,
     pub npc: u32,
-    pub speech: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,8 +321,7 @@ impl Story {
     /// ends that step's scan. `None`: nothing locked (the window's -1000).
     pub fn locked_quest_faction(&self, npc: u32, npc_faction: &str) -> Option<(String, i32)> {
         use gd_formats::qst::{Action, Condition};
-        let path = self.entities.cold(npc)?.conversation.as_deref()?;
-        let conv = self.dialogs.defs.get(&super::quest::normalize_path(path))?;
+        let conv = &self.dialogs.convs.list[self.entities.cold(npc)?.conversation? as usize];
         let mut best: Option<(String, i32)> = None;
         let mut deficit = 0;
         fn walk<'a>(
@@ -327,13 +357,13 @@ impl Story {
                     let Condition::HasFaction { faction, value } = &e.cond else {
                         break;
                     };
-                    if !faction.trim().eq_ignore_ascii_case(npc_faction) {
+                    if !faction.as_str().trim().eq_ignore_ascii_case(npc_faction) {
                         break;
                     }
-                    let missing = (*value as f32 - self.player.faction(faction)) as i32;
+                    let missing = (*value as f32 - self.player.faction_sym(*faction)) as i32;
                     if missing > 0 && *value > deficit {
                         deficit = missing;
-                        best = Some((faction.clone(), missing));
+                        best = Some((faction.as_str().to_owned(), missing));
                     }
                 }
             }
@@ -341,14 +371,8 @@ impl Story {
         best
     }
 
-    pub fn has_speech(&self, conversation: &str) -> bool {
-        let Some(conv) = self
-            .dialogs
-            .defs
-            .get(&super::quest::normalize_path(conversation))
-        else {
-            return false;
-        };
+    pub fn has_speech(&self, conv: u32) -> bool {
+        let conv = &self.dialogs.convs.list[conv as usize];
         self.first_speech(conv, &conv.root).is_some()
     }
 
@@ -366,7 +390,7 @@ impl Story {
     pub fn npc_has_speech(&self, id: u32) -> bool {
         self.entities
             .cold(id)
-            .and_then(|o| o.conversation.as_ref())
+            .and_then(|o| o.conversation)
             .is_some_and(|c| self.has_speech(c))
     }
 
@@ -374,19 +398,17 @@ impl Story {
     /// conditions hold; the root's actions run after its speech is shown (also when
     /// none was and the window closes).
     pub fn talk(&mut self, npc: u32) -> Option<DialogView> {
-        let path = self.entities.cold(npc)?.conversation.clone()?;
-        let conv = self
-            .dialogs
-            .defs
-            .get(&super::quest::normalize_path(&path))?
-            .clone();
+        let ci = self.entities.cold(npc)?.conversation?;
+        let convs = self.dialogs.convs_detached();
+        let conv = &convs.list[ci as usize];
         if !self.eval_conditions(conv.root.conditions.as_ref(), &[]) {
             return None;
         }
-        let view = self.advance(conv.clone(), npc, 0);
+        let view = self.advance(ci, conv, npc, 0);
         if view.is_none() {
             self.log(format!(
-                "No available speech found for conversation '{path}'!"
+                "No available speech found for conversation '{}'!",
+                convs.paths[ci as usize]
             ));
         }
         self.exec_actions(&conv.root.actions, Some(npc));
@@ -394,24 +416,30 @@ impl Story {
     }
 
     /// The step update from `current` (module doc); `None` when no speech is available.
-    fn advance(&mut self, conv: Arc<Conversation>, npc: u32, current: u32) -> Option<DialogView> {
+    fn advance(
+        &mut self,
+        ci: u32,
+        conv: &Conversation,
+        npc: u32,
+        current: u32,
+    ) -> Option<DialogView> {
         let mut step = find(&conv.root, current)?;
         if step.kind == StepType::Link {
             step = find(&conv.root, step.link?)?;
         }
-        let candidates: Vec<&Step> = steps_of(&conv, step)
+        let candidates: Vec<&Step> = steps_of(conv, step)
             .iter()
             .filter(|c| self.eval_conditions(c.conditions.as_ref(), &[]))
             .collect();
-        let mut shown: Option<(u32, String, String)> = None;
+        let mut shown: Option<(String, String)> = None;
         let mut responses = Vec::new();
         for speech in candidates {
             let index = speech.index;
             if shown.is_some() && speech.flags & 2 == 0 {
                 continue;
             }
-            self.exec_actions(actions_of(&conv, speech), Some(npc));
-            for c in steps_of(&conv, speech) {
+            self.exec_actions(actions_of(conv, speech), Some(npc));
+            for c in steps_of(conv, speech) {
                 let response = matches!(
                     c.kind,
                     StepType::Continue
@@ -430,12 +458,12 @@ impl Story {
             }
             if shown.is_none() {
                 // `Conversation::GetText`: an empty text falls back to a link's target.
-                let text_index = self.localization_index(&conv, speech);
+                let text_index = self.localization_index(conv, speech);
                 let mut text = conv.texts.get(text_index);
                 if text.is_empty() && speech.kind == StepType::Link {
                     text = conv.text(speech);
                 }
-                shown = Some((index, text.to_string(), voice_of(&conv, speech).to_string()));
+                shown = Some((text.to_string(), voice_of(conv, speech).to_string()));
                 let is_speech = speech.kind == StepType::Speech;
                 let is_used = if is_speech {
                     self.dialogs.is_used(conv.id, index)
@@ -443,7 +471,7 @@ impl Story {
                     self.dialogs.shown.contains(&(conv.id, index))
                 };
                 if !is_used {
-                    let recorded = self.localization_index(&conv, speech);
+                    let recorded = self.localization_index(conv, speech);
                     self.dialogs
                         .used
                         .entry(conv.id)
@@ -455,7 +483,7 @@ impl Story {
                 }
             }
         }
-        let (shown, text, voice) = shown?;
+        let (text, voice) = shown?;
         if responses.is_empty() {
             responses.push((DialogView::END, String::new(), StepType::End.tag()));
         }
@@ -468,11 +496,7 @@ impl Story {
             responses,
             voice,
         };
-        self.dialogs.session = Some(Session {
-            conv,
-            npc,
-            speech: shown,
-        });
+        self.dialogs.session = Some(Session { conv: ci, npc });
         Some(view)
     }
 
@@ -503,17 +527,19 @@ impl Story {
     /// run (`GetActions`), it becomes the current step, and Accept, Decline or End
     /// closes the window; any other continues with its speeches.
     pub fn choose(&mut self, response: u32) -> Option<DialogView> {
-        let Session { conv, npc, .. } = self.dialogs.session.take()?;
+        let Session { conv: ci, npc, .. } = self.dialogs.session.take()?;
         if response == DialogView::END {
             return None;
         }
+        let convs = self.dialogs.convs_detached();
+        let conv = &convs.list[ci as usize];
         let step = find(&conv.root, response)?;
         let kind = step.kind;
-        self.exec_actions(actions_of(&conv, step), Some(npc));
+        self.exec_actions(actions_of(conv, step), Some(npc));
         if matches!(kind, StepType::Accept | StepType::Decline | StepType::End) {
             return None;
         }
-        self.advance(conv, npc, response)
+        self.advance(ci, conv, npc, response)
     }
 }
 
@@ -550,14 +576,8 @@ impl Story {
     /// 3. else `HasAvailableSpeech` (the first available speech of the root,
     ///    link-transparent): 6 when its flag bit 2 is clear and it was not
     ///    used yet, else 5; none: 0.
-    pub fn conversation_punctuation(&self, conversation: &str) -> Punctuation {
-        let Some(conv) = self
-            .dialogs
-            .defs
-            .get(&super::quest::normalize_path(conversation))
-        else {
-            return Punctuation::None;
-        };
+    pub fn conversation_punctuation(&self, conv: u32) -> Punctuation {
+        let conv = &self.dialogs.convs.list[conv as usize];
         let mut p = Punctuation::None;
         self.quest_punctuation(conv, &conv.root, &mut p);
         if p != Punctuation::None {

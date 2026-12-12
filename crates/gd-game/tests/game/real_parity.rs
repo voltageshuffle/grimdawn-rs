@@ -81,11 +81,11 @@ pub(crate) fn parse(text: &str) -> Vec<Case> {
     cases
 }
 
-fn dash(s: &str) -> String {
+fn dash(s: &str) -> gd_formats::name::Name {
     if s == "-" {
-        String::new()
+        gd_formats::name::Name::EMPTY
     } else {
-        s.to_owned()
+        s.into()
     }
 }
 
@@ -113,10 +113,13 @@ pub(crate) fn sheet_rows(
         &gd_sim::sheet::LastFoes::default(),
         dps.weapon_hands,
     );
-    let (all, ms) = gd_sim::skills::sheet_augments(db, &data.skill_trees(), items);
+    let (all, ms) = gd_sim::skills::sheet_augments(db, data.skill_trees(), items);
     rows.extend(gd_sim::sheet::augment_rows(all, ms));
     let (lo, hi) = dps.weapon_hit;
-    rows.insert("list.AvgDmg".into(), gd_sim::sheet::dash(lo, hi, ""));
+    rows.insert(
+        gd_sim::sheet::Row::ListAvgDmg,
+        gd_sim::sheet::dash(lo, hi, ""),
+    );
     let item_levels = items
         .iter()
         .map(|i| {
@@ -129,7 +132,9 @@ pub(crate) fn sheet_rows(
         item_levels,
         ..Default::default()
     }));
-    rows
+    rows.into_iter()
+        .map(|(r, v)| (r.name().to_string(), v))
+        .collect()
 }
 
 /// The case's sheet rows and exact values over `data`, through the production pipeline: the character as the
@@ -158,7 +163,7 @@ pub(crate) fn compute(
     let items: Vec<Item> = eq
         .iter()
         .map(|[_, base, pre, suf, comp, aug, bonus, seed]| Item {
-            base_name: base.clone(),
+            base_name: base.as_str().into(),
             prefix_name: dash(pre),
             suffix_name: dash(suf),
             relic_name: dash(comp),
@@ -180,7 +185,7 @@ pub(crate) fn compute(
         eq.iter()
             .find(|e| rank(&e[0]) == 100 + hand)
             .and_then(|e| db.get(&e[1]))
-            .and_then(|r| WeaponType::from_class(&r.class))
+            .and_then(|r| WeaponType::from_class(r.class))
     };
     let mut lo = Loadout {
         female: false,
@@ -196,10 +201,10 @@ pub(crate) fn compute(
     };
     lo.set_items(db, items);
     let trees = data.skill_trees();
-    let profile = lo.profile_with(data, &rules, c.level, None, None, &[])?;
-    let effective = lo.effective_skills(db, &trees);
+    let profile = lo.profile_with(data, &rules, c.level, None, None, &[], None)?;
+    let effective = lo.effective_skills(db, trees);
     let links =
-        gd_game::weapon_pool::build_links(data, &trees, &lo, &lo.items, (wtype(0), wtype(1)));
+        gd_game::weapon_pool::build_links(data, trees, &lo, &lo.items, (wtype(0), wtype(1)));
     let mut slots: [Option<Sym>; SLOTS] = [None; SLOTS];
     slots[SLOT_LEFT] = Some(default_attack());
     let caster = Caster {
@@ -216,20 +221,17 @@ pub(crate) fn compute(
     let record = player_record(false);
     // Animations only time the attack (DPS, attacks per second): not compared.
     let anims = gd_game_core::character::anim_set_for(data, db.get(record)?, HandState::Unarmed);
-    let dps = calculate(
-        &Inputs {
-            data,
-            rules: &rules,
-            profile: &profile,
-            loadout: &lo,
-            effective: &effective,
-            caster: &caster,
-            links: Some(&links),
-            record,
-            anims: &anims,
-        },
-        &Default::default(),
-    );
+    let dps = calculate(&Inputs {
+        data,
+        rules: &rules,
+        profile: &profile,
+        loadout: &lo,
+        effective: &effective,
+        caster: &caster,
+        links: Some(&links),
+        record,
+        anims,
+    });
     let rows = sheet_rows(data, &rules, &profile, &dps, &lo.items);
     let s = &profile.sheet;
     let exact = BTreeMap::from([

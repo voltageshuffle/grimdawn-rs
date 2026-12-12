@@ -63,16 +63,12 @@ impl SectorEntry {
     }
 }
 
-/// The `FogSectorData` (layer 0, "environment") fields, per
-/// `SectorDataManager::ReadFogData` (22 dwords stored in order after the common header) and
-/// their consumer `AmbianceManager::UpdateModifierSlot`: `fogColor` (rgba),
-/// `lightColorMod`, `skyAmbientMod`,
-/// `groundAmbientMod` (rgba each; multiplied into the day/night
-/// colours by `GetLightColor` / `GetSkyAmbientColor` /
-/// `GetGroundAmbientColor`), `depthFogDensity` / `heightFogDensity`,
-/// then the depth fog start / end and height fog start / end (ints,
-/// metres; the constructor defaults 10, 50, 10, 0). Fog: `AmbianceManager::UpdateModifierSlot` and
-/// `GraphicsDeferredRenderer::RenderFog`.
+/// The `FogSectorData` (layer 0, "environment") fields, per `SectorDataManager::ReadFogData`
+/// (22 dwords after the common header; consumers `AmbianceManager::UpdateModifierSlot`,
+/// `GraphicsDeferredRenderer::RenderFog`): `fogColor` (rgba), `lightColorMod`, `skyAmbientMod`,
+/// `groundAmbientMod` (rgba each; multiplied into the day/night colours by `GetLightColor` /
+/// `GetSkyAmbientColor` / `GetGroundAmbientColor`), `depthFogDensity` / `heightFogDensity`, then
+/// depth fog start / end and height fog start / end (int metres; constructor defaults 10, 50, 10, 0).
 #[derive(Debug, Clone, Copy)]
 pub struct EnvironmentFields {
     pub fog_color: [f32; 4],
@@ -418,10 +414,9 @@ pub struct LevelLimit {
     pub limits: [(u32, u32, i32); 3],
 }
 
-/// One `BloomSectorData` entry (`ReadBloomData`: 3 floats at +88, then 20
-/// bytes the engine skips). Blended by `AmbianceManager` into the slot's
-/// bloom parameters (`GetBloomParameters`): x clamped 0..1, y 0..4, z 0..1,
-/// each plus the weather increment (`IncrementBloomParams`).
+/// One `BloomSectorData` entry (`ReadBloomData`: 3 floats at +88, then 20 skipped bytes). Blended
+/// by `AmbianceManager` (`GetBloomParameters`): x clamped 0..1, y 0..4, z 0..1, each plus the
+/// weather increment (`IncrementBloomParams`).
 #[derive(Debug, Clone)]
 pub struct Bloom {
     pub base: SectorData,
@@ -567,11 +562,10 @@ pub fn read_later_layers(r: &mut Reader, layer_count: i32) -> Result<LaterLayers
     Ok(out)
 }
 
-/// One `DayNightCycleSectorData` entry's cycle, as stored (`DayNightCycle::Read`
-/// Engine.dll): "DNC" + version (2 or 3), sunset, sunrise,
-/// v3: night start / end, sun azimuth, sun min angle, moon azimuth, moon min
-/// angle, then the keys (time + light, sky, ground rgb). Zero azimuths and the
-/// v2 night times keep the engine defaults.
+/// One `DayNightCycleSectorData` entry's cycle, as stored (`DayNightCycle::Read`, Engine.dll):
+/// "DNC" + version (2 or 3), sunset, sunrise, v3: night start / end, sun azimuth, sun min angle,
+/// moon azimuth, moon min angle, then the keys (time + light, sky, ground rgb). Zero azimuths and
+/// the v2 night times keep the engine defaults.
 #[derive(Debug, Clone)]
 pub struct DayNightData {
     pub version: u8,

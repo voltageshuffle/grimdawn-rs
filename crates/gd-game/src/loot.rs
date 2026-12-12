@@ -27,14 +27,15 @@ use crate::combat::MonsterKilled;
 use crate::movement::MovePath;
 use crate::nav::Nav;
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_game_core::combat::Combatant;
 use gd_game_core::data::GameData;
 use gd_game_core::player::{Loadout, Player};
 use gd_game_core::progress::PlayerProgress;
 use gd_rules::Rng;
+use gd_sim::items::Classification;
 use gd_sim::items::loot::{auto_pickup_radius, drop_sound, gold_with_bonus, rarity};
-use gd_sim::items::{Classification, ItemDb};
 
 /// Epic / Legendary items containers dropped this play session.
 #[derive(Resource, Default)]
@@ -55,10 +56,10 @@ pub struct ContainerLoot<'w> {
 impl ContainerLoot<'_> {
     /// `container`'s drops at `level` for a player of `player_level`, the container standing at `at`
     /// (for its challenge area).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the engine system params
     pub fn drops(
         &mut self,
-        idb: &ItemDb,
+        idb: &gd_formats::vfs::Database,
         container: &str,
         level: u32,
         player_level: u32,
@@ -111,7 +112,7 @@ impl Plugin for LootPlugin {
     fn build(&self, app: &mut App) {
         // Kill drops use the level before the kill's experience.
         use crate::progress::{init_progress, kill_experience, story_progress};
-        app.add_msg::<ItemPickedUp>()
+        app.add_message::<ItemPickedUp>()
             .init_default::<LevelItems>()
             // After the pickups: an item taken this frame is not saved too.
             .add_systems(Update, ground_items.after(pick_up));
@@ -152,7 +153,6 @@ pub struct ItemPickedUp {
 pub struct GroundItem {
     pub item: Option<Item>,
     pub gold: u32,
-    pub yaw: f32,
 }
 
 /// The ground items of the levels streamed out this session, by level (`Level::SaveState` /
@@ -202,7 +202,7 @@ fn ground_items(
 
 /// The ground items of an unloaded level leave the world into [`LevelItems`]. A level's placed note
 /// only leaves: the level's load places it again unless taken.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn stash_ground_items(
     mut commands: Commands,
     levels: Res<gd_game_core::levels::Levels>,
@@ -265,7 +265,6 @@ pub fn restore_ground_items(
                 s.at,
                 GlobalTransform::from(s.at),
                 s.ground,
-                Name::new("ground item"),
                 crate::monsters::LevelProp(level),
                 Restored,
             ));
@@ -283,7 +282,7 @@ pub fn restore_ground_items(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn on_kill(
     mut commands: Commands,
     mut events: MessageReader<MonsterKilled>,
@@ -295,19 +294,34 @@ pub fn on_kill(
     worn: Query<&crate::monsters::Worn>,
     session: crate::session::Session,
     codex: Res<crate::lore::LoreCodex>,
-    (rt, challenged, bodies, dungeon_marks): (
-        Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    (mut rt, mut dungeon_rules, challenged, bodies, dungeon_marks): (
+        Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
+        ResMut<crate::endless::DungeonRules>,
         Query<&crate::challenge_areas::InChallengeArea>,
         Query<(&Transform, &gd_game_core::character::Character)>,
         Query<(), With<crate::monsters::InEndlessDungeon>>,
     ),
+    mut masteries: Local<Vec<usize>>,
 ) {
     // A new session rolls a fresh loot stream.
     if fresh.begun() {
         *rng = None;
     }
-    let idb = &data.item_db();
+    let idb = data.db;
     let rng = rng.get_or_insert_with(|| Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF)));
+    if events.is_empty() {
+        return;
+    }
+    // Mastery tables by the player's masteries (class number − 1, `Skill_Mastery::Load`).
+    masteries.clear();
+    if let Some(l) = players.single() {
+        masteries.extend(
+            data.skill_trees()
+                .learned(&l.skills)
+                .map(|t| t.class.saturating_sub(1) as usize),
+        );
+    }
     for ev in events.read() {
         let player_level = progress.progress.level;
         let asc = session.ascendant();
@@ -323,7 +337,7 @@ pub fn on_kill(
         } else {
             params
         };
-        let rec = data.db.get(&ev.record);
+        let rec = data.db.get_sym(ev.record);
         // The gear it wore: `Monster::CharacterIsDying` drops it only with `dropItems` (missing: true), and
         // `Monster::DropIfNotBroken` destroys Broken pieces.
         let drops_gear = rec
@@ -345,7 +359,7 @@ pub fn on_kill(
         // `Monster.challengeArea`: its weights and extra drop.
         let area = challenged.get(ev.entity).ok().map(|a| a.record.as_str());
         loot.extend(
-            gd_sim::items::loot::monster_misc_in(idb, &ev.record, &params, area, rng)
+            gd_sim::items::loot::monster_misc_in(idb, ev.record, &params, area, rng)
                 .iter()
                 .map(|d| d.to_item()),
         );
@@ -355,7 +369,7 @@ pub fn on_kill(
                 crate::lore::monster_note_drops(r, || gd_game_core::rng::u32(0..101))
                     .into_iter()
                     .map(|n| Item {
-                        base_name: n,
+                        base_name: n.into(),
                         stack_count: 1,
                         seed: rng.next().max(1),
                         ..Default::default()
@@ -377,21 +391,20 @@ pub fn on_kill(
         let mut drops = items;
         // A Shattered Realm dungeon monster (`ControllerMonster::DropLoot`): with `disableMonsterDrops`
         // only `allowedItems` drop and no gold; essences are used at once; no ascended drops or reagents.
-        if let Some(rt) = &rt
+        if let Some(rt) = rt.as_mut()
             && dungeon
         {
-            let ruleset = {
-                let story = rt.story.borrow();
-                story.endless.dungeon.as_ref().and_then(|d| {
-                    gd_story::endless::Ruleset::load(
-                        &data.db,
+            let disabled = rt.story.endless.dungeon.as_ref().is_some_and(|d| {
+                dungeon_rules
+                    .get(
+                        data.db,
                         &d.ruleset,
                         gd_story::endless::Ruleset::slot(&session.mode()),
                     )
-                })
-            };
-            if let Some(rs) = ruleset.filter(|rs| rs.disable_monster_drops) {
-                drops.retain(|i| rs.allowed_items.contains(&i.base_name.to_ascii_lowercase()));
+                    .is_some_and(|rs| rs.disable_monster_drops)
+            });
+            if disabled {
+                drops.retain(|i| dungeon_rules.allows(i.base_name));
             }
             let (essences, rest): (Vec<Item>, Vec<Item>) = drops.into_iter().partition(|i| {
                 data.db
@@ -399,23 +412,12 @@ pub fn on_kill(
                     .is_some_and(|r| r.class == "OneShot_EndlessDungeon")
             });
             drops = rest;
-            rt.story
-                .borrow_mut()
-                .endless
-                .essence_queue
-                .extend(essences.into_iter().map(|i| i.base_name));
+            rt.story.endless.essence_queue.extend(
+                essences
+                    .into_iter()
+                    .map(|i| i.base_name.as_str().to_owned()),
+            );
         }
-        // Mastery tables by the player's masteries (class number − 1, `Skill_Mastery::Load`).
-        let trees = data.skill_trees();
-        let masteries: Vec<usize> = players
-            .single()
-            .map(|l| {
-                trees
-                    .learned(&l.skills)
-                    .map(|t| t.class.saturating_sub(1) as usize)
-                    .collect()
-            })
-            .unwrap_or_default();
         for it in drops.iter_mut().filter(|_| !dungeon) {
             let Some(r) = gd_sim::items::resolve(idb, it) else {
                 continue;
@@ -424,7 +426,7 @@ pub fn on_kill(
                 idb,
                 asc,
                 session.mode(),
-                &r.class,
+                r.class,
                 r.classification.name(),
                 &masteries,
                 rng,
@@ -434,21 +436,14 @@ pub fn on_kill(
                     it.base_name.rsplit('/').next().unwrap_or(""),
                     a.rsplit('/').next().unwrap_or("")
                 );
-                it.ascendant_name = a;
+                it.ascendant_name = a.into();
             }
         }
-        let class = rec
-            .as_ref()
-            .and_then(|r| r.str("monsterClassification"))
-            .unwrap_or("");
         // `ControllerMonster::DropLoot`: only a monster that gives experience (`Monster::GiveExperience`).
-        let gives_xp = rec
-            .as_ref()
-            .and_then(|r| r.f32("giveXP"))
-            .is_none_or(|v| v != 0.0);
-        for (item, chance) in gd_sim::ascendant::reagent_drops(&data.db, asc, session.mode(), class)
-            .into_iter()
-            .filter(|_| !dungeon && gives_xp)
+        for (item, chance) in
+            gd_sim::ascendant::reagent_drops(data.db, asc, session.mode(), ev.class.name())
+                .into_iter()
+                .filter(|_| !dungeon && ev.give_xp)
         {
             if gd_sim::ascendant::roll_float(rng, chance) && !prevented(&item) {
                 debug!(
@@ -456,7 +451,7 @@ pub fn on_kill(
                     item.rsplit('/').next().unwrap_or("")
                 );
                 drops.push(Item {
-                    base_name: item,
+                    base_name: item.into(),
                     stack_count: 1,
                     seed: rng.next().max(1),
                     ..Default::default()
@@ -466,7 +461,7 @@ pub fn on_kill(
         if !drops.is_empty() {
             info!(
                 "{}: {} items",
-                ev.record.rsplit('/').next().unwrap_or(""),
+                ev.record.as_str().rsplit('/').next().unwrap_or(""),
                 drops.len()
             );
         }
@@ -477,7 +472,7 @@ pub fn on_kill(
                 .and_then(|r| r.str("controller"))
                 .and_then(|c| data.db.get(c))
                 .and_then(|c| c.str("lootDropAttachPointName"));
-            monster_drop_point(tf, ch, attach)
+            monster_drop_point(tf, ch, &meshes, attach)
         });
         drop_loot_by(&mut commands, idb, drop, drops, &[], Dropper::MONSTER);
     }
@@ -488,21 +483,22 @@ pub fn on_kill(
 pub fn monster_drop_point(
     tf: &Transform,
     ch: &gd_game_core::character::Character,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     attach: Option<&str>,
 ) -> Vec3 {
+    let body = ch.mesh(meshes);
     if let Some(name) = attach.filter(|n| !n.is_empty()) {
         // `Name` ids are case-sensitive.
-        return ch
-            .body
+        return body
             .attach_points()
             .iter()
             .any(|p| p.name == name)
-            .then(|| gd_game_core::casting::attach_point_bind(&ch.body, name))
+            .then(|| gd_game_core::casting::attach_point_bind(body, name))
             .flatten()
             .map_or(tf.translation, |l| tf.transform_point(l));
     }
     tf.translation
-        + tf.rotation * crate::monster_skills::center_of_mass(ch.is_player, 0.0, ch.scale, &ch.body)
+        + tf.rotation * crate::monster_skills::center_of_mass(ch.is_player, 0.0, ch.scale, body)
 }
 
 /// `FixedItem` / `Destructible` / `StaticShrine::GetLootDropCoords`: the `LootDrop` attach point, else
@@ -608,6 +604,7 @@ pub struct NoBeam;
 pub fn item_box(
     data: &GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
+    meshes: &mut anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     ground: &GroundItem,
 ) -> (Vec3, [f32; 3], f32) {
     let record = ground
@@ -623,8 +620,8 @@ pub fn item_box(
     let bbox = rec
         .as_ref()
         .and_then(|r| r.str("mesh"))
-        .and_then(|m| bodies.get(data, m))
-        .and_then(|m| m.bounding_box);
+        .and_then(|m| bodies.get(meshes, data, m))
+        .and_then(|h| gd_game_core::character::mesh_of(meshes, &h).bounding_box);
     let (com, half) = bbox.map_or((Vec3::ZERO, Vec3::ZERO), |(lo, hi)| {
         let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
         ((lo + hi) * 0.5, (hi - lo) * 0.5)
@@ -660,7 +657,7 @@ pub fn path_mesh_point(nav: &Nav, p: Vec3) -> Option<Vec3> {
 /// items that do not resolve are dropped.
 pub fn drop_loot(
     commands: &mut Commands,
-    idb: &ItemDb,
+    idb: &gd_formats::vfs::Database,
     at: Vec3,
     items: impl IntoIterator<Item = Item>,
     gold: &[u32],
@@ -672,7 +669,7 @@ pub fn drop_loot(
 /// Items and gold piles released by `dropper` from its drop point `drop`.
 pub fn drop_loot_by(
     commands: &mut Commands,
-    idb: &ItemDb,
+    idb: &gd_formats::vfs::Database,
     drop: Vec3,
     items: impl IntoIterator<Item = Item>,
     gold: &[u32],
@@ -710,11 +707,7 @@ pub fn spawn_ground(
         start,
         toss::toss_velocity(0.0),
         wait,
-        GroundItem {
-            item,
-            gold,
-            yaw: 0.0,
-        },
+        GroundItem { item, gold },
     )
 }
 
@@ -730,13 +723,7 @@ pub fn spawn_thrown(
     // With its GlobalTransform: pickup reads it before transform propagation.
     let tf = Transform::from_translation(start).with_rotation(Quat::from_rotation_y(yaw));
     commands
-        .spawn((
-            tf,
-            GlobalTransform::from(tf),
-            GroundItem { yaw, ..ground },
-            Tossed::new(v, wait),
-            Name::new("ground item"),
-        ))
+        .spawn((tf, GlobalTransform::from(tf), ground, Tossed::new(v, wait)))
         .id()
 }
 
@@ -755,6 +742,7 @@ fn toss_and_delay(
             )>,
             Res<GameData>,
             ResMut<gd_game_core::creature::BodyCache>,
+            ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
             (Res<crate::collision::WorldCollision>, Res<Nav>),
             MessageWriter<gd_game_core::visuals::PlaySoundOn>,
             Local<Vec<gd_sim::drop_body::Tri>>,
@@ -767,8 +755,8 @@ fn toss_and_delay(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p0();
-    toss_flight(a0, a1, a2, a3, a4, a5, a6, a7);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p0();
+    toss_flight(a0, a1, a2, a3, a4, a5, a6, a7, a8);
     let (a0, a1, a2, a3) = s.p1();
     pickup_delay(a0, a1, a2, a3);
 }
@@ -782,7 +770,7 @@ fn toss_and_delay(
 /// sits on a water surface (`Item::PlayDropSoundWorld`). Still flying after [`MAX_PHYSICS_UPDATES`] or falling faster
 /// than [`FALL_LIMIT`]: leaves the simulation without sound or beam ([`NoBeam`]; `Item::CreateBeamLoop`
 /// only runs on landing).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn toss_flight(
     mut commands: Commands,
     time: Res<Time>,
@@ -795,6 +783,7 @@ pub fn toss_flight(
     )>,
     data: Res<GameData>,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     (coll, nav): (Res<crate::collision::WorldCollision>, Res<Nav>),
     mut sounds: MessageWriter<gd_game_core::visuals::PlaySoundOn>,
     mut tris: Local<Vec<gd_sim::drop_body::Tri>>,
@@ -811,7 +800,7 @@ pub fn toss_flight(
         }
         let toss = &mut *toss;
         if toss.body.is_none() {
-            let (com, half, friction) = item_box(&data, &mut bodies, ground);
+            let (com, half, friction) = item_box(&data, &mut bodies, &mut meshes, ground);
             toss.com = com;
             toss.body = Some(gd_sim::drop_body::DropBody::new(
                 (tf.translation + tf.rotation * com).to_array(),
@@ -876,7 +865,7 @@ pub fn toss_flight(
         // contact's `PhysicsSurface` (`Item::PlayDropSoundWorld`), water when the resting point
         // sits on a water surface (`Ground::water_below`, as `WorldCollision::surface_below`).
         if let Some(item) = ground.item.as_ref() {
-            let idb = &data.item_db();
+            let idb = data.db;
             let in_water = coll.surface_below(origin) == gd_sim::surface::Surface::Water as u32;
             if let Some(pak) = drop_sound(idb, item, in_water) {
                 sounds.write(gd_game_core::visuals::PlaySoundOn {
@@ -931,12 +920,13 @@ pub const AUTO_PICKUP_PERIOD: f32 = 0.05;
 /// Level-ups refill energy (`CharacterBio::Update`). Runs after `player::rebuild_profile` so the
 /// refill is the new level's maximum.
 pub fn refill_energy(
+    profiles: Res<Profiles>,
     mut leveled: MessageReader<gd_game_core::progress::LeveledUp>,
     mut players: Query<(&Combatant, &mut gd_game_core::casting::Caster)>,
 ) {
     for ev in leveled.read() {
         if let Ok((cb, mut c)) = players.get_mut(ev.player) {
-            c.energy = cb.profile.sheet.energy;
+            c.energy = profiles[cb.profile].sheet.energy;
             c.drain = 0.0;
         }
     }
@@ -949,7 +939,7 @@ pub fn refill_energy(
 /// port rolls here and hands them over via [`crate::quest_reward::RandomRewardRolls`]. Lua
 /// `GiveItem`'s fourth bool gives a relic / component complete (`LuaPlayer::GiveItem`); the quest
 /// action's `rollBonus` is never set, so a quest-given component stays incomplete.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn story_rewards(
     mut commands: Commands,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
@@ -969,12 +959,12 @@ pub fn story_rewards(
     mut rolls: ResMut<crate::quest_reward::RandomRewardRolls>,
 ) {
     use gd_story::story::Effect;
-    let idb = &data.item_db();
+    let idb = data.db;
     let Some((t, ch, req)) = players.single() else {
         return;
     };
     let to = Receiver {
-        center: t.translation + crate::monster_skills::character_center(&data, ch),
+        center: t.translation + ch.center(),
         req,
     };
     for ev in events.read() {
@@ -1005,7 +995,7 @@ pub fn story_rewards(
                 let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
                 for _ in 0..*count {
                     let mut item = Item {
-                        base_name: record.clone(),
+                        base_name: record.as_str().into(),
                         seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                         stack_count: 1,
                         ..Default::default()
@@ -1016,7 +1006,8 @@ pub fn story_rewards(
                             .filter(|r| r.class == "ItemRelic" || r.class == "ItemArtifact")
                     {
                         item.var1 = gd_sim::items::components::shards_needed(r);
-                        item.relic_bonus = gd_sim::items::components::roll_bonus(idb, r, &mut rng);
+                        item.relic_bonus =
+                            gd_sim::items::components::roll_bonus(idb, r, &mut rng).into();
                     }
                     items.push(item);
                 }
@@ -1048,7 +1039,7 @@ pub fn story_rewards(
                     *extra,
                     &mut inv,
                     stash.as_deref_mut(),
-                    &data.db,
+                    data.db,
                 );
                 info!("story: took {n} x {record} (relic filter {extra})");
             }
@@ -1060,9 +1051,9 @@ pub fn story_rewards(
                 suffix,
             } => {
                 items.push(Item {
-                    base_name: record.clone(),
-                    prefix_name: prefix.clone(),
-                    suffix_name: suffix.clone(),
+                    base_name: record.as_str().into(),
+                    prefix_name: prefix.as_str().into(),
+                    suffix_name: suffix.as_str().into(),
                     seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                     stack_count: 1,
                     ..Default::default()
@@ -1205,7 +1196,6 @@ pub fn give_item(
         GroundItem {
             item: Some(item),
             gold: 0,
-            yaw: 0.0,
         },
     );
     commands.entity(e).put(crate::item_drop::DroppedByPlayer);
@@ -1214,8 +1204,9 @@ pub fn give_item(
 
 /// Takes a ground item, then despawns it. False when the item is refused or there is no inventory
 /// (it stays).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn take_ground_item(
+    profiles: &Profiles,
     commands: &mut Commands,
     inv: &mut Option<ResMut<gd_game_core::inventory::Inventory>>,
     progress: &mut PlayerProgress,
@@ -1239,12 +1230,12 @@ fn take_ground_item(
         // gold modifier, then `Character::TakeBonus` the character's increased gold.
         let gold = gold_with_bonus(
             gd_sim::ascendant::apply_bonus(gi.gold as u64, gold_mod) as u32,
-            cb.profile.sheet.gold_bonus,
+            profiles[cb.profile].sheet.gold_bonus,
         );
         add_gold(&mut progress.gold, gold as i64);
         info!("picked up {gold} gold ({} total)", progress.gold);
         texts.write(crate::floating::FloatingText::money(
-            &data.db,
+            data.db,
             player,
             tf.translation,
             gold as u64,
@@ -1264,11 +1255,11 @@ fn take_ground_item(
             at: gt.translation(),
         });
         if let Some(t) =
-            crate::floating::FloatingText::pickup(&data.db, player, tf.translation, &item.base_name)
+            crate::floating::FloatingText::pickup(data.db, player, tf.translation, &item.base_name)
         {
             texts.write(t);
         }
-        let center = tf.translation + crate::monster_skills::character_center(data, ch);
+        let center = tf.translation + ch.center();
         if give_item(
             commands,
             inv,
@@ -1292,9 +1283,10 @@ fn take_ground_item(
 /// player faces the item (`LookAtNoLean`), plays the Pickup slot and takes the item at its "Pickup"
 /// animation event (`PickUpAction::Execute` / `AnimationCallback`); the action ends at "End". Reach
 /// (`MoveAndPickUpItem`): player radius + item radius + 1.0, 3D.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn pick_up(
+    profiles: Res<Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     #[cfg(feature = "dev")] mut scratch: Local<gd_sim::nav::PathScratch>,
     mut commands: Commands,
@@ -1374,7 +1366,7 @@ pub fn pick_up(
     if scan {
         *period = AUTO_PICKUP_PERIOD;
     }
-    let loot_radius = options.float("autoLootRadius");
+    let loot_radius = options.float(Opt::AutoLootRadius);
     // "Pickup" takes the clicked item, "End" finishes the action (a fallback take for a clip without
     // a "Pickup" point).
     let (mut pickup_event, mut pickup_end) = (false, false);
@@ -1402,12 +1394,11 @@ pub fn pick_up(
                 gi.item
                     .as_ref()
                     .and_then(|i| data.db.get(&i.base_name))
-                    .is_some_and(|r| {
-                        dist3 < auto_pickup_radius(Some(r.class.as_str()), loot_radius)
-                    })
+                    .is_some_and(|r| dist3 < auto_pickup_radius(Some(r.class), loot_radius))
             };
         if auto
             && take_ground_item(
+                &profiles,
                 &mut commands,
                 &mut inv,
                 &mut progress,
@@ -1465,6 +1456,7 @@ pub fn pick_up(
     if !has_slot || pickup_event || pickup_end {
         // No Pickup slot (a form): take at once.
         if take_ground_item(
+            &profiles,
             &mut commands,
             &mut inv,
             &mut progress,

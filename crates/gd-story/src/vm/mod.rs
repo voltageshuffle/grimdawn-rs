@@ -6,8 +6,14 @@
 //! - Lua 5.1 numbers are all doubles: there is no integer `Value`; thread / light-userdata values read as `nil`.
 //! - Errors are three plain kinds ([`Error`]); a Rust callback's `Err` becomes a Lua error carrying its text
 //!   (prefixed with the calling Lua position).
-//! - The state is single-threaded (`!Send`), and handles ([`Table`], ...) hold the state weakly: dropping the
-//!   [`Lua`] closes the VM (running every userdata finalizer), after which handles are inert.
+//! - Callbacks and methods are closures that capture nothing (checked at compile time); the host's data is
+//!   one context value ([`Lua::set_context`] / [`Lua::context`]). The instruction hook is a plain function.
+//! - The state is single-threaded (`!Send`) and has one owner, the [`Lua`] (boxed: its address is the allocator's
+//!   `ud`); dropping it closes the VM (running every userdata finalizer). Handles ([`Table`], ...) are plain
+//!   `u32` registry refs plus the VM's generation: every use takes the [`Lua`] explicitly and a handle of another
+//!   VM is refused. A handle is a temporary of the open scope: the host's entry points and every callback release
+//!   the refs they created when they end ([`Lua::mark`] / [`Lua::release_to`]); [`Function::keep`] makes one that
+//!   outlives scopes until [`Function::free`].
 //!
 //! Memory: Lua allocates through [`lua_alloc`], which counts bytes and refuses growth past
 //! [`Lua::set_memory_limit`] (Lua then raises its memory error). Rust code that runs between Lua calls (callbacks,
@@ -18,7 +24,10 @@
 //! when a metamethod may run), and a callback reports its `Err` with `lua_error` from a frame that holds nothing
 //! to drop (`callback::trampoline`). The process is `panic = "abort"`, and an error outside any protected call
 //! (`lua_atpanic`) prints and aborts.
-#![allow(clippy::multiple_unsafe_ops_per_block)]
+#![allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "FFI calls are grouped per Lua operation"
+)]
 
 mod callback;
 mod ffi;
@@ -32,14 +41,13 @@ pub use value::{
 
 use crate::prelude::*;
 use alloc::alloc::{alloc, dealloc, realloc};
-use alloc::rc::Rc;
 use core::alloc::Layout;
 use core::any::TypeId;
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::ffi::{c_int, c_void};
 use core::fmt;
-use core::mem::ManuallyDrop;
 use core::ptr;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use ffi::{
     LUA_ERRMEM, LUA_ERRSYNTAX, LUA_GCCOLLECT, LUA_GLOBALSINDEX, LUA_REGISTRYINDEX, LUA_TSTRING,
     lua_CFunction, lua_State,
@@ -74,28 +82,36 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-type HookFn = Box<dyn Fn(&Lua) -> Result<()>>;
+/// The instruction hook: a plain function; the host reaches its data through [`Lua::context`].
+pub type HookFn = fn(&Lua) -> Result<()>;
 
-/// The state every Lua thread of one VM shares; the allocator's `ud`.
-pub(crate) struct Inner {
-    pub(crate) state: Cell<*mut lua_State>,
+/// The Lua VM. Owns the state and everything the allocator and the callbacks reach through it; see the module docs.
+pub struct Lua {
+    state: Cell<*mut lua_State>,
     used: Cell<usize>,
     limit: Cell<usize>,
     /// The allowance past `limit`: [`SLACK`] while Rust code runs, 0 while Lua code runs.
-    pub(crate) slack: Cell<usize>,
-    hook: RefCell<Option<HookFn>>,
-    /// Registry refs of the userdata metatables, by type.
-    pub(crate) metatables: RefCell<Vec<(TypeId, c_int)>>,
+    slack: Cell<usize>,
+    hook: Cell<Option<HookFn>>,
+    /// Registry refs of the userdata metatables, by type (taken and put back, never borrowed across a call).
+    metatables: Cell<Vec<(TypeId, c_int)>>,
+    /// The host's context ([`Lua::set_context`]), what callbacks reach through [`Lua::context`].
+    context: Cell<*const ()>,
     /// Registry ref of the base library's `tostring`.
-    pub(crate) tostring: Cell<c_int>,
+    tostring: Cell<c_int>,
+    /// The registry refs of the handles made since the outermost open scope began, in creation order.
+    temps: Cell<Vec<c_int>>,
+    /// Identifies this VM among all that ever lived in the process; a handle carries its VM's.
+    vm_id: u32,
 }
 
-impl Drop for Inner {
+static VM_IDS: AtomicU32 = AtomicU32::new(1);
+
+impl Drop for Lua {
     fn drop(&mut self) {
         let l = self.state.get();
         if !l.is_null() {
-            // SAFETY: `l` is the live state this value created; closing runs the userdata finalizers, which only
-            // drop Rust values (handles see the dead `Weak` and do nothing).
+            // SAFETY: `l` is the live state this value created; finalizers only drop Rust values.
             unsafe { ffi::lua_close(l) };
         }
     }
@@ -108,8 +124,8 @@ unsafe extern "C" fn lua_alloc(
     osize: usize,
     nsize: usize,
 ) -> *mut c_void {
-    // SAFETY: `ud` is the `Inner` passed to `lua_newstate`, alive for the whole life of the state.
-    let inner = unsafe { &*(ud as *const Inner) };
+    // SAFETY: `ud` is the `Lua` passed to `lua_newstate`, alive for the whole life of the state.
+    let inner = unsafe { &*(ud as *const Lua) };
     // Lua 5.1 passes garbage sizes with a null block.
     let osize = if p.is_null() { 0 } else { osize };
     if nsize == 0 {
@@ -160,28 +176,30 @@ unsafe extern "C" fn at_panic(l: *mut lua_State) -> c_int {
     anvil_platform::process::abort()
 }
 
-/// The Lua VM. Owns the state; see the module docs.
-pub struct Lua(pub(crate) Rc<Inner>);
-
 impl Lua {
-    /// A VM with the base, table, string and math libraries (no `os`, `io`, `package` or `debug`).
-    pub fn new() -> Result<Self> {
-        let inner = Rc::new(Inner {
+    /// A VM with the base, table, string and math libraries (no `os`, `io`, `package` or `debug`). Boxed: the
+    /// allocator's `ud` is the address of the value.
+    pub fn new() -> Result<Box<Self>> {
+        let lua = Box::new(Self {
             state: Cell::new(ptr::null_mut()),
             used: Cell::new(0),
             limit: Cell::new(usize::MAX),
             slack: Cell::new(SLACK),
-            hook: RefCell::new(None),
-            metatables: RefCell::new(Vec::new()),
+            hook: Cell::new(None),
+            metatables: Cell::new(Vec::new()),
+            context: Cell::new(ptr::null()),
             tostring: Cell::new(0),
+            temps: Cell::new(Vec::new()),
+            vm_id: VM_IDS.fetch_add(1, Relaxed),
         });
-        // SAFETY: `ud` points at the `Inner`, which outlives the state (it closes the state when dropped).
-        let l = unsafe { ffi::lua_newstate(lua_alloc, Rc::as_ptr(&inner) as *mut c_void) };
+        // SAFETY: `ud` points at the boxed `Lua`, which outlives the state (it closes the state when dropped).
+        let l = unsafe {
+            ffi::lua_newstate(lua_alloc, ptr::from_ref(&*lua).cast::<c_void>().cast_mut())
+        };
         if l.is_null() {
             return Err(Error::Memory);
         }
-        inner.state.set(l);
-        let lua = Self(inner);
+        lua.state.set(l);
         let opens: [lua_CFunction; 4] = [
             ffi::luaopen_base,
             ffi::luaopen_table,
@@ -199,47 +217,98 @@ impl Lua {
             }
             ffi::lua_pushlstring(l, c"tostring".as_ptr(), 8);
             ffi::lua_rawget(l, LUA_GLOBALSINDEX);
-            lua.0.tostring.set(ffi::luaL_ref(l, LUA_REGISTRYINDEX));
-            callback::register_closure_metatable(&lua)?;
+            lua.tostring.set(ffi::luaL_ref(l, LUA_REGISTRYINDEX));
         }
         Ok(lua)
     }
 
     pub(crate) fn state(&self) -> *mut lua_State {
-        self.0.state.get()
+        self.state.get()
     }
 
-    /// The `Lua` of a running thread, without taking a strong count.
+    /// The `Lua` of a running thread.
     ///
     /// # Safety
-    /// `l` must belong to a live VM created by [`Lua::new`], whose `Lua` outlives the returned view.
-    pub(crate) unsafe fn view(l: *mut lua_State) -> ManuallyDrop<Lua> {
+    /// `l` must belong to a live VM created by [`Lua::new`], whose `Lua` outlives `'a`.
+    pub(crate) unsafe fn view<'a>(l: *mut lua_State) -> &'a Lua {
         let mut ud = ptr::null_mut();
-        // SAFETY: `l` is live; `ud` is the `Inner` pointer given to `lua_newstate` (`Rc::as_ptr`).
+        // SAFETY: `l` is live; `ud` is the `Lua` pointer given to `lua_newstate`.
         unsafe {
             ffi::lua_getallocf(l, &mut ud);
-            ManuallyDrop::new(Lua(Rc::from_raw(ud as *const Inner)))
+            &*(ud as *const Lua)
         }
+    }
+
+    /// Records `r` (a registry ref just made for a handle) in the open scope.
+    pub(crate) fn track(&self, r: c_int) {
+        let mut temps = self.temps.take();
+        temps.push(r);
+        self.temps.set(temps);
+    }
+
+    /// Refuses a handle of another VM.
+    pub(crate) fn check(&self, vm_id: u32) -> Result<()> {
+        if vm_id == self.vm_id {
+            Ok(())
+        } else {
+            Err(Error::runtime("the handle belongs to another Lua state"))
+        }
+    }
+
+    /// Opens a scope: the handles made from now on are temporaries until [`Self::release_to`] with the result.
+    pub fn mark(&self) -> usize {
+        let temps = self.temps.take();
+        let n = temps.len();
+        self.temps.set(temps);
+        n
+    }
+
+    /// Ends the scope opened at `mark`: frees the registry refs of every handle made since. Those handles (and
+    /// borrows from them) must not be used afterwards.
+    pub fn release_to(&self, mark: usize) {
+        let mut temps = self.temps.take();
+        let l = self.state();
+        for r in temps.drain(mark..) {
+            // SAFETY: the state is live; `r` is a ref this VM made and not yet freed.
+            unsafe { ffi::luaL_unref(l, LUA_REGISTRYINDEX, r) };
+        }
+        self.temps.set(temps);
     }
 
     /// Runs `f` (a call into Lua code) with the memory limit exact instead of slack.
     pub(crate) fn in_lua<R>(&self, f: impl FnOnce() -> R) -> R {
-        let prev = self.0.slack.replace(0);
+        let prev = self.slack.replace(0);
         let r = f();
-        self.0.slack.set(prev);
+        self.slack.set(prev);
         r
     }
 
     /// Caps what Lua may allocate; past it Lua raises [`Error::Memory`].
     pub fn set_memory_limit(&self, bytes: usize) {
-        self.0.limit.set(bytes);
+        self.limit.set(bytes);
+    }
+
+    /// Stores the host's context: callbacks and the hook reach it through [`Lua::context`] instead of capturing
+    /// shared handles. The pointee must outlive the VM's last call.
+    pub fn set_context<T>(&self, ctx: &T) {
+        self.context.set(ptr::from_ref(ctx).cast());
+    }
+
+    /// The value given to [`Lua::set_context`].
+    ///
+    /// # Safety
+    /// `T` must be the type stored, and it must still be alive.
+    pub unsafe fn context<T>(&self) -> &T {
+        debug_assert!(!self.context.get().is_null());
+        // SAFETY: per the contract.
+        unsafe { &*self.context.get().cast() }
     }
 
     /// Runs `f` every `every_nth` VM instructions (on every coroutine). An `Err` is raised as a Lua error at that
-    /// point, which is how a script gets stopped. `f` must not call `set_global_hook`.
-    pub fn set_global_hook(&self, every_nth: u32, f: impl Fn(&Lua) -> Result<()> + 'static) {
-        *self.0.hook.borrow_mut() = Some(Box::new(f));
-        // SAFETY: the hook only reads `Inner::hook` through the state's allocator `ud`.
+    /// point, which is how a script gets stopped.
+    pub fn set_global_hook(&self, every_nth: u32, f: HookFn) {
+        self.hook.set(Some(f));
+        // SAFETY: the hook only reads `Lua::hook` through the state's allocator `ud`.
         unsafe {
             ffi::lua_sethook(
                 self.state(),
@@ -353,10 +422,12 @@ impl Chunk<'_> {
     }
 
     pub fn exec(self) -> Result<()> {
-        self.into_function()?.call(())
+        let lua = self.lua;
+        self.into_function()?.call(lua, ())
     }
 
     pub fn eval<R: FromLuaMulti>(self) -> Result<R> {
-        self.into_function()?.call(())
+        let lua = self.lua;
+        self.into_function()?.call(lua, ())
     }
 }

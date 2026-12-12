@@ -140,11 +140,10 @@ fn dress(
     }
     for cover in &covers {
         commands.entity(cover).put(Dressed);
-        let (tags, style) = tips(&data.db);
+        let (tags, style) = tips(data.db);
         let tip = pick(&tags, gd_game_core::rng::u32(..))
             .map(|t| assets.fonts.tag(t).to_owned())
             .unwrap_or_else(|| "<Insert Loading Tip Here>".to_owned());
-        // The tip's font: the unscaled style at min(1, W / 1920).
         let s = (screen.x / 1920.0).min(1.0);
         let pie = PieOmatic::load(&data);
         let pie_img = pie.as_ref().map(|p| assets.images.add(p.image()));
@@ -180,7 +179,6 @@ fn dress(
                 Some([1.0; 3]),
             );
         }
-        // The hourglass: the grey disc at full alpha, the colour fan over it (`spin`).
         if let (Some(pie), Some(img)) = (pie, pie_img) {
             let (w, h) = (pie.size.x as f32 * PIE_SCALE, pie.size.y as f32 * PIE_SCALE);
             let r = URect::new(screen.x - 100.0 - w * 0.5, screen.y - 100.0 - h * 0.5, w, h);
@@ -202,7 +200,6 @@ fn spin(
     covers: Query<&BackgroundColor, With<LoadingCover>>,
     mut pies: Query<(&mut PieOmatic, &mut ImageNode, &ChildOf)>,
     mut images: ResMut<Assets<Image>>,
-    // The frame's sub-millisecond rest, carried so high frame rates do not slow the hourglass.
     mut carry: Local<f32>,
 ) {
     let ms = gd_game_core::session::frame_ms(&mut carry, &time).max(0) as u32;

@@ -47,10 +47,11 @@ impl Plugin for DamageSectorsPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn damage_tick(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     (time, mut carry): (Res<Time>, Local<f32>),
-    data: Res<GameData>,
     levels: Res<Levels>,
     mut ticks: ResMut<TickManager>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -90,18 +91,20 @@ fn damage_tick(
             warn!("damage sector: combat type {}", sector.kind);
             continue;
         };
-        let at = tf.translation + tf.rotation * crate::monster_skills::character_center(&data, ch);
+        let at = tf.translation + tf.rotation * ch.center();
         for _ in 0..n {
-            afflictions.apply_damage(ty, cb.profile.sheet.life * sector.damage);
+            afflictions.apply_damage(ty, profiles[cb.profile].sheet.life * sector.damage);
             if let Some(c) = constitution.as_deref_mut() {
                 c.enter_combat(SECTOR_COMBAT);
             }
             if !sector.record.is_empty() {
-                gd_game_core::visuals::notify(&mut commands, &sector.record);
+                // Once a second at most: the interned name outlives the effect.
+                let record = Sym::new(&sector.record);
+                gd_game_core::visuals::notify(&mut commands, record.as_str());
                 commands.spawn((
                     gd_game_core::visuals::EffectSpec {
                         despawn_when_complete: true,
-                        ..gd_game_core::visuals::EffectSpec::record(sector.record.clone())
+                        ..gd_game_core::visuals::EffectSpec::record(record)
                     },
                     Transform::from_translation(at),
                 ));

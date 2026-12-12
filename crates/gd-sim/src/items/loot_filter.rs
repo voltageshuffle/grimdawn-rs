@@ -179,7 +179,7 @@ fn types<'a>(item: &'a ItemFacts, store: StoreKind) -> impl Iterator<Item = u8> 
                 .or_else(|| {
                     a.values
                         .first()
-                        .and_then(|(f, _)| crate::attributes::lookup(f))
+                        .and_then(|(f, _)| crate::stat_map::def_of(*f))
                 })
                 .map(|d| d.ty)
         })
@@ -187,12 +187,12 @@ fn types<'a>(item: &'a ItemFacts, store: StoreKind) -> impl Iterator<Item = u8> 
 
 /// The filter's Armor group (option 15): head, chest, legs, feet, hands, shoulders
 /// (item types 1, 3, 4, 5, 7, 14).
-pub fn is_armor(item_type: u32) -> bool {
+pub(crate) fn is_armor(item_type: u32) -> bool {
     matches!(item_type, 1 | 3 | 4 | 5 | 7 | 14)
 }
 
 /// The filter's Accessories group (option 16): amulet, ring, waist, medal (item types 2, 6, 13, 15).
-pub fn is_accessory(item_type: u32) -> bool {
+pub(crate) fn is_accessory(item_type: u32) -> bool {
     matches!(item_type, 2 | 6 | 13 | 15)
 }
 
@@ -238,8 +238,8 @@ pub fn passes(f: &[bool; COUNT], mode: Mode, item: &ItemFacts, masteries: &Maste
     if !quality {
         return false;
     }
-    let w = super::illusion::weapon_type(&r.class);
-    let ty = super::illusion::item_type(&r.class);
+    let w = super::illusion::weapon_type(r.class);
+    let ty = super::illusion::item_type(r.class);
     let two_handed_melee = r.class.starts_with("WeaponMelee") && r.class.ends_with("2h");
     let kind = (f[8] && (matches!(w, 2..=4) || w == 7))
         || (f[9] && two_handed_melee)
@@ -263,42 +263,42 @@ pub fn passes(f: &[bool; COUNT], mode: Mode, item: &ItemFacts, masteries: &Maste
                 .any(|(m, _)| masteries.level_of(m.as_str()).unwrap_or(false) == mine)
             || (mine && sk.iter().any(|(s, _)| masteries.owns_class(s.as_str())))
     };
-    let checks: [(usize, &dyn Fn() -> bool); 22] = [
-        (18, &|| damage(&[2, 60])),
-        (19, &|| damage(&[4, 3, 60])),
-        (20, &|| damage(&[6, 58, 60])),
-        (21, &|| damage(&[5, 58, 60])),
-        (22, &|| damage(&[8, 58, 60])),
-        (23, &|| damage(&[7, 60])),
-        (24, &|| damage(&[9, 60])),
-        (25, &|| damage(&[11, 60])),
-        (26, &|| damage(&[10, 60])),
-        (27, &|| damage(&[15, 60])),
-        (28, &|| item.pet_bonus),
-        (29, &|| mastery(true)),
-        (30, &|| mastery(false)),
-        (40, &|| chars(&[4])),
-        (41, &|| chars(&[6])),
-        (31, &|| chars(&[13, 14, 15, 16])),
-        (32, &|| types(item, StoreKind::Skill).any(|x| x == 1)),
-        (33, &|| damage(&[59])),
-        (34, &|| chars(&[21, 22])),
-        (35, &|| chars(&[23, 24])),
-        (36, &|| {
-            types(item, StoreKind::Defense).any(|x| {
-                [
-                    2, 4, 5, 6, 7, 8, 9, 10, 11, 14, 42, 43, 44, 45, 46, 47, 57, 16, 15, 58,
-                ]
-                .contains(&x)
-            })
+    let test = |opt: usize| match opt {
+        18 => damage(&[2, 60]),
+        19 => damage(&[4, 3, 60]),
+        20 => damage(&[6, 58, 60]),
+        21 => damage(&[5, 58, 60]),
+        22 => damage(&[8, 58, 60]),
+        23 => damage(&[7, 60]),
+        24 => damage(&[9, 60]),
+        25 => damage(&[11, 60]),
+        26 => damage(&[10, 60]),
+        27 => damage(&[15, 60]),
+        28 => item.pet_bonus,
+        29 => mastery(true),
+        30 => mastery(false),
+        40 => chars(&[4]),
+        41 => chars(&[6]),
+        31 => chars(&[13, 14, 15, 16]),
+        32 => types(item, StoreKind::Skill).any(|x| x == 1),
+        33 => damage(&[59]),
+        34 => chars(&[21, 22]),
+        35 => chars(&[23, 24]),
+        36 => types(item, StoreKind::Defense).any(|x| {
+            [
+                2, 4, 5, 6, 7, 8, 9, 10, 11, 14, 42, 43, 44, 45, 46, 47, 57, 16, 15, 58,
+            ]
+            .contains(&x)
         }),
-        (37, &|| types(item, StoreKind::Retaliation).next().is_some()),
-    ];
+        _ => types(item, StoreKind::Retaliation).next().is_some(),
+    };
     let mut asked = false;
-    for (opt, test) in &checks {
-        if f[*opt] {
+    for opt in [
+        18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 40, 41, 31, 32, 33, 34, 35, 36, 37,
+    ] {
+        if f[opt] {
             asked = true;
-            if test() {
+            if test(opt) {
                 return true;
             }
         }

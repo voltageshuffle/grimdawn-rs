@@ -37,8 +37,11 @@
 //! `gd_game_core::rng`; `alwaysBob` is not read (its consumer is not traced); a floater's
 //! region box is its mesh box through its placement (world axes).
 use crate::prelude::*;
+use gd_formats::anm::Animation;
 use gd_formats::arz::Record;
-use gd_render::model::{Animator, ModelCache};
+use gd_formats::sym::Sym;
+use gd_game_core::character::AnimCache;
+use gd_render::model::Animator;
 
 pub struct DecorationAnimPlugin;
 
@@ -51,51 +54,60 @@ impl Plugin for DecorationAnimPlugin {
     }
 }
 
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct DecorationAnims {
-    pub base: String,
-    /// `animation1..5` with their chance in percent (> 0).
-    pub choices: Vec<(String, f32)>,
+    pub base: &'static str,
+    /// `animation1..5` with their chance in percent (> 0); the first `choices` are set.
+    paths: [(&'static str, f32); 5],
+    choices: u8,
     pub play_once: bool,
     /// `WeatherDecoration`: one random pick, looped.
     pub weather: bool,
 }
 
+/// The parsed animations of a [`DecorationAnims`]: the base, then each choice (`None`: unreadable, the animation
+/// stays).
+#[derive(Component)]
+struct AnimClips(Vec<Option<Handle<Animation>>>);
+
 impl DecorationAnims {
     pub fn from_record(rec: &Record) -> Option<Self> {
-        let weather = match rec.class.as_str() {
+        let weather = match rec.class {
             "Decoration" | "Floater" => false,
             "WeatherDecoration" => true,
             _ => return None,
         };
-        let base = rec.str("animation").filter(|s| !s.is_empty())?.to_owned();
-        let choices = (1..=5)
-            .filter_map(|i| {
-                let chance = rec.f32(&format!("animation{i}Chance")).unwrap_or(0.0);
-                let path = rec
-                    .str(&format!("animation{i}"))
-                    .filter(|s| !s.is_empty())?;
-                (chance > 0.0).then(|| (path.to_owned(), chance))
-            })
-            .collect();
+        let base = rec.str("animation")?;
+        let mut paths = [("", 0.0); 5];
+        let mut choices = 0;
+        for i in 1..=5 {
+            let chance = rec.f32(&format!("animation{i}Chance")).unwrap_or(0.0);
+            if let Some(path) = rec.str(&format!("animation{i}"))
+                && chance > 0.0
+            {
+                paths[choices] = (path, chance);
+                choices += 1;
+            }
+        }
         Some(Self {
             base,
-            choices,
+            paths,
+            choices: choices as u8,
             play_once: rec.bool("playOnce"),
             weather,
         })
     }
 
-    /// `GetRandomAnimation` for a roll `r` in [0, 100].
-    pub fn pick(&self, r: f32) -> &str {
+    /// `GetRandomAnimation` for a roll `r` in [0, 100]: 0 is the base, i + 1 the choice i.
+    pub fn pick(&self, r: f32) -> usize {
         let mut sum = 0.0;
-        for (path, chance) in &self.choices {
+        for (i, (_, chance)) in self.paths[..self.choices as usize].iter().enumerate() {
             if r - sum <= *chance {
-                return path;
+                return i + 1;
             }
             sum += chance;
         }
-        &self.base
+        0
     }
 }
 
@@ -108,11 +120,17 @@ fn start_animations(
     mut commands: Commands,
     new: Query<(Entity, &DecorationAnims), Added<DecorationAnims>>,
     data: Res<gd_game_core::data::GameData>,
-    mut cache: ResMut<ModelCache>,
+    mut anims: ResMut<AnimCache>,
 ) {
     for (e, d) in &new {
-        let path = if d.weather { d.pick(roll()) } else { &d.base };
-        if let Some(anim) = cache.anim(&data, path) {
+        let clips = AnimClips(
+            core::iter::once(d.base)
+                .chain(d.paths[..d.choices as usize].iter().map(|p| p.0))
+                .map(|path| anims.anim(&data, Sym::new(path)))
+                .collect(),
+        );
+        let first = if d.weather { d.pick(roll()) } else { 0 };
+        if let Some(anim) = clips.0[first].clone() {
             commands.entity(e).try_insert(Animator {
                 anim,
                 time: 0.0,
@@ -120,24 +138,27 @@ fn start_animations(
                 looped: d.weather,
             });
         }
+        commands.entity(e).try_insert(clips);
     }
 }
 
 fn next_animation(
-    mut q: Query<(&DecorationAnims, &mut Animator)>,
-    data: Res<gd_game_core::data::GameData>,
-    mut cache: ResMut<ModelCache>,
+    mut q: Query<(&DecorationAnims, &AnimClips, &mut Animator)>,
+    anims: Res<AnimCache>,
 ) {
-    for (d, mut a) in &mut q {
+    for (d, clips, mut a) in &mut q {
         if a.looped || d.play_once {
             continue;
         }
-        let len = a.anim.num_frames.saturating_sub(1) as f32 / a.anim.frame_rate.max(1) as f32;
+        let Some(clip) = anims.store.get(&a.anim) else {
+            continue;
+        };
+        let len = clip.num_frames.saturating_sub(1) as f32 / clip.frame_rate.max(1) as f32;
         if a.time < len {
             continue;
         }
         let over = a.time - len;
-        if let Some(anim) = cache.anim(&data, d.pick(roll())) {
+        if let Some(anim) = clips.0[d.pick(roll())].clone() {
             a.anim = anim;
         }
         a.time = over;

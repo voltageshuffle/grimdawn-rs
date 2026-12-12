@@ -34,9 +34,9 @@ fn dress_shrines(
     mut a: CharAssets,
 ) {
     for (e, sh) in &new {
-        let db = a.data.db.clone();
+        let db = a.data.db;
         let model = match db
-            .get(&sh.record)
+            .get_sym(sh.record)
             .and_then(|r| r.str("mesh"))
             .map(|m| a.model_ready(m))
         {
@@ -46,8 +46,8 @@ fn dress_shrines(
         };
         commands.entity(e).try_put(ShrineLook::default());
         if let Some(model) = model {
-            gd_render::model::spawn_model(&mut commands, e, &model);
-            gd_render::fx::spawn_mesh_attachments(&mut commands, &a.data, &model, e);
+            a.spawn_model(&mut commands, e, &model);
+            gd_render::fx::spawn_mesh_attachments(&mut commands, &a.data, a.asset(&model), e);
         }
     }
 }
@@ -65,11 +65,11 @@ fn story_locks(
             continue;
         };
         let Some(rt) = rt.as_ref() else { continue };
-        let story = rt.story.borrow();
+        let story = &rt.story;
         let Some(o) = story.entities.get(id) else {
             continue;
         };
-        let (record, at) = (o.record.clone(), Vec3::from(o.origin));
+        let (record, at) = (o.record.as_str().to_owned(), Vec3::from(o.origin));
         match o.class {
             ObjClass::Shrine => {
                 out.write(ShrineLock { record, at, locked });
@@ -97,7 +97,7 @@ fn shrine_looks(
         }
         let first = look.shown.is_none();
         look.shown = Some(restored);
-        let Some(rec) = assets.data.db.get(&sh.record) else {
+        let Some(rec) = assets.data.db.get_sym(sh.record) else {
             continue;
         };
         let (anim, speed) = match (restored, first) {
@@ -108,10 +108,11 @@ fn shrine_looks(
                 "dormantToRestoredAnimationSpeed",
             ),
         };
-        if let Some(an) = rec
-            .str(anim)
-            .and_then(|p| assets.cache.anim(&assets.data, p))
-        {
+        if let Some(an) = rec.str(anim).and_then(|p| {
+            assets
+                .anims
+                .anim(&assets.data, gd_formats::sym::Sym::new(p))
+        }) {
             commands.entity(e).put(Animator {
                 anim: an,
                 time: 0.0,
@@ -137,7 +138,7 @@ fn shrine_looks(
             && let Some(snd) = rec.str("dormantToRestoredSound").filter(|s| !s.is_empty())
         {
             sound.write(gd_game_core::visuals::PlaySound {
-                pak: snd.to_owned(),
+                pak: snd,
                 at: Some(gt.translation()),
             });
         }

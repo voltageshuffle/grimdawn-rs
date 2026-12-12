@@ -37,7 +37,7 @@
 //!   and runs `ProcessFragmentation(0, its coords)` (the `projectileFragmentsName` split, besides the one at
 //!   each hit). `ProjectileHit` / `ProjectileStop` split once more with `fragmentOnStop`. [`Fragmenting`].
 //!
-//! PORT: the owner's centre of mass is `monster_skills::character_center` (the mesh's bind-pose bounding box); a
+//! PORT: the owner's centre of mass is `Character::center` (the mesh's bind-pose bounding box); a
 //! wall or a closed door stops these projectiles as it does the others (`fly_projectiles`).
 use super::*;
 
@@ -126,7 +126,7 @@ pub(super) fn flight_of(
     let f = |k: &str| prec.f32(k).unwrap_or(0.0);
     // `(int)(x × 1000)` ms.
     let ms = |k: &str| (f(k) * 1000.0) as i32 as f32 / 1000.0;
-    match prec.class.as_str() {
+    match prec.class {
         "ProjectileBoomerang" => Some(Flight::Boomerang {
             speed: vel.length(),
             dir: vel.normalize_or(Vec3::Z),
@@ -200,8 +200,8 @@ pub(super) fn inverse_start(flight: &Flight, start: Vec3) -> Option<Vec3> {
 }
 
 /// `GetCenterOfMass` × its coords.
-pub(super) fn owner_center(data: &GameData, tf: &Transform, ch: &Character) -> Vec3 {
-    tf.translation + tf.rotation * crate::monster_skills::character_center(data, ch)
+pub(super) fn owner_center(tf: &Transform, ch: &Character) -> Vec3 {
+    tf.translation + tf.rotation * ch.center()
 }
 
 /// The class's `UpdateSelf` before the base's: sets this frame's velocity; `true` when the class stops it.

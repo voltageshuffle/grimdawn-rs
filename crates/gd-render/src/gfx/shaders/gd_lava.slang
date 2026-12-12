@@ -54,7 +54,7 @@ float4 fragment(VertexOutput i)
     LavaMaterial* m = pc.material;
     LavaParams water = m->params;
     float4* env = pc.env;
-    if (view->color_grading.exposure > 0.5 || view->exposure > 0.1) {
+    if (view->rig.on > 0.5 || view->exposure > 0.1) {
         return float4(0.0);
     }
     float time = pc.globals->time;

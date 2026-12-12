@@ -30,8 +30,7 @@
 //! pair when they end, hit or not; other projectile classes never do. The Primary pair runs at the
 //! cast of [`primary_activates`] parents; [`primary_only`] ones run nothing else.
 //! `SkillSecondary_BuffRadius` buffs the caster only and keeps its own duration (no stock record
-//! uses it or `SkillSecondary_Bonus`). `AttackInfo.replica` skips a `Skill_AttackWeapon`'s ordinary activation; the
-//! port's weapon splashes are plain [`SkillHit`](gd_game_core::casting::SkillHit)s outside the
+//! uses it or `SkillSecondary_Bonus`). The port's weapon splashes are plain [`SkillHit`](gd_game_core::casting::SkillHit)s outside the
 //! cast's target list, so a splash starts no secondaries and no second splash. PORT: the splash's
 //! target effect is not told apart. Cadence's ordinary attacks run none.
 //! On-hit / on-kill ones roll their chance: `OnKillAttackRadius` on kills
@@ -55,7 +54,7 @@ pub struct SecondaryPlugin;
 
 impl Plugin for SecondaryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Activate>().add_systems(
+        app.add_message::<Activate>().add_systems(
             Update,
             // After the frame's combat / casting writers: a hit's procs resolve after the hit that
             // caused them (`SkillAutoCastController::AppraiseAndExecute` fires inside the hit).
@@ -118,9 +117,6 @@ pub struct Activate {
     pub point: Vec3,
     pub mode: Mode,
     pub level_index: usize,
-    /// `AttackInfo.replica`: `Skill_AttackWeapon::TargetResult` skips the ordinary secondaries.
-    /// Nothing writes it.
-    pub replica: bool,
 }
 
 /// Parent classes whose `ActivateNow` calls `PrimaryActivateSecondarySkills`. PORT:
@@ -169,7 +165,6 @@ impl Activate {
             point,
             mode: Mode::Normal,
             level_index,
-            replica: false,
         })
     }
 
@@ -193,7 +188,6 @@ impl Activate {
             point,
             mode: Mode::Special,
             level_index,
-            replica: false,
         })
     }
 
@@ -205,7 +199,6 @@ impl Activate {
             point,
             mode: Mode::Primary,
             level_index,
-            replica: false,
         }
     }
 }
@@ -234,8 +227,8 @@ pub fn kind(class: &str) -> Option<Kind> {
 
 fn cast_record(data: &GameData, sec: Sym) -> Sym {
     data.db
-        .get(sec.as_str())
-        .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
+        .get_sym(sec)
+        .and_then(gd_game_core::casting::profile_sym)
         .unwrap_or(sec)
 }
 
@@ -262,7 +255,7 @@ pub fn beam_targets(
     .collect()
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[inline(never)]
 fn tethers(
     mut commands: Commands,
@@ -330,7 +323,7 @@ fn tethers(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn activate(
     mut commands: Commands,
@@ -353,7 +346,7 @@ fn activate(
         } else {
             l.secondary_parents().find(|p| {
                 data.db
-                    .get(p.as_str())
+                    .get_sym(*p)
                     .and_then(|r| {
                         gd_sim::skills::profile_name(r)
                             .map(|b| b.eq_ignore_ascii_case(m.skill.as_str()))
@@ -362,20 +355,11 @@ fn activate(
             })
         };
         let Some(key) = key else { continue };
-        if m.replica
-            && matches!(m.mode, Mode::Normal | Mode::All)
-            && data
-                .db
-                .get(key.as_str())
-                .is_some_and(|r| r.class.starts_with("Skill_AttackWeapon"))
-        {
-            continue;
-        }
         let list = l.all_secondaries_of(key);
         let first = m.targets.first().copied();
         let first_at = first.and_then(|t| tfs.get(t).ok()).map(|t| t.translation);
         for (sec, li) in list {
-            let Some(rec) = data.db.get(sec.as_str()) else {
+            let Some(rec) = data.db.get_sym(*sec) else {
                 continue;
             };
             if rec.class == "SkillSecondary_Tether" && matches!(m.mode, Mode::Normal | Mode::All) {
@@ -434,7 +418,7 @@ fn activate(
                 }
                 continue;
             }
-            let Some(kind) = kind(&rec.class) else {
+            let Some(kind) = kind(rec.class) else {
                 continue;
             };
             // `SkillSecondary_BuffRadius` acts only at the parent's cast (`PrimaryActivateNow`).
@@ -502,7 +486,7 @@ fn on_kill(
         for (sec, li) in l.all_secondaries_of(skill) {
             let Some(rec) = data
                 .db
-                .get(sec.as_str())
+                .get_sym(*sec)
                 .filter(|r| r.class == "SkillSecondary_OnKillAttackRadius")
             else {
                 continue;
@@ -547,7 +531,7 @@ fn on_hit_taken(
             for (sec, li) in l.all_secondaries_of(parent) {
                 let Some(rec) = data
                     .db
-                    .get(sec.as_str())
+                    .get_sym(*sec)
                     .filter(|r| r.class == "SkillSecondary_OnHitBuffRadius")
                 else {
                     continue;

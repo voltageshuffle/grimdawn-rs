@@ -6,7 +6,11 @@ pub fn path() -> String {
     anvil_platform::path::join(&gd_game_core::session::data_dir(), "Settings/options.txt")
 }
 
+/// Writes `options` to the player's `options.txt`; options loaded from an override file are never stored.
 pub fn store(options: &GameOptions) {
+    if options.transient {
+        return;
+    }
     gd_game_core::session::write_user_file("options", &path(), options.write());
 }
 

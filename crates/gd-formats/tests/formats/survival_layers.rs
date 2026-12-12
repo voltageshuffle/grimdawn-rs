@@ -36,8 +36,8 @@ fn survival_mod_mounts_and_unmounts() {
     assert_ne!(
         db.get("records/controllers/enemy/controller_a1m_001.dbr")
             .unwrap()
-            .fields,
-        stock_rec.fields,
+            .fields(),
+        stock_rec.fields(),
         "mod record replaces the stock one"
     );
     db.remove_mod();

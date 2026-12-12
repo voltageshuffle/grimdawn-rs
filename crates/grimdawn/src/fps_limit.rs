@@ -8,6 +8,7 @@
 use crate::prelude::*;
 use anvil_platform::time::{Instant, sleep};
 use core::time::Duration;
+use gd_formats::options::Opt;
 use gd_game_core::options::GameOptions;
 
 pub struct FpsLimitPlugin;
@@ -19,7 +20,7 @@ impl Plugin for FpsLimitPlugin {
 }
 
 fn pace(options: Res<GameOptions>, mut next: Local<Option<Instant>>) {
-    let fps = options.int("maxFPS");
+    let fps = options.int(Opt::MaxFPS);
     if fps <= 0 {
         *next = None;
         return;

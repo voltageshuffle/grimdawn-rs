@@ -47,9 +47,9 @@
 //! Hover tooltip: the skill's tooltip, rollover mode 4 (centred below the icon, clamped to the screen).
 //! Both tooltips hide while a window covers the bar / hotbar: the pause menu, the map / journal and a
 //! registered window button / blocker in front of the rect.
+use super::hud::HudSlot;
 use super::{HudValues, Ui};
 use crate::prelude::*;
-use alloc::borrow::Cow;
 use anvil_platform::collections::HashMap;
 use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
@@ -57,7 +57,7 @@ use gd_game::buff_bar::{Track, Tracked};
 use gd_game_core::data::GameData;
 
 /// `orbhud/hud_playerstatusicons.dbr` or, with `standardHUD`, `hud_playerstatusicons.dbr`.
-fn record(ui: &Ui) -> Option<gd_formats::arz::Record> {
+fn record<'a>(ui: &Ui<'a, '_, '_>) -> Option<&'a gd_formats::arz::Record> {
     let rec = ui
         .record(ui.hud_master())?
         .str("hudPlayerStatusIcons")?
@@ -74,18 +74,18 @@ const SWEEP_STEPS: u8 = 64;
 
 #[derive(Clone, Debug)]
 pub struct DotIcon {
-    pub icon: &'static str,
+    pub icon: Sym,
     pub left: f32,
     pub ty: gd_sim::attributes::CombatType,
     pub magnitude: i32,
 }
 
-/// One icon of the target info widget's debuff strip (`monsterBarsDebuffs`): text as
-/// `PlayerStatusIcons::RefreshIcon` type 0.
-#[derive(Clone, Debug, PartialEq)]
+/// One icon of the target info widget's debuff strip (`monsterBarsDebuffs`): `secs` is the red countdown text of
+/// `PlayerStatusIcons::RefreshIcon` type 0 (1..=3 s).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetDebuff {
-    pub icon: String,
-    pub text: Option<String>,
+    pub icon: Sym,
+    pub secs: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,14 +230,14 @@ impl BuffBar {
             }
         }
         for d in dots {
-            let (icon, left) = (&d.icon, &d.left);
-            let key_matches = |e: &Entry| e.key.is_none() && e.icon.as_str() == *icon;
+            let (icon, left) = (d.icon, &d.left);
+            let key_matches = |e: &Entry| e.key.is_none() && e.icon == icon;
             let i = match self.0.iter().position(key_matches) {
                 Some(i) => i,
                 None => {
                     let e = Entry {
                         key: None,
-                        icon: Sym::new(icon),
+                        icon,
                         tip: None,
                         debuff: true,
                         round: false,
@@ -434,7 +434,15 @@ pub fn dot_lines(
     out
 }
 
-pub fn debuff_icon(ty: gd_sim::attributes::CombatType) -> Option<&'static str> {
+/// [`debuff_icon`] of every type, interned, indexed by `ty as usize - 1` (the order of `CombatType::ALL`).
+pub fn debuff_icons() -> Vec<Option<Sym>> {
+    gd_sim::attributes::CombatType::ALL
+        .iter()
+        .map(|&t| debuff_icon(t).map(Sym::new))
+        .collect()
+}
+
+fn debuff_icon(ty: gd_sim::attributes::CombatType) -> Option<&'static str> {
     use gd_sim::attributes::CombatType as T;
     Some(match ty {
         T::Physical => "ui/hud/hud_durdamageicon_physical.tex",
@@ -497,7 +505,7 @@ fn layout(ui: &mut Ui, icons: &[StatusIcon]) -> Vec<URect> {
         .iter()
         .map(|i| {
             let own = ui
-                .image(i.icon.as_str())
+                .image_sym(i.icon)
                 .map_or(Vec2::splat(UNLOADED_ICON), |(_, s)| s.as_vec2());
             let w = if rw > 0.0 { ui.sc(rw) } else { own.x };
             let h = if rh > 0.0 { ui.sc(rh) } else { own.y };
@@ -665,7 +673,7 @@ fn icon_text(i: &StatusIcon) -> &str {
     i.text.as_ref().map_or("", |t| t.0.as_str())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn draw(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -770,7 +778,7 @@ pub fn draw(
         Vec2::new(size.x as f32, size.y as f32),
     );
     let Some(rec) = record(&ui) else { return };
-    let colors = sweep_colors(&rec);
+    let colors = sweep_colors(rec);
     let style = rec
         .str("cooldownFontStyle")
         .unwrap_or("records/ui/styles/text/style_skillcooldowntext.dbr")
@@ -782,7 +790,7 @@ pub fn draw(
     built.0 = layout(&mut ui, icons);
     let lh = ui.line_height(&style);
     for (index, (icon, &r)) in icons.iter().zip(&built.0).enumerate() {
-        if let Some((img, _)) = ui.image(icon.icon.as_str()) {
+        if let Some((img, _)) = ui.image_sym(icon.icon) {
             ui.quad_stretch(img, r, Color::WHITE);
         }
         let sweep = IconSweep {
@@ -823,9 +831,19 @@ pub fn draw(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a buff tooltip shows, as far as it changes it (the time left in 0.1 s steps).
+#[derive(Clone, Copy, PartialEq)]
+pub enum BuffKey {
+    Combo(i64, i32),
+    Dot(gd_sim::attributes::CombatType, i32, i32),
+    Absorb(Sym, i32),
+    Tip(Sym),
+}
+
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn buff_tooltip(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
@@ -846,7 +864,7 @@ pub fn buff_tooltip(
         Query<(&super::widgets::ButtonSound, &ChildOf, &InheritedVisibility)>,
         super::widgets::RootZ,
     ),
-    mut shown: Local<Option<(Cow<'static, str>, UVec2, usize)>>,
+    mut shown: Local<Option<(BuffKey, UVec2, usize)>>,
 ) {
     if fresh.begun() {
         *shown = Default::default();
@@ -875,151 +893,152 @@ pub fn buff_tooltip(
         Some(n) => vitals.status.get(n).zip(rects.get(n)),
         None => hit,
     };
-    let hover = {
-        let fonts = &canvas.assets.fonts;
-        hit.and_then(|(i, r)| {
-            // `PlayerStatusIcons::GetRolloverText` kind 2: tagHUDComboCharge (class 46), the multiplier line
-            // (49, when non-zero) and the time left (49; `…Precise` under 1000 ms). PORT: the stock text
-            // files lack both combo tags; the engine then shows the tag name.
-            if let Some((mult, ms)) = i.combo {
-                use super::floating::format_text;
-                use gd_game_core::floating::TextArg;
-                use gd_sim::skill_tooltip::{TextLine, class};
-                let line = |class, text| TextLine {
-                    class,
-                    text,
-                    icon: None,
-                };
-                let mut lines = vec![line(
-                    class::SKILL_NAME,
-                    format_text(fonts, "tagHUDComboCharge", &[]),
-                )];
-                if mult != 0 {
-                    lines.push(line(
-                        class::SKILL_STATS_CURRENT,
-                        format_text(
-                            fonts,
-                            "tagHUDComboChargeMultiplier",
-                            &[TextArg::Num(mult as f32)],
-                        ),
-                    ));
-                }
-                let tag = if ms < 1000 {
-                    "tagDotTimeRemainingPrecise"
-                } else {
-                    "tagDotTimeRemaining"
-                };
-                lines.push(line(
-                    class::SKILL_STATS_CURRENT,
-                    format_text(fonts, tag, &[TextArg::Num(ms as f32 * 0.001)]),
-                ));
-                let key = lines
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Some((Cow::Owned(key), Some(lines), *r));
-            }
-            if let Some((ty, mag, ms)) = i.dot {
-                let lines = dot_lines(fonts, ty, mag, ms);
-                if lines.is_empty() {
-                    return None;
-                }
-                let key = lines
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Some((Cow::Owned(key), Some(lines), *r));
-            }
-            // `Skill_ChargePotion::CreateUITrackerText`: name and absorption only.
-            if let (Some(absorb), Some(skill)) = (i.absorb, i.tip) {
-                let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-                    db: &canvas.data.db,
-                    trees: &canvas.data.skill_trees(),
-                    tags: &fonts.tags,
-                    book: &values.skills,
-                    player: None,
-                    pet_bonuses: &[],
-                };
-                let mods = links.map_or(&[][..], |l| l.mods_of(skill));
-                let lines =
-                    gd_sim::skill_tooltip::potion_tracker_lines(&ctx, skill.as_str(), mods, absorb);
-                let key = format!("{skill}|{absorb:.0}");
-                return Some((Cow::Owned(key), Some(lines), *r));
-            }
-            i.tip.map(|t| (Cow::Borrowed(t.as_str()), None, *r))
-        })
-    };
+    let hover = hit.and_then(|(i, r)| {
+        let key = if let Some((mult, ms)) = i.combo {
+            BuffKey::Combo(mult, ms / 100)
+        } else if let Some((ty, mag, ms)) = i.dot {
+            BuffKey::Dot(ty, mag, ms / 100)
+        } else if let (Some(absorb), Some(skill)) = (i.absorb, i.tip) {
+            BuffKey::Absorb(skill, absorb.round() as i32)
+        } else {
+            BuffKey::Tip(i.tip?)
+        };
+        Some((key, i, *r))
+    });
     let key = hover
         .as_ref()
-        .map(|(t, _, _)| (t.clone(), size, values.level as usize));
+        .map(|(k, _, _)| (*k, size, values.level as usize));
     if *shown == key {
         return;
     }
     *shown = key;
     canvas.clear(super::tip::TipOwner::Buff);
-    let Some((skill, combo_lines, anchor)) = hover else {
+    let Some((key, i, anchor)) = hover else {
         return;
     };
-    let lines = combo_lines.unwrap_or_else(|| {
-        // `Skill::CreateUITrackerText`: a skill with a `trackerOverride` tag shows only its name (class 46)
-        // and that text (class 47).
-        if let Some(over) = canvas.data.db.get(&skill).and_then(|r| {
-            r.str("trackerOverride")
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned)
-        }) {
-            let fonts = &canvas.assets.fonts;
-            let name = gd_sim::skills::profile_record_ref(&canvas.data.db, &skill)
-                .and_then(|p| p.str("skillDisplayName").map(str::to_owned))
-                .map(|t| super::floating::format_text(fonts, &t, &[]))
-                .unwrap_or_default();
-            let line = |class, text: String| gd_sim::skill_tooltip::TextLine {
+    let fonts = &canvas.assets.fonts;
+    let lines = match key {
+        // `PlayerStatusIcons::GetRolloverText` kind 2: tagHUDComboCharge (class 46), the multiplier line
+        // (49, when non-zero) and the time left (49; `…Precise` under 1000 ms). PORT: the stock text
+        // files lack both combo tags; the engine then shows the tag name.
+        BuffKey::Combo(..) => {
+            let (mult, ms) = i.combo.unwrap_or_default();
+            use super::floating::format_text;
+            use gd_game_core::floating::TextArg;
+            use gd_sim::skill_tooltip::{TextLine, class};
+            let line = |class, text| TextLine {
                 class,
                 text,
                 icon: None,
             };
-            let mut out = Vec::new();
-            if !name.is_empty() {
-                out.push(line(gd_sim::skill_tooltip::class::SKILL_NAME, name));
+            let mut lines = vec![line(
+                class::SKILL_NAME,
+                format_text(fonts, "tagHUDComboCharge", &[]),
+            )];
+            if mult != 0 {
+                lines.push(line(
+                    class::SKILL_STATS_CURRENT,
+                    format_text(
+                        fonts,
+                        "tagHUDComboChargeMultiplier",
+                        &[TextArg::Num(mult as f32)],
+                    ),
+                ));
             }
-            let text = super::floating::format_text(fonts, &over, &[]);
-            if !text.is_empty() {
-                out.push(line(gd_sim::skill_tooltip::class::SKILL_DESCRIPTION, text));
+            let tag = if ms < 1000 {
+                "tagDotTimeRemainingPrecise"
+            } else {
+                "tagDotTimeRemaining"
+            };
+            lines.push(line(
+                class::SKILL_STATS_CURRENT,
+                format_text(fonts, tag, &[TextArg::Num(ms as f32 * 0.001)]),
+            ));
+            lines
+        }
+        BuffKey::Dot(ty, ..) => {
+            let (_, mag, ms) = i.dot.unwrap_or((ty, 0, 0));
+            dot_lines(fonts, ty, mag, ms)
+        }
+        // `Skill_ChargePotion::CreateUITrackerText`: name and absorption only.
+        BuffKey::Absorb(skill, _) => {
+            let ctx = gd_sim::skill_tooltip::SkillTipCtx {
+                db: canvas.data.db,
+                trees: canvas.data.skill_trees(),
+                tags: fonts.tags,
+                book: &values.skills,
+                player: None,
+                pet_bonuses: &[],
+            };
+            let mods = links.map_or(&[][..], |l| l.mods_of(skill));
+            gd_sim::skill_tooltip::potion_tracker_lines(
+                &ctx,
+                skill.as_str(),
+                mods,
+                i.absorb.unwrap_or_default(),
+            )
+        }
+        BuffKey::Tip(skill) => {
+            let skill = skill.as_str();
+            // `Skill::CreateUITrackerText`: a skill with a `trackerOverride` tag shows only its name (class 46)
+            // and that text (class 47).
+            if let Some(over) = canvas
+                .data
+                .db
+                .get(skill)
+                .and_then(|r| r.str("trackerOverride").filter(|t| !t.is_empty()))
+            {
+                let name = gd_sim::skills::profile_record_ref(canvas.data.db, skill)
+                    .and_then(|p| p.str("skillDisplayName"))
+                    .map(|t| super::floating::format_text(fonts, t, &[]))
+                    .unwrap_or_default();
+                let line = |class, text: String| gd_sim::skill_tooltip::TextLine {
+                    class,
+                    text,
+                    icon: None,
+                };
+                let mut out = Vec::new();
+                if !name.is_empty() {
+                    out.push(line(gd_sim::skill_tooltip::class::SKILL_NAME, name));
+                }
+                let text = super::floating::format_text(fonts, over, &[]);
+                if !text.is_empty() {
+                    out.push(line(gd_sim::skill_tooltip::class::SKILL_DESCRIPTION, text));
+                }
+                out
+            } else {
+                let ctx = gd_sim::skill_tooltip::SkillTipCtx {
+                    db: canvas.data.db,
+                    trees: canvas.data.skill_trees(),
+                    tags: fonts.tags,
+                    book: &values.skills,
+                    player: rules.as_ref().map(|r| (&r.0, &profiles[cb.profile])),
+                    pet_bonuses: &[],
+                };
+                // `PlayerStatusIcons::GetRolloverText` kind 0: the skill's heading (name 46, description 47); the
+                // parameter block only for a skill with `trackerShowDetail`.
+                let detail = canvas
+                    .data
+                    .db
+                    .get(skill)
+                    .is_some_and(|r| r.bool("trackerShowDetail"));
+                if detail {
+                    gd_sim::skill_tooltip::skill_detail_lines(&ctx, skill)
+                } else {
+                    gd_sim::skill_tooltip::skill_lines(&ctx, skill, None)
+                        .into_iter()
+                        .filter(|l| {
+                            matches!(
+                                l.class,
+                                gd_sim::skill_tooltip::class::SKILL_NAME
+                                    | gd_sim::skill_tooltip::class::SKILL_DESCRIPTION
+                            )
+                        })
+                        .collect()
+                }
             }
-            return out;
         }
-        let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-            db: &canvas.data.db,
-            trees: &canvas.data.skill_trees(),
-            tags: &canvas.assets.fonts.tags,
-            book: &values.skills,
-            player: rules.as_ref().map(|r| (&*r.0, &*cb.profile)),
-            pet_bonuses: &[],
-        };
-        // `PlayerStatusIcons::GetRolloverText` kind 0: the skill's heading (name 46, description 47); the parameter
-        // block only for a skill with `trackerShowDetail`.
-        let detail = canvas
-            .data
-            .db
-            .get(&skill)
-            .is_some_and(|r| r.bool("trackerShowDetail"));
-        if detail {
-            gd_sim::skill_tooltip::skill_detail_lines(&ctx, &skill)
-        } else {
-            gd_sim::skill_tooltip::skill_lines(&ctx, &skill, None)
-                .into_iter()
-                .filter(|l| {
-                    matches!(
-                        l.class,
-                        gd_sim::skill_tooltip::class::SKILL_NAME
-                            | gd_sim::skill_tooltip::class::SKILL_DESCRIPTION
-                    )
-                })
-                .collect()
-        }
-    });
+    };
     if lines.is_empty() {
         return;
     }
@@ -1036,8 +1055,9 @@ pub fn buff_tooltip(
 
 /// Hover tooltip of a hotbar slot (`HotSlotOptionSkill::GetRolloverText`; the evade and potion slots show
 /// their default skill's). PORT: placed centred above the slot, bottom edge just over it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn hotbar_tooltip(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
@@ -1091,26 +1111,26 @@ pub fn hotbar_tooltip(
     let row = values.hotbar_row * SLOT_ROW2;
     let evade_sym = gd_game_core::fixed_sym!(gd_game::evade::EVADE);
     let hover = cursor.and_then(|p| {
-        let over = |f: &str| {
+        let over = |s: HudSlot| {
             hud_layout
-                .rect(f)
+                .rect(s)
                 .filter(|r| super::contains(r, p) && in_front(r))
         };
         [
-            ("hudEvadeButton", evade_sym),
-            ("hudPriPotionButton", health_potion()),
-            ("hudSecPotionButton", energy_potion()),
+            (HudSlot::Evade, evade_sym),
+            (HudSlot::PriPotion, health_potion()),
+            (HudSlot::SecPotion, energy_potion()),
         ]
         .into_iter()
         .find_map(|(f, sk)| over(f).map(|r| (sk, r)))
         .or_else(|| {
-            super::hud::HOT_SLOTS
+            HudSlot::HOT
                 .into_iter()
                 .enumerate()
                 .map(|(i, f)| (f, i + row))
                 .chain([
-                    ("hudPriSkillButton", SLOT_LEFT),
-                    ("hudSecSkillButton", SLOT_RIGHT),
+                    (HudSlot::PriSkill, SLOT_LEFT),
+                    (HudSlot::SecSkill, SLOT_RIGHT),
                 ])
                 .find_map(|(f, n)| {
                     let sk = (*c.slots.get(n)?)?;
@@ -1129,7 +1149,7 @@ pub fn hotbar_tooltip(
         .and_then(|(sk, _)| {
             let l = loadout?;
             let gear = gd_sim::skills::granted_level(
-                &gd_sim::skills::item_skill_grants(&canvas.data.db, &l.items),
+                &gd_sim::skills::item_skill_grants(canvas.data.db, &l.items),
                 *sk,
             );
             let form = l
@@ -1144,17 +1164,17 @@ pub fn hotbar_tooltip(
     let item_skill = granted.is_some();
     let state = hover.as_ref().map(|(sk, _)| {
         let ctx = SkillTipCtx {
-            db: &canvas.data.db,
-            trees: &canvas.data.skill_trees(),
-            tags: &canvas.assets.fonts.tags,
+            db: canvas.data.db,
+            trees: canvas.data.skill_trees(),
+            tags: canvas.assets.fonts.tags,
             book: &values.skills,
-            player: rules.as_ref().map(|r| (&*r.0, &*cb.profile)),
+            player: rules.as_ref().map(|r| (&r.0, &profiles[cb.profile])),
             pet_bonuses: &[],
         };
         let db = &canvas.data.db;
         let ignores = db.get(sk.as_str()).is_some_and(|r| {
             gd_sim::skill_tooltip::ignores_energy(
-                &r.class,
+                r.class,
                 loadout.is_some_and(|l| l.skill_active(db, *sk)),
             )
         });
@@ -1164,7 +1184,7 @@ pub fn hotbar_tooltip(
             || c.energy >= gd_sim::skill_tooltip::energy_cost(&ctx, sk.as_str(), item_skill);
         let cooling = c.cooldowns.get(*sk).is_some_and(|l| *l > 0.0);
         let weapons_ok = match (links, canvas.data.db.get(sk.as_str())) {
-            (Some(l), Some(rec)) => l.weapons_allow(&canvas.data.db, rec, *sk),
+            (Some(l), Some(rec)) => l.weapons_allow(canvas.data.db, rec, *sk),
             _ => true,
         };
         hot_state(energy_ok, cooling, weapons_ok)
@@ -1183,14 +1203,14 @@ pub fn hotbar_tooltip(
     };
     // PORT: the evade text shows the record's base numbers: no player scaling.
     let ctx = SkillTipCtx {
-        db: &canvas.data.db,
-        trees: &canvas.data.skill_trees(),
-        tags: &canvas.assets.fonts.tags,
+        db: canvas.data.db,
+        trees: canvas.data.skill_trees(),
+        tags: canvas.assets.fonts.tags,
         book: &values.skills,
         player: rules
             .as_ref()
             .filter(|_| !evade)
-            .map(|r| (&*r.0, &*cb.profile)),
+            .map(|r| (&r.0, &profiles[cb.profile])),
         pet_bonuses: &[],
     };
     let lines = if evade || potion {

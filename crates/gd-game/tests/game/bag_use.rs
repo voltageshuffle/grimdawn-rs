@@ -63,7 +63,7 @@ fn right_click(g: &mut TestGame) {
 #[test]
 fn potion_is_drunk_then_cools_down() {
     let Some((mut g, p)) = game() else { return };
-    let max = g.get::<Combatant>(p).profile.sheet.life;
+    let max = g.profile(p).sheet.life;
     g.get_mut::<Combatant>(p).life = max * 0.1;
     put(&mut g, POTION, 3);
     right_click(&mut g);

@@ -16,9 +16,8 @@
 //! Kills by the player's pets count. The counters are not saved: they start over each session.
 use crate::combat::{MonsterAi, MonsterKilled};
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
 use gd_game_core::combat::Combatant;
-use gd_game_core::monsters::Monster;
+use gd_game_core::monsters::{Class, Monster, MonsterInfo};
 use gd_game_core::player::Player;
 use gd_game_core::rules::CombatRules;
 
@@ -35,12 +34,12 @@ impl Plugin for NemesisPlugin {
 struct NemesisState {
     counter: u32,
     threshold: u32,
-    list: Option<Vec<String>>,
+    list: Option<Vec<&'static str>>,
     alive: Option<Entity>,
 }
 
 #[derive(Resource, Default)]
-pub struct Nemeses(HashMap<String, NemesisState>);
+pub struct Nemeses(SymMap<NemesisState>);
 
 /// A faction pack's kill threshold roll.
 fn roll(pack: &gd_formats::arz::Record, difficulty: usize) -> u32 {
@@ -73,8 +72,9 @@ fn has_nemesis_inputs(
     factions.is_some() && rules.is_some()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn nemesis_kills(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     mut killed: MessageReader<MonsterKilled>,
     mut state: ResMut<Nemeses>,
@@ -113,15 +113,14 @@ fn nemesis_kills(
     };
     let difficulty = rules.0.balance / 4;
     let nemesis_spawn = session.ascendant().nemesis_spawn;
-    let db = assets.data.db.clone();
+    let db = assets.data.db;
     // `challenged`: the player is in a challenge area (`Character::InChallengeArea`).
     let gf = db.get("records/game/gamefactions.dbr");
     let nemesis_level = gf
         .as_ref()
         .and_then(|g| g.f32("factionValue1"))
         .unwrap_or(-20000.0);
-    let kills: Vec<MonsterKilled> = killed.read().cloned().collect();
-    for k in kills {
+    for k in killed.read() {
         for s in state.0.values_mut() {
             if s.alive == Some(k.entity) {
                 s.alive = None;
@@ -129,48 +128,42 @@ fn nemesis_kills(
         }
         // `OnCreatureDeath`: a victim flagged `inEndlessDungeon` takes the dungeon's kill rules instead of the faction
         // adjustment, which holds `NemesisSpawn`.
-        if !credit.of(&k) || dungeon.contains(k.entity) {
+        if !credit.of(k) || dungeon.contains(k.entity) {
             continue;
         }
-        let Some(rec) = db.get(&k.record) else {
+        let Some(rec) = db.get_sym(k.record) else {
             continue;
         };
-        let Some(pack_name) = rec.str("factions").map(str::to_owned) else {
+        let info = MonsterInfo::of(db, rec);
+        let Some(kp) = &info.pack else {
             continue;
         };
-        let Some(pack) = db.get(&pack_name) else {
-            continue;
-        };
-        let Some(me) = pack
-            .str("myFaction")
-            .and_then(gd_game_core::factions::index_of_name)
-        else {
+        let Some(me) = kp.me else {
             continue;
         };
         if factions.value(me) > nemesis_level {
             continue;
         }
-        let list = pack
-            .strs("nemesisSpawn")
-            .iter()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
-        if list.is_empty() {
-            continue;
-        }
-        let s = state.0.entry(pack_name.to_ascii_lowercase()).or_default();
+        let s = state.0.entry(kp.sym).or_default();
         if s.alive.is_some() {
             continue;
         }
-        let list = s.list.get_or_insert(list);
+        let Some(pack) = db.get_sym(kp.sym) else {
+            continue;
+        };
+        let list = s.list.get_or_insert_with(|| {
+            pack.strs("nemesisSpawn")
+                .iter()
+                .copied()
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
         if list.is_empty() {
             continue;
         }
-        let class = rec.str("monsterClassification").unwrap_or("Common");
-        let key = match class {
-            "Hero" => "nemesisSpawnKillCountHero",
-            "Boss" | "Quest" | "SuperBoss" => "nemesisSpawnKillCountBoss",
+        let key = match k.class {
+            Class::Hero => "nemesisSpawnKillCountHero",
+            c if c.is_boss() => "nemesisSpawnKillCountBoss",
             _ => "nemesisSpawnKillCountCommon",
         };
         let mut n = gf.as_ref().and_then(|g| g.i32(key)).unwrap_or(1).max(0) as u32;
@@ -192,7 +185,7 @@ fn nemesis_kills(
         }
         debug!(
             "nemesis {}: {}/{}",
-            pack_name.rsplit('/').next().unwrap_or(""),
+            kp.name.rsplit('/').next().unwrap_or(""),
             s.counter,
             s.threshold
         );
@@ -201,7 +194,7 @@ fn nemesis_kills(
         }
         // At a random point 40 m away (12 tries; none = no spawn this kill).
         let i = gd_game_core::rng::usize(..list.len());
-        let record = list[i].clone();
+        let record = list[i];
         let mut at = None;
         for _ in 0..12 {
             let a = gd_game_core::rng::f32() * core::f32::consts::TAU;
@@ -212,43 +205,43 @@ fn nemesis_kills(
             }
         }
         let Some(at) = at else { continue };
-        let Some(nrec) = db.get(&record) else {
+        let Some(nrec) = db.get(record) else {
             continue;
         };
         // `Character::Load` -> `ExperienceLevelControl::ApplyLevel` with `charLevel` = the player level.
-        let level = crate::monsters::placed_char_level(&db, &record, pcb.profile.level);
+        let level = crate::monsters::placed_char_level(db, record, profiles[pcb.profile].level);
         // Facing the player: +Z forward, `looking_to` aims −Z.
         let tf = Transform::from_translation(at).looking_to(
             at - Vec3::new(ptf.translation.x, at.y, ptf.translation.z),
             Vec3::Y,
         );
         let Some(e) =
-            crate::creature::spawn(&mut commands, &mut assets, tf, &record, 9000 + i as u32)
+            crate::creature::spawn(&mut commands, &mut assets, tf, record, 9000 + i as u32)
         else {
             continue;
         };
         let Some(prof) = gd_sim::actor::monster(
-            &assets.data.db,
+            assets.data.db,
             &rules.0,
-            &record,
+            Sym::new(nrec.name),
             level,
             gd_sim::actor::Side::Monster,
         ) else {
             continue;
         };
         let radius = gd_game_core::combat::get_radius(Some(nrec), 0.5);
-        let mut ai = MonsterAi::from_record(&assets.data, &record, at);
+        let mut ai = MonsterAi::from_record(&assets.data, record, at);
         ai.aggro = true;
         ai.add_anger(player, 1000.0);
         // `IncrementNemesisSpawnCounter`: `EnableSpawnAnimation` before `FastSpawnEntity`.
         ai.enable_spawn_animation();
         commands.entity(e).insert((
             Monster {
-                record: record.clone(),
+                record: Sym::new(nrec.name),
                 level,
                 slot: (usize::MAX, 0, 0),
             },
-            Combatant::new(alloc::sync::Arc::new(prof), radius),
+            profiles.combatant(prof, radius),
             ai,
         ));
         info!(
@@ -260,7 +253,7 @@ fn nemesis_kills(
         // `GameEngine::SuperBossNotificationInbound`: type 10, pushed to the front.
         cinematic.write(gd_game_core::story::CinematicText {
             head: "tagFactionNemesisSpawned".into(),
-            sub: String::new(),
+            sub: "".into(),
             sub_args: Vec::new(),
             kind: 10,
             front: true,

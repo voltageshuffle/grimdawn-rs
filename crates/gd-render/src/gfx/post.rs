@@ -28,7 +28,7 @@
 
 use alloc::string::String;
 
-use anvil_gfx::device::GfxDevice;
+use super::state;
 use anvil_gfx::gpu;
 use anvil_gfx::pipeline;
 use anvil_gfx::shader::Shader;
@@ -114,11 +114,11 @@ impl SceneEffects {
 
 pub struct PostFrame<'a> {
     /// The finished frame on the swapchain (needs `COPY_SRC`), copied into the chain's temporary first.
-    pub out_texture: &'a gpu::Texture,
-    pub out_view: &'a gpu::TextureView,
+    pub out_texture: gpu::Texture,
+    pub out_view: gpu::TextureView,
     /// The scene depth (`textureLoad`, reverse-Z; nothing drawn = 0). `None` skips the
     /// depth of field — the driver's depth target needs `TEXTURE_BINDING` to supply it.
-    pub depth_view: Option<&'a gpu::TextureView>,
+    pub depth_view: Option<gpu::TextureView>,
     pub settings: &'a PostSettings,
     /// The `fxaa` option (`SetFXAAEnabled`; always deferred here, so the option alone).
     pub fxaa: bool,
@@ -152,9 +152,9 @@ impl PostPush {
         }
     }
 
-    fn src(src: &gpu::TextureView) -> Self {
+    fn src(gfx: &gpu::Device, src: gpu::TextureView) -> Self {
         Self {
-            src: src.index(),
+            src: gfx.view_index(src),
             ..Self::new()
         }
     }
@@ -207,7 +207,7 @@ impl PostChain {
     /// Build the chain's pipelines. `hdr_format` is the scene target's format (the
     /// fog pass writes it), `out_format` the swapchain's (the last pass writes it).
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         hdr_format: gpu::TextureFormat,
         out_format: gpu::TextureFormat,
     ) -> Result<Self, String> {
@@ -215,8 +215,8 @@ impl PostChain {
         let bloom_shader = super::shader::get("gd_post_bloom", &[])?;
         let finish_shader = super::shader::get("gd_post_finish", &[])?;
         let fxaa_shader = super::shader::get("gd_post_fxaa", &[])?;
-        let raw = color_targets(ldr_format);
-        let hdr = color_targets(hdr_format);
+        let raw = state::target(ldr_format, None);
+        let hdr = state::target(hdr_format, None);
         let make = |label: &str,
                     shader: &Shader,
                     entry: &str,
@@ -304,17 +304,18 @@ impl PostChain {
     /// Apply SSAO to the opaque HDR scene, using its sampled reverse-Z depth.
     /// Call after the opaque depth copy and before transparent draws. `scene` is
     /// [`push_scene`](Self::push_scene)'s address.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn record_ao(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         encoder: &mut gpu::CommandEncoder,
-        depth: &gpu::TextureView,
-        hdr: &gpu::TextureView,
+        depth: gpu::TextureView,
+        hdr: gpu::TextureView,
         width: u32,
         height: u32,
         settings: &SceneEffects,
         scene: u64,
+        marks: &mut super::driver::GpuMarks<'_>,
     ) {
         if !settings.ao_on() {
             return;
@@ -326,39 +327,44 @@ impl PostChain {
             .as_ref()
             .is_none_or(|t| t.width != width || t.height != height)
         {
+            if let Some(old) = self.targets.take() {
+                old.destroy(gfx);
+            }
             self.targets = Some(PostTargets::new(gfx, self.ldr_format, width, height));
         }
         let t = self.targets.as_ref().unwrap();
         draw_pass(
             encoder,
-            &self.ao_create,
+            self.ao_create,
             &PostPush {
                 scene,
-                depth: depth.index(),
+                depth: gfx.view_index(depth),
                 ..PostPush::new()
             },
-            &[depth.texture()],
-            &t.ao.view,
+            &[gfx.view_texture(depth)],
+            t.ao.view,
+        );
+        super::driver::gpu_mark(marks, encoder, "ao_create");
+        draw_pass(
+            encoder,
+            self.ao_blur_v,
+            &PostPush::src(gfx, t.ao.view),
+            &[t.ao.texture],
+            t.ao_v.view,
         );
         draw_pass(
             encoder,
-            &self.ao_blur_v,
-            &PostPush::src(&t.ao.view),
-            &[&t.ao.texture],
-            &t.ao_v.view,
+            self.ao_blur_h,
+            &PostPush::src(gfx, t.ao_v.view),
+            &[t.ao_v.texture],
+            t.ao_h.view,
         );
-        draw_pass(
-            encoder,
-            &self.ao_blur_h,
-            &PostPush::src(&t.ao_v.view),
-            &[&t.ao_v.texture],
-            &t.ao_h.view,
-        );
+        super::driver::gpu_mark(marks, encoder, "ao_blur");
         blend_pass(
             encoder,
-            &self.ao_apply,
-            &PostPush::src(&t.ao_h.view),
-            &[&t.ao_h.texture],
+            self.ao_apply,
+            &PostPush::src(gfx, t.ao_h.view),
+            &[t.ao_h.texture],
             hdr,
         );
     }
@@ -368,9 +374,10 @@ impl PostChain {
     /// [`push_scene`](Self::push_scene)'s address.
     pub fn record_fog(
         &self,
+        gfx: &gpu::Device,
         encoder: &mut gpu::CommandEncoder,
-        depth: &gpu::TextureView,
-        hdr: &gpu::TextureView,
+        depth: gpu::TextureView,
+        hdr: gpu::TextureView,
         settings: &SceneEffects,
         scene: u64,
     ) {
@@ -380,13 +387,13 @@ impl PostChain {
         debug_assert!(scene != 0);
         blend_pass(
             encoder,
-            &self.fog,
+            self.fog,
             &PostPush {
                 scene,
-                depth: depth.index(),
+                depth: gfx.view_index(depth),
                 ..PostPush::new()
             },
-            &[depth.texture()],
+            &[gfx.view_texture(depth)],
             hdr,
         );
     }
@@ -398,10 +405,11 @@ impl PostChain {
     /// nothing and the tonemap output stands.
     pub fn record(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         encoder: &mut gpu::CommandEncoder,
         arena: &mut gpu::FrameArena,
         frame: &PostFrame<'_>,
+        marks: &mut super::driver::GpuMarks<'_>,
     ) {
         let s = frame.settings;
         let bloom_on = s.bloom[3] > 0.5;
@@ -410,19 +418,20 @@ impl PostChain {
         if !grade_on && !dof_on && !frame.fxaa {
             return;
         }
-        let (width, height) = (
-            frame.out_texture.width().max(1),
-            frame.out_texture.height().max(1),
-        );
+        let size = gfx.texture_size(frame.out_texture);
+        let (width, height) = (size.width.max(1), size.height.max(1));
         if self
             .targets
             .as_ref()
             .is_none_or(|t| t.width != width || t.height != height)
         {
+            if let Some(old) = self.targets.take() {
+                old.destroy(gfx);
+            }
             self.targets = Some(PostTargets::new(gfx, self.ldr_format, width, height));
         }
         let t = self.targets.as_ref().unwrap();
-        let copy = |encoder: &mut gpu::CommandEncoder, dst: &gpu::Texture| {
+        let copy = |encoder: &mut gpu::CommandEncoder, dst: gpu::Texture| {
             encoder.copy_texture(
                 frame.out_texture,
                 dst,
@@ -436,34 +445,36 @@ impl PostChain {
         };
         if grade_on || dof_on {
             let settings = arena.push(s);
-            let with = |src: &gpu::TextureView| PostPush {
+            let with = |src: gpu::TextureView| PostPush {
                 settings,
-                ..PostPush::src(src)
+                ..PostPush::src(gfx, src)
             };
             // The engine's frame copy: the tone-mapped back buffer into the format-2 temporary.
-            copy(encoder, &t.frame.texture);
+            copy(encoder, t.frame.texture);
+            super::driver::gpu_mark(marks, encoder, "post_copy");
             if bloom_on {
                 draw_pass(
                     encoder,
-                    &self.extract,
-                    &with(&t.frame.view),
-                    &[&t.frame.texture],
-                    &t.bloom_hot.view,
+                    self.extract,
+                    &with(t.frame.view),
+                    &[t.frame.texture],
+                    t.bloom_hot.view,
                 );
                 draw_pass(
                     encoder,
-                    &self.blur_v,
-                    &with(&t.bloom_hot.view),
-                    &[&t.bloom_hot.texture],
-                    &t.bloom_v.view,
+                    self.blur_v,
+                    &with(t.bloom_hot.view),
+                    &[t.bloom_hot.texture],
+                    t.bloom_v.view,
                 );
                 draw_pass(
                     encoder,
-                    &self.blur_h,
-                    &with(&t.bloom_v.view),
-                    &[&t.bloom_v.texture],
-                    &t.bloom_h.view,
+                    self.blur_h,
+                    &with(t.bloom_v.view),
+                    &[t.bloom_v.texture],
+                    t.bloom_h.view,
                 );
+                super::driver::gpu_mark(marks, encoder, "bloom");
             }
             // The composite's source when bloom ran; any texture otherwise (the
             // branch is off in the shader).
@@ -471,56 +482,58 @@ impl PostChain {
             // The finish writes the FXAA frame copy directly when FXAA follows (the
             // engine copies the frame; here the last pass renders into the copy).
             let dst = if frame.fxaa {
-                &t.fxaa_frame.view
+                t.fxaa_frame.view
             } else {
                 frame.out_view
             };
             let grade = PostPush {
-                aux: aux.view.index(),
-                ..with(&t.frame.view)
+                aux: gfx.view_index(aux.view),
+                ..with(t.frame.view)
             };
             if let Some(depth) = frame.depth_view.filter(|_| dof_on) {
                 draw_pass(
                     encoder,
-                    &self.downsample,
+                    self.downsample,
                     &grade,
-                    &[&t.frame.texture, &aux.texture],
-                    &t.dof_blur.view,
+                    &[t.frame.texture, aux.texture],
+                    t.dof_blur.view,
                 );
                 draw_pass(
                     encoder,
-                    &self.dof,
+                    self.dof,
                     &PostPush {
-                        depth: depth.index(),
-                        blur: t.dof_blur.view.index(),
+                        depth: gfx.view_index(depth),
+                        blur: gfx.view_index(t.dof_blur.view),
                         ..grade
                     },
                     &[
-                        &t.frame.texture,
-                        &aux.texture,
-                        depth.texture(),
-                        &t.dof_blur.texture,
+                        t.frame.texture,
+                        aux.texture,
+                        gfx.view_texture(depth),
+                        t.dof_blur.texture,
                     ],
                     dst,
                 );
+                super::driver::gpu_mark(marks, encoder, "dof");
             } else if grade_on {
                 draw_pass(
                     encoder,
-                    &self.finish,
+                    self.finish,
                     &grade,
-                    &[&t.frame.texture, &aux.texture],
+                    &[t.frame.texture, aux.texture],
                     dst,
                 );
+                super::driver::gpu_mark(marks, encoder, "grade");
             }
         } else {
-            copy(encoder, &t.fxaa_frame.texture);
+            copy(encoder, t.fxaa_frame.texture);
         }
         if frame.fxaa {
             draw_pass(
                 encoder,
-                &self.fxaa,
-                &PostPush::src(&t.fxaa_frame.view),
-                &[&t.fxaa_frame.texture],
+                self.fxaa,
+                &PostPush::src(gfx, t.fxaa_frame.view),
+                &[t.fxaa_frame.texture],
                 frame.out_view,
             );
         }
@@ -528,22 +541,34 @@ impl PostChain {
 }
 
 impl PostTargets {
-    fn new(gfx: &GfxDevice, format: gpu::TextureFormat, width: u32, height: u32) -> Self {
+    fn destroy(&self, gfx: &gpu::Device) {
+        for t in [
+            &self.frame,
+            &self.dof_blur,
+            &self.fxaa_frame,
+            &self.bloom_hot,
+            &self.bloom_v,
+            &self.bloom_h,
+            &self.ao,
+            &self.ao_v,
+            &self.ao_h,
+        ] {
+            gfx.destroy_texture(t.texture);
+        }
+    }
+
+    fn new(gfx: &gpu::Device, format: gpu::TextureFormat, width: u32, height: u32) -> Self {
         let tex = |label: &'static str, w: u32, h: u32| -> Target {
-            let texture = gfx.device.create_texture(&gpu::TextureDescriptor {
-                label: Some(label),
-                size: gpu::Extent3d {
-                    width: w.max(1),
-                    height: h.max(1),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
+            let (texture, view) = state::texture(
+                gfx,
+                label,
+                w,
+                h,
                 format,
-                usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                gpu::TextureUsages::RENDER_ATTACHMENT
                     | gpu::TextureUsages::TEXTURE_BINDING
                     | gpu::TextureUsages::COPY_DST,
-            });
-            let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+            );
             Target { texture, view }
         };
         Self {
@@ -562,20 +587,12 @@ impl PostTargets {
     }
 }
 
-fn color_targets(format: gpu::TextureFormat) -> [Option<gpu::ColorTargetState>; 1] {
-    [Some(gpu::ColorTargetState {
-        format,
-        blend: None,
-        write_mask: gpu::ColorWrites::ALL,
-    })]
-}
-
 pub(super) fn draw_pass(
     encoder: &mut gpu::CommandEncoder,
-    pipeline: &gpu::RenderPipeline,
+    pipeline: gpu::RenderPipeline,
     push: &PostPush,
-    reads: &[&gpu::Texture],
-    target: &gpu::TextureView,
+    reads: &[gpu::Texture],
+    target: gpu::TextureView,
 ) {
     let mut pass = encoder.begin_rendering(&gpu::Rendering {
         reads,
@@ -593,10 +610,10 @@ pub(super) fn draw_pass(
 
 fn blend_pass(
     encoder: &mut gpu::CommandEncoder,
-    pipeline: &gpu::RenderPipeline,
+    pipeline: gpu::RenderPipeline,
     push: &PostPush,
-    reads: &[&gpu::Texture],
-    target: &gpu::TextureView,
+    reads: &[gpu::Texture],
+    target: gpu::TextureView,
 ) {
     let mut pass = encoder.begin_rendering(&gpu::Rendering {
         reads,

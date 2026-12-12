@@ -8,7 +8,7 @@ use super::*;
 ///
 /// PORT: a dead character's pending [`Casting`] / ally cast would go off on the death
 /// animation's `End`, so it ends here, the frame after the character was marked.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // ECS query tuple
 pub(super) fn stop_skills(
     mut commands: Commands,
     dead: Query<
@@ -59,8 +59,7 @@ pub(super) fn stop_skills(
 #[derive(Component)]
 pub struct Projectile {
     pub(crate) attacker: Entity,
-    /// Its record (the impact sounds).
-    pub(crate) record: String,
+    pub(crate) record: Sym,
     pub(crate) skill: Sym,
     pub(crate) level_index: usize,
     /// The weapon hand selected at launch, retained through flight and fragmentation.
@@ -70,9 +69,8 @@ pub struct Projectile {
     pub(crate) fumbled: bool,
     pub(super) left: f32,
     pub(crate) explosion: f32,
-    pub(crate) impact_fx: Option<String>,
+    pub(crate) impact_fx: Option<Sym>,
     pub(crate) flight_fx: Option<Entity>,
-    /// Drops explode on reaching the ground.
     pub(super) drop: bool,
     pub(crate) hostile: bool,
     /// Its caster's side, kept for when the caster is gone.
@@ -80,7 +78,7 @@ pub struct Projectile {
     /// `projectileFragmentsName` with `...LaunchNumberMin/Max` and `projectileFragmentRadius`: fragments
     /// fly off level with the ground, 360° / count apart plus ±30° jitter, starting the radius out
     /// (`ProjectileBase::ProcessFragmentation`).
-    pub(super) fragments: Vec<(String, u32, u32, f32)>,
+    pub(super) fragments: Vec<(Sym, u32, u32, f32)>,
     /// Never hits this entity (a fragment's parent target).
     pub(super) exclude: Option<Entity>,
     /// Chance (%) to pierce a target and fly on (`projectilePiercing`).
@@ -95,7 +93,6 @@ pub struct Projectile {
     /// ray from the last position passes within its bounding box
     /// (`ProjectileBase::GetTargetsAlongPath`).
     pub(crate) touch: f32,
-    /// `actorRadius`.
     pub(super) radius: f32,
     /// `ProjectileBase.growth`: `projectileScaleFactor` per second since launch, up to the factor
     /// (`ProjectileBase::UpdateSelf`; `grow_max` is the factor, 0: it never grows).
@@ -116,7 +113,7 @@ pub struct Projectile {
 impl Projectile {
     /// Attacker, hostile, record: what `ProjectileBase::NotifyMonsters` reads.
     pub fn owner(&self) -> (Entity, bool, &str) {
-        (self.attacker, self.hostile, &self.record)
+        (self.attacker, self.hostile, self.record.as_str())
     }
 }
 
@@ -132,7 +129,6 @@ pub(super) fn init_caster(
         let page = |bar: &gd_formats::save::gdc::HotSlotBar| {
             let mut p: [Option<Sym>; SLOTS] = Default::default();
             for (i, s) in bar.slots.iter().take(SLOTS).enumerate() {
-                // The potion / evade / scroll options as their records.
                 use gd_formats::save::gdc::HotSlot;
                 p[i] = match s {
                     HotSlot::Skill { skill, .. } if !skill.is_empty() => Some(Sym::new(skill)),
@@ -145,7 +141,6 @@ pub(super) fn init_caster(
             }
             p
         };
-        // Each bar is the page of one skill set (`id`); the player starts in set 0.
         let mut sets = alloc::collections::BTreeMap::new();
         if let Some(c) = loaded.as_ref() {
             for bar in &c.0.ui.bars {
@@ -160,7 +155,6 @@ pub(super) fn init_caster(
         if let Some(p) = sets.remove(&0) {
             slots = p;
         } else if loaded.is_none() {
-            // A new character: the hotbar the game gives it.
             slots = page(&gd_formats::save::gdc::HotSlotBar {
                 id: 0,
                 slots: crate::save::new_hotbar(),
@@ -185,7 +179,6 @@ pub(super) fn init_caster(
             set: 0,
             shown: 0,
         };
-        // Weapon set II active: its mouse slots are the shown ones.
         if loaded
             .as_ref()
             .and_then(|c| c.0.inventory.data.as_ref())
@@ -256,8 +249,9 @@ pub(super) fn sync_spell_attacker(
 /// the player, a potion, an attribute point or a lost life point ([`crate::constitution`]); it is not saved, so
 /// a loaded character starts untainted, and `Character::StartRespawn` does not reset it (the death already
 /// cleared it). PORT: a restore pool already present counts as a bonus taken (`Character::TakeBonus`).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // ECS query tuple
 pub(super) fn regen_and_cooldowns(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -272,7 +266,6 @@ pub(super) fn regen_and_cooldowns(
     )>,
     (mut rates, mut fresh): (Local<Option<(f32, f32)>>, gd_game_core::session::NewSession),
 ) {
-    // A new session may run another mod's records.
     if fresh.begun() {
         *rates = None;
     }
@@ -294,11 +287,11 @@ pub(super) fn regen_and_cooldowns(
         if dead {
             continue;
         }
-        let cost = cb.profile.active_costs[1] - form.map_or(0.0, |f| f.drain());
+        let cost = profiles[cb.profile].active_costs[1] - form.map_or(0.0, |f| f.drain());
         if cost > 1.0e-3 {
             c.spend(cost * dt);
         }
-        let sheet = &cb.profile.sheet;
+        let sheet = &profiles[cb.profile].sheet;
         c.untainted &= pool.is_none();
         if c.untainted {
             c.energy = sheet.energy;
@@ -336,19 +329,19 @@ fn end_costly_toggles(commands: &mut Commands, data: &GameData, e: Entity, l: &m
         .iter()
         .filter(|(_, lv)| *lv > 0)
         .map(|&(s, _)| s)
-        .chain(l.item_toggles(&data.db).into_iter().map(|t| t.0))
+        .chain(l.item_toggles(data.db).into_iter().map(|t| t.0))
         .collect::<Vec<_>>();
     for s in toggles {
-        let Some(r) = data.db.get(s.as_str()) else {
+        let Some(r) = data.db.get_sym(s) else {
             continue;
         };
         if r.class == "Skill_Shapeshift"
-            || !gd_sim::skills::is_toggle(&r.class)
+            || !gd_sim::skills::is_toggle(r.class)
             || l.skills.switched_off(s)
         {
             continue;
         }
-        let prof = gd_sim::skills::profile_record_ref(&data.db, s.as_str()).unwrap_or(r);
+        let prof = gd_sim::skills::profile_record_ref(data.db, s.as_str()).unwrap_or(r);
         if gd_sim::stats::level_value(prof, "skillActiveManaCost", 0).unwrap_or(0.0) > 0.0 {
             l.skills.inactive.insert(s);
             ended = true;

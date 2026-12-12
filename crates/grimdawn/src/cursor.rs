@@ -1,39 +1,48 @@
 //! The OS pointer image over the window shell's [`WantedCursor`]: the hardware cursor is the kind's stock texture
-//! (hotspot (0,0)), decoded to RGBA8 once per texture and handed to the window; the runner turns each image into
-//! a window cursor the first time it is shown.
+//! (hotspot (0,0)), decoded to RGBA8 once per texture and filed in [`CursorImages`]; the runner turns each image
+//! into a window cursor the first time it is shown.
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_app::shell::{CursorImage, WantedCursor};
-use anvil_platform::collections::HashMap;
+use anvil_app::shell::{CursorImage, CursorImages, WantedCursor};
 use gd_game_core::data::GameData;
 use gd_game_core::session::NewSession;
-use gd_ui::cursor::GameCursor;
+use gd_ui::cursor::{CursorKind, GameCursor};
+
+/// Cache slot of a texture: the kind index (1..=11) and the size; the pet reticles share the plain reticles' textures.
+fn slot(c: GameCursor) -> usize {
+    let kind = match c.kind {
+        CursorKind::PetReticle => CursorKind::Reticle,
+        CursorKind::PetReticleAttack => CursorKind::ReticleAttack,
+        k => k,
+    };
+    kind as usize * 2 + usize::from(c.large)
+}
 
 /// Follows [`GameCursor`]: one image per cursor texture, so the runner keeps one OS cursor per image.
 pub fn follow_game_cursor(
     cursor: Res<GameCursor>,
     data: Res<GameData>,
+    mut images: ResMut<CursorImages>,
     mut wanted: ResMut<WantedCursor>,
     mut shown: Local<Option<GameCursor>>,
-    mut cache: Local<HashMap<String, Option<Arc<CursorImage>>>>,
+    mut cache: Local<[Option<Option<u32>>; 24]>,
     mut fresh: NewSession,
 ) {
     // A new session may mount a mod with other cursor textures.
     if fresh.begun() {
-        cache.clear();
+        cache.fill(None);
+        images.clear();
+        wanted.0 = None;
         *shown = None;
     }
     if *shown == Some(*cursor) {
         return;
     }
     *shown = Some(*cursor);
-    let path = cursor.kind.texture(cursor.large);
-    let image = cache
-        .entry(path.clone())
-        .or_insert_with(|| decode(&data, &path).map(Arc::new))
-        .clone();
-    if image.is_some() {
-        wanted.0 = image;
+    let index = cache[slot(*cursor)].get_or_insert_with(|| {
+        decode(&data, &cursor.kind.texture(cursor.large)).map(|image| images.push(image))
+    });
+    if index.is_some() {
+        wanted.0 = *index;
     }
 }
 

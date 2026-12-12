@@ -67,13 +67,13 @@
 use super::GdDefaults;
 use super::shadow::SceneBlocks;
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::sync::Mutex;
 use anvil_scene::image::ImageSampler;
 use anvil_scene::image::{TextureFormat, TextureViewDimension};
 use anvil_scene::mesh::Indices;
 use core::ops::Range;
 use gd_formats::map::terrain::Terrain;
+use gd_formats::options::Opt;
+use gd_formats::sym::Sym;
 use gd_formats::tex::Tex;
 use gd_game_core::data::GameData;
 
@@ -213,7 +213,7 @@ pub fn sync_terrain_quality(
 
 /// `detailLevel` ultra: terrain quality 3.
 pub fn is_ultra(options: &gd_game_core::options::GameOptions) -> bool {
-    matches!(options.get("detailLevel"), Some(gd_formats::options::Value::Quality(q)) if q == "ultra")
+    options.quality(Opt::DetailLevel) == "ultra"
 }
 
 const BLOCK: usize = 9;
@@ -262,11 +262,13 @@ pub struct TerrainChunk {
 pub struct TerrainCpu {
     pub chunks: Vec<TerrainChunk>,
     pub grass: super::grass::TerrainGrass,
-    colors: Image,
-    normals: Image,
+    /// The `TerrainType` record of each layer (`None`: the fallback texture); [`TerrainCpu::compose`] copies their
+    /// textures into `colors` / `normals`.
+    layers: Vec<Option<Sym>>,
+    colors: Vec<u8>,
+    normals: Vec<u8>,
     opacity: Image,
     params: TerrainParams,
-    pub held: HeldLayers,
 }
 
 impl TerrainCpu {
@@ -276,28 +278,85 @@ impl TerrainCpu {
         images: &mut Assets<Image>,
         defaults: &GdDefaults,
     ) -> (Vec<TerrainChunk>, GdTerrainMaterial) {
+        debug_assert_eq!(self.colors.len(), self.layers.len() * layer_bytes());
         let mut params = self.params;
         params.origin = origin.extend(params.origin.w);
+        let n = self.layers.len() as u32;
+        let mips = LAYER_SIZE.ilog2() + 1;
+        let repeat = ImageSampler {
+            anisotropy: 8,
+            ..ImageSampler::REPEAT
+        };
+        let mut colors = array_image(
+            LAYER_SIZE,
+            LAYER_SIZE,
+            n,
+            TextureFormat::Rgba8Unorm,
+            self.colors,
+            mips,
+        );
+        colors.sampler = repeat;
+        let mut normals = array_image(
+            LAYER_SIZE,
+            LAYER_SIZE,
+            n,
+            TextureFormat::Rgba8Unorm,
+            self.normals,
+            mips,
+        );
+        normals.sampler = repeat;
         let m = GdTerrainMaterial {
             params,
-            colors: images.add(self.colors),
-            normals: images.add(self.normals),
+            colors: images.add(colors),
+            normals: images.add(normals),
             opacity: images.add(self.opacity),
             depth: defaults.depth.clone(),
         };
         (self.chunks, m)
     }
+
+    /// The layer records' keys, for [`TerrainLayers::ensure`] / [`TerrainLayers::lend`].
+    pub fn layer_keys(&self) -> impl Iterator<Item = Sym> + '_ {
+        self.layers.iter().flatten().copied()
+    }
+
+    /// Copies the layers' textures out of `bag` into the arrays (decoding the ones it lacks); a terrain is built
+    /// without them so that no layer is held for the length of a level build.
+    pub fn compose(&mut self, data: &GameData, bag: &mut LayerBag) {
+        self.colors.reserve_exact(self.layers.len() * layer_bytes());
+        self.normals
+            .reserve_exact(self.layers.len() * layer_bytes());
+        for (i, key) in self.layers.iter().enumerate() {
+            let fallback;
+            let tex = match key {
+                Some(k) => layer_textures(data, bag, *k),
+                None => {
+                    fallback = LayerTex::fallback();
+                    &fallback
+                }
+            };
+            self.colors.extend_from_slice(&tex.color);
+            self.normals.extend_from_slice(&tex.normal);
+            self.params.layers[i] =
+                Vec4::new(if tex.snow { 1.0 } else { 0.0 }, tex.spec_power, 0.0, 0.0);
+        }
+    }
+}
+
+/// The bytes of one layer's color (or normal) texture with its mips.
+const fn layer_bytes() -> usize {
+    let (mut size, mut total) = (LAYER_SIZE as usize, 0);
+    while size > 0 {
+        total += size * size * 4;
+        size /= 2;
+    }
+    total
 }
 
 // `i` indexes the layer list, the layer table and the mask bit together. `high`: the terrain quality
 // ([`super::grass::GrassQuality`]), for the grass blades.
-#[allow(clippy::needless_range_loop)]
-pub fn build(
-    t: &Terrain,
-    data: &GameData,
-    cache: &TerrainLayers,
-    high: bool,
-) -> anyhow::Result<TerrainCpu> {
+#[allow(clippy::needless_range_loop)] // indexes several parallel grids
+pub fn build(t: &Terrain, data: &GameData, high: bool) -> anyhow::Result<TerrainCpu> {
     let (w, h) = (t.width as usize, t.height as usize);
     let hgt = |x: usize, z: usize| t.heights[z.min(h - 1) * w + x.min(w - 1)];
     // TerrainRT normal (`TerrainRT::ComputeNormal`): (h[x−1]−h[x+1], 2, h[z−1]−h[z+1]), doubled at edges. From the
@@ -376,20 +435,12 @@ pub fn build(
     let n = t.layers.len().clamp(1, MAX_LAYERS);
     let (cw, ch) = (w - 1, h - 1);
     let stride = t.layer_mask.len() / (w * h).max(1);
-    let mut colors = Vec::new();
-    let mut nrms = Vec::new();
     let mut opacity = Vec::with_capacity(n * cw * ch * 2);
-    let mut layers = [Vec4::ZERO; MAX_LAYERS];
-    let mut held = Vec::with_capacity(n);
+    let layers = [Vec4::ZERO; MAX_LAYERS];
+    let mut keys = Vec::with_capacity(n);
     for i in 0..n {
         let layer = t.layers.get(i);
-        let tex = layer
-            .map(|l| layer_textures(data, cache, &l.name))
-            .unwrap_or_else(|| Arc::new(LayerTex::fallback()));
-        colors.extend_from_slice(&tex.color);
-        nrms.extend_from_slice(&tex.normal);
-        layers[i] = Vec4::new(if tex.snow { 1.0 } else { 0.0 }, tex.spec_power, 0.0, 0.0);
-        held.push(tex);
+        keys.push(layer.map(|l| Sym::new(&l.name)));
         let bit = i + 1;
         for z in 0..ch {
             for x in 0..cw {
@@ -408,29 +459,6 @@ pub fn build(
             }
         }
     }
-    let mips = LAYER_SIZE.ilog2() + 1;
-    let repeat = ImageSampler {
-        anisotropy: 8,
-        ..ImageSampler::REPEAT
-    };
-    let mut colors_img = array_image(
-        LAYER_SIZE,
-        LAYER_SIZE,
-        n as u32,
-        TextureFormat::Rgba8Unorm,
-        colors,
-        mips,
-    );
-    colors_img.sampler = repeat;
-    let mut normals_img = array_image(
-        LAYER_SIZE,
-        LAYER_SIZE,
-        n as u32,
-        TextureFormat::Rgba8Unorm,
-        nrms,
-        mips,
-    );
-    normals_img.sampler = repeat;
     let opacity_img = array_image(
         cw as u32,
         ch as u32,
@@ -442,15 +470,15 @@ pub fn build(
     Ok(TerrainCpu {
         chunks,
         grass: super::grass::build(t, data, high),
-        colors: colors_img,
-        normals: normals_img,
+        layers: keys,
+        colors: Vec::new(),
+        normals: Vec::new(),
         opacity: opacity_img,
         params: TerrainParams {
             origin: Vec4::new(0.0, 0.0, 0.0, n as f32),
             grid: Vec4::new(cw as f32, ch as f32, 0.0, 0.0),
             layers,
         },
-        held: HeldLayers { _layers: held },
     })
 }
 
@@ -470,7 +498,7 @@ fn array_image(
 /// `TerrainType`'s `specularPower` when the record has none.
 const TERRAIN_SPECULAR_POWER: f32 = 10.0;
 
-struct LayerTex {
+pub struct LayerTex {
     color: Vec<u8>,
     normal: Vec<u8>,
     snow: bool,
@@ -488,39 +516,164 @@ impl LayerTex {
     }
 }
 
-/// The decoded layer textures by `TerrainType` record, shared by the level builds and held weakly: a loaded
-/// level's terrain holds its layers ([`HeldLayers`]), and the last [`LAYERS_WARM`] layers used stay decoded
-/// after their last level unloads.
+/// The `TerrainType` records of a terrain's layers, as [`TerrainLayers::lend`] keys them.
+pub fn layer_keys(t: &Terrain) -> Vec<Sym> {
+    t.layers
+        .iter()
+        .take(MAX_LAYERS)
+        .map(|l| Sym::new(&l.name))
+        .collect()
+}
+
+/// The decoded layer textures by `TerrainType` record, owned here. A level build decodes none: its layers are
+/// started once each ([`TerrainLayers::ensure`], one decode job per record however many levels need it), and a
+/// built level takes its layers from the store when all are in ([`TerrainLayers::lend`]), copies them into its
+/// arrays ([`TerrainCpu::compose`]) and hands them back ([`TerrainLayers::restore`]): no layer is shared between
+/// threads. The main-menu scene instead lends to its build job, which decodes what is stored nowhere. The last
+/// [`LAYERS_WARM`] layers used stay decoded.
 ///
 /// PORT: the engine frees a released resource 5 s after its last use; this keeps a count-bounded recent set instead.
-#[derive(Resource, Clone)]
-pub struct TerrainLayers(Arc<Mutex<gd_game_core::weak_cache::WeakCache<LayerTex>>>);
+#[derive(Resource, Default)]
+pub struct TerrainLayers {
+    slots: Vec<LayerSlot>,
+    /// Layers being decoded ([`TerrainLayers::ensure`]).
+    loading: Vec<(Sym, anvil_tasks::Job<LayerTex>)>,
+    clock: u64,
+    /// Bumped by [`TerrainLayers::clear`]: a bag lent before it is dropped on its return.
+    epoch: u32,
+}
+
+struct LayerSlot {
+    key: Sym,
+    /// `None` while lent to `lender`.
+    tex: Option<LayerTex>,
+    used: u64,
+    lender: u32,
+}
+
+/// The layers one build works with, by value ([`TerrainLayers`]).
+#[derive(Default)]
+pub struct LayerBag {
+    epoch: u32,
+    lender: u32,
+    layers: Vec<(Sym, LayerTex)>,
+}
 
 const LAYERS_WARM: usize = 48;
 
-impl Default for TerrainLayers {
-    fn default() -> Self {
-        Self(Arc::new(Mutex::new(
-            gd_game_core::weak_cache::WeakCache::with_recent(LAYERS_WARM),
-        )))
-    }
-}
-
 impl TerrainLayers {
-    pub fn clear(&self) {
-        self.0.lock().clear();
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.loading.clear();
+        self.epoch += 1;
     }
 
     pub fn count(&self) -> usize {
-        self.0.lock().live()
+        self.slots.iter().filter(|s| s.tex.is_some()).count()
     }
-}
 
-/// On a level's terrain: the layer textures it was built from, kept decoded for the next level builds while the
-/// level is loaded ([`TerrainLayers`]).
-#[derive(Component, Default)]
-pub struct HeldLayers {
-    _layers: Vec<Arc<LayerTex>>,
+    /// Starts the decode of each of `keys` that is neither stored, lent nor already decoding.
+    pub fn ensure(&mut self, data: &GameData, keys: &[Sym]) {
+        for &key in keys {
+            self.clock += 1;
+            if let Some(s) = self.slots.iter_mut().find(|s| s.key == key) {
+                s.used = self.clock;
+            } else if !self.loading.iter().any(|(k, _)| *k == key) {
+                let data = *data;
+                self.loading.push((
+                    key,
+                    anvil_tasks::Job::spawn(move || decode_layer(&data, key)),
+                ));
+            }
+        }
+    }
+
+    /// Files the finished decodes.
+    pub fn poll(&mut self) {
+        let mut i = 0;
+        while i < self.loading.len() {
+            let Some(tex) = self.loading[i].1.poll() else {
+                i += 1;
+                continue;
+            };
+            let (key, _) = self.loading.swap_remove(i);
+            self.clock += 1;
+            self.slots.push(LayerSlot {
+                key,
+                tex: Some(tex),
+                used: self.clock,
+                lender: 0,
+            });
+        }
+        self.evict();
+    }
+
+    /// Whether every one of `keys` is stored.
+    pub fn ready(&self, keys: impl IntoIterator<Item = Sym>) -> bool {
+        keys.into_iter()
+            .all(|k| self.slots.iter().any(|s| s.key == k && s.tex.is_some()))
+    }
+
+    /// Moves the stored layers among `keys` into a bag for build `lender`.
+    pub fn lend(&mut self, keys: &[Sym], lender: u32) -> LayerBag {
+        let mut bag = LayerBag {
+            epoch: self.epoch,
+            lender,
+            layers: Vec::with_capacity(keys.len()),
+        };
+        for s in &mut self.slots {
+            if keys.contains(&s.key)
+                && let Some(tex) = s.tex.take()
+            {
+                s.lender = lender;
+                bag.layers.push((s.key, tex));
+            }
+        }
+        bag
+    }
+
+    /// Takes back the layers of a finished build, the ones it decoded too.
+    pub fn restore(&mut self, bag: LayerBag) {
+        if bag.epoch != self.epoch {
+            return;
+        }
+        for (key, tex) in bag.layers {
+            self.clock += 1;
+            let used = self.clock;
+            match self.slots.iter_mut().find(|s| s.key == key) {
+                Some(s) if s.tex.is_none() && s.lender == bag.lender => {
+                    s.tex = Some(tex);
+                    s.used = used;
+                }
+                Some(_) => {}
+                None => self.slots.push(LayerSlot {
+                    key,
+                    tex: Some(tex),
+                    used,
+                    lender: bag.lender,
+                }),
+            }
+        }
+        self.evict();
+    }
+
+    fn evict(&mut self) {
+        while self.count() > LAYERS_WARM {
+            let oldest = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.tex.is_some())
+                .min_by_key(|(_, s)| s.used)
+                .map_or(0, |(i, _)| i);
+            self.slots.swap_remove(oldest);
+        }
+    }
+
+    /// Every build was dropped (the world was replaced): nothing is lent any more.
+    pub fn cancel_all(&mut self) {
+        self.slots.retain(|s| s.tex.is_some());
+    }
 }
 
 fn load_tex(data: &GameData, path: &str) -> anyhow::Result<Vec<u8>> {
@@ -533,19 +686,23 @@ fn load_tex(data: &GameData, path: &str) -> anyhow::Result<Vec<u8>> {
     ))
 }
 
-fn layer_textures(data: &GameData, cache: &TerrainLayers, record: &str) -> Arc<LayerTex> {
-    let key = gd_formats::vfs::normalized(record);
-    // Not locked while decoding: the level builds run in parallel.
-    if let Some(Some(v)) = cache.0.lock().get_kept(&key) {
-        return v;
+/// The decoded layer of `key` in `bag`: the one lent to this build, else decoded here and kept in the bag.
+fn layer_textures<'a>(data: &GameData, bag: &'a mut LayerBag, key: Sym) -> &'a LayerTex {
+    if let Some(i) = bag.layers.iter().position(|(k, _)| *k == key) {
+        return &bag.layers[i].1;
     }
-    let rec = data.db.get(&key);
+    bag.layers.push((key, decode_layer(data, key)));
+    &bag.layers[bag.layers.len() - 1].1
+}
+
+fn decode_layer(data: &GameData, key: Sym) -> LayerTex {
+    let rec = data.db.get(key.as_str());
     let s = |k: &str| rec.as_ref().and_then(|r| r.str(k).map(str::to_owned));
     let color = s("TextureFileName1")
         .ok_or_else(|| anyhow::anyhow!("no TextureFileName1"))
         .and_then(|p| load_tex(data, &p));
     let normal = s("BumpMapFileName1").map(|p| load_tex(data, &p));
-    let v = Arc::new(LayerTex {
+    LayerTex {
         color: color.unwrap_or_else(|e| {
             warn!("terrain layer {key}: {e:#}");
             solid([255, 0, 255, 255])
@@ -560,14 +717,7 @@ fn layer_textures(data: &GameData, cache: &TerrainLayers, record: &str) -> Arc<L
             .and_then(|r| r.f32("specularPower"))
             .unwrap_or(TERRAIN_SPECULAR_POWER)
             .max(1e-3),
-    });
-    let mut cache = cache.0.lock();
-    // Another build may have decoded it meanwhile: share theirs.
-    if let Some(Some(v)) = cache.get_kept(&key) {
-        return v;
     }
-    cache.insert_kept(&key, &v);
-    v
 }
 
 fn solid(c: [u8; 4]) -> Vec<u8> {

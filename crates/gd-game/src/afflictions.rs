@@ -76,7 +76,7 @@
 //!   involuntary effect is zeroed without its `End*` call (the icy handler stays the 250 ms) and every
 //!   damage effect stops. [`tick`] skips a character whose life is already 0 (a same-frame script kill
 //!   has not marked it `Dead` yet).
-use crate::combat::{MonsterKilled, kill};
+use crate::combat::kill;
 use crate::monsters::ProxyStates;
 use crate::prelude::*;
 use gd_game_core::afflictions::{
@@ -96,7 +96,7 @@ pub struct AfflictionsPlugin;
 
 impl Plugin for AfflictionsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<DotNumbers>().add_systems(
+        app.add_message::<DotNumbers>().add_systems(
             Update,
             (
                 add_afflictions,
@@ -167,7 +167,7 @@ impl Afflictions {
 
 /// `SoundPak::Play3D` of the icy handler's `field`.
 fn icy_sound(commands: &mut Commands, data: &GameData, petrify: bool, field: &str, at: Vec3) {
-    if let Some(pak) = icy_handler(data, petrify).and_then(|r| r.str(field).map(str::to_owned)) {
+    if let Some(pak) = icy_handler(data, petrify).and_then(|r| r.str(field)) {
         commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
     }
 }
@@ -343,33 +343,32 @@ impl Afflictions {
         }
     }
 
-    /// [`Self::status`] with each type's magnitude (`PlayerStatusIcons::AddDotIcon`: DoT per second, debuff
-    /// value, 0 for crowd control).
-    pub fn status_detail(&self) -> Vec<(T, f32, i32)> {
-        self.status()
-            .into_iter()
-            .map(|(t, secs)| {
-                let dot = self.dots.per_second(t);
-                let m = if dot > 0.0 {
-                    dot
-                } else {
-                    self.fixed
-                        .iter()
-                        .filter(|f| f.0 == t)
-                        .map(|f| f.1.abs())
-                        .fold(0.0, f32::max)
-                };
-                (t, secs, m.round() as i32)
-            })
-            .collect()
+    /// The active types with seconds left and each one's magnitude (`PlayerStatusIcons::AddDotIcon`: DoT per
+    /// second, debuff value, 0 for crowd control), into `out` (cleared first, so a caller's buffer is reused).
+    pub fn status_detail(&self, out: &mut Vec<(T, f32, i32)>) {
+        self.status(out);
+        for x in out.iter_mut() {
+            let t = x.0;
+            let dot = self.dots.per_second(t);
+            let m = if dot > 0.0 {
+                dot
+            } else {
+                self.fixed
+                    .iter()
+                    .filter(|f| f.0 == t)
+                    .map(|f| f.1.abs())
+                    .fold(0.0, f32::max)
+            };
+            x.2 = m.round() as i32;
+        }
     }
 
-    /// Active types with seconds left (HUD icons).
-    pub fn status(&self) -> Vec<(T, f32)> {
-        let mut v: Vec<(T, f32)> = Vec::new();
+    /// Active types with seconds left (HUD icons) into `v` (cleared first), magnitude 0.
+    fn status(&self, v: &mut Vec<(T, f32, i32)>) {
+        v.clear();
         let mut put = |t: T, secs: f32| match v.iter_mut().find(|x| x.0 == t) {
             Some(x) => x.1 = x.1.max(secs),
-            None => v.push((t, secs)),
+            None => v.push((t, secs, 0)),
         };
         // `DurationDamageManager::GetDamageData`: DoTs in insertion order, then the fixed list (unsorted).
         for t in self
@@ -388,7 +387,6 @@ impl Afflictions {
         for c in &self.cc {
             put(c.0, c.1);
         }
-        v
     }
 
     fn involuntary(&self) -> Option<T> {
@@ -406,8 +404,11 @@ impl Afflictions {
             .fold(0.0, f32::max)
     }
 
-    fn active_types(&self) -> Vec<T> {
-        let mut v: Vec<T> = [
+    /// The damage types shown on the holder (DoTs, then run speed, then the crowd control), at most 10.
+    fn active_types(&self) -> ([T; 10], usize) {
+        let mut v = [T::Fire; 10];
+        let mut n = 0;
+        for t in [
             T::Fire,
             T::Cold,
             T::Lightning,
@@ -416,33 +417,64 @@ impl Afflictions {
             T::Bleeding,
             T::Aether,
             T::Chaos,
-        ]
-        .into_iter()
-        .filter(|t| self.dots.is_active(*t))
-        .collect();
+        ] {
+            if self.dots.is_active(t) {
+                v[n] = t;
+                n += 1;
+            }
+        }
         if self.fixed(T::RunSpeed) > 0.0 || self.fixed(T::TotalSpeed) > 0.0 {
-            v.push(T::RunSpeed);
+            v[n] = T::RunSpeed;
+            n += 1;
         }
         if let Some(c) = self.involuntary() {
-            v.push(c);
+            v[n] = c;
+            n += 1;
         }
-        v
+        (v, n)
     }
 }
 
-fn fx_field(ty: T) -> Option<&'static str> {
+/// `GameEngine` fields naming the damage fx paks, by [`fx_slot`].
+const FX_FIELDS: [&str; 10] = [
+    "fireDamageFxPak",
+    "coldDamageFxPak",
+    "lightningDamageFxPak",
+    "poisonDamageFxPak",
+    "lifeDamageFxPak",
+    "bleedingDamageFxPak",
+    "aetherDamageFxPak",
+    "runSpeedDamageFxPak",
+    "stunDamageFxPak",
+    "trapDamageFxPak",
+];
+
+fn fx_slot(ty: T) -> Option<usize> {
     Some(match ty {
-        T::Fire => "fireDamageFxPak",
-        T::Cold => "coldDamageFxPak",
-        T::Lightning => "lightningDamageFxPak",
-        T::Acid => "poisonDamageFxPak",
-        T::Vitality | T::Chaos => "lifeDamageFxPak",
-        T::Bleeding => "bleedingDamageFxPak",
-        T::Aether => "aetherDamageFxPak",
-        T::RunSpeed => "runSpeedDamageFxPak",
-        T::Stun | T::Knockdown | T::Sleep => "stunDamageFxPak",
-        T::Trap | T::Immobilize => "trapDamageFxPak",
+        T::Fire => 0,
+        T::Cold => 1,
+        T::Lightning => 2,
+        T::Acid => 3,
+        T::Vitality | T::Chaos => 4,
+        T::Bleeding => 5,
+        T::Aether => 6,
+        T::RunSpeed => 7,
+        T::Stun | T::Knockdown | T::Sleep => 8,
+        T::Trap | T::Immobilize => 9,
         _ => return None,
+    })
+}
+
+/// The game engine's damage fx paks ([`FX_FIELDS`]), resolved once.
+fn damage_paks(data: &GameData) -> [Option<&'static gd_game_core::casting::CharPak>; 10] {
+    let engine = data
+        .db
+        .get_sym(gd_sim::stat!(gd_game_core::rules::GAME_ENGINE));
+    FX_FIELDS.map(|f| {
+        let pak = data.db.get(engine?.str(f)?)?;
+        // A record without `particleEffectNames` is not a pak: no effect.
+        pak.get("particleEffectNames")?;
+        gd_game_core::casting::CharPak::of(data, pak)
     })
 }
 
@@ -468,9 +500,10 @@ fn debuffs_hook(mut q: Query<&mut Afflictions, (With<Player>, Added<Afflictions>
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub(crate) fn tick(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -494,11 +527,12 @@ pub(crate) fn tick(
         Without<Dead>,
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: MessageWriter<MonsterKilled>,
+    mut killed: crate::combat::KillWriter,
     mut carry: Local<f32>,
     mut credits: Local<Vec<(Entity, T, f32)>>,
     mut took: Local<Vec<(Entity, f32)>>,
     mut upd: Local<gd_sim::combat::DotUpdate>,
+    mut fx_paks: Local<Option<[Option<&'static gd_game_core::casting::CharPak>; 10]>>,
     (players, mut numbers, invincible, links, mut pets, dummies): (
         Query<Entity, With<Player>>,
         MessageWriter<DotNumbers>,
@@ -511,7 +545,6 @@ pub(crate) fn tick(
     let player = players.single().map(Entity::to_bits);
     let dt = time.delta_secs();
     let ms = gd_game_core::session::frame_ms(&mut carry, &time);
-    let mut engine: Option<alloc::sync::Arc<gd_game_core::rules::GameEngineRules>> = None;
     // (source, type, amount) of leeched life / energy.
     credits.clear();
     for (
@@ -647,7 +680,7 @@ pub(crate) fn tick(
 
         // Slows, folded in before the speed caps.
         let total = a.fixed(T::TotalSpeed);
-        let caps = &cb.profile.speed_caps;
+        let caps = &profiles[cb.profile].speed_caps;
         let k = |i: usize, x: f32| {
             let unslowed = caps[i].capped(0.0);
             if total + x <= 0.0 || unslowed <= 0.0 {
@@ -737,7 +770,8 @@ pub(crate) fn tick(
                 commands.entity(e).try_strip::<Rooted>();
             }
         }
-        let want = a.active_types();
+        let (want, n) = a.active_types();
+        let want = &want[..n];
         a.fx.retain(|(t, fx)| {
             let keep = want.contains(t);
             if !keep {
@@ -745,21 +779,15 @@ pub(crate) fn tick(
             }
             keep
         });
-        for t in want {
+        let paks = *fx_paks.get_or_insert_with(|| damage_paks(&data));
+        for &t in want {
             if a.fx.iter().any(|f| f.0 == t) {
                 continue;
             }
-            let engine = engine.get_or_insert_with(|| data.engine());
-            let Some(pak) = fx_field(t)
-                .and_then(|f| engine.record.as_ref()?.str(f))
-                .and_then(|p| data.db.get(p))
-            else {
+            let Some(pak) = fx_slot(t).and_then(|i| paks[i]) else {
                 continue;
             };
-            let Some(name) = pak
-                .strs_iter("particleEffectNames")
-                .next()
-                .map(|s| s.to_string())
+            let Some(&(gd_game_core::casting::PakFx::Particle(name), _)) = pak.effects.first()
             else {
                 continue;
             };
@@ -771,10 +799,9 @@ pub(crate) fn tick(
                 ))
                 .id();
             a.fx.push((t, fx));
-            let sounds =
-                gd_game_core::casting::char_pak_sounds(&data, core::slice::from_ref(&pak.name));
+            let sounds = pak.sounds;
             commands.queue(move |w: &mut World| {
-                gd_game_core::casting::start_char_pak_sounds(w, &sounds, e, &[fx])
+                gd_game_core::casting::start_char_pak_sounds(w, &[sounds], e, &[fx])
             });
         }
 
@@ -814,11 +841,11 @@ pub(crate) fn tick(
             continue;
         };
         if ty == T::LifeLeech {
-            cb.life = (cb.life + amount).min(cb.profile.sheet.life);
+            cb.life = (cb.life + amount).min(profiles[cb.profile].sheet.life);
         } else if let Some(mut c) = caster {
-            c.energy = (c.energy + amount).min(cb.profile.sheet.usable_energy());
+            c.energy = (c.energy + amount).min(profiles[cb.profile].sheet.usable_energy());
         } else if let Ok(mut pet) = pets.get_mut(source) {
-            pet.energy = (pet.energy + amount).min(cb.profile.sheet.usable_energy());
+            pet.energy = (pet.energy + amount).min(profiles[cb.profile].sheet.usable_energy());
         }
     }
 }
@@ -875,16 +902,16 @@ fn sick_stuns(
 ) {
     let dt = time.delta_secs();
     for (e, loadout, mut aff, sick) in &mut q {
-        let running: Vec<(&str, f32, &gd_formats::arz::Record)> = loadout
+        let running: Vec<(gd_formats::sym::Sym, f32, &gd_formats::arz::Record)> = loadout
             .buffs
             .list
             .iter()
             .filter(|b| b.2 > 0.0)
             .filter_map(|b| {
                 data.db
-                    .get(b.0.as_str())
+                    .get_sym(b.0)
                     .filter(|r| r.class == BUFF_SELF_SICK)
-                    .map(|r| (b.0.as_str(), b.2, r))
+                    .map(|r| (b.0, b.2, r))
             })
             .collect();
         let Some(mut sick) = sick else {
@@ -898,7 +925,7 @@ fn sick_stuns(
             let i = match sick.0.iter().position(|t| t.0 == skill) {
                 Some(i) => i,
                 None => {
-                    sick.0.push((skill.to_owned(), 0.0, left));
+                    sick.0.push((skill, 0.0, left));
                     sick.0.len() - 1
                 }
             };

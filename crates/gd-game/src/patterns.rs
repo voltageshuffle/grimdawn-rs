@@ -23,7 +23,7 @@ pub struct PatternsPlugin;
 
 impl Plugin for PatternsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Fire>().add_systems(
+        app.add_message::<Fire>().add_systems(
             Update,
             (fire, run_spots)
                 .chain()
@@ -62,7 +62,7 @@ fn fire(
     at: Query<&Transform>,
 ) {
     for m in msgs.read() {
-        let (Some(rec), Ok(ctf)) = (data.db.get(m.skill.as_str()), at.get(m.caster)) else {
+        let (Some(rec), Ok(ctf)) = (data.db.get_sym(m.skill), at.get(m.caster)) else {
             continue;
         };
         let centre = if rec.bool("selfTarget") {
@@ -113,10 +113,7 @@ fn fire(
         };
         let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
         rng.next();
-        let fx = rec
-            .str("groundEffect")
-            .filter(|f| !f.is_empty())
-            .map(str::to_owned);
+        let fx = gd_game_core::skill_fx::name(rec, gd_game_core::skill_fx::One::GroundEffect);
         debug!(
             "pattern {}: {} spots ({:?})",
             m.skill.as_str().rsplit('/').next().unwrap_or(""),
@@ -128,9 +125,7 @@ fn fire(
             let spot = Vec3::new(px, ground(px, pz, centre.y), pz);
             let delay = (min + (rng.next() % span.max(1)) as i32).max(1);
             let tf = Transform::from_translation(spot);
-            let fx = fx
-                .as_deref()
-                .and_then(|f| crate::casting::spawn_fx_looping(&mut commands, &data, f, tf));
+            let fx = fx.and_then(|f| crate::casting::spawn_fx_looping(&mut commands, &data, f, tf));
             commands.spawn((
                 PatternSpot {
                     caster: m.caster,
@@ -164,7 +159,6 @@ fn run_spots(
             point: tf.translation,
             mode: crate::secondary::Mode::Normal,
             level_index: s.level_index,
-            replica: false,
         });
         if let Some(fx) = s.fx {
             commands.entity(fx).try_despawn();

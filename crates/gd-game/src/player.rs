@@ -29,6 +29,7 @@ impl Plugin for PlayerStatePlugin {
 /// The gameplay components of the player entity: the marker, its loadout and its combat state (profile at
 /// `level`, full life, `Actor::GetRadius`). None when the profile cannot be built.
 pub fn player_bundle(
+    profiles: &mut Profiles,
     data: &GameData,
     rules: &gd_sim::actor::Rules,
     loadout: Loadout,
@@ -36,15 +37,12 @@ pub fn player_bundle(
 ) -> Option<(Player, Combatant, Loadout)> {
     let profile = loadout.profile(data, rules, level)?;
     let radius = gd_game_core::combat::get_radius(data.db.get(player_record(loadout.female)), 0.5);
-    Some((
-        Player,
-        Combatant::new(alloc::sync::Arc::new(profile), radius),
-        loadout,
-    ))
+    Some((Player, profiles.combatant(profile, radius), loadout))
 }
 
 /// `gdc` None: a new character of sex `female_default`. None when the profile cannot be built.
 pub fn spawn_data(
+    profiles: &mut Profiles,
     data: &GameData,
     rules: &gd_sim::actor::Rules,
     gdc: Option<&Gdc>,
@@ -54,14 +52,14 @@ pub fn spawn_data(
     // `Character::Load`: header byte = `GetGender() == 1` (male).
     let female = gdc.map_or(female_default, |g| g.header.sex == 0);
     let level = gdc.map_or(1, |g| g.bio.level as i32);
-    let mut skills = skill_book_from_save(&data.db, gdc);
+    let mut skills = skill_book_from_save(data.db, gdc);
     unlock(&mut skills);
-    let loadout = Loadout::from_save(&data.db, &rules.levels, gdc, female, skills);
-    let equipment = gd_game_core::player::worn_looks(&data.db, gdc, female);
+    let loadout = Loadout::from_save(data.db, &rules.levels, gdc, female, skills);
+    let equipment = gd_game_core::player::worn_looks(data.db, gdc, female);
     Some(SpawnData {
         female,
         equipment,
-        bundle: player_bundle(data, rules, loadout, level)?,
+        bundle: player_bundle(profiles, data, rules, loadout, level)?,
     })
 }
 
@@ -108,7 +106,7 @@ pub fn derive_effective_skills(
     >,
 ) {
     for (e, loadout, current) in &mut q {
-        let book = loadout.effective_skills(&data.db, &data.skill_trees());
+        let book = loadout.effective_skills(data.db, data.skill_trees());
         match current {
             Some(mut c) => {
                 if !c.0.same(&book) {
@@ -134,7 +132,7 @@ pub fn derive_effective_skills(
 /// (the game's list is cleared by neither death nor `ImDead`).
 /// PORT: pets are known by their summon record, not the skill object, so a record also granted by another
 /// worn item (or learned) keeps its pets.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn unequipped_toggles(
     mut commands: Commands,
     data: Res<GameData>,
@@ -150,9 +148,9 @@ pub fn unequipped_toggles(
     >,
 ) {
     for (e, tf, mut loadout, current, caster) in &mut q {
-        let now = loadout.item_toggles(&data.db);
-        let sets = gd_sim::items::sets::worn_sets(&data.db, &loadout.items);
-        let mut skills: Vec<Sym> = gd_sim::skills::item_skill_grants(&data.db, &loadout.items)
+        let now = loadout.item_toggles(data.db);
+        let sets = gd_sim::items::sets::worn_sets(data.db, &loadout.items);
+        let mut skills: Vec<Sym> = gd_sim::skills::item_skill_grants(data.db, &loadout.items)
             .into_iter()
             .map(|g| g.skill)
             .filter(|s| loadout.skills.level(*s) == 0)
@@ -169,7 +167,7 @@ pub fn unequipped_toggles(
         let regranted = gd_sim::items::sets::regranted_set_skills(
             &current.1,
             &sets,
-            &gd_sim::items::sets::set_skills(&data.db, &loadout.items),
+            &gd_sim::items::sets::set_skills(data.db, &loadout.items),
         );
         let kept_again = |s: Sym| now.iter().any(|n| n.0 == s) && regranted.contains(&s);
         let gone: Vec<(Sym, u32)> = current
@@ -184,7 +182,7 @@ pub fn unequipped_toggles(
         for &(s, level) in &gone {
             let was_on = !loadout.skills.switched_off(s);
             if was_on {
-                if let (Some(c), Some(r)) = (caster.as_mut(), data.db.get(s.as_str())) {
+                if let (Some(c), Some(r)) = (caster.as_mut(), data.db.get_sym(s)) {
                     let li = level.max(1) as usize - 1;
                     let cd = crate::casting::cooldown_for(r, li, &[], 0.0);
                     c.cooldowns.start(s, cd, 1);
@@ -206,7 +204,6 @@ pub fn unequipped_toggles(
                 loadout.skills.dispelled.remove(s);
             }
         }
-        // A regranted set toggle is a new item skill: off until the next update's auto toggle.
         for &(s, _) in gone.iter().filter(|g| kept_again(g.0)) {
             loadout.skills.inactive.insert(s);
         }
@@ -267,10 +264,13 @@ pub(crate) fn rescaled(current: f32, old_max: f32, new_max: f32) -> f32 {
 /// attribute points), held to the new maximum. A level-up (`Character::ReceiveExperience`: the bio's reload flag)
 /// sets life to the new maximum (energy: [`crate::loot::refill_energy`]).
 #[inline(never)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn rebuild_profile(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
     rules: Res<CombatRules>,
+    areas: Res<crate::challenge_areas::ChallengeAreas>,
     progress: Option<Res<PlayerProgress>>,
     mut leveled: MessageReader<LeveledUp>,
     mut q: Query<
@@ -287,14 +287,14 @@ pub fn rebuild_profile(
         With<ProfileDirty>,
     >,
     devotion: Option<Res<crate::devotion::DevotionState>>,
+    inventory: Option<Res<gd_game_core::inventory::Inventory>>,
 ) {
     for (e, loadout, mut cb, mut auras, area, charges, mut caster, links) in &mut q {
         commands.entity(e).try_strip::<ProfileDirty>();
         let level = progress
             .as_ref()
-            .map_or(cb.profile.level, |p| p.progress.level);
-        // In a challenge area: its mutators.
-        let rules = area.map_or(&rules.0, |a| &a.0);
+            .map_or(profiles[cb.profile].level, |p| p.progress.level);
+        let rules = area.map_or(&rules.0, |a| areas.rules_of(*a));
         // The player's own aura is a `SkillBuff` on it (`Skill_BuffRadius::Update` adds the caster to its targets;
         // `Skill_BuffRadius::TargetResult`), counted through its skill stats: one buff per name per holder
         // (`CreateUpdateSkillBuff`), so another caster's of that name replaces the player's own when its level +
@@ -302,9 +302,9 @@ pub fn rebuild_profile(
         // even after the received buff expires, until a pulse lands; a tie keeps the buff already there.
         let trees = data.skill_trees();
         let mut own = crate::auras::player_emissions(
-            &data.db,
+            data.db,
             loadout,
-            &loadout.effective_skills(&data.db, &trees),
+            &loadout.effective_skills(data.db, trees),
             links,
             devotion.as_deref(),
         );
@@ -317,7 +317,7 @@ pub fn rebuild_profile(
                     && own.iter().filter(|o| o.buff == b.buff).all(|o| {
                         b.outranks(gd_game_core::skill_buffs::ReceivedBuff::strength_of(
                             o.level_index,
-                            &o.mods,
+                            o.mods,
                             o.devotion,
                         ))
                     })
@@ -345,10 +345,18 @@ pub fn rebuild_profile(
             }
             other => other,
         };
-        let Some(p) = loadout.profile_with(&data, rules, level, auras, charges, replaced) else {
+        let Some(p) = loadout.profile_with(
+            &data,
+            rules,
+            level,
+            auras,
+            charges,
+            replaced,
+            inventory.as_deref().map(|i| &i.infos),
+        ) else {
             continue;
         };
-        let (old, new) = (&cb.profile.sheet, &p.sheet);
+        let (old, new) = (&profiles[cb.profile].sheet, &p.sheet);
         let mut life = if new.life_modifier != old.life_modifier {
             rescaled(cb.life, old.life, new.life)
         } else {
@@ -365,7 +373,7 @@ pub fn rebuild_profile(
             life = new.life;
         }
         let life = life.min(new.life);
-        cb.profile = alloc::sync::Arc::new(p);
+        profiles.replace(&mut cb.profile, p);
         cb.life = life;
     }
 }

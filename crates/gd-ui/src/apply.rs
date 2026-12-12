@@ -146,7 +146,7 @@ fn pending(inv: &Inventory) -> Option<&'static str> {
     inv.applying.as_ref()?.confirm.map(|c| c.1)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -243,7 +243,7 @@ fn drop_key(
 /// `CursorHandlerRelicCombine::ActivateWorld`) or drops the held item
 /// (`CursorHandlerItemMove::ActivateWorld`, [`gd_game::item_drop::DropHeld`]); runs after every
 /// window's input. PORT: the port walks while the button is held, the engine from the press only.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn world_click(
     buttons: Res<ButtonInput<MouseButton>>,
     inv: Res<Inventory>,
@@ -316,7 +316,7 @@ fn world_click(
     *held = Some(b);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -403,7 +403,7 @@ fn clicks(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn highlights(
     mut commands: Commands,
@@ -441,7 +441,6 @@ fn highlights(
         &panels,
         (&*trade, &*trade_layout, stash.as_deref()),
     );
-    // A new session despawned the nodes: draw again.
     if shown.0 == marks && shown.1 == k && old.is_empty() == marks.is_empty() {
         return;
     }

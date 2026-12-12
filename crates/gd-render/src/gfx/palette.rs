@@ -56,8 +56,9 @@ pub fn palette_of<'a>(
     Some(Cow::Owned(out))
 }
 
+/// Skeleton groups of one frame's skinned draws, kept across frames: [`clear`](Self::clear) keeps the capacity.
 #[derive(Default)]
-pub struct SkinGroups<'w> {
+pub struct SkinGroups {
     /// (bindposes, joint count, first joint, last joint) → group: the key names the joint list.
     keys: HashMap<
         (
@@ -68,15 +69,21 @@ pub struct SkinGroups<'w> {
         ),
         usize,
     >,
-    skins: Vec<&'w SkinnedMesh>,
+    /// Per group, the entity of the first skinned mesh that named it.
+    owners: Vec<Entity>,
 }
 
-impl<'w> SkinGroups<'w> {
-    pub(super) fn len(&self) -> usize {
-        self.skins.len()
+impl SkinGroups {
+    pub(super) fn clear(&mut self) {
+        self.keys.clear();
+        self.owners.clear();
     }
 
-    pub(super) fn group(&mut self, skin: &'w SkinnedMesh) -> usize {
+    pub(super) fn len(&self) -> usize {
+        self.owners.len()
+    }
+
+    pub(super) fn group(&mut self, entity: Entity, skin: &SkinnedMesh) -> usize {
         let key = (
             skin.inverse_bindposes.id(),
             skin.joints.len(),
@@ -84,42 +91,32 @@ impl<'w> SkinGroups<'w> {
             skin.joints.last().copied(),
         );
         *self.keys.entry(key).or_insert_with(|| {
-            self.skins.push(skin);
-            self.skins.len() - 1
+            self.owners.push(entity);
+            self.owners.len() - 1
         })
     }
 
-    /// Every group's palette, in group order. The skeletons are independent and a palette built from
-    /// the joints visits every joint entity, so the groups are built across the task pool.
-    pub(super) fn palettes<'a>(
+    /// Every group's palette, in group order; `skin_of` gives a group owner's skin. The skeletons are
+    /// independent and a palette built from the joints visits every joint entity, so the groups are
+    /// built across the task pool.
+    pub(super) fn palettes<'a, 'q>(
         &self,
+        skin_of: impl Fn(Entity) -> &'q SkinnedMesh + Sync,
         palettes: &'a Query<&SkinPalette>,
         joints: &Query<&GlobalTransform>,
         bindposes: &Assets<SkinnedMeshInverseBindposes>,
     ) -> Vec<Option<Palette<'a>>> {
-        let count = self.skins.len();
         let mut out: Vec<Option<Palette<'a>>> = Vec::new();
-        out.resize_with(count, || None);
-        let pool = ComputeTaskPool::get_or_init(TaskPool::default);
-        let chunk = count
-            .div_ceil(pool.thread_num().max(1))
-            .max(MIN_GROUPS_PER_TASK);
-        if chunk >= count {
-            for (skin, slot) in self.skins.iter().zip(&mut out) {
-                *slot = palette_of(skin, palettes, joints, bindposes);
-            }
-            return out;
-        }
-        let slots = out.as_mut_slice();
-        pool.scope(|scope| {
-            for (skins, slots) in self.skins.chunks(chunk).zip(slots.chunks_mut(chunk)) {
-                scope.spawn(async move {
-                    for (skin, slot) in skins.iter().zip(slots) {
-                        *slot = palette_of(skin, palettes, joints, bindposes);
-                    }
-                });
-            }
-        });
+        out.resize_with(self.owners.len(), || None);
+        ComputeTaskPool::get_or_init(TaskPool::default).par_chunks_mut(
+            &mut out,
+            MIN_GROUPS_PER_TASK,
+            |start, slots| {
+                for (&owner, slot) in self.owners[start..].iter().zip(slots) {
+                    *slot = palette_of(skin_of(owner), palettes, joints, bindposes);
+                }
+            },
+        );
         out
     }
 }

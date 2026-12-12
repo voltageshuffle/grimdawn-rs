@@ -1,11 +1,13 @@
 //! `.arc` resource archives (version 3). Files are split into LZ4-block parts
 //! of up to 256 KiB ([`MAX_PART`]); a part whose compressed size equals its decompressed size
-//! is stored raw. A part that claims more than [`MAX_PART`] is refused.
+//! is stored raw. A part that claims more than [`MAX_PART`] is refused. [`Entry::name`] borrows the archive's
+//! string table (typed `&'static str`, valid while its [`Archive`] lives; a non-UTF-8 name is converted and leaked,
+//! none in stock data).
 //!
-//! [`Arc::read`] decodes a whole entry; [`Arc::read_prefix`] decodes only the parts the first bytes lie in;
-//! [`Arc::open_entry`] gives a positional reader ([`EntryReader`]) that
+//! [`Archive::read`] decodes a whole entry; [`Archive::read_prefix`] decodes only the parts the first bytes lie in;
+//! [`Archive::open_entry`] gives a positional reader ([`EntryReader`]) that
 //! decodes only the parts a read touches (the engine reads maps region by region as the world streams in).
-use crate::util::{Reader, latin1, lz4_max_size};
+use crate::util::{Reader, latin1_static, lz4_max_size};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use anvil_platform::fs::File;
 use anyhow::{Context, Result, bail};
@@ -17,9 +19,9 @@ pub struct Part {
     pub size: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Entry {
-    pub name: String,
+    pub name: &'static str,
     /// 1 = stored, 3 = LZ4 parts.
     pub kind: u32,
     pub offset: u32,
@@ -34,21 +36,23 @@ pub struct Entry {
 /// The most decoded bytes of one part (the format's chunk size; the largest stock part).
 pub const MAX_PART: u32 = 256 << 10;
 
-pub struct Arc {
+pub struct Archive {
     pub path: String,
+    /// The string table [`Entry::name`] borrows from.
+    _names: Box<[u8]>,
     pub entries: Vec<Entry>,
     pub parts: Vec<Part>,
     len: u64,
-    /// Shared by concurrent [`Arc::read`]s through positional reads (`pread`: no cursor, no lock).
+    /// Shared by concurrent [`Archive::read`]s through positional reads (`pread`: no cursor, no lock).
     #[cfg(unix)]
     file: File,
-    /// The handles [`Arc::read`]s borrow, one per read in flight: Windows serializes reads on one synchronous
+    /// The handles [`Archive::read`]s borrow, one per read in flight: Windows serializes reads on one synchronous
     /// handle, even positional ones. A read takes a free handle or opens another, and puts it back after.
     #[cfg(windows)]
     files: anvil_platform::sync::Mutex<Vec<File>>,
 }
 
-impl Arc {
+impl Archive {
     pub fn open(path: &str) -> Result<Self> {
         let path = String::from(path);
         let file = File::open(&path).with_context(|| format!("open {path}"))?;
@@ -86,7 +90,10 @@ impl Arc {
                 size: r.u32()?,
             });
         }
-        let strings = &toc[parts_size..parts_size + strings_size];
+        // Entry names are slices of this copy of the string table, owned by the `Archive`.
+        let names: Box<[u8]> = toc[parts_size..parts_size + strings_size].into();
+        // SAFETY: the heap block never moves or changes; `Archive::_names` keeps it alive with the entries.
+        let strings: &'static [u8] = unsafe { &*core::ptr::from_ref::<[u8]>(&*names) };
         let mut r = Reader::at(&toc, parts_size + strings_size);
         let mut entries = Vec::with_capacity(r.capacity(num_files, 44));
         for _ in 0..num_files {
@@ -103,7 +110,7 @@ impl Arc {
             let Some(name) = strings
                 .get(name_off..)
                 .and_then(|s| s.get(..name_len))
-                .map(latin1)
+                .map(latin1_static)
             else {
                 bail!(
                     "{}: entry name ({name_len} bytes at {name_off:#x}) outside the string table",
@@ -124,6 +131,7 @@ impl Arc {
         }
         Ok(Self {
             path,
+            _names: names,
             entries,
             parts,
             len,
@@ -247,7 +255,7 @@ impl Arc {
         }
     }
 
-    /// A seekable reader of `e` on a file handle of its own (no contention with [`Arc::read`]).
+    /// A seekable reader of `e` on a file handle of its own (no contention with [`Archive::read`]).
     pub fn open_entry(&self, e: &Entry) -> Result<EntryReader> {
         let parts = self.parts_of(e)?;
         let file = File::open(&self.path).with_context(|| format!("open {}", self.path))?;
@@ -315,7 +323,7 @@ enum Layout {
     },
 }
 
-/// One archive entry as a positional stream ([`Arc::open_entry`]; `map::Source` reads it). A read decodes only
+/// One archive entry as a positional stream ([`Archive::open_entry`]; `map::Source` wraps it). A read decodes only
 /// the parts it covers: a whole LZ4 part straight into the caller's buffer, a raw part read in place, and a part
 /// read in pieces through a small cache of the last [`RECENT_PARTS`] decoded parts.
 pub struct EntryReader {
@@ -379,12 +387,8 @@ impl EntryReader {
     }
 }
 
-impl crate::map::Source for EntryReader {
-    fn byte_len(&mut self) -> Result<u64> {
-        Ok(self.size)
-    }
-
-    fn read_exact_at(&mut self, mut offset: u64, mut bytes: &mut [u8]) -> Result<()> {
+impl EntryReader {
+    pub(crate) fn read_exact_at(&mut self, mut offset: u64, mut bytes: &mut [u8]) -> Result<()> {
         while !bytes.is_empty() {
             let n = self.read_at(bytes, offset)?;
             if n == 0 {

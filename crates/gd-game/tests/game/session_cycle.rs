@@ -130,13 +130,12 @@ fn exit_in_a_fight_then_create() {
 /// the Ultimate monster.
 #[test]
 fn second_session_builds_its_own_monster_profiles() {
-    use gd_game::monsters::ProfileCache;
-    use gd_game_core::combat::Combatant;
+    use gd_game_core::combat::Profiles;
     const RECORD: &str = "records/creatures/enemies/hero/zombie_h01.dbr";
     let at = gd_game::prelude::Vec3::new(3.0, 0.0, 0.0);
     let life = |g: &mut TestGame| -> f32 {
         let m = g.spawn_monster(RECORD, 30, at);
-        let life = g.get::<Combatant>(m).profile.sheet.life;
+        let life = g.profile(m).sheet.life;
         g.app.world_mut().entity_mut(m).despawn();
         life
     };
@@ -153,10 +152,10 @@ fn second_session_builds_its_own_monster_profiles() {
     let p = g.spawn_player();
     let normal = life(&mut g);
     assert_ne!(normal, want, "the difficulties differ for this monster");
-    assert!(!g.app.world().resource::<ProfileCache>().0.is_empty());
+    assert!(!g.app.world().resource::<Profiles>().monsters_empty());
 
     end_session(&mut g, &[p]);
-    assert!(g.app.world().resource::<ProfileCache>().0.is_empty());
+    assert!(g.app.world().resource::<Profiles>().monsters_empty());
 
     begin_saved(&mut g, &path, 2);
     g.spawn_player();

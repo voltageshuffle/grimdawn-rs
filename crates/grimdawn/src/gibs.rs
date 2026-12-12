@@ -45,15 +45,15 @@ struct GibBody {
     spin: Vec3,
     life: f32,
     /// `ragdollDecal` and `impactGroundSound`.
-    decal: Option<String>,
-    sound: Option<String>,
+    decal: Option<&'static str>,
+    sound: Option<&'static str>,
     cooldown: f32,
     /// Made when the 3 s fade starts; `Some([])` when the mesh has no `standardblended*` material.
     faded: Option<Vec<Handle<gd_render::render::material::GdMaterial>>>,
 }
 
 #[derive(Component)]
-struct GibMesh(String);
+struct GibMesh(&'static str);
 
 fn dress_gibs(
     mut commands: Commands,
@@ -61,10 +61,10 @@ fn dress_gibs(
     mut assets: gd_render::character::CharAssets,
 ) {
     for (e, m) in &pending {
-        match assets.model_ready(&m.0) {
+        match assets.model_ready(m.0) {
             gd_render::model::Ready::Loading => continue,
             gd_render::model::Ready::Done(model) => {
-                gd_render::model::spawn_model(&mut commands, e, &model);
+                assets.spawn_model(&mut commands, e, &model);
             }
             gd_render::model::Ready::Failed => {}
         }
@@ -81,7 +81,7 @@ pub fn launch(
     at: Vec3,
 ) {
     use gd_game_core::rng;
-    let mut names: Vec<String> = gib.strs("gibNames").iter().map(|s| s.to_string()).collect();
+    let mut names = gib.strs("gibNames");
     let (lo, hi) = (
         gib.i32("minGibs").unwrap_or(0).max(0),
         gib.i32("maxGibs").unwrap_or(0).max(0),
@@ -101,20 +101,15 @@ pub fn launch(
             break;
         }
         let i = ((rng::f32() * names.len() as f32) as usize).min(names.len() - 1);
-        let name = if multiple {
-            names[i].clone()
-        } else {
-            names.remove(i)
-        };
-        let Some(grec) = assets.data.db.get(&name) else {
+        let name = if multiple { names[i] } else { names.remove(i) };
+        let Some(grec) = assets.data.db.get(name) else {
             continue;
         };
-        let Some(mesh) = grec.str("mesh").map(str::to_owned) else {
+        let Some(mesh) = grec.str("mesh") else {
             continue;
         };
-        let nonempty = |k: &str| grec.str(k).filter(|s| !s.is_empty()).map(str::to_owned);
+        let nonempty = |k: &str| grec.str(k).filter(|s| !s.is_empty());
         let scale = smin + rng::f32() * (smax - smin);
-        // The upper hemisphere: x, z in -1..1, y in 0..1.
         let d = Vec3::new(rng::f32() * 2.0 - 1.0, rng::f32(), rng::f32() * 2.0 - 1.0)
             .normalize_or(Vec3::Y);
         let speed = vmin + rng::f32() * (vmax - vmin);
@@ -138,9 +133,9 @@ pub fn launch(
                 },
             ))
             .id();
-        match assets.model_ready(&mesh) {
+        match assets.model_ready(mesh) {
             gd_render::model::Ready::Done(model) => {
-                gd_render::model::spawn_model_at(commands, e, &model, &world);
+                assets.spawn_model_at(commands, e, &model, &world);
             }
             gd_render::model::Ready::Loading => {
                 commands.entity(e).put(GibMesh(mesh));
@@ -157,8 +152,8 @@ fn anim_gibs(
     mut events: MessageReader<gd_render::model::AnimGibs>,
 ) {
     for g in events.read() {
-        let db = assets.data.db.clone();
-        if let Some(rec) = db.get(&g.record) {
+        let db = assets.data.db;
+        if let Some(rec) = db.get_sym(g.record) {
             launch(&mut commands, &mut assets, rec, g.at);
         }
     }
@@ -178,7 +173,7 @@ fn decal_spot(p: Vec3, floor: f32) -> Vec3 {
     Vec3::new(p.x, floor, p.z)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn move_gibs(
     mut commands: Commands,
     time: Res<Time>,
@@ -219,18 +214,17 @@ fn move_gibs(
                 // `Actor::CollisionCallback`: the decal's Y is the contact normal, its yaw random.
                 let yaw = Quat::from_rotation_arc(Vec3::Y, normal)
                     * Quat::from_rotation_y(rng::f32() * core::f32::consts::TAU);
-                if let Some(d) = g.decal.clone() {
+                if let Some(d) = g.decal {
                     commands.spawn((
-                        gd_game_core::visuals::DropDecal(d.into()),
+                        gd_game_core::visuals::DropDecal(gd_formats::sym::Sym::new(d)),
                         gd_render::decal::GrowIn::default(),
                         Transform::from_translation(decal_spot(p, floor)).with_rotation(yaw),
                     ));
                 }
-                if let (Some(pak), true) = (g.sound.clone(), g.life > 0.0) {
+                if let (Some(pak), true) = (g.sound, g.life > 0.0) {
                     commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(p) });
                 }
             }
-            // 0.7 per 1/60 s, framerate-independent.
             let f = 0.7f32.powf(dt * 60.0);
             g.vel.x *= f;
             g.vel.z *= f;
@@ -247,7 +241,6 @@ fn move_gibs(
             let factor = (1.0 + g.life / 3.0).max(0.0);
             if g.faded.is_none() {
                 use gd_render::render::material::{FLAG_BLENDED_FADE, FLAG_VERTEX_ALPHA};
-                // Once per gib (the fade copies are allocated here too).
                 let mut tree = Vec::new();
                 children.for_each_descendant(e, |c| tree.push(c));
                 g.faded = crate::fade::begin_fade(

@@ -9,7 +9,7 @@
 //! - `Kill`: the player's or his pet's kill of a monster that gives experience and is not in a Shattered Realm
 //!   dungeon counts for each locked achievement whose `killDbrs` holds the victim, when `killHardcore` matches and
 //!   the difficulty is at least `killDifficulty` ([`at_least_difficulty`]); it unlocks at `killCount`
-//!   ([`kill_matches`], [`KillCounts`]: process life).
+//!   ([`kill_index`], [`KillCounts`]: process life).
 //! - `Stat` / `Faction`: every locked one is checked every 3 s ([`stat_unlocks`], [`StatContext`],
 //!   [`faction_unlocks`]).
 //!
@@ -125,7 +125,7 @@ impl Achievements {
 /// The `Kill` achievements' kill counters by id (`AchievementKill::OnCreatureKilled`); they live for the process,
 /// across sessions.
 #[derive(Resource, Default)]
-pub struct KillCounts(pub anvil_platform::collections::HashMap<String, u32>);
+pub struct KillCounts(pub gd_formats::sym::SymMap<u32>);
 
 /// Unlocks an achievement by id (`GameEngine::UnlockAchievement`).
 #[derive(Message, Clone, Debug, PartialEq)]
@@ -210,24 +210,27 @@ pub fn at_least_difficulty(mode: gd_rules::mode::Mode, displayed: u32) -> bool {
     }
 }
 
-/// The `Kill` achievements a kill of `record` counts for (`AchievementKill::OnCreatureKilled`); the caller keeps
-/// the counters ([`KillCounts`]) and unlocks at `kill_count`.
-pub fn kill_matches<'a>(
-    groups: &'a [Group],
-    record: &str,
-    mode: gd_rules::mode::Mode,
-    hardcore: bool,
-) -> Vec<&'a Achievement> {
-    groups
-        .iter()
-        .flat_map(|g| &g.achievements)
-        .filter(|a| {
-            a.kind == "Kill"
-                && a.kill_dbrs.iter().any(|r| r == record)
-                && (!a.kill_hardcore || hardcore)
-                && at_least_difficulty(mode, a.kill_difficulty)
-        })
-        .collect()
+/// Kill record -> the `Kill` achievements (group, index) listing it in `killDbrs`.
+pub type KillIndex = anvil_platform::collections::HashMap<Sym, Vec<(u16, u16)>>;
+
+pub fn kill_index(groups: &[Group]) -> KillIndex {
+    let mut index = KillIndex::default();
+    for (g, group) in groups.iter().enumerate() {
+        for (i, a) in group
+            .achievements
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.kind == "Kill")
+        {
+            for r in &a.kill_dbrs {
+                index
+                    .entry(Sym::new(r))
+                    .or_default()
+                    .push((g as u16, i as u16));
+            }
+        }
+    }
+    index
 }
 
 /// The player's counters the `Stat` achievements read (`AchievementStat::CheckUnlocks`).
@@ -373,7 +376,7 @@ pub fn faction_unlocks<'a>(
             } else {
                 a.faction_names
                     .iter()
-                    .filter_map(|n| gd_game_core::factions::index_of_name(n))
+                    .filter_map(|n| gd_rules::faction::type_of(n))
                     .collect()
             };
             let mut count = 0u32;
@@ -403,9 +406,9 @@ impl Plugin for AchievementsPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<Achievements>()
             .init_default::<KillCounts>()
-            .add_msg::<UnlockAchievement>()
-            .add_msg::<SyncAchievement>()
-            .add_msg::<AchievementUnlocked>()
+            .add_message::<UnlockAchievement>()
+            .add_message::<SyncAchievement>()
+            .add_message::<AchievementUnlocked>()
             .add_systems(
                 Update,
                 achievement_checks.after(gd_game_core::story::StoryStage::Tick),
@@ -429,14 +432,13 @@ fn achievement_checks(
         (
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
             GroupList,
-            Local<Option<anvil_platform::collections::HashSet<String>>>,
+            Local<Option<(usize, gd_formats::sym::SymSet)>>,
             gd_game_core::session::NewSession,
             MessageWriter<UnlockAchievement>,
             MessageWriter<SyncAchievement>,
         ),
         (
             MessageReader<crate::combat::MonsterKilled>,
-            Res<gd_game_core::data::GameData>,
             GroupList,
             Res<gd_game_core::session::GameMode>,
             (
@@ -492,8 +494,8 @@ fn achievement_checks(
     script_events(a0, a1, a2, a3);
     let (a0, a1, a2, a3, a4, a5) = s.p1();
     token_events(a0, a1, a2, a3, a4, a5);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) = s.p2();
-    kill_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p2();
+    kill_events(a0, a1, a2, a3, a4, a5, a6, a7, a8);
     let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) = s.p3();
     periodic_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
     let (a0, a1, a2, a3, a4, a5) = s.p4();
@@ -529,16 +531,24 @@ fn script_events(
 struct GroupList<'w, 's> {
     data: Res<'w, gd_game_core::data::GameData>,
     fresh: gd_game_core::session::NewSession<'w, 's>,
-    cached: Local<'s, Option<Vec<Group>>>,
+    cached: Local<'s, Option<(Vec<Group>, KillIndex)>>,
 }
 
 impl GroupList<'_, '_> {
     fn get(&mut self) -> &[Group] {
+        &self.both().0
+    }
+
+    fn both(&mut self) -> &(Vec<Group>, KillIndex) {
         if self.fresh.begun() {
             *self.cached = None;
         }
         let db = &self.data.db;
-        self.cached.get_or_insert_with(|| groups(db))
+        self.cached.get_or_insert_with(|| {
+            let g = groups(db);
+            let k = kill_index(&g);
+            (g, k)
+        })
     }
 }
 
@@ -546,7 +556,7 @@ impl GroupList<'_, '_> {
 fn token_events(
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     mut list: GroupList,
-    mut seen: Local<Option<anvil_platform::collections::HashSet<String>>>,
+    mut seen: Local<Option<(usize, gd_formats::sym::SymSet)>>,
     mut fresh: gd_game_core::session::NewSession,
     mut out: MessageWriter<UnlockAchievement>,
     mut sync: MessageWriter<SyncAchievement>,
@@ -555,35 +565,48 @@ fn token_events(
         *seen = None;
     }
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let tokens = &story.player.tokens;
-    let Some(seen) = seen.as_mut() else {
+    let Some((count, held)) = seen.as_mut() else {
         let groups = list.get();
         for t in tokens.iter() {
             for id in token_unlocks(groups, t) {
                 sync.write(SyncAchievement(id.to_owned()));
             }
         }
-        *seen = Some(tokens.iter().cloned().collect());
+        *seen = Some((
+            tokens.len(),
+            tokens
+                .iter()
+                .map(|t| gd_formats::sym::Sym::new(t))
+                .collect(),
+        ));
         return;
     };
-    if tokens.len() == seen.len() && tokens.iter().all(|t| seen.contains(t)) {
+    // Tokens are only ever added during a session: a changed count is the change.
+    if tokens.len() == *count {
         return;
     }
     let groups = list.get();
-    for t in tokens.iter().filter(|t| !seen.contains(*t)) {
+    for t in tokens
+        .iter()
+        .filter(|t| !held.contains(&gd_formats::sym::Sym::new(t)))
+    {
         for id in token_unlocks(groups, t) {
             out.write(UnlockAchievement(id.to_owned()));
         }
     }
-    *seen = tokens.iter().cloned().collect();
+    *count = tokens.len();
+    *held = tokens
+        .iter()
+        .map(|t| gd_formats::sym::Sym::new(t))
+        .collect();
 }
 
-/// The `Kill` achievements' counting ([`kill_matches`]).
-#[allow(clippy::too_many_arguments)]
+/// The `Kill` achievements' counting ([`kill_index`]).
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn kill_events(
     mut killed: MessageReader<crate::combat::MonsterKilled>,
-    data: Res<gd_game_core::data::GameData>,
     mut list: GroupList,
     mode: Res<gd_game_core::session::GameMode>,
     (loaded, choice): (
@@ -600,28 +623,26 @@ fn kill_events(
         if !credit.of(k) {
             continue;
         }
-        // `Monster::GiveExperience`: the record's `giveXP` (missing: true).
-        let give_xp = data
-            .db
-            .get(&k.record)
-            .and_then(|r| r.f32("giveXP"))
-            .is_none_or(|v| v != 0.0);
-        if !give_xp {
+        if !k.give_xp {
             continue;
         }
         if dungeon.contains(k.entity) {
             continue;
         }
-        let groups = list.get();
+        let (groups, index) = list.both();
+        let Some(hits) = index.get(&k.record) else {
+            continue;
+        };
         let hardcore = gd_game_core::session::is_hardcore(loaded.as_deref(), &choice);
-        for a in kill_matches(groups, &k.record, mode.0, hardcore) {
-            if state.is_unlocked(&a.id) {
+        for &(g, i) in hits {
+            let a = &groups[g as usize].achievements[i as usize];
+            if (a.kill_hardcore && !hardcore)
+                || !at_least_difficulty(mode.0, a.kill_difficulty)
+                || state.is_unlocked(&a.id)
+            {
                 continue;
             }
-            if !counts.0.contains_key(&a.id) {
-                counts.0.insert(a.id.clone(), 0);
-            }
-            let n = counts.0.get_mut(&a.id).expect("inserted above");
+            let n = counts.0.entry(Sym::new(&a.id)).or_insert(0);
             *n += 1;
             if *n == a.kill_count {
                 out.write(UnlockAchievement(a.id.clone()));
@@ -632,7 +653,7 @@ fn kill_events(
 
 /// The periodic `Stat` / `Faction` checks (`AchievementManager::Update`, every 3 s); a session's first check is the
 /// sync.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn periodic_events(
     time: Res<Time>,
     (mut timer, mut synced): (Local<f32>, Local<bool>),
@@ -674,7 +695,7 @@ fn periodic_events(
     let Some(player) = players.single() else {
         return;
     };
-    let story = rt.as_ref().map(|rt| rt.story.borrow());
+    let story = rt.as_ref().map(|rt| &rt.story);
     let mut active_buffs = Vec::new();
     if let Ok((received, loadout)) = buffed.get(player) {
         let mut add = |s: &str| {
@@ -765,7 +786,7 @@ fn unlock(
         state.unlocked.push(id.clone());
         cinematic.write(gd_game_core::story::CinematicText {
             head: "tagAchievementUnlocked".into(),
-            sub: a.title.clone(),
+            sub: a.title.clone().into(),
             sub_args: Vec::new(),
             kind: 1,
             front: false,

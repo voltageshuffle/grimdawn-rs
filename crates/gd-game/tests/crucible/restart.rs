@@ -11,27 +11,29 @@ fn collect(mut seen: ResMut<Seen>, mut ev: MessageReader<gd_game_core::story::St
     seen.0.extend(ev.read().map(|e| e.0.clone()));
 }
 
-fn lua(g: &TestGame, code: &str) {
-    let rt = g.app.world().non_send::<StoryRuntime>();
-    rt.host.lua.load(code).exec().expect("lua");
+fn lua(g: &mut TestGame, code: &str) {
+    g.with_story(|rt| {
+        rt.host
+            .with_lua(&mut rt.story, |lua| lua.load(code).exec().expect("lua"));
+    });
 }
 
 fn survival(g: &TestGame) -> Survival {
     let rt = g.app.world().non_send::<StoryRuntime>();
-    rt.story.borrow().game.survival.clone()
+    rt.story.game.survival.clone()
 }
 
 /// The event NPC (`npc_event_01` / `02` / `03`), moved next to the player to talk to.
 fn event_npc(g: &mut TestGame) -> (u32, String) {
     let (id, rec) = {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let s = rt.story.borrow();
+        let s = &rt.story;
         let o = s
             .entities
             .iter()
-            .find(|o| o.record.contains("/npc_event_") && o.in_world && o.alive)
+            .find(|o| o.record.as_str().contains("/npc_event_") && o.in_world && o.alive)
             .expect("an event NPC");
-        (o.id, o.record.clone())
+        (o.id, o.record.as_str().to_owned())
     };
     // A new body spawns next update and its mesh loads in the background: wait a few frames.
     for i in 0..60 {
@@ -90,14 +92,14 @@ fn a_failed_event_restarts_at_the_checkpoint() {
     };
     g.app.init_default::<Seen>().add_systems(Update, collect);
     let objs = super::arenas::arena_objects(&g, ARENA);
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
+    g.with_story(|rt| {
         for (id, rec, c) in &objs {
-            rt.host.add_object(*id, rec, *c);
+            rt.host
+                .add_object(&mut rt.story, *id, gd_formats::sym::Sym::new(rec), *c);
         }
-    }
+    });
     g.steps(2);
-    lua(&g, "gd.survival.eventControl.startTier05Event()");
+    lua(&mut g, "gd.survival.eventControl.startTier05Event()");
     g.steps(2);
     let s = survival(&g);
     assert_eq!((s.wave_tier, s.difficulty_ramp), (51, 51));
@@ -117,11 +119,10 @@ fn a_failed_event_restarts_at_the_checkpoint() {
     for _ in 0..90 {
         g.step();
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let s = rt.story.borrow();
+        let s = &rt.story;
         if !s.game.survival.event_in_progress {
             break;
         }
-        drop(s);
         assert!(
             g.app.world().get::<gd_game_core::combat::Dead>(p).is_some(),
             "held dead"
@@ -190,7 +191,7 @@ fn a_failed_event_restarts_at_the_checkpoint() {
         event_npc(&mut g).1,
         "records/creatures/npcs/npc_event_01.dbr"
     );
-    lua(&g, "gd.survival.eventControl.startSurvivalModeEvent()");
+    lua(&mut g, "gd.survival.eventControl.startSurvivalModeEvent()");
     g.steps(2);
     let s = survival(&g);
     assert_eq!(s.wave_tier, 31, "tier 4's first wave");

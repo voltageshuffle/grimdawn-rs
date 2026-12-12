@@ -33,30 +33,25 @@ impl Mode {
         self.difficulty == 0 && self.challenge == 1
     }
 
-    /// Ultimate Veteran: challenge 3 on Ultimate (`GameEngine::IsUltimateVeteran`):
-    /// monsters get the challenge stats of `gameascendant.dbr`
-    /// `ultimateChallangeAdjustment`, containers take `lootTable[3]`
-    /// (`LootContainer::LoadLootTable`) and shrines `ascendantLootTable`
-    /// (`StaticShrine::Load`).
+    /// Ultimate Veteran: challenge 3 on Ultimate (`GameEngine::IsUltimateVeteran`): monsters use
+    /// `gameascendant.dbr` `ultimateChallangeAdjustment`, containers `lootTable[3]`
+    /// (`LootContainer::LoadLootTable`), shrines `ascendantLootTable` (`StaticShrine::Load`).
     pub fn ultimate_veteran(self) -> bool {
         self.difficulty == 2 && self.challenge == 3
     }
 
-    /// The difficulty index of the Ascendant tables and the endless ruleset
-    /// slots: the difficulty (0..=2, clamped), +1 on Ultimate Veteran.
+    /// Difficulty index of the Ascendant tables and endless ruleset slots: difficulty (0..=2),
+    /// +1 on Ultimate Veteran.
     pub fn ascendant_index(self) -> usize {
         self.difficulty.min(2) + self.ultimate_veteran() as usize
     }
 
-    /// The tags of the HUD's game-mode label at the upper left
-    /// (`hudGameModeText`), joined with spaces. Grim Dawn.exe
-    /// `UIPlayerHud::GetGameModeText`: `tagHardcore` for hardcore, then challenge 3 →
-    /// `tagChallengeDifficulty03`, another challenge → `tagChallengeDifficulty`
-    /// ("Veteran"), else Elite / Ultimate → `tagRDifficultyTitle02` / `03`
-    /// (the campaign's titles; `GameInfo::GetMode` 1 uses the `tagS…` ones);
-    /// plain Normal shows nothing. The Crucible (`GameInfo::GetMode() == 1`, `survival`) titles its
-    /// difficulties `tagSDifficultyTitle02` ("Challenger") / `03` ("Gladiator").
-    /// At most two tags; unused slots are `""`.
+    /// Tags of the HUD game-mode label (`hudGameModeText`, `UIPlayerHud::GetGameModeText`), joined
+    /// with spaces: `tagHardcore` for hardcore, then challenge 3 → `tagChallengeDifficulty03`,
+    /// another challenge → `tagChallengeDifficulty` ("Veteran"), else Elite / Ultimate →
+    /// `tagRDifficultyTitle02` / `03`; plain Normal shows nothing. The Crucible
+    /// (`GameInfo::GetMode() == 1`, `survival`) uses `tagSDifficultyTitle02` ("Challenger") / `03`
+    /// ("Gladiator"). At most two tags; unused slots are `""`.
     pub fn label_tags_in(self, hardcore: bool, survival: bool) -> [&'static str; 2] {
         let first = if hardcore { "tagHardcore" } else { "" };
         let second = match (self.challenge, self.difficulty) {

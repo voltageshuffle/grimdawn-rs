@@ -143,15 +143,14 @@ pub(super) fn compass_window(
 }
 
 /// The HUD minimap in the compass mode's geometry ([`compass_geometry`]): the map image is composited again when
-/// its view or the explored ground changed, the icons are gathered and the tree's quads take their places. The
-/// tree ([`MINI_ROOT`]) is built once per [`MiniLayout`].
-#[allow(clippy::too_many_arguments)]
+/// its view or the explored ground changed; the tree ([`MINI_ROOT`]) is built once per [`MiniLayout`].
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub(super) fn minimap(
     mut commands: Commands,
     window: Res<Window>,
     data: Res<GameData>,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     fog: Option<Res<gd_game::fog::FogOfWar>>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     (cams, player, mut src): Scene,
@@ -160,14 +159,26 @@ pub(super) fn minimap(
     panels: Res<gd_ui::UiPanels>,
     mut tiles: ResMut<MapTiles>,
     mut assets: gd_ui_kit::UiAssets,
-    (mut map, mut built, mut fresh, options, compass): (
-        // The map image's cache and the offset / image the shown disc was cut for.
+    (
+        mut map,
+        mut built,
+        mut fresh,
+        options,
+        compass,
+        mut icons,
+        mut placed,
+        mut quads,
+        mut hover_name,
+    ): (
         Local<(Option<MapCache>, Option<(UVec2, AssetId<Image>)>)>,
         Local<Option<MiniLayout>>,
         gd_game_core::session::NewSession,
         Res<gd_game_core::options::GameOptions>,
-        // Option: created once the player is in (`gd_game::compass::init_compass`); mode 3 until then.
         Option<Res<gd_game::compass::CompassMode>>,
+        Local<Vec<MapIcon>>,
+        Local<Vec<(Vec2, u32, f32)>>,
+        Local<Vec<Quad>>,
+        Local<String>,
     ),
 ) {
     if fresh.begun() {
@@ -185,7 +196,6 @@ pub(super) fn minimap(
     let s = assets.scale(size);
     let (w, h) = (size.x as f32, size.y as f32);
     let geometry = compass_geometry(mode, w, s, compass_window(&data, &options, w, h, s));
-    // Hidden under the full-screen devotion window, and closed in compass mode 2.
     let Some(geometry) = geometry.filter(|_| !panels.devotion) else {
         nodes.roots.despawn(&mut commands, MINI_ROOT);
         *built = None;
@@ -200,25 +210,21 @@ pub(super) fn minimap(
     // The map image: cut from the cache when the view moved a whole pixel, or the cache or the image changed.
     let px = UVec2::splat(side as u32);
     let target = MapTiles::target(&mut tiles.mini, &mut assets.images, px);
-    let story = rt.as_ref().map(|r| r.story.borrow());
+    let story = rt.as_ref().map(|r| &r.story);
     let dungeon = story
         .as_ref()
         .and_then(|s| s.endless.dungeon.as_ref().map(|d| d.id));
-    let in_dungeon = |i: usize| {
-        story
-            .as_ref()
-            .is_some_and(|s| s.endless.in_dungeon(i, false))
-    };
     let (cache, cut) = &mut *map;
     let (o, drawn) = MapCache::update(
         cache,
         &mut MapSource {
             tiles: &mut tiles,
-            map: &world.map,
+            map: &world.0,
+            vfs: data.vfs,
             fog: fog.as_deref(),
             fog_new: fog.as_ref().is_some_and(|f| f.is_added()),
             minimap: true,
-            in_dungeon: &in_dungeon,
+            endless: story.map(|s| &s.endless),
             dungeon,
         },
         &view,
@@ -230,30 +236,30 @@ pub(super) fn minimap(
         && let Some(img) = assets.images.get_mut(&target)
     {
         *cut = Some((o, target.id()));
-        img.data = Some(c.disc(o, px.x));
+        let mut buf = img.data.take().unwrap_or_default();
+        c.disc(o, px.x, &mut buf);
+        img.data = Some(buf);
     }
-    // Icons on the view the image is cut at (whole pixels) so they step with the map under them.
     let shown = cache.as_ref().map_or(view, |c| c.shown(o));
     let pl = player
         .single()
         .map(|t| (t.translation, t.rotation * Vec3::Z));
-    let icons = gather(
+    gather(
         &data,
         &assets.fonts,
-        story.as_deref(),
+        story,
         pl,
         &mut src,
         centre,
-        // The disc's radius: `zoom × 3` m across the widget.
         geometry.zoom * 1.5 + GATHER_MARGIN,
+        &mut icons,
     );
     let r = side * 0.5;
-    let mut placed: Vec<(Vec2, MapIcon, f32)> = Vec::new();
-    for i in icons {
+    placed.clear();
+    for (n, i) in icons.iter().enumerate() {
         let sp = shown.screen([i.at.x, i.at.z]);
         let mut p = (Vec2::new(sp[0], sp[1]) - Vec2::splat(r)).round();
         if p.length() > r - 2.0 {
-            // NPCs, food and Custom quads are not pinned (bits 2, 5, 14).
             if matches!(i.kind, 2 | 5 | 14) {
                 continue;
             }
@@ -265,20 +271,20 @@ pub(super) fn minimap(
         });
         // A Custom quad's offset: px × widget width / 120 (`DetailMapWidget::RenderMinimapIcons`).
         let off = i.screen_offset(angle, side / 120.0);
-        placed.push((p + off + Vec2::new(rect.x + r, rect.y + r), i, angle));
+        placed.push((p + off + Vec2::new(rect.x + r, rect.y + r), n as u32, angle));
     }
-    // Custom quads go under the other icons (their own pass).
-    placed.sort_by_key(|(_, i, _)| i.kind != 14);
-    // The game menu / Options holds the cursor.
+    placed.sort_by_key(|&(_, i, _)| icons[i as usize].kind != 14);
     let cursor = gd_ui_kit::cursor_px(win).filter(|_| !pause.menu);
     let isz = (16.0 * s).round();
-    let hover = cursor
-        .and_then(|c| {
-            placed.iter().rfind(|(p, i, _)| {
-                i.kind != 14 && !i.name.is_empty() && (c - *p).length() < isz * 0.5
-            })
+    let hover = cursor.and_then(|c| {
+        placed.iter().rev().find_map(|&(p, i, _)| {
+            let i = &icons[i as usize];
+            if i.kind == 14 || (c - p).length() >= isz * 0.5 {
+                return None;
+            }
+            (!src.label(&i.name, &assets.fonts, story).is_empty()).then_some((p, i))
         })
-        .map(|(p, i, _)| (*p, i.name.as_str()));
+    });
     let inv = 1.0 / win.scale_factor();
     let (map_a, marker_a) = if geometry.floating {
         map_alphas(&data, &options)
@@ -308,6 +314,11 @@ pub(super) fn minimap(
     };
     *built = Some(layout);
     let mut ui = assets.ui(&mut commands, &data, root, s, inv, size.as_vec2());
+    hover_name.clear();
+    let hover = hover.map(|(p, i)| {
+        hover_name.push_str(&src.label(&i.name, ui.fonts, story));
+        (p, hover_name.as_str())
+    });
     if kept.is_none() {
         ui.quad_stretch(target, rect, Color::WHITE.with_alpha(map_a));
         let (frame, centred) = geometry.frame;
@@ -326,19 +337,18 @@ pub(super) fn minimap(
             );
         }
     }
-    // This frame's quads: the icons, then the north marker on the circle.
-    let mut quads: Vec<Quad> = Vec::with_capacity(placed.len() + 1);
-    for (p, i, angle) in &placed {
+    quads.clear();
+    for &(p, i, angle) in placed.iter() {
+        let i = &icons[i as usize];
         let Some((img, ts)) = icon_image(&mut ui, i, false, false) else {
             continue;
         };
         let sz = match i.kind {
             17 => Vec2::splat((22.0 * s).round()),
-            // Custom: texture px × scale × widget width / 120.
             14 => ts.as_vec2() * i.scale * side / 120.0,
             _ => Vec2::splat(isz),
         };
-        quads.push(Quad::centred(img, *p, sz, *angle, map_a));
+        quads.push(Quad::centred(img, p, sz, angle, map_a));
     }
     let n = Vec3::new(-1.0, 0.0, -1.0).normalize();
     let (c0, c1) = (
@@ -351,7 +361,6 @@ pub(super) fn minimap(
         let c = Vec2::new(rect.x + r, rect.y + r) + dir * r;
         quads.push(Quad::centred(img, c, sz, angle_of(dir), marker_a));
     }
-    // A new tree has no pool yet: the nodes still alive are the old tree's.
     let mut pool = 0;
     if kept.is_some() {
         for (slot, mut node, mut image, mut turn) in &mut nodes.quads {
@@ -376,7 +385,6 @@ pub(super) fn minimap(
         let e = ui.quad_stretch(q.image.clone(), q.rect, q.color());
         ui.commands.entity(e).insert((MiniQuad(n), q.turn()));
     }
-    // The holder is as large as the screen so that its lines never wrap.
     let label_at = |p: Vec2, width: f32| {
         URect::new(
             (p.x - isz * 0.5 - width - 3.0).round(),

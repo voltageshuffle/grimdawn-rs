@@ -289,11 +289,9 @@ pub struct HotSlotBar {
 }
 
 /// Block 14 (v7): UI state (`Player::WriteUiState`), `PlayerHotSlotCtrl` and camera distance.
-/// The UI record (`unk1` byte, `unk2` u32, the slots, `unk3` byte) is
-/// known to carry no game state: `SaveNewFormatData` always writes a
-/// freshly constructed one (all zero/empty, first slot flag 1) and
-/// `LoadNewFormatData` only hands the read one to a UI listener (Player
-/// +18112, virtual +8).
+/// The UI record (`unk1` byte, `unk2` u32, the slots, `unk3` byte) carries no game state:
+/// `SaveNewFormatData` always writes a fresh one (zero/empty, first slot flag 1) and
+/// `LoadNewFormatData` only hands it to a UI listener.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiSettings {
     pub version: u32,
@@ -323,21 +321,15 @@ pub struct PerDifficultyStats {
 }
 
 /// Block 16 (v12): `PlayStats::WriteProperties` + two Player u32s.
-/// Names come from the members' accessors and the equation variable names
-/// of `PlayStats::ResolveEquationVariable` (Game.dll): play time
-/// (seconds; `GetPlayTimeInMinutes` divides by 60), `IncrementDeaths`,
-/// `IncrementKills` (kills, experience, champion-or-better and hero kills,
-/// per-difficulty boss kills, Ultimate veteran boss kills, and "hits
-/// inflicted": the killed creature's count of attacks taken,
-/// `Character::TakeAttack`), `IncrementPotion`, `IncrementLevel`,
-/// `ReceiveHit`, `Inflict`/`ReceiveCriticalHit`, `TallyDamageInflicted`/
-/// `Received` (greatest single hit), `SetLastMonsterHit(By)Name` (the
-/// damage of that hit), `ICrafted`, `ICraftedRelic` (all, class 1
-/// transcendent, class 2 mythical), `UnlockedDevotionShrine`
-/// (`GetNumberOfShrinesRestored`), `OpenedOneShotChest`,
-/// `CollectedLoreNote`, `OpenedHiddenChest`, the survival getters (greatest
-/// of the stored greatest and current wave/score), `SetSkillStat`
-/// (`skill_stats`), the endless getters and `DifficultySkipUsed`.
+/// Names come from the accessors and `PlayStats::ResolveEquationVariable` (Game.dll): play time
+/// (seconds), `IncrementDeaths`, `IncrementKills` (kills, experience, champion-or-better and hero
+/// kills, per-difficulty and Ultimate veteran boss kills, "hits inflicted" = the victim's
+/// `Character::TakeAttack` count), `IncrementPotion`, `IncrementLevel`, `ReceiveHit`,
+/// `Inflict`/`ReceiveCriticalHit`, `TallyDamageInflicted`/`Received` (greatest single hit),
+/// `SetLastMonsterHit(By)Name` (that hit's damage), `ICrafted`, `ICraftedRelic` (all, class 1
+/// transcendent, class 2 mythical), `UnlockedDevotionShrine`, `OpenedOneShotChest`,
+/// `CollectedLoreNote`, `OpenedHiddenChest`, the survival getters (greatest of stored and current
+/// wave/score), `SetSkillStat` (`skill_stats`), the endless getters and `DifficultySkipUsed`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayStats {
     pub version: u32,

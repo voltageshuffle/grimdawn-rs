@@ -179,7 +179,6 @@ impl Atlas {
                                 m.glyph.uv1 =
                                     [(x + m.w as u32) as f32 / aw, (y + m.h as u32) as f32 / ah];
                             } else {
-                                // The atlas is full: an empty glyph keeps the advance.
                                 m.glyph.width = 0;
                                 m.glyph.height = 0;
                             }

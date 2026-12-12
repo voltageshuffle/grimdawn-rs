@@ -25,6 +25,7 @@ pub use gd_game::doors::Door;
 #[cfg(feature = "dev")]
 use gd_game::nav::Nav;
 pub use gd_game::teleport::PendingTravel;
+use gd_game_core::character::mesh_of;
 use gd_render::character::CharAssets;
 use gd_render::model::Animator;
 
@@ -91,6 +92,7 @@ struct TravelCover;
 fn report_destination(
     pending: Res<PendingTravel>,
     world: Option<Res<gd_world::StreamedMap>>,
+    layout: Option<Res<gd_game_core::save::MapLayout>>,
     levels: Option<Res<gd_game_core::levels::Levels>>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut ready: MessageWriter<gd_game::doors::DestinationReady>,
@@ -101,8 +103,8 @@ fn report_destination(
     #[cfg(not(feature = "dev"))]
     let arena = false;
     let loaded = arena
-        || match (&world, &levels) {
-            (Some(w), Some(l)) => w.area_ready(l, dest),
+        || match (&world, &levels, &layout) {
+            (Some(w), Some(l), Some(m)) => w.area_ready(&m.0, l, dest),
             _ => true,
         };
     if loaded {
@@ -110,10 +112,9 @@ fn report_destination(
     }
 }
 
-/// What the teleport activity ([`gd_game::teleport::TeleportActivity`]) shows and streams: the loading screen while it
-/// runs, at the activity's opacity, and the destination's levels from the end of the fade-out to the end
-/// ([`gd_world::TravelPreload`]). The cover is the loading screen (`ui::loading`: background, tip; its pieces
-/// follow the cover's alpha).
+/// What the teleport activity ([`gd_game::teleport::TeleportActivity`]) shows and streams: the loading screen
+/// (`ui::loading`) at the activity's opacity, and the destination's levels from the end of the fade-out to the
+/// end ([`gd_world::TravelPreload`]).
 fn travel_screen(
     mut commands: Commands,
     pending: Res<PendingTravel>,
@@ -157,7 +158,7 @@ fn travel_screen(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[cfg(feature = "dev")]
 fn test_use(
     hooks: Res<gd_game_core::hooks::Hooks>,
@@ -205,8 +206,7 @@ fn test_use(
     }
     let Some((e, at, r)) = doors
         .iter()
-        .filter(|(_, _, d)| want == "1" || d.record.to_ascii_lowercase().contains(want))
-        // A later door of the list waits until a script unlocks it.
+        .filter(|(_, _, d)| want == "1" || d.record.as_str().contains(want))
         .filter(|(_, _, d)| *done == 0 || !d.locked)
         .map(|(e, gt, d)| (e, gt.translation(), d.radius))
         .filter(|d| d.1.distance(tf.translation) < if *done == 0 { 20.0 } else { 40.0 })
@@ -238,8 +238,8 @@ fn dress_doors(
     mut a: CharAssets,
 ) {
     for (e, door) in &new {
-        let db = a.data.db.clone();
-        let rec = db.get(&door.record);
+        let db = a.data.db;
+        let rec = db.get_sym(door.record);
         if rec.is_some_and(|r| !a.record_ready(r)) {
             continue;
         }
@@ -298,6 +298,7 @@ const OPEN_FX: [(&str, &str, &str); 2] = [
 fn open_effects(
     mut commands: Commands,
     time: Res<Time>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     data: Res<gd_game_core::data::GameData>,
     mut doors: Query<
         (
@@ -314,7 +315,7 @@ fn open_effects(
         let Some(mut state) = state else {
             // First sight: only doors with open effects are tracked; one
             // open at load starts them at once (`InitialUpdate`).
-            let has_fx = data.db.get(&door.record).is_some_and(|rec| {
+            let has_fx = data.db.get_sym(door.record).is_some_and(|rec| {
                 OPEN_FX
                     .iter()
                     .any(|(k, _, _)| rec.str(k).is_some_and(|s| !s.is_empty()))
@@ -338,7 +339,7 @@ fn open_effects(
             state.open = door.open;
             state.pending.clear();
             if door.open {
-                let Some(rec) = data.db.get(&door.record) else {
+                let Some(rec) = data.db.get_sym(door.record) else {
                     continue;
                 };
                 for (slot, (_, _, delay)) in OPEN_FX.iter().enumerate() {
@@ -367,7 +368,7 @@ fn open_effects(
                 true
             }
         });
-        let Some(rec) = data.db.get(&door.record) else {
+        let Some(rec) = data.db.get_sym(door.record) else {
             continue;
         };
         for slot in due {
@@ -375,7 +376,9 @@ fn open_effects(
             let Some(record) = rec.str(k).filter(|r| !r.is_empty()) else {
                 continue;
             };
-            let ap = rec.str(attach).and_then(|name| door.msh.attach_point(name));
+            let ap = rec
+                .str(attach)
+                .and_then(|name| mesh_of(&meshes, &door.msh).attach_point(name));
             let (local, joint) = match &ap {
                 Some(ap) => {
                     let c = &ap.coords;
@@ -391,14 +394,14 @@ fn open_effects(
                         Vec3::from(c.origin),
                     ));
                     let joint = ap.parent.as_deref().and_then(|b| {
-                        let i = door.msh.bone_index(b)?;
+                        let i = mesh_of(&meshes, &door.msh).bone_index(b)?;
                         skel?.joints.get(i).copied()
                     });
                     (local, joint)
                 }
                 None => (Transform::IDENTITY, None),
             };
-            let mut spec = gd_game_core::visuals::EffectSpec::record(record.to_owned());
+            let mut spec = gd_game_core::visuals::EffectSpec::record(Sym::new(record));
             spec.despawn_when_complete = true;
             let at = joint
                 .or(Some(e))

@@ -11,13 +11,12 @@ pub mod trigger;
 pub use dialog::{DialogView, Dialogs, Punctuation};
 pub use quest::{JournalEntry, Kill, LuaCall, LuaRet, LuaValue, QuestDefs, QuestLog};
 pub use state::{
-    Coords, Effect, Endless, Entities, GameInfo, HostFacts, Hot, ObjClass, ObjRef, Player,
-    WorldObject,
+    Coords, Effect, Endless, Entities, Factions, GameInfo, HostFacts, Hot, ObjClass, ObjRef,
+    Player, Tokens, WorldObject,
 };
 pub use trigger::{AreaTrigger, TriggerCall};
 
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
 
 pub struct Story {
@@ -44,20 +43,19 @@ pub struct Story {
     pub effects: Vec<Effect>,
     pub host_facts: HostFacts,
     pub lua_calls: Vec<LuaCall>,
-    pub random_values: HashMap<String, u32>,
-    /// `GenerateRandomValue`'s per-name value lists (shuffled `min..=max`) and the next index.
-    random_lists: HashMap<String, (Vec<u32>, usize)>,
+    /// `GenerateRandomValue`'s value lists by name; not saved.
+    random_values: RandomValues,
     /// The `Difficulty` condition's override while `Quest2Task::AdjustRewards` evaluates
     /// (`ScriptableCondition_Difficulty.difficultyOverride`, -1 = none).
     pub(crate) condition_difficulty: Option<u32>,
     /// Pre-evaluated Lua condition results, keyed by [`quest::lua_key`].
     pub lua_results: HashMap<u64, LuaRet>,
+    /// Every `LuaScript` condition of the quests and conversations, by handle ([`quest::LuaConds`]); baked by
+    /// [`Self::new`] and taken by the script host, which evaluates them.
+    pub lua_conds: Vec<quest::LuaCond>,
     pub log_lines: Vec<String>,
     /// The Shattered Realm's running state (`Game.GenerateEndlessDungeon`).
     pub endless: state::Endless,
-    /// Builds the generator's view of the world map: the fallback for a `GenerateEndlessDungeon`
-    /// before the host pre-built it.
-    pub endless_provider: Option<Box<dyn Fn() -> crate::endless::EndlessMap>>,
     /// `GenerateRandomValue` shuffles, the random-speech pick and the Shattered Realm generator.
     /// PORT: one stream for the engine's CRT `rand()` draws.
     pub rng: gd_rules::Rng,
@@ -66,10 +64,40 @@ pub struct Story {
 /// PORT (bad data): the longest `GenerateRandomValue` list; a wider range keeps its first values.
 const MAX_RANDOM_VALUES: i64 = 1 << 16;
 
+/// One `GenerateRandomValue` name: its shuffled `min..=max` and the index of the current entry.
+struct RandomList {
+    list: Vec<u32>,
+    at: usize,
+}
+
+/// The `GenerateRandomValue` lists by name. Keyed by the hash of the exact name (like `quest::lua_key`: a 64-bit
+/// collision among a few quest names is not a case to handle), so nothing owns a name string.
+#[derive(Default)]
+struct RandomValues(HashMap<u64, RandomList>);
+
+impl RandomValues {
+    fn key(name: &str) -> u64 {
+        use core::hash::Hasher;
+        let mut h = anvil_platform::collections::hasher();
+        h.write(name.as_bytes());
+        h.finish()
+    }
+
+    /// The value `CheckRandomValue` reads: the entry at the index; none before the first execution and for an
+    /// empty list.
+    fn current(&self, name: &str) -> Option<u32> {
+        let l = self.0.get(&Self::key(name))?;
+        l.list.get(l.at).copied()
+    }
+}
+
 impl Story {
-    pub fn new(defs: Arc<QuestDefs>, dialogs: Dialogs, player: Player) -> Self {
+    pub fn new(defs: QuestDefs, mut dialogs: Dialogs, player: Player) -> Self {
+        let mut conds = quest::LuaConds::default();
+        let quests = QuestLog::new(defs, &mut conds);
+        dialogs.bake_lua(&mut conds);
         Self {
-            quests: QuestLog::new(defs),
+            quests,
             dialogs,
             separators: dialog::SENTENCE_SEPARATORS.to_owned(),
             player,
@@ -85,13 +113,12 @@ impl Story {
             effects: Vec::new(),
             host_facts: HostFacts::default(),
             lua_calls: Vec::new(),
-            random_values: HashMap::default(),
-            random_lists: HashMap::default(),
+            random_values: RandomValues::default(),
             condition_difficulty: None,
             lua_results: HashMap::default(),
+            lua_conds: conds.list,
             log_lines: Vec::new(),
             endless: state::Endless::default(),
-            endless_provider: None,
             rng: gd_rules::Rng(0x02f6_e2b1),
         }
     }
@@ -113,11 +140,11 @@ impl Story {
     /// `max < min`, e.g. a full `0..u32::MAX` read as `0..-1`, is empty), shuffled with CRT `rand()` after
     /// `srand(FNV-1a of the name followed by the engine value `GameEngine.randomSeed`)`; the index
     /// starts at -1 and each execution steps it to the next entry, wrapping to 0, so no value repeats until the
-    /// list is used up. `CheckRandomValue` reads the entry at the index ([`Self::random_values`]; none for an
-    /// empty list). PORT: the list is built on the first execution, not at quest load, and shuffled
+    /// list is used up. `CheckRandomValue` reads the entry at the index (none for an empty list). PORT: the list is built on the first execution, not at quest load, and shuffled
     /// (Fisher–Yates) with [`Self::rng`].
     pub fn random_value(&mut self, name: &str, min: u32, max: u32) {
-        if !self.random_lists.contains_key(name) {
+        let key = RandomValues::key(name);
+        if !self.random_values.0.contains_key(&key) {
             let (lo, hi) = (min as i32 as i64, max as i32 as i64);
             let hi = hi.min(lo + MAX_RANDOM_VALUES - 1);
             let mut list: Vec<u32> = (lo..=hi).map(|v| v as i32 as u32).collect();
@@ -125,23 +152,20 @@ impl Story {
                 let j = self.rng.next() as usize % (i + 1);
                 list.swap(i, j);
             }
-            self.random_lists
-                .insert(name.to_string(), (list, usize::MAX));
+            self.random_values.0.insert(
+                key,
+                RandomList {
+                    list,
+                    at: usize::MAX,
+                },
+            );
         }
-        let (list, idx) = self.random_lists.get_mut(name).expect("inserted above");
-        *idx = if *idx == usize::MAX || *idx + 1 >= list.len() {
+        let l = self.random_values.0.get_mut(&key).expect("inserted above");
+        l.at = if l.at == usize::MAX || l.at + 1 >= l.list.len() {
             0
         } else {
-            *idx + 1
+            l.at + 1
         };
-        match list.get(*idx) {
-            Some(&v) => {
-                self.random_values.insert(name.to_string(), v);
-            }
-            None => {
-                self.random_values.remove(name);
-            }
-        }
     }
 
     /// Whether the host has the object in the world: placed and alive, and a proxy only once it runs.
@@ -197,11 +221,11 @@ impl Story {
         let candidates = &self.trigger_candidates;
         let player = &self.player;
         let entities = &self.entities;
-        let record = |id: u32| -> &str {
+        let record = |id: u32| -> Option<gd_formats::sym::Sym> {
             if id == player.id {
-                &player.record
+                player.record
             } else {
-                entities.cold(id).map_or("", |o| &o.record)
+                entities.cold(id).map(|o| o.record)
             }
         };
         let mut spare = core::mem::take(&mut self.trigger_spare);
@@ -217,9 +241,9 @@ impl Story {
             t.last_gen = generation;
             t.last_empty = spare.is_empty();
             match t.hook().filter(|_| !spare.is_empty()) {
-                Some(f) => hooked.push(trigger::Hooked {
+                Some(function) => hooked.push(trigger::Hooked {
                     trigger: t.id,
-                    function: f.clone(),
+                    function,
                     inside: core::mem::take(&mut spare),
                 }),
                 None => spare = t.fire(spare, calls),

@@ -31,8 +31,9 @@
 use crate::movement::MovePath;
 use crate::nav::Nav;
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_game_core::casting::Caster;
-use gd_game_core::character::{CharState, Character};
+use gd_game_core::character::{CharCold, CharState, Character};
 use gd_game_core::player::Player;
 
 pub const EVADE: &str = "records/skills/default/defaultevade.dbr";
@@ -41,7 +42,7 @@ pub struct EvadePlugin;
 
 impl Plugin for EvadePlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<EvadeRequest>().add_systems(
+        app.add_message::<EvadeRequest>().add_systems(
             Update,
             (start_evade.in_set(EvadeStage::Start), evading)
                 .chain()
@@ -61,8 +62,9 @@ pub struct EvadeRequest {
     pub scripted: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn start_evade(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut requests: MessageReader<EvadeRequest>,
     data: Res<gd_game_core::data::GameData>,
@@ -78,6 +80,7 @@ pub fn start_evade(
             &mut Caster,
             &mut MovePath,
             &mut Character,
+            &mut CharCold,
             &mut gd_game_core::combat::Combatant,
             Option<&crate::movement::MoveToUseSkill>,
             Has<gd_game_core::casting::Leap>,
@@ -95,8 +98,19 @@ pub fn start_evade(
     let Some(req) = requests.read().last().copied() else {
         return;
     };
-    let Some((e, tf, mut caster, mut path, mut ch, mut cb, pending, leaping, controller, links)) =
-        players.single_mut()
+    let Some((
+        e,
+        tf,
+        mut caster,
+        mut path,
+        mut ch,
+        mut cold,
+        mut cb,
+        pending,
+        leaping,
+        controller,
+        links,
+    )) = players.single_mut()
     else {
         return;
     };
@@ -123,7 +137,8 @@ pub fn start_evade(
     let max = rec.f32("waveDistance").unwrap_or(10.0);
     // Towards the cursor record, else the facing axis or the keyboard movement's direction. Keyboard Only
     // (`movementType` 2) never follows the cursor.
-    let follow = options.flag("evadeFollowCursor") && options.int("movementType") != 2 && !scripted;
+    let follow =
+        options.flag(Opt::EvadeFollowCursor) && options.int(Opt::MovementType) != 2 && !scripted;
     let facing = if controller.length > 0.0 && !scripted {
         controller.dir
     } else {
@@ -153,22 +168,19 @@ pub fn start_evade(
         return;
     }
     // The Evade runes: cooldown reduction and `cooldownCharges`.
-    let mods: Vec<(gd_formats::arz::Record, usize)> = links
+    let mod_refs: Vec<(&gd_formats::arz::Record, usize)> = links
         .map(|l| {
             l.mods_of(evade)
                 .iter()
-                .filter_map(|(m, ml)| data.db.get_owned(m.as_str()).map(|r| (r, *ml)))
+                .filter_map(|(m, ml)| data.db.get_sym(*m).map(|r| (r, *ml)))
                 .collect()
         })
         .unwrap_or_default();
-    let mod_refs: Vec<(&gd_formats::arz::Record, usize)> =
-        mods.iter().map(|(r, l)| (r, *l)).collect();
     let cd = crate::casting::cooldown_for(
         rec,
         0,
         &mod_refs,
-        cb.profile
-            .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
+        profiles[cb.profile].skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
     );
     let charges = core::iter::once((rec, 0))
         .chain(mod_refs.iter().copied())
@@ -179,7 +191,7 @@ pub fn start_evade(
     // `Skill_Evade::WarmUpStart`.
     if let Some(pak) = rec.str("skillWarmUpSound").filter(|s| !s.is_empty()) {
         commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
+            pak,
             at: Some(tf.translation),
         });
     }
@@ -200,7 +212,7 @@ pub fn start_evade(
     ch.state = CharState::Evade;
     // Refuses skill / move requests until `StopJump`; the evade supersedes the pending slot.
     ch.evade_warmup = true;
-    ch.queued = None;
+    cold.queued = None;
     commands.entity(e).try_insert((
         Evading,
         gd_game_core::casting::Leap::new(vec![to], (to - tf.translation).with_y(0.0).length()),

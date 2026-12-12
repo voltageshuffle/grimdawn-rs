@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 use gd_ui::state::options::{OptionsWindow, Tab};
 
 pub(super) const OPTIONS_ROOT: RootTag = RootTag("options");
@@ -16,7 +17,7 @@ pub(super) struct Tip {
 /// since the first text was ever set (`MenuRolloverBox.firstTextTime`, never reset): `first` keeps that start.
 /// PORT: while a dropdown's list is open only its rows show a rollover (the row's full label, not localised);
 /// hidden while a binding waits for a key.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn rollover(
     mut commands: Commands,
     window: Res<Window>,
@@ -76,7 +77,6 @@ pub(super) fn rollover(
                 gd_ui::window::Z_OPTIONS + 5,
                 &mut assets.seq,
             );
-            // Drawn in screen pixels: the style's font size and the paddings are not UI-scaled.
             let mut ui = assets.ui(
                 &mut commands,
                 &data,
@@ -135,13 +135,13 @@ pub(super) enum Look {
         over: Handle<Image>,
     },
     Check {
-        k: &'static str,
+        k: Opt,
         states: [(Handle<Image>, Color); 5],
     },
     /// A slider knob quad: `x0..x1` the knob centre's travel, `w` its width
     /// (physical px). The hit rect stays at the build position.
     Knob {
-        k: &'static str,
+        k: Opt,
         bitmaps: [Handle<Image>; 3],
         x0: f32,
         x1: f32,
@@ -288,13 +288,11 @@ pub(super) fn bottom_button(
     } else {
         disabled.clone().unwrap_or_else(|| up.clone())
     };
-    // The stretch keeps its size across [`live`]'s bitmap swaps (it writes only the handle).
     let e = if w > tex_w {
         ui.quad_stretch(img, r, Color::WHITE)
     } else {
         ui.quad(img, r, None, Color::WHITE)
     };
-    // A disabled button without a disabled bitmap is hidden ([`live`] keeps it hidden while disabled).
     if !enabled && disabled.is_none() {
         ui.commands.entity(e).insert(Visibility::Hidden);
     }
@@ -321,7 +319,7 @@ pub(super) fn bottom_button(
     Some(r)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -361,7 +359,7 @@ pub(super) fn build(
     let movement = win
         .draft
         .as_ref()
-        .map_or(options.int("movementType"), |d| d.int("movementType"));
+        .map_or(options.int(Opt::MovementType), |d| d.int(Opt::MovementType));
     let language = win
         .draft
         .as_ref()
@@ -370,7 +368,7 @@ pub(super) fn build(
     let device = win
         .draft
         .as_ref()
-        .map_or(options.int("device"), |d| d.int("device"));
+        .map_or(options.int(Opt::Device), |d| d.int(Opt::Device));
     let sig = (
         size,
         win.open,
@@ -381,7 +379,6 @@ pub(super) fn build(
         language,
         device,
         win.keys_ver,
-        // A language / mod swap reloads the tags.
         assets.fonts.generation,
         assets.scale(size).to_bits(),
     );
@@ -406,8 +403,7 @@ pub(super) fn build(
         &mut assets.seq,
     );
     commands.entity(root).put(gd_ui::hud::KeepsShown);
-    // Cloned so the `Ui`'s mutable borrow of the fonts cache does not conflict with the context's.
-    let tags = assets.fonts.tags.clone();
+    let tags = assets.fonts.tags;
     let mut ui = assets.ui(
         &mut commands,
         &data,
@@ -423,11 +419,9 @@ pub(super) fn build(
         ui.screen,
         &adapters,
         &languages,
-        &tags,
+        tags,
     );
-    // The menu layer's window: `windowDefaultX/Y` is the top-left corner's
-    // offset from the aligned point (the screen centre here), not centred
-    // on it.
+    // `windowDefaultX/Y` is the top-left corner's offset from the screen centre, not a centred window.
     let def = WindowDef::from_record(rec);
     let wr = URect::new(
         (ui.screen.x * 0.5 + def.x * s).round(),
@@ -436,7 +430,6 @@ pub(super) fn build(
         ui.sc(def.h),
     );
     let o = Vec2::new(wr.x, wr.y);
-    // The window takes the whole screen's mouse; its own buttons, registered after this, are in front.
     ui.sound_blocker(URect::new(0.0, 0.0, ui.screen.x, ui.screen.y));
     let at =
         |ui: &Ui, x: f32, y: f32| Vec2::new(o.x + ui.sc(x - ORIGIN.x), o.y + ui.sc(y - ORIGIN.y));
@@ -446,7 +439,6 @@ pub(super) fn build(
     {
         ui.bitmap(path, 0.0, 0.0, o);
     }
-    // Title, centred on its `bitmapPositionY`.
     if let Some(t) = ui.record(&field("windowTitle"))
         && let (Some(style), Some(tag)) = (t.str("textFont").map(str::to_owned), t.str("textTag"))
     {
@@ -494,7 +486,7 @@ pub(super) fn build(
         };
         let e = ui.quad(img, r, None, Color::WHITE);
         ui.commands.entity(e).put(Look::Tab { tab, up, over });
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
         layout.hits.push((r, Hit::Tab(tab)));
     }
     let check = consts
@@ -502,8 +494,8 @@ pub(super) fn build(
         .unwrap_or("ui/mainmenu/buttoncheckbox*.tex")
         .to_string();
     // The code-built check boxes' sounds (`MenuCheckBox::MenuCheckBox`: the constants' gem button sounds).
-    let check_over = consts.str("gemButtonRolloverSound").map(str::to_owned);
-    let check_down = consts.str("gemButtonClickSound").map(str::to_owned);
+    let check_over = consts.str("gemButtonRolloverSound");
+    let check_down = consts.str("gemButtonClickSound");
     let label_style = consts
         .str("optionsFontName")
         .unwrap_or(LABEL_STYLE)
@@ -521,7 +513,6 @@ pub(super) fn build(
         .str("dropboxButtonUpBitmap")
         .unwrap_or("ui/generic/buttoncarrowlg_downup.tex")
         .to_string();
-    // The page's content rect (reference units) from the window record, and its origin on screen.
     let page_size = Vec2::new(
         rec.f32("pageExtentX").unwrap_or(850.0),
         rec.f32("pageExtentY").unwrap_or(420.0),
@@ -534,9 +525,8 @@ pub(super) fn build(
         .image(&check.replace('*', "up"))
         .map_or(24.0, |(_, s)| s.x as f32);
     let arrow_w = ui.image(&drop_arrow).map_or(20.0, |(_, s)| s.x as f32);
-    // The closure's mutable borrow of `ui` ends with this block.
     let placed = {
-        let mut measure = |tag: &str| {
+        let measure = |tag: &str| {
             if tag.is_empty() {
                 return 0.0;
             }
@@ -547,14 +537,14 @@ pub(super) fn build(
             size: page_size,
             check_w,
             arrow_w,
-            measure: &mut measure,
+            measure,
         };
         pages::layout(win.tab, &mut env)
     };
     let pat = |ui: &Ui, x: f32, y: f32| Vec2::new(po.x + ui.sc(x), po.y + ui.sc(y));
     // `MenuCheckBox::Render`: a disabled box draws the `Disabled` bitmap, else `Up` tinted 0.6 grey.
     let draw_check =
-        |ui: &mut Ui, layout: &mut OptionsLayout, k: &'static str, tag: &'static str, p: Vec2| {
+        |ui: &mut Ui, layout: &mut OptionsLayout, k: Opt, tag: &'static str, p: Vec2| {
             let enabled = check_enabled(k, &draft);
             let on = enabled && draft.flag(k);
             if let Some((up_h, up_sz)) = ui.image(&check.replace('*', "up")) {
@@ -572,7 +562,7 @@ pub(super) fn build(
                 if enabled {
                     let r = URect::new(r.x, r.y, ui.sc(24.0), r.h);
                     layout.hits.push((r, Hit::Check(k)));
-                    ui.button_sound(r, check_over.as_deref(), check_down.as_deref());
+                    ui.button_sound(r, check_over, check_down);
                     layout.tips.push((r, rollover_tag(tag)));
                 }
             }
@@ -745,14 +735,14 @@ pub(super) fn build(
         let Some(b) = ui.record(&field(k)) else {
             continue;
         };
-        if let Some(r) = bottom_button(&mut ui, &b, cx, bottom, hit, enabled) {
+        if let Some(r) = bottom_button(&mut ui, b, cx, bottom, hit, enabled) {
             if hit == Hit::Apply {
                 let save = ui.root;
                 ui.root = gate;
-                ui.record_button_sound(r, &b);
+                ui.record_button_sound(r, b);
                 ui.root = save;
             } else {
-                ui.record_button_sound(r, &b);
+                ui.record_button_sound(r, b);
             }
             layout.hits.push((r, hit));
         }
@@ -875,7 +865,7 @@ pub(super) fn build(
 
 /// The key bindings list: header row, all rows in a clipped pane at scroll 0
 /// ([`live`] scrolls it), scroll bar.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn key_list(
     ui: &mut Ui,
     consts: &Record,
@@ -927,7 +917,6 @@ pub(super) fn key_list(
         key_w[0] = key_w[0].max(ui.text_width(&row_style, p));
         key_w[1] = key_w[1].max(ui.text_width(&row_style, s));
     }
-    // The cells' span: the list's inner width less the scroll bar's reserve.
     let avail = r.w - pad - ui.sc(24.0);
     let floor = ui.sc(120.0).min(avail * 0.5);
     let k2 = (key_w[1] + gap).min((avail - floor).max(0.0));
@@ -1006,10 +995,8 @@ pub(super) fn key_list(
         }
     }
     ui.root = root;
-    // The cells before the list's own hit.
     cells.append(&mut layout.hits);
     layout.hits = cells;
-    // Scroll bar; its thumb takes a press before the track, the cells and the list.
     if let Some((img, sz)) = ui.image(
         consts
             .str("scrollbarSliderBitmap")

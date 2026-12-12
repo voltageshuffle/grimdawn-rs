@@ -37,6 +37,7 @@ use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use gd_formats::inventory::{Footprint, Sack};
 use gd_formats::save::item::Item;
+use gd_formats::sym::SymMap;
 use gd_game_core::inventory::Inventory;
 use gd_sim::items::market::{
     BUYBACK_TAB, VENDOR_TABS, prices, refresh_minutes, stock_price, vendor_tab,
@@ -48,9 +49,9 @@ use gd_sim::items::market::{
 /// items bought from the stock that a sale refunds ([`Bought`]).
 #[derive(Resource, Default)]
 pub struct Markets(
-    pub HashMap<String, Vec<Sack<Item>>>,
-    pub HashMap<String, HashMap<(u32, u32), u64>>,
-    pub HashMap<String, Vec<Bought>>,
+    pub SymMap<Vec<Sack<Item>>>,
+    pub SymMap<HashMap<(u32, u32), u64>>,
+    pub SymMap<Vec<Bought>>,
 );
 
 /// An item bought from a merchant's stock since the stock last rolled, which sold back whole is refunded what it
@@ -71,7 +72,7 @@ pub struct Bought {
 /// closes; a refresh also empties the buyback tab (`ClientMarket::ClearBuyback`). PORT: the new stock is
 /// rolled when the window next opens.
 #[derive(Resource, Default)]
-pub struct MarketTimers(pub HashMap<String, f64>);
+pub struct MarketTimers(pub SymMap<f64>);
 
 pub const VENDOR_W: u32 = 10;
 pub const VENDOR_H: u32 = 18;
@@ -83,25 +84,25 @@ pub const FACTION_VENDOR_H: u32 = 15;
 /// (`friendlyNormalTable`): one tab per reputation tier ([`gd_sim::items::market::TIER_CATEGORIES`]),
 /// stocked once. Others: rolled ([`gd_sim::items::market::roll_market`]) when there is no stock or the
 /// refresh time has passed; a refresh empties the buyback tab and restarts the countdown.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn stock_market(
     markets: &mut Markets,
     timers: &mut MarketTimers,
     now: f64,
-    key: &str,
+    key: Sym,
     mrec: &gd_formats::arz::Record,
     data: &gd_game_core::data::GameData,
     inv: &mut Inventory,
     params: &gd_sim::items::LootParams,
 ) {
     if mrec.str("friendlyNormalTable").is_some() {
-        if markets.0.contains_key(key) {
+        if markets.0.contains_key(&key) {
             return;
         }
         let mut pages: Vec<Sack<Item>> = (0..VENDOR_TABS)
             .map(|_| Sack::new(VENDOR_W, FACTION_VENDOR_H, false))
             .collect();
-        let idb = data.item_db();
+        let idb = data.db;
         let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
         use gd_sim::items::market::{FACTION_STATIC, TIER_CATEGORIES, roll_categories};
         let mut stock: Vec<(usize, Vec<gd_sim::items::LootRoll>)> = gd_rules::faction::TIERS
@@ -111,13 +112,13 @@ pub fn stock_market(
                 let tier = mrec.str(field).and_then(|f| data.db.get(f))?;
                 Some((
                     t,
-                    roll_categories(&idb, tier, &TIER_CATEGORIES, params, &mut rng),
+                    roll_categories(idb, tier, &TIER_CATEGORIES, params, &mut rng),
                 ))
             })
             .collect();
         stock.push((
             0,
-            roll_categories(&idb, mrec, &[FACTION_STATIC], params, &mut rng),
+            roll_categories(idb, mrec, &[FACTION_STATIC], params, &mut rng),
         ));
         for (t, rolls) in stock {
             for r in rolls {
@@ -128,32 +129,32 @@ pub fn stock_market(
                 pages[t].add(item, info.size);
             }
         }
-        markets.0.insert(key.to_owned(), pages);
+        markets.0.insert(key, pages);
         return;
     }
-    if markets.0.contains_key(key) && timers.0.get(key).is_none_or(|t| now < *t) {
+    if markets.0.contains_key(&key) && timers.0.get(&key).is_none_or(|t| now < *t) {
         return;
     }
     timers.0.insert(
-        key.to_owned(),
+        key,
         now + refresh_minutes(mrec, gd_game_core::rng::f32()) as f64 * 60.0,
     );
-    markets.0.remove(key);
-    markets.2.remove(key);
-    markets.1.remove(key);
-    let idb = data.item_db();
+    markets.0.remove(&key);
+    markets.2.remove(&key);
+    markets.1.remove(&key);
+    let idb = data.db;
     let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
     let mut pages: Vec<Sack<Item>> = (0..VENDOR_TABS)
         .map(|_| Sack::new(VENDOR_W, VENDOR_H, false))
         .collect();
-    let stock = gd_sim::items::market::roll_market(&idb, mrec, params, &mut rng);
+    let stock = gd_sim::items::market::roll_market(idb, mrec, params, &mut rng);
     let n = stock.len();
     for r in stock {
         let item = r.to_item();
         let Some(info) = inv.info(&item) else {
             continue;
         };
-        let tab = vendor_tab(&info.resolved.class);
+        let tab = vendor_tab(info.resolved.class);
         pages[tab].add(item, info.size);
     }
     let kept: usize = pages.iter().map(|p| p.items.len()).sum();
@@ -161,20 +162,15 @@ pub fn stock_market(
         "trade: {key} stocks {kept} of {n} items (level {})",
         params.parent_level
     );
-    markets.0.insert(key.to_owned(), pages);
+    markets.0.insert(key, pages);
 }
 
 /// The chat with merchant `key` ended at `now`: its refresh countdown starts over. Faction markets do not
 /// refresh.
-pub fn close_market(
-    timers: &mut MarketTimers,
-    now: f64,
-    key: &str,
-    mrec: &gd_formats::arz::Record,
-) {
+pub fn close_market(timers: &mut MarketTimers, now: f64, key: Sym, mrec: &gd_formats::arz::Record) {
     if mrec.str("friendlyNormalTable").is_none() {
         timers.0.insert(
-            key.to_owned(),
+            key,
             now + refresh_minutes(mrec, gd_game_core::rng::f32()) as f64 * 60.0,
         );
     }
@@ -185,14 +181,14 @@ pub fn close_market(
 /// current `discount`; anything else the market's sale price.
 fn sale(
     markets: &Markets,
-    idb: &gd_sim::items::ItemDb,
-    key: &str,
-    market: &str,
+    idb: &gd_formats::vfs::Database,
+    key: Sym,
+    market: Sym,
     item: &Item,
     difficulty: usize,
     discount: i32,
 ) -> (u64, Option<usize>) {
-    let bought = markets.2.get(key).and_then(|list| {
+    let bought = markets.2.get(&key).and_then(|list| {
         list.iter()
             .position(|b| b.item == *item && (b.from.is_some() || item.stack_count <= 1))
             .map(|i| (i, list[i].price))
@@ -200,7 +196,7 @@ fn sale(
     match bought {
         Some((i, price)) => (gd_sim::items::market::discounted(price, discount), Some(i)),
         None => (
-            prices(idb, market, item, difficulty, discount).map_or(0, |p| p.1),
+            prices(idb, market.as_str(), item, difficulty, discount).map_or(0, |p| p.1),
             None,
         ),
     }
@@ -210,9 +206,9 @@ fn sale(
 /// (`Market::GetSellValueText`).
 pub fn sell_value(
     markets: &Markets,
-    idb: &gd_sim::items::ItemDb,
-    key: &str,
-    market: &str,
+    idb: &gd_formats::vfs::Database,
+    key: Sym,
+    market: Sym,
     item: &Item,
     difficulty: usize,
     discount: i32,
@@ -225,12 +221,12 @@ pub fn sell_value(
 /// (`MarketManager::Sell`). A refunded purchase goes back to its stock cell; anything else is put on the buyback
 /// tab at the gold it paid (`Market::StoreBuybackItem`: while the sack has no room for it the oldest sale goes).
 /// The caller takes the item from where it was.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn sell_item(
     markets: &mut Markets,
-    idb: &gd_sim::items::ItemDb,
-    key: &str,
-    market: &str,
+    idb: &gd_formats::vfs::Database,
+    key: Sym,
+    market: Sym,
     item: &Item,
     difficulty: usize,
     discount: i32,
@@ -247,14 +243,14 @@ pub fn sell_item(
         .map(|i| i.size)
         .unwrap_or(Footprint { w: 1, h: 1 });
     if let Some(i) = bought {
-        let b = markets.2.get_mut(key).map(|list| list.remove(i));
+        let b = markets.2.get_mut(&key).map(|list| list.remove(i));
         if let Some((tab, x, y)) = b.and_then(|b| b.from)
-            && let Some(page) = markets.0.get_mut(key).and_then(|m| m.get_mut(tab))
+            && let Some(page) = markets.0.get_mut(&key).and_then(|m| m.get_mut(tab))
             && page.is_free(x, y, size)
         {
             page.add_at(item.clone(), x, y, size);
         }
-    } else if let Some(page) = markets.0.get_mut(key).and_then(|m| m.get_mut(BUYBACK_TAB)) {
+    } else if let Some(page) = markets.0.get_mut(&key).and_then(|m| m.get_mut(BUYBACK_TAB)) {
         let cell = loop {
             if let Some(cell) = page.add(item.clone(), size) {
                 break Some(cell);
@@ -263,16 +259,12 @@ pub fn sell_item(
                 break None;
             }
             let old = page.items.remove(0);
-            if let Some(prices) = markets.1.get_mut(key) {
+            if let Some(prices) = markets.1.get_mut(&key) {
                 prices.remove(&(old.x, old.y));
             }
         };
         if let Some(cell) = cell {
-            markets
-                .1
-                .entry(key.to_owned())
-                .or_default()
-                .insert(cell, sell);
+            markets.1.entry(key).or_default().insert(cell, sell);
         }
     }
     info!(
@@ -289,12 +281,12 @@ pub const NOTHING_THERE: &str = "nothing there";
 /// Buys the item at `cell` of tab `tab` into the bags. `endless`: a faction tier tab, whose stock never runs
 /// out (`MarketManager::PurchaseTierItem` hands out a copy). A purchase from the stock is remembered
 /// ([`Bought`]). `Ok`: the price paid.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn buy_item(
     markets: &mut Markets,
-    idb: &gd_sim::items::ItemDb,
-    key: &str,
-    market: &str,
+    idb: &gd_formats::vfs::Database,
+    key: Sym,
+    market: Sym,
     tab: usize,
     cell: (u32, u32),
     endless: bool,
@@ -304,10 +296,10 @@ pub fn buy_item(
     inv: &mut Inventory,
 ) -> Result<u64, &'static str> {
     let (item, buy) = stock_price(
-        markets.0.get(key).map_or(&[][..], Vec::as_slice),
-        markets.1.get(key),
+        markets.0.get(&key).map_or(&[][..], Vec::as_slice),
+        markets.1.get(&key),
         idb,
-        market,
+        market.as_str(),
         tab,
         cell,
         difficulty,
@@ -326,12 +318,12 @@ pub fn buy_item(
         return Err(NO_ROOM);
     }
     *gold -= buy;
-    let stored = idb.get(market).map_or(0, |m| {
+    let stored = idb.get_sym(market).map_or(0, |m| {
         gd_sim::items::market::buy_price(m, gd_sim::items::resolve::item_cost(idb, &item)) as u32
     });
     let Markets(stock, buyback, bought) = markets;
     if let Some(page) = stock
-        .get_mut(key)
+        .get_mut(&key)
         .and_then(|m| m.get_mut(tab.min(VENDOR_TABS - 1)))
         && let Some((x, y)) = page.item_at(cell.0, cell.1).map(|q| (q.x, q.y))
     {
@@ -339,11 +331,11 @@ pub fn buy_item(
             page.items.retain(|q| !(q.x == x && q.y == y));
         }
         if tab == BUYBACK_TAB {
-            if let Some(b) = buyback.get_mut(key) {
+            if let Some(b) = buyback.get_mut(&key) {
                 b.remove(&(x, y));
             }
         } else {
-            bought.entry(key.to_owned()).or_default().push(Bought {
+            bought.entry(key).or_default().push(Bought {
                 item: item.clone(),
                 price: stored,
                 from: (!endless).then_some((tab, x, y)),
@@ -361,8 +353,8 @@ pub fn buy_item(
 /// ([`ServiceVisit::discount`]).
 #[derive(Clone, Debug)]
 pub struct Shop {
-    pub key: String,
-    pub market: String,
+    pub key: Sym,
+    pub market: Sym,
     pub difficulty: usize,
 }
 
@@ -416,7 +408,7 @@ const SELL_REFUSED: TradeRefused = TradeRefused {
     arg: None,
 };
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_trade(
     mut buys: MessageReader<BuyRequest>,
@@ -439,7 +431,7 @@ fn apply_trade(
     if buys.is_empty() && sells.is_empty() && held.is_empty() && worn.is_empty() {
         return;
     }
-    let idb = &data.item_db();
+    let idb = data.db;
     let discount = visit.discount;
     let endless = visit.faction.is_some();
     let sale_sound = gd_game_core::stash::market_sale_sound(&data);
@@ -451,8 +443,8 @@ fn apply_trade(
         let sold = sell_item(
             &mut markets,
             idb,
-            &r.shop.key,
-            &r.shop.market,
+            r.shop.key,
+            r.shop.market,
             &item,
             r.shop.difficulty,
             discount,
@@ -469,7 +461,7 @@ fn apply_trade(
         }
         inv.held = None;
         inv.changed();
-        if let Some(pak) = sale_sound.clone() {
+        if let Some(pak) = sale_sound {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
         done.write(TradeDone::default());
@@ -481,8 +473,8 @@ fn apply_trade(
         let sold = sell_item(
             &mut markets,
             idb,
-            &r.shop.key,
-            &r.shop.market,
+            r.shop.key,
+            r.shop.market,
             &item,
             r.shop.difficulty,
             discount,
@@ -496,7 +488,7 @@ fn apply_trade(
         inv.equipped[r.slot] = None;
         inv.mark_equipment_dirty();
         inv.changed();
-        if let Some(pak) = sale_sound.clone() {
+        if let Some(pak) = sale_sound {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
         done.write(TradeDone::default());
@@ -513,8 +505,8 @@ fn apply_trade(
         let sold = sell_item(
             &mut markets,
             idb,
-            &r.shop.key,
-            &r.shop.market,
+            r.shop.key,
+            r.shop.market,
             &placed.item,
             r.shop.difficulty,
             discount,
@@ -529,7 +521,7 @@ fn apply_trade(
             .items
             .retain(|q| !(q.x == placed.x && q.y == placed.y));
         inv.changed();
-        if let Some(pak) = sale_sound.clone() {
+        if let Some(pak) = sale_sound {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
         done.write(TradeDone::default());
@@ -554,8 +546,8 @@ fn apply_trade(
         let bought = buy_item(
             &mut markets,
             idb,
-            &s.key,
-            &s.market,
+            s.key,
+            s.market,
             r.tab,
             r.cell,
             endless,
@@ -566,7 +558,7 @@ fn apply_trade(
         );
         let tag = match bought {
             Ok(_) => {
-                if let Some(pak) = buy_sound.clone() {
+                if let Some(pak) = buy_sound {
                     sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
                 }
                 done.write(TradeDone::default());
@@ -594,16 +586,16 @@ impl Plugin for TradePlugin {
         app.init_default::<Markets>()
             .init_default::<MarketTimers>()
             .init_default::<ServiceVisit>()
-            .add_msg::<BuyRequest>()
-            .add_msg::<TradeRefused>()
-            .add_msg::<SellRequest>()
-            .add_msg::<SellHeld>()
-            .add_msg::<SellEquipped>()
-            .add_msg::<TradeDone>()
-            .add_msg::<ServiceRequest>()
-            .add_msg::<ServiceAnswer>()
-            .add_msg::<NpcSay>()
-            .add_msg::<NpcVoice>()
+            .add_message::<BuyRequest>()
+            .add_message::<TradeRefused>()
+            .add_message::<SellRequest>()
+            .add_message::<SellHeld>()
+            .add_message::<SellEquipped>()
+            .add_message::<TradeDone>()
+            .add_message::<ServiceRequest>()
+            .add_message::<ServiceAnswer>()
+            .add_message::<NpcSay>()
+            .add_message::<NpcVoice>()
             .add_systems(
                 Update,
                 apply_trade
@@ -644,7 +636,7 @@ fn services_ready(
 }
 
 pub fn service_of(db: &gd_formats::vfs::Database, record: &str) -> Option<&'static str> {
-    match db.get(record)?.class.as_str() {
+    match db.get(record)?.class {
         "NpcMerchant" => Some("merchant"),
         "NpcCaravan" => Some("caravan"),
         "NpcCrafter" => Some("crafter"),
@@ -658,11 +650,7 @@ pub fn service_of(db: &gd_formats::vfs::Database, record: &str) -> Option<&'stat
 #[derive(Clone, Debug, PartialEq)]
 pub enum TradeOpen {
     /// Market key ([`gd_sim::items::market::market_key`]) and market record.
-    Vendor {
-        key: String,
-        market: String,
-        npc: Entity,
-    },
+    Vendor { key: Sym, market: Sym, npc: Entity },
     /// `NpcCaravan`: the personal / transfer stash.
     Stash { npc: Entity },
     /// `NpcCrafter`.
@@ -732,7 +720,7 @@ const CLOSE_DISTANCE: f32 = 6.0;
 /// with the NPC's `factions` pack, `FactionPack.myFaction`).
 struct Standing {
     idx: usize,
-    key: String,
+    key: &'static str,
     value: f32,
     levels: gd_rules::faction::Levels,
 }
@@ -783,7 +771,7 @@ fn faction_view(
         s.levels.tag(s.value)
     );
     Some(FactionView {
-        name_tag: gd_rules::faction::tag(s.idx).unwrap_or_default(),
+        name_tag: gd_rules::faction::tag(s.idx).unwrap_or_default().to_owned(),
         value: s.value,
         levels: s.levels,
         open,
@@ -805,14 +793,14 @@ fn close_service(
     };
     says.write(NpcSay::Goodbye(open.npc()));
     if let TradeOpen::Vendor { key, market, .. } = open
-        && let Some(mrec) = db.get(&market)
+        && let Some(mrec) = db.get_sym(market)
     {
-        close_market(timers, now, &key, mrec);
+        close_market(timers, now, key, mrec);
     }
 }
 
 /// Applies the [`ServiceRequest`]s, opens the service in reach and closes it when the player walks away.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn run_services(
     mut requests: MessageReader<ServiceRequest>,
@@ -864,7 +852,7 @@ pub fn run_services(
     for r in requests.read() {
         match r {
             ServiceRequest::Close => {
-                close_service(&mut visit, &mut timers, now, &data.db, &mut says)
+                close_service(&mut visit, &mut timers, now, data.db, &mut says)
             }
         }
     }
@@ -886,8 +874,8 @@ pub fn run_services(
         let nearest = npcs
             .iter()
             .filter(|(_, _, ch)| {
-                service_of(&data.db, &ch.record)
-                    .is_some_and(|k| k == kind || ch.record.contains(kind.as_str()))
+                service_of(data.db, ch.record.as_str())
+                    .is_some_and(|k| k == kind || ch.record.as_str().contains(kind.as_str()))
             })
             .map(|(e, gt, _)| (e, gt.translation()))
             .min_by(|a, b| {
@@ -913,7 +901,7 @@ pub fn run_services(
             gt.translation().distance(ptf.translation) > CLOSE_DISTANCE
         });
         if far {
-            close_service(&mut visit, &mut timers, now, &data.db, &mut says);
+            close_service(&mut visit, &mut timers, now, data.db, &mut says);
             answers.write(ServiceAnswer::Closed);
         }
         return;
@@ -922,17 +910,17 @@ pub fn run_services(
     let Ok((_, gt, ch)) = npcs.get(e) else {
         return;
     };
-    let Some(rec) = data.db.get(&ch.record) else {
+    let Some(rec) = data.db.get_sym(ch.record) else {
         return;
     };
     // A plain NPC is `talk_input`'s.
-    if service_of(&data.db, &ch.record).is_none() {
+    if service_of(data.db, ch.record.as_str()).is_none() {
         return;
     }
     // A service NPC with a speech talks (`NpcMerchant::Converse`): `talk_input` takes it, in range or at
     // the walk's end, so the service does not depend on the click distance.
     if let (Some(rt), Ok(actor)) = (&rt, actors.get(e)) {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         if s.npc_available(actor.0) && s.npc_has_speech(actor.0) {
             return;
         }
@@ -949,7 +937,7 @@ pub fn run_services(
     path.points.clear();
     let mut faction = None;
     let mut discount = 0;
-    let open = match rec.class.as_str() {
+    let open = match rec.class {
         "NpcCaravan" => TradeOpen::Stash { npc: e },
         "NpcItemAscension" => TradeOpen::Ascension { npc: e },
         "NpcTransmuter" => TradeOpen::Illusionist { npc: e },
@@ -957,22 +945,25 @@ pub fn run_services(
         "NpcCrafter" => TradeOpen::Crafter { npc: e },
         _ => {
             let difficulty = session.mode().difficulty;
-            let Some(market) =
-                gd_sim::items::market::market_file(rec, difficulty).map(str::to_owned)
+            let Some(market) = gd_sim::items::market::market_file(rec, difficulty).map(Sym::new)
             else {
                 return;
             };
             let at = gt.translation();
-            let key = gd_sim::items::market::market_key(&ch.record, at.x, at.z);
-            discount = standing(&data.db, rec, factions.as_deref(), loaded.as_deref())
+            let key = Sym::new(&gd_sim::items::market::market_key(
+                ch.record.as_str(),
+                at.x,
+                at.z,
+            ));
+            discount = standing(data.db, rec, factions.as_deref(), loaded.as_deref())
                 .map_or(0, |s| s.discount());
-            match data.db.get(&market) {
+            match data.db.get_sym(market) {
                 Some(mrec) => {
                     faction =
-                        faction_view(&data.db, rec, mrec, factions.as_deref(), loaded.as_deref());
+                        faction_view(data.db, rec, mrec, factions.as_deref(), loaded.as_deref());
                     let level = crate::monsters::placed_char_level(
-                        &data.db,
-                        &ch.record,
+                        data.db,
+                        ch.record.as_str(),
                         progress.progress.level.max(1),
                     )
                     .max(1) as u32;
@@ -980,7 +971,7 @@ pub fn run_services(
                         &mut markets,
                         &mut timers,
                         now,
-                        &key,
+                        key,
                         mrec,
                         &data,
                         &mut inv,
@@ -1004,7 +995,7 @@ pub fn run_services(
     visit.discount = discount;
     answers.write(ServiceAnswer::Opened {
         open,
-        record: ch.record.clone(),
+        record: ch.record.as_str().to_owned(),
         faction,
         discount,
     });
@@ -1116,7 +1107,7 @@ fn say_lines(
         let Ok((gt, mut ch, long)) = npcs.get_mut(npc) else {
             continue;
         };
-        let Some(rec) = data.db.get(&ch.record) else {
+        let Some(rec) = data.db.get_sym(ch.record) else {
             continue;
         };
         // Only an NPC without a `conversation`.

@@ -61,7 +61,7 @@
 use super::attributes::AttrFamily::{self, *};
 use super::attributes::FieldDef;
 
-pub static FIELDS: &[FieldDef] = TABLE;
+pub(crate) static FIELDS: &[FieldDef] = TABLE;
 
 /// Each [`AttrFamily`]'s `(start, end)` index range in [`FIELDS`].
 pub(crate) const FAMILY_RANGES: [(usize, usize); AttrFamily::COUNT] = family_ranges();

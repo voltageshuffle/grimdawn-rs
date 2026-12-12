@@ -4,7 +4,6 @@ use gd_formats::inventory::Sack;
 use gd_formats::save::gdc::Gdc;
 use gd_formats::save::item::Item;
 use gd_game::chests::spawn_chest;
-use gd_game::combat::MonsterKilled;
 use gd_game::play_stats::PlayCounts;
 use gd_game::prelude::*;
 use gd_game::testing::{TempDir, TestGame};
@@ -72,22 +71,10 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
     let record = boss(&g);
     let body = g.spawn_monster(&record, 100, Vec3::new(6.0, 0.0, 0.0));
     g.step();
-    g.app.world_mut().write_message(MonsterKilled {
-        record: record.clone(),
-        level: 100,
-        position: Vec3::new(6.0, 0.0, 0.0),
-        entity: body,
-        killer: Some((player, None)),
-    });
+    g.kill(&record, 100, Vec3::new(6.0, 0.0, 0.0), body, Some(player));
     g.step();
     // Another's kill counts nothing.
-    g.app.world_mut().write_message(MonsterKilled {
-        record: record.clone(),
-        level: 100,
-        position: Vec3::ZERO,
-        entity: Entity::PLACEHOLDER,
-        killer: None,
-    });
+    g.kill(&record, 100, Vec3::ZERO, Entity::PLACEHOLDER, None);
     g.step();
     assert_eq!(counts(&g).boss_kills[difficulty], 1);
     assert!(counts(&g).experience_from_kills > 0);
@@ -102,7 +89,7 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
         let world = g.app.world_mut();
         let e = spawn_chest(
             &mut world.commands(),
-            &data.db,
+            data.db,
             Transform::from_xyz(1.5, 0.0, 0.0),
             ONE_SHOT_CHEST,
             ChestKey::Level(2, 99),

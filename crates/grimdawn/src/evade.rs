@@ -42,7 +42,6 @@ fn evade_input(
     gate: gd_ui::hud::HotSlotsGate,
     mut out: MessageWriter<EvadeRequest>,
 ) {
-    // A disabled evade hot slot takes no key (`gd_ui::hud::HotSlotsGate`).
     if !players.is_empty()
         && !gate.disabled()
         && bindings.just_pressed(gd_ui_kit::keys::EVADE, &keys)

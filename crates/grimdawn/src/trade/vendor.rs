@@ -3,7 +3,7 @@ use super::*;
 use gd_ui::state::trade::{Button, DismissPrompt, Prompt, Trade, TradeLayout};
 use gd_ui_kit::contains;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn trade_clicks(
     #[cfg(feature = "dev")] (hooks, mut tested, mut script, time, mut sell_req): (
         Res<gd_game_core::hooks::Hooks>,
@@ -45,7 +45,7 @@ pub(super) fn trade_clicks(
     let (Some(inv), Some(progress)) = (inv, progress) else {
         return;
     };
-    let idb = &data.item_db();
+    let idb = data.db;
     let difficulty = loaded.as_ref().map(|c| c.0.info.difficulty()).unwrap_or(0);
     let discount = trade.discount;
     let Some(open) = trade.open.clone() else {
@@ -53,7 +53,6 @@ pub(super) fn trade_clicks(
             trade.hover = None;
             trade.prompt = None;
         }
-        // A component taken from the stash stays selected only while it is open.
         if inv
             .applying
             .as_ref()
@@ -63,8 +62,6 @@ pub(super) fn trade_clicks(
         }
         return;
     };
-    // The dialog box takes every click while up: Yes on the buy question sends the purchase, Ok / No / close only
-    // close it.
     if let Some(prompt) = trade.prompt {
         use gd_ui_kit::confirm::Hit;
         capture.0 = true;
@@ -130,7 +127,7 @@ pub(super) fn trade_clicks(
     {
         *tested = true;
         let (buy, _) =
-            gd_sim::items::market::prices(idb, market, &first.item, difficulty, discount)
+            gd_sim::items::market::prices(idb, market.as_str(), &first.item, difficulty, discount)
                 .unwrap_or((0, 0));
         buy_req.write(gd_game::trade::BuyRequest {
             shop: shop.clone(),
@@ -163,8 +160,6 @@ pub(super) fn trade_clicks(
     let Some(p) = p else {
         return;
     };
-    // The close button (not the Illusionist's) closes the window as Esc does. Not under the stack window or a modal
-    // question.
     if !matches!(open, TradeOpen::Illusionist { .. })
         && buttons.just_pressed(MouseButton::Left)
         && layout
@@ -192,7 +187,6 @@ pub(super) fn trade_clicks(
     if stack.covers(p) {
         return;
     }
-    // A modal question takes every click.
     if gd_ui::apply::question_up(&inv, trade, &confirm) {
         return;
     }
@@ -212,8 +206,6 @@ pub(super) fn trade_clicks(
         }
         None => (left, right),
     };
-    // The search box: a click on it clears a non-empty text and focuses it; the clear button empties it; any other
-    // click unfocuses it.
     if left && matches!(open, TradeOpen::Vendor { .. } | TradeOpen::Stash { .. }) {
         if layout.search.is_some_and(|r| contains(&r, p)) {
             trade.search.text.clear();
@@ -239,12 +231,9 @@ pub(super) fn trade_clicks(
         return;
     }
     capture.0 = true;
-    // Every left click hides the stack window first (else its OK could split a hidden page's item); Ctrl + left on
-    // a stash stack opens it again below.
     if left {
         stack.hide();
     }
-    // Transfer view: the Materials / Components tabs and their boxes.
     if left && let Some((t, _)) = layout.reagent_tabs.iter().find(|(_, r)| contains(r, p)) {
         trade.reagents = Some(*t);
         trade.version += 1;
@@ -261,7 +250,7 @@ pub(super) fn trade_clicks(
             .map_or(0, |e| e.count);
         trade.hover = Some((
             Item {
-                base_name: record.clone(),
+                base_name: record.as_str().into(),
                 stack_count: have.max(1),
                 ..Default::default()
             },
@@ -270,7 +259,6 @@ pub(super) fn trade_clicks(
         if !left {
             return;
         }
-        // Store a held stack of the material or take from the store (Shift takes a stack into the bags).
         stash_req.write(gd_game_core::stash::StashRequest::Material {
             record: record.clone(),
             shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
@@ -296,7 +284,7 @@ pub(super) fn trade_clicks(
         && contains(&r, p)
         && let Some(cost) = stash
             .as_deref()
-            .and_then(|s| gd_game_core::stash::next_page_cost(&data.db, s, trade.transfer))
+            .and_then(|s| gd_game_core::stash::next_page_cost(data.db, s, trade.transfer))
     {
         trade.prompt = Some(if progress.gold < cost {
             Prompt::Message(gd_game::trade::TradeRefused {
@@ -367,7 +355,7 @@ pub(super) fn trade_clicks(
                 markets.0.get(key).map_or(&[][..], Vec::as_slice),
                 markets.1.get(key),
                 idb,
-                market,
+                market.as_str(),
                 trade.tab,
                 (cx, cy),
                 difficulty,
@@ -379,7 +367,6 @@ pub(super) fn trade_clicks(
             if !(left || right) {
                 return;
             }
-            // The purchase (refused when the gold or the bag room is short).
             if let Some(shop) = trade.shop(loaded.as_deref()) {
                 buy_req.write(gd_game::trade::BuyRequest {
                     shop,
@@ -394,8 +381,7 @@ pub(super) fn trade_clicks(
                 .tab
                 .min(stash.view(trade.transfer).len().saturating_sub(1));
             // Apply mode: right click selects a component / augment here; in the mode either button uses it on the
-            // item under the cursor (the handlers' `SecondaryStashActivate` / `SecondaryTransferActivate` are the
-            // primary ones).
+            // item under the cursor.
             let transfer = trade.transfer;
             let loc = move |x, y| gd_game_core::inventory::ItemLoc::Stash {
                 transfer,

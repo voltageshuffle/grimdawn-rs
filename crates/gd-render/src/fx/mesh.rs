@@ -23,6 +23,9 @@
 use crate::character::CharAssets;
 use crate::prelude::*;
 use crate::render::material::GdMaterial;
+use anvil_scene::assets::AssetId;
+use gd_formats::anm::Animation;
+use gd_formats::sym::Sym;
 use gd_game_core::visuals::FxMeshRequest;
 use gd_sim::anim::AnimType;
 
@@ -41,39 +44,64 @@ impl Plugin for FxMeshPlugin {
 #[derive(Component)]
 pub struct Stationary;
 
-/// The `AnimationSet_Type` slots `FxMesh::Load` fills from the record (melee / ranged prefix):
-/// AttackIdle, Run, Attack, Fidget, MenuIdle, MenuFidget.
-const SYNC_SLOTS: [(AnimType, &str); 6] = [
-    (AnimType::AttackIdle, "AttackIdleAnim"),
-    (AnimType::Run, "RunAnim"),
-    (AnimType::Attack, "AttackAnim"),
-    (AnimType::Fidget, "FidgetAnim"),
-    (AnimType::MenuIdle, "AttackIdleAnim"),
-    (AnimType::MenuFidget, "FidgetAnim"),
+/// The `AnimationSet_Type` slots `FxMesh::Load` fills from the record: AttackIdle, Run, Attack, Fidget, MenuIdle,
+/// MenuFidget, each with its melee and ranged (path, speed) field names.
+const SYNC_SLOTS: [(AnimType, [&str; 2], [&str; 2]); 6] = [
+    (
+        AnimType::AttackIdle,
+        ["meleeAttackIdleAnim", "meleeAttackIdleAnimSpeed"],
+        ["rangedAttackIdleAnim", "rangedAttackIdleAnimSpeed"],
+    ),
+    (
+        AnimType::Run,
+        ["meleeRunAnim", "meleeRunAnimSpeed"],
+        ["rangedRunAnim", "rangedRunAnimSpeed"],
+    ),
+    (
+        AnimType::Attack,
+        ["meleeAttackAnim", "meleeAttackAnimSpeed"],
+        ["rangedAttackAnim", "rangedAttackAnimSpeed"],
+    ),
+    (
+        AnimType::Fidget,
+        ["meleeFidgetAnim", "meleeFidgetAnimSpeed"],
+        ["rangedFidgetAnim", "rangedFidgetAnimSpeed"],
+    ),
+    (
+        AnimType::MenuIdle,
+        ["meleeAttackIdleAnim", "meleeAttackIdleAnimSpeed"],
+        ["rangedAttackIdleAnim", "rangedAttackIdleAnimSpeed"],
+    ),
+    (
+        AnimType::MenuFidget,
+        ["meleeFidgetAnim", "meleeFidgetAnimSpeed"],
+        ["rangedFidgetAnim", "rangedFidgetAnimSpeed"],
+    ),
 ];
+
+type SyncClip = (AnimType, Sym, f32);
 
 /// A worn item's mesh effect's weapon-set animations (`meleeAttackAnim`, `rangedRunAnim`, ...: path, speed per slot)
 /// and the wearer's animation start last seen (the clip's address, its time).
 #[derive(Component)]
 struct Synced {
-    melee: Vec<(AnimType, String, f32)>,
-    ranged: Vec<(AnimType, String, f32)>,
-    last: Option<(usize, f32)>,
+    melee: Vec<SyncClip>,
+    ranged: Vec<SyncClip>,
+    last: Option<(AssetId<Animation>, f32)>,
 }
 
 impl Synced {
     fn of(rec: &gd_formats::arz::Record) -> Option<Self> {
-        let slots = |prefix: &str| -> Vec<(AnimType, String, f32)> {
+        let slots = |ranged: bool| -> Vec<SyncClip> {
             SYNC_SLOTS
                 .iter()
-                .filter_map(|(t, k)| {
-                    let path = rec.str(&format!("{prefix}{k}")).filter(|p| !p.is_empty())?;
-                    let speed = rec.f32(&format!("{prefix}{k}Speed")).unwrap_or(1.0);
-                    Some((*t, path.to_owned(), speed))
+                .filter_map(|(t, melee, rng)| {
+                    let [path, speed] = if ranged { rng } else { melee };
+                    Some((*t, Sym::new(rec.str(path)?), rec.f32(speed).unwrap_or(1.0)))
                 })
                 .collect()
         };
-        let (melee, ranged) = (slots("melee"), slots("ranged"));
+        let (melee, ranged) = (slots(false), slots(true));
         (!melee.is_empty() || !ranged.is_empty()).then_some(Synced {
             melee,
             ranged,
@@ -102,7 +130,7 @@ fn sync_meshes(
         let Some(cur) = &c.channel.current else {
             continue;
         };
-        let key = alloc::sync::Arc::as_ptr(&cur.anim) as usize;
+        let key = cur.anim.id();
         let started = s.last.is_none_or(|(k, t)| k != key || cur.time_ms < t);
         s.last = Some((key, cur.time_ms));
         if !started {
@@ -116,7 +144,7 @@ fn sync_meshes(
         let Some((_, path, speed)) = set.iter().find(|(t, ..)| *t == c.playing) else {
             continue;
         };
-        if let Some(anim) = assets.cache.anim(&assets.data, path) {
+        if let Some(anim) = assets.anims.anim(&assets.data, *path) {
             commands.entity(e).put(crate::model::Animator {
                 anim,
                 time: 0.0,
@@ -208,8 +236,8 @@ fn start_meshes(
 ) {
     for (e, req, tf, buff, item) in &new {
         // The database by its own handle: the record stays borrowed while `assets` loads models.
-        let db = assets.data.db.clone();
-        let Some(rec) = db.get(&req.0) else {
+        let db = assets.data.db;
+        let Some(rec) = db.get_sym(req.0) else {
             commands.entity(e).try_strip::<FxMeshRequest>();
             commands.entity(e).try_despawn();
             continue;
@@ -226,20 +254,30 @@ fn start_meshes(
             continue;
         };
         // The animations with their speeds and weights; one is picked by weight.
-        let mut anims: Vec<(String, f32, f32)> = Vec::new();
-        for (k, sk, wk) in [
-            ("animationName", "speed", "animationWeight"),
-            ("animationName2", "speed2", "animationWeight2"),
-            ("animationName3", "speed3", "animationWeight3"),
-        ] {
-            if let Some(a) = rec.str(k).filter(|a| !a.is_empty()) {
-                anims.push((
-                    a.to_owned(),
+        static NAMES: gd_formats::arz::Side<[Option<Sym>; 3]> = gd_formats::arz::Side::new();
+        let names = NAMES.get_or_fresh(rec, || {
+            ["animationName", "animationName2", "animationName3"].map(|k| rec.str(k).map(Sym::new))
+        });
+        let mut anims = [(None, 0.0, 0.0); 3];
+        let mut n = 0;
+        for (i, (sk, wk)) in [
+            ("speed", "animationWeight"),
+            ("speed2", "animationWeight2"),
+            ("speed3", "animationWeight3"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(a) = names[i] {
+                anims[n] = (
+                    Some(a),
                     rec.f32(sk).unwrap_or(1.0),
                     rec.f32(wk).unwrap_or(1.0).max(0.0),
-                ));
+                );
+                n += 1;
             }
         }
+        let anims = &anims[..n];
         let total: f32 = anims.iter().map(|a| a.2).sum();
         let mut roll = gd_game_core::rng::f32() * total;
         let pick = anims
@@ -249,7 +287,7 @@ fn start_meshes(
                 roll <= 0.0
             })
             .or(anims.first())
-            .cloned();
+            .copied();
         let looped = rec.bool("loop");
         let (fade_in, sustain, fade_out) = (
             rec.f32("fadeInTime").unwrap_or(0.0),
@@ -257,10 +295,15 @@ fn start_meshes(
             rec.f32("fadeOutTime").unwrap_or(0.0),
         );
         let mut life = 3.0;
-        if let Some((path, speed, _)) = &pick
-            && let Some(anim) = assets.cache.anim(&assets.data, path)
+        if let Some((Some(path), speed, _)) = &pick
+            && let Some(anim) = assets.anims.anim(&assets.data, *path)
         {
-            let len = anim.num_frames as f32 / anim.frame_rate.max(1) as f32 / speed.max(0.01);
+            let clip = assets
+                .anims
+                .store
+                .get(&anim)
+                .expect("a held clip is stored");
+            let len = clip.num_frames as f32 / clip.frame_rate.max(1) as f32 / speed.max(0.01);
             life = if looped && (buff || item) {
                 // A character effect pak's mesh runs until the buff removes it, a worn item's while it is worn.
                 f32::INFINITY
@@ -280,7 +323,7 @@ fn start_meshes(
         debug!(
             "fx mesh {} life {life:.2}s anim {:?}",
             req.0,
-            pick.as_ref().map(|p| &p.0)
+            pick.as_ref().map(|p| p.0)
         );
         let scale = rec.f32("scale").unwrap_or(1.0);
         commands.entity(e).insert((
@@ -304,7 +347,7 @@ fn start_meshes(
                 owned: Vec::new(),
             });
         }
-        crate::model::spawn_model(&mut commands, e, &mesh);
+        assets.spawn_model(&mut commands, e, &mesh);
     }
 }
 

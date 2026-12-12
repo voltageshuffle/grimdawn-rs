@@ -7,6 +7,7 @@
 //! A new press restarts the 2 s. PORT: the 300 px are screen pixels, unscaled.
 use super::UiAssets;
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_game_core::data::GameData;
 
 const STYLE: &str = "records/ui/styles/text/style_skillcooldowntext.dbr";
@@ -28,7 +29,7 @@ impl Plugin for ErrorMessagePlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn show_error(
     mut fresh: gd_game_core::session::NewSession,
@@ -55,7 +56,7 @@ fn show_error(
         *fired |= hit;
         hit
     }) || pressed;
-    if pressed && options.flag("errorMessages") {
+    if pressed && options.flag(Opt::ErrorMessages) {
         state.left_ms = MS;
     }
     let on = state.left_ms > 0.0;

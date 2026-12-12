@@ -14,11 +14,14 @@
 //! cooldown under the wrapper's name ([`CastCooldownKey`]); procs, consumables, monsters and pets run the
 //! wrapper, which `fire_casts` resolves (the running buff keeps the wrapper's name).
 use crate::combat::MonsterAi;
+use crate::monster_skills::SKILL_USE_TOLERANCE;
 use crate::movement::{MovePath, MoveToUseSkill};
 use crate::nav::Nav;
 use crate::prelude::*;
+use anvil_scene::assets::Assets;
 use gd_formats::arz::Record;
-use gd_game_core::character::{AnimCallback, CharState, Character};
+use gd_formats::msh::Mesh as Msh;
+use gd_game_core::character::{AnimCallback, CharCold, CharPose, CharState, Character};
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{Loadout, Player, ProfileDirty};
@@ -27,15 +30,15 @@ pub struct CastingPlugin;
 
 impl Plugin for CastingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<SkillHit>()
-            .add_msg::<CastRequest>()
-            .add_msg::<CastOnAlly>()
-            .add_msg::<SkillNotReady>()
-            .add_msg::<UsePotion>()
+        app.add_message::<SkillHit>()
+            .add_message::<CastRequest>()
+            .add_message::<CastOnAlly>()
+            .add_message::<SkillNotReady>()
+            .add_message::<UsePotion>()
             .init_default::<ProcCursor>()
-            .add_msg::<SpawnPet>()
-            .add_msg::<ProcCast>()
-            .add_msg::<Dispel>()
+            .add_message::<SpawnPet>()
+            .add_message::<ProcCast>()
+            .add_message::<Dispel>()
             .add_systems(
                 Update,
                 (class_fx::channel_charge_fx, effects::skill_pfx).after(CastingSet),
@@ -44,7 +47,7 @@ impl Plugin for CastingPlugin {
                 Update,
                 (
                     dispels.after(CastingSet),
-                    (shields_and_buff_heals, potion_over_time)
+                    (auras::shields_and_buff_heals, potion_over_time)
                         .before(gd_game_core::afflictions::AfflictionStage::Tick),
                 ),
             )
@@ -73,11 +76,11 @@ impl Plugin for CastingPlugin {
                     (path_charges, leaps, note_charge_starts).chain(),
                     channels,
                     spell_beams,
-                    storms_and_radii,
+                    areas::storms_and_radii,
                     areas,
                     fly_projectiles,
-                    drop_fx_and_lines,
-                    timed_buffs,
+                    attack_line::drop_fx_and_lines,
+                    effects::timed_buffs,
                 )
                     .chain()
                     .in_set(CastingSet)
@@ -147,19 +150,16 @@ pub fn skill_range(data: &GameData, rec: &Record) -> f32 {
 /// `Skill::GetGamepadRange` (the keyboard modes' aim distance): [`skill_range`], or the profile of
 /// [`gd_sim::skills::gamepad_range_profile`].
 pub fn gamepad_range(data: &GameData, rec: &Record) -> f32 {
-    match gd_sim::skills::gamepad_range_profile(&rec.class) {
+    match gd_sim::skills::gamepad_range_profile(rec.class) {
         Some(p) => data.engine().profile_range(p),
         None => skill_range(data, rec),
     }
 }
 
-/// `ControllerAIStateT::GetSkillUseTolerance` at rest (`CloseEnoughToUseSkill`).
-pub const MOVE_TOLERANCE: f32 = 0.5;
-
 /// A skill's usable distance: [`skill_range`] + both radii (`Character::GetTargetDistance`) +
-/// [`MOVE_TOLERANCE`]; walk-to-range and the fire-in-place clamp share it.
+/// [`SKILL_USE_TOLERANCE`]; walk-to-range and the fire-in-place clamp share it.
 pub fn usable_range(data: &GameData, rec: &Record, radii: f32) -> f32 {
-    skill_range(data, rec) + radii + MOVE_TOLERANCE
+    skill_range(data, rec) + radii + SKILL_USE_TOLERANCE
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -248,15 +248,15 @@ pub(crate) use self::effects::*;
 use gd_game_core::casting::attach_point_bind;
 use gd_game_core::casting::{
     BeamNode, CastCooldownKey, CastOnAlly, CastRequest, CastWrapper, Caster, Casting, Channel,
-    ChannelFx, ChaosBeam, Charge, ChargeFx, ChargeStarts, ConeFx, Cooldowns, DamageAura,
+    ChannelFx, ChaosBeam, CharPak, Charge, ChargeFx, ChargeStarts, ConeFx, Cooldowns, DamageAura,
     DamageAuras, Dispel, ExpandingRadius, IMMOBILIZE_HOLD_SECS, IMMOBILIZE_PERIOD_SECS,
-    ImmobilizeRefresh, Kind, LastCast, Leap, MESH_PREFIX, PathCharge, PotionOverTime, ProcCast,
-    ProjMods, RangedWeapon, SLOT_LEFT, SLOTS, SelfBuffHeals, SelfBuffToggles, Shield, ShieldKind,
-    Shields, SkillHit, SkillNotReady, SpawnPet, SpellAttacker, SpellBeams, Storm, Use, UsePotion,
-    Walk, WarmPaid, WarmUp, bonus_life, char_pak_sounds, charges_to_range, cone_rotation,
-    cone_slope, fan, grow_radius, is_leap, is_self_buff_class, kind_of, level_f,
-    own_skill_attribute, pak_effects, qualifying_types, ranged_weapon, resource_behavior, spawn_on,
-    spell_left, start_char_pak_sounds, storm_landing, walks_into_range, warms_up,
+    ImmobilizeRefresh, Kind, LastCast, Leap, PakFx, PathCharge, PotionOverTime, ProcCast, ProjMods,
+    RangedWeapon, SLOT_LEFT, SLOTS, SelfBuffHeals, SelfBuffToggles, Shield, ShieldKind, Shields,
+    SkillHit, SkillNotReady, SpawnPet, SpellAttacker, SpellBeams, Storm, Use, UsePotion, Walk,
+    WarmPaid, WarmUp, bonus_life, charges_to_range, cone_rotation, cone_slope, fan, grow_radius,
+    is_leap, is_self_buff_class, kind_of, level_f, own_skill_attribute, qualifying_types,
+    ranged_weapon, resource_behavior, spawn_on, spell_left, start_char_pak_sounds, storm_landing,
+    walks_into_range, warms_up,
 };
 use gd_game_core::casting::{default_attack, energy_potion, health_potion};
 use gd_game_core::visuals::{BuffFx, ProjectileMesh, ProjectileModelOf, spawn_fx};

@@ -29,7 +29,7 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("LavaParams", "crate::gfx::lava::LavaParams"),
     ("DrawData", "anvil_gfx::view::DrawData"),
     ("View", "anvil_gfx::view::ViewUniform"),
-    ("ColorGrading", "anvil_gfx::view::ColorGradingUniform"),
+    ("DollRig", "anvil_gfx::view::DollRig"),
     ("Globals", "anvil_gfx::view::Globals"),
     ("CastPush", "crate::gfx::shadow_cast::CastPush"),
     ("CastDraw", "crate::gfx::shadow_cast::CastDraw"),
@@ -95,6 +95,8 @@ const ENTRY_MODULES: &[Entry] = &[
             "GD_BLENDED",
             "GD_FADE_DEPTH",
             "GD_FADE_COLOUR",
+            "GD_RARE",
+            "GD_DOLL",
         ],
         // fade_states makes depth unblended and colour blended, with only one fade pass.
         impossible: |on| (on[3] && (on[2] || on[4])) || (on[4] && !on[2]),

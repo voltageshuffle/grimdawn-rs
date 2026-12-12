@@ -15,6 +15,9 @@
 //!   dressing's ([`Broke`]). A story object's breakable runs its `onBroken` hook.
 use crate::nav::Nav;
 use crate::prelude::*;
+use anvil_scene::assets::Assets;
+use gd_formats::msh::Mesh as Msh;
+use gd_game_core::character::mesh_of;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::creature::BodyCache;
 use gd_game_core::data::GameData;
@@ -26,13 +29,15 @@ pub struct BreakablesPlugin;
 
 impl Plugin for BreakablesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_default::<Broken>().add_msg::<Broke>().add_systems(
-            Update,
-            (
-                break_objects.in_set(BreakableStage::Break),
-                crate::levels::cull_level_members,
-            ),
-        );
+        app.init_default::<Broken>()
+            .add_message::<Broke>()
+            .add_systems(
+                Update,
+                (
+                    break_objects.in_set(BreakableStage::Break),
+                    crate::levels::cull_level_members,
+                ),
+            );
         #[cfg(feature = "dev")]
         app.add_systems(Update, test_break);
     }
@@ -43,7 +48,7 @@ impl Plugin for BreakablesPlugin {
 /// a script's `Destructible:Destroy(dir, force, bool)` passes its own.
 #[derive(Message, Clone, Debug)]
 pub struct Broke {
-    pub record: String,
+    pub record: Sym,
     pub transform: Transform,
     pub dir: Vec3,
     pub force: f32,
@@ -51,11 +56,13 @@ pub struct Broke {
 }
 
 /// Spawns a breakable (intact, or already broken this session).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_breakable(
+    profiles: &mut Profiles,
     commands: &mut Commands,
     data: &GameData,
     bodies: &mut BodyCache,
+    meshes: &mut Assets<Msh>,
     rules: &CombatRules,
     broken: &Broken,
     tf: Transform,
@@ -67,17 +74,9 @@ pub fn spawn_breakable(
         return None;
     }
     let rec = data.db.get(record)?;
-    let msh = bodies.get(data, rec.str("mesh")?)?;
-    let e = commands
-        .spawn((
-            tf,
-            GlobalTransform::from(tf),
-            Name::new(format!(
-                "breakable {}",
-                record.rsplit('/').next().unwrap_or("")
-            )),
-        ))
-        .id();
+    let body = bodies.get(meshes, data, rec.str("mesh")?)?;
+    let msh = mesh_of(meshes, &body);
+    let e = commands.spawn((tf, GlobalTransform::from(tf))).id();
     if key.0 != usize::MAX {
         commands
             .entity(e)
@@ -102,7 +101,7 @@ pub fn spawn_breakable(
     let o = if passable {
         Vec::new()
     } else if rec.bool("useBoundingBoxesForDynamicObstacles") {
-        crate::obstacles::hit_box_obstacles(&msh, &tf)
+        crate::obstacles::hit_box_obstacles(msh, &tf)
     } else {
         // `NavManager::AddDynamicObstacle(Entity)` / `NavMesh::AddObstacleCylinder`.
         let radius = rec
@@ -120,9 +119,13 @@ pub fn spawn_breakable(
     if !o.is_empty() {
         commands.entity(e).put(crate::nav::NavObstacle(o));
     }
-    if let Some(mut p) =
-        gd_sim::actor::monster(&data.db, &rules.0, record, 1, gd_sim::actor::Side::Monster)
-    {
+    if let Some(mut p) = gd_sim::actor::monster(
+        data.db,
+        &rules.0,
+        Sym::new(rec.name),
+        1,
+        gd_sim::actor::Side::Monster,
+    ) {
         p.sheet.life = life;
         p.sheet.defensive_ability = 0.0;
         p.sheet.dodge = 0.0;
@@ -130,14 +133,14 @@ pub fn spawn_breakable(
         p.armor_regions.clear();
         commands.entity(e).insert((
             Breakable {
-                record: record.to_owned(),
+                record: Sym::new(rec.name),
                 key,
                 targetable: rec.bool("targetable"),
             },
             Combatant {
-                bounds: gd_sim::bounds::Aabb::object(&msh, 1.0),
-                ..Combatant::new(
-                    alloc::sync::Arc::new(p),
+                bounds: gd_sim::bounds::Aabb::object(msh, 1.0),
+                ..profiles.combatant(
+                    p,
                     gd_game_core::combat::get_radius(Some(rec), gd_game_core::combat::ACTOR_RADIUS),
                 )
             },
@@ -146,7 +149,7 @@ pub fn spawn_breakable(
     Some(e)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn break_objects(
     mut commands: Commands,
     q: Query<
@@ -169,6 +172,7 @@ pub fn break_objects(
     players: Query<&Transform, With<gd_game_core::player::Player>>,
     mut loot: crate::loot::ContainerLoot,
     mut bodies: ResMut<BodyCache>,
+    mut meshes: ResMut<Assets<Msh>>,
 ) {
     let player = players.single().map(|p| p.translation);
     for (e, tf, b, by, story) in &q {
@@ -180,13 +184,13 @@ pub fn break_objects(
             .and_then(|a| (tf.translation + Vec3::Y * 0.5 - a).try_normalize())
             .unwrap_or(Vec3::Y);
         broken.0.insert(b.key);
-        let Some(rec) = data.db.get(&b.record) else {
+        let Some(rec) = data.db.get_sym(b.record) else {
             continue;
         };
         // A fresh entity for the broken mesh, so the combat systems forget the old one.
         commands.entity(e).try_despawn();
         broke.write(Broke {
-            record: b.record.clone(),
+            record: b.record,
             transform: *tf,
             dir,
             force: 1.0,
@@ -198,32 +202,39 @@ pub fn break_objects(
         let at = tf.translation;
         let limits = world.level_limits(Some(b.key.0), at, difficulty);
         let level = gd_sim::items::loot::container_level(rec, player_level, difficulty, limits, 0);
-        let idb = &data.item_db();
+        let idb = data.db;
         // `Destructible::Load`: no pass, no loot table and no gold generator.
         let loaded = (rng.next() % 101) as i32 <= rec.i32("lootChance").unwrap_or(0);
         let (drops, gold) = if loaded {
             (
                 loot.drops(
                     idb,
-                    &b.record,
+                    b.record.as_str(),
                     level,
                     player_level as u32,
                     Some(at),
                     &mut rng,
                 ),
-                crate::loot::container_gold(&data.db, rec, level, &mut rng),
+                crate::loot::container_gold(data.db, rec, level, &mut rng),
             )
         } else {
             (Vec::new(), Vec::new())
         };
         debug!(
             "broke {} at {at:?} (level {level}): {} items, gold {gold:?}",
-            b.record.rsplit('/').next().unwrap_or(""),
+            b.record.as_str().rsplit('/').next().unwrap_or(""),
             drops.len()
         );
         // `Destructible::GetLootDropCoords` / `GetLootDropRadius`.
-        let body = rec.str("mesh").and_then(|m| bodies.get(&data, m));
-        let drop = crate::loot::fixed_drop_point(&nav, at, tf.rotation, body.as_deref());
+        let body = rec
+            .str("mesh")
+            .and_then(|m| bodies.get(&mut meshes, &data, m));
+        let drop = crate::loot::fixed_drop_point(
+            &nav,
+            at,
+            tf.rotation,
+            body.as_ref().map(|h| mesh_of(&meshes, h)),
+        );
         crate::loot::drop_loot_by(
             &mut commands,
             idb,

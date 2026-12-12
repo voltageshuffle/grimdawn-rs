@@ -3,7 +3,6 @@
 //! and the entity kinds spawned (archetype census). Only with the `audit` feature (`cargo dev-build --features
 //! audit`), which turns on the engine's `debug` feature: the world walk and the component and resource names.
 use crate::prelude::*;
-use alloc::collections::BTreeMap;
 use anvil_ecs::component::ComponentId;
 use anvil_platform::collections::HashSet;
 use gd_ui::state::session::AppState;
@@ -12,7 +11,6 @@ pub struct AuditPlugin;
 
 impl Plugin for AuditPlugin {
     fn build(&self, app: &mut App) {
-        // `main` inserts the hooks before the plugins.
         if app
             .world()
             .resource::<gd_game_core::hooks::Hooks>()
@@ -90,7 +88,7 @@ fn report(world: &mut World) {
         mutated.len(),
         mutated.join("\n")
     );
-    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut kinds: Vec<(String, usize)> = Vec::new();
     let mut total = 0;
     for e in world.iter_entities() {
         if b.entities.contains(&e.id()) {
@@ -110,9 +108,13 @@ fn report(world: &mut World) {
             })
             .collect();
         names.sort();
-        *kinds.entry(names.join(", ")).or_default() += 1;
+        let set = names.join(", ");
+        match kinds.iter_mut().find(|k| k.0 == set) {
+            Some(k) => k.1 += 1,
+            None => kinds.push((set, 1)),
+        }
     }
-    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| a.0.cmp(&b.0));
     kinds.sort_by_key(|k| core::cmp::Reverse(k.1));
     out += &format!("== entities spawned in the session ({total}), by component set\n");
     for (k, n) in kinds {

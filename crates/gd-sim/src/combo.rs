@@ -23,7 +23,6 @@
 //!   the weapon swap, a teleport of the player.
 //! - Look: one aura `skillComboChargeAura[count − 1]` (none at 0); reaching
 //!   the gaining skill's level plays its `skillComboChargeSound`.
-use crate::items::db::Fields;
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_rules::Rng;
@@ -44,9 +43,9 @@ pub struct ComboTable {
 impl ComboTable {
     pub fn from_engine(rec: &Record) -> Self {
         Self {
-            time_ms: (rec.float("skillComboChargeTime") * 1000.0) as i32,
-            ranged_time_ms: (rec.float("skillComboChargeTimeRanged") * 1000.0) as i32,
-            multipliers: rec.raw_values("skillComboChargeMultipliers"),
+            time_ms: (rec.f32("skillComboChargeTime").unwrap_or(0.0) * 1000.0) as i32,
+            ranged_time_ms: (rec.f32("skillComboChargeTimeRanged").unwrap_or(0.0) * 1000.0) as i32,
+            multipliers: rec.f32s("skillComboChargeMultipliers"),
             auras: rec
                 .strs_iter("skillComboChargeAura")
                 .map(|s| s.to_string())
@@ -74,20 +73,17 @@ impl ComboTable {
 
 /// A skill's combo fields at a level (own record + modifiers):
 /// (`skillComboChargeLevel`, `skillComboChargeDuration` ms).
-pub fn skill_combo(records: &[(&Record, usize)]) -> (u32, f32) {
-    let lv = |r: &Record, k: &str, li: usize| crate::stats::level_value(r, k, li).unwrap_or(0.0);
-    let level: i32 = records
-        .iter()
-        .map(|(r, li)| lv(r, "skillComboChargeLevel", *li) as i32)
-        .sum();
-    let duration: f32 = records
-        .iter()
-        .map(|(r, li)| lv(r, "skillComboChargeDuration", *li) * 1000.0)
-        .sum();
+pub fn skill_combo<'a>(records: impl IntoIterator<Item = (&'a Record, usize)>) -> (u32, f32) {
+    let (mut level, mut duration) = (0i32, 0.0f32);
+    for (r, li) in records {
+        let (l, d) = crate::actor::combo_fields(r, li);
+        level += l;
+        duration += d;
+    }
     (level.max(0) as u32, duration)
 }
 
-pub fn class_takes_multiplier(class: &str) -> bool {
+pub(crate) fn class_takes_multiplier(class: &str) -> bool {
     !matches!(
         class,
         "SkillChanneled"

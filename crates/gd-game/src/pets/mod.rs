@@ -16,8 +16,9 @@
 //! attack is the first active attack skill with a level, else a melee
 //! swing; `specialAttack{,2,3}SkillName` fire with `specialAttack*Chance` % (rolled whenever
 //! `ChooseBestSkill` runs; one that passes its roll but is out of reach is held, `Pet::held`) once
-//! `specialAttack*Delay` s have passed, after their timeout, while the foe is inside the
-//! `specialAttack*Range` band ([`PetAttack::band`]).
+//! `specialAttack*Delay` s and `specialAttack*Timeout` s have passed, while the foe is inside the
+//! `specialAttack*Range` band ([`PetAttack::band`]). The timeout (`Monster::InitSkillsInController`;
+//! left starts at it, [`PetAttack::timeout`]) counts down only once the controller has found an enemy.
 //!
 //! Pet bonuses (`GameEngine::SetPetBonus`, applied by `ContributePetBonus*Attributes` like a skill
 //! record at its level): the `petBonusName` of the owner's learned skills (devotions included) at
@@ -108,14 +109,9 @@
 //! (`GetReleaseMode` 2) runs `Monster::UnJoinLeader(false)`: the pet stays alive and friendly but
 //! leaves ([`release_quest_pet`], [`ReleasedQuestPet`]); a new quest pet releases the old ones the
 //! same way. PORT: no stock skill uses the class; `questPetVector` is taken as empty.
-//!
-//! Special attack timeouts ([`PetAttack::timeout`], `Monster::InitSkillsInController`): each slot's
-//! timeout (left starts at it) counts down only once the controller has found an enemy;
-//! `ChooseBestSkill` takes a special only when delay and timeout are out and `rand() % 100 < chance`.
 use crate::combat::{MonsterAi, advance_steered, run_speed};
 use crate::nav::Nav;
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_game_core::casting::{Casting, Kind, SpawnPet, kind_of};
 use gd_game_core::character::{CharState, Character};
 use gd_game_core::combat::{Combatant, Dead};
@@ -128,12 +124,12 @@ pub struct PetsPlugin;
 
 impl Plugin for PetsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<PetCommand>()
-            .add_msg::<SetPetStance>()
-            .add_msg::<DisbandPet>()
-            .add_msg::<ReleasePet>()
-            .add_msg::<AugmentsRemoved>()
-            .add_msg::<StopSummonSkill>()
+        app.add_message::<PetCommand>()
+            .add_message::<SetPetStance>()
+            .add_message::<DisbandPet>()
+            .add_message::<ReleasePet>()
+            .add_message::<AugmentsRemoved>()
+            .add_message::<StopSummonSkill>()
             .add_systems(
                 Update,
                 (

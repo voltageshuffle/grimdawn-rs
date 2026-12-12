@@ -18,7 +18,7 @@ extern crate std;
 pub mod prelude {
     pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -51,7 +51,7 @@ pub mod widgets;
 pub use anvil_gfx::ui::{UiSeq, UiSeqCounter};
 
 use crate::prelude::*;
-use alloc::sync::Arc;
+use gd_formats::options::Opt;
 use gd_formats::ui::{Rect as URect, TextBox, Widget, round_px};
 use gd_game_core::data::GameData;
 use gd_render::textures::Textures;
@@ -67,7 +67,7 @@ pub fn master(classic: bool) -> &'static str {
 
 /// `standardHUD`; the default (no options resource) is the orb HUD.
 pub fn classic(options: Option<&gd_game_core::options::GameOptions>) -> bool {
-    options.is_some_and(|o| o.flag("standardHUD"))
+    options.is_some_and(|o| o.flag(Opt::StandardHUD))
 }
 
 /// Window input systems: before the player's click-to-move and world clicks, so a click on a window
@@ -88,7 +88,6 @@ pub struct HudSet;
 /// Whether the left mouse button was released this frame, from the raw messages: after
 /// `ButtonInput::reset_all` the release is never recorded.
 pub fn left_released(clicks: &mut MessageReader<anvil_app::input::MouseButtonInput>) -> bool {
-    // Reads every message (no short circuit), so none carries over a frame.
     clicks
         .read()
         .filter(|e| {
@@ -140,7 +139,7 @@ pub fn set_image_src(img: &mut Mut<ImageNode>, src: URect) {
     }
 }
 
-/// a record text box at `origin`.
+/// How a [`LiveText`] draws its string: one styled line, a record text box, or a box with a style and colour override.
 #[derive(Clone)]
 pub enum TextAt {
     Line {
@@ -185,7 +184,6 @@ impl LiveText {
         self.shown.clear();
         self.shown.push_str(text);
         commands.queue(move |world: &mut World| {
-            // Each despawn takes the child out of `Children`.
             while let Some(&child) = world.get::<Children>(me).and_then(|c| c.last()) {
                 world.despawn(child);
             }
@@ -443,16 +441,16 @@ pub struct Ui<'a, 'w, 's> {
     pub req: gd_game_core::inventory::Requirements,
 }
 
-impl Ui<'_, '_, '_> {
+impl<'a> Ui<'a, '_, '_> {
     pub fn hud_master(&self) -> &'static str {
         master(self.classic_hud)
     }
 
-    pub fn record(&self, path: &str) -> Option<gd_formats::arz::Record> {
+    pub fn record(&self, path: &str) -> Option<&'a gd_formats::arz::Record> {
         if path.is_empty() {
             return None;
         }
-        let r = self.data.db.get_owned(path);
+        let r = self.data.db.get(path);
         if r.is_none() {
             warn!("ui: missing record {path}");
         }
@@ -460,24 +458,33 @@ impl Ui<'_, '_, '_> {
     }
 
     pub fn widget(&self, path: &str) -> Option<Widget> {
-        self.record(path).map(|r| Widget::from_record(&r))
+        self.record(path).map(Widget::from_record)
     }
 
     pub fn image(&mut self, path: &str) -> Option<(Handle<Image>, UVec2)> {
+        self.image_sym(gd_formats::sym::Sym::new(path))
+    }
+
+    /// [`Self::image`] for an interned path: no hashing of the text.
+    pub fn image_sym(&mut self, path: gd_formats::sym::Sym) -> Option<(Handle<Image>, UVec2)> {
         let h = self.tex.get(self.data, path, self.images)?;
         let size = self.images.get(&h).map(|i| i.size())?;
         Some((h, size))
     }
 
     pub fn image_gray(&mut self, path: &str) -> Option<(Handle<Image>, UVec2)> {
-        let h = self.tex.get_gray(self.data, path, self.images)?;
+        let h = self
+            .tex
+            .get_gray(self.data, gd_formats::sym::Sym::new(path), self.images)?;
         let size = self.images.get(&h).map(|i| i.size())?;
         Some((h, size))
     }
 
     /// [`Self::image_gray`] through the `grayscale75` shader (`Textures::get_gray75`).
     pub fn image_gray75(&mut self, path: &str) -> Option<(Handle<Image>, UVec2)> {
-        let h = self.tex.get_gray75(self.data, path, self.images)?;
+        let h = self
+            .tex
+            .get_gray75(self.data, gd_formats::sym::Sym::new(path), self.images)?;
         let size = self.images.get(&h).map(|i| i.size())?;
         Some((h, size))
     }
@@ -561,9 +568,9 @@ impl Ui<'_, '_, '_> {
             return 0.0;
         };
         let size = style.scaled_size(self.s);
-        match self.fonts.font(self.data, &style.font) {
+        match self.fonts.font(self.data, style.font) {
             Some(f) => {
-                let v = f.bitmap(size, style.flags, "A");
+                let v = self.fonts.loaded(f).bitmap(size, style.flags, "A");
                 gd_formats::ui::layout_text(
                     v.font(),
                     size,
@@ -638,13 +645,16 @@ impl Ui<'_, '_, '_> {
             return Vec::new();
         };
         let size = style.scaled_size(self.s);
-        let font = self.fonts.font(self.data, &style.font);
+        let font = self
+            .fonts
+            .font(self.data, style.font)
+            .map(|f| self.fonts.loaded(f));
         let mut out = Vec::new();
         let mut carry = String::new();
         for part in text.split('\n') {
             let part_c = format!("{carry}{part}");
             carry = text::active_color(&part_c);
-            match font.as_deref() {
+            match font {
                 Some(f) => out.extend(text::wrap_by(&part_c, max_w.trunc(), |t| {
                     let v = f.bitmap(size, style.flags, t);
                     text::bitmap_width(v.font(), size, style.flags, t)
@@ -693,12 +703,11 @@ impl Ui<'_, '_, '_> {
         if let Some(c) = color {
             (style.color0, style.color1) = (c, c);
         }
-        let font: Arc<LoadedFont> = self.fonts.font(self.data, &style.font)?;
+        let font = self.fonts.font(self.data, style.font)?;
         let size = style.scaled_size(self.s);
-        let v = font.bitmap(size, style.flags, text);
-        let ti =
-            self.fonts
-                .rasterize_cached(self.images, v.font(), v.atlas(), &style, size, text)?;
+        let ti = self
+            .fonts
+            .rasterize_cached(self.images, font, &style, size, text)?;
         let dst = URect::new(
             (pos.x + ti.offset.x).round(),
             (pos.y + ti.offset.y).round(),
@@ -859,7 +868,7 @@ impl Ui<'_, '_, '_> {
         if let Some(c) = color {
             (style.color0, style.color1) = (c, c);
         }
-        let font: Arc<LoadedFont> = self.fonts.font(self.data, &style.font)?;
+        let font = self.fonts.font(self.data, style.font)?;
         let size = style.scaled_size(self.s);
         let bx = URect::new(
             origin.x + self.sc(tb.rect.x),
@@ -869,7 +878,7 @@ impl Ui<'_, '_, '_> {
         );
         // PORT: a TrueType font's text wraps to a tall box (the bitmap fonts' strings are laid out as is).
         let wrapped;
-        let text = if matches!(&*font, LoadedFont::Dynamic(_))
+        let text = if matches!(self.fonts.loaded(font), LoadedFont::Dynamic(_))
             && bx.h > self.line_height(style_path) * 1.5
         {
             wrapped = self.wrap_lines(style_path, bx.w, text).join("\n");
@@ -877,10 +886,9 @@ impl Ui<'_, '_, '_> {
         } else {
             text
         };
-        let v = font.bitmap(size, style.flags, text);
-        let ti =
-            self.fonts
-                .rasterize_cached(self.images, v.font(), v.atlas(), &style, size, text)?;
+        let ti = self
+            .fonts
+            .rasterize_cached(self.images, font, &style, size, text)?;
         let x = tb.align_x.place(bx.x, bx.w, ti.layout.width);
         let y = tb.align_y.place(bx.y, bx.h, ti.layout.height);
         let dst = URect::new(

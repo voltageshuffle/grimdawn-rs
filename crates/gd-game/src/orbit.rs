@@ -51,7 +51,7 @@ pub struct OrbitPlugin;
 
 impl Plugin for OrbitPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Launch>().add_systems(
+        app.add_message::<Launch>().add_systems(
             Update,
             (launches, bursts)
                 .chain()
@@ -101,7 +101,7 @@ pub struct BurstSpec {
 impl BurstSpec {
     /// `None`: another class. `at`: the activation point and the caster's facing (kept by the secondary).
     pub fn of(rec: &Record, li: usize, at: (Vec3, Vec3)) -> Option<Self> {
-        let secondary = match rec.class.as_str() {
+        let secondary = match rec.class {
             "Skill_AttackProjectileOrbiting" => false,
             "SkillSecondary_AttackProjectileOrbiting" => true,
             _ => return None,
@@ -127,7 +127,6 @@ pub enum How {
     Burst(BurstSpec),
     /// One projectile now (a ring's), clockwise, starting along `forward`.
     Now {
-        from: Vec3,
         forward: Vec3,
     },
 }
@@ -137,7 +136,7 @@ pub struct Launch {
     pub caster: Entity,
     pub cast: Casting,
     /// The `ProjectileOrbiting` (or other projectile) record.
-    pub projectile: String,
+    pub projectile: Sym,
     pub mods: ProjMods,
     /// `projectileExplosionRadius` of the skill.
     pub explosion: f32,
@@ -301,7 +300,7 @@ fn spawn_one(
     forward: Vec3,
     dir: u8,
 ) {
-    let Some(prec) = data.db.get(&l.projectile) else {
+    let Some(prec) = data.db.get_sym(l.projectile) else {
         return;
     };
     let f = |k: &str| prec.f32(k).unwrap_or(0.0);
@@ -318,7 +317,7 @@ fn spawn_one(
         d => d == 1,
     };
     let start = center + offset;
-    crate::casting::skill_launch_sound(commands, data, l.cast.skill.as_str(), start);
+    crate::casting::skill_launch_sound(commands, data, l.cast.skill, start);
     let proj = crate::casting::spawn_projectile(
         commands,
         data,

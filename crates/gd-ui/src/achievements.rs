@@ -215,17 +215,13 @@ fn unlock_sound(
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
 ) {
     for _ in events.read() {
-        if let Some(pak) = data
-            .db
-            .get(RECORD)
-            .and_then(|r| r.str("unlockSound").map(str::to_owned))
-        {
+        if let Some(pak) = data.db.get(RECORD).and_then(|r| r.str("unlockSound")) {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -289,9 +285,8 @@ fn build(
                 super::window::Z_PANEL,
                 ui.seq,
             );
-            let groups = gd_game::achievements::groups(&data.db);
+            let groups = gd_game::achievements::groups(data.db);
             view.group = view.group.min(groups.len().saturating_sub(1));
-            // The selected group's list returns to the scroll it was left at.
             view.scroll[1] = view
                 .group_scroll
                 .iter()
@@ -331,10 +326,10 @@ fn build(
         else {
             continue;
         };
-        let (window, clip) = pane_rects(&ui, &sw, o);
+        let (window, clip) = pane_rects(&ui, sw, o);
         if p.max > 0.0 || sw.bool("alwaysShowScroll") {
-            let len = ui.sc(num(&sw, "height") + num(&sw, "scrollbarSizeAdjust"));
-            let top = window.y + ui.sc(num(&sw, "scrollbarPositionAdjust"));
+            let len = ui.sc(num(sw, "height") + num(sw, "scrollbarSizeAdjust"));
+            let top = window.y + ui.sc(num(sw, "scrollbarPositionAdjust"));
             layout.bars[i] = super::window::scrollbar_live(
                 &mut ui,
                 sw.str("verticalScrollbar").unwrap_or(""),
@@ -385,7 +380,6 @@ fn group_button(
             .entity(e)
             .insert((GroupFocus(i), Visibility::Hidden));
     }
-    // Each text centred on (w / 2, k h): a box as tall as the button, centred there.
     let centred = |k: f32| URect::new(r.x, r.y + r.h * k - r.h * 0.5, r.w, r.h);
     let max_w = (w - 2.0 * ui.sc(10.0)).max(0.0);
     if let (Some(style), Some(tag)) = (b.str("style"), b.str("textTag")) {
@@ -412,7 +406,7 @@ fn draw(
         return;
     };
     let field = |k: &str| rec.str(k).unwrap_or("").to_owned();
-    let w = WindowDef::from_record(&rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let w = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
     ui.bitmap_field(&field("windowBackground"), o);
@@ -422,7 +416,7 @@ fn draw(
         (t + unlocked, n + list.len() as u32)
     });
     if let Some(sw) = ui.record(&field("groupsList")) {
-        let (_, clip) = pane_rects(ui, &sw, o);
+        let (_, clip) = pane_rects(ui, sw, o);
         let inner = super::window::pane(ui, clip, 0.0);
         ui.commands.entity(inner).put(Scrolled {
             pane: 0,
@@ -451,7 +445,7 @@ fn draw(
                 continue;
             };
             let title = b.str("textTag").map(|t| ui.fonts.tag(t).to_owned());
-            let mut w = super::widgets::button_width(ui, &b, tex_w, title.as_deref());
+            let mut w = super::widgets::button_width(ui, b, tex_w, title.as_deref());
             if let Some(style) = b.str("style2") {
                 w = w.max(ui.text_width(style, &sub) + 2.0 * ui.sc(10.0));
             }
@@ -481,7 +475,7 @@ fn draw(
         ui.root = outer;
     }
     if let (Some(sw), Some(g)) = (ui.record(&field("achievementList")), groups.get(selected)) {
-        let (_, clip) = pane_rects(ui, &sw, o);
+        let (_, clip) = pane_rects(ui, sw, o);
         let inner = super::window::pane(ui, clip, 0.0);
         ui.commands.entity(inner).put(Scrolled {
             pane: 1,
@@ -514,24 +508,23 @@ fn draw(
                 };
                 ui.bitmap(
                     path,
-                    num(&ir, "bitmapPositionX"),
-                    num(&ir, "bitmapPositionY"),
+                    num(ir, "bitmapPositionX"),
+                    num(ir, "bitmapPositionY"),
                     row,
                 );
             }
             if let Some(t) = ui.record(&title) {
-                let tb = TextBox::from_record(&t);
+                let tb = TextBox::from_record(t);
                 let text = ui.fonts.tag(&a.title).to_owned();
                 ui.text(&tb, row, &text);
             }
             if let Some(t) = ui.record(&desc) {
-                let tb = TextBox::from_record(&t);
+                let tb = TextBox::from_record(t);
                 if let Some(style) = tb.style.clone() {
                     let text = ui.fonts.tag(&a.description).to_owned();
                     let lh = ui.line_height(&style);
                     let bw = ui.sc(tb.rect.w);
                     let top = ui.sc(tb.rect.y);
-                    // The row grows with the wrapped description.
                     h = h.max(top + gd_ui_kit::layout::row_height(ui, &style, &text, bw, 0.0));
                     let mut ly = row.y + top;
                     for l in ui.wrap_lines(&style, bw, &text) {
@@ -549,7 +542,7 @@ fn draw(
         ui.root = outer;
     }
     if let Some(t) = ui.record(&field("titleText")) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let text = tb
             .tag
             .as_deref()
@@ -558,7 +551,7 @@ fn draw(
         ui.text(&tb, o, &text);
     }
     if let Some(t) = ui.record(&field("totalUnlockedText")) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let text = fmt(
             ui,
             "tagAchievementsUnlocked",
@@ -583,7 +576,6 @@ fn draw(
     }
 }
 
-#[allow(clippy::type_complexity)]
 #[inline(never)]
 fn live(
     window: Res<Window>,
@@ -604,18 +596,11 @@ fn live(
         }
     }
     for (t, mut node) in &mut thumbs {
-        if t.owner != super::window::ScrollOwner::Achievements {
-            continue;
-        }
-        let v = view.scroll[t.pane];
-        let off = t.travel * (v / t.max).clamp(0.0, 1.0);
-        let top = Val::Px(((t.base_y + off).round() + t.round_add) * t.inv);
-        if node.top != top {
-            node.top = top;
+        if t.owner == super::window::ScrollOwner::Achievements {
+            t.place(&mut node, view.scroll[t.pane]);
         }
     }
     let win = &*window;
-    // The game menu / Options holds the cursor: no hover under it.
     let p = super::cursor_px(win).filter(|_| !pause.menu);
     let group = p.and_then(|p| layout.group_at(p, view.scroll[0]));
     let close = p.is_some_and(|p| layout.close.is_some_and(|r| contains(&r, p)));
@@ -632,7 +617,7 @@ fn live(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -653,7 +638,6 @@ fn clicks(
         return;
     };
     if pause.menu {
-        // Modal: the game menu / Options takes the wheel and presses.
         wheel.clear();
         *held = None;
         return;
@@ -662,63 +646,32 @@ fn clicks(
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    let max = |i: usize| layout.panes[i].map_or(0.0, |p| p.max).max(1.0);
-    if !buttons.pressed(MouseButton::Left) {
-        *held = None;
-    }
-    if let Some((i, hold)) = held.as_mut() {
-        let v = super::window::bar_held(
-            layout.bars[*i],
-            hold,
-            p.y,
-            time.delta_secs() * 1000.0,
-            view.scroll[*i],
-            max(*i),
-        );
-        if v != view.scroll[*i] {
-            view.scroll[*i] = v;
-        }
-        capture.0 = true;
-        wheel.clear();
-        return;
-    }
-    if !contains(&wr, p) {
-        wheel.clear();
-        return;
-    }
-    capture.0 = true;
     let s = scale.factor(win.physical_size().x, win.physical_size().y);
-    for w in wheel.read() {
-        let Some(i) = (0..2).find(|&i| layout.panes[i].is_some_and(|pn| contains(&pn.clip, p)))
-        else {
-            continue;
-        };
-        let step = match w.unit {
-            anvil_app::input::MouseScrollUnit::Line => (w.y * 120.0 * 0.2 * s).trunc(),
-            anvil_app::input::MouseScrollUnit::Pixel => w.y,
-        };
-        let v = (view.scroll[i] - step).clamp(0.0, max(i));
-        if v != view.scroll[i] {
-            view.scroll[i] = v;
-        }
+    let mut scroll = view.scroll;
+    let body = super::factions::scroll_input(
+        (p, s),
+        wr,
+        &buttons,
+        &mut wheel,
+        time.delta_secs() * 1000.0,
+        (&layout.panes, &layout.bars),
+        &mut scroll,
+        &mut held,
+        &mut capture,
+        1.0,
+    );
+    if scroll != view.scroll {
+        view.scroll = scroll;
     }
-    if !buttons.just_pressed(MouseButton::Left) {
+    if !body {
         return;
-    }
-    for i in 0..2 {
-        if let Some((v, hold)) = layout.bars[i].and_then(|b| b.press(p, s, view.scroll[i], max(i)))
-        {
-            view.scroll[i] = v;
-            *held = Some((i, hold));
-            return;
-        }
     }
     let rec = data.db.get(RECORD);
     let sound_of = |field: &str| {
         rec.as_ref()
             .and_then(|r| r.str(field))
             .and_then(|b| data.db.get(b))
-            .and_then(|b| b.str("soundNameDown").map(str::to_owned))
+            .and_then(|b| b.str("soundNameDown"))
     };
     if layout.close.is_some_and(|r| contains(&r, p)) {
         if let Some(pak) = sound_of("closeButton") {
@@ -728,7 +681,6 @@ fn clicks(
     } else if let Some(g) = layout.group_at(p, view.scroll[0])
         && g != view.group
     {
-        // Keep the leaving group's list scroll; the new group restores its own.
         let old = view.group;
         let s = view.scroll[1];
         if let Some(e) = view.group_scroll.iter_mut().find(|(g, _)| *g == old) {

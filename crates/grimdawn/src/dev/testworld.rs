@@ -8,7 +8,8 @@
 //! monsters (`GD_DUMMY=<record>`, default `zombie_a01`) that never move or
 //! attack (no AI runs on a [`Dummy`]) and refill their life every frame.
 //! `GD_TESTWORLD=far` leaves out the ring. `GD_ARENA_MONSTERS` adds real
-//! monsters 10 m to the player's right.
+//! monsters 10 m to the player's right. `GD_TESTWORLD=bench` (set by `GD_BENCH`) is the
+//! bare arena: no dummies, the benchmark scene fills it.
 use crate::combat::MonsterAi;
 use crate::prelude::*;
 use anvil_gfx::material::MeshMaterial3d;
@@ -28,18 +29,20 @@ const DEFAULT_DUMMY: &str = "records/creatures/enemies/zombie_a01.dbr";
 
 impl Plugin for TestWorldPlugin {
     fn build(&self, app: &mut App) {
-        if app
+        let Some(mode) = app
             .world()
             .resource::<gd_game_core::hooks::Hooks>()
             .session
             .testworld
-            .is_none()
-        {
+            .clone()
+        else {
             return;
-        }
+        };
         app.insert_resource(PlayerStart(CENTER + Vec3::Y))
-            .add_systems(Startup, setup)
-            .add_systems(Update, (spawn_dummies, heal_dummies));
+            .add_systems(Startup, setup);
+        if mode != "bench" {
+            app.add_systems(Update, (spawn_dummies, heal_dummies));
+        }
     }
 }
 
@@ -47,11 +50,11 @@ fn setup(
     mut commands: Commands,
     mut nav: ResMut<Nav>,
     mut coll: ResMut<crate::collision::WorldCollision>,
+    body_meshes: Res<Assets<gd_formats::msh::Mesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: gd_render::render::material::MaterialAssets,
     mut images: ResMut<Assets<Image>>,
 ) {
-    // Flat nav layers, 0.5 m cells, every side connected.
     let t0 = ((CENTER.x - HALF) / gd_sim::nav::TILE).floor() as i32;
     let n = (2.0 * HALF / gd_sim::nav::TILE).ceil() as i32;
     let (cs, cells) = (0.5f32, (gd_sim::nav::TILE / 0.5) as u32);
@@ -83,15 +86,14 @@ fn setup(
         CENTER.y,
         t0 as f32 * gd_sim::nav::TILE,
     );
-    // A flat terrain heightfield (terrain-only decals, ground hits).
     let verts = side as u32 + 1;
     coll.add_level(
         usize::MAX - 7,
         origin,
         Some((verts, verts, vec![0.0; (verts * verts) as usize])),
+        &body_meshes,
         core::iter::empty(),
     );
-    // A 1 m grid, stronger every 4 m.
     let px = 64u32;
     let mut data = vec![0u8; (px * px * 4) as usize];
     for y in 0..px {
@@ -120,7 +122,6 @@ fn setup(
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(mats.flat(Some(images.add(img)))),
         Transform::from_translation(origin + Vec3::new(side * 0.5, 0.0, side * 0.5)),
-        Name::new("test arena"),
     ));
     info!("test world: {side} m arena at {CENTER:?}");
 }
@@ -145,7 +146,7 @@ fn dummy_spots(far: bool) -> Vec<Vec3> {
 fn spawn_dummies(
     hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
-
+    mut profiles: ResMut<gd_game_core::combat::Profiles>,
     mut done: Local<bool>,
     rules: Option<Res<CombatRules>>,
     players: Query<(), With<gd_game_core::player::Player>>,
@@ -163,9 +164,9 @@ fn spawn_dummies(
         .unwrap_or_else(|| DEFAULT_DUMMY.into());
     let level = 54;
     let Some(profile) = gd_sim::actor::monster(
-        &assets.data.db,
+        assets.data.db,
         &rules.0,
-        &record,
+        gd_formats::sym::Sym::new(&record),
         level,
         gd_sim::actor::Side::Monster,
     ) else {
@@ -174,26 +175,20 @@ fn spawn_dummies(
     };
     let mut profile = profile;
     profile.sheet.life = 1.0e9;
-    let profile = alloc::sync::Arc::new(profile);
     let radius = gd_game_core::combat::get_radius(assets.data.db.get(&record), 0.5);
     let spots = dummy_spots(hooks.session.testworld.as_deref() == Some("far"));
     for (i, p) in spots.iter().enumerate() {
-        // +Z forward (`character::facing`), `looking_to` aims −Z.
         let tf = Transform::from_translation(*p)
             .looking_to(*p - Vec3::new(CENTER.x, p.y, CENTER.z), Vec3::Y);
         let Some(e) = gd_game::creature::spawn(&mut commands, &mut assets, tf, &record, i as u32)
         else {
             continue;
         };
-        // Marks a hostile target for skills; the AI itself skips dummies.
         let mut ai = MonsterAi::from_record(&assets.data, &record, *p);
         ai.view = 0.0;
-        commands.entity(e).insert((
-            Combatant::new(profile.clone(), radius),
-            ai,
-            Dummy,
-            Name::new(format!("dummy {i}")),
-        ));
+        commands
+            .entity(e)
+            .insert((profiles.combatant(profile.clone(), radius), ai, Dummy));
     }
     info!("test world: {} dummies ({record})", spots.len());
     let mut n = 0;
@@ -207,9 +202,9 @@ fn spawn_dummies(
                 continue;
             };
             let Some(prof) = gd_sim::actor::monster(
-                &assets.data.db,
+                assets.data.db,
                 &rules.0,
-                rec,
+                gd_formats::sym::Sym::new(rec),
                 level,
                 gd_sim::actor::Side::Monster,
             ) else {
@@ -218,11 +213,11 @@ fn spawn_dummies(
             let radius = gd_game_core::combat::get_radius(assets.data.db.get(rec), 0.5);
             commands.entity(e).insert((
                 gd_game_core::monsters::Monster {
-                    record: rec.to_owned(),
+                    record: gd_formats::sym::Sym::new(rec),
                     level,
                     slot: (usize::MAX, 0, n as usize),
                 },
-                Combatant::new(alloc::sync::Arc::new(prof), radius),
+                profiles.combatant(prof, radius),
                 MonsterAi::from_record(&assets.data, rec, p),
             ));
         }
@@ -232,9 +227,12 @@ fn spawn_dummies(
     }
 }
 
-fn heal_dummies(mut q: Query<(&mut Combatant, &mut MonsterAi), With<Dummy>>) {
+fn heal_dummies(
+    profiles: Res<gd_game_core::combat::Profiles>,
+    mut q: Query<(&mut Combatant, &mut MonsterAi), With<Dummy>>,
+) {
     for (mut c, mut ai) in &mut q {
-        c.life = c.profile.sheet.life;
+        c.life = profiles[c.profile].sheet.life;
         ai.aggro = false;
     }
 }

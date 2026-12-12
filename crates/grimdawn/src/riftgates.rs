@@ -68,8 +68,9 @@ fn gates_and_rifts(
     a: (
         Commands,
         Option<Res<gd_game_core::session::SessionReady>>,
-        Option<Res<gd_world::StreamedMap>>,
+        Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_game_core::data::GameData>,
+        Res<gd_game::unique::InstanceGroups>,
         Option<Res<WaypointIndex>>,
     ),
     b: (
@@ -84,7 +85,7 @@ fn gates_and_rifts(
         Query<(Entity, &DynamicRift), Changed<DynamicRift>>,
     ),
 ) {
-    build_index(a.0, a.1, a.2, a.3, a.4);
+    build_index(a.0, a.1, a.2, a.3, a.4, a.5);
     gate_effects(b.0, b.1, b.2, b.3);
     rift_effects(c.0, c.1, c.2);
 }
@@ -94,28 +95,29 @@ fn gates_and_rifts(
 fn build_index(
     mut commands: Commands,
     ready: Option<Res<gd_game_core::session::SessionReady>>,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     data: Res<gd_game_core::data::GameData>,
+    groups: Res<gd_game::unique::InstanceGroups>,
     index: Option<Res<WaypointIndex>>,
 ) {
     if index.is_some() || ready.is_none() {
         return;
     }
     let Some(world) = world else { return };
-    let map = &world.map;
+    let map = &world.0;
     let regions: HashMap<Uid, &RegionInfo> = map.regions.iter().map(|r| (r.id, r)).collect();
-    // Record → Some(is a shrine) for gates / respawn points / shrines.
-    let mut kinds: HashMap<&str, Option<bool>> = HashMap::default();
+    let mut kinds: SymMap<Option<bool>> = SymMap::default();
     let mut seen: HashSet<Uid> = HashSet::default();
     let mut idx = WaypointIndex::default();
-    for e in map.instance_groups.iter().flat_map(|g| &g.entries) {
+    for e in groups.0.iter().flat_map(|g| &g.entries) {
         // A member's data is its first entry (`InstanceGroups::entity_data`).
         if !seen.insert(e.uid) {
             continue;
         }
-        let kind = *kinds.entry(&e.name).or_insert_with(|| {
-            data.db.get(&e.name).and_then(|r| {
-                if waypoint_kind(&r.class).is_some() {
+        let sym = Sym::new(&e.name);
+        let kind = *kinds.entry(sym).or_insert_with(|| {
+            data.db.get_sym(sym).and_then(|r| {
+                if waypoint_kind(r.class).is_some() {
                     Some(false)
                 } else {
                     (r.class == "StaticShrine").then_some(true)
@@ -150,7 +152,8 @@ fn build_index(
     );
     commands.insert_resource(idx);
     commands.insert_resource(gd_game::riftgates::RiftgateGroup(
-        map.instance_groups
+        groups
+            .0
             .iter()
             .filter(|g| g.kind == "Riftgates")
             .flat_map(|g| g.entries.iter().map(|e| e.uid))
@@ -182,19 +185,16 @@ fn gate_effects(
         for old in fx.into_iter().flat_map(|f| [f.0, f.1]).flatten() {
             commands.entity(old).try_despawn();
         }
-        let rec = data.db.get(&w.record);
-        let fx = rec
-            .as_ref()
-            .and_then(|r| r.str(key).map(str::to_owned))
-            .map(|r| {
-                let fx = gd_render::fx::spawn_effect_record(&mut commands, &r, Transform::IDENTITY);
-                commands.entity(e).add_child(fx);
-                fx
-            });
+        let rec = data.db.get_sym(w.record);
+        let fx = rec.as_ref().and_then(|r| r.str(key)).map(|r| {
+            let fx = gd_render::fx::spawn_effect_record(&mut commands, r, Transform::IDENTITY);
+            commands.entity(e).add_child(fx);
+            fx
+        });
         let snd = rec
             .as_ref()
-            .and_then(|r| r.str(sound).filter(|s| !s.is_empty()).map(str::to_owned))
-            .and_then(|pak| gd_audio::spawn_loop(&mut commands, &data, &pak, Vec3::ZERO));
+            .and_then(|r| r.str(sound).filter(|s| !s.is_empty()))
+            .and_then(|pak| gd_audio::spawn_loop(&mut commands, &data, pak, Vec3::ZERO));
         if let Some(snd) = snd {
             commands.entity(e).add_child(snd);
         }
@@ -209,7 +209,7 @@ fn travel_and_portal_name(
     ),
     b: (
         ResMut<PersonalPortal>,
-        Option<Res<gd_world::StreamedMap>>,
+        Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_game_core::levels::Levels>,
     ),
 ) {
@@ -229,7 +229,7 @@ fn travel(
 /// `Engine::GetAreaNameTag`: the name sector where the portal opened.
 fn name_portal(
     mut portal: ResMut<PersonalPortal>,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
 ) {
     let Some(world) = world else { return };
@@ -237,8 +237,8 @@ fn name_portal(
         return;
     };
     let entry = match p.region {
-        Some(r) => levels.sector_entry_in(&world.map, r, p.pos, 1),
-        None => levels.sector_entry(&world.map, p.pos, 1),
+        Some(r) => levels.sector_entry_in(&world.0, r, p.pos, 1),
+        None => levels.sector_entry(&world.0, p.pos, 1),
     };
     let tag = match entry {
         Some(gd_formats::map::sector::SectorEntry::Name { tag, .. }) => tag.clone(),
@@ -292,7 +292,7 @@ fn dress_portals(
     if q.is_empty() {
         return;
     }
-    let db = a.data.db.clone();
+    let db = a.data.db;
     let Some(rec) = db.get(gd_game::riftgates::PORTAL_RECORD) else {
         return;
     };
@@ -309,7 +309,10 @@ fn dress_portals(
             a.spawn_record_model(&mut commands, e, rec);
             commands.entity(e).put(gd_render::model::DetachEffects);
         }
-        if let Some(an) = rec.str(key).and_then(|k| a.cache.anim(&a.data, k)) {
+        if let Some(an) = rec
+            .str(key)
+            .and_then(|k| a.anims.anim(&a.data, gd_formats::sym::Sym::new(k)))
+        {
             commands.entity(e).put(gd_render::model::Animator {
                 anim: an,
                 time: 0.0,
@@ -319,7 +322,7 @@ fn dress_portals(
         }
         if let Some(pak) = rec.str(snd).filter(|s| !s.is_empty()) {
             sound.write(gd_game_core::visuals::PlaySound {
-                pak: pak.to_owned(),
+                pak,
                 at: Some(gt.translation()),
             });
         }
@@ -339,7 +342,7 @@ fn dress_exit_gates(
     if new.is_empty() {
         return;
     }
-    let db = a.data.db.clone();
+    let db = a.data.db;
     let Some(rec) = db.get(gd_game::endless::EXIT_GATE_RECORD) else {
         return;
     };
@@ -355,7 +358,7 @@ fn dress_exit_gates(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[cfg(feature = "dev")]
 fn test_portal(
     hooks: Res<gd_game_core::hooks::Hooks>,
@@ -383,7 +386,6 @@ fn test_portal(
     };
     let times: Vec<f32> = secs.split(',').filter_map(|s| s.parse().ok()).collect();
     if open_only {
-        // `state` counts the presses.
         if times
             .get(*state as usize)
             .is_some_and(|t| time.elapsed_secs() >= *t)
@@ -422,7 +424,7 @@ fn test_portal(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[cfg(feature = "dev")]
 fn test_riftgate(
     hooks: Res<gd_game_core::hooks::Hooks>,

@@ -27,6 +27,7 @@
 use super::UiAssets;
 use super::{URect, Widget};
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::ui::{TextBox, WindowDef};
 use gd_game_core::data::GameData;
 use gd_ui::state::survival::{PaneRollovers, SurvivalView, Zone, compass_mode, hud_shift};
@@ -68,7 +69,7 @@ pub fn collect(
         *view = SurvivalView::default();
     }
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let in_dungeon = story
         .player
         .region
@@ -97,7 +98,6 @@ pub fn collect(
             true,
         )
     } else if in_dungeon {
-        // The Shattered Realm: the objective window only.
         (
             SurvivalView {
                 objective_window: true,
@@ -208,12 +208,12 @@ fn timer_warning(
     alive: &Query<()>,
     voice: &mut Option<Entity>,
     warning: bool,
-    pak: impl FnOnce() -> Option<String>,
+    pak: impl FnOnce() -> Option<&'static str>,
 ) {
     let playing = voice.is_some_and(|e| alive.contains(e));
     if warning {
         if !playing && let Some(pak) = pak() {
-            *voice = gd_audio::play_pak(commands, data, audio, &pak, None);
+            *voice = gd_audio::play_pak(commands, data, audio, pak, None);
         }
     } else if let Some(e) = voice.take()
         && playing
@@ -274,7 +274,7 @@ fn detect_all_events(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn detect_events(
     view: Res<SurvivalView>,
     time: Res<Time>,
@@ -301,14 +301,13 @@ fn detect_events(
             .and_then(|m| m.str("hudSurvivalWindow").map(str::to_owned))
             .and_then(|p| data.db.get(&p))
     });
-    let sound = |k: &str| table.as_ref().and_then(|t| t.str(k)).map(str::to_owned);
+    let sound = |k: &str| table.as_ref().and_then(|t| t.str(k));
     let now = time.elapsed_secs_f64();
     let [gains, ups, resets, adds] = view.counters;
     let seen = state.seen;
     // Events 63 / 64 (true) / 64 (false) / 65 -> glow kinds tribute / multiplier / subtractor / timer.
     let events = [(gains, 2, 0), (ups, 0, 1), (resets, 1, 2), (adds, 3, 3)];
     for (count, glow, slot) in events {
-        // The view and this state reset together with the session: any rise is an event.
         if count > seen[slot] {
             state.started[glow] = Some(now);
             let key = match slot {
@@ -482,7 +481,7 @@ fn build_panes(
     build_objectives(d.0, d.1, d.2, d.3, d.4, d.5, d.6, &mut assets);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build_pane(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -493,7 +492,6 @@ fn build_pane(
     mut built: Local<Option<(UVec4, u64, SurvivalView)>>,
     assets: &mut UiAssets,
     zones: &mut PaneRollovers,
-    // Option: created once the player is in.
     compass: Option<Res<gd_game::compass::CompassMode>>,
 ) {
     if fresh.begun() {
@@ -548,7 +546,7 @@ fn build_pane(
         return;
     };
     let field = |k: &str| table.str(k).unwrap_or("").to_owned();
-    let pane = WindowDef::from_record(&table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let pane = WindowDef::from_record(table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let origin = Vec2::new(pane.x, pane.y) + hud_shift(ui.s, mode);
     let bitmap = |ui: &mut super::Ui, rec: &str| {
         if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(rec) {
@@ -585,7 +583,7 @@ fn build_pane(
         ("survivalWaveTier", "survivalWaveTierRollover"),
     ] {
         if let Some(r) = ui.record(&field(name)) {
-            let b = TextBox::from_record(&r).rect;
+            let b = TextBox::from_record(r).rect;
             zones.crucible.push(Zone {
                 field: rollover,
                 rect: URect::new(
@@ -621,7 +619,7 @@ fn build_pane(
     }
     let text = |ui: &mut super::Ui, rec: &str, s: String| -> Option<Entity> {
         let r = ui.record(rec)?;
-        let tb = TextBox::from_record(&r);
+        let tb = TextBox::from_record(r);
         ui.text(&tb, origin, &s)
     };
     text(
@@ -640,7 +638,7 @@ fn build_pane(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build_objectives(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -697,7 +695,7 @@ fn build_objectives(
         return;
     };
     let field = |k: &str| rec.str(k).unwrap_or("").to_owned();
-    let wr = WindowDef::from_record(&rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let wr = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let (title_style, obj_style) = (field("titleFontStyle"), field("objectiveFontStyle"));
     let (title_lh, obj_lh) = (ui.line_height(&title_style), ui.line_height(&obj_style));
     let bullet = match ui.widget(&field("objectiveBullet")) {
@@ -723,7 +721,7 @@ fn build_objectives(
     }
     let r = URect::new(wr.x, wr.y, wr.w, height.round());
     ui.solid(r, Color::srgba(0.0, 0.0, 0.0, 0.25));
-    ui.border(&rec, "", r, 1.0);
+    ui.border(rec, "", r, 1.0);
     let title = ui.fonts.tag(&field("titleTag")).to_owned();
     ui.text_line(&title_style, Vec2::new(r.x, r.y), &title, 1.0);
     for (ly, x, text, first) in lines {
@@ -774,7 +772,7 @@ pub fn collect_endless(
         *view = EndlessView::default();
     }
     let Some(rt) = rt else { return };
-    let s = rt.story.borrow();
+    let s = &rt.story;
     let region = s.player.region.filter(|r| s.endless.in_dungeon(*r, false));
     let next = match region {
         Some(r) => EndlessView {
@@ -802,7 +800,7 @@ pub fn collect_endless(
 /// 10 s plays `timerTenSecondsSound` ([`timer_warning`]); event 64 with its byte false (`UIEndlessHud::OnTimerFailed`)
 /// plays `timerFailedSound`; a floor completing (event 67, `UIEndlessHud::OnSoundEvent`) plays
 /// `floorCompleteSound`, the boss's death `bossCompleteSound`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn detect_endless_events(
     view: Res<EndlessView>,
     time: Res<Time>,
@@ -812,7 +810,6 @@ fn detect_endless_events(
     mut fresh: gd_game_core::session::NewSession,
     // The timer adds, failures and cuts last seen while the pane showed (the view zeroes them while hidden).
     mut seen: Local<Option<[u32; 3]>>,
-    // The active floor and the boss flag last seen, and the 60 s latch.
     mut last: Local<Option<(u32, bool)>>,
     mut low: Local<bool>,
     mut commands: Commands,
@@ -841,10 +838,7 @@ fn detect_endless_events(
     });
     let mut play = |key: &str| {
         if let Some(pak) = table.as_ref().and_then(|t| t.str(key)) {
-            sounds.write(gd_game_core::visuals::PlaySound {
-                pak: pak.to_owned(),
-                at: None,
-            });
+            sounds.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
     };
     let now = time.elapsed_secs_f64();
@@ -873,12 +867,7 @@ fn detect_endless_events(
         &alive,
         &mut state.endless_voice,
         view.warning,
-        || {
-            table
-                .as_ref()
-                .and_then(|t| t.str("timerTenSecondsSound"))
-                .map(str::to_owned)
-        },
+        || table.as_ref().and_then(|t| t.str("timerTenSecondsSound")),
     );
     if let Some((floor, boss)) = *last {
         if view.active_floor > floor {
@@ -891,7 +880,7 @@ fn detect_endless_events(
     *last = Some((view.active_floor, view.boss_dead));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build_endless_pane(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -902,7 +891,6 @@ fn build_endless_pane(
     mut built: Local<Option<(UVec4, EndlessView, u64)>>,
     assets: &mut UiAssets,
     zones: &mut PaneRollovers,
-    // Option: created once the player is in.
     compass: Option<Res<gd_game::compass::CompassMode>>,
 ) {
     if fresh.begun() {
@@ -945,7 +933,7 @@ fn build_endless_pane(
         return;
     };
     let field = |k: &str| table.str(k).unwrap_or("").to_owned();
-    let pane = WindowDef::from_record(&table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let pane = WindowDef::from_record(table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let origin = Vec2::new(pane.x, pane.y) + hud_shift(ui.s, mode);
     gd_ui::hud::bar_field(
         &mut ui,
@@ -991,7 +979,7 @@ fn build_endless_pane(
     ] {
         for name in &names[..if names[0] == names[1] { 1 } else { 2 }] {
             if let Some(r) = ui.record(&field(name)) {
-                let b = TextBox::from_record(&r).rect;
+                let b = TextBox::from_record(r).rect;
                 zones.endless.push(Zone {
                     field: rollover,
                     rect: URect::new(
@@ -1008,8 +996,7 @@ fn build_endless_pane(
     }
     let text = |ui: &mut super::Ui, rec: &str, s: Option<String>| -> Option<Entity> {
         let r = ui.record(rec)?;
-        let mut tb = TextBox::from_record(&r);
-        // The timer's style record is the Crucible mod's; fall back to the number style.
+        let mut tb = TextBox::from_record(r);
         if tb
             .style
             .as_deref()
@@ -1061,7 +1048,7 @@ const MUTATOR_ROOT: RootTag = RootTag("mutator pane");
 /// Realm while the player is in the dungeon, else in a challenge area that shows the HUD. An icon's attribute lines
 /// (`UIInfoIconWindow::GetRolloverText`): the mutator's pak of the game difficulty at level 1 when it
 /// `affectsPlayers`, else at the main player's character level, printed as an `AttributePak`'s text (class 19).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn collect_mutators(
     mut fresh: gd_game_core::session::NewSession,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -1070,7 +1057,6 @@ fn collect_mutators(
     mode: Res<gd_game_core::session::GameMode>,
     mut view: ResMut<MutatorView>,
     fonts: Res<super::text::FontCache>,
-    // The inputs the view was last computed from (mutator list, difficulty, character level, tags generation).
     mut last: Local<Option<(Vec<String>, usize, u32, u64)>>,
 ) {
     if fresh.begun() {
@@ -1078,7 +1064,7 @@ fn collect_mutators(
         *last = None;
     }
     let Some(rt) = rt else { return };
-    let s = rt.story.borrow();
+    let s = &rt.story;
     let shown = s.game.survival_mode
         || s.player
             .region
@@ -1124,7 +1110,7 @@ fn collect_mutators(
                         attrs.sort_by_key(tooltip::store_rank);
                         attrs
                             .iter()
-                            .filter_map(|a| tooltip::attribute_line_rich(&tags, a))
+                            .filter_map(|a| tooltip::attribute_line_rich(tags, a))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1151,7 +1137,7 @@ fn collect_mutators(
 /// Builds the mutator icons (`UIInfoIconWindow::Render`: icons laid right to left from the window's right edge
 /// with `iconSpacing`, no background or text). Rollover: the name in text class 7, the description (when set) in
 /// class 17, the attribute lines in class 19.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build_mutators(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1162,7 +1148,6 @@ fn build_mutators(
     mut built: Local<Option<(UVec4, MutatorView, u64)>>,
     assets: &mut UiAssets,
     zones: &mut PaneRollovers,
-    // Option: created once the player is in.
     compass: Option<Res<gd_game::compass::CompassMode>>,
 ) {
     if fresh.begun() {
@@ -1204,7 +1189,7 @@ fn build_mutators(
     else {
         return;
     };
-    let pane = WindowDef::from_record(&table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let pane = WindowDef::from_record(table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let spacing = ui.sc(table.f32("iconSpacing").unwrap_or(6.0));
     let shift = hud_shift(ui.s, mode);
     let mut x = pane.x + pane.w + shift.x;
@@ -1272,7 +1257,7 @@ fn overlay_pulse(clock: &RealTime) -> f32 {
 /// The fullscreen glow: `ui/hud/wavecompleted_glowoverlay01.tex` (hardcoded in the engine) over the whole screen
 /// in white with alpha `clamp(level + 0.1 sin(t * 0.003141593 per ms), 0, 1)`, only with the `screenEffects`
 /// option. PORT: plain alpha blending (the canvas default state's blend is not read).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn fullscreen_glow(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1299,7 +1284,7 @@ fn fullscreen_glow(
     }
     let glow = &mut *glow;
     ramp(&mut glow.level, &mut glow.target, clock.delta_secs());
-    if (glow.level <= 0.0 && glow.target == 0.0) || !options.flag("screenEffects") {
+    if (glow.level <= 0.0 && glow.target == 0.0) || !options.flag(Opt::ScreenEffects) {
         for (_, mut v) in &mut nodes {
             v.set_if_neq(Visibility::Hidden);
         }
@@ -1355,7 +1340,7 @@ struct SunderedNode;
 /// triangle ([`ramp`]) while the condition holds. `ui/hud/hud_statusoverlay_sundered01.tex` over the whole screen
 /// above the HUD with alpha `clamp(sin(t * 0.003141593 per ms) * 0.3 + level, 0, 1)`, only with the
 /// `screenEffects` option. PORT: plain alpha blending. `negativeDamageMult` does not feed it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn sundered_overlay(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1379,7 +1364,7 @@ fn sundered_overlay(
         state.target = 1.0;
     }
     ramp(&mut state.level, &mut state.target, clock.delta_secs());
-    if (state.level <= 0.0 && state.target == 0.0) || !options.flag("screenEffects") {
+    if (state.level <= 0.0 && state.target == 0.0) || !options.flag(Opt::ScreenEffects) {
         for (_, mut v) in &mut nodes {
             v.set_if_neq(Visibility::Hidden);
         }
@@ -1426,7 +1411,7 @@ struct LowHealthNode;
 /// `lowHealthEffectPercentage` (0.3) + 0.0125, `minOpacity` (0.7) at the threshold - 0.0125 (linear between), up to
 /// 1 as life drops to 0; alpha is `clamp(sin(t * 0.003141593 per ms) * 0.1 + level)`; only with the
 /// `screenEffects` option. PORT: the one-hit flash drawn over the HUD is not drawn.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn low_health_overlay(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1462,7 +1447,7 @@ fn low_health_overlay(
     } else {
         (1.0 - p / (thr - band)) * (1.0 - min) + min
     };
-    if level <= 0.0 || values.health_max <= 0.0 || !options.flag("screenEffects") {
+    if level <= 0.0 || values.health_max <= 0.0 || !options.flag(Opt::ScreenEffects) {
         for (_, mut v) in &mut nodes {
             v.set_if_neq(Visibility::Hidden);
         }

@@ -91,7 +91,6 @@ impl Plugin for RiftMapUiPlugin {
                 Update,
                 teleport_button.in_set(gd_ui_kit::UiInputSet).after(clicks),
             );
-        // Live: the world map page is shown, or its root is still up (the closing frame despawns it).
         gd_ui::window::add_window(
             app,
             build,
@@ -291,7 +290,7 @@ fn centred(ui: &mut Ui, style: &str, centre: Vec2, text: &str) {
     ui.text_with_style(&tb, style, centre, text);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn build(
     mut commands: Commands,
@@ -303,7 +302,7 @@ fn build(
     index: Option<Res<WaypointIndex>>,
     portal: (
         Res<gd_game::riftgates::PersonalPortal>,
-        Option<Res<gd_world::StreamedMap>>,
+        Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_ui::HudValues>,
     ),
     players: Query<&Transform, With<gd_game_core::player::Player>>,
@@ -355,7 +354,6 @@ fn build(
     }
     roots.despawn(&mut commands, RIFT_ROOT);
     view.layout = RiftLayout::default();
-    // An icon index does not outlive its layout.
     view.pressed = None;
     let Some(rec) = data.db.get(RECORD).filter(|_| shown) else {
         return;
@@ -408,7 +406,7 @@ fn build(
     view.layout.map = m;
     view.layout.bounds = (min, max - min);
     let portal_icon = portal.0.portal.as_ref().and_then(|p| {
-        let zone = gd_game_core::levels::region_zone(&portal.1.as_deref()?.map, p.pos)?;
+        let zone = gd_game_core::levels::region_zone(&portal.1.as_deref()?.0, p.pos)?;
         let area = p
             .area_tag
             .as_deref()
@@ -454,7 +452,6 @@ fn build(
             .and_then(|u| icons.iter().find(|i| i.kind == IconKind::Gate(u)));
         let target = nearest.or(last).map(|i| i.zone);
         view.pan = target.map_or(Vec2::ZERO, |t| t * s - (min + (max - min) * 0.5));
-        // Before the player exists (the map opened at start) try again later.
         view.centred = target.is_some() || player.is_some();
         view.clamp();
     }
@@ -514,7 +511,6 @@ fn build(
         let c = icon.at * s - min;
         let r = URect::new((c.x - w * 0.5).round(), (c.y - h * 0.5).round(), w, h);
         let base = ui.quad(img, r, None, Color::WHITE);
-        // The hover bitmap, shown instead by `live`.
         let i = view.layout.icons.len();
         if icon.kind != IconKind::Undiscovered
             && let Some((img, sz)) = ui.image(&icon.images[2])
@@ -549,7 +545,7 @@ fn build(
             swap(&mut ui, base, over, Hover::Button(0));
         }
         view.layout.close = Some(r);
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
     }
     // The map window's own buttons over the riftgate map (`UIWorldMap::Draw`): `centerButton`, then
     // `switchMapButton` labelled "World Map" (`UIWorldMap::Open`).
@@ -622,7 +618,7 @@ fn swap(ui: &mut Ui, base: Entity, over: Entity, h: Hover) {
         .insert((Swap(h, true), Visibility::Hidden));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn live(
     mut commands: Commands,
     window: Res<Window>,
@@ -699,7 +695,7 @@ fn pan_content(
 
 /// Mouse and keys on the window; the window takes the mouse. `GD_RIFT_PICK` once asks to travel to the n-th
 /// gate icon (1-based, the gate in use left out).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -749,9 +745,7 @@ pub fn clicks(
             *picked = true;
         }
     }
-    // Esc closes through `ui::esc_dispatcher`.
     if pause.menu {
-        // Modal: the game menu / Options takes the wheel, keys and presses.
         wheel.clear();
         view.drag = None;
         view.pressed = None;
@@ -780,14 +774,12 @@ pub fn clicks(
     if buttons.just_released(MouseButton::Right) {
         view.drag = None;
     }
-    // A release missed outside the game window still ends the drag / press.
     if !buttons.pressed(MouseButton::Left) {
         view.pressed = None;
         if !buttons.pressed(MouseButton::Right) {
             view.drag = None;
         }
     }
-    // The wheel pans only over the window.
     let Some(p) = p.filter(|p| contains(&wr, *p)) else {
         wheel.clear();
         return;
@@ -827,7 +819,7 @@ pub fn clicks(
 /// PORT: on press. Nothing while the game menu / options window is up (the button is disabled then). The
 /// Personal Riftgate key (action 33, default L) presses the shown one of `hudTeleportButton` /
 /// `hudActiveTeleportButton` (`UIPlayerHud::HandleKeyAction` case 33).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn teleport_button(
     mut commands: Commands,
@@ -887,7 +879,6 @@ fn teleport_button(
             size.as_vec2(),
         );
         rect.1 = gd_ui::hud::teleport_rect(&mut probe, t);
-        // A record or bitmap is missing: asked again the next frame.
         if rect.1.is_none() {
             rect.0.reset();
         }

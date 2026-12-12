@@ -12,6 +12,7 @@ license = "MIT"
 dev = []
 
 [dependencies]
+foldhash.workspace = true
 anyhow.workspace = true
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }

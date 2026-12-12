@@ -1,4 +1,4 @@
-//! The main-window render path. [`GfxPlugin`] creates the [`GfxDevice`] (adapter by name) and `GfxSurface` once the
+//! The main-window render path. [`GfxPlugin`] creates the [`gpu::Device`] (adapter by name) and `gpu::Surface` once the
 //! primary window's `WindowHandles` exists, then removes the resource so nothing else surfaces the window.
 //! [`drive_main_window`] runs in `Last` (after `PostUpdate`: transforms propagated, UI laid out), collects through
 //! the `driver::collect_*` functions and renders + presents via [`GfxRenderer`].
@@ -9,13 +9,14 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use gd_formats::options::Opt;
 
 use anvil_app::time::Time;
 use anvil_app::window_handles::WindowHandles;
 use anvil_appcore::{App, Last, Plugin, Update};
 use anvil_ecs::prelude::*;
 use anvil_scene::assets::{AssetEvent, Assets};
-use anvil_scene::camera::{Camera, Exposure, Projection, RenderTarget};
+use anvil_scene::camera::Projection;
 use anvil_scene::image::Image;
 use anvil_scene::math::{Vec2, Vec4};
 use anvil_scene::mesh::{Mesh, Mesh3d, MeshTag};
@@ -32,6 +33,9 @@ use super::driver::{
 use super::envmap::EnvmapDraw;
 use super::fx::FxDraw;
 use super::glow::CompositeDraw;
+use super::offscreen::{
+    CameraQuery, CompositeQuery, DecalMeshQuery, DistortMeshQuery, FxMeshQuery, MeshQuery,
+};
 use super::terrain::TerrainDraw;
 use super::water::WaterDraw;
 use super::weather_ribbon::RibbonMaterial;
@@ -41,13 +45,12 @@ use crate::decal::DecalMaterial;
 use crate::fx::render::ParticleMaterial;
 use crate::model::SkinPalette;
 use crate::render::GdDefaults;
-use crate::render::distort::{DistortMaterial, PostObjectStyle};
+use crate::render::distort::DistortMaterial;
 use crate::render::material::GdMaterial;
 use crate::render::post::{Fxaa, GammaOut, GlowComposite};
 use crate::render::terrain::GdTerrainMaterial;
 use crate::water::{RippleMaterial, WaterMaterial};
 use anvil_gfx::buffer::ShaderBuffer;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_scene::assets::AssetId;
@@ -97,7 +100,6 @@ pub struct TakenShot {
     pub rgba: Vec<u8>,
 }
 
-/// Neither the renderer nor a failed attempt exists yet.
 fn setup_pending(renderer: Option<Res<GfxRenderer>>, failed: Option<Res<GfxSetupFailed>>) -> bool {
     renderer.is_none() && failed.is_none()
 }
@@ -120,7 +122,7 @@ fn setup_main_window(world: &mut World) {
         .is_some_and(|h| h.render.vk_validation);
     #[cfg(not(feature = "dev"))]
     let validation = false;
-    let (gfx, mut surface) = match GfxDevice::new(adapter_name.as_deref(), raw_window, validation) {
+    let (gfx, mut surface) = match gpu::create(adapter_name.as_deref(), raw_window, validation) {
         Ok(created) => created,
         Err(e) => {
             log::error!("gfx device: {e}");
@@ -175,10 +177,12 @@ struct FrameDraws {
     composite: Vec<CompositeDraw>,
     distort: super::distort::DistortFrame,
     collect: WorldCollect,
+    offscreen: Vec<super::offscreen::OffscreenView>,
+    scene_glow: Option<super::glow::SceneGlow>,
     ui: anvil_gfx::ui::pass::ExtractedUi,
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 fn drive_main_window(
     mut renderer: ResMut<GfxRenderer>,
     #[cfg(feature = "dev")] mut shot: ResMut<GfxScreenshot>,
@@ -267,36 +271,9 @@ fn drive_main_window(
         Res<GdDefaults>,
     ),
     (off_cams, off_meshes, off_fx_meshes, joints, skin_palettes, bindposes): (
-        Query<(
-            Entity,
-            &Camera,
-            &RenderTarget,
-            &GlobalTransform,
-            &Projection,
-            Option<&anvil_gfx::grading::ColorGrading>,
-            Option<&RenderLayers>,
-            Option<&Exposure>,
-        )>,
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<GdMaterial>,
-            Option<&MeshTag>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-            Option<&SkinnedMesh>,
-        )>,
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<ParticleMaterial>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-        )>,
+        CameraQuery,
+        MeshQuery,
+        FxMeshQuery,
         Query<&GlobalTransform>,
         Query<&SkinPalette>,
         Res<Assets<SkinnedMeshInverseBindposes>>,
@@ -310,43 +287,11 @@ fn drive_main_window(
         distort_fx,
         distort_material_assets,
     ): (
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<DecalMaterial>,
-            Option<&MeshTag>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-        )>,
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<ParticleMaterial>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-        )>,
-        Query<(
-            &MeshMaterial3d<GlowComposite>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-        )>,
+        DecalMeshQuery,
+        FxMeshQuery,
+        CompositeQuery,
         Res<Assets<GlowComposite>>,
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<DistortMaterial>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&RenderLayers>,
-            Option<&SkinnedMesh>,
-            Has<PostObjectStyle>,
-        )>,
+        DistortMeshQuery,
         Query<(
             &Mesh3d,
             &GlobalTransform,
@@ -450,6 +395,13 @@ fn drive_main_window(
 ) {
     pending_image_events.extend_from_slice(image_assets.events());
     pending_mesh_events.extend_from_slice(mesh_assets.events());
+    // Every frame, rendered or not: a flush's events live until the next flush.
+    renderer.stamps.begin_frame(
+        material_assets.events(),
+        terrain_material_assets.events(),
+        decal_material_assets.events(),
+        envmap_material_assets.events(),
+    );
     let win = &*window;
     renderer.resize(win.physical_size().x, win.physical_size().y);
     renderer.set_present_mode(present_mode_of(win.present_mode));
@@ -467,6 +419,8 @@ fn drive_main_window(
         composite: composite_draws,
         distort: distort_draws,
         collect,
+        offscreen,
+        scene_glow,
         ui: ui_quads,
     } = &mut *lists;
     // Consume UI changes even when this frame has no active camera.
@@ -478,7 +432,9 @@ fn drive_main_window(
     collect_fx_draws(
         &fx_meshes,
         &fx_material_assets,
-        options.as_deref().is_none_or(|o| o.flag("softParticles")),
+        options
+            .as_deref()
+            .is_none_or(|o| o.flag(Opt::SoftParticles)),
         fx_draws,
     );
     // Weather's engine pass sorts at 6200; ribbons sort first.
@@ -589,7 +545,6 @@ fn drive_main_window(
         Vec4::new(0.0, 0.0, w as f32, h as f32),
         0.0,
         Default::default(),
-        time.elapsed_secs() as u32,
     );
     super::envmap::collect(&envmap_meshes, camera_transform.translation(), envmap_draws);
     let frustum = super::world::view_frustum(&view.uniform);
@@ -616,7 +571,7 @@ fn drive_main_window(
         reflected_frustum.as_ref(),
         reflection.is_some(),
     );
-    let mut offscreen = super::offscreen::collect(
+    super::offscreen::collect(
         &off_cams,
         &off_meshes,
         &off_fx_meshes,
@@ -628,9 +583,9 @@ fn drive_main_window(
         &fx_material_assets,
         &composite_assets,
         &image_assets,
-        time.elapsed_secs() as u32,
+        offscreen,
     );
-    let mut scene_glow = super::glow::collect(
+    super::glow::collect(
         &off_cams,
         &off_meshes,
         &glow_decals,
@@ -641,7 +596,7 @@ fn drive_main_window(
         &fx_material_assets,
         &decal_material_assets,
         &image_assets,
-        time.elapsed_secs() as u32,
+        scene_glow,
     );
     super::glow::collect_composites(&composites, &composite_assets, composite_draws);
     super::distort::collect(
@@ -659,6 +614,7 @@ fn drive_main_window(
         .and_then(|b| b.cast_slice::<[f32; 4]>())
         .unwrap_or(&default_env);
     let receiver_far = renderer.receiver_depth.far(
+        &renderer.gfx,
         view.uniform.world_position.truncate(),
         crate::camera::world_projection().near,
     );
@@ -710,7 +666,6 @@ fn drive_main_window(
         &view,
         env,
         time.elapsed_secs(),
-        time.elapsed_secs() as u32,
         &mesh_assets,
         &mesh_bounds,
         &pending_mesh_events,
@@ -725,7 +680,7 @@ fn drive_main_window(
         &image_assets,
         &pending_image_events,
         &scene,
-        &mut offscreen,
+        offscreen,
         scene_glow.as_mut(),
         composite_draws,
         distort_draws,

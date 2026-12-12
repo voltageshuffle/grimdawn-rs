@@ -16,6 +16,7 @@ use crate::state::inventory::{InvLayout, SheetList};
 use gd_formats::inventory::EquipSlot;
 use gd_formats::ui::{Rect as URect, Widget, WindowDef, round_px};
 use gd_game_core::inventory::Inventory;
+use gd_sim::sheet::Row;
 
 pub const MASTER: &str = "records/ui/character/character_mastertable.dbr";
 
@@ -50,7 +51,7 @@ pub(crate) fn item_icon(
     r: URect,
 ) {
     let Some(info) = inv.info(item) else { return };
-    let Some((h, size)) = ui.image(&info.resolved.bitmap) else {
+    let Some((h, size)) = ui.image(info.resolved.bitmap) else {
         return;
     };
     let (sw, sh) = (ui.sc(size.x as f32), ui.sc(size.y as f32));
@@ -221,7 +222,7 @@ pub fn build(
     let tab = panels.tab.max(1);
     let Some(m) = ui.record(MASTER) else { return };
     let field = |k: &str| m.str(k).map(str::to_string).unwrap_or_default();
-    let mut w = WindowDef::from_record(&m).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let mut w = WindowDef::from_record(m).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     if let Some((_, x)) = ui.docked {
         w.x = x;
     }
@@ -345,17 +346,17 @@ pub fn build(
                 p.size.h as f32 * cell,
             );
             grid_item(ui, inv, &p.item, cr);
-            if inv.fresh.contains(&(p.item.base_name.clone(), p.item.seed)) {
+            if inv.fresh.contains(&(p.item.base_name, p.item.seed)) {
                 let e = ui.solid(cr, Color::srgba(1.0, 1.0, 1.0, 0.0));
                 ui.commands.entity(e).try_put(super::newitems::NewItemGlow {
-                    key: (p.item.base_name.clone(), p.item.seed),
+                    key: (p.item.base_name, p.item.seed),
                     rect: cr,
                 });
             }
         }
     }
     if let Some(Widget::Text(tb)) = ui.widget(&field("characterGoldNumber")) {
-        let text = money_text(values.gold);
+        let text = super::overhead::thousands(values.gold as i64);
         let shown = fit_sheet(ui, &tb, &text);
         if let Some(e) = ui.text(&tb, o, &shown) {
             ui.commands.entity(e).put(SheetVital {
@@ -369,8 +370,6 @@ pub fn build(
         }
     }
 
-    // Under the grids: auto-sort of the main bag (left) and of the selected
-    // extra bag (right, only with one), and the move-reagents button between them.
     for (k, which) in [
         ("invSortButton1", Some(0usize)),
         ("reagentDepositButton", None),
@@ -440,9 +439,9 @@ pub fn build(
                 )
             });
         if tab >= 2 {
-            stat_list(ui, &t, tab, content, values, panels, &mut layout);
+            stat_list(ui, t, tab, content, values, panels, &mut layout);
         } else {
-            stats_pane(ui, &t, content, values, vitals, &mut layout);
+            stats_pane(ui, t, content, values, vitals, &mut layout);
         }
     }
     ui.commands.insert_resource(layout);
@@ -934,7 +933,7 @@ fn stat_list(
         .filter_map(|n| {
             values
                 .stats
-                .get(&format!("list.SkillTag{n}"))
+                .get([Row::ListSkillTag0, Row::ListSkillTag1][n])
                 .map(|tag| ui.fonts.tag(tag).to_string())
         })
         .collect();
@@ -957,7 +956,7 @@ fn stat_list(
                     &*ui.fonts,
                     values
                         .stats
-                        .get(&format!("list.{key}"))
+                        .get_named(&format!("list.{key}"))
                         .cloned()
                         .unwrap_or_else(|| zero_text(n).to_string()),
                 ))
@@ -1054,7 +1053,7 @@ fn stat_list(
                     if let Some(e) = e {
                         ui.commands.entity(e).put(SheetVital {
                             source: VitalSource::TagStats(
-                                format!("list.{}", n.trim_end_matches("Text")),
+                                Row::parse(&format!("list.{}", n.trim_end_matches("Text"))),
                                 zero_text(n).to_string(),
                             ),
                             tb,
@@ -1073,7 +1072,7 @@ fn stat_list(
                 // colour, gameengine.dbr `questMonsterColor`), `CharacterWindow::UpdatePage3`.
                 let tag = values
                     .stats
-                    .get("list.GreatestMonsterName")
+                    .get(Row::ListGreatestMonsterName)
                     .filter(|t| !t.is_empty() && ui.fonts.tags.get(t).is_some())
                     .cloned()
                     .unwrap_or_else(|| "tagNone".into());
@@ -1090,7 +1089,13 @@ fn stat_list(
                 let e = ui.text_with_style(&tb, &label_style, Vec2::ZERO, &shown);
                 if let Some(e) = e {
                     ui.commands.entity(e).put(SheetVital {
-                        source: VitalSource::Monster,
+                        source: VitalSource::Monster(
+                            ui.data
+                                .db
+                                .get("records/game/gameengine.dbr")
+                                .and_then(|e| e.str("questMonsterColor"))
+                                .unwrap_or_default(),
+                        ),
                         tb,
                         po: Vec2::ZERO,
                         shown: name,
@@ -1132,7 +1137,9 @@ fn stat_list(
                 } else if *i < 4
                     && i % 2 == 1
                     && skills.get(i / 2).is_some()
-                    && let Some(v) = values.stats.get(&format!("list.SkillDmg{}", i / 2))
+                    && let Some(v) = values
+                        .stats
+                        .get([Row::ListSkillDmg0, Row::ListSkillDmg1][i / 2])
                 {
                     let mut tb = tbox(17.0, *y, (right - left) / ui.s, line, A::Start);
                     tb.style = Some(num_style.clone());
@@ -1141,7 +1148,7 @@ fn stat_list(
                     if let Some(e) = e {
                         ui.commands.entity(e).put(SheetVital {
                             source: VitalSource::Stats(
-                                format!("list.SkillDmg{}", i / 2),
+                                Some([Row::ListSkillDmg0, Row::ListSkillDmg1][i / 2]),
                                 String::new(),
                             ),
                             tb,
@@ -1153,14 +1160,18 @@ fn stat_list(
                     }
                     put(ui, e);
                 } else if *i == 4 {
-                    let v = values.stats.get("list.AvgDmg").cloned().unwrap_or_default();
+                    let v = values
+                        .stats
+                        .get(Row::ListAvgDmg)
+                        .cloned()
+                        .unwrap_or_default();
                     let mut tb = tbox(17.0, *y, (right - left) / ui.s, line, A::Start);
                     tb.style = Some(num_style.clone());
                     let shown = fit_sheet(ui, &tb, &v);
                     let e = ui.text_with_style(&tb, &num_style, Vec2::ZERO, &shown);
                     if let Some(e) = e {
                         ui.commands.entity(e).put(SheetVital {
-                            source: VitalSource::Stats("list.AvgDmg".into(), String::new()),
+                            source: VitalSource::Stats(Some(Row::ListAvgDmg), String::new()),
                             tb,
                             po: Vec2::ZERO,
                             shown: v,
@@ -1233,30 +1244,10 @@ pub fn scroll_sheet(
         }
     }
     for (t, mut node) in &mut thumbs {
-        if t.owner != super::window::ScrollOwner::Sheet {
-            continue;
-        }
-        let v = panels.sheet_scroll[t.pane].clamp(0.0, t.max);
-        let off = t.travel * (v / t.max).clamp(0.0, 1.0);
-        let top = Val::Px(((t.base_y + off).round() + t.round_add) * t.inv);
-        if node.top != top {
-            node.top = top;
+        if t.owner == super::window::ScrollOwner::Sheet {
+            t.place(&mut node, panels.sheet_scroll[t.pane].clamp(0.0, t.max));
         }
     }
-}
-
-/// Money with a comma every three digits (`UI::FormatThousands`, the
-/// inventory header's money text: `%i` then `,` before each digit group).
-pub(crate) fn money_text(v: u64) -> String {
-    let d = v.to_string();
-    let n = d.len();
-    d.chars().enumerate().fold(String::new(), |mut s, (i, c)| {
-        if i > 0 && (n - i) % 3 == 0 {
-            s.push(',');
-        }
-        s.push(c);
-        s
-    })
 }
 
 fn item_box(ui: &mut Ui, rect: URect, silhouette: Option<&str>, o: Vec2) {
@@ -1285,7 +1276,7 @@ fn stats_pane(
     layout: &mut InvLayout,
 ) {
     let mut fields: Vec<(String, String)> = t
-        .fields
+        .fields()
         .iter()
         .filter_map(|(k, v)| match v.first() {
             Some(gd_formats::arz::RawValue::Str(s)) if s.ends_with(".dbr") => {
@@ -1294,7 +1285,6 @@ fn stats_pane(
             _ => None,
         })
         .collect();
-    // Only fields the game reads: the records keep an older layout's overlapping rows.
     let prefix: String = fields
         .first()
         .map(|(k, _)| k.chars().take(4).collect())
@@ -1313,7 +1303,7 @@ fn stats_pane(
         }
         let Some(r) = ui.record(&rec) else { continue };
         let tag = r.str("textTag").map(str::to_string);
-        match Widget::from_record(&r) {
+        match Widget::from_record(r) {
             Widget::Button {
                 up: Some(up), x, y, ..
             } if values.attribute_points > 0 => {
@@ -1380,7 +1370,7 @@ fn stats_pane(
                 } else if k.ends_with("CharacterLevel") {
                     // "Level 54 Warlock": `tagCharLevelClass` with the class
                     // name (`gd_sim::progress::class_tag`); `tagCharLevel` without one.
-                    let class_tag = gd_sim::progress::class_tag(&ui.data.db, &values.skills);
+                    let class_tag = gd_sim::progress::class_tag(ui.data.db, &values.skills);
                     let class =
                         (!class_tag.is_empty()).then(|| ui.fonts.tag(&class_tag).to_string());
                     let cname = class.clone().unwrap_or_default();
@@ -1399,12 +1389,12 @@ fn stats_pane(
                     gd_sim::items::tooltip::format(&f, &args)
                 } else if let Some(tag) = tag {
                     ui.fonts.tag(&tag).to_string()
-                } else if let Some(v) = values.stats.get(
+                } else if let Some(v) = values.stats.get_named(
                     k.trim_start_matches("tab")
                         .trim_start_matches(|c: char| c.is_ascii_digit()),
                 ) {
                     v.clone()
-                } else if Widget::template(&r) == "textnumber" {
+                } else if Widget::template(r) == "textnumber" {
                     "0".to_string()
                 } else {
                     continue;
@@ -1431,10 +1421,10 @@ fn stats_pane(
                 } else if k.ends_with("ManaNumber") {
                     Some(VitalSource::Vital(super::hud::Stat::Energy))
                 } else if !has_tag
-                    && (values.stats.contains_key(&stat_key)
-                        || Widget::template(&r) == "textnumber")
+                    && (values.stats.get_named(&stat_key).is_some()
+                        || Widget::template(r) == "textnumber")
                 {
-                    Some(VitalSource::Stats(stat_key, text.clone()))
+                    Some(VitalSource::Stats(Row::parse(&stat_key), text.clone()))
                 } else {
                     None
                 };
@@ -1488,9 +1478,11 @@ fn vital_text(stat: super::hud::Stat, v: &super::HudVitals) -> String {
 enum VitalSource {
     Vital(super::hud::Stat),
     Gold,
-    Stats(String, String),
-    TagStats(String, String),
-    Monster,
+    /// The row (`None`: no such row) and the text shown without it.
+    Stats(Option<Row>, String),
+    TagStats(Option<Row>, String),
+    /// The `questMonsterColor` code of `gameengine.dbr`, read once at the build.
+    Monster(&'static str),
 }
 
 #[derive(Component)]
@@ -1526,29 +1518,27 @@ pub fn sheet_vitals(
         }
         let text = match &v.source {
             VitalSource::Vital(stat) => vital_text(*stat, &vitals),
-            VitalSource::Gold => money_text(values.gold),
-            VitalSource::Stats(key, fallback) => {
-                let t = values.stats.get(key).unwrap_or(fallback);
+            VitalSource::Gold => super::overhead::thousands(values.gold as i64),
+            VitalSource::Stats(row, fallback) => {
+                let t = row.and_then(|r| values.stats.get(r)).unwrap_or(fallback);
                 if *t == v.shown {
                     continue;
                 }
                 t.clone()
             }
-            VitalSource::TagStats(key, zero) => {
-                tag_value(&assets.fonts, values.stats.get(key).unwrap_or(zero).clone())
-            }
-            VitalSource::Monster => {
+            VitalSource::TagStats(row, zero) => tag_value(
+                &assets.fonts,
+                row.and_then(|r| values.stats.get(r))
+                    .unwrap_or(zero)
+                    .clone(),
+            ),
+            VitalSource::Monster(code) => {
                 let tag = values
                     .stats
-                    .get("list.GreatestMonsterName")
+                    .get(Row::ListGreatestMonsterName)
                     .map(String::as_str)
                     .filter(|t| !t.is_empty() && assets.fonts.tags.get(t).is_some())
                     .unwrap_or("tagNone");
-                let code = data
-                    .db
-                    .get("records/game/gameengine.dbr")
-                    .and_then(|e| e.str("questMonsterColor"))
-                    .unwrap_or_default();
                 format!("{code}{}", assets.fonts.tag(tag))
             }
         };
@@ -1564,7 +1554,6 @@ pub fn sheet_vitals(
             v.inv,
             Vec2::new(size.x as f32, size.y as f32),
         );
-        // An empty text draws nothing: keep an empty node so the number tracks its key again.
         let shown_text = fit_sheet(&mut ui, &v.tb, &text);
         let n = ui.text(&v.tb, v.po, &shown_text).unwrap_or_else(|| {
             let n = ui

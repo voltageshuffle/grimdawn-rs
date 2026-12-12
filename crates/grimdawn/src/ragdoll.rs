@@ -36,7 +36,7 @@ fn write_view(
 fn body_decals(mut commands: Commands, mut decals: MessageReader<BodyDecal>) {
     for d in decals.read() {
         commands.spawn((
-            gd_game_core::visuals::DropDecal(d.record.clone().into()),
+            gd_game_core::visuals::DropDecal(d.record),
             gd_render::decal::GrowIn::default(),
             Transform::from_translation(d.at).with_rotation(d.rotation),
         ));

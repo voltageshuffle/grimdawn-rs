@@ -20,7 +20,7 @@ pub struct ColossusPlugin;
 
 impl Plugin for ColossusPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Grow>().add_systems(
+        app.add_message::<Grow>().add_systems(
             Update,
             (start, scale)
                 .chain()

@@ -27,7 +27,7 @@ impl Plugin for NotifyPlugin {
 
 const NOTIFY_ROOT: RootTag = RootTag("notify");
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn show(
     mut commands: Commands,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -74,7 +74,6 @@ fn show(
             1.0 / win.scale_factor(),
             screen,
         );
-        // Built opaque; the group fades it.
         let g = fade_group(&mut ui, root, alpha);
         let lh = ui.line_height(style);
         let lines: Vec<&str> = text.lines().collect();

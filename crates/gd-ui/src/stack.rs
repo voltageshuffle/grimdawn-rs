@@ -105,7 +105,7 @@ pub struct StackWindow {
 
 impl StackWindow {
     pub fn open(&mut self, from: ItemLoc, at: Vec2, stack: u32, data: &GameData) {
-        let max = gd_game_core::stack::split_max(stack, gd_game_core::stack::engine_max(&data.db));
+        let max = gd_game_core::stack::split_max(stack, gd_game_core::stack::engine_max(data.db));
         // "1" selected, the caret after it (`StackWindow::Show`).
         let mut edit = gd_sim::edit::EditState::default();
         edit.caret = 1;
@@ -180,7 +180,7 @@ fn part_at(r: &StackRects, p: Vec2) -> Option<Part> {
     .map(|(_, part)| part)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -350,7 +350,7 @@ fn press_ok(stack: &mut StackWindow, split: &mut MessageWriter<gd_game::stack::S
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -367,7 +367,6 @@ fn clicks(
     let Some(open) = stack.open.as_mut() else {
         return;
     };
-    // The stack's window went away, or the stack did: the window goes too.
     let shown = match open.from {
         ItemLoc::Stash { .. } => {
             matches!(trade.open, Some(gd_game::trade::TradeOpen::Stash { .. }))
@@ -383,7 +382,7 @@ fn clicks(
         stack.hide();
         return;
     };
-    let max = gd_game_core::stack::split_max(n, gd_game_core::stack::engine_max(&data.db));
+    let max = gd_game_core::stack::split_max(n, gd_game_core::stack::engine_max(data.db));
     if max != open.max {
         open.max = max;
         open.validate();
@@ -414,7 +413,7 @@ fn clicks(
         .db
         .get(TABLE)
         .and_then(|t| t.str(rec).and_then(|r| data.db.get(r)))
-        .and_then(|b| b.str("soundNameDown").map(str::to_owned))
+        .and_then(|b| b.str("soundNameDown"))
     {
         sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
@@ -438,7 +437,7 @@ fn clicks(
 /// The focused edit box takes the keyboard; the game's keys see nothing while the window is up (Escape stays
 /// for `ui::esc_dispatcher`). The game menu or Options hides it.
 /// PORT: the engine's modal menu leaves the window up, untouched.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn keys(
     mut stack: ResMut<StackWindow>,
     mut typed: MessageReader<KeyboardInput>,
@@ -461,10 +460,10 @@ fn keys(
     if let Some(open) = stack.open.as_mut() {
         let before = open.text.clone();
         // `NumericOnly`, 4 characters.
-        let fits = |t: &str| t.chars().count() <= 4;
+        let mut fits = |t: &str| t.chars().count() <= 4;
         let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
         open.edit
-            .tick(&mut open.text, time.delta_secs() * 1000.0, &fits);
+            .tick(&mut open.text, time.delta_secs() * 1000.0, &mut fits);
         for ev in typed.read() {
             if ev.state != anvil_app::input::ButtonState::Pressed {
                 if matches!(ev.key_code, K::ShiftLeft | K::ShiftRight) {
@@ -499,7 +498,6 @@ fn keys(
                     else {
                         continue;
                     };
-                    // The amount box pastes digits only.
                     if k == EditKey::Paste && !digits(&clipboard.0) {
                         continue;
                     }
@@ -508,7 +506,7 @@ fn keys(
             };
             if let Some(c) = open
                 .edit
-                .press(&mut open.text, key, shift, &clipboard.0, &fits)
+                .press(&mut open.text, key, shift, &clipboard.0, &mut fits)
             {
                 clipboard.0 = c;
             }
@@ -525,7 +523,7 @@ fn keys(
     super::keys::reset_but_escape(&mut keys);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[cfg(feature = "dev")]
 fn hook(
     hooks: Res<gd_game_core::hooks::Hooks>,

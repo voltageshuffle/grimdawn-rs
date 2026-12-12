@@ -1,9 +1,11 @@
 use super::*;
 use anvil_ecs::system::SystemParam;
 use gd_formats::anm::Callback;
+use gd_formats::options::Opt;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn move_to_use_skill(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -34,7 +36,7 @@ pub(super) fn move_to_use_skill(
         ),
     >,
 ) {
-    let classic = options.is_some_and(|o| o.flag("classicCasting"));
+    let classic = options.is_some_and(|o| o.flag(Opt::ClassicCasting));
     for (
         e,
         mut tf,
@@ -62,7 +64,7 @@ pub(super) fn move_to_use_skill(
         let foe = foe.flatten();
         let goal = foe.map_or(mv.point, |(gt, _)| gt.translation());
         let radii = cb.radius + foe.map_or(0.0, |(_, c)| c.radius);
-        let Some(rec) = data.db.get(mv.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(mv.skill) else {
             commands
                 .entity(e)
                 .try_remove::<(MoveToUseSkill, WarmPaid)>();
@@ -115,7 +117,6 @@ pub(super) fn move_to_use_skill(
         ) {
             continue;
         }
-        // In range, end of path or no path: UseSkill at the clicked point.
         path.points.clear();
         let (skill, point, target) = (mv.skill, mv.point, mv.target);
         let cast = try_cast(
@@ -127,7 +128,7 @@ pub(super) fn move_to_use_skill(
             loadout,
             effective,
             links,
-            &cb.profile.totals,
+            &profiles[cb.profile].totals,
             &mut ch,
             &mut path,
             skill,
@@ -142,7 +143,6 @@ pub(super) fn move_to_use_skill(
             Walk::new(classic, 0, true),
         );
         commands.entity(e).try_strip::<MoveToUseSkill>();
-        // An arrival that cast nothing leaves no warmed cast to fire.
         if !cast {
             commands.entity(e).try_strip::<WarmPaid>();
         }
@@ -151,10 +151,12 @@ pub(super) fn move_to_use_skill(
 
 /// Left-click spells: casts the left skill at the clicked monster when in range, else walks closer,
 /// once per armed [`crate::player_orders::PrimaryUse`]; a pending-action skill goes first.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn spell_attack_target(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
     options: Option<Res<gd_game_core::options::GameOptions>>,
     nav: Res<Nav>,
@@ -166,6 +168,7 @@ pub(super) fn spell_attack_target(
             &mut Caster,
             (&Loadout, &gd_game_core::player::EffectiveSkills),
             &mut Character,
+            &CharCold,
             &mut MovePath,
             &mut Combatant,
             Option<&RangedWeapon>,
@@ -197,13 +200,14 @@ pub(super) fn spell_attack_target(
         ),
     >,
 ) {
-    let classic = options.is_some_and(|o| o.flag("classicCasting"));
+    let classic = options.is_some_and(|o| o.flag(Opt::ClassicCasting));
     let Some((
         e,
         mut tf,
         mut caster,
         (loadout, effective),
         mut ch,
+        cold,
         mut path,
         mut cb,
         ranged,
@@ -216,7 +220,6 @@ pub(super) fn spell_attack_target(
     else {
         return;
     };
-    // A charge to the target is under way (`move_to_use_skill` ends it).
     if pending {
         return;
     }
@@ -227,9 +230,8 @@ pub(super) fn spell_attack_target(
         }
         return;
     }
-    // A queued skill goes first (`cast_requests` runs it next frame).
     if matches!(
-        ch.queued,
+        cold.queued,
         Some(gd_game_core::character::QueuedAction::Cast(_))
     ) {
         return;
@@ -244,11 +246,10 @@ pub(super) fn spell_attack_target(
     // A "Kick" breakable is kicked whatever the left slot holds (`SelectPrimaryAction`).
     let kick = brk.is_some_and(|b| {
         data.db
-            .get(&b.record)
+            .get_sym(b.record)
             .is_some_and(crate::hotbar::kicks_breakable)
     });
     let skill = if kick { default_kick() } else { skill };
-    // A left skill on cooldown swings the default attack at the foe instead.
     let skill = if kick {
         skill
     } else {
@@ -267,7 +268,7 @@ pub(super) fn spell_attack_target(
     let d = (ttf.translation - tf.translation).with_y(0.0).length();
     // Weapon skills need weapon reach (a ranged weapon's for shooters); the kick is always melee
     // (`Skill_Kick::GetValidTarget` → `Skill::GetValidMeleeTarget`).
-    let rec = data.db.get(skill.as_str());
+    let rec = data.db.get_sym(skill);
     let kind = rec.map(kind_of);
     let reach = if kick {
         cb.reach(tcb)
@@ -282,8 +283,7 @@ pub(super) fn spell_attack_target(
             }
         }
     };
-    // A weapon charge charges from afar (ChargeToUseSkill).
-    let charge = rec.is_some_and(|r| gd_sim::skills::is_weapon_charge(&r.class));
+    let charge = rec.is_some_and(|r| gd_sim::skills::is_weapon_charge(r.class));
     // A skill that `Skill::GetRequiresLOS` is used only when `Skill::IsTargetInLOS` is clear, else
     // the player moves to a spot that sees the target (`ControllerAIStateT::UseSkill`).
     // PORT: also for a character target of a projectile / beam / ranged-weapon attack.
@@ -291,7 +291,7 @@ pub(super) fn spell_attack_target(
         || (kind == Some(Kind::Weapon) && ranged.is_some());
     let blocked =
         !kick && (crate::monster_skills::requires_los(&data, skill) || (is_monster && shot)) && {
-            let (head, aim) = crate::monster_skills::sight_ray(&data, &ch, &tf, ttf, tch);
+            let (head, aim) = crate::monster_skills::sight_ray(&meshes, &ch, &tf, ttf, tch);
             !crate::monster_skills::target_in_los(&coll, head, ttf.translation, aim)
         };
     if !blocked
@@ -310,7 +310,7 @@ pub(super) fn spell_attack_target(
             loadout,
             effective,
             links,
-            &cb.profile.totals,
+            &profiles[cb.profile].totals,
             &mut ch,
             &mut path,
             skill,
@@ -321,7 +321,6 @@ pub(super) fn spell_attack_target(
             Walk::new(classic, 0, true),
         );
     } else if path.points.is_empty() && !matches!(ch.state, CharState::Cast) {
-        // Blocked: a spot that sees the target (within reach), else straight at it.
         let dest = if blocked {
             crate::monster_skills::los_spot(
                 &coll,
@@ -330,7 +329,7 @@ pub(super) fn spell_attack_target(
                 tf.translation,
                 ttf.translation,
                 reach,
-                crate::monster_skills::character_center(&data, &ch).y,
+                ch.center().y,
             )
             .unwrap_or(ttf.translation)
         } else {
@@ -408,16 +407,22 @@ pub(super) fn single_target(class: &str) -> bool {
 /// `Skill_AttackProjectileChain::ActivateNow`: the spark list at launch — the primary target, then
 /// up to `sparkMaxNumber` jumps, each rolling `sparkChance` (a miss spends the jump) and picking a
 /// random unhit foe within `sparkGap` of the last, LOS-tested. The impact attacks every entry.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 fn chain_sparks(
-    data: &GameData,
+    meshes: &Assets<Msh>,
     coll: &crate::collision::WorldCollision,
-    chars: &Query<&gd_game_core::character::Character>,
+    chars: &Query<(
+        &gd_game_core::character::Character,
+        &gd_game_core::character::CharPose,
+    )>,
     rec: &Record,
     li: usize,
-    lf: &dyn Fn(&str) -> f32,
+    lf: &impl Fn(&str) -> f32,
     caster_tf: &Transform,
-    caster_ch: Option<&gd_game_core::character::Character>,
+    caster_ch: Option<(
+        &gd_game_core::character::Character,
+        &gd_game_core::character::CharPose,
+    )>,
     first: (Entity, Vec3),
     monsters: &[(Entity, &Transform, &Combatant)],
 ) -> Vec<Entity> {
@@ -428,8 +433,13 @@ fn chain_sparks(
         .map_or(100.0, |_| level_f(rec, "sparkChance", li));
     let clear = |m: &(Entity, &Transform, &Combatant)| match caster_ch {
         Some(ch) => {
-            let (head, aim) =
-                crate::monster_skills::sight_ray(data, ch, caster_tf, m.1, chars.get(m.0).ok());
+            let (head, aim) = crate::monster_skills::sight_ray(
+                meshes,
+                ch.0,
+                caster_tf,
+                m.1,
+                chars.get(m.0).ok().map(|c| c.0),
+            );
             crate::monster_skills::target_in_los(coll, head, m.1.translation, aim)
         }
         None => true,
@@ -457,10 +467,61 @@ fn chain_sparks(
     list
 }
 
+/// What fired a cast: the animation's hit points and end, or an autocast proc.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Source {
+    Right,
+    Left,
+    Proc,
+    ProcLeft,
+    End,
+}
+
+impl Source {
+    fn of(c: Callback) -> Self {
+        match c {
+            Callback::LeftHandHit => Self::Left,
+            Callback::End => Self::End,
+            _ => Self::Right,
+        }
+    }
+
+    fn proc(left_hand: bool) -> Self {
+        if left_hand {
+            Self::ProcLeft
+        } else {
+            Self::Proc
+        }
+    }
+
+    fn left(self) -> bool {
+        matches!(self, Self::Left | Self::ProcLeft)
+    }
+
+    fn is_proc(self) -> bool {
+        matches!(self, Self::Proc | Self::ProcLeft)
+    }
+}
+
+/// Buffers [`FireCtx::fire`] reuses across frames and casts.
+#[derive(Default)]
+pub(super) struct FireBuf {
+    /// Animation hit points of pending [`Casting`]s, then autocast procs (no `Casting`).
+    work: Vec<(Entity, Casting, Source)>,
+    fired: anvil_platform::collections::HashSet<Entity>,
+    /// The learned and gear modifiers of the cast skill ([`SkillLinks::mods_of`] order).
+    mod_recs: Vec<(&'static Record, usize)>,
+    /// The same by [`gd_game_core::skill_fx::override_mods`] order, for the visual overrides.
+    fx_mods: Vec<(&'static Record, usize)>,
+    fx_tmp: Vec<(&'static Record, usize)>,
+}
+
 #[derive(SystemParam)]
 pub(super) struct FireCtx<'w, 's> {
     commands: Commands<'w, 's>,
     data: Res<'w, GameData>,
+    profiles: Res<'w, Profiles>,
+    buf: Local<'s, FireBuf>,
     scratch: Local<'s, gd_sim::nav::PathScratch>,
     nav: Res<'w, Nav>,
     casters: Query<
@@ -516,7 +577,15 @@ pub(super) struct FireCtx<'w, 's> {
     >,
     options: Res<'w, gd_game_core::options::GameOptions>,
     holdings: crate::combat_sounds::Holdings<'w, 's>,
-    chars: Query<'w, 's, &'static gd_game_core::character::Character>,
+    chars: Query<
+        'w,
+        's,
+        (
+            &'static gd_game_core::character::Character,
+            &'static gd_game_core::character::CharPose,
+        ),
+    >,
+    meshes: Res<'w, Assets<Msh>>,
     debufs: MessageWriter<'w, crate::skill_buffs::DebufTarget>,
     devotion: Option<Res<'w, crate::devotion::DevotionState>>,
     world_coll: Res<'w, crate::collision::WorldCollision>,
@@ -534,9 +603,8 @@ pub(super) fn fire_casts(
 ) {
     // `Casting` is removed with deferred commands: a hit and the `End` of
     // the same frame must not both fire it.
-    let mut fired = anvil_platform::collections::HashSet::default();
-    // Animation hit points of a pending `Casting`, then autocast procs (no `Casting`).
-    let mut work: Vec<(Entity, Casting, &'static str)> = Vec::new();
+    ctx.buf.fired.clear();
+    ctx.buf.work.clear();
     for ev in events.read() {
         if !matches!(
             ev.name,
@@ -552,14 +620,16 @@ pub(super) fn fire_casts(
         if ctx
             .chars
             .get(ev.entity)
-            .is_ok_and(|c| !c.callbacks_after_cast())
+            .is_ok_and(|c| !c.0.callbacks_after_cast())
         {
             continue;
         }
-        if !fired.insert(ev.entity) {
+        if !ctx.buf.fired.insert(ev.entity) {
             continue;
         }
-        work.push((ev.entity, cast.clone(), ev.name.name()));
+        ctx.buf
+            .work
+            .push((ev.entity, cast.clone(), Source::of(ev.name)));
         ctx.commands
             .entity(ev.entity)
             .try_strip::<Casting>()
@@ -569,14 +639,13 @@ pub(super) fn fire_casts(
                 anim: ev.anim,
             });
     }
-    work.extend(cursor.0.read(&procs).map(|p| {
-        (
-            p.caster,
-            p.cast.clone(),
-            if p.left_hand { "proc-left" } else { "proc" },
-        )
-    }));
-    ctx.fire(work);
+    ctx.buf.work.extend(
+        cursor
+            .0
+            .read(&procs)
+            .map(|p| (p.caster, p.cast.clone(), Source::proc(p.left_hand))),
+    );
+    ctx.fire();
 }
 
 /// Procs sent after `fire_casts`, fired the same frame (`SkillAutoCastController::AppraiseAndExecute`
@@ -586,27 +655,26 @@ pub(super) fn fire_late_procs(
     mut cursor: ResMut<ProcCursor>,
     mut ctx: FireCtx,
 ) {
-    let work: Vec<(Entity, Casting, &'static str)> = cursor
-        .0
-        .read(&procs)
-        .map(|p| {
-            (
-                p.caster,
-                p.cast.clone(),
-                if p.left_hand { "proc-left" } else { "proc" },
-            )
-        })
-        .collect();
-    if !work.is_empty() {
-        ctx.fire(work);
+    ctx.buf.work.clear();
+    ctx.buf.work.extend(
+        cursor
+            .0
+            .read(&procs)
+            .map(|p| (p.caster, p.cast.clone(), Source::proc(p.left_hand))),
+    );
+    if !ctx.buf.work.is_empty() {
+        ctx.fire();
     }
 }
 
 impl<'w, 's> FireCtx<'w, 's> {
-    fn fire(&mut self, mut work: Vec<(Entity, Casting, &'static str)>) {
+    /// Fires every entry of `buf.work`; a weapon-pool pick appends its own.
+    fn fire(&mut self) {
         let Self {
+            buf,
             commands,
             data,
+            profiles,
             nav,
             scratch,
             casters,
@@ -622,6 +690,7 @@ impl<'w, 's> FireCtx<'w, 's> {
             options,
             holdings,
             chars,
+            meshes,
             debufs,
             devotion,
             world_coll,
@@ -631,8 +700,14 @@ impl<'w, 's> FireCtx<'w, 's> {
             sides,
             wrappers,
         } = self;
+        let FireBuf {
+            work,
+            mod_recs,
+            fx_mods,
+            fx_tmp,
+            ..
+        } = &mut **buf;
         let mut commands = commands.reborrow();
-        // Pool skills picked by weapon-pool casts are appended and fired too.
         let mut wi = 0;
         while wi < work.len() {
             let (entity, mut cast, name) = work[wi].clone();
@@ -662,9 +737,12 @@ impl<'w, 's> FireCtx<'w, 's> {
             };
             // `ActivateNow` plays its activation sounds at the caster (PORT: every non-weapon cast).
             if cast.kind != Kind::Weapon
-                && let Ok(c) = chars.get(entity)
+                && let Ok((c, _)) = chars.get(entity)
             {
-                for pak in crate::combat_sounds::activate(data, c, cast.skill.as_str()) {
+                for pak in crate::combat_sounds::activate(data, c, cast.skill)
+                    .into_iter()
+                    .flatten()
+                {
                     debug!(
                         "{entity}: activate {} -> {pak}",
                         cast.skill.as_str().rsplit('/').next().unwrap_or("")
@@ -674,10 +752,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                         at: Some(tf.translation),
                     });
                 }
-                // Radius attacks, summons, bursts: `skillHitSound` once at the caster.
                 if let Some(pak) = crate::combat_sounds::spell_hit(
                     data,
-                    cast.skill.as_str(),
+                    cast.skill,
                     crate::combat_sounds::HitAt::Caster,
                 ) {
                     commands.write_message(gd_game_core::visuals::PlaySound {
@@ -685,10 +762,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                         at: Some(tf.translation),
                     });
                 }
-                // Summons, buff wrappers: once at the skill's point.
                 if let Some(pak) = crate::combat_sounds::spell_hit(
                     data,
-                    cast.skill.as_str(),
+                    cast.skill,
                     crate::combat_sounds::HitAt::Point,
                 ) {
                     let at = if cast.kind == Kind::SelfRadius {
@@ -699,7 +775,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                     commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
                 }
             }
-            // The pool parent's secondaries for a pool pick, else the skill's own.
             let mut secondaries = Some(crate::secondary::Mode::Normal);
             // A weapon-pool attack: the finale or the pool skill decided as the action started
             // (`PoolPick`; a proc decides at once), then the charges; a picked pool skill fires instead.
@@ -707,27 +782,26 @@ impl<'w, 's> FireCtx<'w, 's> {
                 && cast.parent.is_none()
                 && let Some(prec) = data
                     .db
-                    .get(cast.skill.as_str())
+                    .get_sym(cast.skill)
                     .filter(|r| gd_game_core::weapon_pool::is_pool_parent(r))
                 && let Ok((l, Some(mut pc), stored)) = links.get_mut(entity)
             {
-                let started =
-                    match stored.filter(|p| !name.starts_with("proc") && p.is_for(cast.skill)) {
-                        Some(p) => {
-                            commands
-                                .entity(entity)
-                                .try_strip::<crate::weapon_pool::PoolPick>();
-                            p.clone()
-                        }
-                        None => crate::weapon_pool::start_pool_action(
-                            l,
-                            &pc,
-                            prec,
-                            cast.skill,
-                            cast.level_index,
-                            &mut pool_rng.0,
-                        ),
-                    };
+                let started = match stored.filter(|p| !name.is_proc() && p.is_for(cast.skill)) {
+                    Some(p) => {
+                        commands
+                            .entity(entity)
+                            .try_strip::<crate::weapon_pool::PoolPick>();
+                        p.clone()
+                    }
+                    None => crate::weapon_pool::start_pool_action(
+                        l,
+                        &pc,
+                        prec,
+                        cast.skill,
+                        cast.level_index,
+                        &mut pool_rng.0,
+                    ),
+                };
                 let t = cast.target.or(cb.target).and_then(|t| all.get(t).ok());
                 let has_target = t.is_some_and(|t| {
                     ranged.is_some()
@@ -738,7 +812,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     prec,
                     cast.skill,
                     cast.level_index,
-                    cb.profile.attack_speed,
+                    profiles[cb.profile].attack_speed,
                     has_target,
                     ranged.is_some(),
                     started.finale,
@@ -771,7 +845,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                         continue;
                     }
                     if !parent_damage {
-                        // Cadence between finales: a plain default attack.
                         cast.skill = default_attack();
                         cast.level_index = 0;
                         secondaries = None;
@@ -798,16 +871,16 @@ impl<'w, 's> FireCtx<'w, 's> {
                 .map(|(_, t, c, _)| c.body_box(&t.compute_affine()));
             let mut struck: Vec<Entity> = Vec::new();
             let mut centre = tf.translation;
-            let Some(rec) = data.db.get(cast.skill.as_str()) else {
+            let Some(rec) = data.db.get_sym(cast.skill) else {
                 continue;
             };
             // A wrapper (curses, projectile debuffs, `Skill_BuffRadius`, `Skill_BuffOther`) loads its
             // profile from its `buffSkillName` record however it was cast. A `SkillBuff_Debuf*` record
             // lands as a debuff rather than a hit (`Skill_AttackBuff::TargetResult`); a projectile
             // debuff's projectile stays the wrapper's ([`projectile_debuf_wrapper`]).
-            let wrapper = projectile_debuf_wrapper(&data.db, rec, loadout.as_deref());
-            let wrapped = gd_sim::skills::profile_name(rec).map(Sym::new);
-            let rec = match wrapped.and_then(|b| data.db.get(b.as_str())) {
+            let wrapper = projectile_debuf_wrapper(data.db, rec, loadout.as_deref());
+            let wrapped = gd_game_core::casting::profile_sym(rec);
+            let rec = match wrapped.and_then(|b| data.db.get_sym(b)) {
                 Some(b) => b,
                 None => rec,
             };
@@ -818,25 +891,26 @@ impl<'w, 's> FireCtx<'w, 's> {
                 .as_deref()
                 .filter(|_| enchanted.get(entity).is_ok_and(|e| e.1))
                 .map_or(0, |d| d.devotion_level(cast.skill));
-            debug!("fire {} ({:?}) on {}", cast.skill, cast.kind, name);
+            debug!("fire {} ({:?}) on {:?}", cast.skill, cast.kind, name);
             let li = cast.level_index;
             // Skill attributes are the profile values plus the learned modifiers'
             // (`Skill::GetSkillModifierData`); no % part.
-            let mod_recs: Vec<(&Record, usize)> = links
-                .get(entity)
-                .map(|l| {
+            mod_recs.clear();
+            if let Ok(l) = links.get(entity) {
+                mod_recs.extend(
                     l.0.mods_of(cast.skill)
                         .iter()
-                        .filter_map(|(m, ml)| data.db.get(m.as_str()).map(|r| (r, *ml)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let fx_mods = gd_game_core::skill_fx::override_mods(
-                &data.db,
+                        .filter_map(|(m, ml)| data.db.get_sym(*m).map(|r| (r, *ml))),
+                );
+            }
+            gd_game_core::skill_fx::override_mods_into(
+                data.db,
                 links.get(entity).ok().map(|l| l.0),
                 loadout.as_deref().map(|l| &l.skills),
                 cast.skill,
+                fx_mods,
             );
+            let (mod_recs, fx_mods) = (&**mod_recs, &**fx_mods);
             let lf = |k: &str| {
                 level_f(rec, k, li) + mod_recs.iter().map(|(r, l)| level_f(r, k, *l)).sum::<f32>()
             };
@@ -844,7 +918,7 @@ impl<'w, 's> FireCtx<'w, 's> {
             // `StartCooldown`, then the effect); a wind-up cut short pays nothing. Only the player's
             // own cast pays here: procs, pool picks, monsters / pets and warmed charges ([`WarmPaid`])
             // paid elsewhere or not at all.
-            if !name.starts_with("proc")
+            if !name.is_proc()
                 && cast.parent.is_none()
                 && let Some(c) = caster.as_deref_mut()
             {
@@ -853,20 +927,20 @@ impl<'w, 's> FireCtx<'w, 's> {
                 } else {
                     let item = loadout
                         .as_ref()
-                        .is_some_and(|l| l.is_item_skill(&data.db, cast.skill))
+                        .is_some_and(|l| l.is_item_skill(data.db, cast.skill))
                         || wrappers.get(entity).is_ok_and(|w| {
                             w.0.buff == cast.skill
                                 && loadout
                                     .as_ref()
-                                    .is_some_and(|l| l.is_item_skill(&data.db, w.0.wrapper))
+                                    .is_some_and(|l| l.is_item_skill(data.db, w.0.wrapper))
                         });
                     let cost = gd_sim::actor::skill_energy_cost(
                         rec,
                         li,
-                        &mod_recs,
+                        mod_recs,
                         item,
                         gd_sim::actor::skill_attribute(
-                            &cb.profile.totals,
+                            &profiles[cb.profile].totals,
                             gd_sim::actor::SkillAttr::ManaCostReduction,
                         ),
                         |c| gd_game_core::rng::f32() * 100.0 <= c,
@@ -887,9 +961,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                     let cd = cooldown_for(
                         rec,
                         li,
-                        &mod_recs,
+                        mod_recs,
                         gd_sim::actor::skill_attribute(
-                            &cb.profile.totals,
+                            &profiles[cb.profile].totals,
                             gd_sim::actor::SkillAttr::CooldownReduction,
                         ),
                     );
@@ -910,10 +984,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                 secondaries == Some(crate::secondary::Mode::Normal) && resolves_on_hits(cast.kind);
             // The Primary pair runs at the cast of buff / radius / wave parents
             // (`PrimaryActivateSecondarySkills`); a `Skill_BuffSelfDuration` runs nothing else.
-            let parent_class = data
-                .db
-                .get(cast.skill.as_str())
-                .map_or("", |r| r.class.as_str());
+            let parent_class = data.db.get_sym(cast.skill).map_or("", |r| r.class);
             if cast.parent.is_none() && crate::secondary::primary_activates(parent_class) {
                 activations.write(crate::secondary::Activate::primary(
                     entity,
@@ -944,7 +1015,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                         point: cast.point,
                         mode,
                         level_index,
-                        replica: false,
                     });
                 }
             }
@@ -952,7 +1022,7 @@ impl<'w, 's> FireCtx<'w, 's> {
             // secondaries).
             let expanding = debuff.is_none()
                 && matches!(
-                    (cast.kind, rec.class.as_str()),
+                    (cast.kind, rec.class),
                     (Kind::SelfRadius, "Skill_AttackRadius")
                         | (Kind::TargetRadius, "SkillSecondary_AttackRadius")
                 )
@@ -992,13 +1062,12 @@ impl<'w, 's> FireCtx<'w, 's> {
                 }
             }
             match cast.kind {
-                // A weapon skill with a ranged weapon shoots the weapon's projectile; the kick stays melee.
                 Kind::Weapon if ranged.is_some() && rec.class != "Skill_Kick" => {
                     let (ench, player) = enchanted.get(entity).unwrap_or((None, false));
                     let Some(prec) = ranged.and_then(|r| {
-                        data.db.get(&gd_game_core::skill_fx::weapon_projectile(
-                            &data.db,
-                            r.projectile_for(name == "LeftHandHit" || name == "proc-left"),
+                        data.db.get_sym(gd_game_core::skill_fx::weapon_projectile(
+                            data.db,
+                            r.projectile_for(name.left()),
                             ench,
                             player,
                             options,
@@ -1007,7 +1076,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                         continue;
                     };
                     let mut c = cast.clone();
-                    // A led shot keeps its aim point; else re-aim.
                     if let Ok(a) = aims.get(entity) {
                         c.point = a.0;
                         commands.entity(entity).try_strip::<AimPoint>();
@@ -1024,31 +1092,29 @@ impl<'w, 's> FireCtx<'w, 's> {
                     );
                     let proj_mods = ProjMods {
                         effects: gd_game_core::skill_fx::projectile_effects(
-                            &data.db,
+                            data.db,
                             links.get(entity).ok().map(|l| l.0),
                             loadout.as_deref().map(|l| &l.skills),
                             rec,
-                            &fx_mods,
+                            fx_mods,
                             cast.parent.map(|p| p.0),
+                            fx_tmp,
                         ),
                         ..default()
                     };
                     fire_weapon_projectile(
                         &mut commands,
                         data,
+                        meshes,
                         prec,
                         entity,
                         &c,
                         tf,
-                        proj_speed(cb, lf("skillProjectileSpeedModifier")),
+                        proj_speed(profiles, cb, lf("skillProjectileSpeedModifier")),
                         &holdings.of(entity),
                         &proj_mods,
                         chars.get(entity).ok(),
-                        if name == "LeftHandHit" || name == "proc-left" {
-                            "L Hand"
-                        } else {
-                            "R Hand"
-                        },
+                        if name.left() { "L Hand" } else { "R Hand" },
                     );
                 }
                 Kind::Weapon => {
@@ -1155,8 +1221,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                         } else if rec.class == "Skill_AttackWeaponCharge"
                             || rec.class == "Skill_AttackWeaponBlink"
                         {
-                            // Charges and blinks (Shadow Strike) run to the target at the warmed-up
-                            // run speed and hit on arrival.
                             if warms_up(rec) {
                                 start_warm_up(
                                     &mut commands,
@@ -1215,21 +1279,21 @@ impl<'w, 's> FireCtx<'w, 's> {
                     let chance = rec
                         .get("sparkChance")
                         .map_or(100.0, |_| level_f(rec, "sparkChance", li));
-                    let bolt = gd_game_core::skill_fx::lightning(rec, &fx_mods);
+                    let bolt = gd_game_core::skill_fx::lightning(rec, fx_mods);
                     let mut chain = vec![first];
-                    let mut from = launch_coords(data, tf, chars.get(entity).ok(), rec, "R Hand");
+                    let mut from = launch_coords(meshes, tf, chars.get(entity).ok(), rec, "R Hand");
                     let mut tries = 0;
                     let mut fresh = true;
                     loop {
                         let cur = *chain.last().unwrap();
                         if fresh {
                             hit(&mut *hits, &mut struck, cur.0);
-                            let to = cur.1.transform_point(chars.get(cur.0).map_or(Vec3::Y, |c| {
-                                crate::monster_skills::character_center(data, c)
-                            }));
-                            if let Some(l) = &bolt {
+                            let to = cur.1.transform_point(
+                                chars.get(cur.0).map_or(Vec3::Y, |c| c.0.center()),
+                            );
+                            if let Some(l) = bolt {
                                 commands.spawn(gd_game_core::visuals::PendingBolt {
-                                    record: l.clone(),
+                                    record: l,
                                     from,
                                     to,
                                 });
@@ -1240,7 +1304,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                             break;
                         }
                         tries += 1;
-                        // A failed roll spends the jump without ending the chain.
                         fresh = (gd_game_core::rng::u32(0..=100) as f32) <= chance;
                         if !fresh {
                             continue;
@@ -1264,7 +1327,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     // target point). Leaps and disengages already moved between `StartJump` and
                     // `StopJump` ([`Leap`]) and hit around the caster. Path charges run at the
                     // warm-up run speed.
-                    let leap = is_leap(&rec.class);
+                    let leap = is_leap(rec.class);
                     let teleport = rec.class.contains("Teleport");
                     let speed = if teleport { Some(f32::INFINITY) } else { None };
                     // `Skill_AttackSpellTeleportSelf` with `targetingMode` `Target` lands short of its
@@ -1293,7 +1356,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     if teleport && lf("skillTargetRadius") <= 0.0 {
                         radius = 0.0;
                     }
-                    let path = match rec.class.as_str() {
+                    let path = match rec.class {
                         "Skill_AttackPathCharge" => (
                             lf("skillTargetRadius"),
                             rec.f32("timeBetweenAttacks").unwrap_or(100.0).max(16.0) / 1000.0,
@@ -1327,7 +1390,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                                 tf.translation,
                             )
                         }),
-                        radius_fx: gd_game_core::skill_fx::radius_effect(rec, li, &fx_mods),
+                        radius_fx: gd_game_core::skill_fx::radius_effect(rec, li, fx_mods),
                     });
                 }
                 Kind::Dispel => {
@@ -1337,11 +1400,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     for t in &foes {
                         hit(&mut *hits, &mut struck, *t);
                     }
-                    if let Some(fx) = rec
-                        .strs_iter("skillProjectileName")
-                        .nth(li)
-                        .or_else(|| rec.strs_iter("skillProjectileName").last())
-                    {
+                    if let Some(fx) = gd_game_core::skill_fx::listed_projectile(rec, li) {
                         spawn_fx(
                             &mut commands,
                             data,
@@ -1370,8 +1429,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         let secs = (lf("skillActiveDuration") * 1000.0) as i32 as f32 / 1000.0;
                         let mods = links
                             .get(entity)
-                            .map(|l| l.0.mods_of(cast.skill).to_vec())
-                            .unwrap_or_default();
+                            .map_or(&[][..], |l| l.0.mods_of(cast.skill));
                         for t in in_radius(c, lf("skillTargetRadius").max(1.0)) {
                             debufs.write(crate::skill_buffs::DebufTarget {
                                 caster: entity,
@@ -1379,14 +1437,14 @@ impl<'w, 's> FireCtx<'w, 's> {
                                 buff: *buff,
                                 skill: cast.skill,
                                 level_index: li,
-                                mods: mods.clone(),
+                                mods,
                                 devotion: devotion_level,
                                 secs,
                                 cast: true,
                             });
                             struck.push(t);
                         }
-                    } else if single_target(&rec.class) {
+                    } else if single_target(rec.class) {
                         if let Some(t) = cast.target.and_then(foe) {
                             if rec.class == "Skill_AttackSpellTeleport" {
                                 swap_places(&mut commands, entity, t.0);
@@ -1394,18 +1452,20 @@ impl<'w, 's> FireCtx<'w, 's> {
                             // `Skill_AttackSpellChaos::ActivateNow`: a beam that hits when its head
                             // arrives; a beam record that does not load never hits.
                             if rec.class.starts_with("Skill_AttackSpellChaos") {
-                                if let Some(beam) =
-                                    gd_game_core::skill_fx::chaos_beam(rec, &fx_mods)
+                                if let Some(beam) = gd_game_core::skill_fx::chaos_beam(rec, fx_mods)
                                 {
-                                    gd_game_core::visuals::notify(&mut commands, &beam);
-                                    commands.spawn(gd_game_core::casting::ChaosBeam::new(
-                                        entity,
-                                        t.0,
-                                        cast.skill,
-                                        li,
-                                        cast.parent,
-                                        beam,
-                                    ));
+                                    gd_game_core::visuals::notify(&mut commands, beam.as_str());
+                                    if let Some(brec) = data.db.get_sym(beam) {
+                                        commands.spawn(gd_game_core::casting::ChaosBeam::new(
+                                            entity,
+                                            t.0,
+                                            cast.skill,
+                                            li,
+                                            cast.parent,
+                                            brec.name,
+                                            rec,
+                                        ));
+                                    }
                                 }
                             } else {
                                 hit(&mut *hits, &mut struck, t.0);
@@ -1430,47 +1490,47 @@ impl<'w, 's> FireCtx<'w, 's> {
                         }
                     }
                     // `Skill_AttackRadiusLightning` (Doom Bolt): the bolt itself (`Skill::GetLightning`).
-                    if let Some(l) = gd_game_core::skill_fx::lightning(rec, &fx_mods) {
+                    if let Some(l) = gd_game_core::skill_fx::lightning(rec, fx_mods) {
                         commands.spawn(gd_game_core::visuals::PendingBolt {
                             record: l,
-                            from: launch_coords(data, tf, chars.get(entity).ok(), rec, "R Hand"),
+                            from: launch_coords(meshes, tf, chars.get(entity).ok(), rec, "R Hand"),
                             to: c,
                         });
                     }
-                    // One radius effect per level (sized to that level's radius; `fxChanges` replace it).
-                    if let Some(fx) = gd_game_core::skill_fx::radius_effect(rec, li, &fx_mods)
-                        .or_else(|| gd_game_core::skill_fx::target_fx(rec, li, &fx_mods))
+                    if let Some(fx) = gd_game_core::skill_fx::radius_effect(rec, li, fx_mods)
+                        .or_else(|| gd_game_core::skill_fx::target_fx(rec, li, fx_mods))
                     {
-                        spawn_fx(&mut commands, data, &fx, Transform::from_translation(c));
+                        spawn_fx(&mut commands, data, fx, Transform::from_translation(c));
                     }
                 }
                 Kind::Projectile => {
                     let prec = match &wrapper {
-                        Some(w) => projectile_debuf_name(w, li),
-                        None => gd_game_core::skill_fx::projectile_name(rec, li, &fx_mods),
+                        Some(w) => gd_game_core::skill_fx::debuf_projectile(w, li),
+                        None => gd_game_core::skill_fx::projectile_name(rec, li, fx_mods),
                     };
-                    let Some(prec) = prec.and_then(|p| data.db.get(&p)) else {
+                    let Some(prec) = prec.and_then(|p| data.db.get_sym(p)) else {
                         continue;
                     };
-                    // Modifiers, devotion level and duration are read at the impact.
                     let landing = wrapper
                         .as_ref()
                         .and(debuff.as_ref())
                         .map(|&buff| ProjectileDebuf { buff });
-                    let trees = data.skill_trees();
-                    let mut mods = loadout
-                        .as_ref()
-                        .map(|l| ProjMods::of(&data.db, &trees.parents, &l.skills, cast.skill))
+                    let mut mods = links
+                        .get(entity)
+                        .ok()
+                        .and_then(|l| l.0.proj.get(&cast.skill))
+                        .cloned()
                         .unwrap_or_default();
                     mods.pierce += lf("projectilePiercingChance");
-                    mods.fragments_name = gd_game_core::skill_fx::fragments_name(rec, &fx_mods);
+                    mods.fragments_name = gd_game_core::skill_fx::fragments_name(rec, fx_mods);
                     mods.effects = gd_game_core::skill_fx::projectile_effects(
-                        &data.db,
+                        data.db,
                         links.get(entity).ok().map(|l| l.0),
                         loadout.as_deref().map(|l| &l.skills),
                         rec,
-                        &fx_mods,
+                        fx_mods,
                         cast.parent.map(|p| p.0),
+                        fx_tmp,
                     );
                     // Rings / fans / bursts launch `projectileLaunchNumber` evenly over
                     // `projectileLaunchRotation` degrees centred on the aim. Others fire
@@ -1490,14 +1550,10 @@ impl<'w, 's> FireCtx<'w, 's> {
                     }
                     .max(1.0) as usize;
                     let speed = prec.f32("projectileVelocity").unwrap_or(20.0).max(1.0)
-                        * proj_speed(cb, lf("skillProjectileSpeedModifier"));
+                        * proj_speed(profiles, cb, lf("skillProjectileSpeedModifier"));
                     let range = prec.f32("projectileDistance").unwrap_or(MAX_RANGE).max(1.0);
-                    let hand = if name == "LeftHandHit" || name == "proc-left" {
-                        "L Hand"
-                    } else {
-                        "R Hand"
-                    };
-                    let start = launch_coords(data, tf, chars.get(entity).ok(), rec, hand);
+                    let hand = if name.left() { "L Hand" } else { "R Hand" };
+                    let start = launch_coords(meshes, tf, chars.get(entity).ok(), rec, hand);
                     // An arc (`ProjectileGrenade`, `ProjectileExploding` with `useTrajectory`) lands at
                     // the target point (`ProjectileBase::MoveTrajectory`), not at its range.
                     let dist = if super::projectiles::arcs(prec) {
@@ -1509,14 +1565,15 @@ impl<'w, 's> FireCtx<'w, 's> {
                     // target aims at its `Target` attach point (PORT: bind pose). Else the request
                     // point itself, no height lift: the shot descends onto low breakables.
                     let burst_point = (matches!(
-                        rec.class.as_str(),
+                        rec.class,
                         "Skill_AttackProjectileBurst" | "Skill_WPAttack_ProjectileBurst"
                     ) && gd_sim::skills::targeting_mode(rec)
                         == gd_sim::skills::TargetingMode::Target)
                         .then(|| {
                             let t = cast.target?;
                             let (_, ttf, ..) = all.get(t).ok()?;
-                            let local = attach_point_bind(&chars.get(t).ok()?.body, "Target")?;
+                            let local =
+                                attach_point_bind(chars.get(t).ok()?.0.mesh(meshes), "Target")?;
                             Some(ttf.transform_point(local))
                         })
                         .flatten();
@@ -1530,7 +1587,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                     {
                         continue;
                     }
-                    // The extra shots' foes within 1 m of the target (itself excluded).
                     let extra_aims: Vec<Vec3> = if n > 1 && rot <= 0.0 {
                         let at = cast
                             .target
@@ -1560,10 +1616,10 @@ impl<'w, 's> FireCtx<'w, 's> {
                         orbits.write(crate::orbit::Launch {
                             caster: entity,
                             cast: cast.clone(),
-                            projectile: prec.name.clone(),
+                            projectile: ProjectileInfo::of(prec).sym,
                             mods,
                             explosion: lf("projectileExplosionRadius"),
-                            speed: proj_speed(cb, lf("skillProjectileSpeedModifier")),
+                            speed: proj_speed(profiles, cb, lf("skillProjectileSpeedModifier")),
                             how: crate::orbit::How::Burst(spec),
                         });
                         continue;
@@ -1591,20 +1647,15 @@ impl<'w, 's> FireCtx<'w, 's> {
                             orbits.write(crate::orbit::Launch {
                                 caster: entity,
                                 cast: cast.clone(),
-                                projectile: prec.name.clone(),
+                                projectile: ProjectileInfo::of(prec).sym,
                                 mods: mods.clone(),
                                 explosion: lf("projectileExplosionRadius"),
-                                speed: proj_speed(cb, lf("skillProjectileSpeedModifier")),
-                                how: crate::orbit::How::Now {
-                                    from: tf.translation
-                                        + Vec3::Y
-                                        + dir.with_y(0.0).normalize_or_zero() * cb.radius,
-                                    forward: dir,
-                                },
+                                speed: proj_speed(profiles, cb, lf("skillProjectileSpeedModifier")),
+                                how: crate::orbit::How::Now { forward: dir },
                             });
                             continue;
                         }
-                        skill_launch_sound(&mut commands, data, cast.skill.as_str(), start);
+                        skill_launch_sound(&mut commands, data, cast.skill, start);
                         let proj = spawn_projectile(
                             &mut commands,
                             data,
@@ -1617,7 +1668,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                             lf("projectileExplosionRadius"),
                             false,
                             &mods,
-                            name == "LeftHandHit" || name == "proc-left",
+                            name.left(),
                         );
                         if let Some(l) = landing.clone() {
                             commands.queue(move |w: &mut World| {
@@ -1631,7 +1682,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                             && let Some(first) = cast.target.and_then(foe)
                         {
                             let list = chain_sparks(
-                                data,
+                                meshes,
                                 world_coll,
                                 chars,
                                 rec,
@@ -1651,7 +1702,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     }
                 }
                 Kind::Storm => {
-                    let Some(prec) = gd_game_core::skill_fx::projectile_name(rec, li, &fx_mods)
+                    let Some(prec) = gd_game_core::skill_fx::projectile_name(rec, li, fx_mods)
                     else {
                         continue;
                     };
@@ -1676,7 +1727,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     ));
                 }
                 Kind::Area => {
-                    skill_launch_sound(&mut commands, data, cast.skill.as_str(), cast.point);
+                    skill_launch_sound(&mut commands, data, cast.skill, cast.point);
                     spawn_area(
                         &mut commands,
                         data,
@@ -1715,8 +1766,8 @@ impl<'w, 's> FireCtx<'w, 's> {
                     });
                 }
                 Kind::Drop => {
-                    let Some(prec) = gd_game_core::skill_fx::projectile_name(rec, li, &fx_mods)
-                        .and_then(|p| data.db.get(&p))
+                    let Some(prec) = gd_game_core::skill_fx::projectile_name(rec, li, fx_mods)
+                        .and_then(|p| data.db.get_sym(p))
                     else {
                         continue;
                     };
@@ -1755,8 +1806,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         let start = base
                             + ring(side)
                             + Vec3::Y * (h + (gd_game_core::rng::f32() * 2.0 - 1.0) * var);
-                        // Travel a bit past the landing spot: the ground test must see it land.
-                        skill_launch_sound(&mut commands, data, cast.skill.as_str(), start);
+                        skill_launch_sound(&mut commands, data, cast.skill, start);
                         spawn_projectile(
                             &mut commands,
                             data,
@@ -1780,7 +1830,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                             skill: cast.skill,
                         });
                     }
-                    // Blade Barrier: no moving while it runs.
                     if rec.class == "Skill_BuffSelfImmobilize" {
                         commands
                             .entity(entity)
@@ -1817,7 +1866,6 @@ impl<'w, 's> FireCtx<'w, 's> {
                             }
                         });
                     }
-                    // A timed damaging aura: 1 s ticks.
                     if rec.class.ends_with("BuffAttackRadiusDuration")
                         || rec.class == "Skill_BuffAttackRadiusLightning"
                     {
@@ -1825,7 +1873,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         aura.left = Some(lf("skillActiveDuration"));
                         // The storm's bolts (`Skill::GetLightning` in `TargetResult`).
                         if rec.class == "Skill_BuffAttackRadiusLightning" {
-                            aura.bolt = gd_game_core::skill_fx::lightning(rec, &fx_mods);
+                            aura.bolt = gd_game_core::skill_fx::lightning(rec, fx_mods);
                         }
                         let skill = cast.skill;
                         commands.queue(move |w: &mut World| {
@@ -1846,12 +1894,8 @@ impl<'w, 's> FireCtx<'w, 's> {
                     // The buff going on gives its caster the profile's [`Bonus`]
                     // (`Skill_BuffSelfToggled::ReceiveActiveUpdate`), e.g. Blood of Dreeg's
                     // `skillLifePercent`; a radius buff's comes from its activation pass instead.
-                    let is_radius = |s: &str| {
-                        data.db
-                            .get(s)
-                            .is_some_and(|r| r.class == "Skill_BuffRadius")
-                    };
-                    let radius = if is_radius(cast.skill.as_str()) {
+                    let is_radius = |r: &Record| r.class == "Skill_BuffRadius";
+                    let radius = if data.db.get_sym(cast.skill).is_some_and(is_radius) {
                         Some(cast.skill)
                     } else {
                         loadout.as_deref().and_then(|l| {
@@ -1860,12 +1904,11 @@ impl<'w, 's> FireCtx<'w, 's> {
                                 .iter()
                                 .map(|(w, _)| w)
                                 .find(|w| {
-                                    is_radius(w.as_str())
-                                        && data.db.get(w.as_str()).is_some_and(|r| {
-                                            gd_sim::skills::profile_name(r).is_some_and(|b| {
-                                                b.eq_ignore_ascii_case(cast.skill.as_str())
-                                            })
-                                        })
+                                    data.db.get_sym(**w).is_some_and(|r| {
+                                        is_radius(r)
+                                            && gd_game_core::casting::profile_sym(r)
+                                                == Some(cast.skill)
+                                    })
                                 })
                                 .cloned()
                         })
@@ -1873,22 +1916,17 @@ impl<'w, 's> FireCtx<'w, 's> {
                     if let Some(w) = radius {
                         commands.write_message(crate::auras::Activated {
                             caster: entity,
-                            mods: links
-                                .get(entity)
-                                .map(|l| l.0.mods_of(w).to_vec())
-                                .unwrap_or_default(),
+                            mods: links.get(entity).map_or(&[][..], |l| l.0.mods_of(w)),
                             skill: w,
                             level_index: li,
                         });
                     } else {
                         Bonus::of(lf).queue(&mut commands, entity);
                     }
-                    // A wrapper's buff runs under the wrapper's name for the profile record's
-                    // `skillActiveDuration`.
                     let dur = lf("skillActiveDuration");
                     if let Some(mut ms) = mskills {
                         ms.add_buff(cast.skill, li, dur);
-                        if let Some(fx) = rec.strs_iter("charFxPakSelfNames").next() {
+                        if let Some(fx) = gd_game_core::skill_fx::self_fx(rec) {
                             spawn_fx(
                                 &mut commands,
                                 data,
@@ -1900,7 +1938,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     }
                     if let Some(mut pet) = pet {
                         pet.add_buff(cast.skill, li, dur);
-                        if let Some(fx) = rec.strs_iter("charFxPakSelfNames").next() {
+                        if let Some(fx) = gd_game_core::skill_fx::self_fx(rec) {
                             attach_buff_fx(&mut commands, data, fx, entity, cast.skill, false);
                         }
                         continue;
@@ -1912,7 +1950,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     };
                     loadout.buffs.add_from(cast.skill, li, dur, buff_owner);
                     if let Ok(l) = links.get(entity) {
-                        let mods = l.0.mods_of(cast.skill).to_vec();
+                        let mods = l.0.mods_of(cast.skill);
                         debug!(
                             "buff {} with {} modifiers",
                             cast.skill.as_str().rsplit('/').next().unwrap_or(""),
@@ -1921,7 +1959,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         loadout.buffs.mods.insert(cast.skill, mods);
                     }
                     commands.entity(entity).put(ProfileDirty);
-                    if let Some(fx) = rec.strs_iter("charFxPakSelfNames").next() {
+                    if let Some(fx) = gd_game_core::skill_fx::self_fx(rec) {
                         attach_buff_fx(&mut commands, data, fx, entity, cast.skill, false);
                     }
                 }
@@ -1933,11 +1971,11 @@ impl<'w, 's> FireCtx<'w, 's> {
                         point: cast.point,
                         target: cast.target,
                     });
-                    if let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, &fx_mods) {
+                    if let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, fx_mods) {
                         spawn_fx(
                             &mut commands,
                             data,
-                            &fx,
+                            fx,
                             Transform::from_translation(cast.point),
                         );
                     }
@@ -1953,20 +1991,18 @@ impl<'w, 's> FireCtx<'w, 's> {
                         nav,
                         world_coll,
                         rec,
-                        &lf,
+                        lf,
                         &cast,
                         entity,
                         tf,
                         target,
-                        &mod_recs,
-                        chars.get(entity).ok().map(|c| &*c.body),
+                        mod_recs,
+                        chars.get(entity).ok().map(|c| c.0.mesh(meshes)),
                     ) {
                         Some(w) => crate::waves::spawn(&mut commands, rec, w),
                         None => debug!("wave {}: no target to start from", cast.skill),
                     }
                 }
-                // Hits, bursts and secondaries land as the lines reach the foes; number and angle
-                // include the learned modifiers'.
                 Kind::LineFan => {
                     let target = cast
                         .target
@@ -2022,8 +2058,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                         // friend target or themselves.
                         let bonus = Bonus::of(lf);
                         let ally = cast.target.filter(|t| *t != entity);
-                        let reach = (skill_range(data, rec) + MOVE_TOLERANCE).min(GIVE_BONUS_REACH);
-                        let fx = gd_game_core::skill_fx::target_fx(rec, li, &fx_mods);
+                        let reach =
+                            (skill_range(data, rec) + SKILL_USE_TOLERANCE).min(GIVE_BONUS_REACH);
+                        let fx = gd_game_core::skill_fx::target_fx(rec, li, fx_mods);
                         commands.queue(move |w: &mut World| {
                             let friend = ally.filter(|t| {
                                 w.get::<Dead>(*t).is_none()
@@ -2054,23 +2091,23 @@ impl<'w, 's> FireCtx<'w, 's> {
                             if let (Some(fx), Some(at)) =
                                 (fx, w.get::<Transform>(who).map(|t| t.translation))
                             {
-                                let data = w.resource::<GameData>().clone();
+                                let data = *w.resource::<GameData>();
                                 spawn_fx(
                                     &mut w.commands(),
                                     &data,
-                                    &fx,
+                                    fx,
                                     Transform::from_translation(at),
                                 );
                             }
                         });
                     }
                     if rec.class == "Skill_RefreshCooldown"
-                        && let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, &fx_mods)
+                        && let Some(fx) = gd_game_core::skill_fx::target_fx(rec, li, fx_mods)
                     {
                         spawn_fx(
                             &mut commands,
                             data,
-                            &fx,
+                            fx,
                             Transform::from_translation(tf.translation),
                         );
                     }
@@ -2084,12 +2121,9 @@ impl<'w, 's> FireCtx<'w, 's> {
                     // The activation's `targetFxPakName` (not the form's end) is the form's own
                     // ([`crate::shapeshift`]).
                 }
-                // Toggles cast like any buff and switch on / off on the hit callback, paying the
-                // cost either way; switching on plays the activate effect.
                 Kind::Toggle => {
                     let Some(mut loadout) = loadout else { continue };
                     let low = cast.skill;
-                    // A toggle a dispel stopped is off: the use switches it on, `inactive` untouched.
                     let on = loadout.skills.dispelled.remove(&low)
                         || loadout.skills.inactive.remove(&low);
                     if !on {

@@ -4,7 +4,6 @@ use crate::common::ZOMBIE;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
 use gd_game_core::casting::{Casting, Kind, ProcCast};
-use gd_game_core::combat::Combatant;
 use gd_game_core::skill_buffs::{ReceivedBuff, ReceivedBuffs};
 
 /// The Necromancer's Curse of Vitality: `skillActiveDuration` 5, radius 10, `characterLifeModifier` -12 (-25 from
@@ -49,7 +48,7 @@ fn entry(g: &TestGame, e: Entity) -> Option<ReceivedBuff> {
 }
 
 fn max_life(g: &TestGame, e: Entity) -> f32 {
-    g.get::<Combatant>(e).profile.sheet.life
+    g.profile(e).sheet.life
 }
 
 /// New, refreshed, replaced, expired: the entry and the holder's profile.

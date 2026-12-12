@@ -29,7 +29,7 @@ fn chest(g: &mut TestGame, key: ChestKey, locked: bool) -> Entity {
     let world = g.app.world_mut();
     let e = spawn_chest(
         &mut world.commands(),
-        &data.db,
+        data.db,
         Transform::from_xyz(1.5, 0.0, 0.0),
         CHEST,
         key,
@@ -98,7 +98,7 @@ fn open_chest_drops_loot_once() {
         .collect();
     assert!(
         fx.iter().any(
-            |(s, t)| matches!(s, EffectSource::Record(r) if r.ends_with("chestopen01_fx.dbr"))
+            |(s, t)| matches!(s, EffectSource::Record(r) if r.as_str().ends_with("chestopen01_fx.dbr"))
                 && t.distance(Vec3::new(1.5, 0.0, 0.0)) < 0.01
         ),
         "{fx:?}"

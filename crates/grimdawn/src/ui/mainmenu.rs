@@ -231,7 +231,6 @@ fn button(
     } else {
         Color::WHITE
     };
-    // Stretched, so the hover bitmap [`live`] swaps in fills the grown rect.
     let e = if grow > 0.0 {
         ui.quad_stretch(img.clone(), r, tint)
     } else {
@@ -342,7 +341,6 @@ fn label_dy(ui: &mut Ui, rec: &Record, c: URect, text: Option<&str>, dy: f32) {
         None => text.split('\n').map(str::to_owned).collect(),
     };
     let lh = ui.line_height(&style);
-    // Lines `ySpacing` × the font size apart.
     let size = ui
         .fonts
         .style(ui.data, &style)
@@ -484,7 +482,7 @@ struct GameTypeLists {
     arenas: Vec<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -544,7 +542,6 @@ fn build(
         background(&mut ui, v);
     }
     preview(&mut ui, &menu);
-    // The credits roll replaces the button panel (menu state 9: the scene, character and logo stay).
     if credits.open {
         layout.hits.clear();
         return;
@@ -639,7 +636,6 @@ fn build(
         if let Some(r) = button(&mut ui, rec, screen, state, text, hit) {
             buttons_top = buttons_top.min(r.y);
             if let Some(h) = hit.filter(|_| enabled) {
-                // Under a modal window the play menu takes no clicks, so it plays no sounds either.
                 if !modal {
                     ui.record_button_sound(r, rec);
                 }
@@ -647,7 +643,6 @@ fn build(
             }
         }
     }
-    // A refused Start (save/mod mismatch, mod map failure) says why, above the button row.
     if let Some(err) = menu.error.clone() {
         let style = "records/ui/styles/text/style_mainmenu_createoptions01.dbr";
         let max_w = screen.w - ui.sc(24.0);
@@ -760,13 +755,12 @@ fn live(
 fn preview(ui: &mut Ui, menu: &MainMenu) {
     let Some(e) = menu.current() else { return };
     let female = e.gdc.header.sex == 0;
-    let looks = gd_game_core::player::worn_looks(&ui.data.db, Some(&e.gdc), female);
+    let looks = gd_game_core::player::worn_looks(ui.data.db, Some(&e.gdc), female);
     gd_ui::doll::menu_character(ui, (female, looks));
 }
 
 fn background(ui: &mut Ui, view: &gd_game_core::backdrop::MenuView) {
     let (w, h) = (ui.screen.x, ui.screen.y);
-    // The frame is black with its shade in alpha.
     if let Some((v, _)) = view.vignette.as_deref().and_then(|v| ui.image(v)) {
         ui.quad_stretch(v, URect::new(0.0, 0.0, w, h), Color::WHITE);
     }
@@ -848,7 +842,6 @@ fn character_list(
         ui.sc(f("scrollBoxWidth", 275.0)),
         height,
     );
-    // Blended in gamma space as the engine's.
     let bg = Color::srgba(
         f("backgroundColor.R", 0.0),
         f("backgroundColor.G", 0.0),
@@ -875,7 +868,6 @@ fn character_list(
         if let Some(br) = button(ui, b, r, state, None, Some(hit))
             && enabled
         {
-            // A Create/Delete/Difficulty/Game Type window takes the clicks, so the list stays quiet.
             if menu.window == MenuWindow::None {
                 ui.record_button_sound(br, b);
             }
@@ -1011,9 +1003,7 @@ fn window_rect(ui: &Ui, rec: &Record) -> URect {
 }
 
 fn child(ui: &Ui, rec: &Record, k: &str) -> Option<Record> {
-    rec.str(k)
-        .map(str::to_owned)
-        .and_then(|p| ui.data.db.get_owned(&p))
+    rec.str(k).and_then(|p| ui.data.db.get(p).cloned())
 }
 
 fn image_at(ui: &mut Ui, rec: &Record, c: URect, additive: bool) {
@@ -1073,11 +1063,11 @@ fn difficulty_window(
     else {
         return;
     };
-    let c = window_rect(ui, &rec);
-    if let Some(bg) = child(ui, &rec, "backgroundImage") {
+    let c = window_rect(ui, rec);
+    if let Some(bg) = child(ui, rec, "backgroundImage") {
         image_at(ui, &bg, c, false);
     }
-    if let Some(t) = child(ui, &rec, "windowTitle") {
+    if let Some(t) = child(ui, rec, "windowTitle") {
         label(ui, &t, c, None);
     }
     let crucible = menu.crucible;
@@ -1133,15 +1123,15 @@ fn difficulty_window(
             "ultimateVeteran",
         ),
     };
-    if let Some(img) = child(ui, &rec, &format!("{field}Image")) {
+    if let Some(img) = child(ui, rec, &format!("{field}Image")) {
         image_at(ui, &img, c, false);
     }
     let t = localize(ui.fonts, title);
-    if let Some(l) = child(ui, &rec, "difficultyTitle") {
+    if let Some(l) = child(ui, rec, "difficultyTitle") {
         label(ui, &l, c, Some(&t));
     }
     let d = localize(ui.fonts, desc);
-    if let Some(l) = child(ui, &rec, "difficultyLabel") {
+    if let Some(l) = child(ui, rec, "difficultyLabel") {
         label(ui, &l, c, Some(&d));
     }
     let lines = [
@@ -1162,7 +1152,7 @@ fn difficulty_window(
             continue;
         };
         let text = localize(ui.fonts, &tag).replace("%d0", &v.to_string());
-        if let Some(l) = child(ui, &rec, k) {
+        if let Some(l) = child(ui, rec, k) {
             label(ui, &l, c, Some(&text));
         }
     }
@@ -1181,7 +1171,7 @@ fn difficulty_window(
             .collect()
     };
     for (o, k) in buttons.iter() {
-        let Some(b) = child(ui, &rec, &format!("{k}Button")) else {
+        let Some(b) = child(ui, rec, &format!("{k}Button")) else {
             continue;
         };
         let enabled = o.enabled_in(g, crucible);
@@ -1193,12 +1183,12 @@ fn difficulty_window(
             hits.push((r, Hit::Pick(*o)));
         }
         if *o == pick
-            && let Some(sel) = child(ui, &rec, &format!("{k}ButtonSelect"))
+            && let Some(sel) = child(ui, rec, &format!("{k}ButtonSelect"))
         {
             image_at(ui, &sel, c, true);
         }
     }
-    accept_cancel(ui, &rec, c, true, None, hits);
+    accept_cancel(ui, rec, c, true, None, hits);
 }
 
 /// The game-mode window (`GameModeWindow`, `gamemode_mastertable.dbr`, 610x570 centred;
@@ -1222,16 +1212,16 @@ fn gametype_window(
     else {
         return;
     };
-    let c = window_rect(ui, &rec);
-    if let Some(bg) = child(ui, &rec, "backgroundImage") {
+    let c = window_rect(ui, rec);
+    if let Some(bg) = child(ui, rec, "backgroundImage") {
         image_at(ui, &bg, c, false);
     }
-    if let Some(t) = child(ui, &rec, "windowTitle") {
+    if let Some(t) = child(ui, rec, "windowTitle") {
         label(ui, &t, c, None);
     }
     if !g.crucible
         && !g.custom
-        && let Some(img) = child(ui, &rec, "campaignImage")
+        && let Some(img) = child(ui, rec, "campaignImage")
     {
         image_at(ui, &img, c, false);
     }
@@ -1247,7 +1237,7 @@ fn gametype_window(
         // `GameModeWindow::Load` creates `survivalButton` only with the Crucible installed
         // (`Engine::SurvivalFilesExist`).
         let Some(b) =
-            child(ui, &rec, k).filter(|_| hit != Hit::ModeCrucible || !lists.arenas.is_empty())
+            child(ui, rec, k).filter(|_| hit != Hit::ModeCrucible || !lists.arenas.is_empty())
         else {
             continue;
         };
@@ -1258,30 +1248,25 @@ fn gametype_window(
     }
     if g.crucible {
         // (`mapLabel` is the custom campaigns' list heading: it would sit on the drop-down.)
-        if let Some(l) = child(ui, &rec, "boardLabel") {
-            let box_top = child(ui, &rec, "boardList")
+        if let Some(l) = child(ui, rec, "boardLabel") {
+            let box_top = child(ui, rec, "boardList")
                 .map_or(c.y, |b| c.y + ui.sc(b.f32("positionY").unwrap_or(270.0)));
             section_header(ui, &l, c, None, box_top);
         }
-        leaderboard(ui, &rec, c, &lists.board);
-        arena_drop(ui, &rec, c, g, &lists.arenas, hits);
+        leaderboard(ui, rec, c, &lists.board);
+        arena_drop(ui, rec, c, g, &lists.arenas, hits);
     }
     if g.custom {
-        if let Some(l) = child(ui, &rec, "mapLabel") {
-            let box_top = child(ui, &rec, "modText").map_or(c.y, |b| {
+        if let Some(l) = child(ui, rec, "mapLabel") {
+            let box_top = child(ui, rec, "modText").map_or(c.y, |b| {
                 c.y + ui.sc(b.f32("textPositionY").unwrap_or(246.0))
             });
             section_header(ui, &l, c, None, box_top);
         }
-        mod_text(
-            ui,
-            &rec,
-            c,
-            g.maps.get(g.pick).map_or("", |m| m.file_name()),
-        );
-        mod_list(ui, &rec, c, g, hits, mod_rows);
+        mod_text(ui, rec, c, g.maps.get(g.pick).map_or("", |m| m.file_name()));
+        mod_list(ui, rec, c, g, hits, mod_rows);
     }
-    accept_cancel(ui, &rec, c, true, None, hits);
+    accept_cancel(ui, rec, c, true, None, hits);
 }
 
 /// The selected custom map's file name (`gamemode_modtext.dbr`, a `menutextbox`: `textBoxXSize` ×
@@ -1377,7 +1362,6 @@ fn mod_list(
         if i == g.pick {
             ui.solid(row, color("dividerColor", 0.5));
         } else {
-            // The hover shade, shown by `live`.
             let e = ui.solid(row, color("dividerColor", 0.25));
             ui.commands.entity(e).insert((
                 HoverLook::Row {
@@ -1572,7 +1556,6 @@ fn arena_drop(
     let ll = ui.line_height(&list_style);
     for i in 0..=offered.len() {
         let row = URect::new(list.x, list.y + i as f32 * item_h, list.w, item_h);
-        // The hover shade, shown by `live`.
         let e = ui.solid(
             row,
             Color::srgba(
@@ -1610,21 +1593,21 @@ fn create_window(ui: &mut Ui, new: &crate::menu::NewCharacter, hits: &mut Vec<(U
     else {
         return;
     };
-    let c = window_rect(ui, &rec);
-    if let Some(bg) = child(ui, &rec, "backgroundImage") {
+    let c = window_rect(ui, rec);
+    if let Some(bg) = child(ui, rec, "backgroundImage") {
         image_at(ui, &bg, c, false);
     }
-    if let Some(l) = child(ui, &rec, "windowTitle") {
+    if let Some(l) = child(ui, rec, "windowTitle") {
         label(ui, &l, c, None);
     }
-    if let Some(l) = child(ui, &rec, "nameLabel") {
-        let box_top = child(ui, &rec, "playerName").map_or(c.y, |b| {
+    if let Some(l) = child(ui, rec, "nameLabel") {
+        let box_top = child(ui, rec, "playerName").map_or(c.y, |b| {
             c.y + ui.sc(b.f32("textPositionY").unwrap_or(125.0))
         });
         section_header(ui, &l, c, None, box_top);
     }
     let mut name_box = None;
-    if let Some(tb) = child(ui, &rec, "playerName") {
+    if let Some(tb) = child(ui, rec, "playerName") {
         // The caret while typing: `UIEditBox::Draw` (1 px white after the text, blinking every 600 ms).
         let r = text_box(ui, &tb, c, &new.name);
         if let Some(style) = tb.str("textFont") {
@@ -1659,7 +1642,7 @@ fn create_window(ui: &mut Ui, new: &crate::menu::NewCharacter, hits: &mut Vec<(U
         ("femaleButton", Hit::Female, new.female),
         ("hardcoreButton", Hit::Hardcore, new.hardcore),
     ] {
-        let Some(b) = child(ui, &rec, k) else {
+        let Some(b) = child(ui, rec, k) else {
             continue;
         };
         if let Some(r) = check(ui, &b, c, down, hit) {
@@ -1667,9 +1650,8 @@ fn create_window(ui: &mut Ui, new: &crate::menu::NewCharacter, hits: &mut Vec<(U
             hits.push((r, hit));
         }
     }
-    // The label is `tagMenuButton12` ("Next"; the record's own `tagMenuButton10` reads "Create").
     let next = localize(ui.fonts, "tagMenuButton12");
-    accept_cancel(ui, &rec, c, !new.name.trim().is_empty(), Some(&next), hits);
+    accept_cancel(ui, rec, c, !new.name.trim().is_empty(), Some(&next), hits);
 }
 
 fn delete_window(ui: &mut Ui, menu: &MainMenu, typed: &str, hits: &mut Vec<(URect, Hit)>) {
@@ -1680,30 +1662,30 @@ fn delete_window(ui: &mut Ui, menu: &MainMenu, typed: &str, hits: &mut Vec<(URec
     else {
         return;
     };
-    let c = window_rect(ui, &rec);
-    if let Some(bg) = child(ui, &rec, "backgroundImage") {
+    let c = window_rect(ui, rec);
+    if let Some(bg) = child(ui, rec, "backgroundImage") {
         image_at(ui, &bg, c, false);
     }
-    if let Some(l) = child(ui, &rec, "windowTitle") {
+    if let Some(l) = child(ui, rec, "windowTitle") {
         label(ui, &l, c, None);
     }
-    if let Some(l) = child(ui, &rec, "confirmLabel") {
+    if let Some(l) = child(ui, rec, "confirmLabel") {
         let name = menu
             .current()
             .map_or(String::new(), |e| e.gdc.header.name.clone());
         let text = format!("{name}\n{}", localize(ui.fonts, "tagMenuDelete01"));
-        let box_top = child(ui, &rec, "confirmTextBox").map_or(c.y, |b| {
+        let box_top = child(ui, rec, "confirmTextBox").map_or(c.y, |b| {
             c.y + ui.sc(b.f32("textPositionY").unwrap_or(175.0))
         });
         section_header(ui, &l, c, Some(&text), box_top);
     }
-    if let Some(tb) = child(ui, &rec, "confirmTextBox") {
+    if let Some(tb) = child(ui, rec, "confirmTextBox") {
         text_box(ui, &tb, c, &format!("{typed}_"));
     }
     let word = ui.fonts.tag("tagMenuDeleteConfirm").to_owned();
     accept_cancel(
         ui,
-        &rec,
+        rec,
         c,
         typed.trim().eq_ignore_ascii_case(&word),
         None,

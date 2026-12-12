@@ -55,7 +55,7 @@ fn player_aura_buffs_the_pet() {
     g.steps(3);
     assert!(
         g.get::<Loadout>(p)
-            .skill_active(&data.db, Sym::new(INFUSION)),
+            .skill_active(data.db, Sym::new(INFUSION)),
         "Elemental Infusion is on"
     );
     let hound = summon(&mut g, p, HOUND);

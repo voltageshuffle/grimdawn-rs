@@ -1,7 +1,6 @@
 //! The hover target the world mouse handler picks (`hover.rs`) and the cursor mark it carries:
 //! `gd_ui::cursor` reads them, the binary's hover system writes them.
 use crate::prelude::*;
-use alloc::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Kind {
@@ -44,14 +43,23 @@ pub enum Interact {
 #[derive(Resource, Default, PartialEq, Clone, Copy, Debug)]
 pub struct HoverPoint(pub Option<Vec2>);
 
+/// The hover name's source, resolved where it is drawn: a text tag, or a character record whose cached hover name
+/// and race text apply.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Name {
+    #[default]
+    None,
+    Tag(&'static str),
+    Record(&'static str),
+}
+
 #[derive(Resource, Default, PartialEq, Clone, Debug)]
 pub struct Hovered {
     pub entity: Option<Entity>,
-    pub name: Arc<str>,
+    pub name: Name,
     pub kind: Kind,
     pub interact: Interact,
     pub outline: Option<Vec3>,
-    pub race: Arc<str>,
     /// `monsterClassification` index (Common 0 … SuperBoss 5).
     pub classification: u8,
 }

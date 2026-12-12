@@ -171,7 +171,7 @@ pub fn draw_paged(
     draw_paged_live(ui, sel, picks, place, None, border, paging, true)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn draw_paged_live(
     ui: &mut Ui,
     sel: &Record,

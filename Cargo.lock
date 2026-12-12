@@ -16,7 +16,7 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anvil-app"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -30,19 +30,17 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
- "anvil-base",
  "anvil-ecs",
  "anvil-platform",
  "anvil-tasks",
- "log",
  "variadics_please",
 ]
 
 [[package]]
 name = "anvil-base"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -53,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -63,7 +61,6 @@ dependencies = [
  "anvil-utils",
  "arrayvec",
  "bitflags",
- "concurrent-queue",
  "fixedbitset",
  "indexmap",
  "log",
@@ -76,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -85,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -104,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "foldhash",
  "hashbrown",
@@ -113,11 +110,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -127,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -135,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -144,18 +141,15 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "anvil-platform",
- "async-task",
- "concurrent-queue",
- "futures-lite",
 ]
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -163,11 +157,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "anvil-window"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "libc",
@@ -184,12 +178,6 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
-
-[[package]]
-name = "async-task"
-version = "4.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "bitflags"
@@ -219,9 +207,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -272,15 +260,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "concurrent-queue"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "core_maths"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -297,12 +276,6 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "disqualified"
@@ -333,9 +306,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.17"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -361,24 +334,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "futures-core"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-lite"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730"
-dependencies = [
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
 name = "gd-audio"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -399,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "gd-formats"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -414,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -437,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "gd-game-core"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -449,6 +406,7 @@ dependencies = [
  "anvil-utils",
  "anyhow",
  "fastrand",
+ "foldhash",
  "gd-formats",
  "gd-rules",
  "gd-sim",
@@ -459,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "gd-render"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -481,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "gd-rules"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -490,9 +448,10 @@ dependencies = [
 
 [[package]]
 name = "gd-sim"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-platform",
+ "anvil-scene",
  "anyhow",
  "gd-formats",
  "gd-rules",
@@ -502,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "gd-story"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -515,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "gd-tools"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-platform",
  "anyhow",
@@ -527,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -552,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "gd-ui-kit"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -573,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "gd-world"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -595,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "grimdawn"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -637,9 +596,9 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "indexmap"
-version = "2.14.2"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
@@ -748,9 +707,9 @@ checksum = "105082f2ae42dd9deccf45ed56dbded39960d5cf84214e0ccb87abd0d3a6180b"
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -760,12 +719,6 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
-name = "pin-project-lite"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "png"

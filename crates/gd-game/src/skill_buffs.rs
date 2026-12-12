@@ -118,7 +118,6 @@ use crate::afflictions::Afflictions;
 use crate::collision::WorldCollision;
 use crate::combat::{side_of, side_ref_of};
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
 use gd_game_core::casting::level_f;
@@ -137,10 +136,10 @@ pub struct SkillBuffsPlugin;
 
 impl Plugin for SkillBuffsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<DebufTarget>()
-            .add_msg::<DebuffTick>()
-            .add_msg::<DispelOn>()
-            .add_msg::<DispelInstall>()
+        app.add_message::<DebufTarget>()
+            .add_message::<DebuffTick>()
+            .add_message::<DispelOn>()
+            .add_message::<DispelInstall>()
             .add_systems(
                 Update,
                 (run_buffs, dispels_on, stop_buffs_on_death, auto_toggles)
@@ -199,7 +198,7 @@ struct Launch {
 /// A received buff `Character::DispelSkillBuffs` removes: the classes with `SkillBuff_Passive::DispelBuff`.
 fn dispellable_buff(rec: &Record) -> bool {
     matches!(
-        rec.class.as_str(),
+        rec.class,
         "SkillBuff_Passive"
             | "SkillBuff_PassiveEndless"
             | "SkillBuff_PassiveCharged"
@@ -216,7 +215,7 @@ pub struct DebufTarget {
     pub buff: Sym,
     pub skill: Sym,
     pub level_index: usize,
-    pub mods: Vec<(Sym, usize)>,
+    pub mods: gd_game_core::skill_buffs::Mods,
     pub devotion: u32,
     /// Seconds (the transfer's whole milliseconds).
     pub secs: f32,
@@ -240,7 +239,7 @@ pub struct DebuffTick {
     pub skill: Sym,
     pub level_index: usize,
     /// The buff's modifiers (the transfer's).
-    pub mods: Arc<[(Sym, usize)]>,
+    pub mods: gd_game_core::skill_buffs::Mods,
 }
 
 /// What a created buff does on landing: `skillCastSound` at the holder, a trap / freeze's stun sound; on another
@@ -253,7 +252,7 @@ pub(crate) fn on_created(
     at: Vec3,
     put: Landed,
 ) {
-    if let Some(pak) = crate::combat_sounds::buff_cast(data, b.buff.as_str(), true) {
+    if let Some(pak) = crate::combat_sounds::buff_cast(data, b.buff, true) {
         debug!(
             "buff {} (level {}) on {target} -> {pak}",
             b.buff.as_str().rsplit('/').next().unwrap_or(""),
@@ -268,7 +267,7 @@ pub(crate) fn on_created(
     // `SkillBuff_DispelMagic::Install`.
     if data
         .db
-        .get(b.buff.as_str())
+        .get_sym(b.buff)
         .is_some_and(|r| r.class == DISPEL_MAGIC)
     {
         commands.write_message(DispelInstall {
@@ -276,33 +275,24 @@ pub(crate) fn on_created(
             holder: target,
             buff: b.buff,
             level_index: b.level_index,
-            mods: b.mods.clone(),
+            mods: b.mods,
         });
     }
     if put != Landed::New || target == b.from {
         return;
     }
-    let brec = data.db.get(b.buff.as_str());
-    let pak = brec
-        .as_ref()
-        .and_then(|r| {
-            r.strs_iter("charFxPakOtherNames")
-                .next()
-                .map(|p| p.to_string())
-        })
-        .or_else(|| {
-            data.db.get(b.skill.as_str()).and_then(|r| {
-                r.strs_iter("charFxPakOtherNames")
-                    .next()
-                    .map(|p| p.to_string())
-            })
-        });
+    let brec = data.db.get_sym(b.buff);
+    let pak = brec.and_then(gd_game_core::skill_fx::other_fx).or_else(|| {
+        data.db
+            .get_sym(b.skill)
+            .and_then(gd_game_core::skill_fx::other_fx)
+    });
     if let Some(pak) = pak {
         let toggled = data
             .db
-            .get(b.skill.as_str())
-            .is_some_and(|r| gd_sim::skills::is_toggle(&r.class));
-        crate::casting::attach_buff_fx(commands, data, &pak, target, b.skill, toggled);
+            .get_sym(b.skill)
+            .is_some_and(|r| gd_sim::skills::is_toggle(r.class));
+        crate::casting::attach_buff_fx(commands, data, pak, target, b.skill, toggled);
     }
 }
 
@@ -342,8 +332,9 @@ struct Pulse {
 
 /// Each frame, before the aura passes: buffs run out, debuffs land ([`DebufTarget`]), attack ([`DebuffTick`]) and
 /// hold (traps, freezes), contagious ones spread.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn run_buffs(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -353,7 +344,11 @@ pub fn run_buffs(
     bodies: Bodies,
     fx: Query<(Entity, &BuffFx)>,
     mut ticks: MessageWriter<DebuffTick>,
-    (chars, coll): (Query<&'static Character>, Res<WorldCollision>),
+    (chars, coll, meshes): (
+        Query<&'static Character>,
+        Res<WorldCollision>,
+        Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    ),
     (mut dying, breakables, invincible): (
         Query<(Entity, &Transform, &mut ReceivedBuffs), (With<Dead>, Added<Dead>)>,
         Query<(), With<gd_game_core::world::Breakable>>,
@@ -361,7 +356,7 @@ pub fn run_buffs(
     ),
 ) {
     let sight = Sight {
-        data: &data,
+        meshes: &meshes,
         chars: &chars,
         coll: &coll,
     };
@@ -387,11 +382,11 @@ pub fn run_buffs(
                 continue;
             }
             b.heal = 1.0;
-            if let Some(r) = data.db.get(b.buff.as_str()) {
+            if let Some(r) = data.db.get_sym(b.buff) {
                 let mods: Vec<_> = b
                     .mods
                     .iter()
-                    .filter_map(|(m, l)| data.db.get(m.as_str()).map(|r| (r, *l)))
+                    .filter_map(|(m, l)| data.db.get_sym(*m).map(|r| (r, *l)))
                     .collect();
                 let li = b.level_index;
                 crate::casting::Bonus::buff_duration(|k| {
@@ -420,6 +415,7 @@ pub fn run_buffs(
         alloc::collections::BTreeMap::new();
     for d in debufs.read() {
         land(
+            &profiles,
             &mut commands,
             &data,
             &mut targets,
@@ -436,7 +432,7 @@ pub fn run_buffs(
     for (&t, list) in fresh.iter_mut() {
         if let Ok((_, tf, _, _, aff)) = targets.get_mut(t) {
             run_debuffs(
-                &data.db,
+                data.db,
                 list,
                 t,
                 tf,
@@ -455,7 +451,7 @@ pub fn run_buffs(
     for (t, tf, _, buffs, aff) in &mut targets {
         if let Some(mut b) = buffs {
             run_debuffs(
-                &data.db,
+                data.db,
                 b.bypass_change_detection(),
                 t,
                 tf,
@@ -472,12 +468,12 @@ pub fn run_buffs(
         }
     }
     for (fx, at) in radius_fx {
-        gd_game_core::visuals::spawn_fx(&mut commands, &data, &fx, Transform::from_translation(at));
+        gd_game_core::visuals::spawn_fx(&mut commands, &data, fx, Transform::from_translation(at));
     }
     // The debuffs' projectiles: an area of the buff record's projectile at the holder for its `projectileDuration`
     // (whole s), radius `projectileExplosionRadius`.
     for l in launches {
-        let Some(rec) = data.db.get(l.buff.as_str()) else {
+        let Some(rec) = data.db.get_sym(l.buff) else {
             continue;
         };
         let dur = level_f(rec, "projectileDuration", l.level_index) as i32 as f32;
@@ -515,7 +511,7 @@ pub fn run_buffs(
         buffs.immune.clear();
     }
     let spreads = spread(
-        &data.db,
+        data.db,
         &mut targets,
         &others,
         &bodies,
@@ -526,6 +522,7 @@ pub fn run_buffs(
     );
     for d in &spreads {
         land(
+            &profiles,
             &mut commands,
             &data,
             &mut targets,
@@ -542,7 +539,9 @@ pub fn run_buffs(
 
 /// `Character::DebufTarget` → `CreateUpdateSkillBuff`: lands `d` on its target (in `fresh` when it has no buffs
 /// yet).
+#[allow(clippy::too_many_arguments)] // borrowed buff state passed flat
 fn land(
+    profiles: &Profiles,
     commands: &mut Commands,
     data: &GameData,
     targets: &mut Targets,
@@ -569,12 +568,12 @@ fn land(
     let b = ReceivedBuff {
         devotion: d.devotion,
         ..ReceivedBuff::new(
-            &data.db,
+            data.db,
             d.buff,
             d.skill,
             d.level_index,
             d.caster,
-            d.mods.clone(),
+            d.mods,
             d.secs,
         )
     };
@@ -589,7 +588,7 @@ fn land(
         && let Some((ty, _)) = b.hold
         && let Some(entry) = list.list.iter_mut().find(|x| x.buff == b.buff)
     {
-        entry.left = resisted_ms(entry.total, resistance(cb, ty)) / 1000.0;
+        entry.left = resisted_ms(entry.total, resistance(profiles, cb, ty)) / 1000.0;
     }
     // `SkillBuff_Contageous::Install`: the holder's immunity to its spread.
     if put.created() && b.contagion.is_some() {
@@ -608,7 +607,7 @@ fn land(
 
 /// `SkillBuff_Contageous::Update`'s spreads: the infections as [`DebufTarget`]s; the holders' budgets are written
 /// back.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn spread(
     db: &Database,
     targets: &mut Targets,
@@ -627,7 +626,7 @@ fn spread(
             continue;
         };
         let caster_side = side_of(&csd);
-        let Some(rec) = db.get(b.buff.as_str()) else {
+        let Some(rec) = db.get_sym(b.buff) else {
             continue;
         };
         let prof = contagion_profile(rec, b.level_index);
@@ -635,7 +634,7 @@ fn spread(
         let mut left = b.contagion.map_or(0, |c| c.left);
         // The transfer's duration: `skillActiveDuration` with the modifiers' (whole ms).
         let secs = ((level_f(rec, "skillActiveDuration", b.level_index)
-            + mod_sum(db, &b.mods, "skillActiveDuration"))
+            + mod_sum(db, b.mods, "skillActiveDuration"))
             * 1000.0) as i32 as f32
             / 1000.0;
         if prof.radius > 0.0 {
@@ -669,7 +668,7 @@ fn spread(
                     buff: b.buff,
                     skill: b.skill,
                     level_index: b.level_index,
-                    mods: b.mods.clone(),
+                    mods: b.mods,
                     devotion: b.devotion,
                     secs,
                     cast: false,
@@ -738,7 +737,7 @@ pub struct DispelInstall {
     pub holder: Entity,
     pub buff: Sym,
     pub level_index: usize,
-    pub mods: Vec<(Sym, usize)>,
+    pub mods: gd_game_core::skill_buffs::Mods,
 }
 
 /// `SkillBuff_DispelMagic::Install`: on a foe of the caster its buffs go and the caster attacks it with the buff
@@ -755,7 +754,7 @@ fn install_dispels(
         let (Ok(csd), Ok(hsd)) = (sides.get(i.caster), sides.get(i.holder)) else {
             continue;
         };
-        let Some(rec) = data.db.get(i.buff.as_str()) else {
+        let Some(rec) = data.db.get_sym(i.buff) else {
             continue;
         };
         if i.caster != i.holder && side_of(&csd).foe(side_ref_of(&hsd)) {
@@ -772,7 +771,7 @@ fn install_dispels(
                 buff: i.buff,
                 skill: i.buff,
                 level_index: i.level_index,
-                mods: Arc::from(i.mods.as_slice()),
+                mods: i.mods,
             });
         } else {
             let friendly = rec.bool("dispelFriendly");
@@ -789,7 +788,7 @@ fn install_dispels(
 /// Applies [`DispelOn`]: removed received buffs end like run-out ones; the character's own buff-self skills stop
 /// (`skillDeactivatedSound`): timed buffs, toggles (the player's into `SkillBook::dispelled`, see
 /// [`auto_toggles`]), damage auras and the player's form.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn dispel_on(
     mut commands: Commands,
     data: Res<GameData>,
@@ -809,8 +808,8 @@ fn dispel_on(
 ) {
     // A skill of a class whose `DispellSelfBuff` does nothing, or with a `notDispelable` profile, keeps running.
     let keep = |name: Sym| {
-        data.db.get(name.as_str()).is_some_and(|r| {
-            !stopped_by_dispel(&r.class)
+        data.db.get_sym(name).is_some_and(|r| {
+            !stopped_by_dispel(r.class)
                 || gd_sim::skills::profile_name(r)
                     .and_then(|p| data.db.get(p))
                     .unwrap_or(r)
@@ -823,7 +822,7 @@ fn dispel_on(
         };
         if let Some(mut list) = received {
             let strip = |b: &ReceivedBuff| {
-                data.db.get(b.buff.as_str()).is_some_and(|r| {
+                data.db.get_sym(b.buff).is_some_and(|r| {
                     !r.bool("notDispelable")
                         && ((d.buffs && dispellable_buff(r)) || (d.debuffs && is_debuff(r)))
                 })
@@ -838,7 +837,7 @@ fn dispel_on(
         if d.buffs {
             let mut stopped: Vec<Sym> = Vec::new();
             if let Some(mut ms) = ms {
-                stopped.extend(ms.dispel(&data.db, keep));
+                stopped.extend(ms.dispel(data.db, keep));
             }
             if let Some(mut p) = pet {
                 stopped.extend(p.dispel(keep));
@@ -863,17 +862,17 @@ fn dispel_on(
                     b.2 = 0.0;
                 }
                 let on: Vec<Sym> = l
-                    .skills_and_item_toggles(&data.db)
+                    .skills_and_item_toggles(data.db)
                     .iter()
                     .chain(l.granted.iter())
                     .filter(|&&(s, lv)| {
                         lv > 0
                             && !keep(s)
-                            && l.skill_active(&data.db, s)
+                            && l.skill_active(data.db, s)
                             && data
                                 .db
-                                .get(s.as_str())
-                                .is_some_and(|r| gd_sim::skills::is_toggle(&r.class))
+                                .get_sym(s)
+                                .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
                     })
                     .map(|&(s, _)| s)
                     .collect();
@@ -928,7 +927,7 @@ fn stop_shields(commands: &mut Commands, data: &GameData, target: Entity, stoppe
     let shields: Vec<Sym> = stopped
         .iter()
         .filter(|s| {
-            data.db.get(s.as_str()).is_some_and(|r| {
+            data.db.get_sym(**s).is_some_and(|r| {
                 absorbs(r)
                     || gd_sim::skills::profile_name(r)
                         .and_then(|p| data.db.get(p))
@@ -974,7 +973,7 @@ pub(crate) fn timed_buffs_ended(
 /// Death stops the character's own timed buffs: `SkillManager::ImDead` `StopSkill`s every active-list and item-list
 /// skill, which ends a timed self buff as a dispel does: `skillDeactivatedSound`, its effects and absorb go, the
 /// profile rebuilds. The same for monsters' and pets' lists. A form entry stays: it leaves with the form.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn stop_buffs_on_death(
     mut commands: Commands,
     data: Res<GameData>,
@@ -1035,7 +1034,7 @@ fn stop_buffs_on_death(
 ///   [`gd_sim::skills::ExclusiveRank`] (points spent, then mastery enumeration, then item bonus). So the highest one
 ///   runs. An item toggle's level is its granted level with no augment. PORT: several on (a load) keep the first of
 ///   the book that no later one beats.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn auto_toggles(
     mut commands: Commands,
     data: Res<GameData>,
@@ -1066,7 +1065,7 @@ fn auto_toggles(
             continue;
         }
         // (record, profile record, learned, item level) of each toggle the player has.
-        let toggles: Vec<(Sym, Record, bool, u32)> = l
+        let toggles: Vec<(Sym, &Record, bool, u32)> = l
             .skills
             .skills
             .iter()
@@ -1074,8 +1073,8 @@ fn auto_toggles(
             .map(|&(s, _)| (s, true, 0))
             .chain(l.item_toggles(db).into_iter().map(|(s, lv)| (s, false, lv)))
             .filter_map(|(s, learned, lv)| {
-                db.get_owned(s.as_str())
-                    .filter(|r| gd_sim::skills::is_toggle(&r.class))
+                db.get_sym(s)
+                    .filter(|r| gd_sim::skills::is_toggle(r.class))
                     .map(|r| (s, r, learned, lv))
             })
             .collect();
@@ -1085,10 +1084,9 @@ fn auto_toggles(
         if dead {
             stopped.extend(toggles.iter().filter(|t| is_on(&l, t.0)).map(|t| t.0));
         } else if !received.as_ref().is_some_and(|r| {
-            r.list.iter().any(|b| {
-                db.get(b.buff.as_str())
-                    .is_some_and(|r| r.class == DISPEL_MAGIC)
-            })
+            r.list
+                .iter()
+                .any(|b| db.get_sym(b.buff).is_some_and(|r| r.class == DISPEL_MAGIC))
         }) {
             // The flag sits on the buff record (`auraconviction1_buff`).
             let exclusive = |s: Sym| {
@@ -1096,7 +1094,7 @@ fn auto_toggles(
                     .is_some_and(|r| r.bool("exclusiveSkill"))
             };
             let trees = data.skill_trees();
-            let book = l.effective_skills(db, &trees);
+            let book = l.effective_skills(db, trees);
             let ranks: Vec<gd_sim::skills::ExclusiveRank> = toggles
                 .iter()
                 .map(|&(s, _, learned, item)| gd_sim::skills::ExclusiveRank {
@@ -1129,7 +1127,7 @@ fn auto_toggles(
                     None => current = Some((s, lv)),
                 }
             }
-            for &(s, ref r, learned, _) in &toggles {
+            for &(s, r, learned, _) in &toggles {
                 if is_on(&l, s) || stopped.contains(&s) {
                     continue;
                 }
@@ -1180,7 +1178,7 @@ fn removed(
 ) {
     for pak in gone
         .iter()
-        .filter_map(|g| crate::combat_sounds::buff_cast(data, g.buff.as_str(), false))
+        .filter_map(|g| crate::combat_sounds::buff_cast(data, g.buff, false))
     {
         commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
     }
@@ -1194,12 +1192,12 @@ fn removed(
 /// The modifiers' values of `field` (`GetSkillModifierData`).
 fn mod_sum(db: &Database, mods: &[(Sym, usize)], field: &str) -> f32 {
     mods.iter()
-        .filter_map(|(m, li)| db.get(m.as_str()).map(|m| level_f(m, field, *li)))
+        .filter_map(|(m, li)| db.get_sym(*m).map(|m| level_f(m, field, *li)))
         .sum()
 }
 /// `SkillBuff_DebufTrap::GetResistance`: the sum of the holder's defense attributes of that type.
-fn resistance(cb: &Combatant, ty: CombatType) -> f32 {
-    cb.profile
+fn resistance(profiles: &Profiles, cb: &Combatant, ty: CombatType) -> f32 {
+    profiles[cb.profile]
         .resistances
         .iter()
         .filter(|r| r.0 == ty)
@@ -1218,7 +1216,7 @@ pub fn resisted_ms(secs: f32, res: f32) -> f32 {
 }
 
 /// Runs the debuffs' attack and hold timers on `holder` at `at`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn run_debuffs(
     db: &Database,
     buffs: &mut ReceivedBuffs,
@@ -1232,7 +1230,7 @@ fn run_debuffs(
     out: &mut MessageWriter<DebuffTick>,
     pulses: &mut Vec<Pulse>,
     launches: &mut Vec<Launch>,
-    radius_fx: &mut Vec<(String, Vec3)>,
+    radius_fx: &mut Vec<(Sym, Vec3)>,
 ) {
     let at = tf.translation;
     let holder_at = others.get(holder).ok().map(|o| *o.1);
@@ -1251,7 +1249,7 @@ fn run_debuffs(
             c.next -= dt;
             if c.spreading && c.next <= 0.0 {
                 c.next = db
-                    .get(b.buff.as_str())
+                    .get_sym(b.buff)
                     .map_or(1.0, |r| contagion_profile(r, b.level_index).interval);
                 pulses.push(Pulse {
                     holder,
@@ -1271,7 +1269,7 @@ fn run_debuffs(
             continue;
         };
         let caster_side = side_of(&csd);
-        let Some(rec) = db.get(b.buff.as_str()) else {
+        let Some(rec) = db.get_sym(b.buff) else {
             continue;
         };
         if rec.class == DEBUF_PROJECTILE {
@@ -1299,19 +1297,19 @@ fn run_debuffs(
                 buff: b.buff,
                 skill: b.skill,
                 level_index: b.level_index,
-                mods: Arc::from(b.mods.as_slice()),
+                mods: b.mods,
             });
             continue;
         }
         // `SkillBuff_DebufRadius::Update`: the profile's `radiusEffectName` at the holder, then the caster's foes
         // within the buff's `skillTargetRadius` (with its modifiers') of the holder, the holder included, that the
         // holder sees.
-        if let Some(fx) = radius_effect(rec, b.level_index) {
+        if let Some(fx) = gd_game_core::skill_fx::listed_radius_effect(rec, b.level_index) {
             radius_fx.push((fx, at));
         }
         let r = level_f(rec, "skillTargetRadius", b.level_index)
-            + mod_sum(db, &b.mods, "skillTargetRadius");
-        let mods: Arc<[(Sym, usize)]> = Arc::from(b.mods.as_slice());
+            + mod_sum(db, b.mods, "skillTargetRadius");
+        let mods = b.mods;
         for (t, tt, tcb, v) in others.iter() {
             if caster_side.hits(&v)
                 && t != b.from
@@ -1325,26 +1323,16 @@ fn run_debuffs(
                     buff: b.buff,
                     skill: b.skill,
                     level_index: b.level_index,
-                    mods: mods.clone(),
+                    mods,
                 });
             }
         }
     }
 }
 
-/// A `SkillBuff_DebufRadius` profile's `radiusEffectName` for a level (clamped to the list's last entry; an empty
-/// name plays nothing).
-fn radius_effect(rec: &gd_formats::arz::Record, level_index: usize) -> Option<String> {
-    rec.strs_iter("radiusEffectName")
-        .nth(level_index)
-        .or_else(|| rec.strs_iter("radiusEffectName").last())
-        .filter(|f| !f.is_empty())
-        .map(|f| f.to_string())
-}
-
 /// What a holder's `IsTargetInLOS` needs.
 struct Sight<'a, 'w, 's> {
-    data: &'a GameData,
+    meshes: &'a anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     chars: &'a Query<'w, 's, &'static Character>,
     coll: &'a WorldCollision,
 }
@@ -1355,7 +1343,7 @@ impl Sight<'_, '_, '_> {
         let (Ok(ch), Ok(tch)) = (self.chars.get(holder), self.chars.get(target)) else {
             return true;
         };
-        let (head, aim) = crate::monster_skills::sight_ray(self.data, ch, at, tat, Some(tch));
+        let (head, aim) = crate::monster_skills::sight_ray(self.meshes, ch, at, tat, Some(tch));
         self.coll.los_clear(head, aim)
     }
 }

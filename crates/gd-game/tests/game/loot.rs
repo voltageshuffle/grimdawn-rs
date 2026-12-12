@@ -20,11 +20,11 @@ fn game() -> Option<(TestGame, Entity)> {
 
 fn drop(g: &mut TestGame, at: Vec3, items: Vec<Item>, gold: &[u32]) {
     let world = g.app.world_mut();
-    let idb =
-        gd_sim::items::ItemDb::new(world.resource::<gd_game_core::data::GameData>().db.clone());
+    let db = world.resource::<gd_game_core::data::GameData>().db;
+    let idb = db;
     {
         let mut commands = world.commands();
-        drop_loot(&mut commands, &idb, at, items, gold);
+        drop_loot(&mut commands, idb, at, items, gold);
     }
     world.flush();
 }
@@ -62,11 +62,7 @@ fn gold_nearby_is_picked_up() {
         .collect();
     assert_eq!(texts.len(), 1);
     assert_eq!(
-        (
-            texts[0].tag.as_str(),
-            texts[0].args.as_slice(),
-            texts[0].flags
-        ),
+        (texts[0].tag, texts[0].args.as_slice(), texts[0].flags),
         (
             "GiveMoneyFormat",
             &[gd_game_core::floating::TextArg::Num(25.0)][..],
@@ -130,15 +126,13 @@ fn kills_drop_loot() {
             30,
             Vec3::new(15.0, 0.0, i as f32 - 10.0),
         );
-        g.app
-            .world_mut()
-            .write_message(gd_game::combat::MonsterKilled {
-                record: "records/creatures/enemies/humanoutlaw_melee_b02.dbr".into(),
-                level: 30,
-                position: Vec3::new(15.0, 0.0, i as f32 - 10.0),
-                entity: z,
-                killer: None,
-            });
+        g.kill(
+            "records/creatures/enemies/humanoutlaw_melee_b02.dbr",
+            30,
+            Vec3::new(15.0, 0.0, i as f32 - 10.0),
+            z,
+            None,
+        );
         g.step();
     }
     assert!(!ground(&mut g).is_empty(), "20 outlaws dropped nothing");

@@ -20,36 +20,37 @@
 //! simply add: each bonus contributes its own entries to the pet's accumulator.
 
 use super::*;
+use alloc::borrow::Cow;
 
-pub fn pet_bonuses(
-    data: &gd_game_core::data::GameData,
+pub fn pet_bonuses<'a>(
+    data: &'a gd_game_core::data::GameData,
     loadout: &Loadout,
-) -> Vec<(gd_formats::arz::Record, usize)> {
+) -> Vec<(Cow<'a, gd_formats::arz::Record>, usize)> {
     pet_bonuses_with(data, loadout, None)
 }
 
 /// `owner_buffs`: buffs other sources keep on the owner (a Crucible power-up's).
-pub fn pet_bonuses_with(
-    data: &gd_game_core::data::GameData,
+pub fn pet_bonuses_with<'a>(
+    data: &'a gd_game_core::data::GameData,
     loadout: &Loadout,
     owner_buffs: Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
-) -> Vec<(gd_formats::arz::Record, usize)> {
+) -> Vec<(Cow<'a, gd_formats::arz::Record>, usize)> {
     pet_bonus_sources(data, loadout, owner_buffs)
         .into_iter()
         .map(|(_, b, li)| (b, li))
         .collect()
 }
 /// Pet bonuses shown for one pet, filtered by its class and pet types.
-pub fn pet_sheet_bonuses(
-    data: &gd_game_core::data::GameData,
+pub fn pet_sheet_bonuses<'a>(
+    data: &'a gd_game_core::data::GameData,
     loadout: &Loadout,
     owner_buffs: Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
     pet: &gd_formats::arz::Record,
-) -> Vec<(gd_formats::arz::Record, usize)> {
+) -> Vec<(Cow<'a, gd_formats::arz::Record>, usize)> {
     if pet.class != "Pet" {
         return Vec::new();
     }
-    let types: Vec<String> = pet.strs_iter("petTypeNames").map(str::to_string).collect();
+    let types: Vec<&str> = pet.strs_iter("petTypeNames").collect();
     pet_bonus_sources(data, loadout, owner_buffs)
         .into_iter()
         .filter(|(_, b, _)| bonus_applies(b, &types))
@@ -57,25 +58,35 @@ pub fn pet_sheet_bonuses(
         .collect()
 }
 
+/// The `petBonusName` record of `r`.
+fn bonus_record<'a>(
+    db: &'a gd_formats::vfs::Database,
+    r: &gd_formats::arz::Record,
+) -> Option<&'a gd_formats::arz::Record> {
+    r.str("petBonusName")
+        .filter(|s| !s.is_empty())
+        .and_then(|p| db.get(p))
+}
+
 /// With each bonus's skill or buff record (`None`: an item's, installed with skill id 0).
-pub(super) fn pet_bonus_sources(
-    data: &gd_game_core::data::GameData,
+pub(super) fn pet_bonus_sources<'a>(
+    data: &'a gd_game_core::data::GameData,
     loadout: &Loadout,
     owner_buffs: Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
-) -> Vec<(Option<Sym>, gd_formats::arz::Record, usize)> {
+) -> Vec<(Option<Sym>, Cow<'a, gd_formats::arz::Record>, usize)> {
     let db = &data.db;
     let mut out = Vec::new();
     // Learned skills with their bonus installed (`Skill::InstallPetBonus`): a `Skill_Passive` always, a
     // toggle while on (`Skill.active`), modifiers with their skill; at `GetCurrentLevel`. Duration buffs:
     // from the running buffs below.
     let trees = data.skill_trees();
-    let eff = loadout.effective_skills(db, &trees);
+    let eff = loadout.effective_skills(db, trees);
     let base_of = |name: Sym| trees.parent(name, false);
     let installs = |name: Sym| -> bool {
-        let Some(r) = db.get(name.as_str()) else {
+        let Some(r) = db.get_sym(name) else {
             return false;
         };
-        match r.class.as_str() {
+        match r.class {
             "Skill_BuffSelfToggled" => loadout.skill_active(db, name),
             "Skill_BuffSelfDuration" => false,
             _ => true,
@@ -93,12 +104,8 @@ pub(super) fn pet_bonus_sources(
         if !on {
             continue;
         }
-        if let Some(b) = db.get_owned(name.as_str()).and_then(|r| {
-            r.str("petBonusName")
-                .filter(|s| !s.is_empty())
-                .and_then(|p| db.get_owned(p))
-        }) {
-            out.push((Some(name), b, level as usize - 1));
+        if let Some(b) = db.get_sym(name).and_then(|r| bonus_record(db, r)) {
+            out.push((Some(name), Cow::Borrowed(b), level as usize - 1));
         }
     }
     // The worn items' granted skills the book has not learned (item toggles and passives: the engine's item skills
@@ -114,12 +121,8 @@ pub(super) fn pet_bonus_sources(
         if level == 0 || !installs(name) {
             continue;
         }
-        if let Some(b) = db.get(name.as_str()).and_then(|r| {
-            r.str("petBonusName")
-                .filter(|s| !s.is_empty())
-                .and_then(|p| db.get_owned(p))
-        }) {
-            out.push((Some(name), b, level as usize - 1));
+        if let Some(b) = db.get_sym(name).and_then(|r| bonus_record(db, r)) {
+            out.push((Some(name), Cow::Borrowed(b), level as usize - 1));
         }
     }
     // Running buffs: a `Skill_BuffSelfDuration` (`InitializeBuff`) or a buff record on a character
@@ -136,13 +139,12 @@ pub(super) fn pet_bonus_sources(
         .filter(|(r, _)| {
             buff_class(r)
                 || (r.class == "Skill_Modifier"
-                    && base_of(Sym::new(&r.name))
-                        .and_then(|b| db.get(b.as_str()))
+                    && base_of(Sym::new(r.name))
+                        .and_then(|b| db.get_sym(b))
                         .is_some_and(buff_class))
         })
-        .map(|(r, li)| (Sym::new(&r.name), li))
+        .map(|(r, li)| (Sym::new(r.name), li))
         .collect();
-    // A buff another character keeps on the owner installs its `petBonusName` for the owner too.
     running.extend(
         owner_buffs
             .into_iter()
@@ -152,36 +154,31 @@ pub(super) fn pet_bonus_sources(
     for &(name, l) in &loadout.skills.skills {
         if l == 0
             || !db
-                .get(name.as_str())
+                .get_sym(name)
                 .is_some_and(|r| r.class == "Skill_BuffRadiusToggled")
             || !loadout.skill_active(db, name)
         {
             continue;
         }
         let li = loadout.skill_level(db, &eff, name).max(1) as usize - 1;
-        if let Some(e) = crate::auras::emission(db, name, li, Vec::new(), true).filter(|e| !e.debuf)
-        {
+        if let Some(e) = crate::auras::emission(db, name, li, &[], true).filter(|e| !e.debuf) {
             running.push((e.buff, li));
         }
     }
     for (name, li) in running {
-        if let Some(b) = db.get_owned(name.as_str()).and_then(|r| {
-            r.str("petBonusName")
-                .filter(|s| !s.is_empty())
-                .and_then(|p| db.get_owned(p))
-        }) {
-            out.push((Some(name), b, li));
+        if let Some(b) = db.get_sym(name).and_then(|r| bonus_record(db, r)) {
+            out.push((Some(name), Cow::Borrowed(b), li));
         }
     }
-    // The records an item's `petBonusName` is read from: `ItemEquipment::InitializeItem` (base, prefix, suffix:
-    // `CreateItemPetBonus`), `ItemArtifact::Load` (its own record, the relic slot item), `ItemRelic::Load`
-    // (a component, installed by `ItemRelic::InstallOnCharacter`), `ItemEnchantment::Load` (the augment) and
-    // `ItemEquipment::AddAscendantBonus` (the ascendant affix). A completion bonus is read only by
-    // `ItemArtifact::InitializeItem`; the one a component completes on worn gear (`relic_bonus`, the stock
-    // `lootaffixes/completion` records) is only stored by `ItemEquipment::AddRelic`. Nothing reads a modifier's.
     for it in &loadout.items {
-        let class = db.get(&it.base_name).map(|r| r.class.as_str());
+        let class = db.get(&it.base_name).map(|r| r.class);
         let artifact = class == Some("ItemArtifact");
+        // The records an item's `petBonusName` is read from: `ItemEquipment::InitializeItem` (base, prefix, suffix:
+        // `CreateItemPetBonus`), `ItemArtifact::Load` (its own record, the relic slot item), `ItemRelic::Load`
+        // (a component, installed by `ItemRelic::InstallOnCharacter`), `ItemEnchantment::Load` (the augment) and
+        // `ItemEquipment::AddAscendantBonus` (the ascendant affix). A completion bonus is read only by
+        // `ItemArtifact::InitializeItem`; the one a component completes on worn gear (`relic_bonus`, the stock
+        // `lootaffixes/completion` records) is only stored by `ItemEquipment::AddRelic`. Nothing reads a modifier's.
         let equipment = class.is_some_and(gd_sim::items::resolve::is_equipment_class);
         let affix_jitter = |name: &str| {
             db.get(name)
@@ -208,11 +205,7 @@ pub(super) fn pet_bonus_sources(
             if !read {
                 continue;
             }
-            if let Some(b) = db.get_owned(rec).and_then(|r| {
-                r.str("petBonusName")
-                    .filter(|s| !s.is_empty())
-                    .and_then(|p| db.get_owned(p))
-            }) {
+            if let Some(b) = db.get(rec).and_then(|r| bonus_record(db, r)) {
                 out.push((
                     None,
                     gd_sim::items::pet_bonus::jittered(b, it.seed, jitter),
@@ -223,24 +216,20 @@ pub(super) fn pet_bonus_sources(
     }
     // `ItemSet::PetBonusInstall`: the set's `petBonusName` (level 0) with n pieces worn when
     // `petBonusLevel[n - 1]` (clamped to the last) is non-zero, or always when that list is empty.
-    let mut worn: anvil_platform::collections::HashMap<String, usize> =
-        anvil_platform::collections::HashMap::default();
+    let mut worn = SymMap::<usize>::default();
     for it in &loadout.items {
-        if let Some(set) = db.get(&it.base_name).and_then(|r| {
-            r.str("itemSetName")
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase)
-        }) {
-            *worn.entry(set).or_default() += 1;
+        if let Some(set) = db
+            .get(&it.base_name)
+            .and_then(|r| r.str("itemSetName").filter(|s| !s.is_empty()))
+        {
+            *worn.entry(Sym::new(set)).or_default() += 1;
         }
     }
     for (set, n) in worn {
-        let Some(sr) = db.get(&set) else { continue };
-        let Some(b) = sr
-            .str("petBonusName")
-            .filter(|s| !s.is_empty())
-            .and_then(|p| db.get_owned(p))
-        else {
+        let Some(sr) = db.get(set.as_str()) else {
+            continue;
+        };
+        let Some(b) = bonus_record(db, sr) else {
             continue;
         };
         let level = sr
@@ -248,13 +237,13 @@ pub(super) fn pet_bonus_sources(
             .nth(n - 1)
             .or_else(|| sr.f32s_iter("petBonusLevel").last());
         if level.is_none_or(|v| v != 0.0) {
-            out.push((None, b, 0));
+            out.push((None, Cow::Borrowed(b), 0));
         }
     }
     out
 }
 
-pub(super) fn bonus_applies(bonus: &gd_formats::arz::Record, pet_types: &[String]) -> bool {
+pub(super) fn bonus_applies(bonus: &gd_formats::arz::Record, pet_types: &[&str]) -> bool {
     gd_sim::skills::pet_bonus_applies(bonus, pet_types)
 }
 
@@ -264,17 +253,14 @@ pub(super) fn bonus_applies(bonus: &gd_formats::arz::Record, pet_types: &[String
 /// player's own stats, [`Pet::player_scaling`]).
 ///
 /// Each bonus's damage over time is keyed apart from the rest ([`split_dot_slots`]).
-pub(super) fn bonuses_for(
-    all: &[(gd_formats::arz::Record, usize)],
+pub(super) fn bonuses_for<'b>(
+    all: &'b [(Cow<'_, gd_formats::arz::Record>, usize)],
     pet: &gd_formats::arz::Record,
-) -> Vec<(gd_formats::arz::Record, usize)> {
+) -> Vec<(Cow<'b, gd_formats::arz::Record>, usize)> {
     if pet.class == "PetPlayerScaling" {
         return Vec::new();
     }
-    let types: Vec<String> = pet
-        .strs_iter("petTypeNames")
-        .map(|s| s.to_string())
-        .collect();
+    let types: Vec<&str> = pet.strs_iter("petTypeNames").collect();
     let mut out = Vec::with_capacity(all.len());
     for (b, li) in all.iter().filter(|(b, _)| bonus_applies(b, &types)) {
         split_dot_slots(b, *li, &mut out);
@@ -312,16 +298,15 @@ fn attribute_loads(rec: &gd_formats::arz::Record, d: &gd_sim::attributes::FieldD
 ///
 /// Each damage over time of the bonus becomes a record of its own carrying its id
 /// ([`gd_sim::actor::DOT_SLOT_FIELD`]); the rest stays in the bonus's record.
-fn split_dot_slots(
-    bonus: &gd_formats::arz::Record,
+fn split_dot_slots<'b>(
+    bonus: &'b gd_formats::arz::Record,
     level_index: usize,
-    out: &mut Vec<(gd_formats::arz::Record, usize)>,
+    out: &mut Vec<(Cow<'b, gd_formats::arz::Record>, usize)>,
 ) {
     use gd_sim::attributes::{AttrFamily, DAMAGE_LOAD_ORDER, class_def};
     let mut slots: Vec<(usize, &gd_sim::attributes::FieldDef)> = Vec::new();
     let mut id = 0;
     for class in DAMAGE_LOAD_ORDER {
-        // The skill store's first attribute is the skill's physical damage, not an item's base physical damage.
         let class = match class {
             "DamageAttribute_BasePhysical" => "DamageAttribute_Physical",
             c if c.starts_with("DamageAttributeAbsBase_") => continue,
@@ -338,7 +323,7 @@ fn split_dot_slots(
         }
     }
     if slots.is_empty() {
-        out.push((bonus.clone(), level_index));
+        out.push((Cow::Borrowed(bonus), level_index));
         return;
     }
     let fields = |d: &gd_sim::attributes::FieldDef| {
@@ -346,29 +331,42 @@ fn split_dot_slots(
             .into_iter()
             .flatten()
     };
-    let mut rest = bonus.clone();
-    Arc::make_mut(&mut rest.fields).retain(|(k, _)| {
-        !slots
-            .iter()
-            .any(|(_, d)| fields(d).any(|f| k.eq_ignore_ascii_case(f)))
-    });
-    out.push((rest, level_index));
+    let rest = bonus
+        .fields()
+        .iter()
+        .filter(|(k, _)| {
+            !slots
+                .iter()
+                .any(|(_, d)| fields(d).any(|n| k.eq_ignore_ascii_case(n)))
+        })
+        .cloned()
+        .collect();
+    out.push((
+        Cow::Owned(gd_formats::arz::Record::new(bonus.name, bonus.class, rest)),
+        level_index,
+    ));
     for (id, d) in slots {
-        let mut dot = bonus.clone();
-        let fields_of = Arc::make_mut(&mut dot.fields);
-        fields_of.retain(|(k, _)| fields(d).any(|f| k.eq_ignore_ascii_case(f)));
-        fields_of.push((
-            gd_sim::actor::DOT_SLOT_FIELD.into(),
-            vec![gd_formats::arz::RawValue::Float(id as f32)],
+        let mut dot: Vec<_> = bonus
+            .fields()
+            .iter()
+            .filter(|(k, _)| fields(d).any(|n| k.eq_ignore_ascii_case(n)))
+            .cloned()
+            .collect();
+        dot.push((
+            gd_sim::actor::DOT_SLOT_FIELD,
+            gd_formats::arz::RawValue::Float(id as f32).into(),
         ));
-        out.push((dot, level_index));
+        out.push((
+            Cow::Owned(gd_formats::arz::Record::new(bonus.name, bonus.class, dot)),
+            level_index,
+        ));
     }
 }
 
 /// The pet bonus character effects a pet wears: (source skill or buff record, its `charFxPakPetNames`
 /// pak), in bonus order. Kept by [`sync_pet_bonus_fx`].
 #[derive(Component, Default, Debug, PartialEq)]
-pub struct PetBonusFx(pub Vec<(Sym, String)>);
+pub struct PetBonusFx(pub Vec<(Sym, &'static str)>);
 
 /// The engine keys a pet bonus effect by the source skill's object id, apart from the pet's own buffs.
 pub fn pet_bonus_fx_key(source: Sym) -> Sym {
@@ -377,10 +375,10 @@ pub fn pet_bonus_fx_key(source: Sym) -> Sym {
 
 /// Every skill-installed bonus that reaches the pet with a `charFxPakPetNames` entry at its level.
 pub(super) fn bonus_fx(
-    bonuses: &[(Option<Sym>, gd_formats::arz::Record, usize)],
-    pet_types: &[String],
-) -> Vec<(Sym, String)> {
-    let mut out: Vec<(Sym, String)> = Vec::new();
+    bonuses: &[(Option<Sym>, Cow<'_, gd_formats::arz::Record>, usize)],
+    pet_types: &[&str],
+) -> Vec<(Sym, &'static str)> {
+    let mut out: Vec<(Sym, &'static str)> = Vec::new();
     for (src, b, li) in bonuses {
         let Some(src) = *src else { continue };
         if !bonus_applies(b, pet_types) {
@@ -415,14 +413,14 @@ pub(super) fn sync_pet_bonus_fx(
             } else {
                 let sources =
                     sources.get_or_insert_with(|| pet_bonus_sources(&data, &loadout, None));
-                let types: Vec<String> = data
+                let types: Vec<&str> = data
                     .db
-                    .get(&pet.record)
-                    .map(|r| r.strs_iter("petTypeNames").map(|s| s.to_string()).collect())
+                    .get_sym(pet.record)
+                    .map(|r| r.strs_iter("petTypeNames").collect())
                     .unwrap_or_default();
                 bonus_fx(sources, &types)
             };
-            let old = have.as_ref().map(|h| h.0.clone()).unwrap_or_default();
+            let old: &[(Sym, &'static str)] = have.as_deref().map_or(&[], |h| &h.0);
             if have.is_some() && old == want {
                 continue;
             }
@@ -441,7 +439,7 @@ pub(super) fn sync_pet_bonus_fx(
                 crate::casting::attach_buff_fx(
                     &mut commands,
                     &data,
-                    pak,
+                    Sym::new(pak),
                     e,
                     pet_bonus_fx_key(*src),
                     false,

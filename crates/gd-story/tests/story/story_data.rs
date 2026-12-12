@@ -3,13 +3,9 @@
 //! ("Waking to Misery") the way the game wires it: spawn trigger → jailor
 //! conversation → Bourbon (spawned by a ScriptEntity's Lua) → Burial Cave
 //! token → Reanimator kill. Needs the install ([`gd_sim::testdata`]).
-use alloc::rc::Rc;
-use alloc::sync::Arc;
-use anvil_platform::collections::HashMap;
-use core::cell::RefCell;
-use gd_formats::arz::{RawValue, Record};
+use gd_formats::sym::Sym;
 use gd_formats::vfs::{Database, Vfs};
-use gd_story::story::lua::{ScriptEnv, ScriptHost};
+use gd_story::story::lua::{DataEnv, ScriptEnv, ScriptHost};
 use gd_story::story::quest::STATE_COMPLETE;
 use gd_story::story::{Coords, Effect, Player, Story};
 
@@ -19,79 +15,25 @@ const T_CAVE: u32 = 0x92a0_c700;
 const T_REANIMATOR: u32 = 0xa497_f000;
 const T_RETURN: u32 = 0x3f73_dec0;
 
-/// The install's story data as the script host sees it (mirrors gd-game's `DataEnv`).
-struct Env {
-    vfs: Arc<Vfs>,
-    db: Arc<Database>,
-    cache: RefCell<HashMap<String, Option<Arc<Record>>>>,
+fn footprint(db: &Database, vfs: &Vfs, record: &str) -> Option<gd_formats::inventory::Footprint> {
+    use gd_formats::inventory::{Footprint, bitmap_footprint};
+    let item = gd_formats::save::item::Item {
+        base_name: record.into(),
+        ..Default::default()
+    };
+    let r = gd_sim::items::resolve::resolve(db, &item)?;
+    Some(bitmap_footprint(vfs, r.bitmap).unwrap_or(Footprint { w: 1, h: 1 }))
 }
 
-impl Env {
-    fn record(&self, name: &str) -> Option<Arc<Record>> {
-        let key = gd_formats::vfs::normalized(name);
-        if let Some(r) = self.cache.borrow().get(key.as_ref()) {
-            return r.clone();
-        }
-        let r = self.db.get_owned(&key).map(Arc::new);
-        self.cache.borrow_mut().insert(key.into_owned(), r.clone());
-        r
-    }
-
-    fn quest_defs(&self) -> gd_story::story::quest::QuestDefs {
-        gd_story::story::load::quest_defs(&self.vfs, "en")
-    }
-
-    fn dialogs(&self) -> gd_story::story::dialog::Dialogs {
-        gd_story::story::load::dialogs(&self.vfs, "en")
-    }
-}
-
-impl ScriptEnv for Env {
-    fn database(&self) -> Option<&Database> {
-        Some(&self.db)
-    }
-
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.vfs.read(path).ok()
-    }
-
-    fn record_field(&self, record: &str, field: &str) -> Option<String> {
-        let r = self.record(record)?;
-        if field.eq_ignore_ascii_case("Class") {
-            return Some(r.class.clone());
-        }
-        let vals = r.get(field)?;
-        let parts: Vec<String> = vals
-            .iter()
-            .map(|v| match v {
-                RawValue::Str(s) => s.to_string(),
-                RawValue::Int(i) => i.to_string(),
-                RawValue::Float(f) => f.to_string(),
-                RawValue::Bool(b) => (*b as i32).to_string(),
-            })
-            .collect();
-        Some(parts.join(";"))
-    }
-
-    fn item_footprint(&self, record: &str) -> Option<gd_formats::inventory::Footprint> {
-        use gd_formats::inventory::{Footprint, bitmap_footprint};
-        let item = gd_formats::save::item::Item {
-            base_name: record.to_string(),
-            ..Default::default()
-        };
-        let r =
-            gd_sim::items::resolve::resolve(&gd_sim::items::ItemDb::new(self.db.clone()), &item)?;
-        Some(bitmap_footprint(&self.vfs, &r.bitmap).unwrap_or(Footprint { w: 1, h: 1 }))
-    }
-}
-
-/// The install's story data.
-fn env() -> Option<Env> {
-    Some(Env {
-        vfs: gd_sim::testdata::vfs()?,
-        db: gd_sim::testdata::db()?,
-        cache: RefCell::new(HashMap::default()),
-    })
+/// The install's story data as the script host sees it.
+fn env() -> Option<DataEnv> {
+    Some(DataEnv::new(
+        gd_sim::testdata::vfs()?,
+        gd_sim::testdata::db()?,
+        &gd_formats::text::NO_TAGS,
+        "en",
+        footprint,
+    ))
 }
 
 fn task_state(story: &Story, uid: u32) -> u32 {
@@ -102,9 +44,9 @@ fn task_state(story: &Story, uid: u32) -> u32 {
 
 /// Talks to `npc`, always taking the first Accept, else the first response,
 /// until the conversation ends. Returns the speech texts seen.
-fn converse(host: &ScriptHost, npc: u32) -> Vec<String> {
+fn converse(host: &ScriptHost, story: &mut Story, npc: u32) -> Vec<String> {
     let mut seen = Vec::new();
-    let mut view = host.talk(npc);
+    let mut view = host.talk(story, npc);
     for _ in 0..20 {
         let Some(v) = view else { break };
         seen.push(v.text.clone());
@@ -114,7 +56,7 @@ fn converse(host: &ScriptHost, npc: u32) -> Vec<String> {
             .find(|r| r.2 == "tagAccept")
             .or(v.responses.first());
         let Some(&(idx, _, _)) = pick else { break };
-        view = host.choose(idx);
+        view = host.choose(story, idx);
     }
     seen
 }
@@ -122,53 +64,52 @@ fn converse(host: &ScriptHost, npc: u32) -> Vec<String> {
 #[test]
 fn opening_of_the_main_quest() {
     let Some(env) = env() else { return };
-    let env = Rc::new(env);
     let defs = env.quest_defs();
     let dialogs = env.dialogs();
     println!(
         "{} quests, {} conversations",
         defs.list.len(),
-        dialogs.defs.len()
+        dialogs.len()
     );
-    assert!(defs.list.len() >= 400 && dialogs.defs.len() >= 550);
+    assert!(defs.list.len() >= 400 && dialogs.len() >= 550);
 
     let mut player = Player::new_character(1, "RefBot");
     // Devil's Crossing spawn point (world001.map chunk 0x10).
     player.position = [59.175232, 7.7474318, 97.206215];
-    let story = Rc::new(RefCell::new(Story::new(Arc::new(defs), dialogs, player)));
-    let host = ScriptHost::new(story.clone(), env.clone()).unwrap();
-    let log = story.borrow_mut().take_log();
+    let mut story = Story::new(defs, dialogs, player);
+    let host = ScriptHost::new(&mut story, ScriptEnv::Data(env)).unwrap();
+    let log = story.take_log();
     let failures: Vec<_> = log
         .iter()
         .filter(|l| l.contains("Failed to load") || l.contains("Lua error"))
         .collect();
     assert!(failures.is_empty(), "script load failures: {failures:#?}");
     // main.lua defines the quest tables.
-    assert!(
-        host.function("gd.quests.devilsCrossing.johnBourbon.introOnAddToWorld")
-            .is_some()
-    );
-    assert!(host.function("QuestEventDispatch").is_some());
+    assert!(host.has_function("gd.quests.devilsCrossing.johnBourbon.introOnAddToWorld"));
+    assert!(host.has_function("QuestEventDispatch"));
 
     // Level objects around the spawn (positions from Region0A001.lvl).
     host.add_object(
+        &mut story,
         100,
-        "records/creatures/npcs/flavornpcs/devilscrossing/jailor01.dbr",
+        Sym::new("records/creatures/npcs/flavornpcs/devilscrossing/jailor01.dbr"),
         Coords::at([58.46, 7.97, 92.23]),
     );
     host.add_object(
+        &mut story,
         101,
-        "records/triggervolumes/devilscrossing_spawnarea.dbr",
+        Sym::new("records/triggervolumes/devilscrossing_spawnarea.dbr"),
         Coords::at([58.67, 7.75, 97.21]),
     );
     host.add_object(
+        &mut story,
         102,
-        "records/storyelements/scriptentity/dc_bourbonintro.dbr",
+        Sym::new("records/storyelements/scriptentity/dc_bourbonintro.dbr"),
         Coords::at([81.78, 7.87, 44.32]),
     );
 
     // Bourbon's ScriptEntity swapped in the Bourbon NPC through Lua.
-    let effects = story.borrow_mut().take_effects();
+    let effects = story.take_effects();
     let bourbon = effects
         .iter()
         .find_map(|e| match e {
@@ -177,32 +118,32 @@ fn opening_of_the_main_quest() {
         })
         .expect("Bourbon spawned by introOnAddToWorld");
     // The host would now register the spawned NPC with its record data.
-    let coords = story.borrow().entities.get(bourbon).unwrap().coords();
+    let coords = story.entities.get(bourbon).unwrap().coords();
     host.add_object(
+        &mut story,
         bourbon,
-        "records/creatures/npcs/questnpcs/npc_johnbourbon_01.dbr",
+        Sym::new("records/creatures/npcs/questnpcs/npc_johnbourbon_01.dbr"),
         coords,
     );
 
     // Spawn area trigger: the salt necklace for a level-1 character on Normal.
     for _ in 0..5 {
-        host.update(100);
+        host.update(&mut story, 100);
     }
-    assert!(story.borrow().player.tokens.contains("SALT_NECKLACE"));
+    assert!(story.player.tokens.contains("SALT_NECKLACE"));
     assert_eq!(
         story
-            .borrow()
             .player
             .item_count("records/items/gearaccessories/necklaces/a00_necklace.dbr"),
         1
     );
 
     // Jailor: "Still drawing breath..." → accept → Intro task.
-    let seen = converse(&host, 100);
+    let seen = converse(&host, &mut story, 100);
     println!("jailor: {seen:#?}");
     assert!(seen[0].starts_with("Still drawing breath"));
-    assert_eq!(task_state(&story.borrow(), T_INTRO), 2);
-    let journal = story.borrow().quests.journal();
+    assert_eq!(task_state(&story, T_INTRO), 2);
+    let journal = story.quests.journal();
     println!("journal: {journal:#?}");
     assert!(journal.iter().any(|j| {
         j.quest == "Waking to Misery"
@@ -212,33 +153,34 @@ fn opening_of_the_main_quest() {
     }));
 
     // Bourbon: completes Intro, starts "Find The Burial Cave".
-    let seen = converse(&host, bourbon);
+    let seen = converse(&host, &mut story, bourbon);
     println!("bourbon: {seen:#?}");
-    assert_eq!(task_state(&story.borrow(), T_INTRO), STATE_COMPLETE);
-    assert_eq!(task_state(&story.borrow(), T_CAVE), 2);
+    assert_eq!(task_state(&story, T_INTRO), STATE_COMPLETE);
+    assert_eq!(task_state(&story, T_CAVE), 2);
 
     // Entering the cave grants the token; the 500 ms quest update completes the task.
-    story.borrow_mut().give_token("WM_BURIAL_CAVE_FOUND");
-    host.update(600);
-    assert_eq!(task_state(&story.borrow(), T_CAVE), STATE_COMPLETE);
-    assert_eq!(task_state(&story.borrow(), T_REANIMATOR), 2);
-    let effects = story.borrow_mut().take_effects();
+    story.give_token("WM_BURIAL_CAVE_FOUND");
+    host.update(&mut story, 600);
+    assert_eq!(task_state(&story, T_CAVE), STATE_COMPLETE);
+    assert_eq!(task_state(&story, T_REANIMATOR), 2);
+    let effects = story.take_effects();
     assert!(effects.contains(&Effect::CinematicText(
         "tagNotification_WightmireBurialCaveFound".into()
     )));
 
     // Kill Kyzogg the Reanimator.
     host.add_object(
+        &mut story,
         200,
-        "records/creatures/enemies/boss&quest/reanimator.dbr",
+        Sym::new("records/creatures/enemies/boss&quest/reanimator.dbr"),
         Coords::at([0.0; 3]),
     );
-    host.on_kill(200);
-    host.update(600);
-    assert_eq!(task_state(&story.borrow(), T_REANIMATOR), STATE_COMPLETE);
-    assert_eq!(task_state(&story.borrow(), T_RETURN), 2);
+    host.on_kill(&mut story, 200);
+    host.update(&mut story, 600);
+    assert_eq!(task_state(&story, T_REANIMATOR), STATE_COMPLETE);
+    assert_eq!(task_state(&story, T_RETURN), 2);
 
-    let log = story.borrow_mut().take_log();
+    let log = story.take_log();
     let errors: Vec<_> = log
         .iter()
         .filter(|l| l.contains("Lua error") || l.contains("does not exist"))
@@ -250,9 +192,9 @@ fn opening_of_the_main_quest() {
 #[test]
 fn quest_save_round_trip() {
     let Some(env) = env() else { return };
-    let defs = Arc::new(env.quest_defs());
+    let defs = env.quest_defs();
     let mut a = Story::new(
-        defs.clone(),
+        env.quest_defs(),
         env.dialogs(),
         Player::new_character(1, "RefBot"),
     );
@@ -261,15 +203,15 @@ fn quest_save_round_trip() {
     a.begin_task(qi, T_INTRO, false);
     a.complete_task(qi, T_INTRO);
     a.begin_task(qi, T_REANIMATOR, false);
-    a.on_kill(&gd_story::story::Kill::record_only(
+    a.on_kill(&gd_story::story::Kill::record_only(Sym::new(
         "records/creatures/enemies/boss&quest/reanimator.dbr",
-    ));
+    )));
     let saved = a.save_quests(0, None);
     let bytes = saved.encode().unwrap();
     let parsed = gd_formats::save::gdd::Quests::parse(&bytes).unwrap();
     assert_eq!(parsed, saved);
     let mut b = Story::new(
-        defs.clone(),
+        env.quest_defs(),
         env.dialogs(),
         Player::new_character(1, "RefBot"),
     );
@@ -313,8 +255,8 @@ fn every_script_compiles() {
     for layer in gd_formats::vfs::LAYERS {
         let p = anvil_platform::path::join(&anvil_platform::path::join(&dir, layer), "resources/");
         // gdx3 (GOG) names its archives in lower case.
-        let Ok(arc) = gd_formats::arc::Arc::open(&format!("{p}Scripts.arc"))
-            .or_else(|_| gd_formats::arc::Arc::open(&format!("{p}scripts.arc")))
+        let Ok(arc) = gd_formats::arc::Archive::open(&format!("{p}Scripts.arc"))
+            .or_else(|_| gd_formats::arc::Archive::open(&format!("{p}scripts.arc")))
         else {
             continue;
         };
@@ -326,7 +268,7 @@ fn every_script_compiles() {
             total += 1;
             let src =
                 gd_story::story::syntax::to_lua51(&String::from_utf8_lossy(&arc.read(e).unwrap()));
-            if let Err(err) = lua.load(&src).set_name(e.name.as_str()).into_function() {
+            if let Err(err) = lua.load(&src).set_name(e.name).into_function() {
                 bad.push(format!("{layer}/{}: {err}", e.name));
             }
         }

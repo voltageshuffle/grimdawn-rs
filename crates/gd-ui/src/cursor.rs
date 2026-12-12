@@ -54,6 +54,7 @@
 //! input mode 1.
 use crate::prelude::*;
 use crate::state::hover::{HoverPoint, Hovered, Interact};
+use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 
 pub struct CursorPlugin;
@@ -155,7 +156,7 @@ pub struct GameCursor {
 #[derive(Component)]
 struct CursorSprite;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn choose(
     hovered: Res<Hovered>,
@@ -174,7 +175,6 @@ fn choose(
     mut cursor: ResMut<GameCursor>,
     mut fresh: gd_game_core::session::NewSession,
 ) {
-    // A new session may mount a mod that answers the same item otherwise.
     if fresh.begun() {
         *refused = None;
     }
@@ -218,7 +218,7 @@ fn choose(
     };
     let next = GameCursor {
         kind: select(&marks),
-        large: options.flag("largeCursor"),
+        large: options.flag(Opt::LargeCursor),
     };
     if *cursor != next {
         debug!(
@@ -239,7 +239,7 @@ fn hide_os_pointer(hooks: Res<gd_game_core::hooks::Hooks>, mut window: ResMut<Wi
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[cfg(feature = "dev")]
 fn draw(
     mut commands: Commands,
@@ -269,10 +269,13 @@ fn draw(
         return;
     };
     if *shown != Some(*cursor) {
-        let Some(h) = tex.get(&data, &cursor.kind.texture(cursor.large), &mut images) else {
+        let Some(h) = tex.get(
+            &data,
+            gd_formats::sym::Sym::new(&cursor.kind.texture(cursor.large)),
+            &mut images,
+        ) else {
             return;
         };
-        // Its own pixel size, not UI-scaled.
         let px = images
             .get(&h)
             .map_or(Vec2::splat(if cursor.large { 64.0 } else { 32.0 }), |i| {

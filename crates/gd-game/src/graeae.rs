@@ -101,10 +101,7 @@ pub struct Graeae {
 
 impl Graeae {
     fn slot(&self, n: usize) -> Option<Special> {
-        self.slots
-            .iter()
-            .find(|s| s.slot == n)
-            .map(Special::rearmed)
+        self.slots.iter().find(|s| s.slot == n).cloned()
     }
 
     fn plain_kit(&self) -> (Option<(Sym, usize, Kind, f32)>, Vec<Special>) {
@@ -124,7 +121,7 @@ impl Graeae {
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn init(
     mut commands: Commands,
     data: Res<GameData>,
@@ -140,7 +137,7 @@ fn init(
         if ai.class != ControllerClass::Graeae {
             continue;
         }
-        let Some(rec) = data.db.get(&m.record) else {
+        let Some(rec) = data.db.get_sym(m.record) else {
             continue;
         };
         let ctl = rec.str("controller").and_then(|c| data.db.get(c));
@@ -155,14 +152,11 @@ fn init(
                 .map(|(n, l)| (*n, (*l).max(1) as usize - 1))
         };
         let eye_skill = own("specialAttack3SkillName").map(|(s, li)| {
-            let instant = data
-                .db
-                .get(s.as_str())
-                .is_some_and(|r| r.bool("instantCast"));
+            let instant = data.db.get_sym(s).is_some_and(|r| r.bool("instantCast"));
             (s, li, instant)
         });
         let chain_next = own("chainNextSkill")
-            .and_then(|(s, li)| data.db.get(s.as_str()).map(|r| (s, li, kind_of(r))));
+            .and_then(|(s, li)| data.db.get_sym(s).map(|r| (s, li, kind_of(r))));
         let kept = Chances::of(ai);
         let lead = i("eyeLeadChance") as f32 * 0.01;
         let g = Graeae {
@@ -177,7 +171,7 @@ fn init(
             },
             kept_chances: kept,
             attack: ms.attack,
-            slots: ms.specials.clone(),
+            slots: ms.specials().to_vec(),
             eye_skill,
             chain_next,
         };
@@ -197,8 +191,9 @@ fn init(
 }
 
 /// `GetEye` / `LoseEye`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn set_eye(
+    profiles: &Profiles,
     commands: &mut Commands,
     data: &GameData,
     first: &mut FirstFire,
@@ -227,19 +222,19 @@ fn set_eye(
         return;
     }
     let now_on = !ms.toggle_is_on(skill);
-    if !instant && let Some(r) = data.db.get(skill.as_str()) {
+    if !instant && let Some(r) = data.db.get_sym(skill) {
         ch.start_cast(
-            &r.class,
-            r.str("skillSpecialAnimationName").map(str::to_owned),
+            &gd_sim::skills::skill_class(r),
+            r.str("skillSpecialAnimationName"),
         );
     }
-    ms.set_toggle(&data.db, skill, li, now_on);
+    ms.set_toggle(data.db, skill, li, now_on);
     crate::monster_skills::sync_damage_auras(commands, data, e, ms);
     if on {
         if !first.0
             && let Some((s, li, kind)) = g.chain_next
         {
-            ms.used(data, cb, s, li);
+            ms.used(profiles, data, cb, s, li);
             let here = tf.translation;
             crate::monster_skills::start(commands, data, e, tf, ch, s, li, kind, here, Some(e));
         }
@@ -256,9 +251,10 @@ fn next_sister(me: Entity, sisters: &[(Entity, bool)]) -> Option<Entity> {
     others.nth(gd_game_core::rng::usize(0..n)).map(|s| s.0)
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[allow(clippy::too_many_arguments)] // the engine system params
 fn update(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -299,6 +295,7 @@ fn update(
         if !anyone {
             anyone = true;
             set_eye(
+                &profiles,
                 &mut commands,
                 &data,
                 &mut first,
@@ -331,6 +328,7 @@ fn update(
             };
             if g.eye != on {
                 set_eye(
+                    &profiles,
                     &mut commands,
                     &data,
                     &mut first,

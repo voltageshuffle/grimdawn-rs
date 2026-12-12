@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Vec4;
 
+use super::state;
 use crate::water::RippleMaterial;
 use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
@@ -34,22 +34,13 @@ pub struct RipplePipelines {
 
 impl RipplePipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_ripple", &[])?;
-        let targets = [Some(gpu::ColorTargetState {
-            format,
-            blend: Some(gpu::BlendState::ALPHA_BLENDING),
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: depth_format,
-            depth_write_enabled: false,
-            depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
-            bias: Default::default(),
-        };
+        let targets = state::target(format, Some(gpu::BlendState::ALPHA_BLENDING));
+        let depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
         let pipeline = pipeline::create(
             gfx,
             "gd_ripple",
@@ -59,10 +50,7 @@ impl RipplePipelines {
             &[],
             &targets,
             Some(depth),
-            gpu::PrimitiveState {
-                cull_mode: gpu::vk::CullModeFlags::NONE,
-                ..Default::default()
-            },
+            gpu::PrimitiveState::default(),
         );
         Ok(Self { pipeline })
     }
@@ -79,7 +67,7 @@ pub struct RippleFrame {
 }
 
 impl RippleFrame {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         addrs: ViewAddrs,
@@ -116,7 +104,7 @@ impl RippleFrame {
                     view: addrs.view,
                     ripples: shader_buffers.address(arena, buffers, material.ripples.id()),
                     params: material.params,
-                    tex: texture.view.index(),
+                    tex: texture.view_index,
                     smp: texture.sampler_index,
                     _pad: [0; 2],
                 },
@@ -128,28 +116,22 @@ impl RippleFrame {
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         pipeline: &RipplePipelines,
     ) {
         if self.draws.is_empty() {
             return;
         }
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[],
-            colors: &[gpu::Attachment {
-                view: target,
-                load: gpu::Load::Load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
-        pass.set_pipeline(&pipeline.pipeline);
+        let mut pass = state::begin_scene(
+            encoder,
+            &[],
+            target,
+            gpu::Load::Load,
+            depth,
+            gpu::Load::Load,
+        );
+        pass.set_pipeline(pipeline.pipeline);
         for draw in &self.draws {
             pass.push(0, &draw.push);
             pass.draw(0..VERTICES_PER_RIPPLE, 0..draw.count);

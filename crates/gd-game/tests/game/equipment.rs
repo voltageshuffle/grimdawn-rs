@@ -23,7 +23,7 @@ fn game() -> Option<(TestGame, gd_game::prelude::Entity)> {
     let amulet = names
         .into_iter()
         .map(|n| gd_formats::save::item::Item {
-            base_name: n,
+            base_name: n.into(),
             seed: 1,
             stack_count: 1,
             ..Default::default()
@@ -48,7 +48,7 @@ fn game() -> Option<(TestGame, gd_game::prelude::Entity)> {
 fn unequip_updates_the_same_player() {
     let Some((mut g, p)) = game() else { return };
     let names = |items: &[gd_formats::save::item::Item]| {
-        let mut v: Vec<_> = items.iter().map(|i| i.base_name.clone()).collect();
+        let mut v: Vec<_> = items.iter().map(|i| i.base_name).collect();
         v.sort();
         v
     };
@@ -56,7 +56,7 @@ fn unequip_updates_the_same_player() {
         names(&g.app.world().resource::<Inventory>().worn()),
         names(&g.get::<Loadout>(p).items)
     );
-    let before_profile = g.get::<Combatant>(p).profile.clone();
+    let before_profile = g.profiles().key(g.get::<Combatant>(p).profile);
     let removed = {
         let mut inv = g.app.world_mut().resource_mut::<Inventory>();
         let i = slot_index(EquipSlot::Amulet);
@@ -80,13 +80,13 @@ fn unequip_updates_the_same_player() {
     );
     let cb = g.get::<Combatant>(p);
     assert!(
-        !alloc::sync::Arc::ptr_eq(&cb.profile, &before_profile),
+        g.profiles().key(cb.profile) != before_profile,
         "profile rebuilt"
     );
     let eff = g.get::<EffectiveSkills>(p);
     assert_eq!(
         eff.0,
-        loadout.effective_skills(&g.data().db, &g.data().skill_trees())
+        loadout.effective_skills(g.data().db, g.data().skill_trees())
     );
     let msgs = g
         .app
@@ -96,6 +96,6 @@ fn unequip_updates_the_same_player() {
     let db = g.data().db;
     assert_eq!(
         g.get::<Requirements>(p).dual,
-        g.get::<Loadout>(p).dual_mask(&db)
+        g.get::<Loadout>(p).dual_mask(db)
     );
 }

@@ -1,6 +1,5 @@
 //! Loads the session's [`CombatRules`] at its difficulty.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_game_core::data::GameData;
 use gd_game_core::rules::{CombatRules, RulesFailed};
 use gd_sim::actor::Rules;
@@ -25,14 +24,13 @@ fn load_rules(
     data: Res<GameData>,
     mode: Res<gd_game_core::session::GameMode>,
 ) {
-    match Rules::load(&data.db) {
+    match Rules::load(data.db) {
         Ok(r) => {
             let difficulty = mode.0.difficulty;
             let veteran = mode.0.veteran() || mode.0.ultimate_veteran();
-            commands.insert_resource(CombatRules(Arc::new(
-                r.with_difficulty(difficulty)
-                    .with_veteran(&data.db, veteran),
-            )));
+            commands.insert_resource(CombatRules(
+                r.with_difficulty(difficulty).with_veteran(data.db, veteran),
+            ));
         }
         Err(e) => {
             error!("combat rules: {e:#}");

@@ -1,17 +1,10 @@
 //! The `Kill` achievement trigger unlocks the right achievement on the player's kill (and not the wrong ones).
 use gd_game::achievements::{Achievements, groups};
-use gd_game::combat::MonsterKilled;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
 
 fn kill(g: &mut TestGame, record: &str, killer: Option<Entity>) {
-    g.app.world_mut().write_message(MonsterKilled {
-        record: record.into(),
-        level: 50,
-        position: Vec3::ZERO,
-        entity: Entity::PLACEHOLDER,
-        killer: killer.map(|k| (k, None)),
-    });
+    g.kill(record, 50, Vec3::ZERO, Entity::PLACEHOLDER, killer);
     g.step();
 }
 
@@ -26,7 +19,7 @@ fn has(g: &TestGame, id: &str) -> bool {
 /// The first record of the achievement's `killDbrs`.
 fn kill_record(g: &TestGame, id: &str) -> String {
     let db = g.data().db;
-    groups(&db)
+    groups(db)
         .iter()
         .flat_map(|g| &g.achievements)
         .find(|a| a.id == id)

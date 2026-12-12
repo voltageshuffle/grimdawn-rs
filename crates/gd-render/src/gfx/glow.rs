@@ -21,132 +21,106 @@ use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
-use anvil_scene::camera::{Camera, Exposure, RenderTarget};
+use anvil_scene::camera::RenderTarget;
 use anvil_scene::image::Image;
-use anvil_scene::math::Vec4;
+use anvil_scene::math::{Mat4, Vec4};
 use anvil_scene::transform::GlobalTransform;
 use anvil_scene::visibility::RenderLayers;
 
 use super::decal::{DecalDraw, DecalFrame, DecalPipelines};
 use super::fx::{FxDraw, FxFrame, FxPipelines};
+use super::offscreen::{CameraQuery, DecalMeshQuery, FxMeshQuery, MeshQuery, visible};
 use super::palette::palette_of;
-use super::world::{DrawPalette, WorldDraw, WorldFrame, WorldPipelines};
+use super::state;
+use super::world::{WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
 use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use crate::render::post::{GLOW_LAYER, GlowComposite};
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::mesh::GpuMeshes;
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{ColorGradingUniform, GfxView, Globals, ViewAddrs};
+use anvil_gfx::view::{DollRig, GfxView, Globals, ViewAddrs};
 
 /// The glow camera's exposure marker (`Exposure { ev100: 0 }`: exp2(0)/1.2 ≈ 0.83): the
 /// shaders' emissive-only branch keys on `view.exposure > 0.1`.
 pub const GLOW_EXPOSURE: f32 = 1.0 / 1.2;
 
-pub struct SceneGlow<'a> {
+pub struct SceneGlow {
     pub target: AssetId<Image>,
     pub view: GfxView,
     pub draws: Vec<WorldDraw>,
-    pub skins: Vec<DrawPalette<'a>>,
+    /// Per skinned draw: its index in `draws` and its palette's `(start, len)` in `bones`.
+    pub skins: Vec<(usize, u32, u32)>,
+    pub bones: Vec<Mat4>,
     pub decals: Vec<DecalDraw>,
     pub fx: Vec<FxDraw>,
 }
 
-/// Collect the scene glow view (the layer-6 camera spawned by `setup_glow`); `None` when no glow camera is active.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn collect<'a>(
-    cams: &Query<(
-        Entity,
-        &Camera,
-        &RenderTarget,
-        &GlobalTransform,
-        &anvil_scene::camera::Projection,
-        Option<&anvil_gfx::grading::ColorGrading>,
-        Option<&RenderLayers>,
-        Option<&Exposure>,
-    )>,
-    meshes: &Query<(
-        Entity,
-        &anvil_scene::mesh::Mesh3d,
-        &GlobalTransform,
-        &MeshMaterial3d<GdMaterial>,
-        Option<&anvil_scene::mesh::MeshTag>,
-        Option<&crate::prelude::Visibility>,
-        Option<&anvil_scene::visibility::InheritedVisibility>,
-        Option<&RenderLayers>,
-        Option<&anvil_scene::skin::SkinnedMesh>,
-    )>,
-    decal_meshes: &Query<(
-        Entity,
-        &anvil_scene::mesh::Mesh3d,
-        &GlobalTransform,
-        &MeshMaterial3d<crate::decal::DecalMaterial>,
-        Option<&anvil_scene::mesh::MeshTag>,
-        Option<&crate::prelude::Visibility>,
-        Option<&anvil_scene::visibility::InheritedVisibility>,
-        Option<&RenderLayers>,
-    )>,
-    fx_meshes: &Query<(
-        Entity,
-        &anvil_scene::mesh::Mesh3d,
-        &GlobalTransform,
-        &MeshMaterial3d<ParticleMaterial>,
-        Option<&crate::prelude::Visibility>,
-        Option<&anvil_scene::visibility::InheritedVisibility>,
-        Option<&RenderLayers>,
-    )>,
+/// Collect the scene glow view (the layer-6 camera spawned by `setup_glow`) into `slot` (buffers reused); `None` when no glow camera is active.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
+pub fn collect(
+    cams: &CameraQuery,
+    meshes: &MeshQuery,
+    decal_meshes: &DecalMeshQuery,
+    fx_meshes: &FxMeshQuery,
     joints: &Query<&GlobalTransform>,
-    palettes: &'a Query<&SkinPalette>,
+    palettes: &Query<&SkinPalette>,
     bindposes: &Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>,
     fx_materials: &Assets<ParticleMaterial>,
     decal_materials: &Assets<crate::decal::DecalMaterial>,
     images: &Assets<Image>,
-    frame_count: u32,
-) -> Option<SceneGlow<'a>> {
+    slot: &mut Option<SceneGlow>,
+) {
     let layer = RenderLayers::layer(GLOW_LAYER);
-    let mut found = None;
-    for item in cams.iter() {
-        let (_, cam, _, _, _, _, layers, exposure) = &item;
-        if cam.is_active
+    let found = cams.iter().find(|(cam, _, _, _, _, layers, exposure)| {
+        cam.is_active
             && layers.is_some_and(|l| l.intersects(&layer))
             && exposure.is_some_and(|e| e.exposure() > 0.1)
-        {
-            found = Some(item);
-            break;
+    });
+    let target = found.and_then(|(_, rt, gt, proj, _, _, _)| {
+        let RenderTarget::Image(target) = rt else {
+            return None;
+        };
+        let size = images.get(target)?.size();
+        if size.x == 0 || size.y == 0 {
+            return None;
         }
-    }
-    let (_, _, rt, gt, proj, _, _, _) = found?;
-    let RenderTarget::Image(target) = rt else {
-        return None;
+        let view = GfxView::new(
+            gt.to_matrix(),
+            proj.get_clip_from_view(),
+            Vec4::new(0.0, 0.0, size.x as f32, size.y as f32),
+            GLOW_EXPOSURE,
+            DollRig::default(),
+        );
+        Some((target.id(), view))
+    });
+    let Some((target, view)) = target else {
+        *slot = None;
+        return;
     };
-    let img = images.get(target)?;
-    let size = img.size();
-    if size.x == 0 || size.y == 0 {
-        return None;
-    }
-    let view = GfxView::new(
-        gt.to_matrix(),
-        proj.get_clip_from_view(),
-        Vec4::new(0.0, 0.0, size.x as f32, size.y as f32),
-        GLOW_EXPOSURE,
-        ColorGradingUniform::default(),
-        frame_count,
-    );
-    let mut out = SceneGlow {
-        target: target.id(),
-        view,
-        draws: Vec::new(),
-        skins: Vec::new(),
-        decals: Vec::new(),
-        fx: Vec::new(),
+    let mut out = match slot.take() {
+        Some(mut g) => {
+            g.target = target;
+            g.view = view;
+            g.draws.clear();
+            g.skins.clear();
+            g.bones.clear();
+            g.decals.clear();
+            g.fx.clear();
+            g
+        }
+        None => SceneGlow {
+            target,
+            view,
+            draws: Vec::new(),
+            skins: Vec::new(),
+            bones: Vec::new(),
+            decals: Vec::new(),
+            fx: Vec::new(),
+        },
     };
-    let visible = |vis: Option<&crate::prelude::Visibility>,
-                   ivis: Option<&anvil_scene::visibility::InheritedVisibility>| {
-        !matches!(vis, Some(crate::prelude::Visibility::Hidden)) && ivis.is_none_or(|v| v.get())
-    };
-    for (entity, mesh3d, gt, mat, tag, vis, ivis, layers, skin) in meshes.iter() {
+    for (_, mesh3d, gt, mat, tag, vis, ivis, layers, skin) in meshes.iter() {
         if !visible(vis, ivis) || !layers.is_some_and(|l| l.intersects(&layer)) {
             continue;
         }
@@ -155,18 +129,17 @@ pub fn collect<'a>(
             continue;
         }
         let idx = out.draws.len();
-        out.draws.push(WorldDraw {
-            mesh: mesh3d.0.id(),
-            material: mat.0.id(),
-            world_from_local: gt.to_matrix(),
-            tag: tag.map(|t| t.value).unwrap_or(u32::MAX),
-            skinned: skin.is_some(),
-            bounds: None,
-            no_frustum_culling: true,
-            bones: None,
-        });
+        out.draws.push(WorldDraw::offscreen(
+            mesh3d.0.id(),
+            mat.0.id(),
+            gt.to_matrix(),
+            tag,
+            skin.is_some(),
+        ));
         if let Some(p) = palette {
-            out.skins.push((idx, entity, p));
+            out.skins
+                .push((idx, out.bones.len() as u32, p.len() as u32));
+            out.bones.extend_from_slice(&p);
         }
     }
     for (_e, mesh3d, gt, mat, tag, vis, ivis, layers) in decal_meshes.iter() {
@@ -188,29 +161,15 @@ pub fn collect<'a>(
         if !visible(vis, ivis) || !layers.is_some_and(|l| l.intersects(&layer)) {
             continue;
         }
-        out.fx.push(FxDraw {
-            mesh: mesh3d.0.id(),
-            material: mat.0.id(),
-            world_from_local: gt.to_matrix(),
-            particles: fx_materials.get(mat.0.id()).map(|m| m.particles.id()),
-            soft: false,
-            scroll: (0.0, 0.0),
-            soft_distance: 0.0,
-            bounds: None,
-            queue: fx_queue(fx_materials, mat.0.id()),
-        });
+        out.fx.push(FxDraw::offscreen(
+            mesh3d.0.id(),
+            mat.0.id(),
+            gt.to_matrix(),
+            fx_materials,
+        ));
     }
     out.fx.sort_by_key(|d| d.queue);
-    Some(out)
-}
-
-pub(super) fn fx_queue(
-    materials: &Assets<ParticleMaterial>,
-    id: AssetId<ParticleMaterial>,
-) -> (u32, u32) {
-    materials
-        .get(id)
-        .map_or((u32::MAX, u32::MAX), |m| (m.sort, m.order))
+    *slot = Some(out);
 }
 
 /// One visible composite (`GlowComposite` entity): its glow target, half-size blur target
@@ -322,14 +281,17 @@ pub struct GlowPass {
 struct GlowDepth {
     width: u32,
     height: u32,
+    texture: gpu::Texture,
     view: gpu::TextureView,
 }
+
 /// The blur's two w × h/2 vertical temporaries (scene glow, decoded outline).
 struct BlurTargets {
     width: u32,
     height: u32,
     glow_v: gpu::TextureView,
     outline_v: gpu::TextureView,
+    textures: [gpu::Texture; 2],
 }
 
 struct BlurPipelines {
@@ -341,21 +303,21 @@ struct BlurPipelines {
 impl GlowPass {
     /// Render the scene glow view into its target (before the window passes). The target
     /// starts transparent (the outline mask empty), depth cleared as the view's projection.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render_view(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         env: u64,
-        default_bones: &gpu::Buffer,
-        grass_buffer: &gpu::Buffer,
+        default_bones: gpu::Buffer,
+        grass_buffer: gpu::Buffer,
         shadow: u64,
         glow: &mut SceneGlow,
         time: f32,
-        frame_count: u32,
         material_assets: &Assets<GdMaterial>,
         decal_material_assets: &Assets<crate::decal::DecalMaterial>,
+        stamps: &state::MaterialStamps,
         fx_material_assets: &Assets<ParticleMaterial>,
         buffer_assets: &Assets<anvil_gfx::buffer::ShaderBuffer>,
         arena: &mut gpu::FrameArena,
@@ -380,27 +342,27 @@ impl GlowPass {
             .as_ref()
             .is_none_or(|d| d.width != w || d.height != h)
         {
-            let depth = gfx.device.create_texture(&gpu::TextureDescriptor {
-                label: Some("anvil_gfx_glow_depth"),
-                size: gpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                format: gpu::TextureFormat::Depth32Float,
-                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
-            });
-            let view = depth.create_view(&gpu::TextureViewDescriptor::default());
+            let (depth, view) = state::texture(
+                gfx,
+                "anvil_gfx_glow_depth",
+                w,
+                h,
+                gpu::TextureFormat::Depth32Float,
+                gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+            );
+            if let Some(old) = self.glow_depth.take() {
+                gfx.destroy_texture(old.texture);
+            }
             self.glow_depth = Some(GlowDepth {
                 width: w,
                 height: h,
+                texture: depth,
                 view,
             });
         }
-        let depth_view = &self.glow_depth.as_ref().expect("just built").view;
-        super::world::upload_draw_palettes(arena, &mut glow.draws, &glow.skins);
-        let addrs = ViewAddrs::push(arena, &glow.view.uniform, &Globals::new(time, frame_count));
+        let depth_view = self.glow_depth.as_ref().expect("just built").view;
+        super::world::upload_draw_bones(arena, &mut glow.draws, &glow.skins, &glow.bones);
+        let addrs = ViewAddrs::push(arena, &glow.view.uniform, &Globals::new(time));
         let world_pipelines = self.world_pipelines.as_mut().expect("just built");
         let shadow_views = self.shadow_views.as_ref().expect("just built");
         self.world_frame.prepare(
@@ -415,7 +377,9 @@ impl GlowPass {
             meshes,
             textures,
             material_assets,
+            &stamps.world,
             env,
+            &[],
             default_bones,
             shadow,
             shadow_views,
@@ -431,6 +395,7 @@ impl GlowPass {
                 meshes,
                 textures,
                 decal_material_assets,
+                &stamps.decal,
                 env,
                 default_bones,
             );
@@ -463,7 +428,7 @@ impl GlowPass {
             let _ = encoder.begin_rendering(&gpu::Rendering {
                 reads: &[],
                 colors: &[gpu::Attachment {
-                    view: &target.view,
+                    view: target.view,
                     load: gpu::Load::Clear([0.0; 4]),
                     store: true,
                 }],
@@ -477,7 +442,7 @@ impl GlowPass {
         }
         self.world_frame.draw(
             encoder,
-            &target.view,
+            target.view,
             depth_view,
             world_pipelines,
             meshes,
@@ -486,19 +451,13 @@ impl GlowPass {
             super::world::WorldPart::All,
         );
         if let Some(p) = &self.decal_pipelines {
-            self.decal_frame.draw(
-                encoder,
-                &target.view,
-                depth_view,
-                p,
-                meshes,
-                gpu::Load::Load,
-            );
+            self.decal_frame
+                .draw(encoder, target.view, depth_view, p, meshes, gpu::Load::Load);
         }
         if fx_ready {
             self.fx_frame.draw(
                 encoder,
-                &target.view,
+                target.view,
                 depth_view,
                 self.fx_pipelines.as_ref().expect("checked"),
                 meshes,
@@ -509,13 +468,13 @@ impl GlowPass {
 
     /// Blur one composite's glow target into its half-size result. `scene_depth` (the scene glow): it and the
     /// glow view's own depth drop the texels the scene hides; `None` (a portrait) blurs everything.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn blur(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
         composite: &CompositeDraw,
-        scene_depth: Option<&gpu::TextureView>,
+        scene_depth: Option<gpu::TextureView>,
         encoder: &mut gpu::CommandEncoder,
     ) {
         let (Some(src), Some(out)) = (
@@ -537,28 +496,31 @@ impl GlowPass {
             Some(t) if t.width == w && t.height == h => t,
             slot => {
                 let make = || {
-                    let tex = gfx.device.create_texture(&gpu::TextureDescriptor {
-                        label: Some("anvil_gfx_glow_blur_v"),
-                        size: gpu::Extent3d {
-                            width: w,
-                            height: vh,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        format: out.format,
-                        usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                            | gpu::TextureUsages::TEXTURE_BINDING,
-                    });
-                    tex.create_view(&gpu::TextureViewDescriptor::default())
+                    state::texture(
+                        gfx,
+                        "anvil_gfx_glow_blur_v",
+                        w,
+                        vh,
+                        out.format,
+                        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+                    )
                 };
+                let (glow_tex, glow_v) = make();
+                let (outline_tex, outline_v) = make();
                 let t = BlurTargets {
                     width: w,
                     height: h,
-                    glow_v: make(),
-                    outline_v: make(),
+                    glow_v,
+                    outline_v,
+                    textures: [glow_tex, outline_tex],
                 };
                 match slot {
-                    Some(old) => *old = t,
+                    Some(old) => {
+                        for tex in old.textures {
+                            gfx.destroy_texture(tex);
+                        }
+                        *old = t;
+                    }
                     None => {
                         self.blurs.insert(composite.glow, t);
                     }
@@ -569,28 +531,27 @@ impl GlowPass {
         let params = BlurParams::from(composite.params);
         let mut push = BlurPush {
             params,
-            src_a: src.view.index(),
-            src_b: src.view.index(),
+            src_a: src.view_index,
+            src_b: src.view_index,
             glow_depth: 0,
             scene_depth: 0,
             smp: gpu::SAMPLER_LINEAR_CLAMP,
             _pad: [0; 3],
         };
-        let (pipeline, reads_v): (_, &[&gpu::Texture]) =
+        let (pipeline, reads_v): (_, &[gpu::Texture]) =
             match self.glow_depth.as_ref().zip(scene_depth) {
                 Some((own, scene_depth)) => {
-                    let own = &own.view;
-                    push.glow_depth = own.index();
-                    push.scene_depth = scene_depth.index();
+                    push.glow_depth = gfx.view_index(own.view);
+                    push.scene_depth = gfx.view_index(scene_depth);
                     (
-                        &p.blur_v_occluded,
-                        &[&src.texture, own.texture(), scene_depth.texture()],
+                        p.blur_v_occluded,
+                        &[src.texture, own.texture, gfx.view_texture(scene_depth)],
                     )
                 }
-                None => (&p.blur_v, &[&src.texture]),
+                None => (p.blur_v, &[src.texture]),
             };
         // Every texel is written without blending: the old contents are not needed.
-        fn overwrite(view: &gpu::TextureView) -> gpu::Attachment<'_> {
+        fn overwrite(view: gpu::TextureView) -> gpu::Attachment {
             gpu::Attachment {
                 view,
                 load: gpu::Load::DontCare,
@@ -600,22 +561,22 @@ impl GlowPass {
         {
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
                 reads: reads_v,
-                colors: &[overwrite(&targets.glow_v), overwrite(&targets.outline_v)],
+                colors: &[overwrite(targets.glow_v), overwrite(targets.outline_v)],
                 depth: None,
             });
             pass.set_pipeline(pipeline);
             pass.push(0, &push);
             pass.draw(0..3, 0..1);
         }
-        push.src_a = targets.glow_v.index();
-        push.src_b = targets.outline_v.index();
+        push.src_a = gfx.view_index(targets.glow_v);
+        push.src_b = gfx.view_index(targets.outline_v);
         {
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
-                reads: &[targets.glow_v.texture(), targets.outline_v.texture()],
-                colors: &[overwrite(&out.view)],
+                reads: &targets.textures,
+                colors: &[overwrite(out.view)],
                 depth: None,
             });
-            pass.set_pipeline(&p.blur_h);
+            pass.set_pipeline(p.blur_h);
             pass.push(0, &push);
             pass.draw(0..3, 0..1);
         }
@@ -625,10 +586,10 @@ impl GlowPass {
     /// bilinearly upsampled, nothing over the outlined object's own pixels.
     pub fn composite(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
         composite: &CompositeDraw,
-        target: &gpu::TextureView,
+        target: gpu::TextureView,
         format: gpu::TextureFormat,
         encoder: &mut gpu::CommandEncoder,
     ) {
@@ -644,9 +605,9 @@ impl GlowPass {
             };
             self.composites.insert(format, pipe);
         }
-        let pipe = self.composites.get(&format).expect("just built");
+        let pipe = *self.composites.get(&format).expect("just built");
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[&src.texture, &blur.texture],
+            reads: &[src.texture, blur.texture],
             colors: &[gpu::Attachment {
                 view: target,
                 load: gpu::Load::Load,
@@ -658,8 +619,8 @@ impl GlowPass {
         pass.push(
             0,
             &CompositePush {
-                glow: src.view.index(),
-                blur: blur.view.index(),
+                glow: src.view_index,
+                blur: blur.view_index,
                 smp: gpu::SAMPLER_LINEAR_CLAMP,
                 _pad: 0,
             },
@@ -667,30 +628,26 @@ impl GlowPass {
         pass.draw(0..3, 0..1);
     }
 
-    pub fn retain(&mut self, live: impl Fn(AssetId<Image>) -> bool) {
-        self.blurs.retain(|id, _| live(*id));
+    pub fn retain(&mut self, gfx: &gpu::Device, live: impl Fn(AssetId<Image>) -> bool) {
+        self.blurs.retain(|id, t| {
+            let keep = live(*id);
+            if !keep {
+                for tex in t.textures {
+                    gfx.destroy_texture(tex);
+                }
+            }
+            keep
+        });
     }
 }
 
 impl BlurPipelines {
-    fn new(gfx: &GfxDevice, format: gpu::TextureFormat) -> Result<Self, alloc::string::String> {
+    fn new(gfx: &gpu::Device, format: gpu::TextureFormat) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_glow_blur", &[])?;
         let target = |n: usize| -> Vec<Option<gpu::ColorTargetState>> {
-            (0..n)
-                .map(|_| {
-                    Some(gpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: gpu::ColorWrites::ALL,
-                    })
-                })
-                .collect()
+            (0..n).map(|_| state::target(format, None)[0]).collect()
         };
-        let prim = gpu::PrimitiveState {
-            topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-            cull_mode: gpu::vk::CullModeFlags::NONE,
-            ..Default::default()
-        };
+        let prim = gpu::PrimitiveState::default();
         let make = |label: &str, fragment: &str, n: usize| {
             pipeline::create(
                 gfx,
@@ -713,7 +670,7 @@ impl BlurPipelines {
 }
 
 fn composite_pipeline(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     format: gpu::TextureFormat,
 ) -> Result<gpu::RenderPipeline, alloc::string::String> {
     let shader = super::shader::get("gd_glow", &[])?;
@@ -722,14 +679,13 @@ fn composite_pipeline(
         dst_factor: gpu::vk::BlendFactor::ONE,
         operation: gpu::vk::BlendOp::ADD,
     };
-    let target = [Some(gpu::ColorTargetState {
+    let target = state::target(
         format,
-        blend: Some(gpu::BlendState {
+        Some(gpu::BlendState {
             color: add,
             alpha: add,
         }),
-        write_mask: gpu::ColorWrites::ALL,
-    })];
+    );
     Ok(pipeline::create(
         gfx,
         "anvil_gfx_glow_composite",
@@ -739,10 +695,6 @@ fn composite_pipeline(
         &[],
         &target,
         None,
-        gpu::PrimitiveState {
-            topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-            cull_mode: gpu::vk::CullModeFlags::NONE,
-            ..Default::default()
-        },
+        gpu::PrimitiveState::default(),
     ))
 }

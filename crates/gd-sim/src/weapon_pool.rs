@@ -23,7 +23,7 @@ use gd_rules::Rng;
 /// `SkillProfile::LoadProfile`: `dualWieldOnly` 0x1 melee,
 /// `dualRangedOnly` 0x40, `dualRangedOrRanged2hOnly` 0x44,
 /// `dualRangedOrAllRangedOnly` 0xC4, `shieldNoRanged` 0x22).
-pub const DUAL_WIELD_FLAGS: [(&str, u32); 5] = [
+pub(crate) const DUAL_WIELD_FLAGS: [(&str, u32); 5] = [
     ("dualWieldOnly", 0x1),
     ("dualRangedOnly", 0x40),
     ("dualRangedOrRanged2hOnly", 0x44),

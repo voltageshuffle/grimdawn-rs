@@ -29,12 +29,12 @@ fn worn(n: usize) -> Vec<Item> {
 #[test]
 fn set_skill_bonuses_follow_the_count() {
     let Some(db) = db() else { return };
-    let (sk, ms, _) = set_skill_bonuses(&db, &worn(2));
+    let (sk, ms, _) = set_skill_bonuses(db, &worn(2));
     assert!(sk.is_empty() && ms.is_empty());
-    let (sk, ms, _) = set_skill_bonuses(&db, &worn(3));
+    let (sk, ms, _) = set_skill_bonuses(db, &worn(3));
     assert!(sk.contains(&(Sym::new(BRIARTHORN), 3)), "{sk:?}");
     assert!(ms.is_empty());
-    let (_, ms, _) = set_skill_bonuses(&db, &worn(4));
+    let (_, ms, _) = set_skill_bonuses(db, &worn(4));
     assert_eq!(
         ms,
         vec![(
@@ -51,8 +51,8 @@ fn set_skill_bonuses_follow_the_count() {
     };
     let pieces: u32 = worn(3)
         .iter()
-        .map(|i| briar(&gd_sim::skills::item_skill_bonuses(&db, i).0))
+        .map(|i| briar(&gd_sim::skills::item_skill_bonuses(db, i).0))
         .sum();
-    let (sk, _, _) = gd_sim::skills::item_augments(&db, &worn(3));
+    let (sk, _, _) = gd_sim::skills::item_augments(db, &worn(3));
     assert_eq!(briar(&sk), pieces + 3);
 }

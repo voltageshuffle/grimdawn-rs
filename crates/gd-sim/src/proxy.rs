@@ -42,18 +42,21 @@
 //! (`Proxy::SetIgnoreBossRestriction`, byte +1612; `LuaProxy::CreateAtIgnoreBoss`; a `ProxyEndless` sets it in
 //! its constructor). The registry is passed in ([`run_pool`]'s `bosses`) and the registrations come back out
 //! ([`ProxyRun::register_bosses`]); nothing unregisters (`UnregisterProxyHeroBoss` has no callers): a boss
-//! stays registered for the session. PORT: the registry keys are lowercased record paths (the engine's map
-//! compares the strings as written; stock pool names are lowercase).
+//! stays registered for the session. PORT: the registry keys are interned record paths ([`Sym`], lower case, as
+//! the engine's map compares the strings as written; stock pool names are lowercase).
+//!
+//! A pool record's entry lists are baked once ([`BAKED`]) and copied per run, as is a proxy's
+//! pool columns.
 use crate::prelude::*;
-use anvil_platform::collections::HashSet;
-use gd_formats::arz::Record;
+use gd_formats::arz::{Record, Side};
+use gd_formats::sym::{Sym, SymSet};
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 use gd_rules::mode::Mode;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spawn {
-    pub record: String,
+    pub record: Sym,
     pub level: i32,
     /// Picked from the pool's champion list. The game does nothing more with
     /// it: the entry is created like any other (`ProxyPool::CreateEntry`);
@@ -96,6 +99,17 @@ pub struct ProxyInfo {
     pub faction: Option<FactionGate>,
 }
 
+const FACTION_VALUES: [&str; 8] = [
+    "factionValue1",
+    "factionValue2",
+    "factionValue3",
+    "factionValue4",
+    "factionValue5",
+    "factionValue6",
+    "factionValue7",
+    "factionValue8",
+];
+
 pub fn proxy_info(db: &Database, proxy: &str) -> Option<ProxyInfo> {
     const RANKS: [&str; 8] = [
         "nemesis",
@@ -120,7 +134,7 @@ pub fn proxy_info(db: &Database, proxy: &str) -> Option<ProxyInfo> {
                     + 1;
                 let v = db
                     .get(gd_rules::faction::GAME_FACTIONS)?
-                    .f32(&format!("factionValue{n}"))?;
+                    .f32(FACTION_VALUES[n - 1])?;
                 Some(v as i32)
             }),
             greater_than: r.bool("factionGreaterThan"),
@@ -148,51 +162,75 @@ fn weight_sum(weights: impl Iterator<Item = i32>) -> i32 {
 /// Spawn-count ceiling (bad data: a `proxyPoolEquation` output of `i32::MAX`).
 const MAX_SPAWNS: i32 = 1000;
 
-fn eval(rec: &Record, field: &str, src: &str, vars: &dyn Fn(&str) -> Option<f32>) -> Option<f32> {
+fn eval(rec: &Record, field: &str, src: &str, vars: &impl Fn(&str) -> Option<f32>) -> Option<f32> {
     crate::stats::record_expr(rec, field, src).map(|e| e.eval(vars))
 }
 
-#[derive(Debug, Clone)]
+/// `{a}{b}{i}` in the reused `buf`.
+fn key<'k>(buf: &'k mut String, a: &str, b: &str, i: usize) -> &'k str {
+    use core::fmt::Write;
+    buf.clear();
+    write!(buf, "{a}{b}{i}").unwrap();
+    buf
+}
+
+/// One pool entry, baked from the record ([`PoolEntries`]); `limit` counts down during a run.
+#[derive(Clone, Copy)]
 struct Entry {
-    name: String,
+    sym: Sym,
     weight: i32,
-    variance: Option<String>,
+    variance: Option<Sym>,
     limit: i32,
     always: bool,
     min_level: i32,
     max_level: i32,
-    boss: bool,
 }
 
-fn entries(db: &Database, r: &Record, prefix: &str, default_limit: i32) -> Vec<Entry> {
+/// A pool record's normal and champion entries ([`POOLS`]).
+struct PoolEntries {
+    normal: Box<[Entry]>,
+    champs: Box<[Entry]>,
+}
+
+static POOLS: Side<PoolEntries> = Side::new();
+
+fn entries(r: &Record, prefix: &str, default_limit: i32) -> Box<[Entry]> {
+    let mut buf = String::new();
     let mut out = Vec::new();
     // `ProxyPool::LoadEntries` reads 15 entries per list.
     for i in 1..=15 {
-        let key = |k: &str| format!("{k}{prefix}{i}");
-        let Some(name) = r.str(&key("name")) else {
+        let Some(name) = r.str(key(&mut buf, "name", prefix, i)) else {
             continue;
         };
         let limit = r
-            .i32(&key("limit"))
+            .i32(key(&mut buf, "limit", prefix, i))
             .filter(|&l| l != 0)
             .unwrap_or(default_limit);
         out.push(Entry {
-            name: name.to_string(),
-            weight: r.i32(&key("weight")).unwrap_or(0),
-            variance: r.str(&key("levelVarianceEquation")).map(str::to_string),
+            sym: Sym::new(name),
+            weight: r.i32(key(&mut buf, "weight", prefix, i)).unwrap_or(0),
+            variance: r
+                .str(key(&mut buf, "levelVarianceEquation", prefix, i))
+                .map(Sym::new),
             limit,
-            always: r.bool(&key("alwaysSpawn")),
-            min_level: r.i32(&key("minPlayerLevel")).unwrap_or(0),
-            max_level: r.i32(&key("maxPlayerLevel")).unwrap_or(200),
-            // `ProxyPool::Load`'s entry loader: the monster record's classification decides the boss
-            // flag (Hero / Boss / SuperBoss; the enum resolver's memcmp is case-sensitive).
-            boss: db
-                .get(name)
-                .and_then(|m| m.str("monsterClassification"))
-                .is_some_and(|c| matches!(c, "Hero" | "Boss" | "SuperBoss")),
+            always: r.bool(key(&mut buf, "alwaysSpawn", prefix, i)),
+            min_level: r
+                .i32(key(&mut buf, "minPlayerLevel", prefix, i))
+                .unwrap_or(0),
+            max_level: r
+                .i32(key(&mut buf, "maxPlayerLevel", prefix, i))
+                .unwrap_or(200),
         });
     }
-    out
+    out.into()
+}
+
+/// Whether the entry's monster record is a boss entry (`ProxyPool::Load`'s entry loader: Hero / Boss /
+/// SuperBoss; the enum resolver's memcmp is case-sensitive).
+fn is_boss(db: &Database, e: &Entry) -> bool {
+    db.get_sym(e.sym)
+        .and_then(|m| m.str("monsterClassification"))
+        .is_some_and(|c| matches!(c, "Hero" | "Boss" | "SuperBoss"))
 }
 
 fn eligible(e: &Entry, level: i32) -> bool {
@@ -228,8 +266,7 @@ fn pick(entries: &mut [Entry], level: i32, rng: &mut Rng) -> Option<usize> {
 /// Difficulty column (0 normal, 1 elite, 2 ultimate) of a `a;b;c` table value.
 fn by_difficulty(r: Option<&Record>, key: &str, difficulty: usize) -> f32 {
     // `LoadTableBinary::GetArrayFloat` clamps an index past the end to the last element.
-    r.map(|r| r.f32s(key))
-        .and_then(|v| v.get(difficulty).or(v.last()).copied())
+    r.and_then(|r| crate::stats::level_value(r, key, difficulty))
         .unwrap_or(0.0)
 }
 
@@ -253,10 +290,9 @@ pub fn area_level(player_level: i32, limits: Option<(u32, u32, i32)>) -> i32 {
 fn monster_level(db: &Database, e: &Entry, area_level: i32, rng: &mut Rng) -> i32 {
     let vars =
         |k: &str| (k.eq_ignore_ascii_case("averagePlayerLevel")).then_some(area_level as f32);
-    let r = e.variance.as_deref().and_then(|v| db.get(v));
+    let r = e.variance.and_then(|v| db.get_sym(v));
     let eq = |key: &str| {
-        r.as_ref()
-            .and_then(|r| r.str(key).and_then(|s| eval(r, key, s, &vars)))
+        r.and_then(|r| r.str(key).and_then(|s| eval(r, key, s, &vars)))
             .map_or(area_level, |x| x as i32)
     };
     let (mut lo, hi) = (
@@ -274,19 +310,18 @@ fn monster_level(db: &Database, e: &Entry, area_level: i32, rng: &mut Rng) -> i3
 /// `spawnMinAdj` list; shorter other lists read 0 (`ChallengeAdjustment::Load`,
 /// `ProxyPool::SpawnMonsters`).
 fn challenge_spawn_adj(c: &Record, index: usize) -> [i32; 4] {
-    let lists = [
+    let n = c.f32s_iter("spawnMinAdj").count();
+    if n == 0 {
+        return [0; 4];
+    }
+    let i = if index < n { index } else { 0 };
+    [
         "spawnMinAdj",
         "spawnMaxAdj",
         "spawnChampionMinAdj",
         "spawnChampionMaxAdj",
     ]
-    .map(|k| c.f32s(k));
-    let n = lists[0].len();
-    if n == 0 {
-        return [0; 4];
-    }
-    let i = if index < n { index } else { 0 };
-    lists.map(|l| l.get(i).map_or(0, |&v| v as i32))
+    .map(|k| c.f32s_iter(k).nth(i).map_or(0, |v| v as i32))
 }
 
 pub fn run_pool(
@@ -295,7 +330,7 @@ pub fn run_pool(
     player_level: i32,
     area: i32,
     mode: Mode,
-    bosses: &HashSet<String>,
+    bosses: &SymSet,
     rng: &mut Rng,
 ) -> Vec<Spawn> {
     let difficulty = mode.difficulty;
@@ -374,11 +409,15 @@ pub fn run_pool(
         *v = (*v).min(MAX_SPAWNS);
     }
 
-    let mut normal = entries(db, r, "", raw_max);
-    let mut champs = entries(db, r, "Champion", raw_champ_max);
+    let baked = POOLS.get_or_fresh(r, || PoolEntries {
+        normal: entries(r, "", raw_max),
+        champs: entries(r, "Champion", raw_champ_max),
+    });
+    let mut normal = baked.normal.to_vec();
+    let mut champs = baked.champs.to_vec();
     // A boss already in the game never spawns again.
     for e in normal.iter_mut().chain(&mut champs) {
-        if e.boss && bosses.contains(&e.name.to_ascii_lowercase()) {
+        if bosses.contains(&e.sym) && is_boss(db, e) {
             e.limit = 0;
         }
     }
@@ -386,10 +425,10 @@ pub fn run_pool(
     let emit = |list: &[Entry], i: usize, champion: bool, out: &mut Vec<Spawn>, rng: &mut Rng| {
         let e = &list[i];
         out.push(Spawn {
-            record: e.name.clone(),
+            record: e.sym,
             level: monster_level(db, e, area, rng),
             champion,
-            boss: e.boss,
+            boss: is_boss(db, e),
         });
     };
 
@@ -447,12 +486,12 @@ pub struct ProxyRun {
     pub accessories: Vec<String>,
     /// Boss records this run spawned and the proxy does not ignore the restriction for
     /// (`ProxyPool::CreateEntry` → `RegisterProxyHeroBoss`): the host adds them to the session registry.
-    pub register_bosses: Vec<String>,
+    pub register_bosses: Vec<Sym>,
 }
 
 /// Runs a proxy record: the chance to run, the pool choice, the pool, the
 /// accessory pool (a trove at `trove_chance` %, [`crate::ascendant::trove_chance`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat sim-run parameters")]
 pub fn run_proxy(
     db: &Database,
     proxy: &str,
@@ -461,7 +500,7 @@ pub fn run_proxy(
     mode: Mode,
     trove_chance: f32,
     is_day: bool,
-    bosses: &HashSet<String>,
+    bosses: &SymSet,
     ignore_boss: bool,
     rng: &mut Rng,
 ) -> ProxyRun {
@@ -485,36 +524,45 @@ pub fn run_proxy(
 /// `time<N>` columns of the game difficulty. Ultimate Veteran reads `poolLegendaryVeteran<N>`, then (every
 /// Ultimate game, appended) `poolLegendary<N>`; with nothing found Elite and Ultimate read `poolEpic<N>`; with
 /// nothing found yet the plain `pool<N>`. An empty pool name skips its slot; `time` is matched exactly.
-fn pool_selection(r: &Record, mode: Mode) -> Vec<(&str, i32, u8)> {
-    fn load<'a>(r: &'a Record, prefix: &str, out: &mut Vec<(&'a str, i32, u8)>) {
-        for i in 1..=6 {
-            let Some(pool) = r.str(&format!("pool{prefix}{i}")) else {
-                continue;
-            };
-            let time = match r.str(&format!("time{prefix}{i}")).unwrap_or("Always") {
-                "Always" => 0,
-                "Day" => 1,
-                _ => 2,
-            };
-            out.push((
-                pool,
-                r.i32(&format!("weight{prefix}{i}")).unwrap_or(0),
-                time,
-            ));
-        }
+fn pool_selection(r: &Record, mode: Mode) -> Vec<(&'static str, i32, u8)> {
+    /// Column families: `LegendaryVeteran`, `Legendary`, `Epic`, plain.
+    type Columns = [Box<[(&'static str, i32, u8)]>; 4];
+    static COLUMNS: Side<Columns> = Side::new();
+    fn load(r: &Record) -> Columns {
+        let mut buf = String::new();
+        ["LegendaryVeteran", "Legendary", "Epic", ""].map(|prefix| {
+            let mut out = Vec::new();
+            for i in 1..=6 {
+                let Some(pool) = r.str(key(&mut buf, "pool", prefix, i)) else {
+                    continue;
+                };
+                let time = match r.str(key(&mut buf, "time", prefix, i)).unwrap_or("Always") {
+                    "Always" => 0,
+                    "Day" => 1,
+                    _ => 2,
+                };
+                out.push((
+                    pool,
+                    r.i32(key(&mut buf, "weight", prefix, i)).unwrap_or(0),
+                    time,
+                ));
+            }
+            out.into()
+        })
     }
+    let cols = COLUMNS.get_or_fresh(r, || load(r));
     let mut out = Vec::new();
     if mode.difficulty == 2 {
         if mode.ultimate_veteran() {
-            load(r, "LegendaryVeteran", &mut out);
+            out.extend_from_slice(&cols[0]);
         }
-        load(r, "Legendary", &mut out);
+        out.extend_from_slice(&cols[1]);
     }
     if out.is_empty() && mode.difficulty >= 1 {
-        load(r, "Epic", &mut out);
+        out.extend_from_slice(&cols[2]);
     }
     if out.is_empty() {
-        load(r, "", &mut out);
+        out.extend_from_slice(&cols[3]);
     }
     out
 }
@@ -525,7 +573,7 @@ fn pool_selection(r: &Record, mode: Mode) -> Vec<(&str, i32, u8)> {
 /// the pools of the other time of day included, and `Proxy::GetPoolName` takes it as is: no time check); with
 /// `None` the pool is chosen by weight among the ones its time of day allows and its index stored in `pick`.
 /// An index past the list gives the proxy no pool.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat sim-run parameters")]
 pub fn run_proxy_shared(
     db: &Database,
     proxy: &str,
@@ -535,7 +583,7 @@ pub fn run_proxy_shared(
     trove_chance: f32,
     is_day: bool,
     pick: &mut Option<usize>,
-    bosses: &HashSet<String>,
+    bosses: &SymSet,
     ignore_boss: bool,
     rng: &mut Rng,
 ) -> ProxyRun {
@@ -574,7 +622,7 @@ pub fn run_proxy_shared(
             .monsters
             .iter()
             .filter(|m| m.boss)
-            .map(|m| m.record.to_ascii_lowercase())
+            .map(|m| m.record)
             .collect();
     }
     out
@@ -591,7 +639,7 @@ pub fn run_proxy_shared(
 /// and spawns nothing (`Proxy::GetPoolName`). Without one the weighted pick is stored in `pick`
 /// (`SetEntityUnificationIndex`). PORT: the engine asks only for a proxy of an "Endless Dungeon Proxies" group
 /// (type != 0); here any unified `ProxyEndless` does (no stock `ProxyEndless` is unified).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat sim-run parameters")]
 pub fn run_endless_proxy(
     db: &Database,
     proxy: &str,
@@ -599,7 +647,7 @@ pub fn run_endless_proxy(
     area: i32,
     mode: Mode,
     pick: &mut Option<usize>,
-    bosses: &HashSet<String>,
+    bosses: &SymSet,
     rng: &mut Rng,
 ) -> Vec<Spawn> {
     let Some(r) = db.get(proxy) else {
@@ -614,13 +662,14 @@ pub fn run_endless_proxy(
             ("pool", "weight"),
         ],
     };
+    let mut buf = String::new();
     let pools: Vec<(&str, i32)> = columns
         .iter()
         .map(|(p, w)| {
             (1..=50)
                 .filter_map(|i| {
-                    let pool = r.str(&format!("{p}{i}"))?;
-                    Some((pool, r.i32(&format!("{w}{i}")).unwrap_or(0)))
+                    let pool = r.str(key(&mut buf, p, "", i))?;
+                    Some((pool, r.i32(key(&mut buf, w, "", i)).unwrap_or(0)))
                 })
                 .collect::<Vec<_>>()
         })
@@ -684,13 +733,14 @@ pub fn pick_endless_accessory(
             ("accessory", "accessoryWeight"),
         ],
     };
+    let mut buf = String::new();
     let pools: Vec<(&str, i32)> = columns
         .iter()
         .map(|(p, w)| {
             (1..=5)
                 .filter_map(|i| {
-                    let pool = r.str(&format!("{p}{i}"))?;
-                    Some((pool, r.i32(&format!("{w}{i}")).unwrap_or(0)))
+                    let pool = r.str(key(&mut buf, p, "", i))?;
+                    Some((pool, r.i32(key(&mut buf, w, "", i)).unwrap_or(0)))
                 })
                 .collect::<Vec<_>>()
         })
@@ -717,11 +767,13 @@ pub fn pick_endless_accessory(
 /// An accessory pool's `fixedItemName/Weight1..10` pick (`IGenerate(0, Σw)`, first cumulative weight ≥ the
 /// roll).
 fn fixed_item(pool: &Record, rng: &mut Rng) -> Option<String> {
+    let mut buf = String::new();
     let items: Vec<(&str, i32)> = (1..=10)
         .filter_map(|i| {
             Some((
-                pool.str(&format!("fixedItemName{i}"))?,
-                pool.i32(&format!("fixedItemWeight{i}")).unwrap_or(0),
+                pool.str(key(&mut buf, "fixedItemName", "", i))?,
+                pool.i32(key(&mut buf, "fixedItemWeight", "", i))
+                    .unwrap_or(0),
             ))
         })
         .collect();

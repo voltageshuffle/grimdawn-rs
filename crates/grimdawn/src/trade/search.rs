@@ -12,13 +12,12 @@
 //! survives the personal / transfer toggle). PORT: the transfer view's Materials / Components plates are not
 //! searched. The crafting panel filters its recipe list instead (`CraftList::FilterRows`).
 use super::*;
-use gd_ui::state::trade::{Clipboard, Panel, Trade, TradeSearch, search_box_record};
+use gd_ui::state::trade::{Clipboard, Panel, SearchSource, Trade, TradeSearch, search_box_record};
 
-/// The focused trade-window search box takes the keyboard (module doc): typed
-/// text, Backspace, Enter / Esc unfocus; the game's keys see nothing
-/// (`ButtonInput` reset) while it is focused. The text goes when the window
-/// has no search box; the crafting panel keeps it while another tab shows.
-#[allow(clippy::too_many_arguments)]
+/// The focused search box takes the keyboard (module doc): typed text, Backspace, Enter / Esc unfocus; the game's
+/// keys see nothing (`ButtonInput` reset). The text goes when the window has no search box; the crafting panel
+/// keeps it while another tab shows.
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn search_input(
     #[cfg(feature = "dev")] (hooks, mut hooked): (Res<gd_game_core::hooks::Hooks>, Local<bool>),
     mut trade: ResMut<Trade>,
@@ -50,7 +49,6 @@ pub(super) fn search_input(
     }
     if !has_box {
         if matches!(trade.open, Some(TradeOpen::Crafter { .. })) {
-            // The crafting panel's box is hidden on the other tabs: the query stays, the focus goes.
             if trade.search.focused {
                 trade.search.focused = false;
                 trade.version += 1;
@@ -71,7 +69,6 @@ pub(super) fn search_input(
         trade.version += 1;
     }
     if !trade.search.focused {
-        // Modifier releases still count while unfocused (a Ctrl let go here must not stick).
         for ev in typed.read() {
             use anvil_app::input::KeyCode as K;
             let down = ev.state == anvil_app::input::ButtonState::Pressed;
@@ -98,12 +95,8 @@ pub(super) fn search_input(
     let mut text = trade.search.text.clone();
     let mut edit = trade.search.edit.clone();
     let mut focused = true;
-    let measure = core::cell::RefCell::new(&mut fonts);
-    let fits = |t: &str| {
-        let mut m = measure.borrow_mut();
-        m.text_width(&data, &style, 1.0, t) <= max
-    };
-    edit.tick(&mut text, time.delta_secs() * 1000.0, &fits);
+    let mut fits = |t: &str| fonts.text_width(&data, &style, 1.0, t) <= max;
+    edit.tick(&mut text, time.delta_secs() * 1000.0, &mut fits);
     for ev in typed.read() {
         use anvil_app::input::KeyCode as K;
         if ev.state != anvil_app::input::ButtonState::Pressed {
@@ -146,7 +139,7 @@ pub(super) fn search_input(
             }
             _ => continue,
         };
-        if let Some(c) = edit.press(&mut text, key, shift, &clipboard.0, &fits) {
+        if let Some(c) = edit.press(&mut text, key, shift, &clipboard.0, &mut fits) {
             clipboard.0 = c;
         }
     }
@@ -165,11 +158,11 @@ pub(super) fn search_input(
     keys.reset_all();
 }
 
-/// Finds the search query's items in the open market or stash (module doc)
-/// when the query or the stock changes; fills the crafting list's recipe
-/// search lines once (`crafting.rs` filters its rows with the query itself).
-#[allow(clippy::too_many_arguments)]
+/// Finds the query's items in the open market or stash (module doc) when the query or stock changes; fills the
+/// crafting list's recipe search lines once (`crafting.rs` filters its rows itself).
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn search_hits(
+    profiles: Res<gd_game_core::combat::Profiles>,
     mut trade: ResMut<Trade>,
     markets: Res<Markets>,
     stash: Option<Res<Stash>>,
@@ -189,20 +182,20 @@ pub(super) fn search_hits(
     {
         return;
     }
-    // The cache key of the window's stock and whether it changed: the
-    // market's, the shown stash's pages, or the crafting list (lines once).
     let crafter = matches!(trade.open, Some(TradeOpen::Crafter { .. }));
     let (key, changed) = match &trade.open {
-        Some(TradeOpen::Vendor { key, .. }) => (key.clone(), markets.is_changed()),
+        Some(TradeOpen::Vendor { key, .. }) => (SearchSource::Vendor(*key), markets.is_changed()),
         Some(TradeOpen::Stash { .. }) => (
-            format!("stash:{}", trade.transfer),
+            SearchSource::Stash {
+                transfer: trade.transfer,
+            },
             stash.as_ref().is_some_and(|s| s.is_changed()),
         ),
         Some(TradeOpen::Crafter { .. }) => {
             if craft.as_ref().is_some_and(|c| c.search_lines_ready) {
                 return;
             }
-            (String::new(), true)
+            (SearchSource::Crafter, true)
         }
         _ => return,
     };
@@ -214,32 +207,32 @@ pub(super) fn search_hits(
     let (fonts, Some(inv)) = (fonts, inv) else {
         return;
     };
-    let idb = &data.item_db();
+    let idb = data.db;
     let player = players.single();
-    let sheet = player.map(|c| &c.profile.sheet);
+    let sheet = player.map(|c| &profiles[c.profile].sheet);
     let have = gd_sim::items::tooltip::Have {
         level: progress.as_ref().map_or(1.0, |p| p.progress.level as f32),
         physique: sheet.map_or(0.0, |s| s.physique),
         cunning: sheet.map_or(0.0, |s| s.cunning),
         spirit: sheet.map_or(0.0, |s| s.spirit),
-        reduction: player.map_or_else(Default::default, |c| c.profile.req_reduction),
+        reduction: player.map_or_else(Default::default, |c| profiles[c.profile].req_reduction),
     };
     // Set counts read what is worn (the Loadout source), not a detached slot's item.
     let equipped = inv.worn();
     let skills = gd_sim::skill_tooltip::SkillTipCtx {
-        db: &data.db,
-        trees: &data.skill_trees(),
-        tags: &fonts.tags,
+        db: data.db,
+        trees: data.skill_trees(),
+        tags: fonts.tags,
         book: &hud.skills,
         player: rules
             .as_ref()
             .zip(player)
-            .map(|(r, c)| (&*r.0, &*c.profile)),
+            .map(|(r, c)| (&r.0, &profiles[c.profile])),
         pet_bonuses: &[],
     };
     let ctx = gd_sim::items::tooltip_item::TipCtx {
         db: idb,
-        tags: &fonts.tags,
+        tags: fonts.tags,
         have,
         equipped: &equipped,
         suppress_directions: true,

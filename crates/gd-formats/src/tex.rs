@@ -306,6 +306,15 @@ impl Dds {
 
     /// Errors for a face or level the frame does not have.
     pub fn decode_level_rgba8(&self, face: u32, level: u32) -> Result<Vec<u8>> {
+        let (w, h) = self.level_dims(level);
+        let mut out = vec![0u8; (w * h) as usize * 4];
+        self.decode_level_rgba8_into(face, level, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`Self::decode_level_rgba8`] into `out`, exactly the level's `w * h * 4` bytes (a whole mip chain decodes
+    /// into one allocation).
+    pub fn decode_level_rgba8_into(&self, face: u32, level: u32, out: &mut [u8]) -> Result<()> {
         ensure!(
             face < self.faces && level < self.mip_levels,
             "no face {face} / level {level} ({} faces, {} levels)",
@@ -314,8 +323,7 @@ impl Dds {
         );
         let (w, h) = self.level_dims(level);
         let src = self.level(face, level);
-        let n = (w * h) as usize;
-        let mut out = vec![0u8; n * 4];
+        debug_assert_eq!(out.len(), (w * h) as usize * 4, "one level of RGBA8");
         match self.format {
             PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3 => {
                 let (block_bytes, decode): (_, BlockDecoder) = match self.format {
@@ -323,7 +331,7 @@ impl Dds {
                     PixelFormat::Bc2 => (16, texture2ddecoder::decode_bc2_block),
                     _ => (16, texture2ddecoder::decode_bc3_block),
                 };
-                bc_rgba8_into(src, w as usize, h as usize, block_bytes, decode, &mut out)
+                bc_rgba8_into(src, w as usize, h as usize, block_bytes, decode, out)
                     .map_err(|e| anyhow::anyhow!("BC decode: {e}"))?;
             }
             PixelFormat::Bgra8 | PixelFormat::Bgrx8 => {
@@ -369,7 +377,7 @@ impl Dds {
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -471,12 +479,11 @@ impl Tex {
         Self::parse(&b)
     }
 
-    /// The pixel dims of frame 0 from a header prefix alone — `hdr`: the file's first
-    /// bytes (≥ 140 for TEX, ≥ 128 for a bare DDS), `file_len`: the whole entry's size —
-    /// when they are provably what [`parse`](Self::parse) returns: a plain `DDS ` frame
-    /// (not `DDSR`), one face, a supported format, and the top mip inside the frame's
-    /// payload. `None` when the answer needs the payload (reversed mips, cubemap,
-    /// multi-frame TEX) or the header is malformed: parse the whole file then.
+    /// The pixel dims of frame 0 from a header prefix alone (`hdr`: the file's first bytes, ≥ 140
+    /// for TEX, ≥ 128 for a bare DDS; `file_len`: the whole entry's size), when provably what
+    /// [`parse`](Self::parse) returns: a plain `DDS ` frame (not `DDSR`), one face, a supported
+    /// format, the top mip inside the payload. `None` when the answer needs the payload (reversed
+    /// mips, cubemap, multi-frame TEX) or the header is malformed: parse the whole file then.
     pub fn header_dims(hdr: &[u8], file_len: u64) -> Option<(u32, u32)> {
         let (hdr_len, dds) = if hdr.starts_with(b"DDS ") {
             (0, hdr)

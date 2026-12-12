@@ -41,8 +41,9 @@
 //!
 //!   PORT: `ProjectileBase::ApplyFumbleDamage` is not ported.
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::vfs::Database;
-use gd_game_core::floating::TextArg;
+use gd_game_core::floating::{Args, TextArg};
 use gd_sim::combat::MissReason;
 
 /// Event 27's flags for a money pickup: 0x04 fade out, 0x08 queue behind the object's pending texts,
@@ -60,7 +61,7 @@ pub struct FloatingTextPlugin;
 
 impl Plugin for FloatingTextPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<FloatingText>().add_systems(
+        app.add_message::<FloatingText>().add_systems(
             Update,
             combat_texts
                 .after(gd_game_core::combat::CombatSet)
@@ -77,16 +78,16 @@ pub struct FloatingText {
     /// Where it starts; the object's point replaces it once shown.
     pub position: Vec3,
     /// Text tag and its `{%d0}`, `{%.0f1}`, `{%s2}`… arguments.
-    pub tag: String,
-    pub args: Vec<TextArg>,
-    pub style: String,
+    pub tag: &'static str,
+    pub args: gd_game_core::floating::Args,
+    pub style: &'static str,
     pub flags: u32,
     pub scale: f32,
 }
 
-fn engine_str(db: &Database, field: &str) -> String {
-    db.get("records/game/gameengine.dbr")
-        .and_then(|r| r.str(field).map(str::to_owned))
+fn engine_str(db: &Database, field: &str) -> &'static str {
+    db.get_sym(gd_sim::stat!("records/game/gameengine.dbr"))
+        .and_then(|r| r.str(field))
         .unwrap_or_default()
 }
 
@@ -96,8 +97,8 @@ impl FloatingText {
         Self {
             entity: Some(entity),
             position,
-            tag: "GiveMoneyFormat".into(),
-            args: vec![TextArg::Num(amount as f32)],
+            tag: "GiveMoneyFormat",
+            args: Args::of([TextArg::Num(amount as f32)]),
             style: engine_str(db, "moneyPickupStyle"),
             flags: MONEY_PICKUP_FLAGS,
             scale: 1.0,
@@ -110,22 +111,22 @@ impl FloatingText {
         let name = || {
             rec.str("description")
                 .filter(|d| !d.is_empty())
-                .map(|d| ("SimpleStringFormat", vec![TextArg::Tag(d.to_owned())]))
+                .map(|d| ("SimpleStringFormat", Args::of([TextArg::Tag(d.into())])))
         };
-        let ((tag, args), style) = match rec.class.as_str() {
+        let ((tag, args), style) = match rec.class {
             "ItemRelic" | "ItemCharm" | "QuestItem" => (name()?, "relicPickupStyle"),
             "OneShot_Potion" | "OneShot_Scroll" => (name()?, "healthPotionPickupStyle"),
             "OneShot_PotionHealth" => (
-                ("tagHUD_PotionHealth", Vec::new()),
+                ("tagHUD_PotionHealth", Args::NONE),
                 "healthPotionPickupStyle",
             ),
-            "OneShot_PotionMana" => (("tagHUD_PotionEnergy", Vec::new()), "manaPotionPickupStyle"),
+            "OneShot_PotionMana" => (("tagHUD_PotionEnergy", Args::NONE), "manaPotionPickupStyle"),
             _ => return None,
         };
         Some(Self {
             entity: Some(entity),
             position,
-            tag: tag.into(),
+            tag,
             args,
             style: engine_str(db, style),
             flags: MONEY_PICKUP_FLAGS,
@@ -135,24 +136,21 @@ impl FloatingText {
 
     /// `HandleExperienceNotification`: None but for a hero or boss kill.
     pub fn experience(
-        db: &Database,
         player: Entity,
         position: Vec3,
-        monster: &str,
+        class: gd_game_core::monsters::Class,
         xp: u64,
     ) -> Option<Self> {
-        let class = db
-            .get(monster)?
-            .str("monsterClassification")
-            .unwrap_or("Common");
-        (xp > 0 && matches!(class, "Hero" | "Boss" | "Quest" | "SuperBoss")).then(|| Self {
-            entity: Some(player),
-            position,
-            tag: "tagXPAwarded".into(),
-            args: vec![TextArg::Num(xp as f32)],
-            style: EXPERIENCE_STYLE.into(),
-            flags: EXPERIENCE_FLAGS,
-            scale: 1.0,
+        (xp > 0 && (class == gd_game_core::monsters::Class::Hero || class.is_boss())).then(|| {
+            Self {
+                entity: Some(player),
+                position,
+                tag: "tagXPAwarded",
+                args: Args::of([TextArg::Num(xp as f32)]),
+                style: EXPERIENCE_STYLE,
+                flags: EXPERIENCE_FLAGS,
+                scale: 1.0,
+            }
         })
     }
 }
@@ -193,21 +191,13 @@ pub fn combat_text(
     means: &mut CombatTextMeans,
     mult: bool,
 ) -> Option<(FloatingText, At)> {
-    let style = |name: &str| {
-        engine_str(
-            db,
-            &if pet {
-                format!("pet{}{}", name[..1].to_ascii_uppercase(), &name[1..])
-            } else {
-                name.to_owned()
-            },
-        )
-    };
-    let plain = |tag: &str, style: String| FloatingText {
+    // The engine's style field: `<name>Style`, a pet's `pet<Name>Style`.
+    let style = |name: &str, pet_name: &str| engine_str(db, if pet { pet_name } else { name });
+    let plain = |tag: &'static str, style: &'static str| FloatingText {
         entity: None,
         position: Vec3::ZERO,
-        tag: tag.into(),
-        args: Vec::new(),
+        tag,
+        args: Args::NONE,
         style,
         flags: COMBAT_FLAGS,
         scale: 1.0,
@@ -215,24 +205,42 @@ pub fn combat_text(
     let damage = made.total;
     if let Some(m) = made.miss {
         return Some(match m {
-            MissReason::Fumble => (plain("tagFumble", style("fumbleStyle")), At::Attacker),
-            MissReason::Dodge => (plain("tagDodge", style("dodgeStyle")), At::Defender),
-            MissReason::Deflect => (plain("tagDeflect", style("deflectStyle")), At::Defender),
-            MissReason::Missed => (plain("tagMiss", style("missStyle")), At::Defender),
+            MissReason::Fumble => (
+                plain("tagFumble", style("fumbleStyle", "petFumbleStyle")),
+                At::Attacker,
+            ),
+            MissReason::Dodge => (
+                plain("tagDodge", style("dodgeStyle", "petDodgeStyle")),
+                At::Defender,
+            ),
+            MissReason::Deflect => (
+                plain("tagDeflect", style("deflectStyle", "petDeflectStyle")),
+                At::Defender,
+            ),
+            MissReason::Missed => (
+                plain("tagMiss", style("missStyle", "petMissStyle")),
+                At::Defender,
+            ),
         });
     }
     if made.blocked {
         if damage <= 0.0 {
-            return Some((plain("tagBlock", style("blockStyle")), At::Defender));
+            return Some((
+                plain("tagBlock", style("blockStyle", "petBlockStyle")),
+                At::Defender,
+            ));
         }
-        let mut t = plain("HitFormat", style("partialBlockStyle"));
-        t.args = vec![TextArg::Num(damage), TextArg::Num(made.multiplier)];
+        let mut t = plain(
+            "HitFormat",
+            style("partialBlockStyle", "petPartialBlockStyle"),
+        );
+        t.args = Args::of([TextArg::Num(damage), TextArg::Num(made.multiplier)]);
         return Some((t, At::Defender));
     }
     if damage < 1.0 {
         return None;
     }
-    let args = vec![TextArg::Num(damage), TextArg::Num(made.multiplier)];
+    let args = Args::of([TextArg::Num(damage), TextArg::Num(made.multiplier)]);
     if made.multiplier <= 1.0 {
         let scale = if pet {
             means.crit(damage)
@@ -243,21 +251,20 @@ pub fn combat_text(
             FloatingText {
                 args,
                 scale,
-                ..plain("HitFormat", style("hitStyle"))
+                ..plain("HitFormat", style("hitStyle", "petHitStyle"))
             },
             At::Defender,
         ));
     }
     let style = if pet {
-        style("critStyle")
+        style("critStyle", "petCritStyle")
     } else {
         let i = made.tier.wrapping_sub(1) as usize;
-        db.get("records/game/gameengine.dbr")
+        db.get_sym(gd_sim::stat!("records/game/gameengine.dbr"))
             .and_then(|r| {
                 r.strs_iter("critStyle")
                     .nth(i)
                     .or_else(|| r.strs_iter("critStyle").next())
-                    .map(|s| s.to_string())
             })
             .unwrap_or_default()
     };
@@ -294,8 +301,8 @@ pub fn dot_text(
         ("HitFormat", engine_str(db, "hitStyle"))
     } else {
         let first = db
-            .get("records/game/gameengine.dbr")
-            .and_then(|r| r.strs_iter("critStyle").next().map(|s| s.to_string()))
+            .get_sym(gd_sim::stat!("records/game/gameengine.dbr"))
+            .and_then(|r| r.strs_iter("critStyle").next())
             .unwrap_or_default();
         (
             if mult {
@@ -306,14 +313,14 @@ pub fn dot_text(
             first,
         )
     };
-    let args = vec![
+    let args = Args::of([
         TextArg::Num(damage),
         TextArg::Num(if multiplier <= 1.0 { 1.0 } else { multiplier }),
-    ];
+    ]);
     FloatingText {
         entity: None,
         position: Vec3::ZERO,
-        tag: tag.into(),
+        tag,
         args,
         style,
         flags: EXPERIENCE_FLAGS,
@@ -322,13 +329,17 @@ pub fn dot_text(
 }
 
 /// A character's `HeadEffect` attach point in the world, else 1.6 m up.
-pub fn head_point(tf: &Transform, ch: Option<&gd_game_core::character::Character>) -> Vec3 {
-    ch.and_then(|c| gd_game_core::casting::attach_point_bind(&c.body, "HeadEffect"))
+pub fn head_point(
+    tf: &Transform,
+    ch: Option<&gd_game_core::character::Character>,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+) -> Vec3 {
+    ch.and_then(|c| gd_game_core::casting::attach_point_bind(c.mesh(meshes), "HeadEffect"))
         .map_or(tf.translation + Vec3::Y * 1.6, |l| tf.transform_point(l))
 }
 
 /// The combat numbers of the player's and its pets' attacks, counter hits and DoTs this frame.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn combat_texts(
     mut commands: Commands,
     (mut made, mut counters, mut dots): (
@@ -337,6 +348,7 @@ fn combat_texts(
         MessageReader<gd_game_core::afflictions::DotNumbers>,
     ),
     data: Res<gd_game_core::data::GameData>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
     pets: Query<&crate::pets::Pet>,
     mut means: Query<&mut CombatTextMeans>,
@@ -348,13 +360,13 @@ fn combat_texts(
         return;
     }
     let player = players.single();
-    let Some(player) = player.filter(|_| options.flag("displayDamage")) else {
+    let Some(player) = player.filter(|_| options.flag(Opt::DisplayDamage)) else {
         made.clear();
         counters.clear();
         dots.clear();
         return;
     };
-    let mult = options.flag("critMultipliers");
+    let mult = options.flag(Opt::CritMultipliers);
     let mut fresh = None;
     let mut show = |m: &crate::combat::AttackMade| {
         let pet = pets.get(m.attacker).is_ok_and(|p| p.owner == player);
@@ -366,7 +378,7 @@ fn combat_texts(
             Some(x) => x,
             None => fresh.get_or_insert_with(CombatTextMeans::default),
         };
-        let Some((mut t, at)) = combat_text(&data.db, m, pet, mine, mult) else {
+        let Some((mut t, at)) = combat_text(data.db, m, pet, mine, mult) else {
             return;
         };
         let Ok((tf, ch)) = chars.get(if at == At::Attacker {
@@ -376,7 +388,7 @@ fn combat_texts(
         }) else {
             return;
         };
-        t.position = head_point(tf, ch);
+        t.position = head_point(tf, ch, &meshes);
         texts.write(t);
     };
     for m in made.read() {
@@ -410,8 +422,8 @@ fn combat_texts(
             Some(x) => x,
             None => fresh.get_or_insert_with(CombatTextMeans::default),
         };
-        let mut t = dot_text(&data.db, d.damage, d.multiplier, mine, mult);
-        t.position = head_point(tf, ch);
+        let mut t = dot_text(data.db, d.damage, d.multiplier, mine, mult);
+        t.position = head_point(tf, ch, &meshes);
         texts.write(t);
     }
     if let Some(f) = fresh {

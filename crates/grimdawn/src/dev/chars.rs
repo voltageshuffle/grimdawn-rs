@@ -14,13 +14,16 @@ use gd_sim::anim::AnimType;
 const ORIGIN: Vec3 = Vec3::new(20000.0, 3000.0, 20000.0);
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Startup, scene).add_systems(
-        Update,
-        (
-            keys.before(drive_characters),
-            keep_camera.after(drive_characters),
-        ),
-    );
+    let hooks = app.world().resource::<Hooks>();
+    if hooks.session.chars.is_none() {
+        return;
+    }
+    let keys_on = hooks.render.char_keys;
+    app.add_systems(Startup, scene)
+        .add_systems(Update, keep_camera.after(drive_characters));
+    if keys_on {
+        app.add_systems(Update, keys.before(drive_characters));
+    }
 }
 
 /// Marks the `GD_CHARS` scene: the camera stays on it.
@@ -49,7 +52,6 @@ fn scene(
         Transform::from_translation(ORIGIN),
     ));
     for (i, spec) in specs.iter().enumerate() {
-        // Line up along the camera's screen-right axis (camera yaw π/4).
         let off = (i as f32 - (n - 1.0) / 2.0) * spacing;
         let pos = ORIGIN
             + Vec3::new(
@@ -72,19 +74,19 @@ fn scene(
                             let Some(rec) = a.data.db.get(r) else {
                                 continue;
                             };
-                            if let Some(&at) = gd_formats::inventory::slots_for_class(&rec.class)
+                            if let Some(&at) = gd_formats::inventory::slots_for_class(rec.class)
                                 .iter()
                                 .find(|&&s| !worn.iter().any(|look| look.slot == s))
                             {
                                 worn.push(WornLook {
                                     slot: at,
-                                    base: r.to_owned(),
-                                    illusion: String::new(),
+                                    base: r.into(),
+                                    illusion: gd_formats::name::Name::EMPTY,
                                 });
                             }
                         }
                     }
-                    None => worn = gd_game_core::player::worn_looks(&a.data.db, None, female),
+                    None => worn = gd_game_core::player::worn_looks(a.data.db, None, female),
                 }
                 spawn_player(&mut commands, &mut a, tf, female, &worn);
             }
@@ -93,6 +95,7 @@ fn scene(
                     &mut commands,
                     &a.data,
                     &mut a.bodies,
+                    &mut a.msh,
                     tf,
                     rec,
                     v.and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -114,15 +117,7 @@ fn scene(
 
 /// `GD_CHAR_KEYS`: keys 1-4 force every character into idle/run/attack/death. Off by default: 1-0 are the
 /// hotbar keys.
-fn keys(
-    hooks: Res<Hooks>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut chars: Query<&mut Character>,
-    mut on: Local<Option<bool>>,
-) {
-    if !*on.get_or_insert_with(|| hooks.render.char_keys) {
-        return;
-    }
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut chars: Query<&mut Character>) {
     let s = if keys.just_pressed(KeyCode::Digit1) {
         CharState::Idle
     } else if keys.just_pressed(KeyCode::Digit2) {
@@ -138,7 +133,6 @@ fn keys(
         c.state = s;
         c.playing = AnimType::None;
         if s == CharState::Attack {
-            // Force a fresh attack even when one is playing.
             c.playing = AnimType::AttackIdle;
         }
     }
@@ -149,11 +143,10 @@ fn keys(
 fn keep_camera(
     hooks: Res<Hooks>,
     mut commands: Commands,
-    scene: Option<Res<TestScene>>,
+    scene: Res<TestScene>,
     focus: Query<Entity, With<CameraFocus>>,
     mut cams: Query<&mut GameCamera>,
 ) {
-    let Some(scene) = scene else { return };
     for e in &focus {
         commands.entity(e).try_strip::<CameraFocus>();
     }
@@ -161,7 +154,6 @@ fn keep_camera(
         if !focus.is_empty() {
             c.target = ORIGIN + Vec3::Y * 1.3;
         }
-        // First frame with a camera (it spawns in Startup too).
         if c.distance_min != 2.0 {
             c.distance_min = 2.0;
             c.distance = scene.distance;

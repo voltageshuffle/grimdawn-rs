@@ -36,16 +36,15 @@
 //! (`gd_game::trade::SellEquipped`).
 //!
 //! Item-slot windows give items back through [`InvRequest::Stow`].
+use crate::item_infos::{ItemInfo, ItemInfos};
 use crate::prelude::*;
 use crate::stash::Stash;
-use alloc::sync::Arc;
-use anvil_platform::collections::HashMap;
 use gd_formats::inventory::{
-    EquipSlot, Footprint, Sack, bitmap_footprint, hand_types, is_two_handed_type, shard_target,
-    slots_for_class, sort_rank,
+    EquipSlot, Footprint, Sack, hand_types, is_two_handed_type, shard_target, slots_for_class,
+    sort_rank,
 };
+use gd_formats::name::Name;
 use gd_formats::save::item::Item;
-use gd_sim::items::{ItemDb, ResolvedItem, resolve};
 
 /// The inventory's systems: the game's inventory input runs between `init_inventory` and `sync_equipment`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -71,7 +70,7 @@ pub fn sort_key(inv: &Inventory, tags: &gd_formats::text::TagTable, item: &Item)
     };
     inv.info(&one).map_or((0, String::new()), |i| {
         (
-            sort_rank(&i.resolved.class),
+            sort_rank(i.resolved.class),
             gd_sim::items::naming::item_name(tags, &i.resolved),
         )
     })
@@ -125,7 +124,7 @@ pub fn doll_slots(inv: &Inventory, item: &Item) -> Vec<EquipSlot> {
     let Some(info) = inv.info(item) else {
         return Vec::new();
     };
-    match info.resolved.class.as_str() {
+    match info.resolved.class {
         "ArmorJewelry_Ring" => vec![if inv.equipped[slot_index(EquipSlot::Ring1)].is_none() {
             EquipSlot::Ring1
         } else {
@@ -193,11 +192,6 @@ pub fn sack_cell<'a>(
     }
 }
 
-pub struct ItemInfo {
-    pub resolved: ResolvedItem,
-    pub size: Footprint,
-}
-
 /// Where the held item came from ([`Inventory::cancel_held`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldFrom {
@@ -255,20 +249,21 @@ pub struct Inventory {
     /// [`crate::consumables::UseAsk::question`] is set.
     pub use_ask: Option<crate::consumables::UseAsk>,
     pub applying: Option<Applying>,
-    pub sounds: Vec<String>,
+    pub sounds: Vec<&'static str>,
     pub version: u64,
     pub equipment_dirty: bool,
     pub detached: [Option<Item>; 14],
     /// Consumables used this frame, one each: the item and its bag cell (None: hotbar / hook / food use,
     /// [`Self::return_used`]).
-    pub used: Vec<(Item, Option<(usize, u32, u32)>)>,
+    pub used: Vec<(Item, Option<BagCell>)>,
     /// Ground pickups not yet shown, by (record, seed): they glow in the bag grid until hovered.
-    pub fresh: Vec<(String, u32)>,
-    db: ItemDb,
-    /// Interior-mutable so [`Self::info`] reads through `&self` without ticking change detection.
-    info: anvil_platform::sync::Mutex<HashMap<Item, Option<Arc<ItemInfo>>>>,
-    vfs: Arc<gd_formats::vfs::Vfs>,
+    pub fresh: Vec<(Name, u32)>,
+    db: &'static gd_formats::vfs::Database,
+    /// Resolved data of the items seen, read through `&self`.
+    pub infos: ItemInfos,
 }
+
+pub type BagCell = (usize, u32, u32);
 
 /// A saved item that fits nowhere in its grids ([`Inventory::unplaced`], `Stash::unplaced`).
 #[derive(Clone, Debug)]
@@ -334,15 +329,15 @@ pub fn place_saved(
 /// `PlayerInventoryCtrl::AddSack`: at most 6 sacks, the main one included.
 pub const MAX_SACKS: usize = 6;
 
-/// Entries [`Inventory::info`] keeps before it starts over.
-const INFO_CACHE_MAX: usize = 4096;
-
-/// The cursor passed over a glowing new item: its glow ends.
 #[derive(Message, Clone, Debug)]
-pub struct NewItemSeen(pub (String, u32));
+pub struct NewItemSeen(pub (Name, u32));
 
 impl Inventory {
-    pub fn new(db: ItemDb, vfs: Arc<gd_formats::vfs::Vfs>, version: u64) -> Self {
+    pub fn new(
+        db: &'static gd_formats::vfs::Database,
+        vfs: &'static gd_formats::vfs::Vfs,
+        version: u64,
+    ) -> Self {
         Self {
             equipped: Default::default(),
             other_weapons: Default::default(),
@@ -366,43 +361,28 @@ impl Inventory {
             used: Vec::new(),
             fresh: Vec::new(),
             db,
-            info: Default::default(),
-            vfs,
+            infos: ItemInfos::new(db, vfs),
         }
     }
 
     pub fn mark_fresh(&mut self, item: &Item) {
-        let key = (item.base_name.clone(), item.seed);
+        let key = (item.base_name, item.seed);
         if !self.fresh.contains(&key) {
             self.fresh.push(key);
         }
     }
 
-    /// The item's resolved data and footprint, cached; cleared at [`INFO_CACHE_MAX`] entries. The lock is held
-    /// only for the lookup and the insert, so parallel resolves never wait on each other.
-    pub fn info(&self, item: &Item) -> Option<Arc<ItemInfo>> {
-        if let Some(i) = self.info.lock().get(item) {
-            return i.clone();
-        }
-        let r = resolve(&self.db, item).map(|resolved| {
-            let size =
-                bitmap_footprint(&self.vfs, &resolved.bitmap).unwrap_or(Footprint { w: 1, h: 1 });
-            Arc::new(ItemInfo { resolved, size })
-        });
-        let mut cache = self.info.lock();
-        if cache.len() >= INFO_CACHE_MAX {
-            cache.clear();
-        }
-        cache.entry(item.clone()).or_insert(r).clone()
+    /// The item's resolved data and footprint, memoised in [`Self::infos`].
+    pub fn info(&self, item: &Item) -> Option<alloc::borrow::Cow<'_, ItemInfo>> {
+        self.infos.get(item)
     }
 
-    /// The item's footprint (1×1 for an unknown record), cached like [`Self::info`].
     pub fn size_of(&self, item: &Item) -> Footprint {
         self.info(item).map_or(Footprint { w: 1, h: 1 }, |i| i.size)
     }
 
-    pub fn db(&self) -> &ItemDb {
-        &self.db
+    pub fn db(&self) -> &gd_formats::vfs::Database {
+        self.db
     }
 
     pub fn mark_equipment_dirty(&mut self) {
@@ -419,7 +399,7 @@ impl Inventory {
     /// Otherwise `Err` for `ControllerPlayer::GiveItemToPlayer(id, false)`. `stash`: None before it is loaded.
     /// `page`: the caravan window's selected personal stash page (`Player::GetSelectedStashSackNumber`), tried
     /// before the origin cell when it has room; None (no page shown) falls back to the origin.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn cancel_held(
         &mut self,
         stash: Option<&mut crate::stash::Stash>,
@@ -574,7 +554,7 @@ impl Inventory {
 
     /// Puts a refused consumable back at its cell (onto its stack, else the empty cell), else first fit
     /// ([`Self::add_to_bags`]), else an empty cursor. `Err`: nowhere to go; a held item is never overwritten.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn return_used(&mut self, item: Item, from: Option<(usize, u32, u32)>) -> Result<(), Item> {
         if let Some((bag, x, y)) = from {
             let size = self
@@ -612,7 +592,7 @@ impl Inventory {
     /// `ControllerPlayer::GiveItemToPlayer`: [`Self::auto_insert`], else the bags (`combine`: an incomplete
     /// component first joins a partial, [`shard_target`]; only `CharPickUpConfigCmd` asks for it). `Err` hands
     /// the item back.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn give(&mut self, item: Item, combine: bool, req: &Requirements) -> Result<(), Item> {
         let item = match self.auto_insert(item, req) {
             Ok(slot) => {
@@ -645,7 +625,7 @@ impl Inventory {
         let Some(rec) = self.db.get(&item.base_name) else {
             return false;
         };
-        if !matches!(rec.class.as_str(), "ItemRelic" | "ItemCharm") {
+        if !matches!(rec.class, "ItemRelic" | "ItemCharm") {
             return false;
         }
         let need = gd_sim::items::components::shards_needed(rec);
@@ -660,8 +640,7 @@ impl Inventory {
             "relicToRelicSound"
         };
         debug!("{} joins a partial ({} / {need})", item.base_name, q.var1);
-        self.sounds
-            .extend(rec.str(field).filter(|s| !s.is_empty()).map(str::to_owned));
+        self.sounds.extend(rec.str(field));
         self.changed();
         true
     }
@@ -729,17 +708,17 @@ impl Inventory {
                 .then(|| self.equipped[i].clone())
                 .flatten()
         };
-        let class = |it: &Item| gd_sim::items::resolve(&self.db, it).map(|r| r.class);
+        let class = |it: &Item| gd_sim::items::resolve(self.db, it).map(|r| r.class);
         let mut items: Vec<Item> = (0..main).filter_map(attached).collect();
         let new_main = candidate.cloned().or_else(|| attached(main));
         let two_handed = candidate
             .and_then(class)
-            .is_some_and(|c| is_two_handed_type(hand_types(&c).0));
+            .is_some_and(|c| is_two_handed_type(hand_types(c).0));
         let new_off = if two_handed { None } else { attached(off) };
         let wtype = |it: &Option<Item>| {
             it.as_ref()
                 .and_then(class)
-                .and_then(|c| gd_sim::equip::WeaponType::from_class(&c))
+                .and_then(gd_sim::equip::WeaponType::from_class)
         };
         let hands = (wtype(&new_main), wtype(&new_off));
         items.extend(new_main.into_iter().chain(new_off));
@@ -753,7 +732,7 @@ impl Inventory {
             slot_index(EquipSlot::MainHand),
             slot_index(EquipSlot::OffHand),
         );
-        let class = |it: &Item| gd_sim::items::resolve(&self.db, it).map(|r| r.class);
+        let class = |it: &Item| gd_sim::items::resolve(self.db, it).map(|r| r.class);
         let worn_off = self
             .is_attached(off)
             .then(|| self.equipped[off].clone())
@@ -763,8 +742,8 @@ impl Inventory {
             return None;
         }
         let cand_class = class(candidate)?;
-        if slots_for_class(&cand_class) == [EquipSlot::MainHand]
-            || !slots_for_class(&cand_class).contains(&EquipSlot::OffHand)
+        if slots_for_class(cand_class) == [EquipSlot::MainHand]
+            || !slots_for_class(cand_class).contains(&EquipSlot::OffHand)
         {
             return None;
         }
@@ -775,10 +754,10 @@ impl Inventory {
         };
         let mut items: Vec<Item> = (0..main).filter_map(attached).collect();
         let new_main = attached(main);
-        let wtype = |c: &str| gd_sim::equip::WeaponType::from_class(c);
+        let wtype = gd_sim::equip::WeaponType::from_class;
         let hands = (
-            new_main.as_ref().and_then(class).and_then(|c| wtype(&c)),
-            wtype(&cand_class),
+            new_main.as_ref().and_then(class).and_then(wtype),
+            wtype(cand_class),
         );
         items.extend(new_main.into_iter().chain(Some(candidate.clone())));
         Some(crate::sheet_dps::Gear { items, hands })
@@ -797,12 +776,11 @@ impl Inventory {
         let Some(item) = self.item_in(src, stash) else {
             return false;
         };
-        if !self.db.get(&item.base_name).is_some_and(|r| {
-            matches!(
-                r.class.as_str(),
-                "ItemRelic" | "ItemEnchantment" | "ItemTransmuter"
-            )
-        }) {
+        if !self
+            .db
+            .get(&item.base_name)
+            .is_some_and(|r| matches!(r.class, "ItemRelic" | "ItemEnchantment" | "ItemTransmuter"))
+        {
             return false;
         }
         debug!("apply mode: {}", item.base_name);
@@ -811,7 +789,7 @@ impl Inventory {
         let snd = self
             .db
             .get("records/ingameui/gameengine.dbr")
-            .and_then(|r| r.str("relicCursorActivationSound").map(str::to_owned));
+            .and_then(|r| r.str("relicCursorActivationSound"));
         self.sounds.extend(snd);
         true
     }
@@ -935,15 +913,16 @@ impl Inventory {
         use gd_sim::items::components;
         let db = &self.db;
         let crec = db.get(&comp.base_name)?;
-        let soulbound =
-            |db: &ItemDb, n: &str| !n.is_empty() && db.get(n).is_some_and(|r| r.bool("soulbound"));
+        let soulbound = |db: &gd_formats::vfs::Database, n: &str| {
+            !n.is_empty() && db.get(n).is_some_and(|r| r.bool("soulbound"))
+        };
         let bound = soulbound(db, &target.base_name) || soulbound(db, &target.augment_name);
         if crec.class == "ItemTransmuter" {
             return crate::illusion::transmute_check(db, crec, target, bound).map(Some);
         }
         if crec.class == "ItemEnchantment" {
-            let class = self.info(target).map(|i| i.resolved.class.clone())?;
-            if !components::class_flag(&class).is_some_and(|f| crec.bool(f)) {
+            let class = self.info(target).map(|i| i.resolved.class)?;
+            if !components::class_flag(class).is_some_and(|f| crec.bool(f)) {
                 return None;
             }
             let aug_bound = crec.bool("soulbound");
@@ -979,8 +958,8 @@ impl Inventory {
         if crec.i32("levelRequirement").unwrap_or(0) > req.level || !target.relic_name.is_empty() {
             return None;
         }
-        let class = self.info(target).map(|i| i.resolved.class.clone())?;
-        (components::is_complete(crec, comp.var1) && components::fits(crec, &class))
+        let class = self.info(target).map(|i| i.resolved.class)?;
+        (components::is_complete(crec, comp.var1) && components::fits(crec, class))
             .then_some(Some("tagComponentConfirmation"))
     }
 
@@ -988,16 +967,13 @@ impl Inventory {
     /// transmuter not `CanBePlacedInTransferStash` (`CursorHandlerTransmute::PrimaryTransferActivate`).
     fn refused_at(&self, comp: &Item, at: ItemLoc) -> bool {
         matches!(at, ItemLoc::Stash { transfer: true, .. })
-            && self
-                .db
-                .get(&comp.base_name)
-                .is_some_and(|r| match r.class.as_str() {
-                    "ItemEnchantment" => r.bool("soulbound"),
-                    "ItemTransmuter" => {
-                        r.bool("soulbound") || r.i32("craftingMaterial").unwrap_or(0) != 0
-                    }
-                    _ => false,
-                })
+            && self.db.get(&comp.base_name).is_some_and(|r| match r.class {
+                "ItemEnchantment" => r.bool("soulbound"),
+                "ItemTransmuter" => {
+                    r.bool("soulbound") || r.i32("craftingMaterial").unwrap_or(0) != 0
+                }
+                _ => false,
+            })
     }
 
     /// A click on `target` (`None`: an empty cell) in the apply mode (`CursorHandlerRelicCombine` /
@@ -1106,16 +1082,14 @@ impl Inventory {
         let Some(crec) = self.db.get(&comp.base_name) else {
             return;
         };
-        let sound = |r: &gd_formats::arz::Record, f: &str| {
-            r.str(f).filter(|s| !s.is_empty()).map(str::to_owned)
-        };
+        let sound = |r: &gd_formats::arz::Record, f: &str| r.str(f);
         let mut left = None;
         let snd;
         if crec.class == "ItemTransmuter" {
-            target.transmute_name = crate::illusion::transmute_result(crec);
+            target.transmute_name = crate::illusion::transmute_result(crec).into();
             snd = None;
         } else if crec.class == "ItemEnchantment" {
-            target.augment_name = comp.base_name.clone();
+            target.augment_name = comp.base_name;
             target.augment_seed = comp.seed;
             snd = sound(crec, "useSound");
         } else if target.base_name.eq_ignore_ascii_case(&comp.base_name) {
@@ -1132,9 +1106,9 @@ impl Inventory {
                 },
             );
         } else {
-            target.relic_name = comp.base_name.clone();
+            target.relic_name = comp.base_name;
             target.relic_seed = comp.seed;
-            target.relic_bonus = String::new();
+            target.relic_bonus = Name::EMPTY;
             snd = sound(crec, "relicToItemSound");
         }
         debug!("applied {} to {}", comp.base_name, target.base_name);
@@ -1171,7 +1145,7 @@ impl Inventory {
         };
         let r = &i.resolved.requirements;
         let a = req.attributes;
-        let pct = req.reduction.for_class(&i.resolved.class);
+        let pct = req.reduction.for_class(i.resolved.class);
         let met = gd_sim::items::req_reduction::met;
         met(req.level as f32, r.level as f32, req.reduction.level())
             && met(a[0], r.physique as f32, pct[0])
@@ -1187,7 +1161,7 @@ impl Inventory {
         if !met(req.level as f32, need as f32, req.reduction.level()) {
             return Some(format!("needs level {need}"));
         }
-        let pct = req.reduction.for_class(&i.resolved.class);
+        let pct = req.reduction.for_class(i.resolved.class);
         let a = req.attributes;
         for (n, (need, have, name)) in [
             (r.physique, a[0], "Physique"),
@@ -1209,8 +1183,8 @@ impl Inventory {
         let Some(info) = self.info(item) else {
             return &[];
         };
-        let (_, left) = hand_types(&info.resolved.class);
-        let slots = slots_for_class(&info.resolved.class);
+        let (_, left) = hand_types(info.resolved.class);
+        let slots = slots_for_class(info.resolved.class);
         // The off hand is always a list's last slot.
         match slots.split_last() {
             Some((EquipSlot::OffHand, rest))
@@ -1226,7 +1200,7 @@ impl Inventory {
         let Some(info) = self.info(item) else {
             return 0;
         };
-        let (right, left) = hand_types(&info.resolved.class);
+        let (right, left) = hand_types(info.resolved.class);
         match slot {
             EquipSlot::MainHand => right,
             EquipSlot::OffHand => left,
@@ -1369,7 +1343,7 @@ impl Inventory {
         SmartInsert::Equipped
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn equip(
         &mut self,
         item: Item,
@@ -1421,7 +1395,7 @@ impl Inventory {
 
     /// `EquipmentCtrl::AutoInsertItem`: equips `item` into the first empty slot of [`AUTO_INSERT_ORDER`] it may
     /// go into, never swapping; `Err` hands it back.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn auto_insert(&mut self, item: Item, req: &Requirements) -> Result<EquipSlot, Item> {
         let slots = self.allowed_slots(&item, req);
         if slots.is_empty() || !self.usable(&item, req) {

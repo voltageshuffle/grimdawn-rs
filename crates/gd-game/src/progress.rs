@@ -15,7 +15,6 @@
 use crate::combat::MonsterKilled;
 use crate::prelude::*;
 use gd_game_core::combat::Combatant;
-use gd_game_core::data::GameData;
 use gd_game_core::player::{Player, PlayerSet, ProfileDirty};
 use gd_game_core::progress::{LeveledUp, PlayerProgress, PointsGained};
 use gd_game_core::rules::CombatRules;
@@ -26,8 +25,8 @@ pub struct ProgressPlugin;
 
 impl Plugin for ProgressPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<LeveledUp>()
-            .add_msg::<PointsGained>()
+        app.add_message::<LeveledUp>()
+            .add_message::<PointsGained>()
             .add_systems(
                 Update,
                 (
@@ -86,11 +85,11 @@ pub fn init_progress(
 /// bonus reaches `Character::TakeBonus` with source 0, which receives the experience only while
 /// `Character::IsAlive`: a kill after the player's death (a pet's, a damage over time) gives none, though the
 /// notification texts still show (`PlayerManagerServer::SendExperienceNotification`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn kill_experience(
+    profiles: Res<Profiles>,
     mut events: MessageReader<MonsterKilled>,
     mut commands: Commands,
-    data: Res<GameData>,
     rules: Res<CombatRules>,
     mut progress: ResMut<PlayerProgress>,
     session: crate::session::Session,
@@ -121,13 +120,7 @@ pub fn kill_experience(
             .and_then(|(p, _)| attackers.get(ev.entity).ok().map(|a| a.share(p)))
             .unwrap_or(0.0);
         let xp = if credit.of(ev) && !dungeon_monsters.contains(ev.entity) {
-            gd_sim::progress::experience_reward(
-                &data.db,
-                &ev.record,
-                ev.level,
-                progress.progress.level,
-                session.mode(),
-            )
+            ev.xp
         } else {
             0
         };
@@ -135,23 +128,18 @@ pub fn kill_experience(
         // + round(xp × `GetAscendantExperienceMod`), 0 in the Shattered Realm's dungeon and treasure rooms.
         let xp = gd_sim::ascendant::apply_bonus(xp as u64, session.ascendant().experience) as _;
         if xp > 0 {
-            info!("{}: {xp} xp", ev.record.rsplit('/').next().unwrap_or(""));
+            info!(
+                "{}: {xp} xp",
+                ev.record.as_str().rsplit('/').next().unwrap_or("")
+            );
         }
         if let Some((p, tf)) = spots.single()
-            && let Some(t) = crate::floating::FloatingText::experience(
-                &data.db,
-                p,
-                tf.translation,
-                &ev.record,
-                xp as u64,
-            )
+            && let Some(t) =
+                crate::floating::FloatingText::experience(p, tf.translation, ev.class, xp as u64)
         {
             texts.write(t);
             // Cinematic text (type 5).
-            let hero = data
-                .db
-                .get(&ev.record)
-                .is_some_and(|r| r.str("monsterClassification") == Some("Hero"));
+            let hero = ev.class == gd_game_core::monsters::Class::Hero;
             cinematic.write(gd_game_core::story::CinematicText {
                 head: if hero {
                     "tagHeroKilled"
@@ -168,9 +156,10 @@ pub fn kill_experience(
         if !dead.is_empty() {
             continue;
         }
-        let gained = progress
-            .progress
-            .add_experience(&rules.0.levels, xp, xp_bonus(&players));
+        let gained =
+            progress
+                .progress
+                .add_experience(&rules.0.levels, xp, xp_bonus(&profiles, &players));
         if gained > 0 {
             level_up(
                 gained,
@@ -186,11 +175,11 @@ pub fn kill_experience(
 
 /// `Character::ReceiveExperience`: every experience gain takes
 /// (int)(xp × `CharAttributeAccumulator::GetValue(55)` % + 0.5) more.
-pub(crate) fn xp_bonus(players: &LevelUpQuery) -> f32 {
+pub(crate) fn xp_bonus(profiles: &Profiles, players: &LevelUpQuery) -> f32 {
     players
         .iter()
         .next()
-        .map_or(0.0, |p| p.1.profile.sheet.experience_bonus)
+        .map_or(0.0, |p| profiles[p.1.profile].sheet.experience_bonus)
 }
 
 /// Story rewards that change progress (`ScriptableAction_Give*`, Lua `Player:Give*`): experience, levels, money
@@ -198,6 +187,7 @@ pub(crate) fn xp_bonus(players: &LevelUpQuery) -> f32 {
 /// (`GameEngine::CharacterExperienceOutbound`, source 2, taken even while dead): [`xp_bonus`] only, no damage
 /// share or ascendant modifier.
 pub fn story_progress(
+    profiles: Res<Profiles>,
     mut events: MessageReader<StoryEffect>,
     mut commands: Commands,
     rules: Res<CombatRules>,
@@ -209,10 +199,11 @@ pub fn story_progress(
     for ev in events.read() {
         match &ev.0 {
             Effect::GiveExperience(xp) => {
-                let gained =
-                    progress
-                        .progress
-                        .add_experience(&rules.0.levels, *xp, xp_bonus(&players));
+                let gained = progress.progress.add_experience(
+                    &rules.0.levels,
+                    *xp,
+                    xp_bonus(&profiles, &players),
+                );
                 if gained > 0 {
                     level_up(
                         gained,
@@ -225,9 +216,11 @@ pub fn story_progress(
                 }
             }
             Effect::GiveLevels(n) => {
-                let gained = progress
-                    .progress
-                    .give_levels(&rules.0.levels, *n, xp_bonus(&players));
+                let gained = progress.progress.give_levels(
+                    &rules.0.levels,
+                    *n,
+                    xp_bonus(&profiles, &players),
+                );
                 if gained > 0 {
                     level_up(
                         gained,

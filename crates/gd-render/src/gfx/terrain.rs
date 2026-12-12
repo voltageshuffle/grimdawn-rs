@@ -14,8 +14,8 @@ use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Mat4;
 
+use super::state;
 use crate::render::terrain::{GdTerrainMaterial, MAX_LAYERS, TerrainParams};
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
@@ -68,25 +68,25 @@ pub struct TerrainPipelines {
 impl TerrainPipelines {
     pub fn get_or_build(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
         tangents: bool,
         blended: bool,
         depth_compare: gpu::vk::CompareOp,
-    ) -> Option<&gpu::RenderPipeline> {
+    ) -> Option<gpu::RenderPipeline> {
         let v = (format, depth_format, tangents, blended, depth_compare);
         if !self.variants.contains_key(&v) {
             let p =
                 build_variant(gfx, format, depth_format, tangents, blended, depth_compare).ok()?;
             self.variants.insert(v, p);
         }
-        self.variants.get(&v)
+        self.variants.get(&v).copied()
     }
 }
 
 fn build_variant(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     format: gpu::TextureFormat,
     depth_format: gpu::TextureFormat,
     tangents: bool,
@@ -95,29 +95,8 @@ fn build_variant(
 ) -> Result<gpu::RenderPipeline, alloc::string::String> {
     let defs = [("VERTEX_TANGENTS", tangents)];
     let shader = super::shader::get("gd_terrain_port", &defs)?;
-    let blend = blended.then_some(gpu::BlendState {
-        color: gpu::BlendComponent {
-            src_factor: gpu::vk::BlendFactor::SRC_ALPHA,
-            dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            operation: gpu::vk::BlendOp::ADD,
-        },
-        alpha: gpu::BlendComponent {
-            src_factor: gpu::vk::BlendFactor::ONE,
-            dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            operation: gpu::vk::BlendOp::ADD,
-        },
-    });
-    let target = [Some(gpu::ColorTargetState {
-        format,
-        blend,
-        write_mask: gpu::ColorWrites::ALL,
-    })];
-    let depth = gpu::DepthStencilState {
-        format: depth_format,
-        depth_write_enabled: !blended,
-        depth_compare,
-        bias: gpu::DepthBiasState::default(),
-    };
+    let target = state::target(format, blended.then(|| state::src_alpha(state::OVER_ALPHA)));
+    let depth = state::depth(depth_format, depth_compare, !blended);
     Ok(pipeline::create(
         gfx,
         "anvil_gfx_terrain",
@@ -127,20 +106,11 @@ fn build_variant(
         &[vertex_layout()],
         &target,
         Some(depth),
-        gpu::PrimitiveState {
-            topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-            cull_mode: gpu::vk::CullModeFlags::NONE,
-            front_face: gpu::vk::FrontFace::CLOCKWISE,
-        },
+        state::prim(gpu::vk::CullModeFlags::NONE, gpu::vk::FrontFace::CLOCKWISE),
     ))
 }
 
-struct CachedMaterial {
-    buffer: gpu::Buffer,
-    record: TerrainMaterial,
-    _views: [gpu::TextureView; 3],
-    checked: u32,
-}
+type CachedMaterial = state::MaterialBuffer<TerrainMaterial>;
 
 #[derive(Default)]
 pub struct TerrainFrame {
@@ -152,7 +122,6 @@ pub struct TerrainFrame {
     push: Option<TerrainPush>,
     /// The shadow maps the receivers sample; the pass lists them in its `reads`.
     shadow_views: Option<super::shadow::ShadowViews>,
-    epoch: u32,
 }
 
 struct RecordedDraw {
@@ -162,10 +131,10 @@ struct RecordedDraw {
 }
 
 impl TerrainFrame {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         p: &mut TerrainPipelines,
         arena: &mut gpu::FrameArena,
         addrs: ViewAddrs,
@@ -176,15 +145,13 @@ impl TerrainFrame {
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &Assets<GdTerrainMaterial>,
+        stamps: &state::Stamps<GdTerrainMaterial>,
         env: u64,
-        default_bones: &gpu::Buffer,
+        default_bones: gpu::Buffer,
         shadow: u64,
         shadow_views: &super::shadow::ShadowViews,
     ) {
-        if self.shadow_views.as_ref().is_none_or(|v| v != shadow_views) {
-            self.shadow_views = Some(shadow_views.clone());
-        }
-        self.epoch = self.epoch.wrapping_add(1);
+        self.shadow_views = Some(*shadow_views);
         // Oblique reflection projections lack the ordinary reverse-Z matrix's
         // zero z diagonal. The reflected view is marked by its exposure, like world shading.
         self.depth_clear = if view.exposure > 2.0 || view.clip_from_view.z_axis.z == 0.0 {
@@ -211,14 +178,21 @@ impl TerrainFrame {
         }
         self.draws.clear();
         self.records.clear();
-        self.materials.retain(|id, _| materials.get(*id).is_some());
-        let bones = default_bones.address();
+        self.materials.retain(|id, m| {
+            let live = materials.get(*id).is_some();
+            if !live {
+                gfx.destroy_buffer(m.buffer);
+            }
+            live
+        });
+        let bones = gfx.buffer_address(default_bones);
         for vi in 0..self.visible_draws.len() {
             let draw = &draws[self.visible_draws[vi]];
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
-            let Some(material) = self.material_address(gfx, textures, materials, draw.material)
+            let Some(material) =
+                self.material_address(gfx, textures, materials, stamps, draw.material)
             else {
                 continue;
             };
@@ -263,22 +237,23 @@ impl TerrainFrame {
             env,
             shadow,
             material: 0,
-            shadow_sun: shadow_views.sun.index(),
-            shadow_points: shadow_views.points.index(),
+            shadow_sun: gfx.view_index(shadow_views.sun),
+            shadow_points: gfx.view_index(shadow_views.points),
         });
     }
 
     fn material_address(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
         materials: &Assets<GdTerrainMaterial>,
+        stamps: &state::Stamps<GdTerrainMaterial>,
         id: AssetId<GdTerrainMaterial>,
     ) -> Option<u64> {
         if let Some(cached) = self.materials.get(&id)
-            && cached.checked == self.epoch
+            && stamps.is_fresh(id, cached.checked)
         {
-            return Some(cached.buffer.address());
+            return Some(gfx.buffer_address(cached.buffer));
         }
         let mat = materials.get(id)?;
         let colors = textures.get(mat.colors.id())?;
@@ -287,9 +262,9 @@ impl TerrainFrame {
         debug_assert!(mat.params.origin.w as usize <= MAX_LAYERS);
         let record = TerrainMaterial {
             params: mat.params,
-            colors: colors.view.index(),
-            normals: normals.view.index(),
-            opacity: opacity.view.index(),
+            colors: colors.view_index,
+            normals: normals.view_index,
+            opacity: opacity.view_index,
             smp: [
                 colors.sampler_index,
                 normals.sampler_index,
@@ -297,42 +272,14 @@ impl TerrainFrame {
             ],
             _pad: [0; 2],
         };
-        let views = [
-            colors.view.clone(),
-            normals.view.clone(),
-            opacity.view.clone(),
-        ];
-        let epoch = self.epoch;
-        match self.materials.get_mut(&id) {
-            Some(cached) => {
-                if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
-                    gfx.device
-                        .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
-                    cached.record = record;
-                    cached._views = views;
-                }
-                cached.checked = epoch;
-                Some(cached.buffer.address())
-            }
-            None => {
-                let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("anvil_gfx_terrain_material"),
-                    contents: bytemuck::bytes_of(&record),
-                    usage: gpu::BufferUsages::COPY_DST,
-                });
-                let address = buffer.address();
-                self.materials.insert(
-                    id,
-                    CachedMaterial {
-                        buffer,
-                        record,
-                        _views: views,
-                        checked: epoch,
-                    },
-                );
-                Some(address)
-            }
-        }
+        Some(state::upload_material(
+            gfx,
+            "anvil_gfx_terrain_material",
+            &mut self.materials,
+            id,
+            record,
+            stamps.frame(),
+        ))
     }
 
     /// The depth clear value (0 in reverse Z).
@@ -340,21 +287,21 @@ impl TerrainFrame {
         self.depth_clear
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &TerrainPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
         clear_depth: bool,
     ) {
         let shadow_reads;
-        let reads: &[&gpu::Texture] = match &self.shadow_views {
+        let reads: &[gpu::Texture] = match &self.shadow_views {
             Some(v) => {
-                shadow_reads = [v.sun.texture(), v.points.texture()];
+                shadow_reads = v.reads();
                 &shadow_reads
             }
             None => &[],
@@ -389,7 +336,7 @@ impl TerrainFrame {
             let Some(pipe) = p.variants.get(&draw.variant) else {
                 continue;
             };
-            pass.set_pipeline(pipe);
+            pass.set_pipeline(*pipe);
             if current == 0 {
                 push.material = draw.material;
                 pass.push(0, &push);

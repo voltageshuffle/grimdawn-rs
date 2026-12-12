@@ -40,7 +40,7 @@ pub fn distance_gain(falloff: f32, d: f32) -> f32 {
 }
 
 /// `SoundManager::Play3D`'s max distance (m).
-pub const MAX_DISTANCE: f32 = 100.0;
+pub(crate) const MAX_DISTANCE: f32 = 100.0;
 
 /// [left, right] gains of a sound `to_sound` away from the ears, the listener
 /// facing the horizontal unit vector `front` ([x, z]). `DSOUND_Calc3DBuffer`:

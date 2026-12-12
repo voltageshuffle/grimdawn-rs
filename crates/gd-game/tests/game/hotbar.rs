@@ -38,7 +38,7 @@ fn pick_list_bind_use_and_save() {
     let list = {
         let w = g.app.world();
         choices(
-            &db,
+            db,
             g.get::<Loadout>(p),
             g.get::<EffectiveSkills>(p),
             g.get::<Caster>(p),
@@ -56,9 +56,9 @@ fn pick_list_bind_use_and_save() {
         .flatten()
         .filter(|s| !s.as_str().contains("/items/"))
     {
-        let class = db.get(sk.as_str()).unwrap().class.clone();
-        let (pri, sec, auto) = gd_sim::skills::hot_slot_flags(&class);
-        assert!((pri || sec) && !auto, "{sk} ({class}) listed");
+        let rec = db.get_sym(*sk).unwrap();
+        let (pri, sec, auto) = gd_sim::skills::hot_slot_flags(rec);
+        assert!((pri || sec) && !auto, "{sk} ({}) listed", rec.class);
     }
     assert!(
         names.contains(&BLITZ),
@@ -66,7 +66,7 @@ fn pick_list_bind_use_and_save() {
     );
     // The left mouse slot: primary skills only, no scroll, no empty pick.
     let left = choices(
-        &db,
+        db,
         g.get::<Loadout>(p),
         g.get::<EffectiveSkills>(p),
         g.get::<Caster>(p),

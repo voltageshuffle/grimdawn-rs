@@ -11,7 +11,6 @@ pub(super) fn sync_ranged(
     let Some((e, cur)) = players.single() else {
         return;
     };
-    // Only mutations wake this; the projectile comparison below dedups.
     if !inv.is_changed() && !inv.is_added() {
         return;
     }
@@ -49,8 +48,9 @@ pub(super) struct ShotAim {
     point: Vec3,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn ranged_swings(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut events: MessageReader<AnimCallback>,
     data: Res<GameData>,
@@ -66,19 +66,22 @@ pub(super) fn ranged_swings(
             Option<&gd_game_core::skill_fx::WeaponEnchantments>,
             Has<Player>,
             Option<&gd_game_core::character::Character>,
+            Option<&gd_game_core::character::CharPose>,
         ),
         Without<Casting>,
     >,
     targets: Query<&Transform, Without<Dead>>,
     mut procs: MessageWriter<ProcCast>,
     options: Res<gd_game_core::options::GameOptions>,
-    holdings: crate::combat_sounds::Holdings,
+    mut holdings: crate::combat_sounds::Holdings,
+    meshes: Res<Assets<Msh>>,
 ) {
     for ev in events.read() {
         if ev.cast || !matches!(ev.name, Callback::RightHandHit | Callback::LeftHandHit) {
             continue;
         }
-        let Ok((tf, cb, rw, aim, saved_aim, monster, pick, ench, player, ch)) = q.get(ev.entity)
+        let Ok((tf, cb, rw, aim, saved_aim, monster, pick, ench, player, ch, pose)) =
+            q.get(ev.entity)
         else {
             continue;
         };
@@ -98,7 +101,6 @@ pub(super) fn ranged_swings(
         } else {
             continue;
         };
-        // A weapon-pool skill picked as the swing started fires instead.
         if let Some(cast) = pick
             .filter(|p| p.is_for(default_attack()))
             .and_then(|p| p.pick)
@@ -111,8 +113,8 @@ pub(super) fn ranged_swings(
             });
             continue;
         }
-        let Some(prec) = data.db.get(&gd_game_core::skill_fx::weapon_projectile(
-            &data.db,
+        let Some(prec) = data.db.get_sym(gd_game_core::skill_fx::weapon_projectile(
+            data.db,
             rw.projectile_for(ev.name == Callback::LeftHandHit),
             ench,
             player,
@@ -135,25 +137,26 @@ pub(super) fn ranged_swings(
         };
         // `AddProjectileEffects` of the default attack, no modifiers.
         let mods = ProjMods {
-            effects: data
-                .db
-                .get(default_attack().as_str())
-                .and_then(|r| gd_game_core::skill_fx::projectile_fx(r, &[]))
-                .into_iter()
-                .collect(),
+            effects: [
+                None,
+                data.db
+                    .get_sym(default_attack())
+                    .and_then(|r| gd_game_core::skill_fx::projectile_fx(r, &[])),
+            ],
             ..default()
         };
         fire_weapon_projectile(
             &mut commands,
             &data,
+            &meshes,
             prec,
             ev.entity,
             &cast,
             tf,
-            proj_speed(cb, 0.0),
+            proj_speed(&profiles, cb, 0.0),
             &holdings.of(ev.entity),
             &mods,
-            ch,
+            ch.zip(pose),
             if ev.name == Callback::LeftHandHit {
                 "L Hand"
             } else {
@@ -165,10 +168,10 @@ pub(super) fn ranged_swings(
 
 /// `ProjectileBase::GetTotalSpeed`: velocity × (1 + `skillProjectileSpeedModifier` %), the skill's own
 /// value plus the character's (`GetTotalSkillAttribute(3)`).
-pub fn proj_speed(cb: &Combatant, own: f32) -> f32 {
+pub fn proj_speed(profiles: &Profiles, cb: &Combatant, own: f32) -> f32 {
     (1.0 + (own
         + gd_sim::stat_map::StatsExt::val(
-            &cb.profile.totals,
+            &profiles[cb.profile].totals,
             gd_sim::stat!("skillProjectileSpeedModifier"),
         ))
         * 0.01)
@@ -176,7 +179,7 @@ pub fn proj_speed(cb: &Combatant, own: f32) -> f32 {
 }
 
 /// The skill's `skillHitSound` at the launch point.
-pub(crate) fn skill_launch_sound(commands: &mut Commands, data: &GameData, skill: &str, at: Vec3) {
+pub(crate) fn skill_launch_sound(commands: &mut Commands, data: &GameData, skill: Sym, at: Vec3) {
     if let Some(pak) =
         crate::combat_sounds::spell_hit(data, skill, crate::combat_sounds::HitAt::Launch)
     {
@@ -185,10 +188,11 @@ pub(crate) fn skill_launch_sound(commands: &mut Commands, data: &GameData, skill
 }
 
 /// One weapon projectile from the hand towards `cast.point`, with the weapon's shot sound.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn fire_weapon_projectile(
     commands: &mut Commands,
     data: &GameData,
+    meshes: &Assets<Msh>,
     prec: &Record,
     attacker: Entity,
     cast: &Casting,
@@ -196,11 +200,11 @@ pub(super) fn fire_weapon_projectile(
     speed_factor: f32,
     held: &crate::combat_sounds::Held,
     mods: &ProjMods,
-    ch: Option<&Character>,
+    ch: Option<(&Character, &CharPose)>,
     hand: &str,
 ) {
     // The enchantment's hit sound and the weapon's (`Weapon::PlayHitSound`).
-    for pak in crate::combat_sounds::shot(data, held) {
+    for pak in crate::combat_sounds::shot(data, held).into_iter().flatten() {
         commands.write_message(gd_game_core::visuals::PlaySound {
             pak,
             at: Some(tf.translation),
@@ -208,10 +212,10 @@ pub(super) fn fire_weapon_projectile(
     }
     let speed = prec.f32("projectileVelocity").unwrap_or(30.0).max(1.0) * speed_factor;
     let dist = prec.f32("projectileDistance").unwrap_or(MAX_RANGE).max(1.0);
-    let start = launch_coords(data, tf, ch, prec, hand);
+    let start = launch_coords(meshes, tf, ch, prec, hand);
     // No height lift (`SkillActivated::ExecuteRangedAttack`: direction = point − launch coords).
     let aim = (cast.point - start).normalize_or(gd_game_core::character::facing(tf));
-    skill_launch_sound(commands, data, cast.skill.as_str(), tf.translation);
+    skill_launch_sound(commands, data, cast.skill, tf.translation);
     spawn_projectile(
         commands,
         data,

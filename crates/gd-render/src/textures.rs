@@ -2,23 +2,26 @@
 //!
 //! The engine creates every texture UNORM and lights in gamma space: every texture uploads UNORM
 //! and is sampled raw (the stored gamma bytes), no sRGB storage or sRGB views anywhere.
+use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
 use anvil_scene::image::ImageSampler;
 use anvil_scene::image::{TextureFormat, TextureViewDimension};
+use gd_formats::sym::{Sym, SymTable};
 use gd_formats::tex::{Dds, PixelFormat, Tex};
 use gd_game_core::data::GameData;
 
-const PRUNE_MIN: usize = 64;
-
-/// Asset handles by normalized path, held weakly: a hit recovers a strong handle while the asset lives, so an asset
+/// Asset handles by interned path ([`Sym`]), one slot per name, held weakly: a hit recovers a strong handle while the asset lives, so an asset
 /// goes when its last user drops it (PORT: no timed unload) — unless it is one of the last
 /// [`gd_game_core::weak_cache::RECENT`] handed out. `X`: facts kept with the asset (a flipbook's frame count). A file
 /// that failed to load stays failed until [`WeakHandles::clear`].
 pub struct WeakHandles<A: Asset, X: Copy = ()> {
-    map: HashMap<String, Option<(WeakHandle<A>, X)>>,
-    prune_at: usize,
+    slots: SymTable<Slot<A, X>>,
     recent: gd_game_core::weak_cache::Recent<Held<A>>,
+}
+
+enum Slot<A: Asset, X> {
+    Failed,
+    Loaded(WeakHandle<A>, X),
 }
 
 struct Held<A: Asset>(Handle<A>);
@@ -38,8 +41,7 @@ impl<A: Asset> gd_game_core::weak_cache::Shared for Held<A> {
 impl<A: Asset, X: Copy> Default for WeakHandles<A, X> {
     fn default() -> Self {
         Self {
-            map: HashMap::default(),
-            prune_at: PRUNE_MIN,
+            slots: SymTable::new(),
             recent: Default::default(),
         }
     }
@@ -47,23 +49,23 @@ impl<A: Asset, X: Copy> Default for WeakHandles<A, X> {
 
 impl<A: Asset, X: Copy> WeakHandles<A, X> {
     pub fn live(&self) -> usize {
-        self.map
+        self.slots
             .values()
-            .filter(|v| v.as_ref().is_some_and(|(w, _)| w.is_alive()))
+            .iter()
+            .filter(|v| matches!(v, Slot::Loaded(w, _) if w.is_alive()))
             .count()
     }
 
     pub fn clear(&mut self) {
-        self.map.clear();
+        self.slots.clear();
         self.recent.clear();
-        self.prune_at = PRUNE_MIN;
     }
 
     /// `Some(handle)` for a live entry (kept warm), `Some(None)` for a failed load, `None` when never loaded or gone.
-    pub fn get(&mut self, key: &str) -> Option<Option<(Handle<A>, X)>> {
-        match self.map.get(key)? {
-            None => Some(None),
-            Some((w, x)) => {
+    pub fn get(&mut self, key: Sym) -> Option<Option<(Handle<A>, X)>> {
+        match self.slots.get(key)? {
+            Slot::Failed => Some(None),
+            Slot::Loaded(w, x) => {
                 let h = w.upgrade()?;
                 self.recent.keep(&Held(h.clone()));
                 Some(Some((h, *x)))
@@ -71,23 +73,18 @@ impl<A: Asset, X: Copy> WeakHandles<A, X> {
         }
     }
 
-    /// Records the asset loaded for `key` (`None`: the load failed), reusing a dead entry's key; a loaded one is kept
-    /// warm.
-    pub fn insert(&mut self, key: &str, value: Option<(&Handle<A>, X)>) {
+    /// Records the asset loaded for `key` (`None`: the load failed); a loaded one is kept warm.
+    pub fn insert(&mut self, key: Sym, value: Option<(&Handle<A>, X)>) {
         if let Some((h, _)) = value {
             self.recent.keep(&Held(h.clone()));
         }
-        let weak = value.map(|(h, x)| (h.downgrade(), x));
-        if let Some(slot) = self.map.get_mut(key) {
-            *slot = weak;
-            return;
-        }
-        if self.map.len() >= self.prune_at {
-            self.map
-                .retain(|_, v| v.as_ref().is_none_or(|(w, _)| w.is_alive()));
-            self.prune_at = (self.map.len() * 2).max(PRUNE_MIN);
-        }
-        self.map.insert(key.to_owned(), weak);
+        self.slots.insert(
+            key,
+            match value {
+                Some((h, x)) => Slot::Loaded(h.downgrade(), x),
+                None => Slot::Failed,
+            },
+        );
     }
 }
 
@@ -102,8 +99,11 @@ enum Kind {
 #[derive(Resource, Default)]
 pub struct Textures {
     cache: [WeakHandles<Image, u8>; 4],
-    loading: Vec<anvil_tasks::Job<(String, Option<(Image, u8)>)>>,
-    in_flight: anvil_platform::collections::HashSet<String>,
+    /// Ribbon materials by texture, one table for each blend ([`Textures::ribbon_material`]).
+    ribbons: [WeakHandles<RibbonMaterial>; 2],
+    loading: Vec<anvil_tasks::Job<(Sym, Option<(Image, u8)>)>>,
+    /// By [`Sym::index`]: a decode of that name is running.
+    in_flight: Vec<bool>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
 }
 
@@ -116,26 +116,41 @@ impl Textures {
 
     pub fn clear(&mut self) {
         self.cache.iter_mut().for_each(WeakHandles::clear);
+        self.ribbons.iter_mut().for_each(WeakHandles::clear);
         self.loading.clear();
         self.in_flight.clear();
         self.fresh.clear();
     }
 
+    /// The ribbon material of the texture `key`, alpha-blended or `additive`: one per look, shared by every trail and
+    /// beam that draws with it (held weakly like the textures).
+    pub fn ribbon_material(
+        &mut self,
+        data: &GameData,
+        key: Sym,
+        additive: bool,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<RibbonMaterial>,
+    ) -> Handle<RibbonMaterial> {
+        if let Some(Some((h, ()))) = self.ribbons[additive as usize].get(key) {
+            return h;
+        }
+        let img = self.get(data, key, images);
+        let h = materials.add(RibbonMaterial::new(img, additive));
+        self.ribbons[additive as usize].insert(key, Some((&h, ())));
+        h
+    }
+
     /// Whether [`Textures::get`] of `path` costs nothing (loaded, or failed before). Otherwise its decode starts in
     /// the background and this is false.
-    pub fn ready(&mut self, data: &GameData, path: &str) -> bool {
-        self.load(data, path).is_some()
+    pub fn ready(&mut self, data: &GameData, key: Sym) -> bool {
+        self.load(data, key).is_some()
     }
 
     /// [`Self::ready`] that also hands out a decoded texture's strong handle into `held`, so a caller waiting on
     /// several textures keeps the ones already in from being dropped before the last one arrives.
-    pub fn ready_held(
-        &mut self,
-        data: &GameData,
-        path: &str,
-        held: &mut Vec<Handle<Image>>,
-    ) -> bool {
-        match self.load(data, path) {
+    pub fn ready_held(&mut self, data: &GameData, key: Sym, held: &mut Vec<Handle<Image>>) -> bool {
+        match self.load(data, key) {
             Some(h) => {
                 held.extend(h);
                 true
@@ -145,18 +160,21 @@ impl Textures {
     }
 
     /// The texture once decoded (`Some(None)`: it failed), else `None` with its background decode started.
-    fn load(&mut self, data: &GameData, path: &str) -> Option<Option<Handle<Image>>> {
+    fn load(&mut self, data: &GameData, key: Sym) -> Option<Option<Handle<Image>>> {
         let kind = Kind::Data;
-        let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(kind, &key) {
+        if let Some(h) = self.hit(kind, key) {
             return Some(h.map(|(h, _)| h));
         }
-        if !self.in_flight.contains(&*key) {
-            let (key, data) = (key.into_owned(), data.clone());
-            self.in_flight.insert(key.clone());
+        if key.index() >= self.in_flight.len() {
+            self.in_flight
+                .resize(Sym::count().max(key.index() + 1), false);
+        }
+        if !core::mem::replace(&mut self.in_flight[key.index()], true) {
+            let data = *data;
             self.loading.push(anvil_tasks::Job::spawn(move || {
-                let img = decode(&data, &key)
-                    .inspect_err(|e| warn!("texture {key}: {e:#}"))
+                let name = key.as_str();
+                let img = decode(&data, name)
+                    .inspect_err(|e| warn!("texture {name}: {e:#}"))
                     .ok();
                 (key, img)
             }));
@@ -164,11 +182,11 @@ impl Textures {
         None
     }
 
-    fn hit(&mut self, kind: Kind, key: &str) -> Option<Option<(Handle<Image>, u8)>> {
+    fn hit(&mut self, kind: Kind, key: Sym) -> Option<Option<(Handle<Image>, u8)>> {
         self.cache[kind as usize].get(key)
     }
 
-    fn insert(&mut self, kind: Kind, key: &str, h: Option<(&Handle<Image>, u8)>) {
+    fn insert(&mut self, kind: Kind, key: Sym, h: Option<(&Handle<Image>, u8)>) {
         self.cache[kind as usize].insert(key, h);
     }
 
@@ -177,10 +195,10 @@ impl Textures {
     pub fn get_gray(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        self.shaded(Kind::Gray, data, path, images, |p| {
+        self.shaded(Kind::Gray, data, key, images, |p| {
             let l = (0.299f32 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
                 .round()
                 .min(255.0) as u8;
@@ -194,10 +212,10 @@ impl Textures {
     pub fn get_gray75(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        self.shaded(Kind::Gray75, data, path, images, |p| {
+        self.shaded(Kind::Gray75, data, key, images, |p| {
             let l = 0.2126f32 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
             for c in &mut p[..3] {
                 *c = (0.25 * *c as f32 + 0.75 * l).round().min(255.0) as u8;
@@ -210,17 +228,16 @@ impl Textures {
         &mut self,
         kind: Kind,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
         f: impl Fn(&mut [u8; 4]),
     ) -> Option<Handle<Image>> {
-        let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(kind, &key) {
+        if let Some(h) = self.hit(kind, key) {
             return h.map(|(h, _)| h);
         }
         let h = data
             .vfs
-            .read(&key)
+            .read(key.as_str())
             .ok()
             .and_then(|b| Tex::parse_owned(b).ok())
             .and_then(|t| {
@@ -234,7 +251,7 @@ impl Textures {
                     px,
                 )))
             });
-        self.insert(kind, &key, h.as_ref().map(|h| (h, 0)));
+        self.insert(kind, key, h.as_ref().map(|h| (h, 0)));
         h
     }
 }
@@ -269,10 +286,10 @@ fn collect_texture_loads(
             continue;
         };
         drop(textures.loading.swap_remove(i));
-        textures.in_flight.remove(&key);
+        textures.in_flight[key.index()] = false;
         done += 1;
-        textures.put(&key, img, &mut images);
-        if let Some(Some((h, _))) = textures.hit(Kind::Data, &key) {
+        textures.put(key, img, &mut images);
+        if let Some(Some((h, _))) = textures.hit(Kind::Data, key) {
             textures.fresh.hold(h);
         }
     }
@@ -294,20 +311,20 @@ impl Textures {
     pub fn get(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        self.get_with(data, path, images, true).map(|(h, _)| h)
+        self.get_with(data, key, images, true).map(|(h, _)| h)
     }
 
     /// [`Textures::get`] with the texture's minimum alpha ([`min_alpha`]).
     pub fn get_alpha(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<(Handle<Image>, u8)> {
-        self.get_with(data, path, images, true)
+        self.get_with(data, key, images, true)
     }
 
     /// [`Textures::get`] of a texture path stored inside a `.msh` material. Stock meshes keep their authoring-time
@@ -318,35 +335,34 @@ impl Textures {
     pub fn get_embedded(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        self.get_with(data, path, images, false).map(|(h, _)| h)
+        self.get_with(data, key, images, false).map(|(h, _)| h)
     }
 
     /// [`Textures::get_embedded`] with the texture's minimum alpha ([`min_alpha`]).
     pub fn get_embedded_alpha(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<(Handle<Image>, u8)> {
-        self.get_with(data, path, images, false)
+        self.get_with(data, key, images, false)
     }
 
     fn get_with(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
         warn_miss: bool,
     ) -> Option<(Handle<Image>, u8)> {
-        let key = gd_formats::vfs::normalized(path);
         let kind = Kind::Data;
-        if let Some(h) = self.hit(kind, &key) {
+        if let Some(h) = self.hit(kind, key) {
             return h;
         }
-        let img = decode(data, &key).inspect_err(|e| {
+        let img = decode(data, key.as_str()).inspect_err(|e| {
             if warn_miss {
                 warn!("texture {key}: {e:#}");
             } else {
@@ -354,18 +370,16 @@ impl Textures {
             }
         });
         let h = img.ok().map(|(img, a)| (images.add(img), a));
-        self.insert(kind, &key, h.as_ref().map(|(h, a)| (h, *a)));
+        self.insert(kind, key, h.as_ref().map(|(h, a)| (h, *a)));
         h
     }
 
-    pub fn cached(&mut self, path: &str) -> bool {
-        self.hit(Kind::Data, &gd_formats::vfs::normalized(path))
-            .is_some()
+    pub fn cached(&mut self, key: Sym) -> bool {
+        self.hit(Kind::Data, key).is_some()
     }
 
-    /// Files an image decoded elsewhere ([`decode`], `None`: it failed) for `key` (normalized), unless it is loaded
-    /// already.
-    pub fn put(&mut self, key: &str, img: Option<(Image, u8)>, images: &mut Assets<Image>) {
+    /// Files an image decoded elsewhere ([`decode`], `None`: it failed) for `key`, unless it is loaded already.
+    pub fn put(&mut self, key: Sym, img: Option<(Image, u8)>, images: &mut Assets<Image>) {
         let kind = Kind::Data;
         if self.hit(kind, key).is_some() {
             return;
@@ -381,16 +395,15 @@ impl Textures {
     pub fn get_cube(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        let key = gd_formats::vfs::normalized(path);
-        if let Some(h) = self.hit(Kind::Cube, &key) {
+        if let Some(h) = self.hit(Kind::Cube, key) {
             return h.map(|(h, _)| h);
         }
         let h = data
             .vfs
-            .read(&key)
+            .read(key.as_str())
             .ok()
             .and_then(|b| Tex::parse_owned(b).ok())
             .and_then(|t| {
@@ -411,9 +424,9 @@ impl Textures {
                 Some(images.add(img))
             });
         if h.is_none() {
-            warn!("cube texture {path}: not a usable cube map");
+            warn!("cube texture {key}: not a usable cube map");
         }
-        self.insert(Kind::Cube, &key, h.as_ref().map(|h| (h, 0)));
+        self.insert(Kind::Cube, key, h.as_ref().map(|h| (h, 0)));
         h
     }
 }
@@ -421,10 +434,6 @@ impl Textures {
 /// The `anisotropicFiltering` option (`GraphicsEngine::UpdateFromOptions`: the literal level, 1 to 16). PORT: read at
 /// load, so textures already loaded keep theirs.
 static ANISOTROPY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(8);
-
-pub fn anisotropy() -> u32 {
-    ANISOTROPY.load(core::sync::atomic::Ordering::Relaxed)
-}
 
 pub fn set_anisotropy(level: i32) {
     ANISOTROPY.store(
@@ -507,9 +516,24 @@ pub fn dds_to_image(dds: &Dds) -> anyhow::Result<Image> {
             dds.mip_levels - skip,
         ),
         _ => {
-            // Odd-sized BC, SNORM bump maps, A8: decode the top level on the CPU.
-            let rgba = dds.decode_rgba8(0)?;
-            (TextureFormat::Rgba8Unorm, rgba, 1)
+            // Odd-sized BC, SNORM bump maps, A8: decoded on the CPU, every stored level (one allocation). The
+            // top level alone left the bump maps without mips: minified normal taps thrashed the texture cache
+            // (0.8 ms of a 2 ms world pass in a tree field) and shimmered.
+            let total: usize = (0..dds.mip_levels)
+                .map(|l| {
+                    let (w, h) = dds.level_dims(l);
+                    (w * h) as usize * 4
+                })
+                .sum();
+            let mut rgba = vec![0u8; total];
+            let mut at = 0;
+            for l in 0..dds.mip_levels {
+                let (w, h) = dds.level_dims(l);
+                let n = (w * h) as usize * 4;
+                dds.decode_level_rgba8_into(0, l, &mut rgba[at..at + n])?;
+                at += n;
+            }
+            (TextureFormat::Rgba8Unorm, rgba, dds.mip_levels)
         }
     };
     let mut img = Image::layered(width, height, 1, mips, format, bytes);

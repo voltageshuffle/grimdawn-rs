@@ -39,9 +39,9 @@ use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
 pub const MASTER: &str = "records/ui/skills/devotion/devotion_mastertable.dbr";
-pub const AFFINITIES: [&str; 5] = ["Ascendant", "Chaos", "Eldritch", "Order", "Primordial"];
+pub(crate) const AFFINITIES: [&str; 5] = ["Ascendant", "Chaos", "Eldritch", "Order", "Primordial"];
 
-pub fn affinity_index(name: &str) -> Option<usize> {
+pub(crate) fn affinity_index(name: &str) -> Option<usize> {
     AFFINITIES
         .iter()
         .position(|a| a.eq_ignore_ascii_case(name.trim()))
@@ -146,12 +146,12 @@ impl Devotions {
         })
     }
 
-    pub fn complete(&self, c: usize, taken: &dyn Fn(Sym) -> bool) -> bool {
+    pub fn complete(&self, c: usize, taken: &impl Fn(Sym) -> bool) -> bool {
         let k = &self.list[c];
         !k.stars.is_empty() && k.stars.iter().all(|s| taken(s.skill))
     }
 
-    pub fn affinity(&self, taken: &dyn Fn(Sym) -> bool) -> [u32; 5] {
+    pub fn affinity(&self, taken: &impl Fn(Sym) -> bool) -> [u32; 5] {
         let mut a = [0; 5];
         for (c, k) in self.list.iter().enumerate() {
             if self.complete(c, taken) {
@@ -175,7 +175,7 @@ impl Devotions {
         &self,
         c: usize,
         s: usize,
-        taken: &dyn Fn(Sym) -> bool,
+        taken: &impl Fn(Sym) -> bool,
         points: u32,
     ) -> Option<&'static str> {
         let k = &self.list[c];
@@ -204,7 +204,7 @@ impl Devotions {
         &self,
         c: usize,
         s: usize,
-        taken: &dyn Fn(Sym) -> bool,
+        taken: &impl Fn(Sym) -> bool,
     ) -> Option<&'static str> {
         let k = &self.list[c];
         let gone = k.stars[s].skill;
@@ -232,7 +232,7 @@ impl Devotions {
     pub fn affinity_dependents_with(
         &self,
         c: usize,
-        taken: &dyn Fn(Sym) -> bool,
+        taken: &impl Fn(Sym) -> bool,
         affinity: &[u32; 5],
     ) -> Vec<usize> {
         if !self.complete(c, taken) {

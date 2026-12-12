@@ -127,7 +127,7 @@ fn queue_gone_child(
 /// Computed off-thread.
 struct LevelObject {
     id: u32,
-    record: String,
+    record: Sym,
     coords: Coords,
     uid: Option<[u32; 4]>,
     /// `Actor::Read`.
@@ -138,7 +138,7 @@ struct LevelObject {
 /// conversation, doors.
 pub fn is_story_record(rec: &gd_formats::arz::Record) -> bool {
     STORY_HOOKS.iter().any(|h| rec.str(h).is_some())
-        || matches!(rec.class.as_str(), "BoxTrigger" | "Door" | "ScriptEntity")
+        || matches!(rec.class, "BoxTrigger" | "Door" | "ScriptEntity")
 }
 
 /// A record with a Lua hook ([`STORY_HOOKS`] but `conversation`).
@@ -151,27 +151,34 @@ fn has_hooks(rec: &gd_formats::arz::Record) -> bool {
 /// The names a `Monsters` / `AnyEntity` trigger detects: every value of the multi-value `detectableNames`
 /// (`AreaTrigger::Load` hashes each whole); parsed like `gd_story::story::trigger`: ';' splits, backslashes
 /// become slashes, case-insensitive.
-fn detected_names(rec: &gd_formats::arz::Record) -> Vec<String> {
+fn detected_names(
+    rec: &gd_formats::arz::Record,
+) -> impl Iterator<Item = gd_formats::sym::Sym> + '_ {
     rec.strs_iter("detectableNames")
         .flat_map(|s| s.split(';'))
         .filter(|s| !s.is_empty())
-        .map(|s| s.replace('\\', "/").to_ascii_lowercase())
-        .collect()
+        .map(gd_formats::sym::Sym::new)
 }
 
-/// The story objects of region `index`'s level; a placed object's id is `region << 16 | entity index + 1`.
-fn scan_level(map: &gd_formats::map::MapFile, data: &GameData, index: usize) -> Vec<LevelObject> {
-    let Ok(level) = map.level(index) else {
+/// The story objects of the level of `region` in the map resource `name`; a placed object's id is
+/// `region << 16 | entity index + 1`.
+fn scan_level(
+    name: &str,
+    region: gd_formats::map::RegionInfo,
+    data: &GameData,
+) -> Vec<LevelObject> {
+    let Ok(level) = gd_formats::map::read_level(data.vfs, name, &region) else {
         return Vec::new();
     };
-    let origin = region_origin(&map.regions[index]);
+    let index = region.index;
+    let origin = region_origin(&region);
     // The monsters a `Monsters` / `AnyEntity` area trigger detects by name are script objects too: the
     // trigger hands their object id to its hooks.
-    let mut detected: HashSet<String> = HashSet::default();
+    let mut detected = gd_formats::sym::SymSet::default();
     let mut seen: HashSet<u32> = HashSet::default();
     for e in &level.entities {
         if seen.insert(e.record)
-            && let Some(r) = data.db.get(level.record_of(e))
+            && let Some(r) = data.db.get_sym(level.record_sym(e))
             && r.class == "BoxTrigger"
             && matches!(r.str("detects"), Some("Monsters" | "AnyEntity"))
         {
@@ -182,10 +189,9 @@ fn scan_level(map: &gd_formats::map::MapFile, data: &GameData, index: usize) -> 
     let mut out = Vec::new();
     for (i, e) in level.entities.iter().enumerate() {
         let keep = *cache.entry(e.record).or_insert_with(|| {
-            data.db.get(level.record_of(e)).is_some_and(|r| {
+            data.db.get_sym(level.record_sym(e)).is_some_and(|r| {
                 is_story_record(r)
-                    || (r.class == "Monster"
-                        && detected.contains(&level.record_of(e).to_ascii_lowercase()))
+                    || (r.class == "Monster" && detected.contains(&level.record_sym(e)))
             })
         });
         if !keep {
@@ -196,7 +202,7 @@ fn scan_level(map: &gd_formats::map::MapFile, data: &GameData, index: usize) -> 
         let p = origin + Vec3::from(e.position);
         out.push(LevelObject {
             id: ((index as u32) << 16) | (i as u32 + 1),
-            record: level.record_of(e).to_ascii_lowercase(),
+            record: level.record_sym(e),
             coords: Coords {
                 origin: p.to_array(),
                 axes,
@@ -231,7 +237,7 @@ pub fn stream_story_objects(
     if devotion.is_none() {
         return;
     }
-    crate::story::publish_shrines(&mut rt.story.borrow_mut(), devotion.as_deref());
+    crate::story::publish_shrines(&mut rt.story, devotion.as_deref());
     let mut done: Vec<(usize, Vec<LevelObject>)> = Vec::new();
     sw.pending.retain(|&i, t| match t.poll() {
         Some(objs) => {
@@ -248,7 +254,7 @@ pub fn stream_story_objects(
         objs.retain(|o| {
             !data
                 .db
-                .get(&o.record)
+                .get_sym(o.record)
                 .is_some_and(|r| r.class == "ScriptEntity")
                 || unique.loads(o.uid, crate::unique::Loader::ScriptEntity)
         });
@@ -259,7 +265,7 @@ pub fn stream_story_objects(
         let ids: Vec<u32> = objs.iter().map(|o| o.id).collect();
         for o in objs {
             {
-                let mut st = rt.story.borrow_mut();
+                let st = &mut rt.story;
                 sw.scales.insert(o.id, o.scale);
                 if let Some(u) = o.uid {
                     sw.uids.insert(o.id, u);
@@ -269,7 +275,7 @@ pub fn stream_story_objects(
                     st.host_facts.restored_objects.insert(o.id);
                 }
             }
-            rt.host.add_object(o.id, &o.record, o.coords);
+            rt.host.add_object(&mut rt.story, o.id, o.record, o.coords);
         }
         debug!("story: region {i} registered {} objects", ids.len());
         sw.regions.insert(i, ids);
@@ -277,7 +283,7 @@ pub fn stream_story_objects(
 }
 
 fn scan_regions(
-    rt: &StoryRuntime,
+    rt: &mut StoryRuntime,
     sw: &mut StoryWorld,
     layout: &gd_game_core::save::MapLayout,
     data: &GameData,
@@ -292,9 +298,9 @@ fn scan_regions(
         {
             continue;
         }
-        let (map, data) = (layout.0.clone(), data.clone());
+        let (name, region, data) = (layout.0.name.clone(), r.clone(), *data);
         sw.pending
-            .insert(i, Job::spawn(move || scan_level(&map, &data, i)));
+            .insert(i, Job::spawn(move || scan_level(&name, region, &data)));
         debug!("story: scanning region {i}");
     }
     let far = |i: usize| {
@@ -310,11 +316,11 @@ fn scan_regions(
         };
         for id in ids {
             // Destroyed meanwhile (`Object:Destroy()`): not in the level's saved state.
-            if rt.story.borrow().entities.get(id).is_none() {
+            if rt.story.entities.get(id).is_none() {
                 sw.destroyed.insert(id);
                 continue;
             }
-            rt.host.remove_object(id);
+            rt.host.remove_object(&mut rt.story, id);
         }
         sw.saved.insert(i);
     }
@@ -332,7 +338,6 @@ fn scan_regions(
     };
     let left: Vec<u32> = rt
         .story
-        .borrow()
         .entities
         .iter()
         .filter(|o| o.scripted && o.in_world && o.class != ObjClass::Player)
@@ -348,7 +353,7 @@ fn scan_regions(
         .map(|o| o.id)
         .collect();
     for id in left {
-        rt.host.remove_object(id);
+        rt.host.remove_object(&mut rt.story, id);
     }
 }
 
@@ -385,12 +390,16 @@ fn placed(c: &Coords) -> Transform {
 
 /// Spawns the world's side of the story objects present in the world and takes away the gone ones;
 /// scripted monsters' deaths run their `onDie` hooks.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn sync_actors(
     mut commands: Commands,
     (rt, sw): (Option<NonSendMut<StoryRuntime>>, Res<StoryWorld>),
-    (mut spawned_actors, mut bosses): (ResMut<SpawnedActors>, ResMut<crate::monsters::HeroBosses>),
+    (mut spawned_actors, mut bosses, mut profiles): (
+        ResMut<SpawnedActors>,
+        ResMut<crate::monsters::HeroBosses>,
+        ResMut<Profiles>,
+    ),
     actors: Query<(Entity, &StoryActor, Option<&gd_game_core::world::Breakable>)>,
     died: Query<
         &StoryActor,
@@ -428,9 +437,12 @@ pub fn sync_actors(
         Option<Res<gd_game_core::save::MapLayout>>,
     ),
     mut spawner: crate::creature::Spawner,
-    (mut clips, mut new): (
+    (mut clips, mut new, mut want, mut fresh, mut live): (
         Local<crate::creature::ClipLists>,
         gd_game_core::session::NewSession,
+        Local<Vec<u32>>,
+        Local<HashSet<u32>>,
+        Local<HashSet<u32>>,
     ),
 ) {
     if new.begun() {
@@ -438,17 +450,19 @@ pub fn sync_actors(
     }
     let spawned = &mut spawned_actors.0;
 
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
+    let rt = &mut *rt;
     // A breakable has no `onDie` (`onBroken`, [`record_hooks`]).
     for a in &died {
-        rt.host.on_died(a.0);
+        rt.host.on_died(&mut rt.story, a.0);
     }
     for o in chests_opened.read() {
-        rt.host.object_hook(o.0, "onOpen");
-        rt.host.object_hook(o.0, "onOpenServer");
+        rt.host.object_hook(&mut rt.story, o.0, "onOpen");
+        rt.host.object_hook(&mut rt.story, o.0, "onOpenServer");
     }
-    let want: Vec<(u32, String, Coords, ObjClass)> = {
-        let st = rt.story.borrow();
+    want.clear();
+    {
+        let st = &rt.story;
         // Whether object `id` keeps its entity: present and spawnable, or a dead story creature's corpse while
         // its object is in the world.
         let keeps = |id: u32, in_spawned: bool| {
@@ -479,42 +493,48 @@ pub fn sync_actors(
         }
         // Objects that left the story come back as new ones.
         spawned.retain(|&id, _| keeps(id, true));
-        st.entities
-            .hot()
-            .iter()
-            .filter(|h| spawnable(h.class) && st.is_present(h) && !spawned.contains_key(&h.id))
-            .filter_map(|h| st.entities.get(h.id))
-            .map(|o| (o.id, o.record.clone(), o.coords(), o.class))
-            .collect()
-    };
+        want.extend(
+            st.entities
+                .hot()
+                .iter()
+                .filter(|h| spawnable(h.class) && st.is_present(h) && !spawned.contains_key(&h.id))
+                .map(|h| h.id),
+        );
+    }
     // Proxies whose monsters spawned this frame (not in the queries yet).
-    let mut fresh: HashSet<u32> = HashSet::default();
+    fresh.clear();
     let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
-    for (id, record, c, class) in want {
+    for &id in want.iter() {
         if spawned.contains_key(&id) {
             continue;
         }
+        let Some(o) = rt.story.entities.get(id) else {
+            continue;
+        };
+        let (c, class) = (o.coords(), o.class);
         // PORT: an object waits until the meshes and clips it reads are parsed in the background.
         if !object_ready(
             &mut spawner,
             &mut anims,
             &mut clips,
-            &record,
+            o.record.as_str(),
             class,
             id,
             deadline,
         ) {
             continue;
         }
+        let record = o.record.as_str();
         // `FixedLever`: a door-like model whose use runs its `onInteract` hook.
         if matches!(class, ObjClass::Door | ObjClass::Lever) {
             let e = crate::doors::spawn_door(
                 &mut commands,
                 &spawner.data,
                 &mut spawner.bodies,
+                &mut spawner.meshes,
                 &mut anims,
                 placed(&c),
-                &record,
+                record,
                 sw.uids.get(&id).copied(),
                 None,
                 Some(id),
@@ -532,9 +552,9 @@ pub fn sync_actors(
             let opened = chest_states.opened.contains(&key);
             let e = crate::chests::spawn_chest(
                 &mut commands,
-                &spawner.data.db,
+                spawner.data.db,
                 placed(&c),
-                &record,
+                record,
                 key,
                 0,
                 opened,
@@ -557,19 +577,21 @@ pub fn sync_actors(
                 continue;
             }
             let level = progress.as_ref().map_or(1, |p| p.progress.level);
-            let story = rt.story.borrow();
+            let story = &rt.story;
             let dungeon = layout
                 .as_deref()
                 .filter(|_| story.endless.dungeon.is_some())
-                .map(|l| (&story.endless, &*l.0));
+                .map(|l| (&story.endless, &l.0));
             let es = crate::monsters::spawn_story_proxy(
+                &mut profiles,
                 &mut commands,
                 &spawner.data,
                 &mut spawner.bodies,
+                &mut spawner.meshes,
                 &nav,
                 rules,
                 Some(&*levels),
-                &record,
+                record,
                 Vec3::from(c.origin),
                 level,
                 &session,
@@ -579,17 +601,16 @@ pub fn sync_actors(
                     .groups
                     .for_proxy(gd_sim::patrol::story_proxy_uid(id)),
                 {
-                    let st = rt.story.borrow();
+                    let st = &rt.story;
                     st.entities.proxy_limits.get(&id).map(|v| Vec3::from(*v))
                 },
                 {
-                    let st = rt.story.borrow();
+                    let st = &rt.story;
                     st.entities.proxy_ignore_boss.contains(&id)
                 },
                 &mut bosses,
                 dungeon,
             );
-            drop(story);
             for &e in &es {
                 commands.entity(e).put(StoryProxyChild(id));
             }
@@ -597,7 +618,8 @@ pub fn sync_actors(
             fresh.insert(id);
             continue;
         }
-        let rec = spawner.data.db.get(&record);
+        let db = spawner.data.db;
+        let rec = db.get(record);
         if let Some(r) = rec.as_ref().filter(|r| r.class == "NavBlocker") {
             let p = Vec3::from(c.origin);
             let e = commands
@@ -612,12 +634,18 @@ pub fn sync_actors(
         }
         // A script's `FxPak` / `EffectEntity`: plays where it is added (`FxPak::OnAddToLevel`) and removes
         // itself once complete; the object only stands for it.
-        let fx_record = rec
-            .as_ref()
-            .is_some_and(|r| matches!(r.class.as_str(), "FxPak" | "EffectEntity"));
-        if class == ObjClass::Entity && fx_record {
+        let fx_record = rec.filter(|r| matches!(r.class, "FxPak" | "EffectEntity"));
+        if let Some(fx_record) = fx_record
+            && class == ObjClass::Entity
+        {
+            let fx_name = fx_record.name;
             info!("story: effect {record} at {:?}", c.origin);
-            gd_game_core::visuals::spawn_fx(&mut commands, &spawner.data, &record, placed(&c));
+            gd_game_core::visuals::spawn_fx(
+                &mut commands,
+                &spawner.data,
+                Sym::new(fx_name),
+                placed(&c),
+            );
             spawned.insert(id, Entity::PLACEHOLDER);
             continue;
         }
@@ -632,13 +660,15 @@ pub fn sync_actors(
             };
             let level = progress.as_ref().map_or(1, |p| p.progress.level);
             let e = crate::breakables::spawn_breakable(
+                &mut profiles,
                 &mut commands,
                 &spawner.data,
                 &mut spawner.bodies,
+                &mut spawner.meshes,
                 rules,
                 &broken,
                 placed(&c),
-                &record,
+                record,
                 key,
                 level,
             )
@@ -657,9 +687,10 @@ pub fn sync_actors(
         let npc_record = rec.as_ref().is_some_and(|r| r.class.starts_with("Npc"));
         if class == ObjClass::Entity && !npc_record {
             let mesh = rec.as_ref().and_then(|r| r.str("mesh").map(str::to_owned));
-            let Some((mesh, msh)) =
-                mesh.and_then(|m| Some((m.clone(), spawner.bodies.get(&spawner.data, &m)?)))
-            else {
+            let Some((mesh, body)) = mesh.and_then(|m| {
+                let body = spawner.bodies.get(&mut spawner.meshes, &spawner.data, &m)?;
+                Some((m, body))
+            }) else {
                 spawned.insert(id, Entity::PLACEHOLDER);
                 continue;
             };
@@ -668,9 +699,8 @@ pub fn sync_actors(
                 .spawn((
                     tf,
                     StoryActor(id),
-                    Name::new(format!("story object {id}")),
                     gd_game_core::visuals::DecorationRequest {
-                        record: record.clone(),
+                        record: record.to_owned(),
                         mesh,
                     },
                 ))
@@ -683,7 +713,10 @@ pub fn sync_actors(
                     || (r.class.starts_with("FixedItem") && r.class != "FixedItemDoor")
             });
             let o = if hit_boxes {
-                crate::obstacles::hit_box_obstacles(&msh, &tf)
+                crate::obstacles::hit_box_obstacles(
+                    gd_game_core::character::mesh_of(&spawner.meshes, &body),
+                    &tf,
+                )
             } else {
                 Vec::new()
             };
@@ -709,25 +742,24 @@ pub fn sync_actors(
         // A placed character at its placement's scale; a script-created one at its record's.
         let placed = sw.scales.get(&id).copied();
         let Some(e) =
-            crate::creature::spawn_placed(&mut commands, &mut spawner, tf, &record, id, placed)
+            crate::creature::spawn_placed(&mut commands, &mut spawner, tf, record, id, placed)
         else {
             // Failures too, so they are not retried every frame.
             spawned.insert(id, Entity::PLACEHOLDER);
             continue;
         };
-        commands
-            .entity(e)
-            .insert((StoryActor(id), Name::new(format!("story {id}"))));
+        commands.entity(e).insert(StoryActor(id));
         debug!("story actor {id} {record} at {:?} -> y {}", c.origin, p.y);
         spawned.insert(id, e);
     }
     // `LuaProxy::AllKilled`: false while a Monster the proxy spawned lives; a run proxy stays active until
     // its monsters have spawned and all died.
-    let mut st = rt.story.borrow_mut();
+    let st = &mut rt.story;
     if st.host_facts.proxies_active.is_empty() {
         return;
     }
-    let live: HashSet<u32> = live_children.iter().map(|c| c.0).collect();
+    live.clear();
+    live.extend(live_children.iter().map(|c| c.0));
     let st = &mut *st;
     let entities = &st.entities;
     st.host_facts.proxies_active.retain(|id| {
@@ -761,7 +793,7 @@ fn object_ready(
     id: u32,
     deadline: anvil_platform::time::Instant,
 ) -> bool {
-    let crate::creature::Spawner { data, bodies } = s;
+    let crate::creature::Spawner { data, bodies, .. } = s;
     let Some(rec) = data.db.get(record) else {
         return true;
     };
@@ -782,10 +814,10 @@ fn object_ready(
 /// `onSpawn`. It gets a script object id and [`StoryActor`], runs its `onAddToWorld`, then, for a story
 /// proxy's monster, the proxy's `onSpawn` with that id (`Proxy::PlaceObjects`). When the character goes
 /// ([`HookedChild`]), its object leaves the story: `onRemoveFromWorld`, `onDestroy`.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn hooked_characters(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut sw: ResMut<StoryWorld>,
     mut spawned: ResMut<SpawnedActors>,
     data: Res<GameData>,
@@ -802,10 +834,11 @@ pub fn hooked_characters(
         ),
     >,
 ) {
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
+    let rt = &mut *rt;
     for id in core::mem::take(&mut sw.gone_children) {
         spawned.0.remove(&id);
-        rt.host.remove_object(id);
+        rt.host.remove_object(&mut rt.story, id);
     }
     for (e, c, proxy, tf) in &new {
         if c.is_player {
@@ -813,14 +846,9 @@ pub fn hooked_characters(
         }
         let proxy = proxy.map(|p| p.0);
         let on_spawn = proxy.is_some_and(|proxy| {
-            let proxy_record = rt
-                .story
-                .borrow()
-                .entities
-                .get(proxy)
-                .map(|o| o.record.clone());
+            let proxy_record = rt.story.entities.get(proxy).map(|o| o.record.as_str());
             proxy_record
-                .and_then(|r| data.db.get(&r))
+                .and_then(|r| data.db.get(r))
                 .is_some_and(|r| r.str("onSpawn").is_some_and(|f| !f.is_empty()))
         });
         // A story proxy's monster with a conversation is a story object too.
@@ -831,20 +859,20 @@ pub fn hooked_characters(
                 has_hooks(r)
             }
         };
-        if !on_spawn && !data.db.get(&c.record).is_some_and(story) {
+        if !on_spawn && !data.db.get_sym(c.record).is_some_and(story) {
             continue;
         }
-        let id = rt
-            .story
-            .borrow_mut()
-            .entities
-            .create(&c.record, ObjClass::Character);
+        let id = rt.story.entities.create(c.record, ObjClass::Character);
         commands.entity(e).insert((StoryActor(id), HookedChild(id)));
         spawned.0.insert(id, e);
-        rt.host
-            .add_object(id, &c.record, Coords::at(tf.translation.to_array()));
+        rt.host.add_object(
+            &mut rt.story,
+            id,
+            c.record,
+            Coords::at(tf.translation.to_array()),
+        );
         if let Some(proxy) = proxy.filter(|_| on_spawn) {
-            rt.host.object_hook_arg(proxy, "onSpawn", id);
+            rt.host.object_hook_arg(&mut rt.story, proxy, "onSpawn", id);
         }
     }
 }
@@ -860,10 +888,10 @@ pub fn hooked_characters(
 /// - `onPickUp` / `onDrop` (looter id, item id): `Inventory::AddItemToInventory` /
 ///   `RemoveItemFromInventory`. PORT: fired only for a picked-up ground item and an item the player
 ///   dropped on the ground; the item id is 0 (no object ids).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn record_hooks(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
     actors: Query<&StoryActor>,
     mut anims: MessageReader<gd_game_core::character::AnimCallback>,
@@ -883,23 +911,24 @@ pub fn record_hooks(
     if fresh.begun() {
         *restored_seen = None;
     }
-    let Some(rt) = rt else {
+    let Some(mut rt) = rt else {
         anims.clear();
         picked.clear();
         broke.clear();
         return;
     };
+    let rt = &mut *rt;
     for id in broke.read().filter_map(|b| b.story) {
-        rt.host.object_hook(id, "onBroken");
+        rt.host.object_hook(&mut rt.story, id, "onBroken");
     }
     for ev in anims.read() {
         let Ok(&StoryActor(id)) = actors.get(ev.entity) else {
             continue;
         };
         let hook = if ev.anim == gd_sim::anim::AnimType::Die && ev.name == Callback::OnDie {
-            let record = rt.story.borrow().entities.get(id).map(|o| o.record.clone());
+            let record = rt.story.entities.get(id).map(|o| o.record.as_str());
             if !record
-                .and_then(|r| data.db.get(&r))
+                .and_then(|r| data.db.get(r))
                 .is_some_and(|r| r.bool("registerCallbackToDie"))
             {
                 continue;
@@ -910,7 +939,7 @@ pub fn record_hooks(
         } else {
             continue;
         };
-        rt.host.object_hook(id, hook);
+        rt.host.object_hook(&mut rt.story, id, hook);
     }
     if let Some(d) = devotion.as_deref() {
         let n = d.restored.len();
@@ -918,26 +947,25 @@ pub fn record_hooks(
         for uid in &d.restored[from..] {
             let id = rt
                 .story
-                .borrow()
                 .host_facts
                 .object_uids
                 .iter()
                 .find(|(_, u)| *u == uid)
                 .map(|(id, _)| *id);
             if let Some(id) = id {
-                rt.host.object_hook(id, "onRestored");
+                rt.host.object_hook(&mut rt.story, id, "onRestored");
             }
         }
     }
-    let player = rt.story.borrow().player.id;
-    let item_hook = |record: &str, hook: &str| {
+    let player = rt.story.player.id;
+    let mut item_hook = |record: &str, hook: &str| {
         let f = data
             .db
             .get(record)
             .and_then(|r| r.str(hook).filter(|f| !f.is_empty()).map(str::to_owned));
         if let Some(f) = f {
-            rt.host.call(&f, (player, 0u32));
-            rt.host.run_queued();
+            rt.host.call(&mut rt.story, &f, (player, 0u32));
+            rt.host.run_queued(&mut rt.story);
         }
     };
     for p in picked.read() {
@@ -963,7 +991,7 @@ type PlayerMove<'w, 's> = Query<
 
 /// Story effects on the world: `Kill` (counts as a normal death), `TeleportPlayer`, the character commands
 /// and `DestroyItems`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn world_effects(
     mut commands: Commands,
@@ -996,7 +1024,7 @@ pub fn world_effects(
     rt: Option<NonSend<StoryRuntime>>,
     nav: Res<crate::nav::Nav>,
     mut states: ResMut<crate::monsters::ProxyStates>,
-    mut killed: MessageWriter<crate::combat::MonsterKilled>,
+    mut killed: crate::combat::KillWriter,
     chars: Query<(), With<gd_game_core::character::Character>>,
     (data, factions): (Res<GameData>, Option<Res<crate::factions::PlayerFactions>>),
     (mut broken, mut broke, mut spawned_actors): (
@@ -1129,7 +1157,7 @@ pub fn world_effects(
             }
             Effect::DestroyItems { trigger } => {
                 let Some(rt) = rt.as_ref() else { continue };
-                let story = rt.story.borrow();
+                let story = &rt.story;
                 let Some(t) = story.triggers.iter().find(|t| t.id == *trigger) else {
                     continue;
                 };
@@ -1172,7 +1200,7 @@ pub fn world_effects(
                 };
                 let player_e = player.single().map(|(e, _, _)| e);
                 let target_pack = if Some(te) == player_e {
-                    Some(crate::monsters::player_pack(&data.db, factions.as_deref()))
+                    Some(crate::monsters::player_pack(data.db, factions.as_deref()))
                 } else {
                     ais.get(te).ok().and_then(|t| t.faction)
                 };
@@ -1234,7 +1262,7 @@ pub fn world_effects(
                     }
                     broken.0.insert(b.key);
                     broke.write(crate::breakables::Broke {
-                        record: b.record.clone(),
+                        record: b.record,
                         transform: *tf,
                         dir: Vec3::from(dir.origin),
                         force: *force,
@@ -1256,15 +1284,15 @@ pub fn world_effects(
 /// in the story.
 pub fn despawn_broken(
     time: Res<Time>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut sw: ResMut<StoryWorld>,
 ) {
     if sw.broken_despawn.is_empty() {
         return;
     }
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
     let dt = time.delta_secs();
-    let mut story = rt.story.borrow_mut();
+    let story = &mut rt.story;
     sw.broken_despawn.retain_mut(|(id, left)| {
         *left -= dt;
         if *left > 0.0 {

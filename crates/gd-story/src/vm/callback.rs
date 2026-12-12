@@ -1,20 +1,21 @@
-//! Rust values inside Lua: callbacks (closures as C closures over a userdata), userdata with methods, and the
-//! instruction hook.
+//! Rust values inside Lua: callbacks, userdata with methods, and the instruction hook.
 //!
-//! Every Rust value Lua owns lives in a full userdata laid out as `[TypeId][padding][T]`, with a metatable whose
-//! `__gc` drops the `T` (and clears the `TypeId`, so a second drop, or a method call on the dead value, finds no
-//! match). A callback is a boxed `dyn Fn` in such a userdata, held as upvalue 1 of [`trampoline`].
+//! A callback is a plain function pointer (a light userdata, upvalue 1 of [`trampoline`]): callbacks are closures
+//! that capture nothing (checked at compile time), so there is no state to own or drop; the host's data comes
+//! from [`Lua::context`]. Every Rust value Lua owns (a [`UserData`]) lives in a full userdata laid out as
+//! `[TypeId][padding][T]`, with a metatable whose `__gc` drops the `T` (and clears the `TypeId`, so a second drop,
+//! or a method call on the dead value, finds no match).
 use super::ffi::*;
 use super::value::{FromLuaMulti, Function, IntoLua, IntoLuaMulti, ensure, string_at};
 use super::{Error, Lua, Result, SLACK};
 use crate::prelude::*;
 use core::any::TypeId;
-use core::ffi::c_int;
+use core::ffi::{c_int, c_void};
 use core::marker::PhantomData;
 use core::{mem, ptr};
 
 /// A callback: reads its arguments from the stack of the calling thread, pushes its results and returns how many.
-type RawFn = Box<dyn Fn(&Lua, *mut lua_State) -> Result<c_int>>;
+type RawFn = fn(&Lua, *mut lua_State) -> Result<c_int>;
 
 /// Lua aligns userdata blocks to 8 bytes.
 const MAX_ALIGN: usize = 8;
@@ -29,8 +30,7 @@ const fn data_offset<T>() -> usize {
 /// `l` must be live with a free slot; `mt` must be a registry slot holding a metatable whose `__gc` is `gc::<T>`.
 unsafe fn push_userdata<T: 'static>(l: *mut lua_State, value: T, mt: c_int) {
     const { assert!(mem::align_of::<T>() <= MAX_ALIGN) };
-    // SAFETY: the block is `data_offset + size_of::<T>()` bytes at an 8-aligned address; the header is written
-    // unaligned and the value at its aligned offset.
+    // SAFETY: the block is `data_offset + size_of::<T>()` bytes at an 8-aligned address; header unaligned, value aligned.
     unsafe {
         let p = lua_newuserdata(l, data_offset::<T>() + mem::size_of::<T>()).cast::<u8>();
         ptr::write_unaligned(p.cast::<TypeId>(), TypeId::of::<T>());
@@ -43,8 +43,7 @@ unsafe fn push_userdata<T: 'static>(l: *mut lua_State, value: T, mt: c_int) {
 /// # Safety
 /// `l` must be live and `idx` valid; the pointer is valid while the userdata is alive.
 unsafe fn userdata_ptr<T: 'static>(l: *mut lua_State, idx: c_int) -> Option<*mut T> {
-    // SAFETY: the size and type id are checked before the value pointer is formed; a userdata made here always has
-    // the header (no other userdata exist: no library creates one).
+    // SAFETY: size and type id are checked first; every userdata here has the header (no library creates one).
     unsafe {
         if lua_type(l, idx) != LUA_TUSERDATA
             || lua_objlen(l, idx) < data_offset::<T>() + mem::size_of::<T>()
@@ -94,43 +93,21 @@ unsafe fn push_metatable<T: 'static>(l: *mut lua_State) {
     }
 }
 
-/// # Safety
-/// `lua`'s state must be live.
-pub(crate) unsafe fn register_closure_metatable(lua: &Lua) -> Result<()> {
-    let l = lua.state();
-    // SAFETY: per the contract; the metatable is moved into the registry.
-    unsafe {
-        ensure(l, 4)?;
-        push_metatable::<RawFn>(l);
-        let r = luaL_ref(l, LUA_REGISTRYINDEX);
-        lua.0
-            .metatables
-            .borrow_mut()
-            .push((TypeId::of::<RawFn>(), r));
-    }
-    Ok(())
-}
-
 fn metatable_of(lua: &Lua, id: TypeId) -> Option<c_int> {
-    lua.0
-        .metatables
-        .borrow()
-        .iter()
-        .find(|(t, _)| *t == id)
-        .map(|&(_, r)| r)
+    let list = lua.metatables.take();
+    let found = list.iter().find(|(t, _)| *t == id).map(|&(_, r)| r);
+    lua.metatables.set(list);
+    found
 }
 
 /// # Safety
-/// `l` must be a live thread of `lua` with free slots.
-unsafe fn push_closure(lua: &Lua, l: *mut lua_State, f: RawFn) -> Result<()> {
-    let mt = metatable_of(lua, TypeId::of::<RawFn>())
-        .ok_or_else(|| Error::runtime("no callback metatable"))?;
-    // SAFETY: per the contract; the userdata becomes the closure's only upvalue.
+/// `l` must be a live thread with a free slot.
+unsafe fn push_closure(l: *mut lua_State, f: RawFn) {
+    // SAFETY: per the contract; the function pointer is the closure's only upvalue.
     unsafe {
-        push_userdata(l, f, mt);
+        lua_pushlightuserdata(l, f as *mut c_void);
         lua_pushcclosure(l, trampoline, 1);
     }
-    Ok(())
 }
 
 /// The C function behind every callback. It owns nothing: [`dispatch`] does the work and drops everything, so the
@@ -151,12 +128,14 @@ unsafe fn dispatch(l: *mut lua_State) -> c_int {
     // SAFETY: per `trampoline`; the callback is called with the thread that called it.
     unsafe {
         let lua = Lua::view(l);
-        let Some(f) = userdata_ref::<RawFn>(l, lua_upvalueindex(1)) else {
-            return fail(l, Error::runtime("not a callback"), true);
-        };
-        let prev = lua.0.slack.replace(SLACK);
-        let r = f(&lua, l);
-        lua.0.slack.set(prev);
+        // SAFETY: upvalue 1 is the `RawFn` that `push_closure` stored.
+        let f = mem::transmute::<*mut c_void, RawFn>(lua_touserdata(l, lua_upvalueindex(1)));
+        let prev = lua.slack.replace(SLACK);
+        let mark = lua.mark();
+        let r = f(lua, l);
+        // The results are pushed: the callback's handles are done.
+        lua.release_to(mark);
+        lua.slack.set(prev);
         match r {
             Ok(n) => n,
             Err(e) => fail(l, e, true),
@@ -198,12 +177,14 @@ unsafe fn run_hook(l: *mut lua_State) -> bool {
     // SAFETY: per `hook_trampoline`.
     unsafe {
         let lua = Lua::view(l);
-        let prev = lua.0.slack.replace(SLACK);
-        let r = match &*lua.0.hook.borrow() {
-            Some(f) => f(&lua),
+        let prev = lua.slack.replace(SLACK);
+        let mark = lua.mark();
+        let r = match lua.hook.get() {
+            Some(f) => f(lua),
             None => Ok(()),
         };
-        lua.0.slack.set(prev);
+        lua.release_to(mark);
+        lua.slack.set(prev);
         match r {
             Ok(()) => false,
             Err(e) => {
@@ -214,26 +195,38 @@ unsafe fn run_hook(l: *mut lua_State) -> bool {
     }
 }
 
+/// `f` as a callback: reads the arguments (a missing one reads as `nil`, extra ones are dropped), calls it and
+/// pushes the results.
+fn call_closure<A: FromLuaMulti, R: IntoLuaMulti, F: Fn(&Lua, A) -> Result<R>>(
+    lua: &Lua,
+    l: *mut lua_State,
+) -> Result<c_int> {
+    // SAFETY: `F` is zero-sized, so a dangling aligned pointer is a valid `&F`; `l` is the live calling thread.
+    unsafe {
+        let f = &*ptr::NonNull::<F>::dangling().as_ptr();
+        let n = lua_gettop(l);
+        let a = A::from_stack(lua, l, 1, n)?;
+        f(lua, a)?.push_multi(lua, l)
+    }
+}
+
 impl Lua {
-    /// A Lua function that calls `f`. Arguments convert with [`FromLuaMulti`] (a missing one reads as `nil`, extra
-    /// ones are dropped); an `Err` is raised in the calling script.
-    pub fn create_function<A: FromLuaMulti, R: IntoLuaMulti>(
+    /// A Lua function that calls `f`, a closure without captures (host data comes from [`Lua::context`]).
+    /// Arguments convert with [`FromLuaMulti`]; an `Err` is raised in the calling script.
+    pub fn create_function<
+        A: FromLuaMulti,
+        R: IntoLuaMulti,
+        F: Fn(&Lua, A) -> Result<R> + 'static,
+    >(
         &self,
-        f: impl Fn(&Lua, A) -> Result<R> + 'static,
+        _f: F,
     ) -> Result<Function> {
+        const { assert!(mem::size_of::<F>() == 0, "callbacks capture nothing") };
         let l = self.state();
-        let raw: RawFn = Box::new(move |lua, l| {
-            // SAFETY: only `dispatch` calls this, with the live calling thread.
-            unsafe {
-                let n = lua_gettop(l);
-                let a = A::from_stack(lua, l, 1, n)?;
-                f(lua, a)?.push_multi(lua, l)
-            }
-        });
         // SAFETY: the state is live; the closure is moved into a registry ref.
         unsafe {
             ensure(l, 4)?;
-            push_closure(self, l, raw)?;
+            push_closure(l, call_closure::<A, R, F>);
             Ok(Function::pop(self, l))
         }
     }
@@ -265,47 +258,57 @@ impl MetaMethod {
 
 /// The methods and metamethods of a [`UserData`] type.
 pub struct Methods<T> {
-    methods: Vec<(String, RawFn)>,
+    methods: Vec<(&'static str, RawFn)>,
     meta: Vec<(MetaMethod, RawFn)>,
     _type: PhantomData<fn() -> T>,
 }
 
-impl<T: 'static> Methods<T> {
-    fn wrap<A: FromLuaMulti, R: IntoLuaMulti>(
-        f: impl Fn(&Lua, &T, A) -> Result<R> + 'static,
-    ) -> RawFn {
-        Box::new(move |lua, l| {
-            // SAFETY: only `dispatch` calls this, with the live calling thread; `self` stays on the stack, so the
-            // userdata outlives the call.
-            unsafe {
-                let n = lua_gettop(l);
-                let Some(this) = userdata_ref::<T>(l, 1) else {
-                    return Err(Error::runtime(
-                        "bad argument #1 (method called on another kind of value)",
-                    ));
-                };
-                let a = A::from_stack(lua, l, 2, n - 1)?;
-                f(lua, this, a)?.push_multi(lua, l)
-            }
-        })
+/// `f` as a method of `T`: `self` is argument 1 and stays on the stack, so the userdata outlives the call.
+fn call_method<T: 'static, A: FromLuaMulti, R: IntoLuaMulti, F: Fn(&Lua, &T, A) -> Result<R>>(
+    lua: &Lua,
+    l: *mut lua_State,
+) -> Result<c_int> {
+    // SAFETY: `F` is zero-sized (`add_method`); `l` is the live calling thread.
+    unsafe {
+        let f = &*ptr::NonNull::<F>::dangling().as_ptr();
+        let n = lua_gettop(l);
+        let Some(this) = userdata_ref::<T>(l, 1) else {
+            return Err(Error::runtime(
+                "bad argument #1 (method called on another kind of value)",
+            ));
+        };
+        let a = A::from_stack(lua, l, 2, n - 1)?;
+        f(lua, this, a)?.push_multi(lua, l)
     }
+}
 
-    /// `obj:name(args)`: `f` gets the object and the arguments after it.
-    pub fn add_method<A: FromLuaMulti, R: IntoLuaMulti>(
+impl<T: 'static> Methods<T> {
+    /// `obj:name(args)`: `f` (a closure without captures) gets the object and the arguments after it.
+    pub fn add_method<
+        A: FromLuaMulti,
+        R: IntoLuaMulti,
+        F: Fn(&Lua, &T, A) -> Result<R> + 'static,
+    >(
         &mut self,
-        name: impl AsRef<str>,
-        f: impl Fn(&Lua, &T, A) -> Result<R> + 'static,
+        name: &'static str,
+        _f: F,
     ) {
-        self.methods.push((name.as_ref().to_owned(), Self::wrap(f)));
+        const { assert!(mem::size_of::<F>() == 0, "callbacks capture nothing") };
+        self.methods.push((name, call_method::<T, A, R, F>));
     }
 
     /// A metamethod; `f` gets the first operand and the rest.
-    pub fn add_meta_method<A: FromLuaMulti, R: IntoLuaMulti>(
+    pub fn add_meta_method<
+        A: FromLuaMulti,
+        R: IntoLuaMulti,
+        F: Fn(&Lua, &T, A) -> Result<R> + 'static,
+    >(
         &mut self,
         meta: MetaMethod,
-        f: impl Fn(&Lua, &T, A) -> Result<R> + 'static,
+        _f: F,
     ) {
-        self.meta.push((meta, Self::wrap(f)));
+        const { assert!(mem::size_of::<F>() == 0, "callbacks capture nothing") };
+        self.meta.push((meta, call_method::<T, A, R, F>));
     }
 }
 
@@ -327,8 +330,8 @@ unsafe fn build_metatable<T: UserData>(lua: &Lua, l: *mut lua_State) -> Result<c
         push_metatable::<T>(l);
         lua_createtable(l, 0, m.methods.len() as c_int);
         for (name, f) in m.methods {
-            push_str(l, &name);
-            push_closure(lua, l, f)?;
+            push_str(l, name);
+            push_closure(l, f);
             lua_rawset(l, -3);
         }
         push_str(l, "__index");
@@ -337,14 +340,16 @@ unsafe fn build_metatable<T: UserData>(lua: &Lua, l: *mut lua_State) -> Result<c
         lua_settop(l, -2);
         for (meta, f) in m.meta {
             push_str(l, meta.key());
-            push_closure(lua, l, f)?;
+            push_closure(l, f);
             lua_rawset(l, -3);
         }
         push_str(l, "__metatable");
         lua_pushboolean(l, 1);
         lua_rawset(l, -3);
         let r = luaL_ref(l, LUA_REGISTRYINDEX);
-        lua.0.metatables.borrow_mut().push((TypeId::of::<T>(), r));
+        let mut list = lua.metatables.take();
+        list.push((TypeId::of::<T>(), r));
+        lua.metatables.set(list);
         Ok(r)
     }
 }

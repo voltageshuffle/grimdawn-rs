@@ -23,7 +23,7 @@ pub struct ConversationPlugin;
 
 impl Plugin for ConversationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ConversationRequest>()
+        app.add_message::<ConversationRequest>()
             .init_default::<Conversation>()
             .add_systems(
                 Update,
@@ -90,10 +90,10 @@ pub fn close_distance(rec: Option<&gd_formats::arz::Record>) -> f32 {
 }
 
 /// Applies the requests, then closes the window when the player walked away or the NPC left.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn run_conversations(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut requests: MessageReader<ConversationRequest>,
     mut conv: ResMut<Conversation>,
     players: Query<&Transform, With<Player>>,
@@ -103,14 +103,15 @@ pub fn run_conversations(
     mut says: MessageWriter<crate::trade::NpcSay>,
     ids: Query<(Entity, &StoryActor)>,
 ) {
-    let Some(rt) = rt else {
+    let Some(mut rt) = rt else {
         requests.clear();
         return;
     };
+    let rt = &mut *rt;
     for r in requests.read() {
         match (r, conv.view.clone()) {
             (ConversationRequest::Talk(npc), None) => {
-                let v = rt.host.talk(*npc);
+                let v = rt.host.talk(&mut rt.story, *npc);
                 // `Npc::Converse` with no speech to give: the NPC's own greeting.
                 if v.is_none()
                     && let Some((e, _)) = ids.iter().find(|(_, a)| a.0 == *npc)
@@ -122,23 +123,21 @@ pub fn run_conversations(
                 }
                 let record = rt
                     .story
-                    .borrow()
                     .entities
                     .get(*npc)
-                    .map(|o| o.record.clone())
-                    .unwrap_or_default();
+                    .map_or("", |o| o.record.as_str());
                 conv.set(v);
-                conv.close_distance = close_distance(data.db.get(&record));
+                conv.close_distance = close_distance(data.db.get(record));
                 conv.faction_icon = conv
                     .view
                     .as_ref()
-                    .and_then(|_| crate::factions::faction_icon(&data.db, &record));
-                let lock = crate::factions::my_faction(&data.db, &record)
-                    .and_then(|f| rt.story.borrow().locked_quest_faction(*npc, &f));
+                    .and_then(|_| crate::factions::faction_icon(data.db, record));
+                let lock = crate::factions::my_faction(data.db, record)
+                    .and_then(|f| rt.story.locked_quest_faction(*npc, &f));
                 conv.locked_quests = conv.view.is_some() && lock.is_some();
                 conv.faction_tip = conv.view.as_ref().and_then(|_| {
                     let f = factions.as_ref()?;
-                    let i = crate::factions::visible_faction(&data.db, &record)?;
+                    let i = crate::factions::visible_faction(data.db, record)?;
                     let gf = data.db.get(gd_rules::faction::GAME_FACTIONS)?;
                     crate::factions::faction_tip(gf, i, f.value(i), lock.map(|(_, d)| d))
                 });
@@ -152,14 +151,14 @@ pub fn run_conversations(
             (ConversationRequest::Choose(step), Some(v))
                 if v.on_last_page() && v.responses.iter().any(|r| r.0 == *step) =>
             {
-                let next = rt.host.choose(*step);
+                let next = rt.host.choose(&mut rt.story, *step);
                 if let Some(n) = &next {
                     info!("conversation: {}: {}", n.speaker, n.text);
                 }
                 conv.set(next);
             }
             (ConversationRequest::Close, Some(_)) => {
-                rt.host.choose(DialogView::END);
+                rt.host.choose(&mut rt.story, DialogView::END);
                 conv.set(None);
             }
             _ => {}
@@ -170,7 +169,6 @@ pub fn run_conversations(
     };
     let in_world = rt
         .story
-        .borrow()
         .entities
         .get(npc)
         .is_some_and(|o| o.in_world && o.alive);
@@ -180,7 +178,7 @@ pub fn run_conversations(
         .is_some_and(|(p, (_, a))| p.translation.distance(a.translation) <= conv.close_distance);
     if !in_world || !near {
         debug!("conversation: closed (npc in world {in_world}, near {near})");
-        rt.host.choose(DialogView::END);
+        rt.host.choose(&mut rt.story, DialogView::END);
         conv.set(None);
     }
 }

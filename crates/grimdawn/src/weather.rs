@@ -38,6 +38,7 @@ use anvil_gfx::buffer::ShaderBuffer;
 use anvil_scene::light::NotShadowCaster;
 use anvil_scene::visibility::NoFrustumCulling;
 use gd_audio::{BaseVolume, ENGINE_HZ, Fade, SoundClass, spawn_2d};
+use gd_formats::options::Opt;
 use gd_game_core::camera::GameCamera;
 use gd_game_core::options::GameOptions;
 use gd_render::fx::{FxAssets, render};
@@ -82,7 +83,7 @@ struct WeatherDraw {
 }
 
 #[derive(Component)]
-struct WeatherLoop(String);
+struct WeatherLoop(String, &'static str);
 
 #[derive(Clone, Copy, PartialEq)]
 struct WeatherOptions {
@@ -94,12 +95,9 @@ struct WeatherOptions {
 impl WeatherOptions {
     fn read(options: &GameOptions) -> Self {
         WeatherOptions {
-            enabled: options.flag("weatherEnabled"),
-            quality: match options.get("weatherQuality") {
-                Some(gd_formats::options::Value::Quality(q)) => gd_sim::weather::quality_index(q),
-                _ => 0,
-            },
-            soft: options.flag("softParticles"),
+            enabled: options.flag(Opt::WeatherEnabled),
+            quality: gd_sim::weather::quality_index(options.quality(Opt::WeatherQuality)),
+            soft: options.flag(Opt::SoftParticles),
         }
     }
 }
@@ -107,9 +105,9 @@ impl WeatherOptions {
 #[derive(Resource, Default)]
 pub struct WeatherRuntime {
     /// The map's climate sector entries (GUID, set record).
-    table: Option<Vec<([i32; 4], String)>>,
-    /// The map the table and the state belong to (identity only).
-    map: alloc::sync::Weak<gd_formats::map::MapFile>,
+    table: Option<Vec<([i32; 4], gd_formats::sym::Sym)>>,
+    /// The map the table and the state belong to ([`gd_formats::map::MapFile::id`]).
+    map: u32,
     flash: Option<Entity>,
     options: Option<WeatherOptions>,
     quality: Option<u8>,
@@ -154,7 +152,7 @@ fn weather_step(
     mut rt: ResMut<WeatherRuntime>,
     mut state: ResMut<WeatherState>,
     a: (
-        Option<Res<gd_world::StreamedMap>>,
+        Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_game_core::levels::Levels>,
         Res<gd_game_core::data::GameData>,
         Res<GameOptions>,
@@ -211,11 +209,11 @@ fn weather_step(
 
 /// The weather simulation: the options, the climate under the focus, the systems' update, the rain's ripples
 /// and the gusts' pushes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn simulate_weather(
     rt: &mut WeatherRuntime,
     state: &mut WeatherState,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
     data: Res<gd_game_core::data::GameData>,
     options: Res<GameOptions>,
@@ -242,7 +240,6 @@ fn simulate_weather(
     let Some(cam) = cams.iter().next() else {
         return;
     };
-    // The world and the menu scene never mix.
     if rt.menu != menu.is_some() {
         clear_all(rt, state, &owned, &mut commands);
         state.weather = None;
@@ -251,16 +248,16 @@ fn simulate_weather(
     }
     let map = match &backdrop {
         Some(b) => b.map.as_ref(),
-        None => world.as_ref().map(|w| &w.map),
+        None => world.as_ref().map(|w| &w.0),
     };
     let Some(map) = map else {
         return;
     };
-    if !core::ptr::eq(rt.map.as_ptr(), alloc::sync::Arc::as_ptr(map)) {
+    if rt.map != map.id {
         clear_all(rt, state, &owned, &mut commands);
         state.weather = None;
         rt.table = None;
-        rt.map = alloc::sync::Arc::downgrade(map);
+        rt.map = map.id;
     }
     let sector_data = &map.sector_data;
     let levels = backdrop.as_ref().map_or(&*levels, |b| &b.levels);
@@ -280,7 +277,7 @@ fn simulate_weather(
                     t.later
                         .climate
                         .into_iter()
-                        .map(|c| (c.base.ints, c.record))
+                        .map(|c| (c.base.ints, gd_formats::sym::Sym::new(&c.record)))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -289,7 +286,7 @@ fn simulate_weather(
     let weather = state.weather.get_or_insert_with(|| {
         let now = anvil_platform::time::unix_now();
         let seed = now.subsec_nanos() ^ now.as_secs() as u32;
-        Weather::new(seed, gd_sim::weather::Templates::load(&data.db))
+        Weather::new(seed, gd_sim::weather::Templates::load(data.db))
     });
     // `AmbianceManager::GetIsDay`; before the first compute, the default cycle at the clock.
     let day = is_day.map_or_else(
@@ -308,7 +305,6 @@ fn simulate_weather(
         rt.quality = Some(quality);
     }
 
-    // `GetTargetId` type 6 + `GetSectorData`; `ChangeClimate` is a no-op for the same name.
     let table = rt.table.as_ref();
     let sector_climate = || {
         let focus = backdrop
@@ -324,11 +320,10 @@ fn simulate_weather(
         };
         let name = guid
             .and_then(|g| table?.iter().find(|(id, _)| *id == g))
-            .map_or("", |(_, r)| r.as_str());
-        let set = if name != weather.set_name && !name.is_empty() {
-            ClimateSet::load(&data.db, name)
-        } else {
-            None
+            .map(|&(_, r)| r);
+        let set = match name {
+            Some(n) if Some(n) != weather.set_name => ClimateSet::load(data.db, n.as_str()),
+            _ => None,
         };
         (name, set)
     };
@@ -342,10 +337,11 @@ fn simulate_weather(
             } else {
                 format!("records/fx/climate_weather/{f}.dbr").into()
             };
-            let set = (*forced != weather.set_name)
-                .then(|| ClimateSet::single(&data.db, &forced))
+            let name = gd_formats::sym::Sym::new(&forced);
+            let set = (Some(name) != weather.set_name)
+                .then(|| ClimateSet::single(data.db, name.as_str()))
                 .flatten();
-            (&*forced, set)
+            (Some(name), set)
         }
         None => sector_climate(),
     };
@@ -353,9 +349,8 @@ fn simulate_weather(
     let (name, set) = sector_climate();
     weather.change_climate(name, set, day, quality);
     let dt_ms = time.delta_secs() * 1000.0;
-    // The menu scene has no collision world.
     let floor = coll.as_deref().map(|c| Floor(c, cam.target.y));
-    let ground: Option<&dyn gd_sim::weather::Ground> = match (&floor, &menu) {
+    let ground = match (&floor, &menu) {
         (Some(f), None) => Some(f),
         _ => None,
     };
@@ -403,7 +398,7 @@ fn simulate_weather(
     if rt.picks != weather.picks {
         rt.picks = weather.picks;
         debug!(
-            "weather: set '{}' day {day} quality {quality}: {:?}",
+            "weather: set {:?} day {day} quality {quality}: {:?}",
             weather.set_name, weather.used
         );
     }
@@ -444,49 +439,52 @@ fn draw_weather(
             0.0,
         );
         let mut created = None;
-        let (entity, d): (Entity, &mut WeatherDraw) =
-            match draws.iter_mut().find(|(_, d)| d.system == s.id) {
-                Some((e, d)) => (e, d.into_inner()),
-                None => {
-                    let Some((img, _)) = assets.texture(&data, &s.template.texture, images) else {
-                        continue;
-                    };
-                    let cap = render::MIN_CAPACITY;
-                    let mut buf = ShaderBuffer::new(vec![[0.0f32; 4]]);
-                    buf.resize_buffer(buffer_bytes(cap));
-                    let buffer = buffers.add(buf);
-                    let mat = mats.add(WeatherMaterial {
-                        params,
-                        texture: img,
-                        particles: buffer.clone(),
-                        additive: s.template.additive,
-                        order: s.id,
-                    });
-                    let mesh = assets.quads(cap, meshes);
-                    let entity = commands
-                        .spawn((
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(mat.clone()),
-                            Transform::IDENTITY,
-                            Visibility::Visible,
-                            NoFrustumCulling,
-                            NotShadowCaster,
-                            Name::new("weather"),
-                        ))
-                        .id();
-                    let (e, d) = created.insert((
-                        entity,
-                        WeatherDraw {
-                            system: s.id,
-                            buffer,
-                            mesh,
-                            mat,
-                            cap,
-                        },
-                    ));
-                    (*e, d)
-                }
-            };
+        let (entity, d): (Entity, &mut WeatherDraw) = match draws
+            .iter_mut()
+            .find(|(_, d)| d.system == s.id)
+        {
+            Some((e, d)) => (e, d.into_inner()),
+            None => {
+                let Some((img, _)) =
+                    assets.texture(&data, gd_formats::sym::Sym::new(s.template.texture), images)
+                else {
+                    continue;
+                };
+                let cap = render::MIN_CAPACITY;
+                let mut buf = ShaderBuffer::new(vec![[0.0f32; 4]]);
+                buf.resize_buffer(buffer_bytes(cap));
+                let buffer = buffers.add(buf);
+                let mat = mats.add(WeatherMaterial {
+                    params,
+                    texture: img,
+                    particles: buffer.clone(),
+                    additive: s.template.additive,
+                    order: s.id,
+                });
+                let mesh = assets.quads(cap, meshes);
+                let entity = commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        Transform::IDENTITY,
+                        Visibility::Visible,
+                        NoFrustumCulling,
+                        NotShadowCaster,
+                    ))
+                    .id();
+                let (e, d) = created.insert((
+                    entity,
+                    WeatherDraw {
+                        system: s.id,
+                        buffer,
+                        mesh,
+                        mat,
+                        cap,
+                    },
+                ));
+                (*e, d)
+            }
+        };
         if let Some(m) = mats.get(&d.mat)
             && m.params != params
             && let Some(m) = mats.get_mut(&d.mat)
@@ -558,9 +556,7 @@ fn weather_flash(
                             range: gd_sim::weather::Lightning::RANGE,
                         },
                         Transform::from_translation(at),
-                        // Hidden: render::env gathers the light into its own buffer.
                         Visibility::Hidden,
-                        Name::new("lightning"),
                     ))
                     .id(),
             );
@@ -597,12 +593,12 @@ fn weather_sounds(
     let Some(weather) = state.weather.as_ref() else {
         return;
     };
-    let wind_pak = weather.templates.wind_sound.as_str();
+    let wind_pak = weather.templates.wind_sound;
     let wind = (!wind_pak.is_empty() && weather.wind_sound_on()).then(|| weather.wind_volume());
     for (e, l, mut b) in &mut loops {
         match wanted(weather, wind, &l.0) {
             Some(v) => {
-                let Some(info) = sounds.pak(&data, &l.0) else {
+                let Some(info) = sounds.pak(&data, l.1) else {
                     continue;
                 };
                 let volume = info.volume * v;
@@ -620,7 +616,7 @@ fn weather_sounds(
     let paks = systems
         .iter()
         .enumerate()
-        .map(|(i, s)| (i, s.template.sound.as_str()))
+        .map(|(i, s)| (i, s.template.sound))
         .filter(|(i, p)| !p.is_empty() && !systems[..*i].iter().any(|o| o.template.sound == *p))
         .map(|(_, p)| p)
         .chain(
@@ -634,14 +630,15 @@ fn weather_sounds(
         if loops.iter().any(|(_, l, _)| l.0 == pak) {
             continue;
         }
-        let Some(info) = sounds.pak(&data, pak) else {
+        let Some(name) = data.db.get(pak).map(|r| r.name) else {
             continue;
         };
-        // Fetched in the background: the loop starts on a later frame.
-        let Some(file) = info
-            .names
-            .first()
-            .and_then(|f| sounds.file_or_fetch(&data, f).ok())
+        let Some(info) = sounds.pak(&data, name) else {
+            continue;
+        };
+        let Some(file) = sounds
+            .pak_first(&info)
+            .and_then(|f| sounds.fetch(&data, f).ok())
         else {
             continue;
         };
@@ -654,9 +651,7 @@ fn weather_sounds(
             file,
             true,
         );
-        commands
-            .entity(e)
-            .insert((WeatherLoop(pak.to_owned()), Name::new("weather sound")));
+        commands.entity(e).insert(WeatherLoop(pak.to_owned(), name));
     }
 }
 

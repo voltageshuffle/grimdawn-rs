@@ -3,7 +3,6 @@
 //! its music and sector data.
 use crate::levels::Levels;
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_formats::map::MapFile;
 
 #[derive(Clone, Debug)]
@@ -27,7 +26,7 @@ pub struct MenuView {
 #[derive(Resource)]
 pub struct MenuBackdrop {
     pub view: MenuView,
-    pub map: Option<Arc<MapFile>>,
+    pub map: Option<MapFile>,
     pub levels: Levels,
     /// `mmTime` (`GD_TIME` overrides): the scene's fixed clock.
     pub time: f32,

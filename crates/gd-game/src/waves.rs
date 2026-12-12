@@ -53,6 +53,7 @@ use gd_formats::arz::Record;
 use gd_game_core::casting::SkillHit;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
+use gd_game_core::skill_fx::{self, One};
 
 pub struct WavesPlugin;
 
@@ -81,7 +82,6 @@ pub struct Wave {
     pub level_index: usize,
     /// The weapon-pool skill a pool attack runs under.
     pub parent: Option<(Sym, usize)>,
-    pub hostile: bool,
     /// The origin (on the floor) and its unit heading (y = 0).
     pub origin: Vec3,
     pub dir: Vec3,
@@ -99,13 +99,13 @@ pub struct Wave {
     pub hit: Vec<Entity>,
     /// Fx pak drops (record, extents, spacing, x / y offsets, angle, alternate) and the front where the last row
     /// dropped (0: none yet).
-    fx_pak: Option<(String, FxPak)>,
+    fx_pak: Option<(Sym, FxPak)>,
     last_drop: f32,
     /// The trail and the line effect riding the front.
     riders: Riders,
     /// The trail and line effect records, with the modifiers'.
-    trail_name: Option<String>,
-    line_name: Option<String>,
+    trail_name: Option<Sym>,
+    line_name: Option<Sym>,
 }
 
 /// The effects riding a wave's front: the line effect, the trail and its anchor frame (scaled across (x) to the
@@ -195,17 +195,8 @@ fn trail_frame(at: Vec3, dir: Vec3, width: f32) -> Transform {
 }
 
 /// `GetEffect(type)`: the last learned modifier's non-empty `over` field, else the skill's `key`.
-fn effect_name<'a>(
-    rec: &'a Record,
-    mods: &[(&'a Record, usize)],
-    key: &str,
-    over: &str,
-) -> Option<&'a str> {
-    mods.iter()
-        .rev()
-        .find_map(|&(m, _)| m.str(over).filter(|s| !s.is_empty()))
-        .or(rec.str(key))
-        .filter(|s| !s.is_empty())
+fn effect_name(rec: &Record, mods: &[(&Record, usize)], key: One, over: One) -> Option<Sym> {
+    skill_fx::override_name(mods, over).or_else(|| skill_fx::name(rec, key))
 }
 
 /// The nav mesh, else the terrain, else `p`'s.
@@ -217,13 +208,13 @@ fn floor(nav: &Nav, coll: &crate::collision::WorldCollision, p: Vec3) -> f32 {
 }
 
 /// Where the cast puts its wave (`ActivateNow` / `TargetResult`); `None` for a `Target` wave without a target.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn start(
     data: &GameData,
     nav: &Nav,
     coll: &crate::collision::WorldCollision,
     rec: &Record,
-    lf: &dyn Fn(&str) -> f32,
+    lf: impl Fn(&str) -> f32,
     cast: &gd_game_core::casting::Casting,
     caster: Entity,
     caster_tf: &Transform,
@@ -279,11 +270,11 @@ pub fn start(
     let time = (rec.f32("waveTime").unwrap_or(0.0) * 1000.0).clamp(1.0, 30000.0) / 1000.0;
     let depth = rec.f32("waveDepth").unwrap_or(0.0).clamp(0.01, 20.0);
     // `Skill_WPAttack_AttackWave::GetEffect(2)`.
-    let pak_name = effect_name(rec, mods, "fxPakName", "waveFxPakOverride");
-    let fx_pak = pak_name.filter(|s| data.db.get(s).is_some()).map(|s| {
+    let pak_name = effect_name(rec, mods, One::WaveFxPak, One::WaveFxPakOverride);
+    let fx_pak = pak_name.filter(|s| data.db.get_sym(*s).is_some()).map(|s| {
         let f = |k: &str, d: f32| rec.f32(k).unwrap_or(d);
         (
-            s.to_owned(),
+            s,
             FxPak {
                 extents: f("fxPakExtents", 1.0),
                 spacing: f("fxPakSpawnDistance", 1.0),
@@ -299,7 +290,6 @@ pub fn start(
         skill: cast.skill,
         level_index: cast.level_index,
         parent: cast.parent,
-        hostile: cast.hostile,
         origin,
         dir,
         start_width: lf("waveStartWidth").clamp(0.1, 20.0),
@@ -314,12 +304,16 @@ pub fn start(
         fx_pak,
         last_drop: 0.0,
         riders: Riders::default(),
-        trail_name: effect_name(rec, mods, "waveEffectName", "waveEffectOverride")
-            .filter(|n| data.db.get(n).is_some_and(|r| r.class == "TrailEffect"))
-            .map(str::to_owned),
-        line_name: effect_name(rec, mods, "lineEffectName", "lineEffectOverride")
-            .filter(|n| data.db.get(n).is_some_and(|r| r.class == "EffectEntity"))
-            .map(str::to_owned),
+        trail_name: effect_name(rec, mods, One::WaveEffect, One::WaveEffectOverride).filter(|n| {
+            data.db
+                .get_sym(*n)
+                .is_some_and(|r| r.class == "TrailEffect")
+        }),
+        line_name: effect_name(rec, mods, One::LineEffect, One::LineEffectOverride).filter(|n| {
+            data.db
+                .get_sym(*n)
+                .is_some_and(|r| r.class == "EffectEntity")
+        }),
     })
 }
 
@@ -328,12 +322,12 @@ pub fn spawn(commands: &mut Commands, rec: &Record, mut wave: Wave) {
     let tf = Transform::from_translation(wave.origin).looking_to(-wave.dir, Vec3::Y);
     if let Some(pak) = rec.str("waveStartSound") {
         commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
+            pak,
             at: Some(wave.origin),
         });
     }
     let (at, dir, w) = (wave.origin, wave.dir, wave.start_width);
-    if let Some(t) = wave.trail_name.clone() {
+    if let Some(t) = wave.trail_name {
         let owner = commands.spawn(trail_frame(at, dir, w)).id();
         let trail = commands
             .spawn(gd_game_core::visuals::TrailRequest {
@@ -345,7 +339,7 @@ pub fn spawn(commands: &mut Commands, rec: &Record, mut wave: Wave) {
             .id();
         wave.riders.trail = Some((owner, trail));
     }
-    if let Some(fx) = wave.line_name.clone() {
+    if let Some(fx) = wave.line_name {
         let mut spec = gd_game_core::visuals::EffectSpec::record(fx);
         spec.despawn_when_complete = true;
         wave.riders.line = Some(commands.spawn((spec, tf, anchors(at, dir, w))).id());
@@ -354,7 +348,7 @@ pub fn spawn(commands: &mut Commands, rec: &Record, mut wave: Wave) {
     if let Some(pak) = rec.str("waveLoopSound").filter(|s| !s.is_empty()) {
         commands.spawn((
             gd_game_core::visuals::SoundLoop {
-                pak: pak.to_owned(),
+                pak,
                 on: Some(e),
                 at: tf.translation,
                 fade: crate::combat_sounds::SHORT_LOOP_FADE,
@@ -366,8 +360,7 @@ pub fn spawn(commands: &mut Commands, rec: &Record, mut wave: Wave) {
 
 /// The fx pak row at `x` metres out.
 fn drop_row(commands: &mut Commands, data: &GameData, nav: &Nav, w: &Wave, x: f32) {
-    let Some((pak, f)) = &w.fx_pak else { return };
-    let f = *f;
+    let Some((pak, f)) = w.fx_pak else { return };
     let centre = w.origin + w.dir * x;
     let side = Vec3::new(w.dir.z, 0.0, -w.dir.x);
     let row = w.width_at(x) - f.extents;
@@ -404,7 +397,7 @@ fn drop_row(commands: &mut Commands, data: &GameData, nav: &Nav, w: &Wave, x: f3
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn travel(
     mut commands: Commands,

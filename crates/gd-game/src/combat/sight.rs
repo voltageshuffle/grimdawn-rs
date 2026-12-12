@@ -18,7 +18,7 @@ pub(super) struct SightLists {
     mine: Vec<(Entity, Vec3, f32)>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn sight_anger(
     time: Res<Time>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -265,7 +265,6 @@ pub(super) fn anger_from_hits(
             }
         }),
     };
-    // (caller, attacker)
     calls.clear();
     for h in landed.read() {
         let m_att = mult(&monsters, h.attacker);
@@ -284,7 +283,6 @@ pub(super) fn anger_from_hits(
             d.calls_left = (d.calls_left - 1).max(0);
             d.timer = d.interval;
         }
-        // While ignoring pets a pet's hit is not passed on to its master: the pet gets both shares.
         let ignoring = crate::anger_rolls::ignores_pets(&ai, |e| pets.contains(e), &living);
         let master = pets
             .get(h.attacker)
@@ -328,7 +326,7 @@ pub(super) fn anger_from_hits(
         let Ok((_, ctf, cai, _)) = monsters.get(caller) else {
             continue;
         };
-        let (from, range, race) = (ctf.translation(), cai.distress.range, cai.race.clone());
+        let (from, range, race) = (ctf.translation(), cai.distress.range, cai.race);
         let faction = cai.faction;
         let Ok(apos) = tfs.get(attacker).map(|t| t.translation()) else {
             continue;
@@ -343,10 +341,7 @@ pub(super) fn anger_from_hits(
                 continue;
             }
             let cares = match ai.respond_behavior {
-                1 => ai
-                    .race
-                    .iter()
-                    .any(|r| race.iter().any(|c| c.eq_ignore_ascii_case(r))),
+                1 => ai.race.iter().any(|r| race.contains(r)),
                 _ => true,
             };
             // Friends only (`FactionPack::is_friend`; a monster without a pack answers anyone).
@@ -371,10 +366,13 @@ pub(super) fn anger_from_hits(
 
 /// Animation speeds follow the profile's capped run / attack / cast speeds, reaching the playing clip at
 /// once (`Character::ForceSpeedUpdate` → `AnimationSet::AdjustAnimation`).
-pub(super) fn sync_speeds(mut q: Query<(&Combatant, &mut Character), Changed<Combatant>>) {
+pub(super) fn sync_speeds(
+    profiles: Res<Profiles>,
+    mut q: Query<(&Combatant, &mut Character), Changed<Combatant>>,
+) {
     for (cb, mut ch) in &mut q {
-        let [run, attack, cast] = cb.profile.speeds;
-        let warm = cb.profile.speed_caps[0].warm;
+        let [run, attack, cast] = profiles[cb.profile].speeds;
+        let warm = profiles[cb.profile].speed_caps[0].warm;
         if ch.run_speed != run
             || ch.attack_speed != attack
             || ch.spell_speed != cast

@@ -27,7 +27,7 @@ const TWO_HANDED: usize = 4;
 pub struct Reduction(pub [f32; 26]);
 
 impl Reduction {
-    pub fn from_acc(acc: &CharAttrAccumulator) -> Self {
+    pub(crate) fn from_acc(acc: &CharAttrAccumulator) -> Self {
         let mut r = [0.0; 26];
         for (i, v) in r.iter_mut().enumerate() {
             *v = CharAttr::from_id(FIRST + i as u8).map_or(0.0, |a| acc.get(a));

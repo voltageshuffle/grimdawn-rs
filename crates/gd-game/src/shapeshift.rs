@@ -22,7 +22,7 @@
 //! - a player form ends only by the toggle or running out of energy; `Character::CharacterIsDying` stops no
 //!   skill, so a form dies with its own Die animation.
 //! - effects (`Skill_Shapeshift::StartAction` / `ReceiveActiveUpdate`): casting plays the Transform clip
-//!   ([`gd_sim::anim::skill_animation`]); in the human's, `PS1Start` starts the skill's
+//!   ([`gd_sim::skills::SkillClassInfo::anim`]); in the human's, `PS1Start` starts the skill's
 //!   `particleEffectName1` on the character at `particleEffectAttachPoint1` (`Target`; the frost burst on the
 //!   caster's back, [`crate::casting::begin_pfx`]); switching on (the clip's `RightHandHit`) creates the
 //!   `targetFxPakName` pak in the world at the character's coords (`CreateTargetFx`), switching off the
@@ -52,7 +52,7 @@ use crate::monster_skills::MonsterSkills;
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_game_core::casting::Caster;
-use gd_game_core::character::{Character, FormRecords};
+use gd_game_core::character::{CharCold, CharPose, Character, FormRecords};
 use gd_game_core::creature::BodyCache;
 use gd_game_core::data::GameData;
 use gd_game_core::monsters::Monster;
@@ -64,7 +64,7 @@ pub struct ShapeshiftPlugin;
 
 impl Plugin for ShapeshiftPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Toggle>().add_systems(
+        app.add_message::<Toggle>().add_systems(
             Update,
             (
                 toggles,
@@ -175,7 +175,7 @@ fn toggle(
                 continue;
             }
         }
-        let Some(rec) = data.db.get(m.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(m.skill) else {
             continue;
         };
         let granted: Vec<Sym> = rec.strs_iter("grantedSkills").map(Sym::new).collect();
@@ -196,19 +196,17 @@ fn toggle(
         // modifier's cold and crit damage).
         loadout.buffs.add(m.skill, m.level_index, f32::INFINITY);
         if let Some(l) = links {
-            loadout
-                .buffs
-                .mods
-                .insert(m.skill, l.mods_of(m.skill).to_vec());
+            loadout.buffs.mods.insert(m.skill, l.mods_of(m.skill));
         }
         let drain = gd_game_core::casting::level_f(rec, "skillActiveManaCost", m.level_index);
         let mods = modifiers(&loadout, links, m.skill);
         let mesh = replacement_mesh(&data, rec, loadout.female, &mods);
         let anims = rec.str("replacementAnims").unwrap_or_default().to_owned();
         let field = |k: &str| rec.str(k).unwrap_or_default().to_owned();
+        let sym = |k: &str| rec.str(k).filter(|s| !s.is_empty()).map(Sym::new);
         let records = FormRecords {
-            sounds: field("replacementSounds"),
-            footsteps: field("replacementFootsteps"),
+            sounds: sym("replacementSounds"),
+            footsteps: sym("replacementFootsteps"),
             trail: field("attackTrail"),
         };
         info!(
@@ -231,12 +229,12 @@ fn toggle(
         // `Skill_Shapeshift::ReceiveActiveUpdate`: switching on creates the `targetFxPakName` pak in the world at
         // the caster's coords (`CreateTargetFx`).
         let fx_mods =
-            gd_game_core::skill_fx::override_mods(&data.db, links, Some(&loadout.skills), m.skill);
+            gd_game_core::skill_fx::override_mods(data.db, links, Some(&loadout.skills), m.skill);
         if let Some(pak) = gd_game_core::skill_fx::target_fx(rec, m.level_index, &fx_mods) {
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &data,
-                &pak,
+                pak,
                 Transform::from_translation(tf.translation),
             );
         }
@@ -276,7 +274,7 @@ impl TimedForm {
 #[derive(Component, Debug)]
 pub struct DeferredSwap;
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn toggle_monster(
     mut commands: Commands,
     data: Res<GameData>,
@@ -290,7 +288,7 @@ fn toggle_monster(
         let Ok((mut ms, timed, tf)) = q.get_mut(m.caster) else {
             continue;
         };
-        let Some(rec) = data.db.get(m.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(m.skill) else {
             continue;
         };
         if let Some(mut t) = timed {
@@ -302,11 +300,12 @@ fn toggle_monster(
             continue;
         }
         let field = |k: &str| rec.str(k).unwrap_or_default().to_owned();
+        let sym = |k: &str| rec.str(k).filter(|s| !s.is_empty()).map(Sym::new);
         let granted = rec.strs_iter("grantedSkills").map(Sym::new).collect();
         let mesh = replacement_mesh(&data, rec, false, &[]);
         let records = FormRecords {
-            sounds: field("replacementSounds"),
-            footsteps: field("replacementFootsteps"),
+            sounds: sym("replacementSounds"),
+            footsteps: sym("replacementFootsteps"),
             trail: field("attackTrail"),
         };
         let allowed: Vec<String> = rec
@@ -342,7 +341,7 @@ fn toggle_monster(
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &data,
-                &pak,
+                pak,
                 Transform::from_translation(tf.translation),
             );
         }
@@ -350,7 +349,7 @@ fn toggle_monster(
 }
 
 /// `Skill_Shapeshift::Update`'s countdown and end wait.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[inline(never)]
 fn expire_monster_forms(
     mut commands: Commands,
@@ -381,7 +380,7 @@ fn expire_monster_forms(
                 at: Some(tf.translation),
             });
         }
-        if let Some(rec) = data.db.get(s.skill.as_str()) {
+        if let Some(rec) = data.db.get_sym(s.skill) {
             crate::casting::end_buff_fx(&mut commands, &data, rec, s.level_index, tf.translation);
         }
         ms.set_form_stats(None);
@@ -400,7 +399,7 @@ fn expire_monster_forms(
 }
 
 /// `Skill_Shapeshift::Update`'s deferred swap: done once the physics simulation is over and the monster lives.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn apply_deferred_swaps(
     mut commands: Commands,
     data: Res<GameData>,
@@ -428,7 +427,7 @@ fn new_page(data: &GameData, caster: &mut Caster, set: i32, granted: &[Sym], all
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2};
     let mut ids = granted
         .iter()
-        .filter(|g| data.db.get(g.as_str()).and_then(|r| r.i32("skillSet")) == Some(set));
+        .filter(|g| data.db.get_sym(**g).and_then(|r| r.i32("skillSet")) == Some(set));
     if let Some(&a) = ids.next() {
         caster.slots[SLOT_LEFT] = Some(a);
         caster.slots[SLOT_LEFT + 1] = Some(a);
@@ -446,8 +445,8 @@ fn new_page(data: &GameData, caster: &mut Caster, set: i32, granted: &[Sym], all
         // swing) passes: the form cannot use default weapon attacks or weapon pool skills.
         let ok = data
             .db
-            .get(skill.as_str())
-            .is_some_and(|r| gd_sim::skills::global_skill_allowed(&r.class, allowed));
+            .get_sym(skill)
+            .is_some_and(|r| gd_sim::skills::global_skill_allowed(r.class, allowed));
         if ok {
             caster.slots[i] = Some(skill);
         }
@@ -467,7 +466,7 @@ fn revert(
     if let Some(pak) = crate::combat_sounds::deactivate(data, s.skill) {
         commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
     }
-    if let Some(rec) = data.db.get(s.skill.as_str()) {
+    if let Some(rec) = data.db.get_sym(s.skill) {
         crate::casting::end_buff_fx(commands, data, rec, s.level_index, at);
     }
     // The default set's page is shown again; the form's page stays for the next time.
@@ -545,7 +544,7 @@ pub fn replacement_mesh(data: &GameData, rec: &Record, female: bool, mods: &[Sym
     for m in mods {
         if let Some(o) = data
             .db
-            .get(m.as_str())
+            .get_sym(*m)
             .and_then(|r| own(r, &format!("shapeshiftMeshOverride{g}")))
         {
             mesh = o;
@@ -560,12 +559,18 @@ pub fn replacement_mesh(data: &GameData, rec: &Record, female: bool, mods: &[Sym
 pub fn wear_form(
     data: Res<GameData>,
     mut bodies: ResMut<BodyCache>,
+    mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut q: Query<
-        (&mut Character, Option<Ref<Shapeshifted>>),
+        (
+            &mut Character,
+            &mut CharCold,
+            &mut CharPose,
+            Option<Ref<Shapeshifted>>,
+        ),
         Without<gd_game_core::character::DollBody>,
     >,
 ) {
-    for (mut c, shift) in &mut q {
+    for (mut c, mut k, mut p, shift) in &mut q {
         let wanted = shift
             .as_ref()
             .map(|s| s.mesh.as_str())
@@ -574,18 +579,23 @@ pub fn wear_form(
             continue;
         }
         let (Some(s), Some(mesh)) = (shift.as_ref(), wanted) else {
-            c.clear_form();
+            c.clear_form((&mut k, &mut p), &meshes);
             continue;
         };
-        let Some(body) = bodies.get(&data, mesh) else {
+        let Some(body) = bodies.get(&mut meshes, &data, mesh) else {
             continue;
         };
         let set = data.db.get(&s.anims).map(|t| {
-            gd_sim::anim::AnimSet::load(t, gd_sim::equip::HandState::Unarmed, |p| {
-                data.vfs.exists(p)
-            })
+            gd_game_core::character::anim_set_of(&data, t, gd_sim::equip::HandState::Unarmed)
         });
-        c.set_form(mesh, body, set, s.records.clone());
+        c.set_form(
+            (&mut k, &mut p),
+            &meshes,
+            mesh,
+            body,
+            set,
+            s.records.clone(),
+        );
         if s.is_added() && c.state != gd_game_core::character::CharState::Death {
             c.play_transform();
         }

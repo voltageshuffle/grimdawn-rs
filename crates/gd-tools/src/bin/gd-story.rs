@@ -12,7 +12,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use gd_formats::arc::Arc;
+use gd_formats::arc::Archive;
 use gd_formats::cnv::{Conversation, Step};
 use gd_formats::qst::{Action, Conditions, Quest};
 use gd_formats::vfs::{LAYERS, SURVIVAL_LAYERS, mod_layers};
@@ -79,7 +79,7 @@ fn entries(
         if !p.exists() {
             continue;
         }
-        let a = Arc::open(p.to_str().unwrap())?;
+        let a = Archive::open(p.to_str().unwrap())?;
         for e in &a.entries {
             if e.name.to_ascii_lowercase().ends_with(ext) {
                 out.push((
@@ -88,7 +88,7 @@ fn entries(
                     } else {
                         layer.to_string()
                     },
-                    e.name.clone(),
+                    e.name.to_owned(),
                     a.read(e)?,
                 ));
             }

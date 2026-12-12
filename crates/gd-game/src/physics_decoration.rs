@@ -26,7 +26,7 @@ pub struct PhysicsDecorationPlugin;
 
 impl Plugin for PhysicsDecorationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<PropTossed>().add_systems(
+        app.add_message::<PropTossed>().add_systems(
             Update,
             (
                 spawn_level_props.run_if(resource_exists::<CombatRules>),
@@ -43,7 +43,7 @@ impl Plugin for PhysicsDecorationPlugin {
 /// A stock physics prop, intact (the first hit tosses it).
 #[derive(Component)]
 pub struct PhysicsDecoration {
-    pub record: String,
+    pub record: Sym,
     /// Its collision box's half extents (`Actor::GetCollisionBox`: the mesh box × the scale, at least 0.1 m).
     pub half: Vec3,
 }
@@ -53,33 +53,36 @@ pub struct PhysicsDecoration {
 #[derive(Component)]
 pub struct LevelPhysicsProps {
     pub level: usize,
-    pub props: Vec<(String, Transform)>,
+    pub props: Vec<(Sym, Transform)>,
 }
 
 /// A prop was hit: the dressing tosses its mesh from `transform` at `vel` (m/s), spinning at `spin` (rad/s per world
 /// axis).
 #[derive(Message, Clone, Debug)]
 pub struct PropTossed {
-    pub record: String,
+    pub record: Sym,
     pub transform: Transform,
     pub vel: Vec3,
     pub spin: Vec3,
 }
 
 /// Spawns a prop (the `spawn_breakable` shape, without the pathing obstacle and the breakable marker).
+#[allow(clippy::too_many_arguments)] // the spawn inputs, passed flat
 pub fn spawn_physics_decoration(
+    profiles: &mut Profiles,
     commands: &mut Commands,
     data: &GameData,
     bodies: &mut BodyCache,
+    meshes: &mut anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     rules: &CombatRules,
     tf: Transform,
-    record: &str,
+    record: Sym,
     level: usize,
 ) -> Option<Entity> {
-    let rec = data.db.get(record)?;
-    let msh = bodies.get(data, rec.str("mesh")?)?;
-    let mut p =
-        gd_sim::actor::monster(&data.db, &rules.0, record, 1, gd_sim::actor::Side::Monster)?;
+    let rec = data.db.get_sym(record)?;
+    let body = bodies.get(meshes, data, rec.str("mesh")?)?;
+    let msh = gd_game_core::character::mesh_of(meshes, &body);
+    let mut p = gd_sim::actor::monster(data.db, &rules.0, record, 1, gd_sim::actor::Side::Monster)?;
     // Any hit activates the physics (TakeAttack subtracts no life).
     p.sheet.life = 1.0;
     p.sheet.defensive_ability = 0.0;
@@ -97,31 +100,23 @@ pub fn spawn_physics_decoration(
             .spawn((
                 tf,
                 GlobalTransform::from(tf),
-                PhysicsDecoration {
-                    record: record.to_owned(),
-                    half,
-                },
+                PhysicsDecoration { record, half },
                 gd_game_core::levels::LevelMember(level),
                 Combatant {
-                    bounds: gd_sim::bounds::Aabb::object(&msh, 1.0),
-                    ..Combatant::new(
-                        alloc::sync::Arc::new(p),
-                        gd_game_core::combat::get_radius(Some(rec), 0.4),
-                    )
+                    bounds: gd_sim::bounds::Aabb::object(msh, 1.0),
+                    ..profiles.combatant(p, gd_game_core::combat::get_radius(Some(rec), 0.4))
                 },
-                Name::new(format!(
-                    "physics prop {}",
-                    record.rsplit('/').next().unwrap_or("")
-                )),
             ))
             .id(),
     )
 }
 
 fn spawn_level_props(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     data: Res<GameData>,
     mut bodies: ResMut<BodyCache>,
+    mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     rules: Res<CombatRules>,
     levels: Query<(Entity, &LevelPhysicsProps)>,
 ) {
@@ -129,12 +124,14 @@ fn spawn_level_props(
         commands.entity(root).try_strip::<LevelPhysicsProps>();
         for (record, tf) in &lp.props {
             spawn_physics_decoration(
+                &mut profiles,
                 &mut commands,
                 &data,
                 &mut bodies,
+                &mut meshes,
                 &rules,
                 *tf,
-                record,
+                *record,
                 lp.level,
             );
         }
@@ -161,7 +158,7 @@ fn toss_objects(
     for (e, tf, p, motion) in &q {
         let mass = data
             .db
-            .get(&p.record)
+            .get_sym(p.record)
             .and_then(|r| r.f32("physicsMass"))
             .filter(|m| *m > 0.0)
             .unwrap_or(1.0);
@@ -173,7 +170,7 @@ fn toss_objects(
         let h = p.half * p.half;
         let inertia = Vec3::new(h.y + h.z, h.x + h.z, h.x + h.y) * (mass / 3.0);
         tossed.write(PropTossed {
-            record: p.record.clone(),
+            record: p.record,
             transform: *tf,
             vel,
             spin: impulse / inertia.max(Vec3::splat(1e-4)),

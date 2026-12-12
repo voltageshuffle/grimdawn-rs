@@ -208,6 +208,9 @@ pub struct RenderHooks {
     pub fps: bool,
     pub gpu_times: bool,
     pub vk_validation: bool,
+    /// `GD_BENCH=<scene>[@<out.json>]`: the frame-time benchmark (grimdawn `dev::bench`, scenes listed there):
+    /// skips the menu, turns `GD_GPU_TIMES` on and, for every scene but `world`, the empty test arena.
+    pub bench: Option<String>,
     /// `GD_DOLL_ROT=<radians>`, `GD_DOLL_HOLD=0|1`.
     pub doll_rot: f32,
     pub doll_hold: Option<usize>,
@@ -225,7 +228,7 @@ pub struct RenderHooks {
 pub struct ShotHooks {
     /// `GD_SHOT=<png>`: take the screenshot and exit. The video options (`screenMode`, `resolution`, `syncToRefresh`)
     /// apply as in a normal run: a hidden or covered window under vsync gets no frames, so unattended runs set
-    /// `syncToRefresh = false` (`scripts/headless-run.sh` does).
+    /// `syncToRefresh = false`.
     pub path: Option<String>,
     /// `GD_SHOT_FRAMES` (default 120), `GD_SHOT_SECS` (the watchdog, default 90).
     pub frames: u32,
@@ -438,6 +441,7 @@ impl Hooks {
                     "GD_NO_MENU",
                     "GD_CHARS",
                     "GD_MOD",
+                    "GD_BENCH",
                 ]
                 .iter()
                 .any(|v| has(v)),
@@ -460,7 +464,11 @@ impl Hooks {
             module: s("GD_MOD"),
             mod_map: s("GD_MOD_MAP"),
             options_file: s("GD_OPTIONS"),
-            testworld: s("GD_TESTWORLD"),
+            testworld: s("GD_TESTWORLD").or_else(|| {
+                s("GD_BENCH")
+                    .filter(|b| !b.starts_with("world"))
+                    .map(|_| "bench".into())
+            }),
             dummy: s("GD_DUMMY"),
             arena_monsters: list("GD_ARENA_MONSTERS")
                 .iter()
@@ -616,8 +624,9 @@ impl Hooks {
             fog: is("GD_FOG", "1"),
             clear: has("GD_CLEAR"),
             fps: has("GD_FPS"),
-            gpu_times: has("GD_GPU_TIMES"),
+            gpu_times: has("GD_GPU_TIMES") || has("GD_BENCH"),
             vk_validation: has("GD_VK_VALIDATION"),
+            bench: s("GD_BENCH"),
             doll_rot: f("GD_DOLL_ROT").unwrap_or(0.0),
             doll_hold: n("GD_DOLL_HOLD").filter(|i| *i < 2),
             char_keys: has("GD_CHAR_KEYS"),

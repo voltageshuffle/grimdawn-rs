@@ -23,12 +23,11 @@
 //! skips the menu plays no intro; `GD_VIDEO=<path>` plays that video at the player's entry.
 use crate::prelude::*;
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
 use anvil_app::input::InputSystems;
 use anvil_platform::sync::Mutex;
 use anvil_scene::image::TextureFormat;
 use anvil_sound::mix::LiveAudio;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use gd_audio::SoundClass;
 use gd_formats::video::{Event, Video};
 use gd_game_core::data::GameData;
@@ -91,11 +90,43 @@ enum Msg {
     End,
 }
 
+/// What the decoder thread and the player share, one process-lifetime table (one video plays at a time).
+/// A video owns an epoch: `current` names the one that plays (0: none), so a decoder that was stopped but has
+/// not noticed yet can neither push into the next video's queue nor count its pictures.
+struct Shared {
+    /// Messages of the playing video in decode order.
+    queue: Mutex<Vec<Msg>>,
+    current: AtomicU32,
+    /// Pictures decoded and not yet shown; changed with the `queue` lock held when a decoder adds one.
+    ahead: AtomicUsize,
+    next: AtomicU32,
+}
+
+static SHARED: Shared = Shared {
+    queue: Mutex::new(Vec::new()),
+    current: AtomicU32::new(0),
+    ahead: AtomicUsize::new(0),
+    next: AtomicU32::new(1),
+};
+
+impl Shared {
+    /// Sends `msg` of decoder `epoch` unless that video is over; a picture counts toward `ahead`.
+    fn push(&self, epoch: u32, msg: Msg) -> bool {
+        let mut q = self.queue.lock();
+        if self.current.load(Ordering::Relaxed) != epoch {
+            return false;
+        }
+        if matches!(msg, Msg::Frame { .. }) {
+            self.ahead.fetch_add(1, Ordering::Relaxed);
+        }
+        q.push(msg);
+        true
+    }
+}
+
 #[derive(Resource)]
 pub struct Playing {
-    rx: Arc<Mutex<Vec<Msg>>>,
-    stop: Arc<AtomicBool>,
-    ahead: Arc<AtomicUsize>,
+    epoch: u32,
     root: Entity,
     live: Option<LiveAudio>,
     /// Interleaved stereo samples decoded and not yet queued (`LiveAudio`'s queue is bounded), from `backlog_at`.
@@ -116,7 +147,9 @@ pub struct Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        if SHARED.current.load(Ordering::Relaxed) == self.epoch {
+            SHARED.current.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -127,7 +160,6 @@ fn queue_intro(
     data: Res<GameData>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
 ) {
-    // A session that skips the menu plays no intro.
     #[cfg(feature = "dev")]
     if let Some(video) = &hooks.session.video {
         queue.0.push_back(video.clone());
@@ -198,16 +230,20 @@ fn start(
                 continue;
             }
         };
-        let rx = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let ahead = Arc::new(AtomicUsize::new(0));
-        // Dropping the handle detaches the thread; it ends with the stream or when `stop` is set.
+        let epoch = SHARED.next.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut q = SHARED.queue.lock();
+            q.clear();
+            SHARED.ahead.store(0, Ordering::Relaxed);
+            SHARED.current.store(epoch, Ordering::Relaxed);
+        }
         let spawned = anvil_platform::thread::spawn("video", {
-            let (file, tx, stop, ahead) = (file.clone(), rx.clone(), stop.clone(), ahead.clone());
-            move || decode(&file, &tx, &ahead, &stop)
+            let file = file.clone();
+            move || decode(&file, epoch)
         });
         if spawned.is_err() {
             warn!("video {path}: the decoder thread did not start");
+            SHARED.current.store(0, Ordering::Relaxed);
             continue;
         }
         info!("playing video {path}");
@@ -225,9 +261,7 @@ fn start(
             ))
             .id();
         commands.insert_resource(Playing {
-            rx,
-            stop,
-            ahead,
+            epoch,
             root,
             live: None,
             backlog: Vec::new(),
@@ -246,49 +280,51 @@ fn start(
         pause.video = true;
         return;
     }
-    // Read first: a write marks the resource changed.
     if pause.video {
         pause.video = false;
     }
 }
 
 /// The decoder thread: demuxes and decodes the file, keeping [`AHEAD`] pictures in front of the clock.
-fn decode(file: &str, tx: &Mutex<Vec<Msg>>, ahead: &AtomicUsize, stop: &AtomicBool) {
+fn decode(file: &str, epoch: u32) {
+    let stopped = || SHARED.current.load(Ordering::Relaxed) != epoch;
     let run = || -> anyhow::Result<()> {
         let mut v = Video::open(file)?;
         let mut header = false;
         let mut rgba = Vec::new();
         while let Some(e) = v.step()? {
-            if stop.load(Ordering::Relaxed) {
+            if stopped() {
                 return Ok(());
             }
             if !header && let Some((w, h)) = v.picture_size() {
                 header = true;
                 let rate = v.audio().map(|(_, r)| r);
                 rgba = vec![0; w as usize * h as usize * 4];
-                tx.lock().push(Msg::Header {
-                    size: UVec2::new(w, h),
-                    rate,
-                });
+                SHARED.push(
+                    epoch,
+                    Msg::Header {
+                        size: UVec2::new(w, h),
+                        rate,
+                    },
+                );
             }
             match e {
                 Event::Frame { time, new } => {
                     if !new {
                         continue;
                     }
-                    while ahead.load(Ordering::Relaxed) >= AHEAD {
-                        if stop.load(Ordering::Relaxed) {
+                    while SHARED.ahead.load(Ordering::Relaxed) >= AHEAD {
+                        if stopped() {
                             return Ok(());
                         }
                         anvil_platform::time::sleep(core::time::Duration::from_millis(4));
                     }
                     v.picture_rgba(&mut rgba)?;
-                    ahead.fetch_add(1, Ordering::Relaxed);
                     let frame = Msg::Frame {
                         time: time as f32,
                         rgba: rgba.clone(),
                     };
-                    tx.lock().push(frame);
+                    SHARED.push(epoch, frame);
                 }
                 Event::Audio(s) => {
                     let channels = v.audio().map_or(2, |(c, _)| c as usize);
@@ -297,7 +333,7 @@ fn decode(file: &str, tx: &Mutex<Vec<Msg>>, ahead: &AtomicUsize, stop: &AtomicBo
                     } else {
                         s
                     };
-                    tx.lock().push(Msg::Audio(s));
+                    SHARED.push(epoch, Msg::Audio(s));
                 }
             }
         }
@@ -306,11 +342,10 @@ fn decode(file: &str, tx: &Mutex<Vec<Msg>>, ahead: &AtomicUsize, stop: &AtomicBo
     if let Err(e) = run() {
         warn!("video {file}: {e:#}");
     }
-    // A player that is gone (the video was skipped or the session ended) never reads it.
-    tx.lock().push(Msg::End);
+    SHARED.push(epoch, Msg::End);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn pump(
     mut commands: Commands,
     playing: Option<ResMut<Playing>>,
@@ -332,12 +367,13 @@ fn pump(
         return;
     }
     let p = &mut *p;
-    let msgs = core::mem::take(&mut *p.rx.lock());
+    let msgs = core::mem::take(&mut *SHARED.queue.lock());
     for m in msgs {
         match m {
             Msg::Header { size, rate } => {
-                if let Some(rate) = rate {
-                    let (live, input) = LiveAudio::new(rate);
+                if let Some(rate) = rate
+                    && let Some((live, input)) = LiveAudio::new(rate)
+                {
                     let voice =
                         gd_audio::spawn_live(&mut commands, SoundClass::Effects, 1.0, input);
                     commands.entity(p.root).add_child(voice);
@@ -388,7 +424,6 @@ fn pump(
             l.close();
         }
     }
-    // The sound's played time while it moves, the wall time once it stands still.
     let dt = real.delta_secs();
     match &p.live {
         Some(l) => {
@@ -407,14 +442,13 @@ fn pump(
         None if p.image.is_some() => p.clock += dt,
         None => {}
     }
-    // The newest due picture; the node fits the window, centred.
     let Some((handle, node, size)) = p.image.clone() else {
         return;
     };
     let mut due = None;
     while p.frames.front().is_some_and(|f| f.0 <= p.clock + FRAME) {
         due = p.frames.pop_front();
-        p.ahead.fetch_sub(1, Ordering::Relaxed);
+        SHARED.ahead.fetch_sub(1, Ordering::Relaxed);
     }
     if let Some((_, rgba)) = due
         && let Some(img) = assets.images.get_mut(&handle)
@@ -436,10 +470,17 @@ fn pump(
         }
     }
     let alive = |t: f32| p.clock >= t && p.clock < t + SUB_HOLD + 1.0 / SUB_FADE;
-    let mut want: Vec<usize> = (0..p.subs.len()).filter(|&i| alive(p.subs[i].0)).collect();
-    if want.len() > SUB_LINES {
-        want.drain(..want.len() - SUB_LINES);
+    let lit = (0..p.subs.len()).filter(|&i| alive(p.subs[i].0));
+    let mut want = [0usize; SUB_LINES];
+    let mut len = 0;
+    for i in lit
+        .clone()
+        .skip(lit.clone().count().saturating_sub(SUB_LINES))
+    {
+        want[len] = i;
+        len += 1;
     }
+    let want = &want[..len];
     if !want.iter().copied().eq(p.shown.iter().map(|s| s.0)) {
         for (_, e) in p.shown.drain(..) {
             commands.entity(e).despawn();

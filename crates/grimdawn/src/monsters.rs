@@ -3,8 +3,8 @@
 //! A proxy runs once per session, when its level (and so its nav data) is streamed in. What it produced is kept
 //! per proxy, so re-streaming a level brings back the same monsters, minus the dead ones.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
+use gd_formats::options::Opt;
 pub use gd_game::monsters::{LevelProp, LevelProxies, SetPieceStates};
 use gd_game_core::monsters::Monster;
 use gd_render::character::CharAssets;
@@ -16,7 +16,6 @@ pub struct MonstersPlugin;
 impl Plugin for MonstersPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::gibs::GibsPlugin)
-            // After the hits' and the damage over time's deaths.
             .add_systems(
                 Update,
                 death_and_gibs
@@ -40,7 +39,7 @@ impl Plugin for MonstersPlugin {
 
 /// Spawns `GD_SPAWN_MONSTER` story-slot monsters (never culled), each once the nav mesh covers its spot, at the
 /// player's level.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[cfg(feature = "dev")]
 fn spawn_test_monsters(
     mut commands: Commands,
@@ -50,7 +49,7 @@ fn spawn_test_monsters(
     nav: Res<gd_game::nav::Nav>,
     mut assets: CharAssets,
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
-    mut profiles: ResMut<gd_game::monsters::ProfileCache>,
+    mut profiles: ResMut<gd_game_core::combat::Profiles>,
     factions: Option<Res<gd_game::factions::PlayerFactions>>,
     hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
@@ -64,7 +63,7 @@ fn spawn_test_monsters(
             return true;
         };
         let m = gd_game::monsters::MonsterState {
-            record: rec.clone(),
+            record: Sym::new(rec),
             level,
             position: Vec3::new(*x, y, *z),
             yaw: 0.0,
@@ -78,6 +77,7 @@ fn spawn_test_monsters(
             &mut commands,
             &assets.data,
             &mut assets.bodies,
+            &mut assets.msh,
             &rules,
             factions.as_deref(),
             &mut profiles,
@@ -97,11 +97,11 @@ fn spawn_level_props(
     levels: Query<(Entity, &LevelProxies), With<gd_game::monsters::LevelObjectsSpawned>>,
     set_states: Res<SetPieceStates>,
     mut assets: CharAssets,
-    mut waiting: Local<HashMap<Entity, Vec<Arc<gd_render::model::ModelAsset>>>>,
+    mut waiting: Local<HashMap<Entity, Vec<Handle<gd_render::model::ModelAsset>>>>,
 ) {
     waiting.retain(|e, _| levels.contains(*e));
     for (root, lp) in &levels {
-        let db = assets.data.db.clone();
+        let db = assets.data.db;
         let props = lp
             .set_pieces
             .iter()
@@ -109,12 +109,15 @@ fn spawn_level_props(
             .flatten()
             .filter(|o| {
                 !matches!(
-                    o.class.as_str(),
+                    o.class,
                     "Proxy" | "ProxyAmbush" | "Monster" | "Destructible" | "FixedItemContainer"
                 )
             });
         let (mut held, mut ready) = (Vec::new(), true);
-        for mesh in props.clone().filter_map(|o| db.get(&o.record)?.str("mesh")) {
+        for mesh in props
+            .clone()
+            .filter_map(|o| db.get_sym(o.record)?.str("mesh"))
+        {
             match assets.model_ready(mesh) {
                 Ready::Done(m) => held.push(m),
                 Ready::Loading => ready = false,
@@ -125,14 +128,13 @@ fn spawn_level_props(
             waiting.insert(root, held);
             continue;
         }
-        // The spawned props hold their models now.
         waiting.remove(&root);
         commands.entity(root).try_strip::<LevelProxies>();
         for o in props {
             let tf = Transform::from_translation(o.position)
                 .with_rotation(o.rot)
                 .with_scale(Vec3::splat(o.scale));
-            let rec = db.get(&o.record);
+            let rec = db.get_sym(o.record);
             let see_through = rec.and_then(gd_render::see_through::max_transparency);
             let Some(Ready::Done(model)) = rec
                 .and_then(|r| r.str("mesh"))
@@ -141,31 +143,28 @@ fn spawn_level_props(
                 continue;
             };
             let e = commands
-                .spawn((
-                    tf,
-                    Visibility::default(),
-                    LevelProp(lp.level),
-                    Name::new("set piece object"),
-                ))
+                .spawn((tf, Visibility::default(), LevelProp(lp.level)))
                 .id();
-            let parts =
-                gd_render::model::spawn_model_with(&mut commands, e, &model, |_, d| d.clone());
+            let parts = assets.spawn_model_with(&mut commands, e, &model, |_, d| d.clone());
             // `Actor::CreateAttachmentsFromMesh`.
-            gd_render::fx::spawn_mesh_attachments(&mut commands, &assets.data, &model, e);
+            let asset = assets.asset(&model);
+            gd_render::fx::spawn_mesh_attachments(&mut commands, &assets.data, asset, e);
             if let Some(st) = see_through.and_then(|max| {
                 gd_render::see_through::SeeThrough::new(
                     max,
-                    &model.msh,
+                    assets.msh.get(&asset.msh)?,
                     tf.compute_affine(),
                     &parts,
-                    &model.part_sections,
+                    &asset.part_sections,
                 )
             }) {
                 commands.entity(e).put(st);
             }
         }
         for (rec, pos) in &lp.sounds {
-            if let Some(e) = gd_audio::spawn_emitter(&mut commands, &assets.data, rec, *pos) {
+            if let Some(e) =
+                gd_audio::spawn_emitter(&mut commands, &assets.data, rec.as_str(), *pos)
+            {
                 commands.entity(e).put(LevelProp(lp.level));
             }
         }
@@ -217,7 +216,7 @@ fn death_and_gibs(
         >,
     ),
 ) {
-    death_effects(a.0, a.1, a.2);
+    death_effects(a.0, &b.1.msh, a.1, a.2);
     gib_deaths(b.0, b.1, b.2, b.3);
 }
 
@@ -225,7 +224,7 @@ fn death_and_gibs(
 /// the effect's particles and its gib meshes from the `Target` point, `gibSound` at the point, and the body is
 /// hidden (the `Dead` timer still removes the entity). A dismissed pet with `overkillOnDismiss` / past its
 /// `gibThreshold` dies this way.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn gib_deaths(
     mut commands: Commands,
     mut assets: gd_render::character::CharAssets,
@@ -244,11 +243,11 @@ fn gib_deaths(
         ),
     >,
 ) {
-    if !options.flag("gore") {
+    if !options.flag(Opt::Gore) {
         return;
     }
     for (e, gt, m, pet, ch) in &q {
-        let db = assets.data.db.clone();
+        let db = assets.data.db;
         let Some(rec) = death_record(m, pet).and_then(|r| db.get(r)) else {
             continue;
         };
@@ -259,19 +258,18 @@ fn gib_deaths(
         else {
             continue;
         };
-        let target = ch.and_then(|c| gd_game_core::casting::attach_point_bind(&c.body, "Target"));
+        let target = ch
+            .and_then(|c| gd_game_core::casting::attach_point_bind(c.mesh(&assets.msh), "Target"));
         let at = target.map_or(gt.translation() + Vec3::Y, |l| gt.transform_point(l));
-        if let Some(pfx) = gib.str("effectFile").filter(|f| !f.is_empty()) {
+        static GIB_FX: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
+        if let Some(pfx) = *GIB_FX.get_or_fresh(gib, || gib.str("effectFile").map(Sym::new)) {
             let mut spec = gd_game_core::visuals::EffectSpec::pfx(pfx);
             spec.despawn_when_complete = true;
             spec.no_loop = true;
             commands.spawn((spec, Transform::from_translation(at), Visibility::default()));
         }
         if let Some(pak) = rec.str("gibSound").filter(|s| !s.is_empty()) {
-            commands.write_message(gd_game_core::visuals::PlaySound {
-                pak: pak.to_owned(),
-                at: Some(at),
-            });
+            commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
         }
         commands.entity(e).try_put(gd_game_core::visuals::Hidden);
         crate::gibs::launch(&mut commands, &mut assets, gib, at);
@@ -283,6 +281,7 @@ fn gib_deaths(
 /// coords; no gore option check. PORT: monsters and pets, not the player.
 fn death_effects(
     mut commands: Commands,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     data: Res<gd_game_core::data::GameData>,
     q: Query<
         (
@@ -302,14 +301,12 @@ fn death_effects(
         let Some(rec) = death_record(m, pet).and_then(|r| data.db.get(r)) else {
             continue;
         };
-        let Some(fx) = rec
-            .str("deathEffect")
-            .filter(|f| !f.is_empty())
-            .map(str::to_owned)
-        else {
+        static DEATH_FX: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
+        let Some(fx) = *DEATH_FX.get_or_fresh(rec, || rec.str("deathEffect").map(Sym::new)) else {
             continue;
         };
-        let target = ch.and_then(|c| gd_game_core::casting::attach_point_bind(&c.body, "Target"));
+        let target =
+            ch.and_then(|c| gd_game_core::casting::attach_point_bind(c.mesh(meshes), "Target"));
         let mut spec = gd_game_core::visuals::EffectSpec::record(fx);
         spec.despawn_when_complete = true;
         spec.no_loop = true;
@@ -343,7 +340,7 @@ struct DissolveParts(Vec<(Entity, Handle<GdMaterial>, Handle<GdMaterial>)>);
 /// every lit mesh part under it swaps to a copy of its material drawn as the `standarddissolve*` override shader
 /// ([`FLAG_DISSOLVE`]: `fade.z` = the value, the record's `ambushDissolveTexture`, default
 /// `System/Textures/Cloud.tex`, in the detail slot); the originals come back when the component goes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn draw_ambush_dissolve(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
@@ -390,10 +387,10 @@ fn draw_ambush_dissolve(
         }
         let path = data
             .db
-            .get(&monster.record)
+            .get_sym(monster.record)
             .and_then(|r| r.str("ambushDissolveTexture").map(str::to_owned))
             .unwrap_or_else(|| "System/Textures/Cloud.tex".into());
-        let Some(tex) = textures.get(&data, &path, &mut images) else {
+        let Some(tex) = textures.get(&data, gd_formats::sym::Sym::new(&path), &mut images) else {
             continue;
         };
         let mut list = Vec::new();
@@ -440,10 +437,11 @@ struct CorpseLook {
 ///   and the blend alpha multiplier to 0 (`fade.x` = k), on the body and its attached meshes.
 ///
 /// A hidden body's copies are not rewritten; they catch up the frame it shows.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn draw_corpses(
     mut commands: Commands,
     time: Res<Time>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     data: Res<gd_game_core::data::GameData>,
     mut textures: ResMut<gd_render::textures::Textures>,
     mut images: ResMut<Assets<Image>>,
@@ -452,6 +450,7 @@ fn draw_corpses(
         &gd_game_core::combat::Dead,
         &gd_game::combat::Corpse,
         &gd_game_core::character::Character,
+        &gd_game_core::character::CharPose,
         Option<&gd_render::character::Body>,
         Option<&mut CorpseLook>,
         Has<gd_game_core::visuals::Hidden>,
@@ -463,12 +462,10 @@ fn draw_corpses(
 ) {
     use gd_render::render::material::*;
     let dt = time.delta_secs();
-    for (e, dead, corpse, ch, body, look, hidden) in &mut corpses {
-        let dissolve = matches!(
-            corpse.delete_behavior.as_str(),
-            "Dissolve" | "DissolveOnCallback"
-        );
-        if !(dissolve || corpse.delete_behavior == "Fade")
+    for (e, dead, corpse, ch, cpose, body, look, hidden) in &mut corpses {
+        use gd_game::combat::DeleteBehavior as D;
+        let dissolve = matches!(corpse.delete_behavior, D::Dissolve | D::DissolveOnCallback);
+        if !(dissolve || corpse.delete_behavior == D::Fade)
             || corpse.dissolve_time <= 0.0
             || !dead.timer.is_finite()
             || dead.timer > corpse.dissolve_time
@@ -477,12 +474,10 @@ fn draw_corpses(
         }
         let p = (1.0 - dead.timer / corpse.dissolve_time).clamp(0.0, 1.0);
         let Some(mut look) = look else {
-            // The handler starts.
             let texture = if dissolve {
                 let t = corpse
                     .dissolve_texture
-                    .as_deref()
-                    .and_then(|t| textures.get(&data, t, &mut images));
+                    .and_then(|t| textures.get(&data, gd_formats::sym::Sym::new(t), &mut images));
                 if t.is_none() {
                     commands.entity(e).try_put(gd_game_core::visuals::Hidden);
                 }
@@ -532,23 +527,22 @@ fn draw_corpses(
             }
             let mut light = None;
             if dissolve {
-                if let Some(fx) = &corpse.dissolve_effect {
+                if let Some(fx) = corpse.dissolve_effect {
                     let child = commands
                         .spawn((
-                            gd_game_core::visuals::EffectSpec::record(fx.clone()),
+                            gd_game_core::visuals::EffectSpec::record(fx),
                             Transform::IDENTITY,
                             Visibility::default(),
                         ))
                         .id();
                     gd_render::model::try_add_child(&mut commands, e, child);
                 }
-                if let Some(rec) = corpse
-                    .dissolve_light
-                    .as_deref()
-                    .and_then(|l| data.db.get(l))
+                if let Some(rec) = corpse.dissolve_light.and_then(|l| data.db.get(l))
                     && let Some(mut l) = gd_render::render::lights::light_from_record(
                         rec,
-                        ch.posed_point("Target").unwrap_or(Vec3::Y),
+                        cpose
+                            .posed_point(ch.mesh(&meshes), "Target")
+                            .unwrap_or(Vec3::Y),
                     )
                 {
                     l.color = Vec3::new(1.0, 0.0, 0.0);

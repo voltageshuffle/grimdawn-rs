@@ -12,10 +12,10 @@
 //! ([`wrap_by`]; the engine's per-language word mode, `LocalizationManager`).
 use crate::dynfont::{Atlas, DynamicFace};
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
 use anvil_scene::image::TextureFormat;
 use gd_formats::fnt::{BitmapFont, Font as GdFont};
+use gd_formats::sym::{Sym, SymTable};
 use gd_formats::text::TagTable;
 use gd_formats::ui::{FontStyle, TextLayout, layout_text};
 use gd_game_core::data::GameData;
@@ -66,24 +66,64 @@ pub struct CachedText {
     pub layout: TextLayout,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct RasterKey {
-    font: String,
-    size: u32,
-    flags: u32,
-    color0: [u32; 3],
-    color1: [u32; 3],
+/// One rasterised text and what it was keyed by.
+struct Slot {
+    hash: u64,
     text: String,
+    cached: CachedText,
+    /// Referenced since the clock hand last passed.
+    used: bool,
 }
 
-/// An LRU of rasterised texts; an evicted entry drops its handle and the engine frees the image. Two lanes:
-/// persistent UI text (labels, orb numbers) and transient one-shot strings (floating damage numbers),
-/// so a combat burst of unique numbers cannot evict the HUD's entries.
+/// A clock cache of rasterised texts, keyed by a hash of (font, size, flags, colours, text); a hit also compares
+/// the stored text. An evicted entry drops its handle and the engine frees the image.
+#[derive(Default)]
+struct Lane {
+    slots: Vec<Slot>,
+    index: HashMap<u64, u32>,
+    hand: usize,
+}
+
+impl Lane {
+    fn get(&mut self, hash: u64, text: &str) -> Option<&CachedText> {
+        let &i = self.index.get(&hash)?;
+        let slot = &mut self.slots[i as usize];
+        (slot.text == text).then(|| {
+            slot.used = true;
+            &slot.cached
+        })
+    }
+
+    fn insert(&mut self, hash: u64, text: &str, cached: CachedText, cap: usize) {
+        let slot = Slot {
+            hash,
+            text: text.to_owned(),
+            cached,
+            used: true,
+        };
+        if let Some(&i) = self.index.get(&hash) {
+            self.slots[i as usize] = slot;
+        } else if self.slots.len() < cap {
+            self.index.insert(hash, self.slots.len() as u32);
+            self.slots.push(slot);
+        } else {
+            while core::mem::take(&mut self.slots[self.hand].used) {
+                self.hand = (self.hand + 1) % cap;
+            }
+            let old = core::mem::replace(&mut self.slots[self.hand], slot);
+            self.index.remove(&old.hash);
+            self.index.insert(hash, self.hand as u32);
+            self.hand = (self.hand + 1) % cap;
+        }
+    }
+}
+
+/// Two lanes: persistent UI text (labels, orb numbers) and transient one-shot strings (floating damage
+/// numbers), so a combat burst of unique numbers cannot evict the HUD's entries.
 #[derive(Default)]
 struct RasterCache {
-    entries: HashMap<RasterKey, (CachedText, u64)>,
-    transient: HashMap<RasterKey, (CachedText, u64)>,
-    tick: u64,
+    entries: Lane,
+    transient: Lane,
 }
 
 const RASTER_CAP: usize = 1024;
@@ -92,31 +132,50 @@ const TRANSIENT_CAP: usize = 256;
 /// Text class → (font style record, indent) from `gameengine.dbr` (`GameEngine::GetGameTextStyleName` /
 /// `GetGameTextStyleIndent`: the class's key of `gd_sim::items::tooltip::CLASS_KEYS` and its `{key}Indent`).
 #[derive(Default)]
-struct ClassStyles(HashMap<u8, (Option<Arc<str>>, f32)>);
+struct ClassStyles(HashMap<u8, (Option<&'static str>, f32)>);
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct FontCache {
-    fonts: HashMap<String, Option<Arc<LoadedFont>>>,
-    styles: HashMap<String, Option<FontStyle>>,
+    /// Font path → its slot in `loaded` (`None`: failed to load).
+    fonts: SymTable<Option<u32>>,
+    loaded: Vec<LoadedFont>,
+    styles: SymTable<Option<FontStyle>>,
     classes: ClassStyles,
-    pub tags: Arc<TagTable>,
-    language: String,
+    pub tags: &'static TagTable,
+    language: &'static str,
     /// Bumped on every [`Self::load_tags`] and player-sex change; the UI rebuild signatures carry it.
     pub generation: u64,
     pub male: bool,
     raster: RasterCache,
 }
 
+impl Default for FontCache {
+    fn default() -> Self {
+        Self {
+            fonts: SymTable::new(),
+            loaded: Vec::new(),
+            styles: SymTable::new(),
+            classes: ClassStyles::default(),
+            tags: &gd_formats::text::NO_TAGS,
+            language: "",
+            generation: 0,
+            male: false,
+            raster: RasterCache::default(),
+        }
+    }
+}
+
 impl FontCache {
     pub fn load_tags(&mut self, data: &GameData) {
         self.fonts.clear();
+        self.loaded.clear();
         self.styles.clear();
         self.classes.0.clear();
         self.raster = RasterCache::default();
         self.tags = data.tags();
         self.language = data.language();
         self.generation += 1;
-        info!("ui: {} text tags ({})", self.tags.tags.len(), self.language);
+        info!("ui: {} text tags ({})", self.tags.len(), self.language);
     }
 
     /// `text` with its player-sex forms resolved (`[[ms]Sterblicher[fs]Sterbliche]`; the engine's
@@ -125,34 +184,26 @@ impl FontCache {
         gd_formats::text::gender::genderize(text, self.male)
     }
 
-    pub fn class_style(&mut self, data: &GameData, class: u8) -> (Option<Arc<str>>, f32) {
-        self.classes
-            .0
-            .entry(class)
-            .or_insert_with(|| {
-                let engine = data.db.get("records/game/gameengine.dbr");
-                let key = gd_sim::items::tooltip::CLASS_KEYS.get(class as usize);
-                match (engine, key) {
-                    (Some(r), Some(key)) => (
-                        r.str(key).map(Arc::from),
-                        r.f32(&format!("{key}Indent")).unwrap_or(0.0),
-                    ),
-                    _ => (None, 0.0),
-                }
-            })
-            .clone()
+    pub fn class_style(&mut self, data: &GameData, class: u8) -> (Option<&'static str>, f32) {
+        *self.classes.0.entry(class).or_insert_with(|| {
+            let engine = data.db.get("records/game/gameengine.dbr");
+            let key = gd_sim::items::tooltip::CLASS_KEYS.get(class as usize);
+            match (engine, key) {
+                (Some(r), Some(key)) => (r.str(key), r.f32(&format!("{key}Indent")).unwrap_or(0.0)),
+                _ => (None, 0.0),
+            }
+        })
     }
 
     pub fn rasterize_cached(
         &mut self,
         images: &mut Assets<Image>,
-        font: &BitmapFont,
-        atlas: &[u8],
+        font: u32,
         style: &FontStyle,
         size: u32,
         text: &str,
     ) -> Option<CachedText> {
-        self.rasterize_lane(images, font, atlas, style, size, text, false)
+        self.rasterize_lane(images, font, style, size, text, false)
     }
 
     /// [`rasterize`] through the transient LRU: one-shot strings (floating damage numbers) whose reuse
@@ -160,61 +211,53 @@ impl FontCache {
     pub fn rasterize_transient(
         &mut self,
         images: &mut Assets<Image>,
-        font: &BitmapFont,
-        atlas: &[u8],
+        font: u32,
         style: &FontStyle,
         size: u32,
         text: &str,
     ) -> Option<CachedText> {
-        self.rasterize_lane(images, font, atlas, style, size, text, true)
+        self.rasterize_lane(images, font, style, size, text, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
     fn rasterize_lane(
         &mut self,
         images: &mut Assets<Image>,
-        font: &BitmapFont,
-        atlas: &[u8],
+        font: u32,
         style: &FontStyle,
         size: u32,
         text: &str,
         transient: bool,
     ) -> Option<CachedText> {
-        let key = RasterKey {
-            font: gd_formats::vfs::normalize(&style.font),
+        use core::hash::{Hash, Hasher};
+        let mut h = anvil_platform::collections::hasher();
+        style.font.hash(&mut h);
+        (
             size,
-            flags: style.flags,
-            color0: style.color0.map(f32::to_bits),
-            color1: style.color1.map(f32::to_bits),
-            text: text.to_owned(),
-        };
-        self.raster.tick += 1;
-        let tick = self.raster.tick;
+            style.flags,
+            style.color0.map(f32::to_bits),
+            style.color1.map(f32::to_bits),
+        )
+            .hash(&mut h);
+        text.hash(&mut h);
+        let hash = h.finish();
         let (lane, cap) = if transient {
             (&mut self.raster.transient, TRANSIENT_CAP)
         } else {
             (&mut self.raster.entries, RASTER_CAP)
         };
-        if let Some((cached, used)) = lane.get_mut(&key) {
-            *used = tick;
+        if let Some(cached) = lane.get(hash, text) {
             return Some(cached.clone());
         }
-        let ti = rasterize(font, atlas, style, size, text)?;
+        let v = self.loaded[font as usize].bitmap(size, style.flags, text);
+        let ti = rasterize(v.font(), v.atlas(), style, size, text)?;
         let cached = CachedText {
             image: images.add(ti.image),
             offset: ti.offset,
             size: ti.size,
             layout: ti.layout,
         };
-        if lane.len() >= cap
-            && let Some(old) = lane
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(k, _)| k.clone())
-        {
-            lane.remove(&old);
-        }
-        lane.insert(key, (cached.clone(), tick));
+        lane.insert(hash, text, cached.clone(), cap);
         Some(cached)
     }
 
@@ -223,16 +266,12 @@ impl FontCache {
     }
 
     pub fn style(&mut self, data: &GameData, path: &str) -> Option<FontStyle> {
-        let key = if path.bytes().any(|b| b.is_ascii_uppercase()) {
-            alloc::borrow::Cow::Owned(path.to_ascii_lowercase())
-        } else {
-            alloc::borrow::Cow::Borrowed(path)
-        };
-        if let Some(s) = self.styles.get(key.as_ref()) {
-            return s.clone();
+        let key = Sym::new(path);
+        if let Some(s) = self.styles.get(key) {
+            return *s;
         }
         let s = data.db.get(path).map(FontStyle::from_record);
-        self.styles.insert(key.into_owned(), s.clone());
+        self.styles.insert(key, s);
         s
     }
 
@@ -243,20 +282,25 @@ impl FontCache {
             return 0.0;
         };
         let size = style.scaled_size(s);
-        match self.font(data, &style.font) {
+        match self.font(data, style.font) {
             Some(f) => {
-                let v = f.bitmap(size, style.flags, text);
+                let v = self.loaded[f as usize].bitmap(size, style.flags, text);
                 bitmap_width(v.font(), size, style.flags, text)
             }
             None => text.chars().count() as f32 * size as f32 * 0.5,
         }
     }
 
-    pub fn font(&mut self, data: &GameData, path: &str) -> Option<Arc<LoadedFont>> {
-        let key = gd_formats::vfs::normalized(path);
-        if let Some(f) = self.fonts.get(key.as_ref()) {
-            return f.clone();
+    pub fn loaded(&self, font: u32) -> &LoadedFont {
+        &self.loaded[font as usize]
+    }
+
+    /// The slot of the font file at `path` ([`Self::loaded`]).
+    pub fn font(&mut self, data: &GameData, sym: Sym) -> Option<u32> {
+        if let Some(f) = self.fonts.get(sym) {
+            return *f;
         }
+        let key = sym.as_str();
         // The language's own font file first (`fonts/<code>/<basename>`), else the root (English) file.
         let bytes = if let Some(base) = key
             .strip_prefix("fonts/")
@@ -265,9 +309,9 @@ impl FontCache {
             && self.language != "en"
         {
             let lang_path = format!("fonts/{}/{base}", self.language);
-            data.vfs.read(&lang_path).or_else(|_| data.vfs.read(&key))
+            data.vfs.read(&lang_path).or_else(|_| data.vfs.read(key))
         } else {
-            data.vfs.read(&key)
+            data.vfs.read(key)
         };
         let loaded = bytes.and_then(|b| GdFont::parse(&b)).and_then(|f| match f {
             GdFont::Bitmap(font) => {
@@ -277,7 +321,10 @@ impl FontCache {
             GdFont::Dynamic(d) => Ok(DynamicFace::new(d).map(LoadedFont::Dynamic)),
         });
         let v = match loaded {
-            Ok(Some(f)) => Some(Arc::new(f)),
+            Ok(Some(f)) => {
+                self.loaded.push(f);
+                Some(self.loaded.len() as u32 - 1)
+            }
             Ok(None) => {
                 warn!("ui font {key}: not a TrueType face");
                 None
@@ -287,7 +334,7 @@ impl FontCache {
                 None
             }
         };
-        self.fonts.insert(key.into_owned(), v.clone());
+        self.fonts.insert(sym, v);
         v
     }
 }
@@ -382,7 +429,6 @@ pub fn rasterize(
         .iter()
         .map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
         .collect();
-    // Gamma-space glyph bytes; the UI pass samples them raw (UNORM).
     let image = Image::new(w, h, TextureFormat::Rgba8Unorm, bytes);
     Some(TextImage {
         image,

@@ -6,6 +6,7 @@
 //! `{f32 domain, f32 range, u32 n × (f32 x, f32 y)}`
 //! (`EffectData::BufferLoad`, `EmitterData::InternalBinaryRead`,
 //! `CurveData::BinaryRead`).
+use crate::sym::Sym;
 use crate::util::{Reader, byte_list};
 use alloc::{string::String, vec, vec::Vec};
 use anyhow::{Result, bail, ensure};
@@ -24,10 +25,9 @@ pub struct Curve {
 }
 
 impl Curve {
-    /// `CurveData::GetYFast`, which is also what every inlined
-    /// lookup in the emitter code does: the first segment whose end `x` is
-    /// ≥ t is evaluated (so t below the first point extrapolates); past the
-    /// last point, or with fewer than two points, the result is 0.
+    /// `CurveData::GetYFast` (also every inlined lookup in the emitter code): the first segment
+    /// whose end `x` is ≥ t is evaluated (t below the first point extrapolates); past the last
+    /// point, or with fewer than two points, the result is 0.
     pub fn eval(&self, t: f32) -> f32 {
         for w in self.points.windows(2) {
             let ([x0, y0], [x1, y1]) = (w[0], w[1]);
@@ -144,10 +144,11 @@ pub mod curve {
 #[derive(Clone, Debug)]
 pub struct Emitter {
     pub name: String,
-    pub texture: String,
+    /// The flipbook `.tex`, `None` for an emitter without one.
+    pub texture: Option<Sym>,
     pub shader: String,
-    /// Decal placed where each particle dies (`DecalType` record), usually empty.
-    pub drop_decal: String,
+    /// Decal placed where each particle dies (`DecalType` record), usually none.
+    pub drop_decal: Option<Sym>,
     /// Read through the accessors below; unread slots: bools[8] scales the light by the night factor,
     /// bools[13] shows the light at every light-quality setting.
     pub bools: [bool; NUM_BOOLS],
@@ -161,9 +162,11 @@ pub struct Emitter {
     /// floats[1..3]: initial emitter rotation about X, Y, Z, degrees (`Emitter::Reset`).
     pub rotation: [f32; 3],
     pub curves: Vec<Curve>,
-    /// From `shader` at load ([`Self::blend`], [`Self::sort_order`]).
+    /// From `shader` at load ([`Self::blend`], [`Self::sort_order`], [`Self::distort_additive`], [`Self::soft_capable`]).
     blend: Blend,
     sort_order: u32,
+    distort_additive: bool,
+    soft_capable: bool,
 }
 
 impl Emitter {
@@ -217,12 +220,20 @@ impl Emitter {
     pub fn blend(&self) -> Blend {
         self.blend
     }
-    /// Render-queue order of the emitter's shader technique (`.ssh` sort
-    /// order, `Emitter::GetRenderPassSortOrder`): particlelit 5900,
-    /// particlecombine 6000, particleadditive* 6100, distort 7000. The queue is
-    /// sorted by it before distance, so additive fire always draws over smoke.
+    /// Render-queue order of the emitter's shader technique (`Emitter::GetRenderPassSortOrder`):
+    /// particlelit 5900, particlecombine 6000, particleadditive* 6100, distort 7000. The queue
+    /// sorts by it before distance, so additive fire always draws over smoke.
     pub fn sort_order(&self) -> u32 {
         self.sort_order
+    }
+    /// The shader is a `distortadditive` program (the material's distort-additive switch).
+    pub fn distort_additive(&self) -> bool {
+        self.distort_additive
+    }
+    /// The shader is one of the three particle programs `ReloadShader` supplies soft variants for
+    /// (additive, combine, lit): the emitter's soft-particle flag follows its effect's `canBeSoft`.
+    pub fn soft_capable(&self) -> bool {
+        self.soft_capable
     }
     pub fn curve(&self, i: usize) -> &Curve {
         &self.curves[i]
@@ -307,6 +318,17 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
     );
     let [texture, shader, drop_decal] = strs;
     let s = shader.to_ascii_lowercase();
+    let program = s.rsplit(['/', '\\']).next().unwrap_or(&s);
+    let soft_capable = [
+        "particleadditive.ssh",
+        "particlecombine.ssh",
+        "particlelit.ssh",
+        "softparticleadditive.ssh",
+        "softparticlecombine.ssh",
+        "softparticlelit.ssh",
+    ]
+    .contains(&program);
+    let distort_additive = s.contains("distortadditive");
     let (blend, sort_order) = if s.contains("distort") {
         (Blend::Distort, 7000)
     } else if s.contains("additive") {
@@ -318,9 +340,9 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
     };
     Ok(Emitter {
         name,
-        texture,
+        texture: (!texture.is_empty()).then(|| Sym::new(&texture)),
         shader,
-        drop_decal,
+        drop_decal: (!drop_decal.is_empty()).then(|| Sym::new(&drop_decal)),
         bools,
         shape: Shape::from_int(ints[0]),
         shape_raw: ints[0],
@@ -330,5 +352,7 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
         curves,
         blend,
         sort_order,
+        distort_additive,
+        soft_capable,
     })
 }

@@ -23,7 +23,7 @@ fn waypoint(g: &mut TestGame, kind: WaypointKind, uid: [u32; 4], at: Vec3) -> En
         Waypoint {
             kind,
             uid,
-            record: "records/interactive/test.dbr".into(),
+            record: Sym::new("records/interactive/test.dbr"),
             radius: 4.0,
             bind_radius: 0.0,
             locked: false,

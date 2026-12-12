@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 
 /// `SkillActivated_Suicide::ReceiveActiveUpdate` passes −100 flat life in the instant `Bonus` slot, not −100 %
 /// max life. `CharacterBio::TakeBonus` scales that signed term by heal increase. `ControllerCombat::Update`
@@ -8,6 +9,7 @@ use super::*;
 pub struct Suicide;
 
 pub(super) fn suicides(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut q: Query<
         (
@@ -22,12 +24,12 @@ pub(super) fn suicides(
         (With<Suicide>, Without<Dead>),
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: MessageWriter<MonsterKilled>,
+    mut killed: KillWriter,
 ) {
     for (e, tf, mut cb, mut ch, monster, is_player, attackers) in &mut q {
         commands.entity(e).try_strip::<Suicide>();
-        cb.life = (cb.life - 100.0 * (1.0 + cb.profile.sheet.heal_increase * 0.01))
-            .min(cb.profile.sheet.life);
+        cb.life = (cb.life - 100.0 * (1.0 + profiles[cb.profile].sheet.heal_increase * 0.01))
+            .min(profiles[cb.profile].sheet.life);
         if cb.life > 0.0 {
             continue;
         }
@@ -48,7 +50,7 @@ pub(super) fn suicides(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub fn kill(
     commands: &mut Commands,
     target: Entity,
@@ -57,42 +59,75 @@ pub fn kill(
     monster: Option<&Monster>,
     is_player: bool,
     states: &mut ProxyStates,
-    killed: &mut MessageWriter<MonsterKilled>,
+    killed: &mut KillWriter,
     killer: Option<(Entity, Option<Sym>)>,
 ) {
     let by = killer.as_ref().map(|k| k.0);
     if let Some(tch) = tch {
         tch.state = CharState::Death;
     }
-    let dissolve = if is_player { 4.0 } else { 10.0 };
-    match monster {
-        Some(m) => {
-            info!(
-                "killed {} (level {})",
-                m.record.rsplit('/').next().unwrap_or(""),
-                m.level
-            );
-            killed.write(MonsterKilled {
-                entity: target,
-                record: m.record.clone(),
-                level: m.level,
-                position: at,
-                killer,
-            });
-        }
-        None if is_player => info!("the player died"),
-        None => {}
-    }
-    commands.entity(target).try_put(Dead { timer: dissolve });
+    killed.death_notice(target, at, monster, is_player, killer);
+    commands.entity(target).try_put(Dead {
+        timer: dissolve_secs(is_player),
+    });
     if monster.is_none()
         && !is_player
         && let Some(by) = by
     {
         commands.entity(target).try_put(super::KilledBy(by));
     }
-    if let Some(m) = monster
-        && let Some(list) = states.0.get_mut(&(m.slot.0, m.slot.1))
-        && let Some(s) = list.get_mut(m.slot.2)
+    if let Some(m) = monster {
+        mark_proxy_dead(states, m.slot);
+    }
+}
+
+pub(super) fn dissolve_secs(is_player: bool) -> f32 {
+    if is_player { 4.0 } else { 10.0 }
+}
+
+/// A monster's death log line and its [`MonsterKilled`]; the player's death logs only.
+#[allow(clippy::too_many_arguments)] // the message's inputs
+pub(super) fn death_notice(
+    db: &gd_formats::vfs::Database,
+    mode: gd_rules::mode::Mode,
+    player_level: i32,
+    target: Entity,
+    at: Vec3,
+    monster: Option<&Monster>,
+    is_player: bool,
+    killer: Option<(Entity, Option<Sym>)>,
+) -> Option<MonsterKilled> {
+    match monster {
+        Some(m) => {
+            info!(
+                "killed {} (level {})",
+                m.record.as_str().rsplit('/').next().unwrap_or(""),
+                m.level
+            );
+            Some(MonsterKilled::new(
+                db,
+                mode,
+                player_level,
+                m.record,
+                m.level,
+                target,
+                at,
+                killer,
+            ))
+        }
+        None => {
+            if is_player {
+                info!("the player died");
+            }
+            None
+        }
+    }
+}
+
+/// The monster's spawn slot no longer counts as alive (a streamed-out level keeps it dead).
+pub(super) fn mark_proxy_dead(states: &mut ProxyStates, slot: (usize, u32, usize)) {
+    if let Some(list) = states.0.get_mut(&(slot.0, slot.1))
+        && let Some(s) = list.get_mut(slot.2)
     {
         s.alive = false;
     }
@@ -117,18 +152,42 @@ const DESTROY_DELAY: f32 = 10.0;
 /// handler's end.
 pub fn corpse_time(rec: &gd_formats::arz::Record, persistence_min: f32) -> f32 {
     let dissolve = rec.f32("dissolveTime").unwrap_or(0.0).max(0.0);
-    match rec.str("deleteBehavior").unwrap_or("") {
-        "Dissolve" => {
+    match DeleteBehavior::of(rec.str("deleteBehavior").unwrap_or("")) {
+        DeleteBehavior::Dissolve => {
             (if rec.bool("ignoreDissolveDelay") {
                 0.0
             } else {
                 persistence_min.max(0.0) * 60.0
             }) + dissolve
         }
-        "Fade" => dissolve,
-        "Delete" => 0.0,
-        "DissolveOnCallback" | "Corpse" => f32::INFINITY,
-        _ => DESTROY_DELAY,
+        DeleteBehavior::Fade => dissolve,
+        DeleteBehavior::Delete => 0.0,
+        DeleteBehavior::DissolveOnCallback | DeleteBehavior::Corpse => f32::INFINITY,
+        DeleteBehavior::Default => DESTROY_DELAY,
+    }
+}
+
+/// A record's `deleteBehavior`; none or `PlayEffect` is the default handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteBehavior {
+    Dissolve,
+    DissolveOnCallback,
+    Fade,
+    Delete,
+    Corpse,
+    Default,
+}
+
+impl DeleteBehavior {
+    pub fn of(name: &str) -> Self {
+        match name {
+            "Dissolve" => Self::Dissolve,
+            "DissolveOnCallback" => Self::DissolveOnCallback,
+            "Fade" => Self::Fade,
+            "Delete" => Self::Delete,
+            "Corpse" => Self::Corpse,
+            _ => Self::Default,
+        }
     }
 }
 
@@ -136,17 +195,16 @@ pub fn corpse_time(rec: &gd_formats::arz::Record, persistence_min: f32) -> f32 {
 /// body from the death.
 #[derive(Component, Clone, Debug)]
 pub struct Corpse {
-    /// `Dissolve`, `DissolveOnCallback`, `Fade`, `Delete`, `Corpse`, or none / `PlayEffect` (the default handler).
-    pub delete_behavior: String,
+    pub delete_behavior: DeleteBehavior,
     /// The dissolve / fade duration (s).
     pub dissolve_time: f32,
-    pub dissolve_texture: Option<String>,
+    pub dissolve_texture: Option<&'static str>,
     /// 0..255.
     pub dissolve_color: [f32; 3],
     /// Particle pak played while dissolving.
-    pub dissolve_effect: Option<String>,
+    pub dissolve_effect: Option<Sym>,
     /// The light that shrinks with the dissolve.
-    pub dissolve_light: Option<String>,
+    pub dissolve_light: Option<&'static str>,
     pub ignore_dissolve_delay: bool,
     /// The `corpsePersistence` option (minutes) at the death.
     pub persistence_min: f32,
@@ -154,9 +212,10 @@ pub struct Corpse {
 
 impl Corpse {
     fn from_record(rec: &gd_formats::arz::Record, persistence_min: f32) -> Self {
-        let s = |k: &str| rec.str(k).filter(|s| !s.is_empty()).map(str::to_owned);
+        let s = |k: &str| rec.str(k).filter(|s| !s.is_empty());
+        static DISSOLVE_FX: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
         Self {
-            delete_behavior: rec.str("deleteBehavior").unwrap_or("").to_owned(),
+            delete_behavior: DeleteBehavior::of(rec.str("deleteBehavior").unwrap_or("")),
             dissolve_time: rec.f32("dissolveTime").unwrap_or(0.0).max(0.0),
             dissolve_texture: s("dissolveTexture"),
             dissolve_color: [
@@ -164,7 +223,7 @@ impl Corpse {
                 rec.f32("dissolveColorG").unwrap_or(0.0),
                 rec.f32("dissolveColorB").unwrap_or(0.0),
             ],
-            dissolve_effect: s("dissolveEffect"),
+            dissolve_effect: *DISSOLVE_FX.get_or_fresh(rec, || s("dissolveEffect").map(Sym::new)),
             dissolve_light: s("dissolveLight"),
             ignore_dissolve_delay: rec.bool("ignoreDissolveDelay"),
             persistence_min,
@@ -175,8 +234,9 @@ impl Corpse {
 /// Dead monsters and pets stay for their [`corpse_time`]; the player respawns (`Character::StartRespawn`
 /// teleports). PORT: the controller states' death handlers were not decompiled; the pending walk and skill move are
 /// dropped at the death and again with the respawn teleport.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn dead_bodies(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     start: Option<Res<PlayerStart>>,
@@ -199,13 +259,16 @@ pub(super) fn dead_bodies(
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
     choice: Res<gd_game_core::session::Choice>,
     options: Res<gd_game_core::options::GameOptions>,
+    mut dissolve_cb: Local<Vec<Entity>>,
 ) {
     let hardcore = gd_game_core::session::is_hardcore(loaded.as_deref(), &choice);
-    let dissolve_cb: Vec<Entity> = callbacks
-        .read()
-        .filter(|c| c.name == gd_formats::anm::Callback::Dissolve)
-        .map(|c| c.entity)
-        .collect();
+    dissolve_cb.clear();
+    dissolve_cb.extend(
+        callbacks
+            .read()
+            .filter(|c| c.name == gd_formats::anm::Callback::Dissolve)
+            .map(|c| c.entity),
+    );
     for (
         e,
         mut dead,
@@ -223,13 +286,12 @@ pub(super) fn dead_bodies(
         if is_player && dead.is_added() {
             end_moves(&mut commands, e, path.as_deref_mut());
         }
-        // The record only at the death and at a dissolve callback.
-        let record = monster.map(|m| &m.record).or(pet.map(|p| &p.record));
+        let record = monster.map(|m| m.record).or(pet.map(|p| p.record));
         if (dead.is_added() || dissolve_cb.contains(&e))
-            && let Some(rec) = record.and_then(|r| data.db.get(r))
+            && let Some(rec) = record.and_then(|r| data.db.get_sym(r))
         {
             if dead.is_added() {
-                let persistence = options.float("corpsePersistence");
+                let persistence = options.float(Opt::CorpsePersistence);
                 dead.timer = corpse_time(rec, persistence);
                 commands
                     .entity(e)
@@ -237,7 +299,8 @@ pub(super) fn dead_bodies(
             }
             if dead.timer.is_infinite()
                 && dissolve_cb.contains(&e)
-                && rec.str("deleteBehavior") == Some("DissolveOnCallback")
+                && DeleteBehavior::of(rec.str("deleteBehavior").unwrap_or(""))
+                    == DeleteBehavior::DissolveOnCallback
             {
                 dead.timer = rec.f32("dissolveTime").unwrap_or(0.0).max(0.0);
             }
@@ -253,9 +316,9 @@ pub(super) fn dead_bodies(
                 continue;
             }
             if dead.timer <= 0.0 {
-                cb.life = cb.profile.sheet.life;
+                cb.life = profiles[cb.profile].sheet.life;
                 if let Some(c) = caster.as_deref_mut() {
-                    c.energy = cb.profile.sheet.energy;
+                    c.energy = profiles[cb.profile].sheet.energy;
                     c.drain = 0.0;
                 }
                 cb.target = None;
@@ -293,6 +356,7 @@ fn end_moves(commands: &mut Commands, e: Entity, path: Option<&mut crate::moveme
 /// Life regen for every living character (`CharacterBio::Update`, monsters and pets included). Negative regen is
 /// a non-lethal drain (zeroed when it would take the life to 0, or the life is already ≤ 1).
 pub(super) fn player_regen(
+    profiles: Res<Profiles>,
     time: Res<Time>,
     mut q: Query<(&mut Combatant, Has<Invincible>), (With<Character>, Without<Dead>)>,
 ) {
@@ -302,8 +366,8 @@ pub(super) fn player_regen(
         if cb.life <= 0.0 {
             continue;
         }
-        let max = cb.profile.sheet.life;
-        let mut regen = cb.profile.sheet.life_regen_per_sec * dt;
+        let max = profiles[cb.profile].sheet.life;
+        let mut regen = profiles[cb.profile].sheet.life_regen_per_sec * dt;
         if regen < 0.0 && (-regen >= cb.life || cb.life <= 1.0) {
             regen = 0.0;
         }
@@ -312,7 +376,7 @@ pub(super) fn player_regen(
         // second, then `skillActivePercentLifeCost` of max life per second, each paid only while life is above 1 and
         // above the cost (`SkillManager::SubtractLife`: an `IsInvincible` character loses none).
         if !invincible {
-            let [flat, _, pct] = cb.profile.active_costs;
+            let [flat, _, pct] = profiles[cb.profile].active_costs;
             let cost = flat * dt;
             if cost > 0.0 && cost < life && life > 1.0 {
                 life -= cost;

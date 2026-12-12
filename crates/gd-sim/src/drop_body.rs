@@ -65,11 +65,11 @@ pub struct Tri {
 }
 
 pub const STEP: f32 = 1.0 / 60.0;
-pub const MAX_SUBSTEPS: u32 = 4;
+pub(crate) const MAX_SUBSTEPS: u32 = 4;
 /// `PhysicsEngine2::kGravity` (m/s², downwards).
 pub const GRAVITY: f32 = 14.0;
-pub const LINEAR_DAMPING: f32 = 0.05;
-pub const ANGULAR_DAMPING: f32 = 0.95;
+pub(crate) const LINEAR_DAMPING: f32 = 0.05;
+pub(crate) const ANGULAR_DAMPING: f32 = 0.95;
 /// Per-step (linear, angular) velocity factors: `(1 - damping)^STEP`.
 static STEP_DAMPING: spin::LazyLock<(f32, f32)> = spin::LazyLock::new(|| {
     (
@@ -78,7 +78,7 @@ static STEP_DAMPING: spin::LazyLock<(f32, f32)> = spin::LazyLock::new(|| {
     )
 });
 /// Spin about the item's Z axis at its release (rad/s).
-pub const SPIN: f32 = 20.0;
+pub(crate) const SPIN: f32 = 20.0;
 pub const MIN_HALF_EXTENT: f32 = 0.1;
 /// Bullet's `gContactBreakingThreshold`: how close a point counts as a contact (m).
 pub const CONTACT_THRESHOLD: f32 = 0.02;

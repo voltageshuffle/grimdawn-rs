@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 use gd_ui::state::options::{OptionsWindow, Tab};
 
 #[derive(anvil_ecs::system::SystemParam)]
@@ -12,7 +13,7 @@ pub(crate) struct InputReads<'w> {
 
 /// Clicks, drags, the bindings' wheel; a rebind wait takes keys, mouse buttons (not Left / Right) and the
 /// wheel. Esc: in game the shared dispatcher's (`ui::esc_dispatcher`), in the menu state the window's own.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn input(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
@@ -34,7 +35,6 @@ pub fn input(
         data,
         fonts,
     } = reads;
-    // From the raw messages: the window resets the `ButtonInput` below.
     let released = gd_ui_kit::left_released(&mut clicks);
     if !win.open {
         win.draft = None;
@@ -56,7 +56,6 @@ pub fn input(
         win.keys = Some(bindings.clone());
         win.keys_ver += 1;
     }
-    // In game the dispatcher handles Esc; the menu state has none.
     let in_game = *state.get() == gd_ui::state::session::AppState::InGame;
     let esc = !in_game && keys.just_pressed(KeyCode::Escape);
     // A cell waiting for a key takes the next key press (Esc cancels), a mouse button (Left / Right cancel
@@ -67,7 +66,6 @@ pub fn input(
             up |= w.y > 0.0;
             down |= w.y < 0.0;
         }
-        // `keys.rs`'s `MOUSE_BUTTONS` order after the wheel's 145 / 146.
         let button = gd_ui_kit::keys::MOUSE_BUTTONS
             .iter()
             .zip(147..)
@@ -82,7 +80,6 @@ pub fn input(
         };
         if let Some(k) = keys.first_just_pressed() {
             if k == KeyCode::Escape && in_game {
-                // Leave the press for the dispatcher, which cancels the wait.
             } else {
                 win.rebind = None;
                 if k != KeyCode::Escape
@@ -122,7 +119,6 @@ pub fn input(
     let Some(draft) = w.draft.as_mut() else {
         return;
     };
-    // The keys draft edits the map of the draft's Movement Type, not the applied one.
     sync_keys_mode(w.keys.as_mut(), draft, &mut w.keys_ver);
     let screen = Vec2::new(
         window.physical_size().x as f32,
@@ -139,7 +135,7 @@ pub fn input(
         screen,
         &adapters,
         &languages,
-        &fonts.tags,
+        fonts.tags,
     );
     // `MenuDropBox::HandleMouseEvent` events 17 / 18: a row per wheel step, up to the last page.
     if lines != 0.0
@@ -216,7 +212,7 @@ pub fn input(
                 }
                 let defaults = GameOptions::default();
                 for c in ctls(w.tab) {
-                    let keys: Vec<&'static str> = match c {
+                    let keys: Vec<Opt> = match c {
                         Ctl::Check(k, ..) | Ctl::CheckLeft(k, ..) | Ctl::Slider(k, ..) => vec![k],
                         Ctl::Drop(shown, ..) => choices(shown, draft, &ctx)
                             .into_iter()
@@ -224,9 +220,7 @@ pub fn input(
                             .collect(),
                     };
                     for k in keys {
-                        if let Some(v) = defaults.get(k) {
-                            draft.set(k, v.clone());
-                        }
+                        draft.set(k, defaults.get(k).clone());
                     }
                 }
                 // `Options::SetToDefaults` copies the defaults vector per group, which differs from the
@@ -234,10 +228,10 @@ pub fn input(
                 // musicVolume 0.6.
                 match w.tab {
                     Tab::Gameplay => {
-                        draft.set("corpsePersistence", Value::Float(0.0));
+                        draft.set(Opt::CorpsePersistence, Value::Float(0.0));
                     }
                     Tab::Audio => {
-                        draft.set("musicVolume", Value::Float(0.6));
+                        draft.set(Opt::MusicVolume, Value::Float(0.6));
                     }
                     _ => {}
                 }
@@ -279,13 +273,14 @@ pub fn input(
             let v = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
             let v = (v * 1000.0).round() / 1000.0;
             // `MenuSlider::HandleMouseEvent` snaps to a 0.5 notch within 0.05 (autoLootRadius, uiScale, gamma).
-            let v =
-                if matches!(k, "autoLootRadius" | "uiScale" | "gamma") && (v - 0.5).abs() <= 0.05 {
-                    0.5
-                } else {
-                    v
-                };
-            if !matches!(draft.get(k), Some(Value::Float(f)) if (*f - v).abs() < 1e-4) {
+            let v = if matches!(k, Opt::AutoLootRadius | Opt::UiScale | Opt::Gamma)
+                && (v - 0.5).abs() <= 0.05
+            {
+                0.5
+            } else {
+                v
+            };
+            if !matches!(draft.get(k), Value::Float(f) if (*f - v).abs() < 1e-4) {
                 draft.set(k, Value::Float(v));
             }
         }
@@ -311,7 +306,7 @@ pub fn input(
 }
 
 fn sync_keys_mode(keys: Option<&mut KeyBindings>, draft: &GameOptions, ver: &mut u64) {
-    let mode = draft.int("movementType");
+    let mode = draft.int(Opt::MovementType);
     if let Some(k) = keys
         && k.mode != mode
     {
@@ -332,14 +327,15 @@ pub(super) fn option_hook(
         && time.elapsed_secs() >= *at
     {
         *fired += 1;
-        let value = match options.get(name) {
+        let opt = Opt::from_name(name);
+        let value = match opt.map(|o| options.get(o)) {
             Some(Value::Bool(_)) => raw.parse().ok().map(Value::Bool),
             Some(Value::Int(_)) => raw.parse().ok().map(Value::Int),
             Some(Value::Float(_)) => raw.parse().ok().map(Value::Float),
             Some(Value::Str(_)) => Some(Value::Str(raw.clone())),
             _ => None,
         };
-        let done = value.is_some_and(|v| options.set(name, v));
+        let done = opt.zip(value).is_some_and(|(o, v)| options.set(o, v));
         info!(
             "hook: option {name} = {raw} ({})",
             if done { "set" } else { "rejected" }

@@ -10,7 +10,7 @@ use gd_game_core::stash::{
     quick_move_worn, read_shared, shared_path, store_material, to_pages, ui_drop_sound,
 };
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn init_stash(
     mut commands: Commands,
@@ -77,7 +77,7 @@ pub fn init_stash(
     let dropped = formulas.retain_formulas(|r| {
         data.db
             .get(r)
-            .is_some_and(|rec| gd_sim::items::crafting::formula_valid(&*data.db, rec))
+            .is_some_and(|rec| gd_sim::items::crafting::formula_valid(data.db, rec))
     });
     if dropped > 0 {
         info!("crafting: {dropped} invalid learned blueprints dropped");
@@ -107,9 +107,9 @@ pub struct StashPlugin;
 impl Plugin for StashPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<SharedFiles>()
-            .add_msg::<DepositReagents>()
-            .add_msg::<StashRequest>()
-            .add_msg::<QuickActionError>()
+            .add_message::<DepositReagents>()
+            .add_message::<StashRequest>()
+            .add_message::<QuickActionError>()
             .add_systems(
                 Update,
                 quick_action_errors
@@ -153,7 +153,7 @@ fn deposit_reagents(
         error.write(QuickActionError { notify: true });
         return;
     }
-    let n = deposit_reagents_now(&data.db, &mut inv, &mut stash);
+    let n = deposit_reagents_now(data.db, &mut inv, &mut stash);
     debug!("stash: {n} reagent stacks moved to the material storage");
 }
 
@@ -174,7 +174,7 @@ fn quick_action_errors(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_stash_requests(
     mut msgs: MessageReader<StashRequest>,
     mut done: MessageWriter<crate::trade::TradeDone>,
@@ -225,13 +225,11 @@ fn apply_stash_requests(
                 let outcome = if blocked {
                     Some(QuickMove::Refused)
                 } else {
-                    quick_move(
-                        &data.db, &mut inv, &mut stash, *transfer, *page, *bag, *cell,
-                    )
+                    quick_move(data.db, &mut inv, &mut stash, *transfer, *page, *bag, *cell)
                 };
                 match outcome {
                     Some(QuickMove::Moved) => {
-                        if let Some(pak) = item.and_then(|i| ui_drop_sound(&data.db, &i)) {
+                        if let Some(pak) = item.and_then(|i| ui_drop_sound(data.db, &i)) {
                             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
                         }
                     }
@@ -256,7 +254,7 @@ fn apply_stash_requests(
                         .and_then(Option::as_ref)
                         .map(|_| QuickMove::Refused)
                 } else {
-                    quick_move_worn(&data.db, &mut inv, &mut stash, *transfer, *page, *slot)
+                    quick_move_worn(data.db, &mut inv, &mut stash, *transfer, *page, *slot)
                 };
                 match outcome {
                     Some(QuickMove::Moved) => {}
@@ -287,7 +285,7 @@ fn apply_stash_requests(
                     continue;
                 }
                 let max = inv.held.as_ref().map_or(1, |h| {
-                    gd_game_core::stack::max_of(&inv, h, gd_game_core::stack::engine_max(&data.db))
+                    gd_game_core::stack::max_of(&inv, h, gd_game_core::stack::engine_max(data.db))
                 });
                 let pages = stash.view_mut(*transfer);
                 let tab = (*page).min(pages.len().saturating_sub(1));
@@ -300,7 +298,7 @@ fn apply_stash_requests(
                             .info(&h)
                             .map(|i| i.size)
                             .unwrap_or(Footprint { w: 1, h: 1 });
-                        let drop = ui_drop_sound(&data.db, &h);
+                        let drop = ui_drop_sound(data.db, &h);
                         match gd_game_core::stack::place_stacking(page, h, size, *cursor, max) {
                             Ok(under) => {
                                 // A swapped-in item has no cell to go back to.
@@ -350,7 +348,7 @@ fn apply_stash_requests(
                     continue;
                 };
                 let sorted = gd_formats::inventory::sort_sack(page, first, |it| {
-                    gd_game_core::inventory::sort_key(&inv, &tags, it)
+                    gd_game_core::inventory::sort_key(&inv, tags, it)
                 });
                 // `StashTab::SortSelectedSack`: the count moves by the retries only.
                 stash.sort_layouts[*transfer as usize][i] = first.wrapping_add(sorted.unwrap_or(4));
@@ -359,7 +357,7 @@ fn apply_stash_requests(
                 }
             }
             StashRequest::BuyPage { transfer } => {
-                let cost = next_page_cost(&data.db, &stash, *transfer);
+                let cost = next_page_cost(data.db, &stash, *transfer);
                 let pages = stash.view_mut(*transfer);
                 if let Some(cost) = cost {
                     if progress.gold >= cost {
@@ -393,7 +391,7 @@ fn apply_stash_requests(
                         continue;
                     }
                     Some(h) if h.base_name.eq_ignore_ascii_case(record) => {
-                        if let Some(pak) = ui_drop_sound(&data.db, &h) {
+                        if let Some(pak) = ui_drop_sound(data.db, &h) {
                             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
                         }
                         store_material(&mut stash.materials, record, h.stack_count.max(1));
@@ -401,12 +399,12 @@ fn apply_stash_requests(
                     Some(h) => inv.held = Some(h),
                     None if have > 0 => {
                         let take = if *shift {
-                            gd_game_core::stack::engine_max(&data.db).min(have)
+                            gd_game_core::stack::engine_max(data.db).min(have)
                         } else {
                             1
                         };
                         let item = Item {
-                            base_name: record.clone(),
+                            base_name: record.as_str().into(),
                             seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                             stack_count: take,
                             ..Default::default()

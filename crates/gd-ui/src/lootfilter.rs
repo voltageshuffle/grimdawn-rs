@@ -120,7 +120,6 @@ impl Plugin for LootFilterWindowPlugin {
             app,
             build.after(gd_game::loot_filter::LootFilterStage::Apply),
             clicks,
-            // Option: a run condition's params are validated before any state gate.
             |v: Res<LootFilterView>, f: Option<Res<LootFilter>>| {
                 f.is_some() && (v.open || v.window.is_some())
             },
@@ -172,20 +171,34 @@ impl LootFilterView {
         self.confirm.take().is_some() || self.styles.escape()
     }
 
-    /// The `...Info` tag of the checkbox or button under `p` (physical px) while the window is open: shown by
-    /// `rollover.rs` as a rollover (the `...Info` text in the default rollover style).
-    pub(super) fn tip_tag(&self, p: Vec2) -> Option<String> {
+    /// The checkbox or button under `p` (physical px) while the window is open: `rollover.rs` shows its `...Info`
+    /// tag ([`Self::tip_tag`]) as a rollover (the text in the default rollover style).
+    pub(super) fn tip_at(&self, p: Vec2) -> Option<Tip> {
         if !self.open || self.confirm.is_some() {
             return None;
         }
-        if let Some((_, _, tag)) = self.boxes.iter().find(|(r, _, _)| contains(r, p)) {
-            Some(format!("{tag}Info"))
+        if let Some(i) = self.boxes.iter().position(|(r, _, _)| contains(r, p)) {
+            Some(Tip::Box(i))
         } else if self.defaults.is_some_and(|r| contains(&r, p)) {
-            Some("tagLootFilterResetInfo".to_string())
+            Some(Tip::Defaults)
         } else {
             None
         }
     }
+
+    pub(super) fn tip_tag(&self, tip: Tip) -> String {
+        match tip {
+            Tip::Box(i) => format!("{}Info", self.boxes[i].2),
+            Tip::Defaults => "tagLootFilterResetInfo".to_owned(),
+        }
+    }
+}
+
+/// A hovered part of the window with a tip ([`LootFilterView::tip_at`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tip {
+    Box(usize),
+    Defaults,
 }
 
 const LOOT_FILTER_ROOT: RootTag = RootTag("loot filter");
@@ -212,10 +225,7 @@ fn press(
         "soundNameDown"
     };
     if let Some(pak) = button.as_ref().and_then(|b| b.str(field)) {
-        sound.write(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
-            at: None,
-        });
+        sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
     if windows.loot.open {
         windows.loot.open = false;
@@ -260,7 +270,6 @@ fn closed_by_others(
     mut was: Local<[bool; super::window::Window::COUNT]>,
     mut fresh: gd_game_core::session::NewSession,
 ) {
-    // A new session starts from nothing open, not the last session's windows.
     if fresh.begun() {
         *was = Default::default();
     }
@@ -293,7 +302,7 @@ impl HudButton {
 
 /// A left click on the HUD loot filter button presses it (module doc). The button's rect is looked up when the
 /// HUD's layout inputs change (window size, UI scale, HUD layout), not per frame.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn hud_button(
     mut commands: Commands,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -332,7 +341,6 @@ fn hud_button(
             size.as_vec2(),
         );
         rect.1 = super::rollover::button_rect(&mut probe, "hudLootFilterButton");
-        // Nothing found (a record or bitmap is missing): asked again the next frame.
         if rect.1.is_none() {
             rect.0.reset();
         }
@@ -350,7 +358,7 @@ fn hud_button(
 }
 
 /// The loot filter key (`super::keys::LOOT_FILTER`, O by default) presses the HUD button (`GD_UI_OPEN` opens the window once).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn toggle(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -367,7 +375,6 @@ fn toggle(
     #[cfg(feature = "dev")]
     if !*tested {
         *tested = true;
-        // `itemstyles` opens it on the Item Styles page.
         if let Some(page @ ("lootfilter" | "itemstyles")) = hooks.ui.open.as_deref() {
             windows.loot.open = true;
             windows.loot.styles.shown = page == "itemstyles";
@@ -388,7 +395,7 @@ fn load_item_styles(mut commands: Commands) {
     commands.insert_resource(ItemStyles::load(gd_game::item_style::path()));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -474,7 +481,7 @@ fn build(
         ui.bitmap(&bg.path, bg.at.x, bg.at.y, o);
     }
     if let Some(r) = ui.record(&field("lootFilterWindowTitle")) {
-        let tb = TextBox::from_record(&r);
+        let tb = TextBox::from_record(r);
         let text = tb
             .tag
             .as_deref()
@@ -497,13 +504,13 @@ fn build(
     if let Some(b) = ui.record(&field("lootFilterCloseButton")) {
         view.close = button(
             &mut ui,
-            &b,
+            b,
             "bitmapNameUp",
             b.f32("bitmapPositionX").unwrap_or(0.0),
             b.f32("bitmapPositionY").unwrap_or(0.0),
         );
         if let Some(r) = view.close {
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
         }
     }
     let reset = ui.record(&field("lootFilterResetButton"));
@@ -530,8 +537,8 @@ fn build(
         if let Some(label) = &label_style {
             let look = super::item_styles::Look {
                 o,
-                checkbox: &cb,
-                button: reset.as_ref(),
+                checkbox: cb,
+                button: reset,
                 label,
             };
             super::item_styles::build(&mut ui, &mut view.styles, &styles, &look);
@@ -542,8 +549,6 @@ fn build(
         finish(&mut ui, &mut view, w);
         return;
     }
-    // The columns flow to their content: a row is as wide as its box + label (or spacer line),
-    // the gaps spread within bounds and each column clamps inside the window's right edge.
     let box_w = cb
         .str("bitmapNameUp")
         .and_then(|p| ui.image(p))
@@ -559,7 +564,6 @@ fn build(
             sp.f32("bitmapPositionY").unwrap_or(137.0),
         ))
     });
-    // The rows shrink evenly when the tallest column would reach the bottom row's frames.
     let box_h = cb
         .str("bitmapNameUp")
         .and_then(|p| ui.image(p))
@@ -613,7 +617,6 @@ fn build(
         })
         .collect();
     let flow = gd_ui_kit::layout::flow_columns(w, ui.sc(x0), &cols, 0.0, ui.sc(16.0), ui.sc(48.0));
-    // The column titles centre over their flowed columns (record y / height / style kept).
     for (col, t) in [
         "lootFilterTitle01",
         "lootFilterTitle02",
@@ -624,7 +627,7 @@ fn build(
     .enumerate()
     {
         if let Some(r) = ui.record(&field(t)) {
-            let mut tb = TextBox::from_record(&r);
+            let mut tb = TextBox::from_record(r);
             tb.rect.x = (flow.col_x[col] - o.x) / ui.s;
             tb.rect.w = flow.col_w[col] / ui.s;
             let mut text = tb
@@ -644,7 +647,6 @@ fn build(
         for e in entries.iter() {
             match e {
                 Some((opt, tag)) => {
-                    // The Ascended box needs the third expansion (always here).
                     let on = filter.options[*opt];
                     let key = if on { "bitmapNameDown" } else { "bitmapNameUp" };
                     let Some((img, sz)) = cb.str(key).map(str::to_owned).and_then(|p| ui.image(&p))
@@ -658,7 +660,7 @@ fn build(
                         ui.sc(sz.y as f32),
                     );
                     ui.quad(img, br, None, Color::WHITE);
-                    ui.record_button_sound(br, &cb);
+                    ui.record_button_sound(br, cb);
                     if let Some(style) = &label_style {
                         let text = ui.fonts.tag(tag).to_string();
                         let lw = (flow.col_right(col) - br.x - br.w).max(0.0);
@@ -729,7 +731,6 @@ fn bottom_row(
     let frame = bg.and_then(|bg| Some((ui.image(&bg.path)?.0, pos - bg.at)));
     let tex_w = ui.sc(tex.x);
     let width = |ui: &mut Ui, text: &str| super::widgets::button_width(ui, b, tex_w, Some(text));
-    // Drawn with its left edge at `x`.
     let at = |ui: &mut Ui, x: f32, text: &str| -> Option<URect> {
         if let Some((img, src)) = &frame {
             let r = URect::new(x, o.y + ui.sc(pos.y), width(ui, text), ui.sc(tex.y));
@@ -746,7 +747,6 @@ fn bottom_row(
         ui.record_button_sound(r, b);
         Some(r)
     };
-    // The stock centre, kept when a label grows.
     let centre = o.x + ui.sc(pos.x) + tex_w * 0.5;
     let inset = ui.sc(40.0);
     let page = if view.styles.shown {
@@ -825,7 +825,6 @@ fn finish(ui: &mut Ui, view: &mut LootFilterView, w: URect) {
             super::confirm::confirm_text(ui, "Remove every item style?", (None, false))
         }
     };
-    // The box is modal: it takes every click on screen.
     ui.sound_blocker(URect::new(0.0, 0.0, ui.screen.x, ui.screen.y));
 }
 
@@ -844,7 +843,7 @@ fn confirm_live(
     super::confirm::apply_look(root, look, &mut looks);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -865,7 +864,6 @@ fn clicks(
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    // A confirmation takes every click on screen while up (it is modal), not only those over the window.
     if let Some(confirm) = view.confirm {
         capture.0 = true;
         if !super::widgets::button_pressed(&buttons) {
@@ -899,7 +897,6 @@ fn clicks(
         return;
     }
     if !view.window.is_some_and(|w| contains(&w, p)) {
-        // A press outside leaves the Item Styles text field (committing it), so the game gets the keys back.
         if super::widgets::button_pressed(&buttons) {
             super::item_styles::commit_open(&mut view.styles, &styles, &mut style_requests);
         }
@@ -912,7 +909,6 @@ fn clicks(
     if !super::widgets::button_pressed(&buttons) {
         return;
     }
-    // The page's own parts (a press anywhere else commits its open text field first).
     if view.styles.shown
         && super::item_styles::click(&mut view.styles, &styles, p, &mut style_requests)
     {

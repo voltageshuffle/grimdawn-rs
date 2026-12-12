@@ -15,20 +15,22 @@ fn game() -> Option<TestGame> {
 #[test]
 fn fog_reveals_after_a_one_metre_move() {
     let Some(mut g) = game() else { return };
-    let map = alloc::sync::Arc::new(
-        gd_formats::map::MapFile::open_resource(&g.data().vfs, "levels/world001.map").unwrap(),
-    );
+    let map = gd_formats::map::MapFile::open_resource(g.data().vfs, "levels/world001.map").unwrap();
     let (lo, hi) = gd_game::fog::bounds(&map.regions[0]);
     let at = (lo + hi) * 0.5;
     g.app
         .world_mut()
-        .insert_resource(gd_game_core::save::MapLayout(map.clone()));
+        .insert_resource(gd_game_core::save::MapLayout(map));
     let player = g.player();
     let put = |g: &mut TestGame, p: Vec3| {
         g.get_mut::<Transform>(player).translation = p;
         g.step();
-        let fog = g.app.world().resource::<FogOfWar>();
-        (fog.last, fog.is_in_fog(&map, p))
+        let world = g.app.world();
+        let fog = world.resource::<FogOfWar>();
+        (
+            fog.last,
+            fog.is_in_fog(&world.resource::<gd_game_core::save::MapLayout>().0, p),
+        )
     };
     let (last, fogged) = put(&mut g, at);
     assert_eq!(last, Some(Vec2::new(at.x, at.z)));

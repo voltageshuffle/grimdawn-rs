@@ -179,11 +179,11 @@ pub fn draw_wrapped(
             let style = path.as_ref().and_then(|p| ui.fonts.style(ui.data, p));
             let font = style
                 .as_ref()
-                .and_then(|st| ui.fonts.font(ui.data, &st.font));
-            match (&style, font.as_deref()) {
+                .and_then(|st| ui.fonts.font(ui.data, st.font));
+            match (&style, font) {
                 (Some(st), Some(f)) => {
                     let size = st.scaled_size(s);
-                    let v = f.bitmap(size, st.flags, SAMPLE_TEXT);
+                    let v = ui.fonts.loaded(f).bitmap(size, st.flags, SAMPLE_TEXT);
                     gd_formats::ui::layout_text(
                         v.font(),
                         size,
@@ -198,13 +198,7 @@ pub fn draw_wrapped(
         }
     };
     let mut widest = 0.0f32;
-    type Row = (
-        Option<alloc::sync::Arc<str>>,
-        String,
-        f32,
-        Option<usize>,
-        f32,
-    );
+    type Row = (Option<&'static str>, String, f32, Option<usize>, f32);
     let mut rows: Vec<Row> = Vec::new();
     let mut description_h = 0.0f32;
     let data = ui.data;
@@ -216,12 +210,12 @@ pub fn draw_wrapped(
         let style = style_path.as_ref().and_then(|p| ui.fonts.style(ui.data, p));
         let font = style
             .as_ref()
-            .and_then(|st| ui.fonts.font(ui.data, &st.font));
+            .and_then(|st| ui.fonts.font(ui.data, st.font));
         let px = style.as_ref().map_or(12, |st| st.scaled_size(s));
         let measure = |t: &str| -> (f32, f32) {
-            match (&style, font.as_deref()) {
+            match (&style, font) {
                 (Some(st), Some(f)) => {
-                    let v = f.bitmap(px, st.flags, t);
+                    let v = ui.fonts.loaded(f).bitmap(px, st.flags, t);
                     let lay = gd_formats::ui::layout_text(
                         v.font(),
                         px,
@@ -256,7 +250,7 @@ pub fn draw_wrapped(
                 description_h = h;
             }
             rows.push((
-                style_path.clone(),
+                style_path,
                 part,
                 h,
                 if i == 0 { l.icon } else { None },
@@ -292,7 +286,7 @@ pub fn draw_wrapped(
                 tag: None,
                 glow: None,
             };
-            ui.text_with_style(&tb, &st, Vec2::new(tx, cy), &text);
+            ui.text_with_style(&tb, st, Vec2::new(tx, cy), &text);
         }
         cy += rh;
     }

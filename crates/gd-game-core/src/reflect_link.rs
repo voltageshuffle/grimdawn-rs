@@ -42,7 +42,10 @@ impl ReflectLinks {
 }
 
 /// A new link, if the target is within `maxRange` (PORT: centre to centre).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat scalar args beat a params struct on this path"
+)]
 pub fn new_link(
     rec: &gd_formats::arz::Record,
     skill: Sym,

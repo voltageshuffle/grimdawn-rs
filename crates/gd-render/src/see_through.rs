@@ -377,18 +377,23 @@ pub fn frustum(target: Vec3, eye: Vec3) -> [Vec4; 7] {
     let o = target;
     let far = o + f * dist;
     let plane = |n: Vec3, p: Vec3| n.extend(-n.dot(p));
-    let side = |axis: Vec3, near: f32, far_s: f32, sign: f32, cross: &dyn Fn(Vec3) -> Vec3| {
+    // The side face's edge direction `e` and a point `p` on it; the plane's normal is `e` crossed with an axis.
+    let side = |axis: Vec3, near: f32, far_s: f32, sign: f32| {
         let p = o + axis * (sign * near * 0.5);
         let e = (far + axis * (sign * far_s * 0.5) - p).normalize_or_zero();
-        plane(cross(e), p)
+        (e, p)
     };
+    let (e0, p0) = side(r, near_w, far_w, 1.0);
+    let (e1, p1) = side(r, near_w, far_w, -1.0);
+    let (e2, p2) = side(u, near_h, far_h, 1.0);
+    let (e3, p3) = side(u, near_h, far_h, -1.0);
     [
         plane(f, o),
         plane(-f, far),
-        side(r, near_w, far_w, 1.0, &|e| e.cross(u)),
-        side(r, near_w, far_w, -1.0, &|e| u.cross(e)),
-        side(u, near_h, far_h, 1.0, &|e| r.cross(e)),
-        side(u, near_h, far_h, -1.0, &|e| e.cross(r)),
+        plane(e0.cross(u), p0),
+        plane(u.cross(e1), p1),
+        plane(r.cross(e2), p2),
+        plane(e3.cross(r), p3),
         Vec4::new(0.0, 1.0, 0.0, -(target.y + 1.0)),
     ]
 }

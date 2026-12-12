@@ -75,7 +75,8 @@ use crate::combat::MonsterAi;
 use crate::combat::side_of;
 use crate::nav::Nav;
 use crate::prelude::*;
-use alloc::sync::Arc;
+use anvil_scene::assets::Assets;
+use gd_formats::msh::Mesh as Msh;
 use gd_game_core::casting::level_f;
 use gd_game_core::casting::{Casting, Kind, SpawnPet, kind_of};
 use gd_game_core::character::{AnimCallback, CharState, Character};
@@ -90,8 +91,8 @@ pub struct MonsterSkillsPlugin;
 
 impl Plugin for MonsterSkillsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<AllyLanded>()
-            .add_msg::<crate::auras::Activated>()
+        app.add_message::<AllyLanded>()
+            .add_message::<crate::auras::Activated>()
             .add_systems(
                 Update,
                 (
@@ -131,7 +132,7 @@ fn prefetch_summons(
     new: Query<&MonsterSkills, Added<MonsterSkills>>,
     mut assets: crate::creature::Spawner,
     mut anims: ResMut<gd_game_core::character::AnimCache>,
-    mut done: Local<anvil_platform::collections::HashSet<String>>,
+    mut done: Local<gd_formats::sym::SymSet>,
     mut session: gd_game_core::session::NewSession,
 ) {
     if session.begun() {
@@ -142,29 +143,89 @@ fn prefetch_summons(
             .attack
             .iter()
             .map(|a| &a.0)
-            .chain(ms.specials.iter().map(|s| &s.skill))
-            .chain(ms.dying.iter().map(|d| &d.0))
+            .chain(ms.specials().iter().map(|s| &s.skill))
+            .chain(ms.kit.dying.iter().map(|d| &d.0))
             .chain(ms.initial.iter().map(|i| &i.0));
         for skill in skills {
-            let Some(rec) = assets.data.db.get(skill.as_str()) else {
+            let Some(rec) = assets.data.db.get_sym(*skill) else {
                 continue;
             };
             for object in rec.strs_iter("spawnObjects") {
-                if !done.insert(object.to_owned()) {
+                if !done.insert(gd_formats::sym::Sym::new(object)) {
                     continue;
                 }
-                if let Some(mesh) =
-                    gd_game_core::creature::creature_mesh(&assets.data.db, object, 0)
+                if let Some(mesh) = gd_game_core::creature::creature_mesh(assets.data.db, object, 0)
                 {
-                    assets.bodies.ready(&assets.data, &mesh);
+                    assets.bodies.ready(&assets.data, mesh);
                 }
                 for p in gd_game_core::character::creature_clips(&assets.data, object, 0) {
-                    anims.ready(&assets.data, &p);
+                    anims.ready(&assets.data, p);
                 }
             }
         }
     }
 }
+
+/// The record keys of special attack slot `i` (`specialAttack`, `specialAttack2` ..): skill, timeout, chance,
+/// delay, range band.
+pub(crate) const SPECIAL_KEYS: [[&str; 5]; 8] = [
+    [
+        "specialAttackSkillName",
+        "specialAttackTimeout",
+        "specialAttackChance",
+        "specialAttackDelay",
+        "specialAttackRange",
+    ],
+    [
+        "specialAttack2SkillName",
+        "specialAttack2Timeout",
+        "specialAttack2Chance",
+        "specialAttack2Delay",
+        "specialAttack2Range",
+    ],
+    [
+        "specialAttack3SkillName",
+        "specialAttack3Timeout",
+        "specialAttack3Chance",
+        "specialAttack3Delay",
+        "specialAttack3Range",
+    ],
+    [
+        "specialAttack4SkillName",
+        "specialAttack4Timeout",
+        "specialAttack4Chance",
+        "specialAttack4Delay",
+        "specialAttack4Range",
+    ],
+    [
+        "specialAttack5SkillName",
+        "specialAttack5Timeout",
+        "specialAttack5Chance",
+        "specialAttack5Delay",
+        "specialAttack5Range",
+    ],
+    [
+        "specialAttack6SkillName",
+        "specialAttack6Timeout",
+        "specialAttack6Chance",
+        "specialAttack6Delay",
+        "specialAttack6Range",
+    ],
+    [
+        "specialAttack7SkillName",
+        "specialAttack7Timeout",
+        "specialAttack7Chance",
+        "specialAttack7Delay",
+        "specialAttack7Range",
+    ],
+    [
+        "specialAttack8SkillName",
+        "specialAttack8Timeout",
+        "specialAttack8Chance",
+        "specialAttack8Delay",
+        "specialAttack8Range",
+    ],
+];
 
 /// `ControllerAIStateT::GetSkillUseTolerance`.
 pub(crate) const SKILL_USE_TOLERANCE: f32 = 0.5;
@@ -207,54 +268,41 @@ fn default_attack() -> Sym {
     gd_game_core::fixed_sym!(DEFAULT_ATTACK)
 }
 
+/// The per-monster state of its skills: what is ready, running, switched on and being chosen. The record facts
+/// (its skill list, ranges, chances, behaviours) are the [`SkillKit`] of its (record, level), shared by every
+/// monster of them.
 #[derive(Component, Clone, Debug)]
 pub struct MonsterSkills {
+    kit: &'static SkillKit,
     /// `attackSkillName`: (skill, level index, kind, `Skill::GetRange`).
     pub attack: Option<(Sym, usize, Kind, f32)>,
-    pub specials: Vec<Special>,
-    /// `(min, max)` of the short, medium and long range bands.
-    pub bands: [(f32, f32); 3],
-    /// Timed `buffSelf` skills: (skill, level index).
-    pub buff_self: Vec<(Sym, usize)>,
-    /// Toggled `buffSelf` skills, switched on by their first use.
-    toggles: Vec<(Sym, usize)>,
+    /// The special slots a Graeae or Synergy monster swapped in ([`Self::set_kit`]); else the kit's.
+    own: Option<Box<[Special]>>,
+    /// `(delay left, timeout left)` of each special, by position in [`Self::specials`].
+    timers: [(f32, f32); SPECIAL_SLOTS],
+    /// Toggled `buffSelf` skills that are on, and the radius auras and damaging toggles among them.
+    toggled: Vec<(Sym, usize)>,
     /// Toggled skills that are on, other than radius auras (those reach it as aura buffs): (stat record,
     /// level index).
     pub auras: Vec<(Sym, usize)>,
     /// `Skill_BuffAttackRadiusToggled`s that are on.
     damage_auras: Vec<(Sym, usize)>,
-    toggled: Vec<(Sym, usize)>,
     pub buffs: gd_game_core::skill_buffs::TimedBuffs,
     /// `skillCooldownTime` left per used skill.
     cooldowns: Vec<(Sym, f32)>,
-    /// `healSkillName`: (skill, level index, `healSkillDelay`, timer left).
-    pub heal: Option<(Sym, usize, f32, f32)>,
-    pub heal_pct: f32,
-    /// `healLeaderHealthPercentage` (default 0: never).
-    pub heal_leader_pct: f32,
-    pub dying: Option<(Sym, usize, Kind)>,
-    /// `initialSkillName` / `initial2SkillName`, until used.
-    pub initial: Vec<(Sym, usize, Kind)>,
-    /// (`chainInitialSkill`, `chainNextSkill`, on self).
-    pub chain: Option<(Sym, (Sym, usize, Kind), bool)>,
+    /// `healSkillDelay` left.
+    heal_timer: f32,
+    /// The kit's `initial` skills not used yet.
+    initial: &'static [(Sym, usize, Kind)],
     chain_pending: bool,
-    /// `buffOtherSkillName`: (wrapper skill, level index, buff record, seconds).
-    pub buff_other: Option<(Sym, usize, Sym, f32)>,
-    /// `BuffAllyTargeting`: 0 closest, 1 strongest, 2 weakest.
-    pub buff_targeting: u8,
-    buff_self_behaviour: u8,
-    buff_ally_behaviour: u8,
     poll: f32,
     /// A WheneverPossible ally buff is due.
     ally_poll: bool,
     ally_on_found: bool,
-    /// `berserkSkillName`.
-    pub berserk: Option<(Sym, usize, Kind)>,
     /// `Skill_MonsterGenerator`s: (skill, level index, seconds to the next spawn).
     pub generators: Vec<(Sym, usize, f32)>,
-    /// `Skill_OnDeathSpawnActor`s.
-    pub on_death: Vec<(Sym, usize)>,
-    low_health: (f32, f32, bool),
+    /// The low-health trigger fired and not yet reset.
+    low_health_fired: bool,
     in_combat: bool,
     was_aggro: bool,
     /// An attack or cast was seen running: its end is next.
@@ -264,8 +312,6 @@ pub struct MonsterSkills {
     dirty: bool,
     /// Skills `SetAvailability` turns off: a summon skill [`pen_gated`] while one of its summons lives.
     unavailable: Vec<Sym>,
-    /// Its [`pen_gated`] skills among the specials and the attack.
-    mirages: Vec<Sym>,
     /// `Character.activeSkillSet` (0 = default) and the skills `Skill::SetAvailability` turns off for it.
     active_set: i32,
     off_set: Vec<Sym>,
@@ -274,50 +320,417 @@ pub struct MonsterSkills {
     form: Option<(Sym, usize)>,
 }
 
+/// Most special attack slots a monster has (`specialAttack` .. `specialAttack8`).
+const SPECIAL_SLOTS: usize = SPECIAL_KEYS.len();
+
+/// What [`MonsterSkills`] reads from a monster record at one level, baked once per (record, level) by
+/// [`SkillKit::of`] and shared by every monster of them. Kits are leaked: one per (record, level) in the record's
+/// database layer ([`gd_formats::arz::Side`]), so a mod's records have their own and no session adds any.
+#[derive(Debug)]
+pub(crate) struct SkillKit {
+    attack: Option<(Sym, usize, Kind, f32)>,
+    specials: &'static [Special],
+    /// `(min, max)` of the short, medium and long range bands.
+    bands: [(f32, f32); 3],
+    /// Timed `buffSelf` skills: (skill, level index).
+    buff_self: &'static [(Sym, usize)],
+    /// Toggled `buffSelf` skills, switched on by their first use.
+    toggles: &'static [(Sym, usize)],
+    /// `healSkillName`: (skill, level index, `healSkillDelay`).
+    heal: Option<(Sym, usize, f32)>,
+    heal_pct: f32,
+    /// `healLeaderHealthPercentage` (default 0: never).
+    heal_leader_pct: f32,
+    dying: Option<(Sym, usize, Kind)>,
+    /// `initialSkillName` / `initial2SkillName`, until used.
+    initial: &'static [(Sym, usize, Kind)],
+    /// (`chainInitialSkill`, `chainNextSkill`, on self).
+    chain: Option<(Sym, (Sym, usize, Kind), bool)>,
+    /// `buffOtherSkillName`: (wrapper skill, level index, buff record, seconds).
+    buff_other: Option<(Sym, usize, Sym, f32)>,
+    /// `BuffAllyTargeting`: 0 closest, 1 strongest, 2 weakest.
+    buff_targeting: u8,
+    buff_self_behaviour: u8,
+    buff_ally_behaviour: u8,
+    berserk: Option<(Sym, usize, Kind)>,
+    /// `Skill_MonsterGenerator`s: (skill, level index).
+    generators: &'static [(Sym, usize)],
+    /// `Skill_OnDeathSpawnActor`s.
+    on_death: &'static [(Sym, usize)],
+    /// `lowHealthTriggerLevel`, `lowHealthResetLevel`.
+    low_health: (f32, f32),
+    /// Its [`pen_gated`] skills among the specials and the attack.
+    mirages: &'static [Sym],
+    /// [`SkillInfo`] of the attack, the specials, the berserk skill and the default attack.
+    infos: &'static [(Sym, SkillInfo)],
+    /// The toggles `UseInitialSkillIfSet` switches on at startup and the aura lists they imply.
+    toggled: &'static [(Sym, usize)],
+    auras: &'static [(Sym, usize)],
+    damage_auras: &'static [(Sym, usize)],
+    /// The monster's other skill components: its modifiers and secondaries, weapon pool, autocasts.
+    links: Option<gd_game_core::weapon_pool::SkillLinks>,
+    autocasts: Option<crate::autocast::SkillAutocasts>,
+    /// A `Skill_WeaponPool_Charged*` skill keeps charges.
+    charged: bool,
+}
+
+static NO_KIT: SkillKit = SkillKit {
+    attack: None,
+    specials: &[],
+    bands: [(0.0, 4.0), (4.0, 8.0), (8.0, 18.0)],
+    buff_self: &[],
+    toggles: &[],
+    heal: None,
+    heal_pct: 70.0,
+    heal_leader_pct: 0.0,
+    dying: None,
+    initial: &[],
+    chain: None,
+    buff_other: None,
+    buff_targeting: 0,
+    buff_self_behaviour: 2,
+    buff_ally_behaviour: 0,
+    berserk: None,
+    generators: &[],
+    on_death: &[],
+    low_health: (0.0, 0.0),
+    mirages: &[],
+    infos: &[],
+    toggled: &[],
+    auras: &[],
+    damage_auras: &[],
+    links: None,
+    autocasts: None,
+    charged: false,
+};
+
+/// The record facts of a skill the per-frame choice, approach and line-of-sight checks read, baked once by
+/// [`SkillKit::of`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SkillInfo {
+    /// `Skill::GetRange`.
+    range: f32,
+    /// `distanceProfile` is Melee: the enemy's attack slots are used.
+    melee_profile: bool,
+    mv: crate::melee::SkillMove,
+    /// `maxDistanceBuffer` of the weapon charge, blink and path charge classes (0 otherwise).
+    max_dist_buffer: f32,
+    requires_los: bool,
+    skill_set: i32,
+    class: &'static str,
+}
+
+impl SkillInfo {
+    fn of(data: &GameData, r: &gd_formats::arz::Record) -> Self {
+        let profile = r.str("distanceProfile");
+        let charges = matches!(
+            r.class,
+            "Skill_AttackWeaponCharge" | "Skill_AttackWeaponBlink" | "Skill_AttackPathCharge"
+        );
+        Self {
+            range: crate::casting::skill_range(data, r),
+            melee_profile: !matches!(
+                profile,
+                Some("Short" | "Moderate" | "Long" | "Maximum" | "Boss")
+            ),
+            mv: crate::melee::SkillMove::of_class(r.class),
+            max_dist_buffer: if charges {
+                r.f32("maxDistanceBuffer").unwrap_or(0.0)
+            } else {
+                0.0
+            },
+            requires_los: class_requires_los(r.class),
+            skill_set: r.i32("skillSet").unwrap_or(0),
+            class: r.class,
+        }
+    }
+}
+
+impl SkillKit {
+    /// The kit of `rec` at `level`, baked on first use.
+    fn of(data: &GameData, rec: &gd_formats::arz::Record, level: i32) -> &'static Self {
+        static KITS: gd_formats::arz::Side<
+            anvil_platform::sync::Mutex<Vec<(i32, &'static SkillKit)>>,
+        > = gd_formats::arz::Side::new();
+        // A record read from the database has a slot.
+        let kits = KITS
+            .get(rec, || anvil_platform::sync::Mutex::new(Vec::new()))
+            .unwrap();
+        let mut kits = kits.lock();
+        match kits.binary_search_by_key(&level, |k| k.0) {
+            Ok(i) => kits[i].1,
+            Err(i) => {
+                let kit: &'static Self = Box::leak(Box::new(Self::bake(data, rec, level)));
+                kits.insert(i, (level, kit));
+                kit
+            }
+        }
+    }
+
+    /// `Monster::InitSkillsInController`'s reads of the record, and the skill components the monster's skill list
+    /// makes.
+    fn bake(data: &GameData, rec: &gd_formats::arz::Record, level: i32) -> Self {
+        let levels = gd_sim::actor::monster_skill_levels(rec, level);
+        // `FindSkillId`: only the monster's own skills.
+        let own = |key: &str| {
+            let name = Sym::new(rec.str(key)?);
+            let &(n, l) = levels.iter().find(|(n, _)| *n == name)?;
+            Some((n, l as usize - 1, data.db.get_sym(n)?))
+        };
+        let band = |key: &str| match rec.str(key).unwrap_or("") {
+            "ShortRange" => 1,
+            "MediumRange" => 2,
+            "LongRange" => 3,
+            _ => 0,
+        };
+        let mut specials = Vec::new();
+        let mut mirages = Vec::new();
+        let mut infos = Vec::new();
+        for (slot, [skill_key, timeout_key, chance_key, delay_key, range_key]) in
+            SPECIAL_KEYS.into_iter().enumerate()
+        {
+            let Some((skill, li, r)) = own(skill_key) else {
+                continue;
+            };
+            let kind = kind_of(r);
+            if matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle) {
+                debug!("{}: special {skill} ({}) not supported", rec.name, r.class);
+                continue;
+            }
+            if pen_gated(r) {
+                mirages.push(skill);
+            }
+            let info = SkillInfo::of(data, r);
+            infos.push((skill, info));
+            specials.push(Special {
+                slot,
+                skill,
+                level_index: li,
+                kind,
+                chance: rec.f32(chance_key).unwrap_or(0.0),
+                delay: rec.f32(delay_key).unwrap_or(0.0),
+                band: band(range_key),
+                range: info.range,
+                timeout: rec.f32(timeout_key).unwrap_or(0.0),
+            });
+        }
+        let attack = own("attackSkillName").and_then(|(s, li, r)| {
+            let kind = kind_of(r);
+            (!matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle)).then(|| {
+                if pen_gated(r) {
+                    mirages.push(s);
+                }
+                let info = SkillInfo::of(data, r);
+                infos.push((s, info));
+                (s, li, kind, info.range)
+            })
+        });
+        infos.extend(own("berserkSkillName").map(|(s, _, r)| (s, SkillInfo::of(data, r))));
+        infos.extend(
+            data.db
+                .get_sym(default_attack())
+                .map(|r| (default_attack(), SkillInfo::of(data, r))),
+        );
+        let f = |k: &str| rec.f32(k).unwrap_or(0.0);
+        let mut buff_self = Vec::new();
+        let mut toggles = Vec::new();
+        for k in [
+            "buffSelfSkillName",
+            "buffSelf2SkillName",
+            "buffSelf3SkillName",
+        ] {
+            let Some((s, li, r)) = own(k) else { continue };
+            if gd_sim::skills::is_toggle(r.class) {
+                toggles.push((s, li));
+            } else if kind_of(r) == Kind::Buff {
+                buff_self.push((s, li));
+            }
+        }
+        let castable = |k: &str| {
+            own(k).and_then(|(s, li, r)| {
+                let kind = kind_of(r);
+                (!matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle))
+                    .then_some((s, li, kind))
+            })
+        };
+        let ctl = rec.str("controller").and_then(|c| data.db.get(c));
+        // Initial skills that are toggles go on at startup (`UseInitialSkillIfSet`).
+        let (mut toggled, mut auras, mut damage_auras) = (Vec::new(), Vec::new(), Vec::new());
+        for k in ["initialSkillName", "initial2SkillName"] {
+            if let Some((n, li, r)) = own(k)
+                && gd_sim::skills::is_toggle(r.class)
+            {
+                let (aura, damage) = toggle_lists(r, n, li);
+                auras.extend(aura);
+                damage_auras.extend(damage);
+                toggled.push((n, li));
+            }
+        }
+        // Weapon-pool skills (`SkillManager::SelectWeaponPoolSkill`): the list's `Skill_WPAttack*` with a chance
+        // weight make the pool (PORT: their weapon requirements are not checked), and a
+        // `Skill_WeaponPool_Charged*` skill keeps charges.
+        let mut links = gd_game_core::weapon_pool::SkillLinks::of_list(data.db, &levels);
+        let autocasts = crate::autocast::SkillAutocasts::of(data.db, &levels);
+        let mut charged = false;
+        for &(s, level) in &levels {
+            let Some(sr) = data.db.get_sym(s) else {
+                continue;
+            };
+            let li = level.max(1) as usize - 1;
+            charged |= gd_game_core::weapon_pool::is_pool_parent(sr);
+            if sr.class.starts_with("Skill_WPAttack") {
+                let mods: Vec<(&gd_formats::arz::Record, usize)> = links
+                    .mods_of(s)
+                    .iter()
+                    .filter_map(|(m, l)| data.db.get_sym(*m).map(|r| (r, *l)))
+                    .collect();
+                let w = gd_sim::weapon_pool::chance_weight(sr, li, &mods);
+                if w > 0 {
+                    links.pool.push((s, li, w));
+                }
+            }
+        }
+        let has_links = charged
+            || !links.pool.is_empty()
+            || !links.secondaries.is_empty()
+            || !links.mods.is_empty();
+        let heal_delay = rec.f32("healSkillDelay").unwrap_or(0.0);
+        let kit = Self {
+            heal: own("healSkillName").map(|(s, li, _)| (s, li, heal_delay)),
+            heal_pct: ctl
+                .as_ref()
+                .and_then(|c| c.f32("healAllyHealthPercentage"))
+                .unwrap_or(70.0),
+            heal_leader_pct: ctl
+                .as_ref()
+                .and_then(|c| c.f32("healLeaderHealthPercentage"))
+                .unwrap_or(0.0),
+            dying: castable("dyingSkillName"),
+            initial: leak(
+                ["initialSkillName", "initial2SkillName"]
+                    .iter()
+                    .filter_map(|k| castable(k))
+                    .collect(),
+            ),
+            chain: rec
+                .str("chainInitialSkill")
+                .filter(|c| !c.is_empty())
+                .and_then(|first| {
+                    let next = rec.str("chainNextSkill").filter(|c| !c.is_empty())?;
+                    let next_sym = Sym::new(next);
+                    let li = levels
+                        .iter()
+                        .find(|(n, _)| *n == next_sym)
+                        .map_or(0, |(_, l)| *l as usize - 1);
+                    let kind = kind_of(data.db.get(next)?);
+                    (kind != Kind::Unsupported).then(|| {
+                        (
+                            Sym::new(first),
+                            (next_sym, li, kind),
+                            rec.str("chainBehavior") == Some("UseOnSelf"),
+                        )
+                    })
+                }),
+            berserk: castable("berserkSkillName"),
+            generators: leak(
+                levels
+                    .iter()
+                    .filter(|(n, _)| {
+                        data.db
+                            .get_sym(*n)
+                            .is_some_and(|r| r.class == "Skill_MonsterGenerator")
+                    })
+                    .map(|&(n, l)| (n, l.max(1) as usize - 1))
+                    .collect(),
+            ),
+            on_death: leak(
+                levels
+                    .iter()
+                    .filter(|(n, _)| {
+                        data.db
+                            .get_sym(*n)
+                            .is_some_and(|r| r.class == "Skill_OnDeathSpawnActor")
+                    })
+                    .map(|&(n, l)| (n, l.max(1) as usize - 1))
+                    .collect(),
+            ),
+            // A `Skill_BuffRadius` without a duration is instant.
+            buff_other: own("buffOtherSkillName").and_then(|(s, li, r)| {
+                let inner = gd_game_core::casting::profile_sym(r).unwrap_or(s);
+                let secs = data
+                    .db
+                    .get_sym(inner)
+                    .map_or(0.0, |b| level_f(b, "skillActiveDuration", li));
+                (secs > 0.0 || r.class == "Skill_BuffRadius").then_some((s, li, inner, secs))
+            }),
+            buff_targeting: match ctl.as_ref().and_then(|c| c.str("BuffAllyTargeting")) {
+                Some("BuffStrongest") => 1,
+                Some("BuffWeakest") => 2,
+                _ => 0,
+            },
+            buff_self_behaviour: behaviour(ctl.as_ref().and_then(|c| c.str("BuffSelfBehavior")), 2),
+            buff_ally_behaviour: behaviour(ctl.as_ref().and_then(|c| c.str("BuffAllyBehavior")), 0),
+            low_health: (f("lowHealthTriggerLevel"), f("lowHealthResetLevel")),
+            attack,
+            specials: leak(specials),
+            mirages: leak(mirages),
+            bands: [
+                (f("shortRangeMin"), f("shortRangeMax")),
+                (f("mediumRangeMin"), f("mediumRangeMax")),
+                (f("longRangeMin"), f("longRangeMax")),
+            ],
+            buff_self: leak(buff_self),
+            toggles: leak(toggles),
+            infos: leak(infos),
+            toggled: leak(toggled),
+            auras: leak(auras),
+            damage_auras: leak(damage_auras),
+            links: has_links.then_some(links),
+            autocasts,
+            charged,
+        };
+        if !kit.specials.is_empty()
+            || kit.attack.is_some()
+            || !kit.buff_self.is_empty()
+            || !kit.auras.is_empty()
+        {
+            debug!(
+                "{}: attack {:?}, specials {:?}, buffs {:?}, auras {:?}",
+                rec.name,
+                kit.attack.as_ref().map(|a| &a.0),
+                kit.specials
+                    .iter()
+                    .map(|x| (&x.skill, x.band, x.chance, x.delay))
+                    .collect::<Vec<_>>(),
+                kit.buff_self,
+                kit.auras
+            );
+        }
+        kit
+    }
+}
+
+fn leak<T>(v: Vec<T>) -> &'static [T] {
+    Vec::leak(v)
+}
+
+/// What a toggle's switching on adds to the aura lists: its stat record unless it is a radius aura (those come
+/// back as aura buffs), and itself when it is a `Skill_BuffAttackRadiusToggled`.
+fn toggle_lists(
+    rec: &gd_formats::arz::Record,
+    skill: Sym,
+    li: usize,
+) -> (Option<(Sym, usize)>, Option<(Sym, usize)>) {
+    (
+        (rec.class != "Skill_BuffRadiusToggled")
+            .then(|| (gd_game_core::casting::profile_sym(rec).unwrap_or(skill), li)),
+        (rec.class == "Skill_BuffAttackRadiusToggled").then_some((skill, li)),
+    )
+}
+
 impl Default for MonsterSkills {
     fn default() -> Self {
-        Self {
-            attack: None,
-            specials: Vec::new(),
-            bands: [(0.0, 4.0), (4.0, 8.0), (8.0, 18.0)],
-            buff_self: Vec::new(),
-            toggles: Vec::new(),
-            auras: Vec::new(),
-            damage_auras: Vec::new(),
-            toggled: Vec::new(),
-            buffs: gd_game_core::skill_buffs::TimedBuffs::default(),
-            cooldowns: Vec::new(),
-            heal: None,
-            heal_pct: 70.0,
-            heal_leader_pct: 0.0,
-            dying: None,
-            initial: Vec::new(),
-            chain: None,
-            chain_pending: false,
-            buff_other: None,
-            buff_targeting: 0,
-            buff_self_behaviour: 2,
-            buff_ally_behaviour: 0,
-            poll: BUFF_POLL,
-            ally_poll: false,
-            ally_on_found: false,
-            berserk: None,
-            generators: Vec::new(),
-            on_death: Vec::new(),
-            low_health: (0.0, 0.0, false),
-            in_combat: false,
-            was_aggro: false,
-            attacking: false,
-            pick: None,
-            repick: 0.0,
-            dirty: false,
-            unavailable: Vec::new(),
-            mirages: Vec::new(),
-            active_set: 0,
-            off_set: Vec::new(),
-            allowed: Vec::new(),
-            form: None,
-        }
+        Self::new(&NO_KIT)
     }
 }
 
@@ -346,8 +759,8 @@ impl MonsterSkills {
             .collect();
         for &(s, li) in &off {
             let stats = db
-                .get(s.as_str())
-                .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
+                .get_sym(s)
+                .and_then(gd_game_core::casting::profile_sym)
                 .unwrap_or(s);
             if let Some(i) = self.auras.iter().position(|a| a.0 == stats && a.1 == li) {
                 self.auras.remove(i);
@@ -369,9 +782,29 @@ impl MonsterSkills {
         attack: Option<(Sym, usize, Kind, f32)>,
         specials: Vec<Special>,
     ) {
+        debug_assert!(specials.len() <= SPECIAL_SLOTS);
         self.attack = attack;
-        self.specials = specials;
+        self.timers = [(0.0, 0.0); SPECIAL_SLOTS];
+        for (t, s) in self.timers.iter_mut().zip(&specials) {
+            *t = (0.0, s.timeout);
+        }
+        self.own = Some(specials.into());
         self.pick = None;
+    }
+
+    /// The special attack slots in `ChooseBestSkill`'s order.
+    pub fn specials(&self) -> &[Special] {
+        self.own.as_deref().unwrap_or(self.kit.specials)
+    }
+
+    /// `SkillManager::SkillUsed` re-arms the used special's delay.
+    pub(crate) fn rearm_special(&mut self, i: usize) {
+        self.timers[i].0 = self.specials()[i].delay;
+    }
+
+    /// `Skill_OnDeathSpawnActor`s: (skill, level index).
+    pub fn on_death(&self) -> &'static [(Sym, usize)] {
+        self.kit.on_death
     }
 
     pub(crate) fn toggle_is_on(&self, skill: Sym) -> bool {
@@ -387,7 +820,7 @@ impl MonsterSkills {
         on: bool,
     ) {
         if on {
-            if let Some(r) = db.get(skill.as_str()).filter(|_| !self.toggle_is_on(skill)) {
+            if let Some(r) = db.get_sym(skill).filter(|_| !self.toggle_is_on(skill)) {
                 self.toggle_on(r, skill, li);
             }
             return;
@@ -397,8 +830,8 @@ impl MonsterSkills {
         };
         let (s, li) = self.toggled.remove(i);
         let stats = db
-            .get(s.as_str())
-            .and_then(|r| gd_sim::skills::profile_name(r).map(Sym::new))
+            .get_sym(s)
+            .and_then(gd_game_core::casting::profile_sym)
             .unwrap_or(s);
         if let Some(i) = self.auras.iter().position(|a| a.0 == stats && a.1 == li) {
             self.auras.remove(i);
@@ -433,15 +866,9 @@ impl MonsterSkills {
     /// A toggled skill switches on: its stats (a radius aura's come back as aura buffs), and its damage when
     /// it is a `Skill_BuffAttackRadiusToggled`.
     fn toggle_on(&mut self, rec: &gd_formats::arz::Record, skill: Sym, li: usize) {
-        if rec.class != "Skill_BuffRadiusToggled" {
-            self.auras.push((
-                gd_sim::skills::profile_name(rec).map_or(skill, Sym::new),
-                li,
-            ));
-        }
-        if rec.class == "Skill_BuffAttackRadiusToggled" {
-            self.damage_auras.push((skill, li));
-        }
+        let (aura, damage) = toggle_lists(rec, skill, li);
+        self.auras.extend(aura);
+        self.damage_auras.extend(damage);
         self.toggled.push((skill, li));
         self.dirty = true;
     }
@@ -454,7 +881,7 @@ impl MonsterSkills {
             .toggled
             .iter()
             .filter(|(s, _)| {
-                db.get(s.as_str())
+                db.get_sym(*s)
                     .is_some_and(|r| r.class == "Skill_BuffRadiusToggled")
             })
             .copied();
@@ -463,187 +890,60 @@ impl MonsterSkills {
             .list
             .iter()
             .filter(|b| {
-                db.get(b.0.as_str())
+                db.get_sym(b.0)
                     .is_some_and(|r| r.class == "Skill_BuffRadius")
             })
             .map(|b| (b.0, b.1));
         toggles
             .chain(timed)
-            .filter_map(|(s, li)| crate::auras::emission(db, s, li, Vec::new(), true))
+            .filter_map(|(s, li)| crate::auras::emission(db, s, li, &[], true))
             .collect()
     }
 
-    fn from_record(data: &GameData, record: &str, level: i32) -> Option<Self> {
-        let rec = data.db.get(record)?;
-        let levels = gd_sim::actor::monster_skill_levels(rec, level);
-        // `FindSkillId`: only the monster's own skills.
-        let own = |key: &str| -> Option<(Sym, usize, gd_formats::arz::Record)> {
-            let name = Sym::new(rec.str(key)?);
-            let &(n, l) = levels.iter().find(|(n, _)| *n == name)?;
-            Some((n, l as usize - 1, data.db.get_owned(n.as_str())?))
-        };
-        let band = |key: &str| match rec.str(key).unwrap_or("") {
-            "ShortRange" => 1,
-            "MediumRange" => 2,
-            "LongRange" => 3,
-            _ => 0,
-        };
-        let mut specials = Vec::new();
-        let mut mirages = Vec::new();
-        for (slot, i) in ["", "2", "3", "4", "5", "6", "7", "8"]
-            .into_iter()
-            .enumerate()
-        {
-            let Some((skill, li, r)) = own(&format!("specialAttack{i}SkillName")) else {
-                continue;
-            };
-            let kind = kind_of(&r);
-            if matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle) {
-                debug!("{record}: special {skill} ({}) not supported", r.class);
-                continue;
-            }
-            let timeout = rec.f32(&format!("specialAttack{i}Timeout")).unwrap_or(0.0);
-            if pen_gated(&r) {
-                mirages.push(skill);
-            }
-            specials.push(Special {
-                slot,
-                skill,
-                level_index: li,
-                kind,
-                chance: rec.f32(&format!("specialAttack{i}Chance")).unwrap_or(0.0),
-                delay: rec.f32(&format!("specialAttack{i}Delay")).unwrap_or(0.0),
-                band: band(&format!("specialAttack{i}Range")),
-                range: crate::casting::skill_range(data, &r),
-                timeout,
-                delay_left: 0.0,
-                timeout_left: timeout,
-            });
+    /// The skills of a `record` monster at `level`; the default (no skills) for a record the database lacks.
+    pub(crate) fn of(data: &GameData, record: Sym, level: i32) -> Self {
+        Self::new(
+            data.db
+                .get_sym(record)
+                .map_or(&NO_KIT, |rec| SkillKit::of(data, rec, level)),
+        )
+    }
+
+    fn new(kit: &'static SkillKit) -> Self {
+        let mut timers = [(0.0, 0.0); SPECIAL_SLOTS];
+        for (t, s) in timers.iter_mut().zip(kit.specials) {
+            *t = (0.0, s.timeout);
         }
-        let attack = own("attackSkillName").and_then(|(s, li, r)| {
-            let kind = kind_of(&r);
-            (!matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle)).then(|| {
-                if pen_gated(&r) {
-                    mirages.push(s);
-                }
-                (s, li, kind, crate::casting::skill_range(data, &r))
-            })
-        });
-        let f = |k: &str| rec.f32(k).unwrap_or(0.0);
-        let mut buff_self = Vec::new();
-        let mut toggles = Vec::new();
-        for k in [
-            "buffSelfSkillName",
-            "buffSelf2SkillName",
-            "buffSelf3SkillName",
-        ] {
-            let Some((s, li, r)) = own(k) else { continue };
-            if gd_sim::skills::is_toggle(&r.class) {
-                toggles.push((s, li));
-            } else if kind_of(&r) == Kind::Buff {
-                buff_self.push((s, li));
-            }
+        Self {
+            kit,
+            attack: kit.attack,
+            own: None,
+            timers,
+            toggled: kit.toggled.to_vec(),
+            auras: kit.auras.to_vec(),
+            damage_auras: kit.damage_auras.to_vec(),
+            buffs: gd_game_core::skill_buffs::TimedBuffs::default(),
+            cooldowns: Vec::new(),
+            heal_timer: kit.heal.map_or(0.0, |h| h.2),
+            initial: kit.initial,
+            chain_pending: false,
+            poll: BUFF_POLL,
+            ally_poll: false,
+            ally_on_found: false,
+            generators: kit.generators.iter().map(|&(s, li)| (s, li, 0.0)).collect(),
+            low_health_fired: false,
+            in_combat: false,
+            was_aggro: false,
+            attacking: false,
+            pick: None,
+            repick: 0.0,
+            dirty: !kit.toggled.is_empty(),
+            unavailable: Vec::new(),
+            active_set: 0,
+            off_set: Vec::new(),
+            allowed: Vec::new(),
+            form: None,
         }
-        let castable = |k: &str| {
-            own(k).and_then(|(s, li, r)| {
-                let kind = kind_of(&r);
-                (!matches!(kind, Kind::Unsupported | Kind::Beam | Kind::Toggle))
-                    .then_some((s, li, kind))
-            })
-        };
-        let ctl = rec.str("controller").and_then(|c| data.db.get(c));
-        let delay = rec.f32("healSkillDelay").unwrap_or(0.0);
-        let mut s = Self {
-            heal: own("healSkillName").map(|(s, li, _)| (s, li, delay, delay)),
-            heal_pct: ctl
-                .as_ref()
-                .and_then(|c| c.f32("healAllyHealthPercentage"))
-                .unwrap_or(70.0),
-            heal_leader_pct: ctl
-                .as_ref()
-                .and_then(|c| c.f32("healLeaderHealthPercentage"))
-                .unwrap_or(0.0),
-            dying: castable("dyingSkillName"),
-            initial: ["initialSkillName", "initial2SkillName"]
-                .iter()
-                .filter_map(|k| castable(k))
-                .collect(),
-            chain: rec
-                .str("chainInitialSkill")
-                .filter(|c| !c.is_empty())
-                .and_then(|first| {
-                    let next = rec.str("chainNextSkill").filter(|c| !c.is_empty())?;
-                    let next_sym = Sym::new(next);
-                    let li = levels
-                        .iter()
-                        .find(|(n, _)| *n == next_sym)
-                        .map_or(0, |(_, l)| *l as usize - 1);
-                    let kind = kind_of(data.db.get(next)?);
-                    (kind != Kind::Unsupported).then(|| {
-                        (
-                            Sym::new(first),
-                            (next_sym, li, kind),
-                            rec.str("chainBehavior") == Some("UseOnSelf"),
-                        )
-                    })
-                }),
-            berserk: castable("berserkSkillName"),
-            generators: levels
-                .iter()
-                .filter(|(n, _)| {
-                    data.db
-                        .get(n.as_str())
-                        .is_some_and(|r| r.class == "Skill_MonsterGenerator")
-                })
-                .map(|&(n, l)| (n, l.max(1) as usize - 1, 0.0))
-                .collect(),
-            on_death: levels
-                .iter()
-                .filter(|(n, _)| {
-                    data.db
-                        .get(n.as_str())
-                        .is_some_and(|r| r.class == "Skill_OnDeathSpawnActor")
-                })
-                .map(|&(n, l)| (n, l.max(1) as usize - 1))
-                .collect(),
-            // A `Skill_BuffRadius` without a duration is instant.
-            buff_other: own("buffOtherSkillName").and_then(|(s, li, r)| {
-                let inner = gd_sim::skills::profile_name(&r).map_or(s, Sym::new);
-                let secs = data
-                    .db
-                    .get(inner.as_str())
-                    .map_or(0.0, |b| level_f(b, "skillActiveDuration", li));
-                (secs > 0.0 || r.class == "Skill_BuffRadius").then_some((s, li, inner, secs))
-            }),
-            buff_targeting: match ctl.as_ref().and_then(|c| c.str("BuffAllyTargeting")) {
-                Some("BuffStrongest") => 1,
-                Some("BuffWeakest") => 2,
-                _ => 0,
-            },
-            buff_self_behaviour: behaviour(ctl.as_ref().and_then(|c| c.str("BuffSelfBehavior")), 2),
-            buff_ally_behaviour: behaviour(ctl.as_ref().and_then(|c| c.str("BuffAllyBehavior")), 0),
-            low_health: (f("lowHealthTriggerLevel"), f("lowHealthResetLevel"), false),
-            attack,
-            specials,
-            mirages,
-            bands: [
-                (f("shortRangeMin"), f("shortRangeMax")),
-                (f("mediumRangeMin"), f("mediumRangeMax")),
-                (f("longRangeMin"), f("longRangeMax")),
-            ],
-            buff_self,
-            toggles,
-            ..Self::default()
-        };
-        // Initial skills that are toggles go on at startup (`UseInitialSkillIfSet`).
-        for k in ["initialSkillName", "initial2SkillName"] {
-            if let Some((n, li, r)) = own(k)
-                && gd_sim::skills::is_toggle(&r.class)
-            {
-                s.toggle_on(&r, n, li);
-            }
-        }
-        Some(s)
     }
 
     /// Not turned off by `SetAvailability` (a mirage with live copies, a skill of another set).
@@ -665,18 +965,19 @@ impl MonsterSkills {
     pub fn set_active_set(&mut self, data: &GameData, set: i32, allowed: &[String]) {
         self.active_set = set;
         self.allowed = allowed.to_vec();
-        let mut names: Vec<Sym> = self.specials.iter().map(|s| s.skill).collect();
+        let kit = self.kit;
+        let mut names: Vec<Sym> = self.specials().iter().map(|s| s.skill).collect();
         names.extend(self.attack.iter().map(|a| a.0));
-        names.extend(self.buff_self.iter().map(|b| b.0));
-        names.extend(self.toggles.iter().map(|b| b.0));
-        names.extend(self.berserk.iter().map(|b| b.0));
+        names.extend(kit.buff_self.iter().map(|b| b.0));
+        names.extend(kit.toggles.iter().map(|b| b.0));
+        names.extend(kit.berserk.iter().map(|b| b.0));
         names.extend(self.initial.iter().map(|b| b.0));
-        names.extend(self.heal.iter().map(|b| b.0));
+        names.extend(kit.heal.iter().map(|b| b.0));
         self.off_set = names
             .into_iter()
             .filter(|n| {
                 data.db
-                    .get(n.as_str())
+                    .get_sym(*n)
                     .and_then(|r| r.i32("skillSet"))
                     .is_some_and(|k| k != 0 && k != set)
             })
@@ -691,8 +992,15 @@ impl MonsterSkills {
 
     /// A skill is used: its `skillCooldownTime` starts; a `Skill_BuffRadius`'s is its `buffSkillName`
     /// record's.
-    pub(crate) fn used(&mut self, data: &GameData, cb: &Combatant, skill: Sym, li: usize) {
-        let cd = data.db.get(skill.as_str()).map_or(0.0, |r| {
+    pub(crate) fn used(
+        &mut self,
+        profiles: &Profiles,
+        data: &GameData,
+        cb: &Combatant,
+        skill: Sym,
+        li: usize,
+    ) {
+        let cd = data.db.get_sym(skill).map_or(0.0, |r| {
             let profile = (r.class == "Skill_BuffRadius")
                 .then(|| gd_sim::skills::profile_name(r).and_then(|b| data.db.get(b)))
                 .flatten()
@@ -701,8 +1009,7 @@ impl MonsterSkills {
                 profile,
                 li,
                 &[],
-                cb.profile
-                    .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
+                profiles[cb.profile].skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction),
             )
         });
         if cd > 0.0 {
@@ -713,21 +1020,22 @@ impl MonsterSkills {
     /// Disruption (`SkillManager::ApplyCooldownDamage`): every skill disruption reaches cools down for `secs`
     /// unless it already does for longer.
     pub(crate) fn disrupt(&mut self, db: &gd_formats::vfs::Database, secs: f32) {
-        let mut names: Vec<Sym> = self.specials.iter().map(|s| s.skill).collect();
+        let kit = self.kit;
+        let mut names: Vec<Sym> = self.specials().iter().map(|s| s.skill).collect();
         names.extend(self.attack.iter().map(|a| a.0));
-        names.extend(self.buff_self.iter().map(|b| b.0));
-        names.extend(self.toggles.iter().map(|b| b.0));
-        names.extend(self.heal.iter().map(|b| b.0));
-        names.extend(self.berserk.iter().map(|b| b.0));
+        names.extend(kit.buff_self.iter().map(|b| b.0));
+        names.extend(kit.toggles.iter().map(|b| b.0));
+        names.extend(kit.heal.iter().map(|b| b.0));
+        names.extend(kit.berserk.iter().map(|b| b.0));
         names.extend(self.initial.iter().map(|b| b.0));
-        names.extend(self.buff_other.iter().map(|b| b.0));
-        if let Some((first, (next, ..), _)) = self.chain {
+        names.extend(kit.buff_other.iter().map(|b| b.0));
+        if let Some((first, (next, ..), _)) = kit.chain {
             names.extend([first, next]);
         }
         names.sort();
         names.dedup();
         for n in names {
-            if db.get(n.as_str()).is_some_and(gd_sim::skills::disruptable) {
+            if db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {
                 gd_game_core::casting::replace_cooldown(&mut self.cooldowns, n, secs);
             }
         }
@@ -740,12 +1048,12 @@ impl MonsterSkills {
             self.in_combat = true;
         }
         let in_combat = self.in_combat;
-        for s in &mut self.specials {
-            if s.delay_left > 0.0 {
-                s.delay_left -= dt;
+        for t in &mut self.timers {
+            if t.0 > 0.0 {
+                t.0 -= dt;
             }
-            if in_combat && s.timeout_left > 0.0 {
-                s.timeout_left -= dt;
+            if in_combat && t.1 > 0.0 {
+                t.1 -= dt;
             }
         }
     }
@@ -757,20 +1065,21 @@ impl MonsterSkills {
             return true;
         }
         let Some(gap) = gap else { return false };
-        let (lo, hi) = self.bands[band - 1];
+        let (lo, hi) = self.kit.bands[band - 1];
         let g = gap.max(0.5);
         g > lo && g < hi
     }
 
     /// `ChooseBestSkill`. In a form the set gate bars specials and the attack skill: then the plain swing when
     /// allowed, else nothing.
-    pub(crate) fn choose(&self, data: &GameData, gap: Option<f32>) -> Pick {
-        let barred = |s: Sym| self.barred(data, s);
-        (0..self.specials.len())
+    pub(crate) fn choose(&self, gap: Option<f32>) -> Pick {
+        let barred = |s: Sym| self.barred(s);
+        let specials = self.specials();
+        (0..specials.len())
             .find(|&i| {
-                let s = &self.specials[i];
-                s.delay_left <= 0.0
-                    && s.timeout_left <= 0.0
+                let s = &specials[i];
+                self.timers[i].0 <= 0.0
+                    && self.timers[i].1 <= 0.0
                     && (gd_game_core::rng::u32(..100) as f32) < s.chance
                     && self.ready(s.skill)
                     && self.in_band(s.band, gap)
@@ -779,7 +1088,7 @@ impl MonsterSkills {
             .map_or_else(
                 || match &self.attack {
                     Some(a) if !barred(a.0) => Pick::Attack,
-                    _ if !self.barred(data, default_attack()) => Pick::Plain,
+                    _ if !self.barred(default_attack()) => Pick::Plain,
                     _ => Pick::Nothing,
                 },
                 Pick::Special,
@@ -788,13 +1097,18 @@ impl MonsterSkills {
 
     /// `ChooseBestSkill`'s set gate fails for `skill`: its `skillSet` is not the active set and, in a form,
     /// its class is not allowed.
-    pub fn barred(&self, data: &GameData, skill: Sym) -> bool {
-        let Some(r) = data.db.get(skill.as_str()) else {
+    pub fn barred(&self, skill: Sym) -> bool {
+        let Some(i) = self.info(skill) else {
             return false;
         };
-        r.i32("skillSet").unwrap_or(0) != self.active_set
+        i.skill_set != self.active_set
             && (self.active_set == 0
-                || !gd_sim::skills::global_skill_allowed(&r.class, &self.allowed))
+                || !gd_sim::skills::global_skill_allowed(i.class, &self.allowed))
+    }
+
+    /// The baked facts of the attack, a special, the berserk skill or the default attack.
+    fn info(&self, skill: Sym) -> Option<&SkillInfo> {
+        self.kit.infos.iter().find(|i| i.0 == skill).map(|i| &i.1)
     }
 
     /// The controller's state has a skill (the state data's skill id, read by `Skill_Shapeshift::Update`).
@@ -807,11 +1121,13 @@ impl MonsterSkills {
     /// `ChooseBestBuffSelfSkill`: the first self buff that is ready and not running.
     fn best_self_buff(&self) -> Option<(Sym, usize, bool)> {
         let toggles = self
+            .kit
             .toggles
             .iter()
             .filter(|(s, _)| !self.toggled.iter().any(|t| t.0 == *s))
             .map(|&(s, li)| (s, li, true));
         let timed = self
+            .kit
             .buff_self
             .iter()
             .filter(|(s, _)| !self.buffs.list.iter().any(|b| b.0 == *s))
@@ -838,7 +1154,7 @@ fn skill_upkeep(
             Query<&MonsterSkills, Added<MonsterSkills>>,
             crate::creature::Spawner,
             ResMut<gd_game_core::character::AnimCache>,
-            Local<anvil_platform::collections::HashSet<String>>,
+            Local<gd_formats::sym::SymSet>,
             gd_game_core::session::NewSession,
         ),
         (
@@ -887,71 +1203,20 @@ pub(crate) fn init_skills(
     q: Query<(Entity, &Monster), (With<MonsterAi>, Without<MonsterSkills>)>,
 ) {
     for (e, m) in &q {
-        let mut s = MonsterSkills::from_record(&data, &m.record, m.level).unwrap_or_default();
-        s.set_active_set(&data, 0, &[]);
-        if !s.specials.is_empty()
-            || s.attack.is_some()
-            || !s.buff_self.is_empty()
-            || !s.auras.is_empty()
-        {
-            debug!(
-                "{}: attack {:?}, specials {:?}, buffs {:?}, auras {:?}",
-                m.record,
-                s.attack.as_ref().map(|a| &a.0),
-                s.specials
-                    .iter()
-                    .map(|x| (&x.skill, x.band, x.chance, x.delay))
-                    .collect::<Vec<_>>(),
-                s.buff_self,
-                s.auras
-            );
-        }
+        let s = MonsterSkills::of(&data, m.record, m.level);
+        let kit = s.kit;
         sync_damage_auras(&mut commands, &data, e, &s);
         commands.entity(e).try_put(s);
-        if let Some(rec) = data.db.get(&m.record) {
-            let list = gd_sim::actor::monster_skill_levels(rec, m.level);
-            let mut links = gd_game_core::weapon_pool::SkillLinks::of_list(&data.db, &list);
-            if let Some(a) = crate::autocast::SkillAutocasts::of(&data.db, &list) {
-                commands.entity(e).try_put(a);
-            }
-            // Weapon-pool skills (`SkillManager::SelectWeaponPoolSkill`): the list's `Skill_WPAttack*` with a
-            // chance weight make the pool (PORT: their weapon requirements are not checked), and a
-            // `Skill_WeaponPool_Charged*` skill keeps charges.
-            let mut charged = false;
-            for &(s, level) in &list {
-                let Some(sr) = data.db.get(s.as_str()) else {
-                    continue;
-                };
-                let li = level.max(1) as usize - 1;
-                charged |= gd_game_core::weapon_pool::is_pool_parent(sr);
-                if sr.class.starts_with("Skill_WPAttack") {
-                    let mods: Vec<(gd_formats::arz::Record, usize)> = links
-                        .mods_of(s)
-                        .iter()
-                        .filter_map(|(m, l)| data.db.get_owned(m.as_str()).map(|r| (r, *l)))
-                        .collect();
-                    let w = gd_sim::weapon_pool::chance_weight(
-                        sr,
-                        li,
-                        &mods.iter().map(|(r, l)| (r, *l)).collect::<Vec<_>>(),
-                    );
-                    if w > 0 {
-                        links.pool.push((s, li, w));
-                    }
-                }
-            }
-            if charged {
-                commands
-                    .entity(e)
-                    .try_put(gd_game_core::weapon_pool::PoolCharges::default());
-            }
-            if charged
-                || !links.pool.is_empty()
-                || !links.secondaries.is_empty()
-                || !links.mods.is_empty()
-            {
-                commands.entity(e).try_put(links);
-            }
+        if let Some(a) = &kit.autocasts {
+            commands.entity(e).try_put(a.clone());
+        }
+        if kit.charged {
+            commands
+                .entity(e)
+                .try_put(gd_game_core::weapon_pool::PoolCharges::default());
+        }
+        if let Some(links) = &kit.links {
+            commands.entity(e).try_put(links.clone());
         }
     }
 }
@@ -968,7 +1233,7 @@ pub(crate) fn sync_damage_auras(
         .iter()
         .filter_map(|&(n, li)| {
             data.db
-                .get(n.as_str())
+                .get_sym(n)
                 .map(|r| gd_game_core::casting::DamageAura::new(r, n, li, true))
         })
         .collect();
@@ -995,7 +1260,7 @@ pub struct QuestUseSkill {
 pub struct SkillsDisabled;
 
 /// Starts the commanded casts once the monster is free.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn quest_use_skill(
     mut commands: Commands,
     data: Res<GameData>,
@@ -1016,7 +1281,7 @@ fn quest_use_skill(
 ) {
     for (e, mut tf, mut ch, m, cmd) in &mut q {
         commands.entity(e).try_strip::<QuestUseSkill>();
-        let Some(rec) = data.db.get(&m.record) else {
+        let Some(rec) = data.db.get_sym(m.record) else {
             continue;
         };
         // `FindSkillId`: only the monster's own skills.
@@ -1025,7 +1290,7 @@ fn quest_use_skill(
             debug!("quest skill {}: {} does not have it", cmd.skill, m.record);
             continue;
         };
-        let Some(sk) = data.db.get(name.as_str()) else {
+        let Some(sk) = data.db.get_sym(name) else {
             continue;
         };
         let kind = kind_of(sk);
@@ -1049,7 +1314,7 @@ fn quest_use_skill(
 }
 
 /// Starts a monster cast of `skill` at `target`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub(crate) fn start(
     commands: &mut Commands,
     data: &GameData,
@@ -1062,12 +1327,15 @@ pub(crate) fn start(
     point: Vec3,
     target: Option<Entity>,
 ) {
-    let Some(rec) = data.db.get(skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(skill) else {
         return;
     };
-    let special = rec.str("skillSpecialAnimationName").map(str::to_owned);
-    if !ch.start_cast(&rec.class, special) {
-        ch.start_cast("Skill_AttackSpell", None);
+    let special = rec.str("skillSpecialAnimationName");
+    if !ch.start_cast(&gd_sim::skills::skill_class(rec), special) {
+        ch.start_cast(
+            &gd_sim::skills::SkillClassInfo::of_class("Skill_AttackSpell", false),
+            None,
+        );
     }
     // `AttackAction::Execute`: the caster turns to its target as the skill starts.
     if kind != Kind::Buff {
@@ -1083,7 +1351,7 @@ pub(crate) fn start(
         parent: None,
     });
     if gd_game_core::skill_fx::timed_aura(rec).is_none()
-        && let Some(fx) = rec.str("skillActivatedAuraName")
+        && let Some(fx) = gd_game_core::skill_fx::activated_aura(rec)
     {
         spawn_fx(
             commands,
@@ -1100,8 +1368,9 @@ pub(crate) fn start(
 }
 
 /// A toggle switches on with the cast animation, a timed buff is cast.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn use_self_buff(
+    profiles: &Profiles,
     commands: &mut Commands,
     data: &GameData,
     e: Entity,
@@ -1111,14 +1380,14 @@ fn use_self_buff(
     cb: &Combatant,
     (s, li, toggle): (Sym, usize, bool),
 ) {
-    ms.used(data, cb, s, li);
+    ms.used(profiles, data, cb, s, li);
     if toggle {
-        let Some(r) = data.db.get(s.as_str()) else {
+        let Some(r) = data.db.get_sym(s) else {
             return;
         };
         ch.start_cast(
-            &r.class,
-            r.str("skillSpecialAnimationName").map(str::to_owned),
+            &gd_sim::skills::skill_class(r),
+            r.str("skillSpecialAnimationName"),
         );
         ms.toggle_on(r, s, li);
         sync_damage_auras(commands, data, e, ms);
@@ -1133,27 +1402,20 @@ fn use_self_buff(
 }
 
 /// The chosen skill with its `Skill::GetRange`; `None` for the plain swing.
-pub(crate) fn skill_of(
-    data: &GameData,
-    ms: &MonsterSkills,
-    pick: &Pick,
-) -> Option<(Sym, usize, Kind, f32)> {
+pub(crate) fn skill_of(ms: &MonsterSkills, pick: &Pick) -> Option<(Sym, usize, Kind, f32)> {
     match pick {
         Pick::Attack => ms.attack.as_ref().map(|a| (a.0, a.1, a.2, a.3)),
         Pick::Plain | Pick::Nothing => None,
         Pick::Special(i) => ms
-            .specials
+            .specials()
             .get(*i)
             .map(|x| (x.skill, x.level_index, x.kind, x.range)),
         Pick::Skill(s, li, kind) => Some((
             *s,
             *li,
             *kind,
-            data.db
-                .get(s.as_str())
-                .map_or(gd_game_core::combat::MELEE_RANGE, |r| {
-                    crate::casting::skill_range(data, r)
-                }),
+            ms.info(*s)
+                .map_or(gd_game_core::combat::MELEE_RANGE, |i| i.range),
         )),
     }
 }
@@ -1161,13 +1423,12 @@ pub(crate) fn skill_of(
 /// The centre distance to use the chosen skill: both radii + its range + the tolerance; a weapon attack or the
 /// plain swing with a ranged weapon reaches as far as the weapon.
 fn reach_of(
-    data: &GameData,
     ms: &MonsterSkills,
     pick: &Pick,
     radii: f32,
     ranged: Option<&gd_game_core::casting::RangedWeapon>,
 ) -> f32 {
-    match (skill_of(data, ms, pick), ranged) {
+    match (skill_of(ms, pick), ranged) {
         (Some((_, _, Kind::Weapon, _)) | None, Some(w)) => radii + w.reach,
         (Some((.., range)), _) => radii + range + SKILL_USE_TOLERANCE,
         (None, None) => radii + gd_game_core::combat::MELEE_RANGE + SKILL_USE_TOLERANCE,
@@ -1178,7 +1439,6 @@ fn reach_of(
 /// `CloseEnoughToUseSkill`'s centre distance, `Skill::GetRange` and whether the range profile is Melee
 /// (`Character::GetMoveToPoint`: only those use the enemy's attack slots).
 pub fn approach(
-    data: &GameData,
     ms: Option<&MonsterSkills>,
     radii: f32,
     ranged: Option<&gd_game_core::casting::RangedWeapon>,
@@ -1186,35 +1446,18 @@ pub fn approach(
 ) -> crate::melee::Approach {
     let attack = Pick::Attack;
     let pick = ms.and_then(|m| m.pick.as_ref()).unwrap_or(&attack);
-    let picked = ms.and_then(|m| skill_of(data, m, pick));
+    let picked = ms.and_then(|m| skill_of(m, pick));
     let kind = picked.map(|p| p.2);
     let range = picked.map_or(gd_game_core::combat::MELEE_RANGE, |p| p.3);
     let key = picked.map(|p| p.0);
-    let rec = picked.and_then(|p| data.db.get(p.0.as_str()));
-    let melee_profile = !matches!(
-        rec.and_then(|r| r.str("distanceProfile")),
-        Some("Short" | "Moderate" | "Long" | "Maximum" | "Boss")
-    );
-    let mv = rec.map_or_else(Default::default, |r| {
-        crate::melee::SkillMove::of_class(&r.class)
+    let info = ms.zip(key).and_then(|(m, k)| m.info(k));
+    let melee_profile = info.is_none_or(|i| i.melee_profile);
+    let mv = info.map_or_else(Default::default, |i| i.mv);
+    let charge_limit = info.filter(|i| i.max_dist_buffer != 0.0).and_then(|i| {
+        starts
+            .and_then(|s| s.0.get(&key?).copied())
+            .map(|at| (at, i.max_dist_buffer))
     });
-    let charge_limit = rec
-        .filter(|r| {
-            matches!(
-                r.class.as_str(),
-                "Skill_AttackWeaponCharge" | "Skill_AttackWeaponBlink" | "Skill_AttackPathCharge"
-            )
-        })
-        .and_then(|r| {
-            let buffer = r.f32("maxDistanceBuffer").unwrap_or(0.0);
-            (buffer != 0.0)
-                .then(|| {
-                    starts
-                        .and_then(|s| s.0.get(&key?).copied())
-                        .map(|at| (at, buffer))
-                })
-                .flatten()
-        });
     match ranged.filter(|_| matches!(kind, Some(Kind::Weapon) | None)) {
         Some(w) => crate::melee::Approach {
             key,
@@ -1249,12 +1492,17 @@ fn skill_timers(time: Res<Time>, mut q: Query<(&MonsterAi, &mut MonsterSkills), 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub(crate) fn choose_skills(
+    profiles: Res<Profiles>,
     mut commands: Commands,
-    mut scratch: Local<gd_sim::nav::PathScratch>,
+    (mut scratch, mut monster_targets): (
+        Local<gd_sim::nav::PathScratch>,
+        Local<anvil_ecs::entity::EntityHashMap<(Transform, f32)>>,
+    ),
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut q: Query<
         (
             Entity,
@@ -1279,26 +1527,21 @@ pub(crate) fn choose_skills(
     foes: Query<(&Transform, &Combatant, Option<&Character>), (Without<MonsterAi>, Without<Dead>)>,
     (coll, nav): (Res<crate::collision::WorldCollision>, Res<Nav>),
     rooted: Query<(), With<crate::movement::Rooted>>,
-    (mode, paths, pets, mut anim_cache): (
+    (mode, paths, pets): (
         Res<gd_game_core::session::GameMode>,
         Query<&crate::movement::MovePath>,
         Query<&crate::pets::Pet>,
-        ResMut<gd_game_core::character::AnimCache>,
     ),
 ) {
     let dt = time.delta_secs();
     // The monsters a monster of a foe faction may target (not in `foes`), only when some monster's target is
     // one of them.
-    let monster_targets: anvil_ecs::entity::EntityHashMap<(Transform, f32)> = if q
-        .iter()
+    monster_targets.clear();
+    if q.iter()
         .any(|(_, _, _, cb, ..)| cb.target.is_some_and(|t| !foes.contains(t)))
     {
-        q.iter()
-            .map(|(e, tf, _, cb, ..)| (e, (*tf, cb.radius)))
-            .collect()
-    } else {
-        Default::default()
-    };
+        monster_targets.extend(q.iter().map(|(e, tf, _, cb, ..)| (e, (*tf, cb.radius))));
+    }
     for (e, mut tf, mut ai, mut cb, mut ch, mut ms, ranged, toggling_eye, skills_off) in &mut q {
         ms.repick -= dt;
         // `ControllerMonster::Update`'s WheneverPossible poll.
@@ -1306,7 +1549,7 @@ pub(crate) fn choose_skills(
         let poll = ms.poll <= 0.0;
         if poll {
             ms.poll = BUFF_POLL;
-            if ms.buff_ally_behaviour == 3 {
+            if ms.kit.buff_ally_behaviour == 3 {
                 ms.ally_poll = true;
             }
         }
@@ -1325,7 +1568,6 @@ pub(crate) fn choose_skills(
             ch.state,
             CharState::Attack | CharState::Cast | CharState::Death
         ) {
-            // The chosen skill is being used: the next is chosen at its end.
             ms.attacking = true;
             ms.pick = None;
             continue;
@@ -1334,12 +1576,12 @@ pub(crate) fn choose_skills(
         // `DefaultEnemyFoundResponse`.
         let found = ai.aggro && !ms.was_aggro;
         ms.was_aggro = ai.aggro;
-        if found && ms.buff_ally_behaviour == 2 {
+        if found && ms.kit.buff_ally_behaviour == 2 {
             ms.ally_on_found = true;
         }
-        if !ms.initial.is_empty() {
-            let (s, li, kind) = ms.initial.remove(0);
-            ms.used(&data, &cb, s, li);
+        if let Some((&(s, li, kind), rest)) = ms.initial.split_first() {
+            ms.initial = rest;
+            ms.used(&profiles, &data, &cb, s, li);
             let here = tf.translation;
             start(
                 &mut commands,
@@ -1355,16 +1597,26 @@ pub(crate) fn choose_skills(
             );
             continue;
         }
-        let buff_now = match ms.buff_self_behaviour {
+        let buff_now = match ms.kit.buff_self_behaviour {
             0 => false,
             b => found || (ended && ai.aggro) || (b == 3 && poll),
         };
         if buff_now && let Some(b) = ms.best_self_buff() {
-            use_self_buff(&mut commands, &data, e, &mut tf, &mut ch, &mut ms, &cb, b);
+            use_self_buff(
+                &profiles,
+                &mut commands,
+                &data,
+                e,
+                &mut tf,
+                &mut ch,
+                &mut ms,
+                &cb,
+                b,
+            );
             continue;
         }
         if core::mem::take(&mut ms.chain_pending)
-            && let Some((_, (s, li, kind), on_self)) = ms.chain
+            && let Some((_, (s, li, kind), on_self)) = ms.kit.chain
         {
             let (point, t) = match cb.target.and_then(|t| {
                 foes.get(t)
@@ -1377,7 +1629,7 @@ pub(crate) fn choose_skills(
                 _ => (tf.translation, Some(e)),
             };
             debug!("monster {e}: chain -> {s}");
-            ms.used(&data, &cb, s, li);
+            ms.used(&profiles, &data, &cb, s, li);
             start(
                 &mut commands,
                 &data,
@@ -1413,16 +1665,17 @@ pub(crate) fn choose_skills(
         let radii = cb.radius + tradius;
         let gap = dist - radii;
         // `PlayLowHealthSoundIfNeeded`.
-        let pct = 100.0 * cb.life / cb.profile.sheet.life.max(1.0);
-        let (trig, reset, fired) = ms.low_health;
+        let pct = 100.0 * cb.life / profiles[cb.profile].sheet.life.max(1.0);
+        let (trig, reset) = ms.kit.low_health;
+        let fired = ms.low_health_fired;
         if fired && pct >= reset {
-            ms.low_health.2 = false;
+            ms.low_health_fired = false;
         } else if !fired && pct <= trig {
-            ms.low_health.2 = true;
+            ms.low_health_fired = true;
             // `DefaultLowHealthResponse`: FleeOnLowHealth flees when `CanFlee`, else berserk.
             let fled = target.is_some_and(|t| ai.flee.trigger(crate::flee::Behavior::LowHealth, t));
             if !fled
-                && let Some((s, li, kind)) = ms.berserk
+                && let Some((s, li, kind)) = ms.kit.berserk
                 && ms.ready(s)
             {
                 debug!("monster {e}: berserk at {pct:.0}%");
@@ -1430,17 +1683,16 @@ pub(crate) fn choose_skills(
                 ms.repick = PURSUE_REPICK;
             }
         }
-        // Choose after an attack, or again every 200 ms while pursuing, unless Pursue keeps the chosen skill.
         let pursuing = |ms: &MonsterSkills| {
             ms.pick.as_ref().is_some_and(|p| {
-                dist > reach_of(&data, ms, p, radii, ranged)
-                    && skill_of(&data, ms, p)
-                        .and_then(|s| data.db.get(s.0.as_str()))
-                        .is_none_or(|r| crate::melee::SkillMove::of_class(&r.class).rechooses)
+                dist > reach_of(ms, p, radii, ranged)
+                    && skill_of(ms, p)
+                        .and_then(|s| ms.info(s.0))
+                        .is_none_or(|i| i.mv.rechooses)
             })
         };
         if ms.pick.is_none() || (ms.repick <= 0.0 && pursuing(&ms)) {
-            let p = ms.choose(&data, Some(gap));
+            let p = ms.choose(Some(gap));
             ms.pick = Some(p);
             ms.repick = PURSUE_REPICK;
         } else if ms.repick <= 0.0 {
@@ -1459,8 +1711,7 @@ pub(crate) fn choose_skills(
             ms.pick = None;
             continue;
         }
-        let Some((skill, li, kind, range)) = skill_of(&data, &ms, &pick) else {
-            // The plain swing: `combat.rs` swings.
+        let Some((skill, li, kind, range)) = skill_of(&ms, &pick) else {
             continue;
         };
         if !ms.ready(skill) {
@@ -1469,8 +1720,8 @@ pub(crate) fn choose_skills(
         }
         // `ControllerAIStateT<ControllerMonster>::UseSkill`: a skill that needs line of sight is used only when
         // the target is in it, else the monster moves to a spot that sees it.
-        if requires_los(&data, skill) {
-            let (head, aim) = sight_ray(&data, &ch, &tf, ttf, tch);
+        if ms.info(skill).is_some_and(|i| i.requires_los) {
+            let (head, aim) = sight_ray(&meshes, &ch, &tf, ttf, tch);
             if !target_in_los(&coll, head, to, aim) {
                 // `ControllerMonster::CanMove` gates the search (PORT: "not rooted" and the controller class).
                 let spot = if rooted.contains(e) || !ai.class.can_move() {
@@ -1483,7 +1734,7 @@ pub(crate) fn choose_skills(
                         tf.translation,
                         to,
                         range,
-                        character_center(&data, &ch).y,
+                        ch.center().y,
                     )
                 };
                 match spot {
@@ -1503,11 +1754,10 @@ pub(crate) fn choose_skills(
             }
         }
         if let Pick::Special(i) = pick {
-            let d = ms.specials[i].delay;
-            ms.specials[i].delay_left = d;
+            ms.rearm_special(i);
         }
-        ms.used(&data, &cb, skill, li);
-        ms.chain_pending = ms.chain.is_some_and(|c| c.0 == skill);
+        ms.used(&profiles, &data, &cb, skill, li);
+        ms.chain_pending = ms.kit.chain.is_some_and(|c| c.0 == skill);
         ms.pick = None;
         // `ResetSwingTimer` as the attack starts.
         cb.cooldown = ai.swing_pause.0
@@ -1515,7 +1765,7 @@ pub(crate) fn choose_skills(
         // `LeadTarget` (a ranged weapon's projectile leads for every skill).
         let mut point = to;
         if crate::lead::roll(&ai.lead, mode.0.difficulty)
-            && let Some(rec) = data.db.get(skill.as_str())
+            && let Some(rec) = data.db.get_sym(skill)
         {
             let path_target = target.and_then(|t| {
                 paths
@@ -1528,10 +1778,10 @@ pub(crate) fn choose_skills(
             let led = match ranged {
                 Some(rw) => crate::lead::aim_projectile(
                     &data,
-                    &rw.projectile,
+                    rw.projectile,
                     tf.translation,
                     (to, vel),
-                    crate::lead::delay(&data, &mut anim_cache, &ch),
+                    crate::lead::delay(&data, &ch),
                     range.max(rw.reach),
                 ),
                 None => crate::lead::aim(
@@ -1540,7 +1790,7 @@ pub(crate) fn choose_skills(
                     li,
                     tf.translation,
                     (to, vel),
-                    crate::lead::delay(&data, &mut anim_cache, &ch),
+                    crate::lead::delay(&data, &ch),
                     range,
                 ),
             };
@@ -1570,17 +1820,21 @@ pub(crate) fn choose_skills(
 /// `Skill::GetRequiresLOS` (per class): the chain classes, and `Skill_AttackProjectileBurst` / `Skill_GiveBonus`
 /// for a non-player owner.
 pub(crate) fn requires_los(data: &GameData, skill: Sym) -> bool {
-    data.db.get(skill.as_str()).is_some_and(|r| {
-        matches!(
-            r.class.as_str(),
-            "Skill_AttackChain"
-                | "Skill_AttackProjectileChain"
-                | "Skill_AttackRadiusLightning"
-                | "Skill_AttackRadiusLightningSpawnPet"
-                | "Skill_AttackProjectileBurst"
-                | "Skill_GiveBonus"
-        )
-    })
+    data.db
+        .get_sym(skill)
+        .is_some_and(|r| class_requires_los(r.class))
+}
+
+fn class_requires_los(class: &str) -> bool {
+    matches!(
+        class,
+        "Skill_AttackChain"
+            | "Skill_AttackProjectileChain"
+            | "Skill_AttackRadiusLightning"
+            | "Skill_AttackRadiusLightningSpawnPet"
+            | "Skill_AttackProjectileBurst"
+            | "Skill_GiveBonus"
+    )
 }
 
 /// `GetCenterOfMass`, in the entity's frame: a player's is (0, `actorHeight` × scale × ½, 0); any other actor's
@@ -1599,29 +1853,20 @@ pub fn center_of_mass(
     })
 }
 
-pub(crate) fn character_center(data: &GameData, ch: &Character) -> Vec3 {
-    let height = data
-        .db
-        .get(&ch.record)
-        .and_then(|r| r.f32("actorHeight"))
-        .unwrap_or(0.0);
-    center_of_mass(ch.is_player, height, ch.scale, &ch.body)
-}
-
 /// The ray of `Skill::IsTargetInLOS(character, id)`: from `ch`'s `HeadEffect` attach point (PORT: 1.6 m above
 /// its feet without one) to the target's centre of mass in the world.
 pub(crate) fn sight_ray(
-    data: &GameData,
+    meshes: &Assets<Msh>,
     ch: &Character,
     tf: &Transform,
     ttf: &Transform,
     tch: Option<&Character>,
 ) -> (Vec3, Vec3) {
-    let head = gd_game_core::casting::attach_point_bind(&ch.body, "HeadEffect")
+    let head = gd_game_core::casting::attach_point_bind(ch.mesh(meshes), "HeadEffect")
         .map_or(tf.translation + Vec3::Y * 1.6, |l| tf.transform_point(l));
     (
         head,
-        ttf.translation + ttf.rotation * tch.map_or(Vec3::ZERO, |c| character_center(data, c)),
+        ttf.translation + ttf.rotation * tch.map_or(Vec3::ZERO, |c| c.center()),
     )
 }
 
@@ -1701,10 +1946,10 @@ pub(crate) fn cast_on_ally(
     ch: &mut Character,
     cast: AllyCast,
 ) -> Option<AllyCast> {
-    let rec = data.db.get(cast.skill.as_str())?;
+    let rec = data.db.get_sym(cast.skill)?;
     if ch.start_cast(
-        &rec.class,
-        rec.str("skillSpecialAnimationName").map(str::to_owned),
+        &gd_sim::skills::skill_class(rec),
+        rec.str("skillSpecialAnimationName"),
     ) {
         commands.entity(caster).try_put(cast);
         None
@@ -1714,8 +1959,9 @@ pub(crate) fn cast_on_ally(
 }
 
 /// `TryToHealAlly` every `healSkillDelay` seconds.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 fn heal_allies(
+    profiles: Res<Profiles>,
     time: Res<Time>,
     data: Res<GameData>,
     mut commands: Commands,
@@ -1730,24 +1976,21 @@ fn heal_allies(
         ),
         (Without<Dead>, Without<Casting>, Without<AllyCast>),
     >,
-    // A leader of any kind (a monster, the player or a pet that converted it).
     leaders: Query<&Combatant, Without<Dead>>,
     mut land: MessageWriter<AllyLanded>,
 ) {
     let dt = time.delta_secs();
-    // The snapshot of the hurt is only built when a heal is due this frame.
     let mut due = false;
     for (_, _, _, ms, _, ch) in q.iter_mut() {
         let Some(mut ms) = ms else { continue };
-        let Some(h) = ms.heal.as_mut() else { continue };
+        let Some(h) = ms.kit.heal else { continue };
         if h.2 <= 0.0 {
             continue;
         }
-        if h.3 > 0.0 {
-            h.3 -= dt;
+        if ms.heal_timer > 0.0 {
+            ms.heal_timer -= dt;
         }
-        // Busy: the heal follows the current action.
-        if h.3 <= 0.0
+        if ms.heal_timer <= 0.0
             && !matches!(
                 ch.state,
                 CharState::Attack | CharState::Cast | CharState::Death
@@ -1759,7 +2002,7 @@ fn heal_allies(
     if !due {
         return;
     }
-    let pct_of = |c: &Combatant| c.life.max(0.0) / c.profile.sheet.life.max(1.0) * 100.0;
+    let pct_of = |c: &Combatant| c.life.max(0.0) / profiles[c.profile].sheet.life.max(1.0) * 100.0;
     let snapshot: Vec<(
         Entity,
         Vec3,
@@ -1771,10 +2014,10 @@ fn heal_allies(
         .collect();
     for (e, tf, _, ms, ai, mut ch) in &mut q {
         let Some(mut ms) = ms else { continue };
-        let (pct, leader_pct) = (ms.heal_pct, ms.heal_leader_pct);
-        let Some(h) = ms.heal.as_mut() else { continue };
+        let (pct, leader_pct) = (ms.kit.heal_pct, ms.kit.heal_leader_pct);
+        let Some(h) = ms.kit.heal else { continue };
         if h.2 <= 0.0
-            || h.3 > 0.0
+            || ms.heal_timer > 0.0
             || matches!(
                 ch.state,
                 CharState::Attack | CharState::Cast | CharState::Death
@@ -1782,7 +2025,7 @@ fn heal_allies(
         {
             continue;
         }
-        h.3 = h.2;
+        ms.heal_timer = h.2;
         let leader = ai
             .patrol
             .leader
@@ -1875,6 +2118,7 @@ type AllyQuery<'w, 's> = Query<
 /// Buff-other skills on allies (`BuffAllyBehavior`): the player and pets are candidates too, busy monsters as
 /// well.
 fn buff_allies(
+    profiles: Res<Profiles>,
     data: Res<GameData>,
     mut commands: Commands,
     mut set: ParamSet<(
@@ -1903,7 +2147,6 @@ fn buff_allies(
         side: crate::combat::Side,
         by_leader: bool,
     }
-    // The snapshot of every character's buffs is only built when a buff-other use is due this frame.
     let due = set.p1().iter().any(|(.., ch, ms)| {
         (ms.ally_poll || ms.ally_on_found)
             && !matches!(
@@ -1933,7 +2176,7 @@ fn buff_allies(
                 e,
                 at: t.translation,
                 life: c.life,
-                frac: c.life / c.profile.sheet.life.max(1.0),
+                frac: c.life / profiles[c.profile].sheet.life.max(1.0),
                 on,
                 side: side_of(&sd),
                 by_leader: buff_candidate_by_leader(sd.0, pet),
@@ -1951,7 +2194,7 @@ fn buff_allies(
         }
         ms.ally_poll = false;
         ms.ally_on_found = false;
-        let Some((skill, li, inner, secs)) = ms.buff_other.filter(|b| ms.ready(b.0)) else {
+        let Some((skill, li, inner, secs)) = ms.kit.buff_other.filter(|b| ms.ready(b.0)) else {
             continue;
         };
         // `FactionManager::IsFriend`: two monsters by their packs (one without a pack is everyone's friend);
@@ -1972,7 +2215,7 @@ fn buff_allies(
                 && buff_ally_candidate(&sphere, a.at, a.side.as_ref(), a.by_leader)
                 && !a.on.contains(&inner)
         });
-        let pick = match ms.buff_targeting {
+        let pick = match ms.kit.buff_targeting {
             0 => cands.min_by(|a, b| {
                 a.at.distance(tf.translation)
                     .total_cmp(&b.at.distance(tf.translation))
@@ -1981,7 +2224,7 @@ fn buff_allies(
             _ => cands.max_by(|a, b| a.life.total_cmp(&b.life)),
         };
         let Some(t) = pick.map(|a| a.e) else { continue };
-        ms.used(&data, cb, skill, li);
+        ms.used(&profiles, &data, cb, skill, li);
         debug!(
             "monster buff {} on {t}",
             inner.as_str().rsplit('/').next().unwrap_or("")
@@ -2006,7 +2249,7 @@ pub(crate) struct AllyLanded(pub(crate) AllyCast);
 /// Ally casts land, monsters' and pets' alike. A buff-other lands on its target for its duration; a
 /// `Skill_BuffRadius` goes off on the caster instead ([`crate::auras::Activated`]), reaching the target with its
 /// other allies.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn ally_casts_land(
     mut commands: Commands,
@@ -2037,7 +2280,7 @@ fn ally_casts_land(
     for c in landed {
         let radius = data
             .db
-            .get(c.skill.as_str())
+            .get_sym(c.skill)
             .is_some_and(|r| r.class == "Skill_BuffRadius");
         if radius {
             // `Skill_BuffRadius::ActivateNow` on the caster: the first pass now, and a lasting one runs as the
@@ -2046,7 +2289,7 @@ fn ally_casts_land(
                 caster: c.caster,
                 skill: c.skill,
                 level_index: c.level_index,
-                mods: Vec::new(),
+                mods: &[],
             });
             let secs = c.buff.as_ref().map_or(0.0, |b| b.1);
             if secs > 0.0
@@ -2072,8 +2315,8 @@ fn ally_casts_land(
                     name.as_str().rsplit('/').next().unwrap_or("")
                 );
                 // `Skill_BuffOther::TargetResult`: the buff, then the profile's bonus.
-                if let Some(brec) = data.db.get(name.as_str()) {
-                    crate::casting::Bonus::of_record(&data.db, brec, c.level_index, &[])
+                if let Some(brec) = data.db.get_sym(name) {
+                    crate::casting::Bonus::of_record(data.db, brec, c.level_index, &[])
                         .queue(&mut commands, on);
                 }
                 if let Some(mut ms) = ms {
@@ -2088,18 +2331,18 @@ fn ally_casts_land(
                 }
             }
             None => {
-                let Some(rec) = data.db.get(c.skill.as_str()) else {
+                let Some(rec) = data.db.get_sym(c.skill) else {
                     continue;
                 };
                 // `Skill_GiveBonus` → `CharacterBio::TakeBonus`.
-                crate::casting::Bonus::of_record(&data.db, rec, c.level_index, &[])
+                crate::casting::Bonus::of_record(data.db, rec, c.level_index, &[])
                     .queue(&mut commands, on);
                 debug!(
                     "monster heal {} on {}",
                     c.skill.as_str().rsplit('/').next().unwrap_or(""),
                     c.target
                 );
-                if let Some(fx) = rec.str("skillBonusEffectName") {
+                if let Some(fx) = gd_game_core::skill_fx::bonus_effect(rec) {
                     spawn_fx(
                         &mut commands,
                         &data,
@@ -2135,7 +2378,6 @@ fn ally_cast_callbacks(
         if !ch.callbacks_after_cast() {
             continue;
         }
-        // Every consumed callback takes the cast off.
         commands.entity(ev.entity).try_strip::<AllyCast>();
         land.write(AllyLanded(c.clone()));
     }
@@ -2147,7 +2389,7 @@ pub fn dying_skills(
     q: Query<(Entity, &Transform, &MonsterSkills), Added<Dead>>,
 ) {
     for (e, tf, ms) in &q {
-        if let Some((skill, li, kind)) = ms.dying {
+        if let Some((skill, li, kind)) = ms.kit.dying {
             debug!("monster {e} dying skill {skill}");
             procs.write(gd_game_core::casting::ProcCast {
                 left_hand: false,
@@ -2184,7 +2426,7 @@ pub fn generators(
             }
             *timer = data
                 .db
-                .get(skill.as_str())
+                .get_sym(*skill)
                 .map_or(10.0, |r| level_f(r, "petPeriod", *li));
             pets.write(SpawnPet {
                 owner: e,
@@ -2200,9 +2442,13 @@ pub fn generators(
 /// Buffs and auras change a monster's profile: rebuilt from its record with them added, keeping the life
 /// fraction.
 pub(crate) fn rebuild_profiles(
+    mut profiles: ResMut<Profiles>,
     data: Res<GameData>,
     rules: Res<CombatRules>,
+    areas: Res<crate::challenge_areas::ChallengeAreas>,
+    mut built: Local<anvil_platform::sync::PerThread<Vec<(Entity, gd_sim::actor::Profile)>>>,
     mut q: Query<(
+        Entity,
         &Monster,
         &mut MonsterSkills,
         &mut Combatant,
@@ -2212,11 +2458,13 @@ pub(crate) fn rebuild_profiles(
         Has<crate::monsters::InEndlessDungeon>,
     )>,
 ) {
-    // Each monster's rebuild reads only shared records / rules and writes its own components.
+    // Each monster's rebuild reads only shared records / rules and writes its own components; the new profiles
+    // go into a per-thread buffer, then into the table.
     let base = &rules.0;
+    let sink = &*built;
     q.par_iter_mut()
-        .for_each(|(m, mut ms, mut cb, worn, mut auras, area, in_dungeon)| {
-            let rules = area.map_or(base, |a| &a.0);
+        .for_each(|(e, m, mut ms, _, worn, mut auras, area, in_dungeon)| {
+            let rules = area.map_or(base, |a| areas.rules_of(*a));
             // Read before taking: taking through `DerefMut` would flag `ReceivedBuffs` / `MonsterSkills` changed
             // for every monster every frame.
             let received = auras.as_ref().is_some_and(|a| a.changed)
@@ -2233,26 +2481,27 @@ pub(crate) fn rebuild_profiles(
                 .chain(ms.buffs.list.iter().map(|b| (b.0, b.1)))
                 .chain(ms.form)
             {
-                let Some(r) = data.db.get_owned(s.as_str()) else {
+                let Some(r) = data.db.get_sym(s) else {
                     continue;
                 };
                 if r.class == "Skill_BuffRadius" {
                     continue;
                 }
-                // Timed buffs keep their stats in the skill or its buff record.
-                let r = gd_sim::skills::profile_name(&r)
-                    .and_then(|b| data.db.get_owned(b))
+                let r = gd_sim::skills::profile_name(r)
+                    .and_then(|b| data.db.get(b))
                     .unwrap_or(r);
                 extra.push((r, li));
             }
-            if let Some(a) = &auras {
-                extra.extend(a.stat_records(&data.db));
-            }
+            let received_recs = auras
+                .as_ref()
+                .map(|a| a.stat_records(data.db))
+                .unwrap_or_default();
+            extra.extend(received_recs.iter().map(|(r, li)| (r, *li)));
             let worn = worn.map_or(&[][..], |w| &w.resolved[..]);
             let Some(p) = gd_sim::actor::monster_full(
-                &data.db,
+                data.db,
                 rules,
-                &m.record,
+                m.record,
                 m.level,
                 gd_sim::actor::Side::Monster,
                 in_dungeon,
@@ -2261,14 +2510,19 @@ pub(crate) fn rebuild_profiles(
             ) else {
                 return;
             };
-            let frac = if cb.profile.sheet.life > 0.0 {
-                cb.life / cb.profile.sheet.life
-            } else {
-                1.0
-            };
-            cb.life = p.sheet.life * frac;
-            cb.profile = Arc::new(p);
+            sink.scope(|v| v.push((e, p)));
         });
+    for v in built.iter_mut() {
+        for (e, p) in v.drain(..) {
+            let Ok((_, _, _, mut cb, ..)) = q.get_mut(e) else {
+                continue;
+            };
+            let life = profiles[cb.profile].sheet.life;
+            let frac = if life > 0.0 { cb.life / life } else { 1.0 };
+            cb.life = p.sheet.life * frac;
+            profiles.replace(&mut cb.profile, p);
+        }
+    }
 }
 
 #[derive(Component)]
@@ -2284,8 +2538,9 @@ pub struct Minion {
 
 /// Monster summons: each one's record from `gd_sim::skills::spawn_object` at the owner's level, on the owner's
 /// side and sharing its anger; `petLimit` per owner and skill, oldest first.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn spawn_minions(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     mut events: MessageReader<SpawnPet>,
     rules: Res<CombatRules>,
@@ -2313,14 +2568,13 @@ fn spawn_minions(
             continue;
         };
         let (otf, level, slot) = (*otf, owner.level, owner.slot.0);
-        let owner_record = owner.record.clone();
+        let owner_record = owner.record;
         let owner_radius = combatants.get(ev.owner).map_or(0.5, |c| c.radius);
         let owner_aggro = oai.aggro;
         // `Monster::InitialUpdate`: the summon appears in the owner's region.
         let in_dungeon = flagged.contains(ev.owner);
-        // Its own handle: the record stays borrowed while `assets` spawns.
-        let db = assets.data.db.clone();
-        let Some(rec) = db.get(ev.skill.as_str()) else {
+        let db = assets.data.db;
+        let Some(rec) = db.get_sym(ev.skill) else {
             continue;
         };
         // The level's `spawnObjects`: the pet object the placement measures; each summon picks its own record
@@ -2329,7 +2583,6 @@ fn spawn_minions(
             .strs_iter("spawnObjects")
             .nth(ev.level_index)
             .or_else(|| rec.strs_iter("spawnObjects").last())
-            .map(|s| s.to_string())
         else {
             continue;
         };
@@ -2338,7 +2591,7 @@ fn spawn_minions(
         let limit = level_f(rec, "petLimit", ev.level_index).max(0.0) as usize;
         let burst = level_f(rec, "petBurstSpawn", ev.level_index).max(0.0) as usize;
         let generator = rec.class == "Skill_MonsterGenerator";
-        let ttl = crate::pets::spawn_time_to_live(&assets.data.db, rec, ev.level_index, &[]);
+        let ttl = crate::pets::spawn_time_to_live(assets.data.db, rec, ev.level_index, &[]);
         let mut mine: Vec<(Entity, f32)> = minions
             .iter()
             .filter(|(e, m)| m.owner == ev.owner && m.summon == ev.skill && !culled.contains(e))
@@ -2353,18 +2606,18 @@ fn spawn_minions(
         mine.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mirage = rec.class == MIRAGE;
         let db = &assets.data.db;
-        let pet = db.get(&base_name);
+        let pet = db.get(base_name);
         // The spots: a `Skill_TargetedSpawnPet` packs all `petBurstSpawn` around its target / point, the hit
         // spawners around what their attack hit, a generator tops up around the caster clear of its footprint,
         // the `Skill_SpawnPet` classes fill the set around the caster (its own spot first).
         let target = ev
             .target
             .and_then(|t| match owners.get(t) {
-                Ok((tf, m, ..)) => Some((tf.translation, db.get(&m.record))),
+                Ok((tf, m, ..)) => Some((tf.translation, db.get_sym(m.record))),
                 Err(_) => others
                     .get(t)
                     .ok()
-                    .map(|(tf, p)| (tf.translation, p.and_then(|p| db.get(&p.record)))),
+                    .map(|(tf, p)| (tf.translation, p.and_then(|p| db.get_sym(p.record)))),
             })
             .map(|(p, r)| (p, gd_game_core::pets::placement::extents(r)));
         let mut spots: Vec<Vec3> = if rec.class == "Skill_TargetedSpawnPet" {
@@ -2380,7 +2633,7 @@ fn spawn_minions(
                     target,
                 },
             )
-        } else if crate::pets::placement::spawns_on_hit(&rec.class) {
+        } else if crate::pets::placement::spawns_on_hit(rec.class) {
             crate::pets::placement::hit_spots(
                 db,
                 &nav,
@@ -2401,13 +2654,13 @@ fn spawn_minions(
             )
         } else {
             let n = gd_game_core::pets::placement::spawn_pet_count(
-                &rec.class,
+                rec.class,
                 limit as u32,
                 mine.len() as u32,
                 burst as u32,
             );
-            let caster = gd_game_core::pets::placement::extents(db.get(&owner_record));
-            let radii = crate::pets::placement::spawn_pet_radii(&rec.class, caster, pet);
+            let caster = gd_game_core::pets::placement::extents(db.get_sym(owner_record));
+            let radii = crate::pets::placement::spawn_pet_radii(rec.class, caster, pet);
             let mut set = if n == 0 {
                 Vec::new()
             } else {
@@ -2443,7 +2696,7 @@ fn spawn_minions(
             // `SpawnPet` per point (a monster's skills have no modifiers, so no `modSpawnObjects`
             // overrides and no `petChanges`).
             let rec_name = gd_sim::skills::spawn_object(
-                &assets.data.db,
+                assets.data.db,
                 rec,
                 ev.level_index,
                 &[],
@@ -2451,7 +2704,7 @@ fn spawn_minions(
                 &[],
                 |n| gd_game_core::rng::u32(0..n),
             )
-            .unwrap_or_else(|| base_name.clone());
+            .unwrap_or(base_name);
             // `KillExtraPets`: the oldest beyond the limit die through `KillMe(overkillOnDismiss)`.
             while !generator && limit > 0 && mine.len() >= limit {
                 let (old, _) = mine.remove(0);
@@ -2459,10 +2712,11 @@ fn spawn_minions(
                 let overkill = minions.get(old).is_ok_and(|(_, m)| m.overkill_on_dismiss);
                 dismiss(&mut commands, old, overkill);
             }
+            let rec_sym = Sym::new(rec_name);
             let Some(profile) = gd_sim::actor::monster_full(
-                &assets.data.db,
+                assets.data.db,
                 &rules.0,
-                &rec_name,
+                rec_sym,
                 level,
                 gd_sim::actor::Side::Monster,
                 in_dungeon,
@@ -2471,7 +2725,6 @@ fn spawn_minions(
             ) else {
                 break;
             };
-            // A generator's pet faces a random yaw.
             let rot = if generator {
                 Quat::from_rotation_y(gd_game_core::rng::f32() * core::f32::consts::TAU)
             } else {
@@ -2482,13 +2735,13 @@ fn spawn_minions(
                 &mut commands,
                 &mut assets,
                 tf,
-                &rec_name,
+                rec_name,
                 gd_game_core::rng::u32(..),
             ) else {
                 break;
             };
-            let radius = gd_game_core::combat::get_radius(assets.data.db.get(&rec_name), 0.5);
-            let mut ai = MonsterAi::from_record(&assets.data, &rec_name, tf.translation);
+            let radius = gd_game_core::combat::get_radius(assets.data.db.get(rec_name), 0.5);
+            let mut ai = MonsterAi::from_record(&assets.data, rec_name, tf.translation);
             // `Monster::TransferAnger`.
             ai.aggro = owner_aggro;
             // `Monster::JoinMe`: the owner leads.
@@ -2497,13 +2750,12 @@ fn spawn_minions(
             // Spawn animation.
             ai.enable_spawn_animation();
             commands.entity(e).insert((
-                // Culled with the owner's level; no proxy slot to mark dead.
                 Monster {
-                    record: rec_name.clone(),
+                    record: rec_sym,
                     level,
                     slot: (slot, u32::MAX, usize::MAX),
                 },
-                Combatant::new(Arc::new(profile), radius),
+                profiles.combatant(profile, radius),
                 ai,
                 Minion {
                     owner: ev.owner,
@@ -2513,7 +2765,7 @@ fn spawn_minions(
                     overkill_on_dismiss: assets
                         .data
                         .db
-                        .get(&rec_name)
+                        .get(rec_name)
                         .is_some_and(|r| r.bool("overkillOnDismiss")),
                 },
             ));
@@ -2540,13 +2792,14 @@ fn mirage_availability(
     minions: Query<&Minion, Without<Dead>>,
 ) {
     for (e, mut ms) in &mut q {
-        if ms.mirages.is_empty() {
+        if ms.kit.mirages.is_empty() {
             if !ms.unavailable.is_empty() {
                 ms.unavailable.clear();
             }
             continue;
         }
         let off: Vec<Sym> = ms
+            .kit
             .mirages
             .iter()
             .filter(|s| minions.iter().any(|m| m.owner == e && m.summon == **s))

@@ -19,7 +19,7 @@ use super::*;
 /// returns the effect entities.
 pub(crate) fn spawn_pak_on(
     w: &mut World,
-    effects: &[(String, Option<String>)],
+    effects: &[(PakFx, Option<&'static str>)],
     owner: Entity,
     skill: Sym,
     toggled: bool,
@@ -34,24 +34,17 @@ pub(crate) fn spawn_pak_on(
         w.despawn(e);
     }
     let mut out = Vec::new();
-    for (n, point) in effects {
-        // An empty point is the character's origin (an aura loop); no point: chest height.
-        let origin = point.as_deref() == Some("");
-        let named = point.clone().filter(|p| {
-            !p.is_empty()
-                && w.get::<Character>(owner)
-                    .is_some_and(|c| attach_point_bind(&c.body, p).is_some())
-        });
+    let bind = |w: &World, p: &str| {
+        let c = w.get::<Character>(owner)?;
+        attach_point_bind(c.mesh(w.resource::<Assets<Msh>>()), p)
+    };
+    for &(n, point) in effects {
+        let origin = point == Some("");
+        let named = point.filter(|p| !p.is_empty() && bind(w, p).is_some());
         let at = if origin {
             Vec3::ZERO
         } else {
-            named
-                .as_deref()
-                .and_then(|p| {
-                    w.get::<Character>(owner)
-                        .and_then(|c| attach_point_bind(&c.body, p))
-                })
-                .unwrap_or(Vec3::Y)
+            named.and_then(|p| bind(w, p)).unwrap_or(Vec3::Y)
         };
         let marker = BuffFx {
             owner,
@@ -59,17 +52,17 @@ pub(crate) fn spawn_pak_on(
             toggled,
             point: named,
         };
-        let fx = match n.strip_prefix(MESH_PREFIX) {
-            Some(mesh) => w
+        let fx = match n {
+            PakFx::Mesh(mesh) => w
                 .spawn((
-                    gd_game_core::visuals::FxMeshRequest(mesh.to_owned()),
+                    gd_game_core::visuals::FxMeshRequest(mesh),
                     Transform::from_translation(at),
                     marker,
                 ))
                 .id(),
-            None => w
+            PakFx::Particle(n) => w
                 .spawn((
-                    gd_game_core::visuals::EffectSpec::record(n.clone()),
+                    gd_game_core::visuals::EffectSpec::record(n),
                     Transform::from_translation(at),
                     marker,
                 ))
@@ -93,8 +86,10 @@ pub(crate) fn end_buff_fx(
     li: usize,
     at: Vec3,
 ) {
-    if let Some(pak) = gd_game_core::skill_fx::level_str(rec, "endBuffSelfNames", li) {
-        spawn_fx(commands, data, &pak, Transform::from_translation(at));
+    if let Some(pak) =
+        gd_game_core::skill_fx::baked(rec).lvl(gd_game_core::skill_fx::Lvl::EndBuffSelf, li)
+    {
+        spawn_fx(commands, data, pak, Transform::from_translation(at));
     }
 }
 
@@ -106,12 +101,13 @@ pub(crate) fn begin_pfx(
     caster: Entity,
     skill: Sym,
     rec: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
 ) {
     let slots = [0, 1, 2].map(|n| {
         let fx = gd_game_core::skill_fx::particle_effect(rec, n, mods)?;
-        let point = gd_game_core::skill_fx::particle_attach(rec, n).unwrap_or_default();
-        Some((Sym::new(&fx), Sym::new(&point)))
+        let point = gd_game_core::skill_fx::particle_attach(rec, n)
+            .unwrap_or_else(|| gd_game_core::fixed_sym!(""));
+        Some((fx, point))
     });
     let mut e = commands.entity(caster);
     if slots.iter().any(Option::is_some) {
@@ -131,6 +127,7 @@ pub(crate) fn begin_pfx(
 pub(super) fn skill_pfx(
     mut commands: Commands,
     mut events: MessageReader<AnimCallback>,
+    meshes: Res<Assets<Msh>>,
     casters: Query<(&gd_game_core::visuals::SkillPfx, &Character)>,
     live: Query<
         (Entity, &BuffFx, &gd_game_core::visuals::SkillPfxSlot),
@@ -181,24 +178,25 @@ pub(super) fn skill_pfx(
         let Some((fx, point)) = pfx.slots[slot as usize].filter(|_| start) else {
             continue;
         };
-        let named = (!point.as_str().is_empty() && ch.body.attach_point(point.as_str()).is_some())
+        let body = ch.mesh(&meshes);
+        let named = (!point.as_str().is_empty() && body.attach_point(point.as_str()).is_some())
             .then(|| point.as_str());
         let at = named
-            .and_then(|p| attach_point_bind(&ch.body, p))
+            .and_then(|p| attach_point_bind(body, p))
             .unwrap_or(Vec3::ZERO);
         gd_game_core::visuals::notify(&mut commands, fx.as_str());
         let e = commands
             .spawn((
                 gd_game_core::visuals::EffectSpec {
                     despawn_when_complete: true,
-                    ..gd_game_core::visuals::EffectSpec::record(fx.as_str())
+                    ..gd_game_core::visuals::EffectSpec::record(fx)
                 },
                 Transform::from_translation(at),
                 BuffFx {
                     owner: ev.entity,
                     skill: pfx.skill,
                     toggled: false,
-                    point: named.map(str::to_owned),
+                    point: named,
                 },
                 gd_game_core::visuals::SkillPfxSlot(slot),
             ))
@@ -220,22 +218,24 @@ pub(super) fn skill_pfx(
 pub(crate) fn attach_buff_fx(
     commands: &mut Commands,
     data: &GameData,
-    pak: &str,
+    pak: Sym,
     owner: Entity,
     skill: Sym,
     toggled: bool,
 ) {
-    let effects = pak_effects(data, pak);
-    let sounds = char_pak_sounds(data, core::slice::from_ref(&pak.to_owned()));
+    let Some(pak) = data.db.get_sym(pak).and_then(|r| CharPak::of(data, r)) else {
+        return;
+    };
     commands.queue(move |w: &mut World| {
-        let fx = spawn_pak_on(w, &effects, owner, skill, toggled);
-        start_char_pak_sounds(w, &sounds, owner, &fx);
+        let fx = spawn_pak_on(w, &pak.effects, owner, skill, toggled);
+        start_char_pak_sounds(w, &[pak.sounds], owner, &fx);
     });
 }
 
 pub(super) fn timed_buffs(
     mut s: ParamSet<(
         (
+            Res<Profiles>,
             Commands,
             Res<Time>,
             Res<GameData>,
@@ -276,8 +276,8 @@ pub(super) fn timed_buffs(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4) = s.p0();
-    expire_buffs(a0, a1, a2, a3, a4);
+    let (p, a0, a1, a2, a3, a4) = s.p0();
+    expire_buffs(p, a0, a1, a2, a3, a4);
     let (a0, a1) = s.p1();
     immobilize_holds(a0, a1);
 }
@@ -285,6 +285,7 @@ pub(super) fn timed_buffs(
 /// Timed self buffs run out (every [`gd_game_core::skill_buffs::TimedBuffs`] store): their effects go,
 /// `skillDeactivatedSound` plays at the caster, the profile rebuilds. A dead holder's are not run down.
 pub(super) fn expire_buffs(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -318,7 +319,7 @@ pub(super) fn expire_buffs(
         let gone = if let Some(mut l) = loadout {
             // A life monitor's buff waits while life stays low (`Skill_PassiveOnLifeBuffSelf`'s `thresholdDuration`).
             let life_pct = procs.map_or(100.0, |(_, cb)| {
-                100.0 * cb.life / cb.profile.sheet.life.max(1.0)
+                100.0 * cb.life / profiles[cb.profile].sheet.life.max(1.0)
             });
             let held = |s: Sym| procs.is_some_and(|(a, _)| a.holds(s, life_pct));
             let gone = l.bypass_change_detection().buffs.tick(dt, held);

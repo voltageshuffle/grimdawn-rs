@@ -4,7 +4,7 @@ use crate::prelude::*;
 
 #[derive(Component, Clone, Debug)]
 pub struct Monster {
-    pub record: String,
+    pub record: Sym,
     pub level: i32,
     /// (level, proxy entity, index in its spawn list).
     pub slot: (usize, u32, usize),
@@ -31,9 +31,7 @@ impl FactionPack {
         let pack = Some(pack)
             .filter(|p| !p.is_empty())
             .and_then(|p| db.get(p))?;
-        let mine = pack
-            .str("myFaction")
-            .and_then(crate::factions::index_of_name)?;
+        let mine = pack.str("myFaction").and_then(gd_rules::faction::type_of)?;
         Some(Self::new(mine, |t| {
             pack.f32(gd_rules::faction::KEYS[t]).unwrap_or(0.0)
         }))
@@ -94,6 +92,191 @@ impl FactionPack {
         match (me, other) {
             (Some(a), Some(b)) => a.is_foe(b),
             _ => false,
+        }
+    }
+}
+
+/// A record's `monsterClassification` (`GameEngine::ResolveMonsterClassificationEnum`; an unknown string is
+/// Common).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Class {
+    #[default]
+    Common,
+    Champion,
+    Hero,
+    Boss,
+    Quest,
+    SuperBoss,
+}
+
+impl Class {
+    pub fn of(name: &str) -> Self {
+        match name {
+            "Champion" => Self::Champion,
+            "Hero" => Self::Hero,
+            "Boss" => Self::Boss,
+            "Quest" => Self::Quest,
+            "SuperBoss" => Self::SuperBoss,
+            _ => Self::Common,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Common => "Common",
+            Self::Champion => "Champion",
+            Self::Hero => "Hero",
+            Self::Boss => "Boss",
+            Self::Quest => "Quest",
+            Self::SuperBoss => "SuperBoss",
+        }
+    }
+
+    /// Boss, Quest or SuperBoss.
+    #[inline]
+    pub fn is_boss(self) -> bool {
+        matches!(self, Self::Boss | Self::Quest | Self::SuperBoss)
+    }
+
+    /// The faction pack's class column ([`KillPack`]): Common, Champion, Hero, and Boss for every boss kind.
+    #[inline]
+    pub fn pack_class(self) -> usize {
+        match self {
+            Self::Common => 0,
+            Self::Champion => 1,
+            Self::Hero => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// The faction pack class names of [`Class::pack_class`]; the record keys spell them as `killPenalty<Name>` and
+/// `<name>KillPenaltyReduction…`.
+pub const PACK_CLASSES: [&str; 4] = ["Common", "Champion", "Hero", "Boss"];
+
+/// The rank names `GameEngine::GetFactionLevelValue` picks `factionValue1..8` by, in order (any case).
+pub const RANKS: [&str; 8] = [
+    "nemesis",
+    "hated",
+    "despised",
+    "tolerated",
+    "friendly",
+    "respected",
+    "honored",
+    "revered",
+];
+
+/// A reputation reduction past a rank: `factionValue<rank>` (the index into [`RANKS`] + 1 as `rank`, 0: none)
+/// and the fraction cut.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RankCut {
+    pub rank: u8,
+    pub reduction: f32,
+}
+
+/// What a kill adjusts in the killer's reputation (`FactionPack::Adjust`), per [`Class::pack_class`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KillTier {
+    pub penalty: f32,
+    pub penalty_cut: RankCut,
+    pub gain_cut: RankCut,
+    /// `killBonus<n><Class>` of each bonus slot.
+    pub bonus: [f32; 3],
+}
+
+/// A monster's faction pack as a kill reads it ([`MonsterInfo::pack`]).
+#[derive(Debug, Clone, Copy)]
+pub struct KillPack {
+    pub name: &'static str,
+    /// The pack record's interned name.
+    pub sym: Sym,
+    /// `myFaction`.
+    pub me: Option<usize>,
+    pub tiers: [KillTier; 4],
+    /// The first `bonus_len` slots' `killBonus<n>Faction`: the engine stops at the first that does not resolve.
+    pub bonus_len: usize,
+    pub bonus_faction: [usize; 3],
+}
+
+/// A monster record's values every kill consumer reads, baked once per record ([`MonsterInfo::of`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterInfo {
+    pub class: Class,
+    /// `Monster::GiveExperience`: the record's `giveXP` (missing: true).
+    pub give_xp: bool,
+    /// `experiencePoints`.
+    pub xp_points: f32,
+    /// The record's `factions` pack (none: it has no reputation effect).
+    pub pack: Option<KillPack>,
+}
+
+fn rank_index(name: &str) -> u8 {
+    RANKS
+        .iter()
+        .position(|r| r.eq_ignore_ascii_case(name.trim()))
+        .map_or(0, |i| i as u8 + 1)
+}
+
+impl MonsterInfo {
+    /// The baked info of `rec`.
+    pub fn of<'a>(
+        db: &gd_formats::vfs::Database,
+        rec: &'a gd_formats::arz::Record,
+    ) -> gd_formats::arz::Derived<'a, Self> {
+        static BAKED: gd_formats::arz::Side<MonsterInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || Self::bake(db, rec))
+    }
+
+    fn bake(db: &gd_formats::vfs::Database, rec: &gd_formats::arz::Record) -> Self {
+        let pack = rec.str("factions").and_then(|p| db.get(p)).map(|pack| {
+            let mut tiers = [KillTier::default(); 4];
+            for (tier, class) in tiers.iter_mut().zip(PACK_CLASSES) {
+                let lower = class.to_ascii_lowercase();
+                let cut = |start: &str, reduction: &str| RankCut {
+                    rank: pack
+                        .str(&alloc::format!("{lower}{start}"))
+                        .map_or(0, rank_index),
+                    reduction: pack
+                        .f32(&alloc::format!("{lower}{reduction}"))
+                        .unwrap_or(0.0),
+                };
+                tier.penalty = pack
+                    .f32(&alloc::format!("killPenalty{class}"))
+                    .unwrap_or(0.0);
+                tier.penalty_cut = cut("KillPenaltyReductionStart", "KillPenaltyReduction");
+                tier.gain_cut = cut("MonsterGainReductionStart", "MonsterGainReduction");
+                for (n, b) in tier.bonus.iter_mut().enumerate() {
+                    *b = pack
+                        .f32(&alloc::format!("killBonus{}{class}", n + 1))
+                        .unwrap_or(0.0);
+                }
+            }
+            let mut bonus_faction = [0; 3];
+            let mut bonus_len = 0;
+            while bonus_len < 3 {
+                let Some(i) = pack
+                    .str(&alloc::format!("killBonus{}Faction", bonus_len + 1))
+                    .and_then(gd_rules::faction::type_of)
+                else {
+                    break;
+                };
+                bonus_faction[bonus_len] = i;
+                bonus_len += 1;
+            }
+            KillPack {
+                name: pack.name,
+                sym: Sym::new(pack.name),
+                me: pack.str("myFaction").and_then(gd_rules::faction::type_of),
+                tiers,
+                bonus_len,
+                bonus_faction,
+            }
+        });
+        Self {
+            class: Class::of(rec.str("monsterClassification").unwrap_or_default()),
+            give_xp: rec.f32("giveXP").is_none_or(|v| v != 0.0),
+            xp_points: rec.f32("experiencePoints").unwrap_or(0.0),
+            pack,
         }
     }
 }

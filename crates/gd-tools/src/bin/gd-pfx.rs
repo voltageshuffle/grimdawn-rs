@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gd_formats::{arc::Arc, pfx::Pfx};
+use gd_formats::{arc::Archive, pfx::Pfx};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
                             if e.fps > 0 {
                                 *stats.entry("flipbook fps>0".into()).or_default() += 1;
                             }
-                            if !e.drop_decal.is_empty() {
+                            if e.drop_decal.is_some() {
                                 *stats.entry("drop decal".into()).or_default() += 1;
                             }
                         }
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         }
         Cmd::Info { input } => {
             let data = if let Some((arc, entry)) = input.split_once("::") {
-                let a = Arc::open(arc)?;
+                let a = Archive::open(arc)?;
                 let e = a
                     .find(entry)
                     .with_context(|| format!("{entry} not in {arc}"))?;
@@ -87,7 +87,10 @@ fn main() -> Result<()> {
             for e in &p.emitters {
                 println!(
                     "emitter {:?}: tex {} shader {} decal {:?}",
-                    e.name, e.texture, e.shader, e.drop_decal
+                    e.name,
+                    e.texture.map_or("", |t| t.as_str()),
+                    e.shader,
+                    e.drop_decal.map_or("", |t| t.as_str())
                 );
                 println!(
                     "  blend {:?} shape {:?} fps {} life {} rot {:?} duration {}",

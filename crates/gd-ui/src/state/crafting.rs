@@ -68,7 +68,7 @@ impl CraftList {
         data: &gd_game_core::data::GameData,
         crafter: &gd_formats::arz::Record,
         learned: &[&str],
-        localize: &dyn Fn(&str) -> String,
+        localize: impl Fn(&str) -> String,
     ) -> Self {
         let window = data
             .db
@@ -91,7 +91,7 @@ impl CraftList {
         {
             // exe `CraftList::LoadCrafter`: an invalid formula is not listed.
             let Some(rec) = data.db.get(&r) else { continue };
-            if !gd_sim::items::crafting::formula_valid(&*data.db, rec) {
+            if !gd_sim::items::crafting::formula_valid(data.db, rec) {
                 continue;
             }
             let Some(bp) = Blueprint::load(&r, rec) else {
@@ -119,7 +119,6 @@ impl CraftList {
             });
         }
         let tag = |k: &str| crafter.str(k).unwrap_or("").to_string();
-        // Within a group: by shown name.
         recipes.sort_by_cached_key(|r| {
             (
                 r.group,
@@ -202,7 +201,7 @@ impl CraftList {
     pub fn fill_search_lines(&mut self, ctx: &gd_sim::items::tooltip_item::TipCtx) {
         for r in &mut self.recipes {
             let item = gd_formats::save::item::Item {
-                base_name: r.bp.display.clone(),
+                base_name: r.bp.display.as_str().into(),
                 stack_count: r.bp.quantity,
                 ..Default::default()
             };
@@ -229,7 +228,7 @@ impl CraftList {
 /// items) is listed under Materials here.
 fn group_of(data: &gd_game_core::data::GameData, display: &str) -> usize {
     let rec = data.db.get(display);
-    let class = rec.map_or("", |r| r.class.as_str());
+    let class = rec.map_or("", |r| r.class);
     let group = |tag: &str| {
         GROUPS
             .iter()

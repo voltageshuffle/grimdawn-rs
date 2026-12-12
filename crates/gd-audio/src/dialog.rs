@@ -4,7 +4,6 @@ use super::listener::{SoundClass, VOICES};
 use super::mixer::OnEnd;
 use super::pak::{ENGINE_HZ, PENDING_FRAMES, Positioned, audible_gain, start_voice};
 use crate::prelude::*;
-use anvil_sound::mix::EarGains;
 use gd_game_core::data::GameData;
 
 /// At most one.
@@ -78,7 +77,7 @@ const NPC_VOICE_FALLOFF: f32 = 5.5;
 /// sound, no hearing range. A stereo file plays 2D. `DialogPak::Say`: no new line while the NPC's previous one
 /// still plays. A line not loaded yet plays when it lands (`pak::replay_pending`), counting as the NPC's line
 /// while it waits; it is dropped after [`PENDING_FRAMES`] or when the NPC goes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn npc_voices(
     mut commands: Commands,
     mut lines: MessageReader<gd_game::trade::NpcVoice>,
@@ -119,11 +118,10 @@ pub(super) fn npc_voices(
                 continue;
             }
         };
-        let place = file.mono.then(|| Positioned {
+        let place = file.mono.then_some(Positioned {
             target: None,
             at: line.at,
             falloff: NPC_VOICE_FALLOFF,
-            ears: EarGains::default(),
         });
         let speed = file.speed(ENGINE_HZ);
         debug!("npc voice {} at speed {speed:.3}", line.file);

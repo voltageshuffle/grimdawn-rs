@@ -12,14 +12,10 @@ fn setup() -> Option<(TestGame, Entity)> {
     g.flat_ground(Vec3::ZERO, 24.0);
     g.spawn_player();
     g.steps(2);
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        let mut story = rt.story.borrow_mut();
-        let mut convs: Vec<String> = story.dialogs.defs.keys().cloned().collect();
-        convs.sort();
-        let conv = convs
-            .into_iter()
-            .find(|c| story.has_speech(c))
+    g.with_story(|rt| {
+        let story = &mut rt.story;
+        let conv = (0..story.dialogs.len() as u32)
+            .find(|&c| story.has_speech(c))
             .expect("some conversation has something to say for a new character");
         story.entities.insert(
             NPC,
@@ -30,7 +26,9 @@ fn setup() -> Option<(TestGame, Entity)> {
             },
             true,
             WorldObject {
-                record: "records/creatures/npcs/merchants/merchanta01.dbr".into(),
+                record: gd_formats::sym::Sym::new(
+                    "records/creatures/npcs/merchants/merchanta01.dbr",
+                ),
                 locked: false,
                 open: false,
                 broken: false,
@@ -39,7 +37,7 @@ fn setup() -> Option<(TestGame, Entity)> {
                 scripted: false,
             },
         );
-    }
+    });
     let npc = g
         .app
         .world_mut()
@@ -112,7 +110,7 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
     assert!(view(&g).is_none());
     let rt = g.app.world().non_send::<StoryRuntime>();
     assert!(
-        rt.story.borrow().dialogs.session.is_none(),
+        rt.story.dialogs.session.is_none(),
         "the story's session ended"
     );
 }

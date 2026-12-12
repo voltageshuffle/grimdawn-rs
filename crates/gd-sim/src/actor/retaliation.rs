@@ -11,7 +11,7 @@ use super::*;
 /// `retaliationElementalModifier` never counts: `RetaliationAttributeAbsMod_Elemental` adds one type-58 modifier
 /// (unlike the offensive one) and no damage of type 58 exists, elemental damage being split into thirds when
 /// created. The crowd-control modifiers (`retaliationStun/Knockdown/SleepModifier`) work the same way on their reflex.
-pub fn retaliation_modifier(holder: &Profile, ty: CombatType, dot: bool) -> f32 {
+pub(crate) fn retaliation_modifier(holder: &Profile, ty: CombatType, dot: bool) -> f32 {
     let t = |k: Sym| holder.totals.val(k);
     retaliation_modifier_of(t, ty, dot)
 }
@@ -69,7 +69,7 @@ fn retaliation_modifier_of(get: impl Fn(Sym) -> f32, ty: CombatType, dot: bool) 
 /// record, so they multiply: this applies the one `get` holds (a skill's own record; the character's pass
 /// through [`modify_holder_retaliation`], one per source ([`scale_multiplied`])). Crowd control is left to
 /// [`lengthen_crowd_control`].
-pub fn modify_retaliation(damage: &mut [combat::Damage], get: impl Fn(Sym) -> f32) {
+pub(crate) fn modify_retaliation(damage: &mut [combat::Damage], get: impl Fn(Sym) -> f32) {
     use CombatType as T;
     let m = (1.0 + get(stat!("retaliationDamageMultModifier")) * PCT).max(0.0);
     for d in damage {
@@ -214,7 +214,7 @@ fn lengthen_crowd_control(
 /// lines (`RetaliationAttributeStore::ProcessText`), `Skill::CollectRetaliationDamage` and combat all run it):
 /// the summed modifiers ([`modify_retaliation`]), each source's `retaliationDamageMultModifier` its own multiplier
 /// ([`scale_multiplied`]).
-pub fn modify_holder_retaliation(holder: &Profile, damage: &mut [combat::Damage]) {
+pub(crate) fn modify_holder_retaliation(holder: &Profile, damage: &mut [combat::Damage]) {
     let mult = stat!("retaliationDamageMultModifier");
     modify_retaliation(
         damage,
@@ -231,7 +231,7 @@ pub fn modify_holder_retaliation(holder: &Profile, damage: &mut [combat::Damage]
 /// debuffs, crowd control, then the damage over time of each source; none scaled by attributes
 /// (`RetaliationAttributeAbs` creates its damage with the flag off), no
 /// modifiers yet ([`modify_retaliation`]). The chance-gated `instances`
-/// (`field@chance` of `totals`, [`CombatCache`]) roll on their own, as the
+/// (the [`Gated`] ones of the profile, [`CombatCache`]) roll on their own, as the
 /// engine's per-source attribute instances do; % current life, fear,
 /// confusion and convert map as in the offense loop.
 fn retaliation_parts(
@@ -247,7 +247,7 @@ fn retaliation_parts(
         collect_retaliation_dots(&|k| ds.fields.val(k), None, ds.owner, scale, rng, damage);
     }
     if let Some(s) = skill {
-        let owner = anvil_platform::collections::hash_one(s.record.name.as_str());
+        let owner = anvil_platform::collections::hash_one(s.record.name);
         collect_retaliation_dots(&|k| s.f(k), None, owner, scale, rng, damage);
     }
     for (c, fields) in &holder.combat_cache().retaliation_instances {
@@ -381,7 +381,10 @@ fn collect_retaliation_dots(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat hit inputs; hot path avoids a param struct"
+)]
 fn roll_dot(
     get: &impl Fn(Sym) -> f32,
     weight: Option<f32>,
@@ -450,7 +453,10 @@ pub(super) fn process_retaliation(
 /// not scaled by attributes (its attributes are built with the scaling flag off: the zeroed variables here leave the
 /// equations at identity); the character's conversions, then its
 /// retaliation modifiers ([`retaliation_damage`]). `None` when the holder has no retaliation.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat hit inputs; hot path avoids a param struct"
+)]
 pub fn retaliate(
     rules: &Rules,
     holder: &Profile,

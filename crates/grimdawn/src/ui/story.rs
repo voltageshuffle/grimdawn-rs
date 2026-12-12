@@ -80,8 +80,12 @@ struct Bubbles {
 
 /// The speaker's speech point: the `HeadEffect` attach point (bind pose), else 1.6 m up (the floating
 /// texts' anchor).
-fn head(gt: &GlobalTransform, ch: Option<&Character>) -> Vec3 {
-    ch.and_then(|c| gd_game_core::casting::attach_point_bind(&c.body, "HeadEffect"))
+fn head(
+    gt: &GlobalTransform,
+    ch: Option<&Character>,
+    meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+) -> Vec3 {
+    ch.and_then(|c| gd_game_core::casting::attach_point_bind(c.mesh(meshes), "HeadEffect"))
         .map_or(gt.translation() + Vec3::Y * 1.6, |l| gt.transform_point(l))
 }
 
@@ -99,12 +103,13 @@ fn sig(tag: &str, generation: u64, size: UVec2, scale: f32) -> u64 {
 
 /// Draws each live [`SayBubble`] over its speaker and drops the bubbles whose speaker went or whose
 /// `until` passed (the host removes the component; only the UI nodes are despawned here).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn say_bubbles(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
     speakers: Query<(Entity, &SayBubble, &GlobalTransform, Option<&Character>)>,
@@ -170,9 +175,8 @@ fn say_bubbles(
             }
             let w = tw + 2.0 * pad;
             let h = lh * lines.len() as f32 + 2.0 * pad;
-            // The anchor this frame, so the box does not flash at the origin before the first move.
             let p = cam
-                .world_to_viewport(cam_gt, head(gt, ch))
+                .world_to_viewport(cam_gt, head(gt, ch, &meshes))
                 .ok()
                 .map(|p| p * sf);
             let (left, top, vis) = match p {
@@ -184,11 +188,10 @@ fn say_bubbles(
                 None => (Val::Px(0.0), Val::Px(0.0), Visibility::Hidden),
             };
             let container = gd_ui::fade::fade_group(&mut ui, root, 1.0);
-            // The box, border, centred lines and tail, in local coordinates (the container moves them).
             let r = gd_formats::ui::Rect::new(0.0, 0.0, w, h);
             ui.solid(r, Color::srgba(0.0, 0.0, 0.0, 0.85));
             if let Some(b) = ui.record(BOX) {
-                ui.border(&b, "", r, 1.0);
+                ui.border(b, "", r, 1.0);
             }
             for (i, l) in lines.iter().enumerate() {
                 let lw = ui.text_width(STYLE, l);
@@ -201,8 +204,6 @@ fn say_bubbles(
                 ui.quad(img, a, None, Color::WHITE);
             }
             seal_fade_group(ui.commands, container);
-            // Replace the fade group's full-screen node with the sized box anchored on the speaker; its
-            // children (built in local coordinates) move and fade with it.
             ui.commands.entity(container).insert((
                 SayView,
                 vis,
@@ -228,7 +229,7 @@ fn say_bubbles(
             continue;
         };
         if let Ok((mut node, mut vis)) = nodes.get_mut(en.container) {
-            match cam.world_to_viewport(cam_gt, head(gt, ch)).ok() {
+            match cam.world_to_viewport(cam_gt, head(gt, ch, &meshes)).ok() {
                 Some(p) => {
                     let p = p * sf;
                     node.left = Val::Px((p.x - en.w * 0.5) * inv);
@@ -241,7 +242,6 @@ fn say_bubbles(
         let left = bubble.until - now;
         fader.set(en.container, if left < FADE { left.max(0.0) } else { 1.0 });
     }
-    // A speaker that went or expired: drop its bubble (the host removes the SayBubble component).
     state.entries.retain(|&e, en| {
         if active.contains(&e) {
             true
@@ -260,7 +260,6 @@ fn screen_shake(
     mut writer: MessageWriter<gd_game_core::visuals::CameraShake>,
     mut last: Local<f32>,
 ) {
-    // A value the host changed since the last frame's decay is a new shake.
     if shake.secs_left > 0.0 && shake.secs_left != *last {
         writer.write(gd_game_core::visuals::CameraShake {
             ms: shake.secs_left * 1000.0,
@@ -269,7 +268,6 @@ fn screen_shake(
             own: true,
         });
     }
-    // Settled at 0: nothing to decay (no change mark).
     if shake.secs_left != 0.0 {
         shake.secs_left = (shake.secs_left - time.delta_secs()).max(0.0);
     }

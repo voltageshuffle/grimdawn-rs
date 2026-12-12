@@ -2,7 +2,6 @@
 //! applied here).
 use gd_game::points::{Attribute, RaiseSkill, SpendAttribute};
 use gd_game::testing::TestGame;
-use gd_game_core::combat::Combatant;
 use gd_game_core::player::{EffectiveSkills, Loadout};
 use gd_game_core::progress::PlayerProgress;
 
@@ -23,7 +22,7 @@ fn points(g: &mut TestGame, attr: i32, skill: i32) {
 fn attribute_points_raise_the_profile() {
     let Some((mut g, p)) = game() else { return };
     points(&mut g, 2, 0);
-    let before = g.get::<Combatant>(p).profile.sheet.physique;
+    let before = g.profile(p).sheet.physique;
     for _ in 0..3 {
         g.app
             .world_mut()
@@ -32,7 +31,7 @@ fn attribute_points_raise_the_profile() {
     g.step();
     assert_eq!(g.get::<Loadout>(p).allocated.physique, 2);
     assert_eq!(g.progress().progress.attribute_points, 0);
-    assert!(g.get::<Combatant>(p).profile.sheet.physique > before);
+    assert!(g.profile(p).sheet.physique > before);
 }
 
 /// A raised skill (here a level-2 new character's first mastery) shows on
@@ -54,7 +53,7 @@ fn skill_points_raise_a_skill() {
         .trees
         .iter()
         .flat_map(|t| t.skills.iter().map(move |s| (t, *s)))
-        .find(|(t, s)| book.cannot_raise(&db, &trees, t, *s, level).is_none())
+        .find(|(t, s)| book.cannot_raise(db, trees, t, *s, level).is_none())
         .map(|(t, s)| (t.path.clone(), s))
         .expect("a new character can raise a mastery");
     let base = book.level(skill);
@@ -76,5 +75,5 @@ fn skill_points_raise_a_skill() {
     assert_eq!(g.progress().progress.skill_points, 0);
     let eff = g.get::<EffectiveSkills>(p);
     assert_eq!(eff.level(skill), base + 1);
-    assert!(eff.effective_level(&db, skill) > base);
+    assert!(eff.effective_level(db, skill) > base);
 }

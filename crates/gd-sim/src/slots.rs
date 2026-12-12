@@ -223,7 +223,7 @@ impl SlotManager {
     /// `RequestSlot` (`owner`: the manager's character spot; `spacing`:
     /// `GetTargetDistance` for attack slots, both radii + 0.5 for defence
     /// slots). The requester is alive and `spacing` is non-zero, else none.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "flat request fields")]
     pub fn request(
         &mut self,
         owner: [f32; 3],

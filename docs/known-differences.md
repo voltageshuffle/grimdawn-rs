@@ -14,7 +14,3 @@ This list covers known differences from the original PC game, not every unverifi
 
 - A non-weapon record's ungated `offensivePierceRatio` is not read: base physical damage from all sources uses the weapon's ratio.
 - Buff-triggered skills do not fire for `Skill_BuffOther` / `Skill_ChargedBuffOther` buffs. Stock data casts these only from monsters and pets.
-
-## Out of scope
-
-Multiplayer, gamepad support, voice chat, Steam achievements, and cloud saves are not supported.

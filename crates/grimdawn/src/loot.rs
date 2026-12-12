@@ -29,6 +29,7 @@
 //! chunk-10 bounding box) in the item's frame. The beam shows exactly when the label does
 //! (`Item::ToggleLootBeam`). A thrown item is hidden until its release (`GameEngineInboundInterface::CreateItem`).
 use crate::prelude::*;
+use gd_formats::options::Opt;
 pub use gd_game::loot::*;
 use gd_game_core::player::Player;
 use gd_render::character::CharAssets;
@@ -110,7 +111,7 @@ fn orphans_and_mode(
     label_mode(b.0, b.1, b.2, b.3, b.4, b.5, b.6);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn label_mode(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -131,7 +132,7 @@ fn label_mode(
                 "tagLootFilterToggleOn"
             }
             .into(),
-            sub: String::new(),
+            sub: "".into(),
             sub_args: Vec::new(),
             kind: 9,
             front: false,
@@ -146,7 +147,7 @@ fn label_mode(
         bindings.pressed(gd_ui_kit::keys::HIDE_COMMON_ITEMS, &keys) || hook == Some("common");
     mode.set_if_neq(LabelMode(label_mode(show_all, hide_common, hidden.0)));
     let p = pick_mode(
-        options.flag("lockItemPickup"),
+        options.flag(Opt::LockItemPickup),
         show_all,
         hide_common,
         hidden.0,
@@ -196,7 +197,7 @@ fn filter_toss_beams(
 
 /// Marks the ground items the filter hides: every item when the options or the mode change; else a new drop is
 /// hidden at once ([`Unfiltered`]) and checked within [`FILTER_BUDGET`] a frame.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn filter_labels(
     mut commands: Commands,
     filter: Option<Res<gd_game::loot_filter::LootFilter>>,
@@ -275,7 +276,7 @@ fn filter_labels(
 struct LootBeam(Entity);
 
 #[derive(Component)]
-struct PendingBeam(String);
+struct PendingBeam(&'static str);
 
 /// A ground item's centre of mass in its frame (`Actor::GetCenterOfMass`); the origin without a model.
 #[derive(Component)]
@@ -319,7 +320,7 @@ fn toss_visibility(mut items: Query<(&gd_game::loot::Tossed, &mut Visibility)>) 
 
 /// Landed items start their loot beam (`Item::CreateBeamLoop`); one that left the simulation without landing
 /// never does (`gd_game::loot::NoBeam`).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // flat borrowed state and tuple queries
 fn start_beams(
     mut commands: Commands,
     items: Query<
@@ -333,7 +334,7 @@ fn start_beams(
     for (e, p, com) in &items {
         let fx = gd_render::fx::spawn_effect_record(
             &mut commands,
-            &p.0,
+            p.0,
             Transform::from_translation(com.0),
         );
         gd_render::model::try_add_child(&mut commands, e, fx);
@@ -345,15 +346,14 @@ fn start_beams(
 }
 
 fn beam_record(
-    db: &gd_formats::vfs::Database,
+    db: &'static gd_formats::vfs::Database,
     r: &gd_sim::items::ResolvedItem,
     which: &str,
-) -> Option<String> {
+) -> Option<&'static str> {
     let key = gd_ui::character::rarity_key(r.display_color_index())?;
     db.get("records/game/gameiteminfo.dbr")?
         .str(&format!("{key}ItemBeam{which}"))
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn beam_states(
@@ -401,14 +401,14 @@ fn beam_ends(
     data: Res<gd_game_core::data::GameData>,
 ) {
     for p in picked.read() {
-        let idb = &data.item_db();
+        let idb = data.db;
         if let Some(rec) =
-            gd_sim::items::resolve(idb, &p.item).and_then(|r| beam_record(&data.db, &r, "End"))
+            gd_sim::items::resolve(idb, &p.item).and_then(|r| beam_record(data.db, &r, "End"))
         {
-            gd_game_core::visuals::notify(&mut commands, &rec);
+            gd_game_core::visuals::notify(&mut commands, rec);
             gd_render::fx::spawn_effect_record(
                 &mut commands,
-                &rec,
+                rec,
                 Transform::from_translation(p.at),
             );
         }
@@ -440,7 +440,7 @@ const LABEL_GAP: f32 = 4.0;
 /// item style ([`styled_label`]), or the gold amount. The model is the record's `mesh` scaled by its `scale`
 /// at the item's coordinates (`GameEngineInboundInterface::CreateItem`, no lay-flat turn). An item is
 /// dressed once its model is built ([`ItemDressed`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn dress_ground_items(
     mut commands: Commands,
     new: Query<(Entity, &GroundItem), Without<ItemDressed>>,
@@ -452,13 +452,14 @@ fn dress_ground_items(
     mut seq: ResMut<gd_ui_kit::UiSeqCounter>,
 ) {
     let win = &*windows;
-    let idb = &a.data.item_db();
+    let db = a.data.db;
+    let idb = db;
     for (e, gi) in &new {
         let record = gi
             .item
             .as_ref()
             .map_or(gd_game::loot::GOLD_RECORD, |i| i.base_name.as_str());
-        let db = a.data.db.clone();
+        let db = a.data.db;
         let model = match db
             .get(record)
             .and_then(|r| r.str("mesh"))
@@ -475,8 +476,8 @@ fn dress_ground_items(
                 let Some(r) = gd_sim::items::resolve(idb, item) else {
                     continue;
                 };
-                beam = beam_record(&a.data.db, &r, "Loop");
-                styled_label(&styles, &fonts.tags, idb, &a.data.db, &r)
+                beam = beam_record(a.data.db, &r, "Loop");
+                styled_label(&styles, fonts.tags, idb, a.data.db, &r)
             }
             None => {
                 // PORT: the name tag is the one stock `OneShot_Gold` record's `description` (how the engine
@@ -488,7 +489,7 @@ fn dress_ground_items(
                     .and_then(|r| r.str("description").map(str::to_owned))
                     .unwrap_or_default();
                 let (label, color) =
-                    gd_sim::items::naming::money_label(&fonts.tags, &name_tag, gi.gold);
+                    gd_sim::items::naming::money_label(fonts.tags, &name_tag, gi.gold);
                 (
                     label,
                     color.map_or(gd_sim::items::Classification::Common.rgb(), |c| {
@@ -505,18 +506,20 @@ fn dress_ground_items(
         let body_tf = Transform::from_scale(Vec3::splat(scale));
         // Unscaled: `Item::CreateBeamLoop` attaches the beam without the mesh scale.
         let com = model.as_ref().map_or(Vec3::ZERO, |m| {
-            m.msh.bounding_box.map_or(Vec3::ZERO, |(lo, hi)| {
-                (Vec3::from(lo) + Vec3::from(hi)) * 0.5
-            })
+            gd_game_core::character::mesh_of(&a.msh, &a.asset(m).msh)
+                .bounding_box
+                .map_or(Vec3::ZERO, |(lo, hi)| {
+                    (Vec3::from(lo) + Vec3::from(hi)) * 0.5
+                })
         });
         commands.entity(e).try_put(CentreOfMass(com));
         if let Some(m) = &model {
-            // The vertex scan only for a mesh without its own AABB (chunk 10).
-            let bounds = match m.msh.bounding_box {
+            let msh = gd_game_core::character::mesh_of(&a.msh, &a.asset(m).msh);
+            let bounds = match msh.bounding_box {
                 Some((lo, hi)) => Some((Vec3::from(lo) * scale, Vec3::from(hi) * scale)),
-                None if !m.msh.vertices.positions.is_empty() => {
+                None if !msh.vertices.positions.is_empty() => {
                     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-                    for v in &m.msh.vertices.positions {
+                    for v in &msh.vertices.positions {
                         let q = body_tf.transform_point(Vec3::from(*v));
                         lo = lo.min(q);
                         hi = hi.max(q);
@@ -540,9 +543,9 @@ fn dress_ground_items(
         if let Some(model) = model {
             let body = commands.spawn((body_tf, Visibility::default())).id();
             gd_render::model::try_add_child(&mut commands, e, body);
-            gd_render::model::spawn_model(&mut commands, body, &model);
+            a.spawn_model(&mut commands, body, &model);
             // The mesh's own `CreateEntity` effects (`Actor::CreateAttachmentsFromMesh`).
-            gd_render::fx::spawn_mesh_attachments(&mut commands, &a.data, &model, body);
+            gd_render::fx::spawn_mesh_attachments(&mut commands, &a.data, a.asset(&model), body);
         }
         let (root, backgrounds) = label_box(
             &mut commands,
@@ -569,7 +572,7 @@ fn dress_ground_items(
 fn styled_label(
     styles: &gd_game::item_style::ItemStyles,
     tags: &gd_formats::text::TagTable,
-    idb: &gd_sim::items::ItemDb,
+    idb: &gd_formats::vfs::Database,
     db: &gd_formats::vfs::Database,
     r: &gd_sim::items::ResolvedItem,
 ) -> (String, [f32; 3]) {
@@ -585,7 +588,7 @@ fn styled_label(
     (name, color)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn restyle_labels(
     mut commands: Commands,
     styles: Res<gd_game::item_style::ItemStyles>,
@@ -601,8 +604,8 @@ fn restyle_labels(
         return;
     }
     let win = &*windows;
-    let idb = &a.data.item_db();
-    let db = a.data.db.clone();
+    let db = a.data.db;
+    let idb = db;
     for (le, l) in &labels {
         let Some(r) = items
             .get(l.owner)
@@ -612,7 +615,7 @@ fn restyle_labels(
         else {
             continue;
         };
-        let (label, color) = styled_label(&styles, &fonts.tags, idb, &db, &r);
+        let (label, color) = styled_label(&styles, fonts.tags, idb, db, &r);
         commands.entity(le).try_despawn();
         let (root, backgrounds) = label_box(
             &mut commands,
@@ -685,11 +688,11 @@ fn label_box(
         .and_then(|r| r.str("style").map(str::to_owned))
         .unwrap_or_else(|| "records/ui/styles/text/style_textwhite_sizen_bold.dbr".to_owned());
     let style = fonts.style(&a.data, &style_path);
-    let font = style.as_ref().and_then(|st| fonts.font(&a.data, &st.font));
+    let font = style.as_ref().and_then(|st| fonts.font(&a.data, st.font));
     let text_node = match (style, font) {
         (Some(style), Some(font)) => {
             let size = style.scaled_size(s);
-            let v = font.bitmap(size, style.flags, text);
+            let v = fonts.loaded(font).bitmap(size, style.flags, text);
             let ti = gd_ui_kit::text::rasterize(v.font(), v.atlas(), &style, size, text);
             let (w, h) = ti.as_ref().map_or((0.0, 0.0), |t| {
                 (t.layout.width as f32, t.layout.height as f32)
@@ -726,7 +729,6 @@ fn label_box(
             }
             n
         }
-        // Stock styles always load; broken data gets an empty label.
         _ => {
             warn!("loot label: style {style_path} or its font did not load");
             commands.spawn((Node::default(), UiSeq(seq.tick()))).id()
@@ -735,7 +737,9 @@ fn label_box(
     commands.entity(root).add_child(text_node);
     let mut tex = |key: &str| -> Option<(Handle<Image>, Vec2)> {
         let path = rec.as_ref()?.str(key)?.to_owned();
-        let h = a.textures.get(&a.data, &path, &mut a.images)?;
+        let h = a
+            .textures
+            .get(&a.data, gd_formats::sym::Sym::new(&path), &mut a.images)?;
         let sz = a.images.get(&h)?.size().as_vec2() * s;
         Some((h, sz.round()))
     };
@@ -910,7 +914,7 @@ fn animate_offset(prev: Option<(f32, f32)>, stacked: f32, dt: f32) -> (f32, f32)
 
 /// Places the labels in the engine's order (`UIWorldDescManager::SortLabels`; PORT: entity index, not object
 /// id), stacked and animated; then selects the label under the cursor, else the world-hovered item's.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // flat borrowed state and tuple queries
 fn place_labels(
     windows: Res<Window>,
     (mut hovered, mut listed): (ResMut<HoveredLabel>, ResMut<ListedLabels>),
@@ -1013,10 +1017,8 @@ fn place_labels(
         drawn.push((owner, [natural[0], natural[1] + c, natural[2], natural[3]]));
     }
     let cursor = gd_ui_kit::cursor_px(&windows).map(|p| p / windows.scale_factor());
-    // Else the world-hovered item when its label is drawn: in Keyboard Only the controller target, else the
-    // model under the cursor.
     let ko_item = match controller.0 {
-        gd_game::controller_target::Pick::Item(e) if options.int("movementType") == 2 => Some(e),
+        gd_game::controller_target::Pick::Item(e) if options.int(Opt::MovementType) == 2 => Some(e),
         _ => None,
     };
     let fresh = !buttons.any_pressed([MouseButton::Left, MouseButton::Right])
@@ -1087,7 +1089,7 @@ fn label_at(cursor: Vec2, drawn: &[(Entity, LabelRect)]) -> Option<Entity> {
 
 /// Test hook: `GD_DROP_ITEMS=record;record` drops those items (and 25 iron) around the player, or
 /// `GD_DROP_AFTER` seconds after it exists.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[cfg(feature = "dev")]
 fn test_drops(
     hooks: Res<gd_game_core::hooks::Hooks>,
@@ -1114,16 +1116,16 @@ fn test_drops(
     };
     let Some(tf) = players.single() else { return };
     *done = true;
-    let idb = a.data.item_db();
+    let idb = a.data.db;
     let at = tf.translation + Vec3::new(2.5, 0.0, 0.0);
     let items: Vec<_> = v
         .split(';')
         .filter(|s| !s.is_empty())
         .map(|rec| gd_formats::save::item::Item {
-            base_name: rec.to_string(),
+            base_name: rec.into(),
             stack_count: 1,
             ..Default::default()
         })
         .collect();
-    drop_loot(&mut commands, &idb, at, items, &[25]);
+    drop_loot(&mut commands, idb, at, items, &[25]);
 }

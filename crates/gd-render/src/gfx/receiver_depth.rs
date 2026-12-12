@@ -3,9 +3,11 @@
 //! PORT: the sun receiver body ends at the farthest visible opaque pixel (3 frames old, +10 % + 4 m) instead of the
 //! camera's far plane. The fit is tighter, so the shadows get sharper and the map holds fewer casters.
 //!
-//! A fullscreen pass (`gd_post_bloom.slang receiver_depth`) reduces each 16×16 block of the opaque scene depth copy
-//! to its minimum non-zero depth (reverse Z: the farthest receiver) into a small `Rg16Float` target, which is copied
-//! into one of three `MAP_READ` buffers. [`ReceiverDepth::far`] reads the slot the frame after next will overwrite.
+//! Two fullscreen passes (`gd_post_bloom.slang receiver_depth_4`, then `receiver_depth`) reduce the opaque scene
+//! depth copy by 4×4 twice, so each 16×16 block becomes its minimum non-zero depth (reverse Z: the farthest
+//! receiver), into a small `Rg16Float` target, which is copied into one of three `MAP_READ` buffers. The quarter-size
+//! step is `Rg16Float` too: half rounding is monotonic, so the minimum of rounded depths is the rounded minimum.
+//! [`ReceiverDepth::far`] reads the slot the frame after next will overwrite.
 //!
 //! Why the slot read in frame N is complete: `far` runs before `render` and reads what frame N−3 wrote. With the
 //! surface's 2 frame slots, `begin_frame(N−1)` already waited for frame N−3's fence. A frame that skips `record`
@@ -15,14 +17,15 @@
 
 use alloc::string::String;
 
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::pipeline;
 use anvil_scene::math::Vec3;
 
 use super::post::{PostPush, draw_pass};
+use super::state;
 
 const BLOCK: u32 = 16;
+const STEP: u32 = 4;
 const SLOTS: u32 = 3;
 /// The eye may move this far (squared) between the frame that recorded a result and the frame that uses it.
 const MAX_EYE_MOVE_SQ: f32 = 4.0;
@@ -30,8 +33,12 @@ const MAX_EYE_MOVE_SQ: f32 = 4.0;
 struct Target {
     texture: gpu::Texture,
     view: gpu::TextureView,
+    quarter: gpu::Texture,
+    quarter_view: gpu::TextureView,
     bw: u32,
     bh: u32,
+    qw: u32,
+    qh: u32,
 }
 
 struct Slot {
@@ -42,6 +49,7 @@ struct Slot {
 }
 
 pub struct ReceiverDepth {
+    quarter: gpu::RenderPipeline,
     pipeline: gpu::RenderPipeline,
     target: Option<Target>,
     ring: [Option<Slot>; SLOTS as usize],
@@ -49,29 +57,32 @@ pub struct ReceiverDepth {
 }
 
 impl ReceiverDepth {
-    pub fn new(gfx: &GfxDevice) -> Result<Self, String> {
+    pub fn new(gfx: &gpu::Device) -> Result<Self, String> {
         let shader = super::shader::get("gd_post_bloom", &[])?;
-        let pipeline = pipeline::create(
-            gfx,
-            "anvil_gfx_receiver_depth",
-            shader,
-            "vertex",
-            Some("receiver_depth"),
-            &[],
-            &[Some(gpu::ColorTargetState {
-                format: gpu::TextureFormat::Rg16Float,
-                blend: None,
-                write_mask: gpu::ColorWrites::ALL,
-            })],
-            None,
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode: gpu::vk::CullModeFlags::NONE,
-                ..Default::default()
-            },
-        );
+        let make = |label: &'static str, entry: &'static str| {
+            pipeline::create(
+                gfx,
+                label,
+                shader,
+                "vertex",
+                Some(entry),
+                &[],
+                &[Some(gpu::ColorTargetState {
+                    format: gpu::TextureFormat::Rg16Float,
+                    blend: None,
+                    write_mask: gpu::ColorWrites::ALL,
+                })],
+                None,
+                gpu::PrimitiveState {
+                    topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
+                    cull_mode: gpu::vk::CullModeFlags::NONE,
+                    ..Default::default()
+                },
+            )
+        };
         Ok(Self {
-            pipeline,
+            quarter: make("anvil_gfx_receiver_depth_4", "receiver_depth_4"),
+            pipeline: make("anvil_gfx_receiver_depth", "receiver_depth"),
             target: None,
             ring: [None, None, None],
             next: 0,
@@ -81,63 +92,90 @@ impl ReceiverDepth {
     /// Reduces `scene_depth` (the opaque reverse-Z copy) into this frame's ring slot.
     pub fn record(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         encoder: &mut gpu::CommandEncoder,
-        scene_depth: &gpu::TextureView,
+        scene_depth: gpu::TextureView,
         width: u32,
         height: u32,
         eye: Vec3,
     ) {
         let (bw, bh) = (width.div_ceil(BLOCK).max(1), height.div_ceil(BLOCK).max(1));
+        let (qw, qh) = (width.div_ceil(STEP).max(1), height.div_ceil(STEP).max(1));
         if self
             .target
             .as_ref()
-            .is_none_or(|t| t.bw != bw || t.bh != bh)
+            .is_none_or(|t| t.bw != bw || t.bh != bh || t.qw != qw || t.qh != qh)
         {
-            let texture = gfx.device.create_texture(&gpu::TextureDescriptor {
-                label: Some("anvil_gfx_receiver_depth"),
-                size: gpu::Extent3d {
-                    width: bw,
-                    height: bh,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                format: gpu::TextureFormat::Rg16Float,
-                usage: gpu::TextureUsages::RENDER_ATTACHMENT
+            let make = |label: &'static str, w: u32, h: u32, usage: gpu::TextureUsages| {
+                state::texture(gfx, label, w, h, gpu::TextureFormat::Rg16Float, usage)
+            };
+            let (texture, view) = make(
+                "anvil_gfx_receiver_depth",
+                bw,
+                bh,
+                gpu::TextureUsages::RENDER_ATTACHMENT
                     | gpu::TextureUsages::TEXTURE_BINDING
                     | gpu::TextureUsages::COPY_SRC,
-            });
-            let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+            );
+            let (quarter, quarter_view) = make(
+                "anvil_gfx_receiver_depth_4",
+                qw,
+                qh,
+                gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+            );
+            if let Some(old) = self.target.take() {
+                gfx.destroy_texture(old.texture);
+                gfx.destroy_texture(old.quarter);
+            }
+            for s in &mut self.ring {
+                if let Some(s) = s.take() {
+                    gfx.destroy_buffer(s.buffer);
+                }
+            }
             self.target = Some(Target {
                 texture,
                 view,
+                quarter,
+                quarter_view,
                 bw,
                 bh,
+                qw,
+                qh,
             });
-            self.ring = [None, None, None];
         }
         let t = self.target.as_ref().unwrap();
         draw_pass(
             encoder,
-            &self.pipeline,
+            self.quarter,
             &PostPush {
-                depth: scene_depth.index(),
+                depth: gfx.view_index(scene_depth),
                 smp: gpu::SAMPLER_LINEAR_CLAMP,
                 ..bytemuck::Zeroable::zeroed()
             },
-            &[scene_depth.texture()],
-            &t.view,
+            &[gfx.view_texture(scene_depth)],
+            t.quarter_view,
+        );
+        draw_pass(
+            encoder,
+            self.pipeline,
+            &PostPush {
+                src: gfx.view_index(t.quarter_view),
+                smp: gpu::SAMPLER_LINEAR_CLAMP,
+                ..bytemuck::Zeroable::zeroed()
+            },
+            &[t.quarter],
+            t.view,
         );
         let slot = &mut self.ring[(self.next % SLOTS) as usize];
         let buffer = match slot.take() {
             Some(s) => s.buffer,
-            None => gfx.device.create_buffer(&gpu::BufferDescriptor {
+            None => gfx.create_buffer(&gpu::BufferDescriptor {
                 label: Some("anvil_gfx_receiver_depth_readback"),
                 size: u64::from(bw) * u64::from(bh) * 4,
                 usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             }),
         };
-        encoder.copy_texture_to_buffer(&t.texture, &buffer, bw * 4);
+        encoder.copy_texture_to_buffer(t.texture, buffer, bw * 4);
         *slot = Some(Slot {
             buffer,
             eye,
@@ -149,13 +187,13 @@ impl ReceiverDepth {
 
     /// The camera distance the sun's receiver body may end at, from the result three frames old, or `None` when
     /// there is no usable one. `near` is the camera's near plane (depth = near / distance).
-    pub fn far(&self, eye: Vec3, near: f32) -> Option<f32> {
+    pub fn far(&self, gfx: &gpu::Device, eye: Vec3, near: f32) -> Option<f32> {
         let t = self.target.as_ref()?;
         let s = self.ring[(self.next % SLOTS) as usize].as_ref()?;
         if s.bw != t.bw || s.bh != t.bh || (s.eye - eye).length_squared() > MAX_EYE_MOVE_SQ {
             return None;
         }
-        let bytes = s.buffer.mapped()?;
+        let bytes = gfx.buffer_mapped(s.buffer)?;
         let mut d = 0.0f32;
         // Rg16Float texels: the R half is the first two bytes of each four.
         for px in bytes.as_chunks::<4>().0 {

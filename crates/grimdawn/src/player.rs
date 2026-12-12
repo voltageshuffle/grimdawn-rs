@@ -4,6 +4,7 @@
 //! character); movement speed comes from the run animation's root motion, as
 //! in the engine.
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_game::nav::Nav;
 use gd_game::player_orders::PlayerOrder;
 use gd_game_core::camera::CameraFocus;
@@ -44,8 +45,9 @@ impl Plugin for PlayerPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn spawn_player(
+    mut profiles: ResMut<gd_game_core::combat::Profiles>,
     #[cfg(feature = "dev")] (hooks, mut scratch): (
         Res<gd_game_core::hooks::Hooks>,
         Local<gd_sim::nav::PathScratch>,
@@ -66,21 +68,23 @@ fn spawn_player(
     }
     let Some(rules) = rules else { return };
     let Some(sp) = start.map(|s| s.0) else { return };
-    // Stream around the start point; wait until its walkable data is in.
     for mut c in &mut cams {
         c.target = sp;
     }
     let Some(y) = nav.0.nearest(sp.to_array(), 8.0).map(|c| nav.0.pos(c)[1]) else {
         return;
     };
-    let gdc = loaded.as_ref().map(|ch| &*ch.0);
-    let Some(spawn) =
-        gd_game::player::spawn_data(&assets.data, &rules.0, gdc, choice.female, |skills| {
-            crate::consumables::apply_account_unlocks(&choice, &save_dir, &assets.data.db, skills);
-            // `GD_POTION_SELECT` (hooks.rs).
+    let gdc = loaded.as_ref().map(|ch| &ch.0);
+    let Some(spawn) = gd_game::player::spawn_data(
+        &mut profiles,
+        &assets.data,
+        &rules.0,
+        gdc,
+        choice.female,
+        |skills| {
+            crate::consumables::apply_account_unlocks(&choice, &save_dir, assets.data.db, skills);
             #[cfg(feature = "dev")]
-            crate::consumables::potion_select_hook(&assets.data.db, skills, &hooks);
-            // `GD_LEARN` (hooks.rs): extra learned skills.
+            crate::consumables::potion_select_hook(assets.data.db, skills, &hooks);
             #[cfg(feature = "dev")]
             for (rec, lv) in &hooks.gameplay.learn {
                 let rec = gd_formats::sym::Sym::new(rec);
@@ -89,8 +93,8 @@ fn spawn_player(
             }
             #[cfg(feature = "dev")]
             skills.touched();
-        })
-    else {
+        },
+    ) else {
         error!("could not build the player's combat profile");
         return;
     };
@@ -99,8 +103,7 @@ fn spawn_player(
         equipment,
         bundle: player,
     } = spawn;
-    let profile = player.1.profile.clone();
-    // `GD_WALK_TO` (hooks.rs) walks to its first point right after spawning.
+    let profile = &profiles[player.1.profile];
     #[cfg(feature = "dev")]
     let path = {
         let mut path = MovePath::default();
@@ -129,9 +132,7 @@ fn spawn_player(
         profile.sheet.defensive_ability,
         profile.physical
     );
-    commands
-        .entity(root)
-        .insert((player, CameraFocus, path, Name::new("player")));
+    commands.entity(root).insert((player, CameraFocus, path));
 }
 
 /// `GD_WALK_TO` (hooks.rs), later half: the route's next point is walked to as soon as the player stands idle
@@ -141,7 +142,7 @@ fn spawn_player(
 /// for the whole activity (`Character::IsTeleporting`) and `gd_game::doors::run_teleport` clears the path, so a walk
 /// issued then would count as walked without happening.
 #[cfg(feature = "dev")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn walk_to_nearby(
     hooks: Res<gd_game_core::hooks::Hooks>,
     mut fresh: gd_game_core::session::NewSession,
@@ -160,7 +161,6 @@ fn walk_to_nearby(
     let Some(&Vec2 { x, y: z }) = hooks.gameplay.walk_to.get(state.0) else {
         return;
     };
-    // Frozen for the whole teleport activity (`gd_game::doors::run_teleport` clears the path until it ends).
     if teleport.active() {
         return;
     }
@@ -310,8 +310,7 @@ fn move_input(
 /// Move skill on a mouse button's slot (`gd_game::hotbar::move_slot_keeps_target`) that button only walks (a right
 /// one too), to the object under the cursor or the ground point, and a left press keeps a breakable as its target
 /// (the weapon attack breaks it) only with `breakingMoveTo`. A press with an armed Move slot follows the same rule,
-/// and while the Move key is held (`crate::casting::MoveKeyHeld`, Classic movement) the player walks to the cursor
-/// (the `GD_MOVE_KEY` hook holds it; `GD_HOVER` then stands in for the OS cursor).
+/// and while the Move key is held (`crate::casting::MoveKeyHeld`, Classic movement) the player walks to the cursor.
 /// A left press on an object the player interacts with (NPC, fixed item, item label) sends one
 /// [`PlayerOrder::Interact`] (the object's entity), never a walk to the ground behind it, and the held button then
 /// issues nothing more ([`gd_game::movement::MouseCommand`]); gd-game routes it by component and walks beside it.
@@ -323,11 +322,10 @@ fn move_input(
 /// pick runs on every mouse event while held; its wider held frustum is the stickiness), so the attacks chain, and a
 /// skill key pressed meanwhile goes between two of them: a different pick switches the attack, and a target's death
 /// re-acquires the cursor pick instead of falling through to a ground move.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn click_to_move(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
-    // The main camera only (the glow pass has a second one).
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
     time: Res<Time>,
     nav: Res<Nav>,
@@ -389,7 +387,6 @@ fn click_to_move(
     if capture.0 {
         return;
     }
-    // Stationary Attack held: attack in place (`casting::cast_input`), no moving.
     if keys.stationary() {
         return;
     }
@@ -400,9 +397,7 @@ fn click_to_move(
         return;
     };
     let move_slot = |slot: usize| caster.is_some_and(|c| c.slots[slot].is_some_and(is_move_to));
-    // A press with an armed Move slot is a Move press (`casting::armed_click` lets it through).
     let armed_move = armed.0.is_some_and(move_slot);
-    // The right button walks only with the Move skill on it (else it is `casting::cast_input`'s).
     let right = !buttons.pressed(MouseButton::Left)
         && buttons.pressed(MouseButton::Right)
         && (move_slot(gd_game_core::casting::SLOT_RIGHT)
@@ -420,14 +415,9 @@ fn click_to_move(
     let dt = time.delta_secs();
     orders.write(PlayerOrder::Elapse(dt));
     let repath = path.repath - dt;
-    // The held Move key (`casting::MoveKeyHeld`, Classic movement only): every event that is no press walks to the
-    // cursor point, whatever is under it.
-    let move_key = move_held.0 && !pressed_now && options.int("movementType") == 0;
-    // The object under the cursor that a left press interacts with (`SelectPrimaryAction`'s Npc / FixedActor / Item
-    // requests): an NPC, a fixed item (chest, door, shrine, riftgate), an item's label. The press is the whole
-    // command (`gd_game::movement::MouseCommand`): the object's own system walks there (or acts at once in range) and
-    // the held button issues nothing more, so no ground move under the cursor replaces that walk. A right press with
-    // Move turns it into a plain walk to the object's coordinates (`move_slot_keeps_target`: the reset).
+    let move_key = move_held.0 && !pressed_now && options.int(Opt::MovementType) == 0;
+    // The object a left press interacts with (`SelectPrimaryAction`): an NPC, a fixed item or an item's label. The
+    // press is the whole command, so no ground move replaces the walk; a right press with Move is a plain walk to it.
     let interactable = hovered
         .entity
         .filter(|_| !force)
@@ -441,8 +431,6 @@ fn click_to_move(
     let label = hovered_label.0.filter(|e| !force && items.contains(*e));
     let pressed = buttons.just_pressed(button);
     let interaction = pressed && !right && (label.is_some() || interactable.is_some());
-    // The interaction press is itself a command (the walk to the object, the pickup below); it only ends the held
-    // button's commands.
     if interaction {
         gate.interaction();
     }
@@ -502,7 +490,6 @@ fn click_to_move(
                 })?
             })
     };
-    // With Move, a foe / breakable under the cursor that is not kept is walked to (its coordinates).
     let mut walk_to = None;
     if interaction && label.is_none() {
         // The walk to the object (`MoveToNpc` / `MoveToFixedItem`): one interact order, routed by component in
@@ -521,14 +508,17 @@ fn click_to_move(
             return;
         }
         orders.write(PlayerOrder::Clear);
-        // Clicking a monster attacks it once (`gd_game::player_orders::PrimaryUse`).
         let mut target = hovered_enemy();
         if right && target.is_none() {
             walk_to = interactable.map(|o| o.1);
         }
         if moving && let Some(e) = target {
             let (_, gt, _, breakable, _) = monsters.get(e).expect("picked from the query");
-            if !move_slot_keeps(right, breakable.is_some(), options.flag("breakingMoveTo")) {
+            if !move_slot_keeps(
+                right,
+                breakable.is_some(),
+                options.flag(Opt::BreakingMoveTo),
+            ) {
                 target = None;
                 walk_to = Some(gt.translation());
             }
@@ -541,20 +531,22 @@ fn click_to_move(
         let mut target = hovered_enemy();
         if moving && let Some(e) = target {
             let (_, gt, _, breakable, _) = monsters.get(e).expect("picked from the query");
-            if !move_slot_keeps(right, breakable.is_some(), options.flag("breakingMoveTo")) {
+            if !move_slot_keeps(
+                right,
+                breakable.is_some(),
+                options.flag(Opt::BreakingMoveTo),
+            ) {
                 target = None;
                 walk_to = Some(gt.translation());
             }
         }
         match target {
-            // Every repeat asks for the next use (the same target keeps its walk).
             Some(e) => {
                 orders.write(PlayerOrder::Attack(e));
                 return;
             }
             None => {
                 if cb.target.is_some() {
-                    // The cursor left the target: the combat enemy is cleared, the walk goes on.
                     orders.write(PlayerOrder::Clear);
                 }
             }
@@ -566,7 +558,7 @@ fn click_to_move(
     }
     // `SelectPrimaryAction`: with `movementType` above 0 (Keyboard / Keyboard Only) a left click never
     // walks to the cursor.
-    if options.int("movementType") > 0 {
+    if options.int(Opt::MovementType) > 0 {
         return;
     }
     // The plain move (`gd_game::player_orders`): to the object's coordinates (`InGameUI::HandleMouseEvent`,
@@ -587,7 +579,7 @@ fn click_to_move(
 /// (aiming). Every frame the direction and its length (1, or 1.414 for a diagonal; 0 and no direction with no key
 /// held) become the controller direction, and in Keyboard Only a held direction is also the aim direction
 /// ([`gd_game_core::player::ControllerDirection`]). Sent as [`PlayerOrder`]s (`gd_game::player_orders`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn wasd_move(
     options: Res<gd_game_core::options::GameOptions>,
     bindings: Res<gd_ui_kit::keys::KeyBindings>,
@@ -609,7 +601,7 @@ fn wasd_move(
     let Some((tf, ch, controller, channelling)) = players.single() else {
         return;
     };
-    let mode = options.int("movementType");
+    let mode = options.int(Opt::MovementType);
     let held = |a: u32| bindings.pressed(a, &keys);
     let fwd =
         held(gd_ui_kit::keys::MOVE_FORWARD) as i32 - held(gd_ui_kit::keys::MOVE_BACKWARD) as i32;

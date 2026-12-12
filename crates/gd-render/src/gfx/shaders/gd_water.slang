@@ -66,9 +66,9 @@ float4 fragment(VertexOutput i)
     View* view = pc.view;
     WaterParams water = pc.material->params;
     float4* env = pc.env;
-    // No glow for water: neither the doll views (grading exposure) nor the glow camera
+    // No glow for water: neither the doll views (`rig.on`) nor the glow camera
     // (view.exposure, ev100 0 -> 0.83) draw it.
-    if (view->color_grading.exposure > 0.5 || view->exposure > 0.1) {
+    if (view->rig.on > 0.5 || view->exposure > 0.1) {
         return float4(0.0);
     }
     float time = pc.globals->time;

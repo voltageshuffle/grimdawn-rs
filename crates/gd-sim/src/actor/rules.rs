@@ -19,34 +19,107 @@ pub struct Rules {
     /// `playerAttributePak`: game-balance attributes added to every monster,
     /// pet and player at the [`Rules::balance`] column
     /// (`Monster::ContributeGameBalance*`, `Player::ContributeGameBalance*`).
-    pub monster_pak: Option<Record>,
-    pub pet_pak: Option<Record>,
-    pub player_pak: Option<Record>,
+    pub monster_pak: Option<Sym>,
+    pub pet_pak: Option<Sym>,
+    pub player_pak: Option<Sym>,
     /// Game balance level (`GameEngine::SetGameBalanceLevel`): the paks' column, `difficulty * 4 + players - 1`;
     /// single player `difficulty * 4`. PORT: takes maxPlayers >= 4 (`ServerPlayerManager::UpdateGameBalance`).
     pub balance: usize,
-    /// `gameengine.dbr` (speed caps).
-    pub engine: Option<Record>,
+    /// `gameengine.dbr`'s speed cap fields.
+    pub speed: SpeedTable,
     /// Veteran: `challengeAdjustment` (`balancingadjustment_challengemode_
     /// enemies01.dbr`) added to monsters on Normal
     /// (`Monster::ContributeGameBalance*`).
-    pub challenge: Option<Record>,
+    pub challenge: Option<Sym>,
     /// The list index `challenge` is read at (0 for Veteran; the Crucible's ramp - 1).
     pub challenge_index: usize,
     /// The altar's Ascendant monster paks (`AscendantAltarFormula::Install`, session-long): read by every monster
     /// not flagged `Character.inEndlessDungeon` (`Monster::ContributeGameBalance*Attributes`).
-    pub ascendant_paks: Vec<(String, usize, crate::ascendant::Scope)>,
+    pub ascendant_paks: Vec<(Sym, usize, crate::ascendant::Scope)>,
     /// The Shattered Realm dungeon's `difficultyAdjustment*` pak at its tier column (empty without a dungeon or at
     /// tier 0): read instead of [`Rules::ascendant_paks`] by a monster flagged `inEndlessDungeon`.
-    pub dungeon_paks: Vec<(String, usize, crate::ascendant::Scope)>,
+    pub dungeon_paks: Vec<(Sym, usize, crate::ascendant::Scope)>,
     /// The Crucible's active mutators' attribute packs by who they affect
     /// ([`Rules::with_mutators`]): `AttributePak`s added to every monster / the player at the
     /// contributor's character level (list index `level - 1`).
-    pub mutators_monster: Vec<Record>,
-    pub mutators_player: Vec<Record>,
+    pub mutators_monster: Vec<Sym>,
+    pub mutators_player: Vec<Sym>,
     /// The challenge area's `difficultyAdjustment` pak ([`Rules::with_challenge_area`]): added to monsters at
     /// the [`Rules::balance`] column after the challenge pak.
-    pub area_adjustment: Option<Record>,
+    pub area_adjustment: Option<Sym>,
+}
+
+/// `gameengine.dbr`'s speed caps, read once: `min` by [class][difficulty][run, attack, cast], `max` by
+/// [class][run, attack, cast] (classes as [`SpeedClass`]), `dual_wield` = `dwWeaponSpeedFactor`, `abs_min` =
+/// `absoluteRunSpeedCapMin` by difficulty. All 0 (1 for `dual_wield`) without the record.
+#[derive(Clone, Copy, Debug)]
+pub struct SpeedTable {
+    min: [[[f32; 3]; 3]; 3],
+    max: [[f32; 3]; 3],
+    dual_wield: f32,
+    abs_min: [f32; 3],
+}
+
+// `gameengine.dbr` `<class><Run|Attack|SpellCast>SpeedCapMin/Max`.
+const GAME_ENGINE: &str = "records/game/gameengine.dbr";
+
+const SPEED_KEYS: [[(&str, &str); 3]; 3] = [
+    [
+        ("playerRunSpeedCapMin", "playerRunSpeedCapMax"),
+        ("playerAttackSpeedCapMin", "playerAttackSpeedCapMax"),
+        ("playerSpellCastSpeedCapMin", "playerSpellCastSpeedCapMax"),
+    ],
+    [
+        ("monsterRunSpeedCapMin", "monsterRunSpeedCapMax"),
+        ("monsterAttackSpeedCapMin", "monsterAttackSpeedCapMax"),
+        ("monsterSpellCastSpeedCapMin", "monsterSpellCastSpeedCapMax"),
+    ],
+    [
+        ("bossRunSpeedCapMin", "bossRunSpeedCapMax"),
+        ("bossAttackSpeedCapMin", "bossAttackSpeedCapMax"),
+        ("bossSpellCastSpeedCapMin", "bossSpellCastSpeedCapMax"),
+    ],
+];
+
+impl SpeedTable {
+    fn from_record(e: &Record) -> Self {
+        // `<class><Run|Attack|SpellCast>SpeedCapMin/Max`; the min per difficulty, past the list's end its last.
+        let by_difficulty = |key: &str| {
+            [0, 1, 2].map(|d| {
+                e.f32s_iter(key)
+                    .nth(d)
+                    .or_else(|| e.f32s_iter(key).last())
+                    .unwrap_or(0.0)
+            })
+        };
+        let mut t = Self {
+            min: [[[0.0; 3]; 3]; 3],
+            max: [[0.0; 3]; 3],
+            dual_wield: e.f32("dwWeaponSpeedFactor").unwrap_or(1.0),
+            abs_min: by_difficulty("absoluteRunSpeedCapMin"),
+        };
+        for (c, keys) in SPEED_KEYS.iter().enumerate() {
+            for (k, (min_key, max_key)) in keys.iter().enumerate() {
+                let mins = by_difficulty(min_key);
+                for d in 0..3 {
+                    t.min[c][d][k] = mins[d];
+                }
+                t.max[c][k] = e.f32(max_key).unwrap_or(0.0);
+            }
+        }
+        t
+    }
+}
+
+impl Default for SpeedTable {
+    fn default() -> Self {
+        Self {
+            min: [[[0.0; 3]; 3]; 3],
+            max: [[0.0; 3]; 3],
+            dual_wield: 1.0,
+            abs_min: [0.0; 3],
+        }
+    }
 }
 
 /// Speed cap class (`Player::Cap*`, `Monster::Cap*`: monster or boss caps).
@@ -129,52 +202,14 @@ pub fn speed_caps(
     class: SpeedClass,
     dual_melee: bool,
 ) -> [SpeedCap; 3] {
-    // `gameengine.dbr` `<class><Run|Attack|SpellCast>SpeedCapMin/Max`.
-    const KEYS: [[(&str, &str); 3]; 3] = [
-        [
-            ("playerRunSpeedCapMin", "playerRunSpeedCapMax"),
-            ("playerAttackSpeedCapMin", "playerAttackSpeedCapMax"),
-            ("playerSpellCastSpeedCapMin", "playerSpellCastSpeedCapMax"),
-        ],
-        [
-            ("monsterRunSpeedCapMin", "monsterRunSpeedCapMax"),
-            ("monsterAttackSpeedCapMin", "monsterAttackSpeedCapMax"),
-            ("monsterSpellCastSpeedCapMin", "monsterSpellCastSpeedCapMax"),
-        ],
-        [
-            ("bossRunSpeedCapMin", "bossRunSpeedCapMax"),
-            ("bossAttackSpeedCapMin", "bossAttackSpeedCapMax"),
-            ("bossSpellCastSpeedCapMin", "bossSpellCastSpeedCapMax"),
-        ],
-    ];
-    let difficulty = rules.balance / 4;
-    let keys = &KEYS[match class {
+    let difficulty = (rules.balance / 4).min(2);
+    let class = match class {
         SpeedClass::Player => 0,
         SpeedClass::Monster => 1,
         SpeedClass::Boss => 2,
-    }];
-    let cap = |(min_key, max_key): (&str, &str)| -> (f32, f32) {
-        let e = rules.engine.as_ref();
-        let min = e
-            .map(|e| {
-                e.f32s_iter(min_key)
-                    .nth(difficulty)
-                    .or_else(|| e.f32s_iter(min_key).last())
-                    .unwrap_or(0.0)
-            })
-            .unwrap_or(0.0);
-        let max = e.and_then(|e| e.f32(max_key)).unwrap_or(0.0);
-        (min, max)
     };
-    let dw = if dual_melee {
-        rules
-            .engine
-            .as_ref()
-            .and_then(|e| e.f32("dwWeaponSpeedFactor"))
-            .unwrap_or(1.0)
-    } else {
-        1.0
-    };
+    let t = &rules.speed;
+    let dw = if dual_melee { t.dual_wield } else { 1.0 };
     let raw = [
         acc.get(CharAttr::RunSpeed),
         acc.get(CharAttr::AttackSpeed) * (1.0 + acc.get(CharAttr::BaseAttackSpeed) * dw),
@@ -192,21 +227,12 @@ pub fn speed_caps(
         acc.modifier[CharAttr::CastSpeedCap as usize],
     ];
     let mut out = [SpeedCap::default(); 3];
-    for (i, &key) in keys.iter().enumerate() {
-        let (lo, hi) = cap(key);
+    for i in 0..3 {
+        let (lo, hi) = (t.min[class][difficulty][i], t.max[class][i]);
         let b = if bases[i] > 0.0 { bases[i] } else { raw[i] };
         let warm = if i == 0 {
             let r = CharAttr::RunSpeed as usize;
-            let min_pct = rules
-                .engine
-                .as_ref()
-                .map(|e| {
-                    e.f32s_iter("absoluteRunSpeedCapMin")
-                        .nth(difficulty)
-                        .or_else(|| e.f32s_iter("absoluteRunSpeedCapMin").last())
-                        .unwrap_or(0.0)
-                })
-                .unwrap_or(0.0);
+            let min_pct = t.abs_min[difficulty];
             [
                 acc.value[r],
                 acc.modifier[r],
@@ -228,14 +254,7 @@ pub fn speed_caps(
             SpeedCap {
                 raw: raw[i],
                 min: lo * 0.01 * b,
-                max: (hi
-                    + if class == SpeedClass::Player {
-                        extra[i]
-                    } else {
-                        0.0
-                    })
-                    * 0.01
-                    * b,
+                max: (hi + if class == 0 { extra[i] } else { 0.0 }) * 0.01 * b,
                 warm,
             }
         };
@@ -248,7 +267,7 @@ pub fn speed_caps(
 /// `CombatManager::GetHandHitDamage` to every weapon-% attack that names no right-hand weapon (an unarmed or
 /// shield-only hand, and every `LeftHandHit` swing), and to the sheet's right-hand damage without a right weapon
 /// (`Player::CalculateDamageValues`); never to the sheet's left-hand accumulator.
-pub const HAND_HIT_DAMAGE: (f32, f32) = (1.0, 1.0);
+pub(crate) const HAND_HIT_DAMAGE: (f32, f32) = (1.0, 1.0);
 
 /// Whose game-balance pak a creature gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,13 +286,13 @@ impl Rules {
             db.get("records/creatures/pc/playerlevels.dbr")
                 .context("playerlevels")?,
         )?;
-        let engine = db.get_owned("records/game/gameengine.dbr");
-        let caps = EngineConstants::from_record(engine.as_ref().context("gameengine")?);
+        let engine = db.get(GAME_ENGINE).context("gameengine")?;
+        let caps = EngineConstants::from_record(engine);
         let pak = |k: &str| {
             engine
-                .as_ref()
-                .and_then(|e| e.str(k))
-                .and_then(|p| db.get_owned(p))
+                .str(k)
+                .and_then(|p| db.get(p))
+                .map(|r| Sym::new(r.name))
         };
         Ok(Self {
             rates: levels.rates(),
@@ -288,7 +307,7 @@ impl Rules {
             pet_pak: pak("petAttributePak"),
             player_pak: pak("playerAttributePak"),
             balance: 0,
-            engine,
+            speed: SpeedTable::from_record(engine),
             challenge: None,
             challenge_index: 0,
             ascendant_paks: Vec::new(),
@@ -316,12 +335,12 @@ impl Rules {
     pub fn with_veteran(&self, db: &Database, on: bool) -> Self {
         let challenge = match self.balance / 4 {
             _ if !on => None,
-            0 => self
-                .engine
-                .as_ref()
+            0 => db
+                .get(GAME_ENGINE)
                 .and_then(|e| e.str("challengeAdjustment"))
-                .and_then(|p| db.get_owned(p)),
-            2 => ultimate_challenge(db).cloned(),
+                .and_then(|p| db.get(p))
+                .map(|r| Sym::new(r.name)),
+            2 => ultimate_challenge(db).map(|r| Sym::new(r.name)),
             _ => None,
         };
         Self {
@@ -345,12 +364,11 @@ impl Rules {
                     .get(self.balance / 4)
                     .copied()
                     .unwrap_or("survivalAdjustmentUltimate");
-                let info = self
-                    .engine
-                    .as_ref()
+                let info = db
+                    .get(GAME_ENGINE)
                     .and_then(|e| e.str("survivalRecord"))
                     .and_then(|p| db.get(p))?;
-                db.get_owned(info.str(key)?)
+                db.get(info.str(key)?).map(|r| Sym::new(r.name))
             })
             .flatten();
         Self {
@@ -375,7 +393,11 @@ impl Rules {
                 1 => "eliteMutator",
                 _ => "ultimateMutator",
             };
-            let Some(pak) = rec.str(key).and_then(|p| db.get_owned(p)) else {
+            let Some(pak) = rec
+                .str(key)
+                .and_then(|p| db.get(p))
+                .map(|r| Sym::new(r.name))
+            else {
                 continue;
             };
             if rec.f32("affectsPlayers").is_some_and(|v| v != 0.0) {
@@ -414,14 +436,15 @@ impl Rules {
         Self {
             area_adjustment: adjustment
                 .filter(|p| !p.is_empty())
-                .and_then(|p| db.get_owned(p)),
+                .and_then(|p| db.get(p))
+                .map(|r| Sym::new(r.name)),
             ..base
         }
     }
 }
 
 /// Ultimate Veteran's adjustment pak.
-pub fn ultimate_challenge(db: &Database) -> Option<&Record> {
+pub(crate) fn ultimate_challenge(db: &Database) -> Option<&Record> {
     db.get("records/game/gameascendant.dbr")
         .and_then(|e| e.str("ultimateChallangeAdjustment"))
         .and_then(|p| db.get(p))

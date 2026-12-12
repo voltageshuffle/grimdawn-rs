@@ -31,7 +31,7 @@ use gd_ui::state::inventory::UiCapture;
 use gd_ui::state::trade::{Button, Trade, TradeLayout};
 use gd_ui_kit::contains;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn illusion_clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -56,7 +56,6 @@ pub fn illusion_clicks(
     let (Some(inv), Some(ill)) = (inv, illusions) else {
         return;
     };
-    // The active set changed: weapon picks go.
     if alternate.is_some_and(|a| a != inv.alternate) {
         trade.illusion.picks.retain(|(s, _)| !matches!(*s, 12 | 13));
         trade.version += 1;
@@ -67,7 +66,7 @@ pub fn illusion_clicks(
             inv.equipped[*s].as_ref().is_some_and(|it| {
                 data.db.get(&it.base_name).is_some_and(|r| {
                     gd_sim::items::illusion::takes_illusion(gd_sim::items::illusion::item_type(
-                        &r.class,
+                        r.class,
                     ))
                 })
             })
@@ -84,26 +83,25 @@ pub fn illusion_clicks(
         let name = |r: &str| {
             data.db
                 .get(r)
-                .map(|rec| gd_sim::items::naming::record_description(&fonts.tags, rec))
+                .map(|rec| gd_sim::items::naming::record_description(fonts.tags, rec))
                 .unwrap_or_default()
         };
         let list = key
             .as_ref()
-            .map(|(it, _)| choices(&data.db, &ill, it, choice.female, &name))
+            .map(|(it, _)| choices(data.db, &ill, it, choice.female, name))
             .unwrap_or_default();
         let v = &mut trade.illusion;
         v.list = list;
         v.built = key;
-        // Open on the page of the current look.
         let look = v.shown_look(&inv);
         v.page = look
             .and_then(|l| {
                 v.list.iter().position(|r| {
                     r.eq_ignore_ascii_case(&l)
                         || gd_game::illusion::is_own_look(
-                            &data.db,
+                            data.db,
                             &Item {
-                                base_name: l.clone(),
+                                base_name: l.as_str().into(),
                                 ..Default::default()
                             },
                             r,
@@ -162,7 +160,6 @@ pub fn illusion_clicks(
         Button::IllusionPick(i) => {
             if let (Some(s), Some(look)) = (v.slot, v.list.get(i).cloned()) {
                 v.picks.retain(|(p, _)| *p != s);
-                // Picking the worn look back drops the pick.
                 let current = inv.equipped[s]
                     .as_ref()
                     .map(|it| gd_sim::items::illusion::look_record(it).to_owned());

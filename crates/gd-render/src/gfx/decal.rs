@@ -19,8 +19,8 @@ use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Mat4;
 
+use super::state;
 use crate::decal::DecalMaterial;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
@@ -93,7 +93,7 @@ pub struct DecalPipelines {
 
 impl DecalPipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
@@ -112,35 +112,14 @@ impl DecalPipelines {
             } else {
                 gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA
             };
-            let blend = gpu::BlendState {
-                color: gpu::BlendComponent {
-                    src_factor: src,
-                    dst_factor: dst,
-                    operation: gpu::vk::BlendOp::ADD,
-                },
-                alpha: gpu::BlendComponent {
-                    src_factor: gpu::vk::BlendFactor::ZERO,
-                    dst_factor: gpu::vk::BlendFactor::ONE,
-                    operation: gpu::vk::BlendOp::ADD,
-                },
-            };
-            let target = [Some(gpu::ColorTargetState {
-                format,
-                blend: Some(blend),
-                write_mask: gpu::ColorWrites::ALL,
-            })];
-            let depth = gpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: false,
-                depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
-                // Reverse Z: a positive bias moves the decal toward the camera, so the ground it lies
-                // on never clips it (the terrain vertices are lifted
-                // in decal.rs, the mesh faces pushed 0.001 along their normals).
-                bias: gpu::DepthBiasState {
-                    constant: 4,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
+            let target = state::target(format, Some(state::blend(src, dst, state::KEEP_ALPHA)));
+            let mut depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
+            // Reverse Z: a positive bias moves the decal toward the camera, so the ground it lies on never
+            // clips it (terrain vertices are lifted in `crate::decal`, mesh faces pushed 0.001 along their normals).
+            depth.bias = gpu::DepthBiasState {
+                constant: 4,
+                slope_scale: 2.0,
+                clamp: 0.0,
             };
             let p = pipeline::create(
                 gfx,
@@ -151,11 +130,7 @@ impl DecalPipelines {
                 &[vertex_layout()],
                 &target,
                 Some(depth),
-                gpu::PrimitiveState {
-                    topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                    cull_mode: gpu::vk::CullModeFlags::NONE,
-                    front_face: gpu::vk::FrontFace::CLOCKWISE,
-                },
+                state::prim(gpu::vk::CullModeFlags::NONE, gpu::vk::FrontFace::CLOCKWISE),
             );
             variants.insert(DecalVariant { additive }, p);
         }
@@ -163,13 +138,7 @@ impl DecalPipelines {
     }
 }
 
-struct CachedMaterial {
-    buffer: gpu::Buffer,
-    record: DecalGpuMaterial,
-    _base: gpu::TextureView,
-    _bump: gpu::TextureView,
-    checked: u32,
-}
+type CachedMaterial = state::MaterialBuffer<DecalGpuMaterial>;
 
 #[derive(Default)]
 pub struct DecalFrame {
@@ -178,7 +147,6 @@ pub struct DecalFrame {
     draws: Vec<RecordedDraw>,
     records: Vec<DrawData>,
     push: Option<DecalPush>,
-    epoch: u32,
 }
 
 struct RecordedDraw {
@@ -188,10 +156,10 @@ struct RecordedDraw {
 }
 
 impl DecalFrame {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         arena: &mut gpu::FrameArena,
         addrs: ViewAddrs,
         view: &ViewUniform,
@@ -199,8 +167,9 @@ impl DecalFrame {
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &Assets<DecalMaterial>,
+        stamps: &state::Stamps<DecalMaterial>,
         env: u64,
-        default_bones: &gpu::Buffer,
+        default_bones: gpu::Buffer,
     ) {
         self.draws.clear();
         self.records.clear();
@@ -208,14 +177,18 @@ impl DecalFrame {
         self.used_materials.clear();
         self.used_materials
             .extend(draws.iter().map(|draw| draw.material));
-        self.materials
-            .retain(|id, _| self.used_materials.contains(id));
+        self.materials.retain(|id, m| {
+            let used = self.used_materials.contains(id);
+            if !used {
+                gfx.destroy_buffer(m.buffer);
+            }
+            used
+        });
         if draws.is_empty() {
             return;
         }
-        self.epoch = self.epoch.wrapping_add(1);
         let frustum = super::world::view_frustum(view);
-        let bones = default_bones.address();
+        let bones = gfx.buffer_address(default_bones);
         for draw in draws {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
@@ -224,10 +197,13 @@ impl DecalFrame {
                 continue;
             }
             let Some(mat) = materials.get(draw.material) else {
-                self.materials.remove(&draw.material);
+                if let Some(m) = self.materials.remove(&draw.material) {
+                    gfx.destroy_buffer(m.buffer);
+                }
                 continue;
             };
-            let Some(material) = self.material_address(gfx, textures, mat, draw.material) else {
+            let Some(material) = self.material_address(gfx, textures, stamps, mat, draw.material)
+            else {
                 continue;
             };
             self.records.push(DrawData {
@@ -255,72 +231,50 @@ impl DecalFrame {
         });
     }
 
-    /// The device address of `id`'s record buffer, creating the record on first use and refreshing it (once per
-    /// `prepare`) when its textures or params changed. `None` while the base texture is not uploaded.
+    /// The device address of `id`'s record buffer, creating the record on first use and refreshing it when its
+    /// textures or params changed. `None` while the base texture is not uploaded.
     fn material_address(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
+        stamps: &state::Stamps<DecalMaterial>,
         mat: &DecalMaterial,
         id: AssetId<DecalMaterial>,
     ) -> Option<u64> {
         if let Some(cached) = self.materials.get(&id)
-            && cached.checked == self.epoch
+            && stamps.is_fresh(id, cached.checked)
         {
-            return Some(cached.buffer.address());
+            return Some(gfx.buffer_address(cached.buffer));
         }
         let Some(base) = textures.get(mat.texture.id()) else {
-            self.materials.remove(&id);
+            if let Some(m) = self.materials.remove(&id) {
+                gfx.destroy_buffer(m.buffer);
+            }
             return None;
         };
         let bump = textures.get(mat.bump.id()).unwrap_or(base);
         let record = DecalGpuMaterial {
             params: DecalGpuParams::from(&mat.params),
-            base: base.view.index(),
-            bump: bump.view.index(),
+            base: base.view_index,
+            bump: bump.view_index,
             base_smp: base.sampler_index,
             bump_smp: bump.sampler_index,
         };
-        let epoch = self.epoch;
-        match self.materials.get_mut(&id) {
-            Some(cached) => {
-                if cached.record != record {
-                    gfx.device
-                        .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
-                    cached.record = record;
-                    cached._base = base.view.clone();
-                    cached._bump = bump.view.clone();
-                }
-                cached.checked = epoch;
-                Some(cached.buffer.address())
-            }
-            None => {
-                let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("anvil_gfx_decal_material"),
-                    contents: bytemuck::bytes_of(&record),
-                    usage: gpu::BufferUsages::COPY_DST,
-                });
-                let address = buffer.address();
-                self.materials.insert(
-                    id,
-                    CachedMaterial {
-                        buffer,
-                        record,
-                        _base: base.view.clone(),
-                        _bump: bump.view.clone(),
-                        checked: epoch,
-                    },
-                );
-                Some(address)
-            }
-        }
+        Some(state::upload_material(
+            gfx,
+            "anvil_gfx_decal_material",
+            &mut self.materials,
+            id,
+            record,
+            stamps.frame(),
+        ))
     }
 
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &DecalPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
@@ -331,20 +285,7 @@ impl DecalFrame {
         if self.draws.is_empty() {
             return;
         }
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[],
-            colors: &[gpu::Attachment {
-                view: target,
-                load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
+        let mut pass = state::begin_scene(encoder, &[], target, load, depth, gpu::Load::Load);
         let mut current = 0u64;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(draw.mesh) else {
@@ -353,7 +294,7 @@ impl DecalFrame {
             let Some(pipe) = p.variants.get(&draw.variant) else {
                 continue;
             };
-            pass.set_pipeline(pipe);
+            pass.set_pipeline(*pipe);
             if current == 0 {
                 push.material = draw.material;
                 pass.push(0, &push);

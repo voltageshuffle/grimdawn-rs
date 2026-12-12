@@ -41,7 +41,7 @@ use gd_rules::Rng;
 
 #[derive(Component)]
 pub struct Chest {
-    pub record: String,
+    pub record: Sym,
     pub key: ChestKey,
     pub opened: bool,
     /// Level of the proxy that placed it (0: none).
@@ -110,7 +110,20 @@ pub fn path_near(
         .map(|p| p.into_iter().skip(1).map(Vec3::from).collect())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A chest record's shrine `ActiveOneShotEffect` and opening `openFxPakName`, interned once.
+fn chest_fx(
+    rec: &gd_formats::arz::Record,
+) -> gd_formats::arz::Derived<'_, (Option<Sym>, Option<Sym>)> {
+    static BAKED: gd_formats::arz::Side<(Option<Sym>, Option<Sym>)> = gd_formats::arz::Side::new();
+    BAKED.get_or_fresh(rec, || {
+        (
+            rec.str("ActiveOneShotEffect").map(Sym::new),
+            rec.str("openFxPakName").map(Sym::new),
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn open_chests(
     mut commands: Commands,
@@ -139,6 +152,7 @@ pub fn open_chests(
     mut sound: MessageWriter<PlaySound>,
     mut loot: crate::loot::ContainerLoot,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
+    mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
 ) {
     let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
         return;
@@ -147,7 +161,7 @@ pub fn open_chests(
     let Ok((gt, mut chest)) = chests.get_mut(e) else {
         return;
     };
-    let Some(rec) = data.db.get(&chest.record) else {
+    let Some(rec) = data.db.get_sym(chest.record) else {
         return;
     };
     let at = gt.translation();
@@ -165,7 +179,7 @@ pub fn open_chests(
         interact.0 = None;
         path.points.clear();
         locked_out.write(LockedUse {
-            record: chest.record.clone(),
+            record: chest.record.as_str().to_owned(),
             at,
         });
         // `Player::PlayLockedChestVox`.
@@ -193,15 +207,12 @@ pub fn open_chests(
         chest.opened = true;
         states.opened.insert(chest.key);
         stats.write(crate::play_stats::PlayStat::ChestOpened(
-            chest.record.clone(),
+            chest.record.as_str().to_owned(),
         ));
         if let Some(pak) = rec.str("idleToActiveSound") {
-            sound.write(PlaySound {
-                pak: pak.to_owned(),
-                at: Some(at),
-            });
+            sound.write(PlaySound { pak, at: Some(at) });
         }
-        if let Some(fx) = rec.str("ActiveOneShotEffect") {
+        if let Some(fx) = chest_fx(rec).0 {
             let (_, rot, pos) = gt.to_scale_rotation_translation();
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
@@ -216,15 +227,12 @@ pub fn open_chests(
     states.opened.insert(chest.key);
     info!("chest {} opened at {at:.1}", chest.record);
     stats.write(crate::play_stats::PlayStat::ChestOpened(
-        chest.record.clone(),
+        chest.record.as_str().to_owned(),
     ));
     if let Some(pak) = rec.str("openSound").filter(|s| !s.is_empty()) {
-        sound.write(PlaySound {
-            pak: pak.to_owned(),
-            at: Some(at),
-        });
+        sound.write(PlaySound { pak, at: Some(at) });
     }
-    if let Some(fx) = rec.str("openFxPakName").filter(|s| !s.is_empty()) {
+    if let Some(fx) = chest_fx(rec).1 {
         let (_, rot, pos) = gt.to_scale_rotation_translation();
         gd_game_core::visuals::spawn_fx(
             &mut commands,
@@ -250,20 +258,20 @@ pub fn open_chests(
         limits,
         chest.proxy_level,
     );
-    let idb = &data.item_db();
+    let idb = data.db;
     let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
     let drops = loot.drops(
         idb,
-        &chest.record,
+        chest.record.as_str(),
         level,
         player_level as u32,
         Some(at),
         &mut rng,
     );
-    let gold = crate::loot::container_gold(&data.db, rec, level, &mut rng);
+    let gold = crate::loot::container_gold(data.db, rec, level, &mut rng);
     info!(
         "opened {} (level {level}): {} items, gold {gold:?}",
-        chest.record.rsplit('/').next().unwrap_or(""),
+        chest.record.as_str().rsplit('/').next().unwrap_or(""),
         drops.len()
     );
     // The chest's lore note; one already read is seeded but not dropped.
@@ -271,14 +279,22 @@ pub fn open_chests(
         .str("perPartyMemberDropItemName")
         .filter(|n| !n.is_empty())
         .map(|n| gd_formats::save::item::Item {
-            base_name: n.to_owned(),
+            base_name: n.into(),
             stack_count: 1,
             seed: rng.next().max(1),
             ..Default::default()
         })
         .filter(|it| !codex.knows(&it.base_name));
-    let body = rec.str("mesh").and_then(|m| bodies.get(&data, m));
-    let drop = crate::loot::fixed_drop_point(&nav, at, gt.rotation(), body.as_deref());
+    let body = rec
+        .str("mesh")
+        .and_then(|m| bodies.get(&mut meshes, &data, m));
+    let drop = crate::loot::fixed_drop_point(
+        &nav,
+        at,
+        gt.rotation(),
+        body.as_ref()
+            .map(|h| gd_game_core::character::mesh_of(&meshes, h)),
+    );
     crate::loot::drop_loot_by(
         &mut commands,
         idb,
@@ -390,9 +406,8 @@ pub fn radius_locks(
         let at = gt.translation();
         let locked = monsters.iter().any(|(m, monster)| {
             m.translation().distance(at) <= radius
-                && data.db.get(&monster.record).is_some_and(|r| {
-                    let c = r.str("monsterClassification").unwrap_or("");
-                    gd_story::story::quest::monster_classification(c) >= class
+                && data.db.get_sym(monster.record).is_some_and(|r| {
+                    gd_game_core::monsters::MonsterInfo::of(data.db, r).class as u32 >= class
                 })
         });
         if chest.locked != locked {
@@ -406,8 +421,9 @@ pub fn radius_locks(
 /// crate's bonus (`FixedItem::GiveBonusToTargets` → `Character::TakeBonus`), the player's pets
 /// and allied characters included. Active time out: dormant for `shrineDormantTime`, then back
 /// to idle unless `oneTimeUse`. A one-time crate with no active time is spent at its use.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn shrine_timers(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<gd_game_core::data::GameData>,
@@ -433,7 +449,7 @@ pub fn shrine_timers(
         if !chest.shrine {
             continue;
         }
-        let Some(rec) = data.db.get(&chest.record) else {
+        let Some(rec) = data.db.get_sym(chest.record) else {
             continue;
         };
         let sample = rec.f32("shrineSampleTime").unwrap_or(0.0);
@@ -446,6 +462,7 @@ pub fn shrine_timers(
                 if next <= 0.0 {
                     next += sample;
                     shrine_sample(
+                        &profiles,
                         &mut commands,
                         rec,
                         gt.translation(),
@@ -490,6 +507,7 @@ pub fn shrine_timers(
 /// crate's `bonus*` fields: life / mana like a skill's bonus ([`crate::casting::Bonus`]) and
 /// constitution into the player's pool ([`crate::constitution::Constitution`]).
 fn shrine_sample(
+    profiles: &Profiles,
     commands: &mut Commands,
     rec: &gd_formats::arz::Record,
     at: Vec3,
@@ -527,7 +545,7 @@ fn shrine_sample(
         if e == player
             && let Ok(mut c) = constitutions.get_mut(e)
         {
-            c.take_bonus(cb.profile.sheet.constitution, pct, pts);
+            c.take_bonus(profiles[cb.profile].sheet.constitution, pct, pts);
             info!(
                 "food crate {}: constitution {:.0}",
                 rec.name.rsplit('/').next().unwrap_or(""),
@@ -549,8 +567,8 @@ pub struct ChestsPlugin;
 
 impl Plugin for ChestsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ChestOpened>()
-            .add_msg::<LockedUse>()
+        app.add_message::<ChestOpened>()
+            .add_message::<LockedUse>()
             .add_systems(
                 Update,
                 open_chests
@@ -582,6 +600,7 @@ fn chest_timers(
             >,
         ),
         (
+            Res<Profiles>,
             Commands,
             Res<Time>,
             Res<gd_game_core::data::GameData>,
@@ -603,8 +622,8 @@ fn chest_timers(
 ) {
     let (a0, a1, a2, a3, a4) = s.p0();
     radius_locks(a0, a1, a2, a3, a4);
-    let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p1();
-    shrine_timers(a0, a1, a2, a3, a4, a5, a6, a7);
+    let (p, a0, a1, a2, a3, a4, a5, a6, a7) = s.p1();
+    shrine_timers(p, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 /// A chest of `record` (its `mesh` is needed) at `tf`; `opened`: opened earlier this session.
@@ -621,7 +640,7 @@ pub fn spawn_chest(
     rec.str("mesh")?;
     debug!("chest {key:?} {record} at {:?}", tf.translation);
     let chest = Chest {
-        record: record.to_owned(),
+        record: Sym::new(rec.name),
         key,
         opened,
         proxy_level,
@@ -647,13 +666,7 @@ pub fn spawn_chest(
         },
     };
     let interact = crate::player_orders::Interactable::fixed(chest.radius);
-    let mut e = commands.spawn((
-        tf,
-        GlobalTransform::from(tf),
-        chest,
-        interact,
-        Name::new(format!("chest {}", record.rsplit('/').next().unwrap_or(""))),
-    ));
+    let mut e = commands.spawn((tf, GlobalTransform::from(tf), chest, interact));
     // Level and accessory chests go with their level (`usize::MAX`: a story proxy's stay).
     if let ChestKey::Level(l, _) | ChestKey::Accessory(l, _, _) = key
         && l != usize::MAX

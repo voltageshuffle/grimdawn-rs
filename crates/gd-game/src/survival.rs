@@ -32,8 +32,9 @@
 //! column; bonus timer, rewards and defense prices are the scripts'.
 //! PORT: `FullscreenGlow` is forwarded as [`gd_game_core::story::StoryEffect`] and drawn by the UI.
 use crate::combat::MonsterKilled;
-use crate::monsters::{ProfileCache, ProxyStates};
+use crate::monsters::ProxyStates;
 use crate::prelude::*;
+use gd_game_core::combat::Profiles;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::monsters::Monster;
@@ -43,10 +44,10 @@ use gd_story::story::Effect;
 /// The survival clock, then the respawn hold.
 fn survival_clock(
     mut s: ParamSet<(
-        (Option<NonSend<StoryRuntime>>, Res<Time>, Local<f32>),
+        (Option<NonSendMut<StoryRuntime>>, Res<Time>, Local<f32>),
         (
             Commands,
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Query<
                 (Entity, Option<&mut Dead>, Has<RespawnHeld>),
                 With<gd_game_core::player::Player>,
@@ -61,9 +62,9 @@ fn survival_clock(
     respawn_control(a0, a1, a2, a3);
 }
 
-pub fn tick_survival(rt: Option<NonSend<StoryRuntime>>, time: Res<Time>, mut carry: Local<f32>) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+pub fn tick_survival(rt: Option<NonSendMut<StoryRuntime>>, time: Res<Time>, mut carry: Local<f32>) {
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     // The Shattered Realm's bonus timer is the same player timer (`SetEndlessTimerInbound`).
     let crucible = story.game.survival_mode;
     if crucible || story.endless.dungeon.is_some() {
@@ -78,12 +79,12 @@ pub fn tick_survival(rt: Option<NonSend<StoryRuntime>>, time: Res<Time>, mut car
 /// rebuilt, the profile cache cleared, and live monsters and the player marked for a profile rebuild
 /// (`Monster::OnDifficultyRampLevel`). [`gd_game_core::session::GameMode`] carries the ramp: `Some`
 /// throughout a Crucible session.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_rules(
     rt: Option<NonSend<StoryRuntime>>,
     data: Res<GameData>,
     mut rules: ResMut<gd_game_core::rules::CombatRules>,
-    mut profiles: ResMut<ProfileCache>,
+    mut profiles: ResMut<Profiles>,
     mut monsters: Query<&mut crate::monster_skills::MonsterSkills>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
     mut commands: Commands,
@@ -103,7 +104,7 @@ pub fn apply_rules(
     }
     let Some(rt) = rt else { return };
     let (crucible, want) = {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         let crucible = s.game.survival_mode;
         // `Some` for the whole Crucible session, ramp 0 included (`GameEngine::GetChallengeAdjustment` in
         // mode 1 is the survival pak from the start); `None` would give the first spawns the campaign's offsets.
@@ -133,10 +134,7 @@ pub fn apply_rules(
         && let Some(pak) = info.as_ref().and_then(|r| r.str("mutatorSound"))
     {
         cooldown.0 = 5.0;
-        sound.write(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
-            at: None,
-        });
+        sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
     if cooldown.1 <= 0.0
         && added.iter().any(|m| {
@@ -146,12 +144,11 @@ pub fn apply_rules(
         })
         && let Some(fx) = info
             .as_ref()
-            .and_then(|r| r.str("mutatorFx"))
-            .filter(|f| !f.is_empty())
+            .and_then(|r| gd_game_core::skill_fx::name(r, gd_game_core::skill_fx::One::MutatorFx))
         && let Some(player) = players.single()
     {
         cooldown.1 = 5.0;
-        let mut spec = gd_game_core::visuals::EffectSpec::record(fx.to_owned());
+        let mut spec = gd_game_core::visuals::EffectSpec::record(fx);
         spec.despawn_when_complete = true;
         let fx = commands.spawn((spec, Transform::IDENTITY)).id();
         commands.entity(player).add_child(fx);
@@ -163,13 +160,13 @@ pub fn apply_rules(
     // The ramp is the Crucible's (else it would drop an Ultimate Veteran's challenge pak); the Shattered
     // Realm only has mutators.
     let base = if crucible {
-        rules.0.with_survival_ramp(&data.db, want.0)
+        rules.0.with_survival_ramp(data.db, want.0)
     } else {
-        (*rules.0).clone()
+        rules.0.clone()
     };
-    rules.0 = alloc::sync::Arc::new(base.with_mutators(&data.db, &want.1));
+    rules.0 = base.with_mutators(data.db, &want.1);
     *applied = want;
-    profiles.0.clear();
+    profiles.clear_monsters();
     for mut ms in &mut monsters {
         ms.mark_profile_dirty();
     }
@@ -191,15 +188,15 @@ pub struct RespawnHeld;
 /// PORT: the kill is sent when the respawn is requested (the body moves at once, no fade).
 pub fn respawn_control(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut players: Query<
         (Entity, Option<&mut Dead>, Has<RespawnHeld>),
         With<gd_game_core::player::Player>,
     >,
     mut out: MessageWriter<StoryEffect>,
 ) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     if !story.game.survival_mode {
         return;
     }
@@ -227,7 +224,7 @@ pub fn respawn_control(
 /// A kill's score into the survival run.
 pub fn score_kills(
     mut killed: MessageReader<MonsterKilled>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
     mode: Res<gd_game_core::session::GameMode>,
     credit: crate::combat::KillCredit,
@@ -235,20 +232,20 @@ pub fn score_kills(
 ) {
     // `Player::OnCreatureDeath`: `IncrementKills` runs only for a kill by the player or its pets (DoTs
     // included), never by a leaderless monster nor for a death without a killer ([`ScriptKilled`]).
-    let Some(rt) = rt else {
+    let Some(mut rt) = rt else {
         killed.clear();
         return;
     };
-    let mut story = rt.story.borrow_mut();
+    let story = &mut rt.story;
     if !story.game.survival_mode {
         killed.clear();
         return;
     }
-    let kills: Vec<&MonsterKilled> = killed
+    let mut kills = killed
         .read()
         .filter(|k| !by_script.contains(k.entity) && credit.of(k))
-        .collect();
-    if kills.is_empty() {
+        .peekable();
+    if kills.peek().is_none() {
         return;
     }
     let Some(table) = data.db.get("records/game/playerscore.dbr") else {
@@ -262,18 +259,14 @@ pub fn score_kills(
     };
     let difficulty = mode.0.difficulty;
     for k in kills {
-        let class = data
-            .db
-            .get(&k.record)
-            .and_then(|r| r.str("monsterClassification"))
-            .unwrap_or_default();
+        use gd_game_core::monsters::Class;
         // A SuperBoss reads `bossBonus`.
-        let key = match class {
-            "Champion" => "championBonus",
-            "Hero" => "heroBonus",
-            "Boss" | "SuperBoss" => "bossBonus",
-            "Quest" => "questBonus",
-            _ => "commonBonus",
+        let key = match k.class {
+            Class::Champion => "championBonus",
+            Class::Hero => "heroBonus",
+            Class::Boss | Class::SuperBoss => "bossBonus",
+            Class::Quest => "questBonus",
+            Class::Common => "commonBonus",
         };
         // Numeric arrays (`1;2;4`), one entry per difficulty.
         let score = table.f32s_iter(key).nth(difficulty).unwrap_or(0.0);
@@ -314,7 +307,7 @@ pub fn autosave(
 }
 
 /// `Game.KillAllMonsters`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn kill_all_monsters(
     mut commands: Commands,
@@ -332,7 +325,7 @@ pub fn kill_all_monsters(
         Without<Dead>,
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: MessageWriter<MonsterKilled>,
+    mut killed: crate::combat::KillWriter,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
     if !events
@@ -342,7 +335,7 @@ pub fn kill_all_monsters(
         return;
     }
     for (e, tf, mut ch, mut cb, m) in &mut monsters {
-        if !crate::monsters::is_foe(&data.db, factions.as_deref(), &m.record) {
+        if !crate::monsters::is_foe(data.db, factions.as_deref(), m.record.as_str()) {
             continue;
         }
         cb.life = 0.0;
@@ -367,10 +360,7 @@ pub fn kill_all_monsters(
 
 /// The Crucible's tokens of `difficulty` (`player.gdc` block 10: one vector per game difficulty, shared by
 /// every arena). `Player::GetSurvivalTokens`, used instead of `GetTokens` when `GameInfo::GetMode() == 1`.
-pub fn load_tokens(
-    g: &gd_formats::save::gdc::Gdc,
-    difficulty: usize,
-) -> alloc::collections::BTreeSet<String> {
+pub fn load_tokens(g: &gd_formats::save::gdc::Gdc, difficulty: usize) -> gd_story::story::Tokens {
     g.tokens.lists[difficulty.min(2)].iter().cloned().collect()
 }
 
@@ -379,7 +369,7 @@ pub fn load_tokens(
 pub fn store_tokens(
     g: &mut gd_formats::save::gdc::Gdc,
     difficulty: usize,
-    tokens: &alloc::collections::BTreeSet<String>,
+    tokens: &gd_story::story::Tokens,
 ) {
     g.tokens.lists[difficulty.min(2)] = tokens.iter().cloned().collect();
 }
@@ -459,12 +449,11 @@ fn unlock_message(
     for e in events.read() {
         if let Effect::CompleteSurvivalDifficulty(next) = e.0 {
             cinematic.write(gd_game_core::story::CinematicText {
-                head: "tagDifficultyUnlocked".to_owned(),
-                sub: "tagDifficultyLevelUnlocked".to_owned(),
-                sub_args: vec![gd_game_core::floating::TextArg::Tag(format!(
-                    "tagGameSDifficultySetting0{}",
-                    next + 1
-                ))],
+                head: "tagDifficultyUnlocked".into(),
+                sub: "tagDifficultyLevelUnlocked".into(),
+                sub_args: vec![gd_game_core::floating::TextArg::Tag(
+                    format!("tagGameSDifficultySetting0{}", next + 1).into(),
+                )],
                 kind: 7,
                 front: false,
             });

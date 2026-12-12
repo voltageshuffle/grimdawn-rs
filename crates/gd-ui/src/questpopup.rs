@@ -82,18 +82,18 @@ fn sample(
         RewardIcon::SkillPoints(1),
         RewardIcon::Item {
             item: Box::new(gd_formats::save::item::Item {
-                base_name: "records/items/gearweapons/swords1h/a01_sword001.dbr".to_owned(),
+                base_name: "records/items/gearweapons/swords1h/a01_sword001.dbr".into(),
                 seed: 1,
                 stack_count: 2,
                 ..Default::default()
             }),
         },
     ];
-    let idb = data.item_db();
+    let idb = data.db;
     let params = gd_sim::items::LootParams::new(20, 20, 0);
     let mut rng = gd_rules::Rng(0x0BAD_C0DE);
     if let Some(r) = gd_sim::items::loot::story_random_item(
-        &idb,
+        idb,
         "records/items/loottables/mastertables/mt_gearweapons_c01.dbr",
         &params,
         &mut rng,
@@ -125,11 +125,7 @@ struct Popup {
 const POPUP_ROOT: RootTag = RootTag("quest popup");
 
 fn play(data: &GameData, field: &str, sound: &mut MessageWriter<gd_game_core::visuals::PlaySound>) {
-    if let Some(pak) = data
-        .db
-        .get(WINDOW)
-        .and_then(|w| w.str(field).map(str::to_owned))
-    {
+    if let Some(pak) = data.db.get(WINDOW).and_then(|w| w.str(field)) {
         sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
 }
@@ -303,7 +299,7 @@ fn icon_spacing(w: &[f32], box_w: f32, space: f32, min: f32) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn draw(
     mut commands: Commands,
     popup: &mut QuestPopup,
@@ -320,7 +316,6 @@ fn draw(
     let win = &*window;
     let size = win.physical_size();
     let p = &mut popup.0;
-    // The game menu / Options holds the cursor: no Accept hover, no rollover under it.
     let cursor = super::cursor_px(win).filter(|_| !pause.menu);
     let hovered = !p.closing
         && cursor
@@ -378,7 +373,6 @@ fn draw(
         screen,
     );
     let g = crate::fade::fade_group(&mut ui, root, p.alpha.clamp(0.0, 1.0));
-    // Built opaque; the group fades it.
     let a = 1.0;
     let tint = Color::WHITE;
     let child = |k: &str| rec.str(k).and_then(|p| data.db.get(p));
@@ -430,7 +424,6 @@ fn draw(
     text_in(&mut ui, "questNameString", &shown.quest);
     if has_xp {
         let xp = super::rollover::fill(ui.fonts.tag("tagQuestRewardXP"), &[&shown.xp.to_string()]);
-        // The glow behind the line first (padded around the text).
         if let Some(xr) = child("XPValue")
             && let Some((r, style)) = text_box(&ui, "XPValue")
         {
@@ -523,7 +516,6 @@ fn draw(
     });
     crate::fade::seal_fade_group(ui.commands, g);
     *group = Some(g);
-    // The hovered icon's rollover, in its own group that follows the cursor.
     if let Some((n, at)) = p.hover
         && let Some(icon) = shown.icons.get(n)
         && let Some(ir) = child(icon_field(&data, icon))
@@ -536,7 +528,7 @@ fn draw(
         };
         let (t1, t2) = (tag("rolloverTag"), tag("rolloverTag2"));
         let lines: Vec<(String, String)> =
-            rollover_lines(icon, t1.as_deref(), t2.as_deref(), &|f| {
+            rollover_lines(icon, t1.as_deref(), t2.as_deref(), |f| {
                 gd_sim::items::tooltip_item::faction_tag(f)
                     .map(|t| ui.fonts.tag(&t).to_owned())
                     .unwrap_or_default()
@@ -550,7 +542,7 @@ fn draw(
             ui.commands.entity(t).put(RolloverShift);
             super::rollover::draw_window(
                 &mut ui,
-                style.as_ref(),
+                style,
                 &lines,
                 at,
                 super::rollover::Placement::RightOf,
@@ -572,7 +564,7 @@ fn rollover_lines(
     icon: &RewardIcon,
     tag1: Option<&str>,
     tag2: Option<&str>,
-    faction_name: &dyn Fn(&str) -> String,
+    faction_name: impl Fn(&str) -> String,
 ) -> Vec<String> {
     let amount = |n: u32| {
         let t = if n == 1 { tag1 } else { tag2.or(tag1) };

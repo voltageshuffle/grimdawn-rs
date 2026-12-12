@@ -146,7 +146,7 @@ fn init_hosts(
         if ai.class != ControllerClass::SpiritHost {
             continue;
         }
-        let Some(rec) = data.db.get(&m.record) else {
+        let Some(rec) = data.db.get_sym(m.record) else {
             continue;
         };
         let Some(ctl) = rec.str("controller").and_then(|c| data.db.get(c)) else {
@@ -179,7 +179,7 @@ fn init_spirits(
         }
         let ctl = data
             .db
-            .get(&m.record)
+            .get_sym(m.record)
             .and_then(|r| r.str("controller").and_then(|c| data.db.get(c)));
         let target_record = ctl
             .and_then(|c| c.str("spiritTarget").map(str::to_owned))
@@ -223,7 +223,7 @@ fn find_host(
         if !dormant
             || !room
             || d > ai.view
-            || (!s.target_record.is_empty() && !same_record(&s.target_record, &m.record))
+            || (!s.target_record.is_empty() && !same_record(&s.target_record, m.record.as_str()))
         {
             continue;
         }
@@ -241,7 +241,7 @@ fn find_host(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn spirits(
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -380,7 +380,7 @@ fn spirits(
                 // "End": the swing landed and the spirit dies.
                 if dormant
                     && let Ok((_, mut host, ..)) = hosts.get_mut(h)
-                    && host.attacked(e, &m.record)
+                    && host.attacked(e, m.record.as_str())
                 {
                     debug!("spirit {e} animates host {h}");
                     // "Animate" `OnBegin`.

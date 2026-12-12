@@ -60,8 +60,8 @@ pub struct TutorialsPlugin;
 
 impl Plugin for TutorialsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<UnlockTutorial>()
-            .add_msg::<TutorialTip>()
+        app.add_message::<UnlockTutorial>()
+            .add_message::<TutorialTip>()
             .add_systems(
                 Update,
                 (

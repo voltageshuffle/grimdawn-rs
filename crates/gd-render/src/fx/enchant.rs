@@ -46,9 +46,10 @@ use crate::model::{attach_frame, coords_to_affine};
 use crate::prelude::*;
 use crate::render::material::GdMaterial;
 use crate::trails::Trail;
-use alloc::sync::Arc;
-use gd_formats::msh::AttachPoint;
-use gd_game_core::character::{AnimCallback, Character};
+use anvil_scene::assets::{Assets, Handle as AssetHandle};
+use gd_formats::msh::{AttachPoint, Mesh as Msh};
+use gd_formats::sym::Sym;
+use gd_game_core::character::{AnimCallback, CharPose, Character};
 use gd_game_core::data::GameData;
 use gd_game_core::options::GameOptions;
 use gd_game_core::player::Player;
@@ -114,10 +115,11 @@ fn takes_pak(class: &str) -> bool {
 }
 
 /// Applies each character's shown weapon enchantment and trail to its held weapons (not the paper doll's).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn dress_weapons(
     mut commands: Commands,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     options: Res<GameOptions>,
     chars: Query<
         (Entity, &Body, Option<&WeaponEnchantments>, Has<Player>),
@@ -131,7 +133,8 @@ fn dress_weapons(
     for (owner, body, ench, player) in &chars {
         let shown = ench
             .filter(|_| enchantment_visible(&options, player))
-            .and_then(|w| w.shown());
+            .and_then(|w| w.shown())
+            .map(gd_formats::sym::Sym::as_str);
         for w in &body.weapons {
             let Ok(dress) = weapons.get_mut(w.root) else {
                 continue;
@@ -145,7 +148,7 @@ fn dress_weapons(
             let Some(rec) = data.db.get(&w.item) else {
                 continue;
             };
-            let takes = takes_pak(&rec.class);
+            let takes = takes_pak(rec.class);
             let pak = shown.filter(|_| takes).map(str::to_owned);
             if dress.as_ref().is_some_and(|d| d.pak == pak) {
                 continue;
@@ -184,7 +187,10 @@ fn dress_weapons(
                 .and_then(|p| p.str("weaponTrail"))
                 .or(rec.str("weaponTrail"))
                 .map(str::to_owned);
-            let anchors = gd_game_core::visuals::anchors_of(&w.msh, false);
+            let anchors = gd_game_core::visuals::anchors_of(
+                gd_game_core::character::mesh_of(&meshes, &w.msh),
+                false,
+            );
             let old_finishing = dress.as_ref().and_then(|d| d.finishing);
             let mut finishing = old_finishing;
             let trail = match (old_trail, want, anchors) {
@@ -201,7 +207,11 @@ fn dress_weapons(
                     }
                     want.zip(anchors).map(|(r, a)| {
                         let e = commands
-                            .spawn(Trail::new(w.root, &r, 0.0).with_anchors(a).stopped())
+                            .spawn(
+                                Trail::new(w.root, Sym::new(&r), 0.0)
+                                    .with_anchors(a)
+                                    .stopped(),
+                            )
                             .id();
                         (r, e)
                     })
@@ -315,7 +325,8 @@ fn tint_weapons(
 /// rotation transposed, applied after the attach frame.
 fn follow_points(
     mut commands: Commands,
-    owners: Query<(&GlobalTransform, &Character), Without<BuffFx>>,
+    meshes: Res<Assets<Msh>>,
+    owners: Query<(&GlobalTransform, &Character, &CharPose), Without<BuffFx>>,
     mut fx: Query<(
         Entity,
         &BuffFx,
@@ -328,7 +339,7 @@ fn follow_points(
     mut parts: Query<(&Transform, &mut GlobalTransform), (Without<BuffFx>, Without<Character>)>,
 ) {
     for (e, b, tf, mut g, children, stationary, cached) in &mut fx {
-        let Ok((root, c)) = owners.get(b.owner) else {
+        let Ok((root, c, cpose)) = owners.get(b.owner) else {
             continue;
         };
         let frame = match &b.point {
@@ -336,9 +347,9 @@ fn follow_points(
                 // The point resolved on the body mesh once; a form swap that replaces the mesh re-resolves it.
                 let fresh;
                 let ap = match cached {
-                    Some(f) if Arc::ptr_eq(&f.body, &c.body) => f.point.as_ref(),
+                    Some(f) if f.body == c.body => f.point.as_ref(),
                     _ => {
-                        fresh = c.body.attach_point(point).cloned();
+                        fresh = c.mesh(&meshes).attach_point(point).cloned();
                         commands.entity(e).try_put(FollowPoint {
                             body: c.body.clone(),
                             point: fresh.clone(),
@@ -349,7 +360,7 @@ fn follow_points(
                 let Some(ap) = ap else {
                     continue;
                 };
-                coords_to_affine(&ap.coords_in(c.posed()))
+                coords_to_affine(&ap.coords_in(cpose.posed(c.mesh(&meshes))))
             }
             // No point: the propagation placed it; only a stationary one needs the turn taken out.
             None if stationary => tf.compute_affine(),
@@ -370,7 +381,7 @@ fn follow_points(
 /// `None`: the mesh lacks the name.
 #[derive(Component)]
 struct FollowPoint {
-    body: Arc<gd_formats::msh::Mesh>,
+    body: AssetHandle<Msh>,
     point: Option<AttachPoint>,
 }
 
@@ -394,6 +405,7 @@ pub struct UnarmedTrails {
 
 fn form_trails(
     mut commands: Commands,
+    meshes: Res<Assets<Msh>>,
     chars: Query<
         (Entity, &Character, Option<&UnarmedTrails>),
         Without<gd_game_core::character::DollBody>,
@@ -419,13 +431,14 @@ fn form_trails(
             commands.entity(e).try_strip::<UnarmedTrails>();
             continue;
         };
-        let has = |n: &str| c.body.attach_point(n).is_some();
-        let mut make = |a: &str, b: &str| {
+        let has = |n: &str| c.mesh(&meshes).attach_point(n).is_some();
+        let record_sym = Sym::new(record);
+        let mut make = |a: &'static str, b: &'static str| {
             has(a).then(|| {
                 commands
                     .spawn(
-                        Trail::new(e, record, 0.0)
-                            .with_points(&c.body, a, b)
+                        Trail::new(e, record_sym, 0.0)
+                            .with_points(&meshes, &c.body, a, b)
                             .stopped(),
                     )
                     .id()

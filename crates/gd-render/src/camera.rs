@@ -10,6 +10,7 @@
 //!   along yaw / pitch (Engine.dll `WorldCamera::CalculateViewPosition`, [`GameCamera::eye`]).
 use crate::prelude::*;
 use anvil_platform::math::Precise as _;
+use gd_formats::options::Opt;
 use gd_game_core::camera::{DEFAULT_YAW, GameCamera};
 use gd_game_core::data::GameData;
 
@@ -17,7 +18,7 @@ pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<CameraShake>()
+        app.add_message::<CameraShake>()
             .init_default::<ShakeState>()
             .add_systems(Startup, spawn_camera);
         #[cfg(feature = "dev")]
@@ -120,7 +121,7 @@ fn apply_shake(
         events.clear();
         return;
     };
-    let on = options.flag("cameraShake");
+    let on = options.flag(Opt::CameraShake);
     for ev in events.read() {
         let inside = ev.own
             || camera.world_to_ndc(gt, ev.at).is_some_and(|n| {

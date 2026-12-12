@@ -11,6 +11,10 @@
 //! `DrawData` array (a draw's `firstInstance` indexes it) and the material record's address, re-pushed only when the
 //! material changes. Skinned draws point at palettes in the frame arena.
 //!
+//! Point lights: each draw carries the mask of the env lights whose sphere meets its bounds ([`light_mask`],
+//! `light_masks` beside `DrawData`), and `shade_points` walks only those bits. Walking the whole list (up to 64
+//! lights, two loads each) for every pixel cost more than the lighting itself (1.6 of 3.0 ms in a campfire field).
+//!
 //! Draw order: the depth-writing opaque draws sort by pipeline variant, then distance to the camera (near first, so
 //! the early depth test rejects what a nearer draw covers); material and mesh bindings change as the draws come.
 //! The draws without a depth write (the outline masks) keep their collection order after them, and the
@@ -25,7 +29,7 @@ use anvil_scene::assets::AssetId;
 use anvil_scene::math::Mat4;
 
 use super::palette::Palette;
-use anvil_gfx::device::GfxDevice;
+use super::state;
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::{GpuMesh, GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
@@ -43,7 +47,18 @@ pub struct WorldVariant {
     /// The depth test: `LessEqual` for a forward-Z view (the gradient proof), `GreaterEqual`
     /// for the game's reverse-Z view; `depth_strict` drops the equal case.
     pub depth_compare: gpu::vk::CompareOp,
+    /// `GD_RARE`: the material uses snow, glacial, icey, detail or dissolve ([`RARE_FLAGS`]).
+    pub rare: bool,
+    /// `GD_DOLL`: the frame draws doll views ([`WorldFrame::doll_views`]).
+    pub doll: bool,
 }
+
+/// The material flags only `GD_RARE` pipelines shade (`gd_world.slang` header).
+const RARE_FLAGS: u32 = crate::render::material::FLAG_SNOW
+    | crate::render::material::FLAG_GLACIAL
+    | crate::render::material::FLAG_ICEY
+    | crate::render::material::FLAG_DETAIL
+    | crate::render::material::FLAG_DISSOLVE;
 
 #[derive(Default)]
 pub struct WorldPipelines {
@@ -62,6 +77,28 @@ pub struct WorldDraw {
     pub no_frustum_culling: bool,
     /// The draw's palette: its arena address and matrix count; `None` draws with the default palette.
     pub bones: Option<(u64, u32)>,
+}
+
+impl WorldDraw {
+    /// A mesh of an offscreen view: never culled, bones filled in at upload.
+    pub(super) fn offscreen(
+        mesh: AssetId<anvil_scene::mesh::Mesh>,
+        material: AssetId<crate::render::material::GdMaterial>,
+        world_from_local: Mat4,
+        tag: Option<&anvil_scene::mesh::MeshTag>,
+        skinned: bool,
+    ) -> Self {
+        Self {
+            mesh,
+            material,
+            world_from_local,
+            tag: tag.map_or(u32::MAX, |t| t.value),
+            skinned,
+            bounds: None,
+            no_frustum_culling: true,
+            bones: None,
+        }
+    }
 }
 
 pub(super) fn view_frustum(view: &ViewUniform) -> anvil_scene::primitives::Frustum {
@@ -97,7 +134,38 @@ fn visible_in_frustum(
     draw.no_frustum_culling || bounds_visible(bounds, draw.world_from_local, frustum)
 }
 
-pub type DrawPalette<'a> = (usize, Entity, Palette<'a>);
+/// The point lights of the env record (`lights`: [3].w = count, [5 + 2i] = position + radius) whose sphere meets
+/// a draw's bounds (local, grown by 1 m like the culling: wind and snow), as `gd_world.slang`'s per-draw mask.
+/// No bounds or no record: every light. A light reaches a point only strictly inside its radius (`a > 0` in
+/// `shade_points`), so a skipped light adds exactly nothing.
+fn light_mask(
+    lights: &[[f32; 4]],
+    bounds: Option<anvil_scene::primitives::Aabb>,
+    world_from_local: Mat4,
+) -> [u32; 2] {
+    let (Some(bounds), Some(head)) = (bounds, lights.get(3)) else {
+        return [u32::MAX; 2];
+    };
+    let n = head[3] as usize;
+    debug_assert!(
+        n <= 64 && lights.len() >= 5 + 2 * n,
+        "env holds at most 64 lights"
+    );
+    // The world AABB of the local box: centre transformed, half extents through |basis|.
+    let m = anvil_scene::math::Affine3A::from_mat4(world_from_local);
+    let center = m.transform_point3a(bounds.center);
+    let half = m.matrix3.x_axis.abs() * (bounds.half_extents.x + 1.0)
+        + m.matrix3.y_axis.abs() * (bounds.half_extents.y + 1.0)
+        + m.matrix3.z_axis.abs() * (bounds.half_extents.z + 1.0);
+    let mut mask = 0u64;
+    for i in 0..n {
+        let l = lights[5 + 2 * i];
+        let d = ((anvil_scene::math::Vec3A::new(l[0], l[1], l[2]) - center).abs() - half)
+            .max(anvil_scene::math::Vec3A::ZERO);
+        mask |= u64::from(d.length_squared() < l[3] * l[3]) << i;
+    }
+    [mask as u32, (mask >> 32) as u32]
+}
 
 #[derive(Default)]
 pub struct SkinFrame<'a> {
@@ -119,7 +187,7 @@ pub(crate) struct SkinDraw {
 impl WorldPipelines {
     pub fn index_of(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
         v: WorldVariant,
@@ -136,7 +204,7 @@ impl WorldPipelines {
 }
 
 fn build_variant(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     format: gpu::TextureFormat,
     depth_format: gpu::TextureFormat,
     v: WorldVariant,
@@ -153,42 +221,21 @@ fn build_variant(
             "GD_FADE_COLOUR",
             v.fade == Some(crate::render::material::FadePass::Colour),
         ),
+        ("GD_RARE", v.rare),
+        ("GD_DOLL", v.doll),
     ];
     let shader = super::shader::get("gd_world", &defs)?;
-    let blend = v.blend.map(|(src, dst)| gpu::BlendState {
-        color: gpu::BlendComponent {
-            src_factor: blend_factor(src),
-            dst_factor: blend_factor(dst),
-            operation: gpu::vk::BlendOp::ADD,
-        },
-        // Target alpha is kept (the glow view's outline mask).
-        alpha: gpu::BlendComponent {
-            src_factor: gpu::vk::BlendFactor::ZERO,
-            dst_factor: gpu::vk::BlendFactor::ONE,
-            operation: gpu::vk::BlendOp::ADD,
-        },
-    });
+    let blend = v
+        .blend
+        .map(|(src, dst)| state::blend(blend_factor(src), blend_factor(dst), state::KEEP_ALPHA));
     let write_mask = if v.fade == Some(crate::render::material::FadePass::Depth) {
         gpu::ColorWrites::empty()
     } else {
         gpu::ColorWrites::ALL
     };
-    let target = [Some(gpu::ColorTargetState {
-        format,
-        blend,
-        write_mask,
-    })];
-    let depth = gpu::DepthStencilState {
-        format: depth_format,
-        depth_write_enabled: v.depth_write,
-        depth_compare: v.depth_compare,
-        bias: gpu::DepthBiasState::default(),
-    };
-    let cull_mode = match v.cull {
-        1 => gpu::vk::CullModeFlags::FRONT,
-        2 => gpu::vk::CullModeFlags::BACK,
-        _ => gpu::vk::CullModeFlags::NONE,
-    };
+    let mut target = state::target(format, blend);
+    target[0].as_mut().expect("one target").write_mask = write_mask;
+    let depth = state::depth(depth_format, v.depth_compare, v.depth_write);
     Ok(pipeline::create(
         gfx,
         "anvil_gfx_world",
@@ -198,11 +245,7 @@ fn build_variant(
         &[vertex_layout()],
         &target,
         Some(depth),
-        gpu::PrimitiveState {
-            topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-            cull_mode,
-            front_face: gpu::vk::FrontFace::COUNTER_CLOCKWISE,
-        },
+        state::prim(state::cull(v.cull), gpu::vk::FrontFace::COUNTER_CLOCKWISE),
     ))
 }
 
@@ -233,6 +276,8 @@ pub(super) struct WorldPush {
     pub(super) shadow: u64,
     pub(super) grass: u64,
     pub(super) material: u64,
+    /// The per-draw point-light masks (`[u32; 2]` per slot, bit i = env light i may reach the draw).
+    pub(super) light_masks: u64,
     pub(super) shadow_sun: u32,
     pub(super) shadow_points: u32,
     pub(super) grass_count: u32,
@@ -252,15 +297,18 @@ pub(super) struct WorldMaterial {
 #[derive(Default)]
 pub struct WorldFrame {
     materials: HashMap<AssetId<crate::render::material::GdMaterial>, CachedMaterial>,
-    material_epoch: u64,
+    /// The [`state::Stamps::frame`] `materials` was last pruned of removed assets at.
+    pruned: u64,
     draws: Vec<RecordedDraw>,
     /// The transparent draws of [`Self::prepare`]'s sort, kept for their capacity.
     transparent: Vec<RecordedDraw>,
     /// [`Self::prepare`]'s per-draw records in collection order (the arena copy is `push.draws`); a draw's slot is
     /// its record's index.
     records: Vec<DrawData>,
+    /// The point lights each record's draw can reach, by slot ([`light_mask`]); the arena copy is `push.light_masks`.
+    light_masks: Vec<[u32; 2]>,
     push: WorldPush,
-    /// The shadow views the push indexes: kept alive with the frame, and the pass's `reads`.
+    /// The shadow views the push indexes, and the pass's `reads`.
     shadow: Option<super::shadow::ShadowViews>,
     pub(super) palettes: HashMap<Entity, (u64, u32)>,
     skin_palettes: Vec<Option<(u64, u32)>>,
@@ -269,16 +317,16 @@ pub struct WorldFrame {
     pub reverse_culling: bool,
     /// Cull ordinary static meshes against the view.
     pub cull_frustum: bool,
+    /// The frame draws doll views (the offscreen drawers): its pipelines compile in `GD_DOLL`.
+    pub doll_views: bool,
 }
 
-/// A material's record buffer. It holds the views whose bindless indices the record stores, so a slot is never
-/// reused while the record names it.
 struct CachedMaterial {
     buffer: gpu::Buffer,
+    address: u64,
     record: WorldMaterial,
-    #[allow(dead_code, reason = "keeps the record's texture slots alive")]
-    views: [gpu::TextureView; 6],
-    checked_epoch: u64,
+    /// The [`state::Stamps::frame`] the record was resolved at.
+    checked: u64,
 }
 
 /// Which of the frame's draws one [`WorldFrame::draw`] records: the opaque ones (depth-writing, not blended or
@@ -301,7 +349,6 @@ struct RecordedDraw {
 }
 
 impl RecordedDraw {
-    /// The opaque draw order: see the module doc.
     fn order_key(&self) -> (bool, u32, u32, usize) {
         if self.variant.depth_write {
             (
@@ -322,15 +369,17 @@ fn push_palette(arena: &mut gpu::FrameArena, matrices: &[Mat4]) -> (u64, u32) {
     (arena.push_slice(matrices).address, matrices.len() as u32)
 }
 
-/// Copy each skinned draw's palette into the arena and point the draw at it (the offscreen and glow views, whose
-/// palettes are not shared per frame).
-pub(super) fn upload_draw_palettes(
+/// Copy each skinned draw's palette (`(draw, start, len)` into `bones`) into the arena and point the draw at it
+/// (the offscreen and glow views, whose palettes are not shared per frame).
+pub(super) fn upload_draw_bones(
     arena: &mut gpu::FrameArena,
     draws: &mut [WorldDraw],
-    skins: &[DrawPalette<'_>],
+    skins: &[(usize, u32, u32)],
+    bones: &[Mat4],
 ) {
-    for (idx, _, palette) in skins {
-        if let Some(draw) = draws.get_mut(*idx) {
+    for &(idx, start, len) in skins {
+        if let Some(draw) = draws.get_mut(idx) {
+            let palette = &bones[start as usize..(start + len) as usize];
             draw.bones = Some(push_palette(arena, palette));
         }
     }
@@ -374,10 +423,10 @@ impl WorldFrame {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare<'a>(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         p: &mut WorldPipelines,
         arena: &mut gpu::FrameArena,
         addrs: ViewAddrs,
@@ -388,39 +437,47 @@ impl WorldFrame {
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &anvil_scene::assets::Assets<crate::render::material::GdMaterial>,
+        stamps: &state::Stamps<crate::render::material::GdMaterial>,
         env: u64,
-        default_bones: &gpu::Buffer,
+        // The CPU copy of the env record (`render::env`) for the point-light masks; empty: every light may reach
+        // every draw (views whose shading never reads the point lights).
+        lights: &[[f32; 4]],
+        default_bones: gpu::Buffer,
         shadow: u64,
         shadow_views: &super::shadow::ShadowViews,
-        grass_buffer: &gpu::Buffer,
+        grass_buffer: gpu::Buffer,
     ) {
-        if self.shadow.as_ref().is_none_or(|s| s != shadow_views) {
-            self.shadow = Some(shadow_views.clone());
-        }
+        self.shadow = Some(*shadow_views);
         self.push = WorldPush {
             view: addrs.view,
             globals: addrs.globals,
             draws: 0,
             env,
             shadow,
-            grass: grass_buffer.address(),
+            grass: gfx.buffer_address(grass_buffer),
             material: 0,
-            shadow_sun: shadow_views.sun.index(),
-            shadow_points: shadow_views.points.index(),
-            grass_count: (grass_buffer.size() / 16).max(1) as u32,
+            light_masks: 0,
+            shadow_sun: gfx.view_index(shadow_views.sun),
+            shadow_points: gfx.view_index(shadow_views.points),
+            grass_count: (gfx.buffer_size(grass_buffer) / 16).max(1) as u32,
             _pad: 0,
         };
         // Keep draw slots at their high-water mark for reuse on subsequent frames.
         self.draws.clear();
         self.records.clear();
+        self.light_masks.clear();
         let reverse_z = self.reverse_culling || view.clip_from_view.z_axis.z == 0.0;
-        self.materials.retain(|id, _| materials.get(*id).is_some());
-        self.material_epoch = self.material_epoch.wrapping_add(1);
-        if self.material_epoch == 0 {
-            self.materials.clear();
-            self.material_epoch = 1;
+        let frame = stamps.frame();
+        if stamps.removed() > self.pruned {
+            self.pruned = frame;
+            self.materials.retain(|id, m| {
+                let live = materials.get(*id).is_some();
+                if !live {
+                    gfx.destroy_buffer(m.buffer);
+                }
+                live
+            });
         }
-        let epoch = self.material_epoch;
         let frustum = view_frustum(view);
         let cull_frustum = self.cull_frustum;
         let visible = |draw: &WorldDraw, mesh_bounds: Option<anvil_scene::primitives::Aabb>| {
@@ -434,6 +491,7 @@ impl WorldFrame {
             };
             visible_in_frustum(draw, bounds, &frustum)
         };
+        let default_bones_address = gfx.buffer_address(default_bones);
         let mut checked: Option<AssetId<crate::render::material::GdMaterial>> = None;
         let mut last_variant: Option<(WorldVariant, Option<u32>)> = None;
         for draw in draws {
@@ -450,29 +508,29 @@ impl WorldFrame {
                 && self
                     .materials
                     .get(&draw.material)
-                    .is_none_or(|cached| cached.checked_epoch != epoch)
+                    .is_none_or(|cached| !stamps.is_fresh(draw.material, cached.checked))
             {
                 let Some(texs) = material_textures(mat, textures) else {
-                    self.materials.remove(&draw.material);
+                    if let Some(m) = self.materials.remove(&draw.material) {
+                        gfx.destroy_buffer(m.buffer);
+                    }
                     continue;
                 };
                 let record = WorldMaterial {
                     params: mat.params,
-                    tex: texs.map(|t| t.view.index()),
+                    tex: texs.map(|t| t.view_index),
                     smp: texs.map(|t| t.sampler_index),
                 };
                 match self.materials.get_mut(&draw.material) {
                     Some(cached) => {
                         if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
-                            gfx.device
-                                .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
+                            gfx.write_buffer(cached.buffer, 0, bytemuck::bytes_of(&record));
                             cached.record = record;
-                            cached.views = texs.map(|t| t.view.clone());
                         }
-                        cached.checked_epoch = epoch;
+                        cached.checked = frame;
                     }
                     None => {
-                        let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
+                        let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
                             label: Some("anvil_gfx_world_material"),
                             contents: bytemuck::bytes_of(&record),
                             usage: gpu::BufferUsages::COPY_DST,
@@ -481,9 +539,9 @@ impl WorldFrame {
                             draw.material,
                             CachedMaterial {
                                 buffer,
+                                address: gfx.buffer_address(buffer),
                                 record,
-                                views: texs.map(|t| t.view.clone()),
-                                checked_epoch: epoch,
+                                checked: frame,
                             },
                         );
                     }
@@ -496,13 +554,20 @@ impl WorldFrame {
                 checked = Some(draw.material);
             }
             let slot = self.draws.len();
-            let (bones, bone_count) = draw.bones.unwrap_or((default_bones.address(), 1));
+            let (bones, bone_count) = draw.bones.unwrap_or((default_bones_address, 1));
             self.records.push(DrawData {
                 world_from_local: draw.world_from_local,
                 bones,
                 tag: draw.tag,
                 bone_count,
             });
+            let bounds = if draw.skinned {
+                draw.bounds
+            } else {
+                gpu.bounds
+            };
+            self.light_masks
+                .push(light_mask(lights, bounds, draw.world_from_local));
             // Grass stores wind strength as f32 bits in MeshTag, not a character light tag.
             let tagged = draw.tag != u32::MAX && (mat.params.wind.w as u32 & 4) == 0;
             let states = mat.states;
@@ -532,6 +597,8 @@ impl WorldFrame {
                     (false, true) => gpu::vk::CompareOp::LESS,
                     (false, false) => gpu::vk::CompareOp::LESS_OR_EQUAL,
                 },
+                rare: mat.params.flags.y & RARE_FLAGS != 0,
+                doll: self.doll_views,
             };
             let pipeline = match last_variant {
                 Some((v, index)) if v == variant => index,
@@ -556,6 +623,7 @@ impl WorldFrame {
         }
         if !self.records.is_empty() {
             self.push.draws = arena.push_slice(&self.records).address;
+            self.push.light_masks = arena.push_slice(&self.light_masks).address;
         }
         // The transparent draws go last, farthest first (a stable sort: equal distances keep
         // their order). The rest sort by `RecordedDraw::order_key`.
@@ -584,12 +652,12 @@ impl WorldFrame {
 
     /// Records the `part` of the draws. A [`gpu::Load::Clear`] depth begins the pass even with nothing to draw, so
     /// the clear happens.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &WorldPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
@@ -599,40 +667,22 @@ impl WorldFrame {
         let clears = matches!(depth_load, gpu::Load::Clear(_));
         let Some(shadow) = &self.shadow else {
             if clears {
-                drop(encoder.begin_rendering(&gpu::Rendering {
-                    reads: &[],
-                    colors: &[gpu::Attachment {
-                        view: target,
-                        load,
-                        store: true,
-                    }],
-                    depth: Some(gpu::DepthAttachment {
-                        view: depth,
-                        load: depth_load,
-                        store: true,
-                        read_only: false,
-                    }),
-                }));
+                drop(state::begin_scene(
+                    encoder,
+                    &[],
+                    target,
+                    load,
+                    depth,
+                    depth_load,
+                ));
             }
             return;
         };
         if self.draws.is_empty() && !clears {
             return;
         }
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[shadow.sun.texture(), shadow.points.texture()],
-            colors: &[gpu::Attachment {
-                view: target,
-                load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: depth_load,
-                store: true,
-                read_only: false,
-            }),
-        });
+        let mut pass =
+            state::begin_scene(encoder, &shadow.reads(), target, load, depth, depth_load);
         let mut push = self.push;
         let mut cur_pipeline: Option<u32> = None;
         let mut cur_mesh: Option<(AssetId<anvil_scene::mesh::Mesh>, &GpuMesh)> = None;
@@ -664,12 +714,12 @@ impl WorldFrame {
                 let Some(cached) = self.materials.get(&draw.material) else {
                     continue;
                 };
-                push.material = cached.buffer.address();
+                push.material = cached.address;
                 cur_material = Some(draw.material);
                 new_material = true;
             }
             if cur_pipeline != Some(index) {
-                pass.set_pipeline(&p.pipelines[index as usize]);
+                pass.set_pipeline(p.pipelines[index as usize]);
                 cur_pipeline = Some(index);
                 // The whole push after a pipeline change: a non-migrated drawer's layout may have disturbed it.
                 pass.push(0, &push);

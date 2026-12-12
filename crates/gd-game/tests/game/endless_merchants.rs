@@ -85,10 +85,10 @@ fn the_splendor_merchants_sell_their_ultimate_tables() {
             market,
             format!("{ED}creatures/npcs/merchanttbl_reward_0{n}u.dbr")
         );
-        let want = expected_stock(&data.db, &market);
+        let want = expected_stock(data.db, &market);
         assert!(want.len() >= 5, "merchant {n}: {want:?}");
         let mrec = data.db.get(&market).unwrap();
-        let key = format!("splendor{n}");
+        let key = Sym::new(&format!("splendor{n}"));
         let w = g.app.world_mut();
         let got = w.resource_scope(|w, mut markets: Mut<Markets>| {
             let mut timers = MarketTimers::default();
@@ -97,7 +97,7 @@ fn the_splendor_merchants_sell_their_ultimate_tables() {
                 &mut markets,
                 &mut timers,
                 0.0,
-                &key,
+                key,
                 mrec,
                 &data,
                 &mut inv,
@@ -105,7 +105,7 @@ fn the_splendor_merchants_sell_their_ultimate_tables() {
             );
             let mut got: Vec<String> = markets.0[&key]
                 .iter()
-                .flat_map(|p| p.items.iter().map(|q| q.item.base_name.clone()))
+                .flat_map(|p| p.items.iter().map(|q| q.item.base_name.to_string()))
                 .collect();
             got.sort();
             got
@@ -113,7 +113,7 @@ fn the_splendor_merchants_sell_their_ultimate_tables() {
         assert_eq!(got, want, "merchant {n}");
         for d in 0..2 {
             let low = market_file(npc, d).unwrap();
-            assert!(expected_stock(&data.db, low).is_empty(), "{low}");
+            assert!(expected_stock(data.db, low).is_empty(), "{low}");
         }
     }
 }

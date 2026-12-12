@@ -21,7 +21,6 @@ use crate::prelude::*;
 use gd_formats::save::item::Item;
 use gd_game_core::inventory::Inventory;
 use gd_game_core::stash::Stash;
-use gd_sim::items::ItemDb;
 use gd_sim::items::resolve::Classification;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,17 +61,21 @@ pub fn index(count: u32, len: usize) -> usize {
 }
 
 /// `UIEnchanterRerollTab::AcceptsItem`: equipment that can be rerolled; the Runekeeper only needs equipment.
-pub fn accepts(idb: &ItemDb, item: &Item, ascension: bool) -> Result<(), String> {
+pub fn accepts(
+    idb: &gd_formats::vfs::Database,
+    item: &Item,
+    ascension: bool,
+) -> Result<(), String> {
     let resolved = gd_sim::items::resolve(idb, item);
     if resolved
         .as_ref()
-        .is_none_or(|r| !gd_sim::items::resolve::is_equipment_class(&r.class))
+        .is_none_or(|r| !gd_sim::items::resolve::is_equipment_class(r.class))
     {
         Err("Only equipment can be rerolled".to_owned())
     } else if !ascension
         && idb
             .get(&item.base_name)
-            .is_some_and(|r| gd_sim::items::db::Fields::int(r, "preventReroll") != 0)
+            .is_some_and(|r| r.i32("preventReroll").unwrap_or(0) != 0)
     {
         Err("This item cannot be rerolled".to_owned())
     } else {
@@ -82,7 +85,12 @@ pub fn accepts(idb: &ItemDb, item: &Item, ascension: bool) -> Result<(), String>
 
 /// Whether `kind` can be used on the item (`UIEnchanterRerollTab::UpdateButtonStates`; the Runekeeper needs no
 /// ascendant affix yet).
-pub fn kind_state(idb: &ItemDb, item: &Item, kind: Kind, test: bool) -> Result<(), String> {
+pub fn kind_state(
+    idb: &gd_formats::vfs::Database,
+    item: &Item,
+    kind: Kind,
+    test: bool,
+) -> Result<(), String> {
     let epic = gd_sim::items::resolve(idb, item).is_some_and(|r| {
         matches!(
             r.classification,
@@ -108,7 +116,7 @@ pub fn kind_state(idb: &ItemDb, item: &Item, kind: Kind, test: bool) -> Result<(
 /// The cost and reagents of `kind` for the item (`None` without a recipe).
 pub fn plan(
     data: &gd_game_core::data::GameData,
-    idb: &ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &Item,
     kind: Kind,
 ) -> Option<Plan> {
@@ -171,10 +179,10 @@ pub fn shortfall(
 
 /// Rerolls `item` (`kind`) when the rules allow it: pays the plan's gold and reagents; `Ok` / `Err` is the notice.
 /// `unlocked`: the reroll token is known; `test`: a test hook that also gets the costs.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn reroll_item(
     data: &gd_game_core::data::GameData,
-    idb: &ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &mut Item,
     kind: Kind,
     unlocked: bool,
@@ -196,7 +204,7 @@ pub fn reroll_item(
         for (r, q) in &plan.reagents {
             for _ in 0..*q {
                 inv.add_to_bags(Item {
-                    base_name: r.clone(),
+                    base_name: r.as_str().into(),
                     stack_count: 1,
                     seed: 1,
                     ..Default::default()
@@ -221,16 +229,16 @@ pub fn reroll_item(
         Kind::Prefix | Kind::Suffix => {
             let prefix = kind == Kind::Prefix;
             let current = if prefix {
-                item.prefix_name.clone()
+                item.prefix_name
             } else {
-                item.suffix_name.clone()
+                item.suffix_name
             };
             let a = resolved
                 .as_ref()
                 .and_then(|r| {
                     gd_sim::ascendant::reroll_affix(
                         idb,
-                        &r.class,
+                        r.class,
                         r.item_level,
                         prefix,
                         &current,
@@ -239,9 +247,9 @@ pub fn reroll_item(
                 })
                 .ok_or("No other affix")?;
             if prefix {
-                item.prefix_name = a;
+                item.prefix_name = a.into();
             } else {
-                item.suffix_name = a;
+                item.suffix_name = a.into();
             }
             item.affix_rerolls += 1;
         }
@@ -249,9 +257,10 @@ pub fn reroll_item(
             item.ascendant_name = resolved
                 .as_ref()
                 .and_then(|r| {
-                    gd_sim::ascendant::ascend_item(idb, &r.class, class, masteries, level, &mut rng)
+                    gd_sim::ascendant::ascend_item(idb, r.class, class, masteries, level, &mut rng)
                 })
-                .ok_or("No ascendant affix for this item")?;
+                .ok_or("No ascendant affix for this item")?
+                .into();
         }
         Kind::Ascended => {
             item.ascendant_name = resolved
@@ -259,7 +268,7 @@ pub fn reroll_item(
                 .and_then(|r| {
                     gd_sim::ascendant::reroll_ascended(
                         idb,
-                        &r.class,
+                        r.class,
                         class,
                         masteries,
                         level,
@@ -267,7 +276,8 @@ pub fn reroll_item(
                         &mut rng,
                     )
                 })
-                .ok_or("No other ascendant affix")?;
+                .ok_or("No other ascendant affix")?
+                .into();
             item.affix_rerolls += 1;
         }
     }
@@ -276,10 +286,10 @@ pub fn reroll_item(
         gd_game_core::stash::take(core::slice::from_ref(r), *q, inv, stash);
     }
     let affix = match kind {
-        Kind::Seed => String::new(),
-        Kind::Prefix => item.prefix_name.clone(),
-        Kind::Suffix => item.suffix_name.clone(),
-        Kind::Ascended | Kind::Ascend => item.ascendant_name.clone(),
+        Kind::Seed => gd_formats::name::Name::EMPTY,
+        Kind::Prefix => item.prefix_name,
+        Kind::Suffix => item.suffix_name,
+        Kind::Ascended | Kind::Ascend => item.ascendant_name,
     };
     Ok(format!(
         "Rerolled ({}) for {} iron bits: {}",
@@ -295,7 +305,7 @@ pub struct RerollPlugin;
 
 impl Plugin for RerollPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<RerollRequest>().add_systems(
+        app.add_message::<RerollRequest>().add_systems(
             Update,
             apply_reroll
                 .run_if(resource_exists::<Inventory>)
@@ -316,7 +326,7 @@ pub struct RerollRequest {
     pub test: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_reroll(
     mut msgs: MessageReader<RerollRequest>,
@@ -331,7 +341,7 @@ fn apply_reroll(
 ) {
     for m in msgs.read() {
         let mut item = m.item.clone();
-        let idb = data.item_db();
+        let idb = data.db;
         let unlocked = m.test || crate::crafting::reroll_unlocked(&data, rt.as_deref());
         let masteries: Vec<usize> = players
             .single()
@@ -345,7 +355,7 @@ fn apply_reroll(
         let level = progress.progress.level.max(1) as u32;
         let result = reroll_item(
             &data,
-            &idb,
+            idb,
             &mut item,
             m.kind,
             unlocked,

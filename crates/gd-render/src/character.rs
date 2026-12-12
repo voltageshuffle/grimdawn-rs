@@ -35,7 +35,6 @@ use crate::model::{ExternalPose, ModelAsset, ModelCache, Skeleton, SkinPalette, 
 use crate::prelude::*;
 use crate::render::material::{MaterialAssets, PartMaterial};
 use crate::textures::Textures;
-use alloc::sync::Arc;
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::system::SystemParam;
 use anvil_platform::collections::HashMap;
@@ -46,13 +45,14 @@ use anvil_scene::visibility::RenderLayers;
 use gd_formats::arz::{RawValue, Record};
 use gd_formats::inventory::{EquipSlot, hand_types};
 use gd_formats::msh::{AttachPoint, Coords};
+use gd_formats::sym::Sym;
 use gd_game_core::character::DollBody;
 use gd_game_core::data::GameData;
 use gd_game_core::player::WornLook;
 use gd_sim::anim::{self, AnimType};
 use gd_sim::equip::{HandState, WeaponType};
 
-pub use gd_game_core::character::{AnimCallback, CharState, Character};
+pub use gd_game_core::character::{AnimCallback, CharCold, CharPose, CharState, Character};
 
 pub struct CharacterPlugin;
 
@@ -215,10 +215,11 @@ pub(crate) fn wear_forms(
         commands.entity(e).put(ExternalPose);
         // The form mesh's own `CreateEntity` effects (`SetOverrideMesh` makes
         // the new mesh's attachments), on its bones; they go with the part.
-        crate::fx::items::attach_armour(&mut commands, &model, &c.body, root, e);
+        let asset = a.models.get(&model).expect("held above");
+        crate::fx::items::attach_armour(&mut commands, asset, &a.msh, &c.body, root, e);
         let hidden = core::mem::take(&mut body.parts);
         body.parts.push(e);
-        info!("{}: shapeshift mesh {mesh}", c.record);
+        debug!("{}: shapeshift mesh {mesh}", c.record);
         body.form = Some(FormPart {
             mesh: mesh.to_owned(),
             part: e,
@@ -235,7 +236,7 @@ pub struct AttachedWeapon {
     pub right: bool,
     pub item: String,
     /// The weapon mesh (attach points: the trail's `Anchor1` / `Anchor2`).
-    pub msh: Arc<gd_formats::msh::Mesh>,
+    pub msh: Handle<gd_formats::msh::Mesh>,
     /// The animation hid the hand (Game.dll `Character::
     /// AnimationCallback`: `HideRightHand` / `HideLeftHand` set the weapon
     /// item's own visibility to 0 and the character's `Character.rightHandHidden` / `leftHandHidden`, the
@@ -260,14 +261,19 @@ pub struct CharAssets<'w> {
     pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub bodies: ResMut<'w, gd_game_core::creature::BodyCache>,
+    pub models: ResMut<'w, Assets<ModelAsset>>,
+    pub msh: ResMut<'w, Assets<gd_formats::msh::Mesh>>,
+    pub anims: ResMut<'w, gd_game_core::character::AnimCache>,
 }
 
 impl CharAssets<'_> {
-    pub fn model(&mut self, path: &str) -> Option<Arc<ModelAsset>> {
+    pub fn model(&mut self, path: &str) -> Option<Handle<ModelAsset>> {
         self.cache.model(
             &self.data,
             &mut self.bodies,
             path,
+            &mut self.models,
+            &mut self.msh,
             &mut self.meshes,
             &mut self.mats,
             &mut self.bindposes,
@@ -277,8 +283,45 @@ impl CharAssets<'_> {
     }
 
     /// The model when built, else it loads in the background and the caller spawns it on a later frame.
-    pub fn model_ready(&mut self, path: &str) -> crate::model::Ready<Arc<ModelAsset>> {
+    pub fn model_ready(&mut self, path: &str) -> crate::model::Ready<Handle<ModelAsset>> {
         self.cache.model_ready(&self.data, &self.bodies, path)
+    }
+
+    /// [`Self::model_ready`] of an interned path.
+    pub fn model_ready_sym(&mut self, path: Sym) -> crate::model::Ready<Handle<ModelAsset>> {
+        self.cache.model_ready_sym(&self.data, &self.bodies, path)
+    }
+
+    /// The built model `h` names.
+    pub fn asset(&self, h: &Handle<ModelAsset>) -> &ModelAsset {
+        self.models.get(h).expect("a held model is stored")
+    }
+
+    /// [`crate::model::spawn_model`].
+    pub fn spawn_model(&self, commands: &mut Commands, root: Entity, model: &Handle<ModelAsset>) {
+        crate::model::spawn_model(commands, root, &self.models, model);
+    }
+
+    /// [`crate::model::spawn_model_with`].
+    pub fn spawn_model_with(
+        &self,
+        commands: &mut Commands,
+        root: Entity,
+        model: &Handle<ModelAsset>,
+        material: impl FnMut(u32, &PartMaterial) -> PartMaterial,
+    ) -> Vec<Entity> {
+        crate::model::spawn_model_with(commands, root, &self.models, model, material)
+    }
+
+    /// [`crate::model::spawn_model_at`].
+    pub fn spawn_model_at(
+        &self,
+        commands: &mut Commands,
+        root: Entity,
+        model: &Handle<ModelAsset>,
+        at: &GlobalTransform,
+    ) {
+        crate::model::spawn_model_at(commands, root, &self.models, model, at);
     }
 
     /// Whether every model of `paths` is built (or failed); the rest start loading in the background.
@@ -299,13 +342,14 @@ impl CharAssets<'_> {
         };
         let mut ready = self.models_ready([mesh]);
         let tex = TexOverride::from_record(rec);
-        let bumps = rec.get("bumpTextures").unwrap_or(&[]);
-        for p in tex.paths().chain(texture_entries(bumps)) {
+        for p in tex
+            .paths()
+            .chain(tex.bump_per_material.iter().flatten().copied())
+        {
             ready &= self.textures.ready(&self.data, p);
         }
-        if let Some(sh) = tex.shader.filter(|s| !s.trim().is_empty()) {
-            let skinned =
-                matches!(self.model_ready(mesh), crate::model::Ready::Done(m) if m.mesh.skinned);
+        if let Some(sh) = tex.shader {
+            let skinned = matches!(self.model_ready(mesh), crate::model::Ready::Done(m) if self.models.get(&m).is_some_and(|a| a.mesh.skinned));
             ready &= self.mats.cache.shader_ready(&self.data, sh, skinned);
         }
         ready
@@ -324,31 +368,24 @@ impl CharAssets<'_> {
     ) -> Option<Vec<Entity>> {
         let mesh = rec.str("mesh")?;
         let model = self.model(mesh)?;
+        let asset = self.models.get(&model).expect("just built");
         let tex = TexOverride::from_record(rec);
-        let bumps = rec.get("bumpTextures").unwrap_or(&[]);
         let mut mats: HashMap<u32, PartMaterial> = HashMap::default();
-        for (mi, (_, def)) in model.part_materials.iter().zip(&model.parts) {
+        for (mi, (_, def)) in asset.part_materials.iter().zip(&asset.parts) {
             // Parts of one material (split by fading section) share its default and so its override.
             if mats.contains_key(mi) {
                 continue;
             }
             let i = *mi as usize;
-            let base = tex
-                .base
-                .filter(|s| !s.is_empty())
-                .or_else(|| texture_at(tex.base_per_material, i));
-            let bump = tex
-                .bump
-                .filter(|s| !s.is_empty())
-                .or_else(|| texture_at(bumps, i));
-            let Some(m) = model.msh_material(*mi) else {
+            let (base, bump) = tex.textures(i);
+            let Some(m) = asset.msh_material(&self.msh, *mi) else {
                 continue;
             };
             let h = self.mats.reshade(
                 &self.data,
                 def,
                 m,
-                model.mesh,
+                asset.mesh,
                 tex.reshade(i),
                 &mut self.textures,
                 &mut self.images,
@@ -363,11 +400,12 @@ impl CharAssets<'_> {
             );
             mats.insert(*mi, m);
         }
-        let parts = crate::model::spawn_model_with(commands, root, &model, |mi, d| {
-            mats.get(&mi).cloned().unwrap_or_else(|| d.clone())
-        });
+        let parts =
+            crate::model::spawn_model_with(commands, root, &self.models, &model, |mi, d| {
+                mats.get(&mi).cloned().unwrap_or_else(|| d.clone())
+            });
         // The mesh's own `CreateEntity` effects (`Actor::CreateAttachmentsFromMesh`).
-        crate::fx::spawn_mesh_attachments(commands, &self.data, &model, root);
+        crate::fx::spawn_mesh_attachments(commands, &self.data, asset, root);
         if rec.i32("castsShadows") == Some(0) {
             for p in &parts {
                 commands
@@ -384,7 +422,7 @@ impl CharAssets<'_> {
         &mut self,
         commands: &mut Commands,
         parent: Entity,
-        model: &Arc<ModelAsset>,
+        model: &Handle<ModelAsset>,
         tex: &TexOverride,
     ) -> (Entity, Vec<Entity>) {
         let e = commands
@@ -393,21 +431,22 @@ impl CharAssets<'_> {
         crate::model::try_add_child(commands, parent, e);
         // The record's own textures and shader (`MaterialAssets`), so the override renders (and outlines)
         // like the mesh's own.
-        let bump = tex.bump.filter(|s| !s.is_empty());
+        let bump = tex.bump;
         let mut made: HashMap<u32, PartMaterial> = HashMap::default();
-        let (data, textures, images, mats) = (
+        let (data, textures, images, mats, models, msh) = (
             &self.data,
             &mut self.textures,
             &mut self.images,
             &mut self.mats,
+            &self.models,
+            &self.msh,
         );
+        let asset = models.get(model).expect("a held model is stored");
         let mut choose = |mi: u32, def: &PartMaterial| -> PartMaterial {
             let ov = tex.reshade(mi as usize);
-            let reshaded = ov.shader.is_some() || ov.glow.is_some_and(|g| !g.trim().is_empty());
-            let b = tex.base.filter(|s| !s.is_empty()).or_else(|| {
-                texture_at(tex.base_per_material, mi as usize).filter(|s| !s.is_empty())
-            });
-            let Some(m) = model.msh_material(mi) else {
+            let reshaded = ov.shader.is_some() || ov.glow.is_some();
+            let b = tex.base.or_else(|| tex.base_at(mi as usize));
+            let Some(m) = asset.msh_material(msh, mi) else {
                 return def.clone();
             };
             // The bump only replaces a material's own normal map.
@@ -417,85 +456,121 @@ impl CharAssets<'_> {
             }
             made.entry(mi)
                 .or_insert_with(|| {
-                    let def = mats.reshade(data, def, m, model.mesh, ov, textures, images);
+                    let def = mats.reshade(data, def, m, asset.mesh, ov, textures, images);
                     mats.retexture(data, &def, b, n, textures, images)
                 })
                 .clone()
         };
-        let parts = crate::model::spawn_model_with(commands, e, model, |mi, def| choose(mi, def));
+        let parts =
+            crate::model::spawn_model_with(commands, e, models, model, |mi, def| choose(mi, def));
         (e, parts)
     }
 }
 
-/// A per-material texture list (`baseTextures` / `bumpTextures`): every
-/// entry of the array field with empty ones kept (they keep the material's
-/// own texture), so entry i is msh material i.
-pub fn texture_list(r: &Record, key: &str) -> Vec<String> {
-    r.get(key)
+/// A texture name trimmed and interned; `None` when empty.
+fn texture_sym(s: Option<&str>) -> Option<Sym> {
+    s.map(str::trim).filter(|s| !s.is_empty()).map(Sym::new)
+}
+
+/// A per-material texture list (`baseTextures` / `bumpTextures` / `glowTextures`): entry i is msh material i, an
+/// empty or non-string one keeps the material's own texture.
+fn texture_syms(r: &Record, key: &str) -> &'static [Option<Sym>] {
+    let list: Box<[Option<Sym>]> = r
+        .get(key)
         .unwrap_or(&[])
         .iter()
         .map(|v| match v {
-            gd_formats::arz::RawValue::Str(s) => s.trim().to_owned(),
-            _ => String::new(),
+            RawValue::Str(s) => texture_sym(Some(s)),
+            _ => None,
         })
-        .collect()
+        .collect();
+    Box::leak(list)
 }
 
-/// The record's texture / shader overrides, borrowed from it (nothing is allocated or cloned).
+/// The record's texture / shader overrides, baked once per record (the lists are leaked with it: they live as long as
+/// the database does).
 #[derive(Default, Debug, Clone, Copy)]
-pub struct TexOverride<'r> {
-    pub base: Option<&'r str>,
-    pub bump: Option<&'r str>,
-    pub base_per_material: &'r [RawValue],
+pub struct TexOverride {
+    pub base: Option<Sym>,
+    pub bump: Option<Sym>,
+    base_per_material: &'static [Option<Sym>],
+    bump_per_material: &'static [Option<Sym>],
     /// `shader`, `glowTexture`, `glowTextures`
     /// ([`crate::render::material::Reshade`]).
-    pub shader: Option<&'r str>,
-    pub glow: Option<&'r str>,
-    pub glow_per_material: &'r [RawValue],
+    pub shader: Option<Sym>,
+    pub glow: Option<Sym>,
+    glow_per_material: &'static [Option<Sym>],
 }
 
-/// Entry `i` of a per-material texture list, trimmed; a non-string entry is empty.
-fn texture_at(list: &[RawValue], i: usize) -> Option<&str> {
-    match list.get(i)? {
-        RawValue::Str(s) => Some(s.trim()),
-        _ => Some(""),
+/// `make`'s value for `rec`, kept for the process in `side` (a record without a database slot, never one a game
+/// system holds, leaks its value).
+fn baked<T: Send + Sync>(
+    side: &'static gd_formats::arz::Side<T>,
+    rec: &Record,
+    make: impl FnOnce() -> T,
+) -> &'static T {
+    match side.get_or_fresh(rec, make) {
+        gd_formats::arz::Derived::Cached(v) => v,
+        gd_formats::arz::Derived::Fresh(v) => Box::leak(Box::new(v)),
     }
 }
 
-fn texture_entries(list: &[RawValue]) -> impl Iterator<Item = &str> {
-    (0..list.len())
-        .filter_map(|i| texture_at(list, i))
-        .filter(|p| !p.is_empty())
-}
-
-impl<'r> TexOverride<'r> {
-    fn from_record(r: &'r Record) -> Self {
-        Self {
-            base: r.str("baseTexture"),
-            bump: r.str("bumpTexture"),
-            base_per_material: r.get("baseTextures").unwrap_or(&[]),
-            shader: r.str("shader"),
-            glow: r.str("glowTexture"),
-            glow_per_material: r.get("glowTextures").unwrap_or(&[]),
-        }
+impl TexOverride {
+    pub fn from_record(r: &Record) -> Self {
+        static BAKED: gd_formats::arz::Side<TexOverride> = gd_formats::arz::Side::new();
+        *baked(&BAKED, r, || Self {
+            base: texture_sym(r.str("baseTexture")),
+            bump: texture_sym(r.str("bumpTexture")),
+            base_per_material: texture_syms(r, "baseTextures"),
+            bump_per_material: texture_syms(r, "bumpTextures"),
+            shader: texture_sym(r.str("shader")),
+            glow: texture_sym(r.str("glowTexture")),
+            glow_per_material: texture_syms(r, "glowTextures"),
+        })
     }
 
-    fn paths(&self) -> impl Iterator<Item = &'r str> {
+    /// Whether the record overrides anything.
+    pub fn any(&self) -> bool {
+        self.base.is_some()
+            || self.bump.is_some()
+            || self.shader.is_some()
+            || self.glow.is_some()
+            || self.base_per_material.iter().any(Option::is_some)
+            || self.bump_per_material.iter().any(Option::is_some)
+            || self.glow_per_material.iter().any(Option::is_some)
+    }
+
+    /// The textures [`player_body_ready`] and friends wait for (the per-material bump list is the record
+    /// loader's: [`CharAssets::record_ready`]).
+    fn paths(&self) -> impl Iterator<Item = Sym> {
         [self.base, self.bump, self.glow]
             .into_iter()
             .flatten()
-            .chain(texture_entries(self.base_per_material))
-            .chain(texture_entries(self.glow_per_material))
-            .filter(|p| !p.is_empty())
+            .chain(self.base_per_material.iter().flatten().copied())
+            .chain(self.glow_per_material.iter().flatten().copied())
     }
 
-    fn reshade(&self, i: usize) -> crate::render::material::Reshade<'r> {
+    /// Material `i`'s base texture: the global override, else its own entry.
+    pub fn base_at(&self, i: usize) -> Option<Sym> {
+        self.base
+            .or_else(|| self.base_per_material.get(i).copied().flatten())
+    }
+
+    /// Material `i`'s base and bump replacements.
+    pub fn textures(&self, i: usize) -> (Option<Sym>, Option<Sym>) {
+        (
+            self.base_at(i),
+            self.bump
+                .or_else(|| self.bump_per_material.get(i).copied().flatten()),
+        )
+    }
+
+    pub fn reshade(&self, i: usize) -> crate::render::material::Reshade {
         crate::render::material::Reshade {
             shader: self.shader,
             glow: self
                 .glow
-                .filter(|s| !s.is_empty())
-                .or(texture_at(self.glow_per_material, i)),
+                .or_else(|| self.glow_per_material.get(i).copied().flatten()),
         }
     }
 }
@@ -506,7 +581,15 @@ pub use gd_game_core::creature::{Slot, slot_of};
 /// `ChangeArmorMesh`): the gendered mesh with its textures, each texture
 /// falling back to the record's; no gendered mesh → the item's own `mesh`
 /// and record textures.
-fn item_visual(r: &Record, female: bool) -> Option<(&str, TexOverride<'_>)> {
+fn item_visual(r: &Record, female: bool) -> Option<(&'static str, TexOverride)> {
+    static BAKED: gd_formats::arz::Side<[Option<(&'static str, TexOverride)>; 2]> =
+        gd_formats::arz::Side::new();
+    baked(&BAKED, r, || {
+        [false, true].map(|female| gendered_visual(r, female))
+    })[female as usize]
+}
+
+fn gendered_visual(r: &Record, female: bool) -> Option<(&'static str, TexOverride)> {
     let [mesh, base, bump] = if female {
         [
             "armorFemaleMesh",
@@ -522,8 +605,8 @@ fn item_visual(r: &Record, female: bool) -> Option<(&str, TexOverride<'_>)> {
     };
     let rec_tex = TexOverride::from_record(r);
     if let Some(m) = r.str(mesh) {
-        let base = r.str(base).or(rec_tex.base);
-        let bump = r.str(bump).or(rec_tex.bump);
+        let base = texture_sym(r.str(base)).or(rec_tex.base);
+        let bump = texture_sym(r.str(bump)).or(rec_tex.bump);
         return Some((
             m,
             TexOverride {
@@ -556,7 +639,7 @@ pub fn spawn_player(
 /// [`despawn_body`]); its gameplay components stay, `character` keeps its animation state and only takes the new
 /// hand state. `hands_hidden` (right, left) carries a `Hide…Hand` callback over to the new weapons. A caller in game
 /// waits for [`player_body_ready`] first.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn rebuild_player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -565,7 +648,7 @@ pub fn rebuild_player_body(
     female: bool,
     equipment: &[WornLook],
     hands_hidden: [bool; 2],
-    character: &mut Character,
+    character: (&mut Character, &mut CharCold),
 ) -> Option<Entity> {
     player_body(
         commands,
@@ -627,11 +710,11 @@ pub fn player_body_ready(
     equipment: &[WornLook],
     held: &mut Waiting,
 ) -> bool {
-    let db = a.data.db.clone();
-    let Some(look) = player_look(&db, female, equipment) else {
+    let db = a.data.db;
+    let Some(look) = player_look(db, female, equipment) else {
         return true;
     };
-    let items: Vec<(&str, TexOverride<'_>)> = look
+    let items: Vec<(&str, TexOverride)> = look
         .by_slot
         .values()
         .filter_map(|item| item_visual(db.get(item)?, female))
@@ -644,8 +727,9 @@ pub fn player_body_ready(
         match a.model_ready(mesh) {
             crate::model::Ready::Done(m) => {
                 // A record shader override is analysed in the background too.
-                if let Some(sh) = tex.shader.filter(|s| !s.trim().is_empty()) {
-                    ready &= a.mats.cache.shader_ready(&a.data, sh, m.mesh.skinned);
+                if let Some(sh) = tex.shader {
+                    let skinned = a.models.get(&m).is_some_and(|x| x.mesh.skinned);
+                    ready &= a.mats.cache.shader_ready(&a.data, sh, skinned);
                 }
                 taken.models.push(m);
             }
@@ -664,7 +748,7 @@ struct PlayerLook<'d> {
     path: &'static str,
     rec: &'d Record,
     mesh: String,
-    tex: TexOverride<'d>,
+    tex: TexOverride,
     hands: [Option<WeaponType>; 2],
     by_slot: HashMap<Slot, String>,
 }
@@ -679,7 +763,7 @@ fn player_look<'d>(
     let mut tex = TexOverride::from_record(rec);
     // Player::PickNewTexture(0) → SetBaseTexture(playerTextures[0]).
     if let Some(t) = rec.strs_iter("playerTextures").next() {
-        tex.base = Some(t);
+        tex.base = Some(Sym::new(t));
     }
     let mesh = rec.str("mesh")?.to_owned();
     // EquipManager::Load: default pieces, hidden while a real item occupies the slot.
@@ -704,9 +788,9 @@ fn player_look<'d>(
         let slot = match look.slot {
             EquipSlot::MainHand => Slot::RightHand,
             // A two-hander has no left-hand type; use the equipped item, never its illusion.
-            EquipSlot::OffHand if hand_types(&r.class).1 != 0 => Slot::LeftHand,
+            EquipSlot::OffHand if hand_types(r.class).1 != 0 => Slot::LeftHand,
             EquipSlot::OffHand => continue,
-            _ => match slot_of(&r.class) {
+            _ => match slot_of(r.class) {
                 Some(s) => s,
                 None => continue,
             },
@@ -716,10 +800,10 @@ fn player_look<'d>(
             Slot::RightHand => {
                 hands[0] = db
                     .get(&look.illusion)
-                    .and_then(|i| WeaponType::from_class(&i.class))
-                    .or_else(|| WeaponType::from_class(&r.class))
+                    .and_then(|i| WeaponType::from_class(i.class))
+                    .or_else(|| WeaponType::from_class(r.class))
             }
-            Slot::LeftHand => hands[1] = WeaponType::from_class(&r.class),
+            Slot::LeftHand => hands[1] = WeaponType::from_class(r.class),
             _ => {}
         }
         let visual = if !look.illusion.is_empty() && db.get(&look.illusion).is_some() {
@@ -727,7 +811,7 @@ fn player_look<'d>(
         } else {
             &look.base
         };
-        by_slot.insert(slot, visual.clone());
+        by_slot.insert(slot, visual.as_str().to_owned());
     }
     Some(PlayerLook {
         path,
@@ -739,7 +823,7 @@ fn player_look<'d>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -748,11 +832,11 @@ fn player_body(
     female: bool,
     equipment: &[WornLook],
     hands_hidden: [bool; 2],
-    existing: Option<&mut Character>,
+    existing: Option<(&mut Character, &mut CharCold)>,
 ) -> Option<Entity> {
     // The database by its own handle: the record stays borrowed while `a` spawns.
-    let db = a.data.db.clone();
-    let look = player_look(&db, female, equipment)?;
+    let db = a.data.db;
+    let look = player_look(db, female, equipment)?;
     spawn_character(
         commands,
         a,
@@ -762,7 +846,11 @@ fn player_body(
         look.rec,
         &look.mesh,
         look.tex,
-        &look.by_slot,
+        &look
+            .by_slot
+            .iter()
+            .map(|(s, i)| (*s, i.as_str()))
+            .collect::<Vec<_>>(),
         look.hands,
         female,
         true,
@@ -780,7 +868,7 @@ fn dress_bodies(
     mut commands: Commands,
     mut a: CharAssets,
     new: Query<(Entity, &gd_game_core::creature::BodyRequest, &Character)>,
-    mut waiting: Local<HashMap<Entity, Waiting>>,
+    mut waiting: Local<HashMap<Entity, Wait>>,
     mut taken: Local<Waiting>,
 ) {
     if new.is_empty() {
@@ -788,31 +876,19 @@ fn dress_bodies(
         return;
     }
     waiting.retain(|e, _| new.contains(*e));
-    let db = a.data.db.clone();
+    let db = a.data.db;
     for (e, req, ch) in &new {
-        let Some(rec) = db.get(&req.record) else {
+        let Some(rec) = db.get_sym(req.record) else {
             commands
                 .entity(e)
                 .try_strip::<gd_game_core::creature::BodyRequest>();
             continue;
         };
-        let mut tex = TexOverride::from_record(rec);
-        if req.look.base_texture.is_some() {
-            tex.base = req.look.base_texture.as_deref();
-        }
-        if req.look.bump_texture.is_some() {
-            tex.bump = req.look.bump_texture.as_deref();
-        }
-        let items: Vec<(&str, TexOverride<'_>)> = req
-            .look
-            .items
-            .values()
-            .filter_map(|item| item_visual(db.get(item)?, false))
-            .collect();
+        let w = waiting.entry(e).or_insert_with(|| Wait::of(db, rec, req));
         // This frame's holds go into `taken` and swap with last frame's, which are dropped only after: a part the
         // caches already let go of stays alive in between.
         let mut models = true;
-        for mesh in core::iter::once(req.look.mesh.as_str()).chain(items.iter().map(|(m, _)| *m)) {
+        for mesh in core::iter::once(req.look.mesh).chain(w.look.items.iter().map(|(m, _)| *m)) {
             match a.model_ready(mesh) {
                 crate::model::Ready::Done(m) => taken.models.push(m),
                 crate::model::Ready::Loading => models = false,
@@ -820,24 +896,18 @@ fn dress_bodies(
             }
         }
         let mut textures = true;
-        for p in tex.paths().chain(items.iter().flat_map(|(_, t)| t.paths())) {
+        for &p in &w.look.textures {
             textures &= a.textures.ready_held(&a.data, p, &mut taken.textures);
         }
-        let w = waiting.entry(e).or_default();
-        core::mem::swap(&mut w.models, &mut taken.models);
-        core::mem::swap(&mut w.textures, &mut taken.textures);
+        core::mem::swap(&mut w.held.models, &mut taken.models);
+        core::mem::swap(&mut w.held.textures, &mut taken.textures);
         taken.models.clear();
         taken.textures.clear();
         // A record shader override is analysed in the background too.
-        let looks = core::iter::once((req.look.mesh.as_str(), &tex))
-            .chain(items.iter().map(|(m, t)| (*m, t)));
         let mut shaders = true;
-        for (mesh, t) in looks {
-            let Some(sh) = t.shader.filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            let skinned =
-                matches!(a.model_ready(mesh), crate::model::Ready::Done(m) if m.mesh.skinned);
+        for &(mesh, sh) in &w.look.shaders {
+            let skinned = matches!(a.model_ready(mesh), crate::model::Ready::Done(m)
+                if a.models.get(&m).is_some_and(|x| x.mesh.skinned));
             shaders &= a.mats.cache.shader_ready(&a.data, sh, skinned);
         }
         if !(models && textures && shaders) {
@@ -846,15 +916,16 @@ fn dress_bodies(
         commands
             .entity(e)
             .try_strip::<gd_game_core::creature::BodyRequest>();
+        let tex = w.look.tex;
         let body = dress(
             &mut commands,
             &mut a,
             e,
-            &req.record,
+            req.record.as_str(),
             rec,
-            &req.look.mesh,
+            req.look.mesh,
             tex,
-            &req.look.items,
+            &req.look.worn().collect::<Vec<_>>(),
             false,
             [false; 2],
         );
@@ -862,8 +933,61 @@ fn dress_bodies(
         let Some(body) = body else {
             continue;
         };
-        log_body(&req.record, &req.look.mesh, ch, &body);
+        log_body(req.record.as_str(), req.look.mesh, ch, &body);
         commands.entity(e).put(body);
+    }
+}
+
+/// What a waiting creature needs, resolved from its records once: the record's texture overrides, the worn
+/// items' meshes and overrides, every texture to be loaded and the shader overrides to analyse (mesh, shader).
+struct Look {
+    tex: TexOverride,
+    items: Vec<(&'static str, TexOverride)>,
+    textures: Vec<Sym>,
+    shaders: Vec<(&'static str, Sym)>,
+}
+
+/// A creature waiting in [`dress_bodies`]: its [`Look`] and the parts already in.
+struct Wait {
+    look: Look,
+    held: Waiting,
+}
+
+impl Wait {
+    fn of(
+        db: &'static gd_formats::vfs::Database,
+        rec: &'static Record,
+        req: &gd_game_core::creature::BodyRequest,
+    ) -> Self {
+        let mut tex = TexOverride::from_record(rec);
+        if let Some(t) = req.look.base_texture {
+            tex.base = Some(Sym::new(t));
+        }
+        if let Some(t) = req.look.bump_texture {
+            tex.bump = Some(Sym::new(t));
+        }
+        let items: Vec<(&'static str, TexOverride)> = req
+            .look
+            .worn()
+            .filter_map(|(_, item)| item_visual(db.get(item)?, false))
+            .collect();
+        let textures = tex
+            .paths()
+            .chain(items.iter().flat_map(|(_, t)| t.paths()))
+            .collect();
+        let shaders = core::iter::once((req.look.mesh, &tex))
+            .chain(items.iter().map(|(m, t)| (*m, t)))
+            .filter_map(|(m, t)| Some((m, t.shader?)))
+            .collect();
+        Self {
+            look: Look {
+                tex,
+                items,
+                textures,
+                shaders,
+            },
+            held: Waiting::default(),
+        }
     }
 }
 
@@ -871,11 +995,11 @@ fn dress_bodies(
 /// body rebuild, [`player_body_ready`]).
 #[derive(Default)]
 pub struct Waiting {
-    models: Vec<Arc<crate::model::ModelAsset>>,
+    models: Vec<Handle<crate::model::ModelAsset>>,
     textures: Vec<Handle<Image>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_character(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -884,13 +1008,13 @@ fn spawn_character(
     path: &str,
     rec: &Record,
     mesh: &str,
-    tex: TexOverride<'_>,
-    items: &HashMap<Slot, String>,
+    tex: TexOverride,
+    items: &[(Slot, &str)],
     [right, left]: [Option<WeaponType>; 2],
     female: bool,
     is_player: bool,
     hands_hidden: [bool; 2],
-    existing: Option<&mut Character>,
+    existing: Option<(&mut Character, &mut CharCold)>,
 ) -> Option<Entity> {
     let body = a.model(mesh)?;
     let scale = gd_game_core::creature::record_scale(rec);
@@ -906,15 +1030,13 @@ fn spawn_character(
             .spawn((tf, GlobalTransform::from(tf), Visibility::default()))
             .id(),
     };
-    #[cfg(feature = "dev")]
-    commands.entity(root).insert(Name::new(path.to_owned()));
     match existing {
         None => {
             let character = gd_game_core::character::character_for(
                 &a.data,
-                path,
                 rec,
-                body.msh.clone(),
+                &a.msh,
+                a.models.get(&body)?.msh.clone(),
                 right,
                 left,
                 is_player,
@@ -933,14 +1055,14 @@ fn spawn_character(
                 female,
                 hands_hidden,
             )?;
-            log_body(path, mesh, &character, &parts);
+            log_body(path, mesh, &character.0, &parts);
             commands.entity(root).insert((character, parts));
         }
-        Some(c) => {
+        Some((c, cold)) => {
             let hand = HandState::from_weapons(right, left);
             if hand != c.hand {
                 let set = gd_game_core::character::anim_set_for(&a.data, rec, hand);
-                c.rearm(hand, Arc::new(set));
+                c.rearm(cold, hand, set);
             }
             let parts = dress(
                 commands,
@@ -964,7 +1086,7 @@ fn spawn_character(
 fn log_body(path: &str, mesh: &str, character: &Character, body: &Body) {
     // Animation table (Character::LoadAnimations).
     let set = &character.anims;
-    info!(
+    debug!(
         "{path}: mesh {mesh}, scale {}, hand {:?}, {} parts, {} weapons, idle {:?} run {:?} attack {:?}",
         character.scale,
         character.hand,
@@ -973,20 +1095,23 @@ fn log_body(path: &str, mesh: &str, character: &Character, body: &Body) {
         set.slot(AnimType::AttackIdle)
             .entries
             .iter()
-            .map(|e| &e.path)
+            .map(|e| e.path.as_str())
             .collect::<Vec<_>>(),
-        set.slot(AnimType::Run).entries.first().map(|e| &e.path),
+        set.slot(AnimType::Run)
+            .entries
+            .first()
+            .map(|e| e.path.as_str()),
         set.slot(AnimType::Attack)
             .entries
             .iter()
-            .map(|e| (&e.path, e.weight))
+            .map(|e| (e.path.as_str(), e.weight))
             .collect::<Vec<_>>()
     );
 }
 
 /// Spawns `root`'s body: the `mesh` with `tex`, armour pieces posed with its
 /// skeleton and weapons at its hand attach points.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn dress(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -994,27 +1119,28 @@ fn dress(
     path: &str,
     rec: &Record,
     mesh: &str,
-    tex: TexOverride<'_>,
-    items: &HashMap<Slot, String>,
+    tex: TexOverride,
+    items: &[(Slot, &str)],
     female: bool,
     hands_hidden: [bool; 2],
 ) -> Option<Body> {
     let body = a.model(mesh)?;
+    let body_msh = a.models.get(&body)?.msh.clone();
     let mut parts = Vec::new();
     let mut armour = Vec::new();
     let (e, _) = a.spawn_textured(commands, root, &body, &tex);
     commands.entity(e).put(ExternalPose);
     // The body mesh's own `CreateEntity` effects (`Actor::CreateAttachmentsFromMesh`, every actor), on its bones
     // (the whole look of a wisp). They go with the part (a shapeshift form hides them).
-    crate::fx::items::attach_armour(commands, &body, &body.msh, root, e);
+    crate::fx::items::attach_armour(commands, a.models.get(&body)?, &a.msh, &body_msh, root, e);
     parts.push(e);
     let weapon_scale = rec.f32("weaponScale").filter(|s| *s > 0.0).unwrap_or(1.0);
     let mut weapons = Vec::new();
-    let mut slots: Vec<_> = items.iter().collect();
+    let mut slots = items.to_vec();
     slots.sort_by_key(|(s, _)| s.name());
     // The database by its own handle: a record stays borrowed while `a` spawns.
-    let db = a.data.db.clone();
-    for (slot, item) in slots {
+    let db = a.data.db;
+    for (slot, item) in &slots {
         let Some(r) = db.get(item) else {
             continue;
         };
@@ -1029,7 +1155,7 @@ fn dress(
                 } else {
                     "L Hand"
                 };
-                let Some(point) = body.msh.attach_point(name).cloned() else {
+                let Some(point) = a.msh.get(&body_msh)?.attach_point(name).cloned() else {
                     warn!("{path}: no attach point {name}");
                     continue;
                 };
@@ -1046,7 +1172,7 @@ fn dress(
                     ))
                     .id();
                 let (e, wparts) = a.spawn_textured(commands, w, &model, &t);
-                crate::fx::items::attach_weapon(commands, &model, root, w);
+                crate::fx::items::attach_weapon(commands, a.models.get(&model)?, root, w);
                 let item_scale = r.f32("scale").filter(|s| *s > 0.0).unwrap_or(1.0);
                 weapons.push(AttachedWeapon {
                     root: w,
@@ -1054,19 +1180,25 @@ fn dress(
                     point,
                     scale: weapon_scale * item_scale,
                     right: *slot == Slot::RightHand,
-                    item: item.clone(),
-                    msh: model.msh.clone(),
+                    item: (*item).to_owned(),
+                    msh: a.models.get(&model)?.msh.clone(),
                     hand_hidden: hidden,
                 });
             }
             _ => {
-                if model.inverse_bindposes.is_none() {
+                let asset = a.models.get(&model)?;
+                if asset.inverse_bindposes.is_none() {
                     warn!("{path}: armour mesh {m} is not skinned");
                     continue;
                 }
+                let model_msh = asset.msh.clone();
                 let (e, _) = a.spawn_textured(commands, root, &model, &t);
-                crate::fx::items::attach_armour(commands, &model, &model.msh, root, e);
-                debug!("{path}: part {m} ({} bones)", model.msh.bones.len());
+                let asset = a.models.get(&model)?;
+                crate::fx::items::attach_armour(commands, asset, &a.msh, &model_msh, root, e);
+                debug!(
+                    "{path}: part {m} ({} bones)",
+                    a.msh.get(&model_msh).map_or(0, |x| x.bones.len())
+                );
                 commands.entity(e).put(ExternalPose);
                 parts.push(e);
                 armour.push((e, *slot));
@@ -1103,13 +1235,14 @@ pub(crate) fn near_view(frusta: &[Frustum], center: Vec3A, extent: f32) -> bool 
 }
 
 /// Writes joints of every part and places weapons from the character's posed bones
-/// (`Character::posed`). Runs after transform propagation. The characters are posed in parallel: each one
+/// (`CharPose::posed`). Runs after transform propagation. The characters are posed in parallel: each one
 /// writes only its own parts' joints and its own weapons (see the SAFETY notes).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(crate) fn pose_bodies(
     mut chars: Query<(
         &GlobalTransform,
         &Character,
+        &CharPose,
         &mut Body,
         Has<DollBody>,
         Has<gd_game_core::player::Player>,
@@ -1120,6 +1253,7 @@ pub(crate) fn pose_bodies(
     globals: Query<&mut GlobalTransform, Without<Character>>,
     palettes: Query<&mut SkinPalette>,
     bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
+    meshes: Res<Assets<gd_formats::msh::Mesh>>,
     mut vis: Query<&mut Visibility>,
     mut callbacks: MessageReader<AnimCallback>,
     mut frusta: Local<Vec<Frustum>>,
@@ -1133,7 +1267,7 @@ pub(crate) fn pose_bodies(
         ) {
             continue;
         }
-        let Ok((_, _, mut body, _, _, actor_hidden)) = chars.get_mut(cb.entity) else {
+        let Ok((_, _, _, mut body, _, _, actor_hidden)) = chars.get_mut(cb.entity) else {
             continue;
         };
         let form = body.form.is_some();
@@ -1161,7 +1295,7 @@ pub(crate) fn pose_bodies(
         )
         .for_each_init(
             Vec::<Coords>::new,
-            |part_abs, (root_tf, c, body, doll, player, _)| {
+            |part_abs, (root_tf, c, pose, body, doll, player, _)| {
                 let root = root_tf.affine();
                 // PORT: characters well outside every camera's view keep their last pose (see POSE_MARGIN).
                 if !doll && !player && !near_view(frusta, root.translation + Vec3A::Y * 1.5, 0.0) {
@@ -1198,14 +1332,18 @@ pub(crate) fn pose_bodies(
                     return;
                 }
                 // Every part's joints: the body's own from the posed bones, another (armour) posed on them.
-                let body_abs = c.posed();
+                let body_abs = pose.posed(c.mesh(&meshes));
                 for &p in &body.parts {
                     let Ok(skel) = skels.get(p) else { continue };
-                    let abs = if Arc::ptr_eq(&skel.msh, &c.body) {
+                    let abs = if skel.msh == c.body {
                         body_abs
                     } else {
                         anim::pose_abs_attached_into(
-                            &skel.msh, &c.pose, &c.body, body_abs, part_abs,
+                            gd_game_core::character::mesh_of(&meshes, &skel.msh),
+                            &pose.pose,
+                            c.mesh(&meshes),
+                            body_abs,
+                            part_abs,
                         );
                         &part_abs[..]
                     };

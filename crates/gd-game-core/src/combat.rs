@@ -1,5 +1,8 @@
 use crate::prelude::*;
-use alloc::sync::Arc;
+use anvil_ecs::lifecycle::HookContext;
+use anvil_ecs::world::DeferredWorld;
+use anvil_platform::collections::HashMap;
+use gd_formats::sym::Sym;
 use gd_sim::actor::Profile;
 
 /// `gameengine.dbr` `meleeRange`: the gap between two actors' radii a melee attack reaches
@@ -52,10 +55,121 @@ pub fn fixed_use_range(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CombatSet;
 
+/// The combat profiles of the session in dense columns: [`Combatant::profile`] indexes them. Monsters of one
+/// (record, level, dungeon) share a slot ([`Self::monster`]); every other combatant owns one. `refs` counts the
+/// combatants plus the cache entry on a slot; the last [`Self::release`] frees it for reuse and bumps its generation,
+/// so a reader that kept a [`Self::key`] sees a replaced profile as a different one.
+#[derive(Resource, Default)]
+pub struct Profiles {
+    slots: Vec<Profile>,
+    generation: Vec<u32>,
+    refs: Vec<u32>,
+    free: Vec<u32>,
+    /// Monster profile (and actor radius; `None`: the record builds none) by (record, level, in endless dungeon).
+    monsters: HashMap<(Sym, i32, bool), Option<(u32, f32)>>,
+}
+
+impl core::ops::Index<u32> for Profiles {
+    type Output = Profile;
+    #[inline]
+    fn index(&self, id: u32) -> &Profile {
+        &self.slots[id as usize]
+    }
+}
+
+impl Profiles {
+    /// A slot of its own for `p`, one reference held (the caller's).
+    pub fn add(&mut self, p: Profile) -> u32 {
+        if let Some(id) = self.free.pop() {
+            self.slots[id as usize] = p;
+            self.refs[id as usize] = 1;
+            return id;
+        }
+        self.slots.push(p);
+        self.generation.push(0);
+        self.refs.push(1);
+        self.slots.len() as u32 - 1
+    }
+
+    /// (slot, generation) of `id`'s profile: equal keys mean the same profile, unchanged.
+    #[inline]
+    pub fn key(&self, id: u32) -> (u32, u32) {
+        (id, self.generation[id as usize])
+    }
+
+    /// Drops one reference to `id`; the last frees the slot.
+    pub fn release(&mut self, id: u32) {
+        let i = id as usize;
+        self.refs[i] -= 1;
+        if self.refs[i] == 0 {
+            self.slots[i] = Profile::default();
+            self.generation[i] += 1;
+            self.free.push(id);
+        }
+    }
+
+    /// Makes `*id` stand for `p`: in place while the combatant owns the slot alone, else a slot of its own.
+    pub fn replace(&mut self, id: &mut u32, p: Profile) {
+        let i = *id as usize;
+        if self.refs[i] == 1 {
+            self.slots[i] = p;
+            self.generation[i] += 1;
+        } else {
+            self.refs[i] -= 1;
+            *id = self.add(p);
+        }
+    }
+
+    /// The profile and radius of monster (record, level, dungeon) `key`, built by `build` on first use, with a
+    /// reference for the caller; `None` when the record builds no profile.
+    pub fn monster(
+        &mut self,
+        key: (Sym, i32, bool),
+        build: impl FnOnce() -> Option<(Profile, f32)>,
+    ) -> Option<(u32, f32)> {
+        let entry = match self.monsters.get(&key) {
+            Some(e) => *e,
+            None => {
+                let e = build().map(|(p, r)| (self.add(p), r));
+                self.monsters.insert(key, e);
+                e
+            }
+        };
+        let (id, radius) = entry?;
+        self.refs[id as usize] += 1;
+        Some((id, radius))
+    }
+
+    /// A combatant owning a slot of its own for `p` ([`Combatant::new`]).
+    pub fn combatant(&mut self, p: Profile, radius: f32) -> Combatant {
+        let id = self.add(p);
+        Combatant::new(self, id, radius)
+    }
+
+    /// Forgets the monster profiles (they depend on the session's rules and mod); live monsters keep theirs.
+    pub fn clear_monsters(&mut self) {
+        for (id, _) in core::mem::take(&mut self.monsters).into_values().flatten() {
+            self.release(id);
+        }
+    }
+
+    /// Whether the monster cache is empty.
+    pub fn monsters_empty(&self) -> bool {
+        self.monsters.is_empty()
+    }
+
+    /// How many slots are in use (the table's length minus the free ones).
+    pub fn live(&self) -> usize {
+        self.slots.len() - self.free.len()
+    }
+}
+
 #[derive(Component)]
 #[require(Attackers, crate::casting::Shields)]
+#[component(on_discard = release_profile)]
 pub struct Combatant {
-    pub profile: Arc<Profile>,
+    /// Index into [`Profiles`]; the combatant holds one reference.
+    pub profile: u32,
     pub life: f32,
     pub radius: f32,
     /// The object-space bounding box (`GraphicsMeshInstance::GetObjectSpaceBoundingBox`) the skill target
@@ -65,6 +179,11 @@ pub struct Combatant {
     pub cooldown: f32,
     /// `CombatManager.blockCooldown`: milliseconds until the shield can block again.
     pub block_cooldown_ms: i32,
+}
+
+fn release_profile(mut world: DeferredWorld, ctx: HookContext) {
+    let id = world.get::<Combatant>(ctx.entity).unwrap().profile;
+    world.resource_mut::<Profiles>().release(id);
 }
 
 /// `CombatManager.lastAttacker` (set by `TakeAttack` for every attack, a miss too, and by
@@ -105,9 +224,10 @@ pub struct Dead {
 }
 
 impl Combatant {
-    pub fn new(profile: Arc<Profile>, radius: f32) -> Self {
+    /// A combatant of `profile`, whose reference (from [`Profiles::add`] or [`Profiles::monster`]) it takes over.
+    pub fn new(profiles: &Profiles, profile: u32, radius: f32) -> Self {
         Self {
-            life: profile.sheet.life.max(1.0),
+            life: profiles[profile].sheet.life.max(1.0),
             profile,
             radius,
             bounds: gd_sim::bounds::Aabb::POINT,

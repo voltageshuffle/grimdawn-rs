@@ -30,22 +30,23 @@
 //! axes (OBB test `OBBox::ContainsPoint`).
 use super::state::Coords;
 use crate::prelude::*;
-use alloc::rc::Rc;
+use gd_formats::sym::Sym;
 
 #[derive(Debug, Clone)]
 pub struct AreaTrigger {
     pub id: u32,
-    pub record: String,
+    pub record: Sym,
     pub coords: Coords,
     pub half_extents: [f32; 3],
-    pub detectable: Vec<String>,
+    pub detectable: Vec<Sym>,
     /// `detects` (`AreaTrigger::ResolveEnum_Detection`): 0 `AnyEntity`, 1 `Monsters` (class `Monster`), 2
     /// `Players`, else 3 `LocalPlayer` (the default).
     pub detects: u8,
-    pub on_enter: Option<Rc<str>>,
-    pub on_leave: Option<Rc<str>>,
-    pub on_inside: Option<Rc<str>>,
-    pub should_trigger: Option<Rc<str>>,
+    /// The hook functions as handles into the script host's name table (`ScriptHost::add_object` interns them).
+    pub on_enter: Option<u32>,
+    pub on_leave: Option<u32>,
+    pub on_inside: Option<u32>,
+    pub should_trigger: Option<u32>,
     pub update_ms: i32,
     pub reset_ms: i32,
     pub singular: bool,
@@ -64,10 +65,11 @@ pub struct AreaTrigger {
 /// ([`AreaTrigger::collect`]).
 pub type Candidate = (u32, [f32; 3]);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TriggerCall {
     pub trigger: u32,
-    pub function: Rc<str>,
+    /// Hook function handle ([`AreaTrigger::on_enter`]).
+    pub function: u32,
     pub entity: u32,
 }
 
@@ -76,30 +78,31 @@ pub struct TriggerCall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hooked {
     pub trigger: u32,
-    pub function: Rc<str>,
+    pub function: u32,
     pub inside: Vec<u32>,
 }
 
 impl AreaTrigger {
     pub fn from_record(
         id: u32,
-        record: &str,
+        record: Sym,
         coords: Coords,
-        get: &dyn Fn(&str) -> Option<String>,
+        get: impl Fn(&str) -> Option<String>,
+        intern: &mut impl FnMut(&str) -> u32,
     ) -> Self {
         let f = |k: &str| get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
-        let s = |k: &str| get(k).filter(|v| !v.is_empty()).map(Rc::from);
+        let mut s = |k: &str| get(k).filter(|v| !v.is_empty()).map(|v| intern(&v));
         let enabled = get("enabled").is_some_and(|v| v != "0");
         Self {
             id,
-            record: record.to_string(),
+            record,
             coords,
             half_extents: [f("extentsX"), f("extentsY"), f("extentsZ")],
             detectable: get("detectableNames")
                 .map(|v| {
                     v.split(';')
                         .filter(|s| !s.is_empty())
-                        .map(|s| s.replace('\\', "/").to_ascii_lowercase())
+                        .map(Sym::new)
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -145,20 +148,14 @@ impl AreaTrigger {
         }
     }
 
-    fn detectable(&self, record: &str) -> bool {
-        self.detectable.is_empty()
-            || self
-                .detectable
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(record))
+    fn detectable(&self, record: Option<Sym>) -> bool {
+        self.detectable.is_empty() || record.is_some_and(|r| self.detectable.contains(&r))
     }
 
     /// The `shouldTrigger` function the collected entities must pass: asked only by a trigger that names
     /// `detectableNames`.
-    pub fn hook(&self) -> Option<&Rc<str>> {
-        self.should_trigger
-            .as_ref()
-            .filter(|_| !self.detectable.is_empty())
+    pub fn hook(&self) -> Option<u32> {
+        self.should_trigger.filter(|_| !self.detectable.is_empty())
     }
 
     /// Advances the countdown by `dt_ms`; true when it expired.
@@ -183,11 +180,11 @@ impl AreaTrigger {
     /// Collects into `out` (cleared first) the ids of the candidates the trigger detects
     /// ([`Self::detects_kind`]; `player` is the player's id), inside the box and detectable by name
     /// (`record` resolves a candidate's record).
-    pub fn collect<'a>(
+    pub fn collect(
         &self,
         candidates: impl Iterator<Item = Candidate>,
         player: u32,
-        record: impl Fn(u32) -> &'a str,
+        record: impl Fn(u32) -> Option<Sym>,
         out: &mut Vec<u32>,
     ) {
         out.clear();
@@ -206,11 +203,11 @@ impl AreaTrigger {
     /// `shouldTrigger` hook): the hook calls to make are pushed to `calls` in order. `now` becomes
     /// `inside`; the previous `inside` buffer is returned cleared for the next collection.
     pub fn fire(&mut self, mut now: Vec<u32>, calls: &mut Vec<TriggerCall>) -> Vec<u32> {
-        let mut call = |f: &Option<Rc<str>>, entity: u32| {
-            if let Some(f) = f {
+        let mut call = |f: Option<u32>, entity: u32| {
+            if let Some(function) = f {
                 calls.push(TriggerCall {
                     trigger: self.id,
-                    function: f.clone(),
+                    function,
                     entity,
                 });
             }
@@ -221,7 +218,7 @@ impl AreaTrigger {
                     if self.reset_ms >= 0 {
                         self.state = 2;
                     }
-                    call(&self.on_enter, id);
+                    call(self.on_enter, id);
                     if self.singular {
                         break;
                     }
@@ -230,9 +227,9 @@ impl AreaTrigger {
         }
         for &id in &self.inside {
             if now.contains(&id) {
-                call(&self.on_inside, id)
+                call(self.on_inside, id)
             } else {
-                call(&self.on_leave, id)
+                call(self.on_leave, id)
             }
         }
         core::mem::swap(&mut self.inside, &mut now);

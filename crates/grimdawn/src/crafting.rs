@@ -22,7 +22,7 @@ use gd_ui::window::{BarHold, ScrollOwner, ScrollThumb, bar_held};
 
 /// Clicks in the crafting window: category tabs, group headers (collapse / expand), recipe rows,
 /// the craft button; the wheel scrolls the list.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn craft_clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -98,8 +98,6 @@ pub fn craft_clicks(
     {
         return;
     }
-    // A click on the search box clears a non-empty text and focuses it; the clear button empties it; any
-    // other click unfocuses it.
     if let Some(p) = p
         && buttons.just_pressed(MouseButton::Left)
         && trade.panel == gd_ui::state::trade::Panel::Craft
@@ -124,8 +122,6 @@ pub fn craft_clicks(
             trade.version += 1;
         }
     }
-    // A new query starts the list at its top; one that shrinks the list must not strand the scroll past
-    // its last page.
     let query = trade.search.query();
     if *last_query != query {
         *last_query = query;
@@ -173,7 +169,6 @@ pub fn craft_clicks(
             }
         }
         if buttons.just_pressed(MouseButton::Left) {
-            // The scroll bar is [`craft_scroll`]'s; it sits outside the list rect.
             if let Some((t, _)) = layout.tabs.iter().find(|(_, r)| contains(r, p)) {
                 trade.tab = *t;
                 trade.recipe = None;
@@ -217,7 +212,7 @@ pub fn craft_clicks(
 /// Scrolls the crafting recipe list in place: `Trade::scroll` is not in `TradeSig`, so a wheel step, a bar
 /// press or a held arrow / thumb drag moves the pane ([`CraftScrolled`]) and the bar's thumb
 /// ([`ScrollThumb`]) without a rebuild. Runs after the rebuild and [`craft_clicks`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub fn craft_scroll(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -397,14 +392,11 @@ pub fn dismantle_results(
         let pak = data
             .db
             .get(gd_game::crafting::DISMANTLE)
-            .and_then(|t| t.str("dismantleItemSound").map(str::to_owned))
+            .and_then(|t| t.str("dismantleItemSound"))
             .filter(|p| !p.is_empty());
         for _ in d.scrap.iter().chain(&d.bonus) {
-            if let Some(pak) = &pak {
-                sound.write(gd_game_core::visuals::PlaySound {
-                    pak: pak.clone(),
-                    at: None,
-                });
+            if let Some(pak) = pak {
+                sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
             }
         }
         for it in gd_game::crafting::receive_dismantled(&mut trade.results, d.clone()) {
@@ -439,6 +431,9 @@ pub fn slot_returns(
 /// Remove Augment destroys only the augment (`RemoveEnchantment`); Keep Item
 /// destroys the component (`RemoveRelic`) and the augment and gives the item
 /// back. The cost is taken from the player's money in each case.
+/// Each of the three buttons first opens the dialog manager's Yes / No box with its own warning
+/// (`tagDividingKeepComponentWarning`, `tagDividingKeepItemWarning`, `tagDividingRemoveAugmentWarning`);
+/// only Yes sends the request.
 pub fn salvage(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     trade: &mut gd_ui::state::trade::Trade,

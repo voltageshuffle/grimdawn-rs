@@ -65,7 +65,6 @@ use crate::pets::Pet;
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use core::hash::{Hash, Hasher};
-use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
 use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;
@@ -88,10 +87,10 @@ struct Source {
     /// The toggle skill or buff record.
     key: Sym,
     /// Character effect paks spawned here (toggles only).
-    paks: Vec<String>,
-    enchantment: Option<String>,
+    paks: Vec<&'static str>,
+    enchantment: Option<&'static str>,
     /// `skillActivatedAuraName` loop (toggles only).
-    aura: Option<String>,
+    aura: Option<Sym>,
 }
 
 /// A toggle at `li`: its own paks (with its learned modifiers' `charFxPakSelfNames`) and enchantment;
@@ -110,10 +109,10 @@ fn toggle_sources(
     with_buff: bool,
     out: &mut Vec<Source>,
 ) {
-    let Some(rec) = db.get(skill.as_str()) else {
+    let Some(rec) = db.get_sym(skill) else {
         return;
     };
-    let mut paks: Vec<String> = level_str(rec, "charFxPakSelfNames", li)
+    let mut paks: Vec<&'static str> = level_str(rec, "charFxPakSelfNames", li)
         .or_else(|| {
             gd_sim::skills::profile_name(rec)
                 .and_then(|b| db.get(b))
@@ -122,23 +121,20 @@ fn toggle_sources(
         .into_iter()
         .collect();
     paks.extend(mods.iter().filter_map(|(m, mli)| {
-        db.get(m.as_str())
+        db.get_sym(*m)
             .and_then(|r| level_str(r, "charFxPakSelfNames", *mli))
     }));
     out.push(Source {
         key: skill,
         paks,
         enchantment: level_str(rec, "weaponEnchantment", li),
-        aura: rec
-            .str("skillActivatedAuraName")
-            .filter(|a| !a.is_empty())
-            .map(str::to_owned),
+        aura: gd_game_core::skill_fx::activated_aura(rec),
     });
     if with_buff
         && rec.class == "Skill_BuffRadiusToggled"
-        && let Some(e) = crate::auras::emission(db, skill, li, Vec::new(), true)
+        && let Some(e) = crate::auras::emission(db, skill, li, &[], true)
         && e.on_self
-        && let Some(b) = db.get(e.buff.as_str())
+        && let Some(b) = db.get_sym(e.buff)
     {
         out.push(Source {
             key: e.buff,
@@ -146,31 +142,21 @@ fn toggle_sources(
                 .into_iter()
                 .collect(),
             enchantment: level_str(b, "weaponEnchantment", li),
-            aura: cast_aura(b),
+            aura: gd_game_core::skill_fx::buff_cast_aura(b),
         });
     }
 }
 
-/// `SkillBuff::ReceiveActiveUpdate`: an installed buff shows its `skillCastAuraName` loop while active.
-fn cast_aura(rec: &Record) -> Option<String> {
-    rec.class
-        .starts_with("SkillBuff")
-        .then(|| rec.str("skillCastAuraName"))
-        .flatten()
-        .filter(|a| !a.is_empty())
-        .map(str::to_owned)
-}
-
 /// A timed or aura buff: its enchantment, timed aura and (an installed `SkillBuff`) cast aura.
 fn buff_source(db: &Database, record: Sym, li: usize) -> Option<Source> {
-    let rec = db.get(record.as_str())?;
+    let rec = db.get_sym(record)?;
     let enchantment = level_str(rec, "weaponEnchantment", li).or_else(|| {
         gd_sim::skills::profile_name(rec)
             .and_then(|b| db.get(b))
             .and_then(|b| level_str(b, "weaponEnchantment", li))
     });
     // `Skill_BuffSelfDuration` inherits `Skill_BuffSelfToggled::ReceiveActiveUpdate`.
-    let aura = timed_aura(rec).or_else(|| cast_aura(rec));
+    let aura = timed_aura(rec).or_else(|| gd_game_core::skill_fx::buff_cast_aura(rec));
     if enchantment.is_none() && aura.is_none() {
         return None;
     }
@@ -195,8 +181,8 @@ fn player_sources(
         if *lv == 0
             || !l.skill_active(db, *s)
             || !db
-                .get(s.as_str())
-                .is_some_and(|r| gd_sim::skills::is_toggle(&r.class))
+                .get_sym(*s)
+                .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
         {
             continue;
         }
@@ -233,7 +219,7 @@ fn npc_sources(
         out.extend(buff_source(db, *s, *li));
     }
     for b in auras.into_iter().flat_map(|a| a.list.iter().rev()) {
-        let Some(rec) = db.get(b.buff.as_str()) else {
+        let Some(rec) = db.get_sym(b.buff) else {
             continue;
         };
         let own = toggled.iter().any(|(s, _)| *s == b.skill);
@@ -246,7 +232,7 @@ fn npc_sources(
             Vec::new()
         };
         let enchantment = level_str(rec, "weaponEnchantment", b.level_index);
-        let aura = cast_aura(rec);
+        let aura = gd_game_core::skill_fx::buff_cast_aura(rec);
         if !paks.is_empty() || enchantment.is_some() || aura.is_some() {
             out.push(Source {
                 key: b.buff,
@@ -297,7 +283,7 @@ impl Hash for SourceNames<'_> {
 /// Keeps every character's [`WeaponEnchantments`] and its toggles' [`ToggleFx`] effects in step with the
 /// buffs on it. PORT: the query is filtered to characters (loadout, pet or monster skills), like
 /// `auras.rs`' emitter query, instead of scanning every entity and skipping the non-characters.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn sync_skill_fx(
     mut commands: Commands,
     data: Res<GameData>,
@@ -319,7 +305,7 @@ pub fn sync_skill_fx(
     let db = &data.db;
     // Toggle effects by owner, gathered on the first rebuild of the frame (commands apply after the loop,
     // so the query reads the same all through it).
-    let mut by_owner: Option<HashMap<Entity, Vec<(Entity, Sym, &Vec<String>)>>> = None;
+    let mut by_owner: Option<HashMap<Entity, Vec<(Entity, Sym, &Vec<&'static str>)>>> = None;
     for (e, loadout, links, pet, ms, auras, ench, dead) in &mut chars {
         // No buffs, toggles or auras: the signature is just `dead`. The names' hash has its top bit set, so
         // the two kinds never collide.
@@ -347,7 +333,7 @@ pub fn sync_skill_fx(
         if !dead {
             match (&loadout, pet, ms) {
                 (Some(l), ..) => {
-                    let effective = l.effective_skills(db, &data.skill_trees());
+                    let effective = l.effective_skills(db, data.skill_trees());
                     player_sources(db, l, &effective, links.as_deref(), auras, &mut sources)
                 }
                 (None, Some(p), _) => npc_sources(db, p.toggled(), p.buffs(), auras, &mut sources),
@@ -357,12 +343,11 @@ pub fn sync_skill_fx(
                 _ => {}
             }
         }
-        let want: Vec<(Sym, String)> = sources
+        let want: Vec<(Sym, Sym)> = sources
             .iter()
-            .filter_map(|s| s.enchantment.clone().map(|p| (s.key, p)))
+            .filter_map(|s| s.enchantment.map(|p| (s.key, Sym::new(p))))
             .collect();
-        let mut list: Vec<(Sym, String)> =
-            ench.as_ref().map(|w| w.list.clone()).unwrap_or_default();
+        let mut list: Vec<(Sym, Sym)> = ench.as_ref().map(|w| w.list.clone()).unwrap_or_default();
         list.retain(|x| want.contains(x));
         for w in want {
             if !list.contains(&w) {
@@ -375,7 +360,7 @@ pub fn sync_skill_fx(
                     debug!(
                         "{e}: weapon enchantments {:?}",
                         list.iter()
-                            .map(|x| x.1.rsplit('/').next().unwrap_or(""))
+                            .map(|x| x.1.as_str().rsplit('/').next().unwrap_or(""))
                             .collect::<Vec<_>>()
                     );
                     w.list = list;
@@ -409,14 +394,25 @@ pub fn sync_skill_fx(
             if have.iter().any(|(_, k, p)| *k == s.key && **p == s.paks) {
                 continue;
             }
-            let mut effects: Vec<(String, Option<String>)> = s
+            let paks_fx: Vec<&'static gd_game_core::casting::CharPak> = s
                 .paks
                 .iter()
-                .flat_map(|p| gd_game_core::casting::pak_effects(&data, p))
+                .filter_map(|p| {
+                    data.db
+                        .get(p)
+                        .and_then(|r| gd_game_core::casting::CharPak::of(&data, r))
+                })
+                .collect();
+            let mut effects: Vec<(gd_game_core::casting::PakFx, Option<&'static str>)> = paks_fx
+                .iter()
+                .flat_map(|p| p.effects.iter().copied())
                 .collect();
             // `Skill::ApplyActivatedVisualEffects`: the aura loop at the character's origin.
-            effects.extend(s.aura.map(|a| (a, Some(String::new()))));
-            let sounds = gd_game_core::casting::char_pak_sounds(&data, &s.paks);
+            effects.extend(
+                s.aura
+                    .map(|a| (gd_game_core::casting::PakFx::Particle(a), Some(""))),
+            );
+            let sounds: Vec<[Option<&'static str>; 3]> = paks_fx.iter().map(|p| p.sounds).collect();
             let (key, paks) = (s.key, s.paks);
             commands.queue(move |w: &mut World| {
                 let fx = crate::casting::spawn_pak_on(w, &effects, e, key, true);

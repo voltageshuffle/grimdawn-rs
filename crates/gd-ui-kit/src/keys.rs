@@ -6,6 +6,7 @@
 //! (`UIPlayerHud::HandleKeyAction` / `UIPlayerHud::HandleKey`): 5 Chat, 6 Group, 58 Push to Talk (multiplayer); 41 / 42
 //! only flip HUD bytes nothing reads; 67 Skill Reclamation Mode has no handler.
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::options::{KeyMap, parse_keybindings, write_keybindings};
 
 pub const CHARACTER: u32 = 1;
@@ -134,10 +135,10 @@ pub struct KeyBindings {
 }
 
 /// The mouse's key codes 145 to 152 this frame (Wheel Up, Wheel Down, Middle Mouse, Mouse 4 to 8): bit `code − 145`
-/// of `pressed`, `+ 8` just pressed, `+ 16` just released. Held in a shared cell so a frame's input does not mark the
-/// bindings changed.
-#[derive(Clone, Default, Debug)]
-struct MouseCodes(alloc::sync::Arc<core::sync::atomic::AtomicU32>);
+/// of `pressed`, `+ 8` just pressed, `+ 16` just released. Written past change detection ([`mouse_codes`]) and
+/// ignored by equality, so a frame's input does not mark the bindings changed.
+#[derive(Clone, Copy, Default, Debug)]
+struct MouseCodes(u32);
 
 impl PartialEq for MouseCodes {
     fn eq(&self, _: &Self) -> bool {
@@ -150,7 +151,7 @@ impl MouseCodes {
         let Some(bit) = code.checked_sub(MOUSE_FIRST).filter(|b| *b < 8) else {
             return (false, false, false);
         };
-        let v = self.0.load(core::sync::atomic::Ordering::Relaxed);
+        let v = self.0;
         (
             v >> bit & 1 != 0,
             v >> (bit + 8) & 1 != 0,
@@ -188,17 +189,17 @@ pub fn reset_but_escape(keys: &mut ButtonInput<KeyCode>) {
 /// Records this frame's mouse codes (PreUpdate, before any window consumes a click). While `GamePause::menu` the
 /// buttons and the wheel count as neither held nor pressed; releases still pass so a held action stops.
 pub fn mouse_codes(
-    bindings: Res<KeyBindings>,
+    mut bindings: ResMut<KeyBindings>,
     buttons: Res<ButtonInput<MouseButton>>,
     pause: Res<gd_game_core::pause::GamePause>,
     mut wheel: MessageReader<anvil_app::input::MouseWheel>,
 ) {
-    let mask = |f: &dyn Fn(MouseButton) -> bool| {
+    fn mask(f: impl Fn(MouseButton) -> bool) -> u8 {
         MOUSE_BUTTONS
             .iter()
             .enumerate()
             .fold(0u8, |m, (i, b)| m | (f(*b) as u8) << i)
-    };
+    }
     let (mut up, mut down) = (false, false);
     for w in wheel.read() {
         up |= w.y > 0.0;
@@ -206,16 +207,13 @@ pub fn mouse_codes(
     }
     let live = !pause.menu;
     let bits = mouse_bits(
-        mask(&|b| live && buttons.pressed(b)),
-        mask(&|b| live && buttons.just_pressed(b)),
-        mask(&|b| buttons.just_released(b)),
+        mask(|b| live && buttons.pressed(b)),
+        mask(|b| live && buttons.just_pressed(b)),
+        mask(|b| buttons.just_released(b)),
         live && up,
         live && down,
     );
-    bindings
-        .mouse
-        .0
-        .store(bits, core::sync::atomic::Ordering::Relaxed);
+    bindings.bypass_change_detection().mouse = MouseCodes(bits);
 }
 
 impl Default for KeyBindings {
@@ -358,7 +356,7 @@ pub fn load(mut commands: Commands) {
 }
 
 pub fn sync_mode(options: Res<gd_game_core::options::GameOptions>, mut b: ResMut<KeyBindings>) {
-    let mode = options.int("movementType");
+    let mode = options.int(Opt::MovementType);
     if b.mode != mode {
         b.mode = mode;
     }

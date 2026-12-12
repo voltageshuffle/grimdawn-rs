@@ -2,7 +2,6 @@
 //! share: one cache, resolved on first use, cleared when the mod data changes.
 
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
 use gd_game_core::data::GameData;
 use gd_ui::state::hover::Interact;
@@ -25,7 +24,8 @@ impl Plugin for RecordFactsPlugin {
 pub struct RecordFacts {
     /// Object, friend, enemy (`GameEngine::LoadFromDatabase`).
     colours: Option<[Vec3; 3]>,
-    records: HashMap<String, RecordFact>,
+    /// Keyed by the record's `&'static str` address.
+    records: HashMap<usize, RecordFact>,
 }
 
 pub struct RecordFact {
@@ -43,9 +43,9 @@ pub struct RecordFact {
     /// `monsterClassification` index (Common 0 … SuperBoss 5).
     pub classification: u8,
     /// The hover name (`Npc::GetRolloverDescription` / `Monster::GetGameDescription`).
-    pub name: Arc<str>,
+    pub name: String,
     /// `Monster::GetRaceText`.
-    pub race: Arc<str>,
+    pub race: String,
 }
 
 fn clear_facts(mut facts: ResMut<RecordFacts>) {
@@ -88,9 +88,9 @@ impl RecordFacts {
         })
     }
 
-    pub fn of(&mut self, data: &GameData, fonts: &FontCache, record: &str) -> &RecordFact {
+    pub fn of(&mut self, data: &GameData, fonts: &FontCache, record: &'static str) -> &RecordFact {
         self.records
-            .entry_ref(record)
+            .entry(record.as_ptr() as usize)
             .or_insert_with(|| resolve(data, fonts, record))
     }
 }
@@ -99,7 +99,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
     let r = data.db.get(record);
     let s = |k: &str| r.and_then(|r| r.str(k)).unwrap_or("");
     let tag = |t: &str| fonts.tag(t).to_owned();
-    let class = r.map_or("", |r| r.class.as_str());
+    let class = r.map_or("", |r| r.class);
     let npc = class.starts_with("Npc");
     let cls = classification(s("monsterClassification"));
     let engine = data.db.get(ENGINE);
@@ -156,7 +156,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
         invincible: r.is_some_and(|r| r.bool("invincible")),
         icon: icon_override(s("interactIconOverride")),
         classification: cls,
-        name: name.into(),
-        race: race.into(),
+        name,
+        race,
     }
 }

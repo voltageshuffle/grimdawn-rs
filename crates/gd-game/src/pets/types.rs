@@ -66,9 +66,8 @@ pub struct DisbandPet {
     pub pet: Entity,
 }
 
-/// `ControllerPlayer::ReleasePet(pet, suppressDyingSkill)`: the pet dies, an overkill when its remaining life is at
-/// least max life × gib threshold; `suppress_dying_skill` keeps its dying skill from going off. [`DisbandPet`] is
-/// this with the flag false.
+/// `ControllerPlayer::ReleasePet(pet, suppressDyingSkill)`: see the module doc. [`DisbandPet`] is this with the
+/// flag false.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct ReleasePet {
     pub pet: Entity,
@@ -139,6 +138,47 @@ pub struct PetAttack {
     /// `specialAttack*Timeout` left: counted down only once the pet has found an enemy; the special waits until it
     /// is out.
     pub timeout: f32,
+    /// `Skill::GetRangeProfile` is Melee: the enemy's attack slots are used.
+    pub melee: bool,
+    pub mv: crate::melee::SkillMove,
+    /// `maxDistanceBuffer` of a weapon charge, blink or path charge (`Skill::GetMaxSkillDistance`); none for a zero
+    /// buffer or another class.
+    pub charge_buffer: Option<f32>,
+}
+
+impl PetAttack {
+    /// The skill at `level_index`, used always (chance 100, no band, no delay), with its pursuit data from `rec`;
+    /// the specials set their own chance, band, delay and timeout.
+    pub fn of(
+        rec: &gd_formats::arz::Record,
+        skill: Sym,
+        level_index: usize,
+        kind: Kind,
+        range: f32,
+    ) -> Self {
+        Self {
+            skill,
+            level_index,
+            kind,
+            range,
+            chance: 100.0,
+            band: None,
+            delay: 0.0,
+            timer: 0.0,
+            timeout: 0.0,
+            melee: !matches!(
+                rec.str("distanceProfile"),
+                Some("Short" | "Moderate" | "Long" | "Maximum" | "Boss")
+            ),
+            mv: crate::melee::SkillMove::of_class(rec.class),
+            charge_buffer: matches!(
+                rec.class,
+                "Skill_AttackWeaponCharge" | "Skill_AttackWeaponBlink" | "Skill_AttackPathCharge"
+            )
+            .then(|| rec.f32("maxDistanceBuffer").filter(|b| *b != 0.0))
+            .flatten(),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -174,7 +214,6 @@ pub struct Pet {
     /// The record's `buffSelfSkillName`, `buffSelf2…`, `buffSelf3…` that it
     /// has (skill, level index, a toggle), in that order.
     pub(super) buff_self: Vec<(Sym, usize, bool)>,
-    /// Toggled skills its AI switched on (skill, level index).
     pub(super) toggled: Vec<(Sym, usize)>,
     /// The timed self buffs: its own (under the skill's name) and others' `Skill_BuffOther` (under the buff
     /// record's).
@@ -224,8 +263,7 @@ pub struct Pet {
     pub(super) dirty: bool,
     /// The owner's buffs with a pet bonus its profile was built with.
     pub(super) owner_buff_bonus: Vec<(Sym, usize)>,
-    /// The pet record and character level, for profile rebuilds.
-    pub record: String,
+    pub record: Sym,
     pub(super) level: i32,
     pub(super) ctl: PetController,
     pub(super) stance: Stance,
@@ -250,7 +288,6 @@ pub struct Pet {
     /// A monster's convert held it last update ([`crate::combat::JoinedPack`]): a change clears its anger, as
     /// `Monster::JoinMe` / `UnJoinLeader` clear the controller's anger list and target.
     pub(super) joined: bool,
-    /// The defence slot it runs to.
     pub(super) slot: Option<Vec3>,
     pub(super) path: Vec<Vec3>,
     pub(super) repath: f32,
@@ -334,7 +371,6 @@ impl Pet {
             self.dodge_timer = delay;
             return;
         }
-        // The Startup state ignores it: a pet still playing its Spawn animation does not dodge.
         let responds = self.ctl.class.can_move()
             && !self.startup
             && self.moving.is_none()

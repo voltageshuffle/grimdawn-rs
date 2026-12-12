@@ -33,9 +33,9 @@ pub struct ItemDropPlugin;
 
 impl Plugin for ItemDropPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<DropHeld>()
-            .add_msg::<DropKey>()
-            .add_msg::<DestroyAnswer>()
+        app.add_message::<DropHeld>()
+            .add_message::<DropKey>()
+            .add_message::<DestroyAnswer>()
             .add_systems(
                 Update,
                 apply_drops
@@ -83,7 +83,7 @@ pub fn destroy_tag(rec: &Record) -> Option<&'static str> {
 }
 
 /// Applies [`DropHeld`], [`DropKey`] and [`DestroyAnswer`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn apply_drops(
     mut commands: Commands,
@@ -116,7 +116,7 @@ pub fn apply_drops(
                 inv.held = Some(h);
                 continue;
             };
-            let center = t.translation + crate::monster_skills::character_center(&data, ch);
+            let center = t.translation + ch.center();
             crate::loot::give_item(
                 &mut commands,
                 &mut inv,
@@ -157,7 +157,7 @@ pub fn apply_drops(
             continue;
         };
         inv.changed();
-        let drop = tf.translation + crate::monster_skills::character_center(&data, ch);
+        let drop = tf.translation + ch.center();
         let v = drop_velocity(gd_game_core::rng::u32(0..=0x7FFF));
         info!("dropped {} x{}", item.base_name, item.stack_count.max(1));
         let e = crate::loot::spawn_thrown(
@@ -168,7 +168,6 @@ pub fn apply_drops(
             GroundItem {
                 item: Some(item),
                 gold: 0,
-                yaw: 0.0,
             },
         );
         commands.entity(e).put(DroppedByPlayer);

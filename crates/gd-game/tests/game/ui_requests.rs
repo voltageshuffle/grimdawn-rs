@@ -30,8 +30,8 @@ fn game() -> Option<TestGame> {
 
 fn shop(key: &str) -> Shop {
     Shop {
-        key: key.into(),
-        market: MARKET.into(),
+        key: Sym::new(key),
+        market: Sym::new(MARKET),
         difficulty: 0,
     }
 }
@@ -63,9 +63,9 @@ fn buy_and_sell_requests() {
         .world_mut()
         .resource_mut::<Markets>()
         .0
-        .insert("buy".into(), stock);
+        .insert(Sym::new("buy"), stock);
     g.app.world_mut().resource_mut::<Markets>().0.insert(
-        "sell".into(),
+        Sym::new("sell"),
         (0..VENDOR_TABS).map(|_| Sack::new(10, 18, true)).collect(),
     );
     g.app.world_mut().resource_mut::<PlayerProgress>().gold = 1_000_000;
@@ -83,7 +83,11 @@ fn buy_and_sell_requests() {
     let w = g.app.world();
     assert_eq!(w.resource::<Inventory>().count_by_record(SWORD), have + 1);
     assert!(w.resource::<Inventory>().version > version);
-    assert!(w.resource::<Markets>().0["buy"][0].items.is_empty());
+    assert!(
+        w.resource::<Markets>().0[&Sym::new("buy")][0]
+            .items
+            .is_empty()
+    );
     assert!(w.resource::<PlayerProgress>().gold < 1_000_000);
     assert_eq!(done(&mut g), 1);
     // Too poor: nothing happens and no answer.
@@ -91,7 +95,7 @@ fn buy_and_sell_requests() {
         .world_mut()
         .resource_mut::<Markets>()
         .0
-        .get_mut("buy")
+        .get_mut(&Sym::new("buy"))
         .unwrap()[0]
         .add(sword(1), Footprint { w: 2, h: 4 });
     g.app.world_mut().resource_mut::<PlayerProgress>().gold = 0;
@@ -102,7 +106,9 @@ fn buy_and_sell_requests() {
     });
     g.step();
     assert_eq!(
-        g.app.world().resource::<Markets>().0["buy"][0].items.len(),
+        g.app.world().resource::<Markets>().0[&Sym::new("buy")][0]
+            .items
+            .len(),
         1
     );
     assert_eq!(done(&mut g), 0);
@@ -130,7 +136,9 @@ fn buy_and_sell_requests() {
     );
     assert!(w.resource::<PlayerProgress>().gold > 0, "paid");
     assert_eq!(
-        w.resource::<Markets>().0["sell"][BUYBACK_TAB].items.len(),
+        w.resource::<Markets>().0[&Sym::new("sell")][BUYBACK_TAB]
+            .items
+            .len(),
         1
     );
     assert_eq!(done(&mut g), 1);

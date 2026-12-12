@@ -56,8 +56,8 @@ fn dress_props(
     mut assets: CharAssets,
 ) {
     for (e, p) in &new {
-        let db = assets.data.db.clone();
-        let rec = db.get(&p.record);
+        let db = assets.data.db;
+        let rec = db.get_sym(p.record);
         if rec.is_some_and(|r| !assets.record_ready(r)) {
             continue;
         }
@@ -84,17 +84,11 @@ fn toss_props(
     mut assets: CharAssets,
 ) {
     for t in tossed.read() {
-        let db = assets.data.db.clone();
-        let Some(rec) = db.get(&t.record) else {
+        let db = assets.data.db;
+        let Some(rec) = db.get_sym(t.record) else {
             continue;
         };
-        let e = commands
-            .spawn((
-                t.transform,
-                Visibility::default(),
-                Name::new("tossed physics prop"),
-            ))
-            .id();
+        let e = commands.spawn((t.transform, Visibility::default())).id();
         let parts = assets
             .spawn_record_model(&mut commands, e, rec)
             .unwrap_or_default();
@@ -115,7 +109,7 @@ fn toss_props(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn move_props(
     mut commands: Commands,
     time: Res<Time>,
@@ -134,7 +128,6 @@ fn move_props(
         }
         p.vel.y -= gd_sim::drop_body::GRAVITY * dt;
         let mut pos = p.pos + p.vel * dt;
-        // Rising into a ceiling: stop there and fall back (as the gibs).
         if p.vel.y > 0.0
             && let Some((hit, _)) = coll.segment_hit(p.pos, pos)
         {
@@ -144,7 +137,6 @@ fn move_props(
         let (floor, _) = gd_game::ragdoll::floor(&coll, &nav, p.pos, pos);
         if pos.y < floor {
             pos.y = floor;
-            // The world's restitution is 0: the floor stops the fall.
             if p.vel.y < 0.0 {
                 p.vel.y = 0.0;
             }
@@ -166,31 +158,21 @@ fn move_props(
         if p.life < 0.0 {
             let factor = (1.0 + p.life / 3.0).max(0.0);
             if p.faded.is_none() {
-                let mut copies = Vec::new();
+                let mut copies = Vec::with_capacity(p.parts.len());
                 for part in &p.parts {
-                    if let Ok(mat) = parts.get(*part)
+                    if let Ok(mut mat) = parts.get_mut(*part)
                         && let Some(mut m) = materials.get(&mat.0).cloned()
                     {
                         m.params.flags.y |= FLAG_BLENDED_FADE;
                         m.states.blend = Some((6, 8));
                         m.params.fade.x = factor;
-                        copies.push((*part, materials.add(m)));
+                        mat.0 = materials.add(m);
+                        copies.push(mat.0.clone());
                     }
                 }
-                for (part, h) in &copies {
-                    if let Ok(mut mat) = parts.get_mut(*part) {
-                        mat.0 = h.clone();
-                    }
-                }
-                p.faded = Some(copies.into_iter().map(|(_, h)| h).collect());
+                p.faded = Some(copies);
             }
-            for h in p.faded.as_deref().unwrap_or(&[]) {
-                if materials.get(h).is_some_and(|m| m.params.fade.x != factor)
-                    && let Some(m) = materials.get_mut(h)
-                {
-                    m.params.fade.x = factor;
-                }
-            }
+            crate::fade::set_fade(p.faded.as_deref().unwrap_or(&[]), factor, &mut materials);
         }
     }
 }

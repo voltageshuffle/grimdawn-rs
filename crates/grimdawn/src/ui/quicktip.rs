@@ -22,6 +22,7 @@
 use super::UiAssets;
 use crate::prelude::*;
 use alloc::collections::VecDeque;
+use gd_formats::options::Opt;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
 use gd_ui::fade::{Fader, fade_group, seal_fade_group};
@@ -115,7 +116,6 @@ impl Plugin for QuickTipPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<QuickTip>()
             .add_systems(Update, clicks.in_set(super::UiInputSet))
-            // After the text tags load: the menu's tip resolves its tag on the first menu frame.
             .add_systems(
                 Update,
                 tip.after(gd_ui::load_tags).run_if(
@@ -124,7 +124,6 @@ impl Plugin for QuickTipPlugin {
                     },
                 ),
             )
-            // Every tip on screen goes when the loading screen comes up.
             .add_systems(OnEnter(gd_ui::state::session::AppState::Loading), drop_tips);
     }
 }
@@ -297,7 +296,7 @@ fn page_text(data: &GameData, page: u32) -> Option<(String, String, Option<u32>)
     Some((rec, tag.to_owned(), key))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn tip(
     mut fresh: gd_game_core::session::NewSession,
@@ -334,7 +333,7 @@ fn tip(
     // (20, 150), once per process the first time the menu shows (the flag is set even with the option off).
     if menu.is_some() && !state.menu_tip_done {
         state.menu_tip_done = true;
-        if options.flag("tutorialTips") {
+        if options.flag(Opt::TutorialTips) {
             let text = assets.fonts.tag("tagQuickTipMainMenu").trim().to_owned();
             state.shown = Some(Shown {
                 record: String::new(),
@@ -359,9 +358,9 @@ fn tip(
     }
     let master = gd_ui_kit::master(gd_ui_kit::classic(Some(&options)));
     for e in events.read() {
-        if options.flag("tutorialTips") {
+        if options.flag(Opt::TutorialTips) {
             state.queue.push_back(e.0);
-            let tips = pointer_tips(&data.db, &assets.fonts, &bindings, master, e.0);
+            let tips = pointer_tips(data.db, &assets.fonts, &bindings, master, e.0);
             state.pointers.extend(tips);
         }
     }
@@ -405,7 +404,6 @@ fn tip(
         }
     }
     let win = &*window;
-    // The main menu's tip click only; the in-game clicks are [`clicks`]'.
     if menu.is_some() {
         click_tips(
             &mut state,
@@ -428,7 +426,6 @@ fn tip(
         || state.pointers.iter().any(|t| !t.built)
         || (wanted && !roots.has(TIP_ROOT));
     if !stale {
-        // The same tips as built: only the fades move.
         if let (Some(group), Some(s)) = (built.page, &state.shown) {
             fader.set(group, fade(s.age, s.out_at));
         }
@@ -474,7 +471,6 @@ fn tip(
     }
     let Some(s) = &mut state.shown else { return };
     let group = fade_group(&mut ui, root, fade(s.age, s.out_at));
-    // The box is built opaque; the group fades it.
     let alpha = 1.0;
     let max_w = ui.sc(TIP_TEXT);
     let (lines, text_h) = layout(&mut ui, &s.text, max_w);
@@ -484,7 +480,7 @@ fn tip(
     s.rect = r;
     ui.solid(r, Color::srgba(0.0, 0.0, 0.0, alpha));
     if let Some(b) = ui.record(BOX) {
-        ui.border(&b, "", r, alpha);
+        ui.border(b, "", r, alpha);
     }
     draw_lines(&mut ui, &lines, r, pad, alpha);
     seal_fade_group(ui.commands, group);
@@ -509,7 +505,7 @@ fn draw_pointer(ui: &mut super::Ui, text: &str, p: Vec2) -> URect {
     let r = URect::new(p.x - w * 0.5, (p.y - h - POINTER_RAISE).max(20.0), w, h);
     ui.solid(r, Color::srgba(0.0, 0.0, 0.0, alpha));
     if let Some(b) = ui.record(BOX) {
-        ui.border(&b, "", r, alpha);
+        ui.border(b, "", r, alpha);
     }
     draw_lines(ui, &lines, r, pad, alpha);
     if let Some((img, sz)) = ui.image(POINTER_ARROW) {

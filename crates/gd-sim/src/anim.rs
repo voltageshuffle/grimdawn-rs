@@ -31,12 +31,12 @@
 //! map); a track for a bone the skeleton lacks poses nothing.
 use crate::equip::HandState;
 use crate::prelude::*;
-use alloc::sync::{Arc, Weak};
-use anvil_platform::collections::HashMap;
 use anvil_platform::sync::Mutex;
+use anvil_scene::assets::{Assets, Handle};
 use gd_formats::anm::{self, Animation, Callback, IDENTITY_KEY, Key, TrailerEventKind};
 use gd_formats::arz::Record;
 use gd_formats::msh::{BoneSet, Coords, Mesh};
+use gd_formats::sym::Sym;
 use spin::Once;
 
 /// `GAME::AnimationSet_Type`, in engine order (one name per [`AnimType::ALL`]
@@ -249,7 +249,7 @@ pub struct KeySpec {
 /// list them (including their spelling quirks: `IdleTranAnimSpeed`,
 /// `BuffSelfSpeed1`, `SpellAttackAnimWeight` without "1", and the
 /// `TrabsformAnimSpeed` typo in the sHanded loaders).
-pub fn set_keys(hand: HandState) -> &'static [KeySpec] {
+pub(crate) fn set_keys(hand: HandState) -> &'static [KeySpec] {
     static KEYS: [Once<Vec<KeySpec>>; HandState::COUNT] = [const { Once::new() }; HandState::COUNT];
     KEYS[hand as usize].call_once(|| build_keys(hand))
 }
@@ -501,9 +501,11 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
 }
 
 /// One loaded variant: `.anm` path, record speed, selection weight.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimEntry {
-    pub path: String,
+    pub path: Sym,
+    /// The clip's index in [`AnimSet::paths`].
+    pub clip: u16,
     pub speed: f32,
     pub weight: f32,
 }
@@ -543,7 +545,7 @@ impl AnimSlot {
         let sum: f32 = self
             .entries
             .iter()
-            .map(|e| match frames_fps(&e.path) {
+            .map(|e| match frames_fps(e.path.as_str()) {
                 Some((n, fps)) if fps > 0 && e.speed != 0.0 => n as f32 / fps as f32 / e.speed,
                 _ => 0.0,
             })
@@ -555,7 +557,7 @@ impl AnimSlot {
 /// Animation types whose slot holds weighted variants (`AnimationBase`
 /// subclass vtable `AnimationVariants_vftable` in the `AnimationSet` ctor). `Special` uses a
 /// per-reference map of variant lists (vtable `AnimationSpecial_vftable`).
-pub fn is_variant_slot(t: AnimType) -> bool {
+pub(crate) fn is_variant_slot(t: AnimType) -> bool {
     use AnimType as T;
     matches!(
         t,
@@ -578,8 +580,10 @@ pub fn is_variant_slot(t: AnimType) -> bool {
 pub struct AnimSet {
     pub hand: HandState,
     pub slots: Vec<AnimSlot>,
-    /// `Special` by reference name.
-    pub specials: HashMap<String, AnimSlot>,
+    /// `Special` by reference name; a handful per set, so a scan beats a map.
+    pub specials: Vec<(&'static str, AnimSlot)>,
+    /// Every distinct clip path of the set; [`AnimEntry::clip`] indexes it.
+    pub paths: Vec<Sym>,
 }
 
 impl AnimSet {
@@ -594,7 +598,8 @@ impl AnimSet {
             };
             AnimType::COUNT
         ];
-        let mut specials: HashMap<String, AnimSlot> = HashMap::default();
+        let mut specials: Vec<(&'static str, AnimSlot)> = Vec::new();
+        let mut paths: Vec<Sym> = Vec::new();
         for k in set_keys(hand) {
             let Some(path) = rec.str(&k.anim) else {
                 continue;
@@ -609,8 +614,14 @@ impl AnimSet {
                 WeightSrc::Const(w) => *w,
                 WeightSrc::Key(key) => rec.f32(key).unwrap_or(0.0),
             };
+            let path = Sym::new(path);
+            let clip = paths.iter().position(|&p| p == path).unwrap_or_else(|| {
+                paths.push(path);
+                paths.len() - 1
+            }) as u16;
             let entry = AnimEntry {
-                path: path.to_owned(),
+                path,
+                clip,
                 speed,
                 weight,
             };
@@ -618,10 +629,20 @@ impl AnimSet {
                 let Some(r) = k.reference.as_deref().and_then(|r| rec.str(r)) else {
                     continue;
                 };
-                let slot = specials.entry(r.to_owned()).or_insert_with(|| AnimSlot {
-                    blend_ms: 200.0,
-                    ..Default::default()
-                });
+                let at = specials
+                    .iter()
+                    .position(|(k, _)| *k == r)
+                    .unwrap_or_else(|| {
+                        specials.push((
+                            r,
+                            AnimSlot {
+                                blend_ms: 200.0,
+                                ..Default::default()
+                            },
+                        ));
+                        specials.len() - 1
+                    });
+                let slot = &mut specials[at].1;
                 slot.total_weight += weight;
                 slot.entries.push(entry);
             } else if is_variant_slot(k.ty) {
@@ -640,6 +661,7 @@ impl AnimSet {
             hand,
             slots,
             specials,
+            paths,
         }
     }
 
@@ -702,8 +724,10 @@ pub struct Pose {
     /// Each key as a transform ([`Key::to_coords`]), built when first asked ([`Self::key_coords`]) and
     /// kept in step with `keys` from then on: every mesh posed with these keys reads them.
     coords: Once<Vec<Coords>>,
-    /// The skeleton `keys` indexes.
-    mesh: Option<Arc<Mesh>>,
+    /// [`Mesh::skeleton`] of the skeleton `keys` indexes.
+    skeleton: Option<u64>,
+    /// [`name_key`] of each bone of that skeleton, to match another skeleton's bones by name.
+    names: Vec<u64>,
     /// Other skeletons posed with these keys (armour on its wearer): their bone → key maps.
     maps: Mutex<Vec<ForeignMap>>,
 }
@@ -711,13 +735,21 @@ pub struct Pose {
 /// Another skeleton posed with a [`Pose`]: its bone → key map, and for attached posing
 /// ([`pose_abs_attached_into`]) the parent skeleton its root bones were resolved against.
 struct ForeignMap {
-    mesh: Weak<Mesh>,
-    /// Per bone of `mesh`: its index in [`Pose::keys`], `u16::MAX` when the pose's skeleton
+    /// [`Mesh::skeleton`] of the posed mesh.
+    skeleton: u64,
+    /// Per bone of the mesh: its index in [`Pose::keys`], `u16::MAX` when the pose's skeleton
     /// has no bone of that name (the identity key).
     bones: Vec<u16>,
-    /// (the parent skeleton, per bone of `mesh`: the parent bone a root bone takes its frame
+    /// (the parent's [`Mesh::skeleton`], per bone of the mesh: the parent bone a root bone takes its frame
     /// from, `u16::MAX` for none).
-    roots: Option<(Weak<Mesh>, Vec<u16>)>,
+    roots: Option<(u64, Vec<u16>)>,
+}
+
+/// A bone name as a case-insensitive key (FNV-1a over the lower-cased bytes).
+fn name_key(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, c| {
+        (h ^ u64::from(c.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 impl Pose {
@@ -750,46 +782,40 @@ impl Pose {
     }
 
     /// Indexes `mesh`'s bones, rebuilding the buffer when the skeleton changed.
-    fn prepare(&mut self, mesh: &Arc<Mesh>) {
-        if self.mesh.as_ref().is_some_and(|m| Arc::ptr_eq(m, mesh)) {
+    fn prepare(&mut self, mesh: &Mesh) {
+        if self.skeleton == Some(mesh.skeleton) {
             return;
         }
         self.keys.clear();
         self.keys.resize(mesh.bones.len(), IDENTITY_KEY);
         self.coords = Once::new();
-        self.mesh = Some(mesh.clone());
+        self.skeleton = Some(mesh.skeleton);
+        self.names.clear();
+        self.names
+            .extend(mesh.bones.iter().map(|b| name_key(&b.name)));
         self.maps.get_mut().clear();
     }
 }
 
-/// The entry of `mesh` in `maps`, built if absent: its bones matched to the pose's skeleton
-/// by name (case-insensitive, as the engine's pose lookup). Entries of gone skeletons
-/// are dropped.
-fn foreign_map<'a>(
-    maps: &'a mut Vec<ForeignMap>,
-    mesh: &Arc<Mesh>,
-    home: Option<&Mesh>,
-) -> &'a mut ForeignMap {
-    // By address: a live `Weak` keeps its allocation, so an equal address is `mesh` itself (an
-    // entry of a gone skeleton never matches).
-    if let Some(i) = maps
-        .iter()
-        .position(|m| core::ptr::eq(m.mesh.as_ptr(), Arc::as_ptr(mesh)))
-    {
+/// The entry of `mesh` in `maps`, built if absent: its bones matched to the pose's skeleton (`home`: the
+/// [`name_key`]s of its bones) by name (case-insensitive, as the engine's pose lookup).
+fn foreign_map<'a>(maps: &'a mut Vec<ForeignMap>, mesh: &Mesh, home: &[u64]) -> &'a mut ForeignMap {
+    if let Some(i) = maps.iter().position(|m| m.skeleton == mesh.skeleton) {
         return &mut maps[i];
     }
-    maps.retain(|m| m.mesh.strong_count() > 0);
     let bones = mesh
         .bones
         .iter()
         .map(|b| {
-            home.and_then(|h| h.bone_index(&b.name))
+            let key = name_key(&b.name);
+            home.iter()
+                .position(|&n| n == key)
                 .and_then(|i| u16::try_from(i).ok())
                 .unwrap_or(u16::MAX)
         })
         .collect();
     maps.push(ForeignMap {
-        mesh: Arc::downgrade(mesh),
+        skeleton: mesh.skeleton,
         bones,
         roots: None,
     });
@@ -812,7 +838,7 @@ pub enum SpeedKind {
 
 /// Engine `SkeletalPose::Interpolate` (lerp translation/scale, slerp both
 /// rotations).
-pub fn interpolate(a: &Key, b: &Key, t: f32) -> Key {
+pub(crate) fn interpolate(a: &Key, b: &Key, t: f32) -> Key {
     let l = |x: [f32; 3], y: [f32; 3]| [0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t);
     Key {
         translation: l(a.translation, b.translation),
@@ -832,13 +858,14 @@ fn blend_into(pose: &mut Pose, other: &Pose, t: f32) {
 }
 
 /// `GraphicsAnim::GetFramePose` into a reused buffer: every track sampled at `frame` into its
-/// bone's key ([`ChannelAnim::ensure_map`]'s track → bone map). Bones the clip lacks reset to
-/// identity so a reused buffer blends exactly like a fresh one.
-fn sample_into(c: &ChannelAnim, frame: f32, pose: &mut Pose) {
-    if !c.full {
+/// bone's key (the clip's [`Animation::track_map`] for `mesh`, taken on the first sample). Bones the clip
+/// lacks reset to identity so a reused buffer blends exactly like a fresh one.
+fn sample_into(c: &ChannelAnim, anim: &Animation, mesh: &Mesh, frame: f32, pose: &mut Pose) {
+    let map = anim.track_map(mesh);
+    if !map.full {
         pose.keys.fill(IDENTITY_KEY);
     }
-    for (t, &b) in c.anim.tracks.iter().zip(&c.track_bones) {
+    for (t, &b) in anim.tracks.iter().zip(&map.bones) {
         if let Some(k) = pose.keys.get_mut(b as usize) {
             *k = t.sample(frame, c.looped);
         }
@@ -847,7 +874,10 @@ fn sample_into(c: &ChannelAnim, frame: f32, pose: &mut Pose) {
 
 #[derive(Clone)]
 pub struct ChannelAnim {
-    pub anim: Arc<Animation>,
+    pub anim: Handle<Animation>,
+    /// The clip's [`Animation::frame_rate`] and [`Animation::num_frames`], read every tick.
+    pub frame_rate: u32,
+    pub num_frames: u32,
     pub looped: bool,
     /// Elapsed time in ms (already multiplied by speed).
     pub time_ms: f32,
@@ -862,35 +892,6 @@ pub struct ChannelAnim {
     /// Not advanced yet: the first advance reports from frame 0, the carried overshoot included
     /// ([`AnimChannel::play`]).
     fresh: bool,
-    /// The skeleton [`Self::track_bones`] was built for.
-    map_mesh: Option<Arc<Mesh>>,
-    /// Each track's bone index in that skeleton (`u16::MAX`: a bone the skeleton lacks).
-    track_bones: Vec<u16>,
-    /// The tracks cover every bone of that skeleton, so a sample overwrites the whole pose.
-    full: bool,
-}
-
-impl ChannelAnim {
-    /// The track → bone map for `mesh`, built once per (clip, skeleton).
-    fn ensure_map(&mut self, mesh: &Arc<Mesh>) {
-        if self.map_mesh.as_ref().is_some_and(|m| Arc::ptr_eq(m, mesh)) {
-            return;
-        }
-        self.track_bones.clear();
-        self.track_bones.extend(self.anim.tracks.iter().map(|t| {
-            mesh.bone_index(&t.bone)
-                .and_then(|i| u16::try_from(i).ok())
-                .unwrap_or(u16::MAX)
-        }));
-        let mut covered = vec![false; mesh.bones.len()];
-        for &b in &self.track_bones {
-            if let Some(c) = covered.get_mut(b as usize) {
-                *c = true;
-            }
-        }
-        self.full = covered.iter().all(|&c| c);
-        self.map_mesh = Some(mesh.clone());
-    }
 }
 
 struct Fading {
@@ -940,6 +941,8 @@ impl ChannelEvents {
 pub struct AnimChannel {
     pub current: Option<ChannelAnim>,
     fading: Vec<Fading>,
+    /// Poses of ended fades, reused by the next ones.
+    spare: Vec<Pose>,
 }
 
 impl AnimChannel {
@@ -949,37 +952,49 @@ impl AnimChannel {
     /// clip's length) carries into the new clip's start, as the engine chains the next action in
     /// the same handler pass (`CharacterActionHandler::Execute`); its first advance reports what
     /// it crosses from frame 0.
-    pub fn play(&mut self, anim: Arc<Animation>, looped: bool, speed: f32, blend_ms: f32) {
-        let len_ms = |a: &Animation| {
-            let fps = a.frame_rate as f32;
+    pub fn play(
+        &mut self,
+        anims: &Assets<Animation>,
+        anim: Handle<Animation>,
+        looped: bool,
+        speed: f32,
+        blend_ms: f32,
+    ) {
+        let len_ms = |frame_rate: u32, num_frames: u32| {
+            let fps = frame_rate as f32;
             if fps <= 0.0 {
                 0.0
             } else {
-                (a.num_frames as f32 - 1.0).max(0.0) * 1000.0 / fps
+                (num_frames as f32 - 1.0).max(0.0) * 1000.0 / fps
             }
         };
+        let clip = anims.get(&anim).expect("a held clip is stored");
+        let (frame_rate, num_frames) = (clip.frame_rate, clip.num_frames);
         let carry = self.current.as_ref().map_or(0.0, |c| {
-            if c.looped || !c.at_end || c.anim.frame_rate == 0 {
+            if c.looped || !c.at_end || c.frame_rate == 0 {
                 return 0.0;
             }
-            (c.time_ms - len_ms(&c.anim)).clamp(0.0, len_ms(&anim))
+            (c.time_ms - len_ms(c.frame_rate, c.num_frames))
+                .clamp(0.0, len_ms(frame_rate, num_frames))
         });
-        if let Some(cur) = self.current.take() {
+        let cur = self.current.take();
+        if blend_ms <= 0.0 {
+            self.spare.extend(self.fading.drain(..).map(|f| f.pose));
+        } else if let Some(cur) = cur {
             self.fading.insert(
                 0,
                 Fading {
                     a: cur,
                     elapsed_ms: 0.0,
                     dur_ms: blend_ms,
-                    pose: Pose::default(),
+                    pose: self.spare.pop().unwrap_or_default(),
                 },
             );
         }
-        if blend_ms <= 0.0 {
-            self.fading.clear();
-        }
         self.current = Some(ChannelAnim {
             anim,
+            frame_rate,
+            num_frames,
             looped,
             time_ms: carry,
             speed,
@@ -987,9 +1002,6 @@ impl AnimChannel {
             at_end: false,
             ended: false,
             fresh: true,
-            map_mesh: None,
-            track_bones: Vec::new(),
-            full: false,
         });
     }
 
@@ -1003,7 +1015,7 @@ impl AnimChannel {
     pub fn frame(&self) -> f32 {
         self.current
             .as_ref()
-            .map_or(0.0, |c| c.anim.frame_rate as f32 * c.time_ms * 0.001)
+            .map_or(0.0, |c| c.frame_rate as f32 * c.time_ms * 0.001)
     }
 
     /// Advances by `dt_ms`, refilling `pose` with the blended pose (root-motion bone translation removed) and
@@ -1011,26 +1023,24 @@ impl AnimChannel {
     pub fn update(
         &mut self,
         dt_ms: f32,
-        mesh: &Arc<Mesh>,
+        mesh: &Mesh,
+        anims: &Assets<Animation>,
         pose: &mut Pose,
         ev: &mut ChannelEvents,
     ) {
         pose.prepare(mesh);
         let root = mesh.root_bone;
         ev.clear();
-        self.fading.retain_mut(|f| {
-            f.elapsed_ms += dt_ms;
-            f.elapsed_ms < f.dur_ms
-        });
+        self.age_fades(dt_ms);
         let Some(cur) = &mut self.current else {
             pose.keys.fill(IDENTITY_KEY);
             pose.keys_changed();
             return;
         };
-        ev.root_velocity = advance(cur, dt_ms, root, Some(&mut *ev), pose, mesh);
+        ev.root_velocity = advance(cur, anims, dt_ms, root, Some(&mut *ev), pose, mesh);
         for f in &mut self.fading {
             f.pose.prepare(mesh);
-            let ovel = advance(&mut f.a, dt_ms, root, None, &mut f.pose, mesh);
+            let ovel = advance(&mut f.a, anims, dt_ms, root, None, &mut f.pose, mesh);
             let t = if f.dur_ms != 0.0 {
                 f.elapsed_ms / f.dur_ms
             } else {
@@ -1047,17 +1057,15 @@ impl AnimChannel {
     /// [`Self::update`] without sampling: the clocks, fades, callbacks and entity events advance exactly as
     /// there, but no pose is produced (`ChannelEvents::root_translation` / `root_velocity` stay zero). The
     /// next [`Self::update`] samples the pose at the advanced time.
-    pub fn advance_clock(&mut self, dt_ms: f32, ev: &mut ChannelEvents) {
+    pub fn advance_clock(&mut self, dt_ms: f32, anims: &Assets<Animation>, ev: &mut ChannelEvents) {
         ev.clear();
-        self.fading.retain_mut(|f| {
-            f.elapsed_ms += dt_ms;
-            f.elapsed_ms < f.dur_ms
-        });
+        self.age_fades(dt_ms);
         let Some(cur) = &mut self.current else {
             return;
         };
         let t_new = cur.time_ms + dt_ms * cur.speed;
-        report_advance(cur, t_new, ev);
+        let anim = anims.get(&cur.anim).expect("a held clip is stored");
+        report_advance(cur, anim, t_new, ev);
         cur.time_ms = t_new;
         for f in &mut self.fading {
             f.a.at_end = false;
@@ -1076,6 +1084,20 @@ impl AnimChannel {
             c.fresh = false;
         }
     }
+
+    /// Ages the fades by `dt_ms`; an ended one gives its pose back to [`Self::spare`].
+    fn age_fades(&mut self, dt_ms: f32) {
+        let mut i = 0;
+        while i < self.fading.len() {
+            let f = &mut self.fading[i];
+            f.elapsed_ms += dt_ms;
+            if f.elapsed_ms < f.dur_ms {
+                i += 1;
+            } else {
+                self.spare.push(self.fading.remove(i).pose);
+            }
+        }
+    }
 }
 
 /// `AnimChannel::Advance`: sample at `t + dt*speed` into `pose`, extract root motion,
@@ -1086,17 +1108,18 @@ impl AnimChannel {
 /// advancing tick, so a state waiting for it is left (the engine's handling of such a clip is unknown).
 fn advance(
     c: &mut ChannelAnim,
+    anims: &Assets<Animation>,
     dt_ms: f32,
     root: Option<usize>,
     mut events: Option<&mut ChannelEvents>,
     pose: &mut Pose,
-    mesh: &Arc<Mesh>,
+    mesh: &Mesh,
 ) -> [f32; 3] {
+    let anim = anims.get(&c.anim).expect("a held clip is stored");
     let step = dt_ms * c.speed;
-    let fps = c.anim.frame_rate as f32;
+    let fps = c.frame_rate as f32;
     let t_new = c.time_ms + step;
-    c.ensure_map(mesh);
-    sample_into(c, fps * t_new * 0.001, pose);
+    sample_into(c, anim, mesh, fps * t_new * 0.001, pose);
     let mut vel = [0.0; 3];
     if let Some(k) = root.and_then(|i| pose.keys.get_mut(i)) {
         let now = k.translation;
@@ -1112,7 +1135,7 @@ fn advance(
         k.translation = [0.0; 3];
     }
     if let Some(ev) = events {
-        report_advance(c, t_new, ev);
+        report_advance(c, anim, t_new, ev);
     } else {
         // A fading clip reports nothing and is dropped with its fade: only the current one settles.
         c.at_end = false;
@@ -1126,9 +1149,9 @@ fn advance(
 /// advance, [`AnimChannel::play`]'s carry) to `t_new` (frames `[prevFrame, newFrame)` with loop wrap, and
 /// "End"), and whether it is now settled at its end. A non-looped clip reports its "End" once, on the
 /// first advance that reaches its final frame.
-fn report_advance(c: &mut ChannelAnim, t_new: f32, ev: &mut ChannelEvents) {
-    let fps = c.anim.frame_rate as f32;
-    let last = c.anim.num_frames as f32 - 1.0;
+fn report_advance(c: &mut ChannelAnim, anim: &Animation, t_new: f32, ev: &mut ChannelEvents) {
+    let fps = c.frame_rate as f32;
+    let last = c.num_frames as f32 - 1.0;
     c.at_end = false;
     let f0 = if c.fresh {
         0.0
@@ -1144,7 +1167,7 @@ fn report_advance(c: &mut ChannelAnim, t_new: f32, ev: &mut ChannelEvents) {
         let mut k = k0;
         while k <= k1 {
             let (lo, hi) = ((f0 - k * last).max(0.0), (f1 - k * last).min(last));
-            report_span(ev, &c.anim, lo, hi);
+            report_span(ev, anim, lo, hi);
             if k < k1 {
                 ev.callbacks.push(Callback::End);
             }
@@ -1157,9 +1180,9 @@ fn report_advance(c: &mut ChannelAnim, t_new: f32, ev: &mut ChannelEvents) {
             t_new > 0.0
         };
         let ended = reached && !c.ended;
-        report_span(ev, &c.anim, f0, f1);
+        report_span(ev, anim, f0, f1);
         // One at or past this tick's frame is still to come (a point on or after the final frame).
-        let owed = c.anim.last_callback_frame().is_some_and(|last| last >= f1);
+        let owed = anim.last_callback_frame().is_some_and(|last| last >= f1);
         c.ended |= ended;
         // A clip without a frame rate never advances its frame: it is over once it has ticked ("End" above).
         c.at_end = c.ended && (fps <= 0.0 || (f1 >= last && !owed));
@@ -1194,7 +1217,7 @@ fn report_span(ev: &mut ChannelEvents, anim: &Animation, lo: f32, hi: f32) {
 /// Mesh-space bone transforms for a pose (`GraphicsMesh::GetAbsCoords`):
 /// `abs[i] = abs[parent] * bone.local * key(bone)`; missing bones use the
 /// identity key. Matches `anm::pose_mesh` for a single animation.
-pub fn pose_abs(mesh: &Arc<Mesh>, pose: &Pose) -> Vec<Coords> {
+pub fn pose_abs(mesh: &Mesh, pose: &Pose) -> Vec<Coords> {
     let mut abs = Vec::new();
     pose_abs_into(mesh, pose, &mut abs);
     abs
@@ -1202,14 +1225,14 @@ pub fn pose_abs(mesh: &Arc<Mesh>, pose: &Pose) -> Vec<Coords> {
 
 /// [`pose_abs`] written into `abs`. `mesh` is the pose's own skeleton, or another posed with its
 /// keys (an armour piece).
-pub fn pose_abs_into(mesh: &Arc<Mesh>, pose: &Pose, abs: &mut Vec<Coords>) {
+pub fn pose_abs_into(mesh: &Mesh, pose: &Pose, abs: &mut Vec<Coords>) {
     let coords = pose.key_coords();
-    if pose.mesh.as_ref().is_some_and(|m| Arc::ptr_eq(m, mesh)) || pose.keys.is_empty() {
+    if pose.skeleton == Some(mesh.skeleton) || pose.keys.is_empty() {
         pose_abs_from(mesh, coords, None, |_| None, abs);
         return;
     }
     let mut maps = pose.maps.lock();
-    let map = foreign_map(&mut maps, mesh, pose.mesh.as_deref());
+    let map = foreign_map(&mut maps, mesh, &pose.names);
     pose_abs_from(mesh, coords, Some(&map.bones), |_| None, abs);
 }
 
@@ -1226,19 +1249,19 @@ pub fn pose_abs_into(mesh: &Arc<Mesh>, pose: &Pose, abs: &mut Vec<Coords>) {
 /// a form) follows only the bones the two share by name and
 /// stays in its bind pose elsewhere.
 pub fn pose_abs_attached_into(
-    mesh: &Arc<Mesh>,
+    mesh: &Mesh,
     pose: &Pose,
-    parent: &Arc<Mesh>,
+    parent: &Mesh,
     parent_abs: &[Coords],
     abs: &mut Vec<Coords>,
 ) {
-    let home = pose.mesh.as_ref().is_some_and(|m| Arc::ptr_eq(m, mesh));
+    let home = pose.skeleton == Some(mesh.skeleton);
     let mut maps = pose.maps.lock();
-    let map = foreign_map(&mut maps, mesh, pose.mesh.as_deref());
+    let map = foreign_map(&mut maps, mesh, &pose.names);
     let roots_stale = map
         .roots
         .as_ref()
-        .is_none_or(|(p, _)| !core::ptr::eq(p.as_ptr(), Arc::as_ptr(parent)));
+        .is_none_or(|(p, _)| *p != parent.skeleton);
     if roots_stale {
         let roots = mesh
             .bones
@@ -1254,7 +1277,7 @@ pub fn pose_abs_attached_into(
                 }
             })
             .collect();
-        map.roots = Some((Arc::downgrade(parent), roots));
+        map.roots = Some((parent.skeleton, roots));
     }
     let roots = &map.roots.as_ref().unwrap().1;
     let bones = (!home && !pose.keys.is_empty()).then_some(&map.bones[..]);
@@ -1370,7 +1393,7 @@ pub fn root_velocity_object(mesh: &Mesh, key_vel: [f32; 3], scale: f32) -> [f32;
 ///   → `BuffOther`;
 /// - `SkillActivatedWeapon` family, weapon pools and
 ///   `Skill_PlayAttackAnimation` → `Attack` at attack speed; the classes of
-///   [`attack_turns`] first try an `AttTurn*` slot ([`attack_turn`]);
+///   [`class_attack_turns`] first try an `AttTurn*` slot ([`attack_turn`]);
 /// - `Skill_Kick` → `Kick` (`Skill_Kick::StartAction`:
 ///   the kick special animation, a player without the clip falls back to
 ///   `StartNormalAnimation(47)`); PORT: at the attack speed;
@@ -1379,7 +1402,7 @@ pub fn root_velocity_object(mesh: &Mesh, key_vel: [f32; 3], scale: f32) -> [f32;
 ///
 /// Buffs and spells run at the spell-cast speed (`Character::GetSpellCastSpeed`),
 /// weapon skills at the attack speed (`Character::GetAttackSpeed`). `None` for passive classes.
-pub fn skill_animation(class: &str) -> Option<(AnimType, bool)> {
+pub(crate) fn class_animation(class: &str) -> Option<(AnimType, bool)> {
     use AnimType as T;
     let c = class;
     let weapon = c.starts_with("Skill_WPAttack")
@@ -1437,7 +1460,7 @@ pub fn skill_animation(class: &str) -> Option<(AnimType, bool)> {
 /// `Skill_WPAttack`, `…BasicAttack`, `…RadialCrit`), the one that may turn into the attack ([`attack_turn`]);
 /// `Skill_PlayAttackAnimation`, `Skill_WPAttack_Radius` / `AttackWave` / `ProjectileBurst` and the weapon pools
 /// override it without a turn. A plain weapon swing (the default attack, a monster's melee) is one of them.
-pub fn attack_turns(class: &str) -> bool {
+pub(crate) fn class_attack_turns(class: &str) -> bool {
     matches!(
         class,
         "SkillActivatedWeapon"
@@ -1453,7 +1476,7 @@ pub fn attack_turns(class: &str) -> bool {
     )
 }
 
-/// The `AttTurn*` slots an [`attack_turns`] attack tries before `Attack`:
+/// The `AttTurn*` slots an [`class_attack_turns`] attack tries before `Attack`:
 /// `SkillActivatedWeapon::StartAction` (after the special animation): `angle` is the one between the
 /// caster's facing (local +Z) and the direction to the target (the target entity's position, else the cast point,
 /// flattened), taken as the attack starts (before any turn); `right` = the target lies on the local -X side.

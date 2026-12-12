@@ -66,32 +66,13 @@ fn random_point(nav: &Nav, me: Vec3, home: Vec3, min: f32, max: f32) -> Option<V
     (0..5).find_map(|_| one_point(nav, me, home, min, max))
 }
 
-/// A path to a random point 2 r..7 m from home (empty: none found; a point without a path tries the next).
-fn wander_path(
+/// The path from `me` to `to` without `me`'s own point; `None`: no path.
+fn find_path(
     nav: &Nav,
     scratch: &mut gd_sim::nav::PathScratch,
     me: Vec3,
-    home: Vec3,
-    radius: f32,
-) -> Vec<Vec3> {
-    for _ in 0..5 {
-        let Some(p) = one_point(nav, me, home, 2.0 * radius, 7.0) else {
-            continue;
-        };
-        if let Some(path) = nav.0.find_path(
-            scratch,
-            me.to_array(),
-            p.to_array(),
-            crate::nav::PATH_BUDGET,
-        ) {
-            return path.into_iter().skip(1).map(Vec3::from).collect();
-        }
-    }
-    Vec::new()
-}
-
-/// A path to `to` without the monster's own point.
-fn path_to(nav: &Nav, scratch: &mut gd_sim::nav::PathScratch, me: Vec3, to: Vec3) -> Vec<Vec3> {
+    to: Vec3,
+) -> Option<Vec<Vec3>> {
     nav.0
         .find_path(
             scratch,
@@ -100,17 +81,34 @@ fn path_to(nav: &Nav, scratch: &mut gd_sim::nav::PathScratch, me: Vec3, to: Vec3
             crate::nav::PATH_BUDGET,
         )
         .map(|p| p.into_iter().skip(1).map(Vec3::from).collect())
+}
+
+/// A path to a random point 2 r..7 m from home (empty: none found; a point without a path tries the next).
+fn wander_path(
+    nav: &Nav,
+    scratch: &mut gd_sim::nav::PathScratch,
+    me: Vec3,
+    home: Vec3,
+    radius: f32,
+) -> Vec<Vec3> {
+    (0..5)
+        .filter_map(|_| one_point(nav, me, home, 2.0 * radius, 7.0))
+        .find_map(|p| find_path(nav, scratch, me, p))
         .unwrap_or_default()
 }
 
-#[allow(clippy::type_complexity)]
+fn path_to(nav: &Nav, scratch: &mut gd_sim::nav::PathScratch, me: Vec3, to: Vec3) -> Vec<Vec3> {
+    find_path(nav, scratch, me, to).unwrap_or_default()
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // ECS query tuple and system params
 fn cc_states(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
     time: Res<Time>,
     data: Res<GameData>,
     nav: Res<Nav>,
-    // The driven monsters mutably, every attackable character read-only: a snapshot first.
     mut set: ParamSet<(
         Query<
             (Entity, &Transform, &Combatant),
@@ -150,13 +148,11 @@ fn cc_states(
     mut crowd: Query<&mut CrowdAgent>,
 ) {
     let dt = time.delta_secs();
-    // Nobody feared / confused nor handing back: no snapshot.
     if !set.p1().iter().any(|(.., aff, _, ctl, _, _)| {
         ctl.is_some() || matches!(aff.cc_state(), Some(T::Fear | T::Confusion))
     }) {
         return;
     }
-    // Fear's last attacker: a snapshot of every attackable character.
     let all: Vec<(Entity, Vec3, f32)> = set
         .p0()
         .iter()
@@ -165,7 +161,6 @@ fn cc_states(
     for (e, mut tf, mut ai, mut cb, mut ch, aff, attackers, ctl, rooted, mut ms) in &mut set.p1() {
         let cc = aff.cc_state();
         if !matches!(cc, Some(T::Fear | T::Confusion)) {
-            // The effect ended (or a hard crowd control took over): back to the normal AI.
             if ctl.is_some() {
                 commands.entity(e).try_strip::<CcControl>();
                 cb.target = None;
@@ -177,7 +172,6 @@ fn cc_states(
         if cb.cooldown > 0.0 {
             cb.cooldown -= dt;
         }
-        // A swing in progress finishes first; the attack timer waits.
         if matches!(ch.state, CharState::Attack | CharState::Cast) {
             continue;
         }
@@ -195,7 +189,6 @@ fn cc_states(
         let mut casting = false;
         match cc {
             Some(T::Fear) => {
-                // An invalid enemy stops the flee.
                 cb.target = None;
                 repick -= dt;
                 let enemy = attackers
@@ -230,15 +223,15 @@ fn cc_states(
                     // `ControllerMonsterStateConfused::OnUpdate` → `UseSkillOnPoint`: the best targetless skill
                     // at a point 2 r..5 m from home, used at once.
                     if let Some(point) = random_point(&nav, me, ai.home, 2.0 * cb.radius, 5.0) {
-                        let pick = ms.as_deref().map_or(Pick::Plain, |m| m.choose(&data, None));
-                        let chosen = ms.as_deref().and_then(|m| skill_of(&data, m, &pick));
+                        let pick = ms.as_deref().map_or(Pick::Plain, |m| m.choose(None));
+                        let chosen = ms.as_deref().and_then(|m| skill_of(m, &pick));
                         match (chosen, ms.as_deref_mut()) {
                             (Some((skill, li, kind, _)), Some(m)) => {
                                 if m.ready(skill) {
                                     if let Pick::Special(i) = pick {
-                                        m.specials[i].delay_left = m.specials[i].delay;
+                                        m.rearm_special(i);
                                     }
-                                    m.used(&data, &cb, skill, li);
+                                    m.used(&profiles, &data, &cb, skill, li);
                                     ai.path.clear();
                                     start(
                                         &mut commands,

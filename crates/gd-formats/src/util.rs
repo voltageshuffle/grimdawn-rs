@@ -1,5 +1,4 @@
 use alloc::{
-    borrow::ToOwned,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -73,9 +72,22 @@ impl<'a> Reader<'a> {
 /// Asset text: UTF-8 when valid, else bytes as Latin-1. Not byte-exact; saves that must round-trip
 /// use [`crate::save::cipher::bytes_to_string`].
 pub fn latin1(b: &[u8]) -> String {
+    latin1_cow(b).into_owned()
+}
+
+/// [`latin1`], borrowing UTF-8 bytes.
+pub fn latin1_cow(b: &[u8]) -> alloc::borrow::Cow<'_, str> {
     match core::str::from_utf8(b) {
-        Ok(s) => s.to_owned(),
-        Err(_) => b.iter().map(|&c| c as char).collect(),
+        Ok(s) => alloc::borrow::Cow::Borrowed(s),
+        Err(_) => alloc::borrow::Cow::Owned(b.iter().map(|&c| c as char).collect()),
+    }
+}
+
+/// [`latin1`] of bytes that live for the process: borrowed when UTF-8, else converted once and leaked.
+pub fn latin1_static(b: &'static [u8]) -> &'static str {
+    match core::str::from_utf8(b) {
+        Ok(s) => s,
+        Err(_) => latin1(b).leak(),
     }
 }
 
@@ -123,20 +135,6 @@ pub fn lz4_block(src: &[u8], size: usize) -> Result<Vec<u8>> {
         bail!("LZ4 block of {} bytes cannot hold {size} bytes", src.len());
     }
     Ok(lz4_flex::block::decompress(src, size)?)
-}
-
-/// Joins an archive / database entry `name` under `base` for extraction,
-/// refusing names that would escape it: a root, a drive prefix or a `..`
-/// component, so a crafted mod archive cannot overwrite files outside the output directory.
-pub fn safe_join(base: &str, name: &str) -> Result<String> {
-    let b = name.as_bytes();
-    if name.starts_with(['/', '\\'])
-        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
-        || name.split(['/', '\\']).any(|c| c == "..")
-    {
-        bail!("unsafe entry name \"{name}\"");
-    }
-    Ok(anvil_platform::path::join(base, name))
 }
 
 pub fn byte_list(b: &[u8], hex: bool) -> String {

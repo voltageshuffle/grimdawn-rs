@@ -7,7 +7,7 @@
 //! `toggledAurasOther`, `critFeedback`, `extraRollovers`, `reportStats` (engine no-ops) and the one-hit low-health
 //! flash. `inactiveUpdateRate` <= 0 (the default) pauses game time and every sound while the window is unfocused.
 use crate::prelude::*;
-use gd_formats::options::{Options, Value};
+use gd_formats::options::{Opt, Options, Value};
 
 /// The session's options; the options window edits a draft and replaces this on Apply. Change through
 /// [`Self::set`], which bumps [`Self::version`].
@@ -15,6 +15,8 @@ use gd_formats::options::{Options, Value};
 pub struct GameOptions {
     options: Options,
     pub version: u64,
+    /// Loaded from an override file (dev `GD_OPTIONS`): never stored over the player's `options.txt`.
+    pub transient: bool,
 }
 
 impl core::ops::Deref for GameOptions {
@@ -29,12 +31,13 @@ impl GameOptions {
         Self {
             options: Options::parse(text),
             version: 0,
+            transient: false,
         }
     }
 
-    pub fn set(&mut self, name: &str, v: Value) -> bool {
-        let changed = self.options.get(name) != Some(&v);
-        let ok = self.options.set(name, v);
+    pub fn set(&mut self, opt: Opt, v: Value) -> bool {
+        let changed = *self.options.get(opt) != v;
+        let ok = self.options.set(opt, v);
         if ok && changed {
             self.version += 1;
         }

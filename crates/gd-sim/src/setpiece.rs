@@ -31,6 +31,7 @@
 //! own stream after the picks, which the positioning continues (scale and
 //! rotation rolls, `SetPiece::Apply*Positioning` / `ApplyRotation`).
 use crate::prelude::*;
+use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
@@ -57,7 +58,7 @@ pub const TAG_SECONDARY: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
-    pub record: String,
+    pub record: Sym,
     pub entry: usize,
     pub tags: u32,
     pub rotation: Rotation,
@@ -76,7 +77,6 @@ pub struct Placement {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetPieceRun {
-    pub pool: String,
     pub scheme: Scheme,
     pub radius: f32,
     pub objects: Vec<Placement>,
@@ -199,13 +199,15 @@ pub fn run_set_piece_shared(
             let lo = p.f32(&format!("scaleMin{i}")).unwrap_or(1.0);
             let hi = p.f32(&format!("scaleMax{i}")).unwrap_or(lo).max(lo);
             let limit = p.i32(&format!("limit{i}")).unwrap_or(0);
+            // The template's record is overwritten by each pick.
+            let first = Sym::new(objects[0]);
             Some(Entry {
                 objects,
                 left: limit,
                 limit,
                 weight: p.i32(&format!("weight{i}")).unwrap_or(0),
                 template: Placement {
-                    record: String::new(),
+                    record: first,
                     entry: i,
                     tags: p
                         .strs_iter(&format!("tags{i}"))
@@ -244,9 +246,9 @@ pub fn run_set_piece_shared(
         };
         let which = modulo(own.next(), e.objects.len() as i64) as usize;
         let mut obj = e.template.clone();
-        obj.record = e.objects[which].to_owned();
+        obj.record = Sym::new(e.objects[which]);
         obj.radius = db
-            .get(&obj.record)
+            .get_sym(obj.record)
             .and_then(|r| r.f32("actorRadius"))
             .unwrap_or(0.0);
         objects.push(obj);
@@ -290,7 +292,7 @@ pub fn run_set_piece_shared(
             budget -= i64::from(*w);
             for name in part.strs_iter("names") {
                 objects.push(Placement {
-                    record: name.to_string(),
+                    record: Sym::new(name),
                     entry: 0,
                     tags: 0,
                     rotation: Rotation::None,
@@ -315,7 +317,6 @@ pub fn run_set_piece_shared(
         }
     }
     Some(SetPieceRun {
-        pool: pool.to_owned(),
         scheme: scheme(p.str("placementScheme").unwrap_or("")),
         radius: p.f32("placementRadius").unwrap_or(0.0),
         objects,

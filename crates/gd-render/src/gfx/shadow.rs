@@ -18,17 +18,19 @@ use alloc::vec::Vec;
 use anvil_ecs::prelude::*;
 use anvil_scene::math::{Mat4, Vec3};
 
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 
 const MAX_LIGHTS: usize = 64;
 /// `[0]` head + 16 matrix + 2 per light.
 const SHADOW_VECS: usize = 17 + 2 * MAX_LIGHTS;
 
-#[derive(Clone, PartialEq)]
+/// The receiver views (bindless) and the textures behind them (a pass lists them in its `reads`).
+#[derive(Clone, Copy)]
 pub struct ShadowViews {
     pub sun: gpu::TextureView,
     pub points: gpu::TextureView,
+    pub sun_texture: gpu::Texture,
+    pub points_texture: gpu::Texture,
 }
 
 #[derive(Clone, Copy)]
@@ -86,28 +88,35 @@ impl ShadowInputs {
 impl ShadowViews {
     /// A 1×1 depth array in both slots, for drawers that never sample shadows (the offscreen
     /// dolls: their world shader imports `gd_shadow`, so the bindings must exist; the doll path
-    /// returns before any tap) and for frames without a map.
-    pub fn null(gfx: &GfxDevice) -> Self {
-        let view = gfx
-            .device
-            .create_texture(&gpu::TextureDescriptor {
-                label: Some("anvil_gfx_null_shadow"),
-                size: gpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                format: gpu::TextureFormat::Depth32Float,
-                usage: gpu::TextureUsages::TEXTURE_BINDING,
-            })
-            .create_view(&gpu::TextureViewDescriptor {
+    /// returns before any tap) and for frames without a map. One texture backs both slots.
+    pub fn null(gfx: &gpu::Device) -> Self {
+        let texture = gfx.create_texture(&gpu::TextureDescriptor {
+            label: Some("anvil_gfx_null_shadow"),
+            size: gpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            format: gpu::TextureFormat::Depth32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING,
+        });
+        let view = gfx.create_view(
+            texture,
+            &gpu::TextureViewDescriptor {
                 dimension: Some(gpu::TextureViewDimension::D2Array),
                 ..Default::default()
-            });
+            },
+        );
         Self {
-            sun: view.clone(),
+            sun: view,
             points: view,
+            sun_texture: texture,
+            points_texture: texture,
         }
+    }
+
+    pub fn reads(&self) -> [gpu::Texture; 2] {
+        [self.sun_texture, self.points_texture]
     }
 }

@@ -14,6 +14,7 @@ pub mod fnt;
 pub mod inventory;
 pub mod map;
 pub mod msh;
+pub mod name;
 pub mod options;
 pub mod pfx;
 pub mod qst;

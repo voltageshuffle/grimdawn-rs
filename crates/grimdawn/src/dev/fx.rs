@@ -14,7 +14,7 @@ pub fn plugin(app: &mut App) {
 fn scene(
     hooks: Res<Hooks>,
     mut commands: Commands,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     data: Res<GameData>,
 ) {
     let Some(list) = &hooks.render.fx else {
@@ -23,6 +23,9 @@ fn scene(
     let grid = hooks.render.fx_grid;
     let base = world.and_then(|w| w.spawn_point()).unwrap_or(Vec3::ZERO);
     for (i, p) in list.split(';').filter(|s| !s.is_empty()).enumerate() {
+        // A dev hook: the names live for the process.
+        let sym = gd_formats::sym::Sym::new(p);
+        let p = sym.as_str();
         for gx in 0..grid {
             for gz in 0..grid {
                 let off = Vec3::new(
@@ -32,11 +35,11 @@ fn scene(
                 );
                 let t = Transform::from_translation(base + off);
                 if data.db.get(p).is_some_and(|r| r.class == "FxPak") {
-                    gd_game_core::visuals::spawn_fx(&mut commands, &data, p, t);
+                    gd_game_core::visuals::spawn_fx(&mut commands, &data, sym, t);
                 } else if p.ends_with(".dbr") {
                     spawn_effect_record(&mut commands, p, t);
                 } else {
-                    commands.spawn((EffectSpec::pfx(p), t, Visibility::default()));
+                    commands.spawn((EffectSpec::pfx(sym), t, Visibility::default()));
                 }
             }
         }

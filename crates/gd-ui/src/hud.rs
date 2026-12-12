@@ -29,6 +29,7 @@ use super::window::Rebuild;
 use super::{HudValues, Ui};
 use crate::prelude::*;
 use anvil_ecs::system::SystemParam;
+use gd_formats::options::Opt;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget, WindowDef};
 use gd_game_core::data::GameData;
 use gd_ui_kit::MASTER;
@@ -79,123 +80,272 @@ pub struct BarFill {
     pub scale: f32,
 }
 
-/// The button fields of the HUD table with a hit rect at the toolbar origin ([`HudLayout`]): the rollover's buttons,
-/// the classic HUD's menu buttons, the row select button and the orb HUD's menu folder button.
-const LAYOUT_BUTTONS: [&str; 15] = [
-    "hudMenuOptionsButton",
-    "hudMiniMapButton",
-    "hudAchievementsButton",
-    "hudFactionButton",
-    "hudCharacterButton",
-    "hudSkillsButton",
-    "hudPartyButton",
-    "hudQuestButton",
-    "hudTeleportButton",
-    "hudActiveTeleportButton",
-    "hudButtonWeaponSwap",
-    "hudCompassButton",
-    "hudLootFilterButton",
-    "hotSlotSelectUpButton",
-    super::menufolder::BUTTON,
-];
+/// A HUD hit area ([`HudLayout`]): the skill slots first (evade, the potions, the ten hot slots, the two mouse
+/// skills: [`SKILL_SLOTS`], the order the hotbar draws and cools them in), then the buttons, bars and background
+/// strips. The slot names are fields of the HUD master table (for the strips, keys of [`HudLayout`] only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HudSlot {
+    Evade,
+    PriPotion,
+    SecPotion,
+    Hot1,
+    Hot2,
+    Hot3,
+    Hot4,
+    Hot5,
+    Hot6,
+    Hot7,
+    Hot8,
+    Hot9,
+    Hot10,
+    PriSkill,
+    SecSkill,
+    MenuOptions,
+    MiniMap,
+    Achievements,
+    Faction,
+    Character,
+    Skills,
+    Party,
+    Quest,
+    Teleport,
+    ActiveTeleport,
+    WeaponSwap,
+    Compass,
+    LootFilter,
+    /// `hotSlotSelectUpButton`.
+    RowSelect,
+    MenuFolder,
+    ManaBar,
+    HealthBar,
+    ExperienceBar,
+    /// The classic HUD's hidden level-up indicator button ([`level_up_button_rect`]).
+    LevelUp,
+    LevelUpAttribute,
+    LevelUpSkill,
+    MenuFolderBackground,
+    Toolbar,
+    Status,
+    Facade,
+    Region,
+}
 
-/// The orb HUD's level-up buttons ('+': attribute, skill points to spend), at the portrait origin.
-pub const LEVEL_UP_BUTTONS: [&str; 2] =
-    ["playerLevelUpAttributeButton", "playerLevelUpSkillButton"];
+/// How many skill slots there are: the slots `0..SKILL_SLOTS` of [`HudSlot`].
+pub const SKILL_SLOTS: usize = 15;
 
-/// The hot slot fields with a hit rect ([`HudLayout`]); `HOT_SLOTS[i]` is hot slot `i + 1`.
-pub const HOT_SLOTS: [&str; 10] = [
-    "hudHotSlot1",
-    "hudHotSlot2",
-    "hudHotSlot3",
-    "hudHotSlot4",
-    "hudHotSlot5",
-    "hudHotSlot6",
-    "hudHotSlot7",
-    "hudHotSlot8",
-    "hudHotSlot9",
-    "hudHotSlot10",
-];
-const LAYOUT_SLOTS: [&str; 5] = [
-    "hudEvadeButton",
-    "hudPriPotionButton",
-    "hudSecPotionButton",
-    "hudPriSkillButton",
-    "hudSecSkillButton",
-];
-const LAYOUT_BARS: [&str; 3] = ["hudManaBar", "hudHealthBar", "hudExperienceBar"];
+impl HudSlot {
+    const COUNT: usize = Self::Region as usize + 1;
 
-/// The HUD's background hit areas ([`HudLayout`], `UIPlayerHud::HandleMouseEvent`): the toolbar window
-/// and the status / facade / region strips, so a click on the HUD art does not reach the world.
-/// Keys of [`HudLayout`] only (not master-table fields).
-pub const TOOLBAR_AREA: &str = "hudToolbarArea";
-const STATUS_AREA: &str = "hudStatusArea";
-const FACADE_AREA: &str = "hudFacadeArea";
-const REGION_AREA: &str = "hudRegionArea";
+    #[cfg(feature = "dev")]
+    const ALL: [HudSlot; Self::COUNT] = {
+        let mut all = [HudSlot::Evade; Self::COUNT];
+        let mut i = 0;
+        while i < Self::COUNT {
+            // SAFETY: the variants are the dense `repr(u8)` values `0..COUNT`.
+            all[i] = unsafe { core::mem::transmute::<u8, HudSlot>(i as u8) };
+            i += 1;
+        }
+        all
+    };
 
-/// The screen rects (physical px) of the HUD's static hit areas, by HUD table field: buttons
+    /// The skill slots, in [`HudSlot`] order.
+    pub const SKILL: [HudSlot; SKILL_SLOTS] = [
+        Self::Evade,
+        Self::PriPotion,
+        Self::SecPotion,
+        Self::Hot1,
+        Self::Hot2,
+        Self::Hot3,
+        Self::Hot4,
+        Self::Hot5,
+        Self::Hot6,
+        Self::Hot7,
+        Self::Hot8,
+        Self::Hot9,
+        Self::Hot10,
+        Self::PriSkill,
+        Self::SecSkill,
+    ];
+
+    /// The ten hot slots; `HOT[i]` is hot slot `i + 1`.
+    pub const HOT: [HudSlot; 10] = [
+        Self::Hot1,
+        Self::Hot2,
+        Self::Hot3,
+        Self::Hot4,
+        Self::Hot5,
+        Self::Hot6,
+        Self::Hot7,
+        Self::Hot8,
+        Self::Hot9,
+        Self::Hot10,
+    ];
+
+    /// The button slots with a hit rect at the toolbar origin: the rollover's buttons, the classic HUD's menu
+    /// buttons, the row select button and the orb HUD's menu folder button.
+    const BUTTONS: [HudSlot; 15] = [
+        Self::MenuOptions,
+        Self::MiniMap,
+        Self::Achievements,
+        Self::Faction,
+        Self::Character,
+        Self::Skills,
+        Self::Party,
+        Self::Quest,
+        Self::Teleport,
+        Self::ActiveTeleport,
+        Self::WeaponSwap,
+        Self::Compass,
+        Self::LootFilter,
+        Self::RowSelect,
+        Self::MenuFolder,
+    ];
+
+    /// The orb HUD's menu folder buttons, drawn in this order.
+    pub const FOLDER_BUTTONS: [HudSlot; 7] = [
+        Self::MiniMap,
+        Self::Achievements,
+        Self::Faction,
+        Self::Quest,
+        Self::Character,
+        Self::Skills,
+        Self::Party,
+    ];
+
+    /// The orb HUD's level-up buttons ('+': attribute, skill points to spend), at the portrait origin.
+    pub const LEVEL_UP_BUTTONS: [HudSlot; 2] = [Self::LevelUpAttribute, Self::LevelUpSkill];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Whether the slot is one of the classic HUD's menu buttons whose rollover shows only with a shown folder.
+    pub const fn is_menu_button(self) -> bool {
+        matches!(
+            self,
+            Self::Character
+                | Self::Achievements
+                | Self::Skills
+                | Self::Quest
+                | Self::MiniMap
+                | Self::Faction
+        )
+    }
+
+    /// The HUD master table field (or, for the strips, the [`HudLayout`] key).
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::Evade => "hudEvadeButton",
+            Self::PriPotion => "hudPriPotionButton",
+            Self::SecPotion => "hudSecPotionButton",
+            Self::Hot1 => "hudHotSlot1",
+            Self::Hot2 => "hudHotSlot2",
+            Self::Hot3 => "hudHotSlot3",
+            Self::Hot4 => "hudHotSlot4",
+            Self::Hot5 => "hudHotSlot5",
+            Self::Hot6 => "hudHotSlot6",
+            Self::Hot7 => "hudHotSlot7",
+            Self::Hot8 => "hudHotSlot8",
+            Self::Hot9 => "hudHotSlot9",
+            Self::Hot10 => "hudHotSlot10",
+            Self::PriSkill => "hudPriSkillButton",
+            Self::SecSkill => "hudSecSkillButton",
+            Self::MenuOptions => "hudMenuOptionsButton",
+            Self::MiniMap => "hudMiniMapButton",
+            Self::Achievements => "hudAchievementsButton",
+            Self::Faction => "hudFactionButton",
+            Self::Character => "hudCharacterButton",
+            Self::Skills => "hudSkillsButton",
+            Self::Party => "hudPartyButton",
+            Self::Quest => "hudQuestButton",
+            Self::Teleport => "hudTeleportButton",
+            Self::ActiveTeleport => "hudActiveTeleportButton",
+            Self::WeaponSwap => "hudButtonWeaponSwap",
+            Self::Compass => "hudCompassButton",
+            Self::LootFilter => "hudLootFilterButton",
+            Self::RowSelect => "hotSlotSelectUpButton",
+            Self::MenuFolder => "hudMenuFolderButton",
+            Self::ManaBar => "hudManaBar",
+            Self::HealthBar => "hudHealthBar",
+            Self::ExperienceBar => "hudExperienceBar",
+            Self::LevelUp => "playerPortraitLevelUpIndicatorButton",
+            Self::LevelUpAttribute => "playerLevelUpAttributeButton",
+            Self::LevelUpSkill => "playerLevelUpSkillButton",
+            Self::MenuFolderBackground => "hudMenuFolderBitmap",
+            Self::Toolbar => "hudToolbarArea",
+            Self::Status => "hudStatusArea",
+            Self::Facade => "hudFacadeArea",
+            Self::Region => "hudRegionArea",
+        }
+    }
+
+    /// The slot named `field` (the dev hooks name slots by field).
+    #[cfg(feature = "dev")]
+    pub fn of_field(field: &str) -> Option<HudSlot> {
+        Self::ALL.into_iter().find(|s| s.field() == field)
+    }
+}
+
+/// The screen rects (physical px) of the HUD's static hit areas, by [`HudSlot`]: buttons
 /// ([`button_rect_at`]; the orb HUD's folder buttons at the folder origin, with the folder's
 /// background), hot slots ([`slot_rect`]), the orbs and the experience bar ([`bar_rect`]), the level-up indicator
-/// ([`level_up_button_rect`]) and the orb HUD's level-up buttons ([`LEVEL_UP_BUTTONS`]). [`build`] writes it; it
-/// changes with the HUD (window size, classic / orb table), and a field the table lacks has no rect.
-#[derive(Resource, Default)]
-pub struct HudLayout(anvil_base::collections::HashMap<&'static str, URect>);
+/// ([`level_up_button_rect`]) and the orb HUD's level-up buttons ([`HudSlot::LEVEL_UP_BUTTONS`]), and the background
+/// strips (`UIPlayerHud::HandleMouseEvent`: the toolbar window and the status / facade / region strips, so a click on
+/// the HUD art does not reach the world). [`build`] writes it; it changes with the HUD (window size, classic / orb
+/// table), and a slot the table lacks has no rect.
+#[derive(Resource)]
+pub struct HudLayout([Option<URect>; HudSlot::COUNT]);
+
+impl Default for HudLayout {
+    fn default() -> Self {
+        Self([None; HudSlot::COUNT])
+    }
+}
 
 impl HudLayout {
-    pub fn rect(&self, field: &str) -> Option<URect> {
-        self.0.get(field).copied()
+    #[inline]
+    pub fn rect(&self, slot: HudSlot) -> Option<URect> {
+        self.0[slot.index()]
     }
 
     pub fn covers(&self, p: Vec2) -> bool {
-        self.0.values().any(|r| super::contains(r, p))
+        self.0.iter().flatten().any(|r| super::contains(r, p))
     }
 
     /// `folder`: the menu folder's shown parts; its buttons and background are hit areas only while drawn
     /// (a closed folder leaves no dead strip left of the toolbar).
     fn of(ui: &mut Ui, folder: super::menufolder::FolderView) -> Self {
-        let mut rects = anvil_base::collections::HashMap::default();
-        for f in LAYOUT_BUTTONS {
-            if let Some(r) = super::rollover::button_rect(ui, f) {
-                rects.insert(f, r);
-            }
+        let mut rects = Self::default().0;
+        for s in HudSlot::BUTTONS {
+            rects[s.index()] = super::rollover::button_rect(ui, s.field());
         }
-        for f in HOT_SLOTS.into_iter().chain(LAYOUT_SLOTS) {
-            if let Some(r) = slot_rect(ui, f) {
-                rects.insert(f, r);
-            }
+        for s in HudSlot::SKILL {
+            rects[s.index()] = slot_rect(ui, s.field());
         }
-        for f in LAYOUT_BARS {
-            if let Some(r) = bar_rect(ui, f) {
-                rects.insert(f, r);
-            }
+        for s in [HudSlot::ManaBar, HudSlot::HealthBar, HudSlot::ExperienceBar] {
+            rects[s.index()] = bar_rect(ui, s.field());
         }
-        if let Some(r) = level_up_button_rect(ui) {
-            rects.insert(LEVEL_UP_BUTTON, r);
-        }
+        rects[HudSlot::LevelUp.index()] = level_up_button_rect(ui);
         if !ui.classic_hud {
-            // The orb table's menu buttons sit in the folder, not on the toolbar.
-            for f in super::menufolder::BUTTONS {
-                rects.remove(f);
+            for s in HudSlot::FOLDER_BUTTONS {
+                rects[s.index()] = None;
             }
             if let Some(o) = super::menufolder::origin(ui) {
                 if folder.buttons {
-                    for f in super::menufolder::BUTTONS {
-                        if let Some(r) = button_rect_at(ui, f, o) {
-                            rects.insert(f, r);
-                        }
+                    for s in HudSlot::FOLDER_BUTTONS {
+                        rects[s.index()] = button_rect_at(ui, s.field(), o);
                     }
                 }
-                if folder.open
-                    && let Some(r) = super::menufolder::background_rect(ui, o)
-                {
-                    rects.insert(super::menufolder::BACKGROUND, r);
+                if folder.open {
+                    rects[HudSlot::MenuFolderBackground.index()] =
+                        super::menufolder::background_rect(ui, o);
                 }
             }
             if let Some(po) = portrait_origin(ui) {
-                for f in LEVEL_UP_BUTTONS {
-                    if let Some(r) = button_rect_at(ui, f, po) {
-                        rects.insert(f, r);
-                    }
+                for s in HudSlot::LEVEL_UP_BUTTONS {
+                    rects[s.index()] = button_rect_at(ui, s.field(), po);
                 }
             }
         }
@@ -203,36 +353,34 @@ impl HudLayout {
         if let Some(m) = ui.record(ui.hud_master())
             && let Some(t) = m.str("hudToolbar").and_then(|p| ui.record(p))
         {
-            let r = WindowDef::from_record(&t).screen_rect(ui.screen.x, ui.screen.y, ui.s);
-            rects.insert(TOOLBAR_AREA, r);
+            rects[HudSlot::Toolbar.index()] =
+                Some(WindowDef::from_record(t).screen_rect(ui.screen.x, ui.screen.y, ui.s));
         }
         if let Some(po) = portrait_origin(ui) {
-            for (name, x, y, w, h) in [
+            for (slot, x, y, w, h) in [
                 (
-                    STATUS_AREA,
+                    HudSlot::Status,
                     "hudStatusAreaX",
                     "hudStatusAreaY",
                     "hudStatusAreaXSize",
                     "hudStatusAreaYSize",
                 ),
                 (
-                    FACADE_AREA,
+                    HudSlot::Facade,
                     "hudFacadeAreaX",
                     "hudFacadeAreaY",
                     "hudFacadeAreaXSize",
                     "hudFacadeAreaYSize",
                 ),
                 (
-                    REGION_AREA,
+                    HudSlot::Region,
                     "hudRegionAreaX",
                     "hudRegionAreaY",
                     "hudRegionAreaXSize",
                     "hudRegionAreaYSize",
                 ),
             ] {
-                if let Some(r) = area_rect(ui, po, x, y, w, h) {
-                    rects.insert(name, r);
-                }
+                rects[slot.index()] = area_rect(ui, po, x, y, w, h);
             }
         }
         Self(rects)
@@ -275,18 +423,18 @@ pub fn build(
 
     let toolbar = ui
         .record(&field("hudToolbar"))
-        .map(|r| WindowDef::from_record(&r))
+        .map(WindowDef::from_record)
         .unwrap_or_default();
     let t = toolbar.screen_rect(sw, sh, ui.s);
     let portrait = ui
         .record(&field("hudPortraitAndStatsSummary"))
-        .map(|r| WindowDef::from_record(&r))
+        .map(WindowDef::from_record)
         .unwrap_or_default();
     let mut p = portrait.screen_rect(sw, sh, ui.s);
     p.y = t.y - p.h;
     let (to, po) = (Vec2::new(t.x, t.y), Vec2::new(p.x, p.y));
     // The hot slots' key labels are the bound keys' names (`HotSlotButton::Update`), not literals.
-    let label = |f: &str| values.hotbar_labels.get(f).map(String::as_str);
+    let label = |s: HudSlot| values.hotbar_labels.get(s.index()).map(String::as_str);
 
     ui.bitmap_field(&field("hudBaseBitmap"), to);
     minimap(
@@ -323,7 +471,7 @@ pub fn build(
     {
         state_button(
             ui,
-            "playerLevelUpAttributeButton",
+            HudSlot::LevelUpAttribute,
             &field("playerLevelUpAttributeButton"),
             po,
             true,
@@ -338,7 +486,7 @@ pub fn build(
     {
         state_button(
             ui,
-            "playerLevelUpSkillButton",
+            HudSlot::LevelUpSkill,
             &field("playerLevelUpSkillButton"),
             po,
             true,
@@ -346,8 +494,6 @@ pub fn build(
         );
         pulse_glow(ui, &up, x, y, po, Glow::SkillButton);
     }
-    // Potion slots (R / E): the health / energy potion skills; evade (Space)
-    // on the round centre button.
     let (pri, sec, ev) = (
         field("hudPriPotionButton"),
         field("hudSecPotionButton"),
@@ -373,44 +519,44 @@ pub fn build(
             &values.skills,
         ),
     );
-    hot_slot(ui, &pri, to, label("hudPriPotionButton"), hp.as_deref());
-    hot_slot(ui, &sec, to, label("hudSecPotionButton"), ep.as_deref());
-    hot_slot(ui, &ev, to, label("hudEvadeButton"), evade.as_deref());
+    hot_slot(ui, &pri, to, label(HudSlot::PriPotion), hp.as_deref());
+    hot_slot(ui, &sec, to, label(HudSlot::SecPotion), ep.as_deref());
+    hot_slot(ui, &ev, to, label(HudSlot::Evade), evade.as_deref());
     if !ui.classic_hud {
         super::menufolder::draw_folder(ui, values.menu_folder, to);
-        if let Some(r) = button_rect_at(ui, super::menufolder::BUTTON, to)
-            && let Some(brec) = ui.record(&field(super::menufolder::BUTTON))
+        if let Some(r) = button_rect_at(ui, HudSlot::MenuFolder.field(), to)
+            && let Some(brec) = ui.record(&field(HudSlot::MenuFolder.field()))
         {
-            ui.record_button_sound(r, &brec);
+            ui.record_button_sound(r, brec);
         }
     }
-    for (i, f) in HOT_SLOTS.into_iter().enumerate() {
+    for (i, s) in HudSlot::HOT.into_iter().enumerate() {
         let icon = values
             .hotbar
             .get(i + values.hotbar_row * gd_game_core::casting::SLOT_ROW2)
             .cloned()
             .flatten();
-        hot_slot(ui, &field(f), to, label(f), icon.as_deref());
+        hot_slot(ui, &field(s.field()), to, label(s), icon.as_deref());
     }
     let icon = |n: usize| values.hotbar.get(n).cloned().flatten();
     hot_slot(
         ui,
         &field("hudPriSkillButton"),
         to,
-        label("hudPriSkillButton"),
+        label(HudSlot::PriSkill),
         icon(gd_game_core::casting::SLOT_LEFT).as_deref(),
     );
     hot_slot(
         ui,
         &field("hudSecSkillButton"),
         to,
-        label("hudSecSkillButton"),
+        label(HudSlot::SecSkill),
         icon(gd_game_core::casting::SLOT_RIGHT).as_deref(),
     );
     ui.bitmap_field(&field("hudOverlayBitmap"), to);
     state_button(
         ui,
-        "hotSlotSelectUpButton",
+        HudSlot::RowSelect,
         &field("hotSlotSelectUpButton"),
         to,
         true,
@@ -424,7 +570,7 @@ pub fn build(
     // decompiled).
     if let Some(tb) = ui
         .record("records/ui/hud/hud_hotslotbarnumber.dbr")
-        .map(|r| gd_formats::ui::TextBox::from_record(&r))
+        .map(gd_formats::ui::TextBox::from_record)
     {
         let num = format!("{}", values.hotbar_row % 2 + 1);
         if let (Some((path, px, py)), Some(style)) = (tb.glow.clone(), tb.style.clone())
@@ -466,8 +612,8 @@ pub fn build(
     if let Some(t) = values.teleport {
         state_button(
             ui,
-            teleport_field(t),
-            &field(teleport_field(t)),
+            teleport_slot(t),
+            &field(teleport_slot(t).field()),
             to,
             !t.disabled,
             false,
@@ -476,7 +622,7 @@ pub fn build(
     // Disabled until weapon set II was chosen once (`gd_game::weapon_sets`).
     state_button(
         ui,
-        "hudButtonWeaponSwap",
+        HudSlot::WeaponSwap,
         &field("hudButtonWeaponSwap"),
         to,
         values.weapon_swap,
@@ -484,7 +630,7 @@ pub fn build(
     );
     state_button(
         ui,
-        "hudCompassButton",
+        HudSlot::Compass,
         &field("hudCompassButton"),
         to,
         true,
@@ -493,7 +639,7 @@ pub fn build(
     use super::lootfilter::HudButton;
     state_button(
         ui,
-        "hudLootFilterButton",
+        HudSlot::LootFilter,
         &field("hudLootFilterButton"),
         to,
         loot_button != HudButton::Disabled,
@@ -506,7 +652,7 @@ pub fn build(
     if values.options_button.shown {
         state_button(
             ui,
-            "hudMenuOptionsButton",
+            HudSlot::MenuOptions,
             &field("hudMenuOptionsButton"),
             to,
             true,
@@ -515,12 +661,12 @@ pub fn build(
     }
     if ui.classic_hud {
         if !values.options_button.down {
-            menu_button_bitmaps(ui, &MENU_BUTTONS[1..], to, menu_down);
+            menu_button_bitmaps(ui, &CLASSIC_MENU_BUTTONS, to, menu_down);
         }
     } else if values.menu_folder.buttons
         && let Some(o) = super::menufolder::origin(ui)
     {
-        menu_button_bitmaps(ui, &super::menufolder::BUTTONS, o, menu_down);
+        menu_button_bitmaps(ui, &HudSlot::FOLDER_BUTTONS, o, menu_down);
     }
     mode_label(ui, &field("hudGameModeText"), &values.mode_tags);
 }
@@ -539,17 +685,17 @@ pub struct OptionsButton {
 /// Draws the menu buttons `fields` at `origin`. `UIPlayerHud::Render`: a pulsing button (character, skills; the
 /// journal's and group's pulses never start in the exe) is drawn only additively in its pulse's colour, instead of its
 /// plain bitmap ([`pulse_hud`]).
-fn menu_button_bitmaps(ui: &mut Ui, fields: &[&'static str], origin: Vec2, menu_down: [bool; 2]) {
+fn menu_button_bitmaps(ui: &mut Ui, slots: &[HudSlot], origin: Vec2, menu_down: [bool; 2]) {
     let Some(m) = ui.record(ui.hud_master()) else {
         return;
     };
     let field = |k: &str| m.str(k).map(str::to_string).unwrap_or_default();
-    for &f in fields {
-        let rec = field(f);
+    for &f in slots {
+        let rec = field(f.field());
         // `UIPlayerHud::HandleMouseEvent`: the group button takes mouse events only with networking (never here), so it
         // is drawn in its plain up bitmap and neither hovers, presses, sounds nor shows a rollover (nothing sets its
         // disabled flag, so its `bitmapNameDisabled` never shows).
-        if f == "hudPartyButton" {
+        if f == HudSlot::Party {
             if let Some(Widget::Button {
                 up: Some(up), x, y, ..
             }) = ui.widget(&rec)
@@ -562,11 +708,11 @@ fn menu_button_bitmaps(ui: &mut Ui, fields: &[&'static str], origin: Vec2, menu_
         // (`UIPlayerHud.factionButton`
         // down flag) is down while the factions window is visible, the achievements button
         // (`UIPlayerHud.achievementsButton`) while the achievements window is.
-        let toggled = (f == "hudFactionButton" && menu_down[0])
-            || (f == "hudAchievementsButton" && menu_down[1]);
+        let toggled =
+            (f == HudSlot::Faction && menu_down[0]) || (f == HudSlot::Achievements && menu_down[1]);
         let pulse = match f {
-            "hudCharacterButton" => Some(Glow::CharacterMenu),
-            "hudSkillsButton" => Some(Glow::SkillsMenu),
+            HudSlot::Character => Some(Glow::CharacterMenu),
+            HudSlot::Skills => Some(Glow::SkillsMenu),
             _ => None,
         };
         if let Some(g) = pulse {
@@ -755,7 +901,7 @@ pub struct LevelUpIndicator(pub bool);
 ///
 /// The events are [`gd_game_core::progress::LeveledUp`] (48) and [`gd_game_core::progress::PointsGained`] (49 / 50); a frame's
 /// starts all reset their pulse, so their order does not change the phase.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn pulse_hud(
     mut commands: Commands,
@@ -899,7 +1045,6 @@ pub struct BarFlash {
 }
 
 impl BarFlash {
-    /// The bar's tint this frame for its fill `ratio`, advancing the pulse by `dt` ms ([`flash_bars`]).
     fn step(&mut self, ratio: f32, dt: f32) -> Option<Color> {
         let low = ratio <= self.at;
         if low && !self.on {
@@ -970,15 +1115,15 @@ pub fn flash_bars(
     }
 }
 
-const MENU_BUTTONS: [&str; 8] = [
-    "hudMenuOptionsButton",
-    "hudMiniMapButton",
-    "hudAchievementsButton",
-    "hudFactionButton",
-    "hudCharacterButton",
-    "hudSkillsButton",
-    "hudPartyButton",
-    "hudQuestButton",
+/// The classic HUD's menu buttons after the options button, drawn in this order.
+const CLASSIC_MENU_BUTTONS: [HudSlot; 7] = [
+    HudSlot::MiniMap,
+    HudSlot::Achievements,
+    HudSlot::Faction,
+    HudSlot::Character,
+    HudSlot::Skills,
+    HudSlot::Party,
+    HudSlot::Quest,
 ];
 
 /// The game-mode label at the upper left (`hudGameModeText`,
@@ -996,7 +1141,7 @@ fn mode_label(ui: &mut Ui, rec: &str, tags: &[&str]) {
     let (Some(style), false) = (r.str("style").map(str::to_owned), text.is_empty()) else {
         return;
     };
-    let tb = TextBox::from_record(&r);
+    let tb = TextBox::from_record(r);
     let at = Vec2::new(ui.sc(tb.rect.x), ui.sc(tb.rect.y));
     ui.text_line(&style, at, &text, 1.0);
 }
@@ -1097,7 +1242,7 @@ pub fn clock_and_fps(
 /// frame (`UIPlayerHud::Render`); without a game-mode label it takes the
 /// label's place (`UIPlayerHud::GetGameModeText`). PORT: the en-US format; the HUD's other
 /// widgets do not move down for it (`UIPlayerHud::Update` offsets one by its height).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn clock(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1119,7 +1264,7 @@ pub fn clock(
     }
     let win = &*window;
     let size = win.physical_size();
-    let shown = options.flag("showTime");
+    let shown = options.flag(Opt::ShowTime);
     let sec = real.elapsed_secs() as i64;
     if shown && sec != tick.0 {
         tick.0 = sec;
@@ -1161,7 +1306,7 @@ pub fn clock(
     let Some(style) = r.str("style").map(str::to_owned) else {
         return;
     };
-    let tb = TextBox::from_record(if labelled { &r } else { &label });
+    let tb = TextBox::from_record(if labelled { r } else { label });
     let at = Vec2::new(ui.sc(tb.rect.x), ui.sc(tb.rect.y));
     ui.text_line(&style, at, text, 1.0);
 }
@@ -1174,7 +1319,7 @@ pub struct FpsText;
 /// PORT: "Show FPS" (`showFPS`, a port-only option): a live FPS counter in the top-left corner, in the
 /// clock's mono style. The rate is an exponential moving average of `RealTime` deltas (0.5 s time
 /// constant); the text redraws at most 4 times a second.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn fps_overlay(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -1209,7 +1354,7 @@ pub fn fps_overlay(
     if size.x == 0 {
         return;
     }
-    let shown = options.flag("showFPS");
+    let shown = options.flag(Opt::ShowFPS);
     let bucket = (real.elapsed_secs() * 4.0) as i64;
     if built.changed((size, shown, assets.fonts.generation)) {
         roots.despawn(&mut commands, FPS_ROOT);
@@ -1258,11 +1403,11 @@ pub fn fps_overlay(
     }
 }
 
-pub fn teleport_field(t: gd_game::riftgates::PortalButton) -> &'static str {
+pub fn teleport_slot(t: gd_game::riftgates::PortalButton) -> HudSlot {
     if t.active {
-        "hudActiveTeleportButton"
+        HudSlot::ActiveTeleport
     } else {
-        "hudTeleportButton"
+        HudSlot::Teleport
     }
 }
 
@@ -1270,7 +1415,7 @@ pub fn teleport_rect(ui: &mut Ui, t: gd_game::riftgates::PortalButton) -> Option
     let to = toolbar_origin(ui)?;
     let rec = ui
         .record(ui.hud_master())?
-        .str(teleport_field(t))?
+        .str(teleport_slot(t).field())?
         .to_string();
     let Widget::Button {
         up: Some(up), x, y, ..
@@ -1355,7 +1500,7 @@ pub fn capture(
 /// listener, `UIPlayerHud::OnToolbarButton`). The press sounds and modal blocking are the registered
 /// [`super::widgets::ButtonSound`] nodes': the frontmost registered rect under the cursor takes the press.
 /// PORT: on press (the level-up indicator on release, event 1), like the engine's toolbar buttons.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn buttons(
     layout: Res<HudLayout>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -1424,14 +1569,14 @@ pub fn buttons(
     }
     // A button field's action. The row-select button shares the quickbar rule (`UIPlayerHud::OnToolbarButton`,
     // `UIPlayerHud.rowSelectButton`).
-    let mut press = |field: &str| match field {
-        "hudButtonWeaponSwap" => {
+    let mut press = |slot: HudSlot| match slot {
+        HudSlot::WeaponSwap => {
             swap.write(SwapWeapons { from_window: false });
         }
-        "hudCompassButton" => {
+        HudSlot::Compass => {
             compass.write(gd_game::compass::ToggleCompass);
         }
-        "hotSlotSelectUpButton" => {
+        HudSlot::RowSelect => {
             if let Some(caster) = casters.single()
                 && caster.set == 0
                 && row.0 < 2
@@ -1447,26 +1592,26 @@ pub fn buttons(
                 }
             }
         }
-        "hudCharacterButton" => {
+        HudSlot::Character => {
             windows.toggle(Window::Character);
             if windows.panels.character && windows.panels.tab == 0 {
                 windows.panels.tab = 1;
             }
         }
-        "hudSkillsButton" => windows.toggle(Window::Skills),
-        "hudQuestButton" => windows.toggle(Window::Journal),
-        "hudMiniMapButton" if !rift_map.open => windows.toggle(Window::Map),
-        "hudFactionButton" => windows.toggle(Window::Factions),
-        "hudAchievementsButton" => windows.toggle(Window::Achievements),
-        "playerLevelUpAttributeButton" if !windows.panels.character => {
+        HudSlot::Skills => windows.toggle(Window::Skills),
+        HudSlot::Quest => windows.toggle(Window::Journal),
+        HudSlot::MiniMap if !rift_map.open => windows.toggle(Window::Map),
+        HudSlot::Faction => windows.toggle(Window::Factions),
+        HudSlot::Achievements => windows.toggle(Window::Achievements),
+        HudSlot::LevelUpAttribute if !windows.panels.character => {
             windows.open(Window::Character);
             if windows.panels.tab == 0 {
                 windows.panels.tab = 1;
             }
         }
-        "playerLevelUpSkillButton" if !windows.panels.skills => windows.open(Window::Skills),
-        super::menufolder::BUTTON => folder.open = !folder.open,
-        LEVEL_UP_BUTTON if indicator.0 => {
+        HudSlot::LevelUpSkill if !windows.panels.skills => windows.open(Window::Skills),
+        HudSlot::MenuFolder => folder.open = !folder.open,
+        HudSlot::LevelUp if indicator.0 => {
             windows.panels.devotion = false;
             windows.journal.open = false;
             windows.map.open = false;
@@ -1479,20 +1624,21 @@ pub fn buttons(
         && time.elapsed_secs() >= *at
     {
         info!("hook: click {field}");
-        press(field);
+        if let Some(slot) = HudSlot::of_field(field) {
+            press(slot);
+        }
         *fired += 1;
     }
     let win = &*window;
     let Some(p) = super::cursor_px(win) else {
         return;
     };
-    // The level-up indicator (a hidden button, no registered sound) acts on its release (event 1).
     if indicator.0
-        && let Some(r) = layout.rect(LEVEL_UP_BUTTON)
+        && let Some(r) = layout.rect(HudSlot::LevelUp)
         && super::contains(&r, p)
     {
         if mouse.just_released(MouseButton::Left) {
-            press(LEVEL_UP_BUTTON);
+            press(HudSlot::LevelUp);
         }
         return;
     }
@@ -1504,26 +1650,25 @@ pub fn buttons(
     };
     // Which action button it is: its [`HudLayout`] rect is the registered rect. A button only registers
     // a sound while it is drawn, so the draw's gates (folder open, points to spend) already hold.
-    const ACTION_FIELDS: [&str; 12] = [
-        "hudButtonWeaponSwap",
-        "hudCompassButton",
-        "hotSlotSelectUpButton",
-        "hudCharacterButton",
-        "hudSkillsButton",
-        "hudQuestButton",
-        "hudMiniMapButton",
-        "hudFactionButton",
-        "hudAchievementsButton",
-        "playerLevelUpAttributeButton",
-        "playerLevelUpSkillButton",
-        super::menufolder::BUTTON,
+    const ACTION_SLOTS: [HudSlot; 12] = [
+        HudSlot::WeaponSwap,
+        HudSlot::Compass,
+        HudSlot::RowSelect,
+        HudSlot::Character,
+        HudSlot::Skills,
+        HudSlot::Quest,
+        HudSlot::MiniMap,
+        HudSlot::Faction,
+        HudSlot::Achievements,
+        HudSlot::LevelUpAttribute,
+        HudSlot::LevelUpSkill,
+        HudSlot::MenuFolder,
     ];
-    if let Some(field) = ACTION_FIELDS
-        .iter()
-        .copied()
-        .find(|f| layout.rect(f) == Some(front.rect))
+    if let Some(slot) = ACTION_SLOTS
+        .into_iter()
+        .find(|s| layout.rect(*s) == Some(front.rect))
     {
-        press(field);
+        press(slot);
     }
 }
 
@@ -1551,7 +1696,6 @@ pub struct ToggledOff(Display);
 /// Input is not gated: the hidden windows still take their keys and clicks. PORT: a hidden root gets
 /// `Display::None`; the roots flagged [`KeepsShown`] stay; a prompt box is drawn in a [`KeepsShown`] root of its
 /// own, so it stays while the window that asked hides. The flag lives for the session.
-#[allow(clippy::type_complexity)]
 pub fn toggle_ui(
     mut commands: Commands,
     (keys, bindings, dialog, rift_map): (
@@ -1578,7 +1722,6 @@ pub fn toggle_ui(
         *hidden = !*hidden;
         flipped = true;
     }
-    // Shown and not just unhidden: every root is as built (the unhide frame restored them all).
     if !*hidden && !flipped {
         return;
     }
@@ -1598,14 +1741,12 @@ pub fn toggle_ui(
     }
 }
 
-pub const LEVEL_UP_BUTTON: &str = "playerPortraitLevelUpIndicatorButton";
-
 /// The screen rect of the classic HUD's hidden level-up indicator button (a 60 x 60 button at the portrait
 /// origin; the orb HUD's table has none).
 pub fn level_up_button_rect(ui: &Ui) -> Option<URect> {
     let btn = ui
         .record(ui.hud_master())?
-        .str(LEVEL_UP_BUTTON)
+        .str(HudSlot::LevelUp.field())
         .and_then(|b| ui.record(b))?;
     let po = portrait_origin(ui)?;
     let f = |k: &str| btn.f32(k).unwrap_or(0.0);
@@ -1638,7 +1779,7 @@ pub fn toolbar_origin(ui: &Ui) -> Option<Vec2> {
     let m = ui.record(ui.hud_master())?;
     let toolbar = ui
         .record(m.str("hudToolbar")?)
-        .map(|r| WindowDef::from_record(&r))
+        .map(WindowDef::from_record)
         .unwrap_or_default();
     let t = toolbar.screen_rect(ui.screen.x, ui.screen.y, ui.s);
     Some(Vec2::new(t.x, t.y))
@@ -1669,12 +1810,12 @@ pub fn portrait_origin(ui: &Ui) -> Option<Vec2> {
     let m = ui.record(ui.hud_master())?;
     let toolbar = ui
         .record(m.str("hudToolbar")?)
-        .map(|r| WindowDef::from_record(&r))
+        .map(WindowDef::from_record)
         .unwrap_or_default();
     let t = toolbar.screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let portrait = ui
         .record(m.str("hudPortraitAndStatsSummary")?)
-        .map(|r| WindowDef::from_record(&r))
+        .map(WindowDef::from_record)
         .unwrap_or_default();
     let mut p = portrait.screen_rect(ui.screen.x, ui.screen.y, ui.s);
     p.y = t.y - p.h;
@@ -1684,7 +1825,7 @@ pub fn portrait_origin(ui: &Ui) -> Option<Vec2> {
 /// A HUD button's state bitmaps ([`state_button`]); [`button_states`] shows one per cursor + press.
 #[derive(Component)]
 pub struct HudButton {
-    field: &'static str,
+    slot: HudSlot,
     pub rect: URect,
     up: Handle<Image>,
     over: Option<Handle<Image>>,
@@ -1701,7 +1842,7 @@ pub struct HudButton {
 /// PORT: the loot filter button registers no sound here; the loot filter plays its own (the up sound on close too).
 fn state_button(
     ui: &mut Ui,
-    field: &'static str,
+    slot: HudSlot,
     rec: &str,
     origin: Vec2,
     enabled: bool,
@@ -1740,7 +1881,7 @@ fn state_button(
     };
     let e = ui.quad(initial.clone(), r, None, Color::WHITE);
     ui.commands.entity(e).put(HudButton {
-        field,
+        slot,
         rect: r,
         up: up_h,
         over: over_h,
@@ -1750,10 +1891,10 @@ fn state_button(
         toggled,
     });
     if enabled
-        && field != "hudLootFilterButton"
+        && slot != HudSlot::LootFilter
         && let Some(brec) = ui.record(rec)
     {
-        ui.record_button_sound(r, &brec);
+        ui.record_button_sound(r, brec);
     }
     Some((e, r))
 }
@@ -1775,7 +1916,7 @@ pub fn button_states(
     let pressed = buttons.pressed(MouseButton::Left);
     for (b, mut img) in &mut q {
         let hover =
-            p.is_some_and(|p| super::contains(&b.rect, p)) && !menu.blocks_hud(&pause, b.field);
+            p.is_some_and(|p| super::contains(&b.rect, p)) && !menu.blocks_hud(&pause, b.slot);
         let h = if !b.enabled {
             b.disabled.as_ref().unwrap_or(&b.up)
         } else if b.toggled || (hover && pressed) {
@@ -1798,7 +1939,7 @@ pub fn button_states(
 pub fn slot_labels(
     bindings: &super::keys::KeyBindings,
     tags: &gd_formats::text::TagTable,
-) -> alloc::collections::BTreeMap<&'static str, String> {
+) -> [String; SKILL_SLOTS] {
     let bound = |action: u32| {
         let [p, s] = bindings.get(action);
         match if p != 0 { p } else { s } {
@@ -1809,22 +1950,14 @@ pub fn slot_labels(
             c => super::keys::key_name(c),
         }
     };
-    let mut m = alloc::collections::BTreeMap::new();
-    m.insert("hudEvadeButton", bound(super::keys::EVADE));
-    m.insert("hudPriPotionButton", bound(super::keys::DRINK_HEALTH));
-    m.insert("hudSecPotionButton", bound(super::keys::DRINK_ENERGY));
-    for (i, f) in HOT_SLOTS.into_iter().enumerate() {
-        m.insert(f, bound(super::keys::HOT_SLOT_FIRST + i as u32));
-    }
-    m.insert(
-        "hudPriSkillButton",
-        tags.get("tagHUD_LeftMouse").unwrap_or("L").to_owned(),
-    );
-    m.insert(
-        "hudSecSkillButton",
-        tags.get("tagHUD_RightMouse").unwrap_or("R").to_owned(),
-    );
-    m
+    core::array::from_fn(|i| match HudSlot::SKILL[i] {
+        HudSlot::Evade => bound(super::keys::EVADE),
+        HudSlot::PriPotion => bound(super::keys::DRINK_HEALTH),
+        HudSlot::SecPotion => bound(super::keys::DRINK_ENERGY),
+        HudSlot::PriSkill => tags.get("tagHUD_LeftMouse").unwrap_or("L").to_owned(),
+        HudSlot::SecSkill => tags.get("tagHUD_RightMouse").unwrap_or("R").to_owned(),
+        _ => bound(super::keys::HOT_SLOT_FIRST + (i - HudSlot::Hot1.index()) as u32),
+    })
 }
 
 /// A hot slot's persistent state highlight (`HotSlotButton::Update` / `HotSlotOptionSkill::GetStatus`:
@@ -1842,7 +1975,7 @@ pub enum SlotLook {
 /// A shown hot slot's state overlay ([`view::collect`] fills it, [`hot_slot_states`] draws it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotSlotState {
-    pub field: &'static str,
+    pub slot: HudSlot,
     pub look: SlotLook,
     /// Whether the slot can be activated now (the hover rect: green usable, red not).
     pub usable: bool,
@@ -1853,7 +1986,7 @@ const SLOT_STATE_ROOT: RootTag = RootTag("slot states");
 
 #[derive(Component)]
 pub struct SlotHighlight {
-    field: &'static str,
+    slot: HudSlot,
     rect: URect,
     blue: Option<Handle<Image>>,
     red: Option<Handle<Image>>,
@@ -1861,13 +1994,13 @@ pub struct SlotHighlight {
 
 #[derive(Component)]
 pub struct SlotRect {
-    field: &'static str,
+    slot: HudSlot,
     rect: URect,
 }
 
 #[derive(Component)]
 pub struct SlotCharge {
-    field: &'static str,
+    slot: HudSlot,
     shown: Option<u32>,
 }
 
@@ -1929,7 +2062,7 @@ pub fn hot_slot_dim(gate: HotSlotsGate, mut icons: Query<&mut ImageNode, With<Sl
 /// [`super::HudVitals::hot_slots`]. The hover rect takes priority over the
 /// persistent highlight (the draw's order). Under the game menu / options window no slot hovers
 /// ([`super::gamemenu::GameMenu::blocks_hud`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn hot_slot_states(
     mut fresh: gd_game_core::session::NewSession,
@@ -1972,12 +2105,12 @@ pub fn hot_slot_states(
         false,
     );
     let cursor = super::cursor_px(win);
-    let state = |field: &str| vitals.hot_slots.iter().find(|s| s.field == field);
+    let state = |slot: HudSlot| vitals.hot_slots.iter().find(|s| s.slot == slot);
     if same {
         for (h, mut img, mut vis) in &mut highlights {
             let hover = cursor.is_some_and(|p| super::contains(&h.rect, p))
-                && !menu.blocks_hud(&pause, h.field);
-            let handle = match state(h.field).map(|s| s.look) {
+                && !menu.blocks_hud(&pause, h.slot);
+            let handle = match state(h.slot).map(|s| s.look) {
                 Some(SlotLook::Blue) if !hover => h.blue.as_ref(),
                 Some(SlotLook::Red) if !hover => h.red.as_ref(),
                 _ => None,
@@ -1992,9 +2125,9 @@ pub fn hot_slot_states(
             }
         }
         for (r, mut bg, mut vis) in &mut rects {
-            let s = state(r.field);
+            let s = state(r.slot);
             let hover = cursor.is_some_and(|p| super::contains(&r.rect, p))
-                && !menu.blocks_hud(&pause, r.field);
+                && !menu.blocks_hud(&pause, r.slot);
             let color = if hover {
                 Some(if s.is_some_and(|s| s.usable) {
                     Color::srgba(0.0, 1.0, 0.0, 0.5)
@@ -2017,7 +2150,7 @@ pub fn hot_slot_states(
             if kept != Some(parents.root_ancestor(e)) {
                 continue;
             }
-            let count = state(c.field).and_then(|s| s.charges);
+            let count = state(c.slot).and_then(|s| s.charges);
             if c.shown != count {
                 c.shown = count;
                 let text = count.map(|n| n.to_string()).unwrap_or_default();
@@ -2039,11 +2172,11 @@ pub fn hot_slot_states(
     let Some(m) = ui.record(ui.hud_master()) else {
         return;
     };
-    for field in HOT_SLOTS.into_iter().chain(LAYOUT_SLOTS) {
-        let Some(r) = layout.rect(field) else {
+    for slot in HudSlot::SKILL {
+        let Some(r) = layout.rect(slot) else {
             continue;
         };
-        let Some(rec) = m.str(field).map(str::to_owned) else {
+        let Some(rec) = m.str(slot.field()).map(str::to_owned) else {
             continue;
         };
         let highlight = |ui: &mut Ui, key: &str| {
@@ -2061,7 +2194,7 @@ pub fn hot_slot_states(
                 ImageNode::default(),
                 Visibility::Hidden,
                 SlotHighlight {
-                    field,
+                    slot,
                     rect: r,
                     blue,
                     red,
@@ -2076,7 +2209,7 @@ pub fn hot_slot_states(
                 ui.node(r),
                 BackgroundColor(Color::NONE),
                 Visibility::Hidden,
-                SlotRect { field, rect: r },
+                SlotRect { slot, rect: r },
                 UiSeq(ui.seq.tick()),
             ))
             .id();
@@ -2087,7 +2220,7 @@ pub fn hot_slot_states(
                 origin: Vec2::new(r.x, r.y),
             };
             let e = ui.live_text(at, "");
-            ui.commands.entity(e).put(SlotCharge { field, shown: None });
+            ui.commands.entity(e).put(SlotCharge { slot, shown: None });
         }
     }
 }
@@ -2105,7 +2238,7 @@ fn slot_icon(ui: &Ui, rec: &str, skill: Sym, book: &gd_sim::skills::SkillBook) -
     // `HotSlotButton::Update`): a `Skill_ChargePotion`'s own bitmap (`UpdatePotionBitmap`'s combo
     // bitmap) when it has one, else the skill's.
     let combo = (!round)
-        .then(|| potion_bitmap(&ui.data.db, skill, book))
+        .then(|| potion_bitmap(ui.data.db, skill, book))
         .flatten()
         .map(|b| b.texture)
         .filter(|t| !t.is_empty());
@@ -2144,7 +2277,6 @@ fn hot_slot(ui: &mut Ui, rec: &str, origin: Vec2, label: Option<&str>, icon: Opt
     else {
         return;
     };
-    // The round evade button has no bitmap size: 32 × 32.
     let (w, h) = if w <= 0.0 || h <= 0.0 {
         (32.0, 32.0)
     } else {
@@ -2398,14 +2530,11 @@ pub fn orb_texts(
         // PORT: the orb numbers are white in the real HUD (the style's red / green is not used).
         style.color0 = [1.0; 3];
         style.color1 = [1.0; 3];
-        let Some(font) = fonts.font(&data, &style.font) else {
+        let Some(font) = fonts.font(&data, style.font) else {
             continue;
         };
         let size = style.scaled_size(o.scale);
-        let v = font.bitmap(size, style.flags, &text);
-        let Some(ti) =
-            fonts.rasterize_cached(&mut images, v.font(), v.atlas(), &style, size, &text)
-        else {
+        let Some(ti) = fonts.rasterize_cached(&mut images, font, &style, size, &text) else {
             continue;
         };
         let x = o.rect.x + (o.rect.w - ti.layout.width as f32) * 0.5 + ti.offset.x;

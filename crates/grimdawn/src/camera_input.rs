@@ -99,7 +99,7 @@ fn press(cam: &mut GameCamera, action: u32, wheel: Option<bool>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn camera_input(
     mut cams: Query<&mut GameCamera>,
@@ -107,7 +107,6 @@ fn camera_input(
     capture: Res<gd_ui::state::inventory::UiCapture>,
     options: Res<gd_ui::state::options::OptionsWindow>,
     pause: Res<gd_game_core::pause::GamePause>,
-    // The main menu's screens (present while it shows) take the wheel too.
     main_menu: Option<Res<crate::menu::MainMenu>>,
     window: Res<Window>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -117,7 +116,6 @@ fn camera_input(
     focus: Query<&Transform, With<CameraFocus>>,
     mut last_x: Local<Option<f32>>,
 ) {
-    // Cursor x in physical pixels (the engine's mouse events).
     let x = window
         .cursor_position()
         .map(|c| c.x * window.scale_factor());
@@ -132,7 +130,6 @@ fn camera_input(
             options.open || pause.menu || main_menu.is_some(),
         ) {
             let code = if dy > 0.0 { WHEEL_UP } else { WHEEL_DOWN };
-            // A notch per line; a pixel-unit (touchpad) scroll counts as one.
             let notches = if scroll.line_delta.y != 0.0 {
                 (scroll.line_delta.y.abs().round() as i32).max(1)
             } else {
@@ -152,7 +149,6 @@ fn camera_input(
                 press(&mut cam, action, None);
             }
         }
-        // Held state, not `just_released`: the game menu resets input without a release edge.
         if (cam.rotation > 0 && !bindings.pressed(27, &keys))
             || (cam.rotation < 0 && !bindings.pressed(28, &keys))
         {
@@ -184,7 +180,6 @@ fn camera_input(
         if let Some(t) = focus.single() {
             cam.target = t.translation;
         } else {
-            // Free-fly for debugging when nothing is focused.
             let mut d = Vec3::ZERO;
             let (sin, cos) = cam.yaw.sin_cos();
             let fwd = Vec3::new(-sin, 0.0, -cos);

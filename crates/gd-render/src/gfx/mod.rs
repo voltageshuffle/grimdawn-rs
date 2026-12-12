@@ -42,7 +42,7 @@
 //! # Contracts
 //! - `Image` is CPU-authoritative and re-uploadable per frame (video, minimap, loading pie,
 //!   portrait gradient); GPU-only targets (no CPU data) are created once.
-//! - `Frustum` (gd-audio, ragdoll), `ColorGrading` as the doll light-rig carrier, `RenderLayers`
+//! - `Frustum` (gd-audio, ragdoll), `DollRig` (the doll light rig), `RenderLayers`
 //!   (0 main / 6 glow / 7 composite / 21-23 doll / 24-26 portrait), `Visibility` (Hidden = not
 //!   drawn), `NoFrustumCulling` / `NotShadowCaster`.
 //! - `GdDefaults` fallback textures, `GlowComposite::scene`, the `MeshTag` f32 channel (grass
@@ -67,6 +67,7 @@ pub mod shader;
 pub mod shadow;
 pub mod shadow_cast;
 mod skin_bounds;
+mod state;
 pub mod terrain;
 pub mod tonemap;
 pub mod water;

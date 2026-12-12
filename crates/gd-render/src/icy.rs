@@ -34,7 +34,12 @@ pub struct IcyPlugin;
 
 impl Plugin for IcyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, draw_icy.run_if(resource_exists::<GameData>));
+        app.add_systems(
+            PostUpdate,
+            draw_icy
+                .before(anvil_scene::assets::AssetFlushSystems)
+                .run_if(resource_exists::<GameData>),
+        );
     }
 }
 
@@ -55,7 +60,7 @@ fn icey_factor(timer_ms: f32, thawing: bool) -> f32 {
     if thawing { 1.0 - t } else { t }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_icy(
     mut commands: Commands,
     time: Res<Time>,
@@ -110,7 +115,11 @@ fn draw_icy(
         if running {
             continue;
         }
-        let Some(tex) = textures.get(&data, &icy_texture(&data, req.petrify), &mut images) else {
+        let Some(tex) = textures.get(
+            &data,
+            gd_formats::sym::Sym::new(icy_texture(&data, req.petrify)),
+            &mut images,
+        ) else {
             continue;
         };
         let roots = body

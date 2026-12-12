@@ -28,8 +28,11 @@
 //! Each beam is a root entity (its state component, its tendrils as children); the synergy and chaos-skill roots are
 //! [`crate::beams::VisualOf`] their owner and go when it does.
 use crate::beams::{VisualOf, Visuals};
+use crate::model::BodyPoint;
 use crate::prelude::*;
 use anvil_scene::mesh::Indices;
+use gd_formats::sym::Sym;
+use gd_game_core::casting::ChannelKind;
 use gd_game_core::synergy::{Mode, Synergy};
 
 pub struct ChaosBeamPlugin;
@@ -57,18 +60,42 @@ struct Beam {
     tendrils: Vec<Tendril>,
 }
 
+/// A ChaosBeam record's values, read once per record ([`BeamInfo::of`]).
+struct BeamInfo {
+    shape: Shape,
+    /// `BeamCount`: the tendrils of a drain or chaos beam.
+    count: usize,
+    texture: Sym,
+    additive: bool,
+}
+
+impl BeamInfo {
+    fn of(rec: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<BeamInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || {
+            let (texture, additive) = crate::beams::ribbon_look(rec);
+            Self {
+                shape: Shape::of(rec),
+                count: rec.i32("BeamCount").unwrap_or(1).max(1) as usize,
+                texture,
+                additive,
+            }
+        })
+    }
+}
+
 impl Beam {
+    /// A beam of `info`'s record with `n` tendrils under `root`.
     fn spawn(
         commands: &mut Commands,
         assets: &mut crate::character::CharAssets,
         root: Entity,
-        rec: &gd_formats::arz::Record,
+        info: &BeamInfo,
         n: usize,
-        name: &'static str,
     ) -> Self {
-        let mat = crate::beams::ribbon_material(rec, assets);
+        let mat = crate::beams::ribbon_material(info.texture, info.additive, assets);
         Beam {
-            shape: Shape::of(rec),
+            shape: info.shape,
             tendrils: (0..n)
                 .map(|_| Tendril {
                     entity: commands
@@ -79,7 +106,6 @@ impl Beam {
                             Visibility::default(),
                             anvil_scene::light::NotShadowCaster,
                             anvil_scene::visibility::NoFrustumCulling,
-                            Name::new(name),
                             ChildOf(root),
                         ))
                         .id(),
@@ -92,9 +118,9 @@ impl Beam {
     }
 }
 
-fn spawn_root(commands: &mut Commands, name: &'static str) -> Entity {
+fn spawn_root(commands: &mut Commands) -> Entity {
     commands
-        .spawn((Transform::IDENTITY, Visibility::default(), Name::new(name)))
+        .spawn((Transform::IDENTITY, Visibility::default()))
         .id()
 }
 
@@ -107,10 +133,42 @@ struct Scratch {
     idx: Vec<u32>,
 }
 
+/// A synergy beam and its two end points on the member's and the leader's bodies.
 #[derive(Component)]
-struct SynergyBeam(Beam);
+struct SynergyBeam {
+    beam: Beam,
+    member: BodyPoint,
+    leader: BodyPoint,
+}
 
-#[allow(clippy::too_many_arguments)]
+/// A monster record's synergy beam (its controller's `synergyChaosBeam`) and `synergyNumBeams`, read once.
+struct SynergyInfo {
+    beam: Option<Sym>,
+    count: usize,
+}
+
+impl SynergyInfo {
+    fn of<'a>(
+        db: &gd_formats::vfs::Database,
+        monster: &'a gd_formats::arz::Record,
+    ) -> gd_formats::arz::Derived<'a, Self> {
+        static BAKED: gd_formats::arz::Side<SynergyInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(monster, || {
+            let controller = monster.str("controller").and_then(|c| db.get(c));
+            Self {
+                beam: controller
+                    .and_then(|c| c.str("synergyChaosBeam"))
+                    .map(Sym::new),
+                count: controller
+                    .and_then(|c| c.i32("synergyNumBeams"))
+                    .unwrap_or(1)
+                    .max(1) as usize,
+            }
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_synergy(
     mut commands: Commands,
     time: Res<Time>,
@@ -121,7 +179,10 @@ fn draw_synergy(
         &Synergy,
         &gd_game_core::monsters::Monster,
         &GlobalTransform,
-        Option<&gd_game_core::character::Character>,
+        Option<(
+            &gd_game_core::character::Character,
+            &gd_game_core::character::CharPose,
+        )>,
         Has<gd_game_core::combat::Dead>,
     )>,
     mut drawn: Query<(Entity, &mut SynergyBeam, Option<&VisualOf>)>,
@@ -147,9 +208,14 @@ fn draw_synergy(
     }
     wanted.sort_by_key(|w| w.0);
     wanted.dedup_by_key(|w| w.0);
-    let point = |e: Entity| -> Option<Vec3> {
+    let point = |meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+                 at: &mut BodyPoint,
+                 e: Entity|
+     -> Option<Vec3> {
         let (_, _, _, gt, ch, _) = members.get(e).ok()?;
-        let local = ch.and_then(|c| c.posed_point("Target")).unwrap_or(Vec3::Y);
+        let local = ch
+            .and_then(|(c, p)| at.posed(c, p, meshes))
+            .unwrap_or(Vec3::Y);
         Some(gt.transform_point(local))
     };
     have.clear();
@@ -163,11 +229,15 @@ fn draw_synergy(
             continue;
         };
         have.push(member);
-        if let (Some(a), Some(b)) = (point(member), point(leader)) {
+        let sb = &mut *beam;
+        if let (Some(a), Some(b)) = (
+            point(&assets.msh, &mut sb.member, member),
+            point(&assets.msh, &mut sb.leader, leader),
+        ) {
             update_beam(
                 &mut commands,
                 &mut assets,
-                &mut beam.0,
+                &mut sb.beam,
                 &mut scratch,
                 a,
                 b,
@@ -183,29 +253,35 @@ fn draw_synergy(
         if have.binary_search(&member).is_ok() {
             continue;
         }
-        let (Some(a), Some(b)) = (point(member), point(leader)) else {
+        let (mut at_member, mut at_leader) = (BodyPoint::new("Target"), BodyPoint::new("Target"));
+        let (Some(a), Some(b)) = (
+            point(&assets.msh, &mut at_member, member),
+            point(&assets.msh, &mut at_leader, leader),
+        ) else {
             continue;
         };
         let Ok((_, _, mon, ..)) = members.get(leader) else {
             continue;
         };
-        let Some(controller) = data
+        let Some(info) = data
             .db
-            .get(&mon.record)
-            .and_then(|r| r.str("controller").and_then(|c| data.db.get(c)))
+            .get_sym(mon.record)
+            .map(|r| SynergyInfo::of(data.db, r))
         else {
             continue;
         };
-        let Some(rec) = controller
-            .str("synergyChaosBeam")
-            .and_then(|b| data.db.get(b))
-        else {
+        let Some(rec) = info.beam.and_then(|b| data.db.get_sym(b)) else {
             continue;
         };
-        let n = controller.i32("synergyNumBeams").unwrap_or(1).max(1) as usize;
-        gd_game_core::visuals::notify(&mut commands, &rec.name);
-        let root = spawn_root(&mut commands, "synergy beam");
-        let mut beam = Beam::spawn(&mut commands, &mut assets, root, rec, n, "synergy beam");
+        gd_game_core::visuals::notify(&mut commands, rec.name);
+        let root = spawn_root(&mut commands);
+        let mut beam = Beam::spawn(
+            &mut commands,
+            &mut assets,
+            root,
+            &BeamInfo::of(rec),
+            info.count,
+        );
         beam.shape.wave_speed = 40.0 + (gd_game_core::rng::f32() * 100.0).floor() * 0.5;
         beam.shape.total_amp = 0.02;
         update_beam(
@@ -220,12 +296,18 @@ fn draw_synergy(
             t,
             fwd,
         );
-        commands
-            .entity(root)
-            .insert((SynergyBeam(beam), VisualOf(member)));
+        commands.entity(root).insert((
+            SynergyBeam {
+                beam,
+                member: at_member,
+                leader: at_leader,
+            },
+            VisualOf(member),
+        ));
     }
 }
 
+#[derive(Clone, Copy)]
 struct Shape {
     width: f32,
     stretch: f32,
@@ -332,7 +414,7 @@ fn point_alpha(i: usize, n: usize, end_alpha: f32) -> f32 {
 
 /// Moves one beam's tendrils between `a` and `b` (the formulas of the module doc), drawn from `bottom` to `top`
 /// (0..1) of the way (`SetTopBottomPercent`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_beam(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
@@ -509,7 +591,7 @@ fn write_strip(
 /// extra ones (`FindNewTargets`' `beamNumber`, 1 in every stock drain, so the port's one target is the primary);
 /// tendrils: the beam record's `BeamCount`. `TargetResult` / `Update`: an `fxChanges` list of four or more replaces
 /// them by entries 0 / 1 (and the caster / target effects by 2 / 3, which the port does not draw).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_drain(
     mut commands: Commands,
     time: Res<Time>,
@@ -520,12 +602,16 @@ fn draw_drain(
         &gd_game_core::casting::Channel,
         &GlobalTransform,
         &gd_game_core::character::Character,
-        Option<&gd_game_core::weapon_pool::SkillLinks>,
-        Option<&gd_game_core::player::Loadout>,
+        &gd_game_core::character::CharPose,
+        Option<Ref<gd_game_core::weapon_pool::SkillLinks>>,
+        Option<Ref<gd_game_core::player::Loadout>>,
     )>,
     points: Query<(
         &GlobalTransform,
-        Option<&gd_game_core::character::Character>,
+        Option<(
+            &gd_game_core::character::Character,
+            &gd_game_core::character::CharPose,
+        )>,
         Has<gd_game_core::combat::Dead>,
     )>,
     mut groups: Query<(Entity, &mut DrainGroup)>,
@@ -556,41 +642,49 @@ fn draw_drain(
         }
     }
     fresh.clear();
-    for (e, ch, gt, character, links, loadout) in &casters {
-        let Some(target) = ch.target else {
+    for (e, ch, gt, character, cpose, links, loadout) in &casters {
+        let Some(target) = ch.target.filter(|_| ch.kind == ChannelKind::Drain) else {
             continue;
         };
-        let Some(rec) = data
-            .db
-            .get(ch.skill.as_str())
-            .filter(|r| r.class == "Skill_AttackSpellDrain")
-        else {
-            continue;
-        };
-        let mods = gd_game_core::skill_fx::override_mods(
-            &data.db,
-            links,
-            loadout.map(|l| &l.skills),
-            ch.skill,
-        );
-        let beam = gd_game_core::skill_fx::fx_changes(&mods)
-            .filter(|v| v.len() >= 4)
-            .map(|mut v| v.swap_remove(0))
-            .or_else(|| rec.str("chaosBeamName").map(str::to_owned));
         let mut found = groups.iter_mut().find(|(_, g)| g.running && g.caster == e);
         let g = match &mut found {
-            Some((_, g)) => &mut **g,
+            Some((_, g)) => {
+                // The modifiers' `fxChanges` can change the beam while the drain runs.
+                if links.as_ref().is_some_and(|l| l.is_changed())
+                    || loadout.as_ref().is_some_and(|l| l.is_changed())
+                {
+                    let rec = data
+                        .db
+                        .get_sym(ch.skill)
+                        .expect("a channelled skill is a record");
+                    g.beam =
+                        drain_beam(data.db, links.as_deref(), loadout.as_deref(), ch.skill, rec);
+                }
+                &mut **g
+            }
             None => {
-                let root = spawn_root(&mut commands, "drain beams");
+                let rec = data
+                    .db
+                    .get_sym(ch.skill)
+                    .expect("a channelled skill is a record");
+                let root = spawn_root(&mut commands);
                 fresh.push((
                     root,
                     DrainGroup {
                         caster: e,
                         skill: ch.skill,
-                        beam: None,
+                        beam: drain_beam(
+                            data.db,
+                            links.as_deref(),
+                            loadout.as_deref(),
+                            ch.skill,
+                            rec,
+                        ),
                         travel: rec.f32("travelSpeed").unwrap_or(3.0),
                         trail: rec.f32("trailTravelSpeed").unwrap_or(2.0),
                         delay: rec.i32("newBeamDelay").unwrap_or(50) as f32,
+                        emit: BodyPoint::new(rec.str("emitPointName").unwrap_or("L Hand")),
+                        target: BodyPoint::new("Target"),
                         running: true,
                         beams: Vec::new(),
                     },
@@ -598,20 +692,23 @@ fn draw_drain(
                 &mut fresh.last_mut().unwrap().1
             }
         };
-        g.beam = beam;
         // `TargetResult`: a target without a beam gets one now.
         if !g.beams.iter().any(|b| b.target == target) {
             g.beams.push(DrainBeam::new(target, 0.0));
         }
-        let emit = character
-            .posed_point(rec.str("emitPointName").unwrap_or("L Hand"))
+        let emit = g
+            .emit
+            .posed(character, cpose, &assets.msh)
             .unwrap_or(Vec3::new(0.0, 1.2, 0.0));
         let caster_at = gt.transform_point(emit);
-        for b in &mut g.beams {
+        let DrainGroup { beams, target, .. } = g;
+        for b in beams {
             b.caster_at = caster_at;
             if let Ok((tgt, tch, _)) = points.get(b.target) {
-                b.target_at = tgt
-                    .transform_point(tch.and_then(|c| c.posed_point("Target")).unwrap_or(Vec3::Y));
+                b.target_at = tgt.transform_point(
+                    tch.and_then(|(c, p)| target.posed(c, p, &assets.msh))
+                        .unwrap_or(Vec3::Y),
+                );
             }
         }
     }
@@ -632,18 +729,11 @@ fn draw_drain(
                 continue;
             }
             if b.beam.is_none() {
-                let Some(rec) = g.beam.as_deref().and_then(|r| data.db.get(r)) else {
+                let Some(rec) = g.beam.and_then(|r| data.db.get_sym(r)) else {
                     continue;
                 };
-                let n = rec.i32("BeamCount").unwrap_or(1).max(1) as usize;
-                b.beam = Some(Beam::spawn(
-                    commands,
-                    &mut assets,
-                    root,
-                    rec,
-                    n,
-                    "drain beam",
-                ));
+                let info = BeamInfo::of(rec);
+                b.beam = Some(Beam::spawn(commands, &mut assets, root, &info, info.count));
             }
             if let Some(beam) = &mut b.beam {
                 update_beam(
@@ -689,14 +779,31 @@ fn draw_drain(
 struct DrainGroup {
     caster: Entity,
     skill: gd_formats::sym::Sym,
-    /// The primary beam record (`chaosBeamName`, or the modifiers' `fxChanges[0]`), as of the drain's last frame.
-    beam: Option<String>,
+    /// The primary beam record (`chaosBeamName`, or the modifiers' `fxChanges[0]`), re-resolved when the caster's
+    /// skill links or loadout change.
+    beam: Option<Sym>,
     /// The skill's `travelSpeed`, `trailTravelSpeed` and `newBeamDelay` (ms).
     travel: f32,
     trail: f32,
     delay: f32,
+    /// The caster's `emitPointName` (default `L Hand`) and every target's `Target` point.
+    emit: BodyPoint,
+    target: BodyPoint,
     running: bool,
     beams: Vec<DrainBeam>,
+}
+
+/// `TargetResult` / `Update`: an `fxChanges` list of four or more replaces the skill's `chaosBeamName` by its first entry.
+fn drain_beam(
+    db: &gd_formats::vfs::Database,
+    links: Option<&gd_game_core::weapon_pool::SkillLinks>,
+    loadout: Option<&gd_game_core::player::Loadout>,
+    skill: Sym,
+    rec: &gd_formats::arz::Record,
+) -> Option<Sym> {
+    let mods = gd_game_core::skill_fx::override_mods(db, links, loadout.map(|l| &l.skills), skill);
+    gd_game_core::skill_fx::fx_head(&mods, 4)
+        .or_else(|| gd_game_core::skill_fx::chaos_beam(rec, &[]))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -780,7 +887,7 @@ impl DrainBeam {
 #[derive(Component)]
 struct ChaosDrawn(Beam);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_chaos(
     mut commands: Commands,
     time: Res<Time>,
@@ -820,12 +927,12 @@ fn draw_chaos(
         if has {
             continue;
         }
-        let (Some(start), Some(rec)) = (c.start, data.db.get(&c.beam)) else {
+        let (Some(start), Some(rec)) = (c.start, data.db.get(c.beam)) else {
             continue;
         };
-        let root = spawn_root(&mut commands, "chaos beam");
-        let n = rec.i32("BeamCount").unwrap_or(1).max(1) as usize;
-        let mut beam = Beam::spawn(&mut commands, &mut assets, root, rec, n, "chaos beam");
+        let root = spawn_root(&mut commands);
+        let info = BeamInfo::of(rec);
+        let mut beam = Beam::spawn(&mut commands, &mut assets, root, &info, info.count);
         update_beam(
             &mut commands,
             &mut assets,

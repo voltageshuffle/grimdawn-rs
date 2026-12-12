@@ -38,9 +38,12 @@ use crate::combat::{DamageScale, Defense, ReductionInfo};
 use crate::prelude::*;
 use crate::stat;
 use crate::stat_map::{Stats, StatsExt, def_of, syms};
-use alloc::collections::BTreeMap;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
+use gd_formats::vfs::Database;
+
+mod rows;
+pub use rows::{Row, Rows};
 
 /// `tagFormatPercent` (`{%.0f}%`): the stat rows pass the float, which `%.0f` rounds.
 fn pct_f(v: f32) -> String {
@@ -89,23 +92,166 @@ pub fn both_hands(left: (f32, f32), right: (f32, f32), dual: bool) -> (f32, f32)
     }
 }
 
-const DAMAGE_ROWS: &[(&str, T, Option<f32>)] = &[
-    ("Physical", T::Physical, None),
-    ("Pierce", T::Pierce, None),
-    ("Bleed", T::Bleeding, Some(3.0)),
-    ("InternalTrauma", T::Physical, Some(5.0)),
-    ("Fire", T::Fire, None),
-    ("Cold", T::Cold, None),
-    ("Lightning", T::Lightning, None),
-    ("Acid", T::Acid, None),
-    ("Vitality", T::Vitality, None),
-    ("Aether", T::Aether, None),
-    ("Chaos", T::Chaos, None),
-    ("Burn", T::Fire, Some(3.0)),
-    ("Coldburn", T::Cold, Some(3.0)),
-    ("Electrocute", T::Lightning, Some(3.0)),
-    ("Poison", T::Acid, Some(5.0)),
-    ("VitalityDecay", T::Vitality, Some(3.0)),
+/// A damage type's rows of the page II / III lists.
+struct DamageRow {
+    ty: T,
+    /// The base duration of the DoT row, `None` for a hit row.
+    dot: Option<f32>,
+    abs: Row,
+    /// Hit rows' `PercentDmg`, DoT rows' too.
+    pct: Row,
+    /// A DoT row's duration modifier (the hit rows have none: `abs` stands in).
+    dur: Row,
+    /// The retaliation row and its modifier.
+    ret: Row,
+    pct_ret: Row,
+}
+
+const DAMAGE_ROWS: &[DamageRow] = &[
+    DamageRow {
+        ty: T::Physical,
+        dot: None,
+        abs: Row::ListPhysicalAbsDmg,
+        pct: Row::ListPhysicalPercentDmg,
+        dur: Row::ListPhysicalAbsDmg,
+        ret: Row::ListPhysicalRet,
+        pct_ret: Row::ListPhysicalPercentRet,
+    },
+    DamageRow {
+        ty: T::Pierce,
+        dot: None,
+        abs: Row::ListPierceAbsDmg,
+        pct: Row::ListPiercePercentDmg,
+        dur: Row::ListPierceAbsDmg,
+        ret: Row::ListPierceRet,
+        pct_ret: Row::ListPiercePercentRet,
+    },
+    DamageRow {
+        ty: T::Bleeding,
+        dot: Some(3.0),
+        abs: Row::ListBleedAbsDmg,
+        pct: Row::ListBleedPercentDmg,
+        dur: Row::ListBleedDuration,
+        ret: Row::ListBleedRet,
+        pct_ret: Row::ListBleedPercentRet,
+    },
+    DamageRow {
+        ty: T::Physical,
+        dot: Some(5.0),
+        abs: Row::ListInternalTraumaAbsDmg,
+        pct: Row::ListInternalTraumaPercentDmg,
+        dur: Row::ListInternalTraumaDuration,
+        ret: Row::ListInternalTraumaRet,
+        pct_ret: Row::ListInternalTraumaPercentRet,
+    },
+    DamageRow {
+        ty: T::Fire,
+        dot: None,
+        abs: Row::ListFireAbsDmg,
+        pct: Row::ListFirePercentDmg,
+        dur: Row::ListFireAbsDmg,
+        ret: Row::ListFireRet,
+        pct_ret: Row::ListFirePercentRet,
+    },
+    DamageRow {
+        ty: T::Cold,
+        dot: None,
+        abs: Row::ListColdAbsDmg,
+        pct: Row::ListColdPercentDmg,
+        dur: Row::ListColdAbsDmg,
+        ret: Row::ListColdRet,
+        pct_ret: Row::ListColdPercentRet,
+    },
+    DamageRow {
+        ty: T::Lightning,
+        dot: None,
+        abs: Row::ListLightningAbsDmg,
+        pct: Row::ListLightningPercentDmg,
+        dur: Row::ListLightningAbsDmg,
+        ret: Row::ListLightningRet,
+        pct_ret: Row::ListLightningPercentRet,
+    },
+    DamageRow {
+        ty: T::Acid,
+        dot: None,
+        abs: Row::ListAcidAbsDmg,
+        pct: Row::ListAcidPercentDmg,
+        dur: Row::ListAcidAbsDmg,
+        ret: Row::ListAcidRet,
+        pct_ret: Row::ListAcidPercentRet,
+    },
+    DamageRow {
+        ty: T::Vitality,
+        dot: None,
+        abs: Row::ListVitalityAbsDmg,
+        pct: Row::ListVitalityPercentDmg,
+        dur: Row::ListVitalityAbsDmg,
+        ret: Row::ListVitalityRet,
+        pct_ret: Row::ListVitalityPercentRet,
+    },
+    DamageRow {
+        ty: T::Aether,
+        dot: None,
+        abs: Row::ListAetherAbsDmg,
+        pct: Row::ListAetherPercentDmg,
+        dur: Row::ListAetherAbsDmg,
+        ret: Row::ListAetherRet,
+        pct_ret: Row::ListAetherPercentRet,
+    },
+    DamageRow {
+        ty: T::Chaos,
+        dot: None,
+        abs: Row::ListChaosAbsDmg,
+        pct: Row::ListChaosPercentDmg,
+        dur: Row::ListChaosAbsDmg,
+        ret: Row::ListChaosRet,
+        pct_ret: Row::ListChaosPercentRet,
+    },
+    DamageRow {
+        ty: T::Fire,
+        dot: Some(3.0),
+        abs: Row::ListBurnAbsDmg,
+        pct: Row::ListBurnPercentDmg,
+        dur: Row::ListBurnDuration,
+        ret: Row::ListBurnRet,
+        pct_ret: Row::ListBurnPercentRet,
+    },
+    DamageRow {
+        ty: T::Cold,
+        dot: Some(3.0),
+        abs: Row::ListColdburnAbsDmg,
+        pct: Row::ListColdburnPercentDmg,
+        dur: Row::ListColdburnDuration,
+        ret: Row::ListColdburnRet,
+        pct_ret: Row::ListColdburnPercentRet,
+    },
+    DamageRow {
+        ty: T::Lightning,
+        dot: Some(3.0),
+        abs: Row::ListElectrocuteAbsDmg,
+        pct: Row::ListElectrocutePercentDmg,
+        dur: Row::ListElectrocuteDuration,
+        ret: Row::ListElectrocuteRet,
+        pct_ret: Row::ListElectrocutePercentRet,
+    },
+    DamageRow {
+        ty: T::Acid,
+        dot: Some(5.0),
+        abs: Row::ListPoisonAbsDmg,
+        pct: Row::ListPoisonPercentDmg,
+        dur: Row::ListPoisonDuration,
+        ret: Row::ListPoisonRet,
+        pct_ret: Row::ListPoisonPercentRet,
+    },
+    DamageRow {
+        ty: T::Vitality,
+        dot: Some(3.0),
+        abs: Row::ListVitalityDecayAbsDmg,
+        pct: Row::ListVitalityDecayPercentDmg,
+        dur: Row::ListVitalityDecayDuration,
+        ret: Row::ListVitalityDecayRet,
+        pct_ret: Row::ListVitalityDecayPercentRet,
+    },
 ];
 
 /// The sheet's retaliation accumulator `Player::
@@ -122,7 +268,7 @@ const DAMAGE_ROWS: &[(&str, T, Option<f32>)] = &[
 /// the conversion and `retaliationDamageMultModifier`
 /// ([`actor::modify_holder_retaliation`], the same as in combat), then `Process`
 /// with no reduction and no attribute scaling.
-pub fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::combat::Damage> {
+pub(crate) fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::combat::Damage> {
     use crate::attributes::{AttrFamily, family};
     use crate::combat::{AttackerScaling, Damage, DotDamage, HitDamage};
     let tot = |k: Sym| p.totals.val(k);
@@ -139,14 +285,14 @@ pub fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::combat::Dama
         })
         .collect();
     let range = |d: &crate::attributes::FieldDef| -> Option<(f32, f32)> {
-        // The plain sum plus each chance-gated instance (`field@chance`)
+        // The plain sum plus each chance-gated instance (`Gated`)
         // weighted by its chance, as the display accumulator does.
         let s = syms(d);
         let mut parts: Vec<(f32, f32, f32)> = Vec::new();
         let min = tot(s.min?);
         if min > 0.0 {
             let max = s.max.map(tot).filter(|m| *m >= min).unwrap_or(min);
-            // A raw totals map (no `chance_key` pass) keeps the chance plain.
+            // The plain chance field of `totals` (a gated one is in `Profile::gated`).
             let c = s.chance.map(tot).unwrap_or(0.0);
             let w = if c > 0.0 && c < 100.0 { c * 0.01 } else { 1.0 };
             parts.push((min, max, w));
@@ -277,24 +423,25 @@ fn list_values(
     attacks_per_second: f32,
     hd: &HandDamage,
     res: &Resists,
-) -> BTreeMap<String, String> {
-    let mut m = BTreeMap::new();
+) -> Rows<String> {
+    let mut m = Rows::default();
     let s = &p.sheet;
     let tot = |k: Sym| p.totals.val(k);
-    let mut put = |k: &str, v: String| {
-        m.insert(format!("list.{k}"), v);
-    };
+    let mut put = |k: Row, v: String| m.insert(k, v);
     // `CharacterWindow::UpdatePage2`: the speed rows are the capped speed over the
     // bio's base speed (`CalculateAttackSpeed(0)`, `GetRunSpeed(1)`/GetValue(14),
     // `GetSpellCastSpeed`/GetValue(16)), rounded `floor(x + 0.5)`.
     let rel = |n: usize| ((p.speeds[n] / p.base_speeds[n].max(f32::EPSILON)) * 100.0 + 0.5).floor();
-    put("AttacksPerSecond", format!("{:.2}", attacks_per_second));
-    put("AttackSpeed", pct_f(rel(1)));
-    put("CastSpeed", pct_f(rel(2)));
+    put(
+        Row::ListAttacksPerSecond,
+        format!("{:.2}", attacks_per_second),
+    );
+    put(Row::ListAttackSpeed, pct_f(rel(1)));
+    put(Row::ListCastSpeed, pct_f(rel(2)));
     // Run speed: `fminf(cap, x)` of the rounded uncapped percentage.
     let (run, run_cap) = run_speed(p);
-    put("RunSpeed", pct_f(run.min(run_cap)));
-    put("HealIncrease", plus_pct_f(s.heal_increase));
+    put(Row::ListRunSpeed, pct_f(run.min(run_cap)));
+    put(Row::ListHealIncrease, plus_pct_f(s.heal_increase));
     // `CharacterWindow::UpdatePage2`: the regen less the active skills' cost,
     // `Float2Format` or `NegativeFloat2Format` ("- 1.25") below 0.
     let net = |v: f32| {
@@ -304,13 +451,19 @@ fn list_values(
             format!("- {:.2}", v.abs())
         }
     };
-    put("LifeRegen", net(s.life_regen_per_sec - p.active_costs[0]));
-    put("ManaRegen", net(s.energy_regen_per_sec - p.active_costs[1]));
-    put("EnergyAbsorp", pct_f(s.energy_absorption));
-    put("Constitution", plus_pct_f(s.constitution_modifier));
-    put("BonusExpGained", plus_pct_f(s.experience_bonus));
     put(
-        "BonusLightRadius",
+        Row::ListLifeRegen,
+        net(s.life_regen_per_sec - p.active_costs[0]),
+    );
+    put(
+        Row::ListManaRegen,
+        net(s.energy_regen_per_sec - p.active_costs[1]),
+    );
+    put(Row::ListEnergyAbsorp, pct_f(s.energy_absorption));
+    put(Row::ListConstitution, plus_pct_f(s.constitution_modifier));
+    put(Row::ListBonusExpGained, plus_pct_f(s.experience_bonus));
+    put(
+        Row::ListBonusLightRadius,
         if s.light_radius < 0.0 {
             minus_pct_f(s.light_radius.abs())
         } else {
@@ -318,14 +471,14 @@ fn list_values(
         },
     );
     put(
-        "CooldownReduction",
+        Row::ListCooldownReduction,
         plus_pct_f(
             p.skill_attribute(actor::SkillAttr::CooldownReduction)
                 .clamp(0.0, 100.0),
         ),
     );
     put(
-        "ManaCostReduction",
+        Row::ListManaCostReduction,
         minus_pct_f(
             p.skill_attribute(actor::SkillAttr::ManaCostReduction)
                 .clamp(0.0, 100.0),
@@ -336,32 +489,35 @@ fn list_values(
     let sum = |ty: T, dot: Option<f32>| hd.row(ty, dot);
     let mods = actor::DisplayModifiers::new(p);
     // `Player::CollectDamageModifiers(59, hit)` × 100, `tagFormatPlusPercent`.
-    put("CritDmg", plus_pct_f(mods.hit(T::CritDamageModifier)));
-    for &(stem, ty, dot) in DAMAGE_ROWS {
-        let (lo, hi) = sum(ty, dot);
-        put(&format!("{stem}AbsDmg"), dash(lo, hi, ""));
-        match dot {
-            None => put(&format!("{stem}PercentDmg"), plus_pct_f(mods.hit(ty))),
+    put(
+        Row::ListCritDmg,
+        plus_pct_f(mods.hit(T::CritDamageModifier)),
+    );
+    for r in DAMAGE_ROWS {
+        let (lo, hi) = sum(r.ty, r.dot);
+        put(r.abs, dash(lo, hi, ""));
+        match r.dot {
+            None => put(r.pct, plus_pct_f(mods.hit(r.ty))),
             Some(_) => {
-                let (m, dm) = mods.dot(ty);
-                put(&format!("{stem}PercentDmg"), plus_pct_f(m));
-                put(&format!("{stem}Duration"), plus_pct_f(dm));
+                let (m, dm) = mods.dot(r.ty);
+                put(r.pct, plus_pct_f(m));
+                put(r.dur, plus_pct_f(dm));
             }
         }
     }
     let (lo, hi) = sum(T::LifeLeech, None);
-    put("DamageToHealth", dash(lo, hi, "%"));
+    put(Row::ListDamageToHealth, dash(lo, hi, "%"));
     let (lo, hi) = sum(T::PercentCurrentLife, None);
-    put("PercentHealthDamage", dash(lo, hi, "%"));
+    put(Row::ListPercentHealthDamage, dash(lo, hi, "%"));
     // Page III, "Retaliation": `CollectRetaliationValues(type, duration)`
     // over [`retaliation_damage`] and `CollectRetaliationModifiers`
     // ([`actor::retaliation_modifier`]) `CharacterWindow::UpdatePage3`.
     let ret = retaliation_damage(p, rules);
-    for &(stem, ty, dot) in DAMAGE_ROWS {
-        let (lo, hi) = retaliation_values(&ret, ty, dot);
-        put(&format!("{stem}Ret"), dash(lo, hi, ""));
-        let m = actor::retaliation_modifier(p, ty, dot.is_some());
-        put(&format!("{stem}PercentRet"), plus_pct_f(m));
+    for r in DAMAGE_ROWS {
+        let (lo, hi) = retaliation_values(&ret, r.ty, r.dot);
+        put(r.ret, dash(lo, hi, ""));
+        let m = actor::retaliation_modifier(p, r.ty, r.dot.is_some());
+        put(r.pct_ret, plus_pct_f(m));
     }
     // Page III, "Defense" (`CharacterWindow::UpdatePage3`): with a shield in the
     // left hand, Chance to Block = `DesignerCalculateMeleeBlockChance(shield
@@ -393,34 +549,34 @@ fn list_values(
         }
         None => (0.0, 0.0),
     };
-    put("ChanceToBlock", pct_f(chance));
-    put("DamageBlocked", round0(blocked));
+    put(Row::ListChanceToBlock, pct_f(chance));
+    put(Row::ListDamageBlocked, round0(blocked));
     put(
-        "BlockRecovery",
+        Row::ListBlockRecovery,
         pct_f(s.block_recovery_reduction.min(100.0)),
     );
     // dodge and deflect are character attributes 27 / 28.
-    put("DodgeChance", pct_f(s.dodge));
-    put("ProjDeflectChance", pct_f(s.deflect));
+    put(Row::ListDodgeChance, pct_f(s.dodge));
+    put(Row::ListProjDeflectChance, pct_f(s.deflect));
     // Crowd-control, leech and slow resists (`CharacterWindow::GetCappedDefense`), then Reflect Resist.
     for ((k, ..), r) in CC_ROWS.iter().zip(&res.cc) {
-        put(k, pct_f(r.shown));
+        put(*k, pct_f(r.shown));
     }
-    put("ReflectResist", pct_f(res.reflect.shown));
+    put(Row::ListReflectResist, pct_f(res.reflect.shown));
     m
 }
 
-const RESISTANCE_ROWS: [(&str, T); 10] = [
-    ("FireResistanceNumber", T::Fire),
-    ("IceResistanceNumber", T::Cold),
-    ("LightningResistanceNumber", T::Lightning),
-    ("PoisonResistanceNumber", T::Acid),
-    ("PiercingResistanceNumber", T::Pierce),
-    ("BleedingResistanceNumber", T::Bleeding),
-    ("LifeResistanceNumber", T::Vitality),
-    ("SpiritResistanceNumber", T::Aether),
-    ("StunResistanceNumber", T::Physical),
-    ("DisruptionResistanceNumber", T::Chaos),
+const RESISTANCE_ROWS: [(Row, T); 10] = [
+    (Row::FireResistanceNumber, T::Fire),
+    (Row::IceResistanceNumber, T::Cold),
+    (Row::LightningResistanceNumber, T::Lightning),
+    (Row::PoisonResistanceNumber, T::Acid),
+    (Row::PiercingResistanceNumber, T::Pierce),
+    (Row::BleedingResistanceNumber, T::Bleeding),
+    (Row::LifeResistanceNumber, T::Vitality),
+    (Row::SpiritResistanceNumber, T::Aether),
+    (Row::StunResistanceNumber, T::Physical),
+    (Row::DisruptionResistanceNumber, T::Chaos),
 ];
 
 fn resistance_total(p: &Profile, t: T) -> f32 {
@@ -475,7 +631,7 @@ impl Reductions {
 /// `DefenseAttributeDefenseCap_CrowdControl::AddToAccumulator`).
 /// `CombatAttributeAccumulator::ProcessDefense` applies every cap entry to the matching
 /// defenses (`ModifyDefenseCap` adds it to the cap bonus) before they process.
-pub fn resistance_cap_bonus(p: &Profile, ty: T) -> f32 {
+pub(crate) fn resistance_cap_bonus(p: &Profile, ty: T) -> f32 {
     use crate::attributes::{AttrFamily, family};
     let tot = |k: Sym| p.totals.val(k);
     let mut v = 0.0;
@@ -504,7 +660,7 @@ pub fn resistance_cap_bonus(p: &Profile, ty: T) -> f32 {
 /// The % modifier of a resistance type: its own `defensive<X>Modifier`
 /// total, plus `defensiveElementalModifier` for fire, cold and lightning.
 /// `Defense::process` adds |value| × it %.
-pub fn resistance_modifier(p: &Profile, ty: T) -> f32 {
+pub(crate) fn resistance_modifier(p: &Profile, ty: T) -> f32 {
     use crate::attributes::{AttrFamily, family};
     let tot = |k: Sym| p.totals.val(k);
     family(AttrFamily::DefenseModifier)
@@ -518,7 +674,7 @@ pub fn resistance_modifier(p: &Profile, ty: T) -> f32 {
 /// modifier ([`resistance_modifier`]), the cap bonus
 /// ([`resistance_cap_bonus`]) and the restricted flag
 /// (`crate::combat::restricted_resistance`); shared by the combat defender and the sheet.
-pub fn resistance_defense(p: &Profile, ty: T, value: f32) -> Defense {
+pub(crate) fn resistance_defense(p: &Profile, ty: T, value: f32) -> Defense {
     Defense::Resistance {
         ty,
         value,
@@ -614,15 +770,15 @@ fn capped_defense(
 /// Page III's crowd-control, leech and slow rows (`CharacterWindow::UpdatePage3`, defense types 42, 13, 20, 21, 44,
 /// 46, 45, 16): key, type, whether `defensiveCrowdControl` adds to it
 /// (`DefenseAttributeAbs_CrowdControl::AddToAccumulator`: stun, freeze, petrify and trap only).
-const CC_ROWS: [(&str, T, bool); 8] = [
-    ("StunResist", T::Stun, true),
-    ("DisruptionResist", T::Disruption, false),
-    ("LifeLeechResist", T::LifeLeech, false),
-    ("EnergyLeechResist", T::ManaLeech, false),
-    ("TrapResist", T::Trap, true),
-    ("PetrifyResist", T::Petrify, true),
-    ("FreezeResist", T::Freeze, true),
-    ("SlowResist", T::TotalSpeed, false),
+const CC_ROWS: [(Row, T, bool); 8] = [
+    (Row::ListStunResist, T::Stun, true),
+    (Row::ListDisruptionResist, T::Disruption, false),
+    (Row::ListLifeLeechResist, T::LifeLeech, false),
+    (Row::ListEnergyLeechResist, T::ManaLeech, false),
+    (Row::ListTrapResist, T::Trap, true),
+    (Row::ListPetrifyResist, T::Petrify, true),
+    (Row::ListFreezeResist, T::Freeze, true),
+    (Row::ListSlowResist, T::TotalSpeed, false),
 ];
 
 /// The resist rows of pages I and III, computed once per update.
@@ -677,7 +833,7 @@ pub fn numbers_and_rollovers(
     reduction: &ReductionInfo,
     foes: &LastFoes,
     weapon_hands: [(f32, f32); 2],
-) -> (BTreeMap<String, String>, BTreeMap<String, RollValues>) {
+) -> (Rows<String>, Rows<RollValues>) {
     let hd = HandDamage::new(rules, p);
     let res = Resists::new(p, rules, reduction);
     (
@@ -701,33 +857,40 @@ fn numbers(
     aps: f32,
     res: &Resists,
     hd: &HandDamage,
-) -> alloc::collections::BTreeMap<String, String> {
+) -> Rows<String> {
     let s = &p.sheet;
-    let mut m = alloc::collections::BTreeMap::new();
-    let mut put = |k: &str, v: String| {
-        m.insert(k.to_string(), v);
-    };
-    put("StrengthNumber", format!("{}", s.physique.trunc() as i32));
-    put("DexterityNumber", format!("{}", s.cunning.trunc() as i32));
-    put("IntelligenceNumber", format!("{}", s.spirit.trunc() as i32));
-    put("LifeNumber", format!("{}", s.life.trunc() as i32));
-    put("ManaNumber", format!("{}", s.energy.trunc() as i32));
+    let mut m = Rows::default();
+    let mut put = |k: Row, v: String| m.insert(k, v);
     put(
-        "OffensiveAbilityNumber",
+        Row::StrengthNumber,
+        format!("{}", s.physique.trunc() as i32),
+    );
+    put(
+        Row::DexterityNumber,
+        format!("{}", s.cunning.trunc() as i32),
+    );
+    put(
+        Row::IntelligenceNumber,
+        format!("{}", s.spirit.trunc() as i32),
+    );
+    put(Row::LifeNumber, format!("{}", s.life.trunc() as i32));
+    put(Row::ManaNumber, format!("{}", s.energy.trunc() as i32));
+    put(
+        Row::OffensiveAbilityNumber,
         format!("{}", s.offensive_ability.trunc() as i32),
     );
     put(
-        "DefensiveAbilityNumber",
+        Row::DefensiveAbilityNumber,
         format!("{}", s.defensive_ability.trunc() as i32),
     );
     put(
-        "CombinedArmorNumber",
+        Row::CombinedArmorNumber,
         armor_breakdown(p, rules).total.to_string(),
     );
-    put("DPSNumber", dps);
+    put(Row::DPSNumber, dps);
     for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
         let red = if r.reduced { "^r" } else { "" };
-        put(k, format!("{red}{}", pct_f(r.shown)));
+        put(*k, format!("{red}{}", pct_f(r.shown)));
     }
     m.extend(list_values(p, rules, aps, hd, res));
     m
@@ -735,18 +898,18 @@ fn numbers(
 
 /// The skill bonus rows (`BonusAllSkills`, then the ten classes' rows):
 /// "0" when ≤ 0, else `tagFormatPlus` (`CharacterWindow::UpdatePage2`).
-pub fn augment_rows(all: u32, masteries: [u32; 10]) -> BTreeMap<String, String> {
-    const ROWS: [&str; 10] = [
-        "Soldier",
-        "Demo",
-        "Occu",
-        "Nightblade",
-        "Arcanist",
-        "Shaman",
-        "Inquisitor",
-        "Necro",
-        "Oathkeeper",
-        "Berserker",
+pub fn augment_rows(all: u32, masteries: [u32; 10]) -> Rows<String> {
+    const ROWS: [Row; 10] = [
+        Row::ListBonusSoldierSkills,
+        Row::ListBonusDemoSkills,
+        Row::ListBonusOccuSkills,
+        Row::ListBonusNightbladeSkills,
+        Row::ListBonusArcanistSkills,
+        Row::ListBonusShamanSkills,
+        Row::ListBonusInquisitorSkills,
+        Row::ListBonusNecroSkills,
+        Row::ListBonusOathkeeperSkills,
+        Row::ListBonusBerserkerSkills,
     ];
     let f = |v: u32| {
         if v == 0 {
@@ -755,10 +918,10 @@ pub fn augment_rows(all: u32, masteries: [u32; 10]) -> BTreeMap<String, String> 
             format!("+{v}")
         }
     };
-    let mut m = BTreeMap::new();
-    m.insert("list.BonusAllSkills".to_string(), f(all));
+    let mut m = Rows::default();
+    m.insert(Row::ListBonusAllSkills, f(all));
     for (row, v) in ROWS.iter().zip(masteries) {
-        m.insert(format!("list.Bonus{row}Skills"), f(v));
+        m.insert(*row, f(v));
     }
     m
 }
@@ -778,18 +941,22 @@ pub fn augment_rows(all: u32, masteries: [u32; 10]) -> BTreeMap<String, String> 
 /// `ContributePetBonusOffensiveDamageAttributes` / `ContributePetBonusRetaliationAttributes`; the char,
 /// offensive-modifier, defence and skill contributions the rows read ignore it.
 pub fn pet_rows(
-    bonuses: &[(Record, usize)],
-    pet_buffs: &[(Record, usize)],
+    db: &Database,
+    bonuses: &[(&Record, usize)],
+    pet_buffs: &[(&Record, usize)],
     pet: Option<&Profile>,
     rules: &Rules,
-) -> BTreeMap<String, String> {
+) -> Rows<String> {
     use crate::attributes::CharAttr as C;
     let mut acc = crate::stats::CharAttrAccumulator::default();
     let (mut dmg, mut crit) = (0.0, 0.0);
     if let Some(p) = pet {
         let (balance, mutators) = if p.pet {
             (
-                rules.pet_pak.as_ref().map(|r| (r, rules.balance)),
+                rules
+                    .pet_pak
+                    .and_then(|n| db.get_sym(n))
+                    .map(|r| (r, rules.balance)),
                 rules.mutators_player.as_slice(),
             )
         } else {
@@ -798,27 +965,33 @@ pub fn pet_rows(
         for (r, li) in pet_buffs
             .iter()
             .chain(bonuses)
-            .map(|(r, li)| (r, *li))
+            .copied()
             .chain(balance)
-            .chain(mutators.iter().map(|r| (r, 0)))
+            .chain(
+                mutators
+                    .iter()
+                    .filter_map(|&n| db.get_sym(n))
+                    .map(|r| (r, 0)),
+            )
         {
             acc.add_record(r, li);
             dmg += crate::stats::level_value(r, "offensiveTotalDamageModifier", li).unwrap_or(0.0);
             crit += crate::stats::level_value(r, "offensiveCritDamageModifier", li).unwrap_or(0.0);
         }
     }
-    let mut m = BTreeMap::new();
-    let mut put = |k: &str, v: f32| {
-        m.insert(format!("list.{k}"), plus_pct_f(v));
-    };
-    put("PetHealth", acc.modifier[C::Life as usize]);
-    put("PetDamage", dmg);
-    put("PetCritDamage", crit);
-    put("PetAttackSpeed", acc.modifier[C::AttackSpeed as usize]);
-    put("PetCastSpeed", acc.modifier[C::CastSpeed as usize]);
-    put("PetRunSpeed", acc.modifier[C::RunSpeed as usize]);
-    put("PetOA", acc.get(C::OffensiveAbilityModifier));
-    put("PetDA", acc.get(C::DefensiveAbilityModifier));
+    let mut m = Rows::default();
+    let mut put = |k: Row, v: f32| m.insert(k, plus_pct_f(v));
+    put(Row::ListPetHealth, acc.modifier[C::Life as usize]);
+    put(Row::ListPetDamage, dmg);
+    put(Row::ListPetCritDamage, crit);
+    put(
+        Row::ListPetAttackSpeed,
+        acc.modifier[C::AttackSpeed as usize],
+    );
+    put(Row::ListPetCastSpeed, acc.modifier[C::CastSpeed as usize]);
+    put(Row::ListPetRunSpeed, acc.modifier[C::RunSpeed as usize]);
+    put(Row::ListPetOA, acc.get(C::OffensiveAbilityModifier));
+    put(Row::ListPetDA, acc.get(C::DefensiveAbilityModifier));
     // `GetTotalDefenseType` after `ProcessDefense` (no reduction) under `Pet::GetDefenseAttributeCap`: the held
     // defense with its modifier and cap; 0 when the pet holds none.
     let cap = rules.caps.player_pet_defense_cap[(rules.balance / 4).min(2)];
@@ -826,7 +999,7 @@ pub fn pet_rows(
         pet.and_then(|p| {
             p.combat_cache().defenses().iter().find_map(|d| match d {
                 Defense::Resistance { ty, .. } if *ty == t => {
-                    let mut d = d.clone();
+                    let mut d = *d;
                     d.process(cap, &ReductionInfo::default(), DamageScale::default(), 0.0);
                     match d {
                         Defense::Resistance { value, .. } => Some(value),
@@ -839,22 +1012,22 @@ pub fn pet_rows(
         .unwrap_or(0.0)
     };
     for (k, t) in [
-        ("PetPhysicalResist", T::Physical),
-        ("PetFireResist", T::Fire),
-        ("PetColdResist", T::Cold),
-        ("PetLightningResist", T::Lightning),
-        ("PetPoisonResist", T::Acid),
-        ("PetPierceResist", T::Pierce),
-        ("PetBleedResist", T::Bleeding),
-        ("PetVitalityResist", T::Vitality),
-        ("PetAetherResist", T::Aether),
-        ("PetChaosResist", T::Chaos),
-        ("PetStunResist", T::Stun),
-        ("PetTrapResist", T::Trap),
-        ("PetPetrifyResist", T::Petrify),
-        ("PetFreezeResist", T::Freeze),
-        ("PetSleepResist", T::Sleep),
-        ("PetSlowResist", T::TotalSpeed),
+        (Row::ListPetPhysicalResist, T::Physical),
+        (Row::ListPetFireResist, T::Fire),
+        (Row::ListPetColdResist, T::Cold),
+        (Row::ListPetLightningResist, T::Lightning),
+        (Row::ListPetPoisonResist, T::Acid),
+        (Row::ListPetPierceResist, T::Pierce),
+        (Row::ListPetBleedResist, T::Bleeding),
+        (Row::ListPetVitalityResist, T::Vitality),
+        (Row::ListPetAetherResist, T::Aether),
+        (Row::ListPetChaosResist, T::Chaos),
+        (Row::ListPetStunResist, T::Stun),
+        (Row::ListPetTrapResist, T::Trap),
+        (Row::ListPetPetrifyResist, T::Petrify),
+        (Row::ListPetFreezeResist, T::Freeze),
+        (Row::ListPetSleepResist, T::Sleep),
+        (Row::ListPetSlowResist, T::TotalSpeed),
     ] {
         put(k, res(t));
     }
@@ -886,21 +1059,19 @@ pub struct SheetStats {
 /// (`floor(max(x, 0) + 0.5)`), `numberOfDeaths`; the greatest monster's
 /// tag goes out as is (the window localises it, `tagNone` when unknown,
 /// in the `GetMonsterColorText(4)` colour).
-pub fn stat_rows(st: &SheetStats) -> BTreeMap<String, String> {
-    let mut m = BTreeMap::new();
-    let mut put = |k: &str, v: String| {
-        m.insert(format!("list.{k}"), v);
-    };
+pub fn stat_rows(st: &SheetStats) -> Rows<String> {
+    let mut m = Rows::default();
+    let mut put = |k: Row, v: String| m.insert(k, v);
     let n = st.item_levels.len().max(1) as f32;
     let level = if st.item_levels.is_empty() {
         0.0
     } else {
         (st.item_levels.iter().sum::<f32>() / n).max(0.0) + 0.5
     };
-    put("ItemLevel", format!("{}", level.floor() as i64));
+    put(Row::ListItemLevel, format!("{}", level.floor() as i64));
     let minutes = st.play_seconds / 60;
     put(
-        "TotalPlaytime",
+        Row::ListTotalPlaytime,
         format!(
             "{}:{}:{}",
             minutes / 60 / 24,
@@ -908,24 +1079,24 @@ pub fn stat_rows(st: &SheetStats) -> BTreeMap<String, String> {
             minutes % 60
         ),
     );
-    put("MonstersKilled", st.kills.to_string());
-    put("ChampionsKilled", st.champion_kills.to_string());
+    put(Row::ListMonstersKilled, st.kills.to_string());
+    put(Row::ListChampionsKilled, st.champion_kills.to_string());
     put(
-        "GreatestDamageDealt",
+        Row::ListGreatestDamageDealt,
         format!(
             "{}",
             (st.greatest_damage_dealt.max(0.0) + 0.5).floor() as i64
         ),
     );
     put(
-        "GreatestDamageTaken",
+        Row::ListGreatestDamageTaken,
         format!(
             "{}",
             (st.greatest_damage_taken.max(0.0) + 0.5).floor() as i64
         ),
     );
-    put("TotalDeaths", st.deaths.to_string());
-    put("GreatestMonsterName", st.greatest_monster.clone());
+    put(Row::ListTotalDeaths, st.deaths.to_string());
+    put(Row::ListGreatestMonsterName, st.greatest_monster.clone());
     m
 }
 
@@ -1058,9 +1229,9 @@ fn rollovers(
     weapon_hands: [(f32, f32); 2],
     hd: &HandDamage,
     res: &Resists,
-) -> BTreeMap<String, RollValues> {
+) -> Rows<RollValues> {
     use crate::stats::CombatVars;
-    let mut m: BTreeMap<String, RollValues> = BTreeMap::new();
+    let mut m: Rows<RollValues> = Rows::default();
     let s = &p.sheet;
     let b = &s.base;
     let f = &rules.formulas;
@@ -1075,7 +1246,7 @@ fn rollovers(
         rules.rates.life_per_cunning,
         rules.rates.life_per_spirit,
     ];
-    let mut attr = |key: &str, i: usize| {
+    let mut attr = |key: Row, i: usize| {
         let mut r = RollValues::default();
         r.lines[0] = (b.attributes[i], total[i] - b.attributes[i]);
         r.lines[1].0 = if inc[i] > 0 {
@@ -1084,11 +1255,11 @@ fn rollovers(
             0.0
         };
         r.lines[2].0 = life_per[i] * (total[i] - b.original[i]);
-        m.insert(key.to_owned(), r);
+        m.insert(key, r);
     };
-    attr("StrengthNumber", 0);
-    attr("DexterityNumber", 1);
-    attr("IntelligenceNumber", 2);
+    attr(Row::StrengthNumber, 0);
+    attr(Row::DexterityNumber, 1);
+    attr(Row::IntelligenceNumber, 2);
     let eq =
         |e: &Option<gd_rules::expr::Expr>, v: CombatVars| e.as_ref().map_or(1.0, |e| v.eval(e));
     let vars = CombatVars {
@@ -1099,10 +1270,10 @@ fn rollovers(
         max_life: s.life,
         ..Default::default()
     };
-    if let Some(r) = m.get_mut("StrengthNumber") {
+    if let Some(r) = m.get_mut(Row::StrengthNumber) {
         r.lines[3].0 = rules.regen.life_value(0.0, s.physique, s.spirit);
     }
-    if let Some(r) = m.get_mut("DexterityNumber") {
+    if let Some(r) = m.get_mut(Row::DexterityNumber) {
         r.lines[3] = (
             (eq(
                 &f.physical_damage_percentage,
@@ -1133,7 +1304,7 @@ fn rollovers(
         ) - 1.0)
             * 100.0;
     }
-    if let Some(r) = m.get_mut("IntelligenceNumber") {
+    if let Some(r) = m.get_mut(Row::IntelligenceNumber) {
         r.lines[3].0 = (eq(
             &f.magical_damage,
             CombatVars {
@@ -1163,19 +1334,19 @@ fn rollovers(
             now - mana(0.0, b.original[2]),
         );
     }
-    let put = |m: &mut BTreeMap<String, RollValues>, k: &str, lines: &[(f32, f32)]| {
+    let put = |m: &mut Rows<RollValues>, k: Row, lines: &[(f32, f32)]| {
         let mut r = RollValues::default();
         r.lines[..lines.len()].copy_from_slice(lines);
-        m.insert(k.to_owned(), r);
+        m.insert(k, r);
     };
     put(
         &mut m,
-        "LifeNumber",
+        Row::LifeNumber,
         &[(b.attributes[3], s.life.trunc() - b.attributes[3])],
     );
     put(
         &mut m,
-        "ManaNumber",
+        Row::ManaNumber,
         &[(b.attributes[4], s.energy - b.attributes[4])],
     );
     let pth_line = |pth: f32| (pth.clamp(0.0, 100.0), 0.0);
@@ -1190,7 +1361,7 @@ fn rollovers(
     let da_pth = crate::combat::probability_to_hit(f, foes.hit_by.1, s.defensive_ability);
     put(
         &mut m,
-        "OffensiveAbilityNumber",
+        Row::OffensiveAbilityNumber,
         &[
             (s.offensive_ability, 0.0),
             (0.0, 0.0),
@@ -1200,7 +1371,7 @@ fn rollovers(
     );
     put(
         &mut m,
-        "DefensiveAbilityNumber",
+        Row::DefensiveAbilityNumber,
         &[
             (s.defensive_ability, 0.0),
             (0.0, 0.0),
@@ -1212,13 +1383,13 @@ fn rollovers(
     let mana_base = rules.regen.mana_value(b.regen[1], s.physique, s.spirit);
     for (k, base, now, cost) in [
         (
-            "list.LifeRegen",
+            Row::ListLifeRegen,
             life_base,
             s.life_regen_per_sec,
             p.active_costs[0],
         ),
         (
-            "list.ManaRegen",
+            Row::ListManaRegen,
             mana_base,
             s.energy_regen_per_sec,
             p.active_costs[1],
@@ -1235,43 +1406,43 @@ fn rollovers(
     let cap = |n: usize| pct_of(n, p.speed_caps[n].max);
     put(
         &mut m,
-        "list.AttackSpeed",
+        Row::ListAttackSpeed,
         &[(rnd(pct_of(1, p.speeds[1])), 0.0), (rnd(cap(1)), 0.0)],
     );
     put(
         &mut m,
-        "list.CastSpeed",
+        Row::ListCastSpeed,
         &[(rnd(pct_of(2, p.speeds[2])), 0.0), (cap(2), 0.0)],
     );
     let (run, run_cap) = run_speed(p);
     put(
         &mut m,
-        "list.RunSpeed",
+        Row::ListRunSpeed,
         &[(run_cap.min(run), (run - run_cap).max(0.0)), (run_cap, 0.0)],
     );
-    for &(stem, ty, dot) in DAMAGE_ROWS {
-        let (r, l) = hd.hands(ty, dot);
-        m.insert(format!("list.{stem}AbsDmg"), hand_lines(r, l));
+    for r in DAMAGE_ROWS {
+        let (right, left) = hd.hands(r.ty, r.dot);
+        m.insert(r.abs, hand_lines(right, left));
     }
     for (k, ty) in [
-        ("DamageToHealth", T::LifeLeech),
-        ("PercentHealthDamage", T::PercentCurrentLife),
+        (Row::ListDamageToHealth, T::LifeLeech),
+        (Row::ListPercentHealthDamage, T::PercentCurrentLife),
     ] {
         let (r, l) = hd.hands(ty, None);
-        m.insert(format!("list.{k}"), hand_lines(r, l));
+        m.insert(k, hand_lines(r, l));
     }
     m.insert(
-        "list.AvgDmg".into(),
+        Row::ListAvgDmg,
         hand_lines(weapon_hands[0], weapon_hands[1]),
     );
-    if let Some(r) = m.get_mut("OffensiveAbilityNumber") {
+    if let Some(r) = m.get_mut(Row::OffensiveAbilityNumber) {
         r.name = Some(if foes.hit.0.is_empty() {
             "tagNone".into()
         } else {
             foes.hit.0.clone()
         });
     }
-    if let Some(r) = m.get_mut("DefensiveAbilityNumber") {
+    if let Some(r) = m.get_mut(Row::DefensiveAbilityNumber) {
         r.name = Some(if foes.hit_by.0.is_empty() {
             "tagNone".into()
         } else {
@@ -1279,14 +1450,14 @@ fn rollovers(
         });
     }
     for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
-        put(&mut m, k, &[(r.shown, r.over)]);
+        put(&mut m, *k, &[(r.shown, r.over)]);
     }
     for ((k, ..), r) in CC_ROWS.iter().zip(&res.cc) {
-        put(&mut m, &format!("list.{k}"), &[(r.shown, r.over)]);
+        put(&mut m, *k, &[(r.shown, r.over)]);
     }
     put(
         &mut m,
-        "list.ReflectResist",
+        Row::ListReflectResist,
         &[(res.reflect.shown, res.reflect.over)],
     );
     m
@@ -1332,7 +1503,7 @@ pub struct ArmorBreakdown {
     pub total: i32,
 }
 
-pub const ARMOR_REGIONS: [crate::stats::Region; 6] = {
+pub(crate) const ARMOR_REGIONS: [crate::stats::Region; 6] = {
     use crate::stats::Region as R;
     [R::Head, R::Torso, R::Arms, R::Legs, R::Feet, R::Shoulders]
 };

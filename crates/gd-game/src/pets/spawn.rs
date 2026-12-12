@@ -1,32 +1,29 @@
 use super::*;
 
-/// `ControllerAIStateT::GetSkillUseTolerance` (0.5 m).
-pub(super) const SKILL_USE_TOLERANCE: f32 = 0.5;
-
 /// Level of a pet skill: the owner's pet modifier unlocking it, else the
 /// pet record's own `skillLevel{n}`.
 pub(super) fn modifier_levels(data: &GameData, loadout: &Loadout) -> Vec<(Sym, u32)> {
-    let book = loadout.effective_skills(&data.db, &data.skill_trees());
+    let book = loadout.effective_skills(data.db, data.skill_trees());
     book.skills
         .iter()
         .filter_map(|(s, _)| {
-            let r = data.db.get(s.as_str())?;
+            let r = data.db.get_sym(*s)?;
             if r.class != "SkillSecondary_PetModifier" {
                 return None;
             }
-            let lvl = book.effective_level(&data.db, *s);
+            let lvl = book.effective_level(data.db, *s);
             if lvl == 0 {
                 return None;
             }
             Some((Sym::new(r.str("petSkillName")?), lvl))
         })
-        // Gear pet modifiers (`modifierSkillName{n}` on worn items' records) at level 1.
         .chain(book.gear_pet_mods.iter().cloned())
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn spawn_pets(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     mut events: MessageReader<SpawnPet>,
     rules: Res<CombatRules>,
@@ -52,9 +49,8 @@ pub(super) fn spawn_pets(
     mut assets: crate::creature::Spawner,
 ) {
     for ev in events.read() {
-        // The database by its own handle: the record stays borrowed while `assets` spawns.
-        let db = assets.data.db.clone();
-        let Some(rec) = db.get(ev.skill.as_str()) else {
+        let db = assets.data.db;
+        let Some(rec) = db.get_sym(ev.skill) else {
             continue;
         };
         let Ok((otf, loadout, stances, links, owner_buffs)) = owners.get(ev.owner) else {
@@ -65,7 +61,6 @@ pub(super) fn spawn_pets(
             .strs_iter("spawnObjects")
             .nth(ev.level_index)
             .or_else(|| rec.strs_iter("spawnObjects").last())
-            .map(|s| s.to_string())
         else {
             continue;
         };
@@ -76,11 +71,11 @@ pub(super) fn spawn_pets(
         // (`UnJoinLeader(false)`). PORT: `questPetVector` is taken empty (no stock skill sets it).
         let quest = rec.class == "Skill_SpawnQuestPet";
         // `Skill::GetPetLimit`: the modifier-summed `petLimit` / `petBurstSpawn`.
-        let summon_mods: Vec<(gd_formats::arz::Record, usize)> = links
+        let summon_mods: Vec<(&gd_formats::arz::Record, usize)> = links
             .map(|l| {
                 l.mods_of(ev.skill)
                     .iter()
-                    .filter_map(|(m, ml)| assets.data.db.get_owned(m.as_str()).map(|r| (r, *ml)))
+                    .filter_map(|(m, ml)| assets.data.db.get_sym(*m).map(|r| (r, *ml)))
                     .collect()
             })
             .unwrap_or_default();
@@ -89,7 +84,6 @@ pub(super) fn spawn_pets(
             gd_sim::skills::summed_attribute(rec, ev.level_index, &summon_mods, "petBurstSpawn");
         let mut mine: Vec<(Entity, f32)> = pets
             .iter()
-            // A quest pet's are all released before it spawns.
             .filter(|(_, p, ..)| p.owner == ev.owner && p.summon == ev.skill && !p.quest && !quest)
             .map(|(e, p, ..)| (e, p.spawned_at))
             .collect();
@@ -100,15 +94,15 @@ pub(super) fn spawn_pets(
             .and_then(|t| targets.get(t).ok())
             .map(|(t, m, p)| {
                 let r = m
-                    .map(|m| m.record.as_str())
-                    .or(p.map(|p| p.record.as_str()))
-                    .and_then(|r| assets.data.db.get(r));
+                    .map(|m| m.record)
+                    .or(p.map(|p| p.record))
+                    .and_then(|r| assets.data.db.get_sym(r));
                 (t.translation, gd_game_core::pets::placement::extents(r))
             });
-        let base = assets.data.db.get(&base_rec);
+        let base = assets.data.db.get(base_rec);
         let spots: Vec<Vec3> = if rec.class == "Skill_TargetedSpawnPet" {
             super::placement::targeted_spots(
-                &assets.data.db,
+                assets.data.db,
                 &nav,
                 rec,
                 burst,
@@ -119,11 +113,11 @@ pub(super) fn spawn_pets(
                     target,
                 },
             )
-        } else if super::placement::spawns_on_hit(&rec.class) {
-            super::placement::hit_spots(&assets.data.db, &nav, rec, burst, base, ev.point, target)
+        } else if super::placement::spawns_on_hit(rec.class) {
+            super::placement::hit_spots(assets.data.db, &nav, rec, burst, base, ev.point, target)
         } else {
             let count = gd_game_core::pets::placement::spawn_pet_count(
-                &rec.class,
+                rec.class,
                 limit as u32,
                 mine.len() as u32,
                 burst.max(0.0) as u32,
@@ -132,7 +126,7 @@ pub(super) fn spawn_pets(
                 continue;
             }
             // The player's `GetExtents`: its record's `pathingSize` (Small).
-            let radii = super::placement::spawn_pet_radii(&rec.class, 0.5, base);
+            let radii = super::placement::spawn_pet_radii(rec.class, 0.5, base);
             let mut set = super::placement::spawn_pet_set(&nav, otf.translation, radii, count);
             // `GetNewCasterCoords`: the caster keeps its place, the first point is dropped.
             if !set.is_empty() {
@@ -156,7 +150,6 @@ pub(super) fn spawn_pets(
             }
         }
         mine.sort_by(|a, b| a.1.total_cmp(&b.1));
-        // The skill's learned and gear secondaries (`petChanges`).
         let names = |m: Option<&SymMap<Vec<(Sym, usize)>>>| {
             m.and_then(|m| m.get(&ev.skill))
                 .map(|v| v.iter().map(|s| s.0).collect::<Vec<_>>())
@@ -167,7 +160,8 @@ pub(super) fn spawn_pets(
         // What every summon of this cast shares: the level, the owner's pet bonuses, the time to live and the
         // owner's pet modifier levels.
         let level = progress.as_ref().map_or(1, |p| p.progress.level).max(1);
-        let owner_bonuses = pet_bonuses_with(&assets.data, loadout, owner_buffs);
+        let data = *assets.data;
+        let owner_bonuses = pet_bonuses_with(&data, loadout, owner_buffs);
         // `Skill_SpawnPet::SpawnPet` → `Monster::SetLifetime`.
         let ttl_mods: Vec<(Sym, usize, bool)> = links
             .map(|l| {
@@ -187,13 +181,12 @@ pub(super) fn spawn_pets(
                     .collect()
             })
             .unwrap_or_default();
-        let time_to_live = spawn_time_to_live(&assets.data.db, rec, ev.level_index, &ttl_mods);
-        // Skills: record levels, modifier levels for unlocked ones.
+        let time_to_live = spawn_time_to_live(assets.data.db, rec, ev.level_index, &ttl_mods);
         let mods = modifier_levels(&assets.data, loadout);
         for at in spots {
             // Each summon picks its record (`SpawnPet` per point).
             let pet_rec = gd_sim::skills::spawn_object(
-                &assets.data.db,
+                assets.data.db,
                 rec,
                 ev.level_index,
                 links.map_or(&[][..], |l| l.mods_of(ev.skill)),
@@ -201,7 +194,7 @@ pub(super) fn spawn_pets(
                 &gear,
                 |n| gd_game_core::rng::u32(0..n),
             )
-            .unwrap_or_else(|| base_rec.clone());
+            .unwrap_or(base_rec);
             let mut gone = Vec::new();
             while limit > 0 && mine.len() >= limit {
                 let (old, _) = mine.remove(0);
@@ -216,7 +209,6 @@ pub(super) fn spawn_pets(
                 }
                 gone.push(old);
             }
-            // Mini pets: at most `miniPetLimit` over all mini summons, the oldest go.
             let mini = rec.class == "Skill_SpawnMiniPet";
             let mini_limit = assets.data.engine().mini_pet_limit;
             if mini && mini_limit > 0 {
@@ -239,14 +231,15 @@ pub(super) fn spawn_pets(
                     }
                 }
             }
-            let Some(prec) = db.get(&pet_rec) else {
+            let Some(prec) = db.get(pet_rec) else {
                 continue;
             };
             let bonuses = bonuses_for(&owner_bonuses, prec);
+            let bonuses: Vec<_> = bonuses.iter().map(|(r, li)| (&**r, *li)).collect();
             let Some(profile) = gd_sim::actor::monster_with(
-                &assets.data.db,
+                assets.data.db,
                 &rules.0,
-                &pet_rec,
+                Sym::new(prec.name),
                 level,
                 gd_sim::actor::Side::Pet,
                 &bonuses,
@@ -258,7 +251,7 @@ pub(super) fn spawn_pets(
                 &mut commands,
                 &mut assets,
                 tf,
-                &pet_rec,
+                pet_rec,
                 gd_game_core::rng::u32(..),
             ) else {
                 continue;
@@ -295,21 +288,17 @@ pub(super) fn spawn_pets(
                     && primary.is_none()
                     && matches!(k, Kind::Projectile | Kind::TargetRadius | Kind::Weapon)
                 {
-                    primary = Some(PetAttack {
-                        skill: Sym::new(name),
-                        level_index: (l - 1) as usize,
-                        kind: k,
-                        range: if k == Kind::Weapon {
+                    primary = Some(PetAttack::of(
+                        r,
+                        Sym::new(name),
+                        (l - 1) as usize,
+                        k,
+                        if k == Kind::Weapon {
                             0.0
                         } else {
                             crate::casting::skill_range(&assets.data, r)
                         },
-                        chance: 100.0,
-                        band: None,
-                        delay: 0.0,
-                        timer: 0.0,
-                        timeout: 0.0,
-                    });
+                    ));
                 }
             }
             if !auras.is_empty() {
@@ -317,8 +306,7 @@ pub(super) fn spawn_pets(
                     .entity(e)
                     .put(gd_game_core::casting::DamageAuras(auras));
             }
-            // Its skills' autocast children (skill-level autocasts).
-            if let Some(a) = crate::autocast::SkillAutocasts::of(&assets.data.db, &levels) {
+            if let Some(a) = crate::autocast::SkillAutocasts::of(assets.data.db, &levels) {
                 commands.entity(e).put(a);
             }
             // Self buffs (`Monster::InitSkillsInController`): those among `buffSelf{,2,3}SkillName` it has; its AI
@@ -336,8 +324,7 @@ pub(super) fn spawn_pets(
                 let Some(r) = assets.data.db.get(name).filter(|_| l > 0) else {
                     continue;
                 };
-                // Damaging toggles are already on (above).
-                if gd_sim::skills::is_toggle(&r.class) && r.class != "Skill_BuffAttackRadiusToggled"
+                if gd_sim::skills::is_toggle(r.class) && r.class != "Skill_BuffAttackRadiusToggled"
                 {
                     buff_self.push((Sym::new(name), (l - 1) as usize, true));
                 } else if kind_of(r) == Kind::Buff {
@@ -354,7 +341,7 @@ pub(super) fn spawn_pets(
                 let Some(r) = assets.data.db.get(name).filter(|_| l > 0) else {
                     continue;
                 };
-                if gd_sim::skills::is_toggle(&r.class) {
+                if gd_sim::skills::is_toggle(r.class) {
                     if r.class != "Skill_BuffAttackRadiusToggled" {
                         toggled.push((Sym::new(name), (l - 1) as usize));
                     }
@@ -362,7 +349,6 @@ pub(super) fn spawn_pets(
                     initial_casts.push((Sym::new(name), (l - 1) as usize));
                 }
             }
-            // Buff other: only `buffOtherSkillName`.
             let buff_other = prec.str("buffOtherSkillName").and_then(|name| {
                 let l = has_level(name);
                 let r = assets.data.db.get(name).filter(|_| l > 0)?;
@@ -385,8 +371,10 @@ pub(super) fn spawn_pets(
                         .then(|| (Sym::new(name), (l - 1) as usize, k))
                 });
             let mut specials = Vec::new();
-            for suffix in ["", "2", "3"] {
-                let Some(name) = prec.str(&format!("specialAttack{suffix}SkillName")) else {
+            for [skill_key, timeout_key, chance_key, delay_key, range_key] in
+                crate::monster_skills::SPECIAL_KEYS[..3].iter().copied()
+            {
+                let Some(name) = prec.str(skill_key) else {
                     continue;
                 };
                 let l = skill_level(gd_sim::skills::loaded_skill_slot(prec, name), name);
@@ -398,21 +386,12 @@ pub(super) fn spawn_pets(
                     continue;
                 }
                 specials.push(PetAttack {
-                    skill: Sym::new(name),
-                    level_index: (l - 1) as usize,
-                    kind: k,
-                    range: crate::casting::skill_range(&assets.data, r),
                     // `Monster::InitSkillsInController`: chance, delay and timeout from the pet record (0 when
                     // missing); the delay left starts at 0, the timeout left at the timeout.
-                    chance: prec
-                        .f32(&format!("specialAttack{suffix}Chance"))
-                        .unwrap_or(0.0),
+                    chance: prec.f32(chance_key).unwrap_or(0.0),
                     band: {
                         let f = |k: &str| prec.f32(k).unwrap_or(0.0);
-                        match prec
-                            .str(&format!("specialAttack{suffix}Range"))
-                            .unwrap_or("")
-                        {
+                        match prec.str(range_key).unwrap_or("") {
                             "ShortRange" => Some((f("shortRangeMin"), f("shortRangeMax"))),
                             "MediumRange" => Some((f("mediumRangeMin"), f("mediumRangeMax"))),
                             "LongRange" => Some((f("longRangeMin"), f("longRangeMax"))),
@@ -421,13 +400,16 @@ pub(super) fn spawn_pets(
                     },
                     // The record's delay, no floor: `ChooseBestSkill` rolls only at the engine's moments
                     // (`pet_ai`), not every frame.
-                    delay: prec
-                        .f32(&format!("specialAttack{suffix}Delay"))
-                        .unwrap_or(0.0),
+                    delay: prec.f32(delay_key).unwrap_or(0.0),
                     timer: 0.0,
-                    timeout: prec
-                        .f32(&format!("specialAttack{suffix}Timeout"))
-                        .unwrap_or(0.0),
+                    timeout: prec.f32(timeout_key).unwrap_or(0.0),
+                    ..PetAttack::of(
+                        r,
+                        Sym::new(name),
+                        (l - 1) as usize,
+                        k,
+                        crate::casting::skill_range(&assets.data, r),
+                    )
                 });
             }
             info!(
@@ -498,13 +480,13 @@ pub(super) fn spawn_pets(
                         .into_iter()
                         .flat_map(|a| &a.list)
                         .filter(|b| {
-                            assets.data.db.get(b.buff.as_str()).is_some_and(|r| {
+                            assets.data.db.get_sym(b.buff).is_some_and(|r| {
                                 r.str("petBonusName").is_some_and(|p| !p.is_empty())
                             })
                         })
                         .map(|b| (b.buff, b.level_index))
                         .collect(),
-                    record: pet_rec.clone(),
+                    record: Sym::new(pet_rec),
                     level,
                     ctl,
                     stance,
@@ -524,8 +506,7 @@ pub(super) fn spawn_pets(
                     path: Vec::new(),
                     repath: 0.0,
                 },
-                Combatant::new(Arc::new(profile), radius),
-                Name::new(format!("pet {pet_rec}")),
+                profiles.combatant(profile, radius),
             ));
             mine.push((e, time.elapsed_secs()));
         }
@@ -538,8 +519,10 @@ pub(super) fn spawn_pets(
 /// maximum when `characterLifeModifier` changed, else as it is, held to the new maximum. The profile = the record +
 /// pet bonuses + the switched-on self toggles' records ([`Pet::self_stats`]) + the aura buffs on it.
 pub(super) fn refresh_profiles(
+    mut profiles: ResMut<Profiles>,
     data: Res<GameData>,
     rules: Res<CombatRules>,
+    areas: Res<crate::challenge_areas::ChallengeAreas>,
     owners: Query<
         (
             Entity,
@@ -548,7 +531,6 @@ pub(super) fn refresh_profiles(
         ),
         Without<Pet>,
     >,
-    // A corpse keeps its profile and its 0 life (a rebuild would floor the life at 1).
     mut pets: Query<
         (
             &mut Pet,
@@ -566,12 +548,12 @@ pub(super) fn refresh_profiles(
             .flat_map(|a| &a.list)
             .filter(|b| {
                 data.db
-                    .get(b.buff.as_str())
+                    .get_sym(b.buff)
                     .is_some_and(|r| r.str("petBonusName").is_some_and(|p| !p.is_empty()))
             })
             .map(|b| (b.buff, b.level_index))
             .collect();
-        let mut all: Option<Vec<(gd_formats::arz::Record, usize)>> = None;
+        let mut all = None;
         for (mut pet, mut cb, mut auras, area) in pets.iter_mut().filter(|(p, ..)| p.owner == owner)
         {
             let auras_changed = auras.as_mut().is_some_and(|a| a.take_changed());
@@ -585,18 +567,22 @@ pub(super) fn refresh_profiles(
             }
             pet.owner_buff_bonus.clone_from(&buff_bonus);
             let all = all.get_or_insert_with(|| pet_bonuses_with(&data, &loadout, owner_buffs));
-            let Some(prec) = data.db.get(&pet.record) else {
+            let Some(prec) = data.db.get_sym(pet.record) else {
                 continue;
             };
-            let mut extra = bonuses_for(all, prec);
-            extra.extend(pet.self_stats(&data.db));
-            if let Some(a) = &auras {
-                extra.extend(a.stat_records(&data.db));
-            }
+            let bonuses = bonuses_for(all, prec);
+            let mut extra: Vec<(&gd_formats::arz::Record, usize)> =
+                bonuses.iter().map(|(r, li)| (&**r, *li)).collect();
+            extra.extend(pet.self_stats(data.db));
+            let received_recs = auras
+                .as_ref()
+                .map(|a| a.stat_records(data.db))
+                .unwrap_or_default();
+            extra.extend(received_recs.iter().map(|(r, li)| (r, *li)));
             let Some(profile) = gd_sim::actor::monster_with(
-                &data.db,
-                area.map_or(&rules.0, |a| &a.0),
-                &pet.record,
+                data.db,
+                area.map_or(&rules.0, |a| areas.rules_of(*a)),
+                pet.record,
                 pet.level,
                 gd_sim::actor::Side::Pet,
                 &extra,
@@ -604,7 +590,7 @@ pub(super) fn refresh_profiles(
                 continue;
             };
             // A pet's bio is the same `CharacterBio`: [`crate::player::rebuild_profile`]'s rule.
-            let (old, new) = (&cb.profile.sheet, &profile.sheet);
+            let (old, new) = (&profiles[cb.profile].sheet, &profile.sheet);
             let life = if new.life_modifier != old.life_modifier {
                 crate::player::rescaled(cb.life, old.life, new.life)
             } else {
@@ -615,7 +601,7 @@ pub(super) fn refresh_profiles(
                     crate::player::rescaled(pet.energy.min(old.energy), old.energy, new.energy);
             }
             cb.life = life.min(new.life);
-            cb.profile = Arc::new(profile);
+            profiles.replace(&mut cb.profile, profile);
         }
     }
 }

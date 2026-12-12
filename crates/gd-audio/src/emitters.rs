@@ -5,19 +5,18 @@ use super::listener::{SoundClass, VOICES};
 use super::mixer::{OnEnd, Voice, VoiceStart, attach_voice, voice_of};
 use super::pak::{audible_gain, could_possibly_hear, volume_set};
 use crate::prelude::*;
-use anvil_sound::mix::EarGains;
 use gd_game_core::data::GameData;
 
 /// A placed looping sound, started / stopped by [`loop_rule`]; spawned when its level loads, gone with it.
 /// `spawnAtCameraY` is not applied to loops (no stock looping pak has it).
 #[derive(Component)]
 pub struct Emitter {
-    pak: String,
+    pak: &'static str,
     volume: f32,
     falloff: f32,
     state: LoopState,
     /// The playing mono file's gains (none while silent or a stereo file).
-    ears: Option<EarGains>,
+    ears: bool,
     /// Its volume set: the pak's `volumeSet` (`SoundPak::Load`, as `pak::play_pak`).
     class: SoundClass,
     /// Stop for good, fading over these seconds ([`skill_loops`]).
@@ -50,23 +49,27 @@ pub fn spawn_emitter(
     )
 }
 
-pub fn spawn_loop(commands: &mut Commands, data: &GameData, pak: &str, at: Vec3) -> Option<Entity> {
+pub fn spawn_loop(
+    commands: &mut Commands,
+    data: &GameData,
+    pak: &'static str,
+    at: Vec3,
+) -> Option<Entity> {
     let p = data.db.get(pak)?;
     Some(
         commands
             .spawn((
                 Transform::from_translation(at),
                 Emitter {
-                    pak: pak.to_owned(),
+                    pak: p.name,
                     volume: p.f32("volume").unwrap_or(1.0),
                     falloff: p.f32("fallOff").unwrap_or(10.0).max(0.1),
                     state: LoopState::Off,
-                    ears: None,
+                    ears: false,
                     class: volume_set(p.str("volumeSet")),
                     stop: None,
                     fresh: true,
                 },
-                Name::new("sound emitter"),
             ))
             .id(),
     )
@@ -99,7 +102,7 @@ pub(super) fn skill_loops(
         let Some(e) = spawn_loop(
             &mut commands,
             &data,
-            &l.pak,
+            l.pak,
             l.on.and_then(|o| at.get(o).ok())
                 .map_or(l.at, |g| g.translation()),
         ) else {
@@ -188,7 +191,7 @@ pub(super) fn emitters(
     let stop = |commands: &mut Commands, e: Entity, em: &mut Emitter| {
         commands.entity(e).try_remove::<(Voice, VoiceStart)>();
         em.state = LoopState::Off;
-        em.ears = None;
+        em.ears = false;
     };
     for (e, gt, tf, mut em, lof, voice) in &mut q {
         if em.fresh {
@@ -201,8 +204,10 @@ pub(super) fn emitters(
         };
         let class = em.class;
         let d = at.distance(listener);
-        if let Some(ears) = &em.ears {
-            ears.set(sounds.listener.gains(at, em.falloff));
+        if em.ears
+            && let Some(voice) = voice
+        {
+            voice.set_ears(sounds.listener.gains(at, em.falloff));
         }
         match em.state {
             LoopState::Fading(left, total) => {
@@ -230,13 +235,13 @@ pub(super) fn emitters(
                 if !audible_gain(l.master, l.gain(class)) || l.voices >= VOICES {
                     continue;
                 }
-                let Some(info) = sounds.pak(&data, &em.pak) else {
+                let Some(info) = sounds.pak(&data, em.pak) else {
                     continue;
                 };
                 // A file not loaded yet is read in the background: the loop starts on a later frame.
-                let Some(file) = info
-                    .pick(gd_game_core::rng::u32(..))
-                    .and_then(|n| sounds.file_or_fetch(&data, n).ok())
+                let Some(file) = sounds
+                    .pick(&info, gd_game_core::rng::u32(..))
+                    .and_then(|n| sounds.fetch(&data, n).ok())
                 else {
                     continue;
                 };
@@ -247,12 +252,8 @@ pub(super) fn emitters(
                 let speed = file.speed(info.pitch(true, gd_game_core::rng::u32(..)));
                 debug!("loop {} starts {d:.1} m away at speed {speed:.3}", em.pak);
                 sounds.listener.voices += 1;
-                let ears = file.mono.then(|| {
-                    let ears = EarGains::default();
-                    ears.set(sounds.listener.gains(at, em.falloff));
-                    ears
-                });
-                em.ears = ears.clone();
+                let ears = file.mono.then(|| sounds.listener.gains(at, em.falloff));
+                em.ears = ears.is_some();
                 commands.entity(e).try_insert((
                     class,
                     VoiceStart {
@@ -267,7 +268,7 @@ pub(super) fn emitters(
                 let fade = em.stop.unwrap_or(LOOP_FADE);
                 em.state = LoopState::Fading(fade, fade);
             }
-            LoopState::Playing => match loop_rule(true, em.ears.is_some(), em.falloff, d) {
+            LoopState::Playing => match loop_rule(true, em.ears, em.falloff, d) {
                 LoopStep::Stop => {
                     debug!("loop {} stopped {d:.1} m away", em.pak);
                     stop(&mut commands, e, &mut em);

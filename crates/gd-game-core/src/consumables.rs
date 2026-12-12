@@ -7,7 +7,7 @@ pub struct UseAsk {
     pub bag: usize,
     pub x: u32,
     pub y: u32,
-    pub record: String,
+    pub record: gd_formats::name::Name,
     pub class: String,
     pub question: Option<&'static str>,
 }

@@ -2,10 +2,9 @@
 //! runtime resource and pure story reads. The systems are `gd_game::story`.
 use crate::data::GameData;
 use crate::prelude::*;
-use crate::story_env::DataEnv;
-use alloc::rc::Rc;
-use core::cell::RefCell;
-use gd_story::story::lua::{ScriptEnv, ScriptHost};
+use alloc::borrow::Cow;
+use gd_formats::text::TagTable;
+use gd_story::story::lua::ScriptHost;
 use gd_story::story::{Effect, Story};
 
 #[derive(Message, Clone, Debug)]
@@ -21,18 +20,18 @@ pub struct Notify(pub String);
 /// 10 super boss / nemesis spawned (pushed to the front).
 #[derive(Message, Clone, Debug)]
 pub struct CinematicText {
-    pub head: String,
-    pub sub: String,
+    pub head: Cow<'static, str>,
+    pub sub: Cow<'static, str>,
     pub sub_args: Vec<crate::floating::TextArg>,
     pub kind: u32,
     pub front: bool,
 }
 
 impl CinematicText {
-    pub fn plain(head: String, kind: u32) -> Self {
+    pub fn plain(head: impl Into<Cow<'static, str>>, kind: u32) -> Self {
         Self {
-            head,
-            sub: String::new(),
+            head: head.into(),
+            sub: Cow::Borrowed(""),
             sub_args: Vec::new(),
             kind,
             front: false,
@@ -55,11 +54,13 @@ pub struct StoryActor(pub u32);
 
 pub const PLAYER_ID: u32 = 0x3fff_ffff;
 
-/// `!Send` (Lua VM), so a non-send resource.
+/// `!Send` (Lua VM), so a non-send resource. The host works on `story` only through the story its entry points
+/// are given (`ScriptHost::update(&mut rt.story, ..)`).
 pub struct StoryRuntime {
-    pub story: Rc<RefCell<Story>>,
-    pub env: Rc<DataEnv>,
+    pub story: Story,
     pub host: ScriptHost,
+    /// The session's localisation tags (the host's [`DataEnv`](gd_story::story::lua::DataEnv) has them too).
+    pub tags: &'static TagTable,
     pub notices: crate::notify::NotificationQueue,
 }
 
@@ -67,9 +68,9 @@ impl StoryRuntime {
     /// `GameEngine::AddUINotification`: a text tag (localised) or plain text; empties the queue first.
     /// Systems write a [`Notify`] instead.
     pub fn notify(&mut self, tag: &str) {
-        let text = self.env.localize(tag).unwrap_or_else(|| tag.to_owned());
+        let text = self.tags.get(tag).unwrap_or(tag);
         self.notices
-            .push(gd_formats::text::strip_markup(&text), true);
+            .push(gd_formats::text::strip_markup(text), true);
     }
 }
 
@@ -84,13 +85,8 @@ pub struct NpcCast {
 }
 
 impl NpcCast {
-    pub fn effect(&self, data: &GameData) -> Option<String> {
-        let rec = data.db.get(self.skill.as_str())?;
-        rec.strs_iter("radiusEffectName")
-            .nth(self.level_index)
-            .or_else(|| rec.strs_iter("radiusEffectName").last())
-            .filter(|f| !f.is_empty())
-            .map(|f| f.to_string())
+    pub fn effect(&self, data: &GameData) -> Option<Sym> {
+        crate::skill_fx::listed_radius_effect(data.db.get_sym(self.skill)?, self.level_index)
     }
 }
 
@@ -101,11 +97,7 @@ pub fn owner_skill_level(data: &GameData, record: &str, skill: &str) -> Option<u
     let rec = data.db.get(record)?;
     let slots = if rec.class == "Npc" { 17 } else { 34 };
     (1..=slots)
-        .map_while(|i| {
-            rec.str(&format!("skillName{i}"))
-                .filter(|n| !n.is_empty())
-                .map(|n| (i, n))
-        })
+        .map_while(|i| rec.str(&format!("skillName{i}")).map(|n| (i, n)))
         .find(|(_, n)| n.eq_ignore_ascii_case(skill))
         .and_then(|(i, _)| {
             let v = rec.get(&format!("skillLevel{i}"))?.first()?;
@@ -125,7 +117,7 @@ pub enum StoryStage {
 /// An objective's shown text (`{^n}` / `^n` become line breaks) with the first condition's count through that
 /// condition's tag (`tagConditionHasKilled` / `tagConditionHasItem`: "{%t0} ({%d1}/{%d2})").
 pub fn objective_text(
-    tags: Option<&gd_formats::text::TagTable>,
+    tags: &gd_formats::text::TagTable,
     story: &Story,
     text: String,
     (qi, ti, oi): (usize, usize, usize),
@@ -144,9 +136,7 @@ pub fn objective_text(
         Some(9) => "tagConditionHasItem",
         _ => "tagConditionHasKilled",
     };
-    let fmt = tags
-        .and_then(|t| t.get(tag))
-        .unwrap_or("{%t0} ({%d1}/{%d2})");
+    let fmt = tags.get(tag).unwrap_or("{%t0} ({%d1}/{%d2})");
     // The loaded tag texts may have lost the braces.
     let (d, n) = (done.to_string(), need.to_string());
     fmt.replace("{%t0}", "%t0")

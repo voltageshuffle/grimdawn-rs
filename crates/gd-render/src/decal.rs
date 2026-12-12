@@ -53,11 +53,12 @@
 //! (`rand() × 2π / 32767` about the up axis) when `decalRotate`. The Decal
 //! record's own `rotate` is only used by `Decal::AddToWorld` (not on this path).
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
 use anvil_scene::math::Affine3A;
 use anvil_scene::mesh::{Indices, MeshTag};
+use gd_formats::options::Opt;
+use gd_formats::sym::Sym;
 
 #[derive(Debug, Clone)]
 pub struct DecalMaterial {
@@ -146,7 +147,7 @@ fn gate_level_decals(
         Query<&mut Visibility, Added<LevelDecal>>,
     )>,
 ) {
-    let on = options.is_none_or(|o| o.flag("detailObjects"));
+    let on = options.is_none_or(|o| o.flag(Opt::DetailObjects));
     let all = *last != Some(on);
     *last = Some(on);
     let want = if on {
@@ -220,10 +221,10 @@ impl DecalTiming {
 
 #[derive(Clone, Debug)]
 pub struct DecalRecord {
-    pub texture: String,
+    pub texture: Sym,
     /// `decal_bump.ssh`: its `bumpTexture` (normal map + specular).
-    pub bump: Option<String>,
-    pub glow: Option<String>,
+    pub bump: Option<Sym>,
+    pub glow: Option<Sym>,
     pub unlit: bool,
     pub width: f32,
     pub height: f32,
@@ -237,12 +238,12 @@ pub struct DecalRecord {
 
 impl DecalRecord {
     pub fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {
-        let texture = rec.str("texture")?.to_owned();
+        let texture = Sym::new(rec.str("texture")?);
         let shader = rec.str("shader").unwrap_or_default().to_ascii_lowercase();
         let bump_tex = rec
             .str("bumpTexture")
             .filter(|t| !t.is_empty())
-            .map(str::to_owned);
+            .map(Sym::new);
         let variants = rec.f32("variantsOnTexture").unwrap_or(1.0).max(1.0);
         let index = rec.f32("variantIndex").unwrap_or(1.0).clamp(1.0, variants);
         let ms = |k: &str| (rec.f32(k).unwrap_or(0.0) * 1000.0) as i32;
@@ -254,7 +255,7 @@ impl DecalRecord {
         };
         Some(Self {
             texture,
-            bump: bump_tex.clone().filter(|_| shader.contains("decal_bump")),
+            bump: bump_tex.filter(|_| shader.contains("decal_bump")),
             glow: bump_tex.filter(|_| shader.contains("decal_glow")),
             unlit: shader.contains("decal_selfillum"),
             width: rec.f32("width").unwrap_or(4.0).max(0.1),
@@ -311,17 +312,8 @@ pub fn decal_axes(f: Vec3, n_sum: Vec3) -> (Vec3, Vec3) {
     )
 }
 
-/// A height grid to gather decal triangles from: vertex (x, z) of the grid
-/// is at `origin + (x, h(x, z), z)`.
-pub enum Surface<'a> {
-    /// A level's terrain heightfield (`Terrain::GeometryBusStop`).
-    Terrain {
-        origin: Vec3,
-        height: &'a dyn Fn(i32, i32) -> Option<f32>,
-    },
-}
-
 /// A mesh's decal faces (`GraphicsMesh.decalVertices` / `decalFaces`), object space.
+#[derive(Default)]
 pub struct ReceiverMesh {
     pos: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -353,10 +345,10 @@ impl ReceiverMesh {
     }
 }
 
-/// A placed receiver: its mesh, placement, world AABB and each face's world AABB (padded for the 0.001 normal push +
-/// a rounding margin; the coarse per-face reject of [`Receiver::gather`]).
+/// A placed receiver: its mesh (`DecalReceivers::meshes` slot), placement, world AABB and each face's world AABB
+/// (padded for the 0.001 normal push + a rounding margin; the coarse per-face reject of [`Receiver::gather`]).
 struct Receiver {
-    mesh: Arc<ReceiverMesh>,
+    mesh: u32,
     tf: Affine3A,
     rot: Quat,
     min: Vec3,
@@ -364,12 +356,30 @@ struct Receiver {
     tri_bounds: Vec<(Vec3, Vec3)>,
 }
 
+/// One level's receivers and their joint world AABB (a whole far level is rejected at once).
+struct ReceiverLevel {
+    index: usize,
+    min: Vec3,
+    max: Vec3,
+    list: Vec<Receiver>,
+}
+
+/// A cached [`ReceiverMesh`] and how many receivers use it; at none it is freed and its slot reused.
+struct MeshSlot {
+    key: (usize, usize),
+    mesh: ReceiverMesh,
+    holders: u32,
+}
+
 /// The meshes decals project onto, per level: the static `Decoration`s
 /// (`World::GeometryBusStop`, module doc).
 #[derive(Resource, Default)]
 pub struct DecalReceivers {
-    levels: HashMap<usize, Vec<Receiver>>,
-    meshes: HashMap<String, Option<Arc<ReceiverMesh>>>,
+    levels: Vec<ReceiverLevel>,
+    meshes: Vec<MeshSlot>,
+    /// Live mesh slots by the address and length of the mesh path (record strings are `'static`).
+    ids: HashMap<(usize, usize), u32>,
+    free: Vec<u32>,
 }
 
 /// Whether a scenery record's actor takes decals: `IsStatic()` (only a
@@ -382,30 +392,66 @@ impl DecalReceivers {
     pub fn add_level<'a>(
         &mut self,
         index: usize,
-        objects: impl Iterator<Item = (&'a str, &'a gd_formats::msh::Mesh, Affine3A)>,
+        objects: impl Iterator<Item = (&'static str, &'a gd_formats::msh::Mesh, Affine3A)>,
     ) {
+        self.remove_level(index);
         let mut list = Vec::new();
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for (path, msh, tf) in objects {
-            let cached = match self.meshes.get(path) {
-                Some(m) => m,
-                None => self
-                    .meshes
-                    .entry(path.to_owned())
-                    .or_insert_with(|| ReceiverMesh::from_msh(msh).map(Arc::new)),
+            let key = (path.as_ptr() as usize, path.len());
+            let id = match self.ids.get(&key) {
+                Some(&id) => id,
+                None => {
+                    let Some(mesh) = ReceiverMesh::from_msh(msh) else {
+                        continue;
+                    };
+                    let slot = MeshSlot {
+                        key,
+                        mesh,
+                        holders: 0,
+                    };
+                    let id = match self.free.pop() {
+                        Some(id) => {
+                            self.meshes[id as usize] = slot;
+                            id
+                        }
+                        None => {
+                            self.meshes.push(slot);
+                            self.meshes.len() as u32 - 1
+                        }
+                    };
+                    self.ids.insert(key, id);
+                    id
+                }
             };
-            let Some(mesh) = cached.clone() else {
-                continue;
-            };
-            list.push(Receiver::new(mesh, tf));
+            let slot = &mut self.meshes[id as usize];
+            slot.holders += 1;
+            let r = Receiver::new(id, &slot.mesh, tf);
+            min = min.min(r.min);
+            max = max.max(r.max);
+            list.push(r);
         }
-        self.levels.insert(index, list);
+        self.levels.push(ReceiverLevel {
+            index,
+            min,
+            max,
+            list,
+        });
     }
 
     pub fn remove_level(&mut self, index: usize) {
-        self.levels.remove(&index);
-        // Drop the cached meshes no receiver holds anymore; a failed mesh (`None`) is re-derived on a reload.
-        self.meshes
-            .retain(|_, m| m.as_ref().is_some_and(|a| Arc::strong_count(a) > 1));
+        let Some(at) = self.levels.iter().position(|l| l.index == index) else {
+            return;
+        };
+        for r in self.levels.swap_remove(at).list {
+            let slot = &mut self.meshes[r.mesh as usize];
+            slot.holders -= 1;
+            if slot.holders == 0 {
+                self.ids.remove(&slot.key);
+                slot.mesh = ReceiverMesh::default();
+                self.free.push(r.mesh);
+            }
+        }
     }
 
     /// Adds the faces of every receiver in the box (centre `c`,
@@ -419,16 +465,22 @@ impl DecalReceivers {
         dynamic: bool,
     ) {
         let (lo, hi) = (c - Vec3::splat(e), c + Vec3::splat(e));
-        for r in self.levels.values().flatten() {
-            if (r.min - hi).max_element() <= 0.0 && (lo - r.max).max_element() <= 0.0 {
-                r.gather(patch, c, e, dec.min_normal_y, dynamic);
+        for level in &self.levels {
+            if (level.min - hi).max_element() > 0.0 || (lo - level.max).max_element() > 0.0 {
+                continue;
+            }
+            for r in &level.list {
+                if (r.min - hi).max_element() <= 0.0 && (lo - r.max).max_element() <= 0.0 {
+                    let mesh = &self.meshes[r.mesh as usize].mesh;
+                    r.gather(mesh, patch, c, e, dec.min_normal_y, dynamic);
+                }
             }
         }
     }
 }
 
 impl Receiver {
-    fn new(mesh: Arc<ReceiverMesh>, tf: Affine3A) -> Self {
+    fn new(id: u32, mesh: &ReceiverMesh, tf: Affine3A) -> Self {
         let world: Vec<Vec3> = mesh.pos.iter().map(|p| tf.transform_point3(*p)).collect();
         let (min, max) = world.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -451,7 +503,7 @@ impl Receiver {
             .collect();
         let rot = tf.to_scale_rotation_translation().1;
         Self {
-            mesh,
+            mesh: id,
             tf,
             rot,
             min,
@@ -465,17 +517,25 @@ impl Receiver {
     /// `c`, half-extent `e`) and whose front normal has y ≥ `min_normal_y`;
     /// vertices pushed out 0.001 along their normal. A dynamic decal leaves
     /// them out of N. The padded `tri_bounds` only pre-reject; the exact tests decide.
-    fn gather(&self, patch: &mut DecalPatch, c: Vec3, e: f32, min_normal_y: f32, dynamic: bool) {
+    fn gather(
+        &self,
+        mesh: &ReceiverMesh,
+        patch: &mut DecalPatch,
+        c: Vec3,
+        e: f32,
+        min_normal_y: f32,
+        dynamic: bool,
+    ) {
         let (lo, hi) = (c - Vec3::splat(e), c + Vec3::splat(e));
         let mut map: HashMap<u16, u32> = HashMap::default();
-        for (t, &(tlo, thi)) in self.mesh.tris.iter().zip(&self.tri_bounds) {
+        for (t, &(tlo, thi)) in mesh.tris.iter().zip(&self.tri_bounds) {
             if (tlo - hi).max_element() > 0.0 || (lo - thi).max_element() > 0.0 {
                 continue;
             }
             let world = t.map(|i| {
-                let n = self.rot * self.mesh.normals[i as usize];
+                let n = self.rot * mesh.normals[i as usize];
                 (
-                    self.tf.transform_point3(self.mesh.pos[i as usize]) + n * 0.001,
+                    self.tf.transform_point3(mesh.pos[i as usize]) + n * 0.001,
                     n,
                 )
             });
@@ -511,11 +571,15 @@ pub struct DecalPatch {
 }
 
 impl DecalPatch {
-    /// Adds the grid triangles of `s` whose AABB overlaps the box (centre `c`,
-    /// half-extent `e`).
-    pub fn gather(&mut self, s: &Surface, c: Vec3, e: f32) {
-        let Surface::Terrain { origin, height } = s;
-        let (origin, height) = (*origin, *height);
+    /// Adds the triangles of a level's terrain heightfield (`Terrain::GeometryBusStop`; vertex (x, z) is at
+    /// `origin + (x, height(x, z), z)`) whose AABB overlaps the box (centre `c`, half-extent `e`).
+    pub fn gather_terrain(
+        &mut self,
+        origin: Vec3,
+        height: impl Fn(i32, i32) -> Option<f32>,
+        c: Vec3,
+        e: f32,
+    ) {
         let lift = 0.03;
         let l = c - origin;
         let (x0, x1) = ((l.x - e).floor() as i32, (l.x + e).ceil() as i32);
@@ -698,9 +762,9 @@ pub fn textures_ready(
     held: &mut Vec<Handle<Image>>,
 ) -> bool {
     let mut ready = true;
-    for t in core::iter::once(dec.texture.as_str())
-        .chain(dec.bump.as_deref())
-        .chain(dec.glow.as_deref())
+    for t in core::iter::once(dec.texture)
+        .chain(dec.bump)
+        .chain(dec.glow)
     {
         ready &= textures.ready_held(data, t, held);
     }
@@ -709,7 +773,7 @@ pub fn textures_ready(
 
 /// Spawns the decal's layers (lit / unlit base, the additive glow) on `mesh` and returns them, each on its record's
 /// shared material ([`DecalMats`]) with its opacity in its `MeshTag` ([`alpha_tag`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn spawn(
     commands: &mut Commands,
     dec: &DecalRecord,
@@ -721,13 +785,10 @@ pub fn spawn(
     fade: Option<Option<Entity>>,
 ) -> Vec<Entity> {
     // UNORM like every texture: the decal is shaded in gamma space.
-    let Some(tex) = textures.get(data, &dec.texture, images) else {
+    let Some(tex) = textures.get(data, dec.texture, images) else {
         return Vec::new();
     };
-    let bump = dec
-        .bump
-        .as_deref()
-        .and_then(|t| textures.get(data, t, images));
+    let bump = dec.bump.and_then(|t| textures.get(data, t, images));
     let o = dec.timing.opacity(0);
     let mut out = Vec::new();
     let params = DecalParams {
@@ -756,7 +817,6 @@ pub fn spawn(
         MeshMaterial3d(mat),
         alpha_tag(o),
         anvil_scene::light::NotShadowCaster,
-        Name::new("decal"),
     ));
     if !dec.unlit {
         e.insert(crate::render::gbuffer_blend::GBufferBlend::Decal);
@@ -765,11 +825,7 @@ pub fn spawn(
         e.insert(DecalFade::new(dec.timing, owner));
     }
     out.push(e.id());
-    if let Some(glow) = dec
-        .glow
-        .as_deref()
-        .and_then(|t| textures.get(data, t, images))
-    {
+    if let Some(glow) = dec.glow.and_then(|t| textures.get(data, t, images)) {
         let key = (tex.id(), Some(glow.id()), strip, dec.unlit, true);
         let mat = mats.get_or_add(key, || DecalMaterial {
             params: DecalParams {
@@ -785,7 +841,6 @@ pub fn spawn(
             alpha_tag(o),
             anvil_scene::light::NotShadowCaster,
             crate::render::post::glow_aware_layers(),
-            Name::new("decal glow"),
         ));
         if let Some(owner) = fade {
             e.insert(DecalFade::new(dec.timing, owner));

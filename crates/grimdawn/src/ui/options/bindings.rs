@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 
 /// The list's row order (`KeyBindingList::AddRows`).
 pub(super) const ROW_ORDER: [u32; 67] = [
@@ -13,7 +14,7 @@ pub(super) fn binding_rows(
     o: &GameOptions,
     b: &KeyBindings,
 ) -> Vec<(u32, String, String, String)> {
-    let wasd = o.int("movementType") > 0;
+    let wasd = o.int(Opt::MovementType) > 0;
     ROW_ORDER
         .iter()
         .filter(|a| wasd || !(63..=66).contains(*a))

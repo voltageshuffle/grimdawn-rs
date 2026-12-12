@@ -260,7 +260,7 @@ pub struct PatrolState {
 /// `ControllerMonster::FindRandomPoint`: up to 5 tries at a random spot `lo..hi` from `center` (uniform in
 /// distance, not in area), on the ground, within `max_dy` of the monster's height (0: any), farther than
 /// `min_move` from it and reachable. Returns the path there.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn pick_spot(
     me: Vec3,
     center: Vec3,

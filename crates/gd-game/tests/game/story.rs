@@ -17,15 +17,9 @@ fn story_loads_the_save_and_ticks() {
     };
     first.spawn_player();
     first.step();
-    first
-        .app
-        .world()
-        .non_send::<StoryRuntime>()
-        .story
-        .borrow_mut()
-        .player
-        .tokens
-        .insert(TOKEN.into());
+    first.with_story(|rt| {
+        rt.story.player.tokens.insert(TOKEN);
+    });
     first
         .app
         .world_mut()
@@ -40,7 +34,7 @@ fn story_loads_the_save_and_ticks() {
     g.spawn_player();
     g.steps(5);
     let rt = g.app.world().non_send::<StoryRuntime>();
-    let story = rt.story.borrow();
+    let story = &rt.story;
     assert!(story.player.tokens.contains(TOKEN), "the save's tokens");
     assert_eq!(
         story.player.level, 12,

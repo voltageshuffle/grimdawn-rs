@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Frame-time benchmark (`GD_BENCH`, grimdawn `dev::bench`): builds the profiling binary with `dev`, runs each scene
+# RUNS times (default 3) with scripts/bench.options, and prints the median p50 / p99 per metric. Under Hyprland the
+# window is forced fullscreen with `hyprctl` (a tiling compositor otherwise sizes it to a tile); the scene's settle
+# time covers the resize.
+# Usage: scripts/bench [scene...]   (default: fx shadows geometry chars world)
+# Results: target/bench/<scene>-<run>.json, medians in target/bench/summary.txt.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+scenes=("$@")
+[ ${#scenes[@]} -gt 0 ] || scenes=(fx shadows geometry chars world)
+runs=${RUNS:-3}
+scripts/with-env cargo build -q --profile profiling -p grimdawn --features dev
+mkdir -p target/bench
+# Fullscreens the bench window once it maps (Hyprland only, Lua dispatch of 0.56+, without taking focus); fails the
+# run if it never does.
+fullscreen() {
+  command -v hyprctl >/dev/null || return 0
+  for _ in $(seq 1 200); do
+    if hyprctl clients -j | python3 -c 'import json,sys; sys.exit(0 if any(c["class"]=="grimdawn" for c in json.load(sys.stdin)) else 1)'; then
+      hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "class:^(grimdawn)$" })' >/dev/null
+      hyprctl clients -j | python3 -c 'import json,sys; sys.exit(0 if any(c["class"]=="grimdawn" and c["fullscreen"]==2 for c in json.load(sys.stdin)) else 1)' && return 0
+    fi
+    sleep 0.05
+  done
+  echo "bench: could not fullscreen the game window" >&2
+  return 1
+}
+for scene in "${scenes[@]}"; do
+  for run in $(seq 1 "$runs"); do
+    out="target/bench/$scene-$run.json"
+    rm -f "$out"
+    GD_BENCH="$scene@$out" GD_OPTIONS="$root/scripts/bench.options" GD_GOD=1 \
+      GD_SAVE_DIR="$root/target/bench/save" RUST_LOG=warn,grimdawn::dev::bench=info \
+      timeout 300 scripts/with-env target/profiling/grimdawn > "target/bench/$scene-$run.log" 2>&1 &
+    game=$!
+    fullscreen || { kill "$game"; exit 1; }
+    wait "$game" || true
+    [ -s "$out" ] || { echo "$scene run $run: no result (target/bench/$scene-$run.log)" >&2; exit 1; }
+  done
+done
+python3 - "${scenes[@]}" <<'EOF' | tee target/bench/summary.txt
+import json, statistics, sys, os
+runs = int(os.environ.get("RUNS", "3"))
+print(f"{'scene':10} {'metric':6} {'p50':>8} {'p99':>8}   p50 runs / p99 runs")
+for scene in sys.argv[1:]:
+    rs = [json.load(open(f"target/bench/{scene}-{i}.json")) for i in range(1, runs + 1)]
+    for m in ("frame", "cpu", "gpu"):
+        k = m + "_ms"
+        if any(r[k] is None for r in rs):
+            continue
+        p50 = [r[k]["p50"] for r in rs]
+        p99 = [r[k]["p99"] for r in rs]
+        print(f"{scene:10} {m:6} {statistics.median(p50):8.3f} {statistics.median(p99):8.3f}   "
+              + " ".join(f"{v:.2f}" for v in p50) + " / " + " ".join(f"{v:.2f}" for v in p99))
+EOF

@@ -47,7 +47,7 @@ pub(super) fn storms(
             continue;
         }
         s.timer += s.interval;
-        let Some(prec) = data.db.get(&s.projectile) else {
+        let Some(prec) = data.db.get_sym(s.projectile) else {
             continue;
         };
         let centre = if s.around_caster {
@@ -76,7 +76,7 @@ pub(super) fn storms(
                 start += Vec3::new(a2.cos() * r2, 0.0, a2.sin() * r2);
             }
             let speed = prec.f32("projectileVelocity").unwrap_or(20.0).max(1.0);
-            skill_launch_sound(&mut commands, &data, s.cast.skill.as_str(), start);
+            skill_launch_sound(&mut commands, &data, s.cast.skill, start);
             spawn_projectile(
                 &mut commands,
                 &data,
@@ -95,7 +95,7 @@ pub(super) fn storms(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // ECS query tuple
 pub(super) fn expanding_radii(
     mut commands: Commands,
     time: Res<Time>,
@@ -187,11 +187,11 @@ pub struct AreaEffect {
     pub(super) fx: Option<Entity>,
     /// Seconds between hits: `targetInterval` ms (default 1000, at least 400; `ProjectileAreaEffect::Load`).
     pub(super) interval: f32,
-    pub(super) projectile: Option<String>,
+    pub(super) projectile: Option<Sym>,
     pub(super) side: Option<crate::combat::Side>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn areas(
     mut commands: Commands,
     time: Res<Time>,
@@ -203,7 +203,6 @@ pub(super) fn areas(
     data: Res<GameData>,
 ) {
     for (e, mut a) in &mut q {
-        // The first update takes no time; the faction pack is the caster's at creation.
         let dt = if core::mem::take(&mut a.fresh) {
             let a = &mut *a;
             crate::combat::Side::lookup_kept(&sides, a.attacker, a.cast.hostile, &mut a.side);
@@ -218,12 +217,9 @@ pub(super) fn areas(
                 commands.entity(fx).try_despawn();
             }
             // `ProjectileAreaEffect::ProjectileStop`.
-            let end = a.projectile.as_deref().and_then(|r| {
-                crate::combat_sounds::projectile_hit(
-                    &data,
-                    r,
-                    crate::combat_sounds::ProjectileEvent::Hit { exploding: false },
-                )
+            let end = a.projectile.and_then(|r| {
+                ProjectileInfo::of(data.db.get_sym(r)?)
+                    .hit_sound(crate::combat_sounds::ProjectileEvent::Hit { exploding: false })
             });
             if let Some(pak) = end {
                 commands.write_message(gd_game_core::visuals::PlaySound {
@@ -288,16 +284,10 @@ pub(crate) fn spawn_area(
     duration: f32,
     radius: f32,
 ) {
-    let li = cast.level_index;
-    let name = rec
-        .strs_iter("skillProjectileName")
-        .nth(li)
-        .or_else(|| rec.strs_iter("skillProjectileName").next())
-        .map(|s| s.to_string());
     spawn_area_of(
         commands,
         data,
-        name.as_deref(),
+        gd_game_core::skill_fx::area_projectile(rec, cast.level_index),
         cast,
         attacker,
         duration,
@@ -309,25 +299,23 @@ pub(crate) fn spawn_area(
 pub(crate) fn spawn_area_of(
     commands: &mut Commands,
     data: &GameData,
-    projectile: Option<&str>,
+    projectile: Option<Sym>,
     cast: Casting,
     attacker: Entity,
     duration: f32,
     radius: f32,
 ) {
-    let prec = projectile.and_then(|p| data.db.get(p));
+    let prec = projectile.and_then(|p| data.db.get_sym(p));
     let interval = prec
         .as_ref()
         .and_then(|p| p.f32("targetInterval"))
         .unwrap_or(1000.0)
         .max(400.0)
         / 1000.0;
-    let record = prec.as_ref().map(|p| p.name.clone());
+    let record = prec.as_ref().map(|p| ProjectileInfo::of(p).sym);
     let fx = prec
-        .and_then(|p| p.str("projectileFlightFX").map(str::to_owned))
-        .and_then(|f| {
-            spawn_fx_looping(commands, data, &f, Transform::from_translation(cast.point))
-        });
+        .and_then(|p| ProjectileInfo::of(p).flight_fx)
+        .and_then(|f| spawn_fx_looping(commands, data, f, Transform::from_translation(cast.point)));
     let at = cast.point;
     let left = duration.max(0.0).trunc();
     let area = commands
@@ -341,14 +329,17 @@ pub(crate) fn spawn_area_of(
                 attacker,
                 fx,
                 interval,
-                projectile: record.clone(),
+                projectile: record,
                 side: None,
             },
             Transform::from_translation(at),
         ))
         .id();
     // `ProjectileAreaEffect::PlaySwipeSound`: at its own coordinates, tracked with it.
-    if let Some(pak) = record.and_then(|r| crate::combat_sounds::projectile_launch(data, &r)) {
+    if let Some(pak) = record
+        .and_then(|r| data.db.get_sym(r))
+        .and_then(|r| ProjectileInfo::of(r).launch_sound())
+    {
         commands.write_message(gd_game_core::visuals::PlaySoundOn { pak, on: area, at });
     }
 }

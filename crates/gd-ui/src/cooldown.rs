@@ -36,10 +36,12 @@
 //! option (off by default); the potion and evade slots use the skill rule
 //! (their own status functions are not decompiled). The overlay is its own
 //! node tree above the HUD (`GlobalZIndex(1)`).
+use super::hud::{HudSlot, SKILL_SLOTS};
 use super::{FontCache, HudValues};
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use anvil_scene::image::TextureFormat;
+use gd_formats::options::Opt;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::casting::Caster;
 use gd_game_core::data::GameData;
@@ -50,64 +52,40 @@ const WIPE: [f32; 4] = [0.0, 0.0, 0.0, 0.6];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotCooldown {
-    pub field: &'static str,
+    pub slot: HudSlot,
     pub label: String,
     pub left: f32,
     pub completion: f32,
     pub skill: Sym,
 }
 
-const HOT_SLOTS: [&str; 10] = [
-    "hudHotSlot1",
-    "hudHotSlot2",
-    "hudHotSlot3",
-    "hudHotSlot4",
-    "hudHotSlot5",
-    "hudHotSlot6",
-    "hudHotSlot7",
-    "hudHotSlot8",
-    "hudHotSlot9",
-    "hudHotSlot10",
-];
-
 pub fn slots(
     caster: &Caster,
     row: usize,
-    labels: &alloc::collections::BTreeMap<&'static str, String>,
+    labels: &[String; SKILL_SLOTS],
     out: &mut Vec<SlotCooldown>,
 ) {
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2, energy_potion, health_potion};
     let slot = |n: usize| caster.slots.get(n).and_then(|s| *s);
-    let shown = [
-        (
-            "hudEvadeButton",
-            Some(gd_game_core::fixed_sym!(gd_game::evade::EVADE)),
-        ),
-        ("hudPriPotionButton", Some(health_potion())),
-        ("hudSecPotionButton", Some(energy_potion())),
-    ]
-    .into_iter()
-    .chain(
-        HOT_SLOTS
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (*f, slot(i + row * SLOT_ROW2))),
-    )
-    .chain([
-        ("hudPriSkillButton", slot(SLOT_LEFT)),
-        ("hudSecSkillButton", slot(SLOT_RIGHT)),
-    ]);
     let mut n = 0;
-    for (field, skill) in shown {
+    for hud in HudSlot::SKILL {
+        let skill = match hud {
+            HudSlot::Evade => Some(gd_game_core::fixed_sym!(gd_game::evade::EVADE)),
+            HudSlot::PriPotion => Some(health_potion()),
+            HudSlot::SecPotion => Some(energy_potion()),
+            HudSlot::PriSkill => slot(SLOT_LEFT),
+            HudSlot::SecSkill => slot(SLOT_RIGHT),
+            _ => slot(hud.index() - HudSlot::Hot1.index() + row * SLOT_ROW2),
+        };
         let Some(skill) = skill else { continue };
         let Some(&left) = caster.cooldowns.get(skill).filter(|l| **l > 0.0) else {
             continue;
         };
         let completion = caster.cooldowns.completion(skill).unwrap_or(0.0);
-        let label = labels.get(field).map(String::as_str).unwrap_or("");
+        let label = labels[hud.index()].as_str();
         match out.get_mut(n) {
             Some(c) => {
-                c.field = field;
+                c.slot = hud;
                 if c.label != label {
                     c.label.clear();
                     c.label.push_str(label);
@@ -116,7 +94,7 @@ pub fn slots(
                 c.skill = skill;
             }
             None => out.push(SlotCooldown {
-                field,
+                slot: hud,
                 label: label.to_owned(),
                 left,
                 completion,
@@ -281,14 +259,12 @@ impl WipeMap {
 /// Returns the image and `rows`.
 fn wipe_atlas(map: &WipeMap, w: u32, h: u32) -> (Image, u32) {
     let steps = STEPS as u32 + 1;
-    // Rows per column: fill the height limit, but enough rows that the columns fit the width.
     let min_rows = steps.div_ceil((4096 / w.max(1)).max(1));
     let rows = (4096 / h.max(1)).max(min_rows).clamp(1, steps);
     let cols = steps.div_ceil(rows);
     let (aw, ah) = (w * cols, h * rows);
     let texels: [[u8; 4]; 17] = core::array::from_fn(|n| wipe_texel(WIPE[3] * n as f32 / 16.0));
     let mut px = vec![0u8; (aw * ah * 4) as usize];
-    // Per-pixel coverage count per step, as a difference array over the sample spans.
     let mut diff = vec![0i16; steps as usize + 1];
     for (i, samples) in map.0.as_chunks::<16>().0.iter().enumerate() {
         diff.fill(0);
@@ -333,7 +309,7 @@ const COOLDOWN_ROOT: RootTag = RootTag("cooldowns");
 
 #[derive(Component)]
 pub struct SlotShade {
-    field: &'static str,
+    slot: HudSlot,
     kind: Shade,
 }
 
@@ -344,7 +320,7 @@ enum Shade {
 
 #[derive(Component)]
 pub struct SlotText {
-    field: &'static str,
+    slot: HudSlot,
     secs: i64,
 }
 
@@ -353,7 +329,7 @@ pub struct Layout {
     scale: u32,
     generation: u64,
     counter: bool,
-    slots: Vec<(&'static str, Sym, String)>,
+    slots: Vec<(HudSlot, Sym, String)>,
     skills: gd_sim::skills::SkillBook,
 }
 
@@ -371,7 +347,7 @@ fn mask_rect(r: URect, top: f32, region: f32, completion: f32) -> URect {
 }
 
 /// Builds the overlay when the slots cooling down (or its inputs) change; every other frame updates it in place.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn draw(
     mut fresh: gd_game_core::session::NewSession,
@@ -401,7 +377,6 @@ pub fn draw(
         *last = None;
         wipes.clear();
     }
-    // Bound the atlas cache: one texture per geometry; a resolution / UI-scale change mints new geometries.
     if wipes.len() > 32 {
         wipes.clear();
     }
@@ -416,7 +391,7 @@ pub fn draw(
     if core::mem::replace(&mut *classic, assets.classic_hud()) != *classic {
         *last = None;
     }
-    let counter = options.flag("hotbarCooldownCounter");
+    let counter = options.flag(Opt::HotbarCooldownCounter);
     let cooldowns = &vitals.cooldowns;
     let scale = assets.scale(size).to_bits();
     let generation = assets.fonts.generation;
@@ -429,7 +404,7 @@ pub fn draw(
             && l.slots
                 .iter()
                 .zip(cooldowns)
-                .all(|(s, c)| s.0 == c.field && s.1 == c.skill && s.2 == c.label)
+                .all(|(s, c)| s.0 == c.slot && s.1 == c.skill && s.2 == c.label)
             && (!values.is_changed() || l.skills.same(&values.skills))
     });
     let kept = super::retire_roots(
@@ -441,9 +416,9 @@ pub fn draw(
     );
     let inv = 1.0 / win.scale_factor();
     if same {
-        let cooldown = |field: &str| cooldowns.iter().find(|c| c.field == field);
+        let cooldown = |slot: HudSlot| cooldowns.iter().find(|c| c.slot == slot);
         for (shade, mut node, img, mut vis) in &mut shades {
-            let Some(c) = cooldown(shade.field) else {
+            let Some(c) = cooldown(shade.slot) else {
                 continue;
             };
             let st = step(c);
@@ -472,9 +447,8 @@ pub fn draw(
                 Visibility::Hidden
             });
         }
-        // Only the kept root's texts: a retired root's despawn is queued.
         for (e, mut t, mut live) in &mut texts {
-            let Some(c) = cooldown(t.field) else { continue };
+            let Some(c) = cooldown(t.slot) else { continue };
             if kept != Some(parents.root_ancestor(e)) {
                 continue;
             }
@@ -494,7 +468,7 @@ pub fn draw(
         counter,
         slots: cooldowns
             .iter()
-            .map(|c| (c.field, c.skill, c.label.clone()))
+            .map(|c| (c.slot, c.skill, c.label.clone()))
             .collect(),
         skills: values.skills.clone(),
     });
@@ -517,10 +491,10 @@ pub fn draw(
     let mut shade: Option<Handle<Image>> = None;
     for c in cooldowns {
         let st = step(c);
-        let Some(rec) = m.str(c.field).map(str::to_owned) else {
+        let Some(rec) = m.str(c.slot.field()).map(str::to_owned) else {
             continue;
         };
-        let Some(r) = super::hud::slot_rect(&ui, c.field) else {
+        let Some(r) = super::hud::slot_rect(&ui, c.slot.field()) else {
             continue;
         };
         let circular = matches!(
@@ -536,7 +510,7 @@ pub fn draw(
                 ..
             })
         )
-        .then(|| super::hud::potion_bitmap(&ui.data.db, c.skill, &values.skills))
+        .then(|| super::hud::potion_bitmap(ui.data.db, c.skill, &values.skills))
         .flatten()
         .filter(|b| !b.mask.is_empty())
         .and_then(|b| ui.image(&b.mask).map(|(h, size)| (b, h, size)));
@@ -565,10 +539,7 @@ pub fn draw(
             (e, Shade::Wipe { w, h, circular }, st < STEPS)
         };
         ui.commands.entity(e).insert((
-            SlotShade {
-                field: c.field,
-                kind,
-            },
+            SlotShade { slot: c.slot, kind },
             if shown {
                 Visibility::Inherited
             } else {
@@ -591,7 +562,7 @@ pub fn draw(
             };
             let e = ui.live_text(at, &s);
             ui.commands.entity(e).put(SlotText {
-                field: c.field,
+                slot: c.slot,
                 secs: whole_secs(c.left),
             });
         }

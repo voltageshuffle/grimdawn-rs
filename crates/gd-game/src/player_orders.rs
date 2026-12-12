@@ -24,7 +24,7 @@ use crate::movement::{MovePath, MovementStage, apply_move_order};
 use crate::nav::Nav;
 use crate::prelude::*;
 use anvil_ecs::entity::Entities;
-use gd_game_core::character::Character;
+use gd_game_core::character::{CharCold, Character};
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{ControllerDirection, Player, PlayerSet};
@@ -91,7 +91,7 @@ impl Plugin for PlayerOrdersPlugin {
             .register_required_components::<Player, PrimaryUse>()
             .add_observer(ground_item_interactable)
             .add_observer(character_interactable)
-            .add_msg::<PlayerOrder>()
+            .add_message::<PlayerOrder>()
             .add_systems(
                 Update,
                 apply_orders
@@ -159,7 +159,7 @@ fn character_interactable(
         return;
     }
     let radius = gd_game_core::combat::get_radius(
-        data.db.get(&ch.record),
+        data.db.get_sym(ch.record),
         gd_game_core::combat::ACTOR_RADIUS,
     );
     commands.entity(ev.entity).put(Interactable {
@@ -169,21 +169,21 @@ fn character_interactable(
 }
 
 /// Routes an interact request (a click or the Interact key).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_interact(
     e: Entity,
     from: Vec3,
     path: &mut MovePath,
     cb: &mut Combatant,
     interact: &mut InteractTarget,
-    ch: &mut Character,
+    cold: &mut CharCold,
     nav: &Nav,
     objects: &Query<(&GlobalTransform, Option<&Interactable>)>,
     scratch: &mut gd_sim::nav::PathScratch,
 ) {
     cb.target = None;
     interact.0 = None;
-    ch.queued = None;
+    cold.queued = None;
     let Ok((gt, it)) = objects.get(e) else {
         return;
     };
@@ -201,8 +201,8 @@ fn apply_interact(
     }
 }
 
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // the engine system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_orders(
     mut orders: MessageReader<PlayerOrder>,
     mut used: MessageReader<crate::controller_target::UseObject>,
@@ -217,6 +217,7 @@ pub fn apply_orders(
             &mut Combatant,
             &mut InteractTarget,
             &mut Character,
+            &mut CharCold,
             &mut ControllerDirection,
             &mut PrimaryUse,
         ),
@@ -224,7 +225,7 @@ pub fn apply_orders(
     >,
     objects: Query<(&GlobalTransform, Option<&Interactable>)>,
 ) {
-    let Some((tf, mut path, mut cb, mut interact, mut ch, mut controller, mut primary)) =
+    let Some((tf, mut path, mut cb, mut interact, mut ch, mut cold, mut controller, mut primary)) =
         players.single_mut()
     else {
         orders.clear();
@@ -252,7 +253,7 @@ pub fn apply_orders(
                     &mut path,
                     &mut cb,
                     &mut interact,
-                    &mut ch,
+                    &mut cold,
                     &nav,
                     &objects,
                     &mut scratch,
@@ -267,7 +268,7 @@ pub fn apply_orders(
                 interact.0 = None;
                 // A queued skill stays and runs before the attack: the action queue drops a primary attack
                 // request while a skill waits (`AttackAction::QueryActionPermission`).
-                ch.queued
+                cold.queued
                     .take_if(|q| matches!(q, gd_game_core::character::QueuedAction::Move(_)));
             }
             PlayerOrder::Move { to, ground, camera } => {
@@ -282,7 +283,7 @@ pub fn apply_orders(
                 );
                 if busy && !ch.can_act() {
                     // Runs at the clip's `AllowInterrupt` point or its "End".
-                    ch.queued = Some(gd_game_core::character::QueuedAction::Move(order));
+                    cold.queued = Some(gd_game_core::character::QueuedAction::Move(order));
                 } else {
                     if busy {
                         // Recovery cancel: the cancelled remainder becomes the attack-delay
@@ -301,14 +302,13 @@ pub fn apply_orders(
                         &nav.0,
                         &mut scratch,
                         &data,
-                        &ch.record,
+                        ch.record.as_str(),
                         from,
                         order,
                     );
                 }
             }
             PlayerOrder::Controller { dir, length, aim } => {
-                // A held direction drops the pending interaction (a release does not).
                 if length > 0.0 {
                     interact.0 = None;
                 }
@@ -346,7 +346,7 @@ pub fn apply_orders(
             &mut path,
             &mut cb,
             &mut interact,
-            &mut ch,
+            &mut cold,
             &nav,
             &objects,
             &mut scratch,

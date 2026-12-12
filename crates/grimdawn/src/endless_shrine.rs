@@ -42,8 +42,8 @@ fn dress(
     mut a: CharAssets,
 ) {
     for (e, sh) in &new {
-        let db = a.data.db.clone();
-        let rec = db.get(&sh.record);
+        let db = a.data.db;
+        let rec = db.get_sym(sh.record);
         if let Some(mesh) = rec.and_then(|r| r.str("mesh"))
             && !a.models_ready([mesh])
         {
@@ -75,7 +75,7 @@ fn looks(
         }
         let first = look.shown.is_none();
         look.shown = Some(sh.used);
-        let Some(rec) = assets.data.db.get(&sh.record) else {
+        let Some(rec) = assets.data.db.get_sym(sh.record) else {
             continue;
         };
         let (anim, speed) = match (sh.used, first) {
@@ -86,10 +86,11 @@ fn looks(
                 "dormantToRestoredAnimationSpeed",
             ),
         };
-        if let Some(an) = rec
-            .str(anim)
-            .and_then(|p| assets.cache.anim(&assets.data, p))
-        {
+        if let Some(an) = rec.str(anim).and_then(|p| {
+            assets
+                .anims
+                .anim(&assets.data, gd_formats::sym::Sym::new(p))
+        }) {
             commands.entity(e).put(Animator {
                 anim: an,
                 time: 0.0,
@@ -108,7 +109,9 @@ fn looks(
         if let Some(r) = rec.str(key).filter(|r| !r.is_empty()) {
             let at = rec
                 .str(attach)
-                .and_then(|name| skel?.msh.attach_point(name))
+                .and_then(|name| {
+                    gd_game_core::character::mesh_of(&assets.msh, &skel?.msh).attach_point(name)
+                })
                 .map_or(Transform::IDENTITY, |ap| {
                     let c = &ap.coords;
                     let axes = Mat3::from_cols(
@@ -149,10 +152,10 @@ fn proxy_sound(
         if let Some(snd) = data
             .db
             .get(&r.record)
-            .and_then(|rec| rec.str("proxyActivateSound").map(str::to_owned))
+            .and_then(|rec| rec.str("proxyActivateSound"))
             .filter(|s| !s.is_empty())
         {
-            gd_audio::play_pak(&mut commands, &data, &mut sounds, &snd, Some(r.at));
+            gd_audio::play_pak(&mut commands, &data, &mut sounds, snd, Some(r.at));
         }
     }
 }

@@ -105,7 +105,7 @@ fn with<R>(
 
 fn crafting_pays_and_takes_reagents(g: &mut TestGame) {
     let db = g.data().db;
-    let bp = first_blueprint(&db);
+    let bp = first_blueprint(db);
     let p = g.player();
     let req = *g.get::<Requirements>(p);
     // Not enough reagents: refused, nothing taken.
@@ -221,11 +221,11 @@ fn salvage_keeps_the_component(g: &mut TestGame) {
 
 fn seed_reroll_changes_the_seed(g: &mut TestGame) {
     let r = with(g, |data, inv, stash, gold| {
-        let idb = gd_sim::items::ItemDb::new(data.db.clone());
+        let idb = data.db;
         let mut it = item(SWORD);
         let res = reroll_item(
             data,
-            &idb,
+            idb,
             &mut it,
             Kind::Seed,
             true,

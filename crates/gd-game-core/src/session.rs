@@ -3,7 +3,6 @@
 //! `gd_game::session::end_session_state` tears it down and moves [`SessionEpoch`]. The port never writes to the
 //! game's save folder: [`SaveDir`] is its own.
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::{fs, path};
 use gd_formats::save::Shared;
 use gd_formats::save::gdc::Gdc;
@@ -207,7 +206,7 @@ pub fn is_ultimate_veteran(g: &Gdc) -> bool {
 }
 
 #[derive(Resource, Clone)]
-pub struct LoadedCharacter(pub Arc<Gdc>);
+pub struct LoadedCharacter(pub Gdc);
 
 /// Where the player should appear; absent until known.
 #[derive(Resource, Clone, Copy)]

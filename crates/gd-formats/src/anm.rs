@@ -7,13 +7,12 @@
 //! loader negates x,y,z of both quaternions. Quaternions are (x, y, z, w).
 //!
 //! Floating-point sampling uses `anvil_platform::math::Float` (libm).
-use crate::msh::{Coords, MifBlock, parse_mif};
+use crate::msh::{Coords, Mesh, MifBlock, parse_mif};
 use crate::sym::Sym;
-use crate::util::{Reader, latin1};
-use alloc::{borrow::ToOwned, string::String, vec::Vec};
+use crate::util::{Reader, latin1_cow};
+use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -166,10 +165,9 @@ pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     Slerp::new(a, b).at(t)
 }
 
-/// One bone's keys. The columns are the same data as [`Self::keys`], split per component and
-/// prepared for sampling: sampling reads two adjacent frames of each component, so the columns keep
-/// those reads in one cache line instead of striding 56-byte keys, and the rotation slerps between
-/// the keys are built once.
+/// One bone's keys. The columns are the same data as [`Self::keys`], split per component for
+/// sampling (two adjacent frames of a component share a cache line instead of striding 56-byte
+/// keys); the rotation slerps between keys are built once.
 #[derive(Debug, Clone)]
 pub struct Track {
     pub bone: String,
@@ -336,19 +334,6 @@ impl Track {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CallbackPoint {
-    pub name: String,
-    pub frame: i32,
-}
-
-#[derive(Debug, Clone)]
-pub struct EntityEvent {
-    pub frame: i32,
-    pub entity: String,
-    pub attach: String,
-}
-
 /// A trailer `CallbackPoint` / `CreateEntity` / `RemoveEntity` block with its frame read once
 /// ([`Animation::events`]).
 #[derive(Debug, Clone, Copy)]
@@ -456,7 +441,7 @@ pub enum TrailerEventKind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Animation {
     /// 1 = headerless legacy, 2 = "ANM\x02".
     pub version: u32,
@@ -464,56 +449,81 @@ pub struct Animation {
     /// Frames per second (`GetPose` uses frame = fps * ms / 1000).
     pub frame_rate: u32,
     pub tracks: Vec<Track>,
-    /// Parsed text trailer (CallbackPoint / CreateEntity / RemoveEntity /
-    /// RagDollData blocks).
-    pub trailer: Vec<MifBlock>,
-    /// [`Self::trailer`]'s callback and entity blocks in trailer order.
+    /// The text trailer's `CallbackPoint` / `CreateEntity` / `RemoveEntity` blocks in trailer order.
     events: Vec<TrailerEvent>,
+    /// The trailer's `RagDollData` block (the first), `None` without one.
+    ragdoll: Option<RagdollData>,
     /// The latest frame of a `CallbackPoint` block, `None` without one.
     last_callback: Option<f32>,
-    /// Each skeleton's bone → track map for [`pose_mesh_abs_into`]. Entries of dropped skeletons
-    /// are dropped with them.
-    bone_maps: BoneMaps,
+    /// The skeletons this clip was matched to; every character playing it on one shares the map.
+    track_maps: TrackMaps,
 }
 
-/// [`Animation::bone_maps`]' cache.
-#[derive(Default)]
-struct BoneMaps(Mutex<Vec<BoneMap>>);
+/// A clip's tracks matched to one skeleton's bones, built once per (clip, skeleton) by [`Animation::track_map`].
+/// The maps of a clip are an append-only chain.
+pub struct TrackMap {
+    /// [`Mesh::skeleton`] of the bones it was built for.
+    skeleton: u64,
+    next: spin::Once<Box<TrackMap>>,
+    /// Each track's bone index in the skeleton (`u16::MAX`: a bone it lacks).
+    pub bones: Vec<u16>,
+    /// The tracks cover every bone of the skeleton, so a sample overwrites a whole pose.
+    pub full: bool,
+}
 
-impl core::fmt::Debug for BoneMaps {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("BoneMaps")
+#[derive(Default)]
+struct TrackMaps(spin::Once<Box<TrackMap>>);
+
+impl Clone for TrackMaps {
+    fn clone(&self) -> Self {
+        Self::default()
     }
 }
 
-/// One skeleton's entry of [`Animation::bone_maps`]: per bone, its track index (`u16::MAX`: none).
-#[derive(Debug, Clone)]
-struct BoneMap {
-    mesh: alloc::sync::Weak<crate::msh::Mesh>,
-    tracks: Vec<u16>,
+impl core::fmt::Debug for TrackMaps {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TrackMaps")
+    }
 }
 
-impl Clone for Animation {
-    /// The bone maps are derived data: a copy builds its own.
-    fn clone(&self) -> Self {
-        Self {
-            version: self.version,
-            num_frames: self.num_frames,
-            frame_rate: self.frame_rate,
-            tracks: self.tracks.clone(),
-            trailer: self.trailer.clone(),
-            events: self.events.clone(),
-            last_callback: self.last_callback,
-            bone_maps: Default::default(),
+/// `PhysicsUtil::GetEffectEnum` (Engine.dll).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RagdollEffect {
+    /// 0: the bodies keep the character's motion.
+    Crumple,
+    /// 1: thrown along the motion's direction.
+    TakeHit,
+    /// 2: thrown every which way.
+    Random,
+}
+
+impl RagdollEffect {
+    /// "Crumple" 0, "Random" 2, anything else (empty too) 1.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "Crumple" => RagdollEffect::Crumple,
+            "Random" => RagdollEffect::Random,
+            _ => RagdollEffect::TakeHit,
         }
     }
 }
 
-fn trailer_events(trailer: &[MifBlock]) -> (Vec<TrailerEvent>, Option<f32>) {
+/// A clip's `RagDollData { effectType, direction (Push|Pull), elevation (Upward|Downward), push (Left|Right) }`
+/// block (`GraphicsAnim::GetRagDollEffectType` & co.). A skill captures its clip's block
+/// (`Skill::CaptureAnimationRagDollInfo`); its `effectType` is the hit's ragdoll effect when the skill names
+/// none. Only the effect is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RagdollData {
+    /// `effectType`; `None` when the block lacks it.
+    pub effect: Option<RagdollEffect>,
+}
+
+fn trailer_events(trailer: &[MifBlock]) -> (Vec<TrailerEvent>, Option<f32>, Option<RagdollData>) {
     let mut last: Option<f32> = None;
+    let mut ragdoll = None;
     let events = trailer
         .iter()
-        .filter_map(|b| match b.kind.as_str() {
+        .filter_map(|b| match b.kind {
             "CallbackPoint" => {
                 let frame = b.int("frame").unwrap_or(0) as f32;
                 last = Some(last.map_or(frame, |l| l.max(frame)));
@@ -532,13 +542,31 @@ fn trailer_events(trailer: &[MifBlock]) -> (Vec<TrailerEvent>, Option<f32>) {
                     attach: Sym::new(b.str("attach").unwrap_or_default()),
                 },
             }),
+            "RagDollData" => {
+                ragdoll.get_or_insert(RagdollData {
+                    effect: b.str("effectType").map(RagdollEffect::parse),
+                });
+                None
+            }
             _ => None,
         })
         .collect();
-    (events, last)
+    (events, last, ragdoll)
 }
 
 impl Animation {
+    /// A file's frame count and frame rate, read from its header without parsing the tracks.
+    pub fn header(data: &[u8]) -> Result<(u32, u32)> {
+        let body = match data {
+            [b'A', b'N', b'M', 2, rest @ ..] => rest,
+            [b'A', b'N', b'M', v, ..] => bail!("unsupported ANM version {v}"),
+            _ => data,
+        };
+        let mut r = Reader::new(body);
+        let _bones = r.i32()?;
+        Ok((r.u32()?, r.u32()?))
+    }
+
     pub fn parse(data: &[u8]) -> Result<Self> {
         let (version, body) = if data.len() >= 4 && &data[..3] == b"ANM" {
             if data[3] != 2 {
@@ -581,19 +609,56 @@ impl Animation {
             }
             tracks.push(Track::new(bone, keys));
         }
-        let text = latin1(r.bytes(r.remaining())?);
-        let trailer = parse_mif(&text).context("anm text trailer")?;
-        let (events, last_callback) = trailer_events(&trailer);
+        let text = latin1_cow(r.bytes(r.remaining())?);
+        let (events, last_callback, ragdoll) =
+            trailer_events(&parse_mif(&text).context("anm text trailer")?);
         Ok(Self {
             version,
             num_frames,
             frame_rate,
             tracks,
-            trailer,
             events,
+            ragdoll,
             last_callback,
-            bone_maps: Default::default(),
+            track_maps: TrackMaps::default(),
         })
+    }
+
+    /// The track → bone map for `mesh`'s skeleton (case-insensitive names, as the engine's pose lookup), built on
+    /// first use; every mesh with the same bone names shares it.
+    pub fn track_map(&self, mesh: &Mesh) -> &TrackMap {
+        let mut link = &self.track_maps.0;
+        loop {
+            let m = link.call_once(|| Box::new(self.build_track_map(mesh)));
+            if m.skeleton == mesh.skeleton {
+                return m;
+            }
+            link = &m.next;
+        }
+    }
+
+    fn build_track_map(&self, mesh: &Mesh) -> TrackMap {
+        let bones: Vec<u16> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                mesh.bone_index(&t.bone)
+                    .and_then(|i| u16::try_from(i).ok())
+                    .unwrap_or(u16::MAX)
+            })
+            .collect();
+        let mut covered = alloc::vec![false; mesh.bones.len()];
+        for &b in &bones {
+            if let Some(c) = covered.get_mut(b as usize) {
+                *c = true;
+            }
+        }
+        TrackMap {
+            skeleton: mesh.skeleton,
+            next: spin::Once::new(),
+            full: covered.iter().all(|&c| c),
+            bones,
+        }
     }
 
     pub fn events(&self) -> &[TrailerEvent] {
@@ -610,44 +675,17 @@ impl Animation {
             .find(|t| t.bone.eq_ignore_ascii_case(bone))
     }
 
-    pub fn callback_points(&self) -> Vec<CallbackPoint> {
-        self.trailer
-            .iter()
-            .filter(|b| b.kind == "CallbackPoint")
-            .map(|b| CallbackPoint {
-                name: b.str("name").unwrap_or_default().to_owned(),
-                frame: b.int("frame").unwrap_or(0),
-            })
-            .collect()
-    }
-
-    pub fn create_entities(&self) -> Vec<EntityEvent> {
-        self.trailer
-            .iter()
-            .filter(|b| b.kind == "CreateEntity")
-            .map(|b| EntityEvent {
-                frame: b.int("frame").unwrap_or(-1),
-                entity: b.str("entity").unwrap_or_default().to_owned(),
-                attach: b.str("attach").unwrap_or_default().to_owned(),
-            })
-            .collect()
-    }
-    /// `RagDollData { effectType, direction (Push|Pull), elevation (Upward|Downward), push (Left|Right) }`:
-    /// `GraphicsAnim::GetRagDollEffectType` & co. A skill captures the block of the clip it starts with
-    /// (`Skill::CaptureAnimationRagDollInfo`); its `effectType` is the hit's ragdoll effect
-    /// when the skill names none.
-    pub fn ragdoll(&self) -> Option<&MifBlock> {
-        self.trailer.iter().find(|b| b.kind == "RagDollData")
+    pub fn ragdoll(&self) -> Option<RagdollData> {
+        self.ragdoll
     }
 }
 
-/// Mesh-space skinning matrices for a pose, as `GraphicsMesh::GetAbsCoords`
-/// computes them:
+/// Mesh-space skinning matrices for a pose (`GraphicsMesh::GetAbsCoords`):
 /// `anim_abs[i] = anim_abs[parent] * bone.local * key(i)`,
-/// `skin[i] = anim_abs[i] * inverse(bone.abs)`. Bones without a track use an
-/// identity key (i.e. stay at their bind pose relative to the parent).
+/// `skin[i] = anim_abs[i] * inverse(bone.abs)`. Bones without a track use an identity key (bind
+/// pose relative to the parent).
 pub fn pose_mesh(
-    mesh: &alloc::sync::Arc<crate::msh::Mesh>,
+    mesh: &crate::msh::Mesh,
     anim: &Animation,
     frame: f32,
     looped: bool,
@@ -663,7 +701,7 @@ pub fn pose_mesh(
 }
 
 pub fn pose_mesh_abs_into(
-    mesh: &alloc::sync::Arc<crate::msh::Mesh>,
+    mesh: &crate::msh::Mesh,
     anim: &Animation,
     frame: f32,
     looped: bool,
@@ -672,37 +710,10 @@ pub fn pose_mesh_abs_into(
     let n = mesh.bones.len();
     abs.clear();
     abs.resize(n, Coords::IDENTITY);
-    let mut maps = anim.bone_maps.0.lock();
-    maps.retain(|m| m.mesh.strong_count() > 0);
-    // The dead entries are gone, so a live `Weak` pointing at `mesh` is `mesh`'s.
-    let at = maps
-        .iter()
-        .position(|m| core::ptr::eq(m.mesh.as_ptr(), alloc::sync::Arc::as_ptr(mesh)));
-    let tracks = match at {
-        Some(i) => &maps[i].tracks,
-        None => {
-            maps.push(BoneMap {
-                mesh: alloc::sync::Arc::downgrade(mesh),
-                tracks: mesh
-                    .bones
-                    .iter()
-                    .map(|b| {
-                        anim.tracks
-                            .iter()
-                            .position(|t| t.bone.eq_ignore_ascii_case(&b.name))
-                            .and_then(|i| u16::try_from(i).ok())
-                            .unwrap_or(u16::MAX)
-                    })
-                    .collect(),
-            });
-            &maps.last().unwrap().tracks
-        }
-    };
     let mut done = crate::msh::BoneSet::new(n);
     struct Ctx<'a> {
         mesh: &'a crate::msh::Mesh,
         anim: &'a Animation,
-        tracks: &'a [u16],
     }
     fn go(
         i: usize,
@@ -720,15 +731,15 @@ pub fn pose_mesh_abs_into(
             .parent
             .map(|p| go(p, ctx, f, l, abs, done))
             .unwrap_or(Coords::IDENTITY);
-        let key = match ctx.tracks[i] {
-            u16::MAX => IDENTITY_KEY,
-            t => ctx.anim.tracks[t as usize].sample(f, l),
-        };
+        let key = ctx
+            .anim
+            .track(&b.name)
+            .map_or(IDENTITY_KEY, |t| t.sample(f, l));
         abs[i] = parent.mul(&b.local).mul(&key.to_coords());
         done.insert(i);
         abs[i]
     }
-    let ctx = Ctx { mesh, anim, tracks };
+    let ctx = Ctx { mesh, anim };
     for i in 0..n {
         go(i, &ctx, frame, looped, abs, &mut done);
     }

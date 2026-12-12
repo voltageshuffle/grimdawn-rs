@@ -42,7 +42,7 @@ impl Plugin for TradePlugin {
         app.init_default::<Trade>()
             .init_default::<TradeLayout>()
             .init_default::<Clipboard>()
-            .add_msg::<DismissPrompt>()
+            .add_message::<DismissPrompt>()
             .add_systems(
                 PreUpdate,
                 search_input
@@ -93,11 +93,10 @@ fn boxed_items(trade: Res<Trade>, mut boxed: ResMut<gd_game::save::BoxedItems>) 
 
 /// Closes the window (the inventory window closed, the Illusionist's close button) with `ServiceRequest::Close`,
 /// resets it on any `ServiceRequest::Close`, and shows what a `ServiceAnswer` says.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn service_answers(
     mut commands: Commands,
     fonts: Res<gd_ui_kit::text::FontCache>,
-    // Option: the stash exists once `init_stash` ran; without it the crafter knows no learned blueprints.
     stash: Option<Res<Stash>>,
     mut trade: ResMut<Trade>,
     markets: Res<Markets>,
@@ -120,7 +119,6 @@ fn service_answers(
         trade.version += 1;
     }
     if let Some(open) = &trade.open {
-        // The Illusionist's window stands alone (no inventory beside it).
         let alone = matches!(open, TradeOpen::Illusionist { .. });
         if (!panels.character && !alone) || trade.illusion.close {
             trade.illusion = Default::default();
@@ -162,7 +160,7 @@ fn service_answers(
                     .map(|s| s.formulas.formula_records())
                     .unwrap_or_default();
                 let list =
-                    gd_ui::state::crafting::CraftList::build(&data, rec, &learned, &|t: &str| {
+                    gd_ui::state::crafting::CraftList::build(&data, rec, &learned, |t: &str| {
                         fonts.tag(t).to_string()
                     });
                 info!("crafting: {} recipes", list.recipes.len());
@@ -203,7 +201,7 @@ fn service_answers(
         }
     }
 }
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub(super) fn trade_inputs(
     mut trade: ResMut<gd_ui::state::trade::Trade>,

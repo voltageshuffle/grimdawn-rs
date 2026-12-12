@@ -122,15 +122,15 @@ fn box_button(
     Some(r)
 }
 
-pub fn close_sound(data: &GameData) -> Option<String> {
-    data.db.get(CLOSE)?.str("soundNameDown").map(str::to_owned)
+pub fn close_sound(data: &GameData) -> Option<&'static str> {
+    data.db.get(CLOSE)?.str("soundNameDown")
 }
 
 /// The box's frame, question, close slot and buttons; returns the button rects (in order) and the
 /// close rect. PORT: the stock box is fixed at its texture's size; here it grows to fit the
 /// question and the button labels, and the button row is centred (the stock Ok sits 2 px left).
-fn frame(
-    ui: &mut Ui,
+fn frame<'a>(
+    ui: &mut Ui<'a, '_, '_>,
     text: &str,
     look: Look,
     buttons: &[(&str, Hit)],
@@ -141,8 +141,8 @@ fn frame(
         .map(str::to_owned)
         .and_then(|p| ui.image(&p))?;
     let (w0, h0) = (ui.sc(sz.x as f32), ui.sc(sz.y as f32));
-    struct Btn {
-        rec: gd_formats::arz::Record,
+    struct Btn<'a> {
+        rec: &'a gd_formats::arz::Record,
         hit: Hit,
         w: f32,
         h: f32,
@@ -159,7 +159,7 @@ fn frame(
             .map(str::to_owned)
             .and_then(|p| ui.image(&p))?;
         let label = b.str("textTag").map(|t| ui.fonts.tag(t).to_string());
-        let w = super::widgets::button_width(ui, &b, ui.sc(bsz.x as f32), label.as_deref());
+        let w = super::widgets::button_width(ui, b, ui.sc(bsz.x as f32), label.as_deref());
         let y = ui.sc(b.f32("bitmapPositionY").unwrap_or(0.0));
         btns.push(Btn {
             rec: b,
@@ -169,7 +169,7 @@ fn frame(
             y,
         });
     }
-    let tb = ui.record(PROMPT_TEXT).map(|t| TextBox::from_record(&t));
+    let tb = ui.record(PROMPT_TEXT).map(TextBox::from_record);
     let mut grow = 0.0;
     if let Some(tb) = &tb
         && let Some(style) = tb.style.as_deref()
@@ -198,7 +198,7 @@ fn frame(
         let cy = ui.sc(c.f32("bitmapPositionY").unwrap_or(0.0));
         box_button(
             ui,
-            &c,
+            c,
             Vec2::new(o.x + (w - w0) + cx, o.y + cy),
             Hit::Close,
             look,
@@ -228,7 +228,7 @@ fn frame(
     let mut x = o.x + (w - row_w) * 0.5;
     let mut rects = Vec::with_capacity(btns.len());
     for b in &btns {
-        rects.push(box_button(ui, &b.rec, Vec2::new(x, by), b.hit, look)?);
+        rects.push(box_button(ui, b.rec, Vec2::new(x, by), b.hit, look)?);
         x += b.w + gap;
     }
     Some((rects, close))

@@ -102,9 +102,6 @@ fn check(dirs: &[PathBuf]) -> Result<()> {
                             bump(format!("param type {t}"));
                         }
                     }
-                    for b in &m.mif {
-                        bump(format!("mif block {}", b.kind));
-                    }
                 }
                 Err(err) => {
                     errors += 1;
@@ -117,9 +114,6 @@ fn check(dirs: &[PathBuf]) -> Result<()> {
                 Ok(a) => {
                     bump(format!("anm version {}", a.version));
                     bump(format!("anm fps {}", a.frame_rate));
-                    for b in &a.trailer {
-                        bump(format!("anm block {}", b.kind));
-                    }
                 }
                 Err(err) => {
                     errors += 1;
@@ -156,11 +150,8 @@ fn info(file: &Path) -> Result<()> {
                 t.bone, k.translation, k.rotation, k.scale
             );
         }
-        for c in a.callback_points() {
-            println!("  callback {} @ {}", c.name, c.frame);
-        }
-        for e in a.create_entities() {
-            println!("  create {} @ {} on {}", e.entity, e.frame, e.attach);
+        for e in a.events() {
+            println!("  {e:?}");
         }
         return Ok(());
     }

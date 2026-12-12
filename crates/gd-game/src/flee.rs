@@ -69,7 +69,7 @@ pub struct Flee {
     /// the `fleeSound` pak.
     anim_chance: u32,
     sound_chance: u32,
-    pub sound: Option<String>,
+    pub sound: Option<&'static str>,
     pub run: Option<Run>,
     /// A trigger fired: flee from this enemy once free to.
     pub request: Option<Entity>,
@@ -134,8 +134,7 @@ impl Flee {
                 .max(0) as u32,
             sound: mon
                 .and_then(|m| m.str("fleeSound"))
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+                .filter(|s| !s.is_empty()),
             count: 0,
             delay_left: 0.0,
             run: None,
@@ -259,7 +258,11 @@ pub fn enemy_pos(foes: &[(Entity, Vec3, f32)], e: Entity) -> Option<Vec3> {
 }
 
 /// `FindEnemyUpdate` (FleeWhenEnemyClose): the 200 ms check.
-pub fn too_close_check(ai: &mut MonsterAi, me: Vec3, foes: &[(Entity, Vec3, f32)]) {
+pub fn too_close_check<'a>(
+    ai: &mut MonsterAi,
+    me: Vec3,
+    foes: impl Iterator<Item = &'a (Entity, Vec3, f32)>,
+) {
     if ai.flee.too_close <= 0.0 || ai.flee.behavior != Behavior::EnemyClose || ai.flee.run.is_some()
     {
         return;
@@ -268,7 +271,6 @@ pub fn too_close_check(ai: &mut MonsterAi, me: Vec3, foes: &[(Entity, Vec3, f32)
         return;
     }
     let near = foes
-        .iter()
         .map(|f| (f.0, f.1.distance(me)))
         .filter(|f| f.1 < ai.flee.too_close + 0.1)
         .min_by(|a, b| a.1.total_cmp(&b.1));

@@ -89,6 +89,14 @@ pub struct Trade {
     pub search: TradeSearch,
 }
 
+/// Whose stock a search ran over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchSource {
+    Vendor(gd_formats::sym::Sym),
+    Stash { transfer: bool },
+    Crafter,
+}
+
 /// The trade windows' search box: its text, focus, and what the
 /// text finds in the open market or stash; the crafting panel filters its recipe list with the query instead.
 #[derive(Default)]
@@ -97,7 +105,7 @@ pub struct TradeSearch {
     pub focused: bool,
     pub edit: gd_sim::edit::EditState,
     pub hits: Vec<Vec<(u32, u32)>>,
-    pub searched: Option<(String, String)>,
+    pub searched: Option<(String, SearchSource)>,
 }
 
 impl TradeSearch {
@@ -151,8 +159,8 @@ impl Trade {
             return None;
         };
         Some(gd_game::trade::Shop {
-            key: key.clone(),
-            market: market.clone(),
+            key: *key,
+            market: *market,
             difficulty: loaded.map_or(0, |c| c.0.info.difficulty()),
         })
     }
@@ -183,8 +191,8 @@ impl Trade {
     }
 
     pub fn accepts(&self, item: &Item, data: &gd_game_core::data::GameData) -> Result<(), String> {
-        let idb = data.item_db();
-        gd_game::crafting::slot_accepts(&idb, self.slot_box(), item)
+        let idb = data.db;
+        gd_game::crafting::slot_accepts(idb, self.slot_box(), item)
     }
 }
 

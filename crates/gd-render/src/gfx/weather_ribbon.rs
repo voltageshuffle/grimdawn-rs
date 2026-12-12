@@ -9,8 +9,8 @@ use anvil_scene::image::Image;
 use anvil_scene::math::{Mat4, Vec3, Vec4};
 use anvil_scene::mesh::Mesh;
 
+use super::state;
 use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
@@ -106,7 +106,7 @@ fn variant(weather: bool, additive: bool, soft: bool, reverse: bool) -> usize {
 }
 impl Pipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
@@ -117,37 +117,25 @@ impl Pipelines {
             let additive = i & 2 != 0;
             let soft = i & 4 != 0;
             let reverse = i & 8 != 0;
-            let blend = gpu::BlendState {
-                color: gpu::BlendComponent {
-                    src_factor: gpu::vk::BlendFactor::SRC_ALPHA,
-                    dst_factor: if additive {
-                        gpu::vk::BlendFactor::ONE
-                    } else {
-                        gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA
-                    },
-                    operation: gpu::vk::BlendOp::ADD,
-                },
-                alpha: gpu::BlendComponent {
-                    src_factor: gpu::vk::BlendFactor::ZERO,
-                    dst_factor: gpu::vk::BlendFactor::ONE,
-                    operation: gpu::vk::BlendOp::ADD,
-                },
+            let dst = if additive {
+                gpu::vk::BlendFactor::ONE
+            } else {
+                gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA
             };
-            let targets = [Some(gpu::ColorTargetState {
+            let targets = state::target(
                 format,
-                blend: Some(blend),
-                write_mask: gpu::ColorWrites::ALL,
-            })];
-            let depth = gpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: false,
-                depth_compare: if reverse {
-                    gpu::vk::CompareOp::GREATER_OR_EQUAL
-                } else {
-                    gpu::vk::CompareOp::LESS_OR_EQUAL
-                },
-                bias: Default::default(),
+                Some(state::blend(
+                    gpu::vk::BlendFactor::SRC_ALPHA,
+                    dst,
+                    state::KEEP_ALPHA,
+                )),
+            );
+            let compare = if reverse {
+                gpu::vk::CompareOp::GREATER_OR_EQUAL
+            } else {
+                gpu::vk::CompareOp::LESS_OR_EQUAL
             };
+            let depth = state::depth(depth_format, compare, false);
             pipelines.push(pipeline::create(
                 gfx,
                 "gd_weather_ribbon",
@@ -161,11 +149,7 @@ impl Pipelines {
                 &[vertex_layout()],
                 &targets,
                 Some(depth),
-                gpu::PrimitiveState {
-                    topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                    cull_mode: gpu::vk::CullModeFlags::NONE,
-                    ..Default::default()
-                },
+                gpu::PrimitiveState::default(),
             ));
         }
         Ok(Self { pipelines })
@@ -178,35 +162,28 @@ struct Recorded {
     indices: u32,
 }
 
-/// A slot's layer-0 2D view of its texture (flipbooks and ordinary images both expose their first layer), rebuilt
-/// only when the slot's texture changes.
-struct SlotImage {
-    texture: gpu::Texture,
-    view: gpu::TextureView,
-}
-
 #[derive(Default)]
 pub struct Frame {
     records: Vec<WeatherDraw>,
-    images: Vec<SlotImage>,
     draws: Vec<Recorded>,
     push: Option<WeatherPush>,
     depth_read: Option<gpu::Texture>,
 }
 impl Frame {
     /// Prepare after mesh/texture upload and after the simulation filled the weather buffers.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
+        gfx: &gpu::Device,
         addrs: ViewAddrs,
         view: &ViewUniform,
         draws: &[Draw],
         meshes: &GpuMeshes,
-        textures: &GpuTextures,
+        textures: &mut GpuTextures,
         buffers: &Assets<ShaderBuffer>,
         shader_buffers: &mut ShaderBufferFrame,
         arena: &mut gpu::FrameArena,
-        scene_depth: &gpu::TextureView,
+        scene_depth: gpu::TextureView,
     ) {
         self.draws.clear();
         self.records.clear();
@@ -214,10 +191,17 @@ impl Frame {
         self.depth_read = None;
         let reverse = view.clip_from_view.z_axis.z == 0.0;
         for draw in draws {
-            let (Some(mesh), Some(texture)) = (meshes.get(draw.mesh), textures.get(draw.texture))
-            else {
+            // The shader samples one 2D picture: a flipbook shows its first frame.
+            let (Some(mesh), Some(image)) = (
+                meshes.get(draw.mesh),
+                textures.first_layer_view(gfx, draw.texture),
+            ) else {
                 continue;
             };
+            let sampler_index = textures
+                .get(draw.texture)
+                .expect("first_layer_view found it")
+                .sampler_index;
             let (particles, count) = if let Some(weather) = draw.weather {
                 let Some(data) = buffers
                     .get(weather.particles)
@@ -239,31 +223,9 @@ impl Frame {
             } else {
                 (0, mesh.index_count)
             };
-            let slot = self.draws.len();
-            if self
-                .images
-                .get(slot)
-                .is_none_or(|cached| cached.texture != texture.texture)
-            {
-                let view = texture.texture.create_view(&gpu::TextureViewDescriptor {
-                    dimension: Some(gpu::TextureViewDimension::D2),
-                    base_array_layer: 0,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                });
-                let cached = SlotImage {
-                    texture: texture.texture.clone(),
-                    view,
-                };
-                if slot == self.images.len() {
-                    self.images.push(cached);
-                } else {
-                    self.images[slot] = cached;
-                }
-            }
             let soft = draw.weather.is_some_and(|w| w.soft);
             if soft && self.depth_read.is_none() {
-                self.depth_read = Some(scene_depth.texture().clone());
+                self.depth_read = Some(gfx.view_texture(scene_depth));
             }
             self.records.push(WeatherDraw {
                 world_from_local: draw.world_from_local,
@@ -275,8 +237,8 @@ impl Frame {
                 ),
                 tint: draw.tint,
                 particles,
-                image: self.images[slot].view.index(),
-                smp: texture.sampler_index,
+                image: gfx.view_index(image),
+                smp: sampler_index,
             });
             self.draws.push(Recorded {
                 mesh: draw.mesh,
@@ -284,46 +246,39 @@ impl Frame {
                 indices: count,
             });
         }
-        self.images.truncate(self.draws.len());
         if self.records.is_empty() {
             return;
         }
         self.push = Some(WeatherPush {
             view: addrs.view,
             draws: arena.push_slice(&self.records).address,
-            scene_depth: scene_depth.index(),
+            scene_depth: gfx.view_index(scene_depth),
             _pad: 0,
         });
     }
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         pipelines: &Pipelines,
         meshes: &GpuMeshes,
     ) {
         let Some(push) = &self.push else { return };
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: self.depth_read.as_ref().as_slice(),
-            colors: &[gpu::Attachment {
-                view: target,
-                load: gpu::Load::Load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
+        let mut pass = state::begin_scene(
+            encoder,
+            self.depth_read.as_slice(),
+            target,
+            gpu::Load::Load,
+            depth,
+            gpu::Load::Load,
+        );
         let mut pushed = false;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(mesh) = meshes.get(draw.mesh) else {
                 continue;
             };
-            pass.set_pipeline(&pipelines.pipelines[draw.variant]);
+            pass.set_pipeline(pipelines.pipelines[draw.variant]);
             if !pushed {
                 pass.push(0, push);
                 pushed = true;

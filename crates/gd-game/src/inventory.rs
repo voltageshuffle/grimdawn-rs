@@ -1,5 +1,6 @@
 //! The inventory systems: the request handlers, equipment sync, initialization and the requirement sift.
 use crate::prelude::*;
+use anvil_ecs::change_detection::DetectChangesMut;
 #[cfg(feature = "dev")]
 use gd_formats::inventory::EquipSlot;
 use gd_formats::inventory::{Footprint, sort_sack};
@@ -20,11 +21,11 @@ pub struct InventoryPlugin;
 
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<EquipmentChanged>()
-            .add_msg::<NewItemSeen>()
-            .add_msg::<ApplyRequest>()
-            .add_msg::<SortBag>()
-            .add_msg::<InvRequest>()
+        app.add_message::<EquipmentChanged>()
+            .add_message::<NewItemSeen>()
+            .add_message::<ApplyRequest>()
+            .add_message::<SortBag>()
+            .add_message::<InvRequest>()
             .add_systems(
                 Update,
                 inventory_requests
@@ -57,8 +58,19 @@ impl Plugin for InventoryPlugin {
                 play_sounds
                     .after(InventorySet)
                     .run_if(resource_exists::<Inventory>),
-            );
+            )
+            .add_systems(Last, trim_infos.run_if(infos_over));
     }
+}
+
+fn infos_over(inv: Option<Res<Inventory>>) -> bool {
+    inv.is_some_and(|i| i.infos.over())
+}
+
+/// Frees the resolved-item table once past its cap; the table is exclusive here, and the clear is no inventory
+/// change.
+fn trim_infos(mut inv: ResMut<Inventory>) {
+    inv.bypass_change_detection().infos.trim();
 }
 
 fn apply_requests(
@@ -110,7 +122,7 @@ fn sort_bags(
         inv.sort_presses[button] = first.wrapping_add(1);
         let mut bag = core::mem::replace(&mut inv.bags[*b], Sack::new(0, 0, true));
         let tags = data.tags();
-        let sorted = sort_sack(&mut bag, first, |it| sort_key(&inv, &tags, it));
+        let sorted = sort_sack(&mut bag, first, |it| sort_key(&inv, tags, it));
         inv.bags[*b] = bag;
         if sorted.is_some() {
             inv.changed();
@@ -118,7 +130,7 @@ fn sort_bags(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_inv_requests(
     mut commands: Commands,
     mut msgs: MessageReader<InvRequest>,
@@ -219,7 +231,7 @@ fn apply_inv_requests(
                             cinematic.write(gd_game_core::story::CinematicText {
                                 head: "tagFormulaLearned".into(),
                                 sub: "tagFormulaLearn01".into(),
-                                sub_args: vec![gd_game_core::floating::TextArg::Tag(name)],
+                                sub_args: vec![gd_game_core::floating::TextArg::Tag(name.into())],
                                 kind: 2,
                                 front: false,
                             });
@@ -255,13 +267,13 @@ fn apply_inv_requests(
                                 .info(&h)
                                 .map(|i| i.size)
                                 .unwrap_or(Footprint { w: 1, h: 1 });
-                            let drop = gd_game_core::stash::ui_drop_sound(&data.db, &h);
+                            let drop = gd_game_core::stash::ui_drop_sound(data.db, &h);
                             // The footprint is centred on the cursor; it may overlap at most one item, which is
                             // swapped into the hand or, the same record with room, takes the stack.
                             let max = gd_game_core::stack::max_of(
                                 &inv,
                                 &h,
-                                gd_game_core::stack::engine_max(&data.db),
+                                gd_game_core::stack::engine_max(data.db),
                             );
                             let Some(sack) = inv.bags.get_mut(*bag) else {
                                 inv.held = Some(h);
@@ -292,7 +304,7 @@ fn apply_inv_requests(
                                 }
                             }
                             Some(h) => {
-                                let drop = gd_game_core::stash::ui_drop_sound(&data.db, &h);
+                                let drop = gd_game_core::stash::ui_drop_sound(data.db, &h);
                                 match inv.equip(h, *slot, req) {
                                     Ok(old) => {
                                         inv.sounds.extend(drop);
@@ -308,7 +320,7 @@ fn apply_inv_requests(
                             let mut item = Some(h);
                             for slot in doll_slots(&inv, item.as_ref().unwrap()) {
                                 let drop = gd_game_core::stash::ui_drop_sound(
-                                    &data.db,
+                                    data.db,
                                     item.as_ref().unwrap(),
                                 );
                                 match inv.equip(item.take().unwrap(), slot, req) {
@@ -357,7 +369,7 @@ fn stow(
         }
         return;
     };
-    let center = t.translation + crate::monster_skills::character_center(data, ch);
+    let center = t.translation + ch.center();
     match nav {
         Some(_) => {
             let to = crate::loot::Receiver { center, req };
@@ -403,7 +415,7 @@ fn right_click_bag(
         return None;
     }
     let info = inv.info(&placed.item)?;
-    let class = info.resolved.class.as_str();
+    let class = info.resolved.class;
     // A scroll / formula / note / unlock has a use handler only when its requirements are met; without it
     // `SmartAutoInsert` refuses it.
     if crate::consumables::use_gated(class)
@@ -418,7 +430,7 @@ fn right_click_bag(
         let valid = data
             .db
             .get(&placed.item.base_name)
-            .is_some_and(|r| gd_sim::items::crafting::formula_valid(&*data.db, r));
+            .is_some_and(|r| gd_sim::items::crafting::formula_valid(data.db, r));
         if valid
             && let Some(st) = stash.as_mut()
             && st.learn(&placed.item.base_name)
@@ -433,18 +445,20 @@ fn right_click_bag(
             let made = data
                 .db
                 .get(&placed.item.base_name)
-                .and_then(|r| gd_sim::items::crafting::made_item(r).map(str::to_owned))
-                .unwrap_or_else(|| placed.item.base_name.clone());
+                .and_then(|r| {
+                    gd_sim::items::crafting::made_item(r).map(gd_formats::name::Name::from)
+                })
+                .unwrap_or(placed.item.base_name);
             let item = Item {
-                base_name: made.clone(),
+                base_name: made,
                 stack_count: 1,
                 ..Default::default()
             };
             let name = inv
                 .info(&item)
-                .map(|i| gd_sim::items::naming::item_name(&data.tags(), &i.resolved))
+                .map(|i| gd_sim::items::naming::item_name(data.tags(), &i.resolved))
                 .filter(|n| !n.is_empty())
-                .unwrap_or(made);
+                .unwrap_or_else(|| made.as_str().to_owned());
             return Some(name);
         } else {
             info!(
@@ -460,7 +474,7 @@ fn right_click_bag(
             bag,
             x: placed.x,
             y: placed.y,
-            record: placed.item.base_name.clone(),
+            record: placed.item.base_name,
             class: class.to_owned(),
             question: None,
         });
@@ -533,11 +547,11 @@ pub fn sync_equipment(
     };
     inv.equipment_dirty = false;
     let worn = inv.worn();
-    let lost = crate::pets::removed_augments(&data.db, player, &loadout.items, &worn);
+    let lost = crate::pets::removed_augments(data.db, player, &loadout.items, &worn);
     if !lost.is_empty() {
         removed.write(lost);
     }
-    loadout.set_items(&data.db, worn);
+    loadout.set_items(data.db, worn);
     commands.entity(player).put(ProfileDirty);
     changed.write(EquipmentChanged { player });
 }
@@ -619,7 +633,7 @@ pub fn init_inventory(
     let Some(female) = players.single().map(|l| l.female) else {
         return;
     };
-    let mut inv = Inventory::new(data.item_db(), data.vfs.clone(), epoch.version_base() + 1);
+    let mut inv = Inventory::new(data.db, data.vfs, epoch.version_base() + 1);
     match loaded.as_ref().and_then(|c| c.0.inventory.data.as_ref()) {
         Some(d) => {
             for (i, s) in d.equipment.iter().enumerate().take(12) {
@@ -662,16 +676,16 @@ pub fn init_inventory(
             inv.bags = bags;
         }
         None => {
-            for r in gd_game_core::player::starting_gear(&data.db, female) {
+            for r in gd_game_core::player::starting_gear(data.db, female) {
                 let item = Item {
-                    base_name: r,
+                    base_name: r.into(),
                     stack_count: 1,
                     ..Default::default()
                 };
-                let Some(class) = inv.info(&item).map(|i| i.resolved.class.clone()) else {
+                let Some(class) = inv.info(&item).map(|i| i.resolved.class) else {
                     continue;
                 };
-                if let Some(slot) = slots_for_class(&class)
+                if let Some(slot) = slots_for_class(class)
                     .iter()
                     .find(|s| inv.equipped[slot_index(**s)].is_none())
                 {
@@ -685,18 +699,18 @@ pub fn init_inventory(
         for r in list.split(';').filter(|r| !r.is_empty()) {
             let (r, left) = r.strip_suffix("@left").map_or((r, false), |r| (r, true));
             let item = Item {
-                base_name: r.to_owned(),
+                base_name: r.into(),
                 stack_count: 1,
                 seed: 1,
                 ..Default::default()
             };
-            let Some(class) = inv.info(&item).map(|i| i.resolved.class.clone()) else {
+            let Some(class) = inv.info(&item).map(|i| i.resolved.class) else {
                 continue;
             };
             let slot = if left {
                 Some(EquipSlot::OffHand)
             } else {
-                slots_for_class(&class).first().copied()
+                slots_for_class(class).first().copied()
             };
             if let Some(slot) = slot {
                 inv.equipped[slot_index(slot)] = Some(item);
@@ -718,7 +732,7 @@ pub fn init_inventory(
             .map_or((g, 1), |(r, n)| (r, n.parse().unwrap_or(1)));
         for _ in 0..n {
             inv.add_to_bags(gd_formats::save::item::Item {
-                base_name: rec.to_owned(),
+                base_name: rec.into(),
                 seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
                 stack_count: 1,
                 ..Default::default()
@@ -787,6 +801,7 @@ const SIFT_SECS: f32 = 0.25;
 
 /// Derives the player's [`Requirements`]; a change bumps the inventory's version.
 pub fn sync_requirements(
+    profiles: Res<Profiles>,
     mut inv: ResMut<Inventory>,
     data: Res<GameData>,
     progress: Option<Res<PlayerProgress>>,
@@ -795,12 +810,12 @@ pub fn sync_requirements(
     let Some((cb, loadout, mut req)) = players.single_mut() else {
         return;
     };
-    let s = &cb.profile.sheet;
+    let s = &profiles[cb.profile].sheet;
     let new = Requirements {
         level: progress.map_or(1, |p| p.progress.level),
         attributes: [s.physique, s.cunning, s.spirit],
-        reduction: cb.profile.req_reduction,
-        dual: loadout.dual_mask(&data.db),
+        reduction: profiles[cb.profile].req_reduction,
+        dual: loadout.dual_mask(data.db),
     };
     if *req != new {
         *req = new;

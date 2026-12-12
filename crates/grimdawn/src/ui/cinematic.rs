@@ -23,6 +23,7 @@
 //! is drawn as plain text (no CPU glyphs to blur).
 use super::UiAssets;
 use crate::prelude::*;
+use alloc::borrow::Cow;
 use alloc::collections::VecDeque;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
@@ -105,10 +106,10 @@ impl Plugin for CinematicPlugin {
 /// names (added then) or when "once" is 0. A new name of a sector with "show" set queues
 /// `ShowCinematicText(Localize(tag), "", 0, white)`. `AmbianceManager::Reset` (world unload) clears the list and
 /// the last name. PORT: the target is the player in its own region (the engine's is the camera's target).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn area_names(
     mut fresh: gd_game_core::session::NewSession,
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     player: Query<&Transform, With<gd_game_core::player::Player>>,
@@ -121,10 +122,10 @@ fn area_names(
     let (Some(world), Some(tf)) = (world, player.single()) else {
         return;
     };
-    let region = rt.as_ref().and_then(|rt| rt.story.borrow().player.region);
+    let region = rt.as_ref().and_then(|rt| rt.story.player.region);
     let entry = match region {
-        Some(r) => levels.sector_entry_in(&world.map, r, tf.translation, 1),
-        None => levels.sector_entry(&world.map, tf.translation, 1),
+        Some(r) => levels.sector_entry_in(&world.0, r, tf.translation, 1),
+        None => levels.sector_entry(&world.0, tf.translation, 1),
     };
     let Some(gd_formats::map::sector::SectorEntry::Name {
         tag,
@@ -150,8 +151,8 @@ fn area_names(
     if new && *flag_a != 0 {
         info!("area name: {tag}");
         out.write(gd_game_core::story::CinematicText {
-            head: tag.clone(),
-            sub: String::new(),
+            head: tag.clone().into(),
+            sub: "".into(),
             sub_args: Vec::new(),
             kind: 0,
             front: false,
@@ -186,7 +187,7 @@ fn grow_rect(base: URect, centre: Vec2, grow: f32) -> URect {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn show(
     mut fresh: gd_game_core::session::NewSession,
@@ -205,8 +206,8 @@ fn show(
             Option<(
                 UVec2,
                 u32,
-                String,
-                String,
+                Cow<'static, str>,
+                Cow<'static, str>,
                 Vec<gd_game_core::floating::TextArg>,
                 u32,
             )>,
@@ -245,7 +246,6 @@ fn show(
             front: false,
         });
     }
-    // Type 0 (a challenge area's name): only the frame's last one, and only into an empty queue.
     let mut type0 = None;
     for e in events.read() {
         if e.kind == 0 {
@@ -289,7 +289,6 @@ fn show(
     let age = state.age;
     if age >= FADE_IN && shakes && !state.shaken {
         state.shaken = true;
-        // `ShakeCamera(0.5, 0.5)` at the start of the hold.
         shake.write(gd_game_core::visuals::CameraShake {
             ms: 500.0,
             amp: 0.5,
@@ -314,7 +313,6 @@ fn show(
         2
     };
     let base = assets.scale(size);
-    // The subline is in the key: two Level Up banners in a row differ only there.
     let stale = drawn.as_ref().is_none_or(|(sz, kind, hh, sub, args, b)| {
         (*sz, *kind, *b) != (size, head.kind, base.to_bits())
             || *hh != head.head
@@ -339,8 +337,6 @@ fn show(
         *group = None;
         let root = gd_ui_kit::spawn_root(&mut commands, CINEMATIC_ROOT, 206, &mut assets.seq);
         commands.entity(root).put(gd_ui::hud::KeepsShown);
-        // Headline (the font size is 32 x scale x `scale`), measured at its final size; the grow factor
-        // only stretches the drawn rects.
         let head_text = gd_formats::text::strip_markup(assets.fonts.tag(&head.head));
         let mut ui = assets.ui(&mut commands, &data, root, base * scale, inv, screen);
         let lines = ui.wrap_lines(STYLE, max_w, &head_text);
@@ -370,7 +366,6 @@ fn show(
         );
         let rgb = colour(head.kind);
         match glow.as_ref() {
-            // The blurred copy at 0.75 alpha, then the sharp one at 0.35, both additive.
             Some((_, gg)) => {
                 for (image, base_alpha) in [(gg.blur.clone(), 0.75), (gg.sharp.clone(), 0.35)] {
                     let e = ui.commands.spawn((ui.node(dst), UiSeq(ui.seq.tick()))).id();
@@ -407,11 +402,8 @@ fn show(
                 }
             }
         }
-        // Subline: under the headline block, shown once the fade-in is over (32 px, unscaled); its `^X` colour
-        // codes apply (over the event colour at 0.75 alpha).
         if !head.sub.is_empty() {
             let sub = gd_ui::floating::format_text(ui.fonts, &head.sub, &head.sub_args);
-            // Reuse the same builder at the base scale (a second `Ui` would double-borrow the assets).
             ui.s = base;
             let sub_lines = ui.wrap_lines(STYLE, max_w, &sub);
             let slh = ui.line_height(STYLE);
@@ -471,7 +463,7 @@ fn show(
 
 /// The dark strip behind a line: `(line width + 200) x (line height + 40)` UI px times the grow factor `grow`, white
 /// at 0.7 alpha (`s`: the UI scale).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn strip(
     ui: &mut super::Ui,
     cx: f32,
@@ -508,7 +500,7 @@ fn headline_surface(
     pad: f32,
 ) -> Option<Glow> {
     let mut style = ui.fonts.style(ui.data, STYLE)?;
-    let font = ui.fonts.font(ui.data, &style.font)?;
+    let font = ui.fonts.font(ui.data, style.font)?;
     style.color0 = [1.0; 3];
     style.color1 = [1.0; 3];
     let size = style.scaled_size(ui.s);
@@ -516,10 +508,9 @@ fn headline_surface(
         block.x.round().max(2.0) as usize,
         block.y.round().max(2.0) as usize,
     );
-    // Gamma rgb (the engine's UNORM surfaces), alpha 1.
     let mut px = vec![[0f32; 3]; bw * bh];
     for (i, (l, lw)) in lines.iter().zip(widths).enumerate() {
-        let v = font.bitmap(size, style.flags, l);
+        let v = ui.fonts.loaded(font).bitmap(size, style.flags, l);
         let Some(ti) = super::text::rasterize(v.font(), v.atlas(), &style, size, l) else {
             continue;
         };

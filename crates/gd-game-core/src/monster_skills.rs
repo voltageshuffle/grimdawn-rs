@@ -16,18 +16,6 @@ pub struct Special {
     pub range: f32,
     /// `specialAttackNTimeout` (s).
     pub timeout: f32,
-    pub delay_left: f32,
-    pub timeout_left: f32,
-}
-
-impl Special {
-    pub fn rearmed(&self) -> Self {
-        Self {
-            delay_left: 0.0,
-            timeout_left: self.timeout,
-            ..self.clone()
-        }
-    }
 }
 
 /// `Skill_AktaiosMirage` (Lagothak's, the Gazer hero's and the Dreeg mindreaper's copies), a

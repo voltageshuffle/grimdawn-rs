@@ -72,8 +72,8 @@ pub struct AutocastPlugin;
 
 impl Plugin for AutocastPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Triggered>()
-            .add_msg::<BuffApplied>()
+        app.add_message::<Triggered>()
+            .add_message::<BuffApplied>()
             .add_systems(
                 Update,
                 (
@@ -199,7 +199,7 @@ struct Auto {
     threshold: bool,
     /// `Skill_PassiveOnHitBuffShield`: the hit must carry a qualifying damage type
     /// (`SkillProfile::IsQualifyingDamage`); empty: any hit with damage.
-    qualifiers: Vec<gd_sim::attributes::CombatType>,
+    qualifiers: u64,
     /// `Skill_PassiveOnHitBuffShield`: stays blocked while its absorb pool has anything left.
     shield: bool,
     /// Held by a running received buff (`buff_autocasts`), not by an item or skill.
@@ -253,7 +253,7 @@ impl Autocasts {
         names.sort();
         names.dedup();
         for n in names {
-            if db.get(n.as_str()).is_some_and(gd_sim::skills::disruptable) {
+            if db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {
                 self.cooldowns.replace(n, secs);
             }
         }
@@ -283,7 +283,7 @@ fn parse(
     Some(Auto {
         skill,
         profile: db
-            .get(skill.as_str())
+            .get_sym(skill)
             .and_then(gd_sim::skills::profile_name)
             .map_or(skill, Sym::new),
         level: level.max(1),
@@ -300,7 +300,7 @@ fn parse(
         block: 0.0,
         threshold: false,
         from_buff: false,
-        qualifiers: Vec::new(),
+        qualifiers: 0,
         shield: false,
     })
 }
@@ -392,19 +392,17 @@ fn collect_autocasts(
         if level == 0 {
             continue;
         }
-        let Some(r) = db.get(name.as_str()) else {
+        let Some(r) = db.get_sym(name) else {
             continue;
         };
-        let trigger = match r.class.as_str() {
+        let trigger = match r.class {
             "Skill_PassiveOnLifeBuffSelf" => Trigger::LifeMonitor,
             "Skill_PassiveOnCritBuffSelf" => Trigger::AttackEnemyCrit,
             // `Skill_PassiveOnHitBuffSelf::OnHitActivation` / `Skill_PassiveOnHitBuffShield::OnHitActivation`.
             "Skill_PassiveOnHitBuffSelf" | "Skill_PassiveOnHitBuffShield" => Trigger::HitByEnemy,
             // Switched on: `Skill_OnHitAttackRadius::OnHitActivation`, uniform 0.1..100 ≤
             // `onHitActivationChance`, its own cooldown blocks it.
-            "Skill_OnHitAttackRadius" if loadout.skill_active(&data.db, name) => {
-                Trigger::HitByEnemy
-            }
+            "Skill_OnHitAttackRadius" if loadout.skill_active(data.db, name) => Trigger::HitByEnemy,
             _ => continue,
         };
         let li = level as usize - 1;
@@ -416,7 +414,7 @@ fn collect_autocasts(
         let passive = r.class.starts_with("Skill_PassiveOn");
         list.push(Auto {
             skill: name,
-            profile: gd_sim::skills::profile_name(r).map_or(name, Sym::new),
+            profile: gd_game_core::casting::profile_sym(r).unwrap_or(name),
             level,
             trigger,
             chance,
@@ -441,9 +439,9 @@ fn collect_autocasts(
                     .is_none_or(|_| r.bool("thresholdDuration")),
             from_buff: false,
             qualifiers: if r.class == "Skill_PassiveOnHitBuffShield" {
-                gd_game_core::casting::qualifying_types(r)
+                crate::combat::type_mask(&gd_game_core::casting::qualifying_types(r))
             } else {
-                Vec::new()
+                0
             },
             shield: r.class == "Skill_PassiveOnHitBuffShield",
         });
@@ -491,6 +489,7 @@ fn run_autocasts(
             >,
         ),
         (
+            Res<Profiles>,
             Res<Time>,
             Res<gd_game_core::data::GameData>,
             MessageReader<HitLanded>,
@@ -524,6 +523,7 @@ fn run_autocasts(
             MessageWriter<Triggered>,
         ),
         (
+            Res<Profiles>,
             Res<Time>,
             Res<gd_game_core::data::GameData>,
             MessageReader<HitLanded>,
@@ -549,14 +549,35 @@ fn run_autocasts(
             MessageWriter<ProcCast>,
         ),
     )>,
+    mut events: Local<Vec<Event>>,
+    mut skill_events: Local<Vec<SkillEvent>>,
 ) {
     let (a0, a1) = s.p0();
     buff_autocasts(a0, a1);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p1();
-    trigger_autocasts(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p2();
-    trigger_skill_autocasts(a0, a1, a2, a3, a4, a5, a6, a7, a8);
+    let (p, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p1();
+    trigger_autocasts(
+        p,
+        a0,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+        a7,
+        a8,
+        a9,
+        a10,
+        a11,
+        a12,
+        &mut events,
+    );
+    let (p, a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p2();
+    trigger_skill_autocasts(p, a0, a1, a2, a3, a4, a5, a6, a7, a8, &mut skill_events);
 }
+
+/// (owner, trigger, skill used, character involved, the skill `used` belongs to)
+type SkillEvent = (Entity, Trigger, Option<Sym>, Entity, Option<Sym>);
 
 /// A running received buff with an `autoCastSkill` / `autoCastController` (the Shattered
 /// Realm's buff shrines, `SkillBuff_PassiveEndless`) gives the player that proc while it lasts,
@@ -580,7 +601,7 @@ fn buff_autocasts(
         .list
         .iter()
         .filter_map(|b| {
-            let r = db.get(b.buff.as_str())?;
+            let r = db.get_sym(b.buff)?;
             Some((
                 Sym::new(r.str("autoCastSkill").filter(|s| !s.is_empty())?),
                 r.str("autoCastController")
@@ -611,7 +632,7 @@ fn buff_autocasts(
 
 /// One trigger event of the player this frame: what its controllers' `AttackingEnemy`, `HitByEnemy`, `EnemyDeath`,
 /// `CastingBuff`, ... calls pass.
-struct Event<'a> {
+pub(crate) struct Event {
     trigger: Trigger,
     /// The skill that attacked / killed (the default attack for a plain swing); none for the rest.
     used: Option<Sym>,
@@ -624,10 +645,10 @@ struct Event<'a> {
     /// A weapon attack: it carries the attacker's weapon ids.
     weapon: bool,
     /// The damage types of the hit taken.
-    types: Option<&'a [gd_sim::attributes::CombatType]>,
+    types: Option<u64>,
 }
 
-impl Event<'static> {
+impl Event {
     const NONE: Self = Self {
         trigger: Trigger::Other,
         used: None,
@@ -656,7 +677,7 @@ pub(crate) fn attack_counts(
         || parent.is_some_and(|p| list.contains(&p))
         || list.iter().any(|&s| {
             links.is_some_and(|l| l.all_secondaries_of(s).any(|&(x, _)| x == used))
-                || db.get(s.as_str()).is_some_and(|r| {
+                || db.get_sym(s).is_some_and(|r| {
                     r.strs_iter("grantedSkills")
                         .any(|g| Sym::get(g) == Some(used))
                 })
@@ -664,7 +685,7 @@ pub(crate) fn attack_counts(
         || list.iter().any(|&s| {
             active(s)
                 && db
-                    .get(s.as_str())
+                    .get_sym(s)
                     .is_some_and(|r| r.class != "Skill_BuffAttackRadiusDrop")
         })
 }
@@ -690,8 +711,10 @@ fn can_modify_chance(class: &str) -> bool {
 
 /// The engine's `autoCastEquation`, its variables in slots `procRate`, `cooldown`, `attackDuration`.
 fn chance_equation(data: &gd_game_core::data::GameData) -> Option<Expr> {
-    let engine = data.engine();
-    let src = engine.record.as_ref()?.str("autoCastEquation")?;
+    let src = data
+        .db
+        .get(gd_game_core::rules::GAME_ENGINE)?
+        .str("autoCastEquation")?;
     Expr::parse_with(src, &|n| match n {
         "procRate" => Some(0),
         "cooldown" => Some(1),
@@ -712,11 +735,11 @@ fn scaled_chance(
     used: Sym,
     chance: f32,
 ) -> f32 {
-    let Some(rec) = db.get(used.as_str()) else {
+    let Some(rec) = db.get_sym(used) else {
         return chance;
     };
     // `CalculateNewChanceToRun` runs for an integer chance above 0 only.
-    if chance.trunc() <= 0.0 || !can_modify_chance(&rec.class) {
+    if chance.trunc() <= 0.0 || !can_modify_chance(rec.class) {
         return chance;
     }
     let profile = gd_sim::skills::profile_record_ref(db, used.as_str()).unwrap_or(rec);
@@ -728,7 +751,7 @@ fn scaled_chance(
         links
             .map_or(&[][..], |l| l.mods_of(used))
             .iter()
-            .filter_map(|&(m, ml)| db.get(m.as_str()).map(|r| (r, ml)))
+            .filter_map(|&(m, ml)| db.get_sym(m).map(|r| (r, ml)))
     };
     let sum =
         |k: &str| level_f(profile, k, li) + mods().map(|(r, l)| level_f(r, k, l)).sum::<f32>();
@@ -749,15 +772,14 @@ fn scaled_chance(
     }
     let cooldown = reduced.max(cooldown);
     let raw = chance.trunc();
-    let result = eq.eval_slots(
-        &[raw, cooldown.trunc(), sum("skillActiveDuration").trunc()],
-        &|_| None,
-    ) as i32 as f32;
+    let result =
+        eq.eval_slots(&[raw, cooldown.trunc(), sum("skillActiveDuration").trunc()]) as i32 as f32;
     raw.max(result).min(100.0)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub(crate) fn trigger_autocasts(
+    profiles: Res<Profiles>,
     time: Res<Time>,
     data: Res<gd_game_core::data::GameData>,
     mut landed: MessageReader<HitLanded>,
@@ -789,6 +811,7 @@ pub(crate) fn trigger_autocasts(
     shields: Query<&gd_game_core::casting::Shields, With<Player>>,
     mut procs: MessageWriter<ProcCast>,
     mut triggered: MessageWriter<Triggered>,
+    events: &mut Vec<Event>,
 ) {
     let Some((me, tf, cb, caster, mut auto, loadout, links, effective)) = players.single_mut()
     else {
@@ -803,7 +826,7 @@ pub(crate) fn trigger_autocasts(
     let auto = &mut *auto;
     let dt = time.delta_secs();
     auto.cooldowns.tick(dt);
-    let life_pct = 100.0 * cb.life / cb.profile.sheet.life.max(1.0);
+    let life_pct = 100.0 * cb.life / profiles[cb.profile].sheet.life.max(1.0);
     // A life monitor with `thresholdDuration` holds its time ([`Autocasts::holds`]).
     for i in 0..auto.active.len() {
         if !auto.holds(auto.active[i].0, life_pct) {
@@ -811,7 +834,7 @@ pub(crate) fn trigger_autocasts(
         }
     }
     auto.active.retain(|a| a.1 > 0.0);
-    let mut events: Vec<Event> = Vec::new();
+    events.clear();
     for m in made.read() {
         if m.attacker == me {
             let used = m
@@ -858,7 +881,7 @@ pub(crate) fn trigger_autocasts(
     }
     for h in landed.read() {
         if h.target == me {
-            let types = Some(h.types.as_slice());
+            let types = Some(h.types);
             for (on, trigger) in [
                 (true, Trigger::HitByEnemy),
                 (
@@ -925,7 +948,7 @@ pub(crate) fn trigger_autocasts(
         });
     }
     let energy_pct = caster.map_or(100.0, |c| {
-        100.0 * c.energy / cb.profile.sheet.energy.max(1.0)
+        100.0 * c.energy / profiles[cb.profile].sheet.energy.max(1.0)
     });
     for (k, (t, pct)) in [
         (Trigger::LowHealth, life_pct),
@@ -956,11 +979,12 @@ pub(crate) fn trigger_autocasts(
     if events.is_empty() {
         return;
     }
-    for a in auto.list.clone() {
+    let list = core::mem::take(&mut auto.list);
+    for a in &list {
         if !auto.cooldowns.usable(a.skill) || auto.active.iter().any(|c| c.0 == a.skill) {
             continue;
         }
-        for ev in &events {
+        for ev in events.iter() {
             let t = ev.trigger;
             if a.trigger != t {
                 continue;
@@ -1011,10 +1035,7 @@ pub(crate) fn trigger_autocasts(
                 // Only a hit carrying a qualifying damage type counts
                 // (`SkillProfile::IsQualifyingDamage`; no qualifiers: any damage).
                 let Some(types) = ev.types else { continue };
-                if types.is_empty()
-                    || (!a.qualifiers.is_empty()
-                        && !types.iter().any(|ty| a.qualifiers.contains(ty)))
-                {
+                if types == 0 || (a.qualifiers != 0 && types & a.qualifiers == 0) {
                     continue;
                 }
             }
@@ -1037,7 +1058,7 @@ pub(crate) fn trigger_autocasts(
             if !passes {
                 continue;
             }
-            let Some(rec) = db.get(a.skill.as_str()) else {
+            let Some(rec) = db.get_sym(a.skill) else {
                 continue;
             };
             let li = (a.level - 1) as usize;
@@ -1074,7 +1095,7 @@ pub(crate) fn trigger_autocasts(
                     None => continue,
                 },
             };
-            let (cd, charges) = proc_cooldown(db, rec, a.skill, li, a.item, cb);
+            let (cd, charges) = proc_cooldown(&profiles, db, rec, a.skill, li, a.item, cb);
             auto.cooldowns.start(a.skill, cd, charges);
             if a.block > 0.0 {
                 auto.active.push((a.skill, a.block));
@@ -1096,12 +1117,14 @@ pub(crate) fn trigger_autocasts(
             break;
         }
     }
+    auto.list = list;
 }
 
 /// A proc's cooldown (`Skill::GetCooldownTime`): the profile record's cooldown (a wrapper's
 /// `buffSkillName`) × (1 − `skillCooldownReduction` %), the skill's own plus the character's;
 /// item skills (`Skill.isItemSkill`) take no reduction.
 fn proc_cooldown(
+    profiles: &Profiles,
     db: &gd_formats::vfs::Database,
     rec: &gd_formats::arz::Record,
     skill: Sym,
@@ -1115,9 +1138,7 @@ fn proc_cooldown(
         gd_game_core::casting::own_skill_attribute(
             core::iter::once((rec, li)),
             "skillCooldownReduction",
-        ) + cb
-            .profile
-            .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction)
+        ) + profiles[cb.profile].skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction)
     };
     let profile = gd_sim::skills::profile_record_ref(db, skill.as_str()).unwrap_or(rec);
     let cd = gd_game_core::casting::level_f(profile, "skillCooldownTime", li) * (1.0 - cdr * 0.01);
@@ -1134,7 +1155,7 @@ fn controller_roll(chance: f32) -> bool {
 /// Passive self-buff procs fire as buffs, `Skill_OnHitAttackRadius` as a radius attack, the
 /// rest by class.
 fn proc_kind(rec: &gd_formats::arz::Record) -> gd_game_core::casting::Kind {
-    match rec.class.as_str() {
+    match rec.class {
         c if c.starts_with("Skill_PassiveOn") => gd_game_core::casting::Kind::Buff,
         "Skill_OnHitAttackRadius" => gd_game_core::casting::Kind::SelfRadius,
         _ => gd_game_core::casting::kind_of(rec),
@@ -1142,7 +1163,7 @@ fn proc_kind(rec: &gd_formats::arz::Record) -> gd_game_core::casting::Kind {
 }
 
 /// A monster's or pet's skill-level autocasts (module docs) and their cooldowns.
-#[derive(Component, Default, Debug)]
+#[derive(Component, Default, Debug, Clone)]
 pub struct SkillAutocasts {
     list: Vec<Auto>,
     cooldowns: gd_game_core::casting::Cooldowns,
@@ -1155,7 +1176,7 @@ impl SkillAutocasts {
             .iter()
             .filter(|(_, level)| *level > 0)
             .filter_map(|&(parent, level)| {
-                let r = db.get(parent.as_str())?;
+                let r = db.get_sym(parent)?;
                 let child = r.str("autoCastSkill").filter(|s| !s.is_empty())?;
                 let ctl = r.str("autoCastController").filter(|s| !s.is_empty())?;
                 parse(db, Sym::new(child), ctl, level, Some(parent))
@@ -1178,8 +1199,9 @@ impl SkillAutocasts {
 }
 
 /// Runs the [`SkillAutocasts`] of monsters and pets on their attacks and the hits they take.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the engine system params
 pub(crate) fn trigger_skill_autocasts(
+    profiles: Res<Profiles>,
     time: Res<Time>,
     data: Res<gd_game_core::data::GameData>,
     mut landed: MessageReader<HitLanded>,
@@ -1203,10 +1225,10 @@ pub(crate) fn trigger_skill_autocasts(
     >,
     sides: Query<crate::combat::SideData>,
     mut procs: MessageWriter<ProcCast>,
+    events: &mut Vec<SkillEvent>,
 ) {
     let dt = time.delta_secs();
-    // (owner, trigger, skill used, character involved, the skill `used` belongs to)
-    let mut events: Vec<(Entity, Trigger, Option<Sym>, Entity, Option<Sym>)> = Vec::new();
+    events.clear();
     let mut attack = |attacker: Entity,
                       target: Entity,
                       skill: Option<Sym>,
@@ -1257,7 +1279,8 @@ pub(crate) fn trigger_skill_autocasts(
                 || pet.is_some_and(|p| p.skill_running(s))
                 || auras.is_some_and(|a| a.0.iter().any(|x| x.skill == s))
         };
-        for a in auto.list.clone() {
+        let list = core::mem::take(&mut auto.list);
+        for a in &list {
             if !auto.cooldowns.usable(a.skill) {
                 continue;
             }
@@ -1275,9 +1298,7 @@ pub(crate) fn trigger_skill_autocasts(
                 let bound_ok = if t.taken() {
                     active(parent)
                 } else {
-                    used.is_some_and(|u| {
-                        attack_counts(&data.db, None, &[parent], u, *grand, active)
-                    })
+                    used.is_some_and(|u| attack_counts(data.db, None, &[parent], u, *grand, active))
                 };
                 if !bound_ok {
                     continue;
@@ -1285,7 +1306,7 @@ pub(crate) fn trigger_skill_autocasts(
                 if !controller_roll(a.chance) {
                     continue;
                 }
-                let Some(rec) = data.db.get(a.skill.as_str()) else {
+                let Some(rec) = data.db.get_sym(a.skill) else {
                     continue;
                 };
                 let li = (a.level - 1) as usize;
@@ -1323,7 +1344,7 @@ pub(crate) fn trigger_skill_autocasts(
                         None => continue,
                     },
                 };
-                let (cd, charges) = proc_cooldown(&data.db, rec, a.skill, li, false, cb);
+                let (cd, charges) = proc_cooldown(&profiles, data.db, rec, a.skill, li, false, cb);
                 auto.cooldowns.start(a.skill, cd, charges);
                 debug!("{me}: skill autocast {} ({t:?}, {parent})", a.skill);
                 procs.write(ProcCast {
@@ -1342,6 +1363,7 @@ pub(crate) fn trigger_skill_autocasts(
                 break;
             }
         }
+        auto.list = list;
     }
 }
 

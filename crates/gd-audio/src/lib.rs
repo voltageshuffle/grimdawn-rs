@@ -22,27 +22,25 @@
 //! i - 1). PORT: files decode in `decode` (PCM WAV and Ogg Vorbis) and the bus plays through an
 //! output stream on the selected `soundDevice`; Apply reopens it without dropping the voice queue.
 #![no_std]
-#![allow(clippy::type_complexity)]
+#![allow(clippy::type_complexity)] // engine query tuples
 extern crate alloc;
 
 /// The ECS-core surface this crate uses (see `gd_game_core::prelude`), plus the small camera/window
 /// crates: no render stack.
 pub mod prelude {
-    pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::time::Time;
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::transform::prelude::*;
-    pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, warn};
+    pub use log::{debug, info, warn};
 }
 
 use crate::prelude::*;
-use alloc::sync::Arc;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::HashMap;
 
 mod cache;
 pub mod devices;
@@ -103,24 +101,31 @@ impl Plugin for GameAudioPlugin {
 
 #[derive(Resource, Default)]
 pub struct Sounds {
-    /// Held weakly: a playing voice or a creature's preloaded sounds keep a file.
-    cache: HashMap<String, Option<cache::WeakLoaded>>,
-    /// The last files used, held strongly.
-    recent: gd_game_core::weak_cache::Recent<cache::Loaded>,
-    /// The size at which the next new file drops the dead entries of `cache`.
-    prune_at: usize,
-    /// `SoundPak` records by name; cleared with the files on a mod change.
-    paks: HashMap<String, Option<Arc<pak::PakInfo>>>,
+    /// File ids by interned path (`Sym::index`): a file's id is its index in `files` for good (a mod change only
+    /// empties the slots).
+    file_of_sym: Vec<u32>,
+    /// Each file's state, its bank slot when loaded, and who keeps it loaded.
+    files: Vec<cache::FileSlot>,
+    /// The last files used, kept loaded up to a budget.
+    recent: cache::Recent,
+    /// Loaded files nobody keeps (not recent, not held) that a voice still reads: freed once it is done.
+    idle: Vec<u32>,
+    /// Bank slots of files dropped by a mod change that a voice still reads.
+    limbo: Vec<u32>,
+    /// `SoundPak` records by name address and length; cleared with the files on a mod change. Every variant of
+    /// every pak (file id, `weightN`) lies in `pak_files` / `pak_weights`.
+    paks: HashMap<(usize, usize), Option<pak::PakInfo>>,
+    pak_files: Vec<u32>,
+    pak_weights: Vec<u32>,
     pub listener: listener::Listener,
-    preload: Vec<anvil_tasks::Job<Vec<(String, Option<cache::Loaded>)>>>,
-    in_flight: HashSet<String>,
+    preload: Vec<anvil_tasks::Job<Vec<(u32, Option<cache::Fetched>)>>>,
     holds: Vec<cache::Hold>,
+    held: Vec<cache::Held>,
     pending: Vec<pak::PendingPlay>,
     /// The mixer's voice inbox (this side pushes) and the finished voices it hands back to be dropped here: the
     /// audio thread never frees.
-    bus: Option<anvil_sound::ring::Tx<anvil_sound::mix::BusVoice>>,
-    grave: Option<anvil_sound::ring::Rx<anvil_sound::mix::BusVoice>>,
-    /// The Vorbis decode thread's handle: one per bus, alive across device switches.
+    bus: Option<anvil_sound::mix::VoiceTx>,
+    grave: Option<anvil_sound::mix::VoiceRx>,
     starter: anvil_sound::mix::VoiceStarter,
     /// Owns the mixing state and the voices; moved to the new device on a `soundDevice` change.
     bus_out: Option<mixer::BusSink>,

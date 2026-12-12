@@ -23,18 +23,18 @@ pub(super) fn player_damage_toggles(
 ) {
     for (e, l, eff, auras) in &mut q {
         let want: Vec<(Sym, usize)> = l
-            .skills_and_item_toggles(&data.db)
+            .skills_and_item_toggles(data.db)
             .into_iter()
             .filter(|&(s, lv)| {
                 lv > 0
                     && data
                         .db
-                        .get(s.as_str())
+                        .get_sym(s)
                         .is_some_and(|r| r.class == "Skill_BuffAttackRadiusToggled")
-                    && l.skill_active(&data.db, s)
+                    && l.skill_active(data.db, s)
             })
             .map(|(s, _)| {
-                let li = l.skill_level(&data.db, eff, s).max(1) as usize - 1;
+                let li = l.skill_level(data.db, eff, s).max(1) as usize - 1;
                 (s, li)
             })
             .collect();
@@ -42,7 +42,7 @@ pub(super) fn player_damage_toggles(
             a.left.is_none()
                 && data
                     .db
-                    .get(a.skill.as_str())
+                    .get_sym(a.skill)
                     .is_some_and(|r| r.class == "Skill_BuffAttackRadiusToggled")
         };
         let have: Vec<(Sym, usize)> = auras
@@ -60,11 +60,7 @@ pub(super) fn player_damage_toggles(
         let new: Vec<DamageAura> = want
             .iter()
             .filter(|w| !have.contains(w))
-            .filter_map(|&(s, li)| {
-                data.db
-                    .get(s.as_str())
-                    .map(|r| DamageAura::new(r, s, li, false))
-            })
+            .filter_map(|&(s, li)| data.db.get_sym(s).map(|r| DamageAura::new(r, s, li, false)))
             .collect();
         match auras {
             Some(mut a) => {
@@ -82,7 +78,10 @@ pub(super) fn player_damage_toggles(
 
 #[derive(Default)]
 pub(super) struct AuraScratch {
+    /// The grid's bodies' entities, in `all`'s order.
+    ids: Vec<Entity>,
     near: Vec<usize>,
+    targets: Vec<(Entity, Vec3)>,
     grid: crate::combat::grid::BodyGrid,
 }
 
@@ -106,9 +105,14 @@ pub(super) fn damage_auras(
     mut scratch: Local<AuraScratch>,
 ) {
     let dt = time.delta_secs();
-    let AuraScratch { near, grid } = &mut *scratch;
+    let AuraScratch {
+        ids,
+        near,
+        targets,
+        grid,
+    } = &mut *scratch;
     // Indexed at the first pass; candidates in `all`'s order keep the shuffle's draws the full scan's.
-    let mut list = Vec::new();
+    ids.clear();
     let mut indexed = false;
     for (e, gt, mut auras) in &mut q {
         auras.0.retain_mut(|a| {
@@ -126,24 +130,22 @@ pub(super) fn damage_auras(
             let side = crate::combat::Side::lookup(&sides, e, a.hostile);
             if !indexed {
                 indexed = true;
-                list.extend(all.iter());
-                grid.rebuild(list.iter().map(|(_, t, c, _)| c.body_box(&t.affine())));
+                ids.extend(all.iter().map(|f| f.0));
+                grid.rebuild(all.iter().map(|(_, t, c, _)| c.body_box(&t.affine())));
             }
             let at = gt.translation();
             grid.near(at, a.radius, near);
-            let mut targets: Vec<(Entity, Vec3)> = near
-                .iter()
-                .filter(|&&i| {
-                    let (t, _, _, v) = &list[i];
-                    *t != e && side.hits(v) && grid.body(i).meets_sphere(at.to_array(), a.radius)
-                })
-                .map(|&i| (list[i].0, list[i].1.translation()))
-                .collect();
+            targets.clear();
+            targets.extend(near.iter().filter_map(|&i| {
+                let (t, gt, _, v) = all.get(ids[i]).ok()?;
+                (t != e && side.hits(&v) && grid.body(i).meets_sphere(at.to_array(), a.radius))
+                    .then(|| (t, gt.translation()))
+            }));
             if let Some(n) = a.max_targets {
-                gd_game_core::rng::shuffle(&mut targets);
+                gd_game_core::rng::shuffle(targets);
                 targets.truncate(n);
             }
-            for (t, at) in targets {
+            for &(t, at) in targets.iter() {
                 hits.write(SkillHit {
                     left_hand: false,
                     attacker: e,
@@ -165,9 +167,9 @@ pub(super) fn damage_auras(
                         own: players.contains(e),
                     });
                 }
-                if let Some(l) = &a.bolt {
+                if let Some(l) = a.bolt {
                     commands.spawn(gd_game_core::visuals::PendingBolt {
-                        record: l.clone(),
+                        record: l,
                         from: gt.translation() + Vec3::Y * 1.5,
                         to: at + Vec3::Y,
                     });
@@ -212,7 +214,7 @@ impl Bonus {
     ) -> Self {
         let mods: Vec<(&Record, usize)> = mods
             .iter()
-            .filter_map(|(m, l)| db.get(m.as_str()).map(|r| (r, *l)))
+            .filter_map(|(m, l)| db.get_sym(*m).map(|r| (r, *l)))
             .collect();
         Self::of(|k| level_f(rec, k, li) + mods.iter().map(|(r, l)| level_f(r, k, *l)).sum::<f32>())
     }
@@ -262,12 +264,17 @@ impl Bonus {
             .get::<Caster>(who)
             .map(|k| k.energy)
             .or_else(|| w.get::<crate::pets::Pet>(who).map(|p| p.energy));
-        let Some(mut c) = w.get_mut::<Combatant>(who) else {
+        let Some(c) = w.get::<Combatant>(who) else {
             return;
         };
-        let c = &mut *c;
-        self.apply(&c.profile.sheet, &mut c.life, energy.as_mut());
-        debug!("bonus on {who}: {self:?} -> life {:.0}", c.life);
+        let mut life = c.life;
+        self.apply(
+            &w.resource::<Profiles>()[c.profile].sheet,
+            &mut life,
+            energy.as_mut(),
+        );
+        w.get_mut::<Combatant>(who).expect("read above").life = life;
+        debug!("bonus on {who}: {self:?} -> life {life:.0}");
         if let Some(e) = energy {
             if let Some(mut k) = w.get_mut::<Caster>(who) {
                 k.energy = e;
@@ -340,7 +347,7 @@ pub(super) fn shields_and_buff_heals(
 /// `Skill_BuffSelfToggled::Update`: while a self buff is on, every 1000 ms (the first in the update after it went
 /// on) its holder takes [`Bonus::buff_duration`]. Runs for the player's timed buffs and switched-on self toggles,
 /// a monster's / pet's timed buffs and toggles.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // ECS query tuple
 pub(super) fn self_buff_heals(
     mut commands: Commands,
     time: Res<Time>,
@@ -371,7 +378,6 @@ pub(super) fn self_buff_heals(
     let dt = time.delta_secs();
     let db = &data.db;
     for (e, loadout, effective, links, ms, pet, heals, mut toggle_cache) in &mut q {
-        // The player's switched-on toggles are cached until the loadout changes.
         let fresh_toggles: Vec<(Sym, usize)>;
         let loadout_on: &[(Sym, usize)] = match (loadout.as_deref(), effective.as_deref()) {
             (Some(l), Some(eff)) => match toggle_cache.as_mut() {
@@ -412,8 +418,8 @@ pub(super) fn self_buff_heals(
         // A buff another character put in the timed list is a `SkillBuff` (same bonus); so is the player's own
         // radius buff, which the engine's pass puts on the player too.
         on.retain(|(s, _)| {
-            db.get(s.as_str()).is_some_and(|r| {
-                is_self_buff_class(&r.class)
+            db.get_sym(*s).is_some_and(|r| {
+                is_self_buff_class(r.class)
                     || r.class.starts_with("SkillBuff")
                     || (loadout.is_some() && r.class.starts_with("Skill_BuffRadius"))
             })
@@ -440,7 +446,7 @@ pub(super) fn self_buff_heals(
                 continue;
             }
             *t = 1.0;
-            let Some(rec) = db.get(s.as_str()).map(|r| {
+            let Some(rec) = db.get_sym(s).map(|r| {
                 gd_sim::skills::profile_name(r)
                     .and_then(|b| db.get(b))
                     .unwrap_or(r)
@@ -450,7 +456,7 @@ pub(super) fn self_buff_heals(
             let mods: Vec<(&Record, usize)> = links
                 .map_or(&[][..], |l| l.mods_of(s))
                 .iter()
-                .filter_map(|(m, l)| db.get(m.as_str()).map(|r| (r, *l)))
+                .filter_map(|(m, l)| db.get_sym(*m).map(|r| (r, *l)))
                 .collect();
             Bonus::buff_duration(|k| {
                 level_f(rec, k, li) + mods.iter().map(|(r, l)| level_f(r, k, *l)).sum::<f32>()

@@ -33,10 +33,11 @@ pub fn max_beam_length(
     }
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // ECS system params and query tuples
 pub fn spell_beams(
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     coll: Res<crate::collision::WorldCollision>,
     mut commands: Commands,
     mut casters: Query<(
@@ -66,11 +67,7 @@ pub fn spell_beams(
 ) {
     let dt = time.delta_secs();
     for (e, tf, character, ch, beams, player, links, mut caster, loadout) in &mut casters {
-        let channel = ch.filter(|ch| {
-            data.db
-                .get(ch.skill.as_str())
-                .is_some_and(|r| r.class == "Skill_AttackSpellBeam")
-        });
+        let channel = ch.filter(|ch| ch.kind == gd_game_core::casting::ChannelKind::Beam);
         let Some(mut beams) = beams else {
             if channel.is_some() {
                 commands.entity(e).try_put(SpellBeams::default());
@@ -86,7 +83,7 @@ pub fn spell_beams(
         // `ActivateNow`: a new channel's node.
         if let Some(ch) = channel
             && !beams.0.iter().any(|n| !n.beam.stopped())
-            && let Some(rec) = data.db.get(ch.skill.as_str())
+            && let Some(rec) = data.db.get_sym(ch.skill)
         {
             let mods = links.map_or(&[][..], |l| l.mods_of(ch.skill));
             let (n, spread) = fan(&data, rec, ch.level_index, mods);
@@ -97,6 +94,7 @@ pub fn spell_beams(
             };
             // `ActivateNow` pays the energy; short of it the channel ends.
             let cost = level_f(rec, "skillManaCost", ch.level_index);
+            let range = level_f(rec, "maxRange", ch.level_index);
             let paid = match caster.as_deref_mut() {
                 Some(c) if c.energy < cost => false,
                 Some(c) => {
@@ -112,6 +110,13 @@ pub fn spell_beams(
                     skill: ch.skill,
                     level_index: ch.level_index,
                     beam: SpellBeam::new(delay, n, strike_period(rec, Some(character))),
+                    range: if range > 0.0 { range } else { 16.0 },
+                    emit_point: rec.str("emitPointName").unwrap_or("L Hand"),
+                    speed: rec.f32("travelSpeed").unwrap_or(200.0),
+                    period: strike_period(rec, None),
+                    thick: rec.f32("beamThickness").unwrap_or(0.0),
+                    first_only: rec.get("passThrough").is_some() && !rec.bool("passThrough"),
+                    cost,
                     angles: fan_angles(n, spread),
                     heading: gd_game_core::character::facing_flat(tf),
                     emit: tf.translation,
@@ -120,7 +125,7 @@ pub fn spell_beams(
                     effects: gd_game_core::skill_fx::beam_effects(
                         rec,
                         &gd_game_core::skill_fx::override_mods(
-                            &data.db,
+                            data.db,
                             links,
                             loadout.map(|l| &l.skills),
                             ch.skill,
@@ -132,21 +137,10 @@ pub fn spell_beams(
             }
         }
         for node in beams.0.iter_mut() {
-            let Some(rec) = data.db.get(node.skill.as_str()) else {
-                node.beam.state = State::Done;
-                continue;
-            };
-            let range = {
-                let v = level_f(rec, "maxRange", node.level_index);
-                if v > 0.0 { v } else { 16.0 }
-            };
-            let local = attach_point_bind(
-                &character.body,
-                rec.str("emitPointName").unwrap_or("L Hand"),
-            )
-            .unwrap_or(Vec3::new(0.0, 1.2, 0.0));
+            let range = node.range;
+            let local = attach_point_bind(character.mesh(&meshes), node.emit_point)
+                .unwrap_or(Vec3::new(0.0, 1.2, 0.0));
             node.emit = tf.transform_point(local);
-            // The held cast's heading, the slope toward the aim point; a retracting node keeps its last.
             if !node.beam.stopped()
                 && let Some(ch) = channel
             {
@@ -164,16 +158,14 @@ pub fn spell_beams(
                 node.surface[k] = surface;
                 max_lens.push(len);
             }
-            let speed = rec.f32("travelSpeed").unwrap_or(200.0);
-            node.beam.update(dt, speed, &max_lens);
+            node.beam.update(dt, node.speed, &max_lens);
             if !node
                 .beam
-                .attack_due(dt, strike_period(rec, Some(character)))
+                .attack_due(dt, node.period / character.spell_speed.max(0.2))
             {
                 continue;
             }
-            let thick = rec.f32("beamThickness").unwrap_or(0.0);
-            let first_only = rec.get("passThrough").is_some() && !rec.bool("passThrough");
+            let (thick, first_only) = (node.thick, node.first_only);
             let side = crate::combat::Side::lookup(&sides, e, !player);
             let candidates: Vec<(Entity, &GlobalTransform, &Combatant)> = foes
                 .iter()
@@ -204,13 +196,11 @@ pub fn spell_beams(
                 });
             }
             gd_game_core::visuals::notify(&mut commands, node.skill.as_str());
-            // The held cast pays each strike and ends when the energy left is under the cost.
             if !node.beam.stopped()
                 && let Some(c) = caster.as_deref_mut()
             {
-                let cost = level_f(rec, "skillManaCost", node.level_index);
-                c.spend(cost);
-                if c.energy < cost {
+                c.spend(node.cost);
+                if c.energy < node.cost {
                     commands.entity(e).try_strip::<Channel>();
                 }
             }

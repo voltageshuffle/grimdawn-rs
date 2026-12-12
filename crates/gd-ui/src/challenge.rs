@@ -74,13 +74,13 @@ impl Plugin for ChallengeUiPlugin {
     }
 }
 
-fn table(ui: &super::Ui) -> Option<gd_formats::arz::Record> {
+fn table<'a>(ui: &super::Ui<'a, '_, '_>) -> Option<&'a gd_formats::arz::Record> {
     ui.record(gd_ui_kit::MASTER)
         .and_then(|m| m.str("hudChallengeAreaWindow").map(str::to_owned))
         .and_then(|p| ui.record(&p))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -121,14 +121,14 @@ fn build(
     );
     let Some(table) = table(&ui) else { return };
     let field = |k: &str| table.str(k).unwrap_or("").to_owned();
-    let pane = WindowDef::from_record(&table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
+    let pane = WindowDef::from_record(table).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let origin = Vec2::new(pane.x, pane.y) + hud_shift(ui.s, mode);
     if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&field("challengeBackground")) {
         ui.bitmap(&bitmap, x, y, origin);
     }
     let name = ui.fonts.tag(&view.name_tag).to_owned();
     if let Some(r) = ui.record(&field("challengeAreaName")) {
-        let tb = TextBox::from_record(&r);
+        let tb = TextBox::from_record(r);
         let b = tb.rect;
         // PORT: the area name is cut to its box; the rollover keeps the full name.
         let shown = match tb.style.as_deref() {

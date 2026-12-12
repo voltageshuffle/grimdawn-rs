@@ -41,7 +41,6 @@ pub mod render;
 pub mod sim;
 
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
@@ -51,6 +50,7 @@ use anvil_scene::math::Affine3A;
 use anvil_scene::primitives::Aabb;
 use anvil_scene::visibility::{NoAutoAabb, RenderLayers};
 use gd_formats::pfx::Pfx;
+use gd_formats::sym::Sym;
 use gd_game_core::data::GameData;
 use gd_game_core::visuals::DropDecal;
 use render::ParticleMaterial;
@@ -87,7 +87,8 @@ impl Plugin for FxPlugin {
         {
             return;
         }
-        app.init_default::<FxAssets>()
+        app.init_assets::<Pfx>()
+            .init_default::<FxAssets>()
             .add_observer(cleanup_effect)
             .add_systems(
                 Update,
@@ -131,7 +132,16 @@ pub struct FxView(pub RenderLayers);
 
 /// Spawns an `EffectEntity` record (e.g. `records/fx/.../x_fx01.dbr`) at
 /// `transform`, with the record's ground decal ([`WithDecal`]).
-pub fn spawn_effect_record(commands: &mut Commands, record: &str, transform: Transform) -> Entity {
+pub fn spawn_effect_record(
+    commands: &mut Commands,
+    record: &'static str,
+    transform: Transform,
+) -> Entity {
+    spawn_effect(commands, Sym::new(record), transform)
+}
+
+/// [`spawn_effect_record`] of an interned record.
+pub fn spawn_effect(commands: &mut Commands, record: Sym, transform: Transform) -> Entity {
     commands
         .spawn((
             EffectSpec::record(record),
@@ -151,17 +161,17 @@ pub fn spawn_effect_record(commands: &mut Commands, record: &str, transform: Tra
 pub struct WithDecal;
 
 pub struct PlacedEffect {
-    pub record: String,
+    pub record: Sym,
     pub transform: Transform,
 }
 
 pub fn spawn_placed(commands: &mut Commands, p: &PlacedEffect) -> Entity {
-    spawn_effect_record(commands, &p.record, p.transform)
+    spawn_effect(commands, p.record, p.transform)
 }
 
 #[derive(Component)]
 pub struct Effect {
-    pub pfx: Arc<Pfx>,
+    pub pfx: Handle<Pfx>,
     pub emitters: Vec<EmitterRuntime>,
     pub local_orient_fix: bool,
     pub despawn_when_complete: bool,
@@ -171,7 +181,7 @@ pub struct EmitterRuntime {
     pub state: EmitterState,
     pub draw: Option<Draw>,
     pub light: Option<Entity>,
-    pub drop_decal: Option<Arc<str>>,
+    pub drop_decal: Option<gd_formats::sym::Sym>,
 }
 
 /// An emitter's mesh entity: a shared static quad mesh of `cap` particles and
@@ -205,15 +215,13 @@ pub struct FxAssets {
     /// recent set).
     pfx: gd_game_core::weak_cache::WeakCache<Pfx>,
     textures: crate::textures::WeakHandles<Image, u32>,
-    /// Effect files and flipbook textures read and decoded in the background on their first use during play
-    /// ([`FxAssets::pfx_ready`], [`collect_fx_loads`]). While an effect waits it holds those already in
-    /// ([`init_effects`]' `FxWaiting`), and a just-finished read is held by `fresh_pfx` / `fresh_textures` for
-    /// [`gd_game_core::weak_cache::FRESH_FRAMES`] until its waiter takes it.
-    loading: Vec<anvil_tasks::Job<(String, FxLoad)>>,
-    /// The just-finished background reads, held for their waiters (see `loading`).
-    fresh_pfx: gd_game_core::weak_cache::Fresh<Arc<Pfx>>,
+    /// Background reads of effect files and flipbooks on first use during play ([`FxAssets::pfx_ready`],
+    /// [`collect_fx_loads`]); a waiting effect holds those already in ([`init_effects`]' `FxWaiting`).
+    loading: Vec<anvil_tasks::Job<(Sym, FxLoad)>>,
+    /// A finished read, held [`gd_game_core::weak_cache::FRESH_FRAMES`] until its waiter takes it.
+    fresh_pfx: gd_game_core::weak_cache::Fresh<Handle<Pfx>>,
     fresh_textures: gd_game_core::weak_cache::Fresh<Handle<Image>>,
-    in_flight: anvil_platform::collections::HashSet<String>,
+    in_flight: gd_formats::sym::SymSet,
     quads: HashMap<usize, Handle<Mesh>>,
     /// Finished emitters' (material, buffer, buffer size) triples, ready for the next emitter ([`cleanup_effect`]).
     pool: Vec<(Handle<ParticleMaterial>, Handle<ShaderBuffer>, u64)>,
@@ -248,13 +256,13 @@ impl FxAssets {
     }
 
     /// Starts reading `key` in the background ([`collect_fx_loads`] files it), once.
-    fn fetch(&mut self, data: &GameData, key: &str, texture: bool) {
-        if !self.in_flight.insert(key.to_owned()) {
+    fn fetch(&mut self, data: &GameData, key: Sym, texture: bool) {
+        if !self.in_flight.insert(key) {
             return;
         }
-        let (key, data) = (key.to_owned(), data.clone());
+        let data = *data;
         self.loading.push(anvil_tasks::Job::spawn(move || {
-            let bytes = data.vfs.read(&key);
+            let bytes = data.vfs.read(key.as_str());
             let load = if texture {
                 FxLoad::Texture(
                     bytes
@@ -276,46 +284,48 @@ impl FxAssets {
         }));
     }
 
-    /// The effect file `path` if parsed; else its read starts in the background.
-    fn pfx_ready(&mut self, data: &GameData, path: &str) -> Ready<Arc<Pfx>> {
-        let key = gd_formats::vfs::normalized(path);
-        match self.pfx.get_kept(&key) {
+    /// The effect file `key` if parsed; else its read starts in the background.
+    fn pfx_ready(&mut self, data: &GameData, key: Sym) -> Ready<Handle<Pfx>> {
+        match self.pfx.get_kept(key) {
             Some(Some(p)) => Ready::Done(p),
             Some(None) => Ready::Failed,
             None => {
-                self.fetch(data, &key, false);
+                self.fetch(data, key, false);
                 Ready::Loading
             }
         }
     }
 
-    /// Whether the flipbook `path` is loaded (or failed), its handle pushed to `held`; else its read starts in the
+    /// Whether the flipbook `key` is loaded (or failed), its handle pushed to `held`; else its read starts in the
     /// background.
     fn texture_ready_held(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         held: &mut Vec<Handle<Image>>,
     ) -> bool {
-        let key = gd_formats::vfs::normalized(path);
-        match self.textures.get(&key) {
+        match self.textures.get(key) {
             Some(Some((h, _))) => {
                 held.push(h);
                 true
             }
             Some(None) => true,
             None => {
-                self.fetch(data, &key, true);
+                self.fetch(data, key, true);
                 false
             }
         }
     }
 
-    pub fn pfx(&mut self, data: &GameData, path: &str) -> Option<Arc<Pfx>> {
-        let key = gd_formats::vfs::normalized(path);
-        self.pfx.get_or_load(&key, || {
+    pub fn pfx(
+        &mut self,
+        pfxs: &mut Assets<Pfx>,
+        data: &GameData,
+        key: Sym,
+    ) -> Option<Handle<Pfx>> {
+        self.pfx.get_or_load(pfxs, key, || {
             data.vfs
-                .read(&key)
+                .read(key.as_str())
                 .and_then(|b| Pfx::parse(&b))
                 .inspect_err(|e| warn!("pfx {key}: {e:#}"))
                 .ok()
@@ -325,16 +335,15 @@ impl FxAssets {
     pub fn texture(
         &mut self,
         data: &GameData,
-        path: &str,
+        key: Sym,
         images: &mut Assets<Image>,
     ) -> Option<(Handle<Image>, u32)> {
-        let key = gd_formats::vfs::normalized(path);
-        if let Some(hit) = self.textures.get(&key) {
+        if let Some(hit) = self.textures.get(key) {
             return hit;
         }
         let r = data
             .vfs
-            .read(&key)
+            .read(key.as_str())
             .and_then(gd_formats::tex::Tex::parse_owned)
             .and_then(|t| render::flipbook_image(&t));
         let t = match r {
@@ -344,7 +353,7 @@ impl FxAssets {
                 None
             }
         };
-        self.textures.insert(&key, t.as_ref().map(|(h, n)| (h, *n)));
+        self.textures.insert(key, t.as_ref().map(|(h, n)| (h, *n)));
         t
     }
 
@@ -360,7 +369,7 @@ impl FxAssets {
 /// placed effect entity until it goes, and the player's skill effects for the session.
 #[derive(Component, Default)]
 pub struct WarmFx {
-    _pfx: Vec<Arc<Pfx>>,
+    _pfx: Vec<Handle<Pfx>>,
     _textures: Vec<Handle<Image>>,
 }
 
@@ -368,17 +377,18 @@ pub struct WarmFx {
 /// `warm`.
 fn warm_pfx(
     assets: &mut FxAssets,
+    pfxs: &mut Assets<Pfx>,
     data: &GameData,
     images: &mut Assets<Image>,
-    path: &str,
+    path: Sym,
     warm: &mut WarmFx,
 ) {
-    let Some(pfx) = assets.pfx(data, path) else {
+    let Some(pfx) = assets.pfx(pfxs, data, path) else {
         return;
     };
-    for d in &pfx.emitters {
-        if !d.texture.is_empty()
-            && let Some((h, _)) = assets.texture(data, &d.texture, images)
+    for d in &pfxs.get(&pfx).expect("just loaded").emitters {
+        if let Some(tex) = d.texture
+            && let Some((h, _)) = assets.texture(data, tex, images)
         {
             warm._textures.push(h);
         }
@@ -389,18 +399,38 @@ fn warm_pfx(
 /// An `EffectEntity` record's `effectFile` ([`warm_pfx`]); other records do nothing.
 fn warm_record(
     assets: &mut FxAssets,
+    pfxs: &mut Assets<Pfx>,
     data: &GameData,
     images: &mut Assets<Image>,
-    record: &str,
+    record: Sym,
     warm: &mut WarmFx,
 ) {
-    if let Some(path) = data
-        .db
-        .get(record)
-        .and_then(|r| r.str("effectFile").map(str::to_owned))
-        .filter(|p| !p.is_empty())
-    {
-        warm_pfx(assets, data, images, &path, warm);
+    if let Some(file) = data.db.get_sym(record).and_then(|r| EffectInfo::of(r).file) {
+        warm_pfx(assets, pfxs, data, images, file, warm);
+    }
+}
+
+/// An `EffectEntity` record's fields [`init_effects`] reads, baked once per record.
+struct EffectInfo {
+    /// `effectFile`; `None` when empty or missing.
+    file: Option<Sym>,
+    /// `localOrientFix`.
+    orient_fix: bool,
+    /// `canBeSoft`.
+    can_be_soft: bool,
+    /// The record has a `decal` ([`WithDecal`]).
+    decal: bool,
+}
+
+impl EffectInfo {
+    fn of(rec: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<EffectInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || Self {
+            file: rec.str("effectFile").map(Sym::new),
+            orient_fix: rec.i32("localOrientFix").unwrap_or(0) != 0,
+            can_be_soft: rec.bool("canBeSoft"),
+            decal: rec.str("decal").is_some(),
+        })
     }
 }
 
@@ -408,11 +438,12 @@ fn warm_record(
 /// pfx / texture caches once per session (file IO only; `init_effects` still defers a far placed effect's emitter
 /// builds). The caches hold weakly, so what is warmed is held ([`WarmFx`]): by the placed entity, and the skills' by
 /// `skills` for the session.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn preload_effects(
     mut commands: Commands,
     data: Res<GameData>,
     mut assets: ResMut<FxAssets>,
+    mut pfxs: ResMut<Assets<Pfx>>,
     mut images: ResMut<Assets<Image>>,
     players: Query<(
         &gd_game_core::player::Loadout,
@@ -428,20 +459,20 @@ fn preload_effects(
     if skills.is_none() {
         let warm = skills.insert(WarmFx::default());
         for (loadout, links) in &players {
-            let book = loadout.effective_skills(&data.db, &data.skill_trees());
+            let book = loadout.effective_skills(data.db, data.skill_trees());
             for (skill, _) in &book.skills {
                 let Some(rec) = data.db.get(skill.as_str()) else {
                     continue;
                 };
-                let li = book.effective_level(&data.db, *skill).max(1) as usize - 1;
+                let li = book.effective_level(data.db, *skill).max(1) as usize - 1;
                 let mods = gd_game_core::skill_fx::override_mods(
-                    &data.db,
+                    data.db,
                     links,
                     Some(&loadout.skills),
                     *skill,
                 );
-                let mut records: Vec<String> = Vec::new();
-                let mut push = |r: Option<String>| {
+                let mut records: Vec<Sym> = Vec::new();
+                let mut push = |r: Option<Sym>| {
                     if let Some(r) = r {
                         records.push(r);
                     }
@@ -458,18 +489,22 @@ fn preload_effects(
                     push(r);
                 }
                 for r in gd_game_core::skill_fx::projectile_effects(
-                    &data.db,
+                    data.db,
                     links,
                     Some(&loadout.skills),
                     rec,
                     &mods,
                     None,
-                ) {
+                    &mut Vec::new(),
+                )
+                .into_iter()
+                .flatten()
+                {
                     push(Some(r));
                 }
                 push(gd_game_core::skill_fx::projectile_name(rec, li, &mods));
                 for r in records {
-                    warm_record(&mut assets, &data, &mut images, &r, warm);
+                    warm_record(&mut assets, &mut pfxs, &data, &mut images, r, warm);
                 }
             }
         }
@@ -477,8 +512,12 @@ fn preload_effects(
     for (e, spec) in &placed {
         let mut warm = WarmFx::default();
         match &spec.source {
-            EffectSource::Pfx(p) => warm_pfx(&mut assets, &data, &mut images, p, &mut warm),
-            EffectSource::Record(r) => warm_record(&mut assets, &data, &mut images, r, &mut warm),
+            EffectSource::Pfx(p) => {
+                warm_pfx(&mut assets, &mut pfxs, &data, &mut images, *p, &mut warm)
+            }
+            EffectSource::Record(r) => {
+                warm_record(&mut assets, &mut pfxs, &data, &mut images, *r, &mut warm)
+            }
         }
         commands.entity(e).try_put(warm);
     }
@@ -512,7 +551,11 @@ fn rot_transform(rot: Mat3) -> (Quat, Vec3) {
 
 /// Files the finished background reads ([`FxAssets::fetch`]) into the caches, kept warm until the waiting effects
 /// take them.
-fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Image>>) {
+fn collect_fx_loads(
+    mut assets: ResMut<FxAssets>,
+    mut pfxs: ResMut<Assets<Pfx>>,
+    mut images: ResMut<Assets<Image>>,
+) {
     assets.fresh_pfx.tick();
     assets.fresh_textures.tick();
     if assets.loading.is_empty() {
@@ -529,7 +572,7 @@ fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Imag
         assets.in_flight.remove(&key);
         match load {
             FxLoad::Pfx(p) => {
-                if let Some(p) = assets.pfx.put(&key, p) {
+                if let Some(p) = assets.pfx.put(&mut pfxs, key, p) {
                     assets.fresh_pfx.hold(p);
                 }
             }
@@ -537,7 +580,7 @@ fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Imag
                 let t = t.map(|b| (images.add(b.0), b.1));
                 assets
                     .textures
-                    .insert(&key, t.as_ref().map(|(h, n)| (h, *n)));
+                    .insert(key, t.as_ref().map(|(h, n)| (h, *n)));
                 if let Some((h, _)) = t {
                     assets.fresh_textures.hold(h);
                 }
@@ -551,11 +594,11 @@ fn collect_fx_loads(mut assets: ResMut<FxAssets>, mut images: ResMut<Assets<Imag
 /// entity goes.
 #[derive(Default)]
 struct FxWaiting {
-    pfx: Option<Arc<Pfx>>,
+    pfx: Option<Handle<Pfx>>,
     textures: Vec<Handle<Image>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn init_effects(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -572,6 +615,7 @@ fn init_effects(
     >,
     data: Res<GameData>,
     mut assets: ResMut<FxAssets>,
+    pfxs: Res<Assets<Pfx>>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<ParticleMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -593,18 +637,17 @@ fn init_effects(
         {
             continue;
         }
-        let (path, orient_fix, can_be_soft) = match &spec.source {
-            EffectSource::Pfx(p) => (Some(p.clone()), false, false),
-            EffectSource::Record(r) => match data.db.get(r) {
-                Some(rec) => (
-                    rec.str("effectFile").map(str::to_owned),
-                    rec.i32("localOrientFix").unwrap_or(0) != 0,
-                    rec.bool("canBeSoft"),
-                ),
-                None => (None, false, false),
+        let (path, orient_fix, can_be_soft, has_decal) = match &spec.source {
+            EffectSource::Pfx(p) => (Some(*p), false, false, false),
+            EffectSource::Record(r) => match data.db.get_sym(*r) {
+                Some(rec) => {
+                    let info = EffectInfo::of(rec);
+                    (info.file, info.orient_fix, info.can_be_soft, info.decal)
+                }
+                None => (None, false, false, false),
             },
         };
-        let pfx = match path.as_deref().filter(|p| !p.is_empty()) {
+        let pfx = match path {
             None => Ready::Failed,
             Some(p) => assets.pfx_ready(&data, p),
         };
@@ -624,11 +667,12 @@ fn init_effects(
                 continue;
             }
         };
+        let file = pfxs.get(&pfx).expect("a held file is stored");
         // This frame's holds go into `taken` and swap with last frame's, which are dropped only after: a flipbook
         // the caches already let go of stays alive in between.
         let mut ready = true;
-        for d in pfx.emitters.iter().filter(|d| !d.texture.is_empty()) {
-            ready &= assets.texture_ready_held(&data, &d.texture, &mut taken.textures);
+        for tex in file.emitters.iter().filter_map(|d| d.texture) {
+            ready &= assets.texture_ready_held(&data, tex, &mut taken.textures);
         }
         if !ready {
             let w = held.entry(e).or_default();
@@ -642,17 +686,15 @@ fn init_effects(
             "effect {:?} -> {:?} ({} emitters) at {} rot {:?}",
             spec.source,
             path,
-            pfx.emitters.len(),
+            file.emitters.len(),
             tf.translation,
             gt.rotation()
         );
         // The record's ground decal ([`WithDecal`]), framed by the effect's world coords.
-        if let (EffectSource::Record(r), true) = (&spec.source, with_decal)
-            && data.db.get(r).is_some_and(|rec| rec.str("decal").is_some())
-        {
+        if let (&EffectSource::Record(r), true, true) = (&spec.source, with_decal, has_decal) {
             let (_, rotation, translation) = gt.to_scale_rotation_translation();
             commands.spawn((
-                gd_game_core::visuals::PendingDecal(r.clone()),
+                gd_game_core::visuals::PendingDecal(r.as_str()),
                 Transform {
                     translation,
                     rotation,
@@ -661,8 +703,8 @@ fn init_effects(
                 DecalOwner(e),
             ));
         }
-        let mut emitters = Vec::with_capacity(pfx.emitters.len());
-        for (order, d) in pfx.emitters.iter().enumerate() {
+        let mut emitters = Vec::with_capacity(file.emitters.len());
+        for (order, d) in file.emitters.iter().enumerate() {
             let mut frames = 1;
             // `GD_FX_SKIP=<emitter name>`: don't draw that emitter.
             #[cfg(feature = "dev")]
@@ -673,9 +715,11 @@ fn init_effects(
                 .is_some_and(|n| n.split(',').any(|n| n == d.name));
             #[cfg(not(feature = "dev"))]
             let skip = false;
-            let draw = if skip || d.texture.is_empty() {
+            let draw = if skip {
                 None
-            } else if let Some((img, n)) = assets.texture(&data, &d.texture, &mut images) {
+            } else if let Some(tex) = d.texture
+                && let Some((img, n)) = assets.texture(&data, tex, &mut images)
+            {
                 frames = n;
                 // One material (and buffer) per emitter: the particles live in the material's buffer. A pooled
                 // pair's stale contents are never drawn (the entity hides until the first update).
@@ -683,22 +727,11 @@ fn init_effects(
                 let params = Vec4::new(
                     d.orient_vertically() as u32 as f32,
                     crate::render::distort::SCREEN_TEXTURE_SCALE,
-                    d.shader.to_ascii_lowercase().contains("distortadditive") as u32 as f32,
+                    d.distort_additive() as u32 as f32,
                     0.0,
                 );
-                // ReloadShader only supplies soft variants for these three particle programs.
-                let shader = d.shader.rsplit(['/', '\\']).next().unwrap_or(&d.shader);
-                let soft = can_be_soft
-                    && [
-                        "particleadditive.ssh",
-                        "particlecombine.ssh",
-                        "particlelit.ssh",
-                        "softparticleadditive.ssh",
-                        "softparticlecombine.ssh",
-                        "softparticlelit.ssh",
-                    ]
-                    .iter()
-                    .any(|name| shader.eq_ignore_ascii_case(name));
+                // ReloadShader only supplies soft variants for three particle programs ([`Emitter::soft_capable`]).
+                let soft = can_be_soft && d.soft_capable();
                 let (mat, buffer, buffer_size) =
                     if let Some((mat, buffer, size)) = assets.pool.pop() {
                         if let Some(m) = mats.get_mut(&mat) {
@@ -787,13 +820,11 @@ fn init_effects(
                         .put(crate::render::point_shadow::ShadowPriority(1));
                 }
             }
-            let drop_decal = (!d.drop_decal.is_empty())
-                .then(|| Arc::from(gd_formats::vfs::normalize(&d.drop_decal)));
             emitters.push(EmitterRuntime {
                 state,
                 draw,
                 light,
-                drop_decal,
+                drop_decal: d.drop_decal,
             });
         }
         commands.entity(e).put(Effect {
@@ -852,7 +883,7 @@ pub fn simulated(
 /// and buffer contents are computed ([`Drawn`]). The serial one, in query order as one loop over the effects
 /// would, applies what touches the world: the drop decals, the mesh growth, the buffer uploads, the draw and
 /// light components, the despawns and restarts.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_effects(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -885,6 +916,7 @@ fn update_effects(
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut assets: ResMut<FxAssets>,
+    pfxs: Res<Assets<Pfx>>,
     #[cfg(feature = "dev")] mut stats: ResMut<FxStats>,
 ) {
     #[cfg(feature = "dev")]
@@ -908,7 +940,10 @@ fn update_effects(
             if !simulated(coords.pos, inherited, other_view, focus) {
                 return;
             }
-            for (d, em) in effect.pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
+            let pfx = pfxs
+                .get(&effect.pfx)
+                .expect("a running effect holds its file");
+            for (d, em) in pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
                 // `EffectEntity::UpdateSelf`: a `SetAnchored` effect hands its
                 // anchors to every emitter before the update.
                 if let Some(a) = anchored {
@@ -983,11 +1018,14 @@ fn update_effects(
             continue;
         }
         let mut complete = true;
-        for (d, em) in effect.pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
+        let pfx = pfxs
+            .get(&effect.pfx)
+            .expect("a running effect holds its file");
+        for (d, em) in pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
             // Dead particles' drop decals (sim space → world: local emitters
             // live in the effect's coords).
             for (p, yaw) in em.state.dropped.drain(..) {
-                let Some(decal) = &em.drop_decal else {
+                let Some(decal) = em.drop_decal else {
                     continue;
                 };
                 let world = if d.local() {
@@ -1001,7 +1039,7 @@ fn update_effects(
                 };
                 let rot = Quat::from_rotation_y(yaw.to_radians());
                 commands.spawn((
-                    DropDecal(decal.clone()),
+                    DropDecal(decal),
                     GroundTilt,
                     Transform::from_translation(world).with_rotation(rot),
                 ));
@@ -1080,11 +1118,12 @@ pub fn collect_placed(
     let mut is_fx: HashMap<u32, bool> = HashMap::default();
     let mut out = Vec::new();
     for e in &level.entities {
-        let rec = level.record_of(e);
-        if !*is_fx
-            .entry(e.record)
-            .or_insert_with(|| data.db.get(rec).is_some_and(|r| r.class == "EffectEntity"))
-        {
+        let rec = level.record_sym(e);
+        if !*is_fx.entry(e.record).or_insert_with(|| {
+            data.db
+                .get_sym(rec)
+                .is_some_and(|r| r.class == "EffectEntity")
+        }) {
             continue;
         }
         let r = e.rotation;
@@ -1096,7 +1135,7 @@ pub fn collect_placed(
         );
         let rot = Quat::from_mat3(&basis).normalize();
         out.push(PlacedEffect {
-            record: rec.to_owned(),
+            record: rec,
             transform: Transform::from_translation(origin + Vec3::from(e.position))
                 .with_rotation(rot),
         });
@@ -1118,15 +1157,22 @@ pub fn collect_placed(
 /// The bind-pose mesh-space frame (`MeshCreation::bind`) composes a bone-parented point with its bone's bind frame
 /// (`GraphicsMesh::GetAttachedCoords`: bone abs × attach coords); [`spawn_mesh_attachments`] makes such effects and
 /// lights follow the posed bone ([`crate::model::BoneFx`], `Actor::GetAttachedCoordsInRegion`).
-pub(crate) fn mesh_creations(data: &GameData, m: &gd_formats::msh::Mesh) -> Arc<[MeshCreation]> {
+pub(crate) fn mesh_creations(data: &GameData, m: &gd_formats::msh::Mesh) -> Vec<MeshCreation> {
     let mut out = Vec::new();
-    for (attach, entity) in m.create_entities() {
-        let Some(class) = data.db.get(&entity).map(|r| r.class.clone()) else {
+    for creation in m.create_entities() {
+        let Some(class) = data
+            .db
+            .get_sym(creation.entity)
+            .and_then(|r| match r.class {
+                "EffectEntity" => Some(CreationKind::Effect),
+                "FxMesh" => Some(CreationKind::FxMesh),
+                class if crate::render::lights::is_light_class(class) => Some(CreationKind::Light),
+                _ => None,
+            })
+        else {
             continue;
         };
-        let Some(ap) = m.attach_point(&attach) else {
-            continue;
-        };
+        let ap = &m.attach[creation.attach];
         let c = &ap.coords;
         let basis = Mat3::from_cols(Vec3::from(c.x), Vec3::from(c.y), Vec3::from(c.z));
         let local = Affine3A::from_mat3_translation(basis, Vec3::from(c.origin));
@@ -1135,7 +1181,7 @@ pub(crate) fn mesh_creations(data: &GameData, m: &gd_formats::msh::Mesh) -> Arc<
             crate::model::coords_to_affine(&m.bones[i].abs) * local
         });
         out.push(MeshCreation {
-            record: entity,
+            record: creation.entity,
             class,
             basis,
             origin: Vec3::from(c.origin),
@@ -1144,13 +1190,21 @@ pub(crate) fn mesh_creations(data: &GameData, m: &gd_formats::msh::Mesh) -> Arc<
             bind,
         });
     }
-    out.into()
+    out
+}
+
+/// What a [`MeshCreation`]'s record is (the classes the port creates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreationKind {
+    Effect,
+    FxMesh,
+    Light,
 }
 
 #[derive(Clone, Debug)]
 pub struct MeshCreation {
-    pub record: String,
-    pub class: String,
+    pub record: Sym,
+    pub class: CreationKind,
     pub basis: Mat3,
     pub origin: Vec3,
     pub parent: Option<String>,
@@ -1161,12 +1215,12 @@ pub struct MeshCreation {
 /// The light attachments (`crate::render::lights::is_light_class` records: `FireLight`, `DayNightLight`, the altars'
 /// `PulseLight`, Kurn's `NightLight` lanterns) of `model` ([`mesh_creations`]) as (record, attach point in
 /// mesh space).
-pub fn mesh_lights(model: &crate::model::ModelAsset) -> impl Iterator<Item = (&str, Vec3)> {
+pub fn mesh_lights(model: &crate::model::ModelAsset) -> impl Iterator<Item = (Sym, Vec3)> {
     model
         .creations
         .iter()
-        .filter(|c| crate::render::lights::is_light_class(&c.class))
-        .map(|c| (c.record.as_str(), Vec3::from(c.bind.translation)))
+        .filter(|c| c.class == CreationKind::Light)
+        .map(|c| (c.record, Vec3::from(c.bind.translation)))
 }
 
 /// The `EffectEntity` and `FxMesh` attachments of `model` ([`mesh_creations`])
@@ -1174,17 +1228,17 @@ pub fn mesh_lights(model: &crate::model::ModelAsset) -> impl Iterator<Item = (&s
 /// relative to the bone when there is one, else in mesh space.
 pub fn mesh_effect_points(
     model: &crate::model::ModelAsset,
-) -> impl Iterator<Item = (&str, Affine3A, Option<&str>, bool)> {
+) -> impl Iterator<Item = (Sym, Affine3A, Option<&str>, bool)> {
     model
         .creations
         .iter()
-        .filter(|c| c.class == "EffectEntity" || c.class == "FxMesh")
+        .filter(|c| c.class != CreationKind::Light)
         .map(|c| {
             (
-                c.record.as_str(),
+                c.record,
                 Affine3A::from_mat3_translation(c.basis, c.origin),
                 c.parent.as_deref(),
-                c.class == "FxMesh",
+                c.class == CreationKind::FxMesh,
             )
         })
 }
@@ -1212,9 +1266,9 @@ pub fn mesh_attached(
     model
         .creations
         .iter()
-        .filter(|c| c.class == "EffectEntity")
+        .filter(|c| c.class == CreationKind::Effect)
         .map(move |c| PlacedEffect {
-            record: c.record.clone(),
+            record: c.record,
             transform: affine_transform(xf * c.bind),
         })
 }
@@ -1229,10 +1283,10 @@ pub fn spawn_mesh_attachments(
     root: Entity,
 ) {
     for c in model.creations.iter() {
-        let e = if c.class == "EffectEntity" {
-            spawn_effect_record(commands, &c.record, affine_transform(c.bind))
-        } else if crate::render::lights::is_light_class(&c.class) {
-            let Some(l) = data.db.get(&c.record).and_then(|rec| {
+        let e = if c.class == CreationKind::Effect {
+            spawn_effect(commands, c.record, affine_transform(c.bind))
+        } else if c.class == CreationKind::Light {
+            let Some(l) = data.db.get_sym(c.record).and_then(|rec| {
                 crate::render::lights::light_from_record(rec, Vec3::from(c.bind.translation))
             }) else {
                 continue;

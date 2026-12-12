@@ -45,18 +45,20 @@
 //! segment rotations and lengths draw from the gameplay stream; `fxMesh` drops as an
 //! [`FxMeshRequest`](gd_game_core::visuals::FxMeshRequest); the travel's end puts
 //! [`StartPulse`](gd_game_core::visuals::StartPulse) on the trail. The renderer draws each line's trail from its
-//! [`TrailAnchor`] entity and fades it on `StopEmitting`.
+//! anchor entity (a frame at the last segment point, turned to the tip's heading, scaled across to the trail's
+//! width there; the edges are its local ±0.5 x) and fades it on `StopEmitting`.
 use crate::nav::Nav;
 use crate::prelude::*;
 use gd_game_core::casting::SkillHit;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
+use gd_game_core::skill_fx::One;
 
 pub struct LineFanPlugin;
 
 impl Plugin for LineFanPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Launch>().add_systems(
+        app.add_message::<Launch>().add_systems(
             Update,
             update
                 .in_set(crate::casting::CastingSet)
@@ -108,7 +110,7 @@ pub struct Line {
     tip_fx: Vec<Entity>,
 }
 
-/// A fan of travelling lines (the renderer reads its lines' [`TrailAnchor`] and effect entities).
+/// A fan of travelling lines (the renderer reads its lines' anchor and effect entities).
 #[derive(Component, Debug, Clone)]
 pub struct LineFan {
     pub caster: Entity,
@@ -130,18 +132,13 @@ pub struct LineFan {
     segment_rotation: (f32, f32),
     texture_width: [f32; 3],
     explosion_spacing: f32,
-    fx_mesh: Option<(String, f32)>,
+    fx_mesh: Option<(Sym, f32)>,
     trail: bool,
-    explosion_fx: Option<String>,
-    end_sound: Option<String>,
+    explosion_fx: Option<Sym>,
+    end_sound: Option<&'static str>,
     loop_sound: Option<Entity>,
     ended: bool,
 }
-
-/// A line's trail anchor frame: at the last segment point, turned to the tip's heading, scaled across (x) to the
-/// trail's width there; the trail's edges are its local ±0.5 x.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct TrailAnchor;
 
 /// Degrees from straight ahead (`TargetResult`).
 pub fn fan_angles(angle: f32, number: u32) -> Vec<f32> {
@@ -200,7 +197,7 @@ fn create(
     (caster_tf, body): (&Transform, Option<&gd_formats::msh::Mesh>),
     alternate: bool,
 ) -> Option<LineFan> {
-    let rec = data.db.get(l.skill.as_str())?;
+    let rec = data.db.get_sym(l.skill)?;
     let f = |k: &str| rec.f32(k).unwrap_or(0.0);
     let facing = gd_game_core::character::facing_flat(caster_tf);
     // `useHandLaunch` the hand of the cast's callback, else the named point, else the caster; its position
@@ -240,36 +237,29 @@ fn create(
         f("textureWidthMiddle"),
         f("textureWidthEnd"),
     ];
-    let exists = |k: &str| {
-        rec.str(k)
-            .filter(|s| data.db.get(s).is_some())
-            .map(str::to_owned)
-    };
-    let (trail, end_fx) = (exists("trailEffect"), exists("endEffect"));
+    let exists =
+        |k: One| gd_game_core::skill_fx::name(rec, k).filter(|s| data.db.get_sym(*s).is_some());
+    let (trail, end_fx) = (exists(One::TrailEffect), exists(One::EndEffect));
     let lines = fan_angles(l.angle, l.number)
         .into_iter()
         .map(|a| {
             let d = turn(dir, a);
-            let anchor = trail.as_ref().map(|_| {
+            let anchor = trail.map(|_| {
                 commands
-                    .spawn((
-                        TrailAnchor,
-                        frame(origin, d, texture_width(tw, length, 0.0)),
-                    ))
+                    .spawn(frame(origin, d, texture_width(tw, length, 0.0)))
                     .id()
             });
-            let trail = trail.as_ref().zip(anchor).map(|(t, owner)| {
+            let trail = trail.zip(anchor).map(|(t, owner)| {
                 commands
                     .spawn(gd_game_core::visuals::TrailRequest {
                         owner,
-                        record: t.clone(),
+                        record: t,
                         width: 0.0,
                         anchors: Some((Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0))),
                     })
                     .id()
             });
             let tip_fx = end_fx
-                .as_ref()
                 .map(|fx| effect_entities(commands, data, fx, frame(origin, d, 1.0)))
                 .unwrap_or_default();
             Line {
@@ -294,14 +284,14 @@ fn create(
         .collect();
     if let Some(pak) = rec.str("startSound") {
         commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
+            pak,
             at: Some(origin),
         });
     }
     let loop_sound = rec.str("loopSound").filter(|s| !s.is_empty()).map(|pak| {
         commands
             .spawn(gd_game_core::visuals::SoundLoop {
-                pak: pak.to_owned(),
+                pak,
                 on: None,
                 at: origin,
                 fade: crate::combat_sounds::SHORT_LOOP_FADE,
@@ -326,39 +316,35 @@ fn create(
         segment_rotation: (f("segmentRotationMin"), f("segmentRotationMax")),
         texture_width: tw,
         explosion_spacing: f("explosionDistance"),
-        fx_mesh: exists("fxMesh").map(|m| (m, f("fxMeshDistance"))),
+        fx_mesh: exists(One::FxMesh).map(|m| (m, f("fxMeshDistance"))),
         trail: trail.is_some(),
-        explosion_fx: exists("explosionEffect"),
-        end_sound: rec.str("endSound").map(str::to_owned),
+        explosion_fx: exists(One::ExplosionEffect),
+        end_sound: rec.str("endSound"),
         loop_sound,
         ended: false,
     })
 }
 
-fn effect_entities(
+/// An `EffectEntity` or `FxPak` record's effects as one-shots at `tf`: a pak's particle effects, else the record.
+pub(crate) fn effect_entities(
     commands: &mut Commands,
     data: &GameData,
-    fx: &str,
+    fx: Sym,
     tf: Transform,
 ) -> Vec<Entity> {
-    let Some(r) = data.db.get(fx) else {
+    let Some(info) = gd_game_core::visuals::FxInfo::of(data, fx) else {
         return Vec::new();
     };
-    let names: Vec<String> = if r.class == "FxPak" || r.get("particleEffectNames").is_some() {
-        r.strs_iter("particleEffectNames")
-            .map(|s| s.to_string())
-            .collect()
-    } else {
-        vec![fx.to_owned()]
+    let mut spawn = |n: Sym| {
+        let mut spec = gd_game_core::visuals::EffectSpec::record(n);
+        spec.despawn_when_complete = true;
+        commands.spawn((spec, tf)).id()
     };
-    names
-        .into_iter()
-        .map(|n| {
-            let mut spec = gd_game_core::visuals::EffectSpec::record(n);
-            spec.despawn_when_complete = true;
-            commands.spawn((spec, tf)).id()
-        })
-        .collect()
+    if info.pak {
+        info.particles.iter().map(|&n| spawn(n)).collect()
+    } else {
+        vec![spawn(fx)]
+    }
 }
 
 fn range((a, b): (f32, f32)) -> f32 {
@@ -366,12 +352,13 @@ fn range((a, b): (f32, f32)) -> f32 {
 }
 
 /// Creates the cast fans, moves the lines, hits what they reach and bursts them at the end of their life.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // the engine system params
 #[inline(never)]
 fn update(
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     nav: Res<Nav>,
     coll: Res<crate::collision::WorldCollision>,
     mut launches: MessageReader<Launch>,
@@ -392,7 +379,7 @@ fn update(
         let Ok((tf, ch)) = casters.get(l.caster) else {
             continue;
         };
-        let body = ch.map(|c| &*c.body);
+        let body = ch.map(|c| c.mesh(&meshes));
         let alternate = alive
             .iter()
             .any(|(c, s)| *c == l.caster && s.eq_ignore_ascii_case(l.skill.as_str()));
@@ -490,13 +477,13 @@ fn update(
                     line.last_segment = line.tip;
                     line.next_segment = range(seg_len);
                 }
-                if let Some((m, d)) = &fan.fx_mesh
-                    && *d > 0.0
-                    && line.dist - line.last_mesh > *d
+                if let Some((m, d)) = fan.fx_mesh
+                    && d > 0.0
+                    && line.dist - line.last_mesh > d
                 {
                     line.last_mesh = line.dist;
                     commands.spawn((
-                        gd_game_core::visuals::FxMeshRequest(m.clone()),
+                        gd_game_core::visuals::FxMeshRequest(m),
                         frame(line.tip, line.heading, 1.0),
                     ));
                 }
@@ -572,7 +559,7 @@ fn update(
                         line.start,
                     ));
                 }
-                if let Some(fx) = &fan.explosion_fx {
+                if let Some(fx) = fan.explosion_fx {
                     for (p, h) in &line.explosions {
                         gd_game_core::visuals::spawn_fx(
                             &mut commands,
@@ -587,9 +574,9 @@ fn update(
                     if let Some(l) = fan.loop_sound {
                         commands.entity(l).try_despawn();
                     }
-                    if let Some(pak) = &fan.end_sound {
+                    if let Some(pak) = fan.end_sound {
                         commands.write_message(gd_game_core::visuals::PlaySound {
-                            pak: pak.clone(),
+                            pak,
                             at: Some(line.tip),
                         });
                     }

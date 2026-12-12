@@ -29,21 +29,11 @@ pub(super) fn projectile_debuf_wrapper<'a>(
         .skills
         .skills
         .iter()
-        .filter_map(|(w, _)| db.get(w.as_str()))
+        .filter_map(|(w, _)| db.get_sym(*w))
         .find(|w| {
             w.class == CLASS
-                && gd_sim::skills::profile_name(w)
-                    .is_some_and(|b| b.eq_ignore_ascii_case(&rec.name))
+                && gd_sim::skills::profile_name(w).is_some_and(|b| b.eq_ignore_ascii_case(rec.name))
         })
-}
-
-/// `Skill_AttackProjectileDebuf::GetProjectileName`.
-pub(super) fn projectile_debuf_name(wrapper: &Record, level_index: usize) -> Option<String> {
-    wrapper
-        .strs_iter("projectileNames")
-        .nth(level_index)
-        .or_else(|| wrapper.strs_iter("projectileNames").last())
-        .map(|n| n.to_string())
 }
 
 /// `PhysicsEngine2::kGravity` (Engine.dll).
@@ -64,7 +54,7 @@ const GRENADE_GRAVITY: f32 = 14.0;
 #[derive(Component)]
 pub(crate) struct Grenade {
     harmless: bool,
-    bounce_sound: Option<String>,
+    bounce_sound: Option<&'static str>,
     restitution: f32,
     friction: f32,
     hit_ttl: f32,
@@ -90,7 +80,7 @@ pub(crate) struct Exploding {
 /// Launches that `ProjectileBase::MoveTrajectory`: `ProjectileGrenade` and a `ProjectileExploding` with
 /// `useTrajectory` (default on).
 pub(crate) fn arcs(prec: &Record) -> bool {
-    match prec.class.as_str() {
+    match prec.class {
         "ProjectileGrenade" => true,
         "ProjectileExploding" => prec.f32("useTrajectory").is_none_or(|f| f != 0.0),
         _ => false,
@@ -150,20 +140,21 @@ pub(crate) fn aim_point(point: Vec3, body: Option<&gd_sim::bounds::Aabb>) -> Vec
 /// Launch coordinates (`Skill::GetCoordsFromCallback`): the callback's hand attach point, else the
 /// profile's `launchAttachPointName`, else the body-box centre; no character: 1.2 m above the origin.
 pub(crate) fn launch_coords(
-    data: &GameData,
+    meshes: &Assets<Msh>,
     tf: &Transform,
-    ch: Option<&Character>,
+    ch: Option<(&Character, &CharPose)>,
     rec: &Record,
     hand: &str,
 ) -> Vec3 {
     let named = rec.str("launchAttachPointName").filter(|n| !n.is_empty());
-    let local = ch.and_then(|c| {
-        c.posed_point(hand)
-            .or_else(|| named.and_then(|n| c.posed_point(n)))
+    let local = ch.and_then(|(c, p)| {
+        let body = c.mesh(meshes);
+        p.posed_point(body, hand)
+            .or_else(|| named.and_then(|n| p.posed_point(body, n)))
     });
     match (local, ch) {
         (Some(p), _) => tf.transform_point(p),
-        (None, Some(c)) => tf.transform_point(crate::monster_skills::character_center(data, c)),
+        (None, Some((c, _))) => tf.transform_point(c.center()),
         (None, None) => tf.translation + Vec3::Y * 1.2,
     }
 }
@@ -188,7 +179,155 @@ pub(crate) fn grenade_velocity(prec: &Record, flat_dir: Vec3, dist: f32, dy: f32
     flat_dir.with_y(0.0).normalize_or(Vec3::Z) * (speed * a.cos()) + Vec3::Y * (speed * a.sin())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A weapon trail on a projectile's mesh ([`ProjectileInfo::trail`]).
+#[derive(Clone, Copy)]
+struct WeaponTrail {
+    mesh: &'static str,
+    record: Sym,
+    width: f32,
+    scale: f32,
+}
+
+/// What a projectile record's model shows ([`ProjectileInfo::model`]).
+#[derive(Clone, Copy)]
+struct Model {
+    mesh: Sym,
+    scale: f32,
+    glow: Option<Sym>,
+}
+
+/// A `ProjectileGrenade`'s record values ([`ProjectileInfo::grenade`]): the hit / miss time-to-live ranges
+/// as (low, high).
+#[derive(Clone, Copy)]
+struct GrenadeInfo {
+    harmless: bool,
+    bounce_sound: Option<&'static str>,
+    restitution: f32,
+    friction: f32,
+    hit_ttl: (f32, f32),
+    miss_ttl: (f32, f32),
+}
+
+/// The values of a projectile record that launch and impact read, baked once per record
+/// ([`ProjectileInfo::of`]).
+pub(crate) struct ProjectileInfo {
+    pub(crate) sym: Sym,
+    /// [`arcs`].
+    arcs: bool,
+    exploding: bool,
+    /// A fragment record: its name has "fragment" and it is no `ProjectileFragmenting`; fragments split no more.
+    is_fragment: bool,
+    /// `ProjectileHoming` / `ProjectileChain`: the impact runs the skill's special secondaries.
+    special_secondary: bool,
+    pub(super) flight_fx: Option<Sym>,
+    impact_fx: Option<Sym>,
+    /// `aeProjectileName`: the area a grenade leaves.
+    area: Option<Sym>,
+    actor_radius: f32,
+    grow_max: f32,
+    min_distance: f32,
+    explode_on_miss: bool,
+    /// `inflightGroundFxPakName` and its drop interval (s).
+    ground_drop: Option<(Sym, f32)>,
+    trail: Option<WeaponTrail>,
+    /// The model drawn (none for an invisible one).
+    model: Option<Model>,
+    grenade: Option<GrenadeInfo>,
+    swipe_sound: Option<&'static str>,
+    hit_sound: Option<&'static str>,
+    exploding_hit_sound: Option<&'static str>,
+    destruct_sound: Option<&'static str>,
+}
+
+impl ProjectileInfo {
+    pub(crate) fn of(prec: &Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<ProjectileInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(prec, || Self::bake(prec))
+    }
+
+    fn bake(prec: &Record) -> Self {
+        let text = |k: &str| prec.str(k).filter(|s| !s.is_empty());
+        let scale = prec.f32("scale").unwrap_or(1.0);
+        let mesh = prec.str("mesh");
+        let hidden = prec
+            .str("baseTexture")
+            .is_some_and(|t| t.contains("invisible"))
+            || mesh.is_some_and(|m| m.ends_with("meshfx/sphere.msh"));
+        let ttl = |lo: &str, hi: &str| {
+            let (a, b) = (prec.f32(lo).unwrap_or(0.0), prec.f32(hi).unwrap_or(0.0));
+            (a.min(b), a.max(b))
+        };
+        let interval = (prec.f32("inflightGroundFxDropTime").unwrap_or(0.0) * 1000.0) as i32;
+        Self {
+            sym: Sym::new(prec.name),
+            arcs: arcs(prec),
+            exploding: prec.class == "ProjectileExploding",
+            is_fragment: prec.name.contains("fragment") && prec.class != "ProjectileFragmenting",
+            special_secondary: matches!(prec.class, "ProjectileHoming" | "ProjectileChain"),
+            flight_fx: prec.str("projectileFlightFX").map(Sym::new),
+            impact_fx: prec
+                .str("projectileExplodingImpactFX")
+                .or(prec.str("projectileImpactFX"))
+                .map(Sym::new),
+            area: text("aeProjectileName").map(Sym::new),
+            actor_radius: prec.f32("actorRadius").unwrap_or(0.0).max(0.0),
+            grow_max: prec.f32("projectileScaleFactor").unwrap_or(0.0).max(0.0),
+            min_distance: prec.f32("minimumDistance").unwrap_or(0.0),
+            explode_on_miss: prec.bool("explodeOnMiss"),
+            ground_drop: text("inflightGroundFxPakName")
+                .filter(|_| interval > 0)
+                .map(|pak| (Sym::new(pak), interval as f32 / 1000.0)),
+            trail: text("projectileWeaponTrail")
+                .zip(mesh)
+                .map(|(record, mesh)| WeaponTrail {
+                    mesh,
+                    record: Sym::new(record),
+                    width: 0.35 * scale.max(0.3) * 2.0,
+                    scale,
+                }),
+            model: mesh.filter(|_| !hidden).map(|mesh| Model {
+                mesh: Sym::new(mesh),
+                scale,
+                glow: text("glowTexture").map(Sym::new),
+            }),
+            grenade: (prec.class == "ProjectileGrenade").then(|| GrenadeInfo {
+                harmless: prec.bool("harmlessInFlight"),
+                bounce_sound: text("projectileBounceSound"),
+                restitution: prec
+                    .f32("physicsRestitution")
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0),
+                friction: prec.f32("physicsFriction").unwrap_or(0.0),
+                hit_ttl: ttl("projectileHitTTLMin", "projectileHitTTLMax"),
+                miss_ttl: ttl("projectileMissTTLMin", "projectileMissTTLMax"),
+            }),
+            swipe_sound: text("projectileSwipeSound"),
+            hit_sound: text("projectileHitSound"),
+            exploding_hit_sound: text("projectileExplodingHitSound"),
+            destruct_sound: text("projectileDestructSound"),
+        }
+    }
+
+    /// The impact sound of `ev` (module `combat_sounds`).
+    pub(crate) fn hit_sound(
+        &self,
+        ev: crate::combat_sounds::ProjectileEvent,
+    ) -> Option<&'static str> {
+        use crate::combat_sounds::ProjectileEvent as Ev;
+        match ev {
+            Ev::Hit { exploding: false } => self.hit_sound,
+            Ev::Hit { exploding: true } | Ev::MissExplode => self.exploding_hit_sound,
+            Ev::Destruct => self.destruct_sound,
+        }
+    }
+
+    /// The projectile's launch sound (`projectileSwipeSound`, tracked with it).
+    pub(crate) fn launch_sound(&self) -> Option<&'static str> {
+        self.swipe_sound
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(crate) fn spawn_projectile(
     commands: &mut Commands,
     data: &GameData,
@@ -203,8 +342,8 @@ pub(crate) fn spawn_projectile(
     mods: &ProjMods,
     left_hand: bool,
 ) -> Entity {
-    let arc = arcs(prec);
-    // An arc's `dist` is the level distance to the target point (`arc_range`), its slope the target's.
+    let info = ProjectileInfo::of(prec);
+    let arc = info.arcs;
     let vel = if arc {
         let level = vel.with_y(0.0).length();
         let dy = if level > 0.0 {
@@ -216,13 +355,11 @@ pub(crate) fn spawn_projectile(
     } else {
         vel
     };
-    // Neither ballistic projectiles nor ProjectileExploding stop at projectileDistance.
-    let dist = if arc || prec.class == "ProjectileExploding" {
+    let dist = if arc || info.exploding {
         f32::INFINITY
     } else {
         dist
     };
-    // An inverse appears out on its ring.
     let flight = flight_of(prec, start, vel, cast.target);
     let at = flight
         .as_ref()
@@ -231,10 +368,10 @@ pub(crate) fn spawn_projectile(
     // An entity's forward is its local +Z (the mesh's tip / iris); `looking_to` aims −Z, so it
     // is given the reverse direction.
     let tf = Transform::from_translation(at).looking_to(-vel.normalize_or(Vec3::Z), Vec3::Y);
-    let mut flight_fx = prec
-        .str("projectileFlightFX")
+    let mut flight_fx = info
+        .flight_fx
         .and_then(|f| spawn_fx_looping(commands, data, f, tf));
-    for f in &mods.effects {
+    for f in mods.effects.into_iter().flatten() {
         match flight_fx {
             Some(p) => {
                 if let Some(e) = spawn_fx_looping(commands, data, f, tf) {
@@ -247,48 +384,42 @@ pub(crate) fn spawn_projectile(
     }
     let proj = commands.spawn_empty().id();
     // `PlaySwipeSound` as it is made, tracked with it.
-    if let Some(pak) = crate::combat_sounds::projectile_launch(data, &prec.name) {
+    if let Some(pak) = info.launch_sound() {
         commands.write_message(gd_game_core::visuals::PlaySoundOn {
             pak,
             on: proj,
             at: start,
         });
     }
-    let skill_rec = data.db.get(cast.skill.as_str());
+    let skill_rec = data.db.get_sym(cast.skill);
     let spawns_pet = skill_rec
         .as_ref()
         .is_some_and(|s| s.class == "Skill_AttackProjectileSpawnPet");
-    let mut fragments: Vec<(String, u32, u32, f32)> = skill_rec
+    let mut fragments: Vec<(Sym, u32, u32, f32)> = skill_rec
         .and_then(|s| {
             let name = mods
                 .fragments_name
-                .clone()
-                .or_else(|| s.str("projectileFragmentsName").map(str::to_owned))?;
+                .or_else(|| gd_game_core::skill_fx::fragments_name(s, &[]))?;
             let li = cast.level_index;
-            (!name.eq_ignore_ascii_case(&prec.name)).then(|| {
+            (name != info.sym).then(|| {
                 let lo = level_f(s, "projectileFragmentsLaunchNumberMin", li).max(0.0) as u32;
                 let hi = (level_f(s, "projectileFragmentsLaunchNumberMax", li) as u32).max(lo);
-                // `projectileFragmentRadius`: how far out from the split point the fragments start.
                 (name, lo, hi, level_f(s, "projectileFragmentRadius", li))
             })
         })
         .into_iter()
         .collect();
     // Fragments don't split again (`ProjectileFragmenting` records are not fragments).
-    let fragment = prec.name.contains("fragment") && prec.class != "ProjectileFragmenting";
+    let fragment = info.is_fragment;
     if !fragment {
-        fragments.extend(
-            mods.fragments
-                .iter()
-                .map(|(n, lo, hi)| (n.clone(), *lo, *hi, 0.0)),
-        );
+        fragments.extend(mods.fragments.iter().map(|(n, lo, hi)| (*n, *lo, *hi, 0.0)));
     }
     // `Actor::GetRadius` without the scale vector: the ray's thickness base (`GetTargetsAlongPath`).
-    let radius = prec.f32("actorRadius").unwrap_or(0.0).max(0.0);
+    let radius = info.actor_radius;
     commands.entity(proj).insert((
         Projectile {
             attacker,
-            record: prec.name.clone(),
+            record: info.sym,
             skill: cast.skill,
             level_index: cast.level_index,
             parent: cast.parent,
@@ -297,10 +428,7 @@ pub(crate) fn spawn_projectile(
             fumbled: false,
             left: dist,
             explosion,
-            impact_fx: prec
-                .str("projectileExplodingImpactFX")
-                .or(prec.str("projectileImpactFX"))
-                .map(str::to_owned),
+            impact_fx: info.impact_fx,
             flight_fx,
             drop,
             hostile: cast.hostile,
@@ -313,9 +441,9 @@ pub(crate) fn spawn_projectile(
             touch: radius,
             radius,
             grow: 0.0,
-            grow_max: prec.f32("projectileScaleFactor").unwrap_or(0.0).max(0.0),
-            min_distance: prec.f32("minimumDistance").unwrap_or(0.0),
-            explode_on_miss: prec.bool("explodeOnMiss"),
+            grow_max: info.grow_max,
+            min_distance: info.min_distance,
+            explode_on_miss: info.explode_on_miss,
             spawns_pet,
             debuf: None,
             chain: Vec::new(),
@@ -325,7 +453,7 @@ pub(crate) fn spawn_projectile(
     if let Some(f) = fragmenting_of(prec) {
         commands.entity(proj).put(f);
     }
-    if prec.class == "ProjectileExploding" {
+    if info.exploding {
         commands.entity(proj).put(Exploding { arc });
     }
     // `ProjectileGo` of the self-steering classes, with the owner's centre of mass at launch.
@@ -333,14 +461,12 @@ pub(crate) fn spawn_projectile(
         commands.entity(proj).put(flight);
         commands.queue(move |w: &mut World| {
             let center = {
-                let (Some(tf), Some(ch), Some(data)) = (
-                    w.get::<Transform>(attacker),
-                    w.get::<Character>(attacker),
-                    w.get_resource::<GameData>(),
-                ) else {
+                let (Some(tf), Some(ch)) =
+                    (w.get::<Transform>(attacker), w.get::<Character>(attacker))
+                else {
                     return;
                 };
-                owner_center(data, tf, ch)
+                owner_center(tf, ch)
             };
             let Some(at) = w
                 .get_mut::<Flight>(proj)
@@ -387,68 +513,35 @@ pub(crate) fn spawn_projectile(
             t.rotation = q * t.rotation;
         }
     });
-    if prec.class == "ProjectileGrenade" {
-        let draw = |lo: &str, hi: &str| {
-            let (a, b) = (prec.f32(lo).unwrap_or(0.0), prec.f32(hi).unwrap_or(0.0));
-            a.min(b) + (a.max(b) - a.min(b)) * gd_game_core::rng::f32()
-        };
+    if let Some(g) = info.grenade {
+        let draw = |(lo, hi): (f32, f32)| lo + (hi - lo) * gd_game_core::rng::f32();
         commands.entity(proj).put(Grenade {
-            harmless: prec.bool("harmlessInFlight"),
-            bounce_sound: prec
-                .str("projectileBounceSound")
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            restitution: prec
-                .f32("physicsRestitution")
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0),
-            friction: prec.f32("physicsFriction").unwrap_or(0.0),
-            hit_ttl: draw("projectileHitTTLMin", "projectileHitTTLMax"),
-            miss_ttl: draw("projectileMissTTLMin", "projectileMissTTLMax"),
+            harmless: g.harmless,
+            bounce_sound: g.bounce_sound,
+            restitution: g.restitution,
+            friction: g.friction,
+            hit_ttl: draw(g.hit_ttl),
+            miss_ttl: draw(g.miss_ttl),
             contacts: 0,
             countdown: None,
             frozen: false,
         });
     }
-    // `inflightGroundFxPakName` / `inflightGroundFxDropTime`: an effect dropped on the floor every
-    // interval while it flies.
-    if let Some(pak) = prec
-        .str("inflightGroundFxPakName")
-        .filter(|p| !p.is_empty())
-    {
-        let interval = (prec.f32("inflightGroundFxDropTime").unwrap_or(0.0) * 1000.0) as i32;
-        if interval > 0 {
-            commands.entity(proj).put(GroundDrops {
-                pak: pak.to_owned(),
-                interval: interval as f32 / 1000.0,
-                left: interval as f32 / 1000.0,
-            });
-        }
+    if let Some((pak, interval)) = info.ground_drop {
+        commands.entity(proj).put(GroundDrops {
+            pak,
+            interval,
+            left: interval,
+        });
     }
     // Trails run between the mesh's `Anchor1`/`Anchor2` and, when there, `Anchor3`/`Anchor4`; no
     // `Anchor1`, no trail (`ProjectileBase::CountWeaponTrails`). The anchors scale with the model.
-    if let Some(trail) = prec.str("projectileWeaponTrail").filter(|t| !t.is_empty())
-        && let Some(m) = prec.str("mesh")
-    {
-        let width = 0.35 * prec.f32("scale").unwrap_or(1.0).max(0.3) * 2.0;
-        let scale = prec.f32("scale").unwrap_or(1.0);
-        weapon_trails(commands, proj, m, trail, width, scale);
+    if let Some(t) = info.trail {
+        weapon_trails(commands, proj, t.mesh, t.record, t.width, t.scale);
     }
-    let hidden = prec
-        .str("baseTexture")
-        .is_some_and(|t| t.contains("invisible"))
-        || prec
-            .str("mesh")
-            .is_some_and(|m| m.ends_with("meshfx/sphere.msh"));
-    if let (Some(m), false) = (prec.str("mesh"), hidden) {
+    if let Some(m) = info.model {
         commands.spawn((
-            ProjectileMesh(
-                m.to_owned(),
-                prec.f32("scale").unwrap_or(1.0),
-                prec.str("glowTexture")
-                    .filter(|g| !g.is_empty())
-                    .map(str::to_owned),
-            ),
+            ProjectileMesh(m.mesh, m.scale, m.glow),
             tf,
             ProjectileModelOf(proj),
         ));
@@ -460,22 +553,20 @@ pub(crate) fn spawn_projectile(
 pub(crate) fn spawn_fx_looping(
     commands: &mut Commands,
     data: &GameData,
-    record: &str,
+    record: Sym,
     tf: Transform,
 ) -> Option<Entity> {
-    let rec = data.db.get(record)?;
-    let rec_name = if rec.class == "FxPak" || rec.get("particleEffectNames").is_some() {
-        if let Some(pak) = gd_game_core::combat_sounds::fx_pak_sound(rec) {
+    let info = gd_game_core::visuals::FxInfo::of(data, record)?;
+    let rec_name = if info.pak {
+        if let Some(pak) = info.sound {
             commands.write_message(gd_game_core::visuals::PlaySound {
                 pak,
                 at: Some(tf.translation),
             });
         }
-        rec.strs_iter("particleEffectNames")
-            .next()
-            .map(|s| s.to_string())?
+        *info.particles.first()?
     } else {
-        record.to_owned()
+        record
     };
     Some(
         commands
@@ -490,7 +581,7 @@ pub(crate) fn spawn_fx_looping(
 /// drops (the engine's Orbiting / Homing classes are assumed to inherit it).
 #[derive(Component)]
 pub(crate) struct GroundDrops {
-    pak: String,
+    pak: Sym,
     interval: f32,
     left: f32,
 }
@@ -516,7 +607,7 @@ pub(super) fn drop_ground_fx(
             .or_else(|| world_coll.terrain_ground(p))
             .unwrap_or(p.y);
         let at = Transform::from_translation(Vec3::new(p.x, y, p.z)).with_rotation(tf.rotation);
-        gd_game_core::visuals::spawn_fx(&mut commands, &data, &d.pak, at);
+        gd_game_core::visuals::spawn_fx(&mut commands, &data, d.pak, at);
     }
 }
 
@@ -560,7 +651,7 @@ pub(crate) fn impact_level_index(
     let mut skill = p.skill;
     if loadout.skill_level(db, effective, skill) == 0
         && let Some(w) = loadout.skills.skills.iter().map(|(s, _)| *s).find(|s| {
-            db.get(s.as_str()).is_some_and(|r| {
+            db.get_sym(*s).is_some_and(|r| {
                 gd_sim::skills::profile_name(r)
                     .is_some_and(|b| b.eq_ignore_ascii_case(p.skill.as_str()))
             })
@@ -576,6 +667,8 @@ pub(super) struct FlyScratch {
     passed: Vec<Entity>,
     rehit: Vec<Entity>,
     near: Vec<usize>,
+    /// `all`'s bodies in its query order: entity and position, parallel to `grid`.
+    rows: Vec<(Entity, Vec3)>,
     grid: crate::combat::grid::BodyGrid,
 }
 
@@ -592,7 +685,7 @@ pub(super) struct FlyScratch {
 ///   exploding projectile always do) and then splits only if the explosion found a foe.
 /// - `ProjectileExploding` has no path targeting: it explodes on the world, a lob (`useTrajectory`, default on)
 ///   after the arc of a grenade ([`arcs`]); no radius, no damage.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn fly_projectiles(
     mut commands: Commands,
     time: Res<Time>,
@@ -634,14 +727,13 @@ pub(super) fn fly_projectiles(
     ),
 ) {
     let dt = time.delta_secs();
-    // Indexed at the first projectile; candidates keep `all`'s order, so ties match the full scan.
     let FlyScratch {
         passed,
         rehit,
         near,
+        rows,
         grid,
     } = &mut *scratch;
-    let mut list = Vec::new();
     let mut indexed = false;
     for (e, mut tf, mut p, mut grenade, mut flight, mut fragmenting, mut orbiting, lob) in &mut q {
         let p = &mut *p;
@@ -652,7 +744,6 @@ pub(super) fn fly_projectiles(
             p.touch = p.radius * (1.0 + p.grow * 0.5);
         }
         let side = crate::combat::Side::lookup_kept(&sides, p.attacker, p.hostile, &mut p.side);
-        // By the `passed` list as the frame began (`steer` may clear it); empty for all but piercers.
         passed.clear();
         passed.extend_from_slice(&p.passed);
         rehit.clear();
@@ -662,26 +753,26 @@ pub(super) fn fly_projectiles(
         let (attacker, exclude) = (p.attacker, p.exclude);
         if !indexed {
             indexed = true;
-            list.extend(all.iter());
-            grid.rebuild(
-                list.iter()
-                    .map(|(_, t, c, _)| c.body_box(&t.compute_affine())),
-            );
+            rows.clear();
+            grid.rebuild(all.iter().map(|(e, t, c, _)| {
+                rows.push((e, t.translation));
+                c.body_box(&t.compute_affine())
+            }));
         }
         let can_hit = |i: usize| {
-            let (m, _, _, v) = &list[i];
-            side.hits(v)
-                && *m != attacker
-                && Some(*m) != exclude
-                && !passed.contains(m)
-                && !rehit.contains(m)
+            let m = rows[i].0;
+            m != attacker
+                && Some(m) != exclude
+                && !passed.contains(&m)
+                && !rehit.contains(&m)
+                && all.get(m).is_ok_and(|(_, _, _, v)| side.hits(&v))
         };
         // `ProjectileBase::ProcessPathTargets` (`minimumDistance`): a target nearer than that to the launch
         // point is not found along the path.
         let (origin, min_distance) = (p.origin, p.min_distance);
         let far_enough = |i: usize| {
             min_distance <= 0.0
-                || (list[i].1.translation - origin).length_squared() >= min_distance * min_distance
+                || (rows[i].1 - origin).length_squared() >= min_distance * min_distance
         };
         if let Some(g) = grenade.as_deref() {
             if !g.frozen {
@@ -702,10 +793,7 @@ pub(super) fn fly_projectiles(
             }
         } else {
             if let Some(f) = flight.as_deref_mut() {
-                let owner = owners
-                    .get(p.attacker)
-                    .ok()
-                    .map(|(t, c)| owner_center(&data, t, c));
+                let owner = owners.get(p.attacker).ok().map(|(t, c)| owner_center(t, c));
                 // A homing projectile re-aims at its target's body box centre each frame
                 // (`ProjectileBase::GetHitPoint`).
                 let target_point = match f {
@@ -785,12 +873,11 @@ pub(super) fn fly_projectiles(
                 });
             if let Some(hit) = wall {
                 g.contacts += 1;
-                // Back off the surface a little along the step.
                 tf.translation = hit - step.normalize_or_zero() * 0.05;
                 if g.contacts == 1 {
-                    if let Some(pak) = &g.bounce_sound {
+                    if let Some(pak) = g.bounce_sound {
                         commands.write_message(gd_game_core::visuals::PlaySoundOn {
-                            pak: pak.clone(),
+                            pak,
                             on: e,
                             at: tf.translation,
                         });
@@ -814,9 +901,9 @@ pub(super) fn fly_projectiles(
                 tf.translation.y = ground + 0.1;
                 g.contacts += 1;
                 if g.contacts == 1 {
-                    if let Some(pak) = &g.bounce_sound {
+                    if let Some(pak) = g.bounce_sound {
                         commands.write_message(gd_game_core::visuals::PlaySoundOn {
-                            pak: pak.clone(),
+                            pak,
                             on: e,
                             at: tf.translation,
                         });
@@ -863,7 +950,6 @@ pub(super) fn fly_projectiles(
             *ft = *tf;
         }
         let hit = if grenade.is_some() {
-            // At the countdown's end: the foe the grenade lies at, if any (the radius adds the rest).
             grenade_boom
                 .then(|| {
                     let from = tf.translation - step;
@@ -872,11 +958,9 @@ pub(super) fn fly_projectiles(
                         .copied()
                         .filter(|&i| can_hit(i) && along_path(from, step, p.touch, grid.body(i)))
                         .min_by(|&a, &b| {
-                            (list[a].1.translation - tf.translation)
+                            (rows[a].1 - tf.translation)
                                 .length_squared()
-                                .total_cmp(
-                                    &(list[b].1.translation - tf.translation).length_squared(),
-                                )
+                                .total_cmp(&(rows[b].1 - tf.translation).length_squared())
                         })
                 })
                 .flatten()
@@ -889,7 +973,7 @@ pub(super) fn fly_projectiles(
                 can_hit(i) && far_enough(i) && along_path(from, step, p.touch, grid.body(i))
             })
         };
-        let hit_monster = hit.map(|i| list[i].0);
+        let hit_monster = hit.map(|i| rows[i].0);
         // It stops where its path meets terrain, a scenery physics mesh or a closed door, unless it
         // hit a target first. Drops land instead.
         let mut wall = None;
@@ -906,7 +990,6 @@ pub(super) fn fly_projectiles(
                 .filter_map(|o| crate::collision::segment_obstacle(prev, tf.translation, o))
                 .min_by(|a, b| a.total_cmp(b))
                 .map(|t| (prev + step * t, "door"));
-            // A terrain follower rides the ground: only scenery and doors stop it.
             let terrain_follow = matches!(flight.as_deref(), Some(Flight::Terrain { .. }));
             wall = world_coll
                 .segment_hit(prev, tf.translation)
@@ -965,7 +1048,7 @@ pub(super) fn fly_projectiles(
         }
         // The impact runs on the caster's live skill: its `GetCurrentLevel` now, not the cast's.
         p.level_index = impact_level_index(
-            &data.db,
+            data.db,
             p,
             attackers.get(p.attacker).ok().and_then(|(_, _, l)| l),
         );
@@ -974,17 +1057,18 @@ pub(super) fn fly_projectiles(
             || landed
             || lob.is_some()
             || (p.explode_on_miss && p.explosion > 0.0);
-        // Its sound at the target hit, else where it stopped (PORT: a drop's landing counts as a hit).
+        let info = data.db.get_sym(p.record).map(ProjectileInfo::of);
+        let info = info.as_deref();
         {
             use crate::combat_sounds::ProjectileEvent as Ev;
             let exploding = p.explosion > 0.0;
             let (ev, at) = match hit {
-                Some(i) => (Ev::Hit { exploding }, list[i].1.translation),
+                Some(i) => (Ev::Hit { exploding }, rows[i].1),
                 None if landed => (Ev::Hit { exploding }, tf.translation),
                 None if boom => (Ev::MissExplode, tf.translation),
                 None => (Ev::Destruct, tf.translation),
             };
-            if let Some(pak) = crate::combat_sounds::projectile_hit(&data, &p.record, ev) {
+            if let Some(pak) = info.and_then(|i| i.hit_sound(ev)) {
                 commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
             }
         }
@@ -993,13 +1077,13 @@ pub(super) fn fly_projectiles(
         // hit (`ProcessExplosion` / `ProcessFragmentation` at its coordinates), not on the projectile; a
         // grenade or a stop explodes where it is.
         let blast = match hit {
-            Some(i) if grenade.is_none() => list[i].1.translation,
+            Some(i) if grenade.is_none() => rows[i].1,
             _ => tf.translation,
         };
         if p.explosion > 0.0 && boom {
             grid.near(blast, p.explosion, near);
             for &i in near.iter() {
-                let t = list[i].0;
+                let t = rows[i].0;
                 if Some(t) == hit_monster
                     || !can_hit(i)
                     || !grid.body(i).meets_sphere(blast.to_array(), p.explosion)
@@ -1024,8 +1108,7 @@ pub(super) fn fly_projectiles(
         // `Skill_AttackProjectileChain::TargetResult`: the impact attacks every spark entry.
         if !p.chain.is_empty() && boom {
             for &t in &p.chain {
-                if !targets.contains(&t) && list.iter().any(|(m, _, _, v)| *m == t && side.hits(v))
-                {
+                if !targets.contains(&t) && all.get(t).is_ok_and(|(_, _, _, v)| side.hits(&v)) {
                     targets.push(t);
                 }
             }
@@ -1038,12 +1121,11 @@ pub(super) fn fly_projectiles(
             }
         }
         let any_target = !targets.is_empty();
-        // Burst / ring range falloff by the distance flown, the same for every target.
         let scale = if targets.is_empty() {
             1.0
         } else {
             data.db
-                .get(p.skill.as_str())
+                .get_sym(p.skill)
                 .and_then(|r| gd_sim::actor::range_scale(r, (tf.translation - p.origin).length()))
                 .unwrap_or(1.0)
         };
@@ -1052,17 +1134,15 @@ pub(super) fn fly_projectiles(
             && let Ok((links, player, _)) = attackers.get(p.attacker)
         {
             // `Skill_AttackProjectileDebuf::TargetResult`, on the caster's skill as it is now.
-            let mods = links
-                .map(|l| l.mods_of(p.skill).to_vec())
-                .unwrap_or_default();
+            let mods = links.map_or(&[][..], |l| l.mods_of(p.skill));
             let li = p.level_index;
-            let secs = data.db.get(d.buff.as_str()).map_or(0.0, |r| {
+            let secs = data.db.get_sym(d.buff).map_or(0.0, |r| {
                 level_f(r, "skillActiveDuration", li)
                     + mods
                         .iter()
                         .filter_map(|(m, ml)| {
                             data.db
-                                .get(m.as_str())
+                                .get_sym(*m)
                                 .map(|mr| level_f(mr, "skillActiveDuration", *ml))
                         })
                         .sum::<f32>()
@@ -1078,7 +1158,7 @@ pub(super) fn fly_projectiles(
                     buff: d.buff,
                     skill: p.skill,
                     level_index: li,
-                    mods: mods.clone(),
+                    mods,
                     devotion,
                     secs: (secs * 1000.0) as i32 as f32 / 1000.0,
                     cast: true,
@@ -1089,7 +1169,7 @@ pub(super) fn fly_projectiles(
             // target it hits, the explosion's extra targets only without `targetFxFirstOnly`.
             let weapon_fx = data
                 .db
-                .get(p.skill.as_str())
+                .get_sym(p.skill)
                 .filter(|r| {
                     gd_game_core::casting::kind_of(r) == gd_game_core::casting::Kind::Weapon
                 })
@@ -1108,7 +1188,7 @@ pub(super) fn fly_projectiles(
                 });
                 if let Some(first_only) = weapon_fx
                     && (!first_only || Some(t) == hit_monster)
-                    && let Some(at) = list.iter().find(|m| m.0 == t).map(|m| m.1.translation)
+                    && let Some(at) = all.get(t).ok().map(|m| m.1.translation)
                 {
                     let (links, _, owner) =
                         attackers.get(p.attacker).unwrap_or((None, false, None));
@@ -1142,7 +1222,7 @@ pub(super) fn fly_projectiles(
                 target: hit_monster,
             });
         }
-        if let Some(i) = &p.impact_fx
+        if let Some(i) = p.impact_fx
             && boom
         {
             spawn_fx(
@@ -1155,12 +1235,8 @@ pub(super) fn fly_projectiles(
         // `ProjectileGrenade::ProjectileStop`: its `aeProjectileName` area goes down where it ended,
         // with the skill's duration and radius.
         if grenade_boom
-            && let Some(ae) = data
-                .db
-                .get(&p.record)
-                .and_then(|r| r.str("aeProjectileName").map(str::to_owned))
-            && !ae.is_empty()
-            && let Some(skill) = data.db.get(p.skill.as_str())
+            && let Some(ae) = info.and_then(|i| i.area)
+            && let Some(skill) = data.db.get_sym(p.skill)
         {
             let lf = |k: &str| level_f(skill, k, p.level_index);
             let cast = Casting {
@@ -1175,7 +1251,7 @@ pub(super) fn fly_projectiles(
             spawn_area_of(
                 &mut commands,
                 &data,
-                Some(&ae),
+                Some(ae),
                 cast,
                 p.attacker,
                 lf("skillActiveDuration"),
@@ -1224,11 +1300,7 @@ pub(super) fn fly_projectiles(
         // `ProjectileBase::SpecialSecondaryActivation`: the skill's special secondaries at its
         // position, no targets, on a hit and at the end alike; only `ProjectileHoming` and
         // `ProjectileChain` run it.
-        if data
-            .db
-            .get(&p.record)
-            .is_some_and(|r| matches!(r.class.as_str(), "ProjectileHoming" | "ProjectileChain"))
-        {
+        if info.is_some_and(|i| i.special_secondary) {
             activations.write_batch(crate::secondary::Activate::special(
                 p.attacker,
                 p.skill,
@@ -1262,7 +1334,7 @@ fn split(
         .or_else(|| world_coll.terrain_ground(at))
         .map_or(at, |floor| at.with_y(at.y.max(floor + 1.0)));
     for (name, lo, hi, offset) in &p.fragments {
-        let Some(frec) = data.db.get(name) else {
+        let Some(frec) = data.db.get_sym(*name) else {
             continue;
         };
         let n = if hi > lo {

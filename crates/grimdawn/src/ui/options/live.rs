@@ -4,7 +4,7 @@ use gd_ui::state::options::OptionsWindow;
 /// Per frame, without a rebuild: looks, knob positions, dropdown texts, list scrolls, dropdown highlight and
 /// Apply's sound gate. Dropdown texts / highlight recompute only when the draft's version, the open dropdown,
 /// the screen size or the tags generation changes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub(super) fn live(
     mut commands: Commands,
@@ -43,7 +43,6 @@ pub(super) fn live(
     for (look, mut img, mut vis, mut node) in &mut looks {
         match look {
             Look::Tab { tab, up, over } => {
-                // The open tab keeps its down bitmap.
                 if win.tab != *tab {
                     let h = if hover == Some(Hit::Tab(*tab)) {
                         over
@@ -56,9 +55,9 @@ pub(super) fn live(
                 }
             }
             Look::Check { k, states } => {
-                let enabled = check_enabled(k, draft);
-                let on = enabled && draft.flag(k);
-                let (h, tint) = &states[check_state(on, enabled, hover == Some(Hit::Check(k)))];
+                let enabled = check_enabled(*k, draft);
+                let on = enabled && draft.flag(*k);
+                let (h, tint) = &states[check_state(on, enabled, hover == Some(Hit::Check(*k)))];
                 if img.image != *h {
                     img.image = h.clone();
                 }
@@ -79,7 +78,8 @@ pub(super) fn live(
                 if img.image != *h {
                     img.image = h.clone();
                 }
-                let left = Val::Px((x0 + (x1 - x0) * slider_get(draft, k) - w * 0.5).round() * inv);
+                let left =
+                    Val::Px((x0 + (x1 - x0) * slider_get(draft, *k) - w * 0.5).round() * inv);
                 if node.left != left {
                     node.left = left;
                 }
@@ -129,19 +129,18 @@ pub(super) fn live(
         }
         _ => {
             let languages = data.available_languages();
-            let tags = assets.fonts.tags.clone();
+            let tags = assets.fonts.tags;
             let ctx = ChoiceCtx::new(
                 &devices,
                 monitors.primary(),
                 screen,
                 &adapters,
                 &languages,
-                &tags,
+                tags,
             );
             let s = assets.scale(size);
             for (e, t, mut text) in &mut texts {
                 let full = shown_text(t.shown, draft, &ctx);
-                // Ellipsised like the built box.
                 let shown = {
                     let mut ui =
                         assets.ui(&mut commands, &data, e, s, 1.0 / w.scale_factor(), screen);

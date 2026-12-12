@@ -16,12 +16,7 @@
 //! ([`row_bar`], [`large_bar`], [`tier_target`], [`remaining`], [`standing_colour`]). The engine's level lookup
 //! rounds a negative value towards 0 ([`Levels::level_of`]); the market discount ([`Levels::discount`]) takes
 //! the highest level at or below the value.
-use alloc::{
-    borrow::ToOwned,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
@@ -81,14 +76,14 @@ pub const KEYS: [&str; 47] = [
 
 pub const FACTION_COUNT: usize = KEYS.len();
 
-pub fn index_of(game_factions: &Record, faction_record: &str) -> Option<(usize, String)> {
+pub fn index_of(game_factions: &Record, faction_record: &str) -> Option<(usize, &'static str)> {
     KEYS.iter()
         .position(|k| {
             game_factions
                 .str(k)
                 .is_some_and(|r| r.eq_ignore_ascii_case(faction_record))
         })
-        .map(|i| (i, KEYS[i].to_string()))
+        .map(|i| (i, KEYS[i]))
 }
 
 pub const TIERS: [(&str, u32); 4] = [
@@ -102,55 +97,62 @@ pub const TIERS: [(&str, u32); 4] = [
 /// `FactionPack::GetFactionTag`): Player, Survivors, Aetherials, Cthonians, Outlaws, Beasts, then
 /// `User0` (the `factionDrifters` key), `User1` (`factionNeutralNPC`), `User2` .. `User40`. The packs' `myFaction`
 /// and `killBonusNFaction` fields use these names.
-const TYPE_NAMES: [&str; 47] = [
-    "Player",
-    "Survivors",
-    "Aetherials",
-    "Cthonians",
-    "Outlaws",
-    "Beasts",
-    "User0",
-    "User1",
-    "User2",
-    "User3",
-    "User4",
-    "User5",
-    "User6",
-    "User7",
-    "User8",
-    "User9",
-    "User10",
-    "User11",
-    "User12",
-    "User13",
-    "User14",
-    "User15",
-    "User16",
-    "User17",
-    "User18",
-    "User19",
-    "User20",
-    "User21",
-    "User22",
-    "User23",
-    "User24",
-    "User25",
-    "User26",
-    "User27",
-    "User28",
-    "User29",
-    "User30",
-    "User31",
-    "User32",
-    "User33",
-    "User34",
-    "User35",
-    "User36",
-    "User37",
-    "User38",
-    "User39",
-    "User40",
-];
+macro_rules! type_names {
+    ($($n:literal)*) => {
+        const TYPE_NAMES: [&str; 47] = [$($n),*];
+        const TAGS: [&str; 47] = [$(concat!("tagFaction", $n)),*];
+        const INFO_TAGS: [&str; 47] = [$(concat!("tagFaction", $n, "Info")),*];
+    };
+}
+type_names!(
+    "Player"
+    "Survivors"
+    "Aetherials"
+    "Cthonians"
+    "Outlaws"
+    "Beasts"
+    "User0"
+    "User1"
+    "User2"
+    "User3"
+    "User4"
+    "User5"
+    "User6"
+    "User7"
+    "User8"
+    "User9"
+    "User10"
+    "User11"
+    "User12"
+    "User13"
+    "User14"
+    "User15"
+    "User16"
+    "User17"
+    "User18"
+    "User19"
+    "User20"
+    "User21"
+    "User22"
+    "User23"
+    "User24"
+    "User25"
+    "User26"
+    "User27"
+    "User28"
+    "User29"
+    "User30"
+    "User31"
+    "User32"
+    "User33"
+    "User34"
+    "User35"
+    "User36"
+    "User37"
+    "User38"
+    "User39"
+    "User40"
+);
 
 /// The faction type name of a save index ([`TYPE_NAMES`]); `None` past the last slot.
 pub fn type_name(i: usize) -> Option<&'static str> {
@@ -180,13 +182,13 @@ pub fn type_of(name: &str) -> Option<usize> {
 }
 
 /// `GetFactionTag`: `tagFaction` + the type name (`tagFactionSurvivors`, `tagFactionUser0` = "Rovers").
-pub fn tag(i: usize) -> Option<String> {
-    type_name(i).map(|n| format!("tagFaction{n}"))
+pub fn tag(i: usize) -> Option<&'static str> {
+    TAGS.get(i).copied()
 }
 
 /// `GetFactionInfoTag`: the tag + `Info`.
-pub fn info_tag(i: usize) -> Option<String> {
-    tag(i).map(|t| format!("{t}Info"))
+pub fn info_tag(i: usize) -> Option<&'static str> {
+    INFO_TAGS.get(i).copied()
 }
 
 /// One reputation level of the engine's table (Game.dll `GameEngine::LoadFromDatabase`):
@@ -194,8 +196,8 @@ pub fn info_tag(i: usize) -> Option<String> {
 /// whose value is 0 `factionAlternateNeutralTag` (the name of a negative value in that level).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
-    pub tag: String,
-    pub alt_tag: Option<String>,
+    pub tag: &'static str,
+    pub alt_tag: Option<&'static str>,
     pub value: f32,
     pub discount_mult: f32,
 }
@@ -206,14 +208,46 @@ pub struct Levels(pub Vec<Level>);
 
 impl Levels {
     pub fn from_record(gf: &Record) -> Self {
-        let mut v: Vec<Level> = (1..=8)
+        const TAG: [&str; 8] = [
+            "factionTag1",
+            "factionTag2",
+            "factionTag3",
+            "factionTag4",
+            "factionTag5",
+            "factionTag6",
+            "factionTag7",
+            "factionTag8",
+        ];
+        const VALUE: [&str; 8] = [
+            "factionValue1",
+            "factionValue2",
+            "factionValue3",
+            "factionValue4",
+            "factionValue5",
+            "factionValue6",
+            "factionValue7",
+            "factionValue8",
+        ];
+        const DISCOUNT: [&str; 8] = [
+            "factionMarketDiscount1",
+            "factionMarketDiscount2",
+            "factionMarketDiscount3",
+            "factionMarketDiscount4",
+            "factionMarketDiscount5",
+            "factionMarketDiscount6",
+            "factionMarketDiscount7",
+            "factionMarketDiscount8",
+        ];
+        let mut v: Vec<Level> = (0..8)
             .filter_map(|n| {
-                let tag = gf.str(&format!("factionTag{n}"))?.to_owned();
-                let value = gf.i32(&format!("factionValue{n}")).unwrap_or(0) as f32;
-                let discount = gf.i32(&format!("factionMarketDiscount{n}")).unwrap_or(0) as f32;
-                let alt_tag = (value == 0.0)
-                    .then(|| gf.str("factionAlternateNeutralTag").map(str::to_owned))
-                    .flatten();
+                let tag = gf.str(TAG[n])?;
+                let value = gf.i32(VALUE[n]).unwrap_or(0) as f32;
+                let discount = gf.i32(DISCOUNT[n]).unwrap_or(0) as f32;
+                let alt_tag = if value == 0.0 {
+                    gf.str("factionAlternateNeutralTag")
+                } else {
+                    None
+                };
                 Some(Level {
                     tag,
                     alt_tag,
@@ -245,16 +279,14 @@ impl Levels {
 
     /// `GetFactionLevelTag` / `GetFactionLevelName`: the level's tag, its
     /// alternate one for a negative value; empty outside the table.
-    pub fn tag(&self, v: f32) -> String {
-        self.level_of(v)
-            .map(|i| {
-                let l = &self.0[i];
-                match &l.alt_tag {
-                    Some(a) if v < 0.0 => a.clone(),
-                    _ => l.tag.clone(),
-                }
-            })
-            .unwrap_or_default()
+    pub fn tag(&self, v: f32) -> &'static str {
+        self.level_of(v).map_or("", |i| {
+            let l = &self.0[i];
+            match l.alt_tag {
+                Some(a) if v < 0.0 => a,
+                _ => l.tag,
+            }
+        })
     }
 
     /// `GetFactionLevelBounds`: the level's value and the next level's away from 0 (the
@@ -286,11 +318,11 @@ impl Levels {
     /// The market discount of the standing `v`, percent (`factionMarketDiscountN` of the highest level at or
     /// below `v`, the level [`Self::discount_mult`] prices with; 0 outside the table).
     pub fn discount(&self, v: f32) -> i32 {
-        self.0.iter().rev().find(|l| v >= l.value).map_or(0, |l| {
-            let discount = (1.0 - l.discount_mult) * 100.0;
-            let rounded = discount.round();
-            rounded as i32
-        })
+        self.0
+            .iter()
+            .rev()
+            .find(|l| v >= l.value)
+            .map_or(0, |l| ((1.0 - l.discount_mult) * 100.0).round() as i32)
     }
 }
 
@@ -299,9 +331,9 @@ impl Levels {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pack {
     pub my_faction: Option<usize>,
-    pub icon: String,
-    pub large_icon: String,
-    pub rewards: Vec<String>,
+    pub icon: &'static str,
+    pub large_icon: &'static str,
+    pub rewards: Vec<&'static str>,
     pub quest: bool,
     pub bounty: bool,
     pub kill_bonus: Vec<usize>,
@@ -309,23 +341,26 @@ pub struct Pack {
 
 impl Pack {
     pub fn from_record(r: &Record) -> Self {
-        let s = |k: &str| r.str(k).unwrap_or("").to_owned();
         Self {
             my_faction: r.str("myFaction").and_then(type_of),
-            icon: s("factionIcon"),
-            large_icon: s("factionLargeIcon"),
+            icon: r.str("factionIcon").unwrap_or(""),
+            large_icon: r.str("factionLargeIcon").unwrap_or(""),
             rewards: r
-                .strs("factionRewards")
-                .iter()
+                .strs_iter("factionRewards")
                 .flat_map(|t| t.split(';'))
-                .map(|t| t.trim().to_owned())
+                .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .collect(),
             quest: r.bool("questEnabled"),
             bounty: r.bool("bountyEnabled"),
-            kill_bonus: (1..=3)
-                .filter_map(|n| r.str(&format!("killBonus{n}Faction")).and_then(type_of))
-                .collect(),
+            kill_bonus: [
+                "killBonus1Faction",
+                "killBonus2Faction",
+                "killBonus3Faction",
+            ]
+            .into_iter()
+            .filter_map(|k| r.str(k).and_then(type_of))
+            .collect(),
         }
     }
 
@@ -333,14 +368,14 @@ impl Pack {
     pub fn reward(&self, level: usize) -> Option<&str> {
         self.rewards
             .get(level.min(self.rewards.len().saturating_sub(1)))
-            .map(String::as_str)
+            .copied()
     }
 }
 
 /// `GetEnemies` (Game.dll): the tags of the factions whose packs give `faction` a kill bonus
 /// (their own `myFaction`), sorted as the window does (`std::sort` of the narrow tags).
-pub fn enemies(packs: &[Pack], faction: usize) -> Vec<String> {
-    let mut v: Vec<String> = packs
+pub fn enemies(packs: &[Pack], faction: usize) -> Vec<&'static str> {
+    let mut v: Vec<&str> = packs
         .iter()
         .filter(|p| p.kill_bonus.contains(&faction))
         .filter_map(|p| p.my_faction.and_then(tag))
@@ -489,7 +524,7 @@ pub struct Booster {
 
 impl Booster {
     pub fn from_record(r: &Record) -> Option<Self> {
-        let negative = match r.class.as_str() {
+        let negative = match r.class {
             "ItemFactionBooster" => false,
             "ItemFactionWarrant" => true,
             _ => return None,

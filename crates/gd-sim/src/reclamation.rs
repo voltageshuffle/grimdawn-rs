@@ -114,7 +114,7 @@ fn dependencies(db: &Database, skill: Sym) -> (Vec<Sym>, bool) {
 /// unless another listed skill is learned, and then the scan of further dependants stops (engine order). Then the
 /// learned modifiers / secondary skills of `skill` (tree entries whose base it is, [`ClassTree::bases`]) block, unless
 /// that stop happened and the child has a dependency list of its own.
-pub fn orphans(db: &Database, book: &SkillBook, tree: &ClassTree, skill: Sym) -> bool {
+pub(crate) fn orphans(db: &Database, book: &SkillBook, tree: &ClassTree, skill: Sym) -> bool {
     if book.level(skill) != 1 {
         return false;
     }
@@ -145,7 +145,7 @@ pub fn orphans(db: &Database, book: &SkillBook, tree: &ClassTree, skill: Sym) ->
 
 /// f13, `UISkillPane::IsMasteryNeeded`: some learned skill of the mastery's tree needs the
 /// mastery's level (`tree` one of `trees`).
-pub fn mastery_needed(
+pub(crate) fn mastery_needed(
     db: &Database,
     book: &SkillBook,
     trees: &SkillTrees,
@@ -234,7 +234,7 @@ impl Flags {
 
 /// The flags of `skill` in `tree` (one of `trees`) for a character with `gold`, `count` refunds made,
 /// `masteries_full` (allowed <= active) and `bound` (a celestial power is bound to the skill).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat flag inputs")]
 pub fn flags(
     db: &Database,
     book: &SkillBook,

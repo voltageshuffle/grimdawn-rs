@@ -17,11 +17,10 @@ fn a_merit_unlocks_the_crucible_difficulty() {
     g.steps(2);
     let greatest = |g: &TestGame| {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        rt.story.borrow().game.survival.greatest_difficulty
+        rt.story.game.survival.greatest_difficulty
     };
     let set = |g: &mut TestGame, v: u8| {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        rt.story.borrow_mut().game.survival.greatest_difficulty = v;
+        g.with_story(|rt| rt.story.game.survival.greatest_difficulty = v);
     };
     let item = || gd_formats::save::item::Item {
         base_name: MERIT.into(),
@@ -54,7 +53,6 @@ fn a_merit_unlocks_the_crucible_difficulty() {
 fn crucible_story_state_saves_into_the_arena_folder() {
     use gd_formats::save::gdd::Quests;
     use gd_game_core::session::Choice;
-    use gd_game_core::story::StoryRuntime;
     // A character the port saved, loaded (a new character's creation save would write the campaign folder).
     let Some(mut new) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -69,14 +67,9 @@ fn crucible_story_state_saves_into_the_arena_folder() {
     g.steps(2);
     // Flipping the choice, not the data overlay (shared by the test binary).
     g.app.world_mut().resource_mut::<Choice>().survival = Some("maps/survivalworld_a.map".into());
-    g.app
-        .world()
-        .non_send::<StoryRuntime>()
-        .story
-        .borrow_mut()
-        .player
-        .tokens
-        .insert("CRUCIBLE_TEST_TOKEN".into());
+    g.with_story(|rt| {
+        rt.story.player.tokens.insert("CRUCIBLE_TEST_TOKEN");
+    });
     let player = g.save_now();
     let char_dir = std::path::Path::new(&player).parent().unwrap();
     let q = std::fs::read(char_dir.join("maps_survivalworld_a.map/Normal/quests.gdd"))

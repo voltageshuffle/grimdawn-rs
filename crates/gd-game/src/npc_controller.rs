@@ -103,7 +103,7 @@ pub fn attach_npc_controllers(
     for (e, mut c, actor) in &mut new {
         let Some(rec) = data
             .db
-            .get(&c.record)
+            .get_sym(c.record)
             .filter(|r| r.class.starts_with("Npc"))
         else {
             continue;
@@ -113,7 +113,7 @@ pub fn attach_npc_controllers(
         }
         let spawn_anim = actor
             .zip(rt.as_ref())
-            .is_some_and(|(a, rt)| rt.story.borrow().entities.spawn_animation.contains(&a.0));
+            .is_some_and(|(a, rt)| rt.story.entities.spawn_animation.contains(&a.0));
         if spawn_anim && c.play_scripted(AnimType::Spawn) {
             debug!("{}: npc spawn animation", c.record);
         }

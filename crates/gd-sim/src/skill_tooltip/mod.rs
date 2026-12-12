@@ -10,7 +10,7 @@
 //!    `skillBaseDescription`);
 //! 2. `tagExclusiveSkill` (class 47) when `exclusiveSkill` is set;
 //! 3. `tagAutoToggledSkill` (class 47) when `IsAutoToggle` (every `SkillActivatedBuffSelf` descendant,
-//!    [`crate::skills::ClassInfo::buff_self`]);
+//!    [`crate::skills::SkillClassInfo::buff_self`]);
 //! 4. a blank line when anything came before;
 //! 5. learned skills: `Skill::CreateUIParameterText`: the `tagCurrentLevel[Augment|ExcessAugment]` header (class 48),
 //!    the attribute lines at the current level (class 49), a blank line;
@@ -104,31 +104,31 @@ pub use hot_slot::{
 pub mod class {
     pub const SKILL_NAME: u8 = 46;
     pub const SKILL_DESCRIPTION: u8 = 47;
-    pub const SKILL_LEVEL_TITLES: u8 = 48;
+    pub(crate) const SKILL_LEVEL_TITLES: u8 = 48;
     pub const SKILL_STATS_CURRENT: u8 = 49;
-    pub const SKILL_STATS_NEXT: u8 = 50;
-    pub const SKILL_REQUIREMENTS: u8 = 51;
-    pub const SKILL_REQUIREMENTS_NOT_MET: u8 = 52;
-    pub const PET_SKILL_NAME_CURRENT: u8 = 53;
-    pub const PET_SKILL_NAME_NEXT: u8 = 54;
-    pub const PET_SKILL_STATS_CURRENT: u8 = 55;
-    pub const PET_SKILL_STATS_NEXT: u8 = 56;
+    pub(crate) const SKILL_STATS_NEXT: u8 = 50;
+    pub(crate) const SKILL_REQUIREMENTS: u8 = 51;
+    pub(crate) const SKILL_REQUIREMENTS_NOT_MET: u8 = 52;
+    pub(crate) const PET_SKILL_NAME_CURRENT: u8 = 53;
+    pub(crate) const PET_SKILL_NAME_NEXT: u8 = 54;
+    pub(crate) const PET_SKILL_STATS_CURRENT: u8 = 55;
+    pub(crate) const PET_SKILL_STATS_NEXT: u8 = 56;
     /// `ItemBaseStats` (the affinity number lines).
     pub const BASE_STATS: u8 = 18;
-    pub const PET_BONUS_TITLE: u8 = 70;
-    pub const PET_BONUS: u8 = 71;
-    pub const PET_BONUS_NEXT_TITLE: u8 = 72;
-    pub const PET_BONUS_NEXT: u8 = 73;
-    pub const EFFECT_HEADING: u8 = 74;
-    pub const EFFECT_NAME: u8 = 75;
-    pub const EFFECT_DESCRIPTION: u8 = 76;
-    pub const EFFECT_STATS_CURRENT: u8 = 77;
-    pub const EFFECT_STATS_NEXT: u8 = 78;
+    pub(crate) const PET_BONUS_TITLE: u8 = 70;
+    pub(crate) const PET_BONUS: u8 = 71;
+    pub(crate) const PET_BONUS_NEXT_TITLE: u8 = 72;
+    pub(crate) const PET_BONUS_NEXT: u8 = 73;
+    pub(crate) const EFFECT_HEADING: u8 = 74;
+    pub(crate) const EFFECT_NAME: u8 = 75;
+    pub(crate) const EFFECT_DESCRIPTION: u8 = 76;
+    pub(crate) const EFFECT_STATS_CURRENT: u8 = 77;
+    pub(crate) const EFFECT_STATS_NEXT: u8 = 78;
 }
 
 /// `gameengine.dbr` key holding the text style of a class (order of
 /// `LoadGameTextStyles`, shifted by the ids above).
-pub fn style_key(class: u8) -> &'static str {
+pub(crate) fn style_key(class: u8) -> &'static str {
     match class {
         class::SKILL_NAME => "SkillName",
         class::SKILL_DESCRIPTION => "SkillDescription",
@@ -278,7 +278,7 @@ pub struct SkillTipCtx<'a> {
     /// The player's pet bonuses: a summon's
     /// health and its skills' damage take them, nothing else does; may be
     /// empty for a read-only text.
-    pub pet_bonuses: &'a [(Record, usize)],
+    pub pet_bonuses: &'a [(&'a Record, usize)],
 }
 
 impl SkillTipCtx<'_> {
@@ -352,9 +352,10 @@ fn creation_rank(a: &Attr) -> usize {
     fn matches(c: &Creator, a: &Attr) -> bool {
         match c {
             Creator::Class { class, .. } => a.class == *class,
-            Creator::Char { field, .. } | Creator::Skill { field } => {
-                a.values.iter().any(|(k, _)| k == field)
-            }
+            Creator::Char { field, .. } | Creator::Skill { field } => a
+                .values
+                .iter()
+                .any(|(k, _)| k.as_str().eq_ignore_ascii_case(field)),
             Creator::BasePhysical => a.class == "DamageAttribute_BasePhysical",
             Creator::WeaponOnly(c) | Creator::NonWeaponOnly(c) => matches(c, a),
             _ => false,
@@ -443,7 +444,7 @@ fn level_f(rec: &Record, field: &str, level: u32) -> f32 {
 
 /// A value of the profile plus the learned modifiers' (`SkillProfile_Modifiers::Accumulate`
 /// accumulates `GetSkillModifierData` `Skill::GetSkillModifierData`).
-fn total_f(prof: &Record, mods: &[(Record, usize)], field: &str, level: u32) -> f32 {
+fn total_f(prof: &Record, mods: &[(&Record, usize)], field: &str, level: u32) -> f32 {
     level_f(prof, field, level)
         + if level > 0 {
             mods.iter()
@@ -522,7 +523,7 @@ fn combo_lines(
 fn reserve_line(
     ctx: &SkillTipCtx,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
@@ -607,14 +608,14 @@ const QUALIFIERS: [(&str, &str); 11] = [
 fn weapon_numbers(
     ctx: &SkillTipCtx,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
 ) -> ((f32, f32), (f32, f32)) {
     let Some((rules, p)) = ctx.player else {
         return ((0.0, 0.0), (0.0, 0.0));
     };
     let mut su = crate::actor::SkillUse::new(prof, level as usize - 1);
-    su.mods = mods.iter().map(|(m, ml)| (m, *ml)).collect();
+    su.mods = mods;
     let round = |(a, b): (f32, f32)| ((a + 0.5).floor(), (b + 0.5).floor());
     match p.off_hand() {
         Some(off) => {
@@ -628,19 +629,17 @@ fn weapon_numbers(
     }
 }
 
-/// The potency a modifier's restores are shown with. `Skill::CreateUISpecializedText2`
-/// / `CreateUINextSpecializedText2`: when the skill object is a `Skill_Modifier`
-/// kin (`Skill_PotionModifier`, `Skill_PotionContainer` included), each parent in its `Skill.parents` list
-/// (`SkillManager::CreateAndLoadSkill` pushes the base skill there and the modifier into the
-/// base's `Skill.modifiers`) gives `1 + (modifierPotency + potionTransfusion) × 0.01` of its `GetSkillData`
-/// (its profile at its level plus every learned modifier at theirs; the last parent wins), and the
-/// eight restore values (`skillLifeBonus` .. `skillManaPercentSlow` of `SkillProfile_Modifiers`)
-/// are multiplied by it; any other skill: 1. The parent is the class tree's base skill
-/// ([`crate::skills::SkillTrees::parents`]) or, for the potion modifiers, the player record's
-/// `customPotionTree1/2` potion (the tree's first non-modifier entry, `Player::Load`).
+/// The potency a modifier's restores are shown with (`Skill::CreateUISpecializedText2` / `CreateUINextSpecializedText2`):
+/// for a `Skill_Modifier` kin (`Skill_PotionModifier`, `Skill_PotionContainer` included), each parent in its
+/// `Skill.parents` list (`SkillManager::CreateAndLoadSkill`) gives `1 + (modifierPotency + potionTransfusion) × 0.01`
+/// of its `GetSkillData` (its profile at its level plus every learned modifier at theirs; the last parent wins), and
+/// the eight restore values (`skillLifeBonus` .. `skillManaPercentSlow` of `SkillProfile_Modifiers`) are multiplied by
+/// it; any other skill: 1. The parent is the class tree's base skill ([`crate::skills::SkillTrees::parents`]) or, for
+/// the potion modifiers, the player record's `customPotionTree1/2` potion (the tree's first non-modifier entry,
+/// `Player::Load`).
 fn modifier_potency(ctx: &SkillTipCtx, skill: &str, rec: &Record) -> f32 {
     let kin =
-        rec.class == "Skill_PotionContainer" || crate::skills::is_skill_modifier_class(&rec.class);
+        rec.class == "Skill_PotionContainer" || crate::skills::is_skill_modifier_class(rec.class);
     if !kin {
         return 1.0;
     }
@@ -666,32 +665,30 @@ fn parent_potency(ctx: &SkillTipCtx, skill: &str) -> Option<f32> {
 pub(super) fn secondary_potency(ctx: &SkillTipCtx, rec: &Record) -> Option<f32> {
     rec.class
         .starts_with("SkillSecondary")
-        .then(|| parent_potency(ctx, &rec.name))
+        .then(|| parent_potency(ctx, rec.name))
         .flatten()
 }
 
-fn modifiers_learned(ctx: &SkillTipCtx, skill: Sym) -> Vec<(Record, usize)> {
+fn modifiers_learned<'a>(ctx: &SkillTipCtx<'a>, skill: Sym) -> Vec<(&'a Record, usize)> {
     ctx.book
         .modifiers_of(ctx.db, ctx.trees, skill)
         .into_iter()
-        .filter_map(|(m, li)| ctx.db.get_owned(m.as_str()).map(|r| (r, li)))
+        .filter_map(|(m, li)| ctx.db.get_sym(m).map(|r| (r, li)))
         .collect()
 }
 
-/// A `Skill_ChargePotion`'s restore lines (its own `CreateUIParameterText`: it
-/// inlines `CreateUISpecializedText2` with these in place of the generic restores). The eight restores
-/// are the profile's alone at `level` (`Skill::GetSkillModifierData(level, 1, 1, 1)` skips the learned
-/// and gear modifiers); `potionInfusion` / `potionTransfusion` / `modifierPotency` are the profile's
-/// plus its learned modifiers' (`GetSkillModifierData`). An infusion (> 0) scales the life
-/// bonus, turns the life % into a life % over time, the energy bonus into `tagBonusManaAbsSlow` and the
-/// energy % into an energy % over time, all × `1 + infusion %`; a transfusion (> 0) drops every life and
-/// energy line but the two buff-duration ones. Then `PotionPotency` (`…Mod` for a modifier kin) of a
-/// positive potency.
+/// A `Skill_ChargePotion`'s restore lines (its own `CreateUIParameterText`, inlining `CreateUISpecializedText2` with
+/// these in place of the generic restores). The eight restores are the profile's alone at `level`
+/// (`Skill::GetSkillModifierData(level, 1, 1, 1)` skips learned and gear modifiers); `potionInfusion` /
+/// `potionTransfusion` / `modifierPotency` are the profile's plus its learned modifiers'. An infusion (> 0) scales the
+/// life bonus, turns the life % into a life % over time and the energy bonus into `tagBonusManaAbsSlow` and the
+/// energy % into an energy % over time, all × `1 + infusion %`; a transfusion (> 0) drops every life and energy line
+/// but the two buff-duration ones. Then `PotionPotency` (`…Mod` for a modifier kin) of a positive potency.
 fn charge_potion_restores(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     class: u8,
 ) -> Vec<TextLine> {
@@ -769,7 +766,7 @@ fn charge_potion_restores(
     }
     let potency = sum("modifierPotency");
     if potency > 0.0 {
-        let tag = if is_tooltip_modifier_class(&rec.class) {
+        let tag = if is_tooltip_modifier_class(rec.class) {
             "PotionPotencyMod"
         } else {
             "PotionPotency"
@@ -781,12 +778,12 @@ fn charge_potion_restores(
 
 /// `Skill::CreateUISpecializedText2` / `CreateUINextSpecializedText2` (their
 /// order and tags).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat tooltip inputs")]
 fn special_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
@@ -804,7 +801,7 @@ fn special_lines(
     // `SkillSecondFormat` of the profile's `skillTargetInterval` labelled `Interval`; the next
     // level only when it differs. `Skill_BuffAttackRadiusDrop` (Devastation) has the same body.
     if matches!(
-        prof.class.as_str(),
+        prof.class,
         "Skill_BuffAttackRadiusLightning" | "Skill_BuffAttackRadiusDrop"
     ) {
         let interval = sum("skillTargetInterval", level);
@@ -900,7 +897,7 @@ fn special_lines(
         // "Numbers" tag when either sum is non-zero.
         let (lo, hi) = ctx.player.map_or((0.0, 0.0), |(rules, p)| {
             let mut su = crate::actor::SkillUse::new(prof, level as usize - 1);
-            su.mods = mods.iter().map(|(m, ml)| (m, *ml)).collect();
+            su.mods = mods;
             crate::actor::display_retaliation(rules, p, &su)
         });
         if lo == 0.0 && hi == 0.0 {
@@ -967,18 +964,18 @@ fn special_lines(
         out.push(num("tagBonusManaPercentSlow", v));
     }
     // Absorption: the next level lists what grew.
-    let grew = |v: f32, old: &dyn Fn(u32) -> f32| prev.map_or(v > 0.0, |p| v - old(p) > 0.0);
+    let grew = |v: f32, old: Option<f32>| old.map_or(v > 0.0, |o| v - o > 0.0);
     let v = own("damageAbsorption", level);
-    if grew(v, &|p| own("damageAbsorption", p)) {
+    if grew(v, prev.map(|p| own("damageAbsorption", p))) {
         out.push(num("SkillDamageAbsorption", v));
     }
     let v = sum("damageAbsorptionPercent", level);
-    if grew(v, &|p| sum("damageAbsorptionPercent", p)) {
+    if grew(v, prev.map(|p| sum("damageAbsorptionPercent", p))) {
         out.push(num("SkillDamageAbsorptionPercent", v));
     }
     let shield = |l: u32| sum("absorbShieldPercentHealth", l) * potency;
     let v = shield(level);
-    if grew(v, &shield) {
+    if grew(v, prev.map(shield)) {
         out.push(num("AbsorbShieldPercentHealth", v));
     }
     let quals: Vec<&str> = QUALIFIERS
@@ -996,7 +993,7 @@ fn special_lines(
         }
     }
     let v = own("damageAbsorptionReflectPercent", level);
-    if grew(v, &|p| own("damageAbsorptionReflectPercent", p)) {
+    if grew(v, prev.map(|p| own("damageAbsorptionReflectPercent", p))) {
         out.push(num("SkillDamageAbsorptionReflectPercent", v));
     }
     out.extend(pet_lines(ctx, rec, prof, mods, level, prev, class, depth));
@@ -1228,8 +1225,8 @@ fn refresh_condition(trigger: &str) -> Option<String> {
         .map(|t| t.replace("tagAutoSkillCondition", "tagRefreshSkillCondition"))
 }
 
-fn learned_mods(ctx: &SkillTipCtx, skill: &str, rec: &Record) -> Vec<(Record, usize)> {
-    if is_tooltip_modifier_class(&rec.class) {
+fn learned_mods<'a>(ctx: &SkillTipCtx<'a>, skill: &str, rec: &Record) -> Vec<(&'a Record, usize)> {
+    if is_tooltip_modifier_class(rec.class) {
         return Vec::new();
     }
     modifiers_learned(ctx, Sym::new(skill))
@@ -1301,7 +1298,7 @@ fn scale_attr(
     rules: &crate::actor::Rules,
 ) {
     use crate::attributes::{AttrFamily as F, lookup};
-    let Some(def) = a.values.first().and_then(|(k, _)| lookup(k)) else {
+    let Some(def) = a.values.first().and_then(|(k, _)| lookup(k.as_str())) else {
         return;
     };
     let (Some(fmin), Some(ty)) = (def.min, def.combat_type()) else {
@@ -1309,9 +1306,9 @@ fn scale_attr(
     };
     let set = |a: &mut Attr, min: f32, max: f32| {
         for (k, v) in a.values.iter_mut() {
-            if k.eq_ignore_ascii_case(fmin) {
+            if k.as_str().eq_ignore_ascii_case(fmin) {
                 *v = (min + 0.5).floor();
-            } else if def.max.is_some_and(|m| k.eq_ignore_ascii_case(m)) {
+            } else if def.max.is_some_and(|m| k.as_str().eq_ignore_ascii_case(m)) {
                 *v = (max + 0.5).floor();
             }
         }
@@ -1397,7 +1394,7 @@ fn refresh_lines(
     class: u8,
 ) -> Vec<TextLine> {
     if !matches!(
-        rec.class.as_str(),
+        rec.class,
         "Skill_RefreshCooldown" | "Skill_RefreshCooldownModifier"
     ) || level == 0
     {
@@ -1427,13 +1424,13 @@ const MAX_NESTING: u8 = 4;
 /// `isPetBonusScaling` skill the pet bonuses') modifiers; a pet's own skills
 /// without that flag list the record's. `depth`: how many granted / summoned
 /// skills deep this section is (0 for the hovered skill).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat tooltip inputs")]
 fn section_of(
     ctx: &SkillTipCtx,
     skill: &str,
     rec: &Record,
     prof: &Record,
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     level: u32,
     prev: Option<u32>,
     class: u8,
@@ -1506,7 +1503,7 @@ fn stat_lines_with(
 
 /// Next-level lines: the params that differ from `cur`, then the attribute
 /// lines at `next`.
-pub fn stat_lines_next(
+pub(crate) fn stat_lines_next(
     ctx: &SkillTipCtx,
     skill: &str,
     cur: u32,
@@ -1540,7 +1537,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
             .filter(|a| a.store == StoreKind::Damage)
         {
             for (k, v) in a.values {
-                crate::stat_map::StatsExt::add(&mut totals, gd_formats::sym::Sym::new(&k), v);
+                crate::stat_map::StatsExt::add(&mut totals, k, v);
             }
         }
     }
@@ -1613,7 +1610,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
 fn stat_lines_of(
     ctx: &SkillTipCtx,
     records: &[Record],
-    mods: &[(Record, usize)],
+    mods: &[(&Record, usize)],
     li: usize,
     class: u8,
     player_scaled: bool,
@@ -1634,16 +1631,17 @@ fn stat_lines_of(
             // The learned modifiers' % modifiers and conversions join the
             // skill's, their flat damage does not (`ProcessText`).
             let mut su = crate::actor::SkillUse::new(r, li);
-            su.mods = mods.iter().map(|(m, ml)| (m, *ml)).collect();
+            su.mods = mods;
             crate::actor::skill_tooltip_damage(rules, pet_scaled.as_ref().unwrap_or(prof), su)
         });
         for mut a in record_attrs_at(r, Source::Base, li) {
             // The penalty store's reservation reads with the costs
             // ([`reserve_line`]).
-            if a.values
-                .iter()
-                .any(|(k, _)| PENALTY_FIELDS.iter().any(|f| k.eq_ignore_ascii_case(f)))
-            {
+            if a.values.iter().any(|(k, _)| {
+                PENALTY_FIELDS
+                    .iter()
+                    .any(|f| k.as_str().eq_ignore_ascii_case(f))
+            }) {
                 continue;
             }
             if let Some((rules, prof)) = ctx.player.filter(|_| player_scaled) {
@@ -1742,7 +1740,7 @@ pub fn potion_tracker_lines(
         .then(|| {
             mods.iter().find(|(m, li)| {
                 ctx.db
-                    .get(m.as_str())
+                    .get_sym(*m)
                     .is_some_and(|r| level_f(r, "absorbShieldPercentHealth", *li as u32 + 1) > 0.0)
             })
         })
@@ -1761,18 +1759,15 @@ pub fn potion_tracker_lines(
     out
 }
 
-/// The "Celestial Power" block that ends `Skill::CreateUIParameterText`: a skill with an auto-cast
-/// child (`Skill::LoadResources` makes
-/// `Skill.autoCastChild` from `autoCastSkill` when `autoCastController` is set too) shows it when maxed or
-/// in the hot bar view (`hotbar`, `Skill.isHotBarView`). Maxed here is the block's own test: with bonus
-/// levels `learned >= skillMaxLevel || current >= skillUltimateLevel`, else `current >= skillMaxLevel`.
-/// Lines: a blank (when
-/// the last is not), `tagSkillGrantEffect` (class 74), the child's `CreateUISkillHeading` asked for class
-/// 75 (its name only: the description is skipped for that class), a blank, then the child's
-/// `CreateUIParameterText`: the child has `isAutoCastChild` and `suppressLevelTitles`, so
-/// its stat lines are class 77 and its header is only `tagDevotionSkillRank` when its profile has more
-/// than one `skillExperienceLevels` entry.
-/// PORT: the child's level is the parent's current one (`SkillManager::UpdateSubSkillLevels`).
+/// The "Celestial Power" block that ends `Skill::CreateUIParameterText`: a skill with an auto-cast child
+/// (`Skill.autoCastChild`, from `autoCastSkill` when `autoCastController` is set too) shows it when maxed or in the
+/// hot bar view (`hotbar`, `Skill.isHotBarView`). Maxed here is the block's own test: with bonus levels
+/// `learned >= skillMaxLevel || current >= skillUltimateLevel`, else `current >= skillMaxLevel`. Lines: a blank (when
+/// the last is not), `tagSkillGrantEffect` (class 74), the child's `CreateUISkillHeading` for class 75 (name only), a
+/// blank, then the child's `CreateUIParameterText`: it has `isAutoCastChild` and `suppressLevelTitles`, so its stat
+/// lines are class 77 and its header is only `tagDevotionSkillRank` when its profile has more than one
+/// `skillExperienceLevels` entry. PORT: the child's level is the parent's current one
+/// (`SkillManager::UpdateSubSkillLevels`).
 fn celestial_power_lines(
     ctx: &SkillTipCtx,
     rec: &Record,
@@ -1863,7 +1858,7 @@ fn current_block(
     // `Skill_ChargePotion::CreateUIParameterText` prints none either); a potion (`Skill.isPotion`) has
     // no cooldown / cost reduction (`Skill::CreateUIModifierText`). Item and granted skills set it too
     // (`headless`, [`hot_slot_lines`]). PORT: autocast and static skills' flag is not passed.
-    let headless = headless || matches!(rec.class.as_str(), "Skill_Evade" | "Skill_ChargePotion");
+    let headless = headless || matches!(rec.class, "Skill_Evade" | "Skill_ChargePotion");
     if cur > 0 && headless {
         let reduce = rec.class != "Skill_ChargePotion";
         out.extend(stat_lines_with(
@@ -1940,7 +1935,7 @@ fn skill_lines_with(
             ctx.fmt("tagExclusiveSkill", &[]),
         ));
     }
-    if crate::skills::class_info(&rec.class).buff_self {
+    if crate::skills::skill_class(rec).buff_self {
         out.push(line(
             class::SKILL_DESCRIPTION,
             ctx.fmt("tagAutoToggledSkill", &[]),
@@ -2095,7 +2090,7 @@ fn skill_lines_with(
 /// `tagAutoSkillCondition<NN>` of an auto-cast controller's `triggerType`
 /// (`SkillAutoCastController::GetParams`: the exact
 /// type names; `LowHealth` / `LowMana` default their parameter to 25).
-pub fn autocast_condition(trigger: &str) -> Option<&'static str> {
+pub(crate) fn autocast_condition(trigger: &str) -> Option<&'static str> {
     Some(match trigger {
         "LowHealth" => "tagAutoSkillCondition01",
         "LowMana" => "tagAutoSkillCondition02",

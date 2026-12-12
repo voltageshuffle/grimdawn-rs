@@ -15,8 +15,6 @@ pub(super) fn keys(
     }
     *was_open = rift_open;
     if bindings.just_pressed(gd_ui_kit::keys::MAP, &input) {
-        // Opening goes through the window policy (the panels under the map close); closing also closes a
-        // riftgate map.
         windows.toggle(UiWindow::Map);
     }
     // Esc closes the map (and the riftgate map with it) through the shared dispatcher.
@@ -47,7 +45,7 @@ pub(in crate::ui) fn center_map_key(
 
 /// Local map mouse: zoom / centre / switch / close buttons, the legend (hover, click blink), the wheel's zoom,
 /// dragging the map; the window takes the mouse.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -102,7 +100,6 @@ pub(super) fn clicks(
     if win_state.legend_hover != legend_hover {
         win_state.legend_hover = legend_hover;
     }
-    // `ButtonStatic` draws `bitmapNameInFocus` while hovered.
     let over = |r: Option<URect>| r.is_some_and(|r| gd_ui_kit::contains(&r, p));
     let l = &win_state.layout;
     let button_hover = [l.close, l.center, l.switch]
@@ -127,7 +124,6 @@ pub(super) fn clicks(
             pan0.y + d.y * m / pane.h.max(1.0),
         );
     }
-    // The wheel zooms: −delta / 30 with 120 per notch (PORT: the delta per notch), the target clamped to 40..135.
     for w in wheel.read() {
         let notches = match w.unit {
             MouseScrollUnit::Line => w.y,

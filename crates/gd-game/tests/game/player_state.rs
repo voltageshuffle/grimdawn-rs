@@ -47,31 +47,28 @@ fn skill_bonus_item(db: &gd_formats::vfs::Database) -> (Item, String) {
 fn effective_skills_include_item_bonuses() {
     let Some((mut g, p)) = game() else { return };
     let db = g.data().db;
-    let (item, skill) = skill_bonus_item(&db);
+    let (item, skill) = skill_bonus_item(db);
     {
         let mut loadout = g.get_mut::<Loadout>(p);
         loadout.skills.skills.push((Sym::new(&skill), 1));
-        loadout.set_items(&db, vec![item]);
+        loadout.set_items(db, vec![item]);
     }
     g.app.world_mut().entity_mut(p).insert(ProfileDirty);
     g.steps(2);
     let loadout = g.get::<Loadout>(p);
     let eff = g.get::<EffectiveSkills>(p);
-    assert_eq!(
-        eff.0,
-        loadout.effective_skills(&db, &g.data().skill_trees())
-    );
+    assert_eq!(eff.0, loadout.effective_skills(db, g.data().skill_trees()));
     let raised: Vec<_> = loadout
         .skills
         .skills
         .iter()
-        .filter(|(s, l)| *l > 0 && eff.effective_level(&db, *s) > *l)
+        .filter(|(s, l)| *l > 0 && eff.effective_level(db, *s) > *l)
         .collect();
     assert!(!raised.is_empty(), "the worn item raises its skill");
     for (s, _) in &raised {
         assert_eq!(
-            loadout.skill_level(&db, eff, *s),
-            eff.effective_level(&db, *s)
+            loadout.skill_level(db, eff, *s),
+            eff.effective_level(db, *s)
                 .max(gd_sim::skills::granted_level(&eff.item_grants, *s))
         );
     }
@@ -83,7 +80,7 @@ fn effective_skills_include_item_bonuses() {
 #[test]
 fn profile_rebuild_keeps_life_by_the_bio_rule() {
     let Some((mut g, p)) = game() else { return };
-    let before = g.get::<Combatant>(p).profile.clone();
+    let before = g.profile(p).clone();
     let half = before.sheet.life * 0.5;
     g.get_mut::<Combatant>(p).life = half;
     g.get_mut::<Loadout>(p).allocated.physique += 10;
@@ -91,7 +88,7 @@ fn profile_rebuild_keeps_life_by_the_bio_rule() {
     g.step();
     let (life, sheet) = {
         let cb = g.get::<Combatant>(p);
-        (cb.life, cb.profile.sheet.clone())
+        (cb.life, g.profile(p).sheet.clone())
     };
     assert!(sheet.physique > before.sheet.physique);
     assert!(sheet.life > before.sheet.life);
@@ -109,10 +106,10 @@ fn profile_rebuild_keeps_life_by_the_bio_rule() {
         ..Default::default()
     };
     g.get_mut::<Combatant>(p).life = sheet.life * 0.5;
-    g.get_mut::<Loadout>(p).set_items(&db, vec![medal]);
+    g.get_mut::<Loadout>(p).set_items(db, vec![medal]);
     g.app.world_mut().entity_mut(p).insert(ProfileDirty);
     g.step();
     let cb = g.get::<Combatant>(p);
-    assert!(cb.profile.sheet.life_modifier > sheet.life_modifier);
-    assert!((cb.life / cb.profile.sheet.life - 0.5).abs() < 1e-3);
+    assert!(g.profile(p).sheet.life_modifier > sheet.life_modifier);
+    assert!((cb.life / g.profile(p).sheet.life - 0.5).abs() < 1e-3);
 }

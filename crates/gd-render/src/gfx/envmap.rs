@@ -11,8 +11,8 @@ use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::{Mat4, Vec3};
 use anvil_scene::transform::GlobalTransform;
 
+use super::state;
 use crate::render::envmap::EnvmapMaterial;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
@@ -27,7 +27,7 @@ pub struct EnvmapDraw {
 }
 
 /// Collect visible layer-zero portals and sort them back-to-front by entity origin.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect(
     meshes: &Query<(
         &anvil_scene::mesh::Mesh3d,
@@ -94,34 +94,13 @@ pub struct EnvmapPipelines {
 
 impl EnvmapPipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_envmap", &[])?;
-        let blend = gpu::BlendState {
-            color: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::SRC_ALPHA,
-                dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-            alpha: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::ZERO,
-                dst_factor: gpu::vk::BlendFactor::ONE,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-        };
-        let targets = [Some(gpu::ColorTargetState {
-            format,
-            blend: Some(blend),
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: depth_format,
-            depth_write_enabled: false,
-            depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
-            bias: gpu::DepthBiasState::default(),
-        };
+        let targets = state::target(format, Some(state::src_alpha(state::KEEP_ALPHA)));
+        let depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
         let pipeline = pipeline::create(
             gfx,
             "anvil_gfx_envmap",
@@ -131,11 +110,7 @@ impl EnvmapPipelines {
             &[vertex_layout()],
             &targets,
             Some(depth),
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode: gpu::vk::CullModeFlags::BACK,
-                front_face: gpu::vk::FrontFace::CLOCKWISE,
-            },
+            state::prim(gpu::vk::CullModeFlags::BACK, gpu::vk::FrontFace::CLOCKWISE),
         );
         Ok(Self { pipeline })
     }
@@ -146,13 +121,7 @@ struct RecordedDraw {
     material: u64,
 }
 
-struct CachedMaterial {
-    buffer: gpu::Buffer,
-    record: EnvmapGpuMaterial,
-    _base: gpu::TextureView,
-    _env: gpu::TextureView,
-    checked: u32,
-}
+type CachedMaterial = state::MaterialBuffer<EnvmapGpuMaterial>;
 
 #[derive(Default)]
 pub struct EnvmapFrame {
@@ -161,21 +130,21 @@ pub struct EnvmapFrame {
     draws: Vec<RecordedDraw>,
     records: Vec<DrawData>,
     push: Option<EnvmapPush>,
-    epoch: u32,
 }
 
 impl EnvmapFrame {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         arena: &mut gpu::FrameArena,
         addrs: ViewAddrs,
         draws: &[EnvmapDraw],
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &Assets<EnvmapMaterial>,
-        default_bones: &gpu::Buffer,
+        stamps: &state::Stamps<EnvmapMaterial>,
+        default_bones: gpu::Buffer,
     ) {
         self.draws.clear();
         self.records.clear();
@@ -183,18 +152,23 @@ impl EnvmapFrame {
         self.used_materials.clear();
         self.used_materials
             .extend(draws.iter().map(|draw| draw.material));
-        self.materials
-            .retain(|id, _| self.used_materials.contains(id));
+        self.materials.retain(|id, m| {
+            let used = self.used_materials.contains(id);
+            if !used {
+                gfx.destroy_buffer(m.buffer);
+            }
+            used
+        });
         if draws.is_empty() {
             return;
         }
-        self.epoch = self.epoch.wrapping_add(1);
-        let bones = default_bones.address();
+        let bones = gfx.buffer_address(default_bones);
         for draw in draws {
             if meshes.get(draw.mesh).is_none() {
                 continue;
             }
-            let Some(material) = self.material_address(gfx, textures, materials, draw.material)
+            let Some(material) =
+                self.material_address(gfx, textures, materials, stamps, draw.material)
             else {
                 continue;
             };
@@ -221,69 +195,47 @@ impl EnvmapFrame {
 
     fn material_address(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         textures: &GpuTextures,
         materials: &Assets<EnvmapMaterial>,
+        stamps: &state::Stamps<EnvmapMaterial>,
         id: AssetId<EnvmapMaterial>,
     ) -> Option<u64> {
         if let Some(cached) = self.materials.get(&id)
-            && cached.checked == self.epoch
+            && stamps.is_fresh(id, cached.checked)
         {
-            return Some(cached.buffer.address());
+            return Some(gfx.buffer_address(cached.buffer));
         }
         let found = materials
             .get(id)
             .and_then(|mat| Some((textures.get(mat.base.id())?, textures.get(mat.envmap.id())?)));
         let Some((base, env)) = found else {
-            self.materials.remove(&id);
+            if let Some(m) = self.materials.remove(&id) {
+                gfx.destroy_buffer(m.buffer);
+            }
             return None;
         };
         let record = EnvmapGpuMaterial {
-            base: base.view.index(),
-            env: env.view.index(),
+            base: base.view_index,
+            env: env.view_index,
             base_smp: base.sampler_index,
             env_smp: env.sampler_index,
         };
-        let epoch = self.epoch;
-        match self.materials.get_mut(&id) {
-            Some(cached) => {
-                if cached.record != record {
-                    gfx.device
-                        .write_buffer(&cached.buffer, 0, bytemuck::bytes_of(&record));
-                    cached.record = record;
-                    cached._base = base.view.clone();
-                    cached._env = env.view.clone();
-                }
-                cached.checked = epoch;
-                Some(cached.buffer.address())
-            }
-            None => {
-                let buffer = gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
-                    label: Some("anvil_gfx_envmap_material"),
-                    contents: bytemuck::bytes_of(&record),
-                    usage: gpu::BufferUsages::COPY_DST,
-                });
-                let address = buffer.address();
-                self.materials.insert(
-                    id,
-                    CachedMaterial {
-                        buffer,
-                        record,
-                        _base: base.view.clone(),
-                        _env: env.view.clone(),
-                        checked: epoch,
-                    },
-                );
-                Some(address)
-            }
-        }
+        Some(state::upload_material(
+            gfx,
+            "anvil_gfx_envmap_material",
+            &mut self.materials,
+            id,
+            record,
+            stamps.frame(),
+        ))
     }
 
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &EnvmapPipelines,
         meshes: &GpuMeshes,
     ) {
@@ -293,21 +245,15 @@ impl EnvmapFrame {
         if self.draws.is_empty() {
             return;
         }
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[],
-            colors: &[gpu::Attachment {
-                view: target,
-                load: gpu::Load::Load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
-        pass.set_pipeline(&p.pipeline);
+        let mut pass = state::begin_scene(
+            encoder,
+            &[],
+            target,
+            gpu::Load::Load,
+            depth,
+            gpu::Load::Load,
+        );
+        pass.set_pipeline(p.pipeline);
         let mut current = 0u64;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(mesh) = meshes.get(draw.mesh) else {

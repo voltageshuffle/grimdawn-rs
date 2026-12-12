@@ -45,7 +45,7 @@ pub struct CompassPlugin;
 
 impl Plugin for CompassPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<ToggleCompass>().add_systems(
+        app.add_message::<ToggleCompass>().add_systems(
             Update,
             (
                 init_compass.run_if(resource_missing::<CompassMode>),

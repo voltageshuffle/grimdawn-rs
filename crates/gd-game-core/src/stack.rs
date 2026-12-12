@@ -104,7 +104,7 @@ pub fn increment(target: &mut Item, n: u32, max: u32) -> u32 {
 
 /// Puts `held` down on `sack` at `cursor`: onto the one overlapped stack of its record when that has
 /// room (`Ok`: the rest still held), else [`place_held`] (`Err` hands the item back).
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
 pub fn place_stacking(
     sack: &mut Sack<Item>,
     mut held: Item,

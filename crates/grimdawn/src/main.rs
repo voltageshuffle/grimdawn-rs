@@ -16,6 +16,7 @@ use anvil_platform::io::Stderr;
 #[cfg(not(test))]
 use core::ffi::{c_char, c_int};
 use core::fmt::Write as _;
+use gd_formats::options::Opt;
 
 /// The ECS and app surface this crate uses, from the engine facade crates.
 pub mod prelude {
@@ -24,7 +25,7 @@ pub mod prelude {
         AppExtStates, DespawnOnExit, NextState, OnEnter, OnExit, State, States, in_state,
     };
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -96,11 +97,9 @@ mod weather;
 
 use crate::prelude::*;
 
-/// glibc's dynamic mmap threshold grows toward 32 MB as big blocks free, so a level unload's mesh /
-/// texture / nav buffers go back to the OS with `munmap`/`madvise` — and the *next* travel's first
-/// allocations fault every page back in on the frame thread (travel spikes). Pin the threshold and
-/// keep a top pad so those blocks recycle through the heap instead. Linux/gnu only; other allocators
-/// ignore this.
+/// glibc's dynamic mmap threshold grows toward 32 MB as big blocks free, so level-unload buffers return to the
+/// OS and the next travel faults every page back in on the frame thread (travel spikes). Pin the threshold and
+/// keep a top pad so those blocks recycle through the heap. Linux/gnu only.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn tune_allocator() {
     // SAFETY: mallopt only tunes this process's allocator parameters; no pointers, no threads yet.
@@ -147,7 +146,6 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
 #[cfg_attr(test, allow(dead_code))]
 fn run() -> i32 {
     tune_allocator();
-    // A release build compiles every log macro out (`log`'s `release_max_level_off`) and installs no logger.
     #[cfg(feature = "dev")]
     anvil_app::shell::logger::init(anvil_platform::env::var(c"RUST_LOG").as_deref());
     let root = match game_root() {
@@ -166,19 +164,16 @@ fn run() -> i32 {
     #[cfg(feature = "dev")]
     let options_file = hooks.session.options_file.clone().unwrap_or(options_file);
     let device = anvil_platform::fs::read_to_string(&options_file)
-        .map(|text| gd_game_core::options::GameOptions::parse(&text).int("device"))
+        .map(|text| gd_game_core::options::GameOptions::parse(&text).int(Opt::Device))
         .unwrap_or(0);
     let adapters = render_devices::enumerate();
     let adapter = usize::try_from(device)
         .ok()
         .and_then(|i| adapters.get(i))
         .map(|a| a.name.clone());
-    // The gfx renderer (gd_render::gfx::GfxPlugin) picks this adapter; Vulkan is the port's single
-    // backend (Linux and Windows), pinned inside GfxDevice.
     let resolution: (u32, u32) = (1600, 900);
     #[cfg(feature = "dev")]
     let resolution = hooks.render.res.unwrap_or(resolution);
-    let present_mode = PresentMode::AutoVsync;
     let mut app = App::new();
     #[cfg(feature = "dev")]
     if let Some(d) = &hooks.session.save_dir {
@@ -186,8 +181,6 @@ fn run() -> i32 {
     }
     #[cfg(feature = "dev")]
     app.insert_resource(hooks);
-    // Only the platform / data stack; audio and rendering are the port's own (`GfxPlugin` takes the main
-    // window's raw handles and owns the device/surface).
     let plugins = (
         anvil_appcore::TaskPoolPlugin,
         anvil_app::frame::FrameCountPlugin,
@@ -198,7 +191,7 @@ fn run() -> i32 {
             title: "Grim Dawn (Rust port)",
             app_id: "grimdawn",
             size: UVec2::new(resolution.0, resolution.1),
-            present_mode,
+            present_mode: PresentMode::AutoVsync,
         },
         anvil_scene::ScenePlugin,
     );
@@ -337,7 +330,6 @@ fn setup_lighting(mut commands: Commands) {
     ));
 }
 
-/// Start the camera at the player spawn point (world mode).
 /// `GD_CLEAR`: the game camera clears to magenta, to show what the frame leaves undrawn.
 #[cfg(feature = "dev")]
 fn magenta_clear(
@@ -351,8 +343,9 @@ fn magenta_clear(
     }
 }
 
+/// Start the camera at the player spawn point (world mode).
 fn place_camera(
-    world: Option<Res<gd_world::StreamedMap>>,
+    world: Option<Res<gd_game_core::save::MapLayout>>,
     #[cfg(feature = "dev")] scene: Option<Res<dev::SceneCamera>>,
     mut cams: Query<&mut gd_game_core::camera::GameCamera>,
 ) {

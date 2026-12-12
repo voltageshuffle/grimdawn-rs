@@ -24,8 +24,7 @@
 //! (`gd_game::save::create_character`) and returns to the list with the new
 //! character selected; a failed write stays in the window. Cancel goes back to
 //! the name step. Names are at most `maxPlayerNameLength` (20) characters.
-//! PORT: with no characters the Create window opens by itself; Cancel / Esc
-//! still close it. Delete Character asks to type `tagMenuDeleteConfirm`
+//! Delete Character asks to type `tagMenuDeleteConfirm`
 //! ("DELETE"; PORT: ignoring case) and removes the folder, only inside the
 //! port's save folder.
 //!
@@ -225,7 +224,7 @@ fn mod_maps(base: &str, dir: &str, out: &mut Vec<String>) {
                 out.push(rel.replace('\\', "/").to_ascii_lowercase());
             }
         } else if ext.as_deref() == Some("arc")
-            && let Ok(arc) = gd_formats::arc::Arc::open(&p)
+            && let Ok(arc) = gd_formats::arc::Archive::open(&p)
         {
             let stem = path::file_name(&p)
                 .rsplit_once('.')
@@ -528,10 +527,6 @@ pub(crate) fn setup(world: &mut World) {
     if let MenuWindow::Difficulty(o) = &mut m.window {
         *o = m.option;
     }
-    // PORT: no characters opens the Create window; a hook-set window wins.
-    if m.entries.is_empty() && m.window == MenuWindow::None {
-        m.window = MenuWindow::Create(NewCharacter::default());
-    }
     world.insert_resource(m);
 }
 
@@ -565,7 +560,7 @@ fn hook_window(ui: &gd_game_core::hooks::UiHooks) -> MenuWindow {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn run_menu(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -732,7 +727,6 @@ fn run_menu(
         }
         MenuWindow::GameType(g) => {
             typed.clear();
-            // The listbox's wheel scroll: a row per notch, up to the last page.
             if g.custom && lines != 0.0 {
                 let max = g.maps.len().saturating_sub(layout.mod_rows.max(1));
                 let d = lines.signum() * lines.abs().ceil();
@@ -910,7 +904,6 @@ fn run_menu(
     if now != before {
         m.error = None;
         m.revision += 1;
-        // Written at once (the engine writes on menu state changes).
         #[cfg(feature = "dev")]
         let hooked = hooked(&hooks.ui);
         #[cfg(not(feature = "dev"))]
@@ -945,7 +938,6 @@ pub(crate) fn start(
     if choice.game_mode() == 0 {
         commands.remove_resource::<MainMenu>();
         begin(commands, choice, gdc, difficulty, veteran);
-        // The state change comes a frame later: cover the world now.
         gd_ui::loading::spawn_cover(commands, seq);
         return;
     }

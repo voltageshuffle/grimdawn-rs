@@ -30,7 +30,7 @@ pub struct TurretsPlugin;
 
 impl Plugin for TurretsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Command>().add_systems(
+        app.add_message::<Command>().add_systems(
             Update,
             command
                 .after(crate::casting::CastingSet)
@@ -56,7 +56,7 @@ fn same_record(a: &str, b: &str) -> bool {
         })
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[inline(never)]
 fn command(
     mut commands: Commands,
@@ -66,7 +66,7 @@ fn command(
     mut procs: MessageWriter<ProcCast>,
 ) {
     for m in msgs.read() {
-        let Some(rec) = data.db.get(m.skill.as_str()) else {
+        let Some(rec) = data.db.get_sym(m.skill) else {
             continue;
         };
         let Ok((_, ctf, _, cai, _)) = q.get(m.caster) else {
@@ -87,9 +87,9 @@ fn command(
                     && tf.translation.distance(centre) <= radius
                     && data
                         .db
-                        .get(&mon.record)
+                        .get_sym(mon.record)
                         .is_some_and(|r| r.class == "Turret")
-                    && (name.is_empty() || same_record(&mon.record, &name))
+                    && (name.is_empty() || same_record(mon.record.as_str(), &name))
             })
             .map(|(e, tf, ..)| (tf.translation.distance(centre), e))
             .collect();
@@ -128,7 +128,7 @@ fn command(
             let Ok((_, mut tf, mon, _, mut ch)) = q.get_mut(t) else {
                 continue;
             };
-            let Some(trec) = data.db.get(&mon.record) else {
+            let Some(trec) = data.db.get_sym(mon.record) else {
                 continue;
             };
             let Some(skill) = trec.str(&key).filter(|s| !s.is_empty()) else {
@@ -139,7 +139,7 @@ fn command(
             let Some((skill, level)) = levels.iter().find(|(n, _)| Some(*n) == want) else {
                 continue;
             };
-            let Some(srec) = data.db.get(skill.as_str()) else {
+            let Some(srec) = data.db.get_sym(*skill) else {
                 continue;
             };
             let kind = kind_of(srec);

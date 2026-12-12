@@ -56,7 +56,7 @@ pub fn mark_record(p: Option<Punctuation>, own: &str) -> Option<&str> {
     (p == Some(Punctuation::Speech)).then_some("records/fx/ui/npcconversationmark01.dbr")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn update_npc_marks(
     mut commands: Commands,
     time: Res<Time>,
@@ -75,17 +75,15 @@ pub fn update_npc_marks(
         return;
     }
     *t = 0.0;
-    let story = rt.story.borrow();
+    let story = &rt.story;
     for (e, ch, actor, current) in &npcs {
         let object = actor.and_then(|a| story.entities.cold(a.0));
-        let record = object.map_or(ch.record.as_str(), |o| o.record.as_str());
-        let own = data
-            .db
-            .get(record)
+        let own = object
+            .map_or(data.db.get_sym(ch.record), |o| data.db.get_sym(o.record))
             .and_then(|r| r.str("punctuation"))
             .unwrap_or("");
         let p = object
-            .and_then(|o| o.conversation.as_deref())
+            .and_then(|o| o.conversation)
             .map(|c| story.conversation_punctuation(c));
         let want = mark_record(p, own);
         if want != current.map(|m| m.0.as_str()) {

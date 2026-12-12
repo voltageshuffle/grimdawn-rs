@@ -22,7 +22,7 @@ pub const DUMMY_TAG: &str = "tagMiscTargetDummy";
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct Described {
-    pub tag: String,
+    pub tag: &'static str,
 }
 
 impl Described {
@@ -30,9 +30,8 @@ impl Described {
         if rec.class != "Decoration" {
             return None;
         }
-        let tag = rec.str("description").filter(|t| !t.is_empty())?;
         Some(Self {
-            tag: tag.to_owned(),
+            tag: rec.str("description")?,
         })
     }
 }
@@ -42,7 +41,7 @@ pub struct Broken(pub HashSet<(usize, u32)>);
 
 #[derive(Component)]
 pub struct Breakable {
-    pub record: String,
+    pub record: Sym,
     pub key: (usize, u32),
     /// `Destructible::IsTargetable`: whether the cursor picks it as an enemy. Others only break by area damage.
     pub targetable: bool,
@@ -58,17 +57,19 @@ pub enum ChestKey {
 #[derive(Component, Default)]
 pub struct DoorMarker;
 
-/// Session memory: opened chests and what each proxy's accessory pool made
-/// (record, position, yaw).
+/// An accessory a proxy's pool made: record, position, yaw.
+pub type Accessory = (String, Vec3, f32);
+
+/// Session memory: opened chests and what each proxy's accessory pool made.
 #[derive(Resource, Default)]
 pub struct ChestStates {
     pub opened: HashSet<ChestKey>,
-    pub accessories: HashMap<(usize, u32), Vec<(String, Vec3, f32)>>,
+    pub accessories: HashMap<(usize, u32), Vec<Accessory>>,
 }
 
 #[derive(Component)]
 pub struct MapPoint {
-    pub record: String,
+    pub record: gd_formats::sym::Sym,
 }
 
 /// `SoundPeriodic::Load` / `Update`: a `Decoration`'s periodic sound. Counts down from one period (or a random
@@ -76,7 +77,7 @@ pub struct MapPoint {
 /// entity being alive stands for `pak.IsPlaying()`).
 #[derive(Component, Clone, Debug)]
 pub struct PeriodicSound {
-    pub pak: String,
+    pub pak: &'static str,
     period: f32,
     random: Option<(f32, f32)>,
     pub left: f32,
@@ -85,10 +86,7 @@ pub struct PeriodicSound {
 
 impl PeriodicSound {
     pub fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {
-        let pak = rec
-            .str("periodicSound")
-            .filter(|p| !p.is_empty())?
-            .to_owned();
+        let pak = rec.str("periodicSound")?;
         let secs = |k: &str| (rec.f32(k).unwrap_or(0.0) * 1000.0) as i32 as f32 / 1000.0;
         let random = rec
             .bool("randomPeriod")

@@ -118,7 +118,7 @@ fn take_and_refund_a_star() {
             .world_mut()
             .resource_mut::<Inventory>()
             .add_to_bags(Item {
-                base_name: crystal.clone(),
+                base_name: crystal.as_str().into(),
                 stack_count: 1,
                 ..Default::default()
             });
@@ -168,7 +168,7 @@ fn shrine_window_takes_the_offerings() {
         let w = g.app.world_mut();
         let e = spawn_shrine(
             &mut w.commands(),
-            &data.db,
+            data.db,
             Transform::from_xyz(1.0, 0.0, 0.0),
             rec,
             uid,
@@ -233,7 +233,7 @@ fn shrine_window_takes_the_offerings() {
             .world_mut()
             .resource_mut::<Inventory>()
             .add_to_bags(Item {
-                base_name: o.clone(),
+                base_name: o.as_str().into(),
                 stack_count: 2,
                 ..Default::default()
             });

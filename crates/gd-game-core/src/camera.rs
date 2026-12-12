@@ -24,9 +24,7 @@ pub struct GameCamera {
     pub distance_default: f32,
     /// `CameraPitchMin` / `CameraPitchDefault` / `CameraPitchMax`, radians.
     pub pitch_limits: [f32; 3],
-    /// The distance a wheel zoom eases to (`None` once reached).
     pub zoom: Option<f32>,
-    /// The yaw [`GameCamera::yaw`] eases to (`GameCamera.wantedYaw`).
     pub wanted_yaw: f32,
     /// A held rotate key (`GameCamera.rotation`): 1 left (the wanted yaw grows), -1 right, 0 none.
     pub rotation: i8,

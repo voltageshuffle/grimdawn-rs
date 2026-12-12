@@ -66,6 +66,7 @@ use super::window::{Bar, BarHold, ScrollOwner, ScrollThumb, bar_held, pane, scro
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
 use core::hash::Hash;
+use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game_core::data::GameData;
@@ -263,7 +264,7 @@ impl Default for TrackerFade {
 }
 
 fn tracker_open(options: &gd_game_core::options::GameOptions) -> bool {
-    options.flag("questwidgetopen")
+    options.flag(Opt::Questwidgetopen)
 }
 
 fn tracker_input(
@@ -336,7 +337,10 @@ fn tracker_input(
         capture.0 = true;
         if buttons.just_pressed(MouseButton::Left) {
             // `QuestTracker::OnToggle`: toggle, fade in, store the option.
-            options.set("questwidgetopen", gd_formats::options::Value::Bool(!open));
+            options.set(
+                Opt::Questwidgetopen,
+                gd_formats::options::Value::Bool(!open),
+            );
             gd_ui_kit::state::settings::store(&options);
             fade.state = 3;
         }
@@ -387,11 +391,10 @@ fn lore_read(
 ) {
     for ev in events.read() {
         if ev.new
-            && let Some(pak) = data.db.get(JOURNAL).and_then(|r| {
-                r.str("loreCollectedSound")
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
+            && let Some(pak) = data
+                .db
+                .get(JOURNAL)
+                .and_then(|r| r.str("loreCollectedSound").filter(|s| !s.is_empty()))
         {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
@@ -399,7 +402,8 @@ fn lore_read(
             // `ItemNote::Use`: cinematic text type 5, `tagLoreBonus` over the XP line.
             notify.write(gd_game_core::story::CinematicText {
                 head: "tagLoreBonus".into(),
-                sub: super::floating::format_tag(fonts.tag("ExperienceFormat"), &[ev.xp as i64]),
+                sub: super::floating::format_tag(fonts.tag("ExperienceFormat"), &[ev.xp as i64])
+                    .into(),
                 sub_args: Vec::new(),
                 kind: 5,
                 front: false,
@@ -424,7 +428,7 @@ fn tracked(view: &QuestView) -> impl Iterator<Item = &QuestEntry> {
     main.chain(view.quests.iter().filter(|q| !q.main && q.in_progress()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<anvil_app::input::MouseWheel>,
@@ -441,7 +445,6 @@ fn clicks(
         *held = None;
         return;
     };
-    // A rebuild can shorten a pane: keep the scroll within its content.
     for (i, (_, max)) in layout.panes.iter().enumerate() {
         if journal.scroll[i] > *max {
             journal.scroll[i] = *max;

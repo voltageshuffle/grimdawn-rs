@@ -46,7 +46,7 @@ impl PatrolGroups {
     }
 
     /// `InstanceGroupManager::GetGroup(name)`.
-    pub fn group_by_name(&self, name: &str) -> Option<usize> {
+    pub(crate) fn group_by_name(&self, name: &str) -> Option<usize> {
         self.groups.iter().position(|g| g.name == name)
     }
 

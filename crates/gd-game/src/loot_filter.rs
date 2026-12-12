@@ -74,7 +74,7 @@ impl LootFilter {
             return true;
         };
         let r = &info.resolved;
-        let db = &*data.db;
+        let db = data.db;
         let rec = |n: &str| (!n.is_empty()).then(|| db.get(n)).flatten();
         let pet_bonus = [&item.base_name, &item.prefix_name, &item.suffix_name]
             .iter()
@@ -89,9 +89,9 @@ impl LootFilter {
             gd_sim::skills::item_skill_bonuses(
                 db,
                 &Item {
-                    relic_name: String::new(),
-                    relic_bonus: String::new(),
-                    augment_name: String::new(),
+                    relic_name: gd_formats::name::Name::EMPTY,
+                    relic_bonus: gd_formats::name::Name::EMPTY,
+                    augment_name: gd_formats::name::Name::EMPTY,
                     ..item.clone()
                 },
             )
@@ -164,8 +164,8 @@ pub fn item_radius(rec: &gd_formats::arz::Record) -> f32 {
 }
 
 /// Walks the player over to the nearest item the filter lets it pick (module doc).
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // the engine system params
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn pick_up_nearest(
     mut requests: MessageReader<PickUpNearest>,
@@ -283,9 +283,9 @@ pub struct LootFilterPlugin;
 
 impl Plugin for LootFilterPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<LootFilterRequest>()
-            .add_msg::<PickUpNearest>()
-            .add_msg::<crate::item_style::ItemStyleRequest>()
+        app.add_message::<LootFilterRequest>()
+            .add_message::<PickUpNearest>()
+            .add_message::<crate::item_style::ItemStyleRequest>()
             // Empty until the binary loads the file (`ItemStyles::load`); tests keep it so.
             .init_default::<crate::item_style::ItemStyles>()
             .add_systems(

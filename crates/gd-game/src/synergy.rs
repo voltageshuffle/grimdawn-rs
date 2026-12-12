@@ -68,13 +68,13 @@ fn init(
         }
         let ctl = data
             .db
-            .get(&m.record)
+            .get_sym(m.record)
             .and_then(|r| r.str("controller").and_then(|c| data.db.get(c)));
         let f = |k: &str, d: f32| ctl.as_ref().and_then(|c| c.f32(k)).unwrap_or(d);
         let i = |k: &str, d: i32| ctl.as_ref().and_then(|c| c.i32(k)).unwrap_or(d);
-        let super_skill = ms.specials.iter().find(|s| s.slot == 0).cloned();
+        let super_skill = ms.specials().iter().find(|s| s.slot == 0).cloned();
         let specials: Vec<Special> = ms
-            .specials
+            .specials()
             .iter()
             .filter(|s| s.slot != 0)
             .cloned()
@@ -134,9 +134,10 @@ fn disband(q: &mut Query<Row>, leader: Entity) {
     debug!("synergy {leader}: disbanded");
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[allow(clippy::too_many_arguments)] // the engine system params
 fn update(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -284,7 +285,7 @@ fn update(
                             continue;
                         };
                         debug!("synergy {e}: super attack {}", sup.skill);
-                        ms.used(&data, &cb, sup.skill, sup.level_index);
+                        ms.used(&profiles, &data, &cb, sup.skill, sup.level_index);
                         crate::monster_skills::start(
                             &mut commands,
                             &data,

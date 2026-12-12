@@ -55,6 +55,7 @@
 //! Game.dll: not ported. `luaToken` (Voidmarked / roguelike chests) is kept for Lua.
 use crate::prelude::*;
 use gd_formats::arz::Record;
+use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 use gd_rules::expr::Expr;
@@ -85,7 +86,7 @@ pub struct Ascendant {
     pub reagent: f32,
     pub item_ascension: f32,
     /// (pak record, column, scope).
-    pub monster_paks: Vec<(String, usize, Scope)>,
+    pub monster_paks: Vec<(Sym, usize, Scope)>,
     pub super_boss_list: Vec<String>,
     /// Formulas installed: (record, level).
     pub formulas: Vec<(String, u32)>,
@@ -251,7 +252,7 @@ impl Ascendant {
         ] {
             if let Some(p) = r.str(field) {
                 self.monster_paks
-                    .push((p.to_owned(), level as usize - 1 + 5 * diff, scope));
+                    .push((Sym::new(p), level as usize - 1 + 5 * diff, scope));
             }
         }
         self.gold += level_pct(r, "goldModifier", level);
@@ -343,23 +344,21 @@ pub fn reagent_drops(
         .collect()
 }
 
-/// The ascendant attribute paks (`Ascendant::monster_paks`) for a monster
-/// of `classification`: (pak, column).
-pub fn monster_paks(
-    db: &Database,
-    paks: &[(String, usize, Scope)],
-    classification: &str,
-) -> Vec<(Record, usize)> {
-    // `GameEngine::ResolveMonsterClassificationEnum`: an unknown string is Common.
-    let boss = matches!(classification, "Boss" | "Quest" | "SuperBoss");
+/// The ascendant attribute paks (`Ascendant::monster_paks`) for a monster, `boss` for the classifications
+/// Boss, Quest and SuperBoss (`GameEngine::ResolveMonsterClassificationEnum`: an unknown string is Common):
+/// (pak, column).
+pub fn monster_paks<'a>(
+    db: &'a Database,
+    paks: &'a [(Sym, usize, Scope)],
+    boss: bool,
+) -> impl Iterator<Item = (&'a Record, usize)> {
     paks.iter()
-        .filter(|(_, _, s)| match s {
+        .filter(move |(_, _, s)| match s {
             Scope::All => true,
             Scope::NonBoss => !boss,
             Scope::Boss => boss,
         })
-        .filter_map(|(p, c, _)| db.get_owned(p).map(|r| (r, *c)))
-        .collect()
+        .filter_map(|&(p, c, _)| db.get_sym(p).map(|r| (r, c)))
 }
 
 /// The column of a Shattered Realm ruleset's `difficultyAdjustment*` pak for `dungeons_generated`
@@ -403,9 +402,9 @@ pub fn apply_bonus(amount: u64, modifier: f32) -> u64 {
 /// / weapon type (`ItemAscensionFormula::GetAscendedName`: armour = head,
 /// chest, legs, feet, hands, shoulders; accessory = amulet, ring, waist,
 /// medal; staves get none).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat drop inputs")]
 pub fn ascend_drop(
-    db: &crate::items::ItemDb,
+    db: &Database,
     a: &Ascendant,
     mode: Mode,
     item_class: &str,
@@ -415,7 +414,6 @@ pub fn ascend_drop(
 ) -> Option<String> {
     let group = item_group(item_class)?;
     let key = rarity_key(classification)?;
-    use crate::items::db::Fields;
     let g = db.get(GAME_ASCENDANT)?;
     let mut chance = 0.0;
     if a.item_ascension > 0.0 {
@@ -427,14 +425,16 @@ pub fn ascend_drop(
         );
     }
     if chance <= 0.0 && mode.ultimate_veteran() {
-        chance = g.float(&format!("ultimateChallengeItemAscension{key}Chance"));
+        chance = g
+            .f32(&format!("ultimateChallengeItemAscension{key}Chance"))
+            .unwrap_or(0.0);
     }
     if chance <= 0.0 || (rng.next() % 101) as f32 > chance {
         return None;
     }
     ascended_affix(
         db,
-        g.string(&format!("itemAscension{key}Recipe")),
+        g.str(&format!("itemAscension{key}Recipe")).unwrap_or(""),
         group,
         masteries,
         100,
@@ -447,7 +447,7 @@ pub fn ascend_drop(
 /// the same table pick, the table rolled at the character level, up to 100
 /// tries for an affix different from `current`.
 pub fn reroll_ascended(
-    db: &crate::items::ItemDb,
+    db: &Database,
     item_class: &str,
     classification: &str,
     masteries: &[usize],
@@ -455,11 +455,10 @@ pub fn reroll_ascended(
     current: &str,
     rng: &mut Rng,
 ) -> Option<String> {
-    use crate::items::db::Fields;
     let group = item_group(item_class)?;
     let key = rarity_key(classification)?;
     let panel = db.get(REROLL_PANEL)?;
-    let recipe = panel.string(&format!("ascended{key}Recipe"));
+    let recipe = panel.str(&format!("ascended{key}Recipe")).unwrap_or("");
     for _ in 0..100 {
         let a = ascended_affix(db, recipe, group, masteries, char_level, rng)?;
         if !a.eq_ignore_ascii_case(current) {
@@ -473,19 +472,14 @@ const REROLL_PANEL: &str = "records/ui/inventor/rerollpanel/reroll_table.dbr";
 
 /// The reroll recipe for an item of `classification` (`kind`: "seed" or
 /// "ascended").
-pub fn reroll_recipe(
-    db: &crate::items::ItemDb,
-    kind: &str,
-    classification: &str,
-) -> Option<String> {
-    use crate::items::db::Fields;
+pub fn reroll_recipe(db: &Database, kind: &str, classification: &str) -> Option<String> {
     let panel = db.get(REROLL_PANEL)?;
     let field = if kind == "seed" {
         "seedRecipe".to_owned()
     } else {
         format!("ascended{}Recipe", rarity_key(classification)?)
     };
-    Some(panel.string(&field).to_owned()).filter(|s| !s.is_empty())
+    Some(panel.str(&field).unwrap_or("").to_owned()).filter(|s| !s.is_empty())
 }
 
 /// The reroll panel's affix table for an item class (`<type>Table`;
@@ -526,16 +520,15 @@ fn reroll_table_field(item_class: &str) -> Option<&'static str> {
 /// or the current affix is rare (`itemClassification` Rare), else from the
 /// normal ones; the first name differing from `current` wins.
 pub fn reroll_affix(
-    db: &crate::items::ItemDb,
+    db: &Database,
     item_class: &str,
     item_level: u32,
     prefix: bool,
     current: &str,
     rng: &mut Rng,
 ) -> Option<String> {
-    use crate::items::db::Fields;
     let panel = db.get(REROLL_PANEL)?;
-    let table = panel.string(reroll_table_field(item_class)?);
+    let table = panel.str(reroll_table_field(item_class)?).unwrap_or("");
     // `InventorWindow::ResolveLevelEquation`: only `itemLevel` is provided (the engine also
     // offers parentLevel, averagePlayerLevel, gameDifficulty, min/maxPlayerLevel, numberOfPlayers).
     let level =
@@ -546,16 +539,16 @@ pub fn reroll_affix(
             })
         });
     let level = (level.max(1.0) + 0.5) as u32;
-    let rare_chance = panel.float("rareChance");
+    let rare_chance = panel.f32("rareChance").unwrap_or(0.0);
     let current_rare = !current.is_empty()
         && db
             .get(current)
-            .is_some_and(|r| r.string("itemClassification") == "Rare");
+            .is_some_and(|r| r.str("itemClassification").unwrap_or("") == "Rare");
     for _ in 0..100 {
         let rare = (rng.next() as f32) * 4.656_613e-8 <= rare_chance || current_rare;
         let a = crate::items::loot::affix_from_table(db, table, level, prefix, rare, rng);
         if !a.is_empty() && !a.eq_ignore_ascii_case(current) {
-            return Some(a);
+            return Some(a.to_owned());
         }
     }
     None
@@ -564,8 +557,7 @@ pub fn reroll_affix(
 /// The item ascension window's recipe for an item (`itemascension_table.dbr`
 /// `<rarity>Recipe`; Rare / Epic / Legendary, anything else common,
 /// GrimDawn.exe `UIItemAscensionWindow::Update`).
-pub fn ascension_recipe(db: &crate::items::ItemDb, classification: &str) -> Option<String> {
-    use crate::items::db::Fields;
+pub fn ascension_recipe(db: &Database, classification: &str) -> Option<String> {
     let key = match classification {
         "Rare" => "rare",
         "Epic" => "epic",
@@ -574,7 +566,8 @@ pub fn ascension_recipe(db: &crate::items::ItemDb, classification: &str) -> Opti
     };
     Some(
         db.get(ASCENSION_WINDOW)?
-            .string(&format!("{key}Recipe"))
+            .str(&format!("{key}Recipe"))
+            .unwrap_or("")
             .to_owned(),
     )
     .filter(|s| !s.is_empty())
@@ -586,7 +579,7 @@ const ASCENSION_WINDOW: &str = "records/ui/itemascension/itemascension_table.dbr
 /// GrimDawn.exe `UIItemAscensionWindow::AscendItem`: `GetAscendedName` with the character's
 /// masteries, its table rolled at the character level).
 pub fn ascend_item(
-    db: &crate::items::ItemDb,
+    db: &Database,
     item_class: &str,
     classification: &str,
     masteries: &[usize],
@@ -605,9 +598,14 @@ pub fn ascend_item(
 }
 
 /// The reroll panel's recipe for an affix reroll (`affixRecipe`).
-pub fn affix_recipe(db: &crate::items::ItemDb) -> Option<String> {
-    use crate::items::db::Fields;
-    Some(db.get(REROLL_PANEL)?.string("affixRecipe").to_owned()).filter(|s| !s.is_empty())
+pub fn affix_recipe(db: &Database) -> Option<String> {
+    Some(
+        db.get(REROLL_PANEL)?
+            .str("affixRecipe")
+            .unwrap_or("")
+            .to_owned(),
+    )
+    .filter(|s| !s.is_empty())
 }
 
 fn rarity_key(classification: &str) -> Option<&'static str> {
@@ -651,18 +649,17 @@ fn item_group(item_class: &str) -> Option<&'static str> {
 
 /// `ItemAscensionFormula::GetRandomizerName` + the table roll at `level`.
 fn ascended_affix(
-    db: &crate::items::ItemDb,
+    db: &Database,
     recipe: &str,
     group: &str,
     masteries: &[usize],
     level: u32,
     rng: &mut Rng,
 ) -> Option<String> {
-    use crate::items::db::Fields;
     let f = db.get(recipe)?;
     let mastery_tables = f.strs(&format!("{group}TablesMastery"));
     let affix_tables = f.strs(&format!("{group}TablesAffix"));
-    let mw = f.int("masteryWeight");
+    let mw = f.i32("masteryWeight").unwrap_or(0);
     let mw = if masteries.len() == 1 {
         (mw as f32 * 0.375) as i32
     } else {
@@ -675,7 +672,7 @@ fn ascended_affix(
     // The affix-table pick draws even when the list is empty (`% max(n, 1)`).
     let i = (rng.next() % (affix_tables.len() as u32).max(1)) as usize;
     if let Some(t) = affix_tables.get(i) {
-        list.push((t.to_string(), f.int("affixWeight")));
+        list.push((t.to_string(), f.i32("affixWeight").unwrap_or(0)));
     }
     // i64 and ≥ 0 so huge / negative weights neither overflow nor wrap the modulus.
     let total = list.iter().map(|l| l.1 as i64).sum::<i64>().max(0);
@@ -686,5 +683,5 @@ fn ascended_affix(
         roll <= acc
     })?;
     let affix = crate::items::loot::randomizer_pick(db, &table.0, level, rng);
-    (!affix.is_empty()).then_some(affix)
+    (!affix.is_empty()).then(|| affix.to_owned())
 }

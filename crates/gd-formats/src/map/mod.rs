@@ -20,11 +20,13 @@ pub mod sector;
 pub mod terrain;
 pub mod water;
 
+use crate::arc::EntryReader;
 use crate::util::Reader;
-use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 use anvil_platform::fs::File;
 use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result, bail};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use level::Level;
 
@@ -34,8 +36,6 @@ pub mod chunk {
     pub const SPAWN_POINTS: u32 = 0x10;
     /// InstanceGroupManager::Load.
     pub const INSTANCE_GROUPS: u32 = 0x11;
-    /// Old minimap format (ignored by the loader).
-    pub const OLD_MINIMAP: u32 = 0x16;
     /// SectorDataManager::Load (fog/names/ambient/... per sector id).
     pub const SECTOR_DATA: u32 = 0x18;
     /// Minimap image directory (per region offset/size).
@@ -126,80 +126,63 @@ pub struct RawChunk {
     pub len: u32,
 }
 
-/// Random-access map bytes. Reads must fill the entire buffer or return an error.
-/// The length must remain stable for the lifetime of a map.
-pub trait Source: Send {
-    fn byte_len(&mut self) -> Result<u64>;
-    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<()>;
+/// Random-access map bytes: a loose file or an archive entry. Reads fill the entire buffer or fail; the
+/// length is stable for the lifetime of a map.
+pub enum Source {
+    File(File),
+    Entry(EntryReader),
 }
 
-pub struct MemorySource {
-    bytes: Vec<u8>,
-}
-
-impl MemorySource {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes }
-    }
-}
-
-impl Source for MemorySource {
+impl Source {
     fn byte_len(&mut self) -> Result<u64> {
-        Ok(self.bytes.len() as u64)
+        match self {
+            Self::File(f) => Ok(f.len()?),
+            Self::Entry(e) => Ok(e.len()),
+        }
     }
 
     fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<()> {
-        let start = usize::try_from(offset).context("map source offset too large")?;
-        let end = start
-            .checked_add(bytes.len())
-            .context("map source range overflow")?;
-        let source = self
-            .bytes
-            .get(start..end)
-            .context("map source read past end")?;
-        bytes.copy_from_slice(source);
-        Ok(())
+        match self {
+            Self::File(f) => Ok(f.read_exact_at(bytes, offset)?),
+            Self::Entry(e) => e.read_exact_at(offset, bytes),
+        }
     }
 }
 
-impl Source for File {
-    fn byte_len(&mut self) -> Result<u64> {
-        Ok(self.len()?)
-    }
-
-    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<()> {
-        Ok(File::read_exact_at(self, bytes, offset)?)
-    }
-}
+/// Gives each opened map its [`MapFile::id`].
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 pub struct MapFile {
+    /// Unique per opened map in the process: a cache built for a map compares ids.
+    pub id: u32,
     pub name: String,
     pub version: u8,
     pub file_len: u64,
     pub quests: Vec<String>,
     pub regions: Vec<RegionInfo>,
     pub spawn_points: Vec<SpawnPoint>,
-    pub instance_groups: alloc::sync::Arc<sector::InstanceGroups>,
+    pub instance_groups: sector::InstanceGroups,
     pub sector_data: sector::SectorDataSet,
     /// Header chunks not decoded here (location only).
     pub other_chunks: Vec<RawChunk>,
     pub minimap_blob: Option<(u64, u32)>,
-    file: Mutex<Box<dyn Source>>,
+    file: Mutex<Source>,
 }
 
 impl MapFile {
     pub fn open(path: &str) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("open {path}"))?;
-        Self::from_source(path.to_owned(), file)
+        Self::from_source(path.to_owned(), Source::File(file))
     }
 
     /// A map resource of the mounted install / mod (`World::Load` opens it through the
     /// engine's `FileSystem`), read from its archive entry.
     pub fn open_resource(vfs: &crate::vfs::Vfs, res: &str) -> Result<Self> {
-        Self::from_source(res.to_owned(), vfs.open_entry(res)?).with_context(|| res.to_owned())
+        Self::from_source(res.to_owned(), Source::Entry(vfs.open_entry(res)?))
+            .with_context(|| res.to_owned())
     }
 
-    pub fn from_source(name: String, mut file: impl Source + 'static) -> Result<Self> {
+    pub fn from_source(name: String, mut file: Source) -> Result<Self> {
         let file_len = file.byte_len()?;
         let mut hdr = [0u8; 8];
         file.read_exact_at(0, &mut hdr)?;
@@ -218,6 +201,7 @@ impl MapFile {
         file.read_exact_at(8, &mut header)?;
 
         let mut m = MapFile {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name,
             version,
             file_len,
@@ -228,7 +212,7 @@ impl MapFile {
             sector_data: Default::default(),
             other_chunks: vec![],
             minimap_blob: None,
-            file: Mutex::new(Box::new(file)),
+            file: Mutex::new(file),
         };
         let mut minimaps: Vec<(u32, u32)> = vec![];
         let mut groups = vec![];
@@ -293,7 +277,7 @@ impl MapFile {
                 .get(&e.ints.map(|i| i as u32))
                 .map(|o| [0, 1, 2].map(|k| o[k] as f32 + e.floats[k]));
         }
-        m.instance_groups = alloc::sync::Arc::new(sector::InstanceGroups::new(groups));
+        m.instance_groups = sector::InstanceGroups::new(groups);
         if minimaps.len() == m.regions.len() {
             for (reg, (o, s)) in m.regions.iter_mut().zip(minimaps) {
                 reg.minimap_offset = o;
@@ -388,6 +372,29 @@ impl MapFile {
             .iter()
             .find(|r| r.name.to_ascii_lowercase().contains(&n))
     }
+}
+
+/// Region `r`'s level of the map resource `res`, read on an entry reader of its own, so a background job needs
+/// no hold on the opened [`MapFile`].
+pub fn read_level(vfs: &crate::vfs::Vfs, res: &str, r: &RegionInfo) -> Result<Level> {
+    if r.level_size == 0 {
+        bail!("region {} ({}) has no embedded level", r.index, r.name);
+    }
+    let mut b = vec![0u8; r.level_size as usize];
+    vfs.open_entry(res)?
+        .read_exact_at(r.level_offset as u64, &mut b)?;
+    Level::parse(&b).with_context(|| format!("level {} ({})", r.index, r.name))
+}
+
+/// Region `r`'s minimap TGA bytes of the map resource `res` ([`read_level`]'s reader), `None` without one.
+pub fn read_minimap(vfs: &crate::vfs::Vfs, res: &str, r: &RegionInfo) -> Result<Option<Vec<u8>>> {
+    if r.minimap_size == 0 {
+        return Ok(None);
+    }
+    let mut b = vec![0u8; r.minimap_size as usize];
+    vfs.open_entry(res)?
+        .read_exact_at(r.minimap_offset as u64, &mut b)?;
+    Ok(Some(b))
 }
 
 fn read_regions(c: &mut Reader, version: u8) -> Result<Vec<RegionInfo>> {

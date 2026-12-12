@@ -17,6 +17,7 @@
 //! port's own.
 use alloc::{format, string::String, vec, vec::Vec};
 
+use crate::sym::Sym;
 use crate::util::{Reader, md5};
 use anyhow::{Context, Result, bail};
 
@@ -31,6 +32,11 @@ fn string(r: &mut Reader) -> Result<String> {
         bail!("string length {n:#x} at {:#x}", r.pos - 4);
     }
     Ok(crate::util::latin1(r.bytes(n as usize)?))
+}
+
+/// A string read as an interned name (names normalise to lower case with `/` separators).
+fn sym(r: &mut Reader) -> Result<Sym> {
+    Ok(Sym::new(&string(r)?))
 }
 
 fn boolean(r: &mut Reader) -> Result<bool> {
@@ -77,11 +83,10 @@ impl Comparator {
     }
 }
 
-/// One argument of a Lua condition/action (48-byte engine record:
-/// `{u32 kind, u8, f32, string}`) (the arg→Lua conversion shared by
-/// `ScriptableAction_LuaScript` and condition 12, Game.dll `ScriptableLua::ArgumentsToValues`): kind
-/// 0/1 push the number 0, 2 pushes `flag` as a boolean, 3 pushes `int`
-/// reinterpreted as an `f32` number, 4 pushes `text`; any other kind is nil.
+/// One argument of a Lua condition/action (48-byte engine record `{u32 kind, u8, f32, string}`;
+/// the arg→Lua conversion of `ScriptableAction_LuaScript` and condition 12,
+/// `ScriptableLua::ArgumentsToValues`): kind 0/1 push the number 0, 2 pushes `flag` as a boolean,
+/// 3 pushes `int` reinterpreted as `f32`, 4 pushes `text`; any other kind is nil.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LuaArg {
     pub kind: u32,
@@ -108,13 +113,9 @@ fn lua_args(r: &mut Reader) -> Result<Vec<LuaArg>> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Condition {
     /// 0 `ScriptableCondition_OnQuest`: quest started (in progress or done) == value.
-    OnQuest { quest: String, value: bool },
+    OnQuest { quest: Sym, value: bool },
     /// 1 `ScriptableCondition_QuestTaskComplete`.
-    QuestTaskComplete {
-        quest: String,
-        task: u32,
-        value: bool,
-    },
+    QuestTaskComplete { quest: Sym, task: u32, value: bool },
     /// 2 player experience (`Character.experiencePoints`, `GetExperiencePoints`) <op> value. No class name exists.
     Experience { value: u32 },
     /// 3 player level (`Character.charLevel`, `SetCharLevel`) <op> value. No class name exists.
@@ -124,14 +125,14 @@ pub enum Condition {
     /// 5 `Player::IsHardcore() == value`.
     Hardcore { value: bool },
     /// 6 `ScriptableCondition_HasFaction`: faction value <op> value.
-    HasFaction { faction: String, value: i32 },
+    HasFaction { faction: Sym, value: i32 },
     /// 7 `Player::HasToken(token) == value`.
-    HasToken { token: String, value: bool },
+    HasToken { token: Sym, value: bool },
     /// 8 money (`Character::GetCurrentMoney`) <op> value.
     Money { value: u32 },
     /// 9 item count in the player's inventory <op> count; `extra` only for variant 1.
     HasItem {
-        item: String,
+        item: Sym,
         count: u32,
         extra: Option<bool>,
     },
@@ -139,10 +140,10 @@ pub enum Condition {
     /// records (lower-cased, `/`), stored progress `u32` (`numKilled`) in the
     /// save. Its vtable (`ScriptableCondition_HasKilled::vftable`) registers with the
     /// `EventManager` and localizes `tagConditionHasKilled`.
-    KillCreature { records: Vec<String>, count: u32 },
+    KillCreature { records: Vec<Sym>, count: u32 },
     /// 11 `ScriptableCondition_HasQuestObjective`; `objective` only for variant 1.
     HasQuestObjective {
-        quest: String,
+        quest: Sym,
         task: u32,
         objective: Option<u32>,
         value: bool,
@@ -165,11 +166,7 @@ pub enum Condition {
     /// 13 always false (`Evaluate` = `xor al,al`); payload one byte.
     False13 { value: bool },
     /// 14 `ScriptableCondition_OnQuestTask`: task in progress == value.
-    OnQuestTask {
-        quest: String,
-        task: u32,
-        value: bool,
-    },
+    OnQuestTask { quest: Sym, task: u32, value: bool },
     /// 15 `ScriptableCondition_UsedQuestItem`: use count of a quest item with
     /// stored progress (`count`). Named from its debug text
     /// (`UsedQuestItem '%s' ...`, `tagQuestObjectiveUsedQuestItem*`, vtable
@@ -180,16 +177,16 @@ pub enum Condition {
     /// ids of those whose spawn source matches `records`, counting their
     /// deaths. Class name not tied (likely `HasKilledProxy`); no shipped quest
     /// uses it, so the port counts it like 10.
-    KillCreature16 { records: Vec<String>, count: u32 },
+    KillCreature16 { records: Vec<Sym>, count: u32 },
     /// 17 no payload, `Evaluate` = false and skipped by `AreObjectivesMet`:
     /// objective completed by an explicit CompleteQuestTask (talk to X ...).
     Manual,
     /// 18 `Quest2Repository::ServerHasToken(token) == value`.
-    ServerHasToken { token: String, value: bool },
+    ServerHasToken { token: Sym, value: bool },
     /// 19 `ScriptableCondition_QuestBlocked`.
-    QuestBlocked { quest: String, value: bool },
+    QuestBlocked { quest: Sym, value: bool },
     /// 20 `Quest2Repository::AnyoneHasToken(token) == value`.
-    AnyoneHasToken { token: String, value: bool },
+    AnyoneHasToken { token: Sym, value: bool },
     /// 21 `ScriptableCondition_CheckRandomValue`: named random value == value.
     CheckRandomValue { name: String, value: u32 },
     /// 22 `Steamworks::OwnsDLC(value)`.
@@ -202,24 +199,20 @@ pub enum Condition {
     HasMastery { value: u32, flag: bool },
     /// 26 game challenge (`GameInfo::GetChallenge`) <op> value.
     Challenge { value: u32 },
-    /// 27 `SkillManager::IsSkillToggled(skill) == value`.
-    SkillToggled { skill: String, value: bool },
-    /// 28 kill counter by monster classification (`ScriptableCondition::Create`
-    /// case 28, vtable `ScriptableCondition_KillClassification::vftable`: `Read`
-    /// `ScriptableCondition_KillClassification::Read` = `u32 class0, class1, count` into `class0` / `class1` /
-    /// `count`; the counter `numKilled` is the saved word; `Evaluate`
-    /// `ScriptableCondition_KillClassification::Evaluate` = `numKilled <op> count`; text
-    /// `tagConditionHasKilled`). The death handler (`ScriptableCondition_KillClassification::OnCreatureDeath`, event
-    /// 11, only with `IsExpansion3Loaded`) counts a `Monster` whose `GetClassification` (`Monster.classification`,
-    /// `GameEngine::ResolveMonsterClassificationEnum`: Common 0, Champion 1, Hero 2, Boss 3, Quest 4,
-    /// SuperBoss 5) is either class.
+    /// 27 `SkillManager::IsSkillToggled(skill) == value`; `skill` lowercased at parse.
+    SkillToggled { skill: Sym, value: bool },
+    /// 28 kill counter by monster classification (`ScriptableCondition::Create` case 28, vtable
+    /// `ScriptableCondition_KillClassification::vftable`): `Read` = `u32 class0, class1, count`;
+    /// the saved word is the counter `numKilled`; `Evaluate` = `numKilled <op> count`; text
+    /// `tagConditionHasKilled`. `OnCreatureDeath` (event 11, only with `IsExpansion3Loaded`) counts
+    /// a `Monster` whose `GetClassification` (`GameEngine::ResolveMonsterClassificationEnum`:
+    /// Common 0, Champion 1, Hero 2, Boss 3, Quest 4, SuperBoss 5) is either class.
     /// Stock: `bq_av06` (Boss / Quest, 8 kills).
     KillClassification { classes: [u32; 2], count: u32 },
-    /// 29 kill counter by faction (`Create` case 29, vtable `ScriptableCondition_KillFaction::vftable`, same
-    /// layout and `Read`; the constructor sets both factions to -1000 = none): the death handler
-    /// (`ScriptableCondition_KillFaction::OnCreatureDeath`) counts a `Character` whose `GetOriginalFaction`
-    /// (`Monster.myFaction` = the `myFaction` of its record's `factions` pack, `FactionPack::GetFactionFromString` order:
-    /// Player 0, Survivors 1, Aetherials 2 ... User0 6 ... User12 18) is not -1000 and is either
+    /// 29 kill counter by faction (`Create` case 29, vtable `ScriptableCondition_KillFaction::vftable`,
+    /// same layout and `Read`; the constructor sets both factions to -1000 = none): `OnCreatureDeath`
+    /// counts a `Character` whose `GetOriginalFaction` (`Monster.myFaction`, `FactionPack::GetFactionFromString`
+    /// order: Player 0, Survivors 1, Aetherials 2 ... User0 6 ... User12 18) is not -1000 and is either
     /// faction. Stock (200 kills each): `bq_av07` Aetherials or User12 (Aetherial Vanguard),
     /// `bq_av08` Cthonians or User18 (Chthonic Kurn), `bq_av09` User16 (Eldritch) only (second -1000).
     KillFaction { factions: [u32; 2], count: u32 },
@@ -250,11 +243,11 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
     let comparator = Comparator::from_u32(r.u32()?);
     let cond = match kind {
         0 => Condition::OnQuest {
-            quest: string(r)?,
+            quest: sym(r)?,
             value: boolean(r)?,
         },
         1 => Condition::QuestTaskComplete {
-            quest: string(r)?,
+            quest: sym(r)?,
             task: r.u32()?,
             value: boolean(r)?,
         },
@@ -263,16 +256,16 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         4 => Condition::Difficulty { value: r.u32()? },
         5 => Condition::Hardcore { value: boolean(r)? },
         6 => Condition::HasFaction {
-            faction: string(r)?,
+            faction: sym(r)?,
             value: r.i32()?,
         },
         7 => Condition::HasToken {
-            token: string(r)?,
+            token: sym(r)?,
             value: boolean(r)?,
         },
         8 => Condition::Money { value: r.u32()? },
         9 => {
-            let item = string(r)?;
+            let item = sym(r)?;
             let count = r.u32()?;
             let extra = if variant == 1 {
                 Some(boolean(r)?)
@@ -283,9 +276,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         }
         10 | 16 => {
             let n = r.u32()?;
-            let records = (0..n)
-                .map(|_| string(r).map(|s| s.replace('\\', "/").to_ascii_lowercase()))
-                .collect::<Result<_>>()?;
+            let records = (0..n).map(|_| sym(r)).collect::<Result<_>>()?;
             let count = r.u32()?;
             if kind == 10 {
                 Condition::KillCreature { records, count }
@@ -294,7 +285,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
             }
         }
         11 => {
-            let quest = string(r)?;
+            let quest = sym(r)?;
             let task = r.u32()?;
             let objective = if variant == 1 { Some(r.u32()?) } else { None };
             Condition::HasQuestObjective {
@@ -324,7 +315,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         }
         13 => Condition::False13 { value: boolean(r)? },
         14 => Condition::OnQuestTask {
-            quest: string(r)?,
+            quest: sym(r)?,
             task: r.u32()?,
             value: boolean(r)?,
         },
@@ -334,15 +325,15 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         },
         17 => Condition::Manual,
         18 => Condition::ServerHasToken {
-            token: string(r)?,
+            token: sym(r)?,
             value: boolean(r)?,
         },
         19 => Condition::QuestBlocked {
-            quest: string(r)?,
+            quest: sym(r)?,
             value: boolean(r)?,
         },
         20 => Condition::AnyoneHasToken {
-            token: string(r)?,
+            token: sym(r)?,
             value: boolean(r)?,
         },
         21 => Condition::CheckRandomValue {
@@ -358,7 +349,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         },
         26 => Condition::Challenge { value: r.u32()? },
         27 => Condition::SkillToggled {
-            skill: string(r)?,
+            skill: sym(r)?,
             value: boolean(r)?,
         },
         28 => Condition::KillClassification {

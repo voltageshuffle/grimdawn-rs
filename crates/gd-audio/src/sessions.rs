@@ -13,7 +13,6 @@ use super::listener::{BaseVolume, SoundClass, sound};
 use super::mixer::{Fade, OnEnd, attach_voice, voice_of};
 use super::pak::{ENGINE_HZ, Positioned, numbered, start_voice};
 use crate::prelude::*;
-use anvil_sound::mix::EarGains;
 use gd_formats::arz::Record;
 use gd_formats::map::sector::SectorEntry;
 use gd_game_core::camera::CameraFocus;
@@ -94,7 +93,7 @@ pub(super) fn cache_monster_music(
     new: Query<(Entity, &gd_game_core::monsters::Monster), Added<gd_game_core::monsters::Monster>>,
 ) {
     for (e, m) in &new {
-        let Some(rec) = data.db.get(&m.record) else {
+        let Some(rec) = data.db.get_sym(m.record) else {
             continue;
         };
         let Some(name) = rec.str("MonsterMusic").filter(|n| !n.is_empty()) else {
@@ -187,7 +186,7 @@ impl ShotClass {
 
 /// Probes the sector layers under the listener for the area's music, ambience, event music and boss music zone, and
 /// loads changed sessions; only when the focus, the region or the loaded levels changed.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn track_area(
     world: Option<Res<MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
@@ -307,7 +306,7 @@ fn play_once(
 ///   fade does not stop it) plays again from the start at its volume, else the area music reloads.
 ///
 /// PORT: `LeaveFadeMS` (no reader found) is not modelled.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn boss_and_event_music(
     mut commands: Commands,
     data: Res<GameData>,
@@ -484,7 +483,7 @@ pub(super) fn boss_and_event_music(
 
 /// `Jukebox::Update`: fades, the day / night reload, the music track chain and the ambient loop;
 /// the sessions' fade is the players' volume.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn drive_sessions(
     mut commands: Commands,
     time: Res<Time>,
@@ -692,7 +691,6 @@ pub(super) fn ambient_oneshots(
                 target: None,
                 at: ambient_spot(ears, gd_game_core::rng::u32(..)),
                 falloff: DEFAULT_FALLOFF,
-                ears: EarGains::default(),
             });
         let e = start_voice(
             &mut commands,

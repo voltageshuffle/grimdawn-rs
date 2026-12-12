@@ -15,4 +15,8 @@ pub enum AppState {
     InGame,
 }
 
-impl States for AppState {}
+impl States for AppState {
+    fn index(self) -> u32 {
+        self as u32
+    }
+}

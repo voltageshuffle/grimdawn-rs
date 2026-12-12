@@ -15,6 +15,7 @@
 //! hotbar row closes the list; while the game menu / Options is up the list shows no hover and takes no
 //! wheel; a modal box's blocker over a hot slot keeps it from opening its list or activating.
 use super::contains;
+use super::hud::HudSlot;
 use super::slot_select::{Pick, Place};
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
@@ -71,19 +72,21 @@ pub(super) const PICK_ROOT: RootTag = RootTag("hotbar pick");
 
 const RECORD_FIELD: &str = "hudSlotSelectWindow";
 
-/// The HUD's hot slots that open the list: (caster slot, `HUD master` field). The potion and evade
+/// The HUD's hot slots that open the list: (caster slot, HUD slot). The potion and evade
 /// buttons do not.
-fn slots(row: usize) -> impl Iterator<Item = (usize, &'static str)> {
-    (1..=10)
-        .map(move |i| (i - 1 + row * SLOT_ROW2, super::hud::HOT_SLOTS[i - 1]))
+fn slots(row: usize) -> impl Iterator<Item = (usize, HudSlot)> {
+    HudSlot::HOT
+        .into_iter()
+        .enumerate()
+        .map(move |(i, s)| (i + row * SLOT_ROW2, s))
         .chain([
-            (SLOT_LEFT, "hudPriSkillButton"),
-            (SLOT_RIGHT, "hudSecSkillButton"),
+            (SLOT_LEFT, HudSlot::PriSkill),
+            (SLOT_RIGHT, HudSlot::SecSkill),
         ])
 }
 
 pub fn option_icon(data: &GameData, rec: Sym, book: &gd_sim::skills::SkillBook) -> Option<String> {
-    let kind = option_kind(&data.db, rec.as_str());
+    let kind = option_kind(data.db, rec.as_str());
     match kind {
         OptionKind::Scroll => data.db.get(rec.as_str()).and_then(|r| {
             r.str("bitmapButtonUp")
@@ -91,11 +94,11 @@ pub fn option_icon(data: &GameData, rec: Sym, book: &gd_sim::skills::SkillBook) 
                 .map(str::to_owned)
         }),
         OptionKind::HealthPotion | OptionKind::EnergyPotion => {
-            let tree = gd_sim::potions::trees(&data.db)
+            let tree = gd_sim::potions::trees(data.db)
                 .into_iter()
                 .find(|t| t.potion == Some(rec));
             let combo = tree
-                .and_then(|t| gd_sim::potions::potion_bitmap(&data.db, book, &t))
+                .and_then(|t| gd_sim::potions::potion_bitmap(data.db, book, &t))
                 .map(|b| b.texture)
                 .filter(|b| !b.is_empty());
             let key = if kind == OptionKind::HealthPotion {
@@ -114,7 +117,7 @@ pub fn option_icon(data: &GameData, rec: Sym, book: &gd_sim::skills::SkillBook) 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -126,7 +129,7 @@ fn clicks(
     (mut capture, mut over_slot): (ResMut<UiCapture>, ResMut<OverHotSlot>),
     hud_layout: Res<super::hud::HudLayout>,
     (mut select_cache, mut fresh, mut last_row): (
-        Local<Option<Option<String>>>,
+        Local<Option<Option<&'static str>>>,
         gd_game_core::session::NewSession,
         Local<Option<usize>>,
     ),
@@ -157,7 +160,6 @@ fn clicks(
     ),
 ) {
     over_slot.0 = false;
-    // The select sound is the session's HUD record's (a mod may replace it).
     if fresh.begun() {
         *select_cache = None;
         *last_row = None;
@@ -174,7 +176,7 @@ fn clicks(
     };
     let open = |view: &mut PickView, slot: usize| {
         view.options =
-            gd_game::hotbar::choices(&data.db, loadout, effective, caster, Some(&*inv), slot);
+            gd_game::hotbar::choices(data.db, loadout, effective, caster, Some(&*inv), slot);
         view.slot = Some(slot);
         view.first = 0;
     };
@@ -210,16 +212,16 @@ fn clicks(
         }
     }
     // A page arrow plays `skillSelectSound` too (`HotSlotPickList::HandleMouseEvent`).
-    let select_sound = select_cache.get_or_insert_with(|| {
+    let select_sound = *select_cache.get_or_insert_with(|| {
         data.db
             .get(gd_ui_kit::MASTER)
             .and_then(|m| m.str(RECORD_FIELD).and_then(|r| data.db.get(r)))
-            .and_then(|w| w.str("skillSelectSound").map(str::to_owned))
+            .and_then(|w| w.str("skillSelectSound"))
     });
     let mut choose = |view: &mut PickView, n: usize| {
         if let (Some(slot), Some(option)) = (view.slot, view.options.get(n).cloned()) {
             out.write(BindSlot { slot, option });
-            if let Some(pak) = select_sound.clone() {
+            if let Some(pak) = select_sound {
                 sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
             }
         }
@@ -229,7 +231,6 @@ fn clicks(
         choose(&mut view, n);
         return;
     }
-    // The game menu / Options holds the mouse: no wheel, no press.
     if pause.menu {
         wheel.clear();
         return;
@@ -251,7 +252,7 @@ fn clicks(
             .find(|(r, _)| r.is_some_and(|r| contains(&r, p)));
         if let Some((_, next)) = arrow {
             view.first = layout.paged.step(next);
-            if let Some(pak) = select_sound.clone() {
+            if let Some(pak) = select_sound {
                 sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
             }
             return;
@@ -268,9 +269,8 @@ fn clicks(
     if over_list {
         return;
     }
-    // A right press on a hot slot opens its list; a left press elsewhere closes it.
-    let hit =
-        slots(values.hotbar_row).find(|(_, f)| hud_layout.rect(f).is_some_and(|r| contains(&r, p)));
+    let hit = slots(values.hotbar_row)
+        .find(|(_, s)| hud_layout.rect(*s).is_some_and(|r| contains(&r, p)));
     let blocked = sounds.iter().any(|(b, c, v)| {
         v.get()
             && contains(&b.rect, p)
@@ -283,8 +283,6 @@ fn clicks(
     if let Some((slot, _)) = hit
         && buttons.pressed(MouseButton::Right)
     {
-        // The press takes the button (no right-button skill underneath); it drops the armed slot
-        // before the list opens.
         capture.0 = true;
         if buttons.just_pressed(MouseButton::Right) {
             arm.1.write(DisarmHotSlot);
@@ -293,7 +291,6 @@ fn clicks(
     } else if let Some((slot, _)) = hit
         && buttons.pressed(MouseButton::Left)
     {
-        // A left press uses the slot's option: at once, or armed for a target.
         capture.0 = true;
         if buttons.just_pressed(MouseButton::Left) {
             *view = PickView::default();
@@ -386,7 +383,6 @@ fn disarm(
     mut fresh: gd_game_core::session::NewSession,
     mut out: MessageWriter<DisarmHotSlot>,
 ) {
-    // A new session starts from nothing shown, not the last session's windows.
     if fresh.begun() {
         *was = Default::default();
     }
@@ -398,7 +394,7 @@ fn disarm(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn draw(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -440,7 +436,6 @@ fn draw(
             &mut layout,
             &mut assets,
         );
-        // The tints spawn hidden; the next frame shows the hovered ones.
         return;
     }
     let p = super::cursor_px(win).filter(|_| !pause.menu);
@@ -471,7 +466,7 @@ fn draw(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     commands: &mut Commands,
     win: &Window,
@@ -507,7 +502,7 @@ fn build(
     let Some(anchor) = slots(values.hotbar_row)
         .into_iter()
         .find(|(n, _)| *n == slot)
-        .and_then(|(_, f)| super::hud::slot_rect(&ui, f))
+        .and_then(|(_, s)| super::hud::slot_rect(&ui, s.field()))
     else {
         return;
     };
@@ -515,14 +510,14 @@ fn build(
         .options
         .iter()
         .map(|o| match o {
-            None => super::slot_select::empty_pick(&mut ui, &sel),
+            None => super::slot_select::empty_pick(&mut ui, sel),
             Some(rec) => {
-                let tag = match option_kind(&data.db, rec.as_str()) {
+                let tag = match option_kind(data.db, rec.as_str()) {
                     OptionKind::Scroll => data
                         .db
                         .get(rec.as_str())
                         .and_then(|r| r.str("description").map(str::to_owned)),
-                    _ => gd_sim::skills::display_record_ref(&data.db, rec.as_str())
+                    _ => gd_sim::skills::display_record_ref(data.db, rec.as_str())
                         .and_then(|r| r.str("skillDisplayName").map(str::to_owned)),
                 };
                 Pick {
@@ -538,13 +533,12 @@ fn build(
         .collect();
     let (lr, rows, paged) = super::slot_select::draw_paged(
         &mut ui,
-        &sel,
+        sel,
         &picks,
         Place::Above(anchor),
         None,
         Some(super::slot_select::Paging { first: view.first }),
     );
-    // The list blocks the HUD buttons (and their sounds) behind it.
     ui.sound_blocker(lr);
     layout.list = Some(lr);
     layout.picks = rows;
@@ -569,7 +563,7 @@ fn tooltip(
     #[cfg(feature = "dev")]
     let hover = hooks.ui.hotbar_hover.or(hover);
     let hovered = hover.and_then(|i| view.options.get(i)).and_then(|o| *o);
-    let scroll = hovered.is_some_and(|o| option_kind(&data.db, o.as_str()) == OptionKind::Scroll);
+    let scroll = hovered.is_some_and(|o| option_kind(data.db, o.as_str()) == OptionKind::Scroll);
     let item = hovered.filter(|_| scroll);
     if layout.scroll != item {
         layout.scroll = item;
@@ -584,9 +578,9 @@ fn tooltip(
         return;
     };
     let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-        db: &data.db,
-        trees: &data.skill_trees(),
-        tags: &canvas.assets.fonts.tags,
+        db: data.db,
+        trees: data.skill_trees(),
+        tags: canvas.assets.fonts.tags,
         book: &values.skills,
         player: None,
         pet_bonuses: &[],

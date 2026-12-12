@@ -1,6 +1,7 @@
 //! The inventor's and blacksmith's transactions: crafting a blueprint, dismantling equipment, salvaging a component
 //! or augment, converting a set item. The windows pick what to do and call these.
 use crate::prelude::*;
+use gd_formats::name::Name;
 use gd_formats::save::item::Item;
 use gd_game_core::inventory::Inventory;
 use gd_game_core::stash::{Stash, count, take};
@@ -51,7 +52,7 @@ pub fn can_craft(bp: &Blueprint, gold: u64, level: u32, inv: &Inventory, stash: 
 }
 
 /// Crafts `bp` at `params.player_level`: pays, takes the reagents and puts the made items in the bags.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn craft(
     data: &gd_game_core::data::GameData,
     enhancement: Option<&str>,
@@ -67,7 +68,7 @@ pub fn craft(
     if !data
         .db
         .get(&bp.record)
-        .is_some_and(|r| gd_sim::items::crafting::formula_valid(&*data.db, r))
+        .is_some_and(|r| gd_sim::items::crafting::formula_valid(data.db, r))
     {
         return Err("invalid blueprint");
     }
@@ -78,9 +79,9 @@ pub fn craft(
             "missing materials"
         });
     }
-    let idb = data.item_db();
+    let idb = data.db;
     let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
-    let mut items = bp.craft(&idb, params, enhancement, &mut rng);
+    let mut items = bp.craft(idb, params, enhancement, &mut rng);
     // `CreateArtifactConfigCmd::Execute`: `forcedRelicCompletion` completes a made component
     // (`ItemRelic::MakeComplete`: its `completedRelicLevel`).
     if data
@@ -144,7 +145,7 @@ pub fn dismantle_cost(table: &gd_formats::arz::Record, item_level: u32) -> u64 {
 /// × `Item::GetItemCost` (with its component and augment), truncated.
 pub fn salvage_cost(
     data: &gd_game_core::data::GameData,
-    idb: &gd_sim::items::ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &Item,
 ) -> u64 {
     let factor = data
@@ -179,8 +180,8 @@ pub enum Refusal {
 /// else a bonus roll of its `ascendantItemBonus` (an ascendant item) or of its rarity's entry
 /// (`EnchanterDismantleConfigCmd::Execute` hands the items out). `Ok`: the cost and the results; `Err`: why not and
 /// the item back.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::result_large_err)]
+#[allow(clippy::too_many_arguments)] // the engine system params
+#[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 pub fn dismantle_item(
     data: &gd_game_core::data::GameData,
     item: Item,
@@ -198,15 +199,15 @@ pub fn dismantle_item(
         .get("records/game/gameengine.dbr")
         .and_then(|e| e.str("dynamite").map(str::to_owned))
         .unwrap_or_default();
-    let idb = data.item_db();
-    let resolved = gd_sim::items::resolve(&idb, &item);
+    let idb = data.db;
+    let resolved = gd_sim::items::resolve(idb, &item);
     let cost = dismantle_cost(table, resolved.as_ref().map_or(1, |r| r.item_level));
     let names = vec![dynamite.clone()];
     let why = if !unlocked {
         Some(Refusal::Locked)
     } else if resolved
         .as_ref()
-        .is_none_or(|r| !gd_sim::items::resolve::is_equipment_class(&r.class))
+        .is_none_or(|r| !gd_sim::items::resolve::is_equipment_class(r.class))
     {
         Some(Refusal::NotEquipment)
     } else if *gold < cost {
@@ -243,7 +244,7 @@ pub fn dismantle_item(
         .map_or(0, |i| i as u32 + 1);
     if let Some(scrap) = table.str("itemGenerated") {
         out.scrap = Some(Item {
-            base_name: scrap.to_owned(),
+            base_name: scrap.into(),
             seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
             stack_count: count.max(1),
             ..Default::default()
@@ -251,8 +252,8 @@ pub fn dismantle_item(
     }
     if !item.relic_name.is_empty() {
         out.bonus = Some(Item {
-            base_name: item.relic_name.clone(),
-            relic_bonus: item.relic_bonus.clone(),
+            base_name: item.relic_name,
+            relic_bonus: item.relic_bonus,
             seed: item.relic_seed,
             stack_count: 1,
             ..Default::default()
@@ -280,7 +281,7 @@ pub fn dismantle_item(
             && let Some(t) = key.and_then(|key| table.str(&format!("{key}ItemBonus")))
         {
             out.bonus =
-                gd_sim::items::loot::roll_table(&idb, t, params, &mut rng).map(|r| r.to_item());
+                gd_sim::items::loot::roll_table(idb, t, params, &mut rng).map(|r| r.to_item());
         }
     }
     for o in out.scrap.iter().chain(&out.bonus) {
@@ -337,7 +338,7 @@ pub enum SalvageKind {
 
 /// Salvages `item` for its cost; `Ok`: the cost and the items that did not fit the bags (they stay in the slot);
 /// `Err`: the item back.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 pub fn salvage_item(
     data: &gd_game_core::data::GameData,
     mut item: Item,
@@ -346,8 +347,8 @@ pub fn salvage_item(
     inv: &mut Inventory,
     req: &gd_game_core::inventory::Requirements,
 ) -> Result<(u64, Vec<Item>), Item> {
-    let idb = data.item_db();
-    let cost = salvage_cost(data, &idb, &item);
+    let idb = data.db;
+    let cost = salvage_cost(data, idb, &item);
     let has_relic = !item.relic_name.is_empty();
     let has_augment = !item.augment_name.is_empty();
     let ok = *gold >= cost
@@ -363,8 +364,8 @@ pub fn salvage_item(
     match which {
         SalvageKind::KeepAddon => {
             out.push(Item {
-                base_name: item.relic_name.clone(),
-                relic_bonus: item.relic_bonus.clone(),
+                base_name: item.relic_name,
+                relic_bonus: item.relic_bonus,
                 seed: item.relic_seed,
                 var1: item.var1,
                 stack_count: 1,
@@ -373,11 +374,11 @@ pub fn salvage_item(
         }
         _ => {
             if which == SalvageKind::KeepItem || !has_augment {
-                item.relic_name.clear();
-                item.relic_bonus.clear();
+                item.relic_name = Name::EMPTY;
+                item.relic_bonus = Name::EMPTY;
                 item.relic_seed = 0;
             }
-            item.augment_name.clear();
+            item.augment_name = Name::EMPTY;
             item.augment_seed = 0;
             item.unk_augment = 0;
             out.push(item);
@@ -399,7 +400,6 @@ pub fn salvage_item(
 
 fn has_token(rt: &gd_game_core::story::StoryRuntime, token: &str) -> bool {
     rt.story
-        .borrow()
         .player
         .tokens
         .iter()
@@ -433,11 +433,11 @@ pub fn convert_unlocked(
 }
 
 /// `UIEnchanterConvertTab::CanAcceptItem`: equipment whose record has an `itemSetName`.
-pub fn convert_accepts(idb: &gd_sim::items::ItemDb, item: &Item) -> Result<(), String> {
+pub fn convert_accepts(idb: &gd_formats::vfs::Database, item: &Item) -> Result<(), String> {
     match gd_sim::items::resolve(idb, item) {
         Some(r)
-            if gd_sim::items::resolve::is_equipment_class(&r.class)
-                && r.item_set.as_deref().is_some_and(|s| !s.is_empty()) =>
+            if gd_sim::items::resolve::is_equipment_class(r.class)
+                && r.item_set.is_some_and(|s| !s.is_empty()) =>
         {
             Ok(())
         }
@@ -458,9 +458,13 @@ pub enum SlotBox {
 /// Whether the slot takes the item (`UIEnchanterRerollTab::AcceptsItem`; the dismantle slot only needs equipment,
 /// PORT: the game's hint says "greater than common quality" but its bonus table has a common row). `Err`: the
 /// refusal text.
-pub fn slot_accepts(idb: &gd_sim::items::ItemDb, slot: SlotBox, item: &Item) -> Result<(), String> {
+pub fn slot_accepts(
+    idb: &gd_formats::vfs::Database,
+    slot: SlotBox,
+    item: &Item,
+) -> Result<(), String> {
     let equipment = |what: &str| match gd_sim::items::resolve(idb, item) {
-        Some(r) if gd_sim::items::resolve::is_equipment_class(&r.class) => Ok(()),
+        Some(r) if gd_sim::items::resolve::is_equipment_class(r.class) => Ok(()),
         _ => Err(format!("Only equipment can be {what}")),
     };
     match slot {
@@ -473,7 +477,7 @@ pub fn slot_accepts(idb: &gd_sim::items::ItemDb, slot: SlotBox, item: &Item) -> 
 }
 
 /// The dismantle prompt applies (`DismantleTab::OnButton`): the item has a component or is Epic / Legendary.
-pub fn dismantle_warns(idb: &gd_sim::items::ItemDb, item: &Item) -> bool {
+pub fn dismantle_warns(idb: &gd_formats::vfs::Database, item: &Item) -> bool {
     use gd_sim::items::resolve::Classification;
     !item.relic_name.is_empty()
         || gd_sim::items::resolve(idb, item).is_some_and(|r| {
@@ -488,7 +492,7 @@ pub fn dismantle_warns(idb: &gd_sim::items::ItemDb, item: &Item) -> bool {
 /// formula).
 pub fn convert_formula(
     data: &gd_game_core::data::GameData,
-    idb: &gd_sim::items::ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &Item,
     random: bool,
 ) -> Option<gd_sim::items::convert::SetFormula> {
@@ -504,7 +508,7 @@ pub fn convert_formula(
 /// The cost and reagents of converting the item at `level`.
 pub fn convert_plan(
     data: &gd_game_core::data::GameData,
-    idb: &gd_sim::items::ItemDb,
+    idb: &gd_formats::vfs::Database,
     item: &Item,
     random: bool,
     level: u32,
@@ -519,8 +523,8 @@ pub fn convert_plan(
 /// Converts `item` into another set piece: `unlocked` (the story's token), not a `blacklistedSets` set, the
 /// formula's money and reagents. `Ok`: the cost and the new item, which goes into the tab's slot
 /// (`UIEnchanterConvertTab::SetResultItem`), so full bags never matter. `Err`: why not and the item back.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::result_large_err)]
+#[allow(clippy::too_many_arguments)] // the engine system params
+#[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 pub fn convert_item(
     data: &gd_game_core::data::GameData,
     item: Item,
@@ -531,25 +535,25 @@ pub fn convert_item(
     inv: &mut Inventory,
     stash: &mut Stash,
 ) -> Result<(u64, Item), (Refusal, Item)> {
-    let idb = data.item_db();
+    let idb = data.db;
     if !unlocked {
         return Err((Refusal::Locked, item));
     }
-    if convert_accepts(&idb, &item).is_err() {
+    if convert_accepts(idb, &item).is_err() {
         return Err((Refusal::NotSet, item));
     }
-    let Some(r) = gd_sim::items::resolve(&idb, &item) else {
+    let Some(r) = gd_sim::items::resolve(idb, &item) else {
         return Err((Refusal::UnknownItem, item));
     };
-    let set = r.item_set.clone().unwrap_or_default();
+    let set = r.item_set.unwrap_or_default();
     let Some(table) = data.db.get(gd_sim::items::convert::TABLE) else {
         return Err((Refusal::NoTable, item));
     };
-    if gd_sim::items::convert::blacklisted(table, &set) {
+    if gd_sim::items::convert::blacklisted(table, set) {
         // The game's `tagConvertBlacklist` dialog.
         return Err((Refusal::Blacklisted, item));
     }
-    let Some(f) = convert_formula(data, &idb, &item, random) else {
+    let Some(f) = convert_formula(data, idb, &item, random) else {
         return Err((Refusal::NoRecipe, item));
     };
     let cost = f.cost(level);
@@ -564,7 +568,7 @@ pub fn convert_item(
     }
     let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
     let Some(name) =
-        gd_sim::items::convert::convert(&idb, &f, &item.base_name, &set, r.item_level, &mut rng)
+        gd_sim::items::convert::convert(idb, &f, &item.base_name, set, r.item_level, &mut rng)
     else {
         return Err((Refusal::NoResult, item));
     };
@@ -573,7 +577,7 @@ pub fn convert_item(
         take(core::slice::from_ref(n), *q, inv, stash);
     }
     let made = Item {
-        base_name: name,
+        base_name: name.into(),
         seed: gd_game_core::rng::u32(1..0x7FFF_FFFF),
         stack_count: 1,
         ..Default::default()
@@ -598,7 +602,7 @@ pub fn reroll_unlocked(
         .get("records/game/gameengine.dbr")
         .and_then(|r| r.str("rerollToken").map(str::to_owned))
         .unwrap_or_default();
-    token.is_empty() || rt.is_some_and(|r| r.story.borrow().player.tokens.contains(&token))
+    token.is_empty() || rt.is_some_and(|r| r.story.player.tokens.contains(&token))
 }
 
 /// The inventor's, blacksmith's and enchanter's requests; [`apply_inventor`] applies them and answers with a
@@ -607,12 +611,12 @@ pub struct CraftingPlugin;
 
 impl Plugin for CraftingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<CraftRequest>()
-            .add_msg::<DismantleRequest>()
-            .add_msg::<DismantleResult>()
-            .add_msg::<SalvageRequest>()
-            .add_msg::<ConvertRequest>()
-            .add_msg::<SlotReturn>()
+        app.add_message::<CraftRequest>()
+            .add_message::<DismantleRequest>()
+            .add_message::<DismantleResult>()
+            .add_message::<SalvageRequest>()
+            .add_message::<ConvertRequest>()
+            .add_message::<SlotReturn>()
             .add_systems(
                 Update,
                 apply_inventor
@@ -624,7 +628,7 @@ impl Plugin for CraftingPlugin {
                     .before(gd_game_core::player::PlayerSet),
             );
         #[cfg(feature = "dev")]
-        app.add_msg::<StageItem>();
+        app.add_message::<StageItem>();
     }
 }
 
@@ -678,7 +682,7 @@ pub struct SlotReturn {
     pub go: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_inventor(
     mut craft_msgs: MessageReader<CraftRequest>,
@@ -705,23 +709,23 @@ fn apply_inventor(
     let level = progress.progress.level.max(1) as u32;
     #[cfg(feature = "dev")]
     for m in stage_msgs.read() {
-        let idb = data.item_db();
+        let idb = data.db;
         let found = inv.bags.iter_mut().find_map(|b| {
             let i = b.items.iter().position(|p| match &m.which {
                 Stage::Contains(s) => p.item.base_name.contains(s.as_str()),
-                Stage::Convertible { .. } => convert_accepts(&idb, &p.item).is_ok(),
+                Stage::Convertible { .. } => convert_accepts(idb, &p.item).is_ok(),
             })?;
             Some(b.items.remove(i))
         });
         let Some(p) = found else { continue };
         if let Stage::Convertible { random } = m.which
-            && let Some(plan) = convert_plan(&data, &idb, &p.item, random, level)
+            && let Some(plan) = convert_plan(&data, idb, &p.item, random, level)
         {
             crate::loot::add_gold(&mut progress.gold, plan.cost as i64);
             for (r, q) in &plan.reagents {
                 for _ in 0..*q {
                     inv.add_to_bags(Item {
-                        base_name: r.clone(),
+                        base_name: r.as_str().into(),
                         stack_count: 1,
                         seed: 1,
                         ..Default::default()
@@ -750,9 +754,7 @@ fn apply_inventor(
         ) {
             Ok(items) => {
                 progress.gold = gold;
-                stats.write(crate::play_stats::PlayStat::Crafted(
-                    items[0].base_name.clone(),
-                ));
+                stats.write(crate::play_stats::PlayStat::Crafted(items[0].base_name));
                 let names: Vec<String> = items
                     .iter()
                     .map(|i| {

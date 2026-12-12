@@ -18,7 +18,7 @@
 //!
 //! Coordinates: Y-up, ~1 unit = 1 m, world = region origin +
 //! level-local position; entity rotation rows are the object's local axes.
-#![allow(clippy::type_complexity)]
+#![allow(clippy::type_complexity)] // engine query tuples
 #![no_std]
 
 extern crate alloc;
@@ -29,7 +29,7 @@ extern crate std;
 /// not the render stack.
 pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -38,28 +38,32 @@ pub mod prelude {
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;
-    pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, warn};
+    pub use log::{debug, info, warn};
 }
 
 pub mod decoration_anim;
 
 use crate::prelude::*;
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
 use anvil_platform::collections::{HashMap, HashSet};
 use anvil_platform::time::Instant;
+use anvil_scene::assets::AssetId;
 use anvil_scene::math::Affine3A;
-use anvil_scene::skin::SkinnedMeshInverseBindposes;
 use anvil_tasks::Job;
 use core::time::Duration;
-use gd_formats::map::{Level, MapFile};
+use gd_formats::map::{Level, MapFile, RegionInfo};
+use gd_formats::msh::Mesh as Msh;
+use gd_formats::sym::Sym;
+use gd_game_core::character::mesh_of;
 use gd_game_core::data::GameData;
 use gd_game_core::levels::{LOAD_RADIUS, UNLOAD_RADIUS, region_origin};
+use gd_game_core::save::MapLayout;
+use gd_render::character::CharAssets;
 use gd_render::model::{self, ModelCache};
 use gd_render::render::lights::{
     LightCpu, LightRand, light_from_record, spawn_light, update_fire_lights,
 };
+use gd_render::render::terrain::{LayerBag, TerrainLayers};
 use gd_render::textures::Textures;
 
 pub type TerrainMaterial = gd_render::render::terrain::GdTerrainMaterial;
@@ -95,12 +99,25 @@ impl Plugin for WorldPlugin {
     }
 }
 
+/// The streamed world's bookkeeping; the map itself is [`gd_game_core::save::MapLayout`].
 #[derive(Resource)]
 pub struct StreamedMap {
-    pub map: Arc<MapFile>,
-    pending: HashMap<usize, Job<anyhow::Result<LevelCpu>>>,
+    /// Levels being read and parsed in the background.
+    reading: HashMap<usize, Job<anyhow::Result<Parsed>>>,
+    /// Levels being built in the background (their terrain layers decode meanwhile, [`TerrainLayers::ensure`]).
+    building: HashMap<usize, Job<anyhow::Result<LevelCpu>>>,
+    /// Built levels waiting for their terrain layers to decode.
+    composing: HashMap<usize, LevelCpu>,
     failed: HashSet<usize>,
     spawning: HashMap<usize, SpawnJob>,
+}
+
+/// A level read from the map: what its build needs.
+struct Parsed {
+    level: Level,
+    region: RegionInfo,
+    /// The `TerrainType` records of the level's terrain layers.
+    layers: Vec<Sym>,
 }
 
 use gd_game::nav::Nav;
@@ -120,15 +137,14 @@ const LINGER_LEVELS: usize = 8;
 pub struct Lingering {
     /// The levels unloaded this frame, taken by [`linger_unloaded`] before their roots despawn (a cancelled
     /// spawn may have no root yet).
-    unloaded: Vec<(Option<Entity>, Vec<Arc<model::ModelAsset>>)>,
+    unloaded: Vec<(Option<Entity>, Vec<Handle<model::ModelAsset>>)>,
     levels: VecDeque<Linger>,
     released: u64,
 }
 
 struct Linger {
     until: Duration,
-    _models: Vec<Arc<model::ModelAsset>>,
-    _layers: Vec<gd_render::render::terrain::HeldLayers>,
+    _models: Vec<Handle<model::ModelAsset>>,
 }
 
 impl Lingering {
@@ -137,13 +153,12 @@ impl Lingering {
     }
 }
 
-/// `Last`: takes the assets of the level roots unloaded this frame into [`Lingering`], and lets go the
+/// `Last`: takes the models of the level roots unloaded this frame into [`Lingering`], and lets go the
 /// lingering levels past [`LINGER`] or beyond [`LINGER_LEVELS`] (all of them when the mounted mod changed).
 fn linger_unloaded(
     mut lingering: ResMut<Lingering>,
     children: Query<&Children>,
     parts: Query<&model::ModelRef>,
-    mut layers: Query<&mut gd_render::render::terrain::HeldLayers>,
     time: Res<RealTime>,
     mut mod_changed: MessageReader<gd_game_core::data::ModChanged>,
 ) {
@@ -155,24 +170,19 @@ fn linger_unloaded(
         l.unloaded.clear();
     }
     for (root, mut models) in core::mem::take(&mut lingering.unloaded) {
-        let mut seen: HashSet<*const model::ModelAsset> = models.iter().map(Arc::as_ptr).collect();
-        let mut held = Vec::new();
+        let mut seen: HashSet<AssetId<model::ModelAsset>> = models.iter().map(Handle::id).collect();
         if let Some(root) = root {
             children.for_each_in_tree(root, |e| {
                 if let Ok(m) = parts.get(e)
-                    && seen.insert(Arc::as_ptr(&m.0))
+                    && seen.insert(m.0.id())
                 {
                     models.push(m.0.clone());
-                }
-                if let Ok(mut h) = layers.get_mut(e) {
-                    held.push(core::mem::take(&mut *h));
                 }
             });
         }
         lingering.levels.push_back(Linger {
             until: now + LINGER,
             _models: models,
-            _layers: held,
         });
     }
     let l = &mut *lingering;
@@ -187,24 +197,28 @@ fn linger_unloaded(
 }
 
 impl StreamedMap {
+    /// Whether a level build is in flight for region `i`.
+    fn in_flight(&self, i: usize) -> bool {
+        self.reading.contains_key(&i)
+            || self.building.contains_key(&i)
+            || self.composing.contains_key(&i)
+    }
+
     /// Every level that streams in around `p` is in (none still loading; failed ones do not count).
-    pub fn area_ready(&self, levels: &Levels, p: Vec3) -> bool {
-        self.map.regions.iter().enumerate().all(|(i, r)| {
+    pub fn area_ready(&self, map: &MapFile, levels: &Levels, p: Vec3) -> bool {
+        map.regions.iter().enumerate().all(|(i, r)| {
             r.level_size == 0
                 || self.failed.contains(&i)
                 || gd_game_core::levels::region_distance(r, p) >= LOAD_RADIUS
-                || (levels.is_loaded(i) && !self.pending.contains_key(&i))
+                || (levels.is_loaded(i) && !self.in_flight(i))
         })
     }
 
-    pub fn spawn_point(&self) -> Option<Vec3> {
-        let sp = self.map.spawn_points.first()?;
-        let r = self.map.regions.get(sp.region as usize)?;
-        Some(region_origin(r) + Vec3::from(sp.position))
-    }
-
     pub fn busy(&self) -> bool {
-        !self.pending.is_empty() || !self.spawning.is_empty()
+        !(self.reading.is_empty()
+            && self.building.is_empty()
+            && self.composing.is_empty()
+            && self.spawning.is_empty())
     }
 }
 
@@ -221,7 +235,7 @@ fn open_world_map(
         .map(gd_formats::vfs::normalize)
         .filter(|m| data.vfs.exists(m))
         .unwrap_or_else(|| "levels/world001.map".into());
-    MapFile::open_resource(&data.vfs, &res)
+    MapFile::open_resource(data.vfs, &res)
 }
 
 pub fn open_world(world: &mut World) {
@@ -239,7 +253,7 @@ pub fn open_world(world: &mut World) {
     install_world(world, map);
 }
 
-fn install_world(world: &mut World, map: MapFile) {
+fn install_world(world: &mut World, mut map: MapFile) {
     info!(
         "world: {} regions, {} spawn points",
         map.regions.len(),
@@ -258,16 +272,23 @@ fn install_world(world: &mut World, map: MapFile) {
         later.level_limits.len(),
         later.challenge.len()
     );
-    let map = Arc::new(map);
-    world.insert_resource(gd_game_core::save::MapLayout(map.clone()));
-    world.insert_resource(gd_game::unique::InstanceGroups(map.instance_groups.clone()));
+    world.insert_resource(gd_game::unique::InstanceGroups(core::mem::take(
+        &mut map.instance_groups,
+    )));
+    let layout = MapLayout(map);
+    let focus = layout.spawn_point().unwrap_or(Vec3::ZERO);
+    world.insert_resource(layout);
+    // The builds of the old world are dropped with its `StreamedMap`.
+    if let Some(mut layers) = world.get_resource_mut::<TerrainLayers>() {
+        layers.cancel_all();
+    }
     let streamed = StreamedMap {
-        map,
-        pending: HashMap::default(),
+        reading: HashMap::default(),
+        building: HashMap::default(),
+        composing: HashMap::default(),
         failed: HashSet::default(),
         spawning: HashMap::default(),
     };
-    let focus = streamed.spawn_point().unwrap_or(Vec3::ZERO);
     world.insert_resource(StreamFocus(focus));
     world.insert_resource(
         Levels::new(later.level_limits)
@@ -279,15 +300,14 @@ fn install_world(world: &mut World, map: MapFile) {
     world.insert_resource(streamed);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn stream_levels(
     mut world: ResMut<StreamedMap>,
     mut levels: ResMut<Levels>,
     focus: Res<StreamFocus>,
     preload: Res<TravelPreload>,
     data: Res<GameData>,
-    layers: Res<gd_render::render::terrain::TerrainLayers>,
-    grass: Res<gd_render::render::grass::GrassQuality>,
+    layout: Res<MapLayout>,
     mut commands: Commands,
     mut nav: ResMut<Nav>,
     mut coll: ResMut<gd_game::collision::WorldCollision>,
@@ -306,11 +326,13 @@ fn stream_levels(
     }
     let p = focus.0;
     let StreamedMap {
-        map,
-        pending,
+        reading,
+        building,
+        composing,
         failed,
         spawning,
     } = &mut *world;
+    let map = &layout.0;
     let dist = |i: usize| {
         let r = &map.regions[i];
         gd_game_core::levels::region_distance(r, p).min(
@@ -324,21 +346,21 @@ fn stream_levels(
         if r.level_size == 0
             || dist(i) >= LOAD_RADIUS
             || levels.is_loaded(i)
-            || pending.contains_key(&i)
+            || reading.contains_key(&i)
+            || building.contains_key(&i)
+            || composing.contains_key(&i)
             || failed.contains(&i)
             || spawning.contains_key(&i)
         {
             continue;
         }
-        let (map, data, layers) = (map.clone(), data.clone(), layers.clone());
-        let high = grass.0;
-        pending.insert(
-            i,
-            Job::spawn(move || build_level(&map, &data, &layers, high, i)),
-        );
+        let (name, region, data) = (map.name.clone(), r.clone(), *data);
+        reading.insert(i, Job::spawn(move || read_parsed(&data, &name, region)));
     }
     // Dropping a build still in flight cancels it.
-    pending.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
+    reading.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
+    building.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
+    composing.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
     // Cancel an unwanted spawn in flight (its partial root despawns in `Last`).
     let cancel: Vec<usize> = spawning
         .keys()
@@ -383,6 +405,8 @@ pub struct LevelCpu {
     terrain: Option<gd_render::render::terrain::TerrainCpu>,
     terrain_mat: Option<Handle<TerrainMaterial>>,
     objects: Vec<ObjectCpu>,
+    /// The scenery records the objects use, one per record placed.
+    scenery: Vec<SceneryRecord>,
     nav: Vec<gd_sim::nav::NavLayer>,
     sectors: Option<(Vec3, gd_formats::map::sector::SectorLayers)>,
     lights: Vec<LightCpu>,
@@ -390,22 +414,22 @@ pub struct LevelCpu {
     water: Vec<gd_render::water::WaterSurface>,
     effects: Vec<gd_render::fx::PlacedEffect>,
     proxies: Vec<gd_game::monsters::ProxyCpu>,
-    npcs: Vec<(u32, String, Transform)>,
-    chests: Vec<(u32, String, Transform)>,
-    set_pieces: Vec<(u32, String, Vec3, f32, Option<[u32; 4]>)>,
-    doors: Vec<(String, Transform, Option<[u32; 4]>)>,
-    breakables: Vec<(u32, String, Transform)>,
+    npcs: Vec<(u32, Sym, Transform)>,
+    chests: Vec<(u32, Sym, Transform)>,
+    set_pieces: Vec<(u32, Sym, Vec3, f32, Option<[u32; 4]>)>,
+    doors: Vec<(Sym, Transform, Option<[u32; 4]>)>,
+    breakables: Vec<(u32, Sym, Transform)>,
     /// `PhysicsDecoration` props: (record, transform).
-    physics_props: Vec<(String, Transform)>,
-    blockers: Vec<(String, Vec3)>,
-    waypoints: Vec<(String, Vec3, [u32; 4])>,
-    shrines: Vec<(String, Transform, [u32; 4])>,
-    sounds: Vec<(String, Vec3)>,
-    patrol_points: Vec<(String, Vec3, [u32; 4])>,
-    placed: Vec<(u32, String, Transform)>,
+    physics_props: Vec<(Sym, Transform)>,
+    blockers: Vec<(Sym, Vec3)>,
+    waypoints: Vec<(Sym, Vec3, [u32; 4])>,
+    shrines: Vec<(Sym, Transform, [u32; 4])>,
+    sounds: Vec<(Sym, Vec3)>,
+    patrol_points: Vec<(Sym, Vec3, [u32; 4])>,
+    placed: Vec<(u32, Sym, Transform)>,
     /// Map nuggets of objects nothing else spawns: `AreaOfInterest`s and
     /// static scenery with a `mapNuggetType` (record, transform).
-    map_points: Vec<(String, Transform)>,
+    map_points: Vec<(Sym, Transform)>,
     heights: Option<(u32, u32, Vec<f32>)>,
     ground: gd_sim::surface::Ground,
 }
@@ -426,100 +450,17 @@ struct DecalCpu {
     patch: gd_render::decal::DecalPatch,
     rec: gd_render::decal::DecalRecord,
     centre: Vec3,
-    /// The entity's local Z.
     axis: Vec3,
     width: f32,
     height: f32,
 }
 
-/// A scenery record's texture overrides, as `Actor::Load` applies them: `baseTexture` / `bumpTexture`
-/// for every msh material, else `baseTextures[i]` / `bumpTextures[i]` (`;`-separated, per material; empty = keep).
-struct Retex {
-    base_all: Option<String>,
-    bump_all: Option<String>,
-    base: Vec<String>,
-    bump: Vec<String>,
-    /// `shader` / `glowTexture` / `glowTextures`.
-    shader: Option<String>,
-    glow_all: Option<String>,
-    glow: Vec<String>,
-}
-
-impl Retex {
-    fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {
-        let one = |k: &str| {
-            rec.str(k)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned)
-        };
-        let list = |k: &str| gd_render::character::texture_list(rec, k);
-        let r = Self {
-            base_all: one("baseTexture"),
-            bump_all: one("bumpTexture"),
-            base: list("baseTextures"),
-            bump: list("bumpTextures"),
-            shader: one("shader"),
-            glow_all: one("glowTexture"),
-            glow: list("glowTextures"),
-        };
-        (r.base_all.is_some()
-            || r.bump_all.is_some()
-            || !r.base.is_empty()
-            || !r.bump.is_empty()
-            || r.shader.is_some()
-            || r.glow_all.is_some()
-            || !r.glow.is_empty())
-        .then_some(r)
-    }
-
-    fn reshade(&self, i: usize) -> gd_render::render::material::Reshade<'_> {
-        gd_render::render::material::Reshade {
-            shader: self.shader.as_deref(),
-            glow: self
-                .glow_all
-                .as_deref()
-                .or(self.glow.get(i).map(String::as_str)),
-        }
-    }
-
-    fn of(&self, i: usize) -> (Option<&str>, Option<&str>) {
-        (
-            self.base_all
-                .as_deref()
-                .or(self.base.get(i).map(String::as_str)),
-            self.bump_all
-                .as_deref()
-                .or(self.bump.get(i).map(String::as_str)),
-        )
-    }
-}
-
+/// A placed scenery object: its record's index in `LevelCpu::scenery`, and what the placement decides.
 struct ObjectCpu {
-    mesh: String,
+    scenery: u32,
     transform: Affine3A,
-    retex: Option<Arc<Retex>>,
-    solid: bool,
-    decals: bool,
-    /// `maxTransparency` of an `allowTransparency` record (`see_through`).
-    see_through: Option<f32>,
-    /// The record's `castsShadows` (default 1). `GraphicsMTRenderer::BuildShadowDirectional`
-    /// adds only actors with it set to the sun's shadow scene.
-    casts_shadows: bool,
-    /// `periodicSound` of a `Decoration`.
-    periodic: Option<gd_game_core::world::PeriodicSound>,
-    anims: Option<crate::decoration_anim::DecorationAnims>,
-    floater: Option<crate::decoration_anim::Floater>,
-    described: Option<gd_game_core::world::Described>,
     /// A `TerrainDecoration`'s painted terrain: (paint, `maxPaintableAngle`, rounded region-local x / z).
     patch: Option<(gd_formats::map::level::TerrainPatch, f32, Vec2)>,
-}
-
-impl ObjectCpu {
-    /// It animates or bobs: what its mesh creates is attached to it and follows its posed bones.
-    fn moves(&self) -> bool {
-        self.anims.is_some() || self.floater.is_some()
-    }
 }
 
 /// Static scenery classes. Everything else is either gameplay (instantiated by gameplay code) or an
@@ -564,14 +505,7 @@ fn build_decal(
             .then(|| t.height_at_vertex(x as u32, z as u32))
     };
     let mut patch = gd_render::decal::DecalPatch::default();
-    patch.gather(
-        &gd_render::decal::Surface::Terrain {
-            origin,
-            height: &height,
-        },
-        c,
-        gd_render::decal::extent(w, h, false),
-    );
+    patch.gather_terrain(origin, height, c, gd_render::decal::extent(w, h, false));
     Some(DecalCpu {
         patch,
         rec: dec,
@@ -585,7 +519,6 @@ fn build_decal(
 enum Placement {
     /// Nothing (a story NPC, an `Npc` subclass's other records, an unknown proxy).
     Skip,
-    /// An NPC without story hooks or a placed creature.
     Npc,
     Proxy,
     /// Loot containers without story hooks, lore notes placed as items and the food crates (`FixedItemShrine`).
@@ -596,7 +529,6 @@ enum Placement {
     Breakable(f32),
     PhysicsProp(f32),
     Blocker,
-    /// Riftgates, respawn points and the Chthonic rifts.
     Waypoint,
     Shrine,
     Altar,
@@ -610,14 +542,16 @@ enum Placement {
         nugget: bool,
         light: bool,
         decal: bool,
-        scenery: Option<Box<SceneryRecord>>,
+        scenery: Option<u32>,
     },
 }
 
 struct SceneryRecord {
-    mesh: String,
+    mesh: &'static str,
     scale: f32,
-    retex: Option<Arc<Retex>>,
+    /// `Actor::Load`'s texture overrides (`baseTexture` / `bumpTexture` for every msh material, else `baseTextures[i]` /
+    /// `bumpTextures[i]`; empty = keep), `shader` and `glowTexture`; `None` without any.
+    retex: Option<gd_render::character::TexOverride>,
     solid: bool,
     decals: bool,
     see_through: Option<f32>,
@@ -631,7 +565,7 @@ struct SceneryRecord {
 
 impl SceneryRecord {
     fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {
-        if !is_scenery_class(&rec.class) {
+        if !is_scenery_class(rec.class) {
             return None;
         }
         // `Actor::InitialUpdate` → `Entity::SetPhysicsSimulation(1)` only when `IsStatic()` (`Decoration`:
@@ -640,11 +574,12 @@ impl SceneryRecord {
             && !rec.bool("allowPathing")
             && rec.str("description").is_none_or(str::is_empty);
         Some(Self {
-            mesh: rec.str("mesh")?.to_owned(),
+            mesh: rec.str("mesh")?,
             scale: rec.f32("scale").unwrap_or(1.0),
-            retex: Retex::from_record(rec).map(Arc::new),
+            retex: Some(gd_render::character::TexOverride::from_record(rec))
+                .filter(gd_render::character::TexOverride::any),
             solid,
-            decals: gd_render::decal::receives_decals(&rec.class, rec.bool("allowPathing")),
+            decals: gd_render::decal::receives_decals(rec.class, rec.bool("allowPathing")),
             see_through: gd_render::see_through::max_transparency(rec),
             casts_shadows: rec.i32("castsShadows") != Some(0),
             periodic: gd_game_core::world::PeriodicSound::from_record(rec),
@@ -657,9 +592,14 @@ impl SceneryRecord {
             }),
         })
     }
+
+    /// It animates or bobs: what its mesh creates is attached to it and follows its posed bones.
+    fn moves(&self) -> bool {
+        self.anims.is_some() || self.floater.is_some()
+    }
 }
 
-fn classify(data: &GameData, rec_name: &str) -> Placement {
+fn classify(data: &GameData, rec_name: &str, scenery: &mut Vec<SceneryRecord>) -> Placement {
     let lower = rec_name.to_ascii_lowercase();
     let rec = data.db.get(rec_name);
     let story = |r: &gd_formats::arz::Record| gd_game::story_world::is_story_record(r);
@@ -680,9 +620,7 @@ fn classify(data: &GameData, rec_name: &str) -> Placement {
     // `ProxyEndless`: dormant until the generator activates them.
     if lower.starts_with("records/proxies/") || lower.starts_with("records/endlessdungeon/proxies/")
     {
-        return if rec
-            .is_some_and(|r| matches!(r.class.as_str(), "Proxy" | "ProxyAmbush" | "ProxyEndless"))
-        {
+        return if rec.is_some_and(|r| matches!(r.class, "Proxy" | "ProxyAmbush" | "ProxyEndless")) {
             Placement::Proxy
         } else {
             Placement::Skip
@@ -696,7 +634,7 @@ fn classify(data: &GameData, rec_name: &str) -> Placement {
             scenery: None,
         };
     };
-    let class = r.class.as_str();
+    let class = r.class;
     match class {
         "FixedItemContainer" | "ItemNote" | "FixedItemShrine" if !story(r) => Placement::Chest,
         "SetPiece" => Placement::SetPiece,
@@ -721,7 +659,10 @@ fn classify(data: &GameData, rec_name: &str) -> Placement {
                 && !story(r),
             light: lower.contains("light"),
             decal: lower.contains("decal") && class == "Decal",
-            scenery: SceneryRecord::from_record(r).map(Box::new),
+            scenery: SceneryRecord::from_record(r).map(|s| {
+                scenery.push(s);
+                scenery.len() as u32 - 1
+            }),
         },
     }
 }
@@ -752,21 +693,43 @@ fn placed_scale(e: &gd_formats::map::level::Entity, record: f32) -> Vec3 {
     }
 }
 
+/// Reads region `region`'s level of the map resource `name` and finds the terrain layers it needs.
+fn read_parsed(data: &GameData, name: &str, region: RegionInfo) -> anyhow::Result<Parsed> {
+    let level = gd_formats::map::read_level(data.vfs, name, &region)?;
+    let layers = level
+        .terrain
+        .as_ref()
+        .map_or_else(Vec::new, gd_render::render::terrain::layer_keys);
+    Ok(Parsed {
+        level,
+        region,
+        layers,
+    })
+}
+
+/// Builds the level `level` of `region`. Its terrain gets its layer textures from `layers` (decoding the ones it
+/// lacks) here, or, without, from [`finish_levels`] once [`TerrainLayers`] has decoded them.
 pub fn build_level(
-    map: &MapFile,
+    level: Level,
+    region: &RegionInfo,
     data: &GameData,
-    layers: &gd_render::render::terrain::TerrainLayers,
+    layers: Option<&mut LayerBag>,
     high: bool,
-    index: usize,
 ) -> anyhow::Result<LevelCpu> {
-    let region = &map.regions[index];
-    let level: Level = map.level(index)?;
+    let index = region.index;
     let origin = region_origin(region);
     let terrain = match &level.terrain {
-        Some(t) => Some(gd_render::render::terrain::build(t, data, layers, high)?),
+        Some(t) => {
+            let mut cpu = gd_render::render::terrain::build(t, data, high)?;
+            if let Some(bag) = layers {
+                cpu.compose(data, bag);
+            }
+            Some(cpu)
+        }
         None => None,
     };
     let mut objects = Vec::new();
+    let mut scenery = Vec::new();
     let mut lights = Vec::new();
     let mut decals = Vec::new();
     let mut placements: HashMap<u32, Placement> = HashMap::default();
@@ -785,11 +748,12 @@ pub fn build_level(
     let mut placed_objects = Vec::new();
     let mut map_points = Vec::new();
     for (ei, e) in level.entities.iter().enumerate() {
-        let rec_name = level.record_of(e);
+        let rec = level.record_sym(e);
+        let rec_name = rec.as_str();
         let at = origin + Vec3::from(e.position);
         let placement = placements
             .entry(e.record)
-            .or_insert_with(|| classify(data, rec_name));
+            .or_insert_with(|| classify(data, rec_name, &mut scenery));
         match placement {
             Placement::Skip => {}
             Placement::Npc => {
@@ -799,7 +763,7 @@ pub fn build_level(
                 let rot = Quat::from_mat3(&Mat3::from_cols(x, Vec3::Y, z));
                 npcs.push((
                     ei as u32,
-                    rec_name.to_owned(),
+                    rec,
                     Transform::from_translation(at)
                         .with_rotation(rot)
                         .with_scale(Vec3::splat(e.scale()[1])),
@@ -807,76 +771,61 @@ pub fn build_level(
             }
             Placement::Proxy => proxies.push(gd_game::monsters::ProxyCpu {
                 entity: ei as u32,
-                record: rec_name.to_owned(),
+                record: rec,
                 position: at,
                 uid: e.uid,
             }),
-            Placement::Placed => placed_objects.push((
-                ei as u32,
-                rec_name.to_owned(),
-                entity_transform(e, origin, Vec3::ONE),
-            )),
+            Placement::Placed => {
+                placed_objects.push((ei as u32, rec, entity_transform(e, origin, Vec3::ONE)))
+            }
             Placement::AreaOfInterest => {
-                map_points.push((rec_name.to_owned(), entity_transform(e, origin, Vec3::ONE)))
+                map_points.push((rec, entity_transform(e, origin, Vec3::ONE)))
             }
             Placement::Patrol => {
                 if let Some(uid) = e.uid {
-                    patrol_points.push((rec_name.to_owned(), at, uid));
+                    patrol_points.push((rec, at, uid));
                 }
             }
-            Placement::Sound => sounds.push((rec_name.to_owned(), at)),
+            Placement::Sound => sounds.push((rec, at)),
             Placement::Altar => shrines.push((
-                rec_name.to_owned(),
+                rec,
                 entity_transform(e, origin, Vec3::ONE),
                 e.uid.unwrap_or_default(),
             )),
             Placement::Shrine => {
                 if let Some(uid) = e.uid {
-                    shrines.push((
-                        rec_name.to_owned(),
-                        entity_transform(e, origin, Vec3::ONE),
-                        uid,
-                    ));
+                    shrines.push((rec, entity_transform(e, origin, Vec3::ONE), uid));
                 }
             }
             Placement::Waypoint => {
                 if let Some(uid) = e.uid {
-                    waypoints.push((rec_name.to_owned(), at, uid));
+                    waypoints.push((rec, at, uid));
                 }
             }
-            Placement::Blocker => blockers.push((rec_name.to_owned(), at)),
+            Placement::Blocker => blockers.push((rec, at)),
             Placement::Breakable(s) => {
                 let tf = entity_transform(e, origin, placed_scale(e, *s));
-                breakables.push((ei as u32, rec_name.to_owned(), tf));
+                breakables.push((ei as u32, rec, tf));
             }
             Placement::PhysicsProp(s) => {
-                physics_props.push((
-                    rec_name.to_owned(),
-                    entity_transform(e, origin, placed_scale(e, *s)),
-                ));
+                physics_props.push((rec, entity_transform(e, origin, placed_scale(e, *s))));
             }
-            Placement::Door => doors.push((
-                rec_name.to_owned(),
-                entity_transform(e, origin, Vec3::ONE),
-                e.uid,
-            )),
+            Placement::Door => doors.push((rec, entity_transform(e, origin, Vec3::ONE), e.uid)),
             Placement::SetPiece => {
                 let yaw = e.rotation[6].atan2(e.rotation[8]);
-                set_pieces.push((ei as u32, rec_name.to_owned(), at, yaw, e.uid));
+                set_pieces.push((ei as u32, rec, at, yaw, e.uid));
             }
-            Placement::Chest => chests.push((
-                ei as u32,
-                rec_name.to_owned(),
-                entity_transform(e, origin, Vec3::ONE),
-            )),
+            Placement::Chest => {
+                chests.push((ei as u32, rec, entity_transform(e, origin, Vec3::ONE)))
+            }
             Placement::Other {
                 nugget,
                 light,
                 decal,
-                scenery,
+                scenery: scenery_index,
             } => {
                 if *nugget {
-                    map_points.push((rec_name.to_owned(), entity_transform(e, origin, Vec3::ONE)));
+                    map_points.push((Sym::new(rec_name), entity_transform(e, origin, Vec3::ONE)));
                 }
                 if *light
                     && let Some(rec) = data.db.get(rec_name)
@@ -893,7 +842,8 @@ pub fn build_level(
                     }
                     continue;
                 }
-                let Some(s) = scenery else { continue };
+                let Some(si) = *scenery_index else { continue };
+                let s = &scenery[si as usize];
                 // `TerrainPatch::CreateGeometry`: the paint's texel grid is
                 // centred on floor(position + ½) in x / z.
                 let patch = s.paintable.and_then(|angle| {
@@ -902,17 +852,8 @@ pub fn build_level(
                     Some((p, angle, c.floor()))
                 });
                 objects.push(ObjectCpu {
-                    mesh: s.mesh.clone(),
+                    scenery: si,
                     transform: entity_affine(e, origin, placed_scale(e, s.scale)),
-                    retex: s.retex.clone(),
-                    solid: s.solid,
-                    decals: s.decals,
-                    see_through: s.see_through,
-                    casts_shadows: s.casts_shadows,
-                    periodic: s.periodic.clone(),
-                    anims: s.anims.clone(),
-                    floater: s.floater.clone(),
-                    described: s.described.clone(),
                     patch,
                 });
             }
@@ -920,9 +861,10 @@ pub fn build_level(
     }
     let nav = match &level.pathing {
         Some(p) => {
-            let all: Vec<_> = p.tiles.iter().flatten().cloned().collect();
-            let ch = gd_sim::nav::NavWorld::cell_height(&all);
-            all.iter()
+            let ch = gd_sim::nav::NavWorld::cell_height(p.tiles.iter().flatten());
+            p.tiles
+                .iter()
+                .flatten()
                 .filter_map(|t| gd_sim::nav::NavLayer::from_tile(t, ch))
                 .collect()
         }
@@ -960,6 +902,7 @@ pub fn build_level(
         heights,
         ground,
         objects,
+        scenery,
         nav,
         sectors,
         lights,
@@ -989,50 +932,37 @@ fn finish_levels(
     mut world: ResMut<StreamedMap>,
     mut nav: ResMut<Nav>,
     data: Res<GameData>,
+    mut layers: ResMut<TerrainLayers>,
+    grass: Res<gd_render::render::grass::GrassQuality>,
     mut cache: ResMut<ModelCache>,
     bodies: Res<gd_game_core::creature::BodyCache>,
 ) {
-    if world.pending.is_empty() {
+    layers.poll();
+    if world.reading.is_empty() && world.building.is_empty() && world.composing.is_empty() {
         return;
     }
-    let done: Vec<(usize, anyhow::Result<LevelCpu>)> = world
-        .pending
-        .iter_mut()
-        .filter_map(|(i, t)| t.poll().map(|r| (*i, r)))
-        .collect();
-    for (i, r) in done {
-        world.pending.remove(&i);
+    let world = &mut *world;
+    let mut parsed = Vec::new();
+    world.reading.retain(|&i, job| match job.poll() {
+        Some(r) => {
+            parsed.push((i, r));
+            false
+        }
+        None => true,
+    });
+    // A parsed level builds at once while its terrain layers decode, each once however many levels need it.
+    for (i, r) in parsed {
         match r {
-            Ok(mut cpu) => {
-                nav.0.add(i as u64, core::mem::take(&mut cpu.nav));
-                let (mut held, mut loading) = (Vec::new(), Vec::new());
-                let mut requested = HashSet::default();
-                for o in cpu
-                    .objects
-                    .iter()
-                    .filter(|o| requested.insert(o.mesh.as_str()))
-                {
-                    match cache.model_ready(&data, &bodies, &o.mesh) {
-                        model::Ready::Done(m) => held.push(m),
-                        model::Ready::Loading => loading.push(o.mesh.clone()),
-                        model::Ready::Failed => {}
-                    }
-                }
-                drop(requested);
-                let sectors = cpu.sectors.take();
-                world.spawning.insert(
+            Ok(Parsed {
+                level,
+                region,
+                layers: keys,
+            }) => {
+                layers.ensure(&data, &keys);
+                let (data, high) = (*data, grass.0);
+                world.building.insert(
                     i,
-                    SpawnJob {
-                        cpu,
-                        sectors,
-                        root: None,
-                        cursor: 0,
-                        acc: SpawnAcc::default(),
-                        decals: None,
-                        held,
-                        loading,
-                        textures: Vec::new(),
-                    },
+                    Job::spawn(move || build_level(level, &region, &data, None, high)),
                 );
             }
             Err(e) => {
@@ -1040,6 +970,74 @@ fn finish_levels(
                 world.failed.insert(i);
             }
         }
+    }
+    let done: Vec<(usize, anyhow::Result<LevelCpu>)> = world
+        .building
+        .iter_mut()
+        .filter_map(|(i, t)| t.poll().map(|r| (*i, r)))
+        .collect();
+    for (i, r) in done {
+        world.building.remove(&i);
+        match r {
+            Ok(cpu) => {
+                world.composing.insert(i, cpu);
+            }
+            Err(e) => {
+                warn!("level {i}: {e:#}");
+                world.failed.insert(i);
+            }
+        }
+    }
+    // A built level whose layers are all in copies them into its terrain arrays and is final.
+    let ready: Vec<usize> = world
+        .composing
+        .iter()
+        .filter(|(_, cpu)| {
+            cpu.terrain
+                .as_ref()
+                .is_none_or(|t| layers.ready(t.layer_keys()))
+        })
+        .map(|(&i, _)| i)
+        .collect();
+    for i in ready {
+        let mut cpu = world.composing.remove(&i).unwrap();
+        if let Some(t) = &mut cpu.terrain {
+            let keys: Vec<Sym> = t.layer_keys().collect();
+            let mut bag = layers.lend(&keys, i as u32);
+            t.compose(&data, &mut bag);
+            layers.restore(bag);
+        }
+        nav.0.add(i as u64, core::mem::take(&mut cpu.nav));
+        let (mut held, mut loading) = (Vec::new(), Vec::new());
+        let mut requested = HashSet::default();
+        for o in cpu
+            .objects
+            .iter()
+            .filter(|o| requested.insert(cpu.scenery[o.scenery as usize].mesh.as_ptr()))
+        {
+            let mesh = cpu.scenery[o.scenery as usize].mesh;
+            match cache.model_ready(&data, &bodies, mesh) {
+                model::Ready::Done(m) => held.push(m),
+                model::Ready::Loading => loading.push(mesh),
+                model::Ready::Failed => {}
+            }
+        }
+        drop(requested);
+        let sectors = cpu.sectors.take();
+        world.spawning.insert(
+            i,
+            SpawnJob {
+                cpu,
+                sectors,
+                root: None,
+                cursor: 0,
+                acc: SpawnAcc::default(),
+                decals: None,
+                held,
+                loading,
+                textures: Vec::new(),
+            },
+        );
     }
 }
 
@@ -1081,21 +1079,14 @@ impl LevelOpts {
 
 /// Spawns a built level under a new root. `gameplay`: the world's levels (gameplay content goes to
 /// gd-game through `LevelProxies`); without it only what is drawn (the main menu's scene).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn spawn_level(
     mut cpu: LevelCpu,
     gameplay: bool,
     commands: &mut Commands,
-    data: &GameData,
-    meshes: &mut Assets<Mesh>,
-    images: &mut Assets<Image>,
+    a: &mut CharAssets,
     terrain_mats: &mut Assets<TerrainMaterial>,
     decal_mats: &mut gd_render::decal::DecalMats,
-    mats: &mut gd_render::render::material::MaterialAssets,
-    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
-    cache: &mut ModelCache,
-    bodies: &mut gd_game_core::creature::BodyCache,
-    textures: &mut Textures,
     coll: &mut gd_game::collision::WorldCollision,
     receivers: &mut gd_render::decal::DecalReceivers,
     opts: LevelOpts,
@@ -1104,12 +1095,12 @@ pub fn spawn_level(
         &mut cpu,
         gameplay,
         commands,
-        data,
-        meshes,
-        images,
+        &a.data,
+        &mut a.meshes,
+        &mut a.images,
         terrain_mats,
-        mats,
-        textures,
+        &mut a.mats,
+        &mut a.textures,
         opts,
     );
     if gameplay {
@@ -1118,19 +1109,20 @@ pub fn spawn_level(
     let mut acc = SpawnAcc::default();
     let terrain = cpu.terrain_mat.as_ref().map(|h| (h, cpu.origin));
     for o in &cpu.objects {
-        if let Some(m) = cache.model(
-            data, bodies, &o.mesh, meshes, mats, bindposes, textures, images,
-        ) {
+        let s = &cpu.scenery[o.scenery as usize];
+        if let Some(m) = a.model(s.mesh) {
             spawn_object(
                 o,
+                s,
                 &m,
+                (&*a.models, &*a.msh),
                 root,
                 commands,
-                data,
-                meshes,
-                images,
-                mats,
-                textures,
+                &a.data,
+                &mut a.meshes,
+                &mut a.images,
+                &mut a.mats,
+                &mut a.textures,
                 &mut acc,
                 terrain,
                 terrain_mats,
@@ -1141,7 +1133,7 @@ pub fn spawn_level(
         cpu.index,
         acc.receiving
             .iter()
-            .map(|(p, m, tf)| (p.as_str(), &**m, *tf)),
+            .map(|(p, m, tf)| (*p, mesh_of(&a.msh, m), *tf)),
     );
     let all = core::mem::take(&mut cpu.decals);
     let mut decals = if opts.no_decals() { Vec::new() } else { all }.into_iter();
@@ -1151,20 +1143,28 @@ pub fn spawn_level(
         far,
         root,
         commands,
-        data,
-        meshes,
-        images,
+        &a.data,
+        &mut a.meshes,
+        &mut a.images,
         decal_mats,
-        textures,
+        &mut a.textures,
         receivers,
         None,
     );
-    spawn_level_collision(cpu.index, cpu.origin, coll, cpu.heights, cpu.ground, acc);
+    spawn_level_collision(
+        cpu.index,
+        cpu.origin,
+        coll,
+        &a.msh,
+        cpu.heights,
+        cpu.ground,
+        acc,
+    );
     root
 }
 
-type SceneryBox = (String, Arc<gd_formats::msh::Mesh>, Affine3A);
-type LosBox = (Arc<gd_formats::msh::Mesh>, Affine3A);
+type SceneryBox = (&'static str, Handle<Msh>, Affine3A);
+type LosBox = (Handle<Msh>, Affine3A);
 
 #[derive(Default)]
 struct SpawnAcc {
@@ -1173,6 +1173,8 @@ struct SpawnAcc {
     los: Vec<LosBox>,
     receiving: Vec<SceneryBox>,
     nobj: usize,
+    /// A retextured scenery record's part materials by msh material, resolved once for the level's instances.
+    retexed: HashMap<u32, Vec<(u32, gd_render::render::material::PartMaterial)>>,
 }
 
 /// A level whose GPU spawn is spread over frames ([`spawn_levels`]): the root once made, the object cursor
@@ -1184,9 +1186,9 @@ pub(crate) struct SpawnJob {
     cursor: usize,
     acc: SpawnAcc,
     /// The models of its objects already built, held until the level is spawned.
-    held: Vec<Arc<model::ModelAsset>>,
+    held: Vec<Handle<model::ModelAsset>>,
     /// The meshes still loading in the background; each moves to `held` as it is built.
-    loading: Vec<String>,
+    loading: Vec<&'static str>,
     /// The decoded textures of the object or decal waiting at the cursor; cleared once it spawns.
     textures: Vec<Handle<Image>>,
     /// The decals still to clip; `None` until the objects are spawned and the receivers registered.
@@ -1221,7 +1223,7 @@ fn attach_gameplay(commands: &mut Commands, root: Entity, cpu: &mut LevelCpu) {
 
 /// The level root and everything but the scenery objects. Consumes those fields of `cpu`, leaving the
 /// gameplay content for [`attach_gameplay`] and the objects / decals / collision for the slices.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_level_root(
     cpu: &mut LevelCpu,
     gameplay: bool,
@@ -1235,11 +1237,7 @@ fn spawn_level_root(
     opts: LevelOpts,
 ) -> Entity {
     let root = commands
-        .spawn((
-            Transform::IDENTITY,
-            Visibility::default(),
-            Name::new(format!("level {}", cpu.index)),
-        ))
+        .spawn((Transform::IDENTITY, Visibility::default()))
         .id();
     for (record, at) in core::mem::take(&mut cpu.map_points)
         .into_iter()
@@ -1262,9 +1260,6 @@ fn spawn_level_root(
             meshes,
             mats,
         );
-        let held = core::mem::take(&mut t.held);
-        let e = commands.spawn((held, Name::new("terrain layers"))).id();
-        commands.entity(root).add_child(e);
         let (chunks, mat) = t.material(cpu.origin, images, &mats.defaults);
         let mat = terrain_mats.add(mat);
         cpu.terrain_mat = Some(mat.clone());
@@ -1301,9 +1296,10 @@ fn spawn_level_root(
 /// Spawns the scenery objects of `objects[*cursor..]` in order while their model is built; one whose mesh
 /// cannot load is skipped. Stops at the first model or retexture still loading, or once `deadline` has
 /// passed and `spawned` (this frame's objects across the levels) is not 0.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_level_objects(
     objects: &[ObjectCpu],
+    scenery: &[SceneryRecord],
     cursor: &mut usize,
     deadline: Instant,
     spawned: &mut usize,
@@ -1315,6 +1311,7 @@ fn spawn_level_objects(
     mats: &mut gd_render::render::material::MaterialAssets,
     cache: &mut ModelCache,
     bodies: &gd_game_core::creature::BodyCache,
+    (models, msh_assets): (&Assets<model::ModelAsset>, &Assets<Msh>),
     textures: &mut Textures,
     held: &mut Vec<Handle<Image>>,
     acc: &mut SpawnAcc,
@@ -1325,20 +1322,24 @@ fn spawn_level_objects(
         if *spawned > 0 && Instant::now() >= deadline {
             return;
         }
-        match cache.model_ready(data, bodies, &o.mesh) {
+        let s = &scenery[o.scenery as usize];
+        match cache.model_ready(data, bodies, s.mesh) {
             model::Ready::Loading => return,
             model::Ready::Failed => {}
             model::Ready::Done(m) => {
+                let asset = models.get(&m).expect("a held model is stored");
                 // This check's holds replace the last one's only after it took them again.
                 let mut now = Vec::new();
-                let ready = retex_ready(o, &m, data, mats, textures, &mut now);
+                let ready = retex_ready(s, asset, msh_assets, data, mats, textures, &mut now);
                 *held = now;
                 if !ready {
                     return;
                 }
                 spawn_object(
                     o,
+                    s,
                     &m,
+                    (models, msh_assets),
                     root,
                     commands,
                     data,
@@ -1361,22 +1362,23 @@ fn spawn_level_objects(
 /// Whether [`spawn_object`]'s retexture / reshade of `o` is ready without decoding on the game thread;
 /// the decoded textures go into `held`.
 fn retex_ready(
-    o: &ObjectCpu,
+    s: &SceneryRecord,
     m: &model::ModelAsset,
+    msh_assets: &Assets<Msh>,
     data: &GameData,
     mats: &mut gd_render::render::material::MaterialAssets,
     textures: &mut Textures,
     held: &mut Vec<Handle<Image>>,
 ) -> bool {
-    let Some(rt) = &o.retex else {
+    let Some(rt) = &s.retex else {
         return true;
     };
     let mut ready = true;
     for (mi, (_, def)) in m.part_materials.iter().zip(&m.parts) {
-        let Some(msh) = m.msh_material(*mi) else {
+        let Some(msh) = m.msh_material(msh_assets, *mi) else {
             continue;
         };
-        let (base, bump) = rt.of(*mi as usize);
+        let (base, bump) = rt.textures(*mi as usize);
         ready &= mats.variant_ready(
             data,
             def,
@@ -1392,10 +1394,12 @@ fn retex_ready(
     ready
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_object(
     o: &ObjectCpu,
-    m: &Arc<model::ModelAsset>,
+    s: &SceneryRecord,
+    m: &Handle<model::ModelAsset>,
+    (models, msh_assets): (&Assets<model::ModelAsset>, &Assets<Msh>),
     root: Entity,
     commands: &mut Commands,
     data: &GameData,
@@ -1407,60 +1411,67 @@ fn spawn_object(
     terrain: Option<(&Handle<TerrainMaterial>, Vec3)>,
     terrain_mats: &mut Assets<TerrainMaterial>,
 ) {
+    let asset = models.get(m).expect("a held model is stored");
+    let msh = msh_assets.get(&asset.msh).expect("a model holds its mesh");
     acc.nobj += 1;
-    acc.los.push((m.msh.clone(), o.transform));
-    if o.solid {
-        acc.phys.push((o.mesh.clone(), m.msh.clone(), o.transform));
+    acc.los.push((asset.msh.clone(), o.transform));
+    if s.solid {
+        acc.phys.push((s.mesh, asset.msh.clone(), o.transform));
     } else {
-        acc.floors
-            .push((o.mesh.clone(), m.msh.clone(), o.transform));
+        acc.floors.push((s.mesh, asset.msh.clone(), o.transform));
     }
-    if o.decals {
-        acc.receiving
-            .push((o.mesh.clone(), m.msh.clone(), o.transform));
+    if s.decals {
+        acc.receiving.push((s.mesh, asset.msh.clone(), o.transform));
     }
     // The root's `Transform` is identity, so an object's placement is its own world frame. One that does not
     // move never changes it: it and its parts are placed here, outside propagation's per-frame scan.
     let local = Transform::from_matrix(Mat4::from(o.transform));
     let placed = GlobalTransform::from(local);
     let mut spawn = commands.spawn((local, placed, Visibility::default()));
-    if !o.moves() {
+    if !s.moves() {
         spawn.insert(StaticTransform);
     }
     let e = spawn.id();
-    let parts = match &o.retex {
+    let parts = match &s.retex {
         Some(rt) => {
-            let materials: HashMap<u32, gd_render::render::material::PartMaterial> = m
-                .part_materials
-                .iter()
-                .zip(&m.parts)
-                .filter_map(|(mi, (_, def))| {
-                    let (base, bump) = rt.of(*mi as usize);
-                    let msh = m.msh_material(*mi)?;
+            let materials = acc.retexed.entry(o.scenery).or_insert_with(|| {
+                let mut out: Vec<(u32, gd_render::render::material::PartMaterial)> = Vec::new();
+                for (mi, (_, def)) in asset.part_materials.iter().zip(&asset.parts) {
+                    if out.iter().any(|(k, _)| k == mi) {
+                        continue;
+                    }
+                    let (base, bump) = rt.textures(*mi as usize);
+                    let Some(mat_msh) = asset.msh_material(msh_assets, *mi) else {
+                        continue;
+                    };
                     let h = mats.reshade(
                         data,
                         def,
-                        msh,
-                        m.mesh,
+                        mat_msh,
+                        asset.mesh,
                         rt.reshade(*mi as usize),
                         textures,
                         images,
                     );
-                    Some((*mi, mats.retexture(data, &h, base, bump, textures, images)))
-                })
-                .collect();
-            model::spawn_model_with(commands, e, m, |mi, d| {
-                materials.get(&mi).cloned().unwrap_or_else(|| d.clone())
+                    out.push((*mi, mats.retexture(data, &h, base, bump, textures, images)));
+                }
+                out
+            });
+            model::spawn_model_with(commands, e, models, m, |mi, d| {
+                materials
+                    .iter()
+                    .find(|(k, _)| *k == mi)
+                    .map_or_else(|| d.clone(), |(_, m)| m.clone())
             })
         }
-        None => model::spawn_model_with(commands, e, m, |_, d| d.clone()),
+        None => model::spawn_model_with(commands, e, models, m, |_, d| d.clone()),
     };
-    if !o.moves() {
+    if !s.moves() {
         for p in &parts {
             commands.entity(*p).insert((StaticTransform, placed));
         }
     }
-    if !o.casts_shadows {
+    if !s.casts_shadows {
         for p in &parts {
             commands
                 .entity(*p)
@@ -1477,7 +1488,7 @@ fn spawn_object(
         );
         let half = Vec2::new(paint.width as f32, paint.depth as f32) * 0.5;
         let corner = origin + (*centre - half).extend(0.0).xzy();
-        if let Some(mesh) = gd_render::render::terrain::patch_mesh(&m.msh, rotation, *angle)
+        if let Some(mesh) = gd_render::render::terrain::patch_mesh(msh, rotation, *angle)
             && let Some(mat) =
                 gd_render::render::terrain::patch_material(&level, paint, corner, images)
         {
@@ -1493,26 +1504,26 @@ fn spawn_object(
             commands.entity(e).add_child(p);
         }
     }
-    if let Some(p) = &o.periodic {
+    if let Some(p) = &s.periodic {
         commands.entity(e).put(p.clone());
     }
-    if let Some(a) = &o.anims {
-        commands.entity(e).put(a.clone());
+    if let Some(a) = &s.anims {
+        commands.entity(e).put(*a);
     }
     // A static object's mesh-attached effects hide while it is faded (`Actor::SetTransparency(Frustum)`).
     let mut effects = Vec::new();
-    if o.moves() {
-        gd_render::fx::spawn_mesh_attachments(commands, data, m, e);
+    if s.moves() {
+        gd_render::fx::spawn_mesh_attachments(commands, data, asset, e);
     } else {
-        for fx in gd_render::fx::mesh_attached(m, o.transform) {
+        for fx in gd_render::fx::mesh_attached(asset, o.transform) {
             let id = gd_render::fx::spawn_placed(commands, &fx);
             commands.entity(root).add_child(id);
             effects.push(id);
         }
-        for (record, at) in gd_render::fx::mesh_lights(m) {
+        for (record, at) in gd_render::fx::mesh_lights(asset) {
             if let Some(l) = data
                 .db
-                .get(record)
+                .get_sym(record)
                 .and_then(|rec| light_from_record(rec, o.transform.transform_point3(at)))
             {
                 let id = spawn_light(commands, &l);
@@ -1520,11 +1531,11 @@ fn spawn_object(
             }
         }
     }
-    if let Some(d) = o.described.clone() {
+    if let Some(d) = s.described.clone() {
         commands.entity(e).put(d);
     }
-    if let Some(mut f) = o.floater.clone() {
-        let (lo, hi) = m.msh.bounding_box.unwrap_or_default();
+    if let Some(mut f) = s.floater.clone() {
+        let (lo, hi) = msh.bounding_box.unwrap_or_default();
         let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for i in 0..8 {
             let c = Vec3::new(
@@ -1538,8 +1549,8 @@ fn spawn_object(
         f.place(o.transform.translation.y, min, max);
         commands.entity(e).put(f);
     }
-    if let Some(mut st) = o.see_through.and_then(|max| {
-        gd_render::see_through::SeeThrough::new(max, &m.msh, o.transform, &parts, &m.part_sections)
+    if let Some(mut st) = s.see_through.and_then(|max| {
+        gd_render::see_through::SeeThrough::new(max, msh, o.transform, &parts, &asset.part_sections)
     }) {
         st.effects = effects;
         commands.entity(e).insert(st);
@@ -1550,7 +1561,7 @@ fn spawn_object(
 /// Clips and spawns the level's decals in order while `deadline` has not passed (at least one a frame);
 /// true once none is left. With `held` (streaming), a decal whose textures are still decoding stops the
 /// slice; without it they decode on the spot.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_level_decals(
     decals: &mut alloc::vec::IntoIter<DecalCpu>,
     deadline: Instant,
@@ -1612,6 +1623,7 @@ fn spawn_level_collision(
     index: usize,
     origin: Vec3,
     coll: &mut gd_game::collision::WorldCollision,
+    meshes: &Assets<Msh>,
     heights: Option<(u32, u32, Vec<f32>)>,
     ground: gd_sim::surface::Ground,
     acc: SpawnAcc,
@@ -1622,9 +1634,9 @@ fn spawn_level_collision(
         acc.phys.len(),
         nobj = acc.nobj
     );
-    coll.add_level(index, origin, heights, acc.phys.into_iter());
-    coll.add_surfaces(index, acc.floors.into_iter());
-    coll.add_los_boxes(index, acc.los.into_iter());
+    coll.add_level(index, origin, heights, meshes, acc.phys.into_iter());
+    coll.add_surfaces(index, meshes, acc.floors.into_iter());
+    coll.add_los_boxes(index, meshes, acc.los.into_iter());
     coll.add_ground(index, ground);
 }
 
@@ -1636,7 +1648,7 @@ const SPAWN_BUDGET: Duration = Duration::from_millis(3);
 /// Drains the streaming spawn queue a bounded slice per frame: the new level roots (one at least, more
 /// while the slice has time) plus the scenery objects whose models are built, in order, then the level's
 /// decals, within [`SPAWN_BUDGET`] (widened while [`gd_render::model::LoadFast`] holds).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_levels(
     mut world: ResMut<StreamedMap>,
     mut levels: ResMut<Levels>,
@@ -1647,7 +1659,12 @@ fn spawn_levels(
     mut terrain_mats: ResMut<Assets<TerrainMaterial>>,
     mut decal_mats: gd_render::decal::DecalMats,
     mut mats: gd_render::render::material::MaterialAssets,
-    (mut cache, bodies): (ResMut<ModelCache>, Res<gd_game_core::creature::BodyCache>),
+    (mut cache, bodies, models, msh): (
+        ResMut<ModelCache>,
+        Res<gd_game_core::creature::BodyCache>,
+        Res<Assets<model::ModelAsset>>,
+        Res<Assets<Msh>>,
+    ),
     mut textures: ResMut<Textures>,
     mut coll: ResMut<gd_game::collision::WorldCollision>,
     mut receivers: ResMut<gd_render::decal::DecalReceivers>,
@@ -1696,7 +1713,7 @@ fn spawn_levels(
             if let Some(t) = job.cpu.terrain.as_ref().filter(|_| !opts.no_terrain()) {
                 let mut ready = true;
                 for g in &t.grass.batches {
-                    ready &= textures.ready(&data, &g.texture);
+                    ready &= textures.ready(&data, g.texture);
                 }
                 if !ready {
                     continue;
@@ -1720,6 +1737,7 @@ fn spawn_levels(
         if job.cursor < job.cpu.objects.len() {
             spawn_level_objects(
                 &job.cpu.objects,
+                &job.cpu.scenery,
                 &mut job.cursor,
                 deadline,
                 &mut spawned,
@@ -1731,6 +1749,7 @@ fn spawn_levels(
                 &mut mats,
                 &mut cache,
                 &bodies,
+                (&*models, &*msh),
                 &mut textures,
                 &mut job.textures,
                 &mut job.acc,
@@ -1747,7 +1766,7 @@ fn spawn_levels(
                 job.acc
                     .receiving
                     .iter()
-                    .map(|(p, m, tf)| (p.as_str(), &**m, *tf)),
+                    .map(|(p, m, tf)| (*p, mesh_of(&msh, m), *tf)),
             );
             let all = core::mem::take(&mut job.cpu.decals);
             if opts.no_decals() { Vec::new() } else { all }.into_iter()
@@ -1779,6 +1798,7 @@ fn spawn_levels(
             index,
             origin,
             &mut coll,
+            &msh,
             job.cpu.heights,
             job.cpu.ground,
             job.acc,
@@ -1787,14 +1807,16 @@ fn spawn_levels(
     }
 }
 
-fn build_patrol_groups(world: Res<StreamedMap>, mut groups: ResMut<gd_game::patrol::PatrolGroups>) {
+fn build_patrol_groups(
+    instance_groups: Res<gd_game::unique::InstanceGroups>,
+    mut groups: ResMut<gd_game::patrol::PatrolGroups>,
+) {
     if groups.built {
         return;
     }
     groups.built = true;
-    let list: Vec<gd_sim::patrol::Group> = world
-        .map
-        .instance_groups
+    let list: Vec<gd_sim::patrol::Group> = instance_groups
+        .0
         .iter()
         .filter(|g| {
             g.kind == gd_sim::patrol::PATROL_POINTS

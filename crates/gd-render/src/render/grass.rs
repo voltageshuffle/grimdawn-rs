@@ -113,6 +113,7 @@ use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_scene::mesh::{Indices, MeshTag};
 use gd_formats::map::terrain::Terrain;
+use gd_formats::sym::Sym;
 use gd_game_core::data::GameData;
 
 /// `kGrassHighQualitySpacing`.
@@ -139,7 +140,7 @@ const BLOCK: u32 = 9;
 
 #[derive(Clone, Debug)]
 pub struct GrassType {
-    pub texture: String,
+    pub texture: Sym,
     pub width: f32,
     pub height: f32,
     pub spacing: u32,
@@ -165,7 +166,7 @@ impl GrassType {
                 .unwrap_or_default()
         };
         Some(Self {
-            texture: texture.to_owned(),
+            texture: Sym::new(texture),
             width: rec.f32("BladeWidth").unwrap_or(0.0),
             height: rec.f32("BladeHeight").unwrap_or(0.0),
             spacing: rec.i32("BladeSpacing").unwrap_or(0).max(0) as u32,
@@ -287,7 +288,7 @@ fn layer_opacity(t: &Terrain, layer: usize, x: f32, z: f32) -> f32 {
 }
 
 pub struct GrassBatch {
-    pub texture: String,
+    pub texture: Sym,
     pub mesh: Mesh,
     pub wind: bool,
     pub height: f32,
@@ -351,7 +352,7 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> TerrainGrass {
                     ..Mesh::new()
                 };
                 out.batches.push(GrassBatch {
-                    texture: ty.texture.clone(),
+                    texture: ty.texture,
                     mesh,
                     wind: ty.wind,
                     height: ty.height,
@@ -366,7 +367,7 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> TerrainGrass {
 #[derive(Component)]
 pub struct GrassWind(pub bool);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn spawn(
     commands: &mut Commands,
     root: Entity,
@@ -384,7 +385,7 @@ pub fn spawn(
     for g in grass.batches {
         let mesh = meshes.add(g.mesh);
         for fringe in [false, true] {
-            let mat = mats.grass(data, &g.texture, fringe, g.height, textures, images);
+            let mat = mats.grass(data, g.texture, fringe, g.height, textures, images);
             let e = commands
                 .spawn((
                     Mesh3d(mesh.clone()),
@@ -393,7 +394,6 @@ pub fn spawn(
                     anvil_scene::light::NotShadowCaster,
                     GrassWind(g.wind),
                     MeshTag::new(0),
-                    Name::new("terrain grass"),
                 ))
                 .id();
             if fringe {
@@ -410,9 +410,7 @@ pub fn spawn(
         });
     }
     if !field.meshes.is_empty() {
-        let e = commands
-            .spawn((field, Name::new("terrain grass field")))
-            .id();
+        let e = commands.spawn(field).id();
         commands.entity(root).add_child(e);
     }
 }
@@ -498,7 +496,7 @@ pub fn character_disturbances(
         let radius = match dist.as_mut() {
             Some(d) => d.radius,
             None => {
-                let r = gd_game_core::pets::placement::extents(data.db.get(&c.record));
+                let r = gd_game_core::pets::placement::extents(data.db.get_sym(c.record));
                 commands.entity(e).put(MoveDisturbance {
                     radius: r,
                     leap: None,
@@ -520,7 +518,7 @@ pub fn character_disturbances(
                             let leap = data
                                 .db
                                 .get(skill.as_str())
-                                .is_some_and(|r| gd_game_core::casting::is_leap(&r.class));
+                                .is_some_and(|r| gd_game_core::casting::is_leap(r.class));
                             if let Some(d) = dist.as_mut() {
                                 d.leap = Some((*skill, leap));
                             }
@@ -558,11 +556,9 @@ pub fn line_disturbances(
 struct FieldPoint {
     /// `GrassPoint.offset`: the disturbance offset ([`PointDisturbance`]).
     off: Vec2,
-    /// `GrassPoint.velocity`: its velocity.
     vel: Vec2,
     /// `GrassPoint.windOffset`: the wind offset.
     woff: Vec2,
-    /// `GrassPoint.windVelocity`: its velocity.
     wvel: Vec2,
     /// `GrassPoint.windHold`: seconds the wind still holds it.
     hold: f32,
@@ -931,7 +927,7 @@ pub fn release_field(
 /// The gusts' and the disturbances' grass pushes, then each animated field: its offsets out to the GPU
 /// (`UpdateOffsetField` writes the vertex offsets before it steps the points), then the step. A new field first gets
 /// its range in [`GrassOffsets`] and its meshes the points' indices.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn grass_offsets(
     weather: Option<ResMut<crate::render::weather::WeatherState>>,
     mut disturbances: MessageReader<PointDisturbance>,
@@ -1031,7 +1027,7 @@ pub fn grass_offsets(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn block(
     t: &Terrain,
     li: usize,

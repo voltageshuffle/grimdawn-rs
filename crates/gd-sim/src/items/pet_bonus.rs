@@ -34,11 +34,12 @@
 //! The jittered lists go back into a copy of the record under the same field names, because the pet code reads
 //! records. Computed once when the owner's pet bonus set is rebuilt. Not validated against numbers from the running
 //! game: the draw order and arithmetic come from the decompile alone.
-use super::db::Fields;
 use super::jitter::{item_stream, jitter_continuous, jitter_int, jitter_skill};
 use super::resolve::JITTER_CAP;
 use crate::attributes::{DAMAGE_LOAD_ORDER, FieldDef, class_def};
 use crate::prelude::*;
+use crate::stats::nonzero_values;
+use alloc::borrow::Cow;
 use gd_formats::arz::{RawValue, Record};
 use spin::LazyLock;
 
@@ -331,7 +332,9 @@ struct Jitter<'a> {
 
 impl Jitter<'_> {
     fn values(&self, field: Option<&'static str>) -> Vec<f32> {
-        field.map(|f| self.rec.values(f)).unwrap_or_default()
+        field
+            .map(|f| nonzero_values(self.rec, f))
+            .unwrap_or_default()
     }
 
     fn put(&mut self, field: Option<&'static str>, old: &[f32], new: Vec<f32>) {
@@ -388,7 +391,7 @@ impl Jitter<'_> {
                 }
                 self.pairs(&mut pairs);
                 self.put_pairs(min, max, &pairs);
-                let old = self.rec.raw_values("offensivePierceRatio");
+                let old = self.rec.f32s("offensivePierceRatio");
                 let mut ratio = old.clone();
                 self.list(&mut ratio);
                 self.put(Some("offensivePierceRatio"), &old, ratio);
@@ -424,13 +427,13 @@ impl Jitter<'_> {
 }
 
 /// `rec` (an item's pet bonus record) as `PetBonus::Load` builds it from the item `seed` and jitter percentage `pct`.
-pub fn jittered(rec: Record, seed: u32, pct: f32) -> Record {
+pub fn jittered(rec: &Record, seed: u32, pct: f32) -> Cow<'_, Record> {
     // Every store passes the percentage on only when it is above 0.
     if pct.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-        return rec;
+        return Cow::Borrowed(rec);
     }
     let mut j = Jitter {
-        rec: &rec,
+        rec,
         rng: item_stream(seed),
         pct: pct.clamp(0.0, JITTER_CAP),
         edits: Vec::new(),
@@ -475,9 +478,9 @@ pub fn jittered(rec: Record, seed: u32, pct: f32) -> Record {
     }
     let edits = j.edits;
     if edits.is_empty() {
-        return rec;
+        return Cow::Borrowed(rec);
     }
-    let mut fields = (*rec.fields).clone();
+    let mut fields = rec.fields().to_vec();
     for (name, values) in edits {
         if let Some(slot) = fields
             .iter_mut()
@@ -486,5 +489,5 @@ pub fn jittered(rec: Record, seed: u32, pct: f32) -> Record {
             slot.1 = values.into_iter().map(RawValue::Float).collect();
         }
     }
-    Record::new(rec.name, rec.class, fields)
+    Cow::Owned(Record::new(rec.name, rec.class, fields))
 }

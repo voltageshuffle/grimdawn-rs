@@ -1,13 +1,10 @@
 //! The combat rules ([`gd_sim::actor::Rules`]) at the session's difficulty, and the
 //! `gameengine.dbr` values gameplay reads ([`GameEngineRules`], held by [`GameData::engine`](crate::data::GameData::engine)).
 use crate::prelude::*;
-use alloc::sync::Arc;
-use gd_formats::arz::Record;
 use gd_sim::actor::Rules;
 
 /// `records/game/gameengine.dbr` (`GameEngine::LoadFromDatabase`). Defaults are the stock values.
 pub struct GameEngineRules {
-    pub record: Option<Record>,
     ranges: [f32; 6],
     /// `absoluteRunSpeedCapMax` (%).
     pub absolute_run_cap: f32,
@@ -22,10 +19,13 @@ pub struct GameEngineRules {
     /// `miniPetLimit` (0: none).
     pub mini_pet_limit: usize,
     /// `freezeDamageHandler` / `petrifyDamageHandler`: the icy look's handler records.
-    pub freeze_handler: String,
-    pub petrify_handler: String,
+    pub freeze_handler: &'static str,
+    pub petrify_handler: &'static str,
     pub aether_crystal: Option<String>,
 }
+
+/// The `gameengine.dbr` record.
+pub const GAME_ENGINE: &str = "records/game/gameengine.dbr";
 
 const PROFILES: [(&str, &str, f32); 6] = [
     ("Melee", "meleeRange", crate::combat::MELEE_RANGE),
@@ -38,10 +38,10 @@ const PROFILES: [(&str, &str, f32); 6] = [
 
 impl GameEngineRules {
     pub fn load(db: &gd_formats::vfs::Database) -> Self {
-        let record = db.get_owned("records/game/gameengine.dbr");
-        let r = record.as_ref();
+        let record = db.get(GAME_ENGINE);
+        let r = record;
         let f = |k: &str, d: f32| r.and_then(|r| r.f32(k)).unwrap_or(d);
-        let s = |k: &str, d: &str| r.and_then(|r| r.str(k)).unwrap_or(d).to_owned();
+        let s = |k: &str, d: &'static str| r.and_then(|r| r.str(k)).unwrap_or(d);
         Self {
             ranges: PROFILES.map(|(_, k, d)| f(k, d)),
             absolute_run_cap: f("absoluteRunSpeedCapMax", 350.0),
@@ -58,7 +58,6 @@ impl GameEngineRules {
                 "records/fx/damagedefault/dmgspecial_petrify_handler.dbr",
             ),
             aether_crystal: r.and_then(|r| r.str("aetherCrystal")).map(str::to_owned),
-            record,
         }
     }
 
@@ -73,8 +72,8 @@ impl GameEngineRules {
     }
 }
 
-#[derive(Resource, Clone)]
-pub struct CombatRules(pub Arc<Rules>);
+#[derive(Resource)]
+pub struct CombatRules(pub Rules);
 
 /// The session's rules failed to load; stops `gd_game::rules::load_rules` retrying every frame.
 #[derive(Resource)]

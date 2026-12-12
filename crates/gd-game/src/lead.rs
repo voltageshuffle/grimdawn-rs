@@ -49,16 +49,9 @@ pub fn velocity(pos: Vec3, path_target: Option<Vec3>, ch: Option<&Character>) ->
 
 /// The launch delay: 0.3 × the Attack slot's `AnimSlot::GetMeanDuration` (`AnimationSet::GetAnimSpeed`) /
 /// attack speed.
-pub fn delay(
-    data: &gd_game_core::data::GameData,
-    cache: &mut gd_game_core::character::AnimCache,
-    ch: &Character,
-) -> f32 {
+pub fn delay(data: &gd_game_core::data::GameData, ch: &Character) -> f32 {
     let slot = ch.anims.slot(gd_sim::anim::AnimType::Attack);
-    let dur = slot.mean_duration(|p| {
-        gd_game_core::character::shared_anim(&cache.anims, data, p)
-            .map(|a| (a.num_frames, a.frame_rate))
-    });
+    let dur = slot.mean_duration(|p| data.clip_len(p));
     dur / ch.attack_speed.max(0.01) * 0.3
 }
 
@@ -72,25 +65,21 @@ pub fn aim(
     delay: f32,
     range: f32,
 ) -> Option<Vec3> {
-    let name = skill
-        .strs_iter("skillProjectileName")
-        .nth(li)
-        .or_else(|| skill.strs_iter("skillProjectileName").last())
-        .filter(|n| !n.is_empty())?;
+    let name = gd_game_core::skill_fx::projectile_name(skill, li, &[])?;
     aim_projectile(data, name, me, tv, delay, range)
 }
 
 /// [`aim`] for the projectile record `name`.
 pub fn aim_projectile(
     data: &gd_game_core::data::GameData,
-    name: &str,
+    name: Sym,
     me: Vec3,
     (target, vel): (Vec3, Vec3),
     delay: f32,
     range: f32,
 ) -> Option<Vec3> {
-    let proj = data.db.get(name)?;
-    if vel == Vec3::ZERO || matches!(proj.class.as_str(), "ProjectileHoming" | "ProjectileChain") {
+    let proj = data.db.get_sym(name)?;
+    if vel == Vec3::ZERO || matches!(proj.class, "ProjectileHoming" | "ProjectileChain") {
         return None;
     }
     let speed = proj.f32("projectileVelocity").unwrap_or(0.0);

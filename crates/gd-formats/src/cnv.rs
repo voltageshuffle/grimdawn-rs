@@ -62,14 +62,12 @@ pub struct Step {
     /// Raw type as stored (type 2 with no children is promoted to End).
     pub raw_type: u32,
     pub kind: StepType,
-    /// Bit 0: only available while unused (`IsAvailable`); bit 1 ("merge"):
-    /// when an earlier sibling speech is shown, this one's actions run too
-    /// and its responses are listed after the earlier one's
-    /// (`ConversationWindow::UpdateStep`). No stock
-    /// conversation sets bit 0 or bit 1; speeches use 4, 8, 16 and 32;
-    /// bit 2: an unused available speech with it clear makes
-    /// `Conversation::GetPunctuation` return 6 instead of 5
-    /// (`HasAvailableSpeech`); the plain NPC marker ignores it.
+    /// Bit 0: only available while unused (`IsAvailable`); bit 1 ("merge"): when an earlier
+    /// sibling speech is shown, this one's actions run too and its responses follow the earlier
+    /// one's (`ConversationWindow::UpdateStep`); no stock conversation sets bits 0/1 (speeches use
+    /// 4, 8, 16, 32). Bit 2: an unused available speech with it clear makes
+    /// `Conversation::GetPunctuation` return 6 instead of 5 (`HasAvailableSpeech`); the plain NPC
+    /// marker ignores it.
     pub flags: u32,
     pub link: Option<u32>,
     pub voice: String,

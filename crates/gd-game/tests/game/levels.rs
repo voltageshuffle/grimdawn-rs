@@ -17,7 +17,7 @@ fn level_with_proxy(g: &mut TestGame, level: usize) -> Entity {
             level,
             proxies: vec![ProxyCpu {
                 entity: 7,
-                record: PROXY.into(),
+                record: Sym::new(PROXY),
                 position: Vec3::new(8.0, 0.0, 0.0),
                 uid: None,
             }],
@@ -82,7 +82,7 @@ fn proxies_spawn_their_monsters_once() {
         .expect("the restored monsters spawned");
     let again = monsters(&mut g);
     let recs = |v: &[(Entity, Monster)]| {
-        let mut r: Vec<_> = v.iter().map(|(_, m)| (m.record.clone(), m.level)).collect();
+        let mut r: Vec<_> = v.iter().map(|(_, m)| (m.record, m.level)).collect();
         r.sort();
         r
     };

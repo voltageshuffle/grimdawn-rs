@@ -12,7 +12,7 @@
 //! `i32 version (1|2)`, `u32 faces`, `u32 vertices`, [v2: `u32 nodes`], faces as 4 × u32 (3 vertex indices + the
 //! face's `PhysicsSurface`), vertices as 3 × f32, then the 40-byte tree nodes (not read).
 //!
-use crate::util::{Reader, byte_list, latin1};
+use crate::util::{Reader, byte_list, latin1, latin1_cow};
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
@@ -209,10 +209,8 @@ pub struct FaceSet {
     /// First triangle (index into `indices` / 3).
     pub start_face: u32,
     pub num_faces: u32,
-    /// Fourth int: the set's section, an index into
-    /// `Mesh::sections` (Engine.dll `GraphicsMeshInstance::
-    /// SetTransparency` marks `MeshSet.section` of each set; the
-    /// per-section opacity lookup `GraphicsMeshInstance::GetSectionOpacity` takes it). Almost always 0.
+    /// Fourth int: the set's section, an index into `Mesh::sections` (`MeshSet.section`, marked by
+    /// `GraphicsMeshInstance::SetTransparency`, used by `GetSectionOpacity`). Almost always 0.
     pub section: i32,
     /// Bounding box of the set (center, half extents) - inferred from values.
     pub center: [f32; 3],
@@ -348,13 +346,15 @@ pub struct ContourPoint {
     pub normal: [f32; 3],
 }
 
-/// Named attach point from the MIF text block (chunk 3) ([`Mesh::attach`]). Per
-/// `GraphicsMesh::ReadMif` (the MIF reader of `GraphicsMesh::Initialize`): a missing axis is the identity's, a given
-/// `xAxis` / `yAxis` / `zAxis` is normalised as read (no orthonormalisation: a mirrored point such as `hero_00.msh`'s
-/// "R Hand", basis (x, -y, z), stays mirrored), the origin is kept as is.
+/// Named attach point from the MIF text block (chunk 3) ([`Mesh::attach`]; `GraphicsMesh::ReadMif`):
+/// a missing axis is the identity's, a given `xAxis` / `yAxis` / `zAxis` is normalised as read (no
+/// orthonormalisation: a mirrored point such as `hero_00.msh`'s "R Hand", basis (x, -y, z), stays
+/// mirrored), the origin is kept as is.
 #[derive(Debug, Clone)]
 pub struct AttachPoint {
     pub name: String,
+    /// [`Self::name`] interned, for comparing against event / record names as `u32`s ([`Mesh::attach_index_sym`]).
+    pub sym: crate::sym::Sym,
     pub parent: Option<String>,
     /// [`Self::parent`]'s index in [`Mesh::bones`] (the first bone of that name, case-insensitive); `None` without a
     /// parent or for a name the skeleton lacks.
@@ -373,14 +373,15 @@ impl AttachPoint {
     }
 }
 
-/// A `RigidBodyDescription` block of the MIF text (chunk 3): one body of the mesh's ragdoll, laid between the
-/// `parentName` and `childName` bones (`Character::PhysicsSetup` builds a Bullet body per block
-/// from the two bones' frames × `parentOrigin` / `childOrigin`; the reader is `GraphicsMesh::ReadMif`). Only the
-/// fields the port's ragdoll reads; no stock mesh sets `playFallSound`.
+/// A `RigidBodyDescription` block of the MIF text (chunk 3, `GraphicsMesh::ReadMif`): one ragdoll
+/// body laid between the `parentName` and `childName` bones (`Character::PhysicsSetup` builds a
+/// Bullet body per block from the bones' frames × `parentOrigin` / `childOrigin`). Only the fields
+/// the port's ragdoll reads; no stock mesh sets `playFallSound`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RigidBody {
-    pub parent: String,
-    pub child: String,
+    /// The bodies' bones ([`Mesh::bone_index`] of `parentName` / `childName`).
+    pub parent: usize,
+    pub child: usize,
     /// The body's ends in the parent's / child's bone frame.
     pub parent_origin: [f32; 3],
     pub child_origin: [f32; 3],
@@ -391,39 +392,36 @@ pub struct RigidBody {
     pub play_fall_sound: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum MifValue {
-    Str(String),
-    Tuple(Vec<f32>),
-    Bare(String),
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MifValue<'a> {
+    /// A quoted string or a bare word.
+    Text(&'a str),
+    /// The inside of a `( .. , .. )` tuple, every number checked at tokenizing.
+    Tuple(&'a str),
 }
 
-/// One `Name { key = value ... }` block of the MIF text format, which is shared
-/// with the text trailer of .anm files.
+/// One top-level `Name { key = value ... }` block of the MIF text format, which is shared with the text trailer
+/// of .anm files. Borrows the text; nested blocks and bare words are skipped (nothing reads them).
 #[derive(Debug, Clone, Default)]
-pub struct MifBlock {
-    pub kind: String,
-    pub props: Vec<(String, MifValue)>,
-    pub children: Vec<MifBlock>,
-    /// Bare words inside the block (e.g. SkeletonEmitterBones entries).
-    pub words: Vec<String>,
+pub struct MifBlock<'a> {
+    pub kind: &'a str,
+    pub props: Vec<(&'a str, MifValue<'a>)>,
 }
 
-impl MifBlock {
-    pub fn get(&self, key: &str) -> Option<&MifValue> {
-        self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
+impl MifBlock<'_> {
     pub fn str(&self, key: &str) -> Option<&str> {
-        match self.get(key)? {
-            MifValue::Str(s) | MifValue::Bare(s) => Some(s),
-            _ => None,
+        match self.props.iter().find(|(k, _)| *k == key)?.1 {
+            MifValue::Text(s) => Some(s),
+            MifValue::Tuple(_) => None,
         }
     }
     pub fn vec3(&self, key: &str) -> Option<[f32; 3]> {
-        match self.get(key)? {
-            MifValue::Tuple(v) if v.len() == 3 => Some([v[0], v[1], v[2]]),
-            _ => None,
-        }
+        let MifValue::Tuple(t) = self.props.iter().find(|(k, _)| *k == key)?.1 else {
+            return None;
+        };
+        let mut it = t.split(',').map(|n| n.trim().parse::<f32>().unwrap_or(0.0));
+        let v = [it.next()?, it.next()?, it.next()?];
+        it.next().is_none().then_some(v)
     }
     pub fn int(&self, key: &str) -> Option<i32> {
         self.str(key)?.trim().parse().ok()
@@ -498,10 +496,13 @@ pub struct Mesh {
     pub mif_path: Option<String>,
     /// Chunk 2: physics (collision) mesh, parsed at load (`None`: no chunk or
     /// a blob [`PhysicsMesh::parse`] rejects).
-    pub physics: Option<alloc::sync::Arc<PhysicsMesh>>,
-    pub mif: Vec<MifBlock>,
-    /// The `AttachPoint` blocks of [`Self::mif`], parsed at load ([`Self::parse`]).
+    pub physics: Option<PhysicsMesh>,
+    /// The `AttachPoint` blocks of the MIF text (chunk 3), parsed at load ([`Self::parse`]).
     pub attach: Vec<AttachPoint>,
+    /// The `RigidBodyDescription` blocks of the MIF text whose two bones exist, parsed at load.
+    pub rigid: Vec<RigidBody>,
+    /// The `CreateEntity` blocks of the MIF text naming an attach point, parsed at load.
+    pub creations: Vec<CreateEntity>,
     pub vertex_attrs: Vec<VertexAttr>,
     pub vertex_stride: u32,
     pub num_vertices: u32,
@@ -513,6 +514,9 @@ pub struct Mesh {
     /// The root-motion bone: the first bone without a parent ([`Self::root_motion_bone`]),
     /// resolved at load.
     pub root_bone: Option<usize>,
+    /// A hash of the bone names (case-insensitive) and parents, in order, resolved at load: meshes with equal
+    /// skeletons have equal [`crate::anm::TrackMap`]s and pose each other's keys.
+    pub skeleton: u64,
     pub materials: Vec<Material>,
     pub hit_boxes: Vec<HitBox>,
     /// The hit boxes' bind-pose frames ([`Self::hit_boxes`] order), resolved at load: the bone's
@@ -566,6 +570,7 @@ impl Mesh {
             ..Default::default()
         };
         let mut seen = 0u64;
+        let mut mif_text = None;
         let mut r = Reader::at(data, 4);
         while r.remaining() >= 8 {
             let id = r.u32()?;
@@ -580,6 +585,9 @@ impl Mesh {
             if id < 64 {
                 seen |= 1 << id;
             }
+            if id == 3 {
+                mif_text = Some(body);
+            }
             let mut c = Reader::new(body);
             m.read_chunk(id, &mut c)
                 .with_context(|| format!("chunk {id}"))?;
@@ -592,7 +600,13 @@ impl Mesh {
         }
         m.validate()?;
         m.resolve_hit_boxes();
-        m.attach = m.parse_attach_points();
+        if let Some(body) = mif_text {
+            let text = latin1_cow(body);
+            let blocks = parse_mif(&text).context("chunk 3")?;
+            m.attach = m.parse_attach_points(&blocks);
+            m.rigid = m.parse_rigid_bodies(&blocks);
+            m.creations = m.parse_create_entities(&blocks);
+        }
         Ok(m)
     }
 
@@ -642,11 +656,9 @@ impl Mesh {
     fn read_chunk(&mut self, id: u32, r: &mut Reader) -> Result<()> {
         match id {
             0 => self.mif_path = Some(r.string()?),
-            2 => {
-                self.physics =
-                    PhysicsMesh::parse(r.bytes(r.remaining())?).map(alloc::sync::Arc::new)
-            }
-            3 => self.mif = parse_mif(&latin1(r.bytes(r.remaining())?))?,
+            2 => self.physics = PhysicsMesh::parse(r.bytes(r.remaining())?),
+            // The MIF text needs the bones: `Mesh::parse` reads it after every chunk.
+            3 => {}
             4 => self.read_vertices(r)?,
             5 => self.read_faces(r)?,
             6 => self.read_bones(r)?,
@@ -864,6 +876,13 @@ impl Mesh {
             }
         }
         self.root_bone = self.bones.iter().position(|b| b.parent.is_none());
+        self.skeleton = self.bones.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            let h = b.name.bytes().chain([0xff]).fold(h, |h, c| {
+                (h ^ u64::from(c.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+            });
+            let parent = b.parent.map_or(u64::MAX, |p| p as u64);
+            (h ^ parent).wrapping_mul(0x0100_0000_01b3)
+        });
         Ok(())
     }
 
@@ -958,6 +977,18 @@ impl Mesh {
         &self.attach
     }
 
+    /// [`Self::attach_point`]'s index in [`Self::attach_points`].
+    pub fn attach_index(&self, name: &str) -> Option<usize> {
+        self.attach
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The first attach point named `name` ([`AttachPoint::sym`]), as an index into [`Self::attach_points`].
+    pub fn attach_index_sym(&self, name: crate::sym::Sym) -> Option<usize> {
+        self.attach.iter().position(|p| p.sym == name)
+    }
+
     /// The attach point `name` (case-insensitive, the first of that name).
     pub fn attach_point(&self, name: &str) -> Option<&AttachPoint> {
         self.attach
@@ -965,22 +996,25 @@ impl Mesh {
             .find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
-    /// The mesh's ragdoll bodies ([`RigidBody`], parsed from [`Self::mif`] on each call).
-    /// `Actor::HasRigidBodyData` is "any". The numbers are quoted in the text
-    /// (`mass = "1.000000"`); a missing one reads 1.
-    pub fn rigid_bodies(&self) -> impl Iterator<Item = RigidBody> + '_ {
-        self.mif
+    /// The mesh's ragdoll bodies ([`RigidBody`]). `Actor::HasRigidBodyData` is "any".
+    pub fn rigid_bodies(&self) -> &[RigidBody] {
+        &self.rigid
+    }
+
+    /// The numbers are quoted in the text (`mass = "1.000000"`); a missing one reads 1.
+    fn parse_rigid_bodies(&self, blocks: &[MifBlock]) -> Vec<RigidBody> {
+        blocks
             .iter()
             .filter(|b| b.kind == "RigidBodyDescription")
-            .map(|b| {
+            .filter_map(|b| {
                 let num = |k: &str| {
                     b.str(k)
                         .and_then(|s| s.trim().parse::<f32>().ok())
                         .unwrap_or(1.0)
                 };
-                RigidBody {
-                    parent: b.str("parentName").unwrap_or_default().to_owned(),
-                    child: b.str("childName").unwrap_or_default().to_owned(),
+                Some(RigidBody {
+                    parent: self.bone_index(b.str("parentName").unwrap_or_default())?,
+                    child: self.bone_index(b.str("childName").unwrap_or_default())?,
                     parent_origin: b.vec3("parentOrigin").unwrap_or([0.0; 3]),
                     child_origin: b.vec3("childOrigin").unwrap_or([0.0; 3]),
                     mass: num("mass"),
@@ -988,12 +1022,13 @@ impl Mesh {
                     play_fall_sound: b
                         .str("playFallSound")
                         .is_some_and(|s| s.eq_ignore_ascii_case("true")),
-                }
+                })
             })
+            .collect()
     }
 
-    fn parse_attach_points(&self) -> Vec<AttachPoint> {
-        self.mif
+    fn parse_attach_points(&self, blocks: &[MifBlock]) -> Vec<AttachPoint> {
+        blocks
             .iter()
             .filter(|b| b.kind == "AttachPoint")
             .map(|b| {
@@ -1005,8 +1040,10 @@ impl Mesh {
                     })
                 };
                 let parent = b.str("parent");
+                let name = b.str("name").unwrap_or_default();
                 AttachPoint {
-                    name: b.str("name").unwrap_or_default().to_owned(),
+                    name: name.to_owned(),
+                    sym: crate::sym::Sym::new(name),
                     parent: parent.map(str::to_owned),
                     parent_bone: parent.and_then(|n| self.bone_index(n)),
                     coords: Coords {
@@ -1020,26 +1057,42 @@ impl Mesh {
             .collect()
     }
 
-    /// `CreateEntity { attach = .., entity = .. }` pairs from the MIF block.
-    pub fn create_entities(&self) -> Vec<(String, String)> {
-        self.mif
+    /// The `CreateEntity { attach = .., entity = .. }` entries of the MIF block.
+    pub fn create_entities(&self) -> &[CreateEntity] {
+        &self.creations
+    }
+
+    fn parse_create_entities(&self, blocks: &[MifBlock]) -> Vec<CreateEntity> {
+        blocks
             .iter()
             .filter(|b| b.kind == "CreateEntity")
-            .map(|b| {
-                (
-                    b.str("attach").unwrap_or_default().to_owned(),
-                    b.str("entity").unwrap_or_default().to_owned(),
-                )
+            .filter_map(|b| {
+                let attach = b.str("attach").unwrap_or_default();
+                Some(CreateEntity {
+                    attach: self
+                        .attach
+                        .iter()
+                        .position(|p| p.name.eq_ignore_ascii_case(attach))?,
+                    entity: crate::sym::Sym::new(b.str("entity").unwrap_or_default()),
+                })
             })
             .collect()
     }
+}
+
+/// A `CreateEntity` block: the record to create, at an attach point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CreateEntity {
+    /// Index into [`Mesh::attach`].
+    pub attach: usize,
+    pub entity: crate::sym::Sym,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok<'a> {
     Word(&'a str),
     Str(&'a str),
-    Tuple(Vec<f32>),
+    Tuple(&'a str),
     Open,
     Close,
     Eq,
@@ -1063,15 +1116,13 @@ fn tokenize(s: &str) -> Result<Vec<Tok<'_>>> {
             }
             b'(' => {
                 let end = s[i..].find(')').map(|e| i + e).context("unterminated (")?;
-                let vals = s[i + 1..end]
-                    .split(',')
-                    .map(|t| {
-                        t.trim()
-                            .parse::<f32>()
-                            .with_context(|| format!("bad number \"{t}\""))
-                    })
-                    .collect::<Result<_>>()?;
-                out.push(Tok::Tuple(vals));
+                let inner = &s[i + 1..end];
+                for t in inner.split(',') {
+                    t.trim()
+                        .parse::<f32>()
+                        .with_context(|| format!("bad number \"{t}\""))?;
+                }
+                out.push(Tok::Tuple(inner));
                 i = end + 1;
             }
             _ => {
@@ -1093,15 +1144,17 @@ const MIF_MAX_DEPTH: usize = 64;
 /// Lenient like the engine's tokenizer loop: stray top-level tokens are
 /// skipped (stock files contain stray `}` and truncated words), a block cut
 /// off by end of text is kept, and a key with a missing value gets "".
-pub fn parse_mif(text: &str) -> Result<Vec<MifBlock>> {
+pub fn parse_mif(text: &str) -> Result<Vec<MifBlock<'_>>> {
     let toks = tokenize(text)?;
     let mut pos = 0;
     let mut out = Vec::new();
     while pos < toks.len() {
         match toks[pos] {
-            Tok::Word(w) if toks.get(pos + 1) == Some(&Tok::Open) => {
+            Tok::Word(kind) if toks.get(pos + 1) == Some(&Tok::Open) => {
                 pos += 2;
-                out.push(parse_block(w, &toks, &mut pos, 1)?);
+                let mut props = Vec::new();
+                parse_block(&toks, &mut pos, 1, Some(&mut props))?;
+                out.push(MifBlock { kind, props });
             }
             _ => pos += 1,
         }
@@ -1109,41 +1162,46 @@ pub fn parse_mif(text: &str) -> Result<Vec<MifBlock>> {
     Ok(out)
 }
 
-fn parse_block(kind: &str, toks: &[Tok], pos: &mut usize, depth: usize) -> Result<MifBlock> {
+/// Reads a block's body up to its `}`; `props` collects its `key = value` pairs (`None`: a nested block, skipped).
+fn parse_block<'a>(
+    toks: &[Tok<'a>],
+    pos: &mut usize,
+    depth: usize,
+    mut props: Option<&mut Vec<(&'a str, MifValue<'a>)>>,
+) -> Result<()> {
     if depth > MIF_MAX_DEPTH {
         bail!("MIF blocks nested deeper than {MIF_MAX_DEPTH}");
     }
-    let mut b = MifBlock {
-        kind: kind.to_owned(),
-        ..Default::default()
-    };
     loop {
         let Some(t) = toks.get(*pos) else {
-            return Ok(b);
+            return Ok(());
         };
         *pos += 1;
         match *t {
-            Tok::Close => return Ok(b),
+            Tok::Close => return Ok(()),
             Tok::Word(w) | Tok::Str(w) => match toks.get(*pos) {
                 Some(Tok::Eq) => {
                     let v = match toks.get(*pos + 1) {
-                        Some(Tok::Str(s)) => MifValue::Str((*s).to_owned()),
-                        Some(Tok::Word(s)) => MifValue::Bare((*s).to_owned()),
-                        Some(Tok::Tuple(v)) => MifValue::Tuple(v.clone()),
+                        Some(Tok::Str(s) | Tok::Word(s)) => MifValue::Text(s),
+                        Some(Tok::Tuple(v)) => MifValue::Tuple(v),
                         _ => {
                             *pos += 1;
-                            b.props.push((w.to_owned(), MifValue::Bare(String::new())));
+                            if let Some(p) = props.as_deref_mut() {
+                                p.push((w, MifValue::Text("")));
+                            }
                             continue;
                         }
                     };
                     *pos += 2;
-                    b.props.push((w.to_owned(), v));
+                    if let Some(p) = props.as_deref_mut() {
+                        p.push((w, v));
+                    }
                 }
                 Some(Tok::Open) => {
                     *pos += 1;
-                    b.children.push(parse_block(w, toks, pos, depth + 1)?);
+                    parse_block(toks, pos, depth + 1, None)?;
                 }
-                _ => b.words.push(w.to_owned()),
+                _ => {}
             },
             _ => {} // stray `{`, `=` or tuple: skip
         }

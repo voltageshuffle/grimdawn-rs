@@ -10,53 +10,59 @@
 //! - state 2: a living target still moves the far end; the tail moves `dt * tailVelocity` m, and at
 //!   `tail / length >= top` the beam goes.
 //!
-//! `headVelocity` / `tailVelocity` default 0. A beam record that does not load never hits (the port drops it).
+//! `headVelocity` / `tailVelocity` default 0. A beam record that does not load never spawns (no hit).
 use super::*;
 
 /// A character's attach point in the world (`GetAttachPointCoords`), `fallback` (local) without one.
-fn point_of(tf: &Transform, ch: Option<&Character>, name: &str, fallback: Vec3) -> Vec3 {
-    tf.transform_point(ch.and_then(|c| c.posed_point(name)).unwrap_or(fallback))
+fn point_of(
+    tf: &Transform,
+    ch: Option<(&Character, &CharPose)>,
+    meshes: &Assets<Msh>,
+    name: &str,
+    fallback: Vec3,
+) -> Vec3 {
+    tf.transform_point(
+        ch.and_then(|(c, p)| p.posed_point(c.mesh(meshes), name))
+            .unwrap_or(fallback),
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 #[inline(never)]
 pub(super) fn chaos_beams(
     mut commands: Commands,
     time: Res<Time>,
-    data: Res<GameData>,
+    meshes: Res<Assets<Msh>>,
     mut beams: Query<(Entity, &mut ChaosBeam)>,
-    points: Query<(&Transform, Option<&Character>, Has<Dead>)>,
+    points: Query<(&Transform, Option<(&Character, &CharPose)>, Has<Dead>)>,
     mut hits: MessageWriter<SkillHit>,
     mut pets: MessageWriter<SpawnPet>,
     mut activations: MessageWriter<crate::secondary::Activate>,
 ) {
     let dt = time.delta_secs();
     for (e, mut b) in &mut beams {
-        let target = points
-            .get(b.target)
-            .ok()
-            .map(|(tf, ch, dead)| (point_of(tf, ch, "Target", Vec3::Y), !dead, tf.translation));
-        let (Some(skill), true) = (
-            data.db.get(b.skill.as_str()),
-            data.db.get(&b.beam).is_some(),
-        ) else {
-            commands.entity(e).try_despawn();
-            continue;
-        };
+        let target = points.get(b.target).ok().map(|(tf, ch, dead)| {
+            (
+                point_of(tf, ch, &meshes, "Target", Vec3::Y),
+                !dead,
+                tf.translation,
+            )
+        });
         if b.start.is_none() {
             let (Some((end, ..)), Ok((ctf, cch, _))) = (target, points.get(b.caster)) else {
                 commands.entity(e).try_despawn();
                 continue;
             };
-            b.start = Some(point_of(ctf, cch, "R Hand", Vec3::new(0.0, 1.2, 0.0)));
+            b.start = Some(point_of(
+                ctf,
+                cch,
+                &meshes,
+                "R Hand",
+                Vec3::new(0.0, 1.2, 0.0),
+            ));
             b.end = end;
         }
-        let (arrived, done) = b.step(
-            dt,
-            skill.f32("headVelocity").unwrap_or(0.0),
-            skill.f32("tailVelocity").unwrap_or(0.0),
-            target.map(|(p, alive, _)| (p, alive)),
-        );
+        let (arrived, done) = b.step(dt, target.map(|(p, alive, _)| (p, alive)));
         if arrived && let Some((point, _, at)) = target {
             hits.write(SkillHit {
                 left_hand: false,
@@ -70,7 +76,7 @@ pub(super) fn chaos_beams(
                 fumbled: false,
             });
             // `Skill_AttackSpellChaosSpawnPet::TargetResult`: `petBurstSpawn` summons around the foe hit.
-            if skill.class == "Skill_AttackSpellChaosSpawnPet" {
+            if b.spawns_pets {
                 pets.write(SpawnPet {
                     owner: b.caster,
                     skill: b.skill,

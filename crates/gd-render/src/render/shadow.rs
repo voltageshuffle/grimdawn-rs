@@ -71,6 +71,7 @@
 //!
 //! Hook: `GD_SHADOWS=0` (as `shadows = false`).
 use crate::prelude::*;
+use gd_formats::options::Opt;
 
 pub const MAX_SHADOW_DISTANCE: f32 = 80.0;
 pub const SHADOW_SOFTNESS: f32 = 1.5;
@@ -129,11 +130,8 @@ fn apply_options(
     if settings.is_some() && !options.is_changed() {
         return;
     }
-    let quality = match options.get("shadowQuality") {
-        Some(gd_formats::options::Value::Quality(q)) => quality_index(q),
-        _ => 1,
-    };
-    let enabled = options.flag("shadows");
+    let quality = quality_index(options.quality(Opt::ShadowQuality));
+    let enabled = options.flag(Opt::Shadows);
     #[cfg(feature = "dev")]
     let enabled = enabled && !hooks.render.no_shadows;
 

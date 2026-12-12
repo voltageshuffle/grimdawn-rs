@@ -15,13 +15,14 @@ use crate::afflictions::Afflictions;
 use crate::prelude::*;
 use gd_game::sheet_dps::{SheetDps, SheetDpsValues};
 use gd_game_core::casting::Caster;
-use gd_game_core::combat::Combatant;
+use gd_game_core::combat::{Combatant, Profiles};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{EffectiveSkills, Player};
 use gd_game_core::progress::PlayerProgress;
 use gd_game_core::rules::CombatRules;
 use gd_game_core::session::LoadedCharacter;
-use gd_ui::status::{BuffBar, DotIcon, debuff_icon};
+use gd_ui::hud::HudSlot;
+use gd_ui::status::{BuffBar, DotIcon, debuff_icons};
 use gd_ui::{HudValues, HudVitals};
 
 type PlayerParts<'a> = (
@@ -48,8 +49,13 @@ pub struct BarCache {
     icons: gd_game::buff_bar::PlayerIcons,
     listed: Vec<gd_game::buff_bar::Tracked>,
     dots: Vec<DotIcon>,
-    /// A record's icon bitmap (`skillUpBitmapName`, else its display record's; `None`: no icon).
-    bitmaps: gd_formats::sym::SymMap<Option<Sym>>,
+    /// The duration-damage icon of each combat type ([`debuff_icons`]), built once.
+    dot_icons: Vec<Option<Sym>>,
+    /// The `afflictions` types with their seconds left and magnitude, rebuilt each frame.
+    afflicted: Vec<(gd_sim::attributes::CombatType, f32, i32)>,
+    /// A listed icon's bitmap (a `.tex` is its own; else the record's `skillUpBitmapName`, else its display
+    /// record's; `None`: no icon).
+    bitmaps: gd_formats::sym::SymTable<Option<Sym>>,
     /// The player's living pets' summon records, rebuilt each frame.
     summons: Vec<Sym>,
     pet_icons: Vec<(Entity, PetIconInputs)>,
@@ -117,7 +123,7 @@ fn put<T: PartialEq>(dst: &mut T, new: T) -> bool {
 
 /// Fills [`HudValues`] and [`HudVitals`] from the sources they show; fields whose source does
 /// not exist yet keep their value. [`HudValues`] is written only where a value differs.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 pub fn collect(
     data: Res<GameData>,
@@ -138,13 +144,12 @@ pub fn collect(
         ),
     ),
     dps: Res<SheetDpsValues>,
-    (row, bindings, panels): (
+    (row, bindings, panels, profiles): (
         Res<gd_ui::hud::HotbarRow>,
         Res<super::keys::KeyBindings>,
         Res<gd_ui::UiPanels>,
+        Res<gd_game_core::combat::Profiles>,
     ),
-    // Option: both are created with the player (`gd_game::reclamation`, `gd_game::devotion`).
-    // Option: `PlayerFactions` is created with the player too (`gd_game::factions::init_factions`).
     (skill_undo, reclaim, devotion_state, stash, factions, devotion_undo): (
         Res<gd_game::points::SkillUndo>,
         Option<Res<gd_game::reclamation::SkillReclamation>>,
@@ -159,7 +164,7 @@ pub fn collect(
     choice: Res<gd_game_core::session::Choice>,
     (mode, world, inv, combo_rules): (
         Res<gd_game_core::session::GameMode>,
-        Option<Res<gd_world::StreamedMap>>,
+        Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_game_core::inventory::Inventory>,
         Option<Res<gd_game::combo::ComboRules>>,
     ),
@@ -207,7 +212,15 @@ pub fn collect(
     let vitals = &mut *vitals;
     let mut changed = false;
     let v = hud.bypass_change_detection();
-    changed |= put(&mut v.skill_undo, skill_undo.pending());
+    if !v.skill_undo.iter().map(String::as_str).eq(skill_undo
+        .panes
+        .iter()
+        .filter(|p| !p.levels.is_empty())
+        .map(|p| p.tree.as_str()))
+    {
+        v.skill_undo = skill_undo.pending();
+        changed = true;
+    }
     changed |= gd_ui::reclamation::ReclaimView::put(
         &mut v.reclaim,
         reclaim.as_deref(),
@@ -226,7 +239,6 @@ pub fn collect(
         v.factions.clone_from(&f.list);
         changed = true;
     }
-    // A new character's name is the session's choice.
     let name = match &loaded {
         Some(c) => Some(&c.0.header.name),
         None if !choice.name.is_empty() => Some(&choice.name),
@@ -271,7 +283,7 @@ pub fn collect(
         let survival = travel
             .4
             .as_ref()
-            .is_some_and(|r| r.story.borrow().game.survival_mode);
+            .is_some_and(|r| r.story.game.survival_mode);
         changed |= put(
             &mut v.mode_tags,
             mode.0.label_tags_in(
@@ -281,7 +293,6 @@ pub fn collect(
         );
     }
     let (state, portal, levels, at, story, pause, folder, (menu, options)) = &travel;
-    // The orb HUD's menu folder: its buttons hide under the game menu / options window.
     changed |= put(
         &mut v.menu_folder,
         gd_ui::menufolder::FolderView {
@@ -298,20 +309,18 @@ pub fn collect(
     );
     // The Shattered Realm's progress bar (`UIEndlessHud`): the floor of the player's region.
     let endless = story.as_ref().map_or(0.0, |rt| {
-        let s = rt.story.borrow();
+        let s = &rt.story;
         s.player.region.map_or(0.0, |r| s.endless.progress_of(r))
     });
     changed |= put(&mut v.endless_progress, endless);
     // The area name: the name sector's tag under the player, read from the player's own region's level
     // (`Player::UpdateSelf`; the Shattered Realm's regions overlap main-world ground). `AmbianceManager::Update`:
     // empty where there is no name sector, whatever its "show" flag.
-    let region = story
-        .as_ref()
-        .and_then(|rt| rt.story.borrow().player.region);
+    let region = story.as_ref().and_then(|rt| rt.story.player.region);
     if let (Some(world), Some(tf)) = (&world, at.single()) {
         let tag = match match region {
-            Some(r) => levels.sector_entry_in(&world.map, r, tf.translation, 1),
-            None => levels.sector_entry(&world.map, tf.translation, 1),
+            Some(r) => levels.sector_entry_in(&world.0, r, tf.translation, 1),
+            None => levels.sector_entry(&world.0, tf.translation, 1),
         } {
             Some(gd_formats::map::sector::SectorEntry::Name { tag, .. }) => tag.as_str(),
             _ => "",
@@ -354,12 +363,11 @@ pub fn collect(
     changed |= put(&mut v.weapon_swap, inv.alternate_enabled);
     vitals.damage_taken_debuff = 0.0;
     changed |= put(&mut v.hotbar_row, row.0);
-    // The hot slots' key labels follow the bindings (a rebind is a layout change).
-    if bindings.is_changed() || v.hotbar_labels.is_empty() {
+    if bindings.is_changed() || v.hotbar_labels[0].is_empty() {
         let tags = data.tags();
         changed |= put(
             &mut v.hotbar_labels,
-            gd_ui::hud::slot_labels(&bindings, &tags),
+            gd_ui::hud::slot_labels(&bindings, tags),
         );
     }
     if let Some((
@@ -382,13 +390,13 @@ pub fn collect(
         let links_changed = links.as_ref().is_some_and(|l| l.is_changed());
         let links = links.as_deref();
         vitals.health = cb.life;
-        vitals.health_max = cb.profile.sheet.life;
+        vitals.health_max = profiles[cb.profile].sheet.life;
         // The health-gain bar: current life plus the potion restore pool still to drain
         // (`Character::GetPotentialLife`), over the limit.
         vitals.health_gain = ((cb.life + pot.map_or(0.0, |p| p.life))
-            / cb.profile.sheet.life.max(1.0))
+            / profiles[cb.profile].sheet.life.max(1.0))
         .clamp(0.0, 1.0);
-        vitals.constitution_max = cb.profile.sheet.constitution;
+        vitals.constitution_max = profiles[cb.profile].sheet.constitution;
         vitals.constitution = constitution.single().map_or(0.0, |c| c.current);
         if let Some(rules) = &rules {
             // The first living pet (`GameEngine::GetLocalPetList` order).
@@ -412,36 +420,29 @@ pub fn collect(
                             .unwrap_or_default(),
                     )
                 });
-            // The key holds the profiles' `Arc`s, not their addresses: a freed address can be reused.
             let sheet_changed = cache.0.as_ref().is_none_or(|(p, pet_p, d, f, (_, r))| {
-                !alloc::sync::Arc::ptr_eq(p, &cb.profile)
-                    || match (pet_p, pet) {
-                        (Some(a), Some(b)) => !alloc::sync::Arc::ptr_eq(a, &b.1.profile),
-                        (None, None) => false,
-                        _ => true,
-                    }
+                *p != profiles.key(cb.profile)
+                    || *pet_p != pet.map(|b| profiles.key(b.1.profile))
                     || *d != dps.0
                     || !foes.is(f)
                     || *r != red
             });
-            // The row maps and their clones feed only the character window and its rollover
-            // hovers (both live under `panels.character`): with it closed, a profile change
-            // (every buff add / expire in combat) only leaves `cache.0` holding the inputs the
-            // rows were last built from, so `sheet_changed` stays true and the rows rebuild on
-            // the frame the window opens.
+            // The rows feed only the character window: with it closed `cache.0` keeps the old inputs, so
+            // `sheet_changed` stays true and the rows rebuild on the frame the window opens.
             if sheet_changed && panels.character {
                 let pet = pet.map(|p| {
                     let bonuses = loadout
                         .and_then(|l| {
                             data.db
-                                .get(&p.0.record)
+                                .get_sym(p.0.record)
                                 .map(|r| gd_game::pets::pet_sheet_bonuses(&data, l, received, r))
                         })
                         .unwrap_or_default();
-                    (p.1.profile.clone(), p.0.buff_stats(&data.db, p.2), bonuses)
+                    (p.1.profile, p.0.buff_stats(data.db, p.2), bonuses)
                 });
                 let foes = foes.owned();
                 (cache.1, cache.2) = sheet(
+                    &profiles,
                     cb,
                     &rules.0,
                     &dps.0,
@@ -451,11 +452,13 @@ pub fn collect(
                     &red,
                     &foes,
                 );
-                cache.2.insert("DPSNumber".into(), dps.0.roll_values());
-                cache.3 = gd_sim::sheet::armor_breakdown(&cb.profile, &rules.0);
+                cache
+                    .2
+                    .insert(gd_sim::sheet::Row::DPSNumber, dps.0.roll_values());
+                cache.3 = gd_sim::sheet::armor_breakdown(&profiles[cb.profile], &rules.0);
                 cache.0 = Some((
-                    cb.profile.clone(),
-                    pet.map(|p| p.0.clone()),
+                    profiles.key(cb.profile),
+                    pet.map(|p| profiles.key(p.0)),
                     dps.0.clone(),
                     foes,
                     (aff_tick, red),
@@ -509,7 +512,9 @@ pub fn collect(
                         cache
                             .5
                             .iter()
-                            .filter(|(k, _)| k.ends_with("Number") && !k.contains("Resist"))
+                            .filter(|(k, _)| {
+                                k.name().ends_with("Number") && !k.name().contains("Resist")
+                            })
                             .take(40)
                             .collect::<Vec<_>>()
                     );
@@ -531,7 +536,6 @@ pub fn collect(
             changed = true;
         }
         if let Some(c) = caster {
-            // The hotbar icons follow the slots and the learned skills.
             if skills_changed || cache.4 != c.slots || v.hotbar.len() != c.slots.len() {
                 v.hotbar = c
                     .slots
@@ -542,12 +546,13 @@ pub fn collect(
                 cache.4.extend_from_slice(&c.slots);
                 changed = true;
             }
-            let max = cb.profile.sheet.energy;
+            let max = profiles[cb.profile].sheet.energy;
             vitals.energy = c.energy.min(max);
             vitals.energy_max = max;
-            vitals.energy_reserved = cb.profile.sheet.energy_reserve;
+            vitals.energy_reserved = profiles[cb.profile].sheet.energy_reserve;
             gd_ui::cooldown::slots(c, v.hotbar_row, &v.hotbar_labels, &mut vitals.cooldowns);
             hot_slot_states(
+                &profiles,
                 &data,
                 &v.skills,
                 caster,
@@ -557,7 +562,6 @@ pub fn collect(
                 rules.as_deref(),
                 cb,
                 v.hotbar_row,
-                // The other inputs of `hot_statics`, which update in their own systems and frames.
                 skills_changed
                     || loadout_changed
                     || links_changed
@@ -581,25 +585,25 @@ pub fn collect(
                 combo: combo.zip(combo_rules.as_deref().map(|r| &r.0)),
             };
             bar.icons
-                .list(&data.db, &st, loadout_changed, &mut bar.listed);
+                .list(data.db, &st, loadout_changed, &mut bar.listed);
             // The icon is the trackable icon (a `.tex`) or the record's up
             // bitmap (`SkillProfile::GetUpBitmapName`); none: no icon
             // (`PlayerStatusIcons::AddIcon`). PORT: else its display record's.
             let bitmaps = &mut bar.bitmaps;
             bar.listed.retain_mut(|t| {
-                if t.icon.as_str().ends_with(".tex") {
-                    return true;
-                }
                 let icon = t.icon;
-                let b = *bitmaps.entry(icon).or_insert_with(|| {
+                let b = *bitmaps.get_or_insert_with(icon, || {
                     fn up(r: &gd_formats::arz::Record) -> Option<&str> {
                         r.str("skillUpBitmapName")
                     }
                     let name = icon.as_str();
+                    if name.ends_with(".tex") {
+                        return Some(icon);
+                    }
                     data.db
                         .get(name)
                         .and_then(up)
-                        .or_else(|| gd_sim::skills::display_record_ref(&data.db, name).and_then(up))
+                        .or_else(|| gd_sim::skills::display_record_ref(data.db, name).and_then(up))
                         .filter(|b| !b.is_empty())
                         .map(Sym::new)
                 });
@@ -611,7 +615,15 @@ pub fn collect(
                     None => false,
                 }
             });
-            dot_icons(afflictions.as_deref(), &mut bar.dots);
+            if bar.dot_icons.is_empty() {
+                bar.dot_icons = debuff_icons();
+            }
+            dot_icons_into(
+                afflictions.as_deref(),
+                &bar.dot_icons,
+                &mut bar.afflicted,
+                &mut bar.dots,
+            );
             vitals.damage_taken_debuff = afflictions
                 .as_deref()
                 .map_or(0.0, Afflictions::damage_multiplier);
@@ -622,7 +634,6 @@ pub fn collect(
                 &mut vitals.status,
             );
         }
-        // The pets' portrait icons: recomputed only when their inputs moved ([`PetIconInputs`]).
         let mut n = 0;
         for (e, pet, da, ab) in pets.iter().filter(|p| p.1.owner == me) {
             let received = (
@@ -634,7 +645,7 @@ pub fn collect(
                 .get(n)
                 .is_none_or(|(pe, k)| *pe != e || !k.matches(pet, da, received));
             if stale {
-                let icons = gd_game::buff_bar::pet_icons(&data.db, da, Some(pet), ab.as_deref());
+                let icons = gd_game::buff_bar::pet_icons(data.db, da, Some(pet), ab.as_deref());
                 let key = PetIconInputs::of(pet, da, received);
                 match bar.pet_icons.get_mut(n) {
                     Some(slot) => *slot = (e, key),
@@ -661,7 +672,6 @@ pub fn collect(
             changed = true;
         }
     }
-    // The hovered character's debuff strip (`monsterBarsDebuffs`, `hover.rs`).
     let hovered_parts = hovered
         .entity
         .filter(|_| hovered.kind == gd_ui::state::hover::Kind::Character)
@@ -675,30 +685,28 @@ pub fn collect(
             a.as_ref().map(|a| a.last_changed()),
         );
         if strip_seen.src != src {
-            strip_seen.strip = target_strip(&data.db, m, r.as_deref(), a.as_deref());
+            if bar.dot_icons.is_empty() {
+                bar.dot_icons = debuff_icons();
+            }
+            strip_seen.strip = target_strip(data.db, m, r.as_deref(), a.as_deref(), &bar.dot_icons);
             strip_seen.src = src;
         } else if let Some(r) = &r {
-            // The countdowns run down without a change tick: refresh their text when the shown second changes.
             for (k, d) in &mut strip_seen.strip {
-                if let Some(rec) = k.strip_prefix("s:")
-                    && let Some(b) = r.list.iter().find(|b| b.buff.as_str() == rec)
+                if let StripKey::Buff(rec) = *k
+                    && let Some(b) = r.list.iter().find(|b| b.buff == rec)
                 {
-                    let secs = countdown_secs(b.left, b.total);
-                    if d.text.as_deref().and_then(|t| t.parse().ok()) != secs {
-                        d.text = secs.map(|s| s.to_string());
-                    }
+                    d.secs = countdown_secs(b.left, b.total);
                 }
             }
         }
         strip_seen.merge();
     }
-    // No target: the retarget above cleared the strip.
     let strip = &strip_seen.strip;
     if v.target_debuffs.len() != strip.len()
         || !v.target_debuffs.iter().eq(strip.iter().map(|e| &e.1))
     {
         v.target_debuffs.clear();
-        v.target_debuffs.extend(strip.iter().map(|e| e.1.clone()));
+        v.target_debuffs.extend(strip.iter().map(|e| e.1));
         changed = true;
     }
     #[cfg(feature = "dev")]
@@ -713,27 +721,52 @@ pub fn collect(
 /// One shown hot slot's inputs that change only with the profile (a skill, gear, weapon or form change mints a
 /// new `Arc`).
 pub struct HotStatic {
-    field: &'static str,
+    slot: HudSlot,
     skill: Sym,
     is_default: bool,
     learned: bool,
     /// A learned or granted toggle (`Loadout::skill_active`'s static half).
     toggle: bool,
-    class: String,
+    energy: EnergyRule,
     cost: f32,
     weapons_ok: bool,
     charged: bool,
 }
 
-/// [`hot_slot_states`]' cache: the profile, hotbar row and slots its [`HotStatic`]s were built from (the other
+/// Whether a skill's class skips the energy check (`gd_sim::skill_tooltip::ignores_energy`), resolved once from its class.
+#[derive(Clone, Copy)]
+enum EnergyRule {
+    Always,
+    WhenActive,
+    Never,
+}
+
+impl EnergyRule {
+    fn of(class: &str) -> Self {
+        use gd_sim::skill_tooltip::ignores_energy;
+        if ignores_energy(class, false) {
+            Self::Always
+        } else if ignores_energy(class, true) {
+            Self::WhenActive
+        } else {
+            Self::Never
+        }
+    }
+
+    fn ignores(self, active: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::WhenActive => active,
+            Self::Never => false,
+        }
+    }
+}
+
+/// [`hot_slot_states`]' cache: the profile key, hotbar row and slots its [`HotStatic`]s were built from (the other
 /// inputs invalidate it when they change).
 #[derive(Default)]
 pub struct HotCache(
-    Option<(
-        alloc::sync::Arc<gd_sim::actor::Profile>,
-        usize,
-        Vec<Option<Sym>>,
-    )>,
+    Option<((u32, u32), usize, Vec<Option<Sym>>)>,
     Vec<HotStatic>,
 );
 
@@ -742,8 +775,9 @@ pub struct HotCache(
 /// highlight, the wrong-weapon red highlight, the unlearned dark rect, and the charged pool skills'
 /// charge count. The usability is the hot-slot tooltip's (`gd_sim::skill_tooltip::hot_state`). `cache`
 /// ([`HotStatic`]) is rebuilt when its key moved or `inputs_changed`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn hot_slot_states(
+    profiles: &Profiles,
     data: &GameData,
     book: &gd_sim::skills::SkillBook,
     caster: Option<&Caster>,
@@ -763,22 +797,21 @@ fn hot_slot_states(
     let Some(c) = caster else {
         return;
     };
+    let key = profiles.key(cb.profile);
     let stale = inputs_changed
         || match &cache.0 {
-            Some((p, r, s)) => {
-                !alloc::sync::Arc::ptr_eq(p, &cb.profile) || *r != row || *s != c.slots
-            }
+            Some((p, r, s)) => *p != key || *r != row || *s != c.slots,
             None => true,
         };
     if stale {
-        cache.1 = hot_statics(data, book, c, loadout, links, rules, cb, row);
-        cache.0 = Some((cb.profile.clone(), row, c.slots.to_vec()));
+        cache.1 = hot_statics(profiles, data, book, c, loadout, links, rules, cb, row);
+        cache.0 = Some((key, row, c.slots.to_vec()));
     }
     out.extend(cache.1.iter().map(|s| {
         let active = loadout.is_some_and(|l| {
             l.buffs.running(s.skill) || (s.toggle && !l.skills.switched_off(s.skill))
         });
-        let ignores = gd_sim::skill_tooltip::ignores_energy(&s.class, active);
+        let ignores = s.energy.ignores(active);
         let energy_ok = s.is_default || ignores || c.energy >= s.cost;
         let cooling = c.cooldowns.get(s.skill).is_some_and(|l| *l > 0.0);
         let state = hot_state(energy_ok, cooling, s.weapons_ok);
@@ -794,13 +827,12 @@ fn hot_slot_states(
             }
         };
         let usable = s.learned && (active || state == HotState::Ready);
-        // Charged pool skills show their charge count (Cadence's finale shows none, like the buff bar).
         let charges = s
             .charged
             .then(|| pool.and_then(|p| p.0.get(&s.skill)).map(|ch| ch.count))
             .flatten();
         HotSlotState {
-            field: s.field,
+            slot: s.slot,
             look,
             usable,
             charges,
@@ -809,8 +841,9 @@ fn hot_slot_states(
 }
 
 /// The shown hot slots' [`HotStatic`]s: evade, the two potions, the row's slots, then the two mouse slots.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn hot_statics(
+    profiles: &Profiles,
     data: &GameData,
     book: &gd_sim::skills::SkillBook,
     c: &Caster,
@@ -822,38 +855,31 @@ fn hot_statics(
 ) -> Vec<HotStatic> {
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2, energy_potion, health_potion};
     use gd_sim::skill_tooltip::SkillTipCtx;
-    use gd_ui::hud::HOT_SLOTS;
     let tags = data.tags();
     let ctx = SkillTipCtx {
-        db: &data.db,
-        trees: &data.skill_trees(),
-        tags: &tags,
+        db: data.db,
+        trees: data.skill_trees(),
+        tags,
         book,
-        player: rules.map(|r| (&*r.0, &*cb.profile)),
+        player: rules.map(|r| (&r.0, &profiles[cb.profile])),
         pet_bonuses: &[],
     };
     let evade = gd_game_core::fixed_sym!(crate::evade::EVADE);
     let slot = |n: usize| c.slots.get(n).copied().flatten();
-    let shown = [
-        ("hudEvadeButton", Some(evade)),
-        ("hudPriPotionButton", Some(health_potion())),
-        ("hudSecPotionButton", Some(energy_potion())),
-    ]
-    .into_iter()
-    .chain(
-        HOT_SLOTS
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (*f, slot(i + row * SLOT_ROW2))),
-    )
-    .chain([
-        ("hudPriSkillButton", slot(SLOT_LEFT)),
-        ("hudSecSkillButton", slot(SLOT_RIGHT)),
-    ]);
-    // The worn items' granted skills: one walk of the loadout for every slot.
-    let grants = loadout.map(|l| gd_sim::skills::item_skill_grants(&data.db, &l.items));
+    let shown = HudSlot::SKILL.into_iter().map(|s| {
+        let skill = match s {
+            HudSlot::Evade => Some(evade),
+            HudSlot::PriPotion => Some(health_potion()),
+            HudSlot::SecPotion => Some(energy_potion()),
+            HudSlot::PriSkill => slot(SLOT_LEFT),
+            HudSlot::SecSkill => slot(SLOT_RIGHT),
+            _ => slot(s.index() - HudSlot::Hot1.index() + row * SLOT_ROW2),
+        };
+        (s, skill)
+    });
+    let grants = loadout.map(|l| gd_sim::skills::item_skill_grants(data.db, &l.items));
     let mut out = Vec::new();
-    for (field, skill) in shown {
+    for (slot, skill) in shown {
         let Some(skill) = skill else { continue };
         let is_default = skill == evade || skill == health_potion() || skill == energy_potion();
         let level = book.level(skill);
@@ -875,18 +901,18 @@ fn hot_statics(
             });
         let learned = is_default || level > 0 || granted;
         let rec = data.db.get(skill.as_str());
-        let class = rec.as_ref().map(|r| r.class.clone()).unwrap_or_default();
+        let class = rec.as_ref().map_or("", |r| r.class);
         out.push(HotStatic {
-            field,
+            slot,
             toggle: loadout.is_some_and(|l| l.skills.level(skill) > 0 || gear > 0)
-                && gd_sim::skills::is_toggle(&class),
+                && gd_sim::skills::is_toggle(class),
             cost: if is_default {
                 0.0
             } else {
                 gd_sim::skill_tooltip::energy_cost(&ctx, skill.as_str(), granted)
             },
             weapons_ok: match (links, rec.as_ref()) {
-                (Some(l), Some(rec)) => l.weapons_allow(&data.db, rec, skill),
+                (Some(l), Some(rec)) => l.weapons_allow(data.db, rec, skill),
                 _ => true,
             },
             charged: class.starts_with("Skill_WeaponPool_Charged")
@@ -894,7 +920,7 @@ fn hot_statics(
             skill,
             is_default,
             learned,
-            class,
+            energy: EnergyRule::of(class),
         });
     }
     out
@@ -902,24 +928,28 @@ fn hot_statics(
 
 /// A timed skill debuff's icon text (`PlayerStatusIcons::RefreshIcon` type 0): `ms / 1000 + 1` while under 3000 ms are
 /// left and the total is known.
-fn countdown_text(left: f32, total: f32) -> Option<String> {
-    countdown_secs(left, total).map(|s| s.to_string())
+fn countdown_secs(left: f32, total: f32) -> Option<u8> {
+    let ms = (left * 1000.0) as i32;
+    (ms < 3000 && total > 0.0).then(|| (ms / 1000 + 1) as u8)
 }
 
-fn countdown_secs(left: f32, total: f32) -> Option<i32> {
-    let ms = (left * 1000.0) as i32;
-    (ms < 3000 && total > 0.0).then(|| ms / 1000 + 1)
+/// What an icon of the target's debuff strip is: an own skill, a received buff record or a DoT icon bitmap
+/// ([`StripSeen`]).
+#[derive(Clone, Copy, PartialEq)]
+pub enum StripKey {
+    Own(Sym),
+    Buff(Sym),
+    Dot(Sym),
 }
 
 #[derive(Default)]
 pub struct StripSeen {
     target: Option<Entity>,
-    keys: Vec<String>,
-    /// The last [`target_strip`] output and the inputs it was built from: the
-    /// received buffs' change tick and count (their timers tick without a
-    /// change tick, `gd_game::skill_buffs::run_buffs`; an expiry only shrinks
-    /// the list) and the afflictions' change tick.
-    strip: Vec<(String, gd_ui::status::TargetDebuff)>,
+    keys: Vec<StripKey>,
+    /// The last [`target_strip`] output and its inputs: the received buffs' change tick and count (their timers
+    /// tick without a change tick, `gd_game::skill_buffs::run_buffs`; an expiry only shrinks the list) and the
+    /// afflictions' change tick.
+    strip: Vec<(StripKey, gd_ui::status::TargetDebuff)>,
     src: (
         Option<anvil_ecs::change_detection::Tick>,
         usize,
@@ -935,8 +965,7 @@ impl StripSeen {
     fn retarget(&mut self, target: Option<Entity>) {
         if self.target != target {
             self.target = target;
-            self.keys.retain(|k| k.starts_with("d:"));
-            // The new target's ticks may equal the old one's: its strip is computed anew.
+            self.keys.retain(|k| matches!(k, StripKey::Dot(_)));
             self.src = Default::default();
             self.strip.clear();
         }
@@ -954,8 +983,7 @@ impl StripSeen {
             }
         }
         self.keys.truncate(n);
-        self.keys
-            .extend(self.strip[n..].iter().map(|e| e.0.clone()));
+        self.keys.extend(self.strip[n..].iter().map(|e| e.0));
     }
 }
 
@@ -969,7 +997,7 @@ impl StripSeen {
 /// is its own record's `skillUpBitmapName` (the first of a list; `Skill::GetTrackableIcon` is empty for buffs, then
 /// `SkillProfile::GetUpBitmapName(1)` of the buff's own profile): a debuff record without one shows nothing (the stock
 /// pet auras of the Arcane Seal and the Elemental Seeker, item bleed vulnerabilities). A timed one under 3 s left shows
-/// `ms / 1000 + 1` in red. Keys: `a:` + an own skill, `s:` + the buff record, `d:` + the DoT icon ([`StripSeen`]). The
+/// `ms / 1000 + 1` in red. Keys: [`StripKey`] (an own skill, the buff record, the DoT icon; [`StripSeen`]). The
 /// active list (Game.dll `SkillManager::GetActiveSkillList`: list `SkillManager.activeSkillList` first) gets every own
 /// skill set to a level above 0 (`Skill::SetSkillLevel` → `AddToActiveList`; received buffs and sub-skills are flagged
 /// `Skill.notInActiveList` by `CreateSkillBuff` / `AddSubSkills` and stay off it), in load order: for a monster its
@@ -984,20 +1012,24 @@ pub fn target_strip(
     monster: Option<&gd_game_core::monsters::Monster>,
     received: Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
     afflictions: Option<&Afflictions>,
-) -> Vec<(String, gd_ui::status::TargetDebuff)> {
+    dot_icons: &[Option<Sym>],
+) -> Vec<(StripKey, gd_ui::status::TargetDebuff)> {
     let icon_of = |path: Sym| {
-        db.get(path.as_str())
+        static ICONS: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
+        db.get_sym(path)
             .filter(|r| gd_game_core::skill_buffs::is_debuff(r) && !r.bool("hideFromUI"))
             .and_then(|r| {
-                r.str("skillUpBitmapName")
-                    .and_then(|i| i.split(';').next())
-                    .filter(|i| !i.is_empty())
-                    .map(str::to_owned)
+                *ICONS.get_or_fresh(r, || {
+                    r.str("skillUpBitmapName")
+                        .and_then(|i| i.split(';').next())
+                        .filter(|i| !i.is_empty())
+                        .map(Sym::new)
+                })
             })
     };
-    let mut out: Vec<(String, gd_ui::status::TargetDebuff)> = monster
+    let mut out: Vec<(StripKey, gd_ui::status::TargetDebuff)> = monster
         .and_then(|m| {
-            db.get(&m.record)
+            db.get_sym(m.record)
                 .map(|r| gd_sim::actor::monster_skill_levels(r, m.level))
         })
         .unwrap_or_default()
@@ -1005,8 +1037,8 @@ pub fn target_strip(
         .filter_map(|(skill, _)| {
             let icon = icon_of(skill)?;
             Some((
-                format!("a:{}", skill.as_str()),
-                gd_ui::status::TargetDebuff { icon, text: None },
+                StripKey::Own(skill),
+                gd_ui::status::TargetDebuff { icon, secs: None },
             ))
         })
         .collect();
@@ -1016,23 +1048,18 @@ pub fn target_strip(
             continue;
         };
         out.push((
-            format!("s:{}", b.buff.as_str()),
+            StripKey::Buff(b.buff),
             TargetDebuff {
                 icon,
-                text: countdown_text(b.left, b.total),
+                secs: countdown_secs(b.left, b.total),
             },
         ));
     }
-    let mut dots = Vec::new();
-    dot_icons(afflictions, &mut dots);
+    let (mut afflicted, mut dots) = (Vec::new(), Vec::new());
+    dot_icons_into(afflictions, dot_icons, &mut afflicted, &mut dots);
     for d in dots {
-        out.push((
-            format!("d:{}", d.icon),
-            TargetDebuff {
-                icon: d.icon.to_owned(),
-                text: None,
-            },
-        ));
+        let icon = d.icon;
+        out.push((StripKey::Dot(icon), TargetDebuff { icon, secs: None }));
     }
     out
 }
@@ -1043,12 +1070,12 @@ pub fn target_strip(
 /// so a change with the window closed rebuilds on the frame it opens.
 #[derive(Default)]
 pub struct SheetCache(
-    /// The sheet's inputs: the player's and the pet's profile (held, compared with `Arc::ptr_eq`), the
+    /// The sheet's inputs: the player's and the pet's profile ([`Profiles::key`]), the
     /// DPS values, the last foes and the resistance reduction with the afflictions' change tick it
     /// was read at.
     Option<(
-        alloc::sync::Arc<gd_sim::actor::Profile>,
-        Option<alloc::sync::Arc<gd_sim::actor::Profile>>,
+        (u32, u32),
+        Option<(u32, u32)>,
         SheetDps,
         gd_sim::sheet::LastFoes,
         (
@@ -1056,34 +1083,29 @@ pub struct SheetCache(
             gd_sim::sheet::Reductions,
         ),
     )>,
-    alloc::collections::BTreeMap<String, String>,
-    alloc::collections::BTreeMap<String, gd_sim::sheet::RollValues>,
+    gd_sim::sheet::Rows<String>,
+    gd_sim::sheet::Rows<gd_sim::sheet::RollValues>,
     gd_sim::sheet::ArmorBreakdown,
     /// The caster's hot slots the hotbar icons were built from.
     Vec<Option<Sym>>,
     /// Sheet rows + play stat rows (what `HudValues::stats` shows).
-    alloc::collections::BTreeMap<String, String>,
+    gd_sim::sheet::Rows<String>,
     /// The play-stat values the stat rows were built from (the minute of play time, kills, champion
     /// kills, deaths, the rounded greatest damage dealt / taken).
     (u32, u32, u32, u32, i64, i64),
     HotCache,
 );
 
-fn publish_rows(
-    dst: &mut alloc::collections::BTreeMap<String, String>,
-    rows: &alloc::collections::BTreeMap<String, String>,
-) {
-    dst.retain(|k, _| rows.contains_key(k));
-    for (k, v) in rows {
+fn publish_rows(dst: &mut gd_sim::sheet::Rows<String>, rows: &gd_sim::sheet::Rows<String>) {
+    dst.retain(|k, _| rows.contains(k));
+    for (k, v) in rows.iter() {
         match dst.get_mut(k) {
             Some(old) => {
                 if old != v {
                     old.clone_from(v);
                 }
             }
-            None => {
-                dst.insert(k.clone(), v.clone());
-            }
+            None => dst.insert(k, v.clone()),
         }
     }
 }
@@ -1097,7 +1119,7 @@ fn stat_rows(
     session: &gd_game::play_stats::PlayCounts,
     mode: Option<&gd_game_core::session::GameMode>,
     loadout: Option<&gd_game_core::player::Loadout>,
-) -> alloc::collections::BTreeMap<String, String> {
+) -> gd_sim::sheet::Rows<String> {
     let mut ps = loaded.map(|c| c.0.stats.clone());
     if let Some(ps) = &mut ps {
         session.apply(ps);
@@ -1118,7 +1140,8 @@ fn stat_rows(
         deaths: ps.as_ref().map_or(session.deaths, |p| p.deaths),
         greatest_monster: session
             .greatest(loaded.map(|c| &c.0.stats), difficulty)
-            .name,
+            .name
+            .into_owned(),
         // `Player::GetItemLevel` divides by every attached item; `Item::Load` reads `itemLevel` with default 0.
         item_levels: loadout
             .map(|l| {
@@ -1139,26 +1162,27 @@ fn stat_rows(
 
 /// The character window's numbers (the profile's sheet, the DPS rows, the
 /// skill bonus rows and the pet bonus rows) and the rollovers.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn sheet(
+    profiles: &Profiles,
     cb: &Combatant,
     rules: &gd_sim::actor::Rules,
     dps: &SheetDps,
     data: &GameData,
     loadout: Option<&gd_game_core::player::Loadout>,
     pet: Option<&(
-        alloc::sync::Arc<gd_sim::actor::Profile>,
-        Vec<(gd_formats::arz::Record, usize)>,
-        Vec<(gd_formats::arz::Record, usize)>,
+        u32,
+        Vec<(alloc::borrow::Cow<gd_formats::arz::Record>, usize)>,
+        Vec<(alloc::borrow::Cow<gd_formats::arz::Record>, usize)>,
     )>,
     reduction: &gd_sim::sheet::Reductions,
     foes: &gd_sim::sheet::LastFoes,
 ) -> (
-    alloc::collections::BTreeMap<String, String>,
-    alloc::collections::BTreeMap<String, gd_sim::sheet::RollValues>,
+    gd_sim::sheet::Rows<String>,
+    gd_sim::sheet::Rows<gd_sim::sheet::RollValues>,
 ) {
     let (mut stats, rollovers) = gd_sim::sheet::numbers_and_rollovers(
-        &cb.profile,
+        &profiles[cb.profile],
         rules,
         dps.number(),
         dps.attacks_per_second,
@@ -1168,23 +1192,29 @@ fn sheet(
     );
     if let Some(l) = loadout {
         let (all, masteries) =
-            gd_sim::skills::sheet_augments(&data.db, &data.skill_trees(), &l.items);
+            gd_sim::skills::sheet_augments(data.db, data.skill_trees(), &l.items);
         stats.extend(gd_sim::sheet::augment_rows(all, masteries));
+        fn refs<'a>(
+            v: &'a [(alloc::borrow::Cow<gd_formats::arz::Record>, usize)],
+        ) -> Vec<(&'a gd_formats::arz::Record, usize)> {
+            v.iter().map(|(r, li)| (&**r, *li)).collect()
+        }
         stats.extend(gd_sim::sheet::pet_rows(
-            pet.map_or(&[], |p| &p.2),
-            pet.map_or(&[], |p| &p.1),
-            pet.map(|p| &*p.0),
+            data.db,
+            &pet.map_or_else(Vec::new, |p| refs(&p.2)),
+            &pet.map_or_else(Vec::new, |p| refs(&p.1)),
+            pet.map(|p| &profiles[p.0]),
             rules,
         ));
     }
-    // The sheet's page II names the two mouse skills (their display tags).
+    use gd_sim::sheet::Row;
     for (n, sk) in [&dps.left, &dps.right].into_iter().enumerate() {
         if let Some((tag, _)) = sk {
-            stats.insert(format!("list.SkillTag{n}"), tag.clone());
+            stats.insert([Row::ListSkillTag0, Row::ListSkillTag1][n], tag.clone());
             // `CharacterWindow::UpdatePage2`: red while the character's outgoing damage is reduced.
             let red = if reduction.damage { "^r" } else { "" };
             stats.insert(
-                format!("list.SkillDmg{n}"),
+                [Row::ListSkillDmg0, Row::ListSkillDmg1][n],
                 format!("{red}{}", SheetDps::hit_text(dps.hits[n])),
             );
         }
@@ -1192,17 +1222,23 @@ fn sheet(
     // The Weapon Damage row (`CharacterWindow::CombineHandDamage`'s rounded pair): `IntFormat` only when both ends
     // are equal; unlike the skill rows it has no "min is 0" case.
     let (lo, hi) = dps.weapon_hit;
-    stats.insert("list.AvgDmg".into(), gd_sim::sheet::dash(lo, hi, ""));
+    stats.insert(Row::ListAvgDmg, gd_sim::sheet::dash(lo, hi, ""));
     (stats, rollovers)
 }
 
 /// The duration-damage / debuff / crowd-control types with seconds left,
 /// one icon per bitmap, written into `v` (none without afflictions).
-fn dot_icons(a: Option<&Afflictions>, v: &mut Vec<DotIcon>) {
+fn dot_icons_into(
+    a: Option<&Afflictions>,
+    icons: &[Option<Sym>],
+    scratch: &mut Vec<(gd_sim::attributes::CombatType, f32, i32)>,
+    v: &mut Vec<DotIcon>,
+) {
     v.clear();
     let Some(a) = a else { return };
-    for (ty, secs, magnitude) in a.status_detail() {
-        let Some(icon) = debuff_icon(ty) else {
+    a.status_detail(scratch);
+    for &(ty, secs, magnitude) in scratch.iter() {
+        let Some(icon) = icons[ty as usize - 1] else {
             continue;
         };
         match v.iter_mut().find(|x| x.icon == icon) {

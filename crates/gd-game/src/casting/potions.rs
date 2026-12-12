@@ -17,7 +17,9 @@ use super::*;
 
 /// `Character::TakeBonus` of a `OneShot_*` item's bonus fields: `life_pts` + `life_pct` % of max life and
 /// `mana_pct` % of max energy at once, `life_slow` % of max life into the restore pool.
+#[allow(clippy::too_many_arguments)] // the bonus fields and the target's state, passed flat
 pub fn take_bonus(
+    profiles: &Profiles,
     data: &GameData,
     commands: &mut Commands,
     e: Entity,
@@ -26,7 +28,7 @@ pub fn take_bonus(
     pools: Option<&PotionOverTime>,
     (life_pts, life_pct, life_slow, mana_pct): (f32, f32, f32, f32),
 ) {
-    let sheet = &cb.profile.sheet;
+    let sheet = &profiles[cb.profile].sheet;
     let (life_max, energy_max, energy_cap) = (sheet.life, sheet.energy, sheet.usable_energy());
     let h = 1.0 + sheet.heal_increase * 0.01;
     let heal = bonus_life(sheet, life_pts, life_pct);
@@ -44,9 +46,10 @@ pub fn take_bonus(
     }
 }
 
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // ECS query tuple
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub fn potions(
+    profiles: Res<Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut requests: MessageReader<UsePotion>,
     data: Res<GameData>,
@@ -93,14 +96,14 @@ pub fn potions(
     } else {
         return;
     };
-    let Some(rec) = data.db.get(skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(skill) else {
         return;
     };
     let mods: Vec<(&Record, usize)> = links
         .map(|l| {
             l.mods_of(skill)
                 .iter()
-                .filter_map(|(m, li)| data.db.get(m.as_str()).map(|r| (r, *li)))
+                .filter_map(|(m, li)| data.db.get_sym(*m).map(|r| (r, *li)))
                 .collect()
         })
         .unwrap_or_default();
@@ -114,7 +117,7 @@ pub fn potions(
             caster.cooldowns.get(skill).copied().unwrap_or(0.0)
         );
         // `HotSlotOptionPotion::Activate`: an undrinkable potion says so while its bar is not full.
-        let sheet = &cb.profile.sheet;
+        let sheet = &profiles[cb.profile].sheet;
         let (id, short) = if skill == health_potion() {
             ("1", cb.life.max(0.0) < sheet.life)
         } else {
@@ -129,7 +132,7 @@ pub fn potions(
         return;
     }
     let potency = 1.0 + (total("modifierPotency") + total("potionTransfusion")) * 0.01;
-    let sheet = &cb.profile.sheet;
+    let sheet = &profiles[cb.profile].sheet;
     let (life_max, energy_max, energy_cap) = (sheet.life, sheet.energy, sheet.usable_energy());
     let h = 1.0 + sheet.heal_increase * 0.01;
     // The potion's own fields (none with transfusion; infusion moves the instant parts into the pool), then each
@@ -219,9 +222,7 @@ pub fn potions(
     let cdr = gd_game_core::casting::own_skill_attribute(
         core::iter::once((rec, 0)).chain(mods.iter().copied()),
         "skillCooldownReduction",
-    ) + cb
-        .profile
-        .skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction);
+    ) + profiles[cb.profile].skill_attribute(gd_sim::actor::SkillAttr::CooldownReduction);
     caster.cooldowns.start(
         skill,
         total("skillCooldownTime") * (1.0 - cdr * 0.01),
@@ -234,9 +235,8 @@ pub fn potions(
         point: tf.translation,
         mode: crate::secondary::Mode::Normal,
         level_index: 0,
-        replica: false,
     });
-    if let Some(fx) = rec.str("skillActivatedAuraName") {
+    if let Some(fx) = gd_game_core::skill_fx::activated_aura(rec) {
         spawn_fx(
             &mut commands,
             &data,
@@ -250,6 +250,7 @@ pub fn potions(
 /// expression of [`super::caster::regen_and_cooldowns`].
 #[inline(never)]
 pub(super) fn potion_over_time(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
@@ -258,10 +259,10 @@ pub(super) fn potion_over_time(
     let dt = time.delta_secs();
     let (life_feed, _, _, _) = resource_behavior(&data);
     for (e, mut p, mut cb) in &mut q {
-        let sheet = &cb.profile.sheet;
+        let sheet = &profiles[cb.profile].sheet;
         let life = (sheet.life / life_feed * dt).min(p.life);
         p.life -= life;
-        cb.life = (cb.life + life).min(cb.profile.sheet.life);
+        cb.life = (cb.life + life).min(profiles[cb.profile].sheet.life);
         if p.life <= 0.0 && p.energy <= 0.0 {
             commands.entity(e).try_strip::<PotionOverTime>();
         }
@@ -277,7 +278,7 @@ pub(super) fn fx_test(
     data: Res<GameData>,
     players: Query<&Transform, With<Player>>,
 ) {
-    let Some(rec) = hooks.gameplay.fx_test.as_deref() else {
+    let Some(rec) = hooks.gameplay.fx_test.as_deref().map(Sym::new) else {
         return;
     };
     let Some(p) = players.single() else { return };

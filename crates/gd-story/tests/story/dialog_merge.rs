@@ -1,7 +1,6 @@
 //! Conversation window flow (`ConversationWindow::UpdateStep`): the first speech
 //! whose conditions hold is shown, later ones with flag bit 1 are merged in
 //! (actions run, responses appended, not recorded as used).
-use alloc::sync::Arc;
 use gd_formats::cnv::{Conversation, Step, StepType};
 use gd_formats::qst::{Action, Texts};
 use gd_story::story::{Coords, Dialogs, ObjClass, Player, QuestDefs, Story, WorldObject};
@@ -86,27 +85,19 @@ fn conversation() -> Conversation {
 }
 
 fn story() -> Story {
-    let dialogs = Dialogs::new(
-        [("conversations/test.cnv".into(), Arc::new(conversation()))]
-            .into_iter()
-            .collect(),
-    );
-    let mut s = Story::new(
-        Arc::new(QuestDefs::default()),
-        dialogs,
-        Player::new_character(1, "T"),
-    );
+    let dialogs = Dialogs::new(vec![("conversations/test.cnv".into(), conversation())]);
+    let mut s = Story::new(QuestDefs::default(), dialogs, Player::new_character(1, "T"));
     s.entities.insert(
         NPC,
         ObjClass::Npc,
         Coords::at([0.0; 3]),
         true,
         WorldObject {
-            record: "records/test.dbr".into(),
+            record: gd_formats::sym::Sym::new("records/test.dbr"),
             locked: false,
             open: false,
             broken: false,
-            conversation: Some("conversations/test.cnv".into()),
+            conversation: Some(0),
             available_for_conversation: true,
             scripted: false,
         },

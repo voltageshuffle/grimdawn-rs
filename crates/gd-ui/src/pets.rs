@@ -167,7 +167,7 @@ struct PortraitFlash {
     left: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -181,10 +181,10 @@ fn build(
     roots: Roots,
     mut layout: ResMut<PortraitLayout>,
     mut flashes: Query<&mut PortraitFlash>,
-    // The pet records' (StatusIcon, StatusIconRed); cleared with a new session.
-    mut icons: Local<HashMap<String, (String, String)>>,
+    // The pet records' (StatusIcon, StatusIconRed), keyed by record address; cleared with a new session.
+    mut icons: Local<HashMap<usize, (&'static str, &'static str)>>,
     mut built: Local<Option<(UVec3, Vec<Shown>, PetMenu, Option<usize>)>>,
-    values: Res<super::HudValues>,
+    (values, profiles): (Res<super::HudValues>, Res<gd_game_core::combat::Profiles>),
     mut assets: gd_ui_kit::UiAssets,
 ) {
     if fresh.begun() {
@@ -217,14 +217,13 @@ fn build(
         let Ok((_, pet, _, _)) = pets.get(e) else {
             continue;
         };
-        if !icons.contains_key(pet.record()) {
-            let prec = data.db.get(pet.record());
-            let g = |k: &str| prec.and_then(|r| r.str(k)).unwrap_or_default().to_owned();
-            icons.insert(
-                pet.record().to_owned(),
-                (g("StatusIcon"), g("StatusIconRed")),
-            );
-        }
+        icons
+            .entry(pet.record().as_ptr() as usize)
+            .or_insert_with(|| {
+                let prec = data.db.get(pet.record());
+                let g = |k: &str| prec.and_then(|r| r.str(k)).unwrap_or_default();
+                (g("StatusIcon"), g("StatusIconRed"))
+            });
     }
     let mut shown: Vec<(Entity, &str, Stance, bool, &[String])> = Vec::new();
     for &e in &order {
@@ -251,7 +250,7 @@ fn build(
             }
         };
         let red = dead || cb.life <= 0.0 || left > 0.0;
-        let (normal, red_icon) = &icons[pet.record()];
+        let (normal, red_icon) = icons[&(pet.record().as_ptr() as usize)];
         let buffs = values
             .pet_buffs
             .iter()
@@ -343,10 +342,10 @@ fn build(
         let Ok((_, pet, cb, _)) = pets.get(p.pet) else {
             continue;
         };
-        let frac = (cb.life / cb.profile.sheet.life.max(1.0)).clamp(0.0, 1.0);
+        let frac = (cb.life / profiles[cb.profile].sheet.life.max(1.0)).clamp(0.0, 1.0);
         // `CurrentMana / GetAttribute(5)`, 0 when either is 0 (`PlayerPortrait::Update`).
-        let mana = if cb.profile.sheet.energy > 0.0 {
-            (pet.energy / cb.profile.sheet.energy).clamp(0.0, 1.0)
+        let mana = if profiles[cb.profile].sheet.energy > 0.0 {
+            (pet.energy / profiles[cb.profile].sheet.energy).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -459,6 +458,7 @@ fn build(
 }
 
 fn animate_bars(
+    profiles: Res<gd_game_core::combat::Profiles>,
     pets: Query<(&Pet, &Combatant)>,
     mut fills: Query<(&PetBarFill, &mut Node, &mut Visibility)>,
 ) {
@@ -467,13 +467,13 @@ fn animate_bars(
             continue;
         };
         let frac = if f.mana {
-            if cb.profile.sheet.energy > 0.0 {
-                (pet.energy / cb.profile.sheet.energy).clamp(0.0, 1.0)
+            if profiles[cb.profile].sheet.energy > 0.0 {
+                (pet.energy / profiles[cb.profile].sheet.energy).clamp(0.0, 1.0)
             } else {
                 0.0
             }
         } else {
-            (cb.life / cb.profile.sheet.life.max(1.0)).clamp(0.0, 1.0)
+            (cb.life / profiles[cb.profile].sheet.life.max(1.0)).clamp(0.0, 1.0)
         };
         vis.set_if_neq(if frac > 0.0 {
             Visibility::Inherited
@@ -552,7 +552,7 @@ fn test_hooks(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     armed: Res<gd_game::hotbar::ArmedSlot>,

@@ -34,7 +34,6 @@
 //!   area other than the last one announced shows its `nameTag` as a type-0 cinematic text
 //!   ([`announce`]).
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
 
 use gd_game_core::data::GameData;
@@ -53,10 +52,10 @@ pub struct InChallengeArea {
     pub record: String,
 }
 
-/// The combat rules of a character in a challenge area; the profile rebuilds use them instead
-/// of [`CombatRules`].
-#[derive(Component, Clone)]
-pub struct AreaRules(pub Arc<Rules>);
+/// The combat rules of a character in a challenge area, as the index of [`ChallengeAreas::rules_of`]; the profile
+/// rebuilds use them instead of [`CombatRules`].
+#[derive(Component, Clone, Copy)]
+pub struct AreaRules(pub u32);
 
 /// One area object: its record and the mutator paks `GenerateMutators` rolled.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,9 +70,9 @@ pub struct ChallengeAreas {
     pub areas: HashMap<[i32; 4], Area>,
     /// The last displayed area whose name was announced (`UIPlayerHud.announcedChallengeArea`).
     pub announced: Option<[i32; 4]>,
-    /// Derived rules per (area, keeps the session's mutators), for `rules_of`.
-    rules: HashMap<([i32; 4], bool), Arc<Rules>>,
-    rules_of: Option<Arc<Rules>>,
+    /// Derived rules per (area, keeps the session's mutators), the indexes [`AreaRules`] holds; a changed
+    /// [`CombatRules`] rebuilds them in place ([`Self::rebase`]).
+    variants: Vec<(([i32; 4], bool), Rules)>,
 }
 
 impl ChallengeAreas {
@@ -85,32 +84,49 @@ impl ChallengeAreas {
         })
     }
 
-    /// The rules of a character in area `id`; `keep`: the session's mutators stay.
+    /// The [`AreaRules`] index of a character in area `id`; `keep`: the session's mutators stay.
     pub fn rules(
         &mut self,
         db: &gd_formats::vfs::Database,
-        base: &Arc<Rules>,
+        base: &Rules,
         id: [i32; 4],
         keep: bool,
-    ) -> Option<Arc<Rules>> {
-        if !self.rules_of.as_ref().is_some_and(|r| Arc::ptr_eq(r, base)) {
-            self.rules.clear();
-            self.rules_of = Some(base.clone());
+    ) -> Option<AreaRules> {
+        if let Some(i) = self.variants.iter().position(|v| v.0 == (id, keep)) {
+            return Some(AreaRules(i as u32));
         }
-        if let Some(r) = self.rules.get(&(id, keep)) {
-            return Some(r.clone());
+        let rules = self.derive(db, base, id, keep)?;
+        self.variants.push(((id, keep), rules));
+        Some(AreaRules(self.variants.len() as u32 - 1))
+    }
+
+    /// The rules of `area`.
+    pub fn rules_of(&self, area: AreaRules) -> &Rules {
+        &self.variants[area.0 as usize].1
+    }
+
+    /// `base` changed: every variant is derived from it again, keeping its index.
+    fn rebase(&mut self, db: &gd_formats::vfs::Database, base: &Rules) {
+        for i in 0..self.variants.len() {
+            let (id, keep) = self.variants[i].0;
+            if let Some(r) = self.derive(db, base, id, keep) {
+                self.variants[i].1 = r;
+            }
         }
+    }
+
+    fn derive(
+        &self,
+        db: &gd_formats::vfs::Database,
+        base: &Rules,
+        id: [i32; 4],
+        keep: bool,
+    ) -> Option<Rules> {
         let area = self.areas.get(&id)?;
         let adjustment = db
             .get(&area.record)
             .and_then(|r| r.str("difficultyAdjustment"));
-        let r = Arc::new(base.with_challenge_area(
-            db,
-            adjustment,
-            (!keep).then_some(&area.mutators[..]),
-        ));
-        self.rules.insert((id, keep), r.clone());
-        Some(r)
+        Some(base.with_challenge_area(db, adjustment, (!keep).then_some(&area.mutators[..])))
     }
 }
 
@@ -196,13 +212,13 @@ pub fn challenge_area_at(
 /// Shattered Realm's dungeon.
 fn keeps_mutators(rt: Option<&gd_game_core::story::StoryRuntime>, region: Option<usize>) -> bool {
     let Some(rt) = rt else { return false };
-    let s = rt.story.borrow();
+    let s = &rt.story;
     s.game.survival_mode || region.is_some_and(|r| s.endless.in_dungeon(r, false))
 }
 
 /// `Player::UpdateSelf`'s challenge-area step: the area, its effect pak, the debuff timer and
 /// the name announcement.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn track_challenge_area(
     mut commands: Commands,
@@ -236,7 +252,7 @@ fn track_challenge_area(
             if left <= 0
                 && let Some(cur) = cur
             {
-                let area = areas.area(&data.db, cur.id, &cur.record).clone();
+                let area = areas.area(data.db, cur.id, &cur.record).clone();
                 apply_debuff(
                     &mut commands,
                     &data,
@@ -261,7 +277,7 @@ fn track_challenge_area(
             match now {
                 Some((id, record)) => {
                     debug!("challenge area: {record}");
-                    let area = areas.area(&data.db, id, record).clone();
+                    let area = areas.area(data.db, id, record).clone();
                     commands.entity(player).try_put(InChallengeArea {
                         id,
                         record: record.to_owned(),
@@ -269,13 +285,13 @@ fn track_challenge_area(
                     let rec = data.db.get(record);
                     let pak = rec
                         .as_ref()
-                        .and_then(|r| r.str("auraCharFxPakName").map(str::to_owned))
+                        .and_then(|r| r.str("auraCharFxPakName"))
                         .filter(|p| !p.is_empty());
                     if let Some(pak) = pak {
                         crate::casting::attach_buff_fx(
                             &mut commands,
                             &data,
-                            &pak,
+                            Sym::new(pak),
                             player,
                             Sym::new(record),
                             false,
@@ -362,7 +378,7 @@ fn buff_active(
         s == buff
             || data
                 .db
-                .get(s.as_str())
+                .get_sym(s)
                 .and_then(gd_sim::skills::profile_name)
                 .is_some_and(|p| p.eq_ignore_ascii_case(buff.as_str()))
     };
@@ -395,12 +411,12 @@ fn apply_debuff(
     }
     let secs = debuff_ms(data, &area.record) as f32 / 1000.0;
     let b = gd_game_core::skill_buffs::ReceivedBuff::new(
-        &data.db,
+        data.db,
         Sym::new(debuff),
         Sym::new(debuff),
         0,
         player,
-        Vec::new(),
+        &[],
         secs,
     );
     let put = match received {
@@ -443,7 +459,7 @@ fn monster_challenge_area(
         let Some((id, record)) = challenge_area_at(&levels, Some(m.slot.0), tf.translation) else {
             continue;
         };
-        areas.area(&data.db, id, record);
+        areas.area(data.db, id, record);
         commands.entity(e).try_put(InChallengeArea {
             id,
             record: record.to_owned(),
@@ -468,7 +484,7 @@ fn pet_challenge_area(
         }
         match now {
             Some((id, record)) => {
-                areas.area(&data.db, id, record);
+                areas.area(data.db, id, record);
                 commands.entity(e).try_put(InChallengeArea {
                     id,
                     record: record.to_owned(),
@@ -498,7 +514,7 @@ fn pet_profiles(
 }
 
 /// Keeps [`AreaRules`] (and the profile) in step with [`InChallengeArea`] and [`CombatRules`].
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the engine system params
 fn area_rules(
     mut commands: Commands,
     data: Res<GameData>,
@@ -522,6 +538,9 @@ fn area_rules(
         Without<InChallengeArea>,
     >,
 ) {
+    if rules.is_changed() {
+        areas.rebase(data.db, &rules.0);
+    }
     let player_region = gd_game_core::riftgates::player_region(rt.as_deref());
     for (e, area, monster, ms, is_player, has_rules) in &mut q {
         if !(area.is_changed() || rules.is_changed() || !has_rules) {
@@ -533,11 +552,11 @@ fn area_rules(
         }
         let region = monster.map(|m| m.slot.0).or(player_region);
         let keep = keeps_mutators(rt.as_deref(), region);
-        areas.area(&data.db, area.id, &area.record);
-        let Some(r) = areas.rules(&data.db, &rules.0, area.id, keep) else {
+        areas.area(data.db, area.id, &area.record);
+        let Some(r) = areas.rules(data.db, &rules.0, area.id, keep) else {
             continue;
         };
-        commands.entity(e).try_put(AreaRules(r));
+        commands.entity(e).try_put(r);
         if is_player {
             commands
                 .entity(e)

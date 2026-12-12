@@ -33,11 +33,11 @@ use crate::movement::MovePath;
 use crate::nav::NavObstacle;
 use crate::prelude::*;
 use crate::teleport::{PendingTravel, TeleportActivity, TeleportStep};
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
+use anvil_scene::assets::{Assets, Handle};
 use gd_formats::anm::{self, Animation};
 use gd_formats::msh::Mesh as Msh;
-use gd_game_core::character::AnimCache;
+use gd_game_core::character::{AnimCache, mesh_of};
 use gd_game_core::creature::BodyCache;
 use gd_game_core::data::GameData;
 use gd_game_core::player::Player;
@@ -53,7 +53,7 @@ impl Plugin for DoorsPlugin {
             .init_default::<DoorStates>()
             .init_default::<PendingTravel>()
             .init_default::<TeleportActivity>()
-            .add_msg::<DestinationReady>()
+            .add_message::<DestinationReady>()
             .add_systems(
                 Update,
                 (
@@ -107,14 +107,14 @@ pub fn restore_doors(
         if d.open == open {
             continue;
         }
-        let Some(rec) = data.db.get(&d.record) else {
+        let Some(rec) = data.db.get_sym(d.record) else {
             continue;
         };
         let d = &mut *d;
         set_open(&mut commands, &mut anims, &data, e, d, rec, open);
         // At once: the animation at its end (an item door's callbacks run to it in `advance_doors`).
         if let Some(a) = d.anim.as_mut() {
-            a.time = a.anim.num_frames as f32 / a.anim.frame_rate.max(1) as f32;
+            a.time = a.num_frames as f32 / a.frame_rate.max(1) as f32;
         }
     }
 }
@@ -159,7 +159,7 @@ pub fn run_teleport(
 
 #[derive(Component)]
 pub struct Door {
-    pub record: String,
+    pub record: Sym,
     pub uid: Option<[u32; 4]>,
     pub open: bool,
     /// `Actor::GetRadius`.
@@ -174,7 +174,7 @@ pub struct Door {
     pub remove_while_open: bool,
     /// The last open animation has an "Obstacle" callback point.
     pub obstacle_cb: bool,
-    pub msh: Arc<Msh>,
+    pub msh: Handle<Msh>,
     /// The open / close animation and its clock.
     pub anim: Option<DoorAnim>,
     /// `FixedItemDoor` callbacks still due: "Obstacle" points after frame `done` of an opening (`true`) or
@@ -184,11 +184,26 @@ pub struct Door {
     pub auto_close: Option<i32>,
     /// `FixedDoor.autoCloseDelay` (ms).
     pub close_in_ms: i32,
+    /// The record's terms of [`Self::is_of_interest`].
+    interest: Interest,
+}
+
+/// What a door's record says about `IsOfInterest`: `openOnly`, a non-empty `lockedTextTag` / `lockedTag`, and
+/// `interaction` ("Open" 1, "Close" 2, else 0).
+#[derive(Clone, Copy)]
+struct Interest {
+    open_only: bool,
+    locked_text: bool,
+    locked_tag: bool,
+    interaction: u8,
 }
 
 #[derive(Clone)]
 pub struct DoorAnim {
-    pub anim: Arc<Animation>,
+    pub anim: Handle<Animation>,
+    /// The clip's [`Animation::frame_rate`] and [`Animation::num_frames`].
+    pub frame_rate: u32,
+    pub num_frames: u32,
     pub time: f32,
     pub speed: f32,
     /// Bumped each time an animation (re)starts.
@@ -197,7 +212,7 @@ pub struct DoorAnim {
 
 impl DoorAnim {
     fn frame(&self) -> f32 {
-        (self.time * self.anim.frame_rate as f32).min(last_frame(&self.anim))
+        (self.time * self.frame_rate as f32).min(self.num_frames.saturating_sub(1) as f32)
     }
 }
 
@@ -213,7 +228,7 @@ fn is_obstacle(e: &anm::TrailerEvent) -> bool {
     )
 }
 
-fn posed_obstacles(msh: &Arc<Msh>, tf: &Transform, an: &Animation, frame: f32) -> Vec<Obstacle> {
+fn posed_obstacles(msh: &Msh, tf: &Transform, an: &Animation, frame: f32) -> Vec<Obstacle> {
     let mut abs = Vec::new();
     anm::pose_mesh_abs_into(msh, an, frame, false, &mut abs);
     crate::obstacles::posed_hit_box_obstacles(msh, tf, &abs)
@@ -241,15 +256,19 @@ fn set_anim(
     } else {
         ("closeAnimation", "closeAnimationSpeed")
     };
-    if let Some(an) = rec.str(k).and_then(|p| anims.anim(data, p)) {
+    if let Some(h) = rec.str(k).and_then(|p| anims.anim(data, Sym::new(p))) {
+        let an = anims.store.get(&h).expect("a held clip is stored");
+        let (frame_rate, num_frames) = (an.frame_rate, an.num_frames);
         let time = if at_end {
-            an.num_frames as f32 / an.frame_rate.max(1) as f32
+            num_frames as f32 / frame_rate.max(1) as f32
         } else {
             0.0
         };
         let generation = door.anim.as_ref().map_or(0, |a| a.generation + 1);
         door.anim = Some(DoorAnim {
-            anim: an,
+            anim: h,
+            frame_rate,
+            num_frames,
             time,
             speed: rec.f32(sk).unwrap_or(1.0),
             generation,
@@ -271,18 +290,19 @@ pub fn door_ready(
     let mut ready = rec.str("mesh").is_none_or(|m| bodies.ready(data, m));
     for k in ["openAnimation", "closeAnimation"] {
         if let Some(p) = rec.str(k).filter(|p| !p.is_empty()) {
-            ready &= anims.ready(data, p);
+            ready &= anims.ready(data, Sym::new(p));
         }
     }
     ready
 }
 
 /// Spawns a door of `record` (its `mesh` is needed), resting at the end of its open or close animation.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_door(
     commands: &mut Commands,
     data: &GameData,
     bodies: &mut BodyCache,
+    meshes: &mut Assets<Msh>,
     anims: &mut AnimCache,
     tf: Transform,
     record: &str,
@@ -291,23 +311,27 @@ pub fn spawn_door(
     story: Option<u32>,
 ) -> Option<Entity> {
     let rec = data.db.get(record)?;
-    let msh = bodies.get(data, rec.str("mesh")?)?;
+    let msh = bodies.get(meshes, data, rec.str("mesh")?)?;
     let item_door = rec.str("Class") == Some("FixedItemDoor");
     // `FixedItemDoorBase::Load` reads no `open`.
     let open = !item_door && rec.bool("open");
     // Only the mesh hit boxes block (`FixedDoor::CreatePathObstacles`). A closed `FixedItemDoor` is posed
     // at its close animation's end.
     let close_anim = if item_door {
-        rec.str("closeAnimation").and_then(|p| anims.anim(data, p))
+        rec.str("closeAnimation")
+            .and_then(|p| anims.anim(data, Sym::new(p)))
     } else {
         None
     };
-    let obstacles = match &close_anim {
-        Some(an) => posed_obstacles(&msh, &tf, an, last_frame(an)),
-        None => crate::obstacles::hit_box_obstacles(&msh, &tf),
+    let obstacles = match close_anim
+        .as_ref()
+        .map(|h| anims.store.get(h).expect("a held clip is stored"))
+    {
+        Some(an) => posed_obstacles(mesh_of(meshes, &msh), &tf, an, last_frame(an)),
+        None => crate::obstacles::hit_box_obstacles(mesh_of(meshes, &msh), &tf),
     };
     let mut door = Door {
-        record: record.to_owned(),
+        record: Sym::new(rec.name),
         uid,
         open,
         radius: gd_game_core::combat::get_radius(Some(rec), gd_game_core::combat::ACTOR_RADIUS),
@@ -323,6 +347,16 @@ pub fn spawn_door(
         auto_close: (!item_door && rec.bool("autoClose"))
             .then(|| (rec.f32("autoClosePeriod").unwrap_or(0.0) * 1000.0) as i32),
         close_in_ms: 0,
+        interest: Interest {
+            open_only: rec.bool("openOnly"),
+            locked_text: rec.str("lockedTextTag").is_some(),
+            locked_tag: rec.str("lockedTag").is_some(),
+            interaction: match rec.str("interaction") {
+                Some("Open") => 1,
+                Some("Close") => 2,
+                _ => 0,
+            },
+        },
     };
     door.close_in_ms = door.auto_close.unwrap_or(0);
     // A closed `FixedDoor` rests at its close animation's end too (`FixedDoor::InitialUpdate` →
@@ -338,13 +372,7 @@ pub fn spawn_door(
     }
     let interact = crate::player_orders::Interactable::fixed(door.radius);
     let e = commands
-        .spawn((
-            tf,
-            GlobalTransform::from(tf),
-            door,
-            interact,
-            Name::new(format!("door {}", record.rsplit('/').next().unwrap_or(""))),
-        ))
+        .spawn((tf, GlobalTransform::from(tf), door, interact))
         .id();
     // None: a story object's door.
     if let Some(l) = level {
@@ -380,21 +408,20 @@ impl Door {
     pub fn settled(&self) -> bool {
         self.anim
             .as_ref()
-            .is_none_or(|a| a.time * a.anim.frame_rate.max(1) as f32 >= a.anim.num_frames as f32)
+            .is_none_or(|a| a.time * a.frame_rate.max(1) as f32 >= a.num_frames as f32)
     }
 
-    pub fn is_of_interest(&self, rec: &gd_formats::arz::Record) -> bool {
-        let nonempty = |k: &str| rec.str(k).is_some_and(|t| !t.is_empty());
+    pub fn is_of_interest(&self) -> bool {
+        let i = self.interest;
         if self.item_door {
-            return (!rec.bool("openOnly") || !self.open)
-                && (!self.locked || nonempty("lockedTextTag"));
+            return (!i.open_only || !self.open) && (!self.locked || i.locked_text);
         }
-        if self.locked && !nonempty("lockedTag") {
+        if self.locked && !i.locked_tag {
             return false;
         }
-        match rec.str("interaction").unwrap_or("") {
-            "Open" => !self.open && self.settled(),
-            "Close" => self.open && self.settled(),
+        match i.interaction {
+            1 => !self.open && self.settled(),
+            2 => self.open && self.settled(),
             _ => true,
         }
     }
@@ -418,10 +445,15 @@ pub fn set_open(
     set_anim(door, anims, data, rec, open, false);
     if door.item_door {
         if open {
-            door.obstacle_cb = door
-                .anim
-                .as_ref()
-                .is_some_and(|a| a.anim.events().iter().any(is_obstacle));
+            door.obstacle_cb = door.anim.as_ref().is_some_and(|a| {
+                anims
+                    .store
+                    .get(&a.anim)
+                    .expect("a held clip is stored")
+                    .events()
+                    .iter()
+                    .any(is_obstacle)
+            });
             if !door.obstacle_cb {
                 put_obstacles(commands, e, Vec::new());
             }
@@ -453,16 +485,19 @@ fn door_sound(
     let pak = rec
         .str(if open { "openSound" } else { "closeSound" })
         .filter(|s| !s.is_empty())?;
-    Some(gd_game_core::visuals::PlaySound {
-        pak: pak.to_owned(),
-        at: Some(at),
-    })
+    Some(gd_game_core::visuals::PlaySound { pak, at: Some(at) })
 }
 
 /// The doors' animations, the auto closes, then the story's door commands.
 fn door_upkeep(
     mut s: ParamSet<(
-        (Commands, Res<Time>, Query<(Entity, &Transform, &mut Door)>),
+        (
+            Commands,
+            Res<Time>,
+            Res<Assets<Msh>>,
+            Res<AnimCache>,
+            Query<(Entity, &Transform, &mut Door)>,
+        ),
         (
             Commands,
             Res<Time>,
@@ -483,8 +518,8 @@ fn door_upkeep(
         ),
     )>,
 ) {
-    let (a0, a1, a2) = s.p0();
-    advance_doors(a0, a1, a2);
+    let (a0, a1, a2, a3, a4) = s.p0();
+    advance_doors(a0, a1, a2, a3, a4);
     let (a0, a1, a2, a3, a4, a5, a6) = s.p1();
     auto_close(a0, a1, a2, a3, a4, a5, a6);
     let (a0, a1, a2, a3, a4, a5, a6) = s.p2();
@@ -495,15 +530,18 @@ fn door_upkeep(
 pub fn advance_doors(
     mut commands: Commands,
     time: Res<Time>,
+    meshes: Res<Assets<Msh>>,
+    anims: Res<AnimCache>,
     mut doors: Query<(Entity, &Transform, &mut Door)>,
 ) {
     let dt = time.delta_secs();
     for (e, tf, mut door) in &mut doors {
         // At rest with no callback due: left untouched, so `Changed<Door>` skips it.
         if door.watch.is_none()
-            && door.anim.as_ref().is_none_or(|a| {
-                a.time >= a.anim.num_frames as f32 / a.anim.frame_rate.max(1) as f32
-            })
+            && door
+                .anim
+                .as_ref()
+                .is_none_or(|a| a.time >= a.num_frames as f32 / a.frame_rate.max(1) as f32)
         {
             continue;
         }
@@ -511,15 +549,16 @@ pub fn advance_doors(
         let Some(a) = door.anim.as_mut() else {
             continue;
         };
-        let end = a.anim.num_frames as f32 / a.anim.frame_rate.max(1) as f32;
+        let end = a.num_frames as f32 / a.frame_rate.max(1) as f32;
         if a.time < end {
             a.time = (a.time + dt * a.speed).min(end);
         }
         let Some((open, done)) = door.watch else {
             continue;
         };
-        let (anim, frame) = (a.anim.clone(), a.frame());
-        let last = last_frame(&anim);
+        let frame = a.frame();
+        let anim = anims.store.get(&a.anim).expect("a held clip is stored");
+        let last = last_frame(anim);
         // Every point crossed this step puts the obstacles at its frame in turn: the last one stands.
         let latest = anim
             .events()
@@ -532,7 +571,11 @@ pub fn advance_doors(
             if open {
                 put_obstacles(&mut commands, e, Vec::new());
             } else {
-                put_obstacles(&mut commands, e, posed_obstacles(&door.msh, tf, &anim, f));
+                put_obstacles(
+                    &mut commands,
+                    e,
+                    posed_obstacles(mesh_of(&meshes, &door.msh), tf, anim, f),
+                );
             }
         }
         if frame < last {
@@ -542,10 +585,10 @@ pub fn advance_doors(
         door.watch = None;
         let rebuild = !door.obstacle_cb && !(open && door.remove_while_open);
         if rebuild {
-            let o = posed_obstacles(&door.msh, tf, &anim, last);
+            let o = posed_obstacles(mesh_of(&meshes, &door.msh), tf, anim, last);
             info!(
                 "doors: {} obstacles rebuilt ({} pose, {} boxes)",
-                door.record.rsplit('/').next().unwrap_or(""),
+                door.record.as_str().rsplit('/').next().unwrap_or(""),
                 if open { "open" } else { "closed" },
                 o.len()
             );
@@ -572,11 +615,11 @@ pub fn auto_close(
         }
         door.close_in_ms -= ms;
         if door.close_in_ms <= 0
-            && let Some(rec) = data.db.get(&door.record)
+            && let Some(rec) = data.db.get_sym(door.record)
         {
             info!(
                 "doors: {} closes by itself",
-                door.record.rsplit('/').next().unwrap_or("")
+                door.record.as_str().rsplit('/').next().unwrap_or("")
             );
             set_open(&mut commands, &mut anims, &data, e, &mut door, rec, false);
             sound.write_batch(door_sound(&door, rec, false, gt.translation()));
@@ -596,7 +639,7 @@ pub fn story_doors(
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
 ) {
     if let Some(rt) = rt.as_ref() {
-        let story = rt.story.borrow();
+        let story = &rt.story;
         for (e, _, mut d) in &mut doors {
             if !d.is_added() {
                 continue;
@@ -609,11 +652,11 @@ pub fn story_doors(
                 d.locked = locked;
             }
             if d.open != open
-                && let Some(rec) = data.db.get(&d.record)
+                && let Some(rec) = data.db.get_sym(d.record)
             {
                 debug!(
                     "doors: {} spawns {}",
-                    d.record.rsplit('/').next().unwrap_or(""),
+                    d.record.as_str().rsplit('/').next().unwrap_or(""),
                     if open { "opening" } else { "closing" }
                 );
                 set_open(&mut commands, &mut anims, &data, e, &mut d, rec, open);
@@ -633,7 +676,7 @@ pub fn story_doors(
                 for (e, gt, mut d) in &mut doors {
                     if d.story == Some(id)
                         && d.open != open
-                        && let Some(rec) = data.db.get(&d.record)
+                        && let Some(rec) = data.db.get_sym(d.record)
                     {
                         set_open(&mut commands, &mut anims, &data, e, &mut d, rec, open);
                         sound.write_batch(door_sound(&d, rec, open, gt.translation()));
@@ -648,7 +691,7 @@ pub fn story_doors(
                         d.auto_close = on.then(|| {
                             (data
                                 .db
-                                .get(&d.record)
+                                .get_sym(d.record)
                                 .and_then(|r| r.f32("autoClosePeriod"))
                                 .unwrap_or(0.0)
                                 * 1000.0) as i32
@@ -672,7 +715,7 @@ pub struct DungeonExits(pub HashMap<[u32; 4], [u32; 4]>);
 
 /// Uses the player's interact target once in range: the Shattered Realm's portals, dungeon-entrance
 /// travel, `onInteract`, `openOnly`, the locked feedback ([`LockedUse`]), else open / close.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn use_door(
     mut commands: Commands,
@@ -689,12 +732,13 @@ pub fn use_door(
     >,
     mut exits: ResMut<DungeonExits>,
     layout: Option<Res<MapLayout>>,
+    groups: Res<crate::unique::InstanceGroups>,
     mut pending: ResMut<PendingTravel>,
     data: Res<GameData>,
     mut anims: ResMut<AnimCache>,
     mut locked_out: MessageWriter<LockedUse>,
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
-    rt: Option<NonSend<StoryRuntime>>,
+    mut rt: Option<NonSendMut<StoryRuntime>>,
     activity: Res<crate::teleport::TeleportActivity>,
 ) {
     let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
@@ -711,7 +755,7 @@ pub fn use_door(
         debug!("doors: target {e:?} not a door");
         return;
     };
-    let Some(rec) = data.db.get(&door.record) else {
+    let Some(rec) = data.db.get_sym(door.record) else {
         debug!("doors: no record {}", door.record);
         return;
     };
@@ -732,13 +776,10 @@ pub fn use_door(
     // given to the generator, or an `EndlessDungeonExit`) teleports to the active floor's entrance and
     // dispels the soul buffs.
     if door.open
-        && matches!(
-            rec.class.as_str(),
-            "EndlessDungeonEntrance" | "EndlessDungeonExit"
-        )
-        && let Some(rt) = rt.as_ref()
+        && matches!(rec.class, "EndlessDungeonEntrance" | "EndlessDungeonExit")
+        && let Some(rt) = rt.as_mut()
     {
-        let mut story = rt.story.borrow_mut();
+        let story = &mut rt.story;
         let ok = rec.class == "EndlessDungeonExit"
             || (door.story.is_some() && door.story == story.endless.entrance_door);
         let to = story
@@ -761,16 +802,11 @@ pub fn use_door(
     if door.use_action(rec) == DoorUse::Travel
         && let (Some(uid), Some(layout)) = (door.uid, &layout)
     {
-        match destination(
-            &layout.0.instance_groups,
-            &layout.0.regions,
-            &mut exits,
-            uid,
-        ) {
+        match destination(&groups.0, &layout.0.regions, &mut exits, uid) {
             Some(dest) => {
                 info!(
                     "doors: {} -> {dest:?}",
-                    door.record.rsplit('/').next().unwrap_or("")
+                    door.record.as_str().rsplit('/').next().unwrap_or("")
                 );
                 pending.0.get_or_insert(dest);
             }
@@ -780,14 +816,15 @@ pub fn use_door(
     }
     // `onInteract` runs first on every use; `true` ends the use (`FixedDoor::RequestToUse`).
     if let Some(id) = door.story
-        && let Some(rt) = rt.as_ref()
+        && let Some(rt) = rt.as_mut()
         && rec.str("onInteract").is_some_and(|h| !h.is_empty())
     {
         info!(
             "doors: {} used (onInteract)",
-            door.record.rsplit('/').next().unwrap_or("")
+            door.record.as_str().rsplit('/').next().unwrap_or("")
         );
-        if rt.host.interact_hook(id) {
+        let rt: &mut StoryRuntime = rt;
+        if rt.host.interact_hook(&mut rt.story, id) {
             return;
         }
     }
@@ -796,7 +833,7 @@ pub fn use_door(
     }
     if door.locked {
         locked_out.write(LockedUse {
-            record: door.record.clone(),
+            record: door.record.as_str().to_owned(),
             at: gt.translation(),
         });
         // `Player::PlayLockedDoorVox`.
@@ -813,14 +850,14 @@ pub fn use_door(
     let open = !door.open;
     info!(
         "doors: {} {}",
-        door.record.rsplit('/').next().unwrap_or(""),
+        door.record.as_str().rsplit('/').next().unwrap_or(""),
         if open { "opened" } else { "closed" }
     );
     set_open(&mut commands, &mut anims, &data, e, &mut door, rec, open);
     sound.write_batch(door_sound(&door, rec, open, gt.translation()));
     // A story door's object follows (scripts' `IsOpen`; a respawned door takes it).
-    if let (Some(id), Some(rt)) = (door.story, rt.as_ref())
-        && let Some(o) = rt.story.borrow_mut().entities.cold_mut(id)
+    if let (Some(id), Some(rt)) = (door.story, rt.as_mut())
+        && let Some(o) = rt.story.entities.cold_mut(id)
     {
         o.open = open;
     }

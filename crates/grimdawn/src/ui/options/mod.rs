@@ -69,6 +69,7 @@ use anvil_app::input::{MouseScrollUnit, MouseWheel};
 use bindings::*;
 use build::*;
 use gd_formats::arz::Record;
+use gd_formats::options::Opt;
 use gd_formats::options::Value;
 use gd_formats::ui::{Rect as URect, TextAlign, WindowDef};
 use gd_game_core::data::GameData;
@@ -150,11 +151,11 @@ fn open_window(mut commands: Commands, hooks: Res<gd_game_core::hooks::Hooks>) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Tab(Tab),
-    Check(&'static str),
+    Check(Opt),
     /// A slider: option, x range of the knob's centre (physical px). Only the knob takes a press.
-    Slider(&'static str, f32, f32),
+    Slider(Opt, f32, f32),
     /// A slider's knob: option, its centre's travel (physical px). Its rect is stored at value 0.
-    Knob(&'static str, f32),
+    Knob(Opt, f32),
     Default,
     Apply,
     Close,
@@ -269,11 +270,11 @@ fn drop_bar_row(y: f32, top: f32, height: f32, s: f32, rows: usize) -> usize {
 #[derive(Clone, Copy)]
 enum Ctl {
     /// Checkbox: option, label tag, box top-left (the label sits right of the box).
-    Check(&'static str, &'static str, f32, f32),
+    Check(Opt, &'static str, f32, f32),
     /// Checkbox with its label on the left: option, label tag, label x, centre y, box x.
-    CheckLeft(&'static str, &'static str, f32, f32, f32),
+    CheckLeft(Opt, &'static str, f32, f32, f32),
     /// Slider: option, label tag, label x, centre y, track x0..x1.
-    Slider(&'static str, &'static str, f32, f32, f32, f32),
+    Slider(Opt, &'static str, f32, f32, f32, f32),
     /// Dropdown: what it shows, label tag, label x, centre y, box x0..x1.
     Drop(Shown, &'static str, f32, f32, f32, f32),
 }
@@ -288,7 +289,7 @@ enum Shown {
     WindowMode,
     Resolution,
     Aniso,
-    Quality(&'static str),
+    Quality(Opt),
     Weather,
     Shadows,
     ColorBlind,
@@ -299,8 +300,8 @@ enum Shown {
 
 /// "Evade To Cursor" (`tagGameplayOption36`) is greyed out when the movement type is Keyboard Only
 /// (`OptionsWindow::Load`: enabled = `movementType != 2`).
-fn check_enabled(key: &str, draft: &GameOptions) -> bool {
-    !(key == "evadeFollowCursor" && draft.int("movementType") == 2)
+fn check_enabled(key: Opt, draft: &GameOptions) -> bool {
+    !(key == Opt::EvadeFollowCursor && draft.int(Opt::MovementType) == 2)
 }
 
 /// A check box's state bitmaps (the `optionsCheckboxBitmap` pattern's `*`), indexed by [`check_state`].

@@ -8,7 +8,7 @@ use gd_ui_kit::contains;
 /// slot accepts, ANY press swaps (`InvRequest::Exchange`); empty cursor: left takes the item onto the cursor,
 /// Shift + left gives it back to the player (`ItemBox_ReturnItemToPlayer`, `InvRequest::Stow`), right does
 /// nothing. Closing the window or switching tab gives it back the same way.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn panel_clicks(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -27,7 +27,6 @@ pub(super) fn panel_clicks(
     stack: &gd_ui::stack::StackWindow,
 ) {
     let Some(inv) = inv else { return };
-    // Which tabs the story tokens unlock.
     if matches!(trade.open, Some(TradeOpen::Inventor { .. })) {
         let reroll = gd_game::crafting::reroll_unlocked(&data, rt.as_deref());
         #[cfg(feature = "dev")]
@@ -51,7 +50,6 @@ pub(super) fn panel_clicks(
         trade.go = false;
         return;
     }
-    // The hovered box is found again below; off the window (or with no cursor) nothing is.
     if trade.hover.is_some() {
         trade.hover = None;
     }
@@ -130,12 +128,12 @@ pub(super) fn panel_clicks(
             Button::ConvertMode(r) => trade.random_set = r,
             Button::KeepItem | Button::KeepAddon | Button::RemoveAugment => {
                 trade.salvage = Some(*b);
-                trade.go = true;
+                trade.confirm = true;
             }
             Button::Go => match (&trade.panel, &trade.slot) {
                 (Panel::Dismantle, Some(it))
                     if matches!(trade.open, Some(TradeOpen::Inventor { .. }))
-                        && gd_game::crafting::dismantle_warns(&data.item_db(), it) =>
+                        && gd_game::crafting::dismantle_warns(data.db, it) =>
                 {
                     trade.confirm = true
                 }
@@ -150,8 +148,6 @@ pub(super) fn panel_clicks(
         trade.version += 1;
         return;
     }
-    // A result box (`ResultItemBox_HandleClick`): take only. A held item is refused;
-    // empty cursor, left: Shift gives it back to the player, else it goes onto the cursor; right does nothing.
     if let Some(i) = result
         && !trade.confirm
     {
@@ -168,7 +164,6 @@ pub(super) fn panel_clicks(
         return;
     }
     if layout.slot.is_some_and(|r| contains(&r, p)) && !trade.confirm {
-        // The old cursor item comes back as a `SlotReturn`.
         if let Some(h) = &inv.held {
             if let Err(why) = trade.accepts(h, &data) {
                 info!("trade: {why}");

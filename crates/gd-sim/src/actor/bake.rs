@@ -6,7 +6,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A skill's racial bonus: its races and `[percent, absolute]` damage.
-pub type Racial = (Box<[Box<str>]>, [f32; 2]);
+pub type Racial = (Box<[Sym]>, [f32; 2]);
 
 /// Size of the per-type modifier tables, indexed by `CombatType as usize`.
 pub(super) const MOD_TYPES: usize = CombatType::ALL.len() + 1;
@@ -27,6 +27,9 @@ pub(super) struct SkillBake {
     pub damage_mult: f32,
     pub weapon_pct: f32,
     pub retaliation_pct: f32,
+    /// `skillComboChargeLevel` (truncated) and `skillComboChargeDuration` in ms ([`crate::combo::skill_combo`]).
+    pub combo_level: i32,
+    pub combo_duration_ms: f32,
     /// `skillManaCost`, then `skillManaCostReduction`, its chance, `…Modifier` and its chance.
     pub mana: [f32; 5],
     pub conversions: Vec<combat::Conversion>,
@@ -44,7 +47,7 @@ pub(super) struct SkillBake {
 impl SkillBake {
     fn new(rec: &Record, li: usize) -> Self {
         let mut fields = Stats::default();
-        for (k, _) in rec.fields.iter() {
+        for (k, _) in rec.fields().iter() {
             if let Some(v) = level_value(rec, k, li) {
                 fields.entry(Sym::new(k)).or_insert(v);
             }
@@ -60,7 +63,7 @@ impl SkillBake {
         }
         let mut conversions = Vec::new();
         conversions_of_into(rec, li, &mut conversions);
-        let races: Box<[Box<str>]> = rec.strs_iter("racialBonusRace").map(Into::into).collect();
+        let races: Box<[Sym]> = rec.strs_iter("racialBonusRace").map(Sym::new).collect();
         Self {
             dense: dense_from(get),
             hit,
@@ -70,6 +73,8 @@ impl SkillBake {
             damage_mult: get(stat!("offensiveDamageMultModifier")),
             weapon_pct: get(stat!("weaponDamagePct")),
             retaliation_pct: get(stat!("retaliationDamagePct")),
+            combo_level: get(stat!("skillComboChargeLevel")) as i32,
+            combo_duration_ms: get(stat!("skillComboChargeDuration")) * 1000.0,
             mana: [
                 get(stat!("skillManaCost")),
                 get(stat!("skillManaCostReduction")),
@@ -90,7 +95,7 @@ impl SkillBake {
             exclude_racial: rec.bool("excludeRacialDamage"),
             charge_potion: rec.class == "Skill_ChargePotion",
             weapon_pool: rec.class.starts_with("Skill_WeaponPool"),
-            owner: anvil_platform::collections::hash_one(rec.name.as_str()),
+            owner: anvil_platform::collections::hash_one(rec.name),
             fields,
             qualified: AtomicU32::new(0),
         }
@@ -124,7 +129,7 @@ impl SkillBake {
     }
 }
 
-/// A record's baked levels ([`Record::derived`] slot 1), clamped to its longest per-level array like
+/// A record's baked levels ([`BAKES`]), clamped to its longest per-level array like
 /// [`level_value`], and its level-free values.
 pub(super) struct RecordBakes {
     levels: Box<[Once<Box<SkillBake>>]>,
@@ -135,7 +140,7 @@ pub(super) struct RecordBakes {
 impl RecordBakes {
     fn new(rec: &Record) -> Self {
         let n = rec
-            .fields
+            .fields()
             .iter()
             .map(|(_, v)| v.len())
             .max()
@@ -150,7 +155,6 @@ impl RecordBakes {
 
 /// `projectileDamageRange<n>Min/Max/Scale` (n = 1..3) of the burst / ring classes.
 pub(super) fn range_bands(rec: &Record) -> Option<[[f32; 3]; 3]> {
-    use crate::items::db::Fields;
     const KEYS: [[&str; 3]; 3] = [
         [
             "projectileDamageRange1Min",
@@ -169,16 +173,26 @@ pub(super) fn range_bands(rec: &Record) -> Option<[[f32; 3]; 3]> {
         ],
     ];
     matches!(
-        rec.class.as_str(),
+        rec.class,
         "Skill_AttackProjectileBurst"
             | "Skill_AttackProjectileRing"
             | "SkillSecondary_AttackProjectileRing"
     )
-    .then(|| KEYS.map(|[lo, hi, scale]| [rec.float(lo), rec.float(hi), rec.int(scale) as f32]))
+    .then(|| {
+        KEYS.map(|[lo, hi, scale]| {
+            [
+                rec.f32(lo).unwrap_or(0.0),
+                rec.f32(hi).unwrap_or(0.0),
+                rec.i32(scale).unwrap_or(0) as f32,
+            ]
+        })
+    })
 }
 
+static BAKES: gd_formats::arz::Side<RecordBakes> = gd_formats::arz::Side::new();
+
 pub(super) fn record_bakes(rec: &Record) -> Option<&RecordBakes> {
-    rec.derived::<1, _>(|| RecordBakes::new(rec))
+    BAKES.get(rec, || RecordBakes::new(rec))
 }
 
 /// A cached bake, or a fresh one for a record whose fields were replaced after indexing.
@@ -259,10 +273,10 @@ impl SkillUse<'_> {
                 out.owner = b.owner;
             }
             out.add(&b, u.scale, true);
-            for (r, li) in &u.mods {
+            for (r, li) in u.mods {
                 out.add(&bake_of(r, *li), 1.0, !(top && tooltip));
             }
-            (cur, top) = (u.parent.as_deref(), false);
+            (cur, top) = (u.parent, false);
         }
         out
     }

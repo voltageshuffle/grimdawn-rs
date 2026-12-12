@@ -61,13 +61,11 @@ pub(super) fn start_attack_line(
     } else {
         0.0
     };
-    let exists = |k: &str| {
-        rec.str(k)
-            .filter(|s| !s.is_empty() && data.db.get(s).is_some())
-            .map(str::to_owned)
+    let exists = |k: gd_game_core::skill_fx::One| {
+        gd_game_core::skill_fx::name(rec, k).filter(|s| data.db.get_sym(*s).is_some())
     };
     let line = commands.spawn_empty().id();
-    let trail = exists("trailEffect").map(|t| {
+    let trail = exists(gd_game_core::skill_fx::One::TrailEffect).map(|t| {
         commands
             .spawn(gd_game_core::visuals::TrailRequest {
                 owner: line,
@@ -77,31 +75,13 @@ pub(super) fn start_attack_line(
             })
             .id()
     });
-    let effects: Vec<Entity> = exists("effectEntity")
-        .and_then(|fx| data.db.get(&fx).map(|r| (fx, r)))
-        .map(|(fx, r)| {
-            let names: Vec<String> = if r.class == "FxPak" || r.get("particleEffectNames").is_some()
-            {
-                r.strs_iter("particleEffectNames")
-                    .map(|s| s.to_string())
-                    .collect()
-            } else {
-                vec![fx]
-            };
-            names
-                .into_iter()
-                .map(|n| {
-                    let mut spec = gd_game_core::visuals::EffectSpec::record(n);
-                    spec.despawn_when_complete = true;
-                    commands.spawn((spec, frame)).id()
-                })
-                .collect()
-        })
+    let effects: Vec<Entity> = exists(gd_game_core::skill_fx::One::EffectEntity)
+        .map(|fx| crate::line_fan::effect_entities(commands, data, fx, frame))
         .unwrap_or_default();
     let loop_sound = rec.str("loopSound").filter(|s| !s.is_empty()).map(|pak| {
         commands
             .spawn(gd_game_core::visuals::SoundLoop {
-                pak: pak.to_owned(),
+                pak,
                 on: Some(line),
                 at,
                 fade: crate::combat_sounds::SHORT_LOOP_FADE,
@@ -109,10 +89,7 @@ pub(super) fn start_attack_line(
             .id()
     });
     if let Some(pak) = rec.str("startSound").filter(|s| !s.is_empty()) {
-        commands.write_message(gd_game_core::visuals::PlaySound {
-            pak: pak.to_owned(),
-            at: Some(at),
-        });
+        commands.write_message(gd_game_core::visuals::PlaySound { pak, at: Some(at) });
     }
     commands.entity(line).insert((
         AttackLine {
@@ -132,7 +109,6 @@ pub(super) fn start_attack_line(
             loop_sound,
         },
         frame,
-        Name::new("attack line"),
     ));
 }
 
@@ -166,7 +142,7 @@ pub(super) fn drop_fx_and_lines(
 }
 
 /// `Skill_AttackLine::Update`: moves the lines, attacks around them every period, ends them.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // ECS system params and query tuples
 pub(super) fn attack_lines(
     mut commands: Commands,
     time: Res<Time>,

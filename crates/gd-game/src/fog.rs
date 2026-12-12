@@ -4,30 +4,29 @@
 //! region's local coordinates. A region's grid is created fully fogged on first use (`FogOfWar::Initialize`, the
 //! region's bbox width/depth) and kept for the next save.
 //!
-//! Each region has two grids revealed together (`FogOfWar::Reveal`): the saved one ([`FogOfWar::grids`]) and a
-//! session one ([`FogOfWar::session`], never saved) the local map greys by.
+//! Each region has two grids revealed together (`FogOfWar::Reveal`): the saved one ([`FogOfWar::saved`]) and a
+//! session one (never saved) the local map greys by.
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
 use gd_formats::save::fow::{FogGrid, Fow, FowRegion};
+
+const NONE: u32 = u32::MAX;
 
 /// Explored areas of the session's difficulty.
 #[derive(Resource, Default)]
 pub struct FogOfWar {
     pub difficulty: usize,
-    /// Region level name (lowercase) -> grid.
-    pub grids: HashMap<String, FogGrid>,
-    /// Region names in file order (kept for the save).
-    pub order: Vec<String>,
-    /// Region level name (lowercase) -> this session's grid.
-    pub session: HashMap<String, FogGrid>,
+    /// Saved grids with their region names, in file order (kept for the save).
+    pub saved: Vec<(String, FogGrid)>,
+    /// Region index of the open map -> index into `saved` (`NONE`: no grid yet); empty until bound.
+    saved_of: Vec<u32>,
+    /// Region index -> this session's grid.
+    session: Vec<Option<FogGrid>>,
     pub last: Option<Vec2>,
     /// Reveals that changed a cell of either grid, counted: the local map redraws the box around [`Self::last`]
     /// when it moves.
     pub revision: u64,
     /// Reveals that changed a cell of the saved grids, counted: the minimap redraws by it.
     pub saved_revision: u64,
-    /// The open map's region names lowercased, by region index.
-    keys: spin::Once<Vec<String>>,
 }
 
 impl FogOfWar {
@@ -42,11 +41,7 @@ impl FogOfWar {
         };
         for r in &fow.regions {
             match FogGrid::parse(&r.data) {
-                Ok(g) => {
-                    let k = r.name.to_ascii_lowercase();
-                    s.order.push(r.name.clone());
-                    s.grids.insert(k, g);
-                }
+                Ok(g) => s.saved.push((r.name.clone(), g)),
                 Err(e) => warn!("fog: region {}: {e:#}", r.name),
             }
         }
@@ -56,13 +51,11 @@ impl FogOfWar {
     /// The `map.fow` content for the save.
     pub fn to_fow(&self) -> Fow {
         let regions = self
-            .order
+            .saved
             .iter()
-            .filter_map(|n| {
-                self.grids.get(&n.to_ascii_lowercase()).map(|g| FowRegion {
-                    name: n.clone(),
-                    data: g.encode(),
-                })
+            .map(|(n, g)| FowRegion {
+                name: n.clone(),
+                data: g.encode(),
             })
             .collect();
         Fow {
@@ -71,28 +64,54 @@ impl FogOfWar {
         }
     }
 
-    /// The grid key (lowercase level name) of every region of `map`, by region index.
-    fn keys(&self, map: &gd_formats::map::MapFile) -> &[String] {
-        let keys = self.keys.call_once(|| {
-            map.regions
-                .iter()
-                .map(|r| r.name.to_ascii_lowercase())
-                .collect()
-        });
-        debug_assert_eq!(keys.len(), map.regions.len(), "fog: one map per session");
-        keys
+    /// Region `i` of the open map's saved grid.
+    pub fn saved_grid(&self, i: usize) -> Option<&FogGrid> {
+        match self.saved_of.get(i) {
+            Some(&g) if g != NONE => Some(&self.saved[g as usize].1),
+            _ => None,
+        }
+    }
+
+    /// Region `i` of the open map's session grid.
+    pub fn session_grid(&self, i: usize) -> Option<&FogGrid> {
+        self.session.get(i)?.as_ref()
+    }
+
+    /// Maps the open map's regions to their saved grids (once; one map per session).
+    fn bind(&mut self, map: &gd_formats::map::MapFile) {
+        if !self.saved_of.is_empty() {
+            debug_assert_eq!(
+                self.saved_of.len(),
+                map.regions.len(),
+                "fog: one map per session"
+            );
+            return;
+        }
+        self.saved_of = map
+            .regions
+            .iter()
+            .map(|r| {
+                self.saved
+                    .iter()
+                    .position(|(n, _)| n.eq_ignore_ascii_case(&r.name))
+                    .map_or(NONE, |i| i as u32)
+            })
+            .collect();
+        self.session.resize_with(map.regions.len(), || None);
     }
 
     /// `World::IsInFog`-style query for a world position (true when the region has no grid yet).
     pub fn is_in_fog(&self, map: &gd_formats::map::MapFile, p: Vec3) -> bool {
-        for (r, key) in map.regions.iter().zip(self.keys(map)) {
+        for (i, r) in map.regions.iter().enumerate() {
             let (lo, hi) = bounds(r);
             if p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z {
                 let o = gd_game_core::levels::region_origin(r);
-                return self
-                    .grids
-                    .get(key)
-                    .is_none_or(|g| g.is_in_fog(p.x - o.x, p.z - o.z));
+                return match self.saved_of.get(i) {
+                    Some(&g) if g != NONE => {
+                        self.saved[g as usize].1.is_in_fog(p.x - o.x, p.z - o.z)
+                    }
+                    _ => true,
+                };
             }
         }
         true
@@ -101,42 +120,32 @@ impl FogOfWar {
     pub fn reveal_at(&mut self, map: &gd_formats::map::MapFile, p: Vec3) {
         // `GetRegionsInBox`: the regions touching the 30 m box.
         let m = gd_formats::save::fow::VISIBLE_RANGE;
-        self.keys(map);
-        let Self {
-            grids,
-            order,
-            session,
-            revision,
-            saved_revision,
-            keys,
-            ..
-        } = self;
-        let keys = keys.get().expect("built above");
+        self.bind(map);
         let (mut changed, mut saved_changed) = (false, false);
-        for (r, key) in map.regions.iter().zip(keys) {
+        for (i, r) in map.regions.iter().enumerate() {
             let (lo, hi) = bounds(r);
             if p.x + m < lo.x || p.x - m > hi.x || p.z + m < lo.z || p.z - m > hi.z {
                 continue;
             }
             let o = gd_game_core::levels::region_origin(r);
             let new = || FogGrid::new(r.bbox.half[0] * 2.0, r.bbox.half[2] * 2.0);
-            if !grids.contains_key(key) {
-                order.push(r.name.clone());
-                grids.insert(key.clone(), new());
+            if self.saved_of[i] == NONE {
+                self.saved_of[i] = self.saved.len() as u32;
+                self.saved.push((r.name.clone(), new()));
             }
-            if !session.contains_key(key) {
-                session.insert(key.clone(), new());
-            }
-            let saved = grids.get_mut(key).unwrap().reveal(p.x - o.x, p.z - o.z);
-            let sess = session.get_mut(key).unwrap().reveal(p.x - o.x, p.z - o.z);
+            let sess = self.session[i].get_or_insert_with(new);
+            let saved = self.saved[self.saved_of[i] as usize]
+                .1
+                .reveal(p.x - o.x, p.z - o.z);
+            let sess = sess.reveal(p.x - o.x, p.z - o.z);
             changed |= saved | sess;
             saved_changed |= saved;
         }
         if changed {
-            *revision += 1;
+            self.revision += 1;
         }
         if saved_changed {
-            *saved_revision += 1;
+            self.saved_revision += 1;
         }
     }
 }
@@ -202,7 +211,7 @@ pub fn init_fog(
             }
         }
     }
-    info!("fog: {} regions explored", s.grids.len());
+    info!("fog: {} regions explored", s.saved.len());
     commands.insert_resource(s);
 }
 

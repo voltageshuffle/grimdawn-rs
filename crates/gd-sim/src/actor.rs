@@ -17,15 +17,12 @@
 //! cold … aether, bleeding), plus a marker entry whose `Execute` does
 //! nothing.
 //!
-//! Damage over time is collected per owning source ([`Profile::dot_sources`]:
-//! each item instance, passive / pak record, the attacking skill, each global
-//! group), not summed into one gear entry: the defender's `DotManager` keys
-//! its slots by the owner object + attribute (
-//! `DamageAttributeDur::AddDamageToAccumulator`), so distinct
-//! sources stack and only the same source's re-application keeps max. The
-//! summed `totals` keep the DoT fields for the modifiers and debuffs; the sheet's offense rows
-//! (`Player::CollectDamageValues` over one accumulator entry per source, rows picked by base duration) and its
-//! retaliation rows read each source's own entry ([`Profile::dot_sources`]).
+//! Damage over time is collected per owning source ([`Profile::dot_sources`]: each item instance, passive / pak
+//! record, the attacking skill, each global group), not summed into one gear entry: the defender's `DotManager` keys
+//! its slots by owner object + attribute (`DamageAttributeDur::AddDamageToAccumulator`), so distinct sources stack
+//! and only the same source's re-application keeps max. The summed `totals` keep the DoT fields for the modifiers and
+//! debuffs; the sheet's offense rows (`Player::CollectDamageValues` over one accumulator entry per source, rows
+//! picked by base duration) and retaliation rows read each source's own entry.
 //!
 //! Stat assembly of the player (`CharacterBio::UpdateResources`): the character attribute passes run bio base,
 //! skills (`Character::GetSkillCharAttributes`), item sets (`Character::ContributeMiscCharAttributes`), game
@@ -55,7 +52,7 @@
 //! flat fields (its base `offensivePhysicalMin`, flat affixes, DoTs) stay out of the main hand's attacks while its
 //! modifiers count ([`is_hand_flat`] strips them in [`player_from_items`] and [`monster_full`]).
 //! A shield's global-chance groups (`DamageAttributeStore::AddDamageToAccumulator` / `AddModifierToAccumulator`
-//! roll the group's chance separately) keep only their modifier parts ([`worn_global_groups`]).
+//! roll the group's chance separately) keep only their modifier parts ([`ItemSums::of`]).
 //!
 //! A weapon-% attack that names no right-hand weapon gets the hand hit's base physical (`CombatManager::Load`: 1 - 1,
 //! [`HAND_HIT_DAMAGE`]) through `SkillManager::CollectAvailableOffensiveDamageAttributes` /
@@ -68,22 +65,19 @@
 //!
 //! Monster speed caps (`Monster::Load`, `Monster::CapRunSpeed`): Boss, Quest and SuperBoss take the `boss*` caps.
 //!
-//! The derived combat parameters an attack reads (the global groups'
-//! attribute split, the chance-gated instances, the defender's resistances /
-//! armor) are memoized per profile ([`Profile::combat_cache`]); a changed
-//! profile is rebuilt, never mutated after its first attack.
+//! The derived combat parameters an attack reads (global-group attribute split, chance-gated instances, the
+//! defender's resistances / armor) are memoized per profile ([`Profile::combat_cache`]); a profile is never mutated
+//! after its first attack.
 use crate::attributes::{CharAttr, CombatType};
 use crate::combat::{
     self, AttackKind, AttackerScaling, DamageScale, Defender, Defense, ReductionInfo, WeaponDamage,
 };
 use crate::prelude::*;
 use crate::stat;
-use crate::stat_map::{Stats, StatsExt, def_of, syms};
+use crate::stat_map::{Gated, Stats, StatsExt, add_gated, def_of, sort_gated, syms};
 use crate::stats::*;
 use alloc::collections::BTreeMap;
-use alloc::sync::Arc;
-use anvil_platform::collections::HashMap;
-use core::cell::RefCell;
+use core::cell::Cell;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
@@ -92,12 +86,14 @@ use spin::{LazyLock, Once};
 
 mod bake;
 mod display;
+mod monster;
 mod retaliation;
 mod rules;
 
 pub use crate::combat::is_dot_damage;
 use bake::bake_of;
 pub use display::*;
+pub use monster::*;
 pub use retaliation::*;
 pub use rules::*;
 
@@ -109,12 +105,13 @@ pub struct Profile {
     pub pierce_ratio: f32,
     /// Summed `offensive*`/`defensive*` fields of weapon, armor, skills.
     pub totals: Stats,
+    /// The chance-gated instances of the same fields, kept apart from `totals` and in roll order ([`Gated`]).
+    pub gated: Vec<Gated>,
     pub protection: f32,
     pub armor_regions: Vec<(Region, f32)>,
-    /// The part of [`Self::protection`] that the character sheet's armor window counts in an armor piece's
-    /// region: the armor of the component, augment and completion bonus of a head / chest / hands / legs / feet /
-    /// shoulders piece (`CharacterWindow::UpdatePage1` totals each worn slot's own accumulator,
-    /// `ItemEquipment::GetDefenseAttributes`; the hits still see those entries as regionless).
+    /// The part of [`Self::protection`] the sheet's armor window counts in an armor piece's region: the armor of its
+    /// component, augment and completion bonus (`CharacterWindow::UpdatePage1` totals each worn slot's own
+    /// accumulator; hits see those entries as regionless).
     pub slot_armor: Vec<(Region, f32)>,
     pub absorption: f32,
     pub resistances: Vec<(CombatType, f32)>,
@@ -126,11 +123,10 @@ pub struct Profile {
     /// The same before the cap, with its bounds, for slows ([`speed_caps`]).
     pub speed_caps: [SpeedCap; 3],
     pub is_player: bool,
-    /// A player's pet of the engine's `Pet` class (record class `Pet` or `PetPlayerScaling`, which shares
-    /// `Pet::GetDefenseAttributeCap`; [`Side::Pet`]): its resistances cap at
-    /// `playerPetDefenseCap` (`Pet::GetDefenseAttributeCap`: the pet cap while its faction,
-    /// `Character.faction`, is 0 = the player's, which `Monster::JoinMe` copies from the player it joins; another
-    /// faction takes the monster cap). Other summons (`Monster` class turrets, totems, ...) are monsters there.
+    /// A player's pet of the engine's `Pet` class (record class `Pet` or `PetPlayerScaling`; [`Side::Pet`]): its
+    /// resistances cap at `playerPetDefenseCap` while its faction (`Character.faction`) is 0 = the player's
+    /// (`Pet::GetDefenseAttributeCap`; `Monster::JoinMe` copies it), else the monster cap. Other summons (turrets,
+    /// totems, ...) are monsters there.
     pub pet: bool,
     /// Global damage conversions (in type, out type, %): items, item sets,
     /// passive skills / devotions; a skill's own are added per attack.
@@ -143,12 +139,11 @@ pub struct Profile {
     /// The worn shield ([`combat::Shield::from_record`]); `TakeAttack`
     /// blocks with the left hand's shield (`EquipManager::GetLeftHandShield`).
     pub shield: Option<combat::Shield>,
-    /// Life, energy and % of max life per second the active self buffs cost: the sum of
-    /// [`active_cost`] over them (0 from [`player_from_items`]). The sheet's regen rows subtract only the first two
-    /// (`SkillManager::GetActiveLifeCost` / `GetActiveManaCost`); the percent is paid per skill by
-    /// `SkillActivatedBuffSelf::ApplyActiveCosts` alone.
+    /// Life, energy and % of max life per second the active self buffs cost: the sum of [`active_cost`] (0 from
+    /// [`player_from_items`]). The sheet's regen rows subtract only the first two (`SkillManager::GetActiveLifeCost` /
+    /// `GetActiveManaCost`); the percent is paid per skill by `SkillActivatedBuffSelf::ApplyActiveCosts` alone.
     pub active_costs: [f32; 3],
-    pub race: Vec<String>,
+    pub race: Vec<Sym>,
     pub req_reduction: crate::items::req_reduction::Reduction,
     /// Racial bonuses of the worn items and the skill sources
     /// ([`crate::racial`]; the attacking skill's own are added per attack).
@@ -158,7 +153,7 @@ pub struct Profile {
     /// `totals`: the skill's own attack leaves them out ([`Attacker::without_skill`]).
     pub charged: Vec<(Sym, Stats)>,
     pub dot_sources: Vec<DotSource>,
-    pub(crate) combat_cache: Arc<Once<CombatCache>>,
+    pub(crate) combat_cache: CombatMemo,
 }
 
 impl Profile {
@@ -245,17 +240,15 @@ impl Attacker<'_> {
 }
 
 /// One active skill's share of `SkillManager::GetActiveLifeCost` / `GetActiveManaCost` (life, energy per second) and
-/// its `skillActivePercentLifeCost` (% of max life per second, third):
-/// `SkillManager::Update` sums `Skill::GetSkillModifierData` of every active `SkillActivatedBuffSelf` skill
-/// ([`crate::skills::ClassInfo::buff_self`]): its profile record `prof` (`GetSkillProfile`, a wrapper's
-/// `buffSkillName` record) at its level plus each learned and gear modifier in `mods` (record, level index) at
-/// theirs. No reduction applies (`skillManaCostReduction` is the cast costs').
+/// its `skillActivePercentLifeCost` (% of max life per second, third): `SkillManager::Update` sums
+/// `Skill::GetSkillModifierData` of every active `SkillActivatedBuffSelf` skill ([`crate::skills::SkillClassInfo::buff_self`]):
+/// its profile record `prof` (`GetSkillProfile`, a wrapper's `buffSkillName` record) at its level plus each learned and
+/// gear modifier in `mods` (record, level index). No reduction applies (`skillManaCostReduction` is the cast costs').
 ///
-/// `SkillActivatedBuffSelf::ApplyActiveCosts` pays them every frame, per skill: the life costs
-/// (`dt × life`, `dt × pct × 0.01 × GetValue(4)`) only when that is less than the current life and the life is
-/// above 1 (never lethal, never ends the skill); the energy cost is taken, and a skill left with no energy
-/// ends.
-pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 3] {
+/// `SkillActivatedBuffSelf::ApplyActiveCosts` pays them every frame: the life costs (`dt × life`,
+/// `dt × pct × 0.01 × GetValue(4)`) only when less than the current life and the life is above 1 (never lethal);
+/// the energy cost is taken, and a skill left with no energy ends.
+pub fn active_cost(prof: &Record, li: usize, mods: &[(&Record, usize)]) -> [f32; 3] {
     let v = |r: &Record, k: &str, li: usize| crate::stats::level_value(r, k, li).unwrap_or(0.0);
     let mut c = [
         v(prof, "skillActiveLifeCost", li),
@@ -270,32 +263,26 @@ pub fn active_cost(prof: &Record, li: usize, mods: &[(Record, usize)]) -> [f32; 
     c
 }
 
-/// One record's global-chance group: the attributes flagged `<stem>Global`
-/// (`DamageAttribute::HasGlobalChance`) go to the store's global
-/// lists instead of its plain one (`DamageAttributeDur::AddToStore` and
-/// siblings: `<stem>XOR` set → `AddGlobalXorAttribute`, else
-/// `AddGlobalAndAttribute`). `DamageAttributeStore::
-/// AddDamageToAccumulator` / `AddModifierToAccumulator`:
-/// with `GetGlobalChance` (`offensiveGlobalChance`) > 0 one roll
-/// `chance >= rand × 100` decides the whole group; then every "all"
-/// attribute is added under `SetGlobalChance(chance)` (their own value rolls first), then exactly one "one
-/// of" attribute is picked by `rand × Σ chances` over their own chances in
-/// list order and added; both skip their own chance roll (the `bool` argument). The two methods are separate passes
-/// (an attack collects its damage attributes and its modifier attributes apart, `SkillManager::
-/// CollectAvailableOffensiveDamageAttributes` / `CollectAvailableOffensiveModifierAttributes`), each with its own
-/// group roll and pick: [`global_parts`] is the modifier pass, [`collect_damage`] the damage pass.
+/// One record's global-chance group: the attributes flagged `<stem>Global` (`DamageAttribute::HasGlobalChance`) go to
+/// the store's global lists instead of its plain one (`DamageAttributeDur::AddToStore` and siblings: `<stem>XOR` set →
+/// `AddGlobalXorAttribute`, else `AddGlobalAndAttribute`). `DamageAttributeStore::AddDamageToAccumulator` /
+/// `AddModifierToAccumulator`: with `GetGlobalChance` (`offensiveGlobalChance`) > 0 one roll `chance >= rand × 100`
+/// decides the whole group; then every "all" attribute is added under `SetGlobalChance(chance)` (their own value
+/// rolls first), then exactly one "one of" attribute is picked by `rand × Σ chances` over their own chances in list
+/// order and added; both skip their own chance roll. The two methods are separate passes (damage attributes and
+/// modifier attributes are collected apart, `SkillManager::CollectAvailableOffensiveDamageAttributes` /
+/// `CollectAvailableOffensiveModifierAttributes`), each with its own group roll and pick: [`global_parts`] is the
+/// modifier pass, [`collect_damage`] the damage pass.
 ///
-/// On the character sheet (`CombatDisplayAccumulator`, whose random state starts at 0, so every draw is 0): the roll
-/// always passes, the "all" attributes count × the global chance (`GetChanceMultiplier`) and the "one of" pick is
-/// always the first in load order ([`crate::attributes::DAMAGE_LOAD_ORDER`]) at its own chance.
+/// On the sheet (`CombatDisplayAccumulator`, random state 0, so every draw is 0): the roll always passes, the "all"
+/// attributes count × the global chance (`GetChanceMultiplier`) and the "one of" pick is always the first in load
+/// order ([`crate::attributes::DAMAGE_LOAD_ORDER`]) at its own chance.
 ///
-/// Skill / devotion / pak records keep their groups per record
-/// ([`add_fields`]), items per damage store ([`item_global_groups`]); a
-/// store without a global chance adds none of its global attributes.
-///
-/// Every "all" attribute is its own entry: an item store never merges global attributes
-/// (`DamageAttributeDur::MergeDamage`), and each attribute takes its own `GetAttributeId` slot, so two global DoTs of
-/// one type in a store roll apart and stack in the defender's DotManager ([`CachedGroup::owners`]).
+/// Skill / devotion / pak records keep their groups per record ([`add_fields`]), items per damage store
+/// ([`item_global_groups`]); a store without a global chance adds none of its global attributes. Every "all"
+/// attribute is its own entry (an item store never merges global attributes, `DamageAttributeDur::MergeDamage`; each
+/// takes its own `GetAttributeId` slot), so two global DoTs of one type in a store roll apart and stack in the
+/// defender's DotManager ([`CachedGroup::owners`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GlobalGroup {
     pub chance: f32,
@@ -312,6 +299,9 @@ pub struct GlobalGroup {
 pub struct HandFlats {
     pub main: Stats,
     pub off: Stats,
+    /// Each weapon's chance-gated flat instances.
+    pub main_gated: Vec<Gated>,
+    pub off_gated: Vec<Gated>,
     /// Each weapon's own DoT sources ([`DotSource`]): a hand's swing deals
     /// its weapon's, not the other's (the flat fields' hand swap).
     pub main_dots: Vec<DotSource>,
@@ -322,17 +312,15 @@ pub struct HandFlats {
 /// deals them as their own source (`ItemEquipment::GetOffensiveDamageAttributes` passes the item's id,
 /// `Skill_Passive::CollectPassiveOffensiveDamageAttributes` the skill's). A record is one source; an item is one
 /// source per DoT attribute instance ([`attr_dot_sources`]): the engine keys the defender's slot by (owner id, the
-/// attribute's `DamageAttributeStore::GetAttributeId`, a per-store counter that counts every attribute a store's
-/// `Load` creates, including those `DamageAttributeDur::MergeDamage` then drops), and the item's own store merges
-/// two DoTs of one type only at equal duration and chance (done by the resolver), so an item's unmerged DoTs stack
-/// as separate slots. The owner is the object that holds the store: the item's component and augment are objects of
-/// their own (`ItemEquipment::GetOffensiveDamageAttributes` passes each its own object id), so their attributes
-/// never share a slot with the item's; only the item's own store and its ascendant affix pak (the item's id), a
-/// relic's two stores, and the item sets' stores (the character's id) could share (owner, id, type), and no stock
-/// record of those carries a DoT in two of them, so every instance having its own slot here gives the same numbers.
-/// A source also holds its retaliation DoT fields (`ItemEquipment::GetRetaliationAttributes` passes the owner the
-/// same way) and its `retaliationDamageMultModifier`, one multiplier per attribute record
-/// ([`is_dot_field`]; `retaliation_damage` rolls and applies them per source).
+/// attribute's `DamageAttributeStore::GetAttributeId`, a per-store counter over every attribute `Load` creates,
+/// including those `DamageAttributeDur::MergeDamage` then drops), and an item's own store merges two DoTs of one type
+/// only at equal duration and chance (the resolver), so its unmerged DoTs stack as separate slots. The owner is the
+/// object holding the store: an item's component and augment are objects of their own, so they never share a slot
+/// with the item's; only the item's own store and its ascendant affix pak (item id), a relic's two stores, and the
+/// item sets' stores (character id) could share (owner, id, type), and no stock record carries a DoT in two of
+/// them, so one slot per instance gives the same numbers. A source also holds its retaliation DoT fields
+/// (`ItemEquipment::GetRetaliationAttributes`, same owner) and its `retaliationDamageMultModifier`, one multiplier
+/// per attribute record ([`is_dot_field`]; `retaliation_damage` rolls and applies them per source).
 #[derive(Debug, Clone, Default)]
 pub struct DotSource {
     /// The owner's stable id ([`item_dot_owner`] for an item instance,
@@ -357,7 +345,7 @@ pub fn dot_source_key(owner: u64, field: Sym) -> u64 {
 }
 
 /// Owners below this are shared by every attacker ([`dot_source_key`]).
-pub const SHARED_OWNERS: u64 = 64;
+pub(crate) const SHARED_OWNERS: u64 = 64;
 
 /// The field a pet bonus's damage-over-time record carries: its attribute id in the bonus's damage store, the shared
 /// owner of its slot (`gd_game::pets::bonuses`).
@@ -365,7 +353,7 @@ pub const DOT_SLOT_FIELD: &str = "petBonusDotSlot";
 
 /// An item instance's owner id: its base, affixes and seeds hashed (two rolls of the same base are distinct
 /// owners).
-pub fn item_dot_owner(item: &gd_formats::save::item::Item) -> u64 {
+pub(crate) fn item_dot_owner(item: &gd_formats::save::item::Item) -> u64 {
     anvil_platform::collections::hash_one((
         &item.base_name,
         &item.prefix_name,
@@ -402,14 +390,12 @@ fn is_dot_def(d: &crate::attributes::FieldDef) -> bool {
 }
 
 /// A shield's sources: its retaliation reaches the attacker like any item's, while its flat damage and DoTs
-/// never join an attack ([`worn_global_groups`]).
-fn shield_dot_sources(attrs: &[crate::items::resolve::Attr], owner: u64) -> Vec<DotSource> {
-    let mut dots = attr_dot_sources(attrs, owner);
+/// never join an attack ([`ItemSums::of`]).
+fn shield_dots(dots: &mut Vec<DotSource>) {
     dots.retain_mut(|d| {
         d.fields.retain(|k, _| is_retaliation_field(*k));
         !d.fields.is_empty()
     });
-    dots
 }
 
 fn push_dot_source(sources: &mut Vec<DotSource>, owner: u64, fields: &Stats) {
@@ -447,7 +433,7 @@ fn attr_dot_sources(attrs: &[crate::items::resolve::Attr], owner: u64) -> Vec<Do
             let fields: Stats = a
                 .values
                 .iter()
-                .map(|(k, v)| (Sym::new(k), *v))
+                .copied()
                 .filter(|(k, _)| is_dot_field(*k))
                 .collect();
             (!fields.is_empty()).then(|| DotSource {
@@ -492,22 +478,168 @@ fn set_own_armor(t: &mut Stats, own: f32) {
     }
 }
 
-/// A hand's own flat damage field: flat damage / DoT values (a chance-gated one's `field@chance` instance key too,
-/// [`crate::items::resolve::totals_of`]) and the weapon's pierce ratio.
+/// A hand's own flat damage field: flat damage / DoT values (of a chance-gated instance too, by its field) and the
+/// weapon's pierce ratio.
 fn is_hand_flat(key: Sym) -> bool {
     use crate::attributes::AttrFamily as F;
-    let key = match key.as_str().split_once('@') {
-        Some((f, _)) => match Sym::get(f) {
-            Some(k) => k,
-            None => return false,
-        },
-        None => key,
-    };
     def_of(key).is_some_and(|d| {
         let s = syms(d);
         matches!(d.family, F::Offense | F::OffenseBase | F::OffenseDuration)
             && [s.min, s.max, s.chance, s.duration_min, s.duration_max].contains(&Some(key))
     }) || key == stat!("offensivePierceRatioMin")
+}
+
+/// Summed `offensive*` / `defensive*` / `retaliation*` / skill fields under construction: the unconditional sums and
+/// the chance-gated instances ([`Gated`]; a profile sorts them into roll order, [`finish`]).
+#[derive(Debug, Clone, Default)]
+pub struct Totals {
+    pub plain: Stats,
+    pub gated: Vec<Gated>,
+}
+
+/// What resolved attributes add to a profile, summed once: the [`Totals`] of the attributes without a global-chance
+/// flag (an attribute with its own chance is its own gated instance: a `%` damage modifier
+/// (`DamageAttributeAbsMod::AddModifierToAccumulator`), a DoT modifier (`DamageAttributeDurMod`) and a flat damage
+/// attribute (`DamageAttributeAbs::AddDamageToAccumulator`, its min / max / chance fields) each roll per attack and
+/// the sheet's damage accumulator weighs each by its own chance
+/// (`CombatDisplayAccumulator::GetChanceMultiplier`), so a gated 15 fire next to an ungated 4 - 7 fire shows
+/// 4 + 4.5 - 7 + 4.5, not (19 - 22) × 30 %), their DoT sources, global-chance groups and conversions.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AttrSums {
+    totals: Totals,
+    dots: Vec<DotSource>,
+    groups: Vec<GlobalGroup>,
+    conversions: Vec<(CombatType, CombatType, f32)>,
+}
+
+impl AttrSums {
+    /// `owner` is the id of the object holding the attributes ([`attr_dot_sources`], [`item_global_groups`]).
+    pub(crate) fn of(attrs: &[crate::items::resolve::Attr], owner: u64) -> Self {
+        use crate::attributes::AttrFamily as F;
+        let mut totals = Totals::default();
+        for a in attrs.iter().filter(|a| a.global.is_none()) {
+            for &(k, v) in &a.values {
+                let gate = def_of(k).and_then(|d| {
+                    let s = syms(d);
+                    let own = match d.family {
+                        F::OffenseModifier => s.modifier == Some(k),
+                        // `DamageAttributeDurMod::AddModifierToAccumulator`: the value and duration modifier alike.
+                        F::OffenseDurationModifier => {
+                            s.modifier == Some(k) || s.duration_modifier == Some(k)
+                        }
+                        F::Offense => [s.min, s.max, s.chance].contains(&Some(k)),
+                        _ => false,
+                    };
+                    let c = s
+                        .chance
+                        .filter(|_| own)
+                        .and_then(|c| a.get_sym(c))
+                        .filter(|c| *c > 0.0 && *c < 100.0)?;
+                    Some((d, c))
+                });
+                match gate {
+                    Some((d, c)) => add_gated(&mut totals.gated, Gated::new(k, d, c, v)),
+                    None if is_total_field(k.as_str()) => totals.plain.add(k, v),
+                    None => {}
+                }
+            }
+        }
+        Self {
+            totals,
+            dots: attr_dot_sources(attrs, owner),
+            groups: item_global_groups(attrs, owner),
+            conversions: attr_conversions(attrs),
+        }
+    }
+}
+
+/// What a worn item adds to a profile ([`AttrSums`] of its attributes plus the hand and armor rules), summed once
+/// per resolved item ([`crate::items::resolve::ResolvedItem::sums`]).
+#[derive(Debug, Clone)]
+pub(crate) struct ItemSums {
+    /// The fields no hand reads as its own flat damage ([`is_hand_flat`]). The armor is the item's own entry
+    /// ([`item_armor`]); a shield's flat fields are in neither part, as they never join an attack.
+    pub rest: Totals,
+    /// The hand's own flat damage fields.
+    pub flat: Totals,
+    /// The item's DoT sources; a shield's keep only retaliation ([`shield_dots`]).
+    pub dots: Vec<DotSource>,
+    /// The global-chance groups ([`item_global_groups`]). A shield's flat parts (`DamageAttributeStore::
+    /// AddDamageToAccumulator`, only reached through `ItemEquipment::GetOffensiveDamageAttributes`) never join an
+    /// attack, while its modifier parts (`DamageAttributeStore::AddModifierToAccumulator`, which rolls the group's
+    /// chance on its own) do: the group keeps its modifiers, and a "one of" pick that lands on a flat attribute adds
+    /// nothing (the attribute stays in the draw).
+    pub groups: Vec<GlobalGroup>,
+    pub conversions: Vec<(CombatType, CombatType, f32)>,
+    /// The item's racial bonuses ([`crate::racial::of_item`]).
+    pub racial: Vec<crate::racial::RacialBonus>,
+    /// The armor of the item's component, augment, completion bonus and ascendant affix ([`item_armor`]).
+    pub extra_armor: f32,
+    pub region: Option<Region>,
+    pub shield: bool,
+    /// The right-hand weapon candidate ([`is_main_hand`]).
+    pub main_hand: bool,
+    pub weapon_type: Option<crate::equip::WeaponType>,
+}
+
+impl ItemSums {
+    pub(crate) fn of(i: &crate::items::resolve::ResolvedItem, db: &Database) -> Self {
+        let shield = i.class == "WeaponArmor_Shield";
+        let AttrSums {
+            totals: Totals {
+                mut plain,
+                mut gated,
+            },
+            mut dots,
+            mut groups,
+            conversions,
+        } = AttrSums::of(&i.attrs, item_dot_owner(&i.item));
+        let (own, extra_armor) = item_armor(i);
+        set_own_armor(&mut plain, own);
+        if shield {
+            plain.retain(|k, _| !is_hand_flat(*k));
+            gated.retain(|g| !is_hand_flat(g.field));
+            shield_dots(&mut dots);
+            for g in &mut groups {
+                for fields in &mut g.all {
+                    fields.retain(|k, _| !is_hand_flat(*k));
+                }
+                for (_, fields) in &mut g.one_of {
+                    fields.retain(|k, _| !is_hand_flat(*k));
+                }
+            }
+        }
+        let (mut rest, mut flat) = (Totals::default(), Totals::default());
+        for (k, v) in plain {
+            let part = if is_hand_flat(k) {
+                &mut flat
+            } else {
+                &mut rest
+            };
+            part.plain.insert(k, v);
+        }
+        for g in gated {
+            let part = if is_hand_flat(g.field) {
+                &mut flat
+            } else {
+                &mut rest
+            };
+            part.gated.push(g);
+        }
+        Self {
+            rest,
+            flat,
+            dots,
+            groups,
+            conversions,
+            racial: crate::racial::of_item(db, &i.item),
+            extra_armor,
+            region: armor_region(i.class),
+            shield,
+            main_hand: is_main_hand(i),
+            weapon_type: crate::equip::WeaponType::from_class(i.class),
+        }
+    }
 }
 
 impl Profile {
@@ -529,14 +661,14 @@ impl Profile {
 }
 
 /// A profile's memoized derived combat parameters ([`Profile::combat_cache`]): the global groups' attribute split
-/// ([`global_parts`]), the chance-gated modifiers and instances of `totals` ([`chance_key`]), the defender's
+/// ([`global_parts`]), the chance-gated modifiers and instances of `gated` ([`gate_of`]), the defender's
 /// profile-derived defenses ([`defender`]) and the dense per-source offense values ([`SLOTS`], [`SlotVals`]), all
 /// derived from `totals`. A profile must be complete before the first attack reads it.
 #[derive(Debug, Clone)]
 pub struct CombatCache {
     groups: Vec<CachedGroup>,
     /// Chance-gated % modifiers (`OffenseModifier` / `OffenseDurationModifier`
-    /// `field@chance` keys) in key order: (field, chance, value).
+    /// instances, [`Gated`]) in roll order: (field, chance, value).
     gated: Vec<(Sym, f32, f32)>,
     /// Chance-gated offense instances ([`chance_instances`]).
     offense_instances: Vec<ChanceInstance>,
@@ -644,14 +776,24 @@ fn cache_attrs(fields: &Stats) -> CachedAttrs {
     out
 }
 
+/// The cache slot of a [`Profile`]: a clone starts empty, as it may change `totals`.
+#[derive(Debug, Default)]
+pub(crate) struct CombatMemo(Once<CombatCache>);
+
+impl Clone for CombatMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 impl Profile {
-    pub fn combat_cache(&self) -> &CombatCache {
-        self.combat_cache.call_once(|| {
+    pub(crate) fn combat_cache(&self) -> &CombatCache {
+        self.combat_cache.0.call_once(|| {
             use crate::attributes::AttrFamily as F;
             let t = |k: Sym| self.totals.val(k);
-            let instances = |totals: &Stats| -> Vec<ChanceInstance> {
+            let instances = |gated: &[Gated]| -> Vec<ChanceInstance> {
                 chance_instances(
-                    totals,
+                    gated,
                     &[
                         F::OffenseBase,
                         F::Offense,
@@ -660,15 +802,9 @@ impl Profile {
                     ],
                 )
                 .into_iter()
-                .map(|(chance, fields)| {
+                .map(|(chance, class, fields)| {
                     // A group is one attribute class at one chance.
-                    let owner = fields
-                        .keys()
-                        .next()
-                        .and_then(|&k| def_of(k))
-                        .map_or(0, |d| {
-                            anvil_platform::collections::hash_one((d.class, chance.to_bits()))
-                        });
+                    let owner = anvil_platform::collections::hash_one((class, chance.to_bits()));
                     let dense = dense_from(|k| fields.val(k));
                     ChanceInstance {
                         chance,
@@ -679,33 +815,31 @@ impl Profile {
                 })
                 .collect()
             };
-            let offense_instances = instances(&self.totals);
+            let offense_instances = instances(&self.gated);
             // The off-hand reading swaps the hands' own gated instances like `gear_off` swaps their flat fields.
             let offense_instances_off = self.dual.as_ref().map(|h| {
-                let keyed = |k: &Sym| k.as_str().contains('@');
-                let mut s: Stats = self
-                    .totals
-                    .iter()
-                    .filter(|(k, _)| keyed(k))
-                    .map(|(k, v)| (*k, *v))
-                    .collect();
-                for (k, v) in h.main.iter().filter(|(k, _)| keyed(k)) {
-                    s.add(*k, -*v);
+                let mut s = self.gated.clone();
+                for g in &h.main_gated {
+                    add_gated(&mut s, g.with_value(-g.v));
                 }
-                for (k, v) in h.off.iter().filter(|(k, _)| keyed(k)) {
-                    s.add(*k, *v);
+                for g in &h.off_gated {
+                    add_gated(&mut s, *g);
                 }
-                s.retain(|_, v| *v != 0.0);
+                s.retain(|g| g.v != 0.0);
+                sort_gated(&mut s);
                 instances(&s)
             });
-            let retaliation_instances = chance_instances(
-                &self.totals,
+            let retaliation_instances: Vec<(f32, Stats)> = chance_instances(
+                &self.gated,
                 &[
                     F::Retaliation,
                     F::RetaliationDuration,
                     F::RetaliationCrowdControl,
                 ],
-            );
+            )
+            .into_iter()
+            .map(|(chance, _, fields)| (chance, fields))
+            .collect();
             let has_retaliation = !retaliation_instances.is_empty()
                 || [
                     F::Retaliation,
@@ -748,16 +882,17 @@ impl Profile {
                         }
                     })
                     .collect(),
-                gated: chance_keys(&self.totals)
-                    .into_iter()
-                    .filter_map(|(field, chance, v)| {
-                        // Flat damage instances are `offense_instances`.
-                        let d = crate::attributes::lookup(field)?;
-                        if !matches!(d.family, F::OffenseModifier | F::OffenseDurationModifier) {
-                            return None;
-                        }
-                        Some((Sym::new(field), chance, v))
+                // Flat damage instances are `offense_instances`.
+                gated: self
+                    .gated
+                    .iter()
+                    .filter(|g| {
+                        matches!(
+                            g.def().family,
+                            F::OffenseModifier | F::OffenseDurationModifier
+                        )
                     })
+                    .map(|g| (g.field, g.chance, g.v))
                     .collect(),
                 offense_instances,
                 offense_instances_off,
@@ -812,7 +947,7 @@ impl Profile {
 /// (the name lookup used by the conversion `ConversionAttribute::Load`;
 /// `Poison` = acid, `Life` = vitality, `Stun` = stun; any other name, e.g.
 /// `Bleeding`, disables the conversion).
-pub fn conversion_type(name: &str) -> Option<CombatType> {
+pub(crate) fn conversion_type(name: &str) -> Option<CombatType> {
     use CombatType as T;
     Some(match name {
         "Physical" => T::Physical,
@@ -847,31 +982,26 @@ fn conversions_of_into(rec: &Record, li: usize, v: &mut Vec<(CombatType, CombatT
     }
 }
 
-/// A `%` damage modifier with its own `...ModifierChance` (e.g. a monster's
-/// 35% physical at 8% chance) is its own attribute instance, rolled per
-/// attack: kept as `field@chance` so summing does not merge it with
-/// unconditional ones (see `gated_mods`). The same holds for chance-gated flat
-/// damage, DoT, crowd control and retaliation attributes: the engine creates
-/// one instance per attribute per source, each rolled on its own chance
-/// (`DamageAttributeAbs::AddDamageToAccumulator`), so
-/// their value fields (and the chance field itself) are kept apart too.
-/// `d` is `field`'s definition ([`crate::attributes::lookup`]).
-fn chance_key(
+/// The chance of `field`'s attribute instance at `level_index` and the catalog entry that loads it, when it is a
+/// chance-gated one ([`Gated`]): a `%` damage modifier with its own `...ModifierChance` (e.g. a monster's 35% physical
+/// at 8% chance) is its own attribute instance, rolled per attack, so summing does not merge it with unconditional
+/// ones (`gated_mods`). Chance-gated flat damage, DoT, crowd control and retaliation attributes likewise (one
+/// instance per attribute per source, `DamageAttributeAbs::AddDamageToAccumulator`): their value fields and the
+/// chance field are kept apart. `d` is `field`'s definition ([`def_of`]).
+fn gate_of(
     rec: &Record,
     field: Sym,
-    d: Option<&crate::attributes::FieldDef>,
+    d: Option<&'static crate::attributes::FieldDef>,
     level_index: usize,
-) -> Sym {
+) -> Option<(f32, &'static crate::attributes::FieldDef)> {
     use crate::attributes::AttrFamily as F;
     // A `DamageAttribute_Physical`'s pierce ratio (`offensivePierceRatio`, `GetPierceRatio`) belongs to its instance.
     let ratio = field == stat!("offensivePierceRatio");
-    let Some(d) = (if ratio {
+    let d = if ratio {
         def_of(stat!("offensivePhysicalMin"))
     } else {
         d
-    }) else {
-        return field;
-    };
+    }?;
     let s = syms(d);
     let own_chance = match d.family {
         F::OffenseModifier if s.modifier == Some(field) => s.chance,
@@ -897,66 +1027,37 @@ fn chance_key(
         }
         _ => None,
     };
-    let chance = own_chance
+    own_chance
         .and_then(|c| level_value(rec, c.as_str(), level_index))
-        .filter(|c| *c > 0.0 && *c < 100.0);
-    match chance {
-        Some(c) => Sym::new(&format!("{}@{c}", field.as_str())),
-        None => field,
-    }
+        .filter(|c| *c > 0.0 && *c < 100.0)
+        .map(|c| (c, d))
 }
 
-/// The chance-gated instances (`field@chance`, [`chance_key`]) of a totals
-/// map, grouped by attribute class and chance, their fields under the plain
-/// names: one group per engine attribute instance, to roll on its own.
+/// The chance-gated instances of `gated` (in roll order) of the `families`, grouped by attribute class and chance,
+/// their fields under the plain names: one group per engine attribute instance, to roll on its own.
 fn chance_instances(
-    totals: &Stats,
+    gated: &[Gated],
     families: &[crate::attributes::AttrFamily],
-) -> Vec<(f32, Stats)> {
-    let mut keys: Vec<(&'static str, f32)> = Vec::new();
-    let mut out: Vec<(f32, Stats)> = Vec::new();
-    for (field, c, v) in chance_keys(totals) {
-        let Some(d) = crate::attributes::lookup(field).or_else(|| {
-            // The pierce ratio of a gated `DamageAttribute_Physical` ([`chance_key`]).
-            field
-                .eq_ignore_ascii_case("offensivePierceRatio")
-                .then(|| crate::attributes::lookup("offensivePhysicalMin"))
-                .flatten()
-        }) else {
-            continue;
-        };
+) -> Vec<(f32, &'static str, Stats)> {
+    let mut out: Vec<(f32, &'static str, Stats)> = Vec::new();
+    for g in gated {
+        let d = g.def();
         if !families.contains(&d.family) {
             continue;
         }
-        let i = match keys.iter().position(|(cl, ch)| *cl == d.class && *ch == c) {
+        let i = match out
+            .iter()
+            .position(|(ch, cl, _)| *cl == d.class && *ch == g.chance)
+        {
             Some(i) => i,
             None => {
-                keys.push((d.class, c));
-                out.push((c, Stats::default()));
+                out.push((g.chance, d.class, Stats::default()));
                 out.len() - 1
             }
         };
-        out[i].1.insert(Sym::new(field), v);
+        out[i].2.insert(g.field, g.v);
     }
     out
-}
-
-/// The `field@chance` entries of `totals` as (field, chance, value), in key order: the interning order is
-/// process-local, so the roll order is taken from the key text.
-fn chance_keys(totals: &Stats) -> Vec<(&'static str, f32, f32)> {
-    let mut keyed: Vec<(&'static str, f32)> = totals
-        .iter()
-        .filter(|(k, _)| k.as_str().contains('@'))
-        .map(|(k, v)| (k.as_str(), *v))
-        .collect();
-    keyed.sort_unstable_by_key(|e| e.0);
-    keyed
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let (field, c) = k.split_once('@')?;
-            Some((field, c.parse::<f32>().ok()?, v))
-        })
-        .collect()
 }
 
 /// Fields summed into `Profile::totals`: combat attributes plus the skill
@@ -1227,7 +1328,7 @@ fn split_global(fields: &mut Stats, chance: f32, owner: u64) -> Option<GlobalGro
 /// (base and affixes) being one store and each of its component, relic
 /// bonus, augment and ascendant affix another. "One of" attributes keep the
 /// store's creation order (the resolver's attribute order).
-pub fn item_global_groups(attrs: &[crate::items::resolve::Attr], owner: u64) -> Vec<GlobalGroup> {
+fn item_global_groups(attrs: &[crate::items::resolve::Attr], owner: u64) -> Vec<GlobalGroup> {
     use crate::items::resolve::Source as S;
     let store = |s: S| match s {
         S::Base | S::Prefix | S::Suffix | S::Modifier => S::Base,
@@ -1262,13 +1363,9 @@ pub fn item_global_groups(attrs: &[crate::items::resolve::Attr], owner: u64) -> 
                 .and_then(|d| d.chance)
                 .and_then(|c| a.get(c))
                 .unwrap_or(0.0);
-            g.one_of.push((
-                own,
-                a.values.iter().map(|(k, v)| (Sym::new(k), *v)).collect(),
-            ));
+            g.one_of.push((own, a.values.iter().copied().collect()));
         } else {
-            g.all
-                .push(a.values.iter().map(|(k, v)| (Sym::new(k), *v)).collect());
+            g.all.push(a.values.iter().copied().collect());
         }
     }
     out.into_iter()
@@ -1277,42 +1374,31 @@ pub fn item_global_groups(attrs: &[crate::items::resolve::Attr], owner: u64) -> 
         .collect()
 }
 
-/// [`item_global_groups`] of a worn item. A shield's flat parts (`DamageAttributeStore::AddDamageToAccumulator`,
-/// only reached through `ItemEquipment::GetOffensiveDamageAttributes`) never join an attack, while its modifier parts
-/// (`DamageAttributeStore::AddModifierToAccumulator`, which rolls the group's chance on its own) do: the group keeps
-/// its modifiers, and a "one of" pick that lands on a flat attribute adds nothing (the attribute stays in the draw).
-fn worn_global_groups(i: &crate::items::resolve::ResolvedItem, owner: u64) -> Vec<GlobalGroup> {
-    let mut groups = item_global_groups(&i.attrs, owner);
-    if i.class == "WeaponArmor_Shield" {
-        for g in &mut groups {
-            for fields in &mut g.all {
-                fields.retain(|k, _| !is_hand_flat(*k));
-            }
-            for (_, fields) in &mut g.one_of {
-                fields.retain(|k, _| !is_hand_flat(*k));
-            }
-        }
-    }
-    groups
-}
-
-/// What [`add_fields`] adds for one record at one level index, cached on the record ([`Record::derived`]) per
-/// (level index, name).
+/// What [`add_fields`] adds for one record at one level index, cached per record and level index
+/// ([`CONTRIBUTIONS`]).
 struct Contribution {
-    /// Summed into `totals` (chance-gated fields under their `field@chance` keys).
+    /// Summed into `totals`.
     totals: Vec<(Sym, f32)>,
+    /// The chance-gated fields, summed into `gated` ([`add_gated`]).
+    gated: Vec<Gated>,
     group: Option<GlobalGroup>,
     owner: u64,
     /// The record's ungated DoTs (their own source, [`push_dot_source`]).
     ungated: Stats,
 }
 
-#[derive(Default)]
-struct RecordContributions(anvil_platform::sync::Mutex<HashMap<(usize, u64), Arc<Contribution>>>);
+/// Level indices below this are cached (skill levels, pak columns, monster levels); past it the sum is made per call.
+type RecordContributions = crate::paged::Paged<Contribution, 16>;
 
-fn contribution(rec: &Record, level_index: usize, owner: u64) -> Contribution {
+static CONTRIBUTIONS: gd_formats::arz::Side<RecordContributions> = gd_formats::arz::Side::new();
+
+fn contribution(rec: &Record, level_index: usize) -> Contribution {
+    let owner = match rec.f32(DOT_SLOT_FIELD) {
+        Some(slot) => slot as u64,
+        None => anvil_platform::collections::hash_one(rec.name),
+    };
     let mut own: Stats = rec
-        .fields
+        .fields()
         .iter()
         .filter(|(k, _)| is_total_field(k))
         .filter_map(|(k, _)| level_value(rec, k, level_index).map(|v| (Sym::new(k), v)))
@@ -1322,20 +1408,25 @@ fn contribution(rec: &Record, level_index: usize, owner: u64) -> Contribution {
     // (`DamageAttributeStore::AddDamageToAccumulator`).
     let chance = own.val(stat!("offensiveGlobalChance"));
     let group = split_global(&mut own, chance, owner).filter(|_| chance > 0.0);
-    // Each field's chance key, and whether it is one of the record's ungated DoTs, their own source (the
-    // chance-gated instances stay in `totals`: `chance_instances` splits them, each rolled per attack).
+    // Each field's gate, and whether it is one of the record's ungated DoTs, their own source (the
+    // chance-gated instances stay in `gated`: `chance_instances` splits them, each rolled per attack).
     let mut ungated = Stats::default();
     let mut totals = Vec::with_capacity(own.len());
+    let mut gated = Vec::new();
     for (k, v) in own {
-        let d = def_of(k);
-        let key = chance_key(rec, k, d, level_index);
-        if key == k && is_dot_field(k) {
-            ungated.insert(k, v);
+        match gate_of(rec, k, def_of(k), level_index) {
+            Some((c, d)) => gated.push(Gated::new(k, d, c, v)),
+            None => {
+                if is_dot_field(k) {
+                    ungated.insert(k, v);
+                }
+                totals.push((k, v));
+            }
         }
-        totals.push((key, v));
     }
     Contribution {
         totals,
+        gated,
         group,
         owner,
         ungated,
@@ -1343,39 +1434,38 @@ fn contribution(rec: &Record, level_index: usize, owner: u64) -> Contribution {
 }
 
 fn add_fields(
-    totals: &mut Stats,
+    totals: &mut Totals,
     groups: &mut Vec<GlobalGroup>,
     dots: &mut Vec<DotSource>,
     rec: &Record,
     level_index: usize,
 ) {
-    let owner = match rec.f32(DOT_SLOT_FIELD) {
-        Some(slot) => slot as u64,
-        None => anvil_platform::collections::hash_one(rec.name.as_str()),
-    };
-    let c = match rec.derived::<0, _>(RecordContributions::default) {
-        Some(m) => {
-            m.0.lock()
-                .entry((level_index, owner))
-                .or_insert_with(|| Arc::new(contribution(rec, level_index, owner)))
-                .clone()
+    let mut apply = |c: &Contribution| {
+        for &(k, v) in &c.totals {
+            totals.plain.add(k, v);
         }
-        None => Arc::new(contribution(rec, level_index, owner)),
+        for &g in &c.gated {
+            add_gated(&mut totals.gated, g);
+        }
+        if let Some(g) = &c.group {
+            groups.push(g.clone());
+        }
+        push_dot_source(dots, c.owner, &c.ungated);
     };
-    for &(k, v) in &c.totals {
-        totals.add(k, v);
+    match CONTRIBUTIONS
+        .get(rec, RecordContributions::default)
+        .and_then(|t| t.get(level_index, || contribution(rec, level_index)))
+    {
+        Some(c) => apply(c),
+        None => apply(&contribution(rec, level_index)),
     }
-    if let Some(g) = &c.group {
-        groups.push(g.clone());
-    }
-    push_dot_source(dots, c.owner, &c.ungated);
 }
 
 fn finish(
     rules: &Rules,
     acc: &CharAttrAccumulator,
     level: i32,
-    totals: Stats,
+    totals: Totals,
     attack_speed: f32,
     is_player: bool,
     armed: bool,
@@ -1384,6 +1474,11 @@ fn finish(
     if is_player {
         sheet.apply_player_regen(&rules.regen);
     }
+    let Totals {
+        plain: totals,
+        mut gated,
+    } = totals;
+    sort_gated(&mut gated);
     let t = |k: Sym| totals.val(k);
     let resistances = expand_resistances(t);
     let (mut physical, pierce_ratio) = base_physical(t);
@@ -1408,6 +1503,7 @@ fn finish(
         },
         resistances,
         totals,
+        gated,
         attack_speed: if attack_speed > 0.0 {
             attack_speed
         } else {
@@ -1428,19 +1524,18 @@ fn finish(
         req_reduction: crate::items::req_reduction::Reduction::from_acc(acc),
         charged: Vec::new(),
         dot_sources: Vec::new(),
-        combat_cache: Arc::new(Once::new()),
+        combat_cache: CombatMemo::default(),
     }
 }
 
-/// The base (weapon) physical damage and pierce ratio of a totals reading:
-/// `offensivePhysicalMin` / `offensivePhysicalMax` (a max below the min is
-/// the min) and `offensivePierceRatioMin`.
+/// The base (weapon) physical damage and pierce ratio of a totals reading: `offensivePhysicalMin` / `Max` (a max
+/// below the min is the min) and `offensivePierceRatioMin`.
 ///
 /// PORT: the totals sum every ungated source's base physical into one `CombatAttributeDamage_BasePhysical`, with the
 /// weapon's ratio. The engine keeps one per source and `CombatAttributeAccumulator::MergePhysicalDamage` merges them
 /// into the first with a ratio above 0, in collection order (non-weapons, passives, then weapons); a non-weapon
 /// record's own ungated `offensivePierceRatio` (`DamageAttribute_Physical::GetPierceRatio`) is therefore not read (no
-/// stock record sets one). Chance-gated instances keep their own ratio ([`chance_key`]).
+/// stock record sets one). Chance-gated instances keep their own ratio ([`gate_of`]).
 fn base_physical(t: impl Fn(Sym) -> f32) -> ((f32, f32), f32) {
     let min = t(stat!("offensivePhysicalMin"));
     (
@@ -1449,334 +1544,22 @@ fn base_physical(t: impl Fn(Sym) -> f32) -> ((f32, f32), f32) {
     )
 }
 
-/// Conversions of resolved item attributes (`ConversionAttribute`: the
-/// percentage plus `conversionInType:<name>` / `conversionOutType:<name>`
-/// markers).
-pub fn attr_conversions(
-    attrs: &[crate::items::resolve::Attr],
-) -> Vec<(CombatType, CombatType, f32)> {
+/// Conversions of resolved item attributes (`ConversionAttribute`: the percentage and the damage type names).
+fn attr_conversions(attrs: &[crate::items::resolve::Attr]) -> Vec<(CombatType, CombatType, f32)> {
     attrs
         .iter()
         .filter(|a| a.store == crate::items::resolve::StoreKind::Conversion)
         .filter_map(|a| {
-            let pct = a
-                .values
-                .iter()
-                .find(|(k, _)| k.starts_with("conversionPercentage"))
-                .map(|v| v.1)?;
-            let ty = |p: &str| {
-                a.values.iter().find_map(|(k, _)| {
-                    k.strip_prefix(p)
-                        .and_then(|r| r.split_once(':'))
-                        .and_then(|(_, n)| conversion_type(n))
-                })
-            };
-            (pct > 0.0).then_some((ty("conversionInType")?, ty("conversionOutType")?, pct))
+            let pct = a.values.first()?.1;
+            let c = a.conv?;
+            (pct > 0.0).then_some((conversion_type(c.from)?, conversion_type(c.to)?, pct))
         })
         .collect()
-}
-
-/// A creature record's skills (`skillName1..N`) with their levels
-/// (`skillLevelN`, a number or an equation in `charLevel`), as
-/// `SkillManager::LoadSkills` reads them for `Monster::Load`:
-/// at most 34 slots, stopping at the first empty name; the
-/// level truncated to an integer. A skill at level 0 is loaded but disabled
-/// (`Skill::IsSkillEnabled` needs level > 0, checked by
-/// `ControllerMonster::ChooseBestSkill` and the passive collectors), so it
-/// is left out here: every entry has level ≥ 1.
-pub fn monster_skill_levels(rec: &Record, level: i32) -> Vec<(Sym, u32)> {
-    let lvl = level as f32;
-    crate::skills::loaded_skills(rec)
-        .filter_map(|(i, name)| {
-            let sl = crate::skills::skill_level_eq(rec, i, lvl) as i32;
-            (sl > 0).then(|| (Sym::new(name), sl as u32))
-        })
-        .collect()
-}
-
-/// A monster record at `level` (bio equations + passive skills).
-pub fn monster(
-    db: &Database,
-    rules: &Rules,
-    record: &str,
-    level: i32,
-    side: Side,
-) -> Option<Profile> {
-    monster_with(db, rules, record, level, side, &[])
-}
-
-/// [`monster`] plus active buff records (a cast buff, a toggled aura's
-/// `buffSkillName`) at their level index, added like its passive skills.
-pub fn monster_with(
-    db: &Database,
-    rules: &Rules,
-    record: &str,
-    level: i32,
-    side: Side,
-    buffs: &[(Record, usize)],
-) -> Option<Profile> {
-    monster_full(db, rules, record, level, side, false, buffs, &[])
-}
-
-/// [`monster_with`] plus the items the monster wears (`Character::LoadLoot`
-/// equips them, so their attributes count like a player's gear; the main
-/// weapon's base damage only). Armor protects its own body region, as for
-/// players (set by the `ArmorProtective_*` constructors). A monster's game-balance pass is
-/// `Monster::ContributeGameBalance*Attributes`: the monster pak at the balance column, the challenge pak
-/// at its ramp column, the challenge area's pak, then the Ascendant paks, or for a monster flagged
-/// `inEndlessDungeon` (`in_dungeon`) the dungeon's pak instead; the mutators follow in their own
-/// pass (`Monster::ContributeMutator*Attributes`).
-#[allow(clippy::too_many_arguments)]
-pub fn monster_full(
-    db: &Database,
-    rules: &Rules,
-    record: &str,
-    level: i32,
-    side: Side,
-    in_dungeon: bool,
-    buffs: &[(Record, usize)],
-    items: &[crate::items::ResolvedItem],
-) -> Option<Profile> {
-    let rec = db.get(record)?;
-    let mut bio = BioStore::from_record(rec);
-    let bio_equations = rec
-        .str("characterAttributeEquations")
-        .and_then(|p| db.get(p));
-    if let Some(b) = bio_equations {
-        bio.apply_equations(b, level).ok()?;
-    }
-    let mut totals = Stats::default();
-    let mut groups = Vec::new();
-    let mut dots = Vec::new();
-    add_fields(&mut totals, &mut groups, &mut dots, rec, 0);
-    let mut skills: Vec<(Record, usize)> = Vec::new();
-    for (name, sl) in monster_skill_levels(rec, level) {
-        let Some(sk) = db.get_owned(name.as_str()) else {
-            continue;
-        };
-        if sk.class != "Skill_Passive" {
-            continue;
-        }
-        add_fields(&mut totals, &mut groups, &mut dots, &sk, sl as usize - 1);
-        skills.push((sk, sl as usize - 1));
-    }
-    for (b, li) in buffs {
-        add_fields(&mut totals, &mut groups, &mut dots, b, *li);
-        skills.push((b.clone(), *li));
-    }
-    let pak = match side {
-        Side::Monster => rules.monster_pak.as_ref(),
-        Side::Pet => rules.pet_pak.as_ref(),
-    };
-    if let Some(pak) = pak {
-        add_fields(&mut totals, &mut groups, &mut dots, pak, rules.balance);
-    }
-    let challenge = if side == Side::Monster {
-        rules.challenge.as_ref()
-    } else {
-        None
-    };
-    if let Some(c) = challenge {
-        add_fields(
-            &mut totals,
-            &mut groups,
-            &mut dots,
-            c,
-            rules.challenge_index,
-        );
-    }
-    let area = if side == Side::Monster {
-        rules.area_adjustment.as_ref()
-    } else {
-        None
-    };
-    if let Some(a) = area {
-        add_fields(&mut totals, &mut groups, &mut dots, a, rules.balance);
-    }
-    // The Ascendant altar monster bonuses (`GameEngine::GetAscendant*Attributes`) or, flagged `inEndlessDungeon`,
-    // the dungeon's adjustment pak: the last part of `Monster::ContributeGameBalance*Attributes`, so before the
-    // mutators' pass. A pet reads neither (`Pet::ContributeGameBalance*` takes the pet pak alone).
-    let ascendant = if side == Side::Monster {
-        crate::ascendant::monster_paks(
-            db,
-            if in_dungeon {
-                &rules.dungeon_paks
-            } else {
-                &rules.ascendant_paks
-            },
-            rec.str("monsterClassification").unwrap_or("Common"),
-        )
-    } else {
-        Vec::new()
-    };
-    for (p, col) in &ascendant {
-        add_fields(&mut totals, &mut groups, &mut dots, p, *col);
-    }
-    // A pet takes the player mutators (the `Pet` vtable's `ContributeMutator*` are `Player::`'s,
-    // folded with `Pet::GetPetMutators` = `Player::GetPlayerMutators`, the `affectsPlayers` ones).
-    let mutators: &[Record] = if side == Side::Monster {
-        &rules.mutators_monster
-    } else {
-        &rules.mutators_player
-    };
-    // `Monster::ContributeMutator*`: column = the monster's level (`list[level - 1]`); the player's and a
-    // pet's (`Player::ContributeMutator*`) pass the constant level 1.
-    let mutator_col = if side == Side::Monster {
-        (level - 1).max(0) as usize
-    } else {
-        0
-    };
-    for m in mutators {
-        add_fields(&mut totals, &mut groups, &mut dots, m, mutator_col);
-    }
-    let main = items.iter().position(is_main_hand);
-    let mut regions: BTreeMap<Region, f32> = BTreeMap::new();
-    let owners: Vec<u64> = items.iter().map(|i| item_dot_owner(&i.item)).collect();
-    for (n, i) in items.iter().enumerate() {
-        let region = armor_region(&i.class);
-        let mut t = i.totals();
-        let (own, extra) = item_armor(i);
-        set_own_armor(&mut t, own);
-        if i.class == "WeaponArmor_Shield" {
-            t.retain(|k, _| !is_hand_flat(*k));
-        }
-        totals.add(stat!("defensiveProtection"), extra);
-        let gated = i.is_weapon;
-        for (&k, &v) in &t {
-            if Some(n) != main
-                && (k == stat!("offensivePierceRatioMin")
-                    || (gated
-                        && (k == stat!("offensivePhysicalMin")
-                            || k == stat!("offensivePhysicalMax"))))
-            {
-                continue;
-            }
-            if let Some(r) = region
-                && k == stat!("defensiveProtection")
-            {
-                *regions.entry(r).or_insert(0.0) += v;
-                continue;
-            }
-            totals.add(k, v);
-        }
-        dots.extend(if i.class == "WeaponArmor_Shield" {
-            shield_dot_sources(&i.attrs, owners[n])
-        } else {
-            attr_dot_sources(&i.attrs, owners[n])
-        });
-    }
-    // The holder's slow resistance, read by its debuffs' negative speed modifiers (`stats` module doc).
-    // `Pet::GetDefenseAttributeCap` serves the `Pet` and `PetPlayerScaling` classes alike (same vtable slot).
-    let pet = side == Side::Pet && matches!(rec.class.as_str(), "Pet" | "PetPlayerScaling");
-    let slow_cap = if pet {
-        rules.caps.player_pet_defense_cap
-    } else {
-        rules.caps.monster_defense_cap
-    }[(rules.balance / 4).min(2)];
-    let contributions = Contributions {
-        skills: skills
-            .iter()
-            .map(|(sk, li)| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(sk, *li)) as Source
-            })
-            .collect(),
-        game_balance: pak
-            .map(|p| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(p, rules.balance))
-                    as Source
-            })
-            .into_iter()
-            .chain(challenge.map(|c| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(c, rules.challenge_index))
-                    as Source
-            }))
-            .chain(area.map(|p| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(p, rules.balance))
-                    as Source
-            }))
-            .chain(ascendant.iter().map(|(p, col)| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(p, *col)) as Source
-            }))
-            .chain(mutators.iter().map(|m| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(m, mutator_col)) as Source
-            }))
-            .collect(),
-        equipment: items
-            .iter()
-            .map(|i| {
-                Box::new(move |a: &mut CharAttrAccumulator| i.add_char_attributes(a)) as Source
-            })
-            .collect(),
-        slow_resistance: crate::stats::slow_resistance(
-            totals.val(stat!("defensiveTotalSpeedResistance")),
-            slow_cap,
-        ),
-        ..Default::default()
-    };
-    groups.extend(
-        items
-            .iter()
-            .zip(&owners)
-            .flat_map(|(i, o)| worn_global_groups(i, *o)),
-    );
-    let acc = accumulate(&bio, &rules.rates, &contributions);
-    let mut p = finish(
-        rules,
-        &acc,
-        level,
-        totals,
-        rec.f32("characterAttackSpeed").unwrap_or(1.0),
-        false,
-        main.is_some(),
-    );
-    p.global_groups = groups;
-    p.dot_sources = dots;
-    // `CharacterBio::Load` selects both equations from the same source; `CharacterBio::Update`
-    // uses them for every character, not just the player.
-    if bio_equations.is_some() {
-        bio.apply_regen(&mut p.sheet, &acc);
-    } else {
-        p.sheet.apply_player_regen(&rules.regen);
-    }
-    // `Monster::Load`: Boss, Quest and SuperBoss take the boss speed caps.
-    let class = if matches!(
-        rec.str("monsterClassification"),
-        Some("Boss" | "Quest" | "SuperBoss")
-    ) {
-        SpeedClass::Boss
-    } else {
-        SpeedClass::Monster
-    };
-    p.set_speeds(rules, &acc, &bio.base, class, false);
-    p.armor_regions = regions.into_iter().collect();
-    // The character's conversion order (`Player::CalculateDamageValues`, `Skill::CollectCombatParameters`):
-    // `SkillManager::GetConversionAttributes` (the passives and buffs, which include the pet bonus records),
-    // `Character::GetEquipConversionAttributes`, then `ContributeMiscConversionAttributes`.
-    for (sk, li) in &skills {
-        conversions_of_into(sk, *li, &mut p.conversions);
-    }
-    for i in items {
-        p.conversions.extend(attr_conversions(&i.attrs));
-    }
-    p.shield = worn_shield(db, items);
-    p.race = crate::racial::races_of(rec);
-    p.racial = crate::racial::of_skills(skills.iter().map(|(r, li)| (r, *li)));
-    p.racial.extend(
-        items
-            .iter()
-            .flat_map(|i| crate::racial::of_item(db, &i.item)),
-    );
-    p.pet = pet;
-    Some(p)
 }
 
 /// The right-hand weapon (`EquipManager::GetWeaponIdRight`): a shield or a focus only ever sits in the left hand.
 fn is_main_hand(i: &crate::items::resolve::ResolvedItem) -> bool {
-    i.is_weapon
-        && !matches!(
-            i.class.as_str(),
-            "WeaponArmor_Shield" | "WeaponArmor_Offhand"
-        )
+    i.is_weapon && !matches!(i.class, "WeaponArmor_Shield" | "WeaponArmor_Offhand")
 }
 
 fn armor_region(class: &str) -> Option<Region> {
@@ -1791,16 +1574,15 @@ fn armor_region(class: &str) -> Option<Region> {
     }
 }
 
-/// The player ([`player_from_items`]): bio base values (from the save, or the
-/// pc record for a new character), equipped items' resolved attribute totals
-/// and item-set bonuses' character attributes (item-set pass).
-/// `bio_values` are the base Physique/Cunning/Spirit without any
-/// spent attribute point (the save's with them split off), `allocated` every
-/// point spent, the save's and this session's ([`BioStore::allocate`] adds them); the base Life / Energy are
-/// rebuilt from the attributes ([`BioStore::update_health_and_mana`]);
-/// `skills` are learned stat skills (`skills::SkillBook::stat_sources`);
-/// `item_dots` the DoT sources of each entry of `items` ([`attr_dot_sources`]).
-#[allow(clippy::too_many_arguments)]
+/// The player ([`player_from_items`]): bio base values (the save's, or the pc record's for a new character), worn
+/// items' resolved totals and item-set bonuses. `bio_values` are the base Physique/Cunning/Spirit without spent
+/// attribute points, `allocated` every point spent ([`BioStore::allocate`]); base Life / Energy are rebuilt from the
+/// attributes ([`BioStore::update_health_and_mana`]); `skills` are learned stat skills
+/// (`skills::SkillBook::stat_sources`); `item_dots` the DoT sources of the items and sets ([`ItemSums::dots`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat build parameters shared by the player constructors"
+)]
 fn player_inner(
     db: &Database,
     rules: &Rules,
@@ -1808,13 +1590,14 @@ fn player_inner(
     level: i32,
     bio_values: Option<[f32; 3]>,
     allocated: AllocatedPoints,
-    items: &[(Option<Region>, Stats)],
-    item_char: &[&dyn Fn(&mut CharAttrAccumulator)],
-    set_char: &[&dyn Fn(&mut CharAttrAccumulator)],
-    skills: &[(Record, usize)],
+    mut totals: Totals,
+    regions: BTreeMap<Region, f32>,
+    equipment: Vec<&[crate::items::resolve::Attr]>,
+    item_sets: Vec<&[crate::items::resolve::Attr]>,
+    skills: &[(&Record, usize)],
     dual_melee: bool,
     armed: bool,
-    item_dots: Vec<Vec<DotSource>>,
+    item_dots: Vec<DotSource>,
 ) -> Option<Profile> {
     let rec = db.get(pc_record)?;
     let mut bio = BioStore::from_record(rec);
@@ -1836,66 +1619,37 @@ fn player_inner(
     }
     bio.allocate(&rules.levels, allocated);
     bio.update_health_and_mana(&rules.rates, original);
-    let mut totals = Stats::default();
     let mut groups = Vec::new();
-    let mut dots = Vec::new();
-    let mut regions: BTreeMap<Region, f32> = BTreeMap::new();
-    for (region, t) in items {
-        for (&k, &v) in t {
-            // Armor pieces protect their body region only (hit regions,
-            // `combatRegion*Chance`); the rest of the protection is general.
-            if let Some(r) = region
-                && k == stat!("defensiveProtection")
-            {
-                *regions.entry(*r).or_insert(0.0) += v;
-                continue;
-            }
-            if is_total_field(k.as_str()) {
-                totals.add(k, v);
-            }
-        }
-    }
-    dots.extend(item_dots.into_iter().flatten());
+    let mut dots = item_dots;
     for (sk, li) in skills {
         add_fields(&mut totals, &mut groups, &mut dots, sk, *li);
     }
-    let pak = rules.player_pak.as_ref();
+    let pak = rules.player_pak.and_then(|n| db.get_sym(n));
     if let Some(pak) = pak {
         add_fields(&mut totals, &mut groups, &mut dots, pak, rules.balance);
     }
     // `Player::ContributeMutator*` pass the constant level 1 (column 0), not the character level.
     let mutator_col = 0;
-    for m in &rules.mutators_player {
+    let mutators: Vec<&Record> = rules
+        .mutators_player
+        .iter()
+        .filter_map(|&n| db.get_sym(n))
+        .collect();
+    for m in &mutators {
         add_fields(&mut totals, &mut groups, &mut dots, m, mutator_col);
     }
     let slow_cap = rules.caps.player_defense_cap[(rules.balance / 4).min(2)];
     let contributions = Contributions {
-        skills: skills
-            .iter()
-            .map(|(sk, li)| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(sk, *li)) as Source
-            })
-            .collect(),
-        item_sets: set_char
-            .iter()
-            .map(|f| Box::new(move |a: &mut CharAttrAccumulator| f(a)) as Source)
-            .collect(),
+        skills,
+        item_sets,
         game_balance: pak
-            .map(|p| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(p, rules.balance))
-                    as Source
-            })
+            .map(|p| (p, rules.balance))
             .into_iter()
-            .chain(rules.mutators_player.iter().map(|m| {
-                Box::new(move |a: &mut CharAttrAccumulator| a.add_record(m, mutator_col)) as Source
-            }))
+            .chain(mutators.iter().map(|m| (*m, mutator_col)))
             .collect(),
-        equipment: item_char
-            .iter()
-            .map(|f| Box::new(move |a: &mut CharAttrAccumulator| f(a)) as Source)
-            .collect(),
+        equipment,
         slow_resistance: crate::stats::slow_resistance(
-            totals.val(stat!("defensiveTotalSpeedResistance")),
+            totals.plain.val(stat!("defensiveTotalSpeedResistance")),
             slow_cap,
         ),
     };
@@ -1922,7 +1676,7 @@ fn player_inner(
     }
     p.armor_regions = regions.into_iter().collect();
     p.race = crate::racial::races_of(rec);
-    p.racial = crate::racial::of_skills(skills.iter().map(|(r, li)| (r, *li)));
+    p.racial = crate::racial::of_skills(skills.iter().copied());
     // Passive skills / devotions (`Skill_Passive::CollectPassiveConversionAttributes`).
     for (sk, li) in skills {
         conversions_of_into(sk, *li, &mut p.conversions);
@@ -2128,11 +1882,11 @@ pub struct SkillUse<'a> {
     /// to the skill's own, `weaponDamagePct` included
     /// (`Skill::CollectLocalOffensiveDamageAttributes` →
     /// `AddModifierOffensiveDamageAttributes`, `CollectLocalWeaponDamage`).
-    pub mods: Vec<(&'a Record, usize)>,
+    pub mods: &'a [(&'a Record, usize)],
     /// The weapon-pool skill a `Skill_WPAttack` runs under (Fire Strike,
     /// Cadence…): its damage (with its modifiers) adds,
     /// its weapon % multiplies (`Skill_WPAttack::CollectLocalWeaponDamage`).
-    pub parent: Option<Box<SkillUse<'a>>>,
+    pub parent: Option<&'a SkillUse<'a>>,
     /// Scale of the record's own fields (not its modifiers'): Righteous
     /// Fervor's charge multiplier (`Skill_WeaponPool_ChargedScaling::
     /// CollectLocalOffensiveDamageAttributes` / `CollectLocalWeaponDamage`), or a potion
@@ -2228,7 +1982,7 @@ impl<'a> SkillUse<'a> {
         Self {
             record,
             level_index,
-            mods: Vec::new(),
+            mods: &[],
             parent: None,
             scale: 1.0,
             damage_scale: 1.0,
@@ -2255,7 +2009,7 @@ impl<'a> SkillUse<'a> {
         skill_energy_cost(
             self.record,
             self.level_index,
-            &self.mods,
+            self.mods,
             self.item_skill,
             char_reduction,
             roll,
@@ -2275,7 +2029,7 @@ impl<'a> SkillUse<'a> {
     /// (`Skill_WPAttack::CollectLocalWeaponDamage`). Port stand-in:
     /// a `Skill_WeaponPool_*` used as the hit's own record counts 100 (the
     /// game's default attack it rides on has its own %).
-    pub fn weapon_pct(&self) -> f32 {
+    pub(crate) fn weapon_pct(&self) -> f32 {
         // Modifiers add theirs × `GetPotionScale` (1 outside potions) only
         // when the weapons suit the modifier (`Skill::
         // CollectWeaponDamageFromModifiers`: its `QualifyingWeapon` and
@@ -2320,7 +2074,7 @@ impl<'a> SkillUse<'a> {
     /// conversions and `Process` (no attribute scaling, the racial / combo
     /// `DamageScaleInfo`) and joins the attack's damage, so it lands with the
     /// attack's hit roll and the defender's defences.
-    pub fn retaliation_pct(&self) -> f32 {
+    pub(crate) fn retaliation_pct(&self) -> f32 {
         bake_of(self.record, self.level_index).retaliation_pct
             + self
                 .mods
@@ -2351,7 +2105,7 @@ impl<'a> SkillUse<'a> {
     /// [`conversions`](Self::conversions) appended into a caller-held buffer, in the same order.
     fn conversions_into(&self, out: &mut Vec<(CombatType, CombatType, f32)>) {
         out.extend_from_slice(&bake_of(self.record, self.level_index).conversions);
-        for (r, li) in &self.mods {
+        for (r, li) in self.mods {
             out.extend_from_slice(&bake_of(r, *li).conversions);
         }
         if let Some(p) = &self.parent {
@@ -2367,7 +2121,7 @@ type GroupMods = Vec<(Sym, f32)>;
 type GroupDmg = (u64, Box<[SlotVals; OFFENSE_SLOTS]>);
 
 /// Per-attack buffers (the damage list, the global groups' modifier sums and damage sources, the chance-gated
-/// modifiers, the skill's conversions, the defender's absorb copy, the conversion buffers, the hit result): one per
+/// modifiers, the skill's conversions, the retaliation part, the defender's absorb copy, the conversion buffers, the hit result): one per
 /// thread, taken empty and returned cleared, so a nested or parallel attack never shares buffers and no value
 /// survives an attack.
 #[derive(Default)]
@@ -2377,24 +2131,23 @@ struct AttackScratch {
     gated: Vec<(usize, f32)>,
     group_damage: Vec<GroupDmg>,
     convs: Vec<combat::Conversion>,
+    retaliation: Vec<combat::Damage>,
     absorb: Vec<combat::Absorb>,
     convert: combat::ConvertScratch,
     result: combat::HitResult,
 }
 
-static ATTACK_SCRATCH: anvil_platform::thread::LocalKey<RefCell<AttackScratch>> =
-    anvil_platform::thread::LocalKey::new(|| RefCell::new(AttackScratch::default()));
+#[thread_local]
+static ATTACK_SCRATCH: Cell<Option<AttackScratch>> = Cell::new(None);
 
 /// Takes this thread's attack scratch, leaving an empty one (a nested call gets
 /// fresh buffers and returns them; the outer call restores its own).
 fn take_scratch() -> AttackScratch {
-    ATTACK_SCRATCH.with(|c| c.replace(AttackScratch::default()))
+    ATTACK_SCRATCH.take().unwrap_or_default()
 }
 
 fn put_scratch(s: AttackScratch) {
-    ATTACK_SCRATCH.with(|c| {
-        c.replace(s);
-    });
+    ATTACK_SCRATCH.set(Some(s));
 }
 
 /// The "one of" attribute a group's pick lands on (`DamageAttributeStore::AddDamageToAccumulator`: one roll
@@ -2471,12 +2224,11 @@ fn global_parts(
     }
 }
 
-/// Chance-gated modifiers (`field@chance`, [`chance_key`]) that apply to this attack. The sheet's damage accumulator
-/// (`Player::CalculateDamageValues(true)` sets its `CombatDisplayAccumulator::SetModifyProcs` flag) weighs each by
-/// its chance: `DamageAttributeAbsMod::AddModifierToAccumulator` scales the value by
-/// `CombatDisplayAccumulator::GetChanceMultiplier`, chance / 100 for a chance strictly between 0 and 100. The
-/// sheet's modifier rows read the totals without them. A skill tooltip's store text (`tooltip`) has no accumulator:
-/// none apply. Flat damage instances roll in `collect_damage` / `retaliation_parts`, not here.
+/// Chance-gated modifiers ([`Gated`], [`gate_of`]) that apply to this attack. The sheet's damage accumulator
+/// (`Player::CalculateDamageValues(true)`, `SetModifyProcs`) weighs each by chance / 100 for a chance strictly between
+/// 0 and 100 (`DamageAttributeAbsMod::AddModifierToAccumulator`, `GetChanceMultiplier`); its modifier rows read the
+/// totals without them. A skill tooltip's store text (`tooltip`) has no accumulator: none apply. Flat damage
+/// instances roll in `collect_damage` / `retaliation_parts`, not here.
 fn gated_mods(
     atk: &Profile,
     rng: &mut Rng,
@@ -2562,12 +2314,9 @@ fn type_fields(ty: CombatType) -> &'static TypeFields {
     &TABLE[ty as usize]
 }
 
-/// A hit type's % modifier from an attribute source.
-/// `offensiveElementalModifier` adds its % as three modifiers, cold, fire
-/// and lightning (`DamageAttributeAbsMod_Elemental::AddModifierToAccumulator`),
-/// so it raises every cold / fire / lightning hit
-/// (the thirds of an Elemental damage too). `offensiveTotalDamageModifier`
-/// is added to each hit type's modifier and each DoT type's
+/// A hit type's % modifier from an attribute source. `offensiveElementalModifier` adds its % as cold, fire and
+/// lightning modifiers (`DamageAttributeAbsMod_Elemental::AddModifierToAccumulator`), so it also raises the thirds of
+/// an Elemental damage; `offensiveTotalDamageModifier` goes to every hit type and DoT type
 /// (`DamageAttributeAbsMod_TotalDamageModifier::AddModifierToAccumulator`).
 fn hit_mod(get: impl Fn(Sym) -> f32, ty: CombatType) -> f32 {
     use CombatType as T;
@@ -2657,21 +2406,18 @@ impl<'a> DisplayModifiers<'a> {
     }
 }
 
-/// The processed damage list of one attack ([`attack_linked`] up to the defender
-/// side), its mana-burn ratio and its crit damage bonus (fraction); also
-/// what the character sheet's DPS reads
-/// (`Skill::CollectCombatParameters`, [`display_damage`]).
+/// The processed damage list of one attack ([`attack_linked`] up to the defender side), its mana-burn ratio and crit
+/// damage bonus (fraction); also what the sheet's DPS reads (`Skill::CollectCombatParameters`, [`display_damage`]).
 ///
-/// `display` is the character sheet's accumulator (`CombatDisplayAccumulator`
-/// with procs included `GetChanceMultiplier`): nothing
-/// is rolled against its chance; an attribute or modifier with a chance
-/// strictly between 0 and 100 counts × chance / 100, every other one in full.
-/// `tooltip`: a skill tooltip's store text (`DamageAttributeStore::
-/// ProcessText`): only the skill's full (≥ 100 %) conversions turn its
-/// attributes, the character's conversions do not apply.
-/// `racial_pct`: the attack's racial bonus against its target
-/// ([`racial_damage`]; 0 on the sheet and tooltips).
-#[allow(clippy::too_many_arguments)]
+/// `display` is the sheet's accumulator (`CombatDisplayAccumulator`, procs included): nothing rolls against chance; an
+/// attribute or modifier with a chance strictly between 0 and 100 counts × chance / 100, others in full.
+/// `tooltip`: a skill tooltip's store text (`DamageAttributeStore::ProcessText`): only the skill's full (≥ 100 %)
+/// conversions apply, not the character's. `racial_pct`: the racial bonus against the target ([`racial_damage`]; 0 on
+/// the sheet and tooltips).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "hot combat helper; flat scalars avoid a context struct"
+)]
 fn collect_damage(
     rules: &Rules,
     atk: Attacker<'_>,
@@ -3011,7 +2757,7 @@ fn collect_damage(
             collect_source(vals, weapon_scale, true, None, rng, damage, ds.owner, true);
         }
     }
-    // The character's chance-gated instances (`field@chance`, `chance_key`): one roll each, as the engine's
+    // The character's chance-gated instances ([`Gated`], [`gate_of`]): one roll each, as the engine's
     // per-source attribute instances (`DamageAttributeAbs::AddDamageToAccumulator`).
     if weapon_scale > 0.0 {
         let instances = match &cache.offense_instances_off {
@@ -3032,7 +2778,7 @@ fn collect_damage(
             // damage of its own: `DamageAttribute_Physical::AddDamageToAccumulator` adds a
             // `CombatAttributeDamage_BasePhysical` of its min / max × the chance multiplier × the
             // scale, with the pierce ratio of its own record (`offensivePierceRatio`,
-            // `DamageAttribute_Physical::GetPierceRatio`, kept per instance by [`chance_key`]).
+            // `DamageAttribute_Physical::GetPierceRatio`, kept per instance by [`gate_of`]).
             let ((min, max), _) = base_physical(get);
             if min > 0.0 {
                 let k = total_mod * weapon_scale * weight;
@@ -3173,7 +2919,6 @@ fn collect_damage(
     };
     if ret_pct > 0.0 {
         let get = |k: Sym| t(k) + skill.as_ref().map_or(0.0, |s| s.f(k));
-        let mut ret = Vec::new();
         retaliation_damage(
             atk.profile,
             skill.as_ref(),
@@ -3181,10 +2926,10 @@ fn collect_damage(
             ret_pct * PCT,
             rng,
             &[&sc.convs, player_convs],
-            &mut ret,
+            &mut sc.retaliation,
         );
         process_retaliation(
-            &mut ret,
+            &mut sc.retaliation,
             &AttackerScaling {
                 formulas: &rules.formulas,
                 vars: CombatVars::default(),
@@ -3192,7 +2937,7 @@ fn collect_damage(
             &out_red,
             combo_scale,
         );
-        damage.append(&mut ret);
+        damage.append(&mut sc.retaliation);
     }
     let mana_burn_ratio = t(stat!("offensiveManaBurnDamageRatio"))
         + loc.as_ref().map_or(0.0, |l| l.mana_burn_ratio)
@@ -3209,17 +2954,21 @@ fn collect_damage(
     (damage, mana_burn_ratio, crit_damage_bonus)
 }
 
+/// A skill record's combo fields at a level index: `skillComboChargeLevel` and `skillComboChargeDuration` in ms.
+pub(crate) fn combo_fields(rec: &Record, li: usize) -> (i32, f32) {
+    let b = bake_of(rec, li);
+    (b.combo_level, b.combo_duration_ms)
+}
+
 /// The racial bonus `[%, absolute]` of an attack on a target of these races:
 /// the skill's own and its modifiers' at their level,
 /// plus the character's unless the skill has `excludeRacialDamage`.
-pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String]) -> [f32; 2] {
+pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[Sym]) -> [f32; 2] {
     let mut pct = [0.0; 2];
     if let Some(s) = skill {
         for (r, li) in core::iter::once((s.record, s.level_index)).chain(s.mods.iter().copied()) {
             if let Some((races, p)) = &bake_of(r, li).racial
-                && races
-                    .iter()
-                    .any(|r| target.iter().any(|t| t.eq_ignore_ascii_case(r)))
+                && races.iter().any(|r| target.contains(r))
             {
                 pct[0] += p[0];
                 pct[1] += p[1];
@@ -3260,7 +3009,10 @@ pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[String])
 ///   links' summed `damageAbsorptionPercent`), giving [`Hit::link_copy`]. The
 ///   links' own damage cut (`Skill_AttackSpellReflectLink::ModifyDamage`) is
 ///   one `absorb` entry per link.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat combat inputs; hot path avoids a param struct"
+)]
 pub fn attack_linked(
     rules: &Rules,
     atk: Attacker<'_>,
@@ -3388,7 +3140,10 @@ pub fn link_reflection(
 /// `defensivePercentReflectionResistance` %, at least 0; never reflected again). `damage` is the attack's list, consumed
 /// (the caller reuses its capacity); `out` is the hit made; `false` when `damage` is empty
 /// (`out` untouched).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat combat inputs; hot path avoids a param struct"
+)]
 pub fn reflect(
     rules: &Rules,
     reflector: &Profile,
@@ -3498,11 +3253,9 @@ fn defender<'a>(rules: &Rules, def: &'a Profile, life: f32, def_debuffs: &Debuff
     }
 }
 
-/// The profile-derived defenses of [`defender`] ([`CombatCache`]): the
-/// resistances (with the `defensiveCrowdControl` split, a 0 entry for each of the ten damage types a Character
-/// holds), the armor pieces and
-/// the `defensiveXDuration` entries. No debuff reads: `TakeAttack` applies
-/// those per hit.
+/// The profile-derived defenses of [`defender`] ([`CombatCache`]): resistances (with the `defensiveCrowdControl`
+/// split, a 0 entry for each of the ten damage types a Character holds), armor pieces and `defensiveXDuration`
+/// entries. Debuff reads are per hit (`TakeAttack`).
 fn build_defenses(def: &Profile) -> Vec<Defense> {
     use crate::attributes::{AttrFamily, family};
     use CombatType as T;
@@ -3590,50 +3343,33 @@ fn outgoing_reduction(debuffs: &Debuffs) -> ReductionInfo {
     }
 }
 
-pub fn add_char_attrs(attrs: &[crate::items::resolve::Attr], acc: &mut CharAttrAccumulator) {
-    use crate::attributes::AttrFamily;
-    for a in attrs {
-        for (k, v) in &a.values {
-            let Some(def) = crate::attributes::lookup(k) else {
-                continue;
-            };
-            let Some(attr) = def.char_attr() else {
-                continue;
-            };
-            match def.family {
-                AttrFamily::CharacterValue => acc.add_value(attr, *v),
-                AttrFamily::CharacterModifier => acc.add_modifier(attr, *v),
-                AttrFamily::CharacterMultiplier => acc.add_multiplier(attr, *v),
-                _ => {}
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat build parameters, no builder"
+)]
 pub fn player_from_items(
     db: &Database,
-    idb: &crate::items::ItemDb,
+    idb: &Database,
     rules: &Rules,
     pc_record: &str,
     level: i32,
     bio: Option<[f32; 3]>,
     allocated: AllocatedPoints,
-    items: &[crate::items::ResolvedItem],
-    skills: &[(Record, usize)],
+    items: &[&crate::items::ResolvedItem],
+    skills: &[(&Record, usize)],
 ) -> Option<Profile> {
     // Base weapon damage comes from the main weapon only, and a shield's flat damage fields (base
     // `offensivePhysicalMin`, affixes, components) never reach the main hand's attacks (module docs).
-    let main = items.iter().position(is_main_hand);
+    let main = items.iter().position(|i| i.sums(db).main_hand);
     // Only matching one-handed weapon categories form a dual-wield pair.
     // The melee-only speed cap must not apply to a pair of pistols.
-    let main_type = main.and_then(|n| crate::equip::WeaponType::from_class(&items[n].class));
+    let main_type = main.and_then(|n| items[n].sums(db).weapon_type);
     let dual_melee = main_type.is_some_and(crate::equip::WeaponType::one_handed_melee);
     let off = items.iter().enumerate().position(|(n, i)| {
         if Some(n) == main {
             return false;
         }
-        let ty = crate::equip::WeaponType::from_class(&i.class);
+        let ty = i.sums(db).weapon_type;
         if dual_melee {
             ty.is_some_and(crate::equip::WeaponType::one_handed_melee)
         } else {
@@ -3649,98 +3385,83 @@ pub fn player_from_items(
     let left = items
         .iter()
         .enumerate()
-        .position(|(n, i)| Some(n) != main && is_main_hand(i));
-    let mut owners: Vec<u64> = items.iter().map(|i| item_dot_owner(&i.item)).collect();
+        .position(|(n, i)| Some(n) != main && i.sums(db).main_hand);
     let mut hands = HandFlats::default();
     let mut extra_armor = 0.0;
     let mut slot_armor: Vec<(Region, f32)> = Vec::new();
-    // Each entry's DoT sources ([`attr_dot_sources`]): a shield deals none, and a dual wielder's weapons keep
+    // Each entry's DoT sources ([`ItemSums::dots`]): a shield deals none, and a dual wielder's weapons keep
     // theirs for their own hand.
-    let mut item_dots: Vec<Vec<DotSource>> = Vec::with_capacity(items.len() + 2);
-    let mut totals: Vec<(Option<Region>, Stats)> = items
-        .iter()
-        .enumerate()
-        .map(|(n, i)| {
-            let mut t = i.totals();
-            let (own, extra) = item_armor(i);
-            set_own_armor(&mut t, own);
-            let mut dots = attr_dot_sources(&i.attrs, owners[n]);
-            if i.class == "WeaponArmor_Shield" {
-                t.retain(|k, _| !is_hand_flat(*k));
-                dots = shield_dot_sources(&i.attrs, owners[n]);
-            }
-            extra_armor += extra;
-            if let Some(r) = armor_region(&i.class)
-                && extra > 0.0
-            {
-                slot_armor.push((r, extra));
-            }
-            if Some(n) == main && left.is_some() {
-                hands.main_dots = core::mem::take(&mut dots);
-                hands.main = t
-                    .iter()
-                    .filter(|(k, _)| is_hand_flat(**k))
-                    .map(|(k, v)| (*k, *v))
-                    .collect();
-            }
-            if Some(n) == left {
-                hands.off = t
-                    .iter()
-                    .filter(|(k, _)| is_hand_flat(**k))
-                    .map(|(k, v)| (*k, *v))
-                    .collect();
-                // The off-hand's DoTs are its hand's alone (the flat swap).
-                hands.off_dots = core::mem::take(&mut dots);
-                t.retain(|k, _| !is_hand_flat(*k));
-            }
-            if Some(n) != main {
+    let mut item_dots: Vec<DotSource> = Vec::new();
+    // The items' fields, then the sets' and the items' general armor, summed in that order. Armor pieces protect
+    // their body region only (hit regions, `combatRegion*Chance`); the rest of the protection is general.
+    let mut totals = Totals::default();
+    let mut regions: BTreeMap<Region, f32> = BTreeMap::new();
+    for (n, i) in items.iter().enumerate() {
+        let sums = i.sums(db);
+        extra_armor += sums.extra_armor;
+        if let Some(r) = sums.region
+            && sums.extra_armor > 0.0
+        {
+            slot_armor.push((r, sums.extra_armor));
+        }
+        if Some(n) == main && left.is_some() {
+            hands.main_dots.clone_from(&sums.dots);
+            hands.main.clone_from(&sums.flat.plain);
+            hands.main_gated.clone_from(&sums.flat.gated);
+        } else if Some(n) == left {
+            hands.off.clone_from(&sums.flat.plain);
+            hands.off_gated.clone_from(&sums.flat.gated);
+            // The off-hand's DoTs are its hand's alone (the flat swap).
+            hands.off_dots.clone_from(&sums.dots);
+        } else {
+            item_dots.extend(sums.dots.iter().cloned());
+        }
+        for (k, v) in &sums.rest.plain {
+            add_item_field(&mut totals.plain, &mut regions, sums.region, *k, *v);
+        }
+        for &g in &sums.rest.gated {
+            add_gated(&mut totals.gated, g);
+        }
+        if Some(n) != left {
+            for (&k, &v) in &sums.flat.plain {
                 // A non-weapon's flat physical (`DamageAttribute_Physical`) is a base physical that merges into the
                 // main weapon's (`Character::GetEquipArmorDamageAttributes`); only a weapon's stays in its hand.
-                t.remove(&stat!("offensivePierceRatioMin"));
-                if i.is_weapon {
-                    t.remove(&stat!("offensivePhysicalMin"));
-                    t.remove(&stat!("offensivePhysicalMax"));
+                if Some(n) != main
+                    && (k == stat!("offensivePierceRatioMin")
+                        || (i.is_weapon
+                            && (k == stat!("offensivePhysicalMin")
+                                || k == stat!("offensivePhysicalMax"))))
+                {
+                    continue;
                 }
+                add_item_field(&mut totals.plain, &mut regions, sums.region, k, v);
             }
-            item_dots.push(dots);
-            (armor_region(&i.class), t)
+            for &g in &sums.flat.gated {
+                add_gated(&mut totals.gated, g);
+            }
+        }
+    }
+    let sets = crate::items::sets::active_sets(idb, items);
+    let set_sums: Vec<(u64, AttrSums)> = sets
+        .iter()
+        .map(|set| {
+            let owner = anvil_platform::collections::hash_one(set.record);
+            (owner, AttrSums::of(&set.bonus, owner))
         })
         .collect();
-    let refs: Vec<&crate::items::ResolvedItem> = items.iter().collect();
-    let sets = crate::items::sets::active_sets(idb, &refs);
-    for set in &sets {
-        totals.push((None, crate::items::resolve::totals_of(&set.bonus)));
-        let owner = anvil_platform::collections::hash_one(set.record.as_str());
-        item_dots.push(attr_dot_sources(&set.bonus, owner));
-        owners.push(owner);
+    for (_, sums) in &set_sums {
+        for (&k, &v) in &sums.totals.plain {
+            add_item_field(&mut totals.plain, &mut regions, None, k, v);
+        }
+        for &g in &sums.totals.gated {
+            add_gated(&mut totals.gated, g);
+        }
+        item_dots.extend(sums.dots.iter().cloned());
     }
+    // The items' component / augment armor entries (general armor), after the sets.
     if extra_armor != 0.0 {
-        // The items' component / augment armor entries (general armor), after the sets so `owners` keeps
-        // its items-then-sets order.
-        let mut t = Stats::default();
-        t.add(stat!("defensiveProtection"), extra_armor);
-        totals.push((None, t));
-        item_dots.push(Vec::new());
-        owners.push(0);
+        totals.plain.add(stat!("defensiveProtection"), extra_armor);
     }
-    type AddAttrs<'a> = Box<dyn Fn(&mut CharAttrAccumulator) + 'a>;
-    let adds: Vec<AddAttrs> = items
-        .iter()
-        .map(|i| {
-            Box::new(move |a: &mut CharAttrAccumulator| i.add_char_attributes(a))
-                as Box<dyn Fn(&mut _)>
-        })
-        .collect();
-    let refs: Vec<&dyn Fn(&mut CharAttrAccumulator)> = adds.iter().map(|b| b.as_ref()).collect();
-    let set_adds: Vec<AddAttrs> = sets
-        .iter()
-        .map(|s| {
-            Box::new(move |a: &mut CharAttrAccumulator| add_char_attrs(&s.bonus, a))
-                as Box<dyn Fn(&mut _)>
-        })
-        .collect();
-    let set_refs: Vec<&dyn Fn(&mut CharAttrAccumulator)> =
-        set_adds.iter().map(|b| b.as_ref()).collect();
     let mut p = player_inner(
         db,
         rules,
@@ -3748,48 +3469,61 @@ pub fn player_from_items(
         level,
         bio,
         allocated,
-        &totals,
-        &refs,
-        &set_refs,
+        totals,
+        regions,
+        items.iter().map(|i| i.attrs.as_slice()).collect(),
+        sets.iter().map(|s| &*s.bonus).collect(),
         skills,
         dual_melee,
         main.is_some(),
         item_dots,
     )?;
     p.slot_armor = slot_armor;
-    // `owners`: the items' ids, then the sets'.
     p.global_groups.extend(
         items
             .iter()
-            .zip(&owners)
-            .flat_map(|(i, o)| worn_global_groups(i, *o))
-            .chain(
-                sets.iter()
-                    .zip(&owners[items.len()..])
-                    .flat_map(|(s, o)| item_global_groups(&s.bonus, *o)),
-            ),
+            .flat_map(|i| i.sums(db).groups.iter().cloned())
+            .chain(set_sums.iter().flat_map(|s| s.1.groups.iter().cloned())),
     );
     for i in items {
-        p.conversions.extend(attr_conversions(&i.attrs));
+        p.conversions.extend(i.sums(db).conversions.iter().copied());
     }
-    for set in &sets {
-        p.conversions.extend(attr_conversions(&set.bonus));
+    for (_, sums) in &set_sums {
+        p.conversions.extend(sums.conversions.iter().copied());
     }
     if main.is_some() && left.is_some() {
         p.dual = Some(Box::new(hands));
     }
-    p.shield = worn_shield(db, items);
-    p.racial.extend(
-        items
-            .iter()
-            .flat_map(|i| crate::racial::of_item(db, &i.item)),
-    );
+    p.shield = worn_shield(db, items.iter().copied());
+    p.racial
+        .extend(items.iter().flat_map(|i| i.sums(db).racial.iter().cloned()));
     Some(p)
+}
+
+/// Adds one field of a worn item (or set) into a player's totals: an armor piece's protection goes to its body region
+/// (`region`), the rest to the totals.
+fn add_item_field(
+    totals: &mut Stats,
+    regions: &mut BTreeMap<Region, f32>,
+    region: Option<Region>,
+    k: Sym,
+    v: f32,
+) {
+    if let Some(r) = region
+        && k == stat!("defensiveProtection")
+    {
+        *regions.entry(r).or_insert(0.0) += v;
+    } else {
+        totals.add(k, v);
+    }
 }
 
 /// The worn shield's block stats (its record's fields,
 /// `WeaponArmor_Shield::Load`).
-fn worn_shield(db: &Database, items: &[crate::items::ResolvedItem]) -> Option<combat::Shield> {
-    let i = items.iter().find(|i| i.class == "WeaponArmor_Shield")?;
+fn worn_shield<'a>(
+    db: &Database,
+    mut items: impl Iterator<Item = &'a crate::items::ResolvedItem>,
+) -> Option<combat::Shield> {
+    let i = items.find(|i| i.sums(db).shield)?;
     db.get(&i.item.base_name).map(combat::Shield::from_record)
 }

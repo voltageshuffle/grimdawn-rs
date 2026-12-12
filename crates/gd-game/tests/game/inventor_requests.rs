@@ -33,7 +33,7 @@ fn craft_request_pays_and_takes_reagents() {
     g.spawn_player();
     g.steps(2);
     let db = g.data().db;
-    let bp = first_blueprint(&db);
+    let bp = first_blueprint(db);
     let level = g
         .app
         .world()

@@ -35,7 +35,7 @@ pub(super) fn dispels(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 #[inline(never)]
 pub(super) fn path_charges(
     mut commands: Commands,
@@ -66,7 +66,6 @@ pub(super) fn path_charges(
     for (e, mut tf, mut ch, mut c) in &mut q {
         let side = crate::combat::Side::lookup(&sides, e, c.hostile);
         c.left -= dt;
-        // The Charge clip's run; without the clip (or a character) the skill lands where the caster stands.
         let speed = match (c.speed, ch.as_deref_mut()) {
             (Some(s), _) => s,
             (None, Some(ch)) if !c.to.is_empty() => {
@@ -152,7 +151,6 @@ pub(super) fn path_charges(
                     point: tf.translation,
                     mode: crate::secondary::Mode::Special,
                     level_index: c.level_index,
-                    replica: false,
                 });
             }
             continue;
@@ -186,7 +184,7 @@ pub(super) fn path_charges(
             struck,
             at,
         ));
-        if let Some(fx) = c.radius_fx.as_deref() {
+        if let Some(fx) = c.radius_fx {
             spawn_fx(
                 &mut commands,
                 &data,
@@ -201,7 +199,6 @@ pub(super) fn path_charges(
             point: at,
             mode: crate::secondary::Mode::Special,
             level_index: c.level_index,
-            replica: false,
         });
         commands.entity(e).try_strip::<PathCharge>();
     }
@@ -210,34 +207,48 @@ pub(super) fn path_charges(
 pub(super) fn weapon_trails(
     commands: &mut Commands,
     owner: Entity,
-    mesh: &str,
-    record: &str,
+    mesh: &'static str,
+    record: Sym,
     width: f32,
     scale: f32,
 ) {
-    let (mesh, record) = (mesh.to_owned(), record.to_owned());
     commands.queue(move |world: &mut World| {
-        let msh = world
+        let anchors = world
             .try_resource_scope(
                 |world, mut bodies: Mut<gd_game_core::creature::BodyCache>| {
-                    bodies.get(world.get_resource::<GameData>()?, &mesh)
+                    world.try_resource_scope(
+                            |world,
+                             mut meshes: Mut<
+                                anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+                            >| {
+                                let body = bodies.get(
+                                    &mut meshes,
+                                    world.get_resource::<GameData>()?,
+                                    mesh,
+                                )?;
+                                let msh = gd_game_core::character::mesh_of(&meshes, &body);
+                                Some(
+                                    [false, true].map(|second| {
+                                        gd_game_core::visuals::anchors_of(msh, second)
+                                    }),
+                                )
+                            },
+                        )
                 },
             )
+            .flatten()
             .flatten();
-        let Some(msh) = msh else { return };
-        for second in [false, true] {
-            let Some((a, b)) = gd_game_core::visuals::anchors_of(&msh, second) else {
+        let Some(anchors) = anchors else { return };
+        for anchor in anchors {
+            let Some((a, b)) = anchor else {
                 break;
             };
-            world.spawn((
-                gd_game_core::visuals::TrailRequest {
-                    owner,
-                    record: record.clone(),
-                    width,
-                    anchors: Some((a * scale, b * scale)),
-                },
-                Name::new("trail"),
-            ));
+            world.spawn(gd_game_core::visuals::TrailRequest {
+                owner,
+                record,
+                width,
+                anchors: Some((a * scale, b * scale)),
+            });
         }
     });
 }
@@ -291,7 +302,7 @@ pub(super) fn move_route(
 
 /// Starts, moves and ends [`Leap`]s. The route is fixed when the cast starts; `StartJump` / `StopJump`
 /// / the animation's end switch the move on and off.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn leaps(
     mut commands: Commands,
     time: Res<Time>,
@@ -299,15 +310,13 @@ pub(super) fn leaps(
     data: Res<GameData>,
     nav: Res<Nav>,
     mut events: MessageReader<AnimCallback>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    anims: Res<gd_game_core::character::AnimCache>,
     started: Query<(Entity, &Transform, &Casting), (Changed<Casting>, Without<Leap>)>,
     mut q: Query<(Entity, &mut Transform, &Character, &mut Leap)>,
 ) {
     for (e, tf, cast) in &started {
-        let Some(rec) = data
-            .db
-            .get(cast.skill.as_str())
-            .filter(|r| is_leap(&r.class))
-        else {
+        let Some(rec) = data.db.get_sym(cast.skill).filter(|r| is_leap(r.class)) else {
             continue;
         };
         // A Disengage (move type 5) jumps away from its target, `waveDistance` out
@@ -332,7 +341,6 @@ pub(super) fn leaps(
             cast.point
         };
         let to = move_route(&nav, &mut scratch, rec, tf.translation, goal, false);
-        // Clamped as in `move_route`.
         let dist = (goal - tf.translation)
             .with_y(0.0)
             .length()
@@ -356,12 +364,13 @@ pub(super) fn leaps(
         match ev.name {
             Callback::StartJump if leap.scale.is_none() => {
                 let z = ch.channel.current.as_ref().and_then(|c| {
-                    let root = gd_sim::anim::root_motion_bone(&ch.body)?;
-                    let keys = &c.anim.track(root)?.keys;
+                    let body = ch.mesh(&meshes);
+                    let root = gd_sim::anim::root_motion_bone(body)?;
+                    let keys = &anims.store.get(&c.anim)?.track(root)?.keys;
                     let (a, b) = (keys.first()?.translation, keys.last()?.translation);
                     Some(
                         gd_sim::anim::root_velocity_object(
-                            &ch.body,
+                            body,
                             [0, 1, 2].map(|i| b[i] - a[i]),
                             1.0,
                         )[2]

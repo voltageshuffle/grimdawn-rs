@@ -1,7 +1,10 @@
 use super::*;
+use gd_formats::options::Opt;
+use gd_game_core::casting::ChannelKind;
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // ECS system params and query tuples
 pub fn cast_requests(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut requests: MessageReader<CastRequest>,
     data: Res<GameData>,
@@ -13,6 +16,7 @@ pub fn cast_requests(
             &mut Caster,
             &Loadout,
             &mut Character,
+            &mut CharCold,
             &mut MovePath,
             Option<&gd_game_core::weapon_pool::SkillLinks>,
             Option<&MoveToUseSkill>,
@@ -48,9 +52,13 @@ pub fn cast_requests(
     mut primary_use: Query<&mut crate::player_orders::PrimaryUse, With<Player>>,
 ) {
     let ranged = ranged_q.iter().next();
-    let classic = options.as_ref().is_some_and(|o| o.flag("classicCasting"));
-    let movement = options.as_ref().map_or(0, |o| o.int("movementType"));
-    let lock = options.as_ref().is_none_or(|o| o.flag("gamepadTargetLock"));
+    let classic = options
+        .as_ref()
+        .is_some_and(|o| o.flag(Opt::ClassicCasting));
+    let movement = options.as_ref().map_or(0, |o| o.int(Opt::MovementType));
+    let lock = options
+        .as_ref()
+        .is_none_or(|o| o.flag(Opt::GamepadTargetLock));
     // After this frame's requests, the pending-action slot re-asks permission (`CharacterHandlerUpdate` runs
     // after the input): the gate stores it back while the current action still refuses it.
     let mut reqs = requests
@@ -70,10 +78,10 @@ pub fn cast_requests(
         let req = match reqs.next() {
             Some(r) => r,
             None if core::mem::take(&mut reask) => {
-                let Some((_, _, _, _, mut ch, ..)) = players.single_mut() else {
+                let Some((_, _, _, _, _, mut cold, ..)) = players.single_mut() else {
                     break;
                 };
-                match ch
+                match cold
                     .queued
                     .take_if(|q| matches!(q, gd_game_core::character::QueuedAction::Cast(_)))
                 {
@@ -90,6 +98,7 @@ pub fn cast_requests(
             mut caster,
             loadout,
             mut ch,
+            mut cold,
             mut path,
             links,
             pending,
@@ -115,7 +124,7 @@ pub fn cast_requests(
             && !crate::hotbar::move_slot_keeps(
                 false,
                 picked.is_some_and(|t| breakables.get(t).is_ok()),
-                options.as_ref().is_none_or(|o| o.flag("breakingMoveTo")),
+                options.as_ref().is_none_or(|o| o.flag(Opt::BreakingMoveTo)),
             ) {
             None
         } else {
@@ -135,7 +144,7 @@ pub fn cast_requests(
             && picked.is_some_and(|t| {
                 breakables.get(t).is_ok_and(|b| {
                     data.db
-                        .get(&b.record)
+                        .get_sym(b.record)
                         .is_some_and(crate::hotbar::kicks_breakable)
                 })
             }) {
@@ -149,19 +158,14 @@ pub fn cast_requests(
             skill,
             picked.is_some_and(|t| monsters.get(t).is_ok()),
         );
-        if crate::hotbar::option_kind(&data.db, skill.as_str()) != crate::hotbar::OptionKind::Skill
-        {
+        if crate::hotbar::option_kind(data.db, skill.as_str()) != crate::hotbar::OptionKind::Skill {
             continue;
         }
-        let (picked, point) = match data
-            .db
-            .get(skill.as_str())
-            .filter(|_| movement > 0 && !tested)
-        {
+        let (picked, point) = match data.db.get_sym(skill).filter(|_| movement > 0 && !tested) {
             Some(rec) => {
                 let aim = KeyboardAim {
                     movement_type: movement,
-                    move_type: gd_sim::skills::move_type(&rec.class),
+                    move_type: gd_sim::skills::move_type(rec),
                     controller: *controller,
                     pos: tf.translation,
                     facing: tf.rotation * Vec3::Z,
@@ -183,11 +187,7 @@ pub fn cast_requests(
         let friend = picked.filter(|t| friends.get(*t).is_ok_and(|(_, _, p)| p.owner == e));
         let mut target = picked.filter(|_| friend.is_none());
         let mut point = point;
-        match data
-            .db
-            .get(skill.as_str())
-            .map(|r| gd_sim::skills::target_type(&r.class))
-        {
+        match data.db.get_sym(skill).map(gd_sim::skills::target_type) {
             Some(gd_sim::skills::TargetType::Ally) => {
                 let Some((ftf, ..)) = friend.and_then(|f| friends.get(f).ok()) else {
                     debug!("{skill}: no friend to cast it on");
@@ -203,12 +203,11 @@ pub fn cast_requests(
             _ => {}
         }
         // A `Point` / ground-only spell drops the foe, any other needs one.
-        if let Some(rec) = data.db.get(skill.as_str())
-            && let Some(profile) = gd_sim::skills::profile_record_ref(&data.db, skill.as_str())
+        if let Some(rec) = data.db.get_sym(skill)
+            && let Some(profile) = gd_sim::skills::profile_record_ref(data.db, skill.as_str())
         {
-            match gd_sim::skills::request_aim(&rec.class, profile) {
+            match gd_sim::skills::request_aim(rec, profile) {
                 gd_sim::skills::RequestAim::Point => {
-                    // A floating body is aimed at, not the ground under it.
                     if let Some((_, gt, mcb)) = target.and_then(|t| monsters.get(t).ok()) {
                         point =
                             super::projectiles::aim_point(point, Some(&mcb.body_box(&gt.affine())));
@@ -224,13 +223,11 @@ pub fn cast_requests(
                 _ => {}
             }
         }
-        // A plain weapon attack held with Shift: swing where the cursor is, standing still; melee only hits a
-        // target within reach.
         if force
             && slot == SLOT_LEFT
             && data
                 .db
-                .get(skill.as_str())
+                .get_sym(skill)
                 .is_some_and(|r| kind_of(r) == Kind::Weapon)
             && skill == default_attack()
         {
@@ -238,7 +235,7 @@ pub fn cast_requests(
                 info!("a form cannot use default weapon attacks");
                 continue;
             }
-            if queue_if_busy(&data, &mut ch, casting, last, skill, req) {
+            if queue_if_busy(&data, &mut ch, &mut cold, casting, last, skill, req) {
                 continue;
             }
             if ch.state == CharState::Evade {
@@ -264,8 +261,6 @@ pub fn cast_requests(
                 commands.entity(e).put(AimPoint(point));
             }
             ch.state = CharState::Attack;
-            // A recovery cancel restarts the swing at once (the ended clip must not satisfy
-            // `drive_characters`' wanted check).
             ch.playing = gd_sim::anim::AnimType::None;
             // `AttackAction::Execute`: the swing turns to the cursor.
             let foe = target
@@ -276,15 +271,10 @@ pub fn cast_requests(
             disarm();
             continue;
         }
-        if let Some(rec) = data
-            .db
-            .get(skill.as_str())
-            .filter(|r| kind_of(r) == Kind::Beam)
-        {
-            if queue_if_busy(&data, &mut ch, casting, last, skill, req) {
+        if let Some(rec) = data.db.get_sym(skill).filter(|r| kind_of(r) == Kind::Beam) {
+            if queue_if_busy(&data, &mut ch, &mut cold, casting, last, skill, req) {
                 continue;
             }
-            // The held key's re-request of the running channel is not a new use.
             let li = match channel.as_ref().filter(|c| c.skill == skill) {
                 Some(c) => c.level_index,
                 None => match request_gates(
@@ -345,12 +335,17 @@ pub fn cast_requests(
                 continue;
             }
             begin(&mut ch);
-            // A new action replaces a pending walk to a skill (and its warm-up marker).
             commands
                 .entity(e)
                 .try_remove::<(MoveToUseSkill, WarmPaid)>();
             commands.entity(e).try_put(Channel {
                 skill,
+                kind: ChannelKind::of(rec.class),
+                turn_mult: gd_sim::turn::speed_multiplier(
+                    rec.class,
+                    rec.f32("rotationSpeedMultiplier"),
+                )
+                .unwrap_or(1.0),
                 level_index: li,
                 slot,
                 tick: 0.0,
@@ -364,7 +359,7 @@ pub fn cast_requests(
             disarm();
             continue;
         }
-        let profile = player_cb.iter().next().map(|c| c.profile.clone());
+        let profile = player_cb.iter().next().map(|c| &profiles[c.profile]);
         let none = gd_sim::stat_map::Stats::default();
         // `ControllerPlayerStateMoveToUseSkill::RequestSkillAction`: the pending walk to the same skill and target
         // stays.
@@ -381,7 +376,7 @@ pub fn cast_requests(
                         .or(friends.get(t).ok().map(|f| f.1.radius))
                 })
                 .unwrap_or(0.0);
-        if queue_if_busy(&data, &mut ch, casting, last, skill, req) {
+        if queue_if_busy(&data, &mut ch, &mut cold, casting, last, skill, req) {
             continue;
         }
         if try_cast(
@@ -393,7 +388,7 @@ pub fn cast_requests(
             loadout,
             effective,
             links,
-            profile.as_ref().map_or(&none, |p| &p.totals),
+            profile.map_or(&none, |p| &p.totals),
             &mut ch,
             &mut path,
             skill,
@@ -424,20 +419,6 @@ pub(crate) fn cooldown_fallback(caster: &Caster, slot: usize, skill: Sym, foe: b
     }
 }
 
-/// The action queue's busy gate (`LocalHandleAction` → `CheckAction`): a request the current action refuses is
-/// remembered in the one pending slot (last wins) or dropped; one it allows runs now and clears the slot. During
-/// a swing or cast, `AttackAction::QueryActionPermission`, in order:
-/// - the running skill itself (the held button's repeat) → dropped, even past `AllowInterrupt`: a held skill's
-///   cadence is the whole clip;
-/// - a [`gd_sim::skills::chains_at_end`] skill while a skill request is queued → dropped;
-/// - before the clip's `AllowInterrupt` → queued;
-/// - a `chains_at_end` skill during a `chains_at_end` one → queued until the "End";
-/// - else → runs now (the recovery cancel).
-///
-/// Other busy states (an evade's dash, a stun, a flinch) and a pending attack-delay
-/// (`ControllerPlayerStateUseSkill::OnBegin`) queue it; a dead character's request is dropped. True when the
-/// caller must skip the request. The running skill comes from [`running_skill`].
-///
 /// The skill whose clip is running: a cast's [`Casting`], after its fire point the [`LastCast`] of the
 /// playing clip; a swing's is the default attack. `None` outside an attack / cast.
 pub(crate) fn running_skill(
@@ -460,25 +441,40 @@ pub(crate) fn running_skill(
 pub(crate) fn repeats_running(data: &GameData, running: Option<Sym>, skill: Sym) -> bool {
     running.is_some_and(|r| {
         skill == r
-            || data.db.get(skill.as_str()).is_some_and(|rec| {
-                gd_sim::skills::profile_name(rec).is_some_and(|p| Sym::get(p) == Some(r))
-            })
+            || data
+                .db
+                .get_sym(skill)
+                .is_some_and(|rec| gd_game_core::casting::profile_sym(rec) == Some(r))
     })
 }
 
+/// The action queue's busy gate (`LocalHandleAction` → `CheckAction`): a request the current action refuses is
+/// remembered in the one pending slot (last wins) or dropped; one it allows runs now and clears the slot. During
+/// a swing or cast, `AttackAction::QueryActionPermission`, in order:
+/// - the running skill itself (the held button's repeat) → dropped, even past `AllowInterrupt`: a held skill's
+///   cadence is the whole clip;
+/// - a [`gd_sim::skills::chains_at_end`] skill while a skill request is queued → dropped;
+/// - before the clip's `AllowInterrupt` → queued;
+/// - a `chains_at_end` skill during a `chains_at_end` one → queued until the "End";
+/// - else → runs now (the recovery cancel).
+///
+/// Other busy states (an evade's dash, a stun, a flinch) and a pending attack-delay
+/// (`ControllerPlayerStateUseSkill::OnBegin`) queue it; a dead character's request is dropped. True when the
+/// caller must skip the request. The running skill comes from [`running_skill`].
 fn queue_if_busy(
     data: &GameData,
     ch: &mut Character,
+    cold: &mut CharCold,
     casting: Option<&Casting>,
     last: Option<&LastCast>,
     skill: Sym,
     req: &CastRequest,
 ) -> bool {
-    let rec = data.db.get(skill.as_str());
+    let rec = data.db.get_sym(skill);
     if rec.as_ref().is_some_and(|r| r.bool("instantCast")) {
         return false;
     }
-    let chains = |r: &Record| gd_sim::skills::chains_at_end(&r.class);
+    let chains = |r: &Record| gd_sim::skills::chains_at_end(r);
     let queue = match ch.state {
         CharState::Attack | CharState::Cast => {
             let running = running_skill(ch, casting, last);
@@ -487,32 +483,29 @@ fn queue_if_busy(
             if same
                 || (attack
                     && matches!(
-                        ch.queued,
+                        cold.queued,
                         Some(gd_game_core::character::QueuedAction::Cast(_))
                     ))
             {
                 return true;
             }
             !ch.allow_interrupt
-                || (attack
-                    && running
-                        .and_then(|r| data.db.get(r.as_str()))
-                        .is_some_and(chains))
+                || (attack && running.and_then(|r| data.db.get_sym(r)).is_some_and(chains))
         }
         CharState::Death => return true,
         _ => !ch.can_act(),
     };
     if queue || ch.attack_delay > 0.0 {
-        ch.queued = Some(gd_game_core::character::QueuedAction::Cast(req.clone()));
+        cold.queued = Some(gd_game_core::character::QueuedAction::Cast(req.clone()));
         return true;
     }
-    ch.queued = None;
+    cold.queued = None;
     false
 }
 
 /// The gates every player skill use passes: a learned level, the form's allowed skill types, the worn weapons
 /// and the cooldown (skipped for a charge's arrival: its warm-up started it). The skill's level, or `None`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 fn request_gates(
     commands: &mut Commands,
     data: &GameData,
@@ -524,21 +517,21 @@ fn request_gates(
     skill: Sym,
     how: Use,
 ) -> Option<u32> {
-    let level = loadout.skill_level(&data.db, effective, skill);
+    let level = loadout.skill_level(data.db, effective, skill);
     if level == 0 {
         return None;
     }
     if let Some((form, allowed)) = &loadout.form
         && skill != *form
         && !loadout.granted.iter().any(|(g, _)| *g == skill)
-        && !gd_sim::skills::global_skill_allowed(&rec.class, allowed)
+        && !gd_sim::skills::global_skill_allowed(rec.class, allowed)
     {
         info!("{skill} cannot be used in this form");
         return None;
     }
     // `Skill::SetAvailability`. PORT: the log line is the port's; the game shows nothing.
     if let Some(l) = links
-        && !l.weapons_allow(&data.db, rec, skill)
+        && !l.weapons_allow(data.db, rec, skill)
     {
         info!(
             "{} cannot be used with these weapons",
@@ -561,7 +554,7 @@ fn request_gates(
     Some(level)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(crate) fn try_cast(
     commands: &mut Commands,
     data: &GameData,
@@ -581,7 +574,7 @@ pub(crate) fn try_cast(
     how: Use,
     classic: Walk,
 ) -> bool {
-    let Some(rec) = data.db.get(skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(skill) else {
         return false;
     };
     // `instantCast` bypasses the busy guard and the cast-animation lock (`DefaultRequestSkillAction` sends
@@ -607,9 +600,9 @@ pub(crate) fn try_cast(
     let li = (level - 1) as usize;
     // Wrapper skills (`Skill_BuffRadius`, ...) keep cost, cooldown, radius, damage and duration in
     // `buffSkillName`; a hot slot cast runs as that record.
-    let data_name = gd_sim::skills::profile_name(rec).map_or(skill, Sym::new);
-    let anim_class = rec.class.as_str();
-    let Some(rec) = data.db.get(data_name.as_str()) else {
+    let data_name = gd_game_core::casting::profile_sym(rec).unwrap_or(skill);
+    let anim_class = *gd_sim::skills::skill_class(rec);
+    let Some(rec) = data.db.get_sym(data_name) else {
         return false;
     };
     // Cost and cooldown include the learned modifiers' (`Skill::GetSkillModifierData`).
@@ -617,7 +610,7 @@ pub(crate) fn try_cast(
         .map(|l| {
             l.mods_of(skill)
                 .iter()
-                .filter_map(|(m, ml)| data.db.get(m.as_str()).map(|r| (r, *ml)))
+                .filter_map(|(m, ml)| data.db.get_sym(*m).map(|r| (r, *ml)))
                 .collect()
         })
         .unwrap_or_default();
@@ -631,7 +624,7 @@ pub(crate) fn try_cast(
         rec,
         li,
         &mods,
-        loadout.is_item_skill(&data.db, skill),
+        loadout.is_item_skill(data.db, skill),
         gd_sim::actor::skill_attribute(totals, gd_sim::actor::SkillAttr::ManaCostReduction),
         |c| gd_game_core::rng::f32() * 100.0 <= c,
     );
@@ -658,7 +651,6 @@ pub(crate) fn try_cast(
     );
     let charges = lf("cooldownCharges").max(1.0) as u32;
     if instant {
-        // The config-command path: no state change, no animation, the effect at once.
         caster.spend(cost);
         if !warm {
             caster.cooldowns.start(skill, cd, charges);
@@ -764,14 +756,13 @@ pub(crate) fn try_cast(
     let mut target = target;
     // An ally skill keeps its target: its effect checks the range when it lands. (The engine drops the target
     // here and `Skill_GiveBonus::ActivateNow` then finds none.)
-    let ally_skill = gd_sim::skills::target_type(&rec.class) == gd_sim::skills::TargetType::Ally;
+    let ally_skill = gd_sim::skills::target_type(rec) == gd_sim::skills::TargetType::Ally;
     if clamped {
         point = tf.translation + to.normalize() * range;
         if !ally_skill {
             target = None;
         }
     }
-    // An evade's recovery is cancelable once its dash is over.
     if ch.state == CharState::Evade {
         commands
             .entity(player)
@@ -780,9 +771,12 @@ pub(crate) fn try_cast(
     path.points.clear();
     let special = loadout
         .skills
-        .special_animation(&data.db, &data.skill_trees(), skill);
-    if !ch.start_cast(anim_class, special) {
-        ch.start_cast("Skill_AttackSpell", None);
+        .special_animation(data.db, data.skill_trees(), skill);
+    if !ch.start_cast(&anim_class, special) {
+        ch.start_cast(
+            &gd_sim::skills::SkillClassInfo::of_class("Skill_AttackSpell", false),
+            None,
+        );
     }
     if kind != Kind::Buff {
         ch.begin_cast(tf, target.map(|t| (t, point)), point);
@@ -791,7 +785,6 @@ pub(crate) fn try_cast(
     commands
         .entity(player)
         .put(crate::combo::ComboUse::new(data_name, rec, cd));
-    // The wrapper the hot slot named, for the cast triggers and this cast's cooldown.
     let wrapper = (data_name != skill).then_some(CastWrapper {
         buff: data_name,
         wrapper: skill,
@@ -817,7 +810,7 @@ pub(crate) fn try_cast(
     // `skillActivatedAuraName` (`ApplyActivatedVisualEffects`; a toggle's loops while on) at the caster.
     if kind != Kind::Toggle
         && gd_game_core::skill_fx::timed_aura(rec).is_none()
-        && let Some(fx) = rec.str("skillActivatedAuraName")
+        && let Some(fx) = gd_game_core::skill_fx::activated_aura(rec)
     {
         spawn_fx(
             commands,
@@ -828,12 +821,12 @@ pub(crate) fn try_cast(
     }
     // `Skill::ParticleEffect1..3`: the clip's `PS{n}Start` / `PS{n}End` run them on the caster.
     let fx_mods =
-        gd_game_core::skill_fx::override_mods(&data.db, links, Some(&loadout.skills), skill);
+        gd_game_core::skill_fx::override_mods(data.db, links, Some(&loadout.skills), skill);
     begin_pfx(commands, player, skill, rec, &fx_mods);
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 #[inline(never)]
 pub fn channels(
     mut commands: Commands,
@@ -879,7 +872,7 @@ pub fn channels(
     } else {
         ch.input_held
     };
-    let Some(rec) = data.db.get(ch.skill.as_str()) else {
+    let Some(rec) = data.db.get_sym(ch.skill) else {
         return;
     };
     let li = ch.level_index;
@@ -893,7 +886,7 @@ pub fn channels(
     // Aim: the cursor's ground point (scripted: the nearest foe). The held key re-requests the skill
     // (`ControllerPlayerStateUseSkill::RequestSkillAction`), so the keyboard modes aim it by `keyboard_aim`
     // (PORT: every frame, not per repeat).
-    let movement = options.as_ref().map_or(0, |o| o.int("movementType"));
+    let movement = options.as_ref().map_or(0, |o| o.int(Opt::MovementType));
     let side = crate::combat::Side::Player;
     let (target, aim) = if ch.scripted {
         let near = foes
@@ -918,12 +911,14 @@ pub fn channels(
             Some(point) => {
                 let aim = KeyboardAim {
                     movement_type: movement,
-                    move_type: gd_sim::skills::move_type(&rec.class),
+                    move_type: gd_sim::skills::move_type(rec),
                     controller: *controller,
                     pos: tf.translation,
                     facing: tf.rotation * Vec3::Z,
                     range: gamepad_range(&data, rec),
-                    gamepad_lock: options.as_ref().is_none_or(|o| o.flag("gamepadTargetLock")),
+                    gamepad_lock: options
+                        .as_ref()
+                        .is_none_or(|o| o.flag(Opt::GamepadTargetLock)),
                 };
                 let (t, p, _) = keyboard_aim(&aim, target, point);
                 (t, Some(p))
@@ -936,7 +931,7 @@ pub fn channels(
     let Some(aim) = aim else { return };
     ch.aim = Some(aim);
     // `Skill_AttackSpellCone::GetValidTarget` on each re-request: the request's target becomes the cone's.
-    if rec.class == "Skill_AttackSpellCone" {
+    if ch.kind == ChannelKind::Cone {
         ch.target = target;
     }
     let dir = (aim - tf.translation).with_y(0.0).normalize_or_zero();
@@ -948,16 +943,9 @@ pub fn channels(
     if dir == Vec3::ZERO {
         return;
     }
-    // The held channel turns the player to its aim at the skill's `rotationSpeedMultiplier`.
-    character.turn.mult =
-        gd_sim::turn::speed_multiplier(&rec.class, rec.f32("rotationSpeedMultiplier"))
-            .unwrap_or(1.0);
+    character.turn.mult = ch.turn_mult;
     character.turn.look_at(tf.translation + dir);
-    // A beam strikes and pays on its own rays' timer (`spell_beams`), a cone on its cone entry's (`class_fx`).
-    if matches!(
-        rec.class.as_str(),
-        "Skill_AttackSpellBeam" | "Skill_AttackSpellCone"
-    ) {
+    if matches!(ch.kind, ChannelKind::Beam | ChannelKind::Cone) {
         return;
     }
     ch.tick -= dt;
@@ -971,12 +959,11 @@ pub fn channels(
         return;
     }
     caster.spend(cost);
-    let speed = if rec.class == "Skill_AttackRadiusSpin" {
+    let speed = if ch.kind == ChannelKind::Spin {
         character.attack_speed
     } else {
         character.spell_speed
     };
-    // The engine's re-arm: the whole period, the frame's overshoot dropped.
     let period = rec.f32("timeBetweenAttacks").unwrap_or(100.0) / 1000.0 / speed.max(0.2);
     ch.tick = period;
     let range = level_f(rec, "maxRange", li);
@@ -988,16 +975,16 @@ pub fn channels(
     // - grow (`Update`): that radius plus `radiusIncrement` per `timeBetweenGrow` ms (default 100) ÷ cast
     //   speed, up to `explosionRadius`.
     let end = start + dir * range;
-    let targets: Vec<Entity> = match rec.class.as_str() {
-        "Skill_AttackSpellDrain" => ch
+    let targets: Vec<Entity> = match ch.kind {
+        ChannelKind::Drain => ch
             .target
             .and_then(|t| foes.get(t).ok())
             .filter(|(_, gt, mcb, v)| side.hits(v) && mcb.in_radius(&gt.affine(), start, range))
             .map(|f| f.0)
             .into_iter()
             .collect(),
-        "Skill_AttackRadiusSpin" | "Skill_AttackRadiusGrow" => {
-            let r = if rec.class == "Skill_AttackRadiusGrow" {
+        ChannelKind::Spin | ChannelKind::Grow => {
+            let r = if ch.kind == ChannelKind::Grow {
                 grow_radius(rec, li, ch.held, character.spell_speed)
             } else {
                 level_f(rec, "skillTargetRadius", li).max(1.0)
@@ -1024,14 +1011,14 @@ pub fn channels(
     }
     // A spin / grow pulse or a drain tick is a `TargetResult`; beams and cones run no secondaries.
     if matches!(
-        rec.class.as_str(),
-        "Skill_AttackRadiusSpin" | "Skill_AttackRadiusGrow" | "Skill_AttackSpellDrain"
+        ch.kind,
+        ChannelKind::Spin | ChannelKind::Grow | ChannelKind::Drain
     ) {
         activations.write_batch(crate::secondary::Activate::on_hits(
             e, ch.skill, li, &None, targets, start,
         ));
     }
-    if let Some(fx) = rec.str("endEffect") {
+    if let Some(fx) = gd_game_core::skill_fx::end_effect(rec) {
         spawn_fx(
             &mut commands,
             &data,

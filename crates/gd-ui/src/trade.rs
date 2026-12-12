@@ -50,7 +50,7 @@ const FACTION_VENDOR: &str = "records/ui/vendors/faction_vendor_mastertable.dbr"
 const CARAVAN: &str = "records/ui/caravan/caravan_window.dbr";
 const ASCENSION: &str = "records/ui/itemascension/itemascension_table.dbr";
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn build(
     ui: &mut Ui,
     trade: &Trade,
@@ -173,7 +173,7 @@ pub fn afford(
     let Some(open) = &trade.open else {
         return (true, true);
     };
-    let idb = data.item_db();
+    let idb = data.db;
     match open {
         TradeOpen::Vendor { .. } | TradeOpen::Stash { .. } => (true, true),
         TradeOpen::Crafter { .. } => {
@@ -197,7 +197,7 @@ pub fn afford(
                     let ok = trade
                         .slot
                         .as_ref()
-                        .is_some_and(|it| gold >= gd_game::crafting::salvage_cost(data, &idb, it));
+                        .is_some_and(|it| gold >= gd_game::crafting::salvage_cost(data, idb, it));
                     (ok, ok)
                 }
                 Panel::Dismantle => {
@@ -211,7 +211,7 @@ pub fn afford(
                         .as_ref()
                         .zip(tab.as_ref())
                         .is_some_and(|(it, tab)| {
-                            let lvl = gd_sim::items::resolve(&idb, it).map_or(1, |r| r.item_level);
+                            let lvl = gd_sim::items::resolve(idb, it).map_or(1, |r| r.item_level);
                             gold >= gd_game::crafting::dismantle_cost(tab, lvl)
                         });
                     (ok, ok)
@@ -221,12 +221,12 @@ pub fn afford(
                         .slot
                         .as_ref()
                         .zip(trade.kind)
-                        .and_then(|(it, k)| gd_game::reroll::plan(data, &idb, it, k));
+                        .and_then(|(it, k)| gd_game::reroll::plan(data, idb, it, k));
                     plan_afford(plan.as_ref(), gold, inv, stash)
                 }
                 Panel::Convert => {
                     let plan = trade.slot.as_ref().and_then(|it| {
-                        gd_game::crafting::convert_plan(data, &idb, it, trade.random_set, level)
+                        gd_game::crafting::convert_plan(data, idb, it, trade.random_set, level)
                     });
                     plan_afford(plan.as_ref(), gold, inv, stash)
                 }
@@ -236,13 +236,14 @@ pub fn afford(
             let Some(stash) = stash else {
                 return (false, false);
             };
-            let plan = trade.slot.as_ref().and_then(|it| {
-                gd_game::reroll::plan(data, &idb, it, gd_game::reroll::Kind::Ascend)
-            });
+            let plan = trade
+                .slot
+                .as_ref()
+                .and_then(|it| gd_game::reroll::plan(data, idb, it, gd_game::reroll::Kind::Ascend));
             plan_afford(plan.as_ref(), gold, inv, stash)
         }
         TradeOpen::Illusionist { .. } => {
-            let cost = gd_game::illusion::picks_cost(&data.db, inv, &trade.illusion.picks, level);
+            let cost = gd_game::illusion::picks_cost(data.db, inv, &trade.illusion.picks, level);
             let ok = gold >= cost;
             (ok, ok)
         }
@@ -274,7 +275,7 @@ pub enum TradeLive {
 
 /// Redraws the [`TradeLive`] texts when the gold changes. Runs after the rebuild (`HudSet`) and the window
 /// clicks (`TradeInputSet`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn live_gold(
     mut commands: Commands,
     values: Res<super::HudValues>,
@@ -292,7 +293,7 @@ pub fn live_gold(
     *last = values.gold;
     for (e, mut lt, kind) in &mut texts {
         let text = match kind {
-            TradeLive::Gold => Some(super::character::money_text(values.gold)),
+            TradeLive::Gold => Some(super::overhead::thousands(values.gold as i64)),
             TradeLive::CraftCount { recipe, name } => list
                 .as_deref()
                 .zip(stash.as_deref())
@@ -323,7 +324,7 @@ fn live_field(
     live: TradeLive,
 ) {
     if let Some(r) = rec.str(field).and_then(|p| ui.record(p)) {
-        let tb = gd_formats::ui::TextBox::from_record(&r);
+        let tb = gd_formats::ui::TextBox::from_record(r);
         let e = ui.live_text(super::TextAt::Box { tb, origin: o }, text);
         ui.commands.entity(e).put(live);
     }
@@ -414,12 +415,12 @@ fn vendor(
     }) else {
         return;
     };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
-    draw_field(ui, &m, "marketBaseBitmap", o);
-    close_field(ui, &m, "marketCloseButton", o, layout);
-    npc_headings(ui, &m, npc, ("marketHeading1Text", "marketHeading2Text"), o);
+    draw_field(ui, m, "marketBaseBitmap", o);
+    close_field(ui, m, "marketCloseButton", o, layout);
+    npc_headings(ui, m, npc, ("marketHeading1Text", "marketHeading2Text"), o);
     if let Some(p) = m.str("factionIcon").and_then(|p| ui.record(p))
         && let Some(icon) = ui
             .data
@@ -473,7 +474,7 @@ fn vendor(
         );
         if enabled {
             layout.tabs.push((i, r));
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
         }
         tab_rects.push((i, r));
         // Tiers the player's rank has not unlocked: the lock plate drawn additively in white (`MarketWindow::Draw`).
@@ -489,14 +490,14 @@ fn vendor(
     }
     search_box(
         ui,
-        &m,
+        m,
         search,
         o,
         layout,
         ("marketSearchBox", "marketClearSearchButton"),
     );
     if let Some(f) = faction {
-        faction_header(ui, &m, f, o);
+        faction_header(ui, m, f, o);
     }
     let Some(g) = m.str("marketGrid").and_then(|g| ui.record(g)) else {
         return;
@@ -578,11 +579,11 @@ fn search_box(
     }
     if !search.text.is_empty()
         && let Some(cb) = m.str(clear_field).and_then(|p| ui.record(p))
-        && let Some((h, cr)) = button_rect(ui, &cb, "bitmapNameUp", o)
+        && let Some((h, cr)) = button_rect(ui, cb, "bitmapNameUp", o)
     {
         ui.quad(h, cr, None, Color::WHITE);
         layout.clear_search = Some(cr);
-        ui.record_button_sound(cr, &cb);
+        ui.record_button_sound(cr, cb);
     }
 }
 
@@ -654,7 +655,7 @@ pub fn animate_search(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn stash_window(
     ui: &mut Ui,
     stash: Option<&Stash>,
@@ -667,15 +668,15 @@ fn stash_window(
     layout: &mut TradeLayout,
 ) {
     let Some(m) = ui.record(CARAVAN) else { return };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
-    draw_field(ui, &m, "BackgroundImage", o);
-    close_field(ui, &m, "CloseButton", o, layout);
+    draw_field(ui, m, "BackgroundImage", o);
+    close_field(ui, m, "CloseButton", o, layout);
     if transfer {
-        draw_field(ui, &m, "TransferTitleBitmap", o);
+        draw_field(ui, m, "TransferTitleBitmap", o);
     }
-    npc_headings(ui, &m, npc, ("CaravanDriverName", "caravanDriverText"), o);
+    npc_headings(ui, m, npc, ("CaravanDriverName", "caravanDriverText"), o);
     if let Some(t) = m.str("ToggleStashButton").and_then(|s| ui.record(s)) {
         let key = if transfer {
             "bitmapNameDown"
@@ -691,7 +692,7 @@ fn stash_window(
             );
             ui.quad(h, r, None, Color::WHITE);
             layout.toggle = Some(r);
-            ui.record_button_sound(r, &t);
+            ui.record_button_sound(r, t);
         }
     }
     if let Some(b) = m
@@ -701,20 +702,13 @@ fn stash_window(
             "StashSortButton"
         })
         .and_then(|b| ui.record(b))
-        && let Some((h, r)) = button_rect(ui, &b, "bitmapNameUp", o)
+        && let Some((h, r)) = button_rect(ui, b, "bitmapNameUp", o)
     {
         ui.quad(h, r, None, Color::WHITE);
         layout.sort = Some(r);
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
     }
-    search_box(
-        ui,
-        &m,
-        search,
-        o,
-        layout,
-        ("searchBox", "clearSearchButton"),
-    );
+    search_box(ui, m, search, o, layout, ("searchBox", "clearSearchButton"));
     let (win_key, scroll_key, tab_key) = if transfer {
         (
             "TransferWindow",
@@ -732,14 +726,14 @@ fn stash_window(
     };
     let f = |r: &gd_formats::arz::Record, k: &str| r.f32(k).unwrap_or(0.0);
     let (gx, gy) = (
-        f(&sw, "WindowLocationX") + f(&g, "inventoryX"),
-        f(&sw, "WindowLocationY") + f(&g, "inventoryY"),
+        f(sw, "WindowLocationX") + f(g, "inventoryX"),
+        f(sw, "WindowLocationY") + f(g, "inventoryY"),
     );
     let r = URect::new(
         o.x + ui.sc(gx),
         o.y + ui.sc(gy),
-        ui.sc(f(&g, "inventoryXSize")),
-        ui.sc(f(&g, "inventoryYSize")),
+        ui.sc(f(g, "inventoryXSize")),
+        ui.sc(f(g, "inventoryYSize")),
     );
     let cell = r.w / STASH_W as f32;
     layout.grid = Some((r, cell));
@@ -748,12 +742,11 @@ fn stash_window(
     let (tx, ty0) = m
         .str(scroll_key)
         .and_then(|s| ui.record(s))
-        .map_or((39.0, 225.0), |s| (f(&s, "positionX"), f(&s, "positionY")));
+        .map_or((39.0, 225.0), |s| (f(s, "positionX"), f(s, "positionY")));
     let dy = m.f32("tabSpacingY").unwrap_or(38.0);
     // Transfer view: the Components (`relicButton`) and Materials (`materialButton`) tabs come first, in that
     // order (`CaravanWindow::BuildTab`).
     let reagent_view = if transfer { reagents } else { None };
-    // The Materials / Components plate includes the tab column's art, so it goes under the tabs.
     let reagent_rec = reagent_view.and_then(|k| {
         m.str(if k == 0 {
             "MaterialWindow"
@@ -794,11 +787,10 @@ fn stash_window(
             );
             ui.quad(h, tr, None, Color::WHITE);
             layout.reagent_tabs.push((i, tr));
-            ui.record_button_sound(tr, &b);
+            ui.record_button_sound(tr, b);
         }
     }
-    // A tab: its background, then its `defaultBorder` and `defaultSymbol` layers.
-    let layers: Vec<gd_formats::arz::Record> = m
+    let layers: Vec<&gd_formats::arz::Record> = m
         .str(tab_key)
         .and_then(|t| ui.record(t))
         .map(|t| {
@@ -849,7 +841,7 @@ fn stash_window(
         .and_then(|s| s.f32("height"))
         .unwrap_or(304.0);
     let slots = (((window_h - (ty - ty0)) / dy) as usize).max(pages.len() + 1);
-    let can_buy = gd_game_core::stash::page_cost(&sw, pages.len()).is_some();
+    let can_buy = gd_game_core::stash::page_cost(sw, pages.len()).is_some();
     if let Some(b) = buy_rec {
         for i in pages.len()..slots {
             let key = if i == pages.len() && can_buy {
@@ -869,13 +861,13 @@ fn stash_window(
             ui.quad(h, tr, None, Color::WHITE);
             if i == pages.len() && can_buy {
                 layout.buy = Some(tr);
-                ui.record_button_sound(tr, &b);
+                ui.record_button_sound(tr, b);
             }
         }
     }
     if let Some(w) = reagent_rec {
         layout.grid = None;
-        reagent_boxes(ui, &w, stash, inv, o, layout);
+        reagent_boxes(ui, w, stash, inv, o, layout);
         return;
     }
     let shown = tab.min(pages.len().saturating_sub(1));
@@ -925,9 +917,8 @@ fn reagent_boxes(
             .iter()
             .find(|e| e.record.eq_ignore_ascii_case(&record))
             .map_or(0, |e| e.count);
-        // Shown as a single item; the count is drawn below, `0` included.
         let item = gd_formats::save::item::Item {
-            base_name: record.clone(),
+            base_name: record.as_str().into(),
             stack_count: 1,
             ..Default::default()
         };
@@ -945,7 +936,7 @@ fn reagent_boxes(
         } else {
             // Unowned: the icon desaturated (`ItemGraphic::Draw`); PORT: luma.
             if let Some(info) = inv.info(&item)
-                && let Some((h, isz)) = ui.image_gray(&info.resolved.bitmap)
+                && let Some((h, isz)) = ui.image_gray(info.resolved.bitmap)
             {
                 let (sw, sh) = (ui.sc(isz.x as f32), ui.sc(isz.y as f32));
                 let d = URect::new(
@@ -1024,13 +1015,13 @@ fn item_box(ui: &Ui, rec: &gd_formats::arz::Record, o: Vec2) -> URect {
 
 fn text_field(ui: &mut Ui, rec: &gd_formats::arz::Record, field: &str, o: Vec2, text: &str) {
     if let Some(r) = rec.str(field).and_then(|p| ui.record(p)) {
-        ui.text(&gd_formats::ui::TextBox::from_record(&r), o, text);
+        ui.text(&gd_formats::ui::TextBox::from_record(r), o, text);
     }
 }
 
 /// The Inventor's window (`InventorWindow::Load`, `InventorWindow::SetVisible`): salvage is always open, the
 /// other tabs need their story token (greyed otherwise). The name and `enchanterHeadingText` are the NPC's.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn inventor_window(
     ui: &mut Ui,
     trade: &Trade,
@@ -1044,12 +1035,12 @@ fn inventor_window(
     let Some(m) = ui.record(crate::state::crafting::WINDOW) else {
         return;
     };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
     draw_field(
         ui,
-        &m,
+        m,
         match trade.panel {
             Panel::Craft | Panel::Recover => "enchanterRecoverTabBitmap",
             Panel::Dismantle => "enchanterDismantleTabBitmap",
@@ -1058,10 +1049,10 @@ fn inventor_window(
         },
         o,
     );
-    close_field(ui, &m, "enchanterCloseButton", o, layout);
+    close_field(ui, m, "enchanterCloseButton", o, layout);
     npc_headings(
         ui,
-        &m,
+        m,
         &trade.npc_record,
         ("enchanterNameText", "enchanterHeadingText"),
         o,
@@ -1095,26 +1086,26 @@ fn inventor_window(
         } else {
             "bitmapNameDisabled"
         };
-        let Some((h, r)) = button_rect(ui, &b, state, o) else {
+        let Some((h, r)) = button_rect(ui, b, state, o) else {
             continue;
         };
         ui.quad(h, r, None, Color::WHITE);
         if unlocked {
             layout.buttons.push((Button::Tab(panel), r));
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
         }
     }
     match trade.panel {
-        Panel::Dismantle => dismantle_panel(ui, &m, trade, stash, afford, inv, o, layout),
-        Panel::Reroll => reroll_panel(ui, &m, trade, stash, afford, inv, reroll_test, o, layout),
-        Panel::Recover | Panel::Craft => recover_panel(ui, &m, trade, afford, inv, o, layout),
-        Panel::Convert => convert_panel(ui, &m, trade, stash, afford, level, inv, o, layout),
+        Panel::Dismantle => dismantle_panel(ui, m, trade, stash, afford, inv, o, layout),
+        Panel::Reroll => reroll_panel(ui, m, trade, stash, afford, inv, reroll_test, o, layout),
+        Panel::Recover | Panel::Craft => recover_panel(ui, m, trade, afford, inv, o, layout),
+        Panel::Convert => convert_panel(ui, m, trade, stash, afford, level, inv, o, layout),
     }
 }
 
 /// The convert tab (`UIEnchanterConvertTab::Load` / `Update` / `IsReady`): `createItemButton` needs the item,
 /// every reagent and money. The table's `productBox` is not read by the loader.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn convert_panel(
     ui: &mut Ui,
     m: &gd_formats::arz::Record,
@@ -1130,7 +1121,7 @@ fn convert_panel(
         return;
     };
     if let Some(b) = tab.str("reagentBaseBox").and_then(|b| ui.record(b)) {
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         item_slot(ui, r, trade.slot.as_ref(), inv, layout);
     }
     for (random, key) in [(false, "sameSetButton"), (true, "randomSetButton")] {
@@ -1139,7 +1130,7 @@ fn convert_panel(
         };
         let Some(r) = sized_button(
             ui,
-            &b,
+            b,
             if trade.random_set == random {
                 "bitmapNameDown"
             } else {
@@ -1150,23 +1141,23 @@ fn convert_panel(
             continue;
         };
         layout.buttons.push((Button::ConvertMode(random), r));
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
         if let (Some(style), Some(t)) = (b.str("style"), b.str("textTag")) {
             let text = ui.fonts.tag(t).to_string();
             super::widgets::label(ui, r, style, gd_formats::ui::TextAlign::Center, &text);
         }
     }
-    let idb = ui.data.item_db();
+    let idb = ui.data.db;
     let plan = trade
         .slot
         .as_ref()
-        .and_then(|it| gd_game::crafting::convert_plan(ui.data, &idb, it, trade.random_set, level));
+        .and_then(|it| gd_game::crafting::convert_plan(ui.data, idb, it, trade.random_set, level));
     if let Some(p) = &plan {
-        reagent_boxes_plan(ui, &tab, p, o, inv, stash, layout);
+        reagent_boxes_plan(ui, tab, p, o, inv, stash, layout);
     }
     cost_texts(
         ui,
-        &tab,
+        tab,
         "costText",
         "costNumber",
         "tooExpensiveCostNumber",
@@ -1176,12 +1167,12 @@ fn convert_panel(
     );
     if let Some(b) = tab.str("createItemButton").and_then(|b| ui.record(b)) {
         let ok = afford.1;
-        action_button(ui, &b, o, ok, Button::Go, layout);
+        action_button(ui, b, o, ok, Button::Go, layout);
     }
 }
 
 /// The salvage tab (`UISalvagePanel::Load` / `Update`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn recover_panel(
     ui: &mut Ui,
     m: &gd_formats::arz::Record,
@@ -1195,17 +1186,17 @@ fn recover_panel(
         return;
     };
     if let Some(b) = tab.str("recoveryBox").and_then(|b| ui.record(b)) {
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         item_slot(ui, r, trade.slot.as_ref(), inv, layout);
     }
-    let idb = ui.data.item_db();
+    let idb = ui.data.db;
     let cost = trade
         .slot
         .as_ref()
-        .map(|it| gd_game::crafting::salvage_cost(ui.data, &idb, it));
+        .map(|it| gd_game::crafting::salvage_cost(ui.data, idb, it));
     cost_texts(
         ui,
-        &tab,
+        tab,
         "recoverCostText",
         "recoverCostNumber",
         "tooExpensiveCostNumber",
@@ -1217,18 +1208,35 @@ fn recover_panel(
     let (relic, augment) = trade.slot.as_ref().map_or((false, false), |i| {
         (!i.relic_name.is_empty(), !i.augment_name.is_empty())
     });
+    let idle = !trade.confirm;
     for (field, which, enabled) in [
-        ("recoverItemButton", Button::KeepItem, affordable && relic),
-        ("recoverRelicButton", Button::KeepAddon, affordable && relic),
+        (
+            "recoverItemButton",
+            Button::KeepItem,
+            affordable && relic && idle,
+        ),
+        (
+            "recoverRelicButton",
+            Button::KeepAddon,
+            affordable && relic && idle,
+        ),
         (
             "removeAugmentButton",
             Button::RemoveAugment,
-            affordable && augment,
+            affordable && augment && idle,
         ),
     ] {
         if let Some(b) = tab.str(field).and_then(|b| ui.record(b)) {
-            action_button(ui, &b, o, enabled, which, layout);
+            action_button(ui, b, o, enabled, which, layout);
         }
+    }
+    if trade.confirm {
+        let tag = match trade.salvage {
+            Some(Button::KeepAddon) => "tagDividingKeepComponentWarning",
+            Some(Button::RemoveAugment) => "tagDividingRemoveAugmentWarning",
+            _ => "tagDividingKeepItemWarning",
+        };
+        layout.confirm = super::confirm::confirm_box(ui, tag, trade.confirm_look);
     }
 }
 
@@ -1242,7 +1250,7 @@ fn count_text(n: u32) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn crafter_window(
     ui: &mut Ui,
     list: &CraftList,
@@ -1257,15 +1265,15 @@ fn crafter_window(
     let Some(m) = ui.record(crate::state::crafting::WINDOW) else {
         return;
     };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
-    draw_field(ui, &m, "enchanterBaseBitmap", o);
-    close_field(ui, &m, "enchanterCloseButton", o, layout);
+    draw_field(ui, m, "enchanterBaseBitmap", o);
+    close_field(ui, m, "enchanterCloseButton", o, layout);
     let name = ui.fonts.tag(&list.name_tag).to_string();
-    text_field(ui, &m, "enchanterNameText", o, &name);
+    text_field(ui, m, "enchanterNameText", o, &name);
     let title = ui.fonts.tag(&list.title_tag).to_string();
-    text_field(ui, &m, "crafterHeadingText", o, &title);
+    text_field(ui, m, "crafterHeadingText", o, &title);
     let keys = [
         "craftingTabArtifactButton",
         "craftingTab1Button",
@@ -1279,7 +1287,7 @@ fn crafter_window(
         };
         let Some((h, r)) = button_rect(
             ui,
-            &b,
+            b,
             if i == trade.tab {
                 "bitmapNameDown"
             } else {
@@ -1291,14 +1299,14 @@ fn crafter_window(
         };
         ui.quad(h, r, None, Color::WHITE);
         layout.tabs.push((i, r));
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
     }
     let Some(tab) = m.str("enchanterArtifactTab").and_then(|t| ui.record(t)) else {
         return;
     };
     search_box(
         ui,
-        &tab,
+        tab,
         &trade.search,
         o,
         layout,
@@ -1334,7 +1342,7 @@ fn crafter_window(
         let visible = (f("height") / line) as usize;
         // Relic rows: the list font in the crafted relics' name colour (`name_color`, `artifactColor`).
         let relic_color = super::character::name_color(
-            &ui.data.db,
+            ui.data.db,
             gd_sim::items::Classification::Artifact as u32,
         );
         let lp = ui.sc(line);
@@ -1365,8 +1373,6 @@ fn crafter_window(
             };
             match *row {
                 crate::state::crafting::Row::Header(g) => {
-                    // The header toggles its group: `listboxcollapsedicon` when collapsed,
-                    // `listboxuncollapsedicon` when open.
                     let icon = if trade.collapsed.contains(&g) {
                         "ui/generic/listboxcollapsedicon.tex"
                     } else {
@@ -1463,22 +1469,21 @@ fn crafter_window(
             })
             .to_string();
         let product = Item {
-            base_name: bp.display.clone(),
+            base_name: bp.display.as_str().into(),
             stack_count: bp.quantity,
             ..Default::default()
         };
         let name_color = inv
             .info(&product)
-            .map(|i| super::character::name_color(&ui.data.db, i.resolved.display_color_index()));
+            .map(|i| super::character::name_color(ui.data.db, i.resolved.display_color_index()));
         if let Some(r) = tab.str("artifactNameText").and_then(|p| ui.record(p)) {
-            let tb = gd_formats::ui::TextBox::from_record(&r);
+            let tb = gd_formats::ui::TextBox::from_record(r);
             if let Some(style) = tb.style.clone() {
                 ui.text_colored(&tb, &style, o, &text, name_color);
             }
         }
-        // The product and the base reagent sit in item cells; the small reagent boxes show the bare icon.
         if let Some(b) = tab.str("artifactBox").and_then(|b| ui.record(b)) {
-            let r = item_box(ui, &b, o);
+            let r = item_box(ui, b, o);
             super::character::item_cell(ui, inv, &product, r);
             layout.boxes.push((product, r));
         }
@@ -1495,10 +1500,10 @@ fn crafter_window(
             else {
                 continue;
             };
-            let r = item_box(ui, &b, o);
+            let r = item_box(ui, b, o);
             let have = gd_game_core::stash::count(names, inv, stash);
             let item = Item {
-                base_name: names[0].clone(),
+                base_name: names[0].as_str().into(),
                 stack_count: 1,
                 ..Default::default()
             };
@@ -1512,7 +1517,7 @@ fn crafter_window(
                 .str(&format!("reagent{k}Quantity"))
                 .and_then(|p| ui.record(p))
             {
-                let tb = gd_formats::ui::TextBox::from_record(&q);
+                let tb = gd_formats::ui::TextBox::from_record(q);
                 if let Some(style) = tb.style.clone() {
                     ui.text_colored(
                         &tb,
@@ -1525,35 +1530,33 @@ fn crafter_window(
             }
         }
     }
-    // Cost and the craft button are always shown (empty / disabled without a selection).
     let label = tab
         .str("costText")
         .and_then(|t| ui.record(t))
         .and_then(|t| t.str("textTag").map(str::to_owned))
         .map(|t| ui.fonts.tag(&t).to_string())
         .unwrap_or_default();
-    text_field(ui, &tab, "costText", o, &label);
+    text_field(ui, tab, "costText", o, &label);
     if let Some(rec) = selected {
         let cost = rec.bp.cost(level);
         text_field(
             ui,
-            &tab,
+            tab,
             if afford.0 {
                 "costNumber"
             } else {
                 "tooExpensiveCostNumber"
             },
             o,
-            &super::character::money_text(cost),
+            &super::overhead::thousands(cost as i64),
         );
     }
-    // The craft button's re-centring shift keeps the crafter's emblem in the button's circle.
     let mut craft_dx = 0.0;
     if let Some(b) = tab.str("createArtifactButton").and_then(|b| ui.record(b)) {
         let ok = afford.1;
         if let Some(r) = sized_button(
             ui,
-            &b,
+            b,
             if ok {
                 "bitmapNameUp"
             } else {
@@ -1564,7 +1567,7 @@ fn crafter_window(
             craft_dx = r.x - (o.x + ui.sc(b.f32("bitmapPositionX").unwrap_or(0.0)));
             layout.craft = Some(r);
             if ok {
-                ui.record_button_sound(r, &b);
+                ui.record_button_sound(r, b);
             }
             if let (Some(style), Some(t)) = (b.str("style"), b.str("textTag")) {
                 let tb = gd_formats::ui::TextBox {
@@ -1684,7 +1687,7 @@ fn faction_header(
             tag: None,
             glow: None,
         };
-        let text = ui.fonts.tag(&f.levels.tag(f.value)).to_string();
+        let text = ui.fonts.tag(f.levels.tag(f.value)).to_string();
         // PORT: a long standing name truncates to the bar.
         let text = ui.truncate_line(&style, r.w, &text);
         ui.text_with_style(&tb, &style, o, &text);
@@ -1785,13 +1788,13 @@ fn reagent_boxes_plan(
         else {
             continue;
         };
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         let have = gd_game_core::stash::count(core::slice::from_ref(name), inv, stash);
         if have < *need {
             ui.solid(r, red);
         }
         let item = Item {
-            base_name: name.clone(),
+            base_name: name.as_str().into(),
             stack_count: 1,
             ..Default::default()
         };
@@ -1807,7 +1810,7 @@ fn reagent_boxes_plan(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn cost_texts(
     ui: &mut Ui,
     tab: &gd_formats::arz::Record,
@@ -1831,7 +1834,7 @@ fn cost_texts(
             tab,
             if ok { number_field } else { short_field },
             o,
-            &super::character::money_text(c),
+            &super::overhead::thousands(c as i64),
         );
     }
 }
@@ -1841,7 +1844,7 @@ fn cost_texts(
 /// texts, `dynamiteBitmap` (no texture in the stock record). While a result box holds an item the two take-only
 /// result boxes replace the item box (they share its area). The warning is a Yes / No dialog
 /// (`DismantleTab::OnButton`: `DialogManager::AddDialog`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn dismantle_panel(
     ui: &mut Ui,
     m: &gd_formats::arz::Record,
@@ -1855,11 +1858,10 @@ fn dismantle_panel(
     let Some(tab) = m.str("enchanterDismantleTab").and_then(|t| ui.record(t)) else {
         return;
     };
-    // Only the boxes pushed here take clicks.
     if trade.results.iter().any(Option::is_some) {
         for (i, key) in ["dismantleBox1", "dismantleBox2"].into_iter().enumerate() {
             if let Some(b) = tab.str(key).and_then(|b| ui.record(b)) {
-                let r = item_box(ui, &b, o);
+                let r = item_box(ui, b, o);
                 layout.results.push((i, r));
                 if let Some(it) = &trade.results[i] {
                     slot_item(ui, r, it, inv);
@@ -1867,7 +1869,7 @@ fn dismantle_panel(
             }
         }
     } else if let Some(b) = tab.str("itemBox").and_then(|b| ui.record(b)) {
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         item_slot(ui, r, trade.slot.as_ref(), inv, layout);
     }
     let bitmap = |ui: &mut Ui, key: &str| {
@@ -1883,16 +1885,16 @@ fn dismantle_panel(
         }
     };
     bitmap(ui, "dynamiteNumberBoxBitmap");
-    let idb = ui.data.item_db();
+    let idb = ui.data.db;
     let cost = trade.slot.as_ref().map(|it| {
         gd_game::crafting::dismantle_cost(
-            &tab,
-            gd_sim::items::resolve(&idb, it).map_or(1, |r| r.item_level),
+            tab,
+            gd_sim::items::resolve(idb, it).map_or(1, |r| r.item_level),
         )
     });
     cost_texts(
         ui,
-        &tab,
+        tab,
         "dismantleCostText",
         "dismantleCostNumber",
         "tooExpensiveCostNumber",
@@ -1913,10 +1915,10 @@ fn dismantle_panel(
         .and_then(|t| t.str("textTag").map(str::to_owned))
         .map(|t| ui.fonts.tag(&t).to_string())
         .unwrap_or_default();
-    text_field(ui, &tab, "dynamiteTotalText", o, &tag);
+    text_field(ui, tab, "dynamiteTotalText", o, &tag);
     text_field(
         ui,
-        &tab,
+        tab,
         if have == 0 {
             "dynamiteNotEnoughNumber"
         } else {
@@ -1927,7 +1929,7 @@ fn dismantle_panel(
     );
     if let Some(b) = tab.str("dismantleItemButton").and_then(|b| ui.record(b)) {
         let ok = !trade.confirm && afford.1 && have > 0;
-        action_button(ui, &b, o, ok, Button::Go, layout);
+        action_button(ui, b, o, ok, Button::Go, layout);
     }
     bitmap(ui, "dynamiteBitmap");
     if trade.confirm
@@ -1944,7 +1946,7 @@ fn dismantle_panel(
 
 /// The reroll tab (`UIEnchanterRerollTab::Load` / `Update` / `UpdateButtonStates`): the kind buttons are off
 /// without the affix; the count is `Localize("tagRerollQuantity", n)` on `rerollQuantityNumber`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn reroll_panel(
     ui: &mut Ui,
     m: &gd_formats::arz::Record,
@@ -1961,10 +1963,10 @@ fn reroll_panel(
         return;
     };
     if let Some(b) = tab.str("reagentBaseBox").and_then(|b| ui.record(b)) {
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         item_slot(ui, r, trade.slot.as_ref(), inv, layout);
     }
-    let idb = ui.data.item_db();
+    let idb = ui.data.db;
 
     for (kind, key) in [
         (Kind::Seed, "rerollSeedButton"),
@@ -1978,7 +1980,7 @@ fn reroll_panel(
         let usable = trade
             .slot
             .as_ref()
-            .is_some_and(|it| gd_game::reroll::kind_state(&idb, it, kind, test).is_ok());
+            .is_some_and(|it| gd_game::reroll::kind_state(idb, it, kind, test).is_ok());
         let state = if trade.kind == Some(kind) && usable {
             "bitmapNameDown"
         } else if usable {
@@ -1986,17 +1988,17 @@ fn reroll_panel(
         } else {
             "bitmapNameDisabled"
         };
-        let Some((h, r)) = button_rect(ui, &b, state, o) else {
+        let Some((h, r)) = button_rect(ui, b, state, o) else {
             continue;
         };
         ui.quad(h, r, None, Color::WHITE);
         if usable {
             layout.buttons.push((Button::Kind(kind), r));
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
         }
     }
     let picked = trade.slot.as_ref().zip(trade.kind);
-    let plan = picked.and_then(|(it, k)| gd_game::reroll::plan(ui.data, &idb, it, k));
+    let plan = picked.and_then(|(it, k)| gd_game::reroll::plan(ui.data, idb, it, k));
     if let Some((it, k)) = picked {
         let count = if k == Kind::Seed {
             it.seed_rerolls
@@ -2007,14 +2009,14 @@ fn reroll_panel(
             ui.fonts.tag("tagRerollQuantity"),
             &[gd_sim::items::tooltip::Arg::Num(count as f32)],
         );
-        text_field(ui, &tab, "rerollQuantityNumber", o, &text);
+        text_field(ui, tab, "rerollQuantityNumber", o, &text);
     }
     if let Some(p) = &plan {
-        reagent_boxes_plan(ui, &tab, p, o, inv, stash, layout);
+        reagent_boxes_plan(ui, tab, p, o, inv, stash, layout);
     }
     cost_texts(
         ui,
-        &tab,
+        tab,
         "costText",
         "costNumber",
         "tooExpensiveCostNumber",
@@ -2024,9 +2026,9 @@ fn reroll_panel(
     );
     if let Some(b) = tab.str("rerollNowButton").and_then(|b| ui.record(b)) {
         let ok = picked
-            .is_some_and(|(it, k)| gd_game::reroll::kind_state(&idb, it, k, test).is_ok())
+            .is_some_and(|(it, k)| gd_game::reroll::kind_state(idb, it, k, test).is_ok())
             && afford.1;
-        action_button(ui, &b, o, ok, Button::Go, layout);
+        action_button(ui, b, o, ok, Button::Go, layout);
     }
 }
 
@@ -2043,37 +2045,37 @@ fn ascension_window(
     let Some(m) = ui.record(ASCENSION) else {
         return;
     };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
-    draw_field(ui, &m, "backgroundBitmap", o);
-    close_field(ui, &m, "closeButton", o, layout);
+    draw_field(ui, m, "backgroundBitmap", o);
+    close_field(ui, m, "closeButton", o, layout);
     npc_headings(
         ui,
-        &m,
+        m,
         &trade.npc_record,
         ("npcNameText", "npcHeadingText"),
         o,
     );
     if trade.slot.is_none() {
-        draw_field(ui, &m, "previewIconBitmap", o);
+        draw_field(ui, m, "previewIconBitmap", o);
     }
     if let Some(b) = m.str("reagentBaseBox").and_then(|b| ui.record(b)) {
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         item_slot(ui, r, trade.slot.as_ref(), inv, layout);
     }
-    let idb = ui.data.item_db();
+    let idb = ui.data.db;
     let kind = gd_game::reroll::Kind::Ascend;
     let plan = trade
         .slot
         .as_ref()
-        .and_then(|it| gd_game::reroll::plan(ui.data, &idb, it, kind));
+        .and_then(|it| gd_game::reroll::plan(ui.data, idb, it, kind));
     if let Some(p) = &plan {
-        reagent_boxes_plan(ui, &m, p, o, inv, stash, layout);
+        reagent_boxes_plan(ui, m, p, o, inv, stash, layout);
     }
     cost_texts(
         ui,
-        &m,
+        m,
         "costText",
         "costNumber",
         "tooExpensiveCostNumber",
@@ -2085,9 +2087,9 @@ fn ascension_window(
         let ok = trade
             .slot
             .as_ref()
-            .is_some_and(|it| gd_game::reroll::kind_state(&idb, it, kind, false).is_ok())
+            .is_some_and(|it| gd_game::reroll::kind_state(idb, it, kind, false).is_ok())
             && afford.1;
-        action_button(ui, &b, o, ok, Button::Go, layout);
+        action_button(ui, b, o, ok, Button::Go, layout);
     }
 }
 
@@ -2106,11 +2108,11 @@ fn illusionist_window(
     let Some(m) = ui.record(gd_game::illusion::WINDOW) else {
         return;
     };
-    let w = window(ui, &m);
+    let w = window(ui, m);
     let o = Vec2::new(w.x, w.y);
     layout.window = Some(w);
     let v = &trade.illusion;
-    draw_field(ui, &m, "backgroundBitmap", o);
+    draw_field(ui, m, "backgroundBitmap", o);
     if let Some(path) = m.str("characterView")
         && let Some(Widget::SceneView { rect, .. }) = ui.widget(path)
     {
@@ -2128,7 +2130,7 @@ fn illusionist_window(
     });
     crate::doll::rotate_buttons(ui, gd_game_core::character::DollView::Illusionist, rotate);
     for f in ["totalGoldBoxBitmap", "costBoxBitmap"] {
-        draw_field(ui, &m, f, o);
+        draw_field(ui, m, f, o);
     }
     // The loader reads only `equipSwap1LeftButton`; down while set II is worn.
     if let Some(Widget::Button {
@@ -2149,22 +2151,22 @@ fn illusionist_window(
         }
     }
     if let Some(b) = m.str("closeButton").and_then(|b| ui.record(b))
-        && let Some((h, r)) = button_rect(ui, &b, "bitmapNameUp", o)
+        && let Some((h, r)) = button_rect(ui, b, "bitmapNameUp", o)
     {
         ui.quad(h, r, None, Color::WHITE);
         layout.buttons.push((Button::Close, r));
-        ui.record_button_sound(r, &b);
+        ui.record_button_sound(r, b);
     }
     if let Some(t) = m.str("windowTitle").and_then(|t| ui.record(t)) {
         let text = t
             .str("textTag")
             .map(|k| ui.fonts.tag(k).to_string())
             .unwrap_or_default();
-        ui.text(&gd_formats::ui::TextBox::from_record(&t), o, &text);
+        ui.text(&gd_formats::ui::TextBox::from_record(t), o, &text);
     }
     let shown = v.shown_look(inv);
     if let Some(b) = m.str("displayBox").and_then(|b| ui.record(b)) {
-        let base = item_box(ui, &b, o);
+        let base = item_box(ui, b, o);
         let cols = m.i32("displayBoxColumns").unwrap_or(6).max(1) as usize;
         let (dx, dy) = (
             ui.sc(m.f32("displayBoxSpacingX").unwrap_or(90.0)),
@@ -2198,7 +2200,7 @@ fn illusionist_window(
                 ui.quad_stretch(h, r, Color::WHITE);
             }
             let item = Item {
-                base_name: look.clone(),
+                base_name: look.as_str().into(),
                 stack_count: 1,
                 var1: 1,
                 ..Default::default()
@@ -2217,11 +2219,11 @@ fn illusionist_window(
     }
     for (field, next) in [("previousPageButton", false), ("nextPageButton", true)] {
         if let Some(b) = m.str(field).and_then(|b| ui.record(b))
-            && let Some((h, r)) = button_rect(ui, &b, "bitmapNameUp", o)
+            && let Some((h, r)) = button_rect(ui, b, "bitmapNameUp", o)
         {
             ui.quad(h, r, None, Color::WHITE);
             layout.buttons.push((Button::IllusionPage(next), r));
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
         }
     }
     let fmt = ui.fonts.tag("tagTransmutePageFormat").to_string();
@@ -2232,16 +2234,16 @@ fn illusionist_window(
             gd_sim::items::tooltip::Arg::Num(v.pages() as f32),
         ],
     );
-    text_field(ui, &m, "pageText", o, &page);
+    text_field(ui, m, "pageText", o, &page);
     for (field, slot) in EQUIP_BOXES {
         let Some(b) = m.str(field).and_then(|b| ui.record(b)) else {
             continue;
         };
-        let r = item_box(ui, &b, o);
+        let r = item_box(ui, b, o);
         match &inv.equipped[slot] {
             Some(it) => {
                 let look = Item {
-                    base_name: gd_sim::items::illusion::look_record(it).to_owned(),
+                    base_name: gd_sim::items::illusion::look_record(it).into(),
                     stack_count: 1,
                     var1: 1,
                     ..Default::default()
@@ -2273,7 +2275,7 @@ fn illusionist_window(
             ui.quad_stretch(h, r, Color::WHITE);
         }
     }
-    let cost = gd_game::illusion::picks_cost(&ui.data.db, inv, &v.picks, level);
+    let cost = gd_game::illusion::picks_cost(ui.data.db, inv, &v.picks, level);
     for (label, number) in [
         ("totalGoldText", Some(("totalGoldNumber", gold))),
         ("costText", None),
@@ -2284,33 +2286,33 @@ fn illusionist_window(
             .and_then(|t| t.str("textTag").map(str::to_owned))
             .map(|t| ui.fonts.tag(&t).to_string())
             .unwrap_or_default();
-        text_field(ui, &m, label, o, &tag);
+        text_field(ui, m, label, o, &tag);
         if let Some((f, n)) = number {
             live_field(
                 ui,
-                &m,
+                m,
                 f,
                 o,
-                &super::character::money_text(n),
+                &super::overhead::thousands(n as i64),
                 TradeLive::Gold,
             );
         }
     }
     text_field(
         ui,
-        &m,
+        m,
         if afford.0 {
             "costNumber"
         } else {
             "tooExpensiveNumber"
         },
         o,
-        &super::character::money_text(cost),
+        &super::overhead::thousands(cost as i64),
     );
     if let Some(b) = m.str("transmuteButton").and_then(|b| ui.record(b)) {
         action_button(
             ui,
-            &b,
+            b,
             o,
             !v.picks.is_empty() && afford.1,
             Button::Go,

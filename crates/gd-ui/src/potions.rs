@@ -170,7 +170,7 @@ pub fn window_rect(data: &GameData, screen: Vec2, s: f32) -> Option<URect> {
 
 /// `SkillButton::GetIcon`; `level` is 1-based.
 pub(super) fn skill_icon(data: &GameData, skill: Sym, level: u32) -> Option<String> {
-    let rec = gd_sim::skills::display_record_ref(&data.db, skill.as_str())?;
+    let rec = gd_sim::skills::display_record_ref(data.db, skill.as_str())?;
     let i = level.max(1) as usize - 1;
     let pick = |k: &str| {
         let v = rec.strs(k);
@@ -288,7 +288,7 @@ fn test_hooks(
     } else if window.open {
         *done = 2;
         if let Some(i) = hooks.ui.potion_container
-            && let Some(c) = gd_sim::potions::trees(&data.db)
+            && let Some(c) = gd_sim::potions::trees(data.db)
                 .get(window.page)
                 .and_then(|t| t.containers.get(i).cloned())
         {
@@ -299,7 +299,7 @@ fn test_hooks(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -327,7 +327,6 @@ fn build(
         view.scroll = 0.0;
         *tab_icons = None;
     }
-    // Hover and scroll are not in the signature: `live` and `tooltip` apply them.
     let list = view.list;
     let generation = assets.fonts.generation;
     if size.x == 0
@@ -349,7 +348,7 @@ fn build(
     let Some(rec) = data.db.get(RECORD).filter(|_| open.open) else {
         return;
     };
-    let trees = trees.get_or_insert_with(|| gd_sim::potions::trees(&data.db));
+    let trees = trees.get_or_insert_with(|| gd_sim::potions::trees(data.db));
     let Some(tree) = trees.get(open.page) else {
         return;
     };
@@ -358,7 +357,7 @@ fn build(
         trees
             .iter()
             .map(|t| {
-                gd_sim::potions::potion_bitmap(&data.db, book, t)
+                gd_sim::potions::potion_bitmap(data.db, book, t)
                     .map(|b| b.texture)
                     .filter(|b| !b.is_empty())
                     .or_else(|| t.potion.and_then(|p| skill_icon(&data, p, 1)))
@@ -367,9 +366,9 @@ fn build(
     });
     let s = assets.scale(size);
     let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-        db: &data.db,
-        trees: &data.skill_trees(),
-        tags: &assets.fonts.tags,
+        db: data.db,
+        trees: data.skill_trees(),
+        tags: assets.fonts.tags,
         book,
         player: None,
         pet_bonuses: &[],
@@ -416,13 +415,13 @@ fn build(
     {
         ui.bitmap(
             path,
-            field_pos(&bg, "bitmapPositionX"),
-            field_pos(&bg, "bitmapPositionY"),
+            field_pos(bg, "bitmapPositionX"),
+            field_pos(bg, "bitmapPositionY"),
             o,
         );
     }
     if let Some(t) = ui.record(&field("potionsWindowTitle")) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let text = tb
             .tag
             .as_deref()
@@ -446,7 +445,7 @@ fn build(
             .or_else(|| b.str("potionBitmapName").map(str::to_owned));
         let br = potion_button(
             &mut ui,
-            &b,
+            b,
             o,
             Some(frame),
             icon.as_deref(),
@@ -470,7 +469,7 @@ fn build(
             .or_else(|| b.str("potionBitmapName").map(str::to_owned));
         let br = potion_button(
             &mut ui,
-            &b,
+            b,
             o,
             Some(frame),
             icon.as_deref(),
@@ -494,7 +493,7 @@ fn build(
         let icon = slot.and_then(|sk| skill_icon(&data, sk, 1));
         let br = potion_button(
             &mut ui,
-            &b,
+            b,
             o,
             Some(frame),
             icon.as_deref(),
@@ -512,8 +511,8 @@ fn build(
         ui.record(&field("potionsModifiersScrollWindow")),
         ui.record(&field("potionsModifiersBox")),
     ) {
-        let tb = TextBox::from_record(&bx);
-        let num = |k: &str| field_pos(&sw, k);
+        let tb = TextBox::from_record(bx);
+        let num = |k: &str| field_pos(sw, k);
         let (top, bottom) = (num("topGuardBand"), num("bottomGuardBand"));
         let window = URect::new(
             o.x + ui.sc(num("positionX")),
@@ -544,7 +543,7 @@ fn build(
                 y += blank;
                 continue;
             }
-            let style = gd_sim::skill_tooltip::style_path(&data.db, l.class)
+            let style = gd_sim::skill_tooltip::style_path(data.db, l.class)
                 .unwrap_or_else(|| default_style.clone());
             let lh = ui.line_height(&style);
             for part in ui.wrap_lines(&style, w, &l.text) {
@@ -581,8 +580,8 @@ fn build(
             .and_then(|p| ui.image(&p))
     {
         let br = URect::new(
-            o.x + ui.sc(field_pos(&b, "bitmapPositionX")),
-            o.y + ui.sc(field_pos(&b, "bitmapPositionY")),
+            o.x + ui.sc(field_pos(b, "bitmapPositionX")),
+            o.y + ui.sc(field_pos(b, "bitmapPositionY")),
             ui.sc(sz.x as f32),
             ui.sc(sz.y as f32),
         );
@@ -617,7 +616,7 @@ fn build(
             .iter()
             .map(|sk| super::slot_select::Pick {
                 icon: skill_icon(&data, *sk, 1),
-                name: gd_sim::skills::display_record_ref(&data.db, sk.as_str())
+                name: gd_sim::skills::display_record_ref(data.db, sk.as_str())
                     .and_then(|r| r.str("skillDisplayName").map(str::to_owned))
                     .map(|t| ui.fonts.tag(&t).to_string())
                     .unwrap_or_default(),
@@ -627,7 +626,7 @@ fn build(
             .collect();
         let (lr, rows) = super::slot_select::draw_live(
             &mut ui,
-            &sel,
+            sel,
             &picks,
             super::slot_select::Place::Below(anchor),
             None,
@@ -678,7 +677,7 @@ fn live_and_tooltip(
     tooltip(b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn live(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
@@ -738,18 +737,13 @@ fn live(
         }
     }
     for (t, mut node) in &mut thumbs {
-        if t.owner != super::window::ScrollOwner::Potions {
-            continue;
-        }
-        let off = t.travel * (view.scroll / t.max).clamp(0.0, 1.0);
-        let top = Val::Px(((t.base_y + off).round() + t.round_add) * t.inv);
-        if node.top != top {
-            node.top = top;
+        if t.owner == super::window::ScrollOwner::Potions {
+            t.place(&mut node, view.scroll);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn tooltip(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
@@ -791,7 +785,7 @@ fn tooltip(
     let skill = match hover.as_deref() {
         Some(Part::Container(sk) | Part::Pick(sk)) => Some(*sk),
         Some(Part::Slot(i)) => {
-            let trees = trees.get_or_insert_with(|| gd_sim::potions::trees(&canvas.data.db));
+            let trees = trees.get_or_insert_with(|| gd_sim::potions::trees(canvas.data.db));
             trees
                 .get(open.page)
                 .and_then(|t| gd_sim::potions::slots(&values.skills, t).get(*i).cloned())
@@ -801,9 +795,9 @@ fn tooltip(
     };
     let Some(skill) = skill else { return };
     let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-        db: &canvas.data.db,
-        trees: &canvas.data.skill_trees(),
-        tags: &canvas.assets.fonts.tags,
+        db: canvas.data.db,
+        trees: canvas.data.skill_trees(),
+        tags: canvas.assets.fonts.tags,
         book: &values.skills,
         player: None,
         pet_bonuses: &[],
@@ -833,7 +827,7 @@ fn tooltip(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -943,7 +937,7 @@ pub fn clicks(
             .get(RECORD)?
             .str(&f)
             .and_then(|r| data.db.get(r))
-            .and_then(|b| b.str(key).map(str::to_owned))
+            .and_then(|b| b.str(key))
     }) {
         sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
@@ -995,7 +989,7 @@ fn press_sound(
 
 /// Clicking a cauldron is the shared interact order; gd-game opens the window in use range
 /// (`NpcCauldron::OnPlayerInteract`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn click_cauldron(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: crate::state::casting::ClickKeys,
@@ -1023,7 +1017,7 @@ fn click_cauldron(
 
 fn is_cauldron(data: &GameData, c: &gd_render::character::Character) -> bool {
     data.db
-        .get(&c.record)
+        .get_sym(c.record)
         .is_some_and(gd_game::cauldron::is_cauldron)
 }
 
@@ -1039,28 +1033,14 @@ fn use_cauldron(
     mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
     mut tested: Local<bool>,
 ) {
-    if *tested || !hooks.gameplay.use_cauldron {
-        return;
-    }
-    let Some(tf) = players.single() else {
-        return;
-    };
-    let near = npcs
-        .iter()
-        .filter(|(_, gt, c)| {
-            gt.translation().distance(tf.translation) < 40.0 && is_cauldron(&data, c)
-        })
-        .min_by(|a, b| {
-            a.1.translation()
-                .distance(tf.translation)
-                .total_cmp(&b.1.translation().distance(tf.translation))
-        });
-    if let Some((e, gt, _)) = near {
-        *tested = true;
-        info!(
-            "GD_USE_CAULDRON: walking to the cauldron at {}",
-            gt.translation()
+    if !*tested && hooks.gameplay.use_cauldron {
+        super::window::interact_nearest(
+            "CAULDRON",
+            &mut tested,
+            &npcs,
+            &players,
+            &mut orders,
+            |c| is_cauldron(&data, c),
         );
-        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
     }
 }

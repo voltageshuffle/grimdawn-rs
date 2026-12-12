@@ -32,7 +32,6 @@ impl Plugin for DeathPlugin {
             game_over_clicks,
             |b: Res<GameOverBox>| b.is_open(),
         );
-        // The box's hover / press look moves in place (no rebuild on a hover).
         app.add_systems(
             Update,
             game_over_live
@@ -51,7 +50,7 @@ fn dress_graves(
 ) {
     use gd_render::model::Ready;
     for e in &new {
-        let db = assets.data.db.clone();
+        let db = assets.data.db;
         let Some(rec) = db.get(GRAVE) else {
             commands.entity(e).try_put(GraveDressed);
             continue;
@@ -65,11 +64,12 @@ fn dress_graves(
         let Some(model) = model else {
             continue;
         };
-        gd_render::model::spawn_model(&mut commands, e, &model);
-        if let Some(an) = rec
-            .str("closeAnimation")
-            .and_then(|p| assets.cache.anim(&assets.data, p))
-        {
+        assets.spawn_model(&mut commands, e, &model);
+        if let Some(an) = rec.str("closeAnimation").and_then(|p| {
+            assets
+                .anims
+                .anim(&assets.data, gd_formats::sym::Sym::new(p))
+        }) {
             commands.entity(e).put(gd_render::model::Animator {
                 anim: an,
                 time: 0.0,
@@ -96,7 +96,7 @@ fn game_over(
 
 const GAME_OVER_ROOT: RootTag = RootTag("game over");
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn build_game_over(
     mut commands: Commands,
     window: Res<Window>,
@@ -164,7 +164,7 @@ fn game_over_live(
 }
 
 /// Ok or close answers the dialog: the session ends (module doc; Esc: `ui::esc_dispatcher`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn game_over_clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,

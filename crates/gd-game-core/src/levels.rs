@@ -148,9 +148,15 @@ impl Levels {
     /// (`AmbianceManager_SectorWeights`, Engine.dll): cells `int(local - radius) ..=
     /// int(local + radius + 0.5)` of every overlapping grid, each id's count over all cells
     /// (id 0 included), so weights sum to at most 1. Same GUIDs are merged.
-    pub fn sector_weights(&self, pos: Vec3, layer: usize, radius: f32) -> Vec<([i32; 4], f32)> {
+    pub fn sector_weights(
+        &self,
+        pos: Vec3,
+        layer: usize,
+        radius: f32,
+        counts: &mut Vec<([i32; 4], f32)>,
+    ) {
         let mut total = 0u32;
-        let mut counts: Vec<([i32; 4], u32)> = Vec::new();
+        counts.clear();
         for (origin, extent, grid) in self.sectors.values() {
             if pos.x + radius < origin.x
                 || pos.z + radius < origin.z
@@ -184,19 +190,19 @@ impl Levels {
                 }
                 if let Some((_, guid)) = palette.iter().find(|(i, _)| *i as usize == id) {
                     match counts.iter_mut().find(|(g, _)| g == guid) {
-                        Some(c) => c.1 += n,
-                        None => counts.push((*guid, n)),
+                        Some(c) => c.1 += n as f32,
+                        None => counts.push((*guid, n as f32)),
                     }
                 }
             }
         }
         if total == 0 {
-            return Vec::new();
+            counts.clear();
+            return;
         }
-        counts
-            .into_iter()
-            .map(|(g, n)| (g, n as f32 / total as f32))
-            .collect()
+        for c in counts.iter_mut() {
+            c.1 /= total as f32;
+        }
     }
 
     /// `GameEngine::GetLevelLimits`: the area's `(min, max, offset)` of the

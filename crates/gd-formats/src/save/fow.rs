@@ -134,15 +134,12 @@ pub const CLEAR_RANGE: f32 = 15.0;
 /// `FogOfWar::IsInFog` treats cells with a value above this as fogged.
 pub const FOG_THRESHOLD: u8 = 0x96;
 
-/// One region's fog grid. `FogOfWar::Write` / `Read`: region data = `u32 width, u32 height, u32 byte count (= w*h),
-/// u32 format` then the cells. `Write`: format 0 = raw cells, 1 = every cell 255 and
-/// 2 = every cell 0 (both without cells); `Read` decodes 2 as all 0 and any
-/// other non-0 format as all 255. Cell 255 =
-/// fogged, 0 = fully revealed. `FogOfWar::Initialize`: width =
-/// `2 + floor(region_width_m / 8)` (height likewise from the depth), all 255.
-/// Row 0 of the data is the region's far (high z) edge: the cell for local
-/// `(x, z)` is `col = trunc(x/8 + 1)`, `row = h - trunc(z/8 + 1) - 1`
-/// (`FogOfWar::IsInFog`).
+/// One region's fog grid. `FogOfWar::Write` / `Read`: `u32 width, u32 height, u32 byte count
+/// (= w*h), u32 format` then the cells. `Write`: format 0 = raw cells, 1 = all 255, 2 = all 0
+/// (both without cells); `Read` decodes 2 as all 0 and any other non-0 format as all 255. Cell
+/// 255 = fogged, 0 = revealed. `FogOfWar::Initialize`: width = `2 + floor(region_width_m / 8)`
+/// (height likewise from the depth), all 255. Row 0 is the region's far (high z) edge: local
+/// `(x, z)` is `col = trunc(x/8 + 1)`, `row = h - trunc(z/8 + 1) - 1` (`FogOfWar::IsInFog`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FogGrid {
     pub w: u32,
@@ -239,13 +236,11 @@ impl FogGrid {
             .is_some_and(|i| self.cells[i] > FOG_THRESHOLD)
     }
 
-    /// Reveals around the region-local `(x, z)`. Per `FogOfWar::Reveal` (called
-    /// by `World::AddFOWVisibility` with the position moved by
-    /// +8 m on both axes so that a cell's sample point is its low corner): every
-    /// cell whose sample point is within 30 m gets
-    /// `min(cell, d2 < 225 ? 0 : (d2 - 225) / 675 * 255)`. Returns whether any
-    /// cell changed. A non-finite position reveals nothing (the float → int
-    /// casts would otherwise saturate a NaN to cell 0).
+    /// Reveals around the region-local `(x, z)` (`FogOfWar::Reveal`, called by
+    /// `World::AddFOWVisibility` with the position moved +8 m on both axes so a cell's sample point
+    /// is its low corner): every cell whose sample point is within 30 m gets
+    /// `min(cell, d2 < 225 ? 0 : (d2 - 225) / 675 * 255)`. Returns whether any cell changed. A
+    /// non-finite position reveals nothing (the casts would saturate NaN to cell 0).
     pub fn reveal(&mut self, x: f32, z: f32) -> bool {
         if !x.is_finite() || !z.is_finite() {
             return false;

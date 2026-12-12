@@ -11,11 +11,7 @@
 //! DirectX11 bytecode is DXBC (vs_5_0/ps_5_0) with RDEF reflection intact;
 //! the GeForce*/Radeon*/R200 profiles carry D3D9 SM1–3 bytecode.
 use crate::util::{Reader, latin1};
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -311,142 +307,13 @@ impl Profile {
             self.values.get(p.default? as usize)
         }
     }
-    fn int_of(&self, s: &StateAssign) -> Option<i32> {
+    pub fn int_of(&self, s: &StateAssign) -> Option<i32> {
         match self.state_value(s)? {
             Value::Int(i) => Some(*i),
             Value::Bool(b) => Some(*b as i32),
             Value::Float(f) => Some(*f as i32),
             _ => None,
         }
-    }
-    pub fn describe(&self, s: &StateAssign) -> String {
-        let pname = |i: u32| {
-            self.params
-                .get(i as usize)
-                .map(|p| p.name.as_str())
-                .unwrap_or("?")
-        };
-        let v = self.int_of(s);
-        let e = |f: fn(i32) -> &'static str| v.map(f).unwrap_or("?").to_string();
-        let (name, val) = match s.state {
-            0 => (
-                "Texture",
-                format!(
-                    "t{} = {}",
-                    s.index,
-                    if s.literal {
-                        format!("{:?}", self.state_value(s))
-                    } else {
-                        pname(s.value).into()
-                    }
-                ),
-            ),
-            1 => ("VertexShader", pname(s.value).into()),
-            2 => ("PixelShader", pname(s.value).into()),
-            3 => ("SrcBlend", e(blend_factor)),
-            4 => ("DstBlend", e(blend_factor)),
-            5 => ("DepthFunc", e(compare_func)),
-            6 => ("AlphaTestFunc(D3D9 only)", e(compare_func)),
-            7 => ("AlphaRef(D3D9 only)", format!("{v:?}")),
-            8 => ("ColorWrite", format!("{}", v.unwrap_or(-1) != 0)),
-            9 => ("DepthWrite", format!("{}", v.unwrap_or(-1) != 0)),
-            10 => ("AddressU", format!("s{} {}", s.index, e(address_mode))),
-            11 => ("AddressV", format!("s{} {}", s.index, e(address_mode))),
-            15 => ("MinFilter", format!("s{} {}", s.index, e(filter))),
-            16 => ("MagFilter", format!("s{} {}", s.index, e(filter))),
-            17 => ("MipFilter", format!("s{} {}", s.index, e(filter))),
-            18 => ("CullMode", e(cull_mode)),
-            19 => ("AlphaWrite", format!("{}", v.unwrap_or(-1) != 0)),
-            20 => ("DepthBias", format!("{:?}", self.state_value(s))),
-            21 => ("DepthSlopeBias", format!("{:?}", self.state_value(s))),
-            22 => ("BlendFactor", format!("{:?}", self.state_value(s))),
-            23 => ("BlendOp", e(blend_op)),
-            24 => ("StencilFunc", e(compare_func)),
-            25 => ("StencilRef", format!("{:?}", self.state_value(s))),
-            26 => ("StencilMask", format!("{:?}", self.state_value(s))),
-            27 => ("StencilPassOp", e(stencil_op)),
-            28 => ("StencilFailOp", e(stencil_op)),
-            29 => (
-                "SamplerState6(ignored by D3D11)",
-                format!("s{} {v:?}", s.index),
-            ),
-            30 => ("AlphaToCoverage", format!("{}", v.unwrap_or(-1) != 0)),
-            _ => ("Unknown", format!("{s:?}")),
-        };
-        format!("{name}: {val}")
-    }
-}
-
-/// Engine `RenderBlendFactor` → name (Direct3D11.dll `ConvertRenderBlendFactor`).
-pub fn blend_factor(v: i32) -> &'static str {
-    match v {
-        0 => "One",
-        2 => "DstColor",
-        3 => "SrcColor",
-        5 => "DstAlpha",
-        6 => "SrcAlpha",
-        7 => "OneMinusDstAlpha",
-        8 => "OneMinusSrcAlpha",
-        9 => "OneMinusDstColor",
-        10 => "OneMinusSrcColor",
-        11 => "BlendFactor",
-        12 => "OneMinusBlendFactor",
-        _ => "Zero",
-    }
-}
-/// Depth/stencil test function (`SetDepthTestFunction`). 7+ disables the test.
-pub fn compare_func(v: i32) -> &'static str {
-    match v {
-        0 => "Never",
-        1 => "Equal",
-        2 => "Less",
-        3 => "LessEqual",
-        4 => "Greater",
-        5 => "GreaterEqual",
-        6 => "NotEqual",
-        _ => "Always",
-    }
-}
-/// `SetCullingMode` (D3D11 default winding: clockwise = front).
-pub fn cull_mode(v: i32) -> &'static str {
-    match v {
-        1 => "Front",
-        2 => "Back",
-        _ => "None",
-    }
-}
-/// Sampler address mode (`SetSamplerState`).
-pub fn address_mode(v: i32) -> &'static str {
-    match v {
-        1 => "Clamp",
-        2 => "Border",
-        _ => "Wrap",
-    }
-}
-/// Sampler filter: 4 = point, anything else linear.
-pub fn filter(v: i32) -> &'static str {
-    if v == 4 { "Point" } else { "Linear" }
-}
-pub fn blend_op(v: i32) -> &'static str {
-    match v {
-        1 => "Subtract",
-        2 => "ReverseSubtract",
-        3 => "Min",
-        4 => "Max",
-        _ => "Add",
-    }
-}
-/// `SetStencilWriteMode`.
-pub fn stencil_op(v: i32) -> &'static str {
-    match v {
-        1 => "Replace",
-        2 => "IncrementWrap",
-        3 => "DecrementWrap",
-        4 => "Zero",
-        5 => "Invert",
-        6 => "IncrementClamp",
-        7 => "DecrementClamp",
-        _ => "Keep",
     }
 }
 

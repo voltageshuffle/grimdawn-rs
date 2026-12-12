@@ -37,12 +37,12 @@
 //! weapon record's `weaponTrail` (or its weapon enchantment's), attached to
 //! the weapon with its mesh's `Anchor1`/`Anchor2`; it adds segments only
 //! between `Start` and `Stop` ([`Trail::start`]).
-use crate::gfx::weather_ribbon::RibbonMaterial;
 use crate::prelude::*;
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
+use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::mesh::Indices;
-use gd_formats::msh::AttachPoint;
+use gd_formats::msh::Mesh as Msh;
+use gd_formats::sym::Sym;
 
 pub struct TrailsPlugin;
 
@@ -67,29 +67,75 @@ struct Segment {
     alpha: f32,
 }
 
-/// A trail following `owner`; its end: [`ended`].
 #[derive(Component)]
 #[require(Visibility)]
 pub struct Trail {
     pub owner: Entity,
-    pub record: String,
+    pub record: Sym,
     pub width: f32,
     pub anchors: Option<(Vec3, Vec3)>,
     /// Attach point names on the owner character's posed body, used instead of `anchors` (a character's unarmed
     /// trail).
-    pub points: Option<(String, String)>,
+    pub points: Option<(&'static str, &'static str)>,
     resolved: Option<ResolvedPoints>,
     active: bool,
     segments: VecDeque<Segment>,
     state: Option<TrailState>,
 }
 
-/// A trail's [`Trail::points`] on the body mesh they were resolved from;
+/// A trail's [`Trail::points`] as indices into the attach points of the body mesh they were resolved on;
 /// re-read (by name) when a form swap replaces the mesh.
 struct ResolvedPoints {
-    body: Arc<gd_formats::msh::Mesh>,
-    a: Option<AttachPoint>,
-    b: Option<AttachPoint>,
+    body: AssetId<Msh>,
+    a: Option<usize>,
+    b: Option<usize>,
+}
+
+/// A `WeaponTrail` record's values, read once per record ([`TrailInfo::of`]).
+#[derive(Clone, Copy)]
+struct TrailInfo {
+    texture: Sym,
+    /// `trailcombine.ssh` (plain alpha blending) rather than `trailadditive.ssh`.
+    combine: bool,
+    fade: f32,
+    fade_alpha: bool,
+    drag_uvs: bool,
+    repeat: bool,
+    distance: f32,
+    shrink: f32,
+    color: [f32; 4],
+    pulse: [f32; 3],
+}
+
+impl TrailInfo {
+    fn of(rec: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<TrailInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(rec, || {
+            let c = |k: &str| rec.i32(k).unwrap_or(0) as f32 / 255.0;
+            let flag = |k: &str| rec.get(k).is_none() || rec.bool(k);
+            Self {
+                texture: Sym::new(rec.str("Texture").unwrap_or("System/Textures/White.tex")),
+                // `Shader`: `trailadditive.ssh` (source alpha, destination ONE) or `trailcombine.ssh` (plain alpha
+                // blending); the programs are identical.
+                combine: rec
+                    .str("Shader")
+                    .or(rec.str("shader"))
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("trailcombine")),
+                fade: rec.i32("MSFadeTime").unwrap_or(500).max(1) as f32 / 1000.0,
+                fade_alpha: flag("FadeAlpha"),
+                drag_uvs: flag("DragUVs"),
+                repeat: flag("TextureRepeat"),
+                distance: rec.f32("TextureDistance").unwrap_or(0.0).max(0.01),
+                shrink: rec.f32("TrailShrinkSpeed").unwrap_or(0.0),
+                color: [c("Red256"), c("Green256"), c("Blue256"), c("Alpha256")],
+                pulse: [
+                    rec.f32("pulseAlphaMin").unwrap_or(0.0),
+                    rec.f32("pulseAlphaMax").unwrap_or(0.0),
+                    (rec.f32("pulseAlphaCycleTime").unwrap_or(0.0) * 1000.0) as i32 as f32 / 1000.0,
+                ],
+            }
+        })
+    }
 }
 
 struct TrailState {
@@ -119,10 +165,10 @@ struct TrailScratch {
 }
 
 impl Trail {
-    pub fn new(owner: Entity, record: &str, width: f32) -> Self {
+    pub fn new(owner: Entity, record: Sym, width: f32) -> Self {
         Self {
             owner,
-            record: record.to_owned(),
+            record,
             width,
             anchors: None,
             points: None,
@@ -153,13 +199,20 @@ impl Trail {
     }
     /// Attach points of the owner character's posed body as the ribbon's edges (`WeaponTrail::GetAnchorPoints`
     /// reads the actor's attach point coords every update).
-    pub fn with_points(mut self, body: &Arc<gd_formats::msh::Mesh>, a: &str, b: &str) -> Self {
+    pub fn with_points(
+        mut self,
+        meshes: &Assets<Msh>,
+        body: &Handle<Msh>,
+        a: &'static str,
+        b: &'static str,
+    ) -> Self {
+        let mesh = gd_game_core::character::mesh_of(meshes, body);
         self.resolved = Some(ResolvedPoints {
-            body: body.clone(),
-            a: body.attach_point(a).cloned(),
-            b: body.attach_point(b).cloned(),
+            body: body.id(),
+            a: mesh.attach_index(a),
+            b: mesh.attach_index(b),
         });
-        self.points = Some((a.to_owned(), b.to_owned()));
+        self.points = Some((a, b));
         self
     }
 }
@@ -170,7 +223,7 @@ fn ended(owner_alive: bool, let_go: bool, segments: usize) -> bool {
     if let_go { segments < 2 } else { !owner_alive }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_trails(
     mut commands: Commands,
     time: Res<Time>,
@@ -182,7 +235,10 @@ fn update_trails(
         Has<gd_game_core::visuals::StartPulse>,
     )>,
     owners: Query<&GlobalTransform>,
-    chars: Query<&gd_game_core::character::Character>,
+    chars: Query<(
+        &gd_game_core::character::Character,
+        &gd_game_core::character::CharPose,
+    )>,
     cams: Query<&GlobalTransform, With<gd_game_core::camera::GameCamera>>,
     mut assets: crate::character::CharAssets,
     mut scratch: Local<TrailScratch>,
@@ -192,26 +248,12 @@ fn update_trails(
     for (e, mut t, mut vis, stopped, pulse) in &mut trails {
         let t = &mut *t;
         if t.state.is_none() {
-            let Some(rec) = assets.data.db.get(&t.record) else {
+            let Some(rec) = assets.data.db.get_sym(t.record) else {
                 commands.entity(e).try_despawn();
                 continue;
             };
-            let img = assets.textures.get(
-                &assets.data,
-                rec.str("Texture")
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or("System/Textures/White.tex"),
-                &mut assets.images,
-            );
-            let c = |k: &str| rec.i32(k).unwrap_or(0) as f32 / 255.0;
-            let flag = |k: &str| rec.get(k).is_none() || rec.bool(k);
-            // `Shader`: `trailadditive.ssh` (source alpha, destination ONE) or `trailcombine.ssh` (plain alpha
-            // blending); the programs are identical.
-            let combine = rec
-                .str("Shader")
-                .or(rec.str("shader"))
-                .is_some_and(|s| s.to_ascii_lowercase().contains("trailcombine"));
-            let mat = assets.materials.add(RibbonMaterial::new(img, !combine));
+            let info = TrailInfo::of(rec);
+            let mat = crate::beams::ribbon_material(info.texture, !info.combine, &mut assets);
             commands.entity(e).insert((
                 MeshMaterial3d(mat),
                 crate::gfx::weather_ribbon::Ribbon,
@@ -223,19 +265,15 @@ fn update_trails(
             t.state = Some(TrailState {
                 mesh: None,
                 cap: 0,
-                fade: rec.i32("MSFadeTime").unwrap_or(500).max(1) as f32 / 1000.0,
-                fade_alpha: flag("FadeAlpha"),
-                drag_uvs: flag("DragUVs"),
-                repeat: flag("TextureRepeat"),
-                distance: rec.f32("TextureDistance").unwrap_or(0.0).max(0.01),
-                shrink: rec.f32("TrailShrinkSpeed").unwrap_or(0.0),
-                color: [c("Red256"), c("Green256"), c("Blue256"), c("Alpha256")],
-                combine,
-                pulse: [
-                    rec.f32("pulseAlphaMin").unwrap_or(0.0),
-                    rec.f32("pulseAlphaMax").unwrap_or(0.0),
-                    (rec.f32("pulseAlphaCycleTime").unwrap_or(0.0) * 1000.0) as i32 as f32 / 1000.0,
-                ],
+                fade: info.fade,
+                fade_alpha: info.fade_alpha,
+                drag_uvs: info.drag_uvs,
+                repeat: info.repeat,
+                distance: info.distance,
+                shrink: info.shrink,
+                color: info.color,
+                combine: info.combine,
+                pulse: info.pulse,
                 pulsing: None,
             });
         }
@@ -312,23 +350,22 @@ fn update_trails(
         match owner {
             Ok(_) if !t.active => {}
             Ok(g) => 'add: {
-                let posed = t.points.as_ref().and_then(|(a, b)| {
-                    let c = chars.get(t.owner).ok()?;
-                    if t.resolved
-                        .as_ref()
-                        .is_none_or(|r| !Arc::ptr_eq(&r.body, &c.body))
-                    {
+                let posed = t.points.and_then(|(a, b)| {
+                    let (c, pose) = chars.get(t.owner).ok()?;
+                    let body = c.mesh(&assets.msh);
+                    if t.resolved.as_ref().is_none_or(|r| r.body != c.body.id()) {
                         t.resolved = Some(ResolvedPoints {
-                            body: c.body.clone(),
-                            a: c.body.attach_point(a).cloned(),
-                            b: c.body.attach_point(b).cloned(),
+                            body: c.body.id(),
+                            a: body.attach_index(a),
+                            b: body.attach_index(b),
                         });
                     }
                     let r = t.resolved.as_ref()?;
-                    let upper = Vec3::from(r.a.as_ref()?.coords_in(c.posed()).origin);
-                    let lower =
-                        r.b.as_ref()
-                            .map_or(Vec3::ZERO, |p| Vec3::from(p.coords_in(c.posed()).origin));
+                    let abs = pose.posed(body);
+                    let upper = Vec3::from(body.attach[r.a?].coords_in(abs).origin);
+                    let lower = r.b.map_or(Vec3::ZERO, |i| {
+                        Vec3::from(body.attach[i].coords_in(abs).origin)
+                    });
                     Some((upper, lower))
                 });
                 let (upper, lower) = match posed.or(t.anchors) {
@@ -454,7 +491,7 @@ fn dress_trails(
     >,
 ) {
     for (e, r) in &new {
-        let mut t = Trail::new(r.owner, &r.record, r.width);
+        let mut t = Trail::new(r.owner, r.record, r.width);
         if let Some(a) = r.anchors {
             t = t.with_anchors(a);
         }

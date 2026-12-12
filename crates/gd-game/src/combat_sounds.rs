@@ -31,7 +31,7 @@
 //!   (else the left) plays its `hitSound` at the shooter, the shown enchantment's hit sound too
 //!   (`Weapon::PlayHitSound`), and the new projectile its
 //!   `projectileSwipeSound`, tracked.
-//! - Projectile impacts ([`projectile_hit`]): each target hit plays `projectileExplodingHitSound`
+//! - Projectile impacts (`ProjectileInfo::hit_sound`): each target hit plays `projectileExplodingHitSound`
 //!   when the projectile explodes there, else `projectileHitSound`; an `explodeOnMiss` end the
 //!   exploding sound; full distance without a hit `projectileDestructSound`.
 //! - Activation ([`activate`]; `Skill::PlayActivateSound`): `skillActivatedSound` at the caster,
@@ -105,7 +105,7 @@ pub struct CombatSoundsSet;
 
 impl Plugin for CombatSoundsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<StunSound>()
+        app.add_message::<StunSound>()
             .configure_sets(
                 Update,
                 CombatSoundsSet
@@ -123,24 +123,15 @@ impl Plugin for CombatSoundsPlugin {
     }
 }
 
-/// A creature's hand items and body armour, from its look (the player's come from the
-/// `Inventory`).
-#[derive(Component, Clone, Debug, Default)]
-pub struct Gear {
-    pub right: Option<String>,
-    pub left: Option<String>,
-    pub chest: Option<String>,
-}
-
 /// The sound paks a shown weapon enchantment adds to the weapon's swipe / hit
 /// (`WeaponEnchantmentPak::Load`: `meleeSwipeSound` / `meleeHitSound` for kind 1 melee,
 /// `ranged1h…` for 2, `ranged2h…` for 3, `staff…` for 4; the weapon's `Weapon.kind`).
 /// `Weapon::PlaySwipeSound` / `PlayHitSound` play the pak's sound in addition to the
 /// weapon's own; an empty field adds nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnchSounds {
-    pub swipe: Option<String>,
-    pub hit: Option<String>,
+    pub swipe: Option<&'static str>,
+    pub hit: Option<&'static str>,
 }
 
 /// The shown enchantment's swipe / hit sounds for the weapon `class`
@@ -152,40 +143,39 @@ pub fn enchant_sounds(
     options: &GameOptions,
     class: &str,
 ) -> EnchSounds {
+    use gd_game_core::skill_fx::{EnchKind as K, EnchPak};
     use gd_sim::equip::WeaponType as W;
-    let prefix = match W::from_class(class) {
-        Some(W::Ranged1h) => "ranged1h",
-        Some(W::Ranged2h) => "ranged2h",
-        Some(W::Staff) => "staff",
-        Some(W::Shield | W::Offhand) | None => return EnchSounds::default(),
-        _ => "melee",
-    };
-    let Some(rec) = ench
+    let Some(pak) = ench
         .filter(|_| enchantment_visible(options, player))
         .and_then(|w| w.shown())
-        .and_then(|p| data.db.get(p))
+        .and_then(|p| EnchPak::of(data.db, p))
     else {
         return EnchSounds::default();
     };
-    EnchSounds {
-        swipe: field(rec, &format!("{prefix}SwipeSound")),
-        hit: field(rec, &format!("{prefix}HitSound")),
-    }
+    let kind = match W::from_class(class) {
+        Some(W::Ranged1h) => K::Ranged1h,
+        Some(W::Ranged2h) => K::Ranged2h,
+        Some(W::Staff) => K::Staff,
+        Some(W::Shield | W::Offhand) | None => return EnchSounds::default(),
+        _ => K::Melee,
+    };
+    let (swipe, hit) = pak.sounds(kind);
+    EnchSounds { swipe, hit }
 }
 
 /// A worn item: its record, its illusion's (the transmute), if any, and the shown
 /// enchantment's sounds ([`Holdings::of`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldItem {
-    pub record: String,
-    pub transmute: Option<String>,
+    pub record: Sym,
+    pub transmute: Option<Sym>,
     pub ench: EnchSounds,
 }
 
 impl HeldItem {
-    pub fn new(record: &str) -> Self {
+    pub fn new(record: Sym) -> Self {
         HeldItem {
-            record: record.to_owned(),
+            record,
             transmute: None,
             ench: EnchSounds::default(),
         }
@@ -193,16 +183,17 @@ impl HeldItem {
 
     /// The record whose swipe / hit sounds the weapon plays: the transmute's when it is a
     /// `Weapon`.
-    fn weapon_record(&self, data: &GameData) -> Option<Record> {
+    fn weapon_record<'a>(&self, data: &'a GameData) -> Option<&'a Record> {
         self.transmute
-            .as_deref()
-            .and_then(|t| data.db.get_owned(t))
-            .filter(|r| is_weapon(&r.class))
-            .or_else(|| data.db.get_owned(&self.record))
+            .and_then(|t| data.db.get_sym(t))
+            .filter(|r| is_weapon(r.class))
+            .or_else(|| data.db.get_sym(self.record))
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A character's worn hand items and body armour: the player's come from the `Inventory` ([`player_held`]);
+/// a creature carries them from its look, set at spawn.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub right: Option<HeldItem>,
     pub left: Option<HeldItem>,
@@ -214,25 +205,27 @@ fn is_weapon(class: &str) -> bool {
     class.starts_with("Weapon")
 }
 
-fn field(r: &Record, k: &str) -> Option<String> {
-    r.str(k).filter(|s| !s.is_empty()).map(str::to_owned)
+fn field(r: &Record, k: &str) -> Option<&'static str> {
+    r.str(k).filter(|s| !s.is_empty())
 }
 
-/// The worn items of characters: the player's inventory, creatures' [`Gear`]; [`Self::of`]
+/// The worn items of characters: the player's inventory, creatures' [`Held`]; [`Self::of`]
 /// fills each weapon's shown enchantment sounds ([`EnchSounds`]).
 #[derive(SystemParam)]
 pub struct Holdings<'w, 's> {
     /// Option: the player's worn items are empty without it.
     inv: Option<Res<'w, gd_game_core::inventory::Inventory>>,
     players: Query<'w, 's, (), With<Player>>,
-    gear: Query<'w, 's, &'static Gear>,
+    gear: Query<'w, 's, &'static Held>,
     data: Res<'w, GameData>,
     options: Res<'w, GameOptions>,
     ench: Query<'w, 's, (Option<&'static WeaponEnchantments>, Has<Player>)>,
+    /// The player's worn items at the [`Inventory::version`](gd_game_core::inventory::Inventory::version) they were read at.
+    player: Local<'s, Option<(u64, Held)>>,
 }
 
 impl Holdings<'_, '_> {
-    pub fn of(&self, e: Entity) -> Held {
+    pub fn of(&mut self, e: Entity) -> Held {
         let mut held = self.of_worn(e);
         let Ok((ench, player)) = self.ench.get(e) else {
             return held;
@@ -241,33 +234,41 @@ impl Holdings<'_, '_> {
             let Some(h) = hand else {
                 continue;
             };
-            let Some(class) = self.data.db.get(&h.record).map(|r| r.class.to_owned()) else {
+            let Some(class) = self.data.db.get_sym(h.record).map(|r| r.class) else {
                 continue;
             };
-            h.ench = enchant_sounds(&self.data, ench, player, &self.options, &class);
+            h.ench = enchant_sounds(&self.data, ench, player, &self.options, class);
         }
         held
     }
 
-    /// The worn items without the enchantment sounds (the renderer's preload).
-    pub fn of_worn(&self, e: Entity) -> Held {
+    /// The worn items without the enchantment sounds.
+    fn of_worn(&mut self, e: Entity) -> Held {
         if self.players.contains(e) {
-            return self.inv.as_deref().map(player_held).unwrap_or_default();
+            let Some(inv) = self.inv.as_deref() else {
+                return Held::default();
+            };
+            return match *self.player {
+                Some((version, held)) if version == inv.version => held,
+                _ => {
+                    let held = player_held(&self.data, inv);
+                    *self.player = Some((inv.version, held));
+                    held
+                }
+            };
         }
-        let Ok(g) = self.gear.get(e) else {
-            return Held::default();
-        };
-        let item = |r: &Option<String>| r.as_deref().map(HeldItem::new);
-        Held {
-            right: item(&g.right),
-            left: item(&g.left),
-            chest: item(&g.chest),
-        }
+        self.gear.get(e).copied().unwrap_or_default()
     }
 }
 
 /// The player's attached main hand, off hand and chest items, with their illusions.
-pub fn player_held(inv: &gd_game_core::inventory::Inventory) -> Held {
+/// A record's interned name; `None` for an empty or unknown name.
+fn intern(data: &GameData, name: gd_formats::name::Name) -> Option<Sym> {
+    let sym = name.sym();
+    data.db.get_sym(sym).map(|_| sym)
+}
+
+pub fn player_held(data: &GameData, inv: &gd_game_core::inventory::Inventory) -> Held {
     use gd_formats::inventory::EquipSlot as S;
     let slot = |s: S| {
         let i = gd_game_core::inventory::slot_index(s);
@@ -275,10 +276,12 @@ pub fn player_held(inv: &gd_game_core::inventory::Inventory) -> Held {
             .as_ref()
             .filter(|_| inv.is_attached(i))
             .filter(|it| !it.base_name.is_empty())
-            .map(|it| HeldItem {
-                record: it.base_name.clone(),
-                transmute: Some(it.transmute_name.clone()).filter(|t| !t.is_empty()),
-                ench: EnchSounds::default(),
+            .and_then(|it| {
+                Some(HeldItem {
+                    record: intern(data, it.base_name)?,
+                    transmute: intern(data, it.transmute_name),
+                    ench: EnchSounds::default(),
+                })
             })
     };
     Held {
@@ -289,41 +292,91 @@ pub fn player_held(inv: &gd_game_core::inventory::Inventory) -> Held {
 }
 
 /// The sound paks a creature's weapons play, for the renderer's sound preload.
-pub fn weapon_sound_paks(data: &GameData, held: &Held) -> Vec<String> {
+pub fn weapon_sound_paks(data: &GameData, held: &Held) -> Vec<&'static str> {
     let mut out = Vec::new();
     for h in [&held.right, &held.left] {
         let Some(w) = h
             .as_ref()
             .and_then(|h| h.weapon_record(data))
-            .filter(|r| is_weapon(&r.class))
+            .filter(|r| is_weapon(r.class))
         else {
             continue;
         };
-        out.extend(h.as_ref().and_then(|h| h.ench.swipe.clone()));
-        out.extend(h.as_ref().and_then(|h| h.ench.hit.clone()));
-        out.extend(field(&w, "swipeSound"));
-        out.extend(field(&w, "hitSound"));
+        out.extend(h.as_ref().and_then(|h| h.ench.swipe));
+        out.extend(h.as_ref().and_then(|h| h.ench.hit));
+        out.extend(field(w, "swipeSound"));
+        out.extend(field(w, "hitSound"));
     }
     out
 }
 
-/// The sound paks a skill's profile plays, for the renderer's sound preload.
-pub fn skill_sound_paks(data: &GameData, skill: &str) -> Vec<String> {
-    let Some(r) = profile_record(data, skill) else {
-        return Vec::new();
-    };
-    [
-        "skillSwipeSound",
-        "skillHitSound",
-        "skillActivatedSound",
-        "skillCastSound",
-        "skillUnCastSound",
-        "skillDeactivatedSound",
-        "skillWarmUpSound",
-    ]
-    .into_iter()
-    .filter_map(|k| field(r, k))
-    .collect()
+/// What a skill record's sounds are, read once ([`SkillSounds::of`]): the class's `skillHitSound` rule and
+/// the sounds of its profile record ([`gd_sim::skills::profile_record_ref`]).
+pub struct SkillSounds {
+    /// [`hit_at`] of the skill's own class.
+    pub hit_at: Option<HitAt>,
+    /// `Skill_WeaponPool_ChargedFinale`: as a weapon-pool parent it adds no sound ([`parent_sound`]).
+    finale: bool,
+    pub swipe: Option<&'static str>,
+    pub hit: Option<&'static str>,
+    pub activated: Option<&'static str>,
+    pub cast: Option<&'static str>,
+    pub uncast: Option<&'static str>,
+    pub deactivated: Option<&'static str>,
+    pub warm_up: Option<&'static str>,
+    /// Bit n: `playSpecialAttackSound{n+1}`.
+    special: u8,
+}
+
+impl SkillSounds {
+    /// `None` for an unknown skill.
+    pub fn of(data: &GameData, skill: Sym) -> Option<&'static SkillSounds> {
+        static BAKED: gd_formats::arz::Side<SkillSounds> = gd_formats::arz::Side::new();
+        let rec = data.db.get_sym(skill)?;
+        BAKED.get(rec, || {
+            let r = gd_sim::skills::profile_record_ref(data.db, rec.name).unwrap_or(rec);
+            const PLAY: [&str; 4] = [
+                "playSpecialAttackSound1",
+                "playSpecialAttackSound2",
+                "playSpecialAttackSound3",
+                "playSpecialAttackSound4",
+            ];
+            SkillSounds {
+                hit_at: hit_at(rec.class),
+                finale: rec.class == "Skill_WeaponPool_ChargedFinale",
+                swipe: field(r, "skillSwipeSound"),
+                hit: field(r, "skillHitSound"),
+                activated: field(r, "skillActivatedSound"),
+                cast: field(r, "skillCastSound"),
+                uncast: field(r, "skillUnCastSound"),
+                deactivated: field(r, "skillDeactivatedSound"),
+                warm_up: field(r, "skillWarmUpSound"),
+                special: PLAY
+                    .iter()
+                    .enumerate()
+                    .fold(0, |m, (i, k)| m | u8::from(r.bool(k)) << i),
+            }
+        })
+    }
+}
+
+/// Adds the sound paks a skill's profile plays to `out`, for the renderer's sound preload.
+pub fn skill_sound_paks(data: &GameData, skill: Sym, out: &mut Vec<&'static str>) {
+    if let Some(s) = SkillSounds::of(data, skill) {
+        out.extend(
+            [
+                s.swipe,
+                s.hit,
+                s.activated,
+                s.cast,
+                s.uncast,
+                s.deactivated,
+                s.warm_up,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
 }
 
 /// The sounds of a weapon skill's swipe callback `name` (module doc).
@@ -332,34 +385,29 @@ pub fn swipe(
     c: &Character,
     held: &Held,
     name: Callback,
-    skill: Option<&str>,
-) -> Vec<String> {
-    let mut out = Vec::new();
+    skill: Option<Sym>,
+    out: &mut Vec<&'static str>,
+) {
     let hand = match name {
         Callback::SwipeRight => Some(&held.right),
         Callback::SwipeLeft => Some(&held.left),
         Callback::SwipeBoth | Callback::Swipe => None,
-        _ => return out,
+        _ => return,
     };
     if let Some(hand) = hand {
         let weapon = hand
             .as_ref()
             .and_then(|h| h.weapon_record(data))
-            .filter(|r| is_weapon(&r.class));
+            .filter(|r| is_weapon(r.class));
         match weapon.filter(|_| c.form_mesh().is_none()) {
             Some(w) => {
-                out.extend(hand.as_ref().and_then(|h| h.ench.swipe.clone()));
-                out.extend(field(&w, "swipeSound"));
+                out.extend(hand.as_ref().and_then(|h| h.ench.swipe));
+                out.extend(field(w, "swipeSound"));
             }
             None => out.extend(sound(data, c, "swipeSound")),
         }
     }
-    out.extend(
-        skill
-            .and_then(|s| profile_record(data, s))
-            .and_then(|r| field(r, "skillSwipeSound")),
-    );
-    out
+    out.extend(skill.and_then(|s| spell_swipe(data, s)));
 }
 
 /// The attacker's sounds of a melee strike (module doc); `landed`: hit, the target not evading.
@@ -367,27 +415,24 @@ pub fn strike(
     data: &GameData,
     c: &Character,
     held: &Held,
-    skill: Option<&str>,
+    skill: Option<Sym>,
     landed: bool,
-) -> Vec<String> {
-    let mut out: Vec<String> = skill
-        .and_then(|s| profile_record(data, s))
-        .and_then(|r| field(r, "skillHitSound"))
-        .into_iter()
-        .collect();
+    out: &mut Vec<&'static str>,
+) {
+    out.extend(skill.and_then(|s| SkillSounds::of(data, s)?.hit));
     if !landed {
-        return out;
+        return;
     }
     let mut armed = false;
-    let mut weapon_hits = Vec::new();
-    for hand in [&held.right, &held.left] {
+    let mut weapon_hits = [None; 2];
+    for (hand, hit) in [&held.right, &held.left].into_iter().zip(&mut weapon_hits) {
         if let Some(w) = hand
             .as_ref()
             .and_then(|h| h.weapon_record(data))
-            .filter(|r| is_weapon(&r.class))
+            .filter(|r| is_weapon(r.class))
         {
             armed = true;
-            weapon_hits.extend(field(&w, "hitSound"));
+            *hit = field(w, "hitSound");
         }
     }
     if armed {
@@ -397,13 +442,12 @@ pub fn strike(
             [&held.right, &held.left]
                 .into_iter()
                 .flatten()
-                .find_map(|h| h.ench.hit.clone()),
+                .find_map(|h| h.ench.hit),
         );
-        out.extend(weapon_hits);
+        out.extend(weapon_hits.into_iter().flatten());
     } else {
         out.extend(sound(data, c, "attackSound"));
     }
-    out
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -424,16 +468,16 @@ pub fn struck(
     held: &Held,
     s: Struck,
     roll: impl FnOnce() -> f32,
-) -> Vec<String> {
-    let mut out = Vec::new();
+    out: &mut Vec<&'static str>,
+) {
     if !s.hit {
-        return out;
+        return;
     }
     if s.blocked
         && let Some(r) = held
             .left
             .as_ref()
-            .and_then(|h| data.db.get(&h.record))
+            .and_then(|h| data.db.get_sym(h.record))
             .filter(|r| r.class == "WeaponArmor_Shield")
     {
         out.extend(field(r, "blockSound"));
@@ -441,7 +485,7 @@ pub fn struck(
     if s.melee {
         let chance = data
             .db
-            .get(&c.record)
+            .get_sym(c.record)
             .and_then(|r| r.f32("impactSoundChance"))
             .unwrap_or(0.0);
         if roll() < chance {
@@ -450,49 +494,52 @@ pub fn struck(
         out.extend(
             held.chest
                 .as_ref()
-                .and_then(|h| data.db.get(&h.record))
+                .and_then(|h| data.db.get_sym(h.record))
                 .and_then(|r| field(r, "armorImpactSound")),
         );
     }
     if s.critical && s.total >= 1.0 {
         out.extend(sound(data, c, "criticalHitSound"));
     }
-    out
 }
 
 /// A ranged weapon shot's sounds at the shooter: the shown enchantment's hit sound, then the
 /// right-hand weapon's (else the left's) `hitSound` (`Weapon::PlayHitSound`).
-pub fn shot(data: &GameData, held: &Held) -> Vec<String> {
+pub fn shot(data: &GameData, held: &Held) -> [Option<&'static str>; 2] {
     let Some((w, ench)) = [&held.right, &held.left]
         .into_iter()
         .flatten()
         .find_map(|h| h.weapon_record(data).map(|w| (w, &h.ench)))
     else {
-        return Vec::new();
+        return [None; 2];
     };
-    ench.hit
-        .iter()
-        .chain(field(&w, "hitSound").iter())
-        .cloned()
-        .collect()
+    [ench.hit, field(w, "hitSound")]
 }
 
-/// A skill's activation sounds at the caster (module doc).
-pub fn activate(data: &GameData, c: &Character, skill: &str) -> Vec<String> {
-    let Some(r) = profile_record(data, skill) else {
-        return Vec::new();
+/// A skill's activation sounds at the caster (module doc): `skillActivatedSound`, then the set
+/// `playSpecialAttackSoundN`'s entries.
+pub fn activate(data: &GameData, c: &Character, skill: Sym) -> [Option<&'static str>; 5] {
+    let mut out = [None; 5];
+    let Some(r) = SkillSounds::of(data, skill) else {
+        return out;
     };
-    let mut out: Vec<String> = field(r, "skillActivatedSound").into_iter().collect();
-    for n in 1..=4 {
-        if r.bool(&format!("playSpecialAttackSound{n}")) {
-            out.extend(sound(data, c, &format!("specialAttackSound{n}")));
+    out[0] = r.activated;
+    const SLOT: [&str; 4] = [
+        "specialAttackSound1",
+        "specialAttackSound2",
+        "specialAttackSound3",
+        "specialAttackSound4",
+    ];
+    for (i, slot) in SLOT.into_iter().enumerate() {
+        if r.special >> i & 1 != 0 {
+            out[1 + i] = sound(data, c, slot);
         }
     }
     out
 }
 
-pub fn spell_swipe(data: &GameData, skill: &str) -> Option<String> {
-    profile_record(data, skill).and_then(|r| field(r, "skillSwipeSound"))
+pub fn spell_swipe(data: &GameData, skill: Sym) -> Option<&'static str> {
+    SkillSounds::of(data, skill)?.swipe
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,18 +585,6 @@ pub enum ProjectileEvent {
     MissExplode,
     /// Ended without a hit (full distance, world contact).
     Destruct,
-}
-
-pub fn projectile_hit(data: &GameData, projectile: &str, ev: ProjectileEvent) -> Option<String> {
-    let r = data.db.get(projectile)?;
-    let key = match ev {
-        ProjectileEvent::Hit { exploding: false } => "projectileHitSound",
-        ProjectileEvent::Hit { exploding: true } | ProjectileEvent::MissExplode => {
-            "projectileExplodingHitSound"
-        }
-        ProjectileEvent::Destruct => "projectileDestructSound",
-    };
-    field(r, key)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -606,40 +641,32 @@ pub fn hit_at(class: &str) -> Option<HitAt> {
 }
 
 /// Skill `skill`'s `skillHitSound` for the event `at`, when its class plays it there.
-pub fn spell_hit(data: &GameData, skill: &str, at: HitAt) -> Option<String> {
-    if at != HitAt::Launch && hit_at(&data.db.get(skill)?.class) != Some(at) {
+pub fn spell_hit(data: &GameData, skill: Sym, at: HitAt) -> Option<&'static str> {
+    let r = SkillSounds::of(data, skill)?;
+    if at != HitAt::Launch && r.hit_at != Some(at) {
         return None;
     }
-    profile_record(data, skill).and_then(|r| field(r, "skillHitSound"))
-}
-
-/// The record a skill's sounds come from: its profile (a buff wrapper's `buffSkillName` record).
-pub fn profile_record<'a>(data: &'a GameData, skill: &str) -> Option<&'a gd_formats::arz::Record> {
-    gd_sim::skills::profile_record_ref(&data.db, skill)
+    r.hit
 }
 
 /// The weapon-pool parent's own sound after a pool attack's (`Skill_WPAttack::PlaySwipeSound` /
 /// `PlayHitSound`), unless the parent lacks `Skill.isParent` (`Skill_WeaponPool_ChargedFinale`
-/// clears it). `key` is `skillSwipeSound` or `skillHitSound`.
-pub fn parent_sound(data: &GameData, parent: &str, key: &str) -> Option<String> {
-    if parent.is_empty()
-        || data
-            .db
-            .get(parent)
-            .is_some_and(|r| r.class == "Skill_WeaponPool_ChargedFinale")
-    {
+/// clears it). `swipe`: `skillSwipeSound`, else `skillHitSound`.
+pub fn parent_sound(data: &GameData, parent: Sym, swipe: bool) -> Option<&'static str> {
+    let r = SkillSounds::of(data, parent)?;
+    if r.finale {
         return None;
     }
-    profile_record(data, parent).and_then(|r| field(r, key))
+    if swipe { r.swipe } else { r.hit }
 }
 
-pub fn deactivate(data: &GameData, skill: Sym) -> Option<String> {
-    profile_record(data, skill.as_str()).and_then(|r| field(r, "skillDeactivatedSound"))
+pub fn deactivate(data: &GameData, skill: Sym) -> Option<&'static str> {
+    SkillSounds::of(data, skill)?.deactivated
 }
 
 /// A `SkillBuff` record going active (`skillCastSound`) or inactive (`skillUnCastSound`).
-pub fn buff_cast(data: &GameData, buff: &str, active: bool) -> Option<String> {
-    data.db.get(buff).and_then(|r| {
+pub fn buff_cast(data: &GameData, buff: Sym, active: bool) -> Option<&'static str> {
+    data.db.get_sym(buff).and_then(|r| {
         field(
             r,
             if active {
@@ -651,13 +678,6 @@ pub fn buff_cast(data: &GameData, buff: &str, active: bool) -> Option<String> {
     })
 }
 
-/// The projectile's launch sound (`projectileSwipeSound`, tracked with it).
-pub fn projectile_launch(data: &GameData, projectile: &str) -> Option<String> {
-    data.db
-        .get(projectile)
-        .and_then(|r| field(r, "projectileSwipeSound"))
-}
-
 /// `Character::PlayStunSound` on `holder` (module doc).
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StunSound {
@@ -665,7 +685,7 @@ pub struct StunSound {
 }
 
 /// A character's `stunSound` entry (a form's first).
-pub fn stun(data: &GameData, c: &Character) -> Option<String> {
+pub fn stun(data: &GameData, c: &Character) -> Option<&'static str> {
     sound(data, c, "stunSound")
 }
 
@@ -699,7 +719,7 @@ fn spell_hit_sounds(
         if h.projectile {
             continue;
         }
-        let Some(pak) = spell_hit(&data, h.skill.as_str(), HitAt::Target) else {
+        let Some(pak) = spell_hit(&data, h.skill, HitAt::Target) else {
             continue;
         };
         let Ok(tf) = at.get(h.target) else { continue };
@@ -727,8 +747,9 @@ fn swipe_sounds(
         With<Combatant>,
     >,
     picks: Query<&crate::weapon_pool::PoolPick>,
-    holdings: Holdings,
+    mut holdings: Holdings,
     mut out: MessageWriter<PlaySound>,
+    mut paks: Local<Vec<&'static str>>,
 ) {
     for cb in callbacks.read() {
         if !matches!(
@@ -740,7 +761,8 @@ fn swipe_sounds(
         let Ok((c, tf, cast, ally, last)) = chars.get(cb.entity) else {
             continue;
         };
-        let paks = match swipe_action(cb.anim, cast, ally.map(|a| a.skill), last) {
+        paks.clear();
+        match swipe_action(cb.anim, cast, ally.map(|a| a.skill), last) {
             Some(SwipeBy::Weapon(skill)) => {
                 // `SkillActivatedWeaponPool::SwipeAction` forwards to the picked
                 // `Skill_WPAttack`, which plays its own sound and then the parent's.
@@ -751,29 +773,30 @@ fn swipe_sounds(
                     .and_then(|p| p.pick.as_ref());
                 match pick {
                     Some((wp, _)) => {
-                        let mut v = swipe(
+                        swipe(
                             &data,
                             c,
                             &holdings.of(cb.entity),
                             cb.name,
-                            Some(wp.as_str()),
+                            Some(*wp),
+                            &mut paks,
                         );
-                        v.extend(parent_sound(&data, skill.as_str(), "skillSwipeSound"));
-                        v
+                        paks.extend(parent_sound(&data, skill, true));
                     }
                     None => swipe(
                         &data,
                         c,
                         &holdings.of(cb.entity),
                         cb.name,
-                        Some(skill.as_str()),
+                        Some(skill),
+                        &mut paks,
                     ),
                 }
             }
-            Some(SwipeBy::Spell(skill)) => spell_swipe(&data, skill.as_str()).into_iter().collect(),
+            Some(SwipeBy::Spell(skill)) => paks.extend(spell_swipe(&data, skill)),
             None => continue,
-        };
-        for pak in paks {
+        }
+        for &pak in paks.iter() {
             debug!("{}: {} -> {pak}", cb.entity, cb.name.name());
             out.write(PlaySound {
                 pak,
@@ -793,7 +816,7 @@ struct HeldLoop {
 /// The channels', tethers' and reflect links' sounds (module doc): `startSound` and the loops when
 /// one begins, `endSound` and the loops' fade when it is gone. PORT: every class by the same
 /// fields; class-specific `startSound` moments (a drain's first target) are its start here.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // the engine system params
 fn held_loops(
     mut commands: Commands,
     data: Res<GameData>,
@@ -843,9 +866,7 @@ fn held_loops(
             commands.entity(*e).try_despawn();
         }
         if let (Some(pak), Ok(tf)) = (
-            data.db
-                .get(h.skill.as_str())
-                .and_then(|r| field(r, "endSound")),
+            data.db.get_sym(h.skill).and_then(|r| field(r, "endSound")),
             at.get(h.owner),
         ) {
             out.write(PlaySound {
@@ -862,7 +883,7 @@ fn held_loops(
         {
             continue;
         }
-        let (Some(r), Ok(tf)) = (data.db.get(skill.as_str()), at.get(owner)) else {
+        let (Some(r), Ok(tf)) = (data.db.get_sym(skill), at.get(owner)) else {
             continue;
         };
         let spot = tf.translation;
@@ -922,7 +943,7 @@ fn beam_ground_sounds(
             }
             let Some(pak) = data
                 .db
-                .get(n.skill.as_str())
+                .get_sym(n.skill)
                 .and_then(|r| field(r, "groundSound"))
             else {
                 continue;
@@ -951,32 +972,36 @@ fn critical_fx(
     mut made: MessageReader<AttackMade>,
     players: Query<(), With<gd_game_core::player::Player>>,
     chars: Query<&Transform>,
+    mut paks: Local<Option<[Option<Sym>; 2]>>,
 ) {
     for m in made.read() {
         if m.miss.is_some() || m.multiplier <= 1.0 || m.total < 1.0 || !players.contains(m.attacker)
         {
             continue;
         }
-        let key = if m.melee {
-            "criticalhitFxPak"
+        let paks = paks.get_or_insert_with(|| {
+            let formulas = data
+                .db
+                .get_sym(gd_sim::stat!("records/game/combatformulas.dbr"));
+            ["criticalhitFxPak", "projectileCritFxPak"].map(|key| {
+                let pak = formulas.and_then(|r| r.str(key)).filter(|p| !p.is_empty());
+                pak.map(Sym::new)
+            })
+        });
+        let pak = if m.melee {
+            paks[0]
         } else if m.weapon {
-            "projectileCritFxPak"
+            paks[1]
         } else {
             continue;
         };
-        let (Some(pak), Ok(tf)) = (
-            data.db
-                .get("records/game/combatformulas.dbr")
-                .and_then(|r| r.str(key).map(str::to_owned))
-                .filter(|p| !p.is_empty()),
-            chars.get(m.target),
-        ) else {
+        let (Some(pak), Ok(tf)) = (pak, chars.get(m.target)) else {
             continue;
         };
         gd_game_core::visuals::spawn_fx(
             &mut commands,
             &data,
-            &pak,
+            pak,
             Transform::from_translation(tf.translation),
         );
     }
@@ -992,6 +1017,11 @@ fn impact_sounds(
             Query<(&Character, &Transform)>,
             Holdings,
             MessageWriter<PlaySound>,
+            (
+                Local<Vec<(Entity, Sym, Sym)>>,
+                Local<Vec<(Entity, Option<Sym>, bool)>>,
+                Local<Vec<&'static str>>,
+            ),
         ),
         (
             Res<GameData>,
@@ -1038,11 +1068,12 @@ fn impact_sounds(
             MessageReader<AttackMade>,
             Query<(), With<gd_game_core::player::Player>>,
             Query<&Transform>,
+            Local<Option<[Option<Sym>; 2]>>,
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5) = s.p0();
-    hit_sounds(a0, a1, a2, a3, a4, a5);
+    let (a0, a1, a2, a3, a4, a5, a6) = s.p0();
+    hit_sounds(a0, a1, a2, a3, a4, a5, a6);
     let (a0, a1, a2, a3) = s.p1();
     spell_hit_sounds(a0, a1, a2, a3);
     let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = s.p2();
@@ -1051,8 +1082,8 @@ fn impact_sounds(
     beam_ground_sounds(a0, a1, a2, a3);
     let (a0, a1, a2, a3) = s.p4();
     stun_sounds(a0, a1, a2, a3);
-    let (a0, a1, a2, a3, a4) = s.p5();
-    critical_fx(a0, a1, a2, a3, a4);
+    let (a0, a1, a2, a3, a4, a5) = s.p5();
+    critical_fx(a0, a1, a2, a3, a4, a5);
 }
 
 /// The attacker's [`strike`] and the defender's [`struck`] sounds of the frame's attacks.
@@ -1061,17 +1092,20 @@ fn hit_sounds(
     mut made: MessageReader<AttackMade>,
     mut skill_hits: MessageReader<gd_game_core::casting::SkillHit>,
     chars: Query<(&Character, &Transform)>,
-    holdings: Holdings,
+    mut holdings: Holdings,
     mut out: MessageWriter<PlaySound>,
+    (mut parents, mut strikes, mut paks): (
+        Local<Vec<(Entity, Sym, Sym)>>,
+        Local<Vec<(Entity, Option<Sym>, bool)>>,
+        Local<Vec<&'static str>>,
+    ),
 ) {
-    let parents: Vec<(Entity, Sym, &str)> = skill_hits
-        .read()
-        .filter_map(|h| {
-            let p = h.parent.as_ref().filter(|p| !p.0.as_str().is_empty())?;
-            Some((h.attacker, h.skill, p.0.as_str()))
-        })
-        .collect();
-    let mut strikes: Vec<(Entity, Option<Sym>, bool)> = Vec::new();
+    parents.clear();
+    strikes.clear();
+    parents.extend(skill_hits.read().filter_map(|h| {
+        let p = h.parent.as_ref().filter(|p| !p.0.as_str().is_empty())?;
+        Some((h.attacker, h.skill, p.0))
+    }));
     for m in made.read() {
         if m.melee {
             let landed = m.miss.is_none();
@@ -1090,9 +1124,16 @@ fn hit_sounds(
             critical: m.multiplier > 1.0,
             total: m.total,
         };
-        for pak in struck(&data, c, &holdings.of(m.target), s, || {
-            gd_game_core::rng::f32() * 100.0
-        }) {
+        paks.clear();
+        struck(
+            &data,
+            c,
+            &holdings.of(m.target),
+            s,
+            || gd_game_core::rng::f32() * 100.0,
+            &mut paks,
+        );
+        for &pak in paks.iter() {
             debug!("{}: struck -> {pak}", m.target);
             out.write(PlaySound {
                 pak,
@@ -1100,27 +1141,28 @@ fn hit_sounds(
             });
         }
     }
-    for (attacker, skill, landed) in strikes {
+    for &(attacker, skill, landed) in strikes.iter() {
         let Ok((c, tf)) = chars.get(attacker) else {
             continue;
         };
         let skill = skill.unwrap_or_else(gd_game_core::casting::default_attack);
-        let mut paks = strike(
+        paks.clear();
+        strike(
             &data,
             c,
             &holdings.of(attacker),
-            Some(skill.as_str()),
+            Some(skill),
             landed,
+            &mut paks,
         );
         // The pool attack's parent's `skillHitSound` follows its own.
         if let Some(p) = parents.iter().find(|p| p.0 == attacker && p.1 == skill)
-            && let Some(pak) = parent_sound(&data, p.2, "skillHitSound")
+            && let Some(pak) = parent_sound(&data, p.2, false)
         {
-            let own = profile_record(&data, skill.as_str())
-                .is_some_and(|r| field(r, "skillHitSound").is_some());
+            let own = SkillSounds::of(&data, skill).is_some_and(|r| r.hit.is_some());
             paks.insert(usize::from(own), pak);
         }
-        for pak in paks {
+        for &pak in paks.iter() {
             debug!("{attacker}: strike -> {pak}");
             out.write(PlaySound {
                 pak,

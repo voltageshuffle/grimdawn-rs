@@ -29,12 +29,14 @@ pub struct GdRenderPlugin;
 
 impl Plugin for GdRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_assets_tracked::<GdMaterial>(anvil_scene::assets::Tracking::Removed)
-            .init_assets::<terrain::GdTerrainMaterial>()
-            .init_assets_tracked::<envmap::EnvmapMaterial>(anvil_scene::assets::Tracking::Removed)
+        // `Tracking::All` types: the drawers' cached records refresh on `Modified` (`gfx::state::Stamps`), so a
+        // mutator runs before `AssetFlushSystems`.
+        app.init_assets_tracked::<GdMaterial>(anvil_scene::assets::Tracking::All)
+            .init_assets_tracked::<terrain::GdTerrainMaterial>(anvil_scene::assets::Tracking::All)
+            .init_assets_tracked::<envmap::EnvmapMaterial>(anvil_scene::assets::Tracking::All)
             .init_assets::<post::GlowComposite>()
             .init_assets_tracked::<distort::DistortMaterial>(anvil_scene::assets::Tracking::Removed)
-            .init_assets::<crate::decal::DecalMaterial>()
+            .init_assets_tracked::<crate::decal::DecalMaterial>(anvil_scene::assets::Tracking::All)
             .init_assets::<crate::water::WaterMaterial>()
             .init_assets::<crate::water::RippleMaterial>()
             .init_assets::<crate::fx::render::ParticleMaterial>()
@@ -63,6 +65,7 @@ impl Plugin for GdRenderPlugin {
                     grass::line_disturbances.before(grass::grass_offsets),
                     grass::grass_offsets,
                     terrain::sync_terrain_quality
+                        .before(anvil_scene::assets::AssetFlushSystems)
                         .run_if(resource_exists::<gd_game_core::options::GameOptions>),
                 ),
             );

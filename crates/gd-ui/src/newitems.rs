@@ -14,11 +14,12 @@
 //! The glow ends when the character window closes: the rebuild tests `fresh` and a closed bag shows nothing,
 //! so reopening does not re-glow loot picked before the close (the engine's rebuild clears the flag).
 use crate::prelude::*;
+use gd_formats::options::Opt;
 use gd_formats::ui::Rect as URect;
 
 #[derive(Component)]
 pub struct NewItemGlow {
-    pub key: (String, u32),
+    pub key: (gd_formats::name::Name, u32),
     pub rect: URect,
 }
 
@@ -36,7 +37,7 @@ impl Plugin for NewItemsPlugin {
 fn highlight_color(
     data: &gd_game_core::data::GameData,
     inv: &gd_game_core::inventory::Inventory,
-    key: &(String, u32),
+    key: &(gd_formats::name::Name, u32),
 ) -> LinearRgba {
     let none = LinearRgba::new(1.0, 1.0, 1.0, 0.0);
     let Some(item) = inv
@@ -66,7 +67,7 @@ fn highlight_color(
     Color::srgba(c("r"), c("g"), c("b"), c("a")).to_linear()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 fn animate_new_items(
     clock: Res<RealTime>,
@@ -99,7 +100,7 @@ fn animate_new_items(
     // Closing the character window ends every glow (`BagWidget::Rebuild` tests and clears the fresh flag).
     if *was_open && !panels.character {
         for (_, g, _, _) in &glows {
-            seen.write(gd_game_core::inventory::NewItemSeen(g.key.clone()));
+            seen.write(gd_game_core::inventory::NewItemSeen(g.key));
         }
     }
     *was_open = panels.character;
@@ -125,8 +126,7 @@ fn animate_new_items(
     if v > mid {
         v = mid - (v - mid);
     }
-    let on = options.flag("newItemHighlight") && period > 0.0;
-    // Under the game menu, a modal question or the stack window the item is not hovered: its glow stays.
+    let on = options.flag(Opt::NewItemHighlight) && period > 0.0;
     let blocked = pause.menu
         || inv
             .as_deref()
@@ -161,7 +161,7 @@ fn animate_new_items(
                 });
         }
         if cursor.is_some_and(|p| super::contains(&g.rect, p)) {
-            seen.write(gd_game_core::inventory::NewItemSeen(g.key.clone()));
+            seen.write(gd_game_core::inventory::NewItemSeen(g.key));
         }
     }
 }

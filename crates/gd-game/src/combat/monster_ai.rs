@@ -1,4 +1,5 @@
 use super::*;
+use gd_formats::options::Opt;
 
 pub(super) type MonsterQuery<'w, 's> = Query<
     'w,
@@ -11,7 +12,6 @@ pub(super) type MonsterQuery<'w, 's> = Query<
         &'static mut Character,
         Option<&'static gd_game_core::casting::RangedWeapon>,
     ),
-    // A monster dashing on a leap / path charge is moved by `casting`.
     (
         Without<Dead>,
         Without<Player>,
@@ -39,9 +39,11 @@ pub(super) struct AiScratch {
     foes: Vec<(Entity, Vec3, f32)>,
     pets: Vec<Entity>,
     near: Vec<usize>,
+    leaders: anvil_ecs::entity::EntityHashMap<crate::patrol::Leader>,
+    sides: super::ai::FoeSides,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn monster_ai(
     time: Res<Time>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -58,11 +60,9 @@ pub(super) fn monster_ai(
     mut set: ParamSet<(
         Query<(Entity, &Transform, &MonsterAi, &Combatant), Without<Dead>>,
         MonsterQuery,
-        // Every monster (dead and AI-excluded ones too): the hit-anger / distress timer decay.
         Query<&mut MonsterAi>,
     )>,
     allied: Query<(), With<Allied>>,
-    // A player's pet a monster's convert joined: a rival of its pack's foes, not a foe of hostile monsters.
     joined: Query<
         (Entity, &Transform, &Combatant, &JoinedPack),
         (Without<Dead>, Without<MonsterAi>),
@@ -75,17 +75,7 @@ pub(super) fn monster_ai(
     mut slot_q: crate::melee::SlotQuery,
     skills: Query<&crate::monster_skills::MonsterSkills>,
     starts: Query<&gd_game_core::casting::ChargeStarts>,
-    (
-        mut commands,
-        mode,
-        lead_targets,
-        mut anim_cache,
-        mut crowd,
-        sleepers,
-        charging,
-        living,
-        mut lists_scratch,
-    ): (
+    (mut commands, mode, lead_targets, mut crowd, sleepers, charging, living, mut lists_scratch): (
         Commands,
         Res<gd_game_core::session::GameMode>,
         Query<
@@ -96,7 +86,6 @@ pub(super) fn monster_ai(
             ),
             Without<MonsterAi>,
         >,
-        ResMut<gd_game_core::character::AnimCache>,
         Query<&mut crate::movement::CrowdAgent>,
         super::ai::Sleepers,
         Query<(
@@ -129,6 +118,8 @@ pub(super) fn monster_ai(
         foes,
         pets,
         near,
+        leaders,
+        sides,
     } = &mut *lists_scratch;
     packs.clear();
     rivals.clear();
@@ -146,8 +137,7 @@ pub(super) fn monster_ai(
     let mut monsters = set.p1();
     // The leaders the monsters follow (`Monster::GetLeader`): living monsters, the player and his
     // pets, and corpses not yet gone.
-    let mut leaders: anvil_ecs::entity::EntityHashMap<crate::patrol::Leader> = Default::default();
-    // A fleeing monster's possible friends: listed only in a frame one flees.
+    leaders.clear();
     let mut fleeing = false;
     for (_, _, ai, ..) in &monsters {
         fleeing |= ai.flee.request.is_some() || ai.flee.run.is_some();
@@ -192,8 +182,7 @@ pub(super) fn monster_ai(
     );
     pets.clear();
     pets.extend(players.iter().filter(|p| p.3).map(|p| p.0));
-    // The player for hostile monsters, foe-faction monsters for all.
-    let mut lists = FoeLists::new(foes, packs, rivals);
+    let mut lists = FoeLists::new(foes, packs, rivals, sides);
     // `ControllerMonster::FindEnemyUpdate`: every 200 ms `AngerManager::GetNewTarget` picks the
     // angriest living, attackable foe on the anger list whose anger (× 1.3 for the current target)
     // reaches `AngerTolerance`; none: no enemy. The attack / pursue states drop an enemy that fails
@@ -222,7 +211,7 @@ pub(super) fn monster_ai(
 
     for (e, mut tf, mut ai, mut cb, mut ch, ranged) in &mut monsters {
         let side = lists.side(&ai.faction, allied.contains(e));
-        let foes = lists.get(side);
+        let foes = lists.get_mut(side);
         // Only tick while positive: an unconditional write would dirty `Combatant` every frame for
         // its `Changed<Combatant>` consumers; `<= 0.0` means ready either way.
         if cb.cooldown > 0.0 {
@@ -237,7 +226,6 @@ pub(super) fn monster_ai(
             ai.path.clear();
             ai.melee.note_path_failed();
         }
-        // Down or getting up: no state is requested until the get-up clip has ended.
         if matches!(ch.state, CharState::KnockedDown | CharState::GettingUp) {
             continue;
         }
@@ -248,7 +236,6 @@ pub(super) fn monster_ai(
             continue;
         }
         let mut pursuit = marked.map(|p| (p.skill, p.bonus, p.cap));
-        // Swinging or casting: keep still. The Attack state sees its attack begin and end.
         let busy = matches!(ch.state, CharState::Attack | CharState::Cast);
         if pursuit.is_some() && (busy || !charge || ai.melee.st != crate::melee::St::Pursue) {
             commands
@@ -272,7 +259,6 @@ pub(super) fn monster_ai(
                 crate::monster_skills::AllyCast,
             )>();
         }
-        // "Startup" with the Spawn animation: its "End" is the scripted animation leaving its state.
         if ai.startup == SpawnStartup::Pending {
             ai.startup = if ch.play_scripted(gd_sim::anim::AnimType::Spawn) {
                 debug!("monster {e} plays its Spawn animation");
@@ -301,7 +287,6 @@ pub(super) fn monster_ai(
             }
             ai.alert.on = None;
         }
-        // The hidden monster's "Startup" state.
         if let Some(mut h) = ai.hidden {
             ai.flee.request = None;
             match h.target {
@@ -318,7 +303,6 @@ pub(super) fn monster_ai(
                                 .entity(e)
                                 .try_put(AmbushDissolve::begin(h.dissolve_ms));
                         }
-                        // PORT: no Spawn animation in the set: it pursues at once.
                         if !ch.play_scripted(gd_sim::anim::AnimType::Spawn) {
                             h.target = None;
                             ai.hidden = None;
@@ -327,7 +311,6 @@ pub(super) fn monster_ai(
                         }
                     }
                 }
-                // The Spawn animation's "End": "Pursue" the target.
                 Some(foe) if ch.state != CharState::Scripted => {
                     ai.hidden = None;
                     ai.enemy = Some(foe);
@@ -379,7 +362,6 @@ pub(super) fn monster_ai(
             }
             continue;
         }
-        // Flee; a stationary monster's Flee is the stub that goes "Idle".
         if !ai.class.can_move() {
             ai.flee.request = None;
         }
@@ -408,7 +390,7 @@ pub(super) fn monster_ai(
                 .enter(enemy, ch.anims.has(gd_sim::anim::AnimType::Flee))
             {
                 sound.write(gd_game_core::visuals::PlaySound {
-                    pak: ai.flee.sound.clone().unwrap_or_default(),
+                    pak: ai.flee.sound.unwrap_or_default(),
                     at: Some(tf.translation),
                 });
             }
@@ -497,7 +479,6 @@ pub(super) fn monster_ai(
             }
             continue;
         }
-        // No spot that sees the target: "Return".
         if core::mem::take(&mut ai.give_up) {
             let mut cx = crate::patrol::Cx {
                 id: e,
@@ -517,12 +498,10 @@ pub(super) fn monster_ai(
             cb.target = None;
             ai.reposition = None;
             ai.patrol.interrupt();
-            // A stationary monster's "Return" is the stub: "Idle" in place.
             if ai.class.can_move() {
                 ai.patrol.enter_return(&mut cx, &mut ai.home, &mut ai.path);
             }
         }
-        // Running to a spot that sees the target.
         if !ai.aggro || ai.flee.run.is_some() {
             ai.reposition = None;
         }
@@ -581,7 +560,6 @@ pub(super) fn monster_ai(
                 // shoot from their reach. No line-of-sight test: `Skill::GetRequiresLOS` is false
                 // for every weapon attack class.
                 let approach = crate::monster_skills::approach(
-                    &data,
                     skills.get(e).ok(),
                     cb.radius + pr,
                     ranged,
@@ -613,7 +591,6 @@ pub(super) fn monster_ai(
                 if ai.melee.take_swing_reset() {
                     cb.cooldown = 0.0;
                 }
-                // The same response's alert, when the state it made executing is "Pursue".
                 let alerted = found && ai.melee.st == crate::melee::St::Pursue && {
                     let far = tf.translation.distance(pp) > data.engine().alert_distance;
                     let diff = ai.anger_diff(pe);
@@ -646,7 +623,7 @@ pub(super) fn monster_ai(
                             ms.attack
                                 .iter()
                                 .map(|a| (&a.0, a.1))
-                                .chain(ms.specials.iter().map(|s| (&s.skill, s.level_index)))
+                                .chain(ms.specials().iter().map(|s| (&s.skill, s.level_index)))
                                 .find(|(s, _)| Some(**s) == key)
                                 .map(|(_, li)| li)
                         });
@@ -694,10 +671,10 @@ pub(super) fn monster_ai(
                                 let vel = crate::lead::velocity(pp, path_target, tch.map(|t| t.0));
                                 if let Some(p) = crate::lead::aim_projectile(
                                     &data,
-                                    &rw.projectile,
+                                    rw.projectile,
                                     tf.translation,
                                     (pp, vel),
-                                    crate::lead::delay(&data, &mut anim_cache, &ch),
+                                    crate::lead::delay(&data, &ch),
                                     rw.reach,
                                 ) {
                                     commands.entity(e).try_put(crate::casting::AimPoint(p));
@@ -767,7 +744,6 @@ pub(super) fn monster_ai(
                         ai.patrol.enter_return(&mut cx, &mut ai.home, &mut ai.path);
                     }
                 }
-                // A stationary monster has no idle-time states but Idle.
                 if !ai.class.can_move() {
                     ai.path.clear();
                 } else if let Some(at) = ai.patrol.update(dt, &mut cx, &mut ai.home, &mut ai.path) {
@@ -857,8 +833,9 @@ pub(super) fn auto_fight(
 /// `PathFailed` goes to Idle). A "Kick" breakable is kicked instead (`SelectPrimaryAction`).
 /// An evade's recovery is cancelable here; a held swing that ends chains into the next the same
 /// frame (`finish_actions` runs before this, `drive_characters` after).
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // ECS system params and query tuples
 pub(super) fn player_attack(
+    profiles: Res<Profiles>,
     mut commands: Commands,
     mut scratch: Local<gd_sim::nav::PathScratch>,
     mut players: Query<
@@ -868,6 +845,7 @@ pub(super) fn player_attack(
             &mut MovePath,
             &mut Combatant,
             &mut Character,
+            &CharCold,
             &mut gd_game_core::casting::Caster,
             (
                 &gd_game_core::player::Loadout,
@@ -900,6 +878,7 @@ pub(super) fn player_attack(
     >,
     coll: Res<crate::collision::WorldCollision>,
     data: Res<GameData>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     breakables: Query<&gd_game_core::world::Breakable>,
     options: Option<Res<gd_game_core::options::GameOptions>>,
     nav: Res<Nav>,
@@ -912,6 +891,7 @@ pub(super) fn player_attack(
         mut path,
         mut cb,
         mut ch,
+        cold,
         mut caster,
         (loadout, effective),
         ranged,
@@ -928,7 +908,6 @@ pub(super) fn player_attack(
         cb.cooldown -= time.delta_secs();
     }
     let Some(t) = cb.target else { return };
-    // The use is spent: the target goes once no attack / cast runs.
     if !primary.0 {
         if !matches!(ch.state, CharState::Attack | CharState::Cast) {
             cb.target = None;
@@ -947,7 +926,6 @@ pub(super) fn player_attack(
             return;
         }
     }
-    // Down or getting up: no action until the get-up clip has ended.
     if matches!(ch.state, CharState::KnockedDown | CharState::GettingUp) {
         return;
     }
@@ -967,7 +945,7 @@ pub(super) fn player_attack(
         && !crate::hotbar::move_slot_keeps(
             false,
             breakables.get(t).is_ok(),
-            options.is_none_or(|o| o.flag("breakingMoveTo")),
+            options.is_none_or(|o| o.flag(Opt::BreakingMoveTo)),
         )
     {
         cb.target = None;
@@ -977,7 +955,7 @@ pub(super) fn player_attack(
     // The kick is melee whatever the weapon (`Skill_Kick::GetValidTarget`).
     let kick = breakables.get(t).is_ok_and(|b| {
         data.db
-            .get(&b.record)
+            .get_sym(b.record)
             .is_some_and(crate::hotbar::kicks_breakable)
     });
     let reach = if kick {
@@ -988,7 +966,7 @@ pub(super) fn player_attack(
     // A ranged shot at a character needs line of sight (`IsTargetInLOS`). PORT: the plain ranged
     // swing repositions too.
     let blocked = !kick && ranged.is_some() && is_monster && {
-        let (head, aim) = crate::monster_skills::sight_ray(&data, &ch, &tf, ttf, tch);
+        let (head, aim) = crate::monster_skills::sight_ray(&meshes, &ch, &tf, ttf, tch);
         !crate::monster_skills::target_in_los(&coll, head, ttf.translation, aim)
     };
     // `ControllerPlayerStateUseSkill::GetSkillUseTolerance`: 2.0 when the target is the current
@@ -1005,11 +983,12 @@ pub(super) fn player_attack(
     };
     if !blocked && Vec2::new(to.x, to.z).length() <= reach + tolerance {
         path.points.clear();
-        // The evade refuses only its dash (warm-up); its recovery is cancelable.
         if !matches!(ch.state, CharState::Attack | CharState::Cast)
             && !(ch.state == CharState::Evade && ch.evade_warmup)
-            // A queued skill goes first (`cast_requests` runs it next frame).
-            && !matches!(ch.queued, Some(gd_game_core::character::QueuedAction::Cast(_)))
+            && !matches!(
+                cold.queued,
+                Some(gd_game_core::character::QueuedAction::Cast(_))
+            )
         {
             if ch.state == CharState::Evade {
                 commands
@@ -1026,7 +1005,7 @@ pub(super) fn player_attack(
                     loadout,
                     effective,
                     links,
-                    &cb.profile.totals,
+                    &profiles[cb.profile].totals,
                     &mut ch,
                     &mut path,
                     crate::casting::default_kick(),
@@ -1039,7 +1018,6 @@ pub(super) fn player_attack(
             } else {
                 ch.state = CharState::Attack;
                 ch.begin_swing(&tf, Some((t, ttf.translation)), ttf.translation);
-                // The weapon pool rolls as the swing starts.
                 crate::weapon_pool::start_swing(&mut commands, e, links, &mut pool_rng.0);
                 primary.0 = false;
             }
@@ -1047,7 +1025,6 @@ pub(super) fn player_attack(
     } else if !matches!(ch.state, CharState::Attack | CharState::Cast)
         && !(ch.state == CharState::Evade && ch.evade_warmup)
         && path.points.is_empty()
-        // Held in place the player does not set out (`follow_path` ends a rooted player's move).
         && !rooted
     {
         if ch.state == CharState::Evade {
@@ -1056,7 +1033,6 @@ pub(super) fn player_attack(
                 .try_remove::<(crate::evade::Evading, gd_game_core::casting::Leap)>();
             ch.state = CharState::Run;
         }
-        // Blocked: a spot that sees the target (within reach), else straight at it.
         let dest = if blocked {
             crate::monster_skills::los_spot(
                 &coll,
@@ -1065,7 +1041,7 @@ pub(super) fn player_attack(
                 tf.translation,
                 ttf.translation,
                 reach,
-                crate::monster_skills::character_center(&data, &ch).y,
+                ch.center().y,
             )
             .unwrap_or(ttf.translation)
         } else {

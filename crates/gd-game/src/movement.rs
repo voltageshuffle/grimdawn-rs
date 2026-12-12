@@ -97,7 +97,7 @@
 use crate::nav::Nav;
 use crate::prelude::*;
 use core::time::Duration;
-use gd_game_core::character::{CharState, Character, MoveOrder, QueuedAction};
+use gd_game_core::character::{CharCold, CharState, Character, MoveOrder, QueuedAction};
 use gd_game_core::player::{Player, PlayerSet};
 
 pub struct MovementPlugin;
@@ -347,7 +347,7 @@ struct Neighbour {
 /// A move queued while busy ([`gd_game_core::character::QueuedAction`]) runs here once the action allows it: at the
 /// clip's `AllowInterrupt` point (the recovery cancel, its remainder carried as the attack-delay) or when the
 /// action ends; an evade's recovery is cancelable once its dash (`StopJump`) is over.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 #[allow(clippy::too_many_arguments)] // the engine system params
 pub fn follow_path(
     mut commands: Commands,
@@ -362,6 +362,7 @@ pub fn follow_path(
             &mut Transform,
             &mut MovePath,
             &mut Character,
+            &mut CharCold,
             &mut crate::player_orders::InteractTarget,
             Option<&MoveToUseSkill>,
             Option<&gd_game_core::combat::Combatant>,
@@ -386,7 +387,8 @@ pub fn follow_path(
     >,
 ) {
     let dt = time.delta_secs();
-    for (e, mut tf, mut path, mut ch, mut interact, pending, cb, mut agent, rooted) in &mut players
+    for (e, mut tf, mut path, mut ch, mut cold, mut interact, pending, cb, mut agent, rooted) in
+        &mut players
     {
         if rooted && ch.state != CharState::Death {
             if !path.points.is_empty() {
@@ -436,7 +438,7 @@ pub fn follow_path(
             continue;
         }
         if let Some(QueuedAction::Move(order)) =
-            ch.queued.take_if(|q| matches!(q, QueuedAction::Move(_)))
+            cold.queued.take_if(|q| matches!(q, QueuedAction::Move(_)))
         {
             if matches!(ch.state, CharState::Attack | CharState::Cast) {
                 ch.attack_delay = ch.attack_delay.max(ch.remaining_ms());
@@ -450,7 +452,7 @@ pub fn follow_path(
                 &nav.0,
                 &mut scratch,
                 &data,
-                &ch.record,
+                ch.record.as_str(),
                 tf.translation,
                 order,
             );
@@ -512,9 +514,7 @@ pub fn follow_path(
         }
         let mut budget = speed * dt;
         let mut moving = false;
-        // The avoidance (flag 4 of the player's agent, the planning pass): with an agent that moved last frame
-        // and a path corner beyond this frame's step, the velocity sampled against the neighbours between the
-        // player and its target; the player keeps its speed (flag 0x40) and only turns.
+        // The avoidance (module docs).
         let avoided = (|| {
             let target = *path.points.last()?;
             let corner = path.points[0];
@@ -656,7 +656,7 @@ const RATIO_MIN_LENGTH: f32 = 15.0;
 /// The rules a plain move request follows (module docs): the path to walk, or `None` when the request is dropped.
 /// `moving`: the player walks already (the smaller dead zone). `min_dot`: −1 in Classic movement, 0 with
 /// `movementType` above 0. `camera`: the camera position, for the retry of a point above the player.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn move_request(
     nav: &gd_sim::nav::NavWorld,
     scratch: &mut gd_sim::nav::PathScratch,
@@ -836,7 +836,7 @@ impl CrowdAgent {
 /// Gives every character its [`CrowdAgent`], marks where each one starts the frame, and computes the moving
 /// monsters' and pets' separation from those positions (module docs; `Crowd::Update`'s planning pass: the
 /// neighbours within max(8 r, r + the largest radius) that carry a separation weight too).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn crowd_begin(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
@@ -881,11 +881,7 @@ pub fn crowd_begin(
         (pc, leap, charge, evade, mts),
     ) in &mut agents
     {
-        let spinning = channel.is_some_and(|c| {
-            data.db
-                .get(c.skill.as_str())
-                .is_some_and(|r| r.class == "Skill_AttackRadiusSpin")
-        });
+        let spinning = channel.is_some_and(|c| c.kind == gd_game_core::casting::ChannelKind::Spin);
         if let Some(mut a) = agent {
             a.start = tf.translation;
             a.speed = 0.0;
@@ -920,7 +916,7 @@ pub fn crowd_begin(
             continue;
         }
         // `Monster::Load`: `forceCollision` (or classification 3..5), `forceNoCollision`.
-        let rec = monster.and_then(|m| data.db.get(&m.record));
+        let rec = monster.and_then(|m| data.db.get_sym(m.record));
         let (forced, ghost) = rec.map_or((false, false), |r| {
             let boss = matches!(
                 r.str("monsterClassification"),
@@ -930,7 +926,7 @@ pub fn crowd_begin(
         });
         let off_mesh = data
             .db
-            .get(&ch.record)
+            .get_sym(ch.record)
             .is_some_and(|r| r.bool("allowedOffNavmesh"));
         commands.entity(e).try_put(CrowdAgent {
             start: tf.translation,
@@ -1036,7 +1032,7 @@ struct Info {
 
 /// The crowd update after every mover has moved (module docs): the monsters' and pets' occupied targets, the
 /// steered steps put back on the mesh, the collision pass, the stuck checks and each agent's velocity.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the engine system params
 pub fn crowd_update(
     time: Res<Time>,
     nav: Res<Nav>,

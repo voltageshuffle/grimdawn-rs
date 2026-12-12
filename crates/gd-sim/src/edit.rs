@@ -44,8 +44,8 @@ pub enum EditKey {
 }
 
 /// The engine's repeat delays, ms.
-pub const REPEAT_FIRST_MS: f32 = 220.0;
-pub const REPEAT_NEXT_MS: f32 = 30.0;
+pub(crate) const REPEAT_FIRST_MS: f32 = 220.0;
+pub(crate) const REPEAT_NEXT_MS: f32 = 30.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
@@ -109,7 +109,7 @@ impl EditState {
         key: EditKey,
         shift: bool,
         clipboard: &str,
-        fits: &dyn Fn(&str) -> bool,
+        fits: &mut impl FnMut(&str) -> bool,
     ) -> Option<String> {
         let len = text.chars().count();
         self.caret = self.caret.min(len);
@@ -186,7 +186,7 @@ impl EditState {
     }
 
     /// Advance the repeat timer by `dt_ms`.
-    pub fn tick(&mut self, text: &mut String, dt_ms: f32, fits: &dyn Fn(&str) -> bool) {
+    pub fn tick(&mut self, text: &mut String, dt_ms: f32, fits: &mut impl FnMut(&str) -> bool) {
         let Some(mut r) = self.repeat.take() else {
             return;
         };
@@ -199,7 +199,13 @@ impl EditState {
         self.repeat = Some(r);
     }
 
-    fn arm(&mut self, key: Step, ins: String, text: &mut String, fits: &dyn Fn(&str) -> bool) {
+    fn arm(
+        &mut self,
+        key: Step,
+        ins: String,
+        text: &mut String,
+        fits: &mut impl FnMut(&str) -> bool,
+    ) {
         self.step(text, key, &ins, fits);
         self.repeat = Some(Repeat {
             key,
@@ -210,7 +216,13 @@ impl EditState {
     }
 
     /// One repeat step (`EditBox::RepeatTick`).
-    fn step(&mut self, text: &mut String, key: Step, ins: &str, fits: &dyn Fn(&str) -> bool) {
+    fn step(
+        &mut self,
+        text: &mut String,
+        key: Step,
+        ins: &str,
+        fits: &mut impl FnMut(&str) -> bool,
+    ) {
         let len = text.chars().count();
         match key {
             Step::Backspace => {

@@ -111,7 +111,7 @@ const SHRINE_ROOT: RootTag = RootTag("shrine");
 #[derive(Component)]
 struct ShrineButton(Part, bool);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -119,7 +119,6 @@ fn build(
     open: Res<ShrineWindow>,
     shrines: Query<&Shrine>,
     inv: Res<Inventory>,
-    // Option: created with the player.
     stash: Option<Res<gd_game_core::stash::Stash>>,
     roots: Roots,
     mut layout: ResMut<ShrineLayout>,
@@ -176,7 +175,6 @@ fn build(
     let field = |k: &str| rec.str(k).unwrap_or("").to_string();
     let r = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, s);
     let o = Vec2::new(r.x, r.y);
-    // The window takes its clicks, so no HUD button under it plays a sound.
     ui.sound_blocker(r);
     let proxy = open.proxy;
     if let Some(bg) = ui.record(&field(if proxy {
@@ -194,7 +192,7 @@ fn build(
     } else {
         "shrineTitle"
     })) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let text = tb
             .tag
             .as_deref()
@@ -202,9 +200,8 @@ fn build(
             .unwrap_or_default();
         ui.text(&tb, o, &text);
     }
-    // Info: wrapped in the box, centred both ways.
     if let Some(t) = ui.record(&field("shrineInfo")) {
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         let text = ui
             .fonts
             .tag(if proxy {
@@ -272,7 +269,7 @@ fn build(
             }
             let plate = !b.bool("disableItemBackground");
             let it = Item {
-                base_name: item.clone(),
+                base_name: item.as_str().into(),
                 stack_count: 1,
                 var1: 1,
                 ..Default::default()
@@ -295,14 +292,14 @@ fn build(
         let label = text
             .as_deref()
             .map_or(super::widgets::Label::None, super::widgets::Label::Text);
-        if let Some(br) = live_button(&mut ui, &b, o, Part::Accept, ready, label) {
+        if let Some(br) = live_button(&mut ui, b, o, Part::Accept, ready, label) {
             layout.buttons.push((br, Part::Accept));
         }
     }
     if let Some(b) = ui.record(&field("closeButton"))
         && let Some(br) = live_button(
             &mut ui,
-            &b,
+            b,
             o,
             Part::Close,
             true,
@@ -316,7 +313,7 @@ fn build(
         let label = text
             .as_deref()
             .map_or(super::widgets::Label::None, super::widgets::Label::Text);
-        if let Some(br) = live_button(&mut ui, &b, o, Part::Cancel, true, label) {
+        if let Some(br) = live_button(&mut ui, b, o, Part::Cancel, true, label) {
             layout.buttons.push((br, Part::Cancel));
         }
     }
@@ -343,7 +340,6 @@ fn live(
     mut buttons: Query<(&ShrineButton, &super::window::ButtonLook, &mut ImageNode)>,
 ) {
     let win = &*window;
-    // The game menu / Options over the window takes the pointer.
     let p = super::cursor_px(win).filter(|_| !pause.menu);
     let hover = p.and_then(|p| {
         layout
@@ -361,7 +357,7 @@ fn live(
         .map(|b| b.1.as_str());
     if layout.hover_item.as_ref().map(|i| i.base_name.as_str()) != rec {
         let item = rec.map(|rec| Item {
-            base_name: rec.to_owned(),
+            base_name: rec.into(),
             stack_count: 1,
             var1: 1,
             ..Default::default()
@@ -405,7 +401,7 @@ fn accept_hook(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
@@ -439,9 +435,7 @@ fn clicks(
         && let Some(rec) = data.db.get(RECORD)
     {
         for pak in press_sounds(rec, part, open.proxy, |b| {
-            data.db
-                .get(b)
-                .and_then(|r| r.str("soundNameDown").map(str::to_owned))
+            data.db.get(b).and_then(|r| r.str("soundNameDown"))
         }) {
             sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
@@ -461,7 +455,7 @@ pub(crate) fn rarity_plate(ui: &mut super::Ui, inv: &Inventory, item: &Item, r: 
     if let Some(info) = inv.info(item)
         && let Some(key) = super::character::rarity_key(info.resolved.display_color_index())
         && let Some(rec) = ui.data.db.get("records/game/gameiteminfo.dbr")
-        && let Some((_, icon)) = ui.image(&info.resolved.bitmap)
+        && let Some((_, icon)) = ui.image(info.resolved.bitmap)
     {
         let c = |k: &str| rec.f32(&format!("{key}ItemColor.{k}")).unwrap_or(0.0);
         let color = Color::srgba(c("r"), c("g"), c("b"), c("a"));
@@ -488,19 +482,19 @@ fn press_sounds(
     rec: &gd_formats::arz::Record,
     part: Part,
     proxy: bool,
-    down: impl Fn(&str) -> Option<String>,
-) -> Vec<String> {
+    down: impl Fn(&str) -> Option<&'static str>,
+) -> Vec<&'static str> {
     let field = match part {
         Part::Accept => "shrineButton",
         Part::Cancel => "cancelButton",
         Part::Close => "closeButton",
     };
-    let mut out: Vec<String> = rec.str(field).and_then(&down).into_iter().collect();
+    let mut out: Vec<&'static str> = rec.str(field).and_then(&down).into_iter().collect();
     if part == Part::Accept
         && !proxy
         && let Some(s) = rec.str("shrineSound").filter(|s| !s.is_empty())
     {
-        out.push(s.to_owned());
+        out.push(s);
     }
     out
 }

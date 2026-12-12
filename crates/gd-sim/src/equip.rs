@@ -52,7 +52,7 @@ impl WeaponType {
         })
     }
     /// The weapons two hands can hold at once (dual wield).
-    pub fn one_handed_melee(self) -> bool {
+    pub(crate) fn one_handed_melee(self) -> bool {
         matches!(
             self,
             Self::Axe | Self::Sword | Self::Mace | Self::Dagger | Self::Scepter
@@ -71,7 +71,7 @@ pub fn hand_state_right(
         return own;
     }
     db.get(&main.transmute_name)
-        .and_then(|r| WeaponType::from_class(&r.class))
+        .and_then(|r| WeaponType::from_class(r.class))
         .or(own)
 }
 

@@ -44,11 +44,10 @@ fn dress_chests(
     new: Query<(Entity, &Chest), Without<gd_render::character::RecordDressed>>,
     opened: Query<(Entity, &Chest, Option<&ShrineIdleFx>, Has<ShownOpen>), Changed<Chest>>,
     mut a: CharAssets,
-    mut anims: ResMut<gd_game_core::character::AnimCache>,
 ) {
     for (e, chest) in &new {
-        let db = a.data.db.clone();
-        let Some(rec) = db.get(&chest.record) else {
+        let db = a.data.db;
+        let Some(rec) = db.get_sym(chest.record) else {
             commands
                 .entity(e)
                 .try_put(gd_render::character::RecordDressed);
@@ -62,7 +61,7 @@ fn dress_chests(
         };
         let mut ready = a.record_ready(rec);
         if let Some(p) = rec.str(anim).filter(|p| !p.is_empty()) {
-            ready &= anims.ready(&a.data, p);
+            ready &= a.anims.ready(&a.data, gd_formats::sym::Sym::new(p));
         }
         if !ready {
             continue;
@@ -76,10 +75,13 @@ fn dress_chests(
         if chest.opened {
             commands.entity(e).try_put(ShownOpen);
         }
-        if let Some(an) = rec.str(anim).and_then(|p| a.cache.anim(&a.data, p)) {
-            // Already open: start at the end of the open animation.
+        if let Some(an) = rec
+            .str(anim)
+            .and_then(|p| a.anims.anim(&a.data, gd_formats::sym::Sym::new(p)))
+        {
             let time = if chest.opened {
-                an.num_frames as f32 / an.frame_rate.max(1) as f32
+                let clip = a.anims.store.get(&an).expect("a held clip is stored");
+                clip.num_frames as f32 / clip.frame_rate.max(1) as f32
             } else {
                 0.0
             };
@@ -120,7 +122,7 @@ fn dress_chests(
                     commands.entity(idle.0).despawn();
                 }
                 commands.entity(e).try_strip::<ShrineIdleFx>();
-                if let Some(rec) = a.data.db.get(&chest.record) {
+                if let Some(rec) = a.data.db.get_sym(chest.record) {
                     start_shrine_idle(&mut commands, rec, e);
                 }
             }
@@ -132,11 +134,14 @@ fn dress_chests(
                 .entity(idle.0)
                 .try_put(gd_game_core::visuals::StopEmitting);
         }
-        let Some(rec) = a.data.db.get(&chest.record) else {
+        let Some(rec) = a.data.db.get_sym(chest.record) else {
             continue;
         };
         let (anim, speed) = open_animation(chest);
-        if let Some(an) = rec.str(anim).and_then(|p| a.cache.anim(&a.data, p)) {
+        if let Some(an) = rec
+            .str(anim)
+            .and_then(|p| a.anims.anim(&a.data, gd_formats::sym::Sym::new(p)))
+        {
             commands.entity(e).try_put(Animator {
                 anim: an,
                 time: 0.0,
@@ -152,7 +157,7 @@ fn start_shrine_idle(commands: &mut Commands, rec: &gd_formats::arz::Record, che
         let fx = gd_render::fx::spawn_effect_record(commands, record, Transform::IDENTITY);
         commands.entity(fx).put(gd_game_core::visuals::EffectSpec {
             despawn_when_complete: true,
-            ..gd_game_core::visuals::EffectSpec::record(record)
+            ..gd_game_core::visuals::EffectSpec::record(Sym::new(record))
         });
         gd_render::model::try_add_child(commands, chest, fx);
         commands.entity(chest).try_put(ShrineIdleFx(fx));
@@ -174,11 +179,11 @@ struct ChestFx {
 }
 
 /// An `EffectEntity` of `record` attached at `chest`'s origin; it goes once stopped and finished.
-fn attach_effect(commands: &mut Commands, chest: Entity, record: &str) -> Entity {
+fn attach_effect(commands: &mut Commands, chest: Entity, record: &'static str) -> Entity {
     let fx = gd_render::fx::spawn_effect_record(commands, record, Transform::IDENTITY);
     commands.entity(fx).put(gd_game_core::visuals::EffectSpec {
         despawn_when_complete: true,
-        ..gd_game_core::visuals::EffectSpec::record(record)
+        ..gd_game_core::visuals::EffectSpec::record(Sym::new(record))
     });
     gd_render::model::try_add_child(commands, chest, fx);
     fx
@@ -195,7 +200,7 @@ fn chest_effects(
         if chest.is_changed() || fx.is_added() {
             match (chest.locked, fx.locked) {
                 (true, None) => {
-                    if let Some(rec) = data.db.get(&chest.record)
+                    if let Some(rec) = data.db.get_sym(chest.record)
                         && let Some(record) = rec.str("LockedEffect")
                     {
                         fx.locked = Some(attach_effect(&mut commands, e, record));

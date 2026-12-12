@@ -34,7 +34,7 @@
 use crate::attributes::CombatType;
 use crate::prelude::*;
 use crate::stats::{CombatFormulas, CombatVars, PCT, Region};
-use core::cell::RefCell;
+use core::cell::Cell;
 use gd_formats::sym::Sym;
 use gd_rules::Rng;
 
@@ -104,14 +104,14 @@ pub fn damage_modifier(f: &CombatFormulas, pth: f32, rand: f32) -> HitRoll {
 
 /// Critical chance shown in the UI (`DesignerCalculateCriticalChance`):
 /// `max((pth - pthThreshold2) / max(100, pth), 0)`.
-pub fn critical_chance(f: &CombatFormulas, pth: f32) -> f32 {
+pub(crate) fn critical_chance(f: &CombatFormulas, pth: f32) -> f32 {
     ((pth - f.pth_tiers[1].0) / 100f32.max(pth)).max(0.0)
 }
 
 /// `CombatManager::PickRegion`: `next % total + 1` against
 /// the cumulative region chances in load order (bad data: negative chances
 /// count as 0 and the sum is u64, so it cannot wrap).
-pub fn pick_region(f: &CombatFormulas, rng: &mut Rng) -> Region {
+pub(crate) fn pick_region(f: &CombatFormulas, rng: &mut Rng) -> Region {
     let chance = |c: i32| c.max(0) as u64;
     let total = f.regions.iter().map(|r| chance(r.1)).sum::<u64>().max(1);
     let target = u64::from(rng.next()) % total + 1;
@@ -237,7 +237,7 @@ impl HitDamage {
     /// `offensiveElementalMin/Max`: one roll split 1/3 each into Cold, Fire,
     /// Lightning (`DamageAttributeAbs_ElementalDamage::AddDamageToAccumulator`;
     /// note its different f32 order).
-    pub fn roll_elemental(min: f32, max: f32, scale: f32, rng: &mut Rng) -> [Self; 3] {
+    pub(crate) fn roll_elemental(min: f32, max: f32, scale: f32, rng: &mut Rng) -> [Self; 3] {
         let r = rng.next() as i32 as f32;
         let v = (((r * 4.656_613e-10) * (max - min)) + min) * scale * 0.333_333_34;
         let (lo, hi) = (min * scale * 0.333_333_34, max * scale * 0.333_333_34);
@@ -395,18 +395,18 @@ impl WeaponDamage {
         for i in 0..3 {
             pi[i] = (pi_add[i] + pi[i]).max(0.0);
         }
-        let all = |ph: &mut [f32; 3], pi: &mut [f32; 3], f: &dyn Fn(f32) -> f32| {
+        fn all(ph: &mut [f32; 3], pi: &mut [f32; 3], f: impl Fn(f32) -> f32) {
             ph.iter_mut().chain(pi.iter_mut()).for_each(|x| *x = f(*x));
-        };
+        }
         if scale.0 != 0.0 {
-            all(&mut ph, &mut pi, &|x| (scale.0 * PCT) * x);
+            all(&mut ph, &mut pi, |x| (scale.0 * PCT) * x);
         }
         let wm = self.weapon_multiplier;
-        all(&mut ph, &mut pi, &|x| wm * x);
+        all(&mut ph, &mut pi, |x| wm * x);
         if scale.1 != 0.0 {
-            all(&mut ph, &mut pi, &|x| (scale.1 * PCT) * x);
+            all(&mut ph, &mut pi, |x| (scale.1 * PCT) * x);
         }
-        all(&mut ph, &mut pi, &|x| x - flat);
+        all(&mut ph, &mut pi, |x| x - flat);
         let p = red.physical_pct.max(red.total_pct) * PCT;
         for x in &mut ph {
             *x = reduce(*x, p, red.total_abs).max(0.0);
@@ -428,7 +428,7 @@ impl WeaponDamage {
 /// of the class): every other base physical damage and every Physical hit (`CombatAttributeDamage_BonusPhysical`:
 /// `offensiveBonusPhysical…`) adds its rolled value, min and max to it and is dropped, so the target's pierce ratio
 /// then covers them (their own ratios are lost). Without such a target nothing merges.
-pub fn merge_physical(damage: &mut Vec<Damage>) {
+pub(crate) fn merge_physical(damage: &mut Vec<Damage>) {
     let Some(target) = damage
         .iter()
         .position(|d| matches!(d, Damage::Weapon(w) if w.pierce_ratio > 0.0))
@@ -665,7 +665,7 @@ impl Damage {
 
     /// `ReduceDamage(type, pct)`: `x = max((1 - pct * 0.01) * x, 0)` when the
     /// type matches (`CombatAttributeDurDamage::ReduceDamage` / `CombatAttributeDamage_BasePhysical::ReduceDamage`).
-    pub fn reduce_damage(&mut self, ty: CombatType, pct: f32) {
+    pub(crate) fn reduce_damage(&mut self, ty: CombatType, pct: f32) {
         let k = |x: f32| ((1.0 - pct * PCT) * x).max(0.0);
         match self {
             // `CombatAttributeAbsDamage_ManaBurn::ReduceDamage`: the energy leech resistance cuts the burn too.
@@ -728,7 +728,7 @@ impl Damage {
     }
 
     /// `ReduceDurationDamage(type, pct)`.
-    pub fn reduce_duration(&mut self, ty: CombatType, pct: f32) {
+    pub(crate) fn reduce_duration(&mut self, ty: CombatType, pct: f32) {
         if let Damage::Dot(d) = self {
             if pct > 0.0 && d.ty == ty {
                 d.duration *= 1.0 - pct * PCT;
@@ -766,7 +766,7 @@ impl Damage {
 /// `DesignerCalculatePhysicalDamageDefense(dmg, protection, protAbs, bonus)`:
 /// absorption = protAbs / protection; both scaled
 /// by `(bonus + 1)`; `DLEP` when protection >= damage else `DGP`.
-pub fn physical_damage_defense(
+pub(crate) fn physical_damage_defense(
     f: &CombatFormulas,
     dmg: f32,
     protection: f32,
@@ -797,7 +797,12 @@ pub fn physical_damage_defense(
 
 /// `DesignerCalculateShieldBlockDamageReduction(dmg, block, absorption)`:
 /// `DLEB` when dmg <= block, else `DGB`.
-pub fn shield_block_reduction(f: &CombatFormulas, dmg: f32, block: f32, absorption: f32) -> f32 {
+pub(crate) fn shield_block_reduction(
+    f: &CombatFormulas,
+    dmg: f32,
+    block: f32,
+    absorption: f32,
+) -> f32 {
     let v = CombatVars {
         damage_dv: dmg,
         shield_defense: block,
@@ -867,7 +872,7 @@ pub fn is_dot_damage(ty: CombatType) -> bool {
 }
 
 /// Defender-side combat attributes (`GetAllDefenseAttributes` result).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Defense {
     /// `CombatAttributeAbsDefense`: `defensiveX` resistance; `restricted`:
     /// [`restricted_resistance`].
@@ -1164,12 +1169,11 @@ impl Shield {
     /// A shield record's fields (`WeaponArmor_Shield::Load`; `GetShieldRecoveryTime` =
     /// `(int)(blockRecoveryTime × 1000)` ms).
     pub fn from_record(rec: &gd_formats::arz::Record) -> Self {
-        use crate::items::db::Fields;
         Self {
-            chance: rec.float("defensiveBlockChance"),
-            amount: rec.float("defensiveBlock"),
-            absorption: rec.float("blockAbsorption"),
-            recovery: rec.float("blockRecoveryTime"),
+            chance: rec.f32("defensiveBlockChance").unwrap_or(0.0),
+            amount: rec.f32("defensiveBlock").unwrap_or(0.0),
+            absorption: rec.f32("blockAbsorption").unwrap_or(0.0),
+            recovery: rec.f32("blockRecoveryTime").unwrap_or(0.0),
         }
     }
 }
@@ -1311,12 +1315,12 @@ impl HitResult {
     }
 }
 
-/// The reflected part of an attack (`TakeAttack` tail): not for retaliation or reflected attacks. `FilterReflectDamage`
-/// drops the attributes flagged non-reflectable (crowd control `Reflex`, and taunt/fear/convert), so hits, weapon
-/// damage, DoTs, debuffs, leech, % current life and disruption are reflected, then `ScaleDamage(reflect %)` scales
-/// every part, type 61 included. A
-/// player's `playerReflectCap` limits only the debuffs (`CombatAttributeDurFixedDamage` and
-/// `CombatAttributeDur_DamageMultiplier` use the reflect cap), applied by the caller.
+/// The reflected part of an attack (`TakeAttack` tail): not for retaliation or reflected attacks. The copy is the
+/// incoming damage as it arrives, scaled by the damage-taken multiplier but without the hit roll / crit multiplier.
+/// `FilterReflectDamage` drops the attributes flagged non-reflectable (crowd control `Reflex`, taunt/fear/convert),
+/// so hits, weapon damage, DoTs, debuffs, leech, % current life and disruption are reflected, then
+/// `ScaleDamage(reflect %)` scales every part, type 61 included. A player's `playerReflectCap` limits only the
+/// debuffs (`CombatAttributeDurFixedDamage` and `CombatAttributeDur_DamageMultiplier`), applied by the caller.
 fn reflect_copy(atk: &Attack, def: &Defender, res: &mut HitResult) {
     if def.reflect > 0.0 && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection) {
         res.reflected
@@ -1400,15 +1404,7 @@ pub fn take_attack(
             .iter_mut()
             .for_each(|d| d.scale_taken(def.damage_taken_pct));
     }
-    // Reflection (`TakeAttack`): not for retaliation
-    // or reflected attacks. The copy is the incoming damage as it arrives,
-    // scaled by the damage-taken multiplier like the real one but without
-    // the hit roll / crit multiplier; `FilterReflectDamage` drops the
-    // attributes flagged non-reflectable (crowd control `Reflex`, and
-    // taunt/fear/convert), so hits, weapon damage, DoTs, debuffs, leech and
-    // % current life are reflected, then `ScaleDamage(reflect %)` scales
-    // every part. A player's `playerReflectCap` limits only the debuffs
-    // (`CombatAttributeDurFixedDamage` uses the reflect cap), applied by the caller.
+    // Reflection (`TakeAttack`).
     reflect_copy(atk, def, res);
     let mut m = res.roll.multiplier;
     if m > 1.0 {
@@ -1459,7 +1455,7 @@ pub fn take_attack(
     let mut armor = (0.0f32, 0.0f32);
     let mut mana_ratio = atk.mana_burn_ratio;
     for dfn in def.defenses {
-        let mut dfn = dfn.clone();
+        let mut dfn = *dfn;
         dfn.process(
             def.resistance_cap,
             &def.resistance_reduction,
@@ -1482,12 +1478,10 @@ pub fn take_attack(
             dfn.execute(d, region);
         }
     }
-    // Reflect links (`TakeAttack`): after
-    // `ExecuteDefense` the attack is copied and, with
-    // `GetReflectLinkDamageReduction` > 0, every attribute of the copy is
-    // scaled by it; for attacks other than retaliation (style 3) and
-    // reflection (6) the copy is `FilterReflectDamage`d (as for reflection:
-    // no crowd control) and goes to `SkillManager::ReflectLinkDamage`.
+    // Reflect links (`TakeAttack`): after `ExecuteDefense` the attack is copied and, with
+    // `GetReflectLinkDamageReduction` > 0, every attribute of the copy is scaled by it; for attacks other than
+    // retaliation (style 3) and reflection (6) the copy is `FilterReflectDamage`d and goes to
+    // `SkillManager::ReflectLinkDamage`.
     if def.link_absorb > 0.0
         && !matches!(atk.kind, AttackKind::Retaliation | AttackKind::Reflection)
     {
@@ -1662,6 +1656,24 @@ impl DotEntry {
         self.apps.iter().map(|a| a.end).max().unwrap_or(self.head)
     }
 
+    /// [`Self::slot`]'s damages, in its order, without building the list.
+    fn slot_each(&self, s: u64, mut f: impl FnMut(f32)) {
+        for (i, a) in self.apps.iter().enumerate() {
+            if a.end <= s
+                || self.apps[..i]
+                    .iter()
+                    .any(|b| b.end > s && b.source == a.source)
+            {
+                continue;
+            }
+            f(self
+                .apps
+                .iter()
+                .filter(|b| b.end > s && b.source == a.source)
+                .fold(a.per, |m, b| m.max(b.per)));
+        }
+    }
+
     /// The entries of slot `s` (≥ `head`): a source joins a slot when its first application covering it was added.
     fn slot(&self, s: u64, out: &mut Vec<SlotEntry>) {
         out.clear();
@@ -1733,7 +1745,10 @@ impl DotManager {
         self.add_hit(ty, dps, duration, source, attacker, 1.0, None);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "flat hit fields pushed straight into SoA columns"
+    )]
     pub fn add_hit(
         &mut self,
         ty: CombatType,
@@ -1881,14 +1896,10 @@ impl DotManager {
     /// Damage of `ty` still to tick in the next second (10 slots of 100 ms): the buff bar's "Damage Every Second"
     /// number (`DurationDamageManager::GetDamageData`'s magnitude, the entries of the type summed).
     pub fn per_second(&self, ty: CombatType) -> f32 {
-        let mut entries = Vec::new();
         let mut sum = 0.0;
         for en in self.entries.iter().filter(|e| e.ty == ty) {
             for s in en.head..(en.head + 10).min(en.end()) {
-                en.slot(s, &mut entries);
-                for e in &entries {
-                    sum += e.damage;
-                }
+                en.slot_each(s, |e| sum += e);
             }
         }
         sum
@@ -1915,12 +1926,10 @@ pub type Conversion = (CombatType, CombatType, f32);
 /// (`ScaleDamage(pct)` then `ScaleModifiers(pct)`). `Skill::CollectCombatParameters` applies the skill's own
 /// modifiers before its conversions, the character's after. `stages` run in order (the skill's conversions, then
 /// the character's); what one stage converted stays out of the next.
-pub fn convert_damage(damage: &mut Vec<Damage>, stages: &[&[Conversion]]) {
-    let mut s = CONVERT_SCRATCH.with(|c| c.replace(ConvertScratch::default()));
+pub(crate) fn convert_damage(damage: &mut Vec<Damage>, stages: &[&[Conversion]]) {
+    let mut s = CONVERT_SCRATCH.take().unwrap_or_default();
     convert_damage_with(damage, stages, &mut s);
-    CONVERT_SCRATCH.with(|c| {
-        c.replace(s);
-    });
+    CONVERT_SCRATCH.set(Some(s));
 }
 
 /// Conversion buffers for [`convert_damage`] / [`weigh_with`]: one per thread, taken empty and returned cleared, so a
@@ -1932,8 +1941,8 @@ pub(crate) struct ConvertScratch {
     weigh_pool: Vec<Vec<(CombatType, f32)>>,
 }
 
-static CONVERT_SCRATCH: anvil_platform::thread::LocalKey<RefCell<ConvertScratch>> =
-    anvil_platform::thread::LocalKey::new(|| RefCell::new(ConvertScratch::default()));
+#[thread_local]
+static CONVERT_SCRATCH: Cell<Option<ConvertScratch>> = Cell::new(None);
 
 pub(crate) fn convert_damage_with(
     damage: &mut Vec<Damage>,

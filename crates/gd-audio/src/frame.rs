@@ -6,7 +6,7 @@ use crate::{Ambience, Sounds};
 
 /// Pause on focus, device switch, listener, landed files, awaited and pending starts, area tracking,
 /// the monster music cache and the fades: the first sound steps of the frame, one system.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 #[inline(never)]
 pub(crate) fn start_of_frame(
     mut sounds: ResMut<Sounds>,
@@ -28,7 +28,7 @@ pub(crate) fn start_of_frame(
         Query<&GlobalTransform, With<gd_game_core::camera::CameraFocus>>,
         Query<&crate::listener::SoundClass, With<crate::mixer::Voice>>,
     ),
-    d: Commands,
+    d: (Commands, Query<(), With<crate::cache::HeldSounds>>),
     e: (
         Commands,
         Res<gd_game_core::data::GameData>,
@@ -71,7 +71,7 @@ pub(crate) fn start_of_frame(
     crate::mixer::focus_pause(a.0, a.1, a.2);
     crate::mixer::switch_device(b.0, b.1, &mut sounds);
     crate::listener::listen(&mut sounds, c.0, c.1, c.2, c.3);
-    crate::cache::collect_preload(d, &mut sounds);
+    crate::cache::collect_preload(d.0, &mut sounds, &d.1);
     crate::pak::replay_pending(e.0, e.1, &mut sounds, e.2);
     crate::cache::start_awaited(f.0, f.1, &mut sounds, f.2);
     crate::sessions::track_area(g.0, g.1, g.2, g.3, g.4, g.5, g.6, g.7);
@@ -81,7 +81,7 @@ pub(crate) fn start_of_frame(
 
 /// Music and ambient sessions, their one-shots, periodic and story sounds and the dialog and NPC voices,
 /// one system.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 #[inline(never)]
 pub(crate) fn sessions_and_voices(
     mut sounds: ResMut<Sounds>,
@@ -150,7 +150,10 @@ pub(crate) fn requests_and_loops(
         MessageReader<gd_game_core::visuals::PlaySoundOn>,
         Res<gd_game_core::data::GameData>,
     ),
-    b: (Query<&mut crate::pak::Positioned>, Query<&GlobalTransform>),
+    b: (
+        Query<(&mut crate::pak::Positioned, Option<&crate::mixer::Voice>)>,
+        Query<&GlobalTransform>,
+    ),
     c: (
         Commands,
         Res<gd_game_core::data::GameData>,

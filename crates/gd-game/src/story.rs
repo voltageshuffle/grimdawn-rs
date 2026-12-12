@@ -1,18 +1,15 @@
 //! The story runtime (quests, conversations, Lua scripts) and its effects for gameplay.
 use crate::combat::side_ref_of;
 use crate::prelude::*;
-use alloc::rc::Rc;
-use alloc::sync::Arc;
 use anvil_platform::collections::HashMap;
-use core::cell::RefCell;
 use gd_formats::text::LanguageDef;
 use gd_game_core::data::GameData;
 use gd_game_core::story::{
     CinematicText, Notify, NpcCast, PLAYER_ID, PlayerSkillCast, StoryActor, StoryEffect,
     StoryProxyChild, StoryRuntime, StorySetUp, StoryStage, objective_text, owner_skill_level,
 };
-use gd_game_core::story_env::DataEnv;
-use gd_story::story::lua::{ScriptEnv, ScriptHost};
+use gd_story::story::lua::{DataEnv, ScriptEnv, ScriptHost};
+use gd_story::story::state::item_key;
 use gd_story::story::{Effect, Player as StoryPlayer, Story};
 
 pub struct StoryEffectsPlugin;
@@ -20,10 +17,10 @@ pub struct StoryEffectsPlugin;
 impl Plugin for StoryEffectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<ScreenShake>()
-            .add_msg::<StoryEffect>()
-            .add_msg::<Notify>()
-            .add_msg::<CinematicText>()
-            .add_msg::<PlayerSkillCast>()
+            .add_message::<StoryEffect>()
+            .add_message::<Notify>()
+            .add_message::<CinematicText>()
+            .add_message::<PlayerSkillCast>()
             .add_systems(PostUpdate, crate::notify::queue_notices);
     }
 }
@@ -67,23 +64,23 @@ impl Plugin for StoryPlugin {
 /// [`crate::combat::KillCredit`]; a monster flagged `inEndlessDungeon`
 /// ([`crate::monsters::InEndlessDungeon`], tested by region when it enters the world) never counts.
 pub fn count_story_kills(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
     mut kills: MessageReader<crate::combat::MonsterKilled>,
     credit: crate::combat::KillCredit,
     dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
 ) {
-    let Some(rt) = rt else {
+    let Some(mut rt) = rt else {
         kills.clear();
         return;
     };
-    let mut story = rt.story.borrow_mut();
+    let story = &mut rt.story;
     for k in kills.read() {
         let in_dungeon = dungeon.contains(k.entity);
         story.on_kill(&gd_story::story::Kill {
             by_player: credit.of(k),
             in_dungeon,
-            ..gd_story::story::Kill::of_record(&data.db, &k.record)
+            ..gd_story::story::Kill::of_record(data.db, k.record)
         });
     }
 }
@@ -103,7 +100,7 @@ pub fn count_story_kills(
 ///
 /// A step's actions run in order, synchronously, so a script that destroys the owner leaves a
 /// later `CastSkill` without an owner: nothing happens.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn cast_story_skills(
     mut commands: Commands,
@@ -158,7 +155,7 @@ pub fn cast_story_skills(
         let npc = match caster {
             Some(id) => {
                 let found = rt.as_ref().and_then(|rt| {
-                    let record = rt.story.borrow().entities.get(*id)?.record.clone();
+                    let record = rt.story.entities.get(*id)?.record.as_str().to_owned();
                     let (e, _, tf) = actors.iter().find(|(_, a, _)| a.0 == *id)?;
                     Some((record, e, tf.translation))
                 });
@@ -176,7 +173,7 @@ pub fn cast_story_skills(
         };
         let level_index = npc.as_ref().map_or(0, |n| n.1.saturating_sub(1) as usize);
         let npc = npc.map(|n| n.0);
-        if matches!(rec.class.as_str(), "Skill_BuffOther" | "Skill_BuffRadius")
+        if matches!(rec.class, "Skill_BuffOther" | "Skill_BuffRadius")
             && let Some(buff) = rec.str("buffSkillName")
         {
             let brec = data.db.get(buff);
@@ -191,8 +188,8 @@ pub fn cast_story_skills(
             let (side, from, at) = match &npc {
                 Some((record, e, at)) => (
                     crate::combat::Side::Monster {
-                        pack: gd_game_core::monsters::FactionPack::of(&data.db, record),
-                        allied: crate::monsters::is_friendly(&data.db, factions.as_deref(), record),
+                        pack: gd_game_core::monsters::FactionPack::of(data.db, record),
+                        allied: crate::monsters::is_friendly(data.db, factions.as_deref(), record),
                     },
                     *e,
                     *at,
@@ -209,12 +206,12 @@ pub fn cast_story_skills(
                     continue;
                 }
                 let b = gd_game_core::skill_buffs::ReceivedBuff::new(
-                    &data.db,
+                    data.db,
                     buff_sym,
                     sym,
                     level_index,
                     from,
-                    Vec::new(),
+                    &[],
                     secs,
                 );
                 let put = match buffs {
@@ -255,8 +252,8 @@ pub fn cast_story_skills(
             && let Some((_, e, at)) = &npc
         {
             let animates = npc_chars.get_mut(*e).is_ok_and(|mut c| {
-                let special = rec.str("skillSpecialAnimationName").map(str::to_owned);
-                c.start_cast(&rec.class, special.filter(|s| !s.is_empty()))
+                let special = rec.str("skillSpecialAnimationName");
+                c.start_cast(&gd_sim::skills::skill_class(rec), special)
             });
             let cast = NpcCast {
                 skill: sym,
@@ -269,7 +266,7 @@ pub fn cast_story_skills(
                 gd_game_core::visuals::spawn_fx(
                     &mut commands,
                     &data,
-                    &fx,
+                    fx,
                     Transform::from_translation(*at),
                 );
             }
@@ -323,11 +320,11 @@ pub fn fire_npc_casts(
         }
         commands.entity(ev.entity).try_strip::<NpcCast>();
         if let Some(fx) = cast.effect(&data) {
-            info!("story: npc cast {} fires {fx}", cast.skill);
+            info!("story: npc cast {} fires {}", cast.skill, fx);
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &data,
-                &fx,
+                fx,
                 Transform::from_translation(tf.translation),
             );
         }
@@ -346,24 +343,26 @@ pub fn publish_shrines(story: &mut Story, devotion: Option<&crate::devotion::Dev
 pub fn setup_story(world: &mut World) {
     world.insert_resource(StorySetUp);
     let t = anvil_platform::time::Instant::now();
-    let data = world.resource::<GameData>().clone();
+    let data = *world.resource::<GameData>();
     let lang = data.language();
-    let env = Rc::new(DataEnv::new(
-        data.vfs.clone(),
-        data.db.clone(),
-        Some(data.tags()),
-        lang.clone(),
-    ));
+    let tags = data.tags();
+    let env = DataEnv::new(
+        data.vfs,
+        data.db,
+        tags,
+        lang,
+        gd_game_core::story_env::item_footprint,
+    );
     let (defs, dialogs) = (env.quest_defs(), env.dialogs());
-    let (nq, nc) = (defs.list.len(), dialogs.defs.len());
+    let (nq, nc) = (defs.list.len(), dialogs.len());
     let choice = world.resource::<gd_game_core::session::Choice>().clone();
     let mut player = StoryPlayer::new_character(PLAYER_ID, &choice.name);
     if choice.female {
-        player.record = "records/creatures/pc/femalepc01.dbr".into();
+        player.record = Some(Sym::new("records/creatures/pc/femalepc01.dbr"));
     }
-    let mut story = Story::new(Arc::new(defs), dialogs, player.clone());
+    let mut story = Story::new(defs, dialogs, player.clone());
     // The language's dialog paging separators (English ships none: the default).
-    story.separators = LanguageDef::load(&data.vfs, &lang).separators;
+    story.separators = LanguageDef::load(data.vfs, lang).separators;
     // `GameInfo::GetDifficulty` / `GetChallenge` (1 Veteran, 3 Ultimate Veteran), set before the
     // saved quests load.
     if let Some(m) = world.get_resource::<gd_game_core::session::GameMode>() {
@@ -384,7 +383,7 @@ pub fn setup_story(world: &mut World) {
         player.hardcore = gdc.header.hardcore != 0;
         // Header byte is `GetGender() == 1`, 1 = male.
         if gdc.header.sex == 0 {
-            player.record = "records/creatures/pc/femalepc01.dbr".into();
+            player.record = Some(Sym::new("records/creatures/pc/femalepc01.dbr"));
         }
         story.player = player;
         load_save_state(
@@ -401,7 +400,7 @@ pub fn setup_story(world: &mut World) {
         .gameplay
         .tokens
     {
-        story.player.tokens.insert(t.clone());
+        story.player.tokens.insert(t);
     }
 
     if let Some(ch) = world.get_resource::<gd_game_core::session::LoadedCharacter>() {
@@ -417,15 +416,14 @@ pub fn setup_story(world: &mut World) {
     story.game.survival_mode = choice.survival.is_some();
     // From the gameplay generator, so a seeded game repeats.
     story.rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
-    let story = Rc::new(RefCell::new(story));
-    let host = match ScriptHost::new(story.clone(), env.clone() as Rc<dyn ScriptEnv>) {
+    let host = match ScriptHost::new(&mut story, ScriptEnv::Data(env)) {
         Ok(h) => h,
         Err(e) => {
             error!("story: Lua: {e}");
             return;
         }
     };
-    for l in story.borrow_mut().take_log() {
+    for l in story.take_log() {
         info!("story: {l}");
     }
     info!(
@@ -434,8 +432,8 @@ pub fn setup_story(world: &mut World) {
     );
     world.insert_non_send(StoryRuntime {
         story,
-        env,
         host,
+        tags,
         notices: Default::default(),
     });
 }
@@ -449,10 +447,10 @@ pub fn sync_items(
     inv: Res<gd_game_core::inventory::Inventory>,
     stash: Option<Res<gd_game_core::stash::Stash>>,
     data: Res<GameData>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     (mut seen, mut fresh): (Local<u64>, gd_game_core::session::NewSession),
 ) {
-    let Some(rt) = rt else {
+    let Some(mut rt) = rt else {
         return;
     };
     if fresh.begun() {
@@ -463,29 +461,32 @@ pub fn sync_items(
         return;
     }
     *seen = inv.version.max(1);
-    let mut incomplete: HashMap<String, u32> = HashMap::default();
-    let mut add = |map: &mut HashMap<String, u32>, it: &gd_formats::save::item::Item| {
-        let key = it.base_name.to_ascii_lowercase();
+    let story = &mut rt.story;
+    let p = &mut story.player;
+    let (counts, stored, incomplete) = (&mut p.items, &mut p.stored_items, &mut p.incomplete_items);
+    counts.clear();
+    stored.clear();
+    incomplete.clear();
+    let mut add = |map: &mut HashMap<u64, u32>, it: &gd_formats::save::item::Item| {
+        let key = item_key(&it.base_name);
         let n = it.stack_count.max(1);
         let partial = data.db.get(&it.base_name).is_some_and(|r| {
-            matches!(r.class.as_str(), "ItemRelic" | "ItemCharm")
+            matches!(r.class, "ItemRelic" | "ItemCharm")
                 && !gd_sim::items::components::is_complete(r, it.var1)
         });
         if partial {
-            *incomplete.entry(key.clone()).or_default() += n;
+            *incomplete.entry(key).or_default() += n;
         }
         *map.entry(key).or_default() += n;
     };
-    let mut counts: HashMap<String, u32> = HashMap::default();
     for it in inv
         .bags
         .iter()
         .flat_map(|b| b.items.iter().map(|p| &p.item))
         .chain(inv.held.iter())
     {
-        add(&mut counts, it);
+        add(counts, it);
     }
-    let mut stored: HashMap<String, u32> = HashMap::default();
     if let Some(stash) = &stash {
         for it in stash
             .pages
@@ -493,25 +494,17 @@ pub fn sync_items(
             .chain(&stash.transfer)
             .flat_map(|s| s.items.iter().map(|p| &p.item))
         {
-            add(&mut stored, it);
+            add(stored, it);
         }
         for e in &stash.materials.entries {
-            *stored.entry(e.record.to_ascii_lowercase()).or_default() += e.count;
+            *stored.entry(item_key(&e.record)).or_default() += e.count;
         }
     }
     debug!(
-        "story: {} item records held, {} stored, skeleton keys {}",
+        "story: {} item records held, {} stored",
         counts.len(),
-        stored.len(),
-        counts
-            .get("records/items/crafting/materials/craft_skeletonkey.dbr")
-            .copied()
-            .unwrap_or(0)
+        stored.len()
     );
-    let mut story = rt.story.borrow_mut();
-    story.player.items = counts;
-    story.player.stored_items = stored;
-    story.player.incomplete_items = incomplete;
     let engine =
         gd_game_core::stack::engine_max_in(inv.db().get(gd_game_core::stack::GAME_ITEM_INFO));
     story.player.bags = inv
@@ -526,7 +519,7 @@ pub fn sync_items(
                 .iter()
                 .map(|p| gd_formats::inventory::Placed {
                     item: gd_story::story::state::BagItem {
-                        record: p.item.base_name.clone(),
+                        record: p.item.base_name.as_str().to_owned(),
                         stack_room: gd_game_core::stack::count(&p.item)
                             < gd_game_core::stack::max_of(&inv, &p.item, engine),
                     },
@@ -604,7 +597,7 @@ fn load_map_folder(
 
 use anvil_platform::path::join as pj;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn tick_story(
     rt: Option<NonSendMut<StoryRuntime>>,
     time: Res<Time>,
@@ -627,9 +620,9 @@ pub fn tick_story(
     }
     let Some(mut rt) = rt else { return };
     let rt = &mut *rt;
-    publish_shrines(&mut rt.story.borrow_mut(), devotion.as_deref());
+    publish_shrines(&mut rt.story, devotion.as_deref());
     if let Some((t, dead)) = players.single() {
-        let mut s = rt.story.borrow_mut();
+        let s = &mut rt.story;
         // The scripts mutate the player facts mid-frame: they are restored every tick.
         s.player.position = t.translation.to_array();
         s.player.dead = dead;
@@ -655,14 +648,16 @@ pub fn tick_story(
             .unwrap_or((0.0, hook));
         if time.elapsed_secs() >= after {
             *lua_ran = true;
-            if let Err(e) = rt.host.lua.load(code).exec() {
+            if let Err(e) = rt.host.with_lua(&mut rt.story, |lua| lua.load(code).exec()) {
                 error!("GD_LUA: {e}");
             }
         }
     }
-    rt.host
-        .update(gd_game_core::session::frame_ms(&mut carry, &time));
-    let effects = rt.story.borrow_mut().take_effects();
+    rt.host.update(
+        &mut rt.story,
+        gd_game_core::session::frame_ms(&mut carry, &time),
+    );
+    let effects = rt.story.take_effects();
     for e in effects {
         match &e {
             // `Game.NotifyNewMutators` shows cinematic text `tagNewMutators` / `tagNewMutator` (type 2).
@@ -672,12 +667,12 @@ pub fn tick_story(
                 } else {
                     "tagNewMutator"
                 };
-                let head = rt.env.localize(tag).unwrap_or(tag.to_owned());
+                let head = rt.tags.get(tag).unwrap_or(tag).to_owned();
                 cinematic.write(CinematicText::plain(head, 2));
             }
             // `ShowCinematicText` and Lua `UI.Notify(tag)`: type 9, no subline.
             Effect::CinematicText(tag) | Effect::Notify(tag) => {
-                let head = rt.env.localize(tag).unwrap_or(tag.clone());
+                let head = rt.tags.get(tag).unwrap_or(tag).to_owned();
                 cinematic.write(CinematicText::plain(head, 9));
             }
             Effect::QuestTaskStarted { .. }
@@ -739,7 +734,7 @@ pub fn tick_story(
             _ => info!("story: effect {e:?}"),
         }
     }
-    for l in rt.story.borrow_mut().take_log() {
+    for l in rt.story.take_log() {
         info!("story: {l}");
     }
 }
@@ -818,7 +813,7 @@ pub fn play_story_animations(
 fn story_mirrors(
     mut s: ParamSet<(
         (
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Query<
                 (
                     &StoryActor,
@@ -835,17 +830,23 @@ fn story_mirrors(
             >,
         ),
         (
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<GameData>,
             MessageReader<crate::combat::MonsterKilled>,
             crate::combat::KillCredit,
             Query<(), With<crate::monsters::InEndlessDungeon>>,
         ),
         (
-            Option<NonSend<StoryRuntime>>,
-            Query<(&StoryActor, &gd_game_core::character::Character, &Transform)>,
+            Option<NonSendMut<StoryRuntime>>,
+            Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+            Query<(
+                &StoryActor,
+                &gd_game_core::character::Character,
+                &gd_game_core::character::CharPose,
+                &Transform,
+            )>,
             (
-                Local<HashMap<u32, (usize, bool)>>,
+                Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
                 gd_game_core::session::NewSession,
             ),
         ),
@@ -855,15 +856,15 @@ fn story_mirrors(
     mirror_story_monsters(a0, a1);
     let (a0, a1, a2, a3, a4) = s.p1();
     count_story_kills(a0, a1, a2, a3, a4);
-    let (a0, a1, a2) = s.p2();
-    publish_attach_coords(a0, a1, a2);
+    let (a0, a1, a2, a3) = s.p2();
+    publish_attach_coords(a0, a1, a2, a3);
 }
 
 /// The picked up essences, then the quest updates.
 fn essences_and_quests(
     mut s: ParamSet<(
         (
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<GameData>,
             Query<&Transform, With<gd_game_core::player::Player>>,
         ),
@@ -890,7 +891,7 @@ fn essences_and_quests(
 /// The armed story monsters as the scripts see them: their position (what a `Monsters` area
 /// trigger tests) and, once dead, `Character::IsAlive` false.
 pub fn mirror_story_monsters(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     // Moved, newly dead or newly armed (`Added<StoryActor>` / `Added<Monster>`, whichever is later).
     monsters: Query<
         (
@@ -907,8 +908,8 @@ pub fn mirror_story_monsters(
         )>,
     >,
 ) {
-    let Some(rt) = rt else { return };
-    let mut s = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let s = &mut rt.story;
     for (&StoryActor(id), tf, dead, m) in &monsters {
         // `Character.GetLevel` reads the placed level the spawn armed.
         s.entities.levels.insert(id, m.level.max(0) as u32);
@@ -922,17 +923,17 @@ pub fn mirror_story_monsters(
 /// A Shattered Realm essence a script placed is picked up when the player comes within 4 m and
 /// used at once, like a dropped one (`PlayerInventoryCtrl::OneShotFilter`).
 pub fn pick_up_story_essences(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
     players: Query<&Transform, With<gd_game_core::player::Player>>,
 ) {
-    let (Some(rt), Some(p)) = (rt, players.single()) else {
+    let (Some(mut rt), Some(p)) = (rt, players.single()) else {
         return;
     };
-    if rt.story.borrow().endless.dungeon.is_none() {
+    if rt.story.endless.dungeon.is_none() {
         return;
     }
-    let mut s = rt.story.borrow_mut();
+    let s = &mut rt.story;
     let near: Vec<(u32, String)> = s
         .entities
         .iter()
@@ -942,10 +943,10 @@ pub fn pick_up_story_essences(
                 && Vec3::from(o.origin).distance_squared(p.translation) <= 16.0
                 && data
                     .db
-                    .get(&o.record)
+                    .get(o.record.as_str())
                     .is_some_and(|r| r.class == "OneShot_EndlessDungeon")
         })
-        .map(|o| (o.id, o.record.clone()))
+        .map(|o| (o.id, o.record.as_str().to_owned()))
         .collect();
     for (id, record) in near {
         s.entities.remove(id);
@@ -957,8 +958,9 @@ pub fn pick_up_story_essences(
 /// `Character.Create(record, level)` level (bounty targets), else its record's level at the
 /// player's, its AI homed at the placed origin. A story proxy's monster ([`StoryProxyChild`]) or a
 /// hooked monster another spawn armed keeps what its spawn gave it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn arm_story_characters(
+    mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     new: Query<
         (Entity, &StoryActor),
@@ -979,7 +981,7 @@ pub fn arm_story_characters(
     let Some(rt) = rt else {
         return;
     };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     for (e, &StoryActor(id)) in &new {
         let Some(o) = story
             .entities
@@ -989,8 +991,9 @@ pub fn arm_story_characters(
             continue;
         };
         // Friendly fighters are allies (`combat::Allied`); other friendlies and `Npc`s stand as NPCs.
-        let friendly = crate::monsters::is_friendly(&data.db, factions.as_deref(), &o.record);
-        if crate::monsters::stands_as_npc(&data.db, factions.as_deref(), &o.record) {
+        let friendly =
+            crate::monsters::is_friendly(data.db, factions.as_deref(), o.record.as_str());
+        if crate::monsters::stands_as_npc(data.db, factions.as_deref(), o.record.as_str()) {
             continue;
         }
         let player = progress.as_ref().map_or(1, |p| p.progress.level);
@@ -1020,36 +1023,37 @@ pub fn arm_story_characters(
                 };
                 // No script level (or level 0 without limits): [`crate::monsters::placed_char_level`].
                 roll.unwrap_or_else(|| {
-                    crate::monsters::placed_char_level(&data.db, &o.record, player)
+                    crate::monsters::placed_char_level(data.db, o.record.as_str(), player)
                 })
             }
         };
         let Some(p) = gd_sim::actor::monster(
-            &data.db,
+            data.db,
             &rules.0,
-            &o.record,
+            o.record,
             level,
             gd_sim::actor::Side::Monster,
         ) else {
             continue;
         };
         let radius = gd_game_core::combat::get_radius(
-            data.db.get(&o.record),
+            data.db.get(o.record.as_str()),
             gd_game_core::combat::ACTOR_RADIUS,
         );
         if friendly {
             debug!("story: ally {} (level {level}) {e:?}", o.record);
             commands.entity(e).put(crate::combat::Allied);
         }
-        let mut ai = crate::combat::MonsterAi::from_record(&data, &o.record, Vec3::from(o.origin));
+        let mut ai =
+            crate::combat::MonsterAi::from_record(&data, o.record.as_str(), Vec3::from(o.origin));
         if story.entities.spawn_animation.contains(&id) {
             ai.enable_spawn_animation();
         }
         commands.entity(e).insert((
-            gd_game_core::combat::Combatant::new(alloc::sync::Arc::new(p), radius),
+            profiles.combatant(p, radius),
             ai,
             gd_game_core::monsters::Monster {
-                record: o.record.clone(),
+                record: o.record,
                 level,
                 slot: (usize::MAX, id, 0),
             },
@@ -1096,7 +1100,7 @@ pub fn game_won(
 /// changes, `tagQuestUpdate` over the objective's line (type 6), at most once per 4 s per
 /// objective. The first sight of an objective and the first 5 s of a session only record.
 /// PORT: sent here, not by the quest window's collect, so the notice shows with the window closed.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn quest_updates(
     mut fresh: gd_game_core::session::NewSession,
     rt: Option<NonSend<StoryRuntime>>,
@@ -1118,7 +1122,7 @@ pub fn quest_updates(
     let Some(rt) = rt else { return };
     // The grace period starts with the session's story (the system runs in the menu too).
     let started = *since.get_or_insert(clock.elapsed_secs());
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let log = &story.quests;
     // Nothing an objective counts changes without one of these moving.
     let key = (
@@ -1151,15 +1155,15 @@ pub fn quest_updates(
                 {
                     last_shown.insert(key, now);
                     let text = objective_text(
-                        rt.env.tags.as_deref(),
-                        &story,
+                        rt.tags,
+                        story,
                         def.quest.texts.get(o.text).to_owned(),
                         key,
                         o,
                     );
                     cinematic.write(CinematicText {
                         head: "tagQuestUpdate".into(),
-                        sub: text,
+                        sub: text.into(),
                         sub_args: Vec::new(),
                         kind: 6,
                         front: false,
@@ -1228,23 +1232,30 @@ pub fn screen_shake(mut events: MessageReader<StoryEffect>, mut shake: ResMut<Sc
 /// character's mesh attach points (`Actor::GetAttachedCoords`). The names are rebuilt when the body
 /// mesh changes or the story's list lost them; a character no longer in the world publishes nothing.
 pub fn publish_attach_coords(
-    rt: Option<NonSend<StoryRuntime>>,
-    chars: Query<(&StoryActor, &gd_game_core::character::Character, &Transform)>,
+    rt: Option<NonSendMut<StoryRuntime>>,
+    meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
+    chars: Query<(
+        &StoryActor,
+        &gd_game_core::character::Character,
+        &gd_game_core::character::CharPose,
+        &Transform,
+    )>,
     (mut seen, mut fresh): (
-        Local<HashMap<u32, (usize, bool)>>,
+        Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
         gd_game_core::session::NewSession,
     ),
 ) {
     if fresh.begun() {
         seen.clear();
     }
-    let Some(rt) = rt else { return };
-    let mut s = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let s = &mut rt.story;
     seen.values_mut().for_each(|(_, live)| *live = false);
-    for (&StoryActor(id), c, tf) in &chars {
-        let points = c.body.attach_points();
+    for (&StoryActor(id), c, pose, tf) in &chars {
+        let body = c.mesh(&meshes);
+        let points = body.attach_points();
         let list = s.entities.attach_coords.entry(id).or_default();
-        let ptr = Arc::as_ptr(&c.body) as usize;
+        let ptr = c.body.id();
         if seen.insert(id, (ptr, true)).map(|(p, _)| p) != Some(ptr) || list.len() != points.len() {
             list.clear();
             list.extend(
@@ -1254,7 +1265,7 @@ pub fn publish_attach_coords(
             );
         }
         for (a, (_, out)) in points.iter().zip(list.iter_mut()) {
-            let p = a.coords_in(c.posed());
+            let p = a.coords_in(pose.posed(body));
             let axis = |v: [f32; 3]| (tf.rotation * (Vec3::from(v) * tf.scale)).to_array();
             *out = gd_story::story::state::Coords {
                 origin: tf.transform_point(Vec3::from(p.origin)).to_array(),

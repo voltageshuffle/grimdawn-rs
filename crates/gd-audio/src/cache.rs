@@ -1,8 +1,10 @@
 //! The sound file cache ([`Sounds`]) and its background preload.
 //!
-//! The cache holds its files weakly ([`WeakLoaded`]): a file stays while a voice plays it or a creature holds it
-//! ([`HeldSounds`]), and goes with the last of them (PORT: the engine unloads a sound 5 s after its last release).
-//! The last files used, played or preloaded, stay loaded too, up to 96 MB (`Sounds::recent`).
+//! Files live in the engine's sound bank (`anvil_sound::bank`), one slot per loaded file; the cache keeps their ids
+//! in [`FileSlot`]s by file id. A file stays loaded while a creature holds it ([`Held`]) or it is among the
+//! recently used (`Sounds::recent`, up to 96 MB); once neither, it is freed as soon as no voice reads it any more
+//! (PORT: the engine unloads a sound 5 s after its last release). A voice reads the bank slot until the game thread
+//! has dropped it (the grave drain in `mixer::mix`), which is what lets a slot be freed.
 //!
 //! Preload: [`preload_sounds`] warms the cache in background tasks when a creature spawns or the player's equipment /
 //! skills change (`SoundPak::PreLoad`). The creature holds what was preloaded for it ([`HeldSounds`]) until it goes
@@ -15,21 +17,21 @@ use super::listener::{SoundClass, sound};
 use super::mixer::{BUFFER_BYTES, OnEnd, VoiceStart, attach_voice, voice_of};
 use super::pak::ENGINE_HZ;
 use crate::prelude::*;
-use alloc::borrow::Cow;
-use alloc::sync::{Arc, Weak};
-use anvil_platform::collections::HashMap;
-use anvil_sound::decode::SoundFile;
-use anvil_sound::mix::Pcm;
-use gd_formats::vfs::normalized;
+use anvil_sound::bank::{self, Pcm};
+use gd_formats::sym::Sym;
 use gd_game_core::data::GameData;
 
-const PRUNE_MIN: usize = 64;
+/// The recently used files stay loaded up to 96 MB (file bytes + decoded samples).
+const RECENT_BUDGET: usize = 96 << 20;
 
-/// A sound file and how the engine plays it (`pak::playback_speed`).
-#[derive(Clone)]
+/// [`Sounds::file_of_sym`] of a path that was never asked for.
+pub(super) const NO_FILE: u32 = u32::MAX;
+
+/// A loaded sound file and how the engine plays it (`pak::playback_speed`). `sound` is its bank slot: valid until the
+/// cache frees it, so a caller turns it into a voice ([`voice_of`], which takes its hold) before the cache next changes.
+#[derive(Clone, Copy)]
 pub struct Loaded {
-    pub(crate) file: SoundFile,
-    pub(super) pcm: Option<Pcm>,
+    pub(super) sound: u32,
     /// The WAV's own sample rate; `None` for an `.ogg` (a stream).
     pub rate: Option<u32>,
     /// A one-channel file: only these become 3D buffers.
@@ -42,180 +44,273 @@ impl Loaded {
     }
 }
 
-impl gd_game_core::weak_cache::Shared for Loaded {
-    /// The recently used files stay loaded up to 96 MB (file bytes + decoded samples).
-    const BUDGET: usize = 96 << 20;
-    fn id(&self) -> usize {
-        Arc::as_ptr(&self.file.bytes).cast::<u8>() as usize
-    }
-    fn cost(&self) -> usize {
-        self.file.bytes.len() + self.pcm.as_ref().map_or(0, |p| p.samples.len() * 4)
-    }
-}
-
-/// A cached [`Loaded`] that keeps nothing alive: the file's bytes and decoded samples as `Weak`s.
-pub(super) struct WeakLoaded {
-    bytes: Weak<[u8]>,
-    /// The decoded samples, channels and rate.
-    pcm: Option<(Weak<[f32]>, u16, u32)>,
+/// A file read off the game thread: its bytes, the samples of a small WAV, and what the path says of it.
+pub(super) struct Fetched {
+    bytes: Vec<u8>,
+    pcm: Option<(Vec<f32>, u16, u32)>,
     rate: Option<u32>,
     mono: bool,
 }
 
-impl WeakLoaded {
-    fn of(l: &Loaded) -> Self {
-        Self {
-            bytes: Arc::downgrade(&l.file.bytes),
-            pcm: l
-                .pcm
-                .as_ref()
-                .map(|p| (Arc::downgrade(&p.samples), p.channels, p.rate)),
-            rate: l.rate,
-            mono: l.mono,
-        }
-    }
-
-    fn pcm(&self) -> Option<Pcm> {
-        let (samples, channels, rate) = self.pcm.as_ref()?;
-        Some(Pcm {
-            samples: samples.upgrade()?,
-            channels: *channels,
-            rate: *rate,
-        })
-    }
-
-    fn upgrade(&self) -> Option<Loaded> {
-        Some(Loaded {
-            file: SoundFile {
-                bytes: self.bytes.upgrade()?,
-            },
-            pcm: self.pcm(),
-            rate: self.rate,
-            mono: self.mono,
-        })
-    }
-
-    fn alive(&self) -> bool {
-        self.bytes.strong_count() > 0 || self.pcm.as_ref().is_some_and(|p| p.0.strong_count() > 0)
-    }
+/// What the cache knows of a file.
+#[derive(Clone, Copy)]
+enum FileState {
+    /// Never read, or gone.
+    Unread,
+    /// Failed to load: stays so until [`Sounds::clear`].
+    Failed,
+    Loaded(Loaded),
 }
 
-/// On a creature: the sound files preloaded for it ([`preload_sounds`]), kept loaded while it lives.
+/// A file's cache slot, by id.
+pub(super) struct FileSlot {
+    key: Sym,
+    state: FileState,
+    in_flight: bool,
+    /// Creature holds ([`Hold`] and [`Held`] entries) of the loaded file.
+    holds: u32,
+    /// The file is in `Sounds::recent`.
+    recent: bool,
+    /// The `Recent::clock` of its last use.
+    stamp: u64,
+    /// File bytes + decoded samples of the loaded file.
+    cost: usize,
+}
+
+/// The files used last, kept loaded up to [`RECENT_BUDGET`]; the least recently used goes first.
+#[derive(Default)]
+pub(super) struct Recent {
+    ids: Vec<u32>,
+    clock: u64,
+    used: usize,
+}
+
+/// On a creature: marks that [`Sounds::held`] holds the files preloaded for it ([`preload_sounds`]).
 #[derive(Component)]
-pub(crate) struct HeldSounds {
-    _files: Vec<Loaded>,
-}
+pub(crate) struct HeldSounds;
 
-/// A preload for `owner`: the files it has, and the keys still read in the background.
+/// A preload for `owner`: the files it has (each counted in its slot's `holds`), and the ids still read in the
+/// background.
 pub(super) struct Hold {
     owner: Entity,
-    files: Vec<Loaded>,
-    waiting: Vec<String>,
+    files: Vec<u32>,
+    waiting: Vec<u32>,
+}
+
+/// The files kept loaded for a creature until it goes or its kit changes.
+pub(super) struct Held {
+    owner: Entity,
+    files: Vec<u32>,
 }
 
 impl Sounds {
     /// Cached files still loaded and their bytes (file + decoded samples).
     #[cfg(feature = "dev")]
     pub fn footprint(&self) -> (usize, usize) {
-        self.cache
-            .values()
-            .flatten()
-            .filter_map(WeakLoaded::upgrade)
-            .fold((0, 0), |(n, bytes), l| {
-                (
-                    n + 1,
-                    bytes + l.file.bytes.len() + l.pcm.as_ref().map_or(0, |p| p.samples.len() * 4),
-                )
-            })
+        self.files
+            .iter()
+            .filter(|f| matches!(f.state, FileState::Loaded(_)))
+            .fold((0, 0), |(n, bytes), f| (n + 1, bytes + f.cost))
     }
 
-    /// Drops every loaded sound, pak fact, pending preload and waiting one-shot (the mounted mod changed).
+    /// Drops every loaded sound, pak fact, pending preload and waiting one-shot (the mounted mod changed). A sound
+    /// a voice still reads is freed once it is done.
     pub fn clear(&mut self) {
-        self.cache.clear();
-        self.recent.clear();
-        self.prune_at = 0;
+        for f in &mut self.files {
+            if let FileState::Loaded(l) = f.state
+                && !bank::free(l.sound)
+            {
+                self.limbo.push(l.sound);
+            }
+            f.state = FileState::Unread;
+            f.in_flight = false;
+            f.holds = 0;
+            f.recent = false;
+        }
+        self.recent = Recent::default();
+        self.idle.clear();
         self.paks.clear();
-        self.in_flight.clear();
+        self.pak_files.clear();
+        self.pak_weights.clear();
         self.holds.clear();
+        self.held.clear();
         self.preload.clear();
         self.pending.clear();
     }
 
-    /// `Some(file)` while the file at `key` is loaded, `Some(None)` for a file that failed to load, `None` when it
-    /// was never read or has gone.
-    fn cached(&self, key: &str) -> Option<Option<Loaded>> {
-        match self.cache.get(key)? {
-            None => Some(None),
-            Some(w) => w.upgrade().map(Some),
+    /// The id of the file at `path`.
+    pub fn file_id(&mut self, path: &str) -> u32 {
+        let sym = Sym::new(path);
+        let at = sym.index();
+        if at >= self.file_of_sym.len() {
+            self.file_of_sym.resize(Sym::count().max(at + 1), NO_FILE);
+        }
+        if self.file_of_sym[at] == NO_FILE {
+            self.file_of_sym[at] = self.files.len() as u32;
+            self.files.push(FileSlot {
+                key: sym,
+                state: FileState::Unread,
+                in_flight: false,
+                holds: 0,
+                recent: false,
+                stamp: 0,
+                cost: 0,
+            });
+        }
+        self.file_of_sym[at]
+    }
+
+    /// `Some(file)` while file `id` is loaded, `Some(None)` for a file that failed to load, `None` when it was never
+    /// read or has gone.
+    fn cached(&self, id: u32) -> Option<Option<Loaded>> {
+        match self.files[id as usize].state {
+            FileState::Unread => None,
+            FileState::Failed => Some(None),
+            FileState::Loaded(l) => Some(Some(l)),
         }
     }
 
-    /// Records the file read for `key` (`None`: unreadable), reusing a dead entry's key.
-    fn insert(&mut self, key: &str, loaded: Option<&Loaded>) {
-        let weak = loaded.map(WeakLoaded::of);
-        if let Some(slot) = self.cache.get_mut(key) {
-            *slot = weak;
+    /// Stores the file read for `id` (`None`: unreadable) in the bank. A file that is already loaded stays.
+    fn install(&mut self, id: u32, fetched: Option<Fetched>) -> Option<Loaded> {
+        let slot = &mut self.files[id as usize];
+        if let FileState::Loaded(l) = slot.state {
+            return Some(l);
+        }
+        let stored = fetched.and_then(|f| {
+            let cost = f.bytes.len() + f.pcm.as_ref().map_or(0, |p| p.0.len() * 4);
+            let pcm = f.pcm.map(|(samples, channels, rate)| Pcm {
+                samples: samples.into_boxed_slice(),
+                channels,
+                rate,
+            });
+            let sound = bank::insert(f.bytes.into_boxed_slice(), pcm);
+            if sound.is_none() {
+                warn!("sound {}: the sound bank is full", slot.key);
+            }
+            sound.map(|sound| {
+                slot.cost = cost;
+                Loaded {
+                    sound,
+                    rate: f.rate,
+                    mono: f.mono,
+                }
+            })
+        });
+        slot.state = stored.map_or(FileState::Failed, FileState::Loaded);
+        stored
+    }
+
+    /// Marks file `id` the latest used, adding it to the recent set if new and dropping the least recently used
+    /// files over the budget (never the latest one).
+    fn keep(&mut self, id: u32) {
+        let recent = &mut self.recent;
+        recent.clock += 1;
+        let slot = &mut self.files[id as usize];
+        slot.stamp = recent.clock;
+        if slot.recent {
             return;
         }
-        if self.cache.len() >= self.prune_at {
-            self.cache
-                .retain(|_, w| w.as_ref().is_none_or(WeakLoaded::alive));
-            self.prune_at = (self.cache.len() * 2).max(PRUNE_MIN);
+        slot.recent = true;
+        recent.used += slot.cost;
+        recent.ids.push(id);
+        while recent.used > RECENT_BUDGET && recent.ids.len() > 1 {
+            let oldest = recent
+                .ids
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, i)| self.files[**i as usize].stamp)
+                .map_or(0, |(at, _)| at);
+            let gone = recent.ids.swap_remove(oldest);
+            let f = &mut self.files[gone as usize];
+            f.recent = false;
+            recent.used -= f.cost;
+            if f.holds == 0 {
+                self.idle.push(gone);
+            }
         }
-        self.cache.insert(key.to_owned(), weak);
+    }
+
+    /// A creature let go of file `id`.
+    fn unhold(&mut self, id: u32) {
+        let f = &mut self.files[id as usize];
+        f.holds -= 1;
+        if f.holds == 0 && !f.recent {
+            self.idle.push(id);
+        }
+    }
+
+    /// Frees the sounds nobody wants (neither held nor recent) that no voice reads any more.
+    fn sweep(&mut self) {
+        self.limbo.retain(|&sound| !bank::free(sound));
+        let files = &mut self.files;
+        self.idle.retain(|&id| {
+            let f = &mut files[id as usize];
+            let FileState::Loaded(l) = f.state else {
+                return false;
+            };
+            if f.holds != 0 || f.recent {
+                return false;
+            }
+            if bank::free(l.sound) {
+                f.state = FileState::Unread;
+                return false;
+            }
+            true
+        });
     }
 
     /// The sound file at `path`, read on first use (a WAV not preloaded streams).
     pub fn file(&mut self, data: &GameData, path: &str) -> Option<Loaded> {
-        let key = normalized(path);
-        let loaded = match self.cached(&key) {
+        let id = self.file_id(path);
+        let loaded = match self.cached(id) {
             Some(hit) => hit,
             None => {
-                let loaded = match data.vfs.read(&key) {
-                    Ok(bytes) => {
-                        let mut l = parse_loaded(&key, bytes);
-                        // A voice may still play the decoded samples of a file whose bytes went.
-                        l.pcm = self.cache.get(key.as_ref()).and_then(|w| w.as_ref()?.pcm());
-                        Some(l)
-                    }
+                let key = self.files[id as usize].key;
+                let fetched = match data.vfs.read(key.as_str()) {
+                    Ok(bytes) => Some(fetch_of(key.as_str(), bytes, false)),
                     Err(e) => {
                         warn!("sound {key}: {e:#}");
                         None
                     }
                 };
-                self.insert(&key, loaded.as_ref());
-                loaded
+                self.install(id, fetched)
             }
         };
-        if let Some(l) = &loaded {
-            self.recent.keep(l);
+        if loaded.is_some() {
+            self.keep(id);
         }
         loaded
     }
 
-    /// The sound file at `path` when it is loaded. Otherwise its read starts in the background and this returns
+    /// [`Sounds::fetch`] of the file at `path`.
+    pub fn file_or_fetch(&mut self, data: &GameData, path: &str) -> Result<Loaded, bool> {
+        let id = self.file_id(path);
+        self.fetch(data, id)
+    }
+
+    /// File `id` when it is loaded. Otherwise its read starts in the background and this returns
     /// `Err(true)` while it is on its way, `Err(false)` for a file that failed to load: a one-shot never reads the
     /// archive on the game thread.
-    pub fn file_or_fetch(&mut self, data: &GameData, path: &str) -> Result<Loaded, bool> {
-        let key = normalized(path);
-        match self.cached(&key) {
+    pub fn fetch(&mut self, data: &GameData, id: u32) -> Result<Loaded, bool> {
+        match self.cached(id) {
             Some(Some(l)) => {
-                self.recent.keep(&l);
+                self.keep(id);
                 Ok(l)
             }
             Some(None) => Err(false),
             None => {
-                if !self.in_flight.contains(key.as_ref()) {
-                    let (key, data) = (key.into_owned(), data.clone());
-                    self.in_flight.insert(key.clone());
+                let slot = &mut self.files[id as usize];
+                if !slot.in_flight {
+                    slot.in_flight = true;
+                    let (key, data) = (slot.key, *data);
                     self.preload.push(anvil_tasks::Job::spawn(move || {
-                        let loaded = data
+                        let fetched = data
                             .vfs
-                            .read(&key)
+                            .read(key.as_str())
                             .inspect_err(|e| warn!("sound {key}: {e:#}"))
                             .ok()
-                            .map(|b| with_pcm(parse_loaded(&key, b)));
-                        vec![(key, loaded)]
+                            .map(|b| fetch_of(key.as_str(), b, true));
+                        vec![(id, fetched)]
                     }));
                 }
                 Err(true)
@@ -223,54 +318,55 @@ impl Sounds {
         }
     }
 
-    /// Preloads the sound files `paths` for `owner` (`SoundPak::PreLoad`): the loaded ones at once, the rest read in
+    /// Preloads the sound files `ids` for `owner` (`SoundPak::PreLoad`): the loaded ones at once, the rest read in
     /// a background task (one read per file however many owners wait for it); [`collect_preload`] hands `owner` the
     /// whole set ([`HeldSounds`]), replacing its older one.
-    fn warm<'a>(
-        &mut self,
-        data: &GameData,
-        owner: Entity,
-        paths: impl IntoIterator<Item = &'a str>,
-    ) {
-        let mut keys: Vec<Cow<str>> = paths.into_iter().map(normalized).collect();
-        keys.sort_unstable();
-        keys.dedup();
+    fn warm(&mut self, data: &GameData, owner: Entity, ids: &mut Vec<u32>) {
+        ids.sort_unstable();
+        ids.dedup();
         let mut hold = Hold {
             owner,
             files: Vec::new(),
             waiting: Vec::new(),
         };
         let mut todo = Vec::new();
-        for key in keys {
-            match self.cached(&key) {
-                Some(Some(l)) => {
-                    hold.files.push(l);
+        for &id in ids.iter() {
+            let slot = &mut self.files[id as usize];
+            match slot.state {
+                FileState::Loaded(_) => {
+                    slot.holds += 1;
+                    hold.files.push(id);
                     continue;
                 }
-                Some(None) => continue,
-                None => {}
+                FileState::Failed => continue,
+                FileState::Unread => {}
             }
-            let key = key.into_owned();
-            if self.in_flight.insert(key.clone()) {
-                todo.push(key.clone());
+            if !slot.in_flight {
+                slot.in_flight = true;
+                todo.push((id, slot.key));
             }
-            hold.waiting.push(key);
+            hold.waiting.push(id);
         }
-        self.holds.retain(|h| h.owner != owner);
+        if let Some(old) = self.holds.iter().position(|h| h.owner == owner) {
+            let old = self.holds.remove(old);
+            for id in old.files {
+                self.unhold(id);
+            }
+        }
         self.holds.push(hold);
         if todo.is_empty() {
             return;
         }
-        let data = data.clone();
+        let data = *data;
         self.preload.push(anvil_tasks::Job::spawn(move || {
             todo.into_iter()
-                .map(|key| {
-                    let loaded = data
+                .map(|(id, key)| {
+                    let fetched = data
                         .vfs
-                        .read(&key)
+                        .read(key.as_str())
                         .ok()
-                        .map(|b| with_pcm(parse_loaded(&key, b)));
-                    (key, loaded)
+                        .map(|b| fetch_of(key.as_str(), b, true));
+                    (id, fetched)
                 })
                 .collect()
         }));
@@ -281,15 +377,14 @@ impl Sounds {
 /// playing, from that frame, and [`start_awaited`] gives it its voice when the file lands (PORT: a few frames late).
 #[derive(Component)]
 pub(super) struct AwaitedFile {
-    path: String,
-    /// The engine frequency it plays at.
+    id: u32,
     hz: f32,
 }
 
 /// Spawns a 2D sound of `class` playing the file at `path` once (`end` when it ends) at the engine frequency `hz`:
 /// at once when the file is loaded, else when its background read lands ([`AwaitedFile`]). `None` for a file that
 /// cannot be read.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(super) fn start_2d(
     commands: &mut Commands,
     data: &GameData,
@@ -300,7 +395,8 @@ pub(super) fn start_2d(
     volume: f32,
     end: OnEnd,
 ) -> Option<Entity> {
-    let file = match sounds.file_or_fetch(data, path) {
+    let id = sounds.file_id(path);
+    let file = match sounds.fetch(data, id) {
         Ok(f) => Some(f),
         Err(true) => None,
         Err(false) => return None,
@@ -311,10 +407,7 @@ pub(super) fn start_2d(
     match file {
         Some(f) => attach_voice(commands, e, voice_of(f, false, None)),
         None => {
-            commands.entity(e).put(AwaitedFile {
-                path: path.to_owned(),
-                hz,
-            });
+            commands.entity(e).put(AwaitedFile { id, hz });
         }
     }
     Some(e)
@@ -328,7 +421,7 @@ pub(super) fn start_awaited(
     mut waiting: Query<(Entity, &AwaitedFile, &mut VoiceStart)>,
 ) {
     for (e, w, mut start) in &mut waiting {
-        match sounds.file_or_fetch(&data, &w.path) {
+        match sounds.fetch(&data, w.id) {
             Ok(f) => {
                 start.speed = f.speed(w.hz);
                 commands.entity(e).try_strip::<AwaitedFile>();
@@ -340,39 +433,35 @@ pub(super) fn start_awaited(
     }
 }
 
-/// Parses a sound file's header into a [`Loaded`] that streams (`SoundManager::Load`: `.ogg` streams, everything
-/// else a RIFF WAVE); [`with_pcm`] decodes a small WAV.
-fn parse_loaded(key: &str, bytes: Vec<u8>) -> Loaded {
+/// A sound file read: the path and its header say how it plays (`SoundManager::Load`: `.ogg` streams, everything
+/// else a RIFF WAVE); `decode` makes the samples of a WAV of at most [`BUFFER_BYTES`], played from memory.
+fn fetch_of(key: &str, bytes: Vec<u8>, decode: bool) -> Fetched {
     let wav = anvil_sound::wav::parse(&bytes);
     let rate = (!key.ends_with(".ogg")).then(|| wav.as_ref().map_or(ENGINE_HZ as u32, |w| w.rate));
     let mono = wav.is_some_and(|w| w.channels == 1);
-    Loaded {
-        file: SoundFile {
-            bytes: Arc::from(bytes),
-        },
-        pcm: None,
+    let pcm = (decode && rate.is_some() && bytes.len() <= BUFFER_BYTES)
+        .then(|| anvil_sound::decode::wav_samples(&bytes))
+        .flatten();
+    Fetched {
+        bytes,
+        pcm,
         rate,
         mono,
     }
 }
 
-/// A WAV of at most [`BUFFER_BYTES`]: played from memory once decoded.
-fn wants_pcm(l: &Loaded) -> bool {
-    l.rate.is_some() && l.pcm.is_none() && l.file.bytes.len() <= BUFFER_BYTES
-}
-
-/// `l` with its samples decoded when [`wants_pcm`].
-fn with_pcm(mut l: Loaded) -> Loaded {
-    if wants_pcm(&l)
-        && let Some(d) = l.file.decoder()
-    {
-        l.pcm = Some(Pcm {
-            channels: d.channels(),
-            rate: d.rate(),
-            samples: d.collect(),
-        });
+impl Sounds {
+    /// A new session lets the recently played files go.
+    fn forget_recent(&mut self) {
+        for id in core::mem::take(&mut self.recent.ids) {
+            let f = &mut self.files[id as usize];
+            f.recent = false;
+            if f.holds == 0 {
+                self.idle.push(id);
+            }
+        }
+        self.recent.used = 0;
     }
-    l
 }
 
 /// The sound cache clears on `model::ModChanged`. A new session lets the recently played files go.
@@ -382,54 +471,81 @@ pub(super) fn reset_sounds(
     mut fresh: gd_game_core::session::NewSession,
 ) {
     if fresh.begun() {
-        sounds.recent.clear();
+        sounds.forget_recent();
     }
     if mod_changed.read().last().is_some() {
         sounds.clear();
     }
 }
 
-pub(super) fn collect_preload(mut commands: Commands, sounds: &mut Sounds) {
+/// Once a frame: frees the sounds nobody wants, lets go of the files held for creatures that are gone, lands the
+/// finished background reads and completes the preloads whose files all arrived.
+pub(super) fn collect_preload(
+    mut commands: Commands,
+    sounds: &mut Sounds,
+    alive: &Query<(), With<HeldSounds>>,
+) {
+    let sounds = &mut *sounds;
+    sounds.sweep();
+    let mut i = 0;
+    while i < sounds.held.len() {
+        if alive.contains(sounds.held[i].owner) {
+            i += 1;
+        } else {
+            for id in sounds.held.swap_remove(i).files {
+                sounds.unhold(id);
+            }
+        }
+    }
     if sounds.holds.is_empty() && sounds.preload.is_empty() {
         return;
     }
-    let sounds = &mut *sounds;
-    let mut landed: HashMap<String, Option<Loaded>> = HashMap::default();
+    let mut landed: Vec<(u32, Option<Loaded>)> = Vec::new();
     let mut i = 0;
     while i < sounds.preload.len() {
         if let Some(result) = sounds.preload[i].poll() {
             sounds.preload.swap_remove(i);
-            for (key, loaded) in result {
-                sounds.in_flight.remove(&key);
-                sounds.insert(&key, loaded.as_ref());
-                if let Some(l) = &loaded {
-                    sounds.recent.keep(l);
+            for (id, fetched) in result {
+                sounds.files[id as usize].in_flight = false;
+                let loaded = sounds.install(id, fetched);
+                if loaded.is_some() {
+                    sounds.keep(id);
                 }
-                landed.insert(key, loaded);
+                landed.push((id, loaded));
             }
         } else {
             i += 1;
         }
     }
-    let in_flight = &sounds.in_flight;
-    sounds.holds.retain_mut(|h| {
-        let files = &mut h.files;
-        h.waiting.retain(|key| match landed.get(key) {
-            Some(l) => {
-                files.extend(l.clone());
-                false
-            }
-            // Still read, or dropped by a mod change.
-            None => in_flight.contains(key),
-        });
+    let mut i = 0;
+    while i < sounds.holds.len() {
+        let h = &mut sounds.holds[i];
+        let files = &mut sounds.files;
+        h.waiting
+            .retain(|id| match landed.iter().find(|(l, _)| l == id) {
+                Some((_, loaded)) => {
+                    if loaded.is_some() {
+                        files[*id as usize].holds += 1;
+                        h.files.push(*id);
+                    }
+                    false
+                }
+                // Still read, or dropped by a mod change.
+                None => files[*id as usize].in_flight,
+            });
         if !h.waiting.is_empty() {
-            return true;
+            i += 1;
+            continue;
         }
-        commands.entity(h.owner).try_put(HeldSounds {
-            _files: core::mem::take(&mut h.files),
-        });
-        false
-    });
+        let Hold { owner, files, .. } = sounds.holds.remove(i);
+        commands.entity(owner).try_put(HeldSounds);
+        if let Some(old) = sounds.held.iter().position(|h| h.owner == owner) {
+            for id in sounds.held.swap_remove(old).files {
+                sounds.unhold(id);
+            }
+        }
+        sounds.held.push(Held { owner, files });
+    }
 }
 
 /// A creature's `CharacterSounds` paks warmed when it spawns.
@@ -477,7 +593,7 @@ pub(super) fn preload_sounds(
     sounds: &mut Sounds,
     new_chars: Query<Entity, Added<gd_game_core::character::Character>>,
     chars: Query<&gd_game_core::character::Character>,
-    holdings: gd_game::combat_sounds::Holdings,
+    mut holdings: gd_game::combat_sounds::Holdings,
     mut equip: MessageReader<gd_game_core::inventory::EquipmentChanged>,
     loadouts: Query<&gd_game_core::player::Loadout>,
 ) {
@@ -488,19 +604,19 @@ pub(super) fn preload_sounds(
     }
     owners.sort_unstable();
     owners.dedup();
-    let mut paks: Vec<String> = Vec::new();
-    let mut infos = Vec::new();
+    let mut paks: Vec<&'static str> = Vec::new();
+    let mut ids: Vec<u32> = Vec::new();
     for e in owners {
         paks.clear();
         if let Ok(c) = chars.get(e) {
             for slot in CHARACTER_PAKS {
                 paks.extend(gd_game::char_sounds::sound(&data, c, slot));
             }
-            if let Some(rec) = data.db.get(&c.record) {
+            if let Some(rec) = data.db.get_sym(c.record) {
                 paks.extend(
                     CALLBACK_PAKS
                         .iter()
-                        .filter_map(|k| rec.str(k).filter(|s| !s.is_empty()).map(str::to_owned)),
+                        .filter_map(|k| rec.str(k).filter(|s| !s.is_empty())),
                 );
             }
         }
@@ -511,24 +627,16 @@ pub(super) fn preload_sounds(
             &holdings.of(e),
         ));
         if let Ok(loadout) = loadouts.get(e) {
-            for (skill, _) in &loadout
-                .effective_skills(&data.db, &data.skill_trees())
-                .skills
-            {
-                paks.extend(gd_game::combat_sounds::skill_sound_paks(
-                    &data,
-                    skill.as_str(),
-                ));
+            for (skill, _) in &loadout.effective_skills(data.db, data.skill_trees()).skills {
+                gd_game::combat_sounds::skill_sound_paks(&data, *skill, &mut paks);
             }
         }
-        infos.clear();
-        infos.extend(paks.iter().filter_map(|p| sounds.pak(&data, p)));
-        sounds.warm(
-            &data,
-            e,
-            infos
-                .iter()
-                .flat_map(|i| i.names.iter().map(String::as_str)),
-        );
+        ids.clear();
+        for &p in &paks {
+            if let Some(info) = sounds.pak(&data, p) {
+                ids.extend_from_slice(sounds.pak_variants(&info));
+            }
+        }
+        sounds.warm(&data, e, &mut ids);
     }
 }

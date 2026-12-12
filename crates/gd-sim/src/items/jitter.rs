@@ -7,7 +7,7 @@ use gd_rules::Rng;
 /// The item's attribute stream: `ItemEquipment::InitializeItem`
 /// advances the saved seed once (`16807*s - 0x7fffffff*(s/127773)`, i.e. one
 /// Schrage step) and hands that state to every attribute store.
-pub fn item_stream(seed: u32) -> Rng {
+pub(crate) fn item_stream(seed: u32) -> Rng {
     let mut r = Rng(seed);
     r.next();
     r
@@ -19,7 +19,7 @@ pub fn item_stream(seed: u32) -> Rng {
 /// percentage is 0:
 /// `n = (int)((v*pct)*0.01)`, at least 1; `r = next`; `v' = (int)(r % (2n+1) - n) + v`
 /// (unsigned arithmetic), keeping `v` when `|v'| < 1`. No draw when `v == 0`.
-pub fn jitter_int(v: f32, pct: f32, rng: &mut Rng, skip_zero_pct: bool) -> f32 {
+pub(crate) fn jitter_int(v: f32, pct: f32, rng: &mut Rng, skip_zero_pct: bool) -> f32 {
     if v == 0.0 || (skip_zero_pct && pct == 0.0) {
         return v;
     }
@@ -36,7 +36,7 @@ pub fn jitter_int(v: f32, pct: f32, rng: &mut Rng, skip_zero_pct: bool) -> f32 {
 
 /// `SkillAttribute::Jitter`: like [`jitter_int`] but without the
 /// "at least 1" rule (a span of 0 still draws) and no percentage check.
-pub fn jitter_skill(v: f32, pct: f32, rng: &mut Rng) -> f32 {
+pub(crate) fn jitter_skill(v: f32, pct: f32, rng: &mut Rng) -> f32 {
     if v == 0.0 {
         return v;
     }
@@ -55,7 +55,7 @@ pub fn jitter_skill(v: f32, pct: f32, rng: &mut Rng) -> f32 {
 /// `v * (1 + unit*2p - p)` clamped to [0, 100], one draw per value.
 // `max().min()`, not `clamp`: a NaN becomes 0.
 #[allow(clippy::manual_clamp)]
-pub fn jitter_continuous(v: f32, pct: f32, rng: &mut Rng) -> f32 {
+pub(crate) fn jitter_continuous(v: f32, pct: f32, rng: &mut Rng) -> f32 {
     let p = pct * PCT;
     let lo = -p;
     let span = p - lo;
@@ -71,7 +71,7 @@ pub fn jitter_continuous(v: f32, pct: f32, rng: &mut Rng) -> f32 {
 /// `n = (int)(v * pct * 0.01)` (1 when 0; negative for a negative value, so
 /// the "min" of a negative value is the one nearer 0), `v -/+ n` only when its
 /// magnitude stays >= 1, else `v`; 0 stays 0.
-pub fn jitter_bound(v: f32, pct: f32, max: bool, skip_zero_pct: bool) -> f32 {
+pub(crate) fn jitter_bound(v: f32, pct: f32, max: bool, skip_zero_pct: bool) -> f32 {
     if v == 0.0 || (skip_zero_pct && pct == 0.0) {
         return v;
     }
@@ -115,7 +115,7 @@ impl Roll<'_> {
     /// (`ConversionAttribute::MinJitter` / `MaxJitter`).
     // `max().min()`, not `clamp`: a NaN becomes 0.
     #[allow(clippy::manual_clamp)]
-    pub fn continuous(&mut self, v: f32, pct: f32) -> f32 {
+    pub(crate) fn continuous(&mut self, v: f32, pct: f32) -> f32 {
         match self {
             Roll::Seeded(rng) => jitter_continuous(v, pct, rng),
             Roll::Bound { max } => {

@@ -27,13 +27,13 @@
 use crate::prelude::*;
 
 /// Toss speed (m/s), `ItemDropper::Update`.
-pub const TOSS_SPEED: f32 = 3.0;
+pub(crate) const TOSS_SPEED: f32 = 3.0;
 /// Wait after the loot job before the first batch (ms).
-pub const FIRST_DELAY_MS: f32 = 250.0;
+pub(crate) const FIRST_DELAY_MS: f32 = 250.0;
 /// Interval between batches for one player (ms; divided by the players).
-pub const BATCH_INTERVAL_MS: f32 = 200.0;
+pub(crate) const BATCH_INTERVAL_MS: f32 = 200.0;
 pub const MIN_DROP_HEIGHT: f32 = 1.0;
-pub const MIN_DROP_RADIUS: f32 = 0.4;
+pub(crate) const MIN_DROP_RADIUS: f32 = 0.4;
 
 /// `GetLootDropRadius` of a chest, destructible or shrine whose record's
 /// `actorRadius` is `actor_radius`.

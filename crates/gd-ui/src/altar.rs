@@ -333,7 +333,7 @@ fn reagent_name(db: &Database, tags: &TagTable, reagent: &str) -> String {
 
 fn reagent_item(rec: &str) -> Item {
     Item {
-        base_name: rec.to_owned(),
+        base_name: rec.into(),
         stack_count: 1,
         var1: 1,
         ..Default::default()
@@ -350,7 +350,7 @@ struct Glow {
     fps: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
     mut commands: Commands,
     window: Res<Window>,
@@ -386,7 +386,6 @@ fn build(
         counts.0 = Some(inv.version);
     }
     let (all, held) = (&counts.1, &counts.2);
-    // Hover and scroll are not in the signature: `live` and `tooltip` show them.
     let sk = size.extend(assets.scale(size).to_bits());
     let changed = !built.as_ref().is_some_and(|(s, offering, altar, tab, h)| {
         *s == sk
@@ -436,7 +435,7 @@ fn build(
         1.0 / win.scale_factor(),
         Vec2::new(size.x as f32, size.y as f32),
     );
-    let tags = ui.fonts.tags.clone();
+    let tags = ui.fonts.tags;
     let field = |k: &str| rec.str(k).unwrap_or("").to_string();
     let wr = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, s);
     let o = Vec2::new(wr.x, wr.y);
@@ -459,7 +458,7 @@ fn build(
         let Some(t) = ui.record(&field(key)) else {
             continue;
         };
-        let tb = TextBox::from_record(&t);
+        let tb = TextBox::from_record(t);
         if let Some(path) = t.str("bitmapName")
             && let Some((h, _)) = ui.image(path)
         {
@@ -475,7 +474,7 @@ fn build(
             );
             ui.quad_stretch(h, r, Color::WHITE);
         }
-        let text = tb.tag.as_deref().map(|t| tag(&tags, t)).unwrap_or_default();
+        let text = tb.tag.as_deref().map(|t| tag(tags, t)).unwrap_or_default();
         ui.text(&tb, o, &text);
     }
     for (i, key) in ["reagentTabButton1", "reagentTabButton2"]
@@ -507,7 +506,7 @@ fn build(
                     .entity(e)
                     .insert((TabFocus(tab), Visibility::Hidden));
             }
-            ui.record_button_sound(r, &b);
+            ui.record_button_sound(r, b);
             layout.buttons.push((r, Part::Tab(tab)));
         }
     }
@@ -533,7 +532,7 @@ fn build(
             .str("bitmapName")
             .and_then(|p| ui.image(p))
             .map_or(32.0, |(_, sz)| sz.x as f32);
-        let ntb = TextBox::from_record(&name);
+        let ntb = TextBox::from_record(name);
         let disabled = field("altarListDisabledFont");
         let step = bg_sz.y as f32 + 2.0;
         let content = list.len() as f32 * step;
@@ -560,9 +559,8 @@ fn build(
             );
             ui.quad(bg_img.clone(), row, None, Color::WHITE);
             let ro = Vec2::new(clip.x, row.y);
-            // The reagent's bitmap at the icon's width, centred on the row.
             if let Some(info) = inv.info(&reagent_item(r))
-                && let Some((h, isz)) = ui.image(&info.resolved.bitmap)
+                && let Some((h, isz)) = ui.image(info.resolved.bitmap)
             {
                 let w = ui.sc(icon_w);
                 let hgt = w * isz.y as f32 / isz.x.max(1) as f32;
@@ -580,7 +578,7 @@ fn build(
             } else {
                 n.to_string()
             };
-            let text = format!("[{count}] {}", reagent_name(db, &tags, r));
+            let text = format!("[{count}] {}", reagent_name(db, tags, r));
             let style = if n == 0 && !disabled.is_empty() {
                 disabled.clone()
             } else {
@@ -685,7 +683,7 @@ fn build(
                     &[gd_sim::skill_tooltip::Arg::Num(need as f32)],
                 )
             };
-            let qtb = TextBox::from_record(&q);
+            let qtb = TextBox::from_record(q);
             if let Some(style) = qtb.style.as_deref() {
                 let e = ui.text_with_style(&qtb, style, o, &text);
                 if have < need
@@ -708,12 +706,12 @@ fn build(
         (
             "altarLootBonusScrollWindow",
             "altarLootBonusBox",
-            loot_lines(db, &tags, mode.0.ultimate_veteran(), &levels),
+            loot_lines(db, tags, mode.0.ultimate_veteran(), &levels),
         ),
         (
             "altarMonsterBonusScrollWindow",
             "altarMonsterBonusBox",
-            monster_lines(db, &tags, mode.0, &levels),
+            monster_lines(db, tags, mode.0, &levels),
         ),
     ];
     for (k, (win_key, box_key, lines)) in lists.into_iter().enumerate() {
@@ -778,10 +776,10 @@ fn build(
         let Some(b) = ui.record(&field(key)) else {
             continue;
         };
-        let text = b.str("textTag").map(|t| tag(&tags, t));
+        let text = b.str("textTag").map(|t| tag(tags, t));
         if let Some((r, e)) = super::window::static_button_live(
             &mut ui,
-            &b,
+            b,
             o,
             enabled,
             text.as_deref()
@@ -789,7 +787,7 @@ fn build(
         ) {
             ui.commands.entity(e).put(AltarButton(part, enabled));
             if enabled {
-                ui.record_button_sound(r, &b);
+                ui.record_button_sound(r, b);
                 layout.buttons.push((r, part));
             }
         }
@@ -835,7 +833,7 @@ fn open_hook(
     menu.show(None, altar.reagents.clone());
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn clicks(
     #[cfg(feature = "dev")] (hooks, mut scripted, mut fresh): (
@@ -874,7 +872,6 @@ pub fn clicks(
         wheel.clear();
         return;
     }
-    // A shrinking list (a reagent removed) can leave a pane scrolled past its new end.
     for i in 0..3 {
         let max = layout.panes[i].map_or(0.0, |x| x.1);
         if menu.scroll[i] > max {
@@ -884,10 +881,7 @@ pub fn clicks(
     let rec = db.get(RECORD);
     let play = |sound: &mut MessageWriter<gd_game_core::visuals::PlaySound>, key: &str| {
         if let Some(pak) = rec.and_then(|r| r.str(key)).filter(|p| !p.is_empty()) {
-            sound.write(gd_game_core::visuals::PlaySound {
-                pak: pak.to_owned(),
-                at: None,
-            });
+            sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
         }
     };
     #[cfg(feature = "dev")]
@@ -1013,7 +1007,7 @@ fn live_and_tooltip(
     tooltip(b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn live(
     window: Res<Window>,
     menu: Res<AltarMenu>,
@@ -1056,7 +1050,7 @@ fn live(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn tooltip(
     window: Res<Window>,
     menu: Res<AltarMenu>,

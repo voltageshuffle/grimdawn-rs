@@ -1,12 +1,8 @@
 //! The gameplay's data leaf: components, resources, messages, pure resolvers
 //! and system sets. No systems live here — `gd-game` adds those; `gd-render`
 //! reads this crate directly. Layering: `docs/architecture.md`.
-//!
-//! Binary size: a system with a large body carries `#[inline(never)]`: the ECS inlines a system into both
-//! `run_unsafe` and `run_without_applying_deferred`, which would duplicate the body.
-// the engine system parameters are long by nature.
-#![allow(clippy::type_complexity)]
 #![no_std]
+#![feature(thread_local)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
@@ -25,7 +21,7 @@ macro_rules! fixed_sym {
 
 pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
@@ -33,6 +29,7 @@ pub mod prelude {
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_utils::prelude::*;
+    pub use gd_formats::sym::Sym;
     pub use log::{debug, error, info, warn};
 }
 
@@ -50,12 +47,12 @@ pub mod creature;
 pub mod data;
 pub mod day_clock;
 pub mod entry;
-pub mod factions;
 pub mod floating;
 #[cfg(feature = "dev")]
 pub mod hooks;
 pub mod illusion;
 pub mod inventory;
+pub mod item_infos;
 pub mod levels;
 pub mod monster_skills;
 pub mod monsters;

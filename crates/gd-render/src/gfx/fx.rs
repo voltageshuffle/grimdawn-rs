@@ -21,8 +21,8 @@ use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::{Mat4, Vec4};
 use gd_formats::pfx::Blend;
 
+use super::state;
 use crate::fx::render::ParticleMaterial;
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
@@ -48,6 +48,30 @@ pub struct FxDraw {
     pub bounds: Option<anvil_scene::primitives::Aabb>,
     /// Draw order: the material's shader queue, then its `order` (`(u32::MAX, u32::MAX)` without a material).
     pub queue: (u32, u32),
+}
+
+impl FxDraw {
+    /// A never-culled, unscrolled, hard-edged emitter or ribbon mesh of an offscreen view, drawn in its
+    /// shader's queue order.
+    pub(super) fn offscreen(
+        mesh: AssetId<anvil_scene::mesh::Mesh>,
+        material: AssetId<ParticleMaterial>,
+        world_from_local: Mat4,
+        materials: &Assets<ParticleMaterial>,
+    ) -> Self {
+        let found = materials.get(material);
+        Self {
+            mesh,
+            material,
+            world_from_local,
+            particles: found.map(|m| m.particles.id()),
+            soft: false,
+            scroll: (0.0, 0.0),
+            soft_distance: 0.0,
+            bounds: None,
+            queue: found.map_or((u32::MAX, u32::MAX), |m| (m.sort, m.order)),
+        }
+    }
 }
 
 #[repr(C)]
@@ -90,7 +114,7 @@ pub struct FxPipelines {
 
 impl FxPipelines {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
@@ -114,7 +138,7 @@ impl FxPipelines {
 
     fn build(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
         v: FxVariant,
@@ -133,29 +157,9 @@ impl FxPipelines {
         } else {
             gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA
         };
-        let blend = gpu::BlendState {
-            color: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::SRC_ALPHA,
-                dst_factor: dst,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-            alpha: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::ZERO,
-                dst_factor: gpu::vk::BlendFactor::ONE,
-                operation: gpu::vk::BlendOp::ADD,
-            },
-        };
-        let target = [Some(gpu::ColorTargetState {
-            format,
-            blend: Some(blend),
-            write_mask: gpu::ColorWrites::ALL,
-        })];
-        let depth = gpu::DepthStencilState {
-            format: depth_format,
-            depth_write_enabled: false,
-            depth_compare: v.depth_compare,
-            bias: gpu::DepthBiasState::default(),
-        };
+        let blend = state::blend(gpu::vk::BlendFactor::SRC_ALPHA, dst, state::KEEP_ALPHA);
+        let target = state::target(format, Some(blend));
+        let depth = state::depth(depth_format, v.depth_compare, false);
         let p = pipeline::create(
             gfx,
             "anvil_gfx_fx",
@@ -165,18 +169,14 @@ impl FxPipelines {
             &[vertex_layout()],
             &target,
             Some(depth),
-            gpu::PrimitiveState {
-                topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
-                cull_mode: gpu::vk::CullModeFlags::NONE,
-                front_face: gpu::vk::FrontFace::COUNTER_CLOCKWISE,
-            },
+            gpu::PrimitiveState::default(),
         );
         self.variants.insert(v, p);
         Ok(())
     }
 
-    fn get(&self, v: FxVariant) -> Option<&gpu::RenderPipeline> {
-        self.variants.get(&v)
+    fn get(&self, v: FxVariant) -> Option<gpu::RenderPipeline> {
+        self.variants.get(&v).copied()
     }
 }
 
@@ -192,15 +192,19 @@ pub struct FxFrame {
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
     variant: FxVariant,
+    /// Indices to draw: the live particles' quads (6 each) of a billboard emitter, `u32::MAX` for a ribbon mesh
+    /// (all of it). The emitter's mesh is sized to its grow-only capacity; the slots past the live count only
+    /// collapse to a point in the vertex shader, so they are not drawn.
+    indices: u32,
 }
 
 impl FxFrame {
     /// Prepare the frame's records + draw list. `scene_depth` is a copy of the scene depth after
     /// the opaque passes (the soft draws fade against it); `None` draws soft items hard-edged.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         p: &mut FxPipelines,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
@@ -213,7 +217,7 @@ impl FxFrame {
         buffers: &Assets<ShaderBuffer>,
         shader_buffers: &mut ShaderBufferFrame,
         arena: &mut gpu::FrameArena,
-        scene_depth: Option<&gpu::TextureView>,
+        scene_depth: Option<gpu::TextureView>,
     ) {
         self.push = None;
         self.depth_read = None;
@@ -251,9 +255,23 @@ impl FxFrame {
             if p.build(gfx, format, depth_format, variant).is_err() {
                 continue;
             }
-            let particles = match draw.particles {
-                Some(id) => shader_buffers.address(arena, buffers, id),
-                None => 0,
+            let (particles, indices) = match draw.particles {
+                Some(id) => {
+                    // The buffer header's x: the live particle count as u32 bits (`fx::render::fill_buffer`).
+                    let live = buffers
+                        .get(id)
+                        .and_then(|b| b.cast_slice::<u32>())
+                        .and_then(|s| s.first().copied())
+                        .unwrap_or(0);
+                    if live == 0 {
+                        continue;
+                    }
+                    (
+                        shader_buffers.address(arena, buffers, id),
+                        live.saturating_mul(6),
+                    )
+                }
+                None => (0, u32::MAX),
             };
             self.records.push(FxRecord {
                 world_from_local: draw.world_from_local,
@@ -264,15 +282,16 @@ impl FxFrame {
                     draw.soft_distance,
                 ),
                 particles,
-                tex: tex.view.index(),
+                tex: tex.view_index,
                 smp: tex.sampler_index,
             });
             self.draws.push(RecordedDraw {
                 mesh: draw.mesh,
                 variant,
+                indices,
             });
             if soft && self.depth_read.is_none() {
-                self.depth_read = scene_depth.map(|d| d.texture().clone());
+                self.depth_read = scene_depth.map(|d| gfx.view_texture(d));
             }
         }
         if self.records.is_empty() {
@@ -282,7 +301,7 @@ impl FxFrame {
             view: addrs.view,
             globals: addrs.globals,
             draws: arena.push_slice(&self.records).address,
-            scene_depth: scene_depth.map_or(0, gpu::TextureView::index),
+            scene_depth: scene_depth.map_or(0, |d| gfx.view_index(d)),
             _pad: 0,
         });
     }
@@ -290,27 +309,21 @@ impl FxFrame {
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        target: gpu::TextureView,
+        depth: gpu::TextureView,
         p: &FxPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
     ) {
         let Some(push) = &self.push else { return };
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: self.depth_read.as_ref().as_slice(),
-            colors: &[gpu::Attachment {
-                view: target,
-                load,
-                store: true,
-            }],
-            depth: Some(gpu::DepthAttachment {
-                view: depth,
-                load: gpu::Load::Load,
-                store: true,
-                read_only: false,
-            }),
-        });
+        let mut pass = state::begin_scene(
+            encoder,
+            self.depth_read.as_slice(),
+            target,
+            load,
+            depth,
+            gpu::Load::Load,
+        );
         let mut pushed = false;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(draw.mesh) else {
@@ -326,7 +339,11 @@ impl FxFrame {
             }
             pass.set_vertex_buffer(0, gpu.vertex_buffer.range(0));
             pass.set_index_buffer(gpu.index_buffer.range(0), gpu.index_format);
-            pass.draw_indexed(0..gpu.index_count, 0, i as u32..i as u32 + 1);
+            pass.draw_indexed(
+                0..draw.indices.min(gpu.index_count),
+                0,
+                i as u32..i as u32 + 1,
+            );
         }
     }
 }

@@ -5,7 +5,6 @@
 //!
 //! One fullscreen triangle, no vertex buffers; the HDR texture is read through its bindless index (`TonemapPush`).
 
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::pipeline;
 
@@ -26,7 +25,7 @@ pub struct TonemapPass {
 
 impl TonemapPass {
     pub fn new(
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         swapchain_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_tonemap", &[])?;
@@ -55,13 +54,14 @@ impl TonemapPass {
 
     pub fn record(
         &self,
+        gfx: &gpu::Device,
         encoder: &mut gpu::CommandEncoder,
-        hdr_view: &gpu::TextureView,
-        swapchain_view: &gpu::TextureView,
+        hdr_view: gpu::TextureView,
+        swapchain_view: gpu::TextureView,
         enabled: bool,
     ) {
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[hdr_view.texture()],
+            reads: &[gfx.view_texture(hdr_view)],
             colors: &[gpu::Attachment {
                 view: swapchain_view,
                 load: gpu::Load::DontCare,
@@ -69,11 +69,11 @@ impl TonemapPass {
             }],
             depth: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline);
         pass.push(
             0,
             &TonemapPush {
-                hdr: hdr_view.index(),
+                hdr: gfx.view_index(hdr_view),
                 smp: gpu::SAMPLER_LINEAR_CLAMP,
                 enabled: u32::from(enabled),
             },
@@ -82,23 +82,16 @@ impl TonemapPass {
     }
 }
 
-pub fn hdr_target(gfx: &GfxDevice, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
+pub fn hdr_target(gfx: &gpu::Device, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
     // The first world pass clears the full HDR target before tonemapping reads it.
-    let tex = gfx
-        .device
-        .create_texture_undefined(&gpu::TextureDescriptor {
-            label: Some("anvil_gfx_hdr"),
-            size: gpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            format: HDR_FORMAT,
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                | gpu::TextureUsages::TEXTURE_BINDING
-                | gpu::TextureUsages::COPY_SRC,
-        });
-    let view = tex.create_view(&gpu::TextureViewDescriptor::default());
-    (tex, view)
+    super::state::texture_undefined(
+        gfx,
+        "anvil_gfx_hdr",
+        width,
+        height,
+        HDR_FORMAT,
+        gpu::TextureUsages::RENDER_ATTACHMENT
+            | gpu::TextureUsages::TEXTURE_BINDING
+            | gpu::TextureUsages::COPY_SRC,
+    )
 }

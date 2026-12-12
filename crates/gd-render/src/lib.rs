@@ -5,25 +5,25 @@
 //! presentation state (`render::weather::WeatherState`) the app's weather driver writes; the menu backdrop lights
 //! itself through [`gd_game_core::backdrop::MenuBackdrop`].
 #![no_std]
-#![allow(clippy::type_complexity)]
+#![allow(clippy::type_complexity)] // engine query tuples
 extern crate alloc;
 
 /// The ECS and app surface this crate uses, from the engine facade crates.
 pub mod prelude {
-    pub use anvil_app::time::{RealTime, Time};
-    pub use anvil_app::{AddMsg, EntityPut, InitDefault};
+    pub use anvil_app::time::Time;
+    pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_platform::math::Float as _;
-    pub use anvil_scene::color::{Color, LinearRgba, Srgba};
+    pub use anvil_scene::color::Color;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_scene::window::Window;
     pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, trace, warn};
+    pub use log::{debug, info, warn};
 }
 
 pub mod beams;

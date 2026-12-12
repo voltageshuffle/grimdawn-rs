@@ -45,7 +45,7 @@ impl RotationSpeed {
 }
 
 /// `RotateTowards` does nothing for a direction shorter than this.
-pub const MIN_DIRECTION: f32 = 0.2;
+pub(crate) const MIN_DIRECTION: f32 = 0.2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Turned {

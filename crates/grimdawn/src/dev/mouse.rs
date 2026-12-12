@@ -12,7 +12,7 @@ pub fn plugin(app: &mut App) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn scripted_mouse(
     hooks: Res<Hooks>,
     time: Res<RealTime>,
@@ -47,7 +47,6 @@ pub(super) fn scripted_mouse(
         match event.as_str() {
             "down" | "up" | "rdown" | "rup" | "log" => {}
             "item" => {
-                // The shown label of the nearest ground item that is an item.
                 let label = labels
                     .iter()
                     .filter(|(_, _, v)| **v != Visibility::Hidden)

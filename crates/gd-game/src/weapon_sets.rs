@@ -43,7 +43,7 @@ pub struct WeaponSetsPlugin;
 
 impl Plugin for WeaponSetsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<SwapWeapons>().add_systems(
+        app.add_message::<SwapWeapons>().add_systems(
             Update,
             weapon_swaps
                 .run_if(resource_exists::<gd_game_core::inventory::Inventory>)

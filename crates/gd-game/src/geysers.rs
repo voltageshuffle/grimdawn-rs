@@ -17,7 +17,7 @@ pub struct GeysersPlugin;
 
 impl Plugin for GeysersPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<Fire>().add_systems(
+        app.add_message::<Fire>().add_systems(
             Update,
             fire.after(crate::casting::CastingSet)
                 .before(gd_game_core::combat::CombatSet),
@@ -69,8 +69,7 @@ fn fire(
     markers: Query<&Transform, With<GeyserMarker>>,
 ) {
     for m in msgs.read() {
-        let (Ok(at), Some(rec)) = (casters.get(m.caster), data.db.get(m.cast.skill.as_str()))
-        else {
+        let (Ok(at), Some(rec)) = (casters.get(m.caster), data.db.get_sym(m.cast.skill)) else {
             continue;
         };
         let found: Vec<(f32, Vec3)> = markers

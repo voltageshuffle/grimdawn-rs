@@ -68,7 +68,6 @@ pub fn flow_columns(
 ) -> FlowLayout {
     let n = cols.len();
     let usable = content.w - 2.0 * pad;
-    // A control with no left label does not push the column.
     let label_w: Vec<f32> = cols
         .iter()
         .map(|col| col.iter().map(|r| r.label_w).fold(0.0, f32::max))
@@ -91,7 +90,6 @@ pub fn flow_columns(
     let fits = |w: &[f32]| -> bool {
         w.iter().sum::<f32>() + col_gap_min * n.saturating_sub(1) as f32 <= usable
     };
-    // Binary search for the largest shrink factor that fits.
     let mut f = 1.0;
     if n > 1 && !fits(&widths_at(f)) {
         let (mut lo, mut hi) = (0.0, 1.0);
@@ -119,7 +117,6 @@ pub fn flow_columns(
         col_x.push(x);
         x += w + gap;
     }
-    // A too-wide column is cut, not pushed out.
     let col_w: Vec<f32> = col_x
         .iter()
         .zip(col_w)

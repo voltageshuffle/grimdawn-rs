@@ -28,11 +28,11 @@ pub struct PointsPlugin;
 
 impl Plugin for PointsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<SpendAttribute>()
-            .add_msg::<ResetAttributes>()
-            .add_msg::<RaiseSkill>()
-            .add_msg::<UndoSkillPoints>()
-            .add_msg::<CommitSkillUndo>()
+        app.add_message::<SpendAttribute>()
+            .add_message::<ResetAttributes>()
+            .add_message::<RaiseSkill>()
+            .add_message::<UndoSkillPoints>()
+            .add_message::<CommitSkillUndo>()
             .init_default::<SkillUndo>()
             .configure_sets(
                 Update,
@@ -261,13 +261,12 @@ fn raise_skills(
         }
         let level = progress.progress.level;
         let trees = data.skill_trees();
-        let trees = &*trees;
         let Some(t) = trees.tree(tree) else {
             info!("cannot raise {skill}: {tree} is no class tree");
             continue;
         };
         let new = loadout.skills.level(*skill) == 0;
-        if let Err(why) = loadout.skills.try_raise(&data.db, trees, t, *skill, level) {
+        if let Err(why) = loadout.skills.try_raise(data.db, trees, t, *skill, level) {
             info!("cannot raise {skill}: {why}");
             continue;
         }
@@ -276,8 +275,8 @@ fn raise_skills(
         if new
             && data
                 .db
-                .get(skill.as_str())
-                .is_some_and(|r| gd_sim::skills::is_toggle(&r.class))
+                .get_sym(*skill)
+                .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
         {
             loadout.skills.inactive.insert(*skill);
         }
@@ -293,7 +292,7 @@ fn raise_skills(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 fn undo_skill_points(
     mut commands: Commands,
     data: Res<GameData>,
@@ -327,7 +326,7 @@ fn undo_skill_points(
                 && pane.refunds > 0
             {
                 let n = pane.refunds.min(r.used);
-                let back = gd_sim::reclamation::payback(&data.db, r.used, n);
+                let back = gd_sim::reclamation::payback(data.db, r.used, n);
                 r.used -= n;
                 crate::loot::add_gold(&mut progress.gold, back as i64);
                 info!("reclamation: undo {n} refund(s), {back} iron bits back");

@@ -13,8 +13,7 @@ use crate::monsters::ProxyStates;
 use crate::movement::MovePath;
 use crate::nav::Nav;
 use crate::prelude::*;
-use alloc::sync::Arc;
-use gd_game_core::character::{AnimCallback, CharState, Character};
+use gd_game_core::character::{AnimCallback, CharCold, CharPose, CharState, Character};
 use gd_game_core::data::GameData;
 use gd_game_core::monsters::Monster;
 use gd_game_core::player::Player;
@@ -25,15 +24,14 @@ pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<MonsterKilled>()
-            .add_msg::<HitLanded>()
-            .add_msg::<AttackMade>()
-            .add_msg::<CounterHit>()
-            .add_msg::<LifeSubtracted>()
-            .add_msg::<LinkedAttack>()
-            .add_msg::<Influenced>()
+        app.add_message::<MonsterKilled>()
+            .add_message::<HitLanded>()
+            .add_message::<AttackMade>()
+            .add_message::<CounterHit>()
+            .add_message::<LifeSubtracted>()
+            .add_message::<LinkedAttack>()
+            .add_message::<Influenced>()
             .add_observer(body_bounds_on_insert)
-            // Speeds reach the animation the frame the profile rebuilds them.
             .add_systems(
                 Update,
                 sync_speeds
@@ -42,7 +40,6 @@ impl Plugin for CombatPlugin {
                     .before(gd_game_core::character::CharacterStage::Drive),
             )
             .add_systems(Update, block_recovery)
-            // Body boxes are this frame's pose: right after the advance in Update.
             .add_systems(
                 Update,
                 posed_bounds
@@ -98,10 +95,8 @@ impl Plugin for CombatPlugin {
 pub struct HitLanded {
     pub attacker: Entity,
     pub target: Entity,
-    /// The skill used (None: a plain weapon swing).
     pub skill: Option<Sym>,
     pub critical: bool,
-    /// Melee (plain swings and weapon skills, not ranged weapons).
     pub melee: bool,
     pub blocked: bool,
     /// Taunt the attack exerted: the anger `ControllerMonster::TauntMe` adds for the attacker
@@ -110,8 +105,32 @@ pub struct HitLanded {
     /// The attack's damage types (`CombatAttributeAccumulator::GetDamageTypes` of `ParametersCombat`, no filter:
     /// `Skill_PassiveOnHitBuffShield::OnHitActivation`): the weapon's physical / pierce parts, typed hits, DoTs,
     /// debuffs and crowd control, whatever the defenses and absorb filters left of them ([`gd_sim::actor::Hit::types`]).
-    /// Collected only for a target with on-hit procs ([`crate::autocast::Autocasts`]); empty for anyone else.
-    pub types: Vec<gd_sim::attributes::CombatType>,
+    /// A bit per type (`CombatType as u32`, [`type_mask`]). Collected only for a target with on-hit procs
+    /// ([`crate::autocast::Autocasts`]); 0 for anyone else.
+    pub types: u64,
+}
+
+/// The bits of every [`gd_sim::attributes::CombatType`] ([`gd_sim::actor::Hit::types`] carries bits of other
+/// kinds too).
+pub const COMBAT_TYPE_BITS: u64 = {
+    let mut m = 0;
+    let mut i = 0;
+    while i < gd_sim::attributes::CombatType::ALL.len() {
+        let bit = gd_sim::attributes::CombatType::ALL[i] as u32;
+        if bit < 64 {
+            m |= 1 << bit;
+        }
+        i += 1;
+    }
+    m
+};
+
+/// `types` as the bits of [`HitLanded::types`].
+pub fn type_mask(types: &[gd_sim::attributes::CombatType]) -> u64 {
+    types
+        .iter()
+        .filter(|&&t| (t as u32) < 64)
+        .fold(0, |m, &t| m | 1 << t as u32)
 }
 
 /// An attack made on a target, hit or miss (`SkillServices_Character::AttackingEnemy`): the `AttackEnemy(Crit)`
@@ -120,7 +139,6 @@ pub struct HitLanded {
 pub struct AttackMade {
     pub attacker: Entity,
     pub target: Entity,
-    /// The skill used (None: a plain weapon swing).
     pub skill: Option<Sym>,
     /// The weapon-pool skill a picked pool attack belongs to (`Skill_WPAttack`'s parent skill, what
     /// `SkillAutoCastController::IsGrantingSkill` follows).

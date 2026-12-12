@@ -26,13 +26,18 @@ use gd_formats::ui::{Rect as URect, TextAlign};
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct ButtonSound {
     pub rect: URect,
-    pub over: Option<String>,
-    pub down: Option<String>,
+    pub over: Option<&'static str>,
+    pub down: Option<&'static str>,
 }
 
 impl Ui<'_, '_, '_> {
-    pub fn button_sound(&mut self, rect: URect, over: Option<&str>, down: Option<&str>) {
-        let s = |v: Option<&str>| v.filter(|s| !s.is_empty()).map(str::to_owned);
+    pub fn button_sound(
+        &mut self,
+        rect: URect,
+        over: Option<&'static str>,
+        down: Option<&'static str>,
+    ) {
+        let s = |v: Option<&'static str>| v.filter(|s| !s.is_empty());
         self.spawn_sound(ButtonSound {
             rect,
             over: s(over),
@@ -46,7 +51,7 @@ impl Ui<'_, '_, '_> {
 
     pub fn record_path_button_sound(&mut self, rect: URect, rec: &str) {
         if let Some(b) = self.record(rec) {
-            self.record_button_sound(rect, &b);
+            self.record_button_sound(rect, b);
         }
     }
 
@@ -77,19 +82,12 @@ pub fn button_sounds(
     hovered: Option<&ButtonSound>,
     last: &mut Option<URect>,
     pressed: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
+) -> [Option<&'static str>; 2] {
     let rect = hovered.map(|b| b.rect);
-    if rect != *last
-        && let Some(o) = hovered.and_then(|b| b.over.clone())
-    {
-        out.push(o);
-    }
+    let over = hovered.and_then(|b| b.over).filter(|_| rect != *last);
     *last = rect;
-    if pressed && let Some(d) = hovered.and_then(|b| b.down.clone()) {
-        out.push(d);
-    }
-    out
+    let down = hovered.and_then(|b| b.down).filter(|_| pressed);
+    [over, down]
 }
 
 pub type RootZ<'w, 's> = Query<'w, 's, (Option<&'static GlobalZIndex>, Option<&'static ZIndex>)>;
@@ -111,7 +109,10 @@ pub fn frontmost<'a>(
         .map(|(b, ..)| b)
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "input tuple mirrors the system param set"
+)]
 pub fn mouse_input(
     a: (
         Res<ButtonInput<MouseButton>>,
@@ -122,7 +123,7 @@ pub fn mouse_input(
         MessageWriter<gd_game_core::visuals::PlaySound>,
     ),
     b: (
-        Res<crate::keys::KeyBindings>,
+        ResMut<crate::keys::KeyBindings>,
         Res<ButtonInput<MouseButton>>,
         Res<gd_game_core::pause::GamePause>,
         MessageReader<anvil_app::input::MouseWheel>,
@@ -142,7 +143,10 @@ pub fn play_button_sounds(
 ) {
     let p = super::cursor_px(&window);
     let hovered = p.and_then(|p| frontmost(p, &buttons, &roots));
-    for pak in button_sounds(hovered, &mut last, mouse.just_pressed(MouseButton::Left)) {
+    for pak in button_sounds(hovered, &mut last, mouse.just_pressed(MouseButton::Left))
+        .into_iter()
+        .flatten()
+    {
         sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
 }

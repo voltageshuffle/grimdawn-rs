@@ -30,10 +30,10 @@
 //! under `GD_OPTIONS`; the menu idle is the doll's looped long idle; the menu ambience (`StartAmbient`) and the
 //! scene's two breakable containers are not shown; the music plays at the area music's volume (0.6).
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_tasks::Job;
 use gd_formats::map::MapFile;
+use gd_formats::options::Opt;
 use gd_formats::options::Value;
 use gd_game_core::backdrop::{MenuBackdrop, MenuView};
 use gd_game_core::camera::GameCamera;
@@ -120,7 +120,11 @@ pub fn menu_view(data: &GameData, option: i32) -> Option<(MenuView, f32)> {
     ))
 }
 
-type Built = anyhow::Result<(Arc<MapFile>, Vec<(usize, LevelCpu)>)>;
+type Built = anyhow::Result<(
+    MapFile,
+    Vec<(usize, LevelCpu)>,
+    gd_render::render::terrain::LayerBag,
+)>;
 
 #[derive(Resource)]
 pub struct MenuScene {
@@ -138,12 +142,12 @@ impl MenuScene {
 }
 
 /// Opens the picked record's scene, in place of another record's (`MainMenu::LoadMenuRecord`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn open_scene(
     mut commands: Commands,
     data: Res<GameData>,
     mut sounds: ResMut<gd_audio::Sounds>,
-    layers: Res<gd_render::render::terrain::TerrainLayers>,
+    mut layers: ResMut<gd_render::render::terrain::TerrainLayers>,
     grass: Res<gd_render::render::grass::GrassQuality>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut options: Option<ResMut<GameOptions>>,
@@ -153,18 +157,12 @@ fn open_scene(
     // No options file: the engine's defaults, whose first run picks the third expansion's.
     let mut option = 3;
     if let Some(o) = options.as_mut() {
-        if !o.flag("gdx3FirstRun") {
-            o.set("mainMenu", Value::Int(3));
-            o.set("gdx3FirstRun", Value::Bool(true));
-            #[cfg(feature = "dev")]
-            let store = hooks.session.options_file.is_none();
-            #[cfg(not(feature = "dev"))]
-            let store = true;
-            if store {
-                gd_ui_kit::state::settings::store(o);
-            }
+        if !o.flag(Opt::Gdx3FirstRun) {
+            o.set(Opt::MainMenu, Value::Int(3));
+            o.set(Opt::Gdx3FirstRun, Value::Bool(true));
+            gd_ui_kit::state::settings::store(o);
         }
-        option = o.int("mainMenu");
+        option = o.int(Opt::MainMenu);
     }
     let Some((view, time)) = menu_view(&data, option) else {
         warn!("main menu: no menu record");
@@ -187,17 +185,22 @@ fn open_scene(
         view.target,
         view.fov.to_degrees()
     );
-    let (d, res, layers) = (data.clone(), view.map.clone(), layers.clone());
+    let (d, res) = (*data, view.map.clone());
     let high = grass.0;
+    let mut bag = layers.lend(&[], 0);
     let task = Job::spawn(move || {
-        let map = Arc::new(MapFile::open_resource(&d.vfs, &res)?);
+        let map = MapFile::open_resource(d.vfs, &res)?;
         let mut levels = Vec::new();
         for (i, r) in map.regions.iter().enumerate() {
             if r.level_size > 0 {
-                levels.push((i, gd_world::build_level(&map, &d, &layers, high, i)?));
+                let level = map.level(i)?;
+                levels.push((
+                    i,
+                    gd_world::build_level(level, r, &d, Some(&mut bag), high)?,
+                ));
             }
         }
-        Ok((map, levels))
+        Ok((map, levels, bag))
     });
     let music = view
         .music
@@ -207,9 +210,7 @@ fn open_scene(
             use gd_audio::{ENGINE_HZ, SoundClass};
             let speed = f.speed(ENGINE_HZ);
             let e = gd_audio::spawn_2d(&mut commands, SoundClass::Music, 0.6, speed, f, true);
-            commands
-                .entity(e)
-                .insert((Name::new("menu music"), MenuSceneEntity));
+            commands.entity(e).insert(MenuSceneEntity);
             e
         });
     commands.insert_resource(MenuScene {
@@ -224,23 +225,17 @@ fn open_scene(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 #[inline(never)]
 fn finish_scene(
     mut scene: ResMut<MenuScene>,
     mut commands: Commands,
-    data: Res<GameData>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
+    mut a: gd_render::character::CharAssets,
     mut terrain_mats: ResMut<Assets<gd_world::TerrainMaterial>>,
     mut decal_mats: gd_render::decal::DecalMats,
-    mut mats: gd_render::render::material::MaterialAssets,
-    mut bindposes: ResMut<Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>>,
-    mut cache: ResMut<gd_render::model::ModelCache>,
-    mut bodies: ResMut<gd_game_core::creature::BodyCache>,
-    mut textures: ResMut<gd_render::textures::Textures>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut backdrop: ResMut<MenuBackdrop>,
+    mut layers: ResMut<gd_render::render::terrain::TerrainLayers>,
 ) {
     let Some(task) = scene.task.as_mut() else {
         return;
@@ -249,7 +244,7 @@ fn finish_scene(
         return;
     };
     scene.task = None;
-    let (map, levels) = match r {
+    let (map, levels, bag) = match r {
         Ok(v) => v,
         Err(e) => {
             warn!("main-menu scene: {e:#}");
@@ -268,37 +263,29 @@ fn finish_scene(
             cpu,
             false,
             &mut commands,
-            &data,
-            &mut meshes,
-            &mut images,
+            &mut a,
             &mut terrain_mats,
             &mut decal_mats,
-            &mut mats,
-            &mut bindposes,
-            &mut cache,
-            &mut bodies,
-            &mut textures,
             &mut coll,
             &mut receivers,
             opts,
         );
-        commands
-            .entity(root)
-            .insert((Name::new(format!("menu level {i}")), MenuSceneEntity));
+        commands.entity(root).insert(MenuSceneEntity);
         backdrop.levels.add(i, root, origin, sectors);
     }
     if let Some(e) = ambient_shadow(
         &mut commands,
-        &data,
+        &a.data,
         &backdrop.view,
-        &mut meshes,
-        &mut mats,
-        &mut images,
-        &mut textures,
+        &mut a.meshes,
+        &mut a.mats,
+        &mut a.images,
+        &mut a.textures,
     ) {
         commands.entity(e).put(MenuSceneEntity);
     }
     backdrop.map = Some(map);
+    layers.restore(bag);
 }
 
 /// The character's `AmbientShadow` quad. PORT: 2 cm above `mmPlayerPosition` (the source of the engine's point
@@ -312,7 +299,11 @@ fn ambient_shadow(
     images: &mut Assets<Image>,
     textures: &mut gd_render::textures::Textures,
 ) -> Option<Entity> {
-    let tex = textures.get(data, "fx/textures/ambientshadowmainmenu.tex", images)?;
+    let tex = textures.get(
+        data,
+        gd_formats::sym::Sym::new("fx/textures/ambientshadowmainmenu.tex"),
+        images,
+    )?;
     use gd_render::render::material::{FLAG_UNLIT, GdMaterial, GdParams, PassStates};
     let defaults = &materials.defaults;
     let mat = GdMaterial {
@@ -345,7 +336,6 @@ fn ambient_shadow(
                 MeshMaterial3d(mat),
                 Transform::from_translation(at),
                 anvil_scene::light::NotShadowCaster,
-                Name::new("menu ambient shadow"),
             ))
             .id(),
     )
@@ -372,7 +362,6 @@ fn menu_camera(
 ) {
     let v = &backdrop.view;
     for (mut c, mut t, mut p) in &mut cams {
-        // The environment picks its lights and sun around the target.
         c.target = v.target;
         *t = Transform::from_translation(v.eye).looking_at(v.target, Vec3::Y);
         if (p.fov, p.near, p.far) != (v.fov, v.near, v.far) {

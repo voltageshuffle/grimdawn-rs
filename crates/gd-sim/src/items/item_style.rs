@@ -142,7 +142,7 @@ impl Kind {
 /// The class family of an item (`crafting_material`: its base record's `craftingMaterial`; components carry it too,
 /// so the class families come first).
 pub fn kind_of(r: &ResolvedItem, crafting_material: bool) -> Kind {
-    match item_type(&r.class) {
+    match item_type(r.class) {
         9 => Kind::Weapon,
         8 => Kind::Offhand,
         t if is_armor(t) => Kind::Armor,
@@ -276,7 +276,7 @@ impl Rule {
     }
 
     fn write_conditions(&self, out: &mut String) {
-        let list = |out: &mut String, key: &str, words: &mut dyn Iterator<Item = &str>| {
+        fn list<'a>(out: &mut String, key: &str, words: impl Iterator<Item = &'a str>) {
             out.push(' ');
             out.push_str(key);
             out.push('=');
@@ -286,12 +286,12 @@ impl Rule {
                 }
                 out.push_str(w);
             }
-        };
+        }
         if self.rarity != 0 {
             list(
                 out,
                 "rarity",
-                &mut Rarity::ALL
+                Rarity::ALL
                     .iter()
                     .filter(|r| self.has_rarity(**r))
                     .map(|r| r.key()),
@@ -301,7 +301,7 @@ impl Rule {
             list(
                 out,
                 "type",
-                &mut Kind::ALL
+                Kind::ALL
                     .iter()
                     .filter(|k| self.has_kind(**k))
                     .map(|k| k.key()),

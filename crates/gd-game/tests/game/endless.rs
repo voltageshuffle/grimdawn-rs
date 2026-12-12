@@ -31,16 +31,17 @@ fn game() -> Option<TestGame> {
 }
 
 fn setup(g: &mut TestGame, id: u32, active: usize) {
-    let rt = g.app.world().non_send::<StoryRuntime>();
-    let mut story = rt.story.borrow_mut();
-    story.endless.dungeon = Some(Dungeon {
-        ruleset: String::new(),
-        tier: 1,
-        floors: vec![floor(10, None), floor(11, Some([500.0, 3.0, 40.0]))],
-        active,
-        id,
+    g.with_story(|rt| {
+        let story = &mut rt.story;
+        story.endless.dungeon = Some(Dungeon {
+            ruleset: String::new(),
+            tier: 1,
+            floors: vec![floor(10, None), floor(11, Some([500.0, 3.0, 40.0]))],
+            active,
+            id,
+        });
+        story.player.region = Some(10);
     });
-    story.player.region = Some(10);
 }
 
 fn gates(g: &mut TestGame) -> Vec<(Entity, u32, usize)> {
@@ -105,7 +106,9 @@ fn use_buff_shrine(g: &mut TestGame, player: Entity, n: u32) -> Entity {
             Transform::from_translation(at),
             GlobalTransform::from(Transform::from_translation(at)),
             EndlessShrine {
-                record: format!("records/endlessdungeon/shrines/buffshrine_0{n}.dbr"),
+                record: gd_formats::sym::Sym::new(&format!(
+                    "records/endlessdungeon/shrines/buffshrine_0{n}.dbr"
+                )),
                 radius: 1.25,
                 used: false,
                 key: (0, n),
@@ -124,7 +127,6 @@ fn use_buff_shrine(g: &mut TestGame, player: Entity, n: u32) -> Entity {
 /// and a hero pays its bonus time; a monster outside the floor's proxies counts for nothing.
 #[test]
 fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
-    use gd_game::combat::MonsterKilled;
     const HERO: &str = "records/creatures/enemies/hero/zombie_h01.dbr";
     let Some(mut g) = game() else {
         return;
@@ -134,23 +136,16 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
     let hero = g.spawn_monster(HERO, 60, Vec3::new(10.0, 0.0, 0.0));
     let zombie = g.spawn_monster(crate::common::ZOMBIE, 60, Vec3::new(-10.0, 0.0, 0.0));
     setup(&mut g, 1, 0);
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        let mut story = rt.story.borrow_mut();
+    g.with_story(|rt| {
+        let story = &mut rt.story;
         let d = story.endless.dungeon.as_mut().unwrap();
         d.ruleset = "records/endlessdungeon/rulesets/dungeonset01.dbr".into();
         d.floors[0].total = 1000.0;
         // Only the hero is a monster of the active floor (spawn_monster's slot is (MAX, 0, 0)).
         story.endless.activated.push((0, (usize::MAX, 0)));
-    }
+    });
     let kill = |g: &mut TestGame, e, record: &str| {
-        g.app.world_mut().write_message(MonsterKilled {
-            record: record.into(),
-            level: 60,
-            position: Vec3::ZERO,
-            entity: e,
-            killer: None,
-        });
+        g.kill(record, 60, Vec3::ZERO, e, None);
     };
     // The generator starts the section's timer once the player stands in the floor.
     g.steps(2);
@@ -159,7 +154,6 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
         .world()
         .non_send::<StoryRuntime>()
         .story
-        .borrow()
         .game
         .survival
         .timer_ms;
@@ -168,7 +162,7 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
     g.steps(2);
     let (progress, chain, timer, souls) = {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let story = rt.story.borrow();
+        let story = &rt.story;
         let e = &story.endless;
         (
             e.dungeon.as_ref().unwrap().floors[0].progress,
@@ -195,14 +189,11 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
         "hero bonus time 4 s (less the elapsed steps): {timer}"
     );
     // Kill outside the floor's proxies: nothing changes.
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        rt.story.borrow_mut().endless.activated.clear();
-    }
+    g.with_story(|rt| rt.story.endless.activated.clear());
     kill(&mut g, zombie, crate::common::ZOMBIE);
     g.steps(2);
     let rt = g.app.world().non_send::<StoryRuntime>();
-    let story = rt.story.borrow();
+    let story = &rt.story;
     assert_eq!(story.endless.chain.count, 1, "not the floor's monster");
     assert_eq!(
         story.endless.dungeon.as_ref().unwrap().floors[0].progress,
@@ -224,16 +215,15 @@ fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
     let player = g.spawn_player();
     g.steps(2);
     setup(&mut g, 7, 0);
-    {
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        let mut story = rt.story.borrow_mut();
+    g.with_story(|rt| {
+        let story = &mut rt.story;
         story.endless.generated = 5;
         story.endless.next_id = 8;
         story.endless.soul_charges = 3;
         story.endless.timer_started = true;
         story.endless.boss_dead = true;
         story.game.survival.set_timer(120_000, false);
-    }
+    });
     let shrine = use_buff_shrine(&mut g, player, 2);
 
     let written = g.save_now();
@@ -278,7 +268,7 @@ fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
 
     assert!(g.app.world().resource::<ProxyStates>().0.is_empty());
     let rt = g.app.world().non_send::<StoryRuntime>();
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let e = &story.endless;
     assert!(e.dungeon.is_none(), "no generator after a reload");
     assert_eq!(e.generated, 0, "EnableGameEngine zeroes dungeonsGenerated");
@@ -302,27 +292,28 @@ fn the_boss_death_stops_the_timer_and_unlocks_the_end_tutorial() {
     g.steps(1);
     let boss_floor = |g: &mut TestGame, timer: i32| {
         setup(g, 1, 0);
-        let rt = g.app.world().non_send::<StoryRuntime>();
-        let mut story = rt.story.borrow_mut();
-        story.endless.boss_dead = false;
-        story.endless.timer_started = true;
-        let d = story.endless.dungeon.as_mut().unwrap();
-        d.ruleset = "records/endlessdungeon/rulesets/dungeonset01.dbr".into();
-        d.floors[0].floor.boss = true;
-        d.floors[0].proxies = vec![ProxyInfo {
-            kind: ProxyKind::Boss,
-            entity: MapEntity {
-                uid: [9; 4],
-                region: 10,
-                pos: [0.0; 3],
-            },
-            activated: true,
-        }];
-        story.game.survival.timer_ms = timer;
+        g.with_story(|rt| {
+            let story = &mut rt.story;
+            story.endless.boss_dead = false;
+            story.endless.timer_started = true;
+            let d = story.endless.dungeon.as_mut().unwrap();
+            d.ruleset = "records/endlessdungeon/rulesets/dungeonset01.dbr".into();
+            d.floors[0].floor.boss = true;
+            d.floors[0].proxies = vec![ProxyInfo {
+                kind: ProxyKind::Boss,
+                entity: MapEntity {
+                    uid: [9; 4],
+                    region: 10,
+                    pos: [0.0; 3],
+                },
+                activated: true,
+            }];
+            story.game.survival.timer_ms = timer;
+        });
     };
     let state = |g: &TestGame| {
         let rt = g.app.world().non_send::<StoryRuntime>();
-        let story = rt.story.borrow();
+        let story = &rt.story;
         let s = &story.game.survival;
         (story.endless.boss_dead, s.timer_ms, s.timer_failures)
     };

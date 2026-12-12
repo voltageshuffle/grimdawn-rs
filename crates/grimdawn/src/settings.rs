@@ -9,6 +9,7 @@
 //! (`gd_ui_kit::text`).
 use crate::prelude::*;
 use anvil_scene::window::{PresentMode, WindowMode};
+use gd_formats::options::Opt;
 use gd_game_core::options::GameOptions;
 use gd_ui_kit::state::settings::{UiScaleOption, path};
 
@@ -36,7 +37,12 @@ fn load(
     match anvil_platform::fs::read_to_string(&file) {
         Ok(text) => {
             info!("options: {}", file);
-            let options = GameOptions::parse(&text);
+            #[cfg_attr(not(feature = "dev"), allow(unused_mut))]
+            let mut options = GameOptions::parse(&text);
+            #[cfg(feature = "dev")]
+            {
+                options.transient = hooks.session.options_file.is_some();
+            }
             apply_quality(&options, &mut grass);
             data.set_language(language_code(&options));
             commands.insert_resource(options);
@@ -48,8 +54,8 @@ fn load(
 /// The `language` option's stored name (e.g. "English") as its archive code
 /// (`gd_formats::text::LANGUAGES`); "en" for an unknown name.
 fn language_code(options: &GameOptions) -> &'static str {
-    let name = match options.get("language") {
-        Some(gd_formats::options::Value::Str(s)) => s.as_str(),
+    let name = match options.get(Opt::Language) {
+        gd_formats::options::Value::Str(s) => s.as_str(),
         _ => "English",
     };
     gd_formats::text::LANGUAGES
@@ -114,14 +120,14 @@ fn apply_video(
         return;
     };
     apply_quality(&options, &mut grass);
-    let want = if options.flag("syncToRefresh") {
+    let want = if options.flag(Opt::SyncToRefresh) {
         PresentMode::AutoVsync
     } else {
         PresentMode::AutoNoVsync
     };
-    let screen_mode = options.int("screenMode");
-    let size = match options.get("resolution") {
-        Some(gd_formats::options::Value::Vec2(w, h)) => window_size(*w, *h),
+    let screen_mode = options.int(Opt::ScreenMode);
+    let size = match options.get(Opt::Resolution) {
+        gd_formats::options::Value::Vec2(w, h) => window_size(*w, *h),
         _ => None,
     }
     // The factory default (0, 0) or an out-of-clamp size falls back to the primary monitor's physical size
@@ -131,7 +137,6 @@ fn apply_video(
             .primary()
             .map(|m| (m.physical_size.x, m.physical_size.y))
     });
-    // Only on change: a window the player resized by hand keeps its size.
     let changed = *applied != Some((screen_mode, size));
     *applied = Some((screen_mode, size));
     if window.present_mode != want {
@@ -162,19 +167,12 @@ fn apply_video(
 /// PORT: textures already loaded keep their anisotropy and mip reduction, running emitters keep their
 /// density; the engine reads the values every frame.
 fn apply_quality(options: &GameOptions, grass: &mut gd_render::render::grass::GrassQuality) {
-    use gd_formats::options::Value;
-    gd_render::textures::set_anisotropy(options.int("anisotropicFiltering"));
-    if let Some(Value::Quality(q)) = options.get("textureQuality") {
-        gd_render::textures::set_texture_quality(q);
-    }
-    if let Some(Value::Quality(q)) = options.get("fxQuality") {
-        gd_render::fx::sim::set_fx_quality(q);
-    }
-    if let Some(Value::Quality(q)) = options.get("detailLevel") {
-        let high = gd_render::render::shadow::quality_index(q) > 0;
-        if grass.0 != high {
-            grass.0 = high;
-        }
+    gd_render::textures::set_anisotropy(options.int(Opt::AnisotropicFiltering));
+    gd_render::textures::set_texture_quality(options.quality(Opt::TextureQuality));
+    gd_render::fx::sim::set_fx_quality(options.quality(Opt::FxQuality));
+    let high = gd_render::render::shadow::quality_index(options.quality(Opt::DetailLevel)) > 0;
+    if grass.0 != high {
+        grass.0 = high;
     }
 }
 
@@ -201,7 +199,7 @@ fn apply_ui_scale(
     mut scale: ResMut<UiScaleOption>,
 ) {
     let v = match (options, state.get()) {
-        (Some(o), gd_ui::state::session::AppState::InGame) => o.float("uiScale").clamp(0.0, 1.0),
+        (Some(o), gd_ui::state::session::AppState::InGame) => o.float(Opt::UiScale).clamp(0.0, 1.0),
         _ => 0.5,
     };
     scale.set_if_neq(UiScaleOption(v));

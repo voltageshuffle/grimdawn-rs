@@ -2,6 +2,7 @@
 use crate::prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use anvil_platform::collections::{HashMap, HashSet};
+use gd_formats::sym::Sym;
 
 /// Game difficulty (`Game.Difficulty` in Lua: Normal 0, Epic 1, Legendary 2).
 pub const DIFFICULTIES: usize = 3;
@@ -12,7 +13,7 @@ pub struct Player {
     pub id: u32,
     pub name: String,
     /// Creature record (triggers' `detectableNames` match it).
-    pub record: String,
+    pub record: Option<Sym>,
     pub level: u32,
     pub experience: u32,
     pub money: u32,
@@ -29,23 +30,23 @@ pub struct Player {
     pub region: Option<usize>,
     /// Mastery indices the player has (`HasMastery` condition / `Player:HasMastery`).
     pub masteries: Vec<u32>,
-    /// Faction name (`USER5`, `SURVIVORS`, ...) → value.
-    pub factions: BTreeMap<String, f32>,
-    /// Item record (lower-case) → count in the inventory (bags and the held item, not the equipment).
-    pub items: HashMap<String, u32>,
-    /// Item record (lower-case) → count in the personal and transfer stashes
+    /// Faction standings by [`faction_slot`].
+    pub factions: Factions,
+    /// [`item_key`] → count in the inventory (bags and the held item, not the equipment).
+    pub items: HashMap<u64, u32>,
+    /// [`item_key`] → count in the personal and transfer stashes
     /// and the blacksmith's materials (what `Player::GetItemCountInStashes`
     /// adds to the inventory count).
-    pub stored_items: HashMap<String, u32>,
-    /// Item record (lower-case) → count of incomplete relics and charms (`ItemRelic::IsComplete` false) among
+    pub stored_items: HashMap<u64, u32>,
+    /// [`item_key`] → count of incomplete relics and charms (`ItemRelic::IsComplete` false) among
     /// `items` and the stash sacks of `stored_items`: what the complete-only filter leaves out.
-    pub incomplete_items: HashMap<String, u32>,
+    pub incomplete_items: HashMap<u64, u32>,
     /// The bags (main bag first) as the host has them: what `Player.IsSpaceAvailable` searches.
     pub bags: Vec<gd_formats::inventory::Sack<BagItem>>,
     /// Trigger tokens of the current difficulty (`Player::HasToken`).
-    pub tokens: BTreeSet<String>,
-    pub toggled_skills: HashSet<String>,
-    pub buffs: HashSet<String>,
+    pub tokens: Tokens,
+    pub toggled_skills: gd_formats::sym::SymSet,
+    pub buffs: gd_formats::sym::SymSet,
     pub position: [f32; 3],
 }
 
@@ -60,28 +61,33 @@ pub struct BagItem {
 /// The most tributes a character holds (`Character::AddTribute`).
 pub const MAX_TRIBUTE: u32 = 150;
 
+/// The key of an item record in the [`Player`]'s counts: its name hashed ignoring ASCII case (FNV-1a), so a lookup
+/// or an update neither lower-cases nor allocates.
+pub fn item_key(record: &str) -> u64 {
+    record.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 impl Player {
     pub fn new_character(id: u32, name: &str) -> Self {
         Self {
             id,
             name: name.into(),
-            record: "records/creatures/pc/malepc01.dbr".into(),
+            record: Some(Sym::new("records/creatures/pc/malepc01.dbr")),
             level: 1,
             ..Default::default()
         }
     }
     pub fn item_count(&self, record: &str) -> u32 {
-        self.items
-            .get(&record.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0)
+        self.items.get(&item_key(record)).copied().unwrap_or(0)
     }
     /// `Player::GetItemCountInStashes` with flags (`complete_only`, 0, 1, 0): inventory (no equipment) +
     /// blacksmith materials (unfiltered) + personal stash sacks + transfer stash. `complete_only` skips
     /// incomplete relics and charms in the inventory and sacks.
     pub fn item_count_in_stashes(&self, record: &str, complete_only: bool) -> u32 {
-        let key = record.to_ascii_lowercase();
-        let get = |m: &HashMap<String, u32>| m.get(&key).copied().unwrap_or(0);
+        let key = item_key(record);
+        let get = |m: &HashMap<u64, u32>| m.get(&key).copied().unwrap_or(0);
         let n = get(&self.items) + get(&self.stored_items);
         if complete_only {
             n.saturating_sub(get(&self.incomplete_items))
@@ -90,14 +96,81 @@ impl Player {
         }
     }
     pub fn add_items(&mut self, record: &str, delta: i64) {
-        let e = self.items.entry(record.to_ascii_lowercase()).or_default();
+        let e = self.items.entry(item_key(record)).or_default();
         *e = (*e as i64 + delta).max(0) as u32;
     }
+    /// A script's standing with the faction `name` (`USER5`, `SURVIVORS`, ..., any case); 0 for an unknown name.
     pub fn faction(&self, name: &str) -> f32 {
-        self.factions
-            .get(&name.to_ascii_uppercase())
-            .copied()
-            .unwrap_or(0.0)
+        Sym::get(name).map_or(0.0, |s| self.faction_sym(s))
+    }
+    pub fn faction_sym(&self, name: Sym) -> f32 {
+        faction_slot(name).map_or(0.0, |i| self.factions.0[i])
+    }
+}
+
+/// The standings with the factions, by their index in [`gd_rules::faction::KEYS`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Factions(pub [f32; gd_rules::faction::FACTION_COUNT]);
+
+impl Default for Factions {
+    fn default() -> Self {
+        Self([0.0; gd_rules::faction::FACTION_COUNT])
+    }
+}
+
+/// The slot of a script's faction name: the key without its `faction` prefix (`USER5`, `SURVIVORS`, any case).
+pub fn faction_slot(name: Sym) -> Option<usize> {
+    let name = name.as_str();
+    gd_rules::faction::KEYS
+        .iter()
+        .position(|k| k.trim_start_matches("faction").eq_ignore_ascii_case(name))
+}
+
+/// The trigger tokens held: matched by interned name, kept as written (sorted, as the save lists them).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tokens {
+    text: Vec<String>,
+    set: gd_formats::sym::SymSet,
+}
+
+impl Tokens {
+    pub fn contains(&self, token: &str) -> bool {
+        Sym::get(token).is_some_and(|s| self.set.contains(&s))
+    }
+    pub fn contains_sym(&self, token: Sym) -> bool {
+        self.set.contains(&token)
+    }
+    pub fn insert(&mut self, token: &str) {
+        if self.set.insert(Sym::new(token)) {
+            let at = self.text.partition_point(|t| t.as_str() < token);
+            self.text.insert(at, token.to_owned());
+        }
+    }
+    pub fn remove(&mut self, token: &str) {
+        if let Some(s) = Sym::get(token)
+            && self.set.remove(&s)
+        {
+            self.text.retain(|t| Sym::get(t) != Some(s));
+        }
+    }
+    pub fn iter(&self) -> core::slice::Iter<'_, String> {
+        self.text.iter()
+    }
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+impl FromIterator<String> for Tokens {
+    fn from_iter<I: IntoIterator<Item = String>>(it: I) -> Self {
+        let mut t = Self::default();
+        for s in it {
+            t.insert(&s);
+        }
+        t
     }
 }
 
@@ -125,7 +198,7 @@ pub struct Endless {
     pub recent: alloc::collections::VecDeque<String>,
     pub dungeon: Option<crate::endless::Dungeon>,
     /// What the generator reads of the world map (pre-built by the host at session load).
-    pub map: Option<alloc::sync::Arc<crate::endless::EndlessMap>>,
+    pub map: Option<Box<crate::endless::EndlessMap>>,
     pub next_id: u32,
     /// `EndlessDungeon_Generator.bossDead` / `.bonusComplete`.
     pub boss_dead: bool,
@@ -160,7 +233,6 @@ pub struct KillChain {
 }
 
 impl KillChain {
-    /// A kill of the active floor's monsters joins the chain (it restarts the pause timer).
     pub fn kill(&mut self, reset_ms: i32) {
         self.count += 1;
         self.timer_ms = reset_ms;
@@ -410,7 +482,6 @@ impl Survival {
         self.greatest_score = self.greatest_score.max(self.score);
     }
 
-    /// `SaveSurvivalScore` locks the score (kills stop adding).
     pub fn lock_score(&mut self) {
         self.score_locked = true;
     }
@@ -569,14 +640,15 @@ impl Coords {
 /// The fields of an object nothing scans every frame; the rest is in [`Entities`]' dense rows.
 #[derive(Debug, Clone)]
 pub struct WorldObject {
-    pub record: String,
+    pub record: Sym,
     pub locked: bool,
     pub open: bool,
     /// Destructible broken by `:Destroy` (engine `Destructible::BreakApart`): the object stays
     /// valid and queryable; the host shows the broken mesh / despawn.
     pub broken: bool,
-    /// Npc: conversation file from the record (`conversation` field).
-    pub conversation: Option<String>,
+    /// Npc: the conversation of the record's `conversation` field, an index into [`super::Dialogs`]
+    /// ([`super::Dialogs::index_of`]).
+    pub conversation: Option<u32>,
     pub available_for_conversation: bool,
     /// Created by a script (vs placed in a level).
     pub scripted: bool,
@@ -686,15 +758,12 @@ impl Entities {
         let i = self.index(id)?;
         Some(&mut self.cold[i])
     }
-    /// The scan rows, ascending by id.
     pub fn hot(&self) -> &[Hot] {
         &self.hot
     }
-    /// Every object, ascending by id.
     pub fn iter(&self) -> impl Iterator<Item = ObjRef<'_>> {
         (0..self.hot.len()).map(|i| self.at(i))
     }
-    /// Adds a living object, replacing one with the same id.
     pub fn insert(
         &mut self,
         id: u32,
@@ -723,14 +792,14 @@ impl Entities {
             }
         }
     }
-    pub fn create(&mut self, record: &str, class: ObjClass) -> u32 {
+    pub fn create(&mut self, record: Sym, class: ObjClass) -> u32 {
         if self.next_id < Self::SCRIPT_ID_BASE {
             self.next_id = Self::SCRIPT_ID_BASE;
         }
         self.next_id += 1;
         let id = self.next_id;
         let obj = WorldObject {
-            record: record.to_ascii_lowercase(),
+            record,
             locked: false,
             open: false,
             broken: false,
@@ -944,10 +1013,6 @@ pub enum Effect {
     },
     QuestCompleted {
         quest: String,
-    },
-    /// Open the dialog UI for this conversation (host calls `Story::talk`).
-    ConversationAvailable {
-        npc: u32,
     },
     /// `Player:TakeItem(record, count, bool)`: engine `QuestCommandTakeItem` → SP
     /// `TakeItemFromStashes`; `extra` is the forwarded bool (filter semantics traced by the host).

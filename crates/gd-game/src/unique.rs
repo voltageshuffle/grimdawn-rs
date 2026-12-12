@@ -25,22 +25,22 @@
 //! Other classes in these groups are not filtered by the engine. PORT: the draw uses
 //! [`gd_game_core::rng`].
 use crate::prelude::*;
-use alloc::sync::Arc;
 use anvil_ecs::system::SystemParam;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::HashSet;
 use gd_formats::map::Uid;
+use gd_formats::sym::SymMap;
 
 pub const UNIQUE: &str = "Unique Entities";
 pub const INVERSE: &str = "Inverse Unique Entities";
 
 /// The open map's instance groups (set by `gd_world` when it opens a map).
-#[derive(Resource, Clone, Default)]
-pub struct InstanceGroups(pub Arc<gd_formats::map::sector::InstanceGroups>);
+#[derive(Resource, Default)]
+pub struct InstanceGroups(pub gd_formats::map::sector::InstanceGroups);
 
 /// The uid chosen per group name and the rift arrival points.
 #[derive(Resource, Default)]
 pub struct UniqueSelection {
-    pub chosen: HashMap<String, Uid>,
+    pub chosen: SymMap<Uid>,
     pub arrivals: HashSet<Uid>,
 }
 
@@ -67,7 +67,8 @@ impl UniqueSelection {
             }
         }
         let Some(g) = group else { return false };
-        if let Some(c) = self.chosen.get(&g.name) {
+        let name = Sym::new(&g.name);
+        if let Some(c) = self.chosen.get(&name) {
             return c == uid;
         }
         let free: Vec<Uid> = g
@@ -86,7 +87,7 @@ impl UniqueSelection {
             g.kind,
             g.entries.len()
         );
-        self.chosen.insert(g.name.clone(), pick);
+        self.chosen.insert(name, pick);
         pick == *uid
     }
 

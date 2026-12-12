@@ -153,7 +153,7 @@ pub fn rewards(
             Action::GiveFaction { faction, amount } => factions.push((faction.clone(), *amount)),
             Action::GiveItem { item, count } => items.push(RewardIcon::Item {
                 item: Box::new(Item {
-                    base_name: item.clone(),
+                    base_name: item.as_str().into(),
                     seed: 1,
                     stack_count: *count as u32,
                     ..Default::default()
@@ -230,7 +230,7 @@ pub fn show_rewards(
         rolls.clear();
         return;
     };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let defs = &story.quests.defs;
     let mut queued: Vec<(usize, Vec<u32>)> = Vec::new();
     for StoryEffect(e) in effects.read() {
@@ -255,7 +255,7 @@ pub fn show_rewards(
         }
     }
     for (qi, uids) in queued {
-        if let Some(r) = rewards(&story, qi, &uids, &mut rolls) {
+        if let Some(r) = rewards(story, qi, &uids, &mut rolls) {
             out.write(r);
         }
     }
@@ -266,7 +266,7 @@ pub struct QuestRewardPlugin;
 
 impl Plugin for QuestRewardPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<QuestRewardShown>()
+        app.add_message::<QuestRewardShown>()
             .init_default::<RandomRewardRolls>()
             .add_systems(
                 Update,

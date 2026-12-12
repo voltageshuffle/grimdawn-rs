@@ -29,7 +29,6 @@ struct Shot {
 
 impl Plugin for AutoShotPlugin {
     fn build(&self, app: &mut App) {
-        // `main` inserts the hooks before the plugins.
         let hooks = app
             .world()
             .resource::<gd_game_core::hooks::Hooks>()
@@ -104,7 +103,6 @@ fn tick(
         {
             exit.write(AppExit::Success);
         }
-        // Fallback: no trigger before the deadline.
         if fired.is_none() && shot.start.elapsed().as_secs_f32() >= shot.secs {
             warn!("GD_SHOT_ON: no trigger within {} s", shot.secs);
             exit.write(AppExit::Success);

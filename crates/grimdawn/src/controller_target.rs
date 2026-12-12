@@ -27,6 +27,7 @@
 use crate::prelude::*;
 use crate::record_facts::RecordFacts;
 use anvil_platform::collections::HashMap;
+use gd_formats::options::Opt;
 use gd_formats::ui::{Rect as URect, Widget};
 use gd_game::combat::{hiding, side_ref_of};
 use gd_game::controller_target::{
@@ -61,7 +62,7 @@ pub struct ControllerPick(pub Pick, pub Option<MarkerFacts>);
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct MarkerFacts {
-    pub record: String,
+    pub record: &'static str,
     /// 50 for a character, 70 for a breakable or another object, 0 for a riftgate.
     pub lift: f32,
     pub enemy: bool,
@@ -79,7 +80,12 @@ struct RecFacts {
     invincible: bool,
 }
 
-fn rec_facts(data: &GameData, fonts: &FontCache, facts: &mut RecordFacts, rec: &str) -> RecFacts {
+fn rec_facts(
+    data: &GameData,
+    fonts: &FontCache,
+    facts: &mut RecordFacts,
+    rec: &'static str,
+) -> RecFacts {
     let f = facts.of(data, fonts, rec);
     RecFacts {
         npc: f.npc,
@@ -190,7 +196,7 @@ type Fixed<'w, 's> = (
     >,
 );
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // flat borrowed state and tuple queries
 #[inline(never)]
 fn targeting(
     mut fresh: gd_game_core::session::NewSession,
@@ -239,7 +245,7 @@ fn targeting(
     if fresh.begun() {
         *state = Targeting::default();
     }
-    if options.int("movementType") != 2 {
+    if options.int(Opt::MovementType) != 2 {
         current.set_if_neq(ControllerPick::default());
         return;
     }
@@ -259,8 +265,8 @@ fn targeting(
                 .world_to_ndc(cam_gt, p + Vec3::Y * 0.5)
                 .is_some_and(|n| n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && (0.0..=1.0).contains(&n.z))
     };
-    let mut fact = |rec: &str| rec_facts(&data, &fonts, &mut facts, rec);
-    let story = rt.as_ref().map(|rt| rt.story.borrow());
+    let mut fact = |rec: &'static str| rec_facts(&data, &fonts, &mut facts, rec);
+    let story = rt.as_ref().map(|rt| &rt.story);
     let available = |a: Option<&gd_game_core::story::StoryActor>| {
         a.and_then(|a| {
             let s = story.as_ref()?;
@@ -269,8 +275,7 @@ fn targeting(
         })
         .unwrap_or(true)
     };
-    // The marker's facts are built for the pick only.
-    let mut list: Vec<(Candidate, &str, f32)> = Vec::new();
+    let mut list: Vec<(Candidate, &'static str, f32)> = Vec::new();
     let mut add = |entity: Entity, pos: Vec3, kind: Kind, record, lift: f32| {
         if near(pos) {
             list.push((Candidate { entity, pos, kind }, record, lift));
@@ -284,30 +289,41 @@ fn targeting(
             pet,
             hiding(&victim),
             invincible,
-            || fact(&ch.record).invincible,
+            || fact(ch.record.as_str()).invincible,
         );
         if let Some(kind) = kind {
-            add(e, gt.translation(), kind, &ch.record, 50.0);
+            add(e, gt.translation(), kind, ch.record.as_str(), 50.0);
         }
     }
     for (e, gt, b) in &breakables {
         if b.targetable {
-            add(e, gt.translation(), Kind::Breakable, &b.record, 70.0);
+            add(
+                e,
+                gt.translation(),
+                Kind::Breakable,
+                b.record.as_str(),
+                70.0,
+            );
         }
     }
     for (e, gt) in &items {
         add(e, gt.translation(), Kind::Item, "", 0.0);
     }
     for (e, gt, ch, actor, vis) in &npcs {
-        let f = fact(&ch.record);
+        let f = fact(ch.record.as_str());
         if f.npc && available(actor) && vis != Some(&Visibility::Hidden) {
             let usable = f.radius + r + 3.0;
-            add(e, gt.translation(), Kind::Npc { usable }, &ch.record, 50.0);
+            add(
+                e,
+                gt.translation(),
+                Kind::Npc { usable },
+                ch.record.as_str(),
+                50.0,
+            );
         }
     }
     fixed_candidates(
         &fixed,
-        &data,
         devotion.as_deref(),
         r,
         &mut fact,
@@ -358,7 +374,7 @@ fn targeting(
     if !same {
         current.0 = p;
         current.1 = marker.map(|(record, lift, enemy)| MarkerFacts {
-            record: record.to_owned(),
+            record,
             lift,
             enemy,
         });
@@ -393,19 +409,18 @@ fn foe_kind(
 
 /// The interactable fixed actors (`Object::IsOfInterest`) as candidates with their usable range
 /// (`r`: the player's radius), their record and marker lift.
-fn fixed_candidates<'a>(
-    (chests, doors, shrines, gates, altars, graves, portals, exits, buffs): &'a Fixed,
-    data: &GameData,
+fn fixed_candidates(
+    (chests, doors, shrines, gates, altars, graves, portals, exits, buffs): &Fixed,
     devotion: Option<&gd_game::devotion::DevotionState>,
     r: f32,
-    fact: &mut impl FnMut(&str) -> RecFacts,
-    out: &mut impl FnMut(Candidate, &'a str, f32),
+    fact: &mut impl FnMut(&'static str) -> RecFacts,
+    out: &mut impl FnMut(Candidate, &'static str, f32),
 ) {
     let mut add = |entity: Entity,
                    gt: &GlobalTransform,
                    kind: FixedKind,
                    usable: f32,
-                   record: &'a str,
+                   record: &'static str,
                    lift: f32| {
         let kind = Kind::Fixed { kind, usable };
         out(
@@ -420,47 +435,50 @@ fn fixed_candidates<'a>(
     };
     for (e, gt, c) in chests.iter() {
         if c.is_of_interest() {
-            let f = fact(&c.record);
+            let f = fact(c.record.as_str());
             let kind = if f.blast {
                 FixedKind::Shrine
             } else {
                 FixedKind::Container
             };
-            add(e, gt, kind, c.radius + r + f.usable, &c.record, 70.0);
+            add(
+                e,
+                gt,
+                kind,
+                c.radius + r + f.usable,
+                c.record.as_str(),
+                70.0,
+            );
         }
     }
     for (e, gt, d) in doors.iter() {
-        if data
-            .db
-            .get(&d.record)
-            .is_some_and(|rec| d.is_of_interest(rec))
-        {
-            let usable = d.radius + r + fact(&d.record).usable;
-            add(e, gt, FixedKind::Other, usable, &d.record, 70.0);
+        if d.is_of_interest() {
+            let usable = d.radius + r + fact(d.record.as_str()).usable;
+            add(e, gt, FixedKind::Other, usable, d.record.as_str(), 70.0);
         }
     }
     for (e, gt, s) in shrines.iter() {
         if s.is_of_interest(devotion) {
-            let usable = s.radius + r + fact(&s.record).usable;
-            add(e, gt, FixedKind::Shrine, usable, &s.record, 70.0);
+            let usable = s.radius + r + fact(s.record.as_str()).usable;
+            add(e, gt, FixedKind::Shrine, usable, s.record.as_str(), 70.0);
         }
     }
     for (e, gt, w) in gates.iter() {
         if w.kind == gd_game::riftgates::WaypointKind::Riftgate && w.is_of_interest() {
-            let usable = w.radius + r + fact(&w.record).usable;
-            add(e, gt, FixedKind::Other, usable, &w.record, 0.0);
+            let usable = w.radius + r + fact(w.record.as_str()).usable;
+            add(e, gt, FixedKind::Other, usable, w.record.as_str(), 0.0);
         }
     }
     // `AscendantAltar::IsOfInterest`: dormant (1, 2) or activated (4) and not `AscendantAltar.blocked` (PORT:
     // always, that flag not traced).
     for (e, gt, a) in altars.iter() {
-        let f = fact(&a.record);
+        let f = fact(a.record.as_str());
         add(
             e,
             gt,
             FixedKind::Other,
             f.radius + r + f.usable,
-            &a.record,
+            a.record.as_str(),
             70.0,
         );
     }
@@ -499,15 +517,15 @@ fn fixed_candidates<'a>(
     }
     for (e, gt, s) in buffs.iter() {
         if s.is_of_interest() {
-            let usable = s.radius + r + fact(&s.record).usable;
-            add(e, gt, FixedKind::Other, usable, &s.record, 70.0);
+            let usable = s.radius + r + fact(s.record.as_str()).usable;
+            add(e, gt, FixedKind::Other, usable, s.record.as_str(), 70.0);
         }
     }
 }
 
 /// The Interact key (key action 54, `gd_game::controller_target::interact_pick`).
 /// PORT: NPCs the port keeps hidden are left out.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn interact_key(
     keys: Res<ButtonInput<KeyCode>>,
     bindings: Res<gd_ui_kit::keys::KeyBindings>,
@@ -530,18 +548,17 @@ fn interact_key(
         return;
     };
     let me = pgt.translation();
-    let mut fact = |rec: &str| rec_facts(&data, &fonts, &mut facts, rec);
+    let mut fact = |rec: &'static str| rec_facts(&data, &fonts, &mut facts, rec);
     let mut list: Vec<Candidate> = Vec::new();
     fixed_candidates(
         &fixed,
-        &data,
         devotion.as_deref(),
         pcb.radius,
         &mut fact,
         &mut |c, _, _| list.push(c),
     );
     for (e, gt, ch, _, vis) in &npcs {
-        if fact(&ch.record).npc && vis != Some(&Visibility::Hidden) {
+        if fact(ch.record.as_str()).npc && vis != Some(&Visibility::Hidden) {
             list.push(Candidate {
                 entity: e,
                 pos: gt.translation(),
@@ -558,7 +575,7 @@ fn interact_key(
 #[derive(Component)]
 struct MarkerRoot;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn marker(
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
@@ -568,7 +585,7 @@ fn marker(
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
     objects: Query<&GlobalTransform>,
     mut roots: Query<(Entity, &mut Node, &mut UiTransform), With<MarkerRoot>>,
-    mut tops: Local<HashMap<String, (f32, f32, f32)>>,
+    mut tops: Local<HashMap<usize, (f32, f32, f32)>>,
     mut shown: Local<Option<(bool, UVec2, u32)>>,
     real: Res<RealTime>,
     mut assets: gd_ui_kit::UiAssets,
@@ -596,30 +613,31 @@ fn marker(
     if size.x == 0 || size.y == 0 {
         return;
     }
-    let (top, desc, icon) = *tops.entry_ref(facts.record.as_str()).or_insert_with(|| {
-        let rec = data.db.get(&facts.record);
-        let top = rec
-            .as_ref()
-            .and_then(|r| r.str("mesh").map(str::to_owned))
-            .and_then(|p| data.vfs.read(&p).ok())
-            .and_then(|b| gd_formats::msh::Mesh::parse(&b).ok())
-            .and_then(|m| m.bounding_box)
-            .map_or(2.0, |(_, max)| max[1]);
-        let scale = rec
-            .as_ref()
-            .and_then(|r| r.f32("scale"))
-            .filter(|s| *s > 0.0)
-            .unwrap_or(1.0);
-        let f = |k: &str| rec.as_ref().and_then(|r| r.i32(k)).unwrap_or(0) as f32;
-        (top * scale, f("worldDescOffset"), f("interactIconPosition"))
-    });
+    let (top, desc, icon) = *tops
+        .entry(facts.record.as_ptr() as usize)
+        .or_insert_with(|| {
+            let rec = data.db.get_sym(Sym::new(facts.record));
+            let top = rec
+                .as_ref()
+                .and_then(|r| r.str("mesh").map(str::to_owned))
+                .and_then(|p| data.vfs.read(&p).ok())
+                .and_then(|b| gd_formats::msh::Mesh::parse(&b).ok())
+                .and_then(|m| m.bounding_box)
+                .map_or(2.0, |(_, max)| max[1]);
+            let scale = rec
+                .as_ref()
+                .and_then(|r| r.f32("scale"))
+                .filter(|s| *s > 0.0)
+                .unwrap_or(1.0);
+            let f = |k: &str| rec.as_ref().and_then(|r| r.i32(k)).unwrap_or(0) as f32;
+            (top * scale, f("worldDescOffset"), f("interactIconPosition"))
+        });
     let Ok(p) = cam.world_to_viewport(cam_gt, gt.translation() + Vec3::Y * (top + desc)) else {
         return;
     };
     let span = (gc.distance_max - gc.distance_min).max(1e-3);
     let zoom = 1.2 - (gc.distance - gc.distance_min) / span * 0.4;
     let p = (p * win.scale_factor()).floor();
-    // `GetMachineTime` (ms).
     let phase = ((real.elapsed_secs_f64() * 4.0) % core::f64::consts::TAU) as f32;
     let at = Vec2::new(
         p.x,

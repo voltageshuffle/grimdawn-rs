@@ -10,7 +10,6 @@
 pub mod components;
 pub mod convert;
 pub mod crafting;
-pub mod db;
 pub mod display_tags;
 pub mod illusion;
 pub mod item_style;
@@ -27,7 +26,6 @@ pub mod sets;
 pub mod tooltip;
 pub mod tooltip_item;
 
-pub use db::{ItemDb, RecordSource};
 pub use loot::{LootParams, LootRoll, roll_loot, roll_table};
 pub use resolve::{Classification, ResolvedItem, resolve};
 

@@ -99,7 +99,7 @@ impl ItemStyles {
         let styled = StyledItem::new(
             &info.resolved,
             data.db.get(&item.base_name),
-            Name::Tags(&tags),
+            Name::Tags(tags),
         );
         self.style(&styled).is_some_and(|s| s.hide)
     }

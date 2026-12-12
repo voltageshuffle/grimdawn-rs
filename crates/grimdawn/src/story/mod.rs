@@ -61,8 +61,8 @@ fn dress_story_objects(
             }
         };
         commands.entity(e).try_strip::<DecorationPending>();
-        gd_render::model::spawn_model(&mut commands, e, &model);
-        gd_render::fx::spawn_mesh_attachments(&mut commands, &assets.data, &model, e);
+        assets.spawn_model(&mut commands, e, &model);
+        gd_render::fx::spawn_mesh_attachments(&mut commands, &assets.data, assets.asset(&model), e);
         if let Some(a) = assets
             .data
             .db
@@ -87,12 +87,15 @@ fn can_talk(db: &gd_formats::vfs::Database, story: &Story, id: u32) -> bool {
             || story
                 .entities
                 .get(id)
-                .is_some_and(|o| db.get(&o.record).is_some_and(|r| r.class == "Npc")))
+                .is_some_and(|o| db.get_sym(o.record).is_some_and(|r| r.class == "Npc")))
 }
 
 /// A story NPC's `Actor::GetRadius` (`gd_game_core::combat::get_radius`), the radius `NearTarget` and the walk use.
 fn npc_radius(data: &GameData, story: &Story, id: u32) -> f32 {
-    let rec = story.entities.get(id).and_then(|o| data.db.get(&o.record));
+    let rec = story
+        .entities
+        .get(id)
+        .and_then(|o| data.db.get_sym(o.record));
     gd_game_core::combat::get_radius(rec, gd_game_core::combat::ACTOR_RADIUS)
 }
 
@@ -124,9 +127,7 @@ fn talk_input(
             .single()
             .and_then(|(.., interact)| interact.0)
             .and_then(|e| actors.get(e).ok())
-            .is_some_and(|(_, a, _)| {
-                a.0 != view.npc && can_talk(&data.db, &rt.story.borrow(), a.0)
-            });
+            .is_some_and(|(_, a, _)| a.0 != view.npc && can_talk(data.db, &rt.story, a.0));
         if other {
             out.write(Req::Close);
             return;
@@ -163,16 +164,15 @@ fn talk_input(
     let Some((ptf, mut path, cb, mut interact)) = players.single_mut() else {
         return;
     };
-    // A target that is not a talkable NPC is another use system's.
     let Some((_, a, gt)) = interact.0.and_then(|e| actors.get(e).ok()) else {
         return;
     };
-    let story = rt.story.borrow();
-    if !can_talk(&data.db, &story, a.0) {
+    let story = &rt.story;
+    if !can_talk(data.db, story, a.0) {
         return;
     }
     let d = gt.translation().distance(ptf.translation);
-    if in_talk_range(d, cb.radius, npc_radius(&data, &story, a.0)) || path.points.is_empty() {
+    if in_talk_range(d, cb.radius, npc_radius(&data, story, a.0)) || path.points.is_empty() {
         interact.0 = None;
         path.points.clear();
         out.write(Req::Talk(a.0));
@@ -184,7 +184,7 @@ fn talk_input(
 /// player walks to the nearest talkable NPC within 40 m and talks (once per NPC id); with a list of record
 /// texts, an NPC matching an earlier text first, within 80 m.
 #[cfg(feature = "dev")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn test_talk(
     hooks: Res<gd_game_core::hooks::Hooks>,
     rt: Option<NonSend<StoryRuntime>>,
@@ -248,12 +248,12 @@ fn test_talk(
     if interact.0.is_some() {
         return;
     }
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let in_range = |id: u32, gt: &GlobalTransform| {
         in_talk_range(
             gt.translation().distance(ptf.translation),
             cb.radius,
-            npc_radius(&data, &story, id),
+            npc_radius(&data, story, id),
         )
     };
     let talk_range = if hooks.gameplay.story_talk_filter.is_some() {
@@ -263,21 +263,20 @@ fn test_talk(
     };
     let talk_rank = |id: u32| match &hooks.gameplay.story_talk_filter {
         None => Some(0),
-        Some(f) => story
-            .entities
-            .get(id)
-            .and_then(|o| f.iter().position(|t| o.record.contains(t.as_str()))),
+        Some(f) => story.entities.get(id).and_then(|o| {
+            f.iter()
+                .position(|t| o.record.as_str().contains(t.as_str()))
+        }),
     };
     if hooks.gameplay.story_talk
         && let Some((e, a, gt)) = actors
             .iter()
             .filter(|(_, a, gt)| {
                 !test_talk.0.contains(&a.0)
-                    // A talk that opened nothing is retried after 2 s.
                     && test_talk
                         .1
                         .is_none_or(|(id, t)| id != a.0 || time.elapsed_secs() - t > 2.0)
-                    && can_talk(&data.db, &story, a.0)
+                    && can_talk(data.db, story, a.0)
                     && story.npc_has_speech(a.0)
                     && gt.translation().distance(ptf.translation) < talk_range
                     && talk_rank(a.0).is_some()
@@ -306,7 +305,7 @@ fn test_talk(
                 &mut scratch,
                 ptf.translation,
                 gt.translation(),
-                npc_radius(&data, &story, a.0) + cb.radius,
+                npc_radius(&data, story, a.0) + cb.radius,
             )
             .unwrap_or_else(|| vec![gt.translation()]);
         }
@@ -318,7 +317,7 @@ fn test_talk(
     let nearest = actors
         .iter()
         .filter(|(_, a, gt)| {
-            can_talk(&data.db, &story, a.0) && story.npc_has_speech(a.0) && in_range(a.0, gt)
+            can_talk(data.db, story, a.0) && story.npc_has_speech(a.0) && in_range(a.0, gt)
         })
         .min_by(|a, b| {
             a.2.translation()

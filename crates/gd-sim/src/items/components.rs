@@ -7,10 +7,10 @@
 //! with the same record (`TestCompatibility`) and cannot be socketed.
 //! A relic (`ItemArtifact`) created without a completion bonus gets one in `ItemArtifact::InitializeItem`,
 //! picked with the second Schrage step of its seed ([`seed_bonus`]); `resolve` applies it.
-use super::ItemDb;
 use super::loot::RANDOMIZER_ENTRIES;
 use crate::prelude::*;
 use gd_formats::arz::Record;
+use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
 pub fn class_flag(item_class: &str) -> Option<&'static str> {
@@ -64,7 +64,7 @@ pub fn fits(component: &Record, item_class: &str) -> bool {
 /// `bonusTableName`, level limits ignored (`ItemArtifact::InitializeItem`:
 /// `r % (total + 1)`, first cumulative weight ≥ r, u32 wrapping); only the
 /// first [`RANDOMIZER_ENTRIES`] entries count (`LootRandomizerTable::ManualLoad`).
-pub fn roll_bonus(db: &ItemDb, component: &Record, rng: &mut Rng) -> String {
+pub fn roll_bonus(db: &Database, component: &Record, rng: &mut Rng) -> String {
     if component.class != "ItemArtifact" {
         return String::new();
     }
@@ -101,6 +101,6 @@ pub fn roll_bonus(db: &ItemDb, component: &Record, rng: &mut Rng) -> String {
 /// The bonus `ItemArtifact::InitializeItem` gives a relic created without one, from its
 /// `seed`: the pick of [`roll_bonus`] on the item's attribute stream
 /// ([`super::jitter::item_stream`], one Schrage step), so the pick is the second step of the seed.
-pub fn seed_bonus(db: &ItemDb, component: &Record, seed: u32) -> String {
+pub(crate) fn seed_bonus(db: &Database, component: &Record, seed: u32) -> String {
     roll_bonus(db, component, &mut super::jitter::item_stream(seed))
 }

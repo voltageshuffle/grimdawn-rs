@@ -60,6 +60,7 @@
 //! hemisphere, and the 2048 maps cost the caster pass 0.5 ms in a busy scene.
 use crate::prelude::*;
 use anvil_scene::primitives::Frustum;
+use gd_formats::options::Opt;
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ShadowPriority(pub i32);
@@ -80,10 +81,7 @@ pub fn priority_casts(priority: i32, quality: u32) -> bool {
 /// `Light::AddToScene`: does any light get a shadow priority at
 /// this `lightingQuality` (none when low)?
 pub fn lights_cast(options: Option<&gd_game_core::options::GameOptions>) -> bool {
-    !matches!(
-        options.and_then(|o| o.get("lightingQuality")),
-        Some(gd_formats::options::Value::Quality(q)) if super::shadow::quality_index(q) == 0
-    )
+    options.is_none_or(|o| super::shadow::quality_index(o.quality(Opt::LightingQuality)) != 0)
 }
 
 /// (full map size, full count, half count) of a quality (`GraphicsEngine::GetShadowMapSizes`; half

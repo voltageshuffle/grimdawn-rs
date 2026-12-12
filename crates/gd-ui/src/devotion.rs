@@ -248,7 +248,7 @@ fn classify_powers(
     {
         for c in &state.data.list {
             for s in &c.stars {
-                let power = gd_sim::skills::profile_record_ref(&data.db, s.skill.as_str())
+                let power = gd_sim::skills::profile_record_ref(data.db, s.skill.as_str())
                     .is_some_and(gd_sim::skill_tooltip::is_power);
                 view.powers.insert(s.skill, power);
             }
@@ -266,7 +266,7 @@ fn clear_is_power_on_mod_change(
 }
 
 /// The hovered star's `InFocus` bitmap (`DevotionStar::Render`: on top of the star, additive).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn focus(
     mut commands: Commands,
     view: Res<DevotionView>,
@@ -346,6 +346,7 @@ fn sidebar_and_tooltip(
         Query<(&SidebarHandle, &mut Visibility)>,
     ),
     b: (
+        Res<gd_game_core::combat::Profiles>,
         Res<Window>,
         Res<super::UiPanels>,
         Res<HudValues>,
@@ -361,9 +362,11 @@ fn sidebar_and_tooltip(
 ) {
     sidebar_live(a.0, a.1, a.2);
     #[cfg(feature = "dev")]
-    tooltip(dev.0, b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9);
+    tooltip(
+        b.0, dev.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9, b.10,
+    );
     #[cfg(not(feature = "dev"))]
-    tooltip(b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9);
+    tooltip(b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9, b.10);
 }
 
 fn sidebar_live(
@@ -573,8 +576,9 @@ type TipKey = (
 
 /// Hover tooltip of the star map: a constellation's name and description, or
 /// a star's skill text (`GameEngine::GenerateUIDevotionText`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn tooltip(
+    profiles: Res<gd_game_core::combat::Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     window: Res<Window>,
     panels: Res<super::UiPanels>,
@@ -643,14 +647,14 @@ fn tooltip(
     };
     let (data, fonts) = (&canvas.data, &canvas.assets.fonts);
     let ctx = SkillTipCtx {
-        db: &data.db,
-        trees: &data.skill_trees(),
-        tags: &fonts.tags,
+        db: data.db,
+        trees: data.skill_trees(),
+        tags: fonts.tags,
         book: &values.skills,
         player: rules
             .as_ref()
             .zip(player.iter().next())
-            .map(|(r, c)| (&*r.0, &*c.profile)),
+            .map(|(r, c)| (&r.0, &profiles[c.profile])),
         pet_bonuses: &[],
     };
     let lines: Vec<TextLine> = match si.and_then(|i| c.stars.get(i)) {
@@ -686,7 +690,7 @@ fn tooltip(
             // The reclaim mode's line (`DevReclaim`; flags `DevotionWindow::GetStarReclaimState` /
             // `DevotionWindow::Update`, locks `DevotionWindow::UpdateLocks` / `DevotionWindow::CheckAffinityLoss`).
             let reclaim = values.devotion_reclaim.as_ref().map(|r| {
-                let (gold, aether) = gd_game::devotion::reclaim_cost(&data.db, state.reclaimed);
+                let (gold, aether) = gd_game::devotion::reclaim_cost(data.db, state.reclaimed);
                 let line = if !taken(star.skill) {
                     DevReclaim::NoPoints
                 } else if gold > values.gold {
@@ -832,7 +836,6 @@ fn pulse_stars(
         pulses.slots[i] = slot;
     }
     for (sp, mut node, mut vis, e) in &mut sprites {
-        // A sprite of an older build keeps its last place and look until its window root is replaced.
         if sp.1 != layout.build {
             continue;
         }
@@ -878,7 +881,7 @@ fn pulse_stars(
 
 /// The constellation highlight pulse, the completion flash and sound, and the sidebar slide. They only advance
 /// while the window is open; the first open frame initialises the transition snapshot without flashing.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn devotion_fx(
     time: Res<RealTime>,
     panels: Res<super::UiPanels>,
@@ -896,7 +899,6 @@ fn devotion_fx(
     let dt = time.delta_secs() * 1000.0;
     let open = panels.devotion && layout.window.is_some();
     if !open {
-        // Closed: forget the snapshot so the next open never flashes stale.
         view.fx.ready = false;
         view.fx.flash_on.fill(false);
         return;
@@ -965,10 +967,7 @@ fn devotion_fx(
             }
             for _ in done {
                 if let Some(pak) = m.str("constellationCompleteSound") {
-                    sound.write(gd_game_core::visuals::PlaySound {
-                        pak: pak.to_owned(),
-                        at: None,
-                    });
+                    sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
                 }
             }
         }
@@ -1069,9 +1068,9 @@ fn star_matches(
     query: &str,
 ) -> bool {
     let ctx = gd_sim::skill_tooltip::SkillTipCtx {
-        db: &ui.data.db,
-        trees: &ui.data.skill_trees(),
-        tags: &ui.fonts.tags,
+        db: ui.data.db,
+        trees: ui.data.skill_trees(),
+        tags: ui.fonts.tags,
         book: &values.skills,
         player: None,
         pet_bonuses: &[],
@@ -1137,12 +1136,10 @@ pub fn build(
     };
     let mf = |k: &str| m.str(k).map(str::to_owned).unwrap_or_default();
     let origin = screen * 0.5 - view.built_scroll;
-    // The margin covers the whole zoom range plus the pan slack, and the map bounds around the built scroll.
     let margin = ((screen * 0.5 + Vec2::splat(REBUILD_PAN + 100.0)) / ZOOM_RANGE.0 - screen * 0.5)
         .max(map_size(screen.x) * 0.5 - screen * 0.5 + view.built_scroll.abs());
     let map_bitmap = |ui: &mut Ui, path: &str, x: f32, y: f32, color: Color| -> Option<URect> {
         let (h, size) = ui.image(path)?;
-        // Edges are rounded, not the size: neighbouring tiles share an edge.
         let (x0, y0) = ((origin.x + x).round(), (origin.y + y).round());
         let (x1, y1) = (
             (origin.x + x + size.x as f32).round(),
@@ -1159,7 +1156,6 @@ pub fn build(
         Some(r)
     };
     ui.solid(full, Color::srgb(0.01, 0.01, 0.03));
-    // The map layers go under one container; the chrome below stays under the root.
     let real_root = ui.root;
     let map = ui
         .commands
@@ -1232,7 +1228,7 @@ pub fn build(
         } else {
             "constellationUnavailable"
         };
-        let color = rgba(&cr, key);
+        let color = rgba(cr, key);
         if let Some(Widget::Bitmap { bitmap, x, y }) =
             ui.widget(cr.str("constellationBackground").unwrap_or(""))
             && let Some(r) = add_bitmap(ui, &bitmap, x, y, color)
@@ -1323,7 +1319,7 @@ pub fn build(
     for (ci, c) in d.list.iter().enumerate() {
         let avail = d.available(ci, &aff);
         for (si, s) in c.stars.iter().enumerate() {
-            let power = is_power(&ui.data.db, &view.powers, s.skill);
+            let power = is_power(ui.data.db, &view.powers, s.skill);
             let is_taken = taken(s.skill);
             let lock_links = !s.links.is_empty()
                 && !s
@@ -1490,7 +1486,7 @@ pub fn build(
                 .push((DevHit::Panel, URect::new(o.x + r.x, o.y + r.y, r.w, r.h)));
         }
         if let Some(r) = ui.record(&mf("affinityTitle")) {
-            let tb = TextBox::from_record(&r);
+            let tb = TextBox::from_record(r);
             let t = ui.fonts.tag("tagDevotionAffinity").to_owned();
             ui.text(&tb, po, &t);
         }
@@ -1501,7 +1497,7 @@ pub fn build(
                 ui.bitmap(&bitmap, x, y, po);
             }
             if let Some(r) = ui.record(&mf(&format!("affinity0{n}Number"))) {
-                let tb = TextBox::from_record(&r);
+                let tb = TextBox::from_record(r);
                 ui.text(&tb, po, &aff[n - 1].to_string());
             }
         }
@@ -1521,7 +1517,7 @@ pub fn build(
             } else {
                 "DevotionPointsAvailable"
             };
-            let mut tb = TextBox::from_record(&r);
+            let mut tb = TextBox::from_record(r);
             tb.style = None;
             let st = if state.points == 0 {
                 "records/ui/styles/text/style_nooutline_textred_sizen.dbr"
@@ -1537,7 +1533,7 @@ pub fn build(
             ui.text_with_style(&tb, st, po, &t);
         }
         if let Some(r) = ui.record(&mf("pointsTotal")) {
-            let mut tb = TextBox::from_record(&r);
+            let mut tb = TextBox::from_record(r);
             tb.style = None;
             let t = text(
                 ui,
@@ -1548,7 +1544,7 @@ pub fn build(
             ui.text_with_style(&tb, TEXT_STYLE, po, &t);
         }
         if let Some(r) = &values.devotion_reclaim {
-            reclaim_texts(ui, values, state, r, &m, po);
+            reclaim_texts(ui, values, state, r, m, po);
         }
         ui.root = chrome_root;
         // The tab handles (`DevotionSidebar::Render`).
@@ -1640,11 +1636,10 @@ pub fn build(
     btn(ui, "zoomInButton", Some(DevHit::ZoomIn), &mut layout);
     btn(ui, "zoomOutButton", Some(DevHit::ZoomOut), &mut layout);
     if let Some(r) = ui.record(&mf("zoomText")) {
-        let tb = TextBox::from_record(&r);
+        let tb = TextBox::from_record(r);
         let t = ui.fonts.tag("tagAerialMapZoomText").to_owned();
         ui.text(&tb, oc, &t);
     }
-    // Tabs: the chosen masteries and this one (`devotionbuttons_tab1/2/3button`), in the records' x order.
     let trees = ui.data.skill_trees();
     let masteries = trees.masteries(&values.skills);
     let shown = (masteries + (masteries < 2) as usize).min(2);
@@ -1704,7 +1699,6 @@ pub fn build(
         hi = hi.max(ui.sc(x) + tw);
         placed.push((key, tab, img, r, tw, y, title));
     }
-    // Right-anchored at the stock strip's right edge, growing leftward.
     let ox = oc.x + hi - total;
     for (key, tab, img, mut r, tw, y, title) in placed {
         r.x += ox;
@@ -1768,8 +1762,8 @@ fn reclaim_texts(
 ) {
     let mf = |k: &str| m.str(k).map(str::to_owned).unwrap_or_default();
     let red = |n: u64, t: String| if n == 0 { format!("^r{t}") } else { t };
-    let money = super::character::money_text;
-    let (cost, _) = gd_game::devotion::reclaim_cost(&ui.data.db, state.reclaimed);
+    let money = |v: u64| super::overhead::thousands(v as i64);
+    let (cost, _) = gd_game::devotion::reclaim_cost(ui.data.db, state.reclaimed);
     for (label, number, text) in [
         (
             "totalGoldText",
@@ -1784,35 +1778,10 @@ fn reclaim_texts(
         ("goldCostText", "goldCostNumber", money(cost)),
     ] {
         if let Some(lr) = ui.record(&mf(label)) {
-            let tb = TextBox::from_record(&lr);
-            if let Some(b) = lr.str("bitmapName").map(str::to_string)
-                && let Some((h, size)) = ui.image(&b)
-            {
-                let (w, hgt) = (ui.sc(size.x as f32), ui.sc(size.y as f32));
-                let c = Vec2::new(
-                    o.x + ui.sc(tb.rect.x + tb.rect.w * 0.5),
-                    o.y + ui.sc(tb.rect.y + tb.rect.h * 0.5),
-                );
-                ui.quad(
-                    h,
-                    URect::new(c.x - w * 0.5, c.y - hgt * 0.5, w, hgt),
-                    None,
-                    Color::WHITE,
-                );
-            }
-            let t = lr
-                .str("textTag")
-                .map(|t| ui.fonts.tag(t).to_string())
-                .unwrap_or_default();
-            // A long localised label is cut to its text box.
-            let t = match tb.style.as_deref() {
-                Some(st) => ui.truncate_line(st, ui.sc(tb.rect.w), &t),
-                None => t,
-            };
-            ui.text(&tb, o, &t);
+            super::reclamation::label(ui, lr, o);
         }
         if let Some(nr) = ui.record(&mf(number)) {
-            ui.text(&TextBox::from_record(&nr), o, &text);
+            ui.text(&TextBox::from_record(nr), o, &text);
         }
     }
 }
@@ -1887,16 +1856,15 @@ fn power_options(
     let Some(prof) = gd_sim::skills::profile_record_ref(db, power.as_str()) else {
         return out;
     };
-    let classes: Vec<String> = prof
+    let classes: Vec<&str> = prof
         .strs("skillTemplates")
         .iter()
-        .filter_map(|t| db.get(t).map(|r| r.class.clone()))
+        .filter_map(|t| db.get(t).map(|r| r.class))
         .collect();
     let black = prof.strs("skillBlackList");
     if let Some(b) = bound {
         out.push((Some(b.clone()), false));
     }
-    // Each item skill object is its own row: worn ones, then the cache's.
     let item_skills = gd_game_core::player::sourced_grants(db, &loadout.items)
         .into_iter()
         .chain(
@@ -1953,10 +1921,10 @@ fn pick_list(ui: &mut Ui, pk: &PickState, values: &HudValues, layout: &mut Devot
         .options
         .iter()
         .map(|o| match &o.skill {
-            None => super::slot_select::empty_pick(ui, &sel),
+            None => super::slot_select::empty_pick(ui, sel),
             Some((sk, _)) => super::slot_select::Pick {
                 icon: super::potions::skill_icon(ui.data, *sk, values.skills.level(*sk).max(1)),
-                name: gd_sim::skills::profile_record_ref(&ui.data.db, sk.as_str())
+                name: gd_sim::skills::profile_record_ref(ui.data.db, sk.as_str())
                     .and_then(|r| r.str("skillDisplayName").map(str::to_owned))
                     .map(|t| gd_formats::text::strip_markup(ui.fonts.tag(&t)))
                     .unwrap_or_else(|| sk.as_str().to_owned())
@@ -1970,7 +1938,7 @@ fn pick_list(ui: &mut Ui, pk: &PickState, values: &HudValues, layout: &mut Devot
         .collect();
     let (panel, rows) = super::slot_select::draw(
         ui,
-        &sel,
+        sel,
         &picks,
         super::slot_select::Place::Centred(pk.at),
         pk.hover,
@@ -1982,7 +1950,7 @@ fn pick_list(ui: &mut Ui, pk: &PickState, values: &HudValues, layout: &mut Devot
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -2048,7 +2016,7 @@ pub fn clicks(
                     .iter()
                     .position(|st| {
                         loadout.skills.level(st.skill) > 0
-                            && is_power(&data.db, &view.powers, st.skill)
+                            && is_power(data.db, &view.powers, st.skill)
                     })
                     .map(|si| (ci, si))
             })
@@ -2059,7 +2027,7 @@ pub fn clicks(
         *hooked = true;
         info!("devotion: pick list for star {ci},{si}");
         let at = star_centre(&layout, (ci, si), &view, screen).unwrap_or(screen * 0.5);
-        view.pick = Some(pick_state((ci, si), at, loadout, &state, &data.db));
+        view.pick = Some(pick_state((ci, si), at, loadout, &state, data.db));
         view.version += 1;
     }
     // A celestial power clicked to be taken: its list opens once it is (`DevotionWindow::OnStarClick`).
@@ -2071,7 +2039,7 @@ pub fn clicks(
             > 0
     {
         view.pick_after = None;
-        view.pick = Some(pick_state(star, at, loadout, &state, &data.db));
+        view.pick = Some(pick_state(star, at, loadout, &state, data.db));
         view.version += 1;
     }
     // No cursor, the game menu / Options over the map, or the journal under the cursor: nothing here is hovered,
@@ -2087,7 +2055,6 @@ pub fn clicks(
         return;
     };
     capture.0 = true;
-    // The map layers live in build coordinates; the sidebar panel's hit rect is shifted by its slide.
     let slide = layout.sidebar.map_or(0.0, |w| (view.sidebar - 1.0) * w);
     let map_p = to_map(&view, screen, p);
     let at = |h: Option<DevHit>| match h {
@@ -2104,7 +2071,6 @@ pub fn clicks(
             _ => contains(r, at(Some(*h))),
         })
         .map(|(h, _)| *h);
-    // The hovered row of the skill-select list.
     if let Some(pk) = &view.pick {
         // A disabled row is never hovered (`SlotSelectPick::HitTest`).
         let h = match top {
@@ -2128,7 +2094,6 @@ pub fn clicks(
     if buttons.just_pressed(MouseButton::Left) {
         view.pick_after = None;
     }
-    // A click outside the skill-select list closes it.
     if view.pick.is_some()
         && buttons.just_pressed(MouseButton::Left)
         && !matches!(top, Some(DevHit::Pick(_) | DevHit::PickPanel))
@@ -2141,7 +2106,6 @@ pub fn clicks(
         view.typing = false;
         view.version += 1;
     }
-    // Hover: the star, else the smallest constellation art under the cursor.
     let hover = match top {
         Some(DevHit::Star(c, s)) => Some((c, Some(s))),
         None => layout
@@ -2166,7 +2130,6 @@ pub fn clicks(
     {
         let zoom = view.zoom;
         view.scroll = clamp_scroll(screen, zoom, view.scroll - (p - last));
-        // Past `REBUILD_PAN` the layers are rebuilt around the scroll.
         let pan = view.built_scroll - view.scroll;
         if pan.x.abs().max(pan.y.abs()) > REBUILD_PAN {
             view.version += 1;
@@ -2304,7 +2267,6 @@ pub fn clicks(
         });
         return;
     }
-    // In the reclaim mode a left click refunds the star.
     if reclaiming {
         if released {
             requests.remove.write(gd_game::devotion::RemoveStar {
@@ -2320,9 +2282,9 @@ pub fn clicks(
     if released
         && let Some(loadout) = loadouts.single()
         && loadout.skills.level(skill) > 0
-        && is_power(&data.db, &view.powers, skill)
+        && is_power(data.db, &view.powers, skill)
     {
-        view.pick = Some(pick_state((c, s), centre, loadout, &state, &data.db));
+        view.pick = Some(pick_state((c, s), centre, loadout, &state, data.db));
         view.version += 1;
         return;
     }
@@ -2331,7 +2293,7 @@ pub fn clicks(
             constellation: c,
             star: s,
         });
-        if is_power(&data.db, &view.powers, skill) {
+        if is_power(data.db, &view.powers, skill) {
             view.pick_after = Some(((c, s), centre));
         }
     }
@@ -2372,7 +2334,7 @@ const HELP_INDEX: u32 = 59;
 /// closing clears the text and deactivates the box. Runs in `PreUpdate` ahead of every hotkey reader and resets the
 /// `ButtonInput` (Escape stays for the dispatcher). PORT: the clipboard is the process's own (the engine uses
 /// the system clipboard); the text clearing on open matches (`DevotionWindow::SetVisible`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn search_typing(
     mut view: ResMut<DevotionView>,
     panels: Res<super::UiPanels>,
@@ -2386,7 +2348,6 @@ fn search_typing(
 ) {
     use anvil_app::input::{Key, KeyCode as K, KeyboardInput};
     use gd_sim::edit::EditKey;
-    // The held modifiers follow every key message, read or not by the box, so a release never leaves them stuck.
     let track = |mods: &mut (bool, bool), e: &KeyboardInput| match e.key_code {
         K::ShiftLeft | K::ShiftRight => mods.0 = e.state == anvil_app::input::ButtonState::Pressed,
         K::ControlLeft | K::ControlRight => {
@@ -2425,12 +2386,8 @@ fn search_typing(
     let mut text = view.search.clone();
     let mut edit = view.edit.clone();
     let mut typing = true;
-    let measure = core::cell::RefCell::new(&mut *fonts);
-    let fits = |t: &str| {
-        let mut m = measure.borrow_mut();
-        m.text_width(&data, style, 1.0, t) <= max
-    };
-    edit.tick(&mut text, time.delta_secs() * 1000.0, &fits);
+    let mut fits = |t: &str| fonts.text_width(&data, style, 1.0, t) <= max;
+    edit.tick(&mut text, time.delta_secs() * 1000.0, &mut fits);
     for e in typed.read() {
         track(&mut mods, e);
         if e.state != anvil_app::input::ButtonState::Pressed {
@@ -2455,7 +2412,7 @@ fn search_typing(
                 None => continue,
             },
         };
-        if let Some(c) = edit.press(&mut text, key, shift, &clipboard.0, &fits) {
+        if let Some(c) = edit.press(&mut text, key, shift, &clipboard.0, &mut fits) {
             clipboard.0 = c;
         }
     }

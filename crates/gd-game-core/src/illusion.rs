@@ -17,7 +17,7 @@ use gd_sim::items::illusion::fits;
 
 /// None when `tr` cannot be used on `target`, else the question's text tag. `bound`: the target is soulbound.
 pub fn transmute_check(
-    db: &gd_sim::items::ItemDb,
+    db: &gd_formats::vfs::Database,
     tr: &gd_formats::arz::Record,
     target: &Item,
     bound: bool,
@@ -27,7 +27,7 @@ pub fn transmute_check(
     }
     let look = db.get(tr.str("transmuteDbr")?)?;
     let base = db.get(&target.base_name)?;
-    if !fits(&base.class, &look.class) {
+    if !fits(base.class, look.class) {
         return None;
     }
     let mesh = |r: &gd_formats::arz::Record| {

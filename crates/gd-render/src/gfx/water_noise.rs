@@ -8,7 +8,6 @@
 //! The 80-byte octave state goes into the frame arena per target per frame and is reached through
 //! `NoisePush::state`; the bank is read through its bindless index.
 
-use anvil_gfx::device::GfxDevice;
 use anvil_gfx::gpu;
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTexture;
@@ -32,7 +31,7 @@ pub struct WaterNoisePass {
 }
 
 impl WaterNoisePass {
-    pub fn new(gfx: &GfxDevice) -> Result<Self, alloc::string::String> {
+    pub fn new(gfx: &gpu::Device) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_water_noise", &[])?;
         let targets = [Some(gpu::ColorTargetState {
             format: gpu::TextureFormat::Rg16Float,
@@ -75,18 +74,18 @@ impl WaterNoisePass {
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[],
             colors: &[gpu::Attachment {
-                view: &target.view,
+                view: target.view,
                 load: gpu::Load::DontCare,
                 store: true,
             }],
             depth: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline);
         pass.push(
             0,
             &NoisePush {
                 state,
-                bank: bank.view.index(),
+                bank: bank.view_index,
                 smp: bank.sampler_index,
             },
         );

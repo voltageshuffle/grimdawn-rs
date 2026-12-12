@@ -183,6 +183,14 @@ impl StylesPage {
     }
 }
 
+/// The selected rule edited by `f` (on top of a text committed by this press).
+fn edited(cur: &Option<Rule>, f: impl FnOnce(&mut Rule)) -> Option<Rule> {
+    cur.clone().map(|mut r| {
+        f(&mut r);
+        r
+    })
+}
+
 fn commit(page: &mut StylesPage, rules: &StyleRules) -> Option<Rule> {
     let e = page.edit.take()?;
     page.bump();
@@ -226,14 +234,6 @@ pub fn click(
         return false;
     };
     let n = rules.len();
-    // The selected rule edited by `f` (on top of a text committed by this press).
-    let edited = |f: &dyn Fn(&mut Rule)| {
-        cur.as_ref().map(|r| {
-            let mut r = r.clone();
-            f(&mut r);
-            r
-        })
-    };
     let set = match hit {
         Hit::Rule(i) => {
             page.selected = i;
@@ -260,9 +260,9 @@ pub fn click(
             None
         }
         Hit::Remove | Hit::Up | Hit::Down => None,
-        Hit::Rarity(x) => edited(&|r| r.toggle_rarity(x)),
-        Hit::Kind(k) => edited(&|r| r.toggle_kind(k)),
-        Hit::Trait(t) => edited(&|r| {
+        Hit::Rarity(x) => edited(&cur, |r| r.toggle_rarity(x)),
+        Hit::Kind(k) => edited(&cur, |r| r.toggle_kind(k)),
+        Hit::Trait(t) => edited(&cur, |r| {
             let v = &mut r.traits[t as usize];
             *v = match *v {
                 None => Some(true),
@@ -270,14 +270,14 @@ pub fn click(
                 Some(false) => None,
             };
         }),
-        Hit::Swatch(c) => edited(&|r| r.style.color = c),
-        Hit::TagPos => edited(&|r| {
+        Hit::Swatch(c) => edited(&cur, |r| r.style.color = c),
+        Hit::TagPos => edited(&cur, |r| {
             r.style.tag_pos = match r.style.tag_pos {
                 TagPos::Prefix => TagPos::Suffix,
                 TagPos::Suffix => TagPos::Prefix,
             };
         }),
-        Hit::Hide => edited(&|r| r.style.hide = !r.style.hide),
+        Hit::Hide => edited(&cur, |r| r.style.hide = !r.style.hide),
         Hit::Field(f) => {
             if page.edit.is_none()
                 && let Some(r) = &cur
@@ -466,12 +466,10 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
         URect::new(panel.x, panel.y + panel.h - t1, panel.w, t1),
         URect::new(panel.x, panel.y, t1, panel.h),
         URect::new(panel.x + panel.w - t1, panel.y, t1, panel.h),
-        // Between the list and the editor.
         URect::new(at(ui, 382.0, 0.0).x, panel.y, t1, panel.h),
     ] {
         ui.solid(r, edge);
     }
-    // The rule list.
     let p = at(ui, 30.0, 54.0);
     let row_h = ui.sc(26.0);
     let list = URect::new(p.x, p.y, ui.sc(342.0), row_h * ROWS as f32);
@@ -525,7 +523,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
     let Some(rule) = rules.get(sel) else {
         return;
     };
-    // The editor.
     let x0 = at(ui, 392.0, 0.0).x;
     let right = at(ui, 978.0, 0.0).x;
     let cap_w = ui.sc(90.0);
@@ -553,7 +550,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
     };
     let box_w = box_img(ui, false).map_or(ui.sc(24.0), |b| b.1.x);
     let gap = ui.sc(10.0);
-    // Check boxes with labels, flowing (rarity, type, hide).
     let checks =
         |ui: &mut Ui, page: &mut StylesPage, y: f32, items: &[(String, bool, Hit)]| -> f32 {
             let widths: Vec<f32> = items
@@ -588,7 +584,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
         .map(|k| (kind_word(ui, *k), rule.has_kind(*k), Hit::Kind(*k)))
         .collect();
     y = checks(ui, page, y, &items) + ui.sc(2.0);
-    // Traits: Any / Yes / No buttons.
     caption(ui, y, "Traits");
     let texts: Vec<String> = Trait::ALL
         .iter()
@@ -619,7 +614,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
         page.hits.push((r, Hit::Trait(Trait::ALL[i])));
     }
     y = end + ui.sc(2.0);
-    // Text fields.
     let field = |ui: &mut Ui, page: &mut StylesPage, r: URect, f: Field| {
         ui.solid(r, Color::srgba(0.0, 0.0, 0.0, 0.6));
         let edge = Color::srgba(0.55, 0.48, 0.33, 1.0);
@@ -673,7 +667,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
         Field::Name,
     );
     y += row + ui.sc(4.0);
-    // Colour: the palette, Stock, the hex field and a sample.
     caption(ui, y, "Colour");
     let sw = ui.sc(22.0);
     let sgap = ui.sc(4.0);
@@ -699,7 +692,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
     let hex = URect::new(stock.x + stock.w + gap, fy(y), ui.sc(96.0), fh);
     field(ui, page, hex, Field::Color);
     y += row + ui.sc(4.0);
-    // Tag and its place.
     caption(ui, y, "Tag");
     let tag = URect::new(xc, fy(y), ui.sc(150.0), fh);
     field(ui, page, tag, Field::Tag);
@@ -722,7 +714,6 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
         Hit::Hide,
     )];
     checks(ui, page, y, &items);
-    // The preview, under the list's buttons.
     let py = by + bh + ui.sc(12.0);
     let cap = URect::new(list.x, py, ui.sc(80.0), row);
     text_in(
@@ -754,7 +745,7 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
 /// Enter commits it ([`ItemStyleRequest::Set`]); Esc is the shared dispatcher's. Runs in `PreUpdate` ahead of every
 /// hotkey reader and resets the `ButtonInput` (Escape stays for the dispatcher), so the game's keys see nothing
 /// typed. PORT: the clipboard is the process's own (`trade::Clipboard`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn typing(
     mut view: ResMut<LootFilterView>,
     styles: Option<Res<ItemStyles>>,
@@ -787,11 +778,11 @@ pub fn typing(
         return;
     };
     let max = edit.field.max_chars();
-    let fits = |t: &str| t.chars().count() <= max;
+    let mut fits = |t: &str| t.chars().count() <= max;
     let mut text = edit.text.clone();
     let mut state = edit.state.clone();
     let mut enter = false;
-    state.tick(&mut text, time.delta_secs() * 1000.0, &fits);
+    state.tick(&mut text, time.delta_secs() * 1000.0, &mut fits);
     for e in typed.read() {
         track(&mut mods, e);
         if e.state != anvil_app::input::ButtonState::Pressed {
@@ -817,7 +808,7 @@ pub fn typing(
                 None => continue,
             },
         };
-        if let Some(c) = state.press(&mut text, key, shift, &clipboard.0, &fits) {
+        if let Some(c) = state.press(&mut text, key, shift, &clipboard.0, &mut fits) {
             clipboard.0 = c;
         }
     }
@@ -832,6 +823,5 @@ pub fn typing(
     if enter && let Some(r) = commit(page, &styles.rules) {
         requests.write(ItemStyleRequest::Set(page.selected, r));
     }
-    // The game's keys see nothing while a field has the keyboard (Escape stays for the dispatcher).
     super::keys::reset_but_escape(&mut keys);
 }

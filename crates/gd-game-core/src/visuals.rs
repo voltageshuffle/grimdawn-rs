@@ -1,7 +1,6 @@
 //! What gameplay asks the presentation to show or play: plain data components and
 //! messages that grimdawn dresses with meshes, particles and sounds. Headless, inert.
 use crate::prelude::*;
-use alloc::sync::Arc;
 
 /// What to play; the game resolves it into a running particle effect.
 #[derive(Component, Clone, Debug)]
@@ -39,39 +38,40 @@ pub struct Restart(pub EffectSpec);
 
 #[derive(Clone, Debug)]
 pub enum EffectSource {
-    Pfx(String),
-    Record(String),
+    Pfx(Sym),
+    /// An `EffectEntity` record, interned when the request is made.
+    Record(Sym),
 }
 
 impl EffectSpec {
-    pub fn pfx(path: impl Into<String>) -> Self {
+    pub fn pfx(path: Sym) -> Self {
+        Self::new(EffectSource::Pfx(path))
+    }
+    pub fn record(record: Sym) -> Self {
+        Self::new(EffectSource::Record(record))
+    }
+    fn new(source: EffectSource) -> Self {
         Self {
-            source: EffectSource::Pfx(path.into()),
+            source,
             despawn_when_complete: false,
             scale: 1.0,
             no_loop: false,
-        }
-    }
-    pub fn record(record: impl Into<String>) -> Self {
-        Self {
-            source: EffectSource::Record(record.into()),
-            ..Self::pfx("")
         }
     }
 }
 
 /// An `EffectEntity` record whose `decal` the presentation places at this entity's transform.
 #[derive(Component)]
-pub struct PendingDecal(pub String);
+pub struct PendingDecal(pub &'static str);
 
 /// A dying particle's ground decal (a `DecalType` record) to place at this
 /// transform (`sim::EmitterState::dropped`): the blood splatters of the
 /// death / gib blood clouds.
 #[derive(Component)]
-pub struct DropDecal(pub Arc<str>);
+pub struct DropDecal(pub gd_formats::sym::Sym);
 
 #[derive(Component)]
-pub struct FxMeshRequest(pub String);
+pub struct FxMeshRequest(pub Sym);
 
 /// A plain story object's model: the presentation builds the record's `mesh`, its
 /// `CreateEntity` attachments and lights (`Actor::CreateAttachmentsFromMesh`) and animations.
@@ -84,7 +84,7 @@ pub struct DecorationRequest {
 /// A lightning bolt: `record` from `from` (ignored with `fromSky`) to `to`.
 #[derive(Component)]
 pub struct PendingBolt {
-    pub record: String,
+    pub record: Sym,
     pub from: Vec3,
     pub to: Vec3,
 }
@@ -94,13 +94,13 @@ pub struct PendingBolt {
 #[derive(Component, Clone)]
 pub struct TrailRequest {
     pub owner: Entity,
-    pub record: String,
+    pub record: Sym,
     pub width: f32,
     pub anchors: Option<(Vec3, Vec3)>,
 }
 
 #[derive(Component)]
-pub struct ProjectileMesh(pub String, pub f32, pub Option<String>);
+pub struct ProjectileMesh(pub Sym, pub f32, pub Option<Sym>);
 
 #[derive(Component)]
 pub struct ProjectileModelOf(pub Entity);
@@ -115,7 +115,7 @@ pub struct BuffFx {
     /// on the player.
     pub toggled: bool,
     /// The mesh attach point it rides (`Actor::Attach`); `None`: the character's origin.
-    pub point: Option<String>,
+    pub point: Option<&'static str>,
 }
 
 /// On a caster, for the length of its cast: the skill's animation-driven effects (`Skill::ParticleEffect1..3`,
@@ -137,7 +137,7 @@ pub struct SkillPfxSlot(pub u8);
 /// [`fade`](Self::fade) seconds (`SoundPak::FadeLastPlayedSound`).
 #[derive(Component, Clone, Debug)]
 pub struct SoundLoop {
-    pub pak: String,
+    pub pak: &'static str,
     pub on: Option<Entity>,
     pub at: Vec3,
     pub fade: f32,
@@ -146,7 +146,7 @@ pub struct SoundLoop {
 /// `CharFxPak::Stop`'s `stopSound`: played at `on` when the carrying entity goes.
 #[derive(Component, Clone, Debug)]
 pub struct StopSound {
-    pub pak: String,
+    pub pak: &'static str,
     pub on: Entity,
 }
 
@@ -198,7 +198,7 @@ impl LineDisturbance {
 
 #[derive(Message, Clone, Debug)]
 pub struct PlaySound {
-    pub pak: String,
+    pub pak: &'static str,
     pub at: Option<Vec3>,
 }
 
@@ -206,7 +206,7 @@ pub struct PlaySound {
 /// (`SoundPak::Track`).
 #[derive(Message, Clone, Debug)]
 pub struct PlaySoundOn {
-    pub pak: String,
+    pub pak: &'static str,
     pub on: Entity,
     pub at: Vec3,
 }
@@ -247,58 +247,98 @@ pub fn notify_world(world: &mut World, record: &str) {
 #[inline(always)]
 pub fn notify_world(_world: &mut World, _record: &str) {}
 
+/// An fx record's values, read once ([`FxInfo::of`]): what [`spawn_fx`] plays and spawns.
+pub struct FxInfo {
+    /// An `FxPak` or class-less `charfxpak.tpl` record: a bundle of the lists below.
+    pub pak: bool,
+    /// [`crate::combat_sounds::fx_pak_sound`] (paks only).
+    pub sound: Option<&'static str>,
+    /// `cameraShakeDuration` (ms) and `cameraShakeAmplitude`, when both are above 0.0001.
+    pub shake: Option<(f32, f32)>,
+    /// `disturbanceRadius` when above 0.0001, else 0.
+    pub disturbance: f32,
+    pub meshes: Box<[Sym]>,
+    pub particles: Box<[Sym]>,
+    /// An `EffectEntity` with a `decal`.
+    pub decal: bool,
+}
+
+impl FxInfo {
+    /// `record`'s info; `None` for an unknown record.
+    pub fn of(data: &crate::data::GameData, record: Sym) -> Option<&'static FxInfo> {
+        static BAKED: gd_formats::arz::Side<FxInfo> = gd_formats::arz::Side::new();
+        let rec = data.db.get_sym(record)?;
+        BAKED.get(rec, || {
+            // FX paks: `FxPak` records and the class-less `charfxpak.tpl` ones.
+            let pak = rec.class == "FxPak" || rec.get("particleEffectNames").is_some();
+            let (secs, amp) = (
+                rec.f32("cameraShakeDuration").unwrap_or(0.0),
+                rec.f32("cameraShakeAmplitude").unwrap_or(0.0),
+            );
+            let radius = rec.f32("disturbanceRadius").unwrap_or(0.0);
+            FxInfo {
+                pak,
+                sound: if pak {
+                    crate::combat_sounds::fx_pak_sound(rec)
+                } else {
+                    None
+                },
+                shake: (secs > 0.0001 && amp > 0.0001).then_some((secs * 1000.0, amp)),
+                disturbance: if radius > 0.0001 { radius } else { 0.0 },
+                meshes: rec.strs_iter("meshEffectNames").map(Sym::new).collect(),
+                particles: rec.strs_iter("particleEffectNames").map(Sym::new).collect(),
+                decal: rec.str("decal").is_some(),
+            }
+        })
+    }
+}
+
 pub fn spawn_fx(
     commands: &mut Commands,
     data: &crate::data::GameData,
-    record: &str,
+    record: Sym,
     tf: Transform,
 ) -> Option<Entity> {
-    notify(commands, record);
-    let rec = data.db.get(record)?;
-    // FX paks: `FxPak` records and the class-less `charfxpak.tpl` ones.
-    if rec.class == "FxPak" || rec.get("particleEffectNames").is_some() {
-        if let Some(pak) = crate::combat_sounds::fx_pak_sound(rec) {
+    notify(commands, record.as_str());
+    let info = FxInfo::of(data, record)?;
+    if info.pak {
+        if let Some(pak) = info.sound {
             commands.write_message(PlaySound {
                 pak,
                 at: Some(tf.translation),
             });
         }
         // `FxPak::OnAddToLevel`: a pak with a shake duration and amplitude shakes the camera once.
-        let (secs, amp) = (
-            rec.f32("cameraShakeDuration").unwrap_or(0.0),
-            rec.f32("cameraShakeAmplitude").unwrap_or(0.0),
-        );
-        if secs > 0.0001 && amp > 0.0001 {
+        if let Some((ms, amp)) = info.shake {
             commands.write_message(CameraShake {
-                ms: secs * 1000.0,
+                ms,
                 amp,
                 at: tf.translation,
                 own: false,
             });
         }
         // A `disturbanceRadius` above 0.0001: strength 5, falloff, no splash.
-        let radius = rec.f32("disturbanceRadius").unwrap_or(0.0);
-        if radius > 0.0001 {
+        if info.disturbance > 0.0 {
             commands.write_message(PointDisturbance {
                 pos: tf.translation,
-                radius,
+                radius: info.disturbance,
                 strength: 5.0,
                 falloff: true,
                 splash: 0,
             });
         }
-        for m in rec.strs_iter("meshEffectNames") {
-            commands.spawn((FxMeshRequest(m.to_owned()), tf));
+        for &m in &info.meshes {
+            commands.spawn((FxMeshRequest(m), tf));
         }
         let mut first = None;
-        for e in rec.strs_iter("particleEffectNames") {
+        for &e in &info.particles {
             let id = spawn_fx(commands, data, e, tf);
             first = first.or(id);
         }
         return first;
     }
-    if rec.str("decal").is_some() {
-        commands.spawn((PendingDecal(record.to_owned()), tf));
+    if info.decal {
+        commands.spawn((PendingDecal(record.as_str()), tf));
     }
     let mut spec = EffectSpec::record(record);
     spec.despawn_when_complete = true;

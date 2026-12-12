@@ -15,8 +15,10 @@
 //! node's (`BeamNode::effects`: a modifier's `fxChanges` replaces them). Each node's drawing and each link ribbon is an
 //! entity [`VisualOf`] its caster.
 use crate::gfx::weather_ribbon::RibbonMaterial;
+use crate::model::BodyPoint;
 use crate::prelude::*;
 use anvil_scene::mesh::Indices;
+use gd_formats::sym::Sym;
 use gd_game_core::casting::{BeamNode, SpellBeams};
 use gd_game_core::visuals::EffectSpec;
 
@@ -60,9 +62,12 @@ struct Drawn {
     stopped: bool,
     scroll: f32,
     ribbon: Ribbon,
-    ground: Option<String>,
+    /// The skill's `groundEffect` and the node's `endEffect`.
+    ground: Option<Sym>,
+    end: Option<Sym>,
 }
 
+#[derive(Clone, Copy)]
 struct Ribbon {
     width: f32,
     tex_len: f32,
@@ -70,6 +75,37 @@ struct Ribbon {
     fade: f32,
     color: [f32; 3],
     speed: f32,
+}
+
+/// A `LineEffect2` record's ribbon, texture and blend, read once per record ([`RibbonInfo::of`]).
+struct RibbonInfo {
+    ribbon: Ribbon,
+    texture: Sym,
+    additive: bool,
+}
+
+impl RibbonInfo {
+    fn of(beam: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<RibbonInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(beam, || {
+            let (texture, additive) = ribbon_look(beam);
+            Self {
+                ribbon: Ribbon::of(beam),
+                texture,
+                additive,
+            }
+        })
+    }
+}
+
+/// A skill record's `groundEffect` ([`GroundInfo::of`]).
+struct GroundInfo(Option<Sym>);
+
+impl GroundInfo {
+    fn of(skill: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<GroundInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(skill, || Self(skill.str("groundEffect").map(Sym::new)))
+    }
 }
 
 impl Ribbon {
@@ -97,20 +133,12 @@ impl Ribbon {
     }
 }
 
-fn start_effect(commands: &mut Commands, record: Option<&str>, at: Vec3) -> Option<Entity> {
-    let r = record.filter(|r| !r.is_empty())?;
-    gd_game_core::visuals::notify(commands, r);
+fn start_effect(commands: &mut Commands, record: Option<Sym>, at: Vec3) -> Option<Entity> {
+    let r = record?;
+    gd_game_core::visuals::notify(commands, r.as_str());
     let mut spec = EffectSpec::record(r);
     spec.despawn_when_complete = true;
-    Some(
-        commands
-            .spawn((
-                spec,
-                Transform::from_translation(at),
-                Name::new("beam effect"),
-            ))
-            .id(),
-    )
+    Some(commands.spawn((spec, Transform::from_translation(at))).id())
 }
 
 /// `EffectEntity::StopEmitting` + `SetSelfRemove(true)`.
@@ -141,11 +169,7 @@ type FxOnly = (
 
 const RIBBON_IDX: [u32; 18] = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6, 5, 7, 6];
 
-fn spawn_ribbon(
-    commands: &mut Commands,
-    mat: Handle<RibbonMaterial>,
-    name: &'static str,
-) -> Entity {
+fn spawn_ribbon(commands: &mut Commands, mat: Handle<RibbonMaterial>) -> Entity {
     commands
         .spawn((
             MeshMaterial3d(mat),
@@ -154,13 +178,12 @@ fn spawn_ribbon(
             Visibility::default(),
             anvil_scene::light::NotShadowCaster,
             anvil_scene::visibility::NoFrustumCulling,
-            Name::new(name),
         ))
         .id()
 }
 
 /// Sets a ribbon entity's mesh: a persistent 8-vertex mesh made on first use, then rewritten in place.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn set_ribbon(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
@@ -200,7 +223,7 @@ fn set_ribbon(
 
 /// `ActivateNow` .. `DestroyBeams`: every node of every caster's [`SpellBeams`] drawn; a node gone (retracted, or
 /// its caster gone) stops its effects and its drawing goes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_beams(
     mut commands: Commands,
     time: Res<Time>,
@@ -244,31 +267,28 @@ fn draw_beams(
             if shown {
                 continue;
             }
-            let [beam_name, start_name, _] = &node.effects;
+            let [beam_name, start_name, end_name] = node.effects;
             let (Some(rec), Some(beam)) = (
-                data.db.get(node.skill.as_str()),
-                beam_name.as_deref().and_then(|b| data.db.get(b)),
+                data.db.get_sym(node.skill),
+                beam_name.and_then(|b| data.db.get_sym(b)),
             ) else {
                 continue;
             };
             // `ActivateNow` / `PlaceEffects`: the node's ribbons and its start effect at the emit point.
-            if !ribbon_ready(beam, &mut assets) {
+            let look = RibbonInfo::of(beam);
+            if !assets.textures.ready(&data, look.texture) {
                 continue;
             }
-            let mat = ribbon_material(beam, &mut assets);
+            let mat = ribbon_material(look.texture, look.additive, &mut assets);
             let root = commands
-                .spawn((
-                    Transform::IDENTITY,
-                    Visibility::default(),
-                    Name::new("beam node"),
-                ))
+                .spawn((Transform::IDENTITY, Visibility::default()))
                 .id();
             let mut d = Drawn {
                 id: node.id,
                 rays: (0..node.dirs.len())
                     .map(|_| Ray {
                         entity: {
-                            let e = spawn_ribbon(&mut commands, mat.clone(), "beam");
+                            let e = spawn_ribbon(&mut commands, mat.clone());
                             commands.entity(e).insert(ChildOf(root));
                             e
                         },
@@ -277,11 +297,12 @@ fn draw_beams(
                         ground_fx: None,
                     })
                     .collect(),
-                start_fx: start_effect(&mut commands, start_name.as_deref(), node.emit),
+                start_fx: start_effect(&mut commands, start_name, node.emit),
                 stopped: false,
                 scroll: 0.0,
-                ribbon: Ribbon::of(beam),
-                ground: rec.str("groundEffect").map(str::to_owned),
+                ribbon: look.ribbon,
+                ground: GroundInfo::of(rec).0,
+                end: end_name,
             };
             update_node(&mut commands, &mut assets, &mut fx, &mut d, node, dt, fwd);
             commands.entity(root).insert((d, VisualOf(owner)));
@@ -298,7 +319,6 @@ fn update_node(
     dt: f32,
     fwd: Vec3,
 ) {
-    let end_name = node.effects[2].as_deref();
     let start = node.emit + node.heading * node.beam.retract;
     if node.beam.stopped() && !d.stopped {
         d.stopped = true;
@@ -310,6 +330,7 @@ fn update_node(
         scroll,
         ribbon,
         ground,
+        end,
         ..
     } = d;
     ribbon.scroll(scroll, dt);
@@ -319,12 +340,12 @@ fn update_node(
             // `StartEndEffects`: the end effect while the ray is at its end, the ground one while it meets a
             // surface.
             if node.beam.end_on[k] && ray.end_fx.is_none() {
-                ray.end_fx = start_effect(commands, end_name, b);
+                ray.end_fx = start_effect(commands, *end, b);
             } else if !node.beam.end_on[k] {
                 stop_effect(commands, &mut ray.end_fx);
             }
             if node.surface[k] && ray.ground_fx.is_none() {
-                ray.ground_fx = start_effect(commands, ground.as_deref(), b);
+                ray.ground_fx = start_effect(commands, *ground, b);
             } else if !node.surface[k] {
                 stop_effect(commands, &mut ray.ground_fx);
             }
@@ -353,30 +374,33 @@ fn update_node(
     }
 }
 
-fn ribbon_texture(beam: &gd_formats::arz::Record) -> &str {
-    beam.str("texture")
+/// A `LineEffect2` / `ChaosBeam` record's ribbon texture and whether it blends additively (`trailcombine` is alpha
+/// blended).
+pub(crate) fn ribbon_look(beam: &gd_formats::arz::Record) -> (Sym, bool) {
+    let texture = beam
+        .str("texture")
         .or(beam.str("Texture"))
-        .filter(|p| !p.is_empty())
-        .unwrap_or("FX/Textures/beam.tex")
-}
-
-fn ribbon_ready(beam: &gd_formats::arz::Record, assets: &mut crate::character::CharAssets) -> bool {
-    let data = assets.data.clone();
-    assets.textures.ready(&data, ribbon_texture(beam))
-}
-
-pub(crate) fn ribbon_material(
-    beam: &gd_formats::arz::Record,
-    assets: &mut crate::character::CharAssets,
-) -> Handle<RibbonMaterial> {
-    let img = assets
-        .textures
-        .get(&assets.data, ribbon_texture(beam), &mut assets.images);
+        .unwrap_or("FX/Textures/beam.tex");
     let combine = beam
         .str("shader")
         .or(beam.str("Shader"))
         .is_some_and(|s| s.to_ascii_lowercase().contains("trailcombine"));
-    assets.materials.add(RibbonMaterial::new(img, !combine))
+    (Sym::new(texture), !combine)
+}
+
+/// The shared ribbon material of `texture` ([`crate::textures::Textures::ribbon_material`]).
+pub(crate) fn ribbon_material(
+    texture: Sym,
+    additive: bool,
+    assets: &mut crate::character::CharAssets,
+) -> Handle<RibbonMaterial> {
+    assets.textures.ribbon_material(
+        &assets.data,
+        texture,
+        additive,
+        &mut assets.images,
+        &mut assets.materials,
+    )
 }
 
 /// `LineEffect2::Generate` + `RenderPass`: the ribbon's vertex data (8 vertices)
@@ -418,9 +442,9 @@ struct LinkRibbon {
     mesh: Option<Handle<Mesh>>,
     scroll: f32,
     ribbon: Ribbon,
-    /// The skill's `emitPointName` (default `FXCentered`) and `endEffect`.
-    emit: String,
-    end_effect: Option<String>,
+    /// The skill's `emitPointName` (default `FXCentered`) on the caster's and the target's bodies, and its `endEffect`.
+    emit: [BodyPoint; 2],
+    end_effect: Option<Sym>,
     start_fx: Option<Entity>,
     end_fx: Option<Entity>,
 }
@@ -431,7 +455,7 @@ struct LinkRibbon {
 /// the caster's point from the link's start; the ribbon shows after the delay (`linkDelay` for the main player,
 /// `tetherDelay`) with the end effect (`endEffect`) at the target's point; when the link ends both effects stop and
 /// the ribbon goes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_links(
     mut commands: Commands,
     time: Res<Time>,
@@ -457,7 +481,10 @@ fn draw_links(
     mut pf: ParamSet<(
         Query<(
             &GlobalTransform,
-            Option<&gd_game_core::character::Character>,
+            Option<(
+                &gd_game_core::character::Character,
+                &gd_game_core::character::CharPose,
+            )>,
         )>,
         Query<(&mut Transform, &mut GlobalTransform), FxOnly>,
     )>,
@@ -469,28 +496,35 @@ fn draw_links(
     fn ends(
         points: &Query<(
             &GlobalTransform,
-            Option<&gd_game_core::character::Character>,
+            Option<(
+                &gd_game_core::character::Character,
+                &gd_game_core::character::CharPose,
+            )>,
         )>,
-        emit: &str,
+        meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
+        emit: &mut [BodyPoint; 2],
         a: Entity,
         b: Entity,
     ) -> Option<(Vec3, Vec3)> {
-        let point = |e: Entity| -> Option<Vec3> {
+        let [from, to] = emit;
+        let point = |at: &mut BodyPoint, e: Entity| -> Option<Vec3> {
             let (gt, ch) = points.get(e).ok()?;
-            let local = ch.and_then(|c| c.posed_point(emit)).unwrap_or(Vec3::Y);
+            let local = ch
+                .and_then(|(c, p)| at.posed(c, p, meshes))
+                .unwrap_or(Vec3::Y);
             Some(gt.transform_point(local))
         };
-        Some((point(a)?, point(b)?))
+        Some((point(from, a)?, point(to, b)?))
     }
     // The link's skill and whether its ribbon shows (`linkDelay` / `tetherDelay` passed).
-    let link = |caster: Entity, target: Entity, tether: bool| -> Option<(&str, bool)> {
+    let link = |caster: Entity, target: Entity, tether: bool| -> Option<(Sym, bool)> {
         let (_, links, tethers, _) = casters.get(caster).ok()?;
         if tether {
             let t = tethers?.0.iter().find(|t| t.target == target)?;
-            Some((t.skill.as_str(), t.delay <= 0.0))
+            Some((t.skill, t.delay <= 0.0))
         } else {
             let l = links?.0.iter().find(|l| l.target == target)?;
-            Some((l.skill.as_str(), l.shown()))
+            Some((l.skill, l.shown()))
         }
     };
     for (e, mut r, owner) in &mut ribbons {
@@ -502,7 +536,11 @@ fn draw_links(
             commands.entity(e).despawn();
             continue;
         };
-        let (Some(fwd), Some((a, b))) = (fwd, ends(&pf.p0(), &r.emit, caster, r.target)) else {
+        let target = r.target;
+        let (Some(fwd), Some((a, b))) = (
+            fwd,
+            ends(&pf.p0(), &assets.msh, &mut r.emit, caster, target),
+        ) else {
             continue;
         };
         update_link(
@@ -548,31 +586,34 @@ fn draw_links(
             let Some((skill, shown)) = link(caster, target, tether) else {
                 continue;
             };
-            let Some(rec) = data.db.get(skill) else {
+            let Some(rec) = data.db.get_sym(skill) else {
                 continue;
             };
-            let field = if tether { "tetherName" } else { "linkName" };
-            let Some(beam) = rec.str(field).and_then(|b| data.db.get(b)) else {
+            let info = LinkInfo::of(rec);
+            let Some(beam) =
+                (if tether { info.tether } else { info.link }).and_then(|b| data.db.get_sym(b))
+            else {
                 continue;
             };
-            let emit = rec.str("emitPointName").unwrap_or("FXCentered");
-            let Some((a, b)) = ends(&pf.p0(), emit, caster, target) else {
+            let mut emit = [BodyPoint::new(info.emit), BodyPoint::new(info.emit)];
+            let Some((a, b)) = ends(&pf.p0(), &assets.msh, &mut emit, caster, target) else {
                 continue;
             };
-            if !ribbon_ready(beam, &mut assets) {
+            let look = RibbonInfo::of(beam);
+            if !assets.textures.ready(&data, look.texture) {
                 continue;
             }
-            let mat = ribbon_material(beam, &mut assets);
-            let e = spawn_ribbon(&mut commands, mat, "link beam");
+            let mat = ribbon_material(look.texture, look.additive, &mut assets);
+            let e = spawn_ribbon(&mut commands, mat);
             let mut r = LinkRibbon {
                 target,
                 tether,
                 mesh: None,
                 scroll: 0.0,
-                ribbon: Ribbon::of(beam),
-                emit: emit.to_owned(),
-                end_effect: rec.str("endEffect").map(str::to_owned),
-                start_fx: start_effect(&mut commands, rec.str("startEffect"), a),
+                ribbon: look.ribbon,
+                emit,
+                end_effect: info.end,
+                start_fx: start_effect(&mut commands, info.start, a),
                 end_fx: None,
             };
             update_link(
@@ -592,7 +633,29 @@ fn draw_links(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A reflect-link or tether skill record's ribbon records, emit point and effects, read once ([`LinkInfo::of`]).
+struct LinkInfo {
+    link: Option<Sym>,
+    tether: Option<Sym>,
+    emit: &'static str,
+    start: Option<Sym>,
+    end: Option<Sym>,
+}
+
+impl LinkInfo {
+    fn of(skill: &gd_formats::arz::Record) -> gd_formats::arz::Derived<'_, Self> {
+        static BAKED: gd_formats::arz::Side<LinkInfo> = gd_formats::arz::Side::new();
+        BAKED.get_or_fresh(skill, || Self {
+            link: skill.str("linkName").map(Sym::new),
+            tether: skill.str("tetherName").map(Sym::new),
+            emit: skill.str("emitPointName").unwrap_or("FXCentered"),
+            start: skill.str("startEffect").map(Sym::new),
+            end: skill.str("endEffect").map(Sym::new),
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_link(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
@@ -610,7 +673,7 @@ fn update_link(
         return;
     }
     if r.end_fx.is_none() {
-        r.end_fx = start_effect(commands, r.end_effect.as_deref(), b);
+        r.end_fx = start_effect(commands, r.end_effect, b);
     }
     place(fx, r.end_fx, b);
     r.ribbon.scroll(&mut r.scroll, dt);

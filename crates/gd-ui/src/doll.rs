@@ -1,7 +1,7 @@
 //! The paper doll's UI builders and state; the binary's `doll.rs` runs the systems that build the
 //! bodies, turn the views and ride the cameras.
 use crate::prelude::*;
-use anvil_gfx::grading::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use anvil_gfx::view::DollRig;
 use anvil_platform::collections::HashMap;
 use anvil_scene::image::TextureFormat;
 use gd_formats::ui::Rect as URect;
@@ -64,24 +64,15 @@ impl SceneView {
     }
 
     /// The light turns with the camera, so its direction goes in view space.
-    pub fn grading(&self) -> ColorGrading {
+    pub fn rig(&self) -> DollRig {
         let cam = Transform::from_translation(self.eye(0.0)).looking_at(self.target_point, Vec3::Y);
-        let d = cam.rotation.inverse() * self.light_dir;
-        let sec = |i: usize| ColorGradingSection {
-            gain: self.light_color[i],
-            lift: self.sky[i],
-            gamma: self.ground[i],
-            contrast: d[i],
-            saturation: 1.0,
-        };
-        ColorGrading {
-            global: ColorGradingGlobal {
-                exposure: 1.0,
-                ..default()
-            },
-            shadows: sec(0),
-            midtones: sec(1),
-            highlights: sec(2),
+        DollRig {
+            light: self.light_color.extend(0.0),
+            sky: self.sky.extend(0.0),
+            ground: self.ground.extend(0.0),
+            dir: (cam.rotation.inverse() * self.light_dir).extend(0.0),
+            on: 1.0,
+            _pad: [0.0; 3],
         }
     }
 }

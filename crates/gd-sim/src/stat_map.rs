@@ -3,8 +3,8 @@
 //!
 //! A [`Stats`] read is one `u32` hash probe (about 2.4 ns at 30 to 600 keys; a sorted `Vec` binary search is
 //! 4 to 10 ns and builds slower above ~100 keys, a `BTreeMap<String, _>` 45 to 80 ns). Iteration order follows
-//! the interning order, which is process-local: anything order-sensitive (RNG rolls) sorts by [`Sym::as_str`].
-//! Keys are lower-case ([`Sym`]); chance-gated instances are `<field>@<chance>` ([`chance_key`](crate::actor)).
+//! the interning order, which is process-local: anything order-sensitive (RNG rolls) goes by catalog order ([`Gated`]).
+//! Keys are lower-case ([`Sym`]); chance-gated instances are kept apart as [`Gated`] entries.
 
 use crate::attributes::FieldDef;
 use crate::prelude::*;
@@ -107,17 +107,78 @@ static BY_FIELD: LazyLock<SymMap<&'static FieldDef>> = LazyLock::new(|| {
     m
 });
 
-/// The interned field names of `d`, which must be an entry of [`crate::catalog::FIELDS`].
+/// The index of `d` in [`crate::catalog::FIELDS`], of which it must be an entry.
 #[inline]
-pub fn syms(d: &FieldDef) -> &'static DefSyms {
+fn def_index(d: &FieldDef) -> usize {
     let at = d as *const FieldDef as usize - crate::catalog::FIELDS.as_ptr() as usize;
     let i = at / size_of::<FieldDef>();
     debug_assert!(i < crate::catalog::FIELDS.len());
-    &DEFS[i]
+    i
+}
+
+/// The interned field names of `d`, which must be an entry of [`crate::catalog::FIELDS`].
+#[inline]
+pub(crate) fn syms(d: &FieldDef) -> &'static DefSyms {
+    &DEFS[def_index(d)]
+}
+
+/// One chance-gated instance of an offense or retaliation field: a `%` damage modifier, flat damage, DoT, crowd
+/// control or retaliation value with its own chance in (0, 100) is its own attribute instance in the engine, rolled
+/// per attack (`DamageAttributeAbs::AddDamageToAccumulator`, `DamageAttributeAbsMod::AddModifierToAccumulator`), so
+/// it is kept apart from the unconditional sums of [`Stats`]. Values of the same field and chance add up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gated {
+    pub field: Sym,
+    /// The roll order: the catalog index of the entry loading `field` (the pierce ratio of a gated
+    /// `DamageAttribute_Physical`, `offensivePierceRatio`, is that of `offensivePhysicalMin`) above the field's
+    /// place in it. Interning order is process-local, so it is no roll order.
+    order: u32,
+    pub chance: f32,
+    pub v: f32,
+}
+
+impl Gated {
+    /// `field`'s value `v` at `chance`; `d` is the catalog entry that loads it.
+    pub(crate) fn new(field: Sym, d: &'static FieldDef, chance: f32, v: f32) -> Self {
+        let place = syms(d).fields().position(|f| f == field).unwrap_or(0xFF);
+        Self {
+            field,
+            order: (def_index(d) as u32) << 8 | place as u32,
+            chance,
+            v,
+        }
+    }
+
+    /// The same instance with value `v`.
+    pub(crate) fn with_value(self, v: f32) -> Self {
+        Self { v, ..self }
+    }
+
+    /// The catalog entry that loads the field.
+    #[inline]
+    pub(crate) fn def(&self) -> &'static FieldDef {
+        &crate::catalog::FIELDS[(self.order >> 8) as usize]
+    }
+}
+
+/// Adds `g` to `list`, summing it into the entry of the same field and chance.
+pub(crate) fn add_gated(list: &mut Vec<Gated>, g: Gated) {
+    match list
+        .iter_mut()
+        .find(|e| e.field == g.field && e.chance == g.chance)
+    {
+        Some(e) => e.v += g.v,
+        None => list.push(g),
+    }
+}
+
+/// Puts `list` in roll order (catalog order, then chance).
+pub(crate) fn sort_gated(list: &mut [Gated]) {
+    list.sort_unstable_by(|a, b| a.order.cmp(&b.order).then(a.chance.total_cmp(&b.chance)));
 }
 
 /// The catalog entry that loads the field `k` ([`crate::attributes::lookup`] without the string hash).
 #[inline]
-pub fn def_of(k: Sym) -> Option<&'static FieldDef> {
+pub(crate) fn def_of(k: Sym) -> Option<&'static FieldDef> {
     BY_FIELD.get(&k).copied()
 }

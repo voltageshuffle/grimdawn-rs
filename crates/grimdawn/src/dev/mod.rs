@@ -2,13 +2,14 @@
 //! ([`gd_game_core::hooks`], which exists only with `dev`) are read from the environment and these exist:
 //! screenshots ([`autoshot`]), the session census (`audit`, with the `audit` feature), exit cycles ([`exit_cycles`]), the memory audit
 //! ([`memory`]), the test arena ([`testworld`]), the character scene ([`chars`]), the effect checks ([`fx`],
-//! registered here unless `GD_NO_FX`), the model viewer (`GD_MODELS`), the frame-time log (`GD_FPS`),
-//! the path test (`GD_PATH_TEST`), the scripted mouse ([`mouse`], `GD_MOUSE`) and the
+//! registered here unless `GD_NO_FX`), the frame-time benchmark ([`bench`]), the model viewer (`GD_MODELS`),
+//! the frame-time log (`GD_FPS`), the path test (`GD_PATH_TEST`), the scripted mouse ([`mouse`], `GD_MOUSE`) and the
 //! fixed pointer (`GD_HOVER`, [`hover_pointer`]). A build without `dev` has none of them, no hooks and no hook
 //! read: the scripted test systems next to the systems they drive are gated the same way.
 #[cfg(feature = "audit")]
 pub mod audit;
 pub mod autoshot;
+pub mod bench;
 pub mod chars;
 pub mod exit_cycles;
 pub mod fx;
@@ -18,11 +19,8 @@ pub mod stress;
 pub mod testworld;
 
 use crate::prelude::*;
-use anvil_scene::skin::SkinnedMeshInverseBindposes;
-use gd_game_core::data::GameData;
 use gd_game_core::hooks::Hooks;
-use gd_render::model::{Animator, ModelCache};
-use gd_render::textures::Textures;
+use gd_render::model::Animator;
 
 pub struct DevPlugin;
 
@@ -39,6 +37,7 @@ impl Plugin for DevPlugin {
                     path_test.run_if(|hooks: Res<Hooks>| hooks.gameplay.path_test.is_some()),
                 ),
             );
+        bench::plugin(app);
         chars::plugin(app);
         exit_cycles::plugin(app);
         memory::plugin(app);
@@ -69,17 +68,9 @@ fn hover_pointer(hooks: Res<Hooks>, mut win: ResMut<Window>) {
 #[derive(Resource)]
 pub struct SceneCamera;
 
-#[allow(clippy::too_many_arguments)]
 fn models(
     mut commands: Commands,
-    data: Res<GameData>,
-    mut cache: ResMut<ModelCache>,
-    mut bodies: ResMut<gd_game_core::creature::BodyCache>,
-    mut textures: ResMut<Textures>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: gd_render::render::material::MaterialAssets,
-    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-    mut images: ResMut<Assets<Image>>,
+    mut a: gd_render::character::CharAssets,
     mut cams: Query<&mut gd_game_core::camera::GameCamera>,
     hooks: Res<Hooks>,
 ) {
@@ -87,36 +78,26 @@ fn models(
         return;
     };
     commands.spawn((
-        Mesh3d(meshes.add(Mesh::plane(60.0, 60.0))),
-        MeshMaterial3d(mats.flat(None)),
+        Mesh3d(a.meshes.add(Mesh::plane(60.0, 60.0))),
+        MeshMaterial3d(a.mats.flat(None)),
     ));
     for (i, spec) in list.split(';').filter(|s| !s.is_empty()).enumerate() {
         let (msh, anm) = spec
             .split_once('@')
             .map_or((spec, None), |(a, b)| (a, Some(b)));
-        let Some(model) = cache.model(
-            &data,
-            &mut bodies,
-            msh,
-            &mut meshes,
-            &mut mats,
-            &mut bindposes,
-            &mut textures,
-            &mut images,
-        ) else {
+        let Some(model) = a.model(msh) else {
             continue;
         };
         let root = commands
             .spawn((
                 Transform::from_xyz(i as f32 * 4.0 - 4.0, 0.0, 0.0),
                 Visibility::default(),
-                Name::new(msh.to_owned()),
             ))
             .id();
-        gd_render::model::spawn_model(&mut commands, root, &model);
-        if let Some(a) = anm.and_then(|a| cache.anim(&data, a)) {
+        a.spawn_model(&mut commands, root, &model);
+        if let Some(clip) = anm.and_then(|c| a.anims.anim(&a.data, gd_formats::sym::Sym::new(c))) {
             commands.entity(root).put(Animator {
-                anim: a,
+                anim: clip,
                 time: 0.0,
                 speed: 1.0,
                 looped: true,

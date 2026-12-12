@@ -91,6 +91,8 @@ use anvil_scene::image::{TextureFormat, TextureViewDimension};
 use anvil_scene::mesh::Indices;
 use gd_formats::map::terrain::Terrain;
 use gd_formats::map::water::{ControlPoint, Water, WaterPath, WaterType};
+use gd_formats::options::Opt;
+use gd_formats::sym::{Sym, SymTable};
 use gd_game_core::data::GameData;
 
 /// The NoiseTexture targets' format ([`noise_target`]): the convert's bump (or the raw height) in rg.
@@ -158,7 +160,7 @@ pub struct WaterPoints {
     height: f32,
     shape: WaterShape,
     /// The water type's splash effects (`CreateRipple`'s splash types 1, 2, 3; [`splash_effects`]).
-    splash: [String; 3],
+    splash: [Option<Sym>; 3],
     /// `surfaceParams.z` (the lighting blend): > 0 = this surface reflects (`Water::AddReflectionPlanes`).
     reflection_blend: f32,
 }
@@ -168,13 +170,14 @@ const DEFAULT_SPLASH: &str = "records/level art/water/watersplash.dbr";
 
 /// `WaterType::Load`: version ≥ 3 stores the three splash effect records (`WaterType.splashEffects`),
 /// older ones take `kDefaultSplashEffect` for all three.
-fn splash_effects(wt: &WaterType) -> [String; 3] {
+fn splash_effects(wt: &WaterType) -> [Option<Sym>; 3] {
     core::array::from_fn(|i| {
-        wt.effects
-            .get(i)
-            .filter(|_| wt.version >= 3)
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_SPLASH.to_owned())
+        Some(Sym::new(
+            wt.effects
+                .get(i)
+                .filter(|_| wt.version >= 3)
+                .map_or(DEFAULT_SPLASH, |e| e.as_str()),
+        ))
     })
 }
 
@@ -241,13 +244,13 @@ fn water_hit<'a>(
 /// sessions.
 #[derive(Resource, Default)]
 struct WaterMaterials {
-    mats: HashMap<(String, [u32; 14], bool), Handle<WaterMaterial>>,
+    mats: HashMap<(Sym, [u32; 14], bool), Handle<WaterMaterial>>,
     bank: Option<Handle<Image>>,
     /// One state per water type name (the engine: one NoiseTexture per WaterType).
-    noise: HashMap<String, (NoiseState, NoiseGpu)>,
+    noise: SymTable<(NoiseState, NoiseGpu)>,
     /// Sky cubemaps by path (`None`: unreadable), decoded in the background ([`finish_water`] waits for them).
-    skies: HashMap<String, Option<Handle<Image>>>,
-    sky_loads: HashMap<String, anvil_tasks::Job<Option<Image>>>,
+    skies: SymTable<Option<Handle<Image>>>,
+    sky_loads: Vec<(Sym, anvil_tasks::Job<Option<Image>>)>,
 }
 
 /// A water type's NoiseTexture: the record's octave weights / speeds and the live crossfade
@@ -745,7 +748,7 @@ fn load_cube(data: &GameData, path: &str) -> Option<Image> {
     Some(image)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn finish_water(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -768,7 +771,7 @@ fn finish_water(
             continue;
         }
         let wt = &ws.water_type;
-        let key = (wt.name.clone(), wt.params.map(f32::to_bits), ws.path);
+        let key = (Sym::new(&wt.name), wt.params.map(f32::to_bits), ws.path);
         let param = |name: &str| {
             wt.shader_params
                 .iter()
@@ -776,18 +779,18 @@ fn finish_water(
                 .map(|(_, v)| v.as_str())
         };
         let is_lava = wt.shader.to_ascii_lowercase().ends_with("lavabasic.ssh");
-        let sky_path = param("skyTexture").map(str::to_owned);
+        let sky_path = param("skyTexture").map(Sym::new);
         // A new material waits for its textures (a lava pool's four, the sky cubemap) to decode in the background.
         if !cache.mats.contains_key(&key) {
             let mut ready = true;
             if is_lava {
                 for name in ["lavaTexture", "lavaNormal", "ashTexture", "ashNormal"] {
                     if let Some(p) = param(name) {
-                        ready &= textures.ready(&data, p);
+                        ready &= textures.ready(&data, gd_formats::sym::Sym::new(p));
                     }
                 }
             }
-            if let Some(p) = &sky_path {
+            if let Some(p) = sky_path {
                 ready &= sky_ready(&mut cache, &data, p, &mut images);
             }
             if !ready {
@@ -812,7 +815,7 @@ fn finish_water(
             .entry(key)
             .or_insert_with(|| {
                 let noise_bank = bank.get_or_insert_with(|| images.add(noise_bank())).clone();
-                let (state, noise_gpu) = noise.entry(wt.name.clone()).or_insert_with(|| {
+                let (state, noise_gpu) = noise.get_or_insert_with(key.0, || {
                     let state = wt_noise(wt, &data);
                     let gpu = NoiseGpu {
                         state: buffers.add(ShaderBuffer::new(noise_gpu(&state).to_vec())),
@@ -831,7 +834,9 @@ fn finish_water(
                 let mut lava_tex = |name: &str| {
                     param(name)
                         .filter(|_| is_lava)
-                        .and_then(|p| textures.get(&data, p, &mut images))
+                        .and_then(|p| {
+                            textures.get(&data, gd_formats::sym::Sym::new(p), &mut images)
+                        })
                         .unwrap_or_default()
                 };
                 let lava = lava_tex("lavaTexture");
@@ -839,7 +844,6 @@ fn finish_water(
                 let ash = lava_tex("ashTexture");
                 let ash_normal = lava_tex("ashNormal");
                 let sky = sky_path
-                    .as_ref()
                     .and_then(|p| skies.get(p).cloned().flatten())
                     .unwrap_or_else(|| {
                         let mut cube =
@@ -877,27 +881,25 @@ fn finish_water(
 fn sky_ready(
     cache: &mut WaterMaterials,
     data: &GameData,
-    path: &str,
+    path: Sym,
     images: &mut Assets<Image>,
 ) -> bool {
-    if cache.skies.contains_key(path) {
+    if cache.skies.get(path).is_some() {
         return true;
     }
-    let Some(task) = cache.sky_loads.get_mut(path) else {
-        let (key, data) = (path.to_owned(), data.clone());
-        cache.sky_loads.insert(
-            path.to_owned(),
-            anvil_tasks::Job::spawn(move || load_cube(&data, &key)),
-        );
+    let Some(i) = cache.sky_loads.iter().position(|(k, _)| *k == path) else {
+        let data = *data;
+        cache.sky_loads.push((
+            path,
+            anvil_tasks::Job::spawn(move || load_cube(&data, path.as_str())),
+        ));
         return false;
     };
-    let Some(img) = task.poll() else {
+    let Some(img) = cache.sky_loads[i].1.poll() else {
         return false;
     };
-    cache.sky_loads.remove(path);
-    cache
-        .skies
-        .insert(path.to_owned(), img.map(|i| images.add(i)));
+    drop(cache.sky_loads.swap_remove(i));
+    cache.skies.insert(path, img.map(|i| images.add(i)));
     true
 }
 
@@ -975,7 +977,7 @@ fn ripple_bytes() -> u64 {
 }
 
 /// The frame's ripple requests onto the water (`CreateRipple`), then `Water::Update` (growth) and the quads.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(crate) fn update_ripples(
     mut rt: ResMut<crate::render::weather::WeatherState>,
     mut disturbances: MessageReader<gd_game_core::visuals::PointDisturbance>,
@@ -1013,11 +1015,12 @@ pub(crate) fn update_ripples(
         let Some(l) = hit else { continue };
         // `CreateRipple`: splash type 1 only under the surface; the effect starts at the water point.
         let effect = match g.splash {
-            1 if l.height - g.pos.y > 0.0 => &l.splash[0],
-            2 => &l.splash[1],
-            3 => &l.splash[2],
+            1 if l.height - g.pos.y > 0.0 => l.splash[0],
+            2 => l.splash[1],
+            3 => l.splash[2],
             _ => continue,
         };
+        let Some(effect) = effect else { continue };
         let at = Transform::from_xyz(g.pos.x, l.height, g.pos.z);
         gd_game_core::visuals::spawn_fx(&mut commands, &data, effect, at);
     }
@@ -1025,7 +1028,7 @@ pub(crate) fn update_ripples(
     if dt_ms > 0.0 {
         set.sim.update(dt_ms);
     }
-    let show = options.flag("detailObjects");
+    let show = options.flag(Opt::DetailObjects);
     set.scratch.clear();
     set.scratch.push([0.0; 4]);
     if show {
@@ -1055,7 +1058,8 @@ pub(crate) fn update_ripples(
         .map_or(Vec3::Y, |t| -t.forward().as_vec3());
     let params = Vec4::new(-(to_light.x + to_light.y + to_light.z), 0.0, 0.0, 0.0);
     if set.draw.is_none() {
-        let Some(texture) = textures.get(&data, RIPPLE_TEXTURE, images) else {
+        let Some(texture) = textures.get(&data, gd_formats::sym::Sym::new(RIPPLE_TEXTURE), images)
+        else {
             return;
         };
         let mut buf = ShaderBuffer::new(vec![[0.0f32; 4]]);
@@ -1077,7 +1081,6 @@ pub(crate) fn update_ripples(
                 Visibility::Visible,
                 anvil_scene::visibility::NoFrustumCulling,
                 anvil_scene::light::NotShadowCaster,
-                Name::new("water ripples"),
             ))
             .id();
         set.draw = Some((e, buffer, mat));

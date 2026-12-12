@@ -22,16 +22,19 @@
 //! PORT: the Crucible packs are mounted whatever expansions are installed (the port always has all three).
 //!
 //! Resource paths are `<archive name>/<entry name>`, lower-cased, with `/`
-//! separators, e.g. `creatures/pc/hero_00.msh` → `Creatures.arc : pc/hero_00.msh`.
-use crate::arc::Arc;
-use crate::arz::{Arz, Record};
+//! separators, e.g. `creatures/pc/hero_00.msh` → `Creatures.arc : pc/hero_00.msh`. The indexes are
+//! `HashMap<&'static str, _>` over leaked key text (an archive's keys in one block, a database's record names
+//! borrowed from its string table), so mounting allocates per archive, not per entry.
+use crate::arc::Archive;
+use crate::arz::{self, Arz, Record, Slot};
+use crate::sym::{CHUNK_LEN, CHUNK_SHIFT, MAX_CHUNKS, Sym};
 use alloc::borrow::{Cow, ToOwned};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use anvil_platform::collections::HashMap;
 use anvil_platform::path;
 use anvil_platform::sync::Mutex;
 use anyhow::{Context, Result};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Once;
 
 pub const LAYERS: [&str; 4] = ["", "gdx1", "gdx2", "gdx3"];
@@ -183,11 +186,16 @@ impl<T> Mods<T> {
     }
 }
 
-/// Mounted archives and their entries by resource path (a later archive wins).
+/// Mounted archives and their entries by resource path (a later archive wins). Keys are leaked, one block
+/// per archive (a mod's index lives for the process, see the module doc).
 #[derive(Default)]
 struct Files {
-    archives: Vec<Arc>,
-    index: HashMap<String, (u32, u32)>,
+    archives: Vec<Archive>,
+    /// Entry count before each archive: `starts[a] + e` is the entry's slot in `slots`.
+    starts: Vec<u32>,
+    index: HashMap<&'static str, (u32, u32)>,
+    /// One per entry, 0 until a consumer stores its value there ([`Vfs::entry_slot`]).
+    slots: Vec<AtomicU64>,
 }
 
 impl Files {
@@ -200,21 +208,45 @@ impl Files {
     }
 
     fn mount(&mut self, file: &str) -> Result<()> {
-        let arc = Arc::open(file)?;
+        let arc = Archive::open(file)?;
         let prefix = path::file_stem(file).to_ascii_lowercase();
         let ai = self.archives.len() as u32;
-        for (ei, e) in arc.entries.iter().enumerate() {
-            let key = normalize(&format!("{prefix}/{}", e.name));
-            self.index.insert(key, (ai, ei as u32));
+        let mut keys = String::with_capacity(
+            arc.entries
+                .iter()
+                .map(|e| prefix.len() + 1 + e.name.len())
+                .sum(),
+        );
+        let spans: Vec<_> = arc
+            .entries
+            .iter()
+            .map(|e| {
+                let from = keys.len();
+                keys.push_str(&prefix);
+                keys.push('/');
+                keys.extend(e.name.chars().map(|c| match c {
+                    '\\' => '/',
+                    c => c.to_ascii_lowercase(),
+                }));
+                from..keys.len()
+            })
+            .collect();
+        let keys: &'static str = keys.leak();
+        for (ei, span) in spans.into_iter().enumerate() {
+            self.index.insert(&keys[span], (ai, ei as u32));
         }
+        self.starts.push(self.slots.len() as u32);
+        self.slots
+            .extend(arc.entries.iter().map(|_| AtomicU64::new(0)));
         self.archives.push(arc);
         Ok(())
     }
 
-    fn get(&self, key: &str) -> Option<(&Arc, &crate::arc::Entry)> {
+    fn get(&self, key: &str) -> Option<(&Archive, &crate::arc::Entry, &AtomicU64)> {
         let &(a, e) = self.index.get(key)?;
         let arc = &self.archives[a as usize];
-        Some((arc, &arc.entries[e as usize]))
+        let slot = &self.slots[(self.starts[a as usize] + e) as usize];
+        Some((arc, &arc.entries[e as usize], slot))
     }
 }
 
@@ -239,9 +271,8 @@ impl Vfs {
     }
 
     /// `Engine::InitializeMod(name)`'s resources: the archives of [`mod_layers`] win over the
-    /// install's until [`Vfs::remove_mod`] or the next mod. A missing mod folder is an error
-    /// (a typo'd name must not mount the install as a "mod"); the expansion packs of the
-    /// Crucible stay optional.
+    /// install's until [`Vfs::remove_mod`] or the next mod. A missing mod folder is an error;
+    /// the Crucible's expansion packs stay optional.
     pub fn initialize_mod(&self, name: &str) -> Result<()> {
         anyhow::ensure!(
             !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
@@ -278,7 +309,7 @@ impl Vfs {
         self.mods.stamp.load(Ordering::Acquire)
     }
 
-    fn entry(&self, key: &str) -> Option<(&Arc, &crate::arc::Entry)> {
+    fn entry(&self, key: &str) -> Option<(&Archive, &crate::arc::Entry, &AtomicU64)> {
         self.mods
             .active()
             .and_then(|m| m.layer.get(key))
@@ -290,73 +321,148 @@ impl Vfs {
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let (arc, e) = self
+        let (arc, e, _) = self
             .entry(&normalized(path))
             .with_context(|| format!("resource not found: {path}"))?;
         arc.read(e)
     }
 
+    /// The archive entry of `path` and its per-entry slot: 0 until a consumer stores a value there (a
+    /// derived fact of the file, e.g. [`crate::inventory::bitmap_footprint`]). The slot belongs to the
+    /// mounted layer the entry came from, so a mod swap never mixes values up.
+    pub(crate) fn entry_slot(
+        &self,
+        path: &str,
+    ) -> Option<(&Archive, &crate::arc::Entry, &AtomicU64)> {
+        self.entry(&normalized(path))
+    }
+
     /// A seekable reader of a resource (the file [`Vfs::read`] would return), decoding only what is read.
     pub fn open_entry(&self, path: &str) -> Result<crate::arc::EntryReader> {
-        let (arc, e) = self
+        let (arc, e, _) = self
             .entry(&normalized(path))
             .with_context(|| format!("resource not found: {path}"))?;
         arc.open_entry(e)
     }
 
-    pub fn paths(&self) -> impl Iterator<Item = &str> {
+    pub fn paths(&self) -> impl Iterator<Item = &'static str> {
         merged_keys(&self.base.index, self.mods.active().map(|m| &m.layer.index))
     }
 }
 
 /// The base layer's keys, then the mod layer's keys the base does not have.
 fn merged_keys<'a, V>(
-    base: &'a HashMap<String, V>,
-    layer: Option<&'a HashMap<String, V>>,
-) -> impl Iterator<Item = &'a str> {
+    base: &'a HashMap<&'static str, V>,
+    layer: Option<&'a HashMap<&'static str, V>>,
+) -> impl Iterator<Item = &'static str> {
     let extra = layer
         .into_iter()
         .flat_map(|l| l.keys())
-        .filter(|k| !base.contains_key(*k));
-    base.keys().chain(extra).map(|s| s.as_str())
+        .filter(|k| !base.contains_key(**k));
+    base.keys().chain(extra).copied()
 }
 
 /// One slot per record of a database: the decoded record, or `None` when it
 /// does not decode; filled on first use (see [`Database::get`]).
 type RecordSlots = Box<[Once<Option<Box<Record>>>]>;
 
+/// A layer's record of each interned name, resolved on the name's first lookup ([`Database::get_sym`]):
+/// 0 unresolved, 1 not in the layer, else 2 + `database << RECORD_BITS | record`. Chunks of [`CHUNK_LEN`]
+/// are allocated on first use; a racing resolve stores the same value.
+struct SymSlots(Box<[Once<Box<[AtomicU32]>>]>);
+
+const RECORD_BITS: u32 = 26;
+
+impl Default for SymSlots {
+    fn default() -> Self {
+        Self((0..MAX_CHUNKS).map(|_| Once::new()).collect())
+    }
+}
+
 /// Loaded `.arz` databases and their records by name (a later database replaces whole records).
-#[derive(Default)]
 struct Records {
+    /// The layer id of its records' [`Slot`]s.
+    layer: u32,
+    /// Each database's first dense record slot.
+    first: Vec<u32>,
     dbs: Vec<Arz>,
-    index: HashMap<String, (u32, u32)>,
+    index: HashMap<&'static str, (u32, u32)>,
+    by_sym: SymSlots,
     /// Decoded records, kept: one slot per record of each database, filled on first use
     /// (`None`: the record does not decode). A filled slot is read without a lock.
     cache: Vec<RecordSlots>,
 }
 
 impl Records {
+    fn new() -> Self {
+        Self {
+            layer: arz::alloc_layer(),
+            first: Vec::new(),
+            dbs: Vec::new(),
+            index: HashMap::default(),
+            by_sym: SymSlots::default(),
+            cache: Vec::new(),
+        }
+    }
+
     /// Indexes `db`'s records over the earlier databases'.
     fn push(&mut self, db: Arz) {
         let di = self.dbs.len() as u32;
         for (ri, h) in db.records.iter().enumerate() {
-            self.index
-                .insert(normalize(db.record_name(h)), (di, ri as u32));
+            let name = db.record_name(h);
+            let key = match normalized(name) {
+                Cow::Borrowed(_) => name,
+                Cow::Owned(k) => k.leak(),
+            };
+            self.index.insert(key, (di, ri as u32));
         }
+        let first = self
+            .first
+            .last()
+            .map_or(0, |&f| f + self.cache.last().map_or(0, |c| c.len() as u32));
+        self.first.push(first);
         self.cache
             .push(db.records.iter().map(|_| Once::new()).collect());
+        arz::set_layer_len(self.layer, first + db.records.len() as u32);
         self.dbs.push(db);
     }
 
     /// The record `key` if this layer has it: `Some(None)` when it does not decode.
     fn get(&self, key: &str) -> Option<Option<&Record>> {
         let &(d, r) = self.index.get(key)?;
+        Some(self.record(d, r))
+    }
+
+    /// [`Self::get`] by interned name: one array read once resolved.
+    fn get_sym(&self, sym: Sym) -> Option<Option<&Record>> {
+        let i = sym.index();
+        let chunk = self.by_sym.0[i >> CHUNK_SHIFT]
+            .call_once(|| (0..CHUNK_LEN).map(|_| AtomicU32::new(0)).collect());
+        let slot = &chunk[i & (CHUNK_LEN - 1)];
+        let mut v = slot.load(Ordering::Relaxed);
+        if v == 0 {
+            v = self.index.get(sym.as_str()).map_or(1, |&(d, r)| {
+                debug_assert!(r < 1 << RECORD_BITS && d < 32);
+                2 + (d << RECORD_BITS | r)
+            });
+            slot.store(v, Ordering::Relaxed);
+        }
+        let v = v.checked_sub(2)?;
+        Some(self.record(v >> RECORD_BITS, v & ((1 << RECORD_BITS) - 1)))
+    }
+
+    fn record(&self, d: u32, r: u32) -> Option<&Record> {
         let db = &self.dbs[d as usize];
-        Some(
-            self.cache[d as usize][r as usize]
-                .call_once(|| db.decode(&db.records[r as usize]).ok().map(Box::new))
-                .as_deref(),
-        )
+        self.cache[d as usize][r as usize]
+            .call_once(|| {
+                let mut rec = db.decode(&db.records[r as usize]).ok()?;
+                rec.set_slot(Slot {
+                    layer: self.layer,
+                    index: self.first[d as usize] + r,
+                });
+                Some(Box::new(rec))
+            })
+            .as_deref()
     }
 }
 
@@ -368,13 +474,12 @@ pub struct Database {
 
 impl Database {
     /// The install's records in `Engine::LoadMainDatabase` order: `database/database.arz`, then
-    /// `gdx1/database/gdx1.arz` .. `gdx3` (names matched ignoring case: the install ships
-    /// `GDX1.arz`), a layer without its file adding nothing. Any other `.arz` in those folders is
-    /// not loaded, as in the engine.
-    /// PORT: the engine's `/basemods` command-line switch (mounts `mods/` resources over the
-    /// install and loads `mods/database.arz` last) is not ported.
+    /// `gdx1/database/gdx1.arz` .. `gdx3` (names matched ignoring case), a layer without its file
+    /// adding nothing; other `.arz` files there are not loaded, as in the engine.
+    /// PORT: the `/basemods` switch (mounts `mods/` over the install, loads `mods/database.arz`
+    /// last) is not ported.
     pub fn open(root: &str) -> Result<Self> {
-        let mut base = Records::default();
+        let mut base = Records::new();
         for layer in LAYERS {
             let name = if layer.is_empty() { "database" } else { layer };
             if let Some(p) = named_arz(&path::join(&path::join(root, layer), "database"), name) {
@@ -387,13 +492,12 @@ impl Database {
         })
     }
 
-    /// `Engine::InitializeMod(name)`'s records: `<layer>/database/<layer name>.arz` of each of
-    /// [`mod_layers`] (under the game `root`) replace the install's until
-    /// [`Database::remove_mod`] or the next mod. `LoadDatabase` opens that one file: a layer
-    /// without it adds nothing (the engine logs "Unable to open database archive" and mounts the
-    /// mod all the same), and no other `.arz` of the folder is read. A missing mod folder is an
-    /// error. Returns the `.arz` files of the mod's database folders that were not loaded (a
-    /// misnamed mod database), for the caller to warn about; only on the mod's first mount.
+    /// `Engine::InitializeMod(name)`'s records: `<layer>/database/<layer name>.arz` of each
+    /// [`mod_layers`] (under `root`) replace the install's until [`Database::remove_mod`] or the
+    /// next mod. `LoadDatabase` opens only that file: a layer without it adds nothing (the engine
+    /// logs "Unable to open database archive" and mounts the mod anyway). A missing mod folder is
+    /// an error. Returns the other `.arz` files of the mod's database folders (a misnamed mod
+    /// database) for the caller to warn about; only on the first mount.
     pub fn initialize_mod(&self, root: &str, name: &str) -> Result<Vec<String>> {
         anyhow::ensure!(
             !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
@@ -407,7 +511,7 @@ impl Database {
         );
         let mut skipped = Vec::new();
         self.mods.initialize(name, || {
-            let mut records = Records::default();
+            let mut records = Records::new();
             for layer in &layers {
                 let file = layer.rsplit('/').next().unwrap_or(layer);
                 let dir = path::join(&path::join(root, layer), "database");
@@ -444,13 +548,16 @@ impl Database {
             .flatten()
     }
 
-    /// [`Database::get`] as an owned record: the name and class are copied, the fields
-    /// shared. Code that only reads the record should borrow it instead.
-    pub fn get_owned(&self, name: &str) -> Option<Record> {
-        self.get(name).cloned()
+    /// [`Self::get`] for an interned name: no hashing once the name has been looked up.
+    pub fn get_sym(&self, sym: Sym) -> Option<&Record> {
+        self.mods
+            .active()
+            .and_then(|m| m.layer.get_sym(sym))
+            .or_else(|| self.base.get_sym(sym))
+            .flatten()
     }
 
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
         merged_keys(&self.base.index, self.mods.active().map(|m| &m.layer.index))
     }
 

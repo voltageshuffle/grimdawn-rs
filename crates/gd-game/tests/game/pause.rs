@@ -15,7 +15,7 @@ fn paused_game_does_not_advance() {
     };
     g.flat_ground(Vec3::ZERO, 24.0);
     let p = g.spawn_player();
-    let max = g.get::<Combatant>(p).profile.sheet.life;
+    let max = g.profile(p).sheet.life;
     g.get_mut::<Combatant>(p).life = max * 0.5;
     g.app.world_mut().resource_mut::<GamePause>().key = true;
     // The clock pauses from the frame after the request.

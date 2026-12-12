@@ -21,7 +21,7 @@ fn lore_codex_loads_cleans_and_saves() {
         .db
         .names()
         .filter(|n| n.starts_with("records/items/loreobjects/") && *n != NEW_NOTE)
-        .filter(|n| gd_game::lore::is_note(&data.db, n))
+        .filter(|n| gd_game::lore::is_note(data.db, n))
         .map(str::to_owned)
         .collect();
     notes.sort_unstable();
@@ -43,7 +43,7 @@ fn lore_codex_loads_cleans_and_saves() {
             && codex
                 .notes
                 .iter()
-                .all(|n| gd_game::lore::is_note(&data.db, n))
+                .all(|n| gd_game::lore::is_note(data.db, n))
     );
     assert_eq!(
         codex.notes[..],

@@ -19,7 +19,7 @@ use crate::session;
 use core::time::Duration;
 use gd_formats::msh::Mesh as Msh;
 use gd_formats::save::gdc::Gdc;
-use gd_game_core::character::{Character, character_for};
+use gd_game_core::character::{CharCold, Character, CharacterParts, character_for};
 use gd_game_core::data::GameData;
 use gd_game_core::player::Player;
 use gd_game_core::progress::PlayerProgress;
@@ -35,10 +35,9 @@ pub const FRAME: Duration = Duration::from_millis(16);
 pub const SEED: u64 = 1;
 
 /// An app running [`crate::GameLogicPlugin`] over `data`; every `update()` advances time by [`FRAME`]. The
-/// schedules run single-threaded on the calling thread, so the thread-local [`gd_game_core::rng`] seeded with
+/// schedules run on the calling thread (the only executor), so the thread-local [`gd_game_core::rng`] seeded with
 /// `seed` gives every random draw.
 pub fn headless_app(data: GameData, seed: u64) -> App {
-    use anvil_ecs::schedule::{InternedScheduleLabel, ScheduleLabel, SingleThreadedExecutor};
     gd_game_core::rng::seed(seed);
     let mut app = App::new();
     #[cfg(feature = "dev")]
@@ -52,7 +51,6 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
             anvil_appcore::TaskPoolPlugin,
             anvil_app::frame::FrameCountPlugin,
             anvil_app::time::TimePlugin,
-            anvil_appcore::ScheduleRunnerPlugin::default(),
         ),
         anvil_scene::transform::TransformPlugin,
         crate::GameLogicPlugin,
@@ -60,21 +58,6 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
     .insert_resource(data)
     .add_systems(Update, rearm_player.after(gd_game_core::player::PlayerSet));
     app.world_mut().resource_mut::<RealTime>().fix_step(FRAME);
-    let labels: [InternedScheduleLabel; 8] = [
-        First.intern(),
-        PreUpdate.intern(),
-        Update.intern(),
-        PostUpdate.intern(),
-        Last.intern(),
-        Startup.intern(),
-        PreStartup.intern(),
-        PostStartup.intern(),
-    ];
-    for label in labels {
-        app.edit_schedule(label, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
-    }
     app
 }
 
@@ -83,10 +66,7 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
 pub fn data() -> Option<GameData> {
     static DATA: spin::Once<GameData> = spin::Once::new();
     let root = gd_formats::testdata::game()?;
-    Some(
-        DATA.call_once(|| GameData::open(&root).expect("open the game data"))
-            .clone(),
-    )
+    Some(*DATA.call_once(|| GameData::open(&root).expect("open the game data")))
 }
 
 /// The first inventor blueprint by record name with reagents, each naming at least one item. Sorted: the
@@ -273,13 +253,23 @@ impl TestGame {
     /// file and hooks) and runs a frame.
     pub fn spawn_player(&mut self) -> Entity {
         let world = self.app.world_mut();
-        let data = world.resource::<GameData>().clone();
+        let data = *world.resource::<GameData>();
         let rules = world.resource::<CombatRules>().0.clone();
         let gdc = world.get_resource::<LoadedCharacter>().map(|c| c.0.clone());
         let female = world.resource::<Choice>().female;
-        let spawn = crate::player::spawn_data(&data, &rules, gdc.as_deref(), female, |_| {})
-            .expect("player profile");
-        let character = player_character(&data, gdc.as_deref(), spawn.female);
+        let spawn = crate::player::spawn_data(
+            &mut world.resource_mut::<Profiles>(),
+            &data,
+            &rules,
+            gdc.as_ref(),
+            female,
+            |_| {},
+        )
+        .expect("player profile");
+        let character =
+            world.resource_scope(|_, mut meshes: Mut<anvil_scene::assets::Assets<Msh>>| {
+                player_character(&data, &mut meshes, gdc.as_ref(), spawn.female)
+            });
         let e = world
             .spawn((
                 spawn.bundle,
@@ -310,13 +300,12 @@ impl TestGame {
     /// Spawns a monster of `record` at `level` standing at `at` as a level proxy spawns it, and runs a frame.
     pub fn spawn_monster(&mut self, record: &str, level: i32, at: Vec3) -> Entity {
         let world = self.app.world_mut();
-        let data = world.resource::<GameData>().clone();
-        let rules = world.resource::<CombatRules>().clone();
+        let data = *world.resource::<GameData>();
         let factions = world
             .get_resource::<crate::factions::PlayerFactions>()
             .cloned();
         let m = crate::monsters::MonsterState {
-            record: record.to_owned(),
+            record: Sym::new(record),
             level,
             position: at,
             yaw: 0.0,
@@ -326,26 +315,35 @@ impl TestGame {
             scale: None,
             in_dungeon: false,
         };
-        let e = world.resource_scope(
-            |world, mut bodies: Mut<gd_game_core::creature::BodyCache>| {
-                world.resource_scope(|world, mut profiles: Mut<crate::monsters::ProfileCache>| {
-                    let mut commands = world.commands();
-                    let e = crate::monsters::spawn_state(
-                        &mut commands,
-                        &data,
-                        &mut bodies,
-                        &rules,
-                        factions.as_ref(),
-                        &mut profiles,
-                        &m,
-                        (usize::MAX, 0, 0),
-                        &[],
-                    );
-                    world.flush();
-                    e
-                })
-            },
-        );
+        // `meshes` is the innermost scope: a scope's end applies the commands, whose insert observers read it.
+        type Meshes = anvil_scene::assets::Assets<gd_formats::msh::Mesh>;
+        let e = world.resource_scope(|world, rules: Mut<CombatRules>| {
+            world.resource_scope(
+                |world, mut bodies: Mut<gd_game_core::creature::BodyCache>| {
+                    world.resource_scope(
+                        |world, mut profiles: Mut<gd_game_core::combat::Profiles>| {
+                            world.resource_scope(|world, mut meshes: Mut<Meshes>| {
+                                let mut commands = world.commands();
+                                crate::monsters::spawn_state(
+                                    &mut commands,
+                                    &data,
+                                    &mut bodies,
+                                    &mut meshes,
+                                    &rules,
+                                    factions.as_ref(),
+                                    &mut profiles,
+                                    &m,
+                                    (usize::MAX, 0, 0),
+                                    &[],
+                                )
+                            })
+                        },
+                    )
+                },
+            )
+        });
+        // Applied outside the resource scopes: the insert observers read `Assets<Msh>`.
+        world.flush();
         let e = e.expect("monster spawns");
         self.step();
         e
@@ -367,6 +365,15 @@ impl TestGame {
             .write_message(crate::player_orders::PlayerOrder::Interact(target));
     }
 
+    pub fn profiles(&self) -> &gd_game_core::combat::Profiles {
+        self.app.world().resource()
+    }
+
+    /// `e`'s combat profile.
+    pub fn profile(&self, e: Entity) -> &gd_sim::actor::Profile {
+        &self.profiles()[self.get::<gd_game_core::combat::Combatant>(e).profile]
+    }
+
     pub fn get<C: Component>(&self, e: Entity) -> &C {
         self.app
             .world()
@@ -384,15 +391,56 @@ impl TestGame {
             .unwrap_or_else(|| panic!("{e} has no {}", core::any::type_name::<C>()))
     }
 
+    /// `f` over the story runtime, taken out of the world meanwhile (the world has no mutable non-send access).
+    pub fn with_story<R>(
+        &mut self,
+        f: impl FnOnce(&mut gd_game_core::story::StoryRuntime) -> R,
+    ) -> R {
+        let world = self.app.world_mut();
+        let mut rt = world
+            .remove_non_send::<gd_game_core::story::StoryRuntime>()
+            .expect("a story runtime");
+        let r = f(&mut rt);
+        world.insert_non_send(rt);
+        r
+    }
+
     pub fn progress(&self) -> &PlayerProgress {
         self.app.world().resource::<PlayerProgress>()
     }
 
     pub fn data(&self) -> GameData {
-        self.app.world().resource::<GameData>().clone()
+        *self.app.world().resource::<GameData>()
     }
 
-    pub fn rules(&self) -> alloc::sync::Arc<gd_sim::actor::Rules> {
+    /// Writes the [`crate::combat::MonsterKilled`] of a level `level` monster of `record`, with its baked class
+    /// and the experience for the player's current level.
+    pub fn kill(
+        &mut self,
+        record: &str,
+        level: i32,
+        position: Vec3,
+        entity: Entity,
+        killer: Option<Entity>,
+    ) {
+        let w = self.app.world_mut();
+        let level_now = w
+            .get_resource::<PlayerProgress>()
+            .map_or(1, |p| p.progress.level);
+        let k = crate::combat::MonsterKilled::new(
+            w.resource::<GameData>().db,
+            w.resource::<gd_game_core::session::GameMode>().0,
+            level_now,
+            Sym::new(record),
+            level,
+            entity,
+            position,
+            killer.map(|k| (k, None)),
+        );
+        w.write_message(k);
+    }
+
+    pub fn rules(&self) -> gd_sim::actor::Rules {
         self.app.world().resource::<CombatRules>().0.clone()
     }
 }
@@ -422,11 +470,16 @@ impl Default for Start {
 
 /// The player's animation state: the player record's body mesh and the hand state of the save's active
 /// weapon set.
-fn player_character(data: &GameData, gdc: Option<&Gdc>, female: bool) -> Character {
+fn player_character(
+    data: &GameData,
+    meshes: &mut anvil_scene::assets::Assets<Msh>,
+    gdc: Option<&Gdc>,
+    female: bool,
+) -> CharacterParts {
     let record = gd_game_core::player::player_record(female);
     let rec = data.db.get(record).expect("player record");
     let mesh = rec.str("mesh").expect("player mesh");
-    let body = alloc::sync::Arc::new(
+    let body = meshes.add(
         Msh::parse(
             &data
                 .vfs
@@ -441,13 +494,13 @@ fn player_character(data: &GameData, gdc: Option<&Gdc>, female: bool) -> Charact
         let item = &set.slots.get(k)?.item;
         data.db
             .get(&item.base_name)
-            .and_then(|r| WeaponType::from_class(&r.class))
+            .and_then(|r| WeaponType::from_class(r.class))
     };
     let scale = gd_game_core::creature::record_scale(rec);
     character_for(
         data,
-        record,
         rec,
+        meshes,
         body,
         weapon(0),
         weapon(1),
@@ -464,12 +517,12 @@ fn rearm_player(
     mut changed: MessageReader<gd_game_core::inventory::EquipmentChanged>,
     data: Res<GameData>,
     inv: Option<Res<gd_game_core::inventory::Inventory>>,
-    mut players: Query<&mut Character, With<Player>>,
+    mut players: Query<(&mut Character, &mut CharCold), With<Player>>,
 ) {
     let Some(ev) = changed.read().last() else {
         return;
     };
-    let (Some(inv), Ok(mut c)) = (inv, players.get_mut(ev.player)) else {
+    let (Some(inv), Ok((mut c, mut cold))) = (inv, players.get_mut(ev.player)) else {
         return;
     };
     let worn = |i: usize| {
@@ -477,22 +530,21 @@ fn rearm_player(
             .then(|| inv.equipped[i].as_ref())
             .flatten()
     };
-    let class =
-        |it: &gd_formats::save::item::Item| data.db.get(&it.base_name).map(|r| r.class.clone());
+    let class = |it: &gd_formats::save::item::Item| data.db.get(&it.base_name).map(|r| r.class);
     use gd_formats::inventory::EquipSlot;
     use gd_game_core::inventory::slot_index;
     let right = worn(slot_index(EquipSlot::MainHand)).and_then(|it| {
-        let own = class(it).and_then(|c| WeaponType::from_class(&c));
-        gd_sim::equip::hand_state_right(&data.db, it, own)
+        let own = class(it).and_then(WeaponType::from_class);
+        gd_sim::equip::hand_state_right(data.db, it, own)
     });
     let left = worn(slot_index(EquipSlot::OffHand))
         .and_then(class)
         .filter(|c| gd_formats::inventory::hand_types(c).1 != 0)
-        .and_then(|c| WeaponType::from_class(&c));
+        .and_then(WeaponType::from_class);
     let hand = gd_sim::equip::HandState::from_weapons(right, left);
     if hand != c.hand {
-        let rec = data.db.get(&c.record).expect("player record");
+        let rec = data.db.get_sym(c.record).expect("player record");
         let set = gd_game_core::character::anim_set_for(&data, rec, hand);
-        c.rearm(hand, alloc::sync::Arc::new(set));
+        c.rearm(&mut cold, hand, set);
     }
 }

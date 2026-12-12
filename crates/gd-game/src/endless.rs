@@ -36,25 +36,25 @@
 //! is session state (`gd_story::story::Endless`, [`ProxyStates`], [`ShrineMemory`]); the stamp rule is
 //! [`drop_stale_proxies`].
 use crate::combat::MonsterKilled;
-use crate::monsters::{EndlessProxy, ProfileCache, ProxyStates, spawn_state};
+use crate::monsters::{EndlessProxy, ProxyStates, spawn_state};
 use gd_game_core::combat::Dead;
+use gd_game_core::combat::Profiles;
 use gd_game_core::monsters::Monster;
 use gd_game_core::skill_buffs::{ReceivedBuff, ReceivedBuffs};
 use gd_game_core::story::StoryRuntime;
-use gd_story::story::lua::ScriptEnv as _;
 
 use crate::prelude::*;
 
 /// The tutorial page the Shattered Realm HUD unlocks when a Shard's boss dies (`tagQuickTip67`).
 pub const BOSS_TUTORIAL_PAGE: u32 = 0x42;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn activate_proxies(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     proxies: Query<&EndlessProxy>,
     mut states: ResMut<ProxyStates>,
-    mut profiles: ResMut<ProfileCache>,
+    mut profiles: ResMut<Profiles>,
     rules: Res<gd_game_core::rules::CombatRules>,
     mut assets: crate::creature::Spawner,
     factions: Option<Res<crate::factions::PlayerFactions>>,
@@ -66,8 +66,8 @@ pub fn activate_proxies(
     if new.begun() {
         clips.clear();
     }
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     let region = story.player.region;
     let st = &mut *story;
     let e = &mut st.endless;
@@ -88,7 +88,7 @@ pub fn activate_proxies(
             e.timer_ever = true;
             e.bonus_complete = false;
             if let Some(rs) = gd_story::endless::Ruleset::load(
-                &assets.data.db,
+                assets.data.db,
                 &d.ruleset,
                 gd_story::endless::Ruleset::slot(&mode.0),
             ) {
@@ -123,7 +123,7 @@ pub fn activate_proxies(
                 &mut assets,
                 &mut anims,
                 &mut clips,
-                &m.record,
+                m.record.as_str(),
                 m.variant,
                 deadline,
             );
@@ -147,6 +147,7 @@ pub fn activate_proxies(
                     &mut commands,
                     &assets.data,
                     &mut assets.bodies,
+                    &mut assets.meshes,
                     &rules,
                     factions.as_deref(),
                     &mut profiles,
@@ -159,21 +160,59 @@ pub fn activate_proxies(
     }
 }
 
-fn class_of<'a>(data: &'a gd_game_core::data::GameData, record: &str) -> &'a str {
-    data.db
-        .get(record)
-        .and_then(|r| r.str("monsterClassification"))
-        .unwrap_or_default()
+fn class_of(data: &gd_game_core::data::GameData, record: &str) -> gd_game_core::monsters::Class {
+    data.db.get(record).map_or_else(Default::default, |r| {
+        gd_game_core::monsters::MonsterInfo::of(data.db, r).class
+    })
+}
+
+/// The running dungeon's ruleset, loaded once per ruleset record and mode slot and shared by the systems that read
+/// it (`progress`, the dungeon monsters' loot). `progress` drops it with each new session.
+#[derive(Resource, Default)]
+pub struct DungeonRules {
+    name: String,
+    slot: usize,
+    rules: Option<gd_story::endless::Ruleset>,
+    /// `allowedItems` as record ids.
+    allowed: gd_formats::sym::SymSet,
+}
+
+impl DungeonRules {
+    /// The ruleset record `name` for `slot`.
+    pub fn get(
+        &mut self,
+        db: &gd_formats::vfs::Database,
+        name: &str,
+        slot: usize,
+    ) -> Option<&gd_story::endless::Ruleset> {
+        if self.rules.is_none() || self.name != name || self.slot != slot {
+            self.rules = gd_story::endless::Ruleset::load(db, name, slot);
+            self.name.clear();
+            self.name.push_str(name);
+            self.slot = slot;
+            self.allowed.clear();
+            if let Some(rs) = &self.rules {
+                self.allowed
+                    .extend(rs.allowed_items.iter().map(|a| Sym::new(a)));
+            }
+        }
+        self.rules.as_ref()
+    }
+
+    /// Whether the ruleset ([`Self::get`]) lets `item` drop.
+    pub fn allows(&self, item: gd_formats::name::Name) -> bool {
+        self.allowed.contains(&item.sym())
+    }
 }
 
 /// Kills, the kill chain's bonus time, floor progress and the boss floor.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn progress(
     mut commands: Commands,
     mut players: Query<(Entity, Option<&mut ReceivedBuffs>), With<gd_game_core::player::Player>>,
     time: Res<Time>,
     mut carry: Local<f32>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     mut killed: MessageReader<MonsterKilled>,
     monsters: Query<(&Monster, Has<Dead>)>,
@@ -183,16 +222,14 @@ pub fn progress(
         MessageWriter<crate::play_stats::PlayStat>,
     ),
     mode: Res<gd_game_core::session::GameMode>,
-    (mut fresh, mut cached): (
-        gd_game_core::session::NewSession,
-        Local<Option<(String, usize, gd_story::endless::Ruleset)>>,
-    ),
+    (mut fresh, mut cached): (gd_game_core::session::NewSession, ResMut<DungeonRules>),
 ) {
     if fresh.begun() {
-        *cached = None;
+        *cached = DungeonRules::default();
     }
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let rt = &mut *rt;
+    let story = &mut rt.story;
     let st = &mut *story;
     let region = st.player.region;
     let e = &mut st.endless;
@@ -201,14 +238,7 @@ pub fn progress(
         return;
     };
     let slot = gd_story::endless::Ruleset::slot(&mode.0);
-    if cached
-        .as_ref()
-        .is_none_or(|(r, s, _)| r != &d.ruleset || *s != slot)
-    {
-        *cached = gd_story::endless::Ruleset::load(&data.db, &d.ruleset, slot)
-            .map(|rs| (d.ruleset.clone(), slot, rs));
-    }
-    let Some((_, _, rs)) = cached.as_ref() else {
+    let Some(rs) = cached.get(data.db, &d.ruleset, slot) else {
         return;
     };
     let dt = gd_game_core::session::frame_ms(&mut carry, &time);
@@ -233,17 +263,18 @@ pub fn progress(
         if !e.activated.iter().any(|(_, a)| *a == key)
             || rs
                 .blacklisted_heroes
-                .contains(&m.record.to_ascii_lowercase())
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(m.record.as_str()))
         {
             continue;
         }
         if !e.boss_dead {
-            let bonus = rs.bonus_for_class(class_of(&data, &m.record));
+            let bonus = rs.bonus_for_class(k.class.name());
             if bonus > 0 && st.game.survival.timer_ms > 0 {
                 st.game.survival.timer_add(bonus);
                 info!("endless: +{bonus} ms bonus time ({})", m.record);
-                if let Some(t) = rt.env.localize("tagEndlessDungeonHeroBonusTime") {
-                    e.texts.push(gd_story::endless::bonus_text(&t, None, bonus));
+                if let Some(t) = rt.tags.get("tagEndlessDungeonHeroBonusTime") {
+                    e.texts.push(gd_story::endless::bonus_text(t, None, bonus));
                 }
             }
         }
@@ -255,7 +286,7 @@ pub fn progress(
             f.progress += 1.0;
             // `ControllerMonster::DropLoot`: `rand(0, 100) <= chance` for its classification. The item is
             // auto-picked up and used at once, so it is applied here without an item entity.
-            let idx = gd_story::endless::Ruleset::essence_index(class_of(&data, &m.record));
+            let idx = gd_story::endless::Ruleset::essence_index(k.class.name());
             if !rs.essence_item[idx].is_empty()
                 && gd_game_core::rng::f32() * 100.0 <= rs.essence_chance[idx]
             {
@@ -310,12 +341,12 @@ pub fn progress(
                 })
                 .unwrap_or(0.0);
             let b = ReceivedBuff::new(
-                &data.db,
+                data.db,
                 Sym::new(&buff),
                 Sym::new(&skill),
                 e.soul_charges as usize - 1,
                 player,
-                Vec::new(),
+                &[],
                 secs,
             );
             match list {
@@ -341,9 +372,9 @@ pub fn progress(
     {
         st.game.survival.timer_add(ms);
         info!("endless: kill chain of {kills}: +{ms} ms bonus time");
-        if let Some(t) = rt.env.localize("tagEndlessDungeonBonusTime") {
+        if let Some(t) = rt.tags.get("tagEndlessDungeonBonusTime") {
             e.texts
-                .push(gd_story::endless::bonus_text(&t, Some(kills), ms));
+                .push(gd_story::endless::bonus_text(t, Some(kills), ms));
         }
     }
     // The maps start marking the floor's last monsters.
@@ -360,7 +391,12 @@ pub fn progress(
             .filter(|m| {
                 m.alive
                     && !m.pending
-                    && (!bosses_only || matches!(class_of(&data, &m.record), "Boss" | "Quest"))
+                    && (!bosses_only
+                        || matches!(
+                            class_of(&data, m.record.as_str()),
+                            gd_game_core::monsters::Class::Boss
+                                | gd_game_core::monsters::Class::Quest
+                        ))
             })
             .count()
     };
@@ -412,7 +448,7 @@ pub fn show_texts(
     mut out: MessageWriter<gd_game_core::story::CinematicText>,
 ) {
     let Some(rt) = rt.as_mut() else { return };
-    let texts = core::mem::take(&mut rt.story.borrow_mut().endless.texts);
+    let texts = core::mem::take(&mut rt.story.endless.texts);
     for t in texts {
         out.write(gd_game_core::story::CinematicText::plain(t, 9));
     }
@@ -421,7 +457,7 @@ pub fn show_texts(
 /// `KillMonstersInRegion` for a finished floor: its remaining monsters die.
 pub fn kill_finished_floor(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut monsters: Query<
         (
             Entity,
@@ -433,10 +469,10 @@ pub fn kill_finished_floor(
         Without<Dead>,
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: MessageWriter<MonsterKilled>,
+    mut killed: crate::combat::KillWriter,
 ) {
-    let Some(rt) = rt else { return };
-    let keys = core::mem::take(&mut rt.story.borrow_mut().endless.kill_keys);
+    let Some(mut rt) = rt else { return };
+    let keys = core::mem::take(&mut rt.story.endless.kill_keys);
     if keys.is_empty() {
         return;
     }
@@ -462,9 +498,9 @@ pub fn kill_finished_floor(
 /// The HUD's objective line (`UIEndlessHud::Update`): `tagEndlessFloorBoss` (`...BossDead` once dead) in
 /// the boss region, else `tagEndlessFloorNotComplete` / `tagEndlessFloorComplete`. It replaces the whole
 /// objective list when it is not already the list.
-pub fn sync_objectives(rt: Option<NonSend<StoryRuntime>>) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+pub fn sync_objectives(rt: Option<NonSendMut<StoryRuntime>>) {
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     let st = &mut *story;
     let Some(region) = st.player.region else {
         return;
@@ -495,7 +531,7 @@ pub fn sync_objectives(rt: Option<NonSend<StoryRuntime>>) {
 pub fn dispel_endless_buffs(
     mut commands: Commands,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
     mut buffs: Query<(Entity, &mut ReceivedBuffs, Option<&crate::pets::Pet>)>,
@@ -512,8 +548,8 @@ pub fn dispel_endless_buffs(
     if !souls && !shrines {
         return;
     }
-    if souls && let Some(rt) = rt {
-        rt.story.borrow_mut().endless.soul_charges = 0;
+    if souls && let Some(mut rt) = rt {
+        rt.story.endless.soul_charges = 0;
     }
     let Some(player) = players.single() else {
         return;
@@ -525,11 +561,7 @@ pub fn dispel_endless_buffs(
         }
         let before = list.list.len();
         list.list.retain(|b| {
-            let class = data
-                .db
-                .get(b.buff.as_str())
-                .map(|r| r.class.as_str())
-                .unwrap_or("");
+            let class = data.db.get_sym(b.buff).map(|r| r.class).unwrap_or("");
             !(souls && class == "SkillBuff_PassiveCharged"
                 || shrines && class == "SkillBuff_PassiveEndless")
         });
@@ -547,12 +579,12 @@ pub fn dispel_endless_buffs(
 /// The soul buff ran out: its charges reset.
 pub fn soul_expiry(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     players: Query<(Entity, Option<&ReceivedBuffs>), With<gd_game_core::player::Player>>,
 ) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     if story.endless.soul_charges == 0 {
         return;
     }
@@ -562,7 +594,7 @@ pub fn soul_expiry(
     let has = list.is_some_and(|l| {
         l.list.iter().any(|b| {
             data.db
-                .get(b.buff.as_str())
+                .get_sym(b.buff)
                 .is_some_and(|r| r.class == "SkillBuff_PassiveCharged")
         })
     });
@@ -577,8 +609,9 @@ pub fn soul_expiry(
 /// `Player::CharacterIsDying`: a death in the dungeon takes the ruleset's `dyingPenalty` from the bonus
 /// timer.
 pub fn dying_penalty(
+    profiles: Res<Profiles>,
     died: Query<(), (With<gd_game_core::player::Player>, Added<Dead>)>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     mode: Res<gd_game_core::session::GameMode>,
     mut monsters: Query<
@@ -596,8 +629,8 @@ pub fn dying_penalty(
     if died.is_empty() {
         return;
     }
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     let st = &mut *story;
     let Some(d) = st.endless.dungeon.as_ref() else {
         return;
@@ -610,7 +643,7 @@ pub fn dying_penalty(
         return;
     }
     let Some(rs) = gd_story::endless::Ruleset::load(
-        &data.db,
+        data.db,
         &d.ruleset,
         gd_story::endless::Ruleset::slot(&mode.0),
     ) else {
@@ -625,9 +658,12 @@ pub fn dying_penalty(
     if rs.health_gain_pct > 0.0 && mode.0.challenge >= rs.health_gain_challenge {
         for (mut cb, ai) in &mut monsters {
             if ai.aggro {
-                let heal =
-                    gd_game_core::casting::bonus_life(&cb.profile.sheet, 0.0, rs.health_gain_pct);
-                cb.life = (cb.life + heal).min(cb.profile.sheet.life);
+                let heal = gd_game_core::casting::bonus_life(
+                    &profiles[cb.profile].sheet,
+                    0.0,
+                    rs.health_gain_pct,
+                );
+                cb.life = (cb.life + heal).min(profiles[cb.profile].sheet.life);
             }
         }
     }
@@ -655,7 +691,7 @@ pub fn exit_gates(
     players: Query<&Transform, With<gd_game_core::player::Player>>,
 ) {
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let d = story.endless.dungeon.as_ref();
     for (e, g) in &gates {
         if d.is_none_or(|d| d.id != g.stamp) {
@@ -684,7 +720,7 @@ pub fn exit_gates(
 
 /// `FixedItemDungeonTeleport::RequestToUse`: in reach, the player travels to the active floor's entrance
 /// and the soul buffs are dispelled (the gate is reusable).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_exit_gate(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     gates: Query<(Entity, &GlobalTransform), With<EndlessGate>>,
@@ -697,7 +733,7 @@ pub fn use_exit_gate(
         ),
         With<gd_game_core::player::Player>,
     >,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     mut travel: MessageWriter<crate::riftgates::GateTravel>,
     activity: Res<crate::teleport::TeleportActivity>,
@@ -733,7 +769,7 @@ pub fn use_exit_gate(
     let Ok((_, gt)) = gates.get(e) else {
         return;
     };
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
     // `actorRadius` 3, `usableRange` 4.
     let range = gd_game_core::combat::fixed_use_range(
         data.db.get(EXIT_GATE_RECORD),
@@ -745,7 +781,7 @@ pub fn use_exit_gate(
     }
     interact.0 = None;
     path.points.clear();
-    let mut story = rt.story.borrow_mut();
+    let story = &mut rt.story;
     let to = story
         .endless
         .dungeon
@@ -765,7 +801,7 @@ pub fn use_exit_gate(
 /// A buff shrine (`EndlessBuffShrine`) placed by a shrine proxy's accessory pool.
 #[derive(Component, Debug)]
 pub struct EndlessShrine {
-    pub record: String,
+    pub record: Sym,
     /// `Actor::GetRadius`.
     pub radius: f32,
     pub used: bool,
@@ -795,14 +831,13 @@ pub fn spawn_shrine(
         tf,
         GlobalTransform::from(tf),
         EndlessShrine {
-            record: record.to_owned(),
+            record: Sym::new(rec.name),
             radius,
             used,
             key,
         },
         crate::player_orders::Interactable::fixed(radius),
         crate::monsters::LevelProp(key.0),
-        Name::new("endless shrine"),
     ));
 }
 
@@ -832,12 +867,12 @@ pub struct ShrineProxyRan {
 #[inline(never)]
 pub fn shrine_memory(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     mut memory: ResMut<ShrineMemory>,
     shrines: Query<Entity, With<EndlessShrine>>,
 ) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     let e = &mut story.endless;
     let Some(id) = e.dungeon.as_ref().map(|d| d.id) else {
         return;
@@ -870,13 +905,13 @@ pub fn shrine_memory(
 /// monster's region (`IsRegionInDungeon`), so a leftover old-dungeon monster outside the new floors gets
 /// the normal rules in both.
 pub fn drop_stale_proxies(
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     levels: Res<gd_game_core::levels::Levels>,
     mut states: ResMut<ProxyStates>,
     mut chests: ResMut<gd_game_core::world::ChestStates>,
 ) {
-    let Some(rt) = rt else { return };
-    let mut story = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let story = &mut rt.story;
     let stale = &mut story.endless.stale;
     if stale.is_empty() {
         return;
@@ -896,7 +931,7 @@ pub fn drop_stale_proxies(
 /// `ProxyEndless::InitializeAccessoryPool`: at activation the proxy picks an accessory pool the dungeon has
 /// not used yet; the shrine rolled at level load keeps only its spot. With every pool used there is no
 /// candidate and the proxy places no shrine ([`gd_sim::proxy::pick_endless_accessory`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_activated_shrines(
     mut commands: Commands,
     rt: Option<NonSend<StoryRuntime>>,
@@ -909,7 +944,7 @@ pub fn spawn_activated_shrines(
     mut ran: MessageWriter<ShrineProxyRan>,
 ) {
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     for (_, key) in &story.endless.activated {
         let Some(proxy) = proxies.iter().find(|p| p.key == *key) else {
             continue;
@@ -931,8 +966,8 @@ pub fn spawn_activated_shrines(
             // long as the dungeon lasts.
             let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
             let mut item = gd_sim::proxy::pick_endless_accessory(
-                &data.db,
-                &proxy.record,
+                data.db,
+                proxy.record.as_str(),
                 mode.0.difficulty,
                 &memory.pools,
                 &mut rng,
@@ -964,7 +999,7 @@ pub fn spawn_activated_shrines(
             let tf = Transform::from_translation(*pos).with_rotation(Quat::from_rotation_y(*yaw));
             spawn_shrine(
                 &mut commands,
-                &data.db,
+                data.db,
                 tf,
                 rec,
                 *key,
@@ -985,12 +1020,12 @@ pub fn shrine_shield(
     use gd_game_core::casting::ShieldKind;
     // Without a running dungeon no shrine buff can be on anyone.
     let Some(rt) = rt else { return };
-    if rt.story.borrow().endless.dungeon.is_none() {
+    if rt.story.endless.dungeon.is_none() {
         return;
     }
     for (buffs, mut shields) in &mut holders {
         let absorb = buffs.list.iter().find_map(|b| {
-            let r = data.db.get(b.buff.as_str())?;
+            let r = data.db.get_sym(b.buff)?;
             let pct = r.f32("damageAbsorptionPercent").filter(|p| *p > 0.0)?;
             (r.class == "SkillBuff_PassiveEndless").then(|| {
                 let absorb = gd_sim::combat::Absorb {
@@ -1020,7 +1055,7 @@ pub fn shrine_shield(
 /// the main player, who casts the record's `skillName` (a `Skill_BuffOther`) on itself;
 /// `Skill_BuffOther::ActivateNow` buffs every friend within `skillTargetRadius`, the pets too. Here the cast
 /// is a [`gd_game_core::story::PlayerSkillCast`]. PORT: only while a dungeon runs.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_shrine(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut shrines: Query<(Entity, &GlobalTransform, &mut EndlessShrine)>,
@@ -1062,7 +1097,7 @@ pub fn use_shrine(
         return;
     };
     let Some(rt) = rt else { return };
-    let Some(rec) = data.db.get(&shrine.record) else {
+    let Some(rec) = data.db.get_sym(shrine.record) else {
         interact.0 = None;
         return;
     };
@@ -1077,7 +1112,7 @@ pub fn use_shrine(
     }
     interact.0 = None;
     path.points.clear();
-    if shrine.used || rt.story.borrow().endless.dungeon.is_none() {
+    if shrine.used || rt.story.endless.dungeon.is_none() {
         return;
     }
     let Some(skill) = rec.str("skillName").filter(|s| !s.is_empty()) else {
@@ -1095,7 +1130,9 @@ pub fn use_shrine(
 #[cfg(feature = "dev")]
 pub fn force_floor(
     hooks: Res<gd_game_core::hooks::Hooks>,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
+    layout: Res<gd_game_core::save::MapLayout>,
+    groups: Res<crate::unique::InstanceGroups>,
     armed: Query<(&gd_game_core::story::StoryActor, &Monster), Added<Monster>>,
 ) {
     let Some(force) = hooks.gameplay.endless_floor.as_deref() else {
@@ -1110,18 +1147,17 @@ pub fn force_floor(
             );
         }
     }
-    let Some(rt) = rt else { return };
-    let mut st = rt.story.borrow_mut();
+    let Some(mut rt) = rt else { return };
+    let st = &mut rt.story;
     if st.endless.map.is_none() {
-        st.endless.map = st
-            .endless_provider
-            .as_ref()
-            .map(|p| alloc::sync::Arc::new(p()));
+        st.endless.map = Some(Box::new(gd_story::endless::EndlessMap::from_world(
+            &layout.0, &groups.0,
+        )));
     }
     if let Some(map) = st.endless.map.as_mut()
         && map.forced_floor.as_deref() != Some(force)
     {
-        alloc::sync::Arc::make_mut(map).forced_floor = Some(force.to_owned());
+        map.forced_floor = Some(force.to_owned());
     }
 }
 
@@ -1162,7 +1198,7 @@ pub fn dungeon_monsters(
         return;
     }
     let Some(rt) = rt else { return };
-    let story = rt.story.borrow();
+    let story = &rt.story;
     let Some(d) = story.endless.dungeon.as_ref() else {
         return;
     };
@@ -1175,7 +1211,7 @@ pub fn dungeon_monsters(
                 faction: r
                     .as_ref()
                     .and_then(|r| r.str("factionOverride"))
-                    .and_then(|p| gd_game_core::monsters::FactionPack::of_pack(&data.db, p)),
+                    .and_then(|p| gd_game_core::monsters::FactionPack::of_pack(data.db, p)),
                 view: f("viewDistanceOverride"),
                 distress_range: f("distressCallRangeOverride"),
                 roam: r.as_ref().and_then(|r| r.str("roamBehaviorOverride")) == Some("Roam"),
@@ -1205,10 +1241,12 @@ pub fn dungeon_monsters(
 /// The story's generator reads the world map ([`gd_game_core::save::MapLayout`]), pre-built here; while a
 /// dungeon exists the player's map region is kept in `Player::region` (the first region whose box holds the
 /// player on the ground plane).
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn sync_endless(
     mut commands: Commands,
-    rt: Option<NonSend<StoryRuntime>>,
+    rt: Option<NonSendMut<StoryRuntime>>,
     layout: Res<gd_game_core::save::MapLayout>,
+    groups: Res<crate::unique::InstanceGroups>,
     player: Query<&Transform, With<gd_game_core::player::Player>>,
     graves: Query<(Entity, &Transform), With<crate::death::Gravestone>>,
     // The dungeon stamp and regions seen last frame.
@@ -1219,20 +1257,14 @@ pub fn sync_endless(
     if fresh.begun() {
         *last = None;
     }
-    let Some(rt) = rt else { return };
+    let Some(mut rt) = rt else { return };
     let map = &layout.0;
-    let mut story = rt.story.borrow_mut();
-    if story.endless_provider.is_none() {
-        let map = map.clone();
-        story.endless_provider = Some(Box::new(move || {
-            gd_story::endless::EndlessMap::from_world(&map)
-        }));
-    }
+    let story = &mut rt.story;
     // Built here, not inside the first `GenerateEndlessDungeon` Lua call.
     if story.endless.map.is_none() {
-        story.endless.map = Some(alloc::sync::Arc::new(
-            gd_story::endless::EndlessMap::from_world(map),
-        ));
+        story.endless.map = Some(Box::new(gd_story::endless::EndlessMap::from_world(
+            map, &groups.0,
+        )));
     }
     if story.endless.dungeon.is_none() {
         story.player.region = None;
@@ -1273,7 +1305,8 @@ pub struct EndlessPlugin;
 impl Plugin for EndlessPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<ShrineMemory>()
-            .add_msg::<ShrineProxyRan>()
+            .init_default::<DungeonRules>()
+            .add_message::<ShrineProxyRan>()
             .add_systems(
                 Update,
                 (
@@ -1315,7 +1348,7 @@ fn floor_upkeep(
         ),
         (
             Commands,
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Query<
                 (
                     Entity,
@@ -1327,9 +1360,9 @@ fn floor_upkeep(
                 Without<Dead>,
             >,
             ResMut<ProxyStates>,
-            MessageWriter<MonsterKilled>,
+            crate::combat::KillWriter,
         ),
-        (Option<NonSend<StoryRuntime>>,),
+        (Option<NonSendMut<StoryRuntime>>,),
     )>,
 ) {
     let (a0, a1) = s.p0();
@@ -1346,14 +1379,14 @@ fn buff_upkeep(
         (
             Commands,
             MessageReader<gd_game_core::story::StoryEffect>,
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<gd_game_core::data::GameData>,
             Query<Entity, With<gd_game_core::player::Player>>,
             Query<(Entity, &mut ReceivedBuffs, Option<&crate::pets::Pet>)>,
         ),
         (
             Commands,
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<gd_game_core::data::GameData>,
             Query<(Entity, Option<&ReceivedBuffs>), With<gd_game_core::player::Player>>,
         ),
@@ -1369,7 +1402,7 @@ fn buff_upkeep(
 fn shrine_upkeep(
     mut s: ParamSet<(
         (
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<gd_game_core::levels::Levels>,
             ResMut<ProxyStates>,
             ResMut<gd_game_core::world::ChestStates>,
@@ -1391,8 +1424,9 @@ fn shrine_upkeep(
             Query<(&ReceivedBuffs, &mut gd_game_core::casting::Shields)>,
         ),
         (
+            Res<Profiles>,
             Query<(), (With<gd_game_core::player::Player>, Added<Dead>)>,
-            Option<NonSend<StoryRuntime>>,
+            Option<NonSendMut<StoryRuntime>>,
             Res<gd_game_core::data::GameData>,
             Res<gd_game_core::session::GameMode>,
             Query<
@@ -1415,6 +1449,6 @@ fn shrine_upkeep(
     spawn_activated_shrines(a0, a1, a2, a3, a4, a5, a6, a7, a8);
     let (a0, a1, a2) = s.p2();
     shrine_shield(a0, a1, a2);
-    let (a0, a1, a2, a3, a4) = s.p3();
-    dying_penalty(a0, a1, a2, a3, a4);
+    let (p, a0, a1, a2, a3, a4) = s.p3();
+    dying_penalty(p, a0, a1, a2, a3, a4);
 }

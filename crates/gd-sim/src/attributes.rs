@@ -87,7 +87,7 @@ pub enum CharAttr {
 }
 
 /// Number of slots in `CharAttributeAccumulator` (0x2B8 bytes = 3 x 58 f32).
-pub const CHAR_ATTR_SLOTS: usize = 58;
+pub(crate) const CHAR_ATTR_SLOTS: usize = 58;
 
 impl CharAttr {
     pub const ALL: [CharAttr; CharAttr::LightRadius as usize] = [
@@ -391,7 +391,7 @@ impl CombatType {
     /// The "elemental" test used by resistance reduction:
     /// `((t - 5) & ~3) == 0 && t != 7` -> Cold, Fire, Lightning (
     /// `CombatAttributeAbsDefense::Process`).
-    pub fn is_elemental(self) -> bool {
+    pub(crate) fn is_elemental(self) -> bool {
         matches!(
             self,
             CombatType::Cold | CombatType::Fire | CombatType::Lightning
@@ -401,7 +401,7 @@ impl CombatType {
     /// Damage types that use `CombatAttributeAbsDamageElemental` /
     /// `CombatAttributeDurDamageElemental` (scaled by Spirit via the
     /// `magical*Equation`s): each class's AddDamageToAccumulator.
-    pub fn scales_with_spirit(self) -> bool {
+    pub(crate) fn scales_with_spirit(self) -> bool {
         matches!(
             self,
             CombatType::Cold
@@ -417,7 +417,7 @@ impl CombatType {
     /// The ten resistances granted by `defensiveAllResistance`
     /// (`DefenseAttributeAbs_AllResistance::AddToAccumulator`, same set
     /// for `defensiveAllMaxResist`).
-    pub const ALL_RESISTANCES: [CombatType; 10] = [
+    pub(crate) const ALL_RESISTANCES: [CombatType; 10] = [
         CombatType::Physical,
         CombatType::Pierce,
         CombatType::Fire,
@@ -431,7 +431,7 @@ impl CombatType {
     ];
     /// Expansion of [`CombatType::Elemental`] (resistance, resistance modifier
     /// and `offensiveElemental*` damage, split 1/3 each).
-    pub const ELEMENTAL: [CombatType; 3] =
+    pub(crate) const ELEMENTAL: [CombatType; 3] =
         [CombatType::Cold, CombatType::Fire, CombatType::Lightning];
 }
 
@@ -585,7 +585,10 @@ impl FieldDef {
             ..Self::min_max(family, class, ty, min, max)
         }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "const fn over flat duration fields"
+    )]
     pub(crate) const fn duration(
         family: AttrFamily,
         class: &'static str,
@@ -640,7 +643,7 @@ impl FieldDef {
     pub fn combat_type(&self) -> Option<CombatType> {
         CombatType::from_id(self.ty)
     }
-    pub fn char_attr(&self) -> Option<CharAttr> {
+    pub(crate) fn char_attr(&self) -> Option<CharAttr> {
         CharAttr::from_id(self.ty)
     }
     pub fn fields(&self) -> impl Iterator<Item = &'static str> {
@@ -669,7 +672,7 @@ impl FieldDef {
     /// minus the suffix: `DamageAttributeAbs_ManaBurn`
     /// (`offensiveManaBurnDrainMin`) and `DamageAttributeAbsMod_ManaBurn`
     /// (`offensiveManaBurnRatioAdder`) both give `offensiveManaBurn…`.
-    pub fn global_stem(&self) -> Option<&'static str> {
+    pub(crate) fn global_stem(&self) -> Option<&'static str> {
         if let Some(m) = self.min {
             return m.strip_suffix("DrainMin").or_else(|| m.strip_suffix("Min"));
         }
@@ -681,7 +684,7 @@ impl FieldDef {
 
     /// Position of the class in the damage stores' load order
     /// ([`DAMAGE_LOAD_ORDER`]); unknown classes last.
-    pub fn load_index(&self) -> usize {
+    pub(crate) fn load_index(&self) -> usize {
         // (class, position) sorted by class; the stable sort keeps the first
         // position of a repeated class first.
         static INDEX: LazyLock<Vec<(&'static str, usize)>> = LazyLock::new(|| {

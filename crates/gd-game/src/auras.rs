@@ -31,7 +31,6 @@ use crate::combat::{hiding, side_of, side_ref_of};
 use crate::monster_skills::MonsterSkills;
 use crate::pets::Pet;
 use crate::prelude::*;
-use alloc::sync::Arc;
 use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
 use gd_game_core::casting::level_f;
@@ -51,7 +50,7 @@ pub struct Emission {
     pub level_index: usize,
     pub buff: Sym,
     pub radius: f32,
-    pub mods: Arc<[(Sym, usize)]>,
+    pub mods: gd_game_core::skill_buffs::Mods,
     /// Not for the player, never for a debuff.
     pub on_self: bool,
     /// `debufSkill`: foes are its targets.
@@ -73,12 +72,12 @@ pub fn emission(
     db: &Database,
     skill: Sym,
     li: usize,
-    mods: Vec<(Sym, usize)>,
+    mods: gd_game_core::skill_buffs::Mods,
     on_self: bool,
 ) -> Option<Emission> {
-    let rec = db.get(skill.as_str())?;
-    let buff = Sym::new(gd_sim::skills::profile_name(rec)?);
-    let brec = db.get(buff.as_str())?;
+    let rec = db.get_sym(skill)?;
+    let buff = gd_game_core::casting::profile_sym(rec)?;
+    let brec = db.get_sym(buff)?;
     let debuf = brec.bool("debufSkill") || rec.bool("debufSkill");
     let radius = level_f(brec, "skillTargetRadius", li).max(level_f(rec, "skillTargetRadius", li));
     (radius > 0.0).then_some(Emission {
@@ -86,7 +85,7 @@ pub fn emission(
         level_index: li,
         buff,
         radius,
-        mods: mods.into(),
+        mods,
         on_self: on_self && !debuf,
         debuf,
         devotion: 0,
@@ -102,18 +101,19 @@ pub fn player_emissions(
     links: Option<&gd_game_core::weapon_pool::SkillLinks>,
     devotion: Option<&crate::devotion::DevotionState>,
 ) -> Vec<Emission> {
-    let mods = |s: Sym| links.map_or_else(Vec::new, |l| l.mods_of(s).to_vec());
-    let emission = |db: &Database, s: Sym, li: usize, mods: Vec<(Sym, usize)>, on_self: bool| {
-        emission(db, s, li, mods, on_self).map(|e| Emission {
-            devotion: devotion.map_or(0, |d| d.devotion_level(s)),
-            ..e
-        })
-    };
+    let mods = |s: Sym| links.map_or(&[][..], |l| l.mods_of(s));
+    let emission =
+        |db: &Database, s: Sym, li: usize, mods: gd_game_core::skill_buffs::Mods, on_self: bool| {
+            emission(db, s, li, mods, on_self).map(|e| Emission {
+                devotion: devotion.map_or(0, |d| d.devotion_level(s)),
+                ..e
+            })
+        };
     let mut out = Vec::new();
     for &(s, l) in &loadout.skills_and_item_toggles(db) {
         if l == 0
             || !db
-                .get(s.as_str())
+                .get_sym(s)
                 .is_some_and(|r| r.class == "Skill_BuffRadiusToggled")
             || !loadout.skill_active(db, s)
         {
@@ -126,16 +126,13 @@ pub fn player_emissions(
         if left <= 0.0 {
             continue;
         }
-        let wrapper = if db
-            .get(s.as_str())
-            .is_some_and(|r| r.class == "Skill_BuffRadius")
-        {
+        let wrapper = if db.get_sym(s).is_some_and(|r| r.class == "Skill_BuffRadius") {
             Some(s)
         } else {
             loadout.skills.skills.iter().map(|&(w, _)| w).find(|w| {
-                db.get(w.as_str()).is_some_and(|r| {
+                db.get_sym(*w).is_some_and(|r| {
                     r.class == "Skill_BuffRadius"
-                        && gd_sim::skills::profile_name(r).is_some_and(|b| Sym::new(b) == s)
+                        && gd_game_core::casting::profile_sym(r) == Some(s)
                 })
             })
         };
@@ -155,7 +152,7 @@ pub struct Activated {
     pub skill: Sym,
     pub level_index: usize,
     /// They travel with its buffs and add to its bonus.
-    pub mods: Vec<(Sym, usize)>,
+    pub mods: gd_game_core::skill_buffs::Mods,
 }
 
 #[derive(Component, Default, Debug)]
@@ -190,7 +187,7 @@ pub struct AuraScratch {
 
 /// Every [`PULSE_SECS`] each emitter's auras buff the friendly (debuff auras: hostile) characters in their
 /// radius; buffs not refreshed run out. A player whose received buffs changed is marked [`gd_game_core::player::ProfileDirty`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn pulse_auras(
     mut commands: Commands,
     time: Res<Time>,
@@ -258,7 +255,7 @@ pub fn pulse_auras(
                 });
                 if stale {
                     computed =
-                        player_emissions(&data.db, l, eff, links.as_deref(), devotion.as_deref());
+                        player_emissions(data.db, l, eff, links.as_deref(), devotion.as_deref());
                     match cache.as_mut() {
                         Some(c) => c.list = computed.clone(),
                         None => {
@@ -290,8 +287,8 @@ pub fn pulse_auras(
                     None if toggled.is_empty() && buffs.is_empty() => &[],
                     _ => {
                         computed = match (pet, ms) {
-                            (Some(p), _) => p.emissions(&data.db),
-                            (None, Some(m)) => m.emissions(&data.db),
+                            (Some(p), _) => p.emissions(data.db),
+                            (None, Some(m)) => m.emissions(data.db),
                             (None, None) => unreachable!("an emitter without skills went on"),
                         };
                         let fresh = CachedEmissions {
@@ -315,13 +312,7 @@ pub fn pulse_auras(
                 .iter()
                 .filter(|a| a.caster == e)
                 .filter_map(|a| {
-                    emission(
-                        &data.db,
-                        a.skill,
-                        a.level_index,
-                        a.mods.clone(),
-                        loadout.is_none(),
-                    )
+                    emission(data.db, a.skill, a.level_index, a.mods, loadout.is_none())
                 }),
         );
         for em in &sc.now {
@@ -361,7 +352,7 @@ pub fn pulse_auras(
             let first = *t == 0.0
                 && data
                     .db
-                    .get(em.skill.as_str())
+                    .get_sym(em.skill)
                     .is_some_and(|r| r.class == "Skill_BuffRadiusToggled");
             *t += PULSE_SECS;
             sc.passes
@@ -390,10 +381,10 @@ pub fn pulse_auras(
         // `ActivateNow`'s pass gives each friend the skill's bonus (`Character::TakeBonus`).
         let bonus = data
             .db
-            .get(em.buff.as_str())
+            .get_sym(em.buff)
             .filter(|_| activation && !em.debuf)
             .map_or_else(Bonus::default, |r| {
-                Bonus::of_record(&data.db, r, em.level_index, &em.mods)
+                Bonus::of_record(data.db, r, em.level_index, em.mods)
             });
         let grid = grid.expect("built for the passes");
         // `Skill_BuffRadius::TargetResult` → `SkillActivated::ApplyBuffOnTarget` per target: the caster's
@@ -419,7 +410,7 @@ pub fn pulse_auras(
                         && buffs.suppressed_self_auras.contains(&em.buff)
                     {
                         let strength =
-                            ReceivedBuff::strength_of(em.level_index, &em.mods, em.devotion);
+                            ReceivedBuff::strength_of(em.level_index, em.mods, em.devotion);
                         let other = buffs.list.iter().position(|b| b.buff == em.buff);
                         if other.is_none_or(|i| strength > buffs.list[i].strength()) {
                             if let Some(i) = other {
@@ -463,12 +454,12 @@ pub fn pulse_auras(
             let b = ReceivedBuff {
                 devotion: em.devotion,
                 ..ReceivedBuff::new(
-                    &data.db,
+                    data.db,
                     em.buff,
                     em.skill,
                     em.level_index,
                     from,
-                    em.mods.to_vec(),
+                    em.mods,
                     BUFF_SECS,
                 )
             };

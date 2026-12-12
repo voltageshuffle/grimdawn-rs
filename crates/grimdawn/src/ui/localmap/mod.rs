@@ -120,12 +120,12 @@ mod minimap;
 use super::Ui;
 use super::text::FontCache;
 use crate::prelude::*;
-use alloc::sync::{Arc, Weak};
 use anvil_app::input::{MouseScrollUnit, MouseWheel};
 use anvil_scene::image::TextureFormat;
 use gather::*;
-pub use gather::{MapIcon, MapSources};
+pub use gather::{IconMemo, MapIcon, MapSources};
 use gd_formats::map::minimap::MinimapImage;
+use gd_formats::options::Opt;
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game::riftgates::{RiftgateMap, RiftgateRequest, WaypointKind};
 use gd_game_core::data::GameData;
@@ -165,6 +165,7 @@ impl Plugin for LocalMapPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<MapWindow>()
             .init_default::<MapTiles>()
+            .init_default::<IconMemo>()
             .add_systems(
                 Update,
                 (
@@ -220,20 +221,20 @@ fn persist_zoom(
     if !state.0 {
         state.0 = true;
         if !pinned {
-            let z = options.float("mapZoom").clamp(40.0, 135.0);
+            let z = options.float(Opt::MapZoom).clamp(40.0, 135.0);
             win.zoom = z;
             win.zoom_to = z;
         }
         return;
     }
-    if (win.zoom_to - options.float("mapZoom")).abs() < 0.01 {
+    if (win.zoom_to - options.float(Opt::MapZoom)).abs() < 0.01 {
         state.1 = 0.0;
         return;
     }
     state.1 += time.delta_secs();
     if state.1 >= 1.0 && !pinned {
         state.1 = 0.0;
-        options.set("mapZoom", gd_formats::options::Value::Float(win.zoom_to));
+        options.set(Opt::MapZoom, gd_formats::options::Value::Float(win.zoom_to));
         gd_ui_kit::state::settings::store(&options);
     }
 }
@@ -241,35 +242,23 @@ fn persist_zoom(
 /// Decoded region minimap images and the two render targets. A region's image decodes in the background the first
 /// time a map needs it; the maps draw it once it lands. The last [`TILES_KEPT`] images drawn stay decoded; the
 /// session's end drops them all.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct MapTiles {
-    /// The map the tiles are of (its address): another map starts over.
-    map: usize,
-    /// Per map region: `None` never decoded, `Some(None)` no image (or unreadable), else the decoded image.
-    regions: Vec<Option<Option<Weak<MinimapImage>>>>,
+    /// The map the tiles are of ([`gd_formats::map::MapFile::id`]): another map starts over.
+    map: u32,
+    /// Per map region: `None` never decoded (or evicted), `Some(None)` no image (or unreadable), else its slot in
+    /// `images`.
+    regions: Vec<Option<Option<u32>>>,
     loading: anvil_platform::collections::HashMap<usize, anvil_tasks::Job<Option<MinimapImage>>>,
-    kept: gd_game_core::weak_cache::Recent<Arc<MinimapImage>>,
+    /// The decoded images with their region and last use; at most [`TILES_KEPT`], the least recently used replaced.
+    images: Vec<(MinimapImage, usize, u64)>,
+    clock: u64,
     /// The regions whose image landed, the last [`LANDED_LOG`] in order: the `landed - log.len()`th landing onward.
     landed_log: alloc::collections::VecDeque<usize>,
     /// Landings so far: a map drawn before redraws the landed regions' boxes.
     landed: u64,
     mini: Option<(Handle<Image>, UVec2)>,
     local: Option<(Handle<Image>, UVec2)>,
-}
-
-impl Default for MapTiles {
-    fn default() -> Self {
-        Self {
-            map: 0,
-            regions: Vec::new(),
-            loading: Default::default(),
-            kept: gd_game_core::weak_cache::Recent::new(TILES_KEPT),
-            landed_log: Default::default(),
-            landed: 0,
-            mini: None,
-            local: None,
-        }
-    }
 }
 
 const TILES_KEPT: usize = 256;
@@ -288,16 +277,27 @@ impl MapTiles {
             .collect();
         for (i, img) in done {
             self.loading.remove(&i);
-            let Some(slot) = self.regions.get_mut(i) else {
+            if i >= self.regions.len() {
                 continue;
-            };
+            }
             match img {
                 Some(img) => {
-                    let img = Arc::new(img);
-                    *slot = Some(Some(Arc::downgrade(&img)));
-                    self.kept.keep(&img);
+                    self.clock += 1;
+                    let entry = (img, i, self.clock);
+                    let at = if self.images.len() < TILES_KEPT {
+                        self.images.push(entry);
+                        self.images.len() - 1
+                    } else {
+                        let lru = (0..self.images.len())
+                            .min_by_key(|&k| self.images[k].2)
+                            .unwrap_or(0);
+                        let gone = core::mem::replace(&mut self.images[lru], entry);
+                        self.regions[gone.1] = None;
+                        lru
+                    };
+                    self.regions[i] = Some(Some(at as u32));
                 }
-                None => *slot = Some(None),
+                None => self.regions[i] = Some(None),
             }
             self.landed += 1;
             if self.landed_log.len() == LANDED_LOG {
@@ -319,35 +319,43 @@ impl MapTiles {
     }
 
     /// Region `i`'s image, if decoded; else its decode starts in the background (drawn when it lands).
-    fn tile(&mut self, map: &Arc<gd_formats::map::MapFile>, i: usize) -> Option<Arc<MinimapImage>> {
-        let id = Arc::as_ptr(map) as usize;
-        if self.map != id || self.regions.len() != map.regions.len() {
-            self.map = id;
+    fn tile(
+        &mut self,
+        vfs: &'static gd_formats::vfs::Vfs,
+        map: &gd_formats::map::MapFile,
+        i: usize,
+    ) -> Option<u32> {
+        if self.map != map.id || self.regions.len() != map.regions.len() {
+            self.map = map.id;
             self.regions = vec![None; map.regions.len()];
             self.loading.clear();
-            self.kept.clear();
+            self.images.clear();
             self.landed_log.clear();
         }
         match &self.regions[i] {
             Some(None) => return None,
-            Some(Some(w)) => {
-                if let Some(img) = w.upgrade() {
-                    self.kept.keep(&img);
-                    return Some(img);
-                }
+            Some(Some(slot)) => {
+                self.clock += 1;
+                self.images[*slot as usize].2 = self.clock;
+                return Some(*slot);
             }
             None => {}
         }
         self.loading.entry(i).or_insert_with(|| {
-            let map = map.clone();
+            let (name, region) = (map.name.clone(), map.regions[i].clone());
             anvil_tasks::Job::spawn(move || {
-                map.minimap_image(i)
-                    .inspect_err(|e| warn!("minimap {}: {e:#}", map.regions[i].name))
+                gd_formats::map::read_minimap(vfs, &name, &region)
+                    .and_then(|tga| tga.map(|t| MinimapImage::from_tga(&t)).transpose())
+                    .inspect_err(|e| warn!("minimap {}: {e:#}", region.name))
                     .ok()
                     .flatten()
             })
         });
         None
+    }
+
+    fn image(&self, slot: u32) -> &MinimapImage {
+        &self.images[slot as usize].0
     }
 
     fn target(
@@ -396,7 +404,7 @@ fn axes(cam: &Transform) -> Axes {
 /// image is redrawn whole on any axis change, so an unquantized yaw rebuilt and re-uploaded it every frame the
 /// camera turned; at 1/256 turn the worst corner drift on a 512 px map is ~1 px, under the whole-pixel cut.
 fn map_axes(cam: &Transform, options: &gd_game_core::options::GameOptions) -> Axes {
-    if options.flag("lockMapRotation") {
+    if options.flag(Opt::LockMapRotation) {
         let up = Vec2::new(-1.0, -1.0).normalize();
         Axes {
             right: Vec2::new(-up.y, up.x),
@@ -431,12 +439,14 @@ fn view_of(centre: Vec2, a: Axes, mpp: f32, w: f32, h: f32) -> View {
 /// Shattered Realm dungeon; a region without a fog grid is fully fogged.
 struct MapSource<'a> {
     tiles: &'a mut MapTiles,
-    map: &'a Arc<gd_formats::map::MapFile>,
+    map: &'a gd_formats::map::MapFile,
+    vfs: &'static gd_formats::vfs::Vfs,
     fog: Option<&'a gd_game::fog::FogOfWar>,
     /// The fog resource was replaced since the last frame (its revision counts from 0 again).
     fog_new: bool,
     minimap: bool,
-    in_dungeon: &'a dyn Fn(usize) -> bool,
+    /// The story's Shattered Realm state, for the dungeon's regions.
+    endless: Option<&'a gd_story::story::state::Endless>,
     dungeon: Option<u32>,
 }
 
@@ -472,7 +482,6 @@ impl MapCache {
     ) -> (UVec2, bool) {
         src.tiles.poll();
         let landed = src.tiles.landed;
-        // The minimap shows only the saved fog: the session fog's reveals (every metre walked) leave it alone.
         let revision = src.fog.map(|f| {
             if src.minimap {
                 f.saved_revision
@@ -537,7 +546,7 @@ impl MapCache {
         if !all && self.landed != landed {
             match src.tiles.landed_since(self.landed) {
                 Some(regions) => {
-                    for i in regions.collect::<Vec<_>>() {
+                    for i in regions {
                         let (a, b) = gd_game::fog::bounds(&src.map.regions[i]);
                         clips.push(self.clip_box(a.xz(), b.xz()));
                     }
@@ -648,8 +657,8 @@ impl MapCache {
             if a.x > hi.x || b.x < lo.x || a.z > hi.y || b.z < lo.y || r.minimap_size == 0 {
                 continue;
             }
-            if let Some(img) = src.tiles.tile(src.map, i) {
-                found.push((i, ([a.x, a.z], [b.x, b.z]), img));
+            if let Some(slot) = src.tiles.tile(src.vfs, src.map, i) {
+                found.push((i, ([a.x, a.z], [b.x, b.z]), slot));
             }
         }
         // The saved fog darkens (no grid: black), the session fog greys the local map.
@@ -662,15 +671,13 @@ impl MapCache {
         }
         let draws: Vec<RegionDraw> = found
             .iter()
-            .map(|(i, bounds, img)| RegionDraw {
+            .map(|(i, bounds, slot)| RegionDraw {
                 bounds: *bounds,
-                img,
-                fog: src.fog.map(|f| {
-                    let key = src.map.regions[*i].name.to_ascii_lowercase();
-                    RegionFog {
-                        grey: (!src.minimap).then(|| mask(f.session.get(&key))),
-                        darken: (!(src.in_dungeon)(*i)).then(|| mask(f.grids.get(&key))),
-                    }
+                img: src.tiles.image(*slot),
+                fog: src.fog.map(|f| RegionFog {
+                    grey: (!src.minimap).then(|| mask(f.session_grid(*i))),
+                    darken: (!src.endless.is_some_and(|e| e.in_dungeon(*i, false)))
+                        .then(|| mask(f.saved_grid(*i))),
                 }),
             })
             .collect();
@@ -683,21 +690,35 @@ impl MapCache {
         );
     }
 
-    /// The minimap's image: the `side`² px at `o`, its alpha the analytic disc standing in for `circlemask.tex`.
-    fn disc(&self, o: UVec2, side: u32) -> Vec<u8> {
-        let mut out = Vec::with_capacity((side * side * 4) as usize);
+    /// The minimap's image: the `side`² px at `o`, its alpha the analytic disc standing in for `circlemask.tex`;
+    /// written into `out`.
+    fn disc(&self, o: UVec2, side: u32, out: &mut Vec<u8>) {
+        out.clear();
         for y in 0..side {
             let s = (((o.y + y) * self.size.x + o.x) * 4) as usize;
             out.extend_from_slice(&self.rgba[s..s + (side * 4) as usize]);
         }
         let r = side as f32 * 0.5;
+        let (r_in, r_out) = ((r - 1.0).max(0.0), r);
         for y in 0..side {
-            for x in 0..side {
-                let d = Vec2::new(x as f32 + 0.5 - r, y as f32 + 0.5 - r).length();
-                out[((y * side + x) * 4 + 3) as usize] = ((r - d).clamp(0.0, 1.0) * 255.0) as u8;
+            let dy = y as f32 + 0.5 - r;
+            // Alpha is 255 within `r - 1` of the centre, 0 beyond `r`; the band between is exact (the margin keeps
+            // the spans clear of float noise).
+            let w_in = (r_in * r_in - dy * dy).max(0.0).sqrt() - 1e-3;
+            let w_out = (r_out * r_out - dy * dy).max(0.0).sqrt() + 1e-3;
+            let row = &mut out[(y * side * 4) as usize..][..(side * 4) as usize];
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let dx = x as f32 + 0.5 - r;
+                let ax = dx.abs();
+                px[3] = if ax < w_in {
+                    255
+                } else if ax > w_out {
+                    0
+                } else {
+                    ((r - Vec2::new(dx, dy).length()).clamp(0.0, 1.0) * 255.0) as u8
+                };
             }
         }
-        out
     }
 }
 

@@ -30,16 +30,15 @@
 //!   slot item is destroyed (`TakeItemFromCharacter`), the reagents taken,
 //!   the new item given (`Player::GiveSetItemToCharacter`: into the shown
 //!   convert tab's slot).
-use super::ItemDb;
-use super::db::Fields;
 use crate::prelude::*;
 use gd_formats::arz::Record;
+use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
 pub const TABLE: &str = "records/ui/inventor/convertpanel/convert_table.dbr";
 
 /// How far (levels) a random target set's `itemLevel` may be from the item's.
-pub const LEVEL_RANGE: i32 = 12;
+pub(crate) const LEVEL_RANGE: i32 = 12;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetFormula {
@@ -57,7 +56,7 @@ impl SetFormula {
                 let name = rec
                     .str(&format!("reagent{n}BaseName"))
                     .filter(|s| !s.is_empty())?;
-                let q = rec.int(&format!("reagent{n}Quantity"));
+                let q = rec.i32(&format!("reagent{n}Quantity")).unwrap_or(0);
                 (q > 0).then(|| (name.to_owned(), q as u32))
             })
             .collect();
@@ -100,8 +99,8 @@ pub fn blacklisted(table: &Record, set: &str) -> bool {
 /// The set the item converts into: its own (`item_set`) for a formula
 /// without `randomItemSets`, else a random listed set other than its own
 /// whose `itemLevel` is within `item_level` ± [`LEVEL_RANGE`].
-pub fn target_set(
-    db: &ItemDb,
+pub(crate) fn target_set(
+    db: &Database,
     formula: &SetFormula,
     item_set: &str,
     item_level: u32,
@@ -124,7 +123,7 @@ pub fn target_set(
         .filter(|s| !s.eq_ignore_ascii_case(item_set))
         .filter(|s| {
             db.get(s)
-                .is_some_and(|r| (lo..=hi).contains(&r.int("itemLevel")))
+                .is_some_and(|r| (lo..=hi).contains(&r.i32("itemLevel").unwrap_or(0)))
         })
         .collect();
     if fits.is_empty() {
@@ -136,7 +135,7 @@ pub fn target_set(
 /// The record the item (`base_name`, of `item_set` at `item_level`) becomes
 /// with `formula`; `None` when no set or member fits.
 pub fn convert(
-    db: &ItemDb,
+    db: &Database,
     formula: &SetFormula,
     base_name: &str,
     item_set: &str,

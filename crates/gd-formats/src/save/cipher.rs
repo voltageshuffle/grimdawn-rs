@@ -147,6 +147,10 @@ impl<'a> Decoder<'a> {
         Ok(bytes_to_string(&b))
     }
 
+    pub fn name(&mut self) -> Result<crate::name::Name> {
+        Ok(crate::name::Name::new(&self.string()?))
+    }
+
     pub fn wstring(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         if n * 2 > self.data.len() {
@@ -277,6 +281,10 @@ impl Encoder {
             self.u8(c);
         }
         Ok(())
+    }
+
+    pub fn name(&mut self, n: crate::name::Name) -> Result<()> {
+        self.string(n.as_str())
     }
 
     pub fn wstring(&mut self, s: &str) {
