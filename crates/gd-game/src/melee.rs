@@ -514,6 +514,8 @@ pub struct MeleeAi {
     swing_reset: bool,
     /// Another controller's `SetState("RepositionForAttack")` (synergy.rs), run at the next update.
     reposition_on: Option<Entity>,
+    /// That state carries no skill (`CloseEnoughToUseSkill` of skill 0 is false): it only ends by pursuing.
+    skill_less: bool,
 }
 
 impl MeleeAi {
@@ -567,10 +569,13 @@ impl MeleeAi {
 
     /// `SetState("RepositionForAttack")` from outside the fight states
     /// (`ControllerMonsterSynergyStateSuperAttack`'s "End"); its `OnBegin` runs at the next
-    /// [`Self::update`]. PORT: an enemy other than the frame's then is dropped (the engine walks to the old
+    /// [`Self::update`]. The state's data carries skill 0 there, so its `CloseEnoughToUseSkill` is false (an
+    /// "invalid skill" error in the engine): it ends in "Pursue", never "Attack". PORT: an enemy other than the
+    /// frame's then is dropped (the engine walks to the old
     /// one until `EnemyFound` re-targets).
     pub fn reposition(&mut self, enemy: Entity) {
         self.reposition_on = Some(enemy);
+        self.skill_less = true;
         self.st = St::Reposition;
         self.pathed = false;
     }
@@ -669,6 +674,7 @@ impl MeleeAi {
         self.enemy = Some(f.foe.0);
         self.key = f.app.key;
         self.st = st;
+        self.skill_less &= st == St::Reposition;
         self.pathed = false;
         self.failed = false;
         self.walking = false;
@@ -1005,14 +1011,14 @@ impl MeleeAi {
             St::Reposition => {
                 if path.is_empty() {
                     // Not running: `EndOfPathReached`.
-                    if self.close(f) {
+                    if !self.skill_less && self.close(f) {
                         self.set(St::Attack, f, path);
                     } else {
                         self.set(St::Pursue, f, path);
                     }
                 } else if self.timer > 0.0 {
                     self.timer -= f.dt;
-                } else if self.close(f) {
+                } else if !self.skill_less && self.close(f) {
                     self.set(St::Attack, f, path);
                 }
             }

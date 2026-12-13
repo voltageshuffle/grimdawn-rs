@@ -2,14 +2,16 @@
 use super::*;
 
 impl ScriptHost {
-    fn eval_lua_condition(&self, function: &str, args: &[LuaValue]) -> LuaRet {
+    /// The call's result; `None` when the function does not exist or raised an error.
+    fn eval_lua_condition(&self, function: &str, args: &[LuaValue]) -> Option<LuaRet> {
         self.scoped(|| {
             let args = self.lua_values(args);
-            self.call_in(function, args).unwrap_or(LuaRet::Nil)
+            self.call_in(function, args)
         })
     }
 
-    /// Evaluates the conditions `fill` collects from the story into the reused scratch lists.
+    /// Evaluates the conditions `fill` collects from the story into the reused scratch lists. A failed call leaves
+    /// no result, so the condition reads false.
     fn eval_lua_conds(&self, fill: impl FnOnce(&Story, &mut [bool], &mut Vec<u32>)) {
         let (mut seen, mut pending) = (self.ctx.seen.take(), self.ctx.pending.take());
         seen.resize(self.ctx.conds.len(), false);
@@ -17,7 +19,15 @@ impl ScriptHost {
         for &h in &pending {
             let c = &self.ctx.conds[h as usize];
             let r = self.eval_lua_condition(&c.function, &c.args);
-            self.ctx.story().lua_results.insert(c.key, r);
+            let results = &mut self.ctx.story().lua_results;
+            match r {
+                Some(r) => {
+                    results.insert(c.key, r);
+                }
+                None => {
+                    results.remove(&c.key);
+                }
+            }
         }
         self.ctx.seen.set(seen);
         self.ctx.pending.set(pending);
@@ -79,7 +89,7 @@ impl ScriptHost {
             self.scoped(|| {
                 if let Err(e) = self.call_function(&d.func, d.id) {
                     let name = with(&ctx.update_names, |n| n[d.name as usize].clone());
-                    self.log(format!("Lua error in {name}: {e}"));
+                    self.log(format_args!("Lua error in {name}: {e}"));
                 }
             });
         }

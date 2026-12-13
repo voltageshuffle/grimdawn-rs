@@ -2,8 +2,9 @@
 //! down-hemisphere paraboloids into the two depth textures the receivers (`gd_shadow.slang`,
 //! reached through the bindless indices of [`ShadowViews`]) sample.
 //!
-//! Layout (every pass clears and stores exactly the texels its map uses):
-//! - Sun texture: `map_size` × `map_size` (`render::shadow::map_size`), one Depth16Unorm layer (the receiver's −0.001 bias is
+//! Layout (every pass clears and stores exactly the texels its map uses; a map no caster reaches gets no pass and no
+//! binding: the sun's receiver record is disabled, the light's layer is −1, and the receivers read lit):
+//! - Sun texture: `map_size` × `map_size` (`render::shadow::map_size`), one Depth16Unorm layer per cascade ([`CASCADES`], 1 by default) (the receiver's −0.001 bias is
 //!   65× the D16 step; the half-size target halves the map's fill bandwidth).
 //!   The engine's `BuildShadowDirectional` matrix (`render::shadow::build_directional`)
 //!   in reverse Z (`to_shadow_clip`): cleared 0 = far, tested GreaterEqual. The receiver converts
@@ -26,13 +27,44 @@
 //!   drawn into a map it cannot reach: beyond min(range, 30 m) of the light (the paraboloid's
 //!   depth clip) or entirely above the light's horizon.
 //!
-//! Draws: one list sorted once by (reads the material record, nearest to the sun, pipeline variant, material,
-//! mesh): the opaque casters (no fragment stage on the sun map) come first, nearest the sun first so the early depth
-//! test rejects the casters behind them; every map walks it for the casters that reach it, the passes alternately
-//! forwards and backwards so a pass starts on the pipeline, material and mesh the previous one ended on. The opaque
+//! Draws: one list sorted by (alpha-test / dissolve cut, [`SUN_BAND`] slab along the sun's light, pipeline variant,
+//! material, mesh): the opaque casters (no fragment stage on the sun map) come first, nearest slab to the sun first
+//! so the early depth test rejects the casters behind them. Every map walks it for the casters that reach it, the
+//! passes alternately forwards and backwards so a pass starts on the pipeline, material and mesh the previous one
+//! ended on, and joins consecutive casters of one variant, material and mesh into one instanced draw: instance i
+//! reads its caster index from the frame's index list (`build_batches`, the maps in parallel). The opaque
 //! sun variant has no fragment stage; an opaque point variant has the horizon-test fragment but reads no material;
-//! only the alpha-test / dissolve variants read the material record. The unskinned variants read the mesh's compact
-//! position+uv0 stream (20 B per vertex) instead of the full 68 B vertex.
+//! only the alpha-test / dissolve / wind variants read the material record. The unskinned windless variants read the
+//! mesh's compact position+uv0 stream (20 B per vertex) instead of the full 68 B vertex (wind needs the vertex colour):
+//! for model meshes its welded, Tipsify-ordered shadow geometry (`anvil_scene::mesh::ShadowGeometry`, built by the
+//! model loader), the cut variants drawing the list welded by position + uv0, the rest the one welded by position.
+//!
+//! Cost: the caster pass is bound by triangle setup (the vertices shaded per triangle), not by fill or fragments.
+//!
+//! Compile-time alternatives (Cargo features of this crate, all off by default; the receiver ones are in
+//! `gd_shadow.slang`):
+//! - `shadow-d32`: both map formats are Depth32Float instead of Depth16Unorm.
+//! - `shadow-csm`: the sun texture has [`CASCADES`] layers, one orthographic cascade map each (`render::shadow`: the
+//!   view-depth split, the texel-snapped fits); [`SunMap`] carries their matrices, the view-depth row and the cascade
+//!   ends for the receiver. Each cascade is a map of the same size, drawn by its own pass over the casters its volume
+//!   reaches (map-mask bit c; the point maps follow at bit [`CASCADES`] + i). A cascade no caster reaches gets no
+//!   pass and a zero matrix in the receiver record, which reads lit. Costs [`CASCADES`] × the single map's memory and
+//!   caster passes; the receivers' extra work is the cascade pick (three compares, no extra taps).
+//! - `shadow-lod`: the opaque, windless, unskinned casters draw a coarser triangle list of their mesh (made at load by
+//!   `model::shadow_lod`: vertex clustering of the position-welded list); the alpha-test / dissolve casters, the
+//!   wind casters and the skinned ones draw their full geometry.
+//! - `shadow-slope-bias`: the caster pipelines carry a rasteriser depth bias (2 steps + 2.5 × the depth slope, away from
+//!   the sun), and the receivers' constant bias shrinks to −0.0002 (sun) / −0.0001 (point) from the engine's −0.001 /
+//!   −0.0003.
+//! - `shadow-point-cache`: each point map's stable static casters (no wind, no dissolve cut) are kept in a cache layer
+//!   (a second texture shaped as the point array: twice the point maps' memory) and copied into the map each frame,
+//!   after which only the other casters are drawn over the copy. A slot's cache layer is keyed by its light's position,
+//!   cull range and map width and by [`StaticCasters`]' generation, so it survives a change of the lights' order (the
+//!   lights are matched to the slots holding their key) and is rebuilt when the light moves, its range changes or
+//!   a static row changes. A key seen for the first time is drawn the plain way for that frame and built on the
+//!   next, so a moving light pays nothing for the cache; a frame with a static draw still loading builds nothing.
+//!   A static caster with wind or a dissolve cut moves its depth without its row changing: it is drawn every frame
+//!   with the dynamic casters.
 //!
 //! Casters: the visible layer-0 `GdMaterial` meshes without `NotShadowCaster` (terrain,
 //! water, grass, decals, FX and the outline / no-depth-write passes carry it or write no
@@ -46,9 +78,18 @@
 //! The caster scan, the skeletons' palettes and the per-map culling run across the task pool: the
 //! casters come in no fixed order (the draws are sorted once, [`ShadowCaster::prepare`]).
 //!
-//! PORT: the caster vertex is the plain (skinned) position — the foliage wind sway and the
-//! snow lift of the original shadow programs are not applied
-//! (sub-texel foliage movement).
+//! Static casters (the [`StaticTransform`] scenery, unskinned) are not rescanned per frame: [`StaticCasters`] keeps
+//! their casters and scene-bounds boxes in a 16 m grid, their draws pre-sorted and their records in a persistent
+//! buffer, rebuilt only when one of their rows changes. Per frame the cells in view feed the scene bounds and the
+//! cells reaching a map have their members culled (their [`CullBox`]es only); their draws merge into the frame's
+//! dynamic ones.
+//!
+//! PORT: the engine orders its shadow draws per caster by depth; the slabs trade a little of that early-Z order for
+//! the instanced draws.
+//!
+//! Wind: a caster whose material sways (`GdParams::wind.y` ≠ 0) moves its vertices by the same foliage wind as the
+//! visible pass (`gd_world.slang wind_offset`, pre- or post-skin by the mode), so the shadow follows the leaves; its
+//! boxes grow by 1 m for the culling, as the visible draws'.
 //! The dissolve cut applies to the point maps only, as the engine's `lightShadowPS`.
 
 use alloc::vec::Vec;
@@ -56,14 +97,14 @@ use alloc::vec::Vec;
 use anvil_platform::math::Float as _;
 
 use anvil_ecs::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetEvent, AssetId, Assets};
 use anvil_scene::light::{NotShadowCaster, PointLight};
-use anvil_scene::math::{Affine3A, Mat4, Vec3, Vec4};
+use anvil_scene::math::{Affine3A, Mat4, ObbClass, Vec3, Vec4};
 use anvil_scene::mesh::{Mesh, Mesh3d};
 use anvil_scene::primitives::Aabb;
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use anvil_scene::transform::GlobalTransform;
+use anvil_scene::transform::{GlobalTransform, StaticTransform};
 use anvil_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use anvil_tasks::{ComputeTaskPool, TaskPool};
 use bytemuck::Zeroable as _;
@@ -77,22 +118,39 @@ use crate::render::material::{FLAG_DISSOLVE, GdMaterial, GdParams, KIND_LIT};
 use crate::render::point_shadow::{
     ShadowPriority, assign, in_view, lights_cast, pools, priority_casts, scissor_area,
 };
+#[cfg(not(feature = "shadow-csm"))]
+use crate::render::shadow::build_directional;
 use crate::render::shadow::{
-    MAX_SHADOW_DISTANCE, SHADOW_SOFTNESS, SceneBlocks, ShadowScene, SunShadowSettings,
-    build_directional, map_size, to_shadow_clip,
+    CASCADES, MAX_SHADOW_DISTANCE, SHADOW_SOFTNESS, SceneBlocks, ShadowScene, SunScratch,
+    SunShadowSettings, map_size, to_shadow_clip,
 };
+#[cfg(feature = "shadow-csm")]
+use crate::render::shadow::{build_cascade, cascade_ends, slice_corners};
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_gfx::mesh::{GpuMesh, GpuMeshes, shadow_vertex_layout, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{DollRig, GfxView};
+use anvil_gfx::view::{Bone, DollRig, GfxView};
 
+/// The sun's maps of a frame: one per cascade (layer c of the sun texture), one without `shadow-csm`.
 #[derive(Clone, Copy)]
 pub struct SunMap {
-    pub clip: Mat4,
+    /// Clip-from-world per cascade; zero for a cascade without a map.
+    pub clip: [Mat4; CASCADES],
+    /// Bit c: cascade c has a map.
+    pub valid: u32,
     pub texel: f32,
+    /// `shadow-csm`: view depth = dot(xyz, world position) + w, and where each cascade ends in it (the unused
+    /// components +∞).
+    #[cfg(feature = "shadow-csm")]
+    pub depth_row: Vec4,
+    #[cfg(feature = "shadow-csm")]
+    pub splits: Vec4,
 }
+
+/// The map-mask bits of the sun's cascades (bit c = cascade c); point map i is bit [`CASCADES`] + i.
+const SUN_MASK: u32 = (1 << CASCADES) - 1;
 
 /// The paraboloid's depth reach (`(d − 0.1)/29.9` clips beyond it), m.
 const POINT_REACH: f32 = 30.0;
@@ -123,12 +181,14 @@ pub struct Caster {
     pub half: Vec3,
     /// World half extents padded for floating-point transform error, for sun culling.
     sun_half: Vec3,
-    /// Bit 0 is the sun map; bit i+1 is point map i.
+    /// The maps it reaches: the sun's cascades ([`SUN_MASK`]), then the point maps.
     map_mask: u32,
     pub skinned: bool,
     pub cull: u8,
     pub alpha_test: bool,
     pub dissolve: bool,
+    /// The material's foliage wind moves the vertices.
+    pub wind: bool,
 }
 
 pub struct CastScene<'a> {
@@ -145,10 +205,555 @@ pub struct CastScene<'a> {
     /// The palettes of the skeletons the main view did not draw ([`PaletteRef::Own`]); `None` where a
     /// joint or the bindposes are missing.
     own: Vec<Option<Palette<'a>>>,
+    /// The cached static casters with this frame's map masks; `None` when no map is drawn.
+    statics: Option<&'a StaticCasters>,
+    /// The sun light's travel direction (the draw order's "nearest to the sun first" axis).
+    light: Vec3,
+}
+
+/// The mesh rows the caster scan reads.
+pub type CastRow = (
+    Entity,
+    &'static Mesh3d,
+    &'static GlobalTransform,
+    &'static MeshMaterial3d<GdMaterial>,
+    Option<&'static Aabb>,
+    Option<&'static ChildOf>,
+    Option<&'static RenderLayers>,
+    Option<&'static Visibility>,
+    Option<&'static InheritedVisibility>,
+    Option<&'static SkinnedMesh>,
+    Has<NotShadowCaster>,
+);
+/// The rows scanned every frame: what moves or is skinned.
+pub type DynamicRows = Or<(Without<StaticTransform>, With<SkinnedMesh>)>;
+/// The rows [`StaticCasters`] caches.
+pub type StaticRows = (With<StaticTransform>, Without<SkinnedMesh>);
+/// A cached row whose caster or box may have changed (a despawn shows in the row count).
+pub type StaticChanges = (
+    With<StaticTransform>,
+    Without<SkinnedMesh>,
+    Or<(
+        Changed<Mesh3d>,
+        Changed<MeshMaterial3d<GdMaterial>>,
+        Changed<GlobalTransform>,
+        Changed<Aabb>,
+        Changed<ChildOf>,
+        Changed<RenderLayers>,
+        Changed<Visibility>,
+        Changed<InheritedVisibility>,
+        Added<NotShadowCaster>,
+    )>,
+);
+
+/// Edge of the static caster grid's cells, m.
+const CELL: f32 = 16.0;
+/// In a cell's frame mask, bit `SURE_SHIFT + c`: the whole cell is inside cascade c's volume, so its members skip
+/// that cascade's test.
+const SURE_SHIFT: u32 = 28;
+/// A caster index (in the frame's index list) with this bit reads the static records, else the frame's.
+const STATIC_BIT: u32 = 1 << 31;
+/// The static draw order is re-sorted once the sun turned by more than ~1°.
+const RESORT_COS: f32 = 0.999_85;
+/// The draws go front to back in slabs this deep along the sun's light, m: the casters of one mesh in a slab are one
+/// instanced draw. Finer slabs keep more of the early depth test's rejections and split more draws.
+const SUN_BAND: f32 = 8.0;
+
+/// How far (m) inside the view frustum a static cell must lie to skip testing its members: far above the
+/// rounding of a member's own test.
+const CONTAINED_MARGIN: f32 = 0.01;
+
+/// A static caster's culling box, the only caster data the per-frame passes read.
+struct CullBox {
+    center: Vec3,
+    /// Point-map half extents ([`Caster::half`]) and sun-map ones ([`Caster::sun_half`]).
+    half: Vec3,
+    sun_half: Vec3,
+}
+
+/// A cell of the static grid: the unions of its members' boxes and their ranges. A member box lies inside its
+/// cell's union, so a test that rejects the union rejects every member.
+struct Cell {
+    /// The union of the scene-bounds boxes (`bounds` in [`StaticCasters::boxes`]).
+    bound_lo: Vec3,
+    bound_hi: Vec3,
+    /// The unions of the casters' sun boxes (centre ± `sun_half`) and point boxes (centre ± `half`).
+    sun_lo: Vec3,
+    sun_hi: Vec3,
+    point_lo: Vec3,
+    point_hi: Vec3,
+    bounds: (u32, u32),
+    /// The casters without a finite box sit in one cell that reaches every map.
+    loose: bool,
+}
+
+/// A static caster's draw, sorted once per rebuild or sun turn: a [`CastItem`] without the frame's mask and
+/// material address.
+struct StaticItem {
+    shape: CastVariant,
+    order: u32,
+    material: Option<AssetId<GdMaterial>>,
+    /// Index in [`StaticCasters::materials`] (`u32::MAX`: the variant reads no material).
+    slot: u32,
+    mesh: AssetId<Mesh>,
+    caster: u32,
+}
+
+#[derive(Default)]
+struct StaticScan {
+    casters: Vec<Caster>,
+    bounds: Vec<(Vec3, Vec3)>,
+    boxes: Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
+    meshes: Vec<AssetId<Mesh>>,
+    missing: bool,
+}
+
+/// The casters and scene-bounds boxes of the [`StaticTransform`] meshes, rebuilt only when one of their rows
+/// changes, a mesh they use loads, a material they missed arrives or a session starts. Per frame only the grid
+/// cells in view are tested and the cached draws merged in; their records live in a persistent GPU buffer
+/// ([`ShadowCaster::prepare`]). Invariant: a material's caster flags (kind, depth write, outline, cull, alpha
+/// test, dissolve, wind) do not change while a handle holds it; the see-through fade swaps handles.
+#[derive(Default)]
+pub struct StaticCasters {
+    built: bool,
+    dirty: bool,
+    /// The static rows at the last rebuild.
+    rows: usize,
+    meshes: HashSet<AssetId<Mesh>>,
+    /// A row's material was not loaded at the last rebuild.
+    missing_material: bool,
+    /// Bumped by every rebuild: the GPU records follow it.
+    generation: u64,
+    casters: Vec<Caster>,
+    /// Per caster, its culling box.
+    cull: Vec<CullBox>,
+    /// Each caster's cell.
+    cell_of: Vec<u32>,
+    boxes: Vec<(Vec3, Vec3)>,
+    cells: Vec<Cell>,
+    /// Per model root: (centre, half) of its casters' boxes, for the sun-side cap.
+    actors: Vec<(Vec3, Vec3)>,
+    materials: Vec<AssetId<GdMaterial>>,
+    items: Vec<StaticItem>,
+    /// The pipeline variants of the casters ([`CastVariant::of`] bits).
+    variants: u128,
+    sorted_light: Vec3,
+    /// This frame's maps per caster (0: none).
+    masks: Vec<u32>,
+    cell_masks: Vec<u32>,
+    scans: anvil_platform::sync::PerThread<StaticScan>,
+    /// Rebuild scratch: per model root its casters' box union; per material its slot.
+    actor_boxes: HashMap<Entity, (Vec3, Vec3)>,
+    slot_of: HashMap<AssetId<GdMaterial>, u32>,
+}
+
+/// The cell key of a box centre (`i64::MAX` for a non-finite one).
+fn cell_key(c: Vec3) -> i64 {
+    if !c.is_finite() {
+        return i64::MAX;
+    }
+    let x = (c.x / CELL).floor() as i32;
+    let z = (c.z / CELL).floor() as i32;
+    (i64::from(x) << 32) | i64::from(z as u32)
+}
+
+/// The draw order of a caster centred at `center`: its [`SUN_BAND`] slab along the light's travel, nearest the sun
+/// first.
+fn sun_order(center: Vec3, light: Vec3) -> u32 {
+    let d = center.dot(light) / SUN_BAND;
+    if !d.is_finite() {
+        return 0;
+    }
+    (d.floor() as i32 as u32) ^ (1 << 31)
+}
+
+impl StaticCasters {
+    /// Marks the cache stale when its rows changed since the last frame. Runs every frame, shadows on or not, so
+    /// no change is missed while the maps are off.
+    fn note_changes(
+        &mut self,
+        rows: usize,
+        changed: bool,
+        mesh_events: &[AssetEvent<Mesh>],
+        material_events: &[AssetEvent<GdMaterial>],
+        new_session: bool,
+    ) {
+        self.dirty |= !self.built
+            || new_session
+            || changed
+            || rows != self.rows
+            || mesh_events.iter().any(|e| self.meshes.contains(&e.id()))
+            || (self.missing_material
+                && material_events
+                    .iter()
+                    .any(|e| matches!(e, AssetEvent::Added { .. })));
+    }
+
+    #[cold]
+    fn rebuild(
+        &mut self,
+        rows: &Query<CastRow, StaticRows>,
+        materials: &Assets<GdMaterial>,
+        mesh_assets: &Assets<Mesh>,
+        mesh_boxes: &mut HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
+    ) {
+        self.built = true;
+        self.dirty = false;
+        self.generation += 1;
+        self.rows = rows.iter().len();
+        let main_layer = RenderLayers::layer(0);
+        let known = &*mesh_boxes;
+        let scans = &self.scans;
+        rows.par_iter().for_each(
+            |(e, m, gt, mat, aabb, parent, layers, vis, ivis, _, no_cast)| {
+                if hidden(vis, ivis) || !layers.is_none_or(|l| l.intersects(&main_layer)) {
+                    return;
+                }
+                scans.scope_or(StaticScan::default, |scan| {
+                    scan.meshes.push(m.0.id());
+                    let Some(material) = materials.get(mat.0.id()) else {
+                        scan.missing = true;
+                        return;
+                    };
+                    let (world, caster) = scan_row(
+                        e,
+                        m.0.id(),
+                        gt,
+                        mat.0.id(),
+                        material,
+                        aabb,
+                        parent,
+                        false,
+                        no_cast,
+                        mesh_assets,
+                        known,
+                        &mut scan.boxes,
+                    );
+                    if let Some(b) = world {
+                        scan.bounds.push(b);
+                    }
+                    if let Some(c) = caster {
+                        scan.casters.push(c);
+                    }
+                });
+            },
+        );
+        self.casters.clear();
+        self.boxes.clear();
+        self.meshes.clear();
+        self.missing_material = false;
+        for scan in self.scans.iter_mut() {
+            self.casters.append(&mut scan.casters);
+            self.boxes.append(&mut scan.bounds);
+            self.meshes.extend(scan.meshes.drain(..));
+            for (id, boxed) in scan.boxes.drain(..) {
+                mesh_boxes.insert(id, boxed);
+            }
+            self.missing_material |= core::mem::take(&mut scan.missing);
+        }
+        self.casters.sort_unstable_by_key(|c| cell_key(c.center));
+        self.cull.clear();
+        self.cull.extend(self.casters.iter().map(|c| CullBox {
+            center: c.center,
+            half: c.half,
+            sun_half: c.sun_half,
+        }));
+        self.boxes
+            .sort_unstable_by_key(|(lo, hi)| cell_key((*lo + *hi) * 0.5));
+        // The cells: one sweep over both key-sorted lists.
+        self.cells.clear();
+        self.cell_of.clear();
+        let empty = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let (mut ci, mut bi) = (0, 0);
+        while ci < self.casters.len() || bi < self.boxes.len() {
+            let ck = self
+                .casters
+                .get(ci)
+                .map_or(i64::MAX, |c| cell_key(c.center));
+            let bk = self
+                .boxes
+                .get(bi)
+                .map_or(i64::MAX, |(lo, hi)| cell_key((*lo + *hi) * 0.5));
+            let key = ck.min(bk);
+            let cell_index = self.cells.len() as u32;
+            let mut cell = Cell {
+                bound_lo: empty.0,
+                bound_hi: empty.1,
+                sun_lo: empty.0,
+                sun_hi: empty.1,
+                point_lo: empty.0,
+                point_hi: empty.1,
+                bounds: (bi as u32, bi as u32),
+                loose: key == i64::MAX,
+            };
+            while let Some((lo, hi)) = self.boxes.get(bi)
+                && cell_key((*lo + *hi) * 0.5) == key
+            {
+                cell.bound_lo = cell.bound_lo.min(*lo);
+                cell.bound_hi = cell.bound_hi.max(*hi);
+                bi += 1;
+            }
+            cell.bounds.1 = bi as u32;
+            while let Some(c) = self.casters.get(ci)
+                && cell_key(c.center) == key
+            {
+                if !cell.loose {
+                    cell.sun_lo = cell.sun_lo.min(c.center - c.sun_half);
+                    cell.sun_hi = cell.sun_hi.max(c.center + c.sun_half);
+                    cell.point_lo = cell.point_lo.min(c.center - c.half);
+                    cell.point_hi = cell.point_hi.max(c.center + c.half);
+                }
+                self.cell_of.push(cell_index);
+                ci += 1;
+            }
+            self.cells.push(cell);
+        }
+        // The model roots' boxes, the material slots and the draws.
+        let (actors, slots) = (&mut self.actor_boxes, &mut self.slot_of);
+        actors.clear();
+        slots.clear();
+        self.materials.clear();
+        self.items.clear();
+        self.variants = 0;
+        for (i, c) in self.casters.iter().enumerate() {
+            if c.center.is_finite() && c.half.is_finite() {
+                let (lo, hi) = (c.center - c.half, c.center + c.half);
+                actors
+                    .entry(c.actor)
+                    .and_modify(|(a, b)| {
+                        *a = a.min(lo);
+                        *b = b.max(hi);
+                    })
+                    .or_insert((lo, hi));
+            }
+            let shape = CastVariant::of(c);
+            self.variants |= 1 << shape.0;
+            let reads = c.alpha_test || c.dissolve || c.wind;
+            let slot = if reads {
+                *slots.entry(c.material).or_insert_with(|| {
+                    self.materials.push(c.material);
+                    self.materials.len() as u32 - 1
+                })
+            } else {
+                u32::MAX
+            };
+            self.items.push(StaticItem {
+                shape,
+                order: 0,
+                material: reads.then_some(c.material),
+                slot,
+                mesh: c.mesh,
+                caster: i as u32,
+            });
+        }
+        self.actors.clear();
+        self.actors.extend(
+            actors
+                .values()
+                .map(|&(lo, hi)| ((lo + hi) * 0.5, (hi - lo) * 0.5)),
+        );
+        self.sorted_light = Vec3::NAN;
+        self.masks.clear();
+        self.masks.resize(self.casters.len(), 0);
+        log::debug!(
+            "shadow statics rebuilt: {} rows, {} casters, {} cells",
+            self.rows,
+            self.casters.len(),
+            self.cells.len()
+        );
+    }
+
+    /// Unions the scene-bounds boxes in the view frustum into `bounds`.
+    fn extend_bounds(
+        &self,
+        frustum: &anvil_scene::primitives::Frustum,
+        bounds: &mut Option<(Vec3, Vec3)>,
+    ) {
+        let inside = |lo: Vec3, hi: Vec3| {
+            frustum.intersects_obb(&Aabb::from_min_max(lo, hi), &Affine3A::IDENTITY, true, true)
+        };
+        for cell in &self.cells {
+            if cell.bounds.0 == cell.bounds.1 {
+                continue;
+            }
+            let (lo, hi) = (cell.bound_lo, cell.bound_hi);
+            match frustum.classify_obb(
+                &Aabb::from_min_max(lo, hi),
+                &Affine3A::IDENTITY,
+                CONTAINED_MARGIN,
+                true,
+                true,
+            ) {
+                ObbClass::Outside => continue,
+                // A cell well inside the frustum passes every member: their union is the cell's bound.
+                ObbClass::Contained => {
+                    extend_bounds(bounds, lo, hi);
+                    continue;
+                }
+                ObbClass::Straddling => {}
+            }
+            for &(lo, hi) in &self.boxes[cell.bounds.0 as usize..cell.bounds.1 as usize] {
+                if inside(lo, hi) {
+                    extend_bounds(bounds, lo, hi);
+                }
+            }
+        }
+    }
+
+    /// This frame's map mask per caster: a cell the maps cannot reach skips its members; the others take
+    /// [`box_mask`] as the dynamic casters.
+    fn update_masks(&mut self, pool: &TaskPool, sun: Option<&SunCull>, points: &[CastPoint]) {
+        let every = sun.map_or(0, |s| s.valid) | (((1u32 << points.len()) - 1) << CASCADES);
+        self.cell_masks.clear();
+        self.cell_masks.extend(self.cells.iter().map(|cell| {
+            if cell.loose {
+                return every;
+            }
+            if cell.sun_lo.x > cell.sun_hi.x {
+                return 0;
+            }
+            let center = (cell.sun_lo + cell.sun_hi) * 0.5;
+            // The union rebuilt from centre ± half may round inside the members: grow it by the rounding.
+            let half = (cell.sun_hi - cell.sun_lo) * 0.5;
+            let half = half + (center.abs() + half) * (4.0 * f32::EPSILON);
+            let mut mask = 0;
+            if let Some(sun) = sun {
+                for (c, frustum) in sun.frusta.iter().enumerate() {
+                    if sun.valid & (1 << c) == 0 {
+                        continue;
+                    }
+                    mask |= match frustum {
+                        None => (1 | (1 << SURE_SHIFT)) << c,
+                        Some(f) if f.contains(center, half) => (1 | (1 << SURE_SHIFT)) << c,
+                        Some(f) => u32::from(!f.rejects(center, half)) << c,
+                    };
+                }
+            }
+            for (i, p) in points.iter().enumerate() {
+                let nearest = p.pos.clamp(cell.point_lo, cell.point_hi);
+                if cell.point_lo.y < p.pos.y && nearest.distance_squared(p.pos) <= p.range * p.range
+                {
+                    mask |= 1 << (CASCADES + i);
+                }
+            }
+            mask
+        }));
+        let (cull, cell_of, cell_masks) = (&self.cull, &self.cell_of, &self.cell_masks);
+        pool.par_chunks_mut(&mut self.masks, MIN_CASTERS_PER_TASK, |start, part| {
+            for (k, mask) in part.iter_mut().enumerate() {
+                let i = start + k;
+                let cell = cell_masks[cell_of[i] as usize];
+                *mask = if cell == 0 {
+                    0
+                } else {
+                    let b = &cull[i];
+                    let sure = (cell >> SURE_SHIFT) & SUN_MASK;
+                    box_mask(b.center, b.sun_half, b.half, sun, sure, points) & cell
+                };
+            }
+        });
+    }
+
+    /// Re-sorts the draws once the sun turned (or after a rebuild): opaque first, nearest the sun first, then by
+    /// pipeline, material and mesh, the order [`ShadowCaster::prepare`] merges the frame's draws in.
+    fn sort_for(&mut self, light: Vec3) {
+        if light.dot(self.sorted_light) >= RESORT_COS {
+            return;
+        }
+        self.sorted_light = light;
+        let cull = &self.cull;
+        for item in &mut self.items {
+            item.order = sun_order(cull[item.caster as usize].center, light);
+        }
+        self.items
+            .sort_unstable_by_key(|d| (d.shape.cuts(), d.order, d.shape.0, d.material, d.mesh));
+    }
+}
+
+/// One visible layer-0 row with a loaded material: its world box for the scene bounds (finite ones only) and its
+/// caster, if it casts. The mesh's local box comes from the entity's Aabb or the mesh, cached in `known` (new ones
+/// go to `new_boxes`).
+#[allow(clippy::too_many_arguments)] // one ECS row, split
+fn scan_row(
+    e: Entity,
+    mesh: AssetId<Mesh>,
+    gt: &GlobalTransform,
+    material_id: AssetId<GdMaterial>,
+    material: &GdMaterial,
+    aabb: Option<&Aabb>,
+    parent: Option<&ChildOf>,
+    skinned: bool,
+    no_cast: bool,
+    mesh_assets: &Assets<Mesh>,
+    known: &HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
+    new_boxes: &mut Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
+) -> (Option<(Vec3, Vec3)>, Option<Caster>) {
+    // The local box: the entity's Aabb (the skinned parts' conservative bound) or the mesh's own, cached (static
+    // scenery meshes carry no Aabb without computed bounds).
+    let local = aabb
+        .map(|a| (Vec3::from(a.center), Vec3::from(a.half_extents)))
+        .or_else(|| {
+            if let Some(&known) = known.get(&mesh) {
+                return known;
+            }
+            let asset = mesh_assets.get(mesh)?;
+            let boxed: Option<(Vec3, Vec3)> = asset
+                .aabb()
+                .map(|a| (a.center.into(), a.half_extents.into()));
+            new_boxes.push((mesh, boxed));
+            boxed
+        });
+    let local = local.filter(|(c, h)| c.is_finite() && h.is_finite() && h.min_element() >= 0.0);
+    let (c, h) = local
+        .map(|(c, h)| world_box(c, h, gt))
+        .unwrap_or((Vec3::NAN, Vec3::NAN));
+    let world = (c.is_finite() && h.is_finite()).then(|| (c - h, c + h));
+    if no_cast
+        || material.params.flags.x != KIND_LIT
+        || !material.states.depth_write
+        || material.states.outline
+    {
+        return (world, None);
+    }
+    let affine = gt.affine();
+    let wind = material.params.wind.y != 0.0;
+    // Wind moves vertices beyond the mesh bounds (the visible draws' 1 m growth).
+    let h = if wind { h + Vec3::ONE } else { h };
+    // Static bounds need transform-error padding; skins use palette-derived bounds later.
+    let sun_half = if skinned {
+        Vec3::NAN
+    } else {
+        local.map_or(Vec3::NAN, |(local_c, local_h)| {
+            let extent = local_c.abs() + local_h;
+            let magnitude = Vec3::from(affine.translation.abs())
+                + Vec3::from(affine.matrix3.x_axis.abs()) * extent.x
+                + Vec3::from(affine.matrix3.y_axis.abs()) * extent.y
+                + Vec3::from(affine.matrix3.z_axis.abs()) * extent.z;
+            h + (magnitude + h + Vec3::ONE) * (32.0 * f32::EPSILON)
+        })
+    };
+    let caster = Caster {
+        entity: e,
+        mesh,
+        material: material_id,
+        world_from_local: affine,
+        palette: None,
+        actor: parent.map_or(e, ChildOf::parent),
+        map_mask: 0,
+        center: c,
+        half: h,
+        sun_half,
+        skinned,
+        cull: material.states.cull,
+        alpha_test: material.states.alpha_test,
+        dissolve: material.params.flags.y & FLAG_DISSOLVE != 0,
+        wind,
+    };
+    (world, Some(caster))
 }
 
 impl CastScene<'_> {
-    fn palette(&self, c: &Caster) -> Option<&[Mat4]> {
+    fn palette(&self, c: &Caster) -> Option<&[Bone]> {
         palette_slice(self.main, &self.own, c.palette)
     }
 }
@@ -157,7 +762,7 @@ fn palette_slice<'p>(
     main: &'p [SkinPose<'_>],
     own: &'p [Option<Palette<'_>>],
     palette: Option<PaletteRef>,
-) -> Option<&'p [Mat4]> {
+) -> Option<&'p [Bone]> {
     match palette? {
         PaletteRef::Main(i) => Some(&*main[i].matrices),
         PaletteRef::Own(i) => own[i].as_deref(),
@@ -184,6 +789,8 @@ pub struct CastScratch {
     groups: SkinGroups,
     skinned: Vec<Caster>,
     skinned_meshes: Vec<AssetId<Mesh>>,
+    /// The sun fit's buffers.
+    sun: SunScratch,
     /// The per-thread scan buffers, drained and reused every frame.
     scans: anvil_platform::sync::PerThread<Scan>,
 }
@@ -231,6 +838,24 @@ impl SunFrustum {
         })
     }
 
+    /// The box lies strictly inside every plane: no box inside it is [`Self::rejects`]ed.
+    fn contains(&self, center: Vec3, half: Vec3) -> bool {
+        if !center.is_finite() || !half.is_finite() || half.min_element() < 0.0 {
+            return false;
+        }
+        let c = [
+            f64::from(center.x),
+            f64::from(center.y),
+            f64::from(center.z),
+            1.0,
+        ];
+        let h = [f64::from(half.x), f64::from(half.y), f64::from(half.z), 0.0];
+        self.planes
+            .iter()
+            .zip(&self.abs)
+            .all(|(p, a)| (0..4).map(|i| p[i] * c[i] - a[i] * h[i]).sum::<f64>() > 0.0)
+    }
+
     fn rejects(&self, center: Vec3, half: Vec3) -> bool {
         if !center.is_finite() || !half.is_finite() || half.min_element() < 0.0 {
             return false;
@@ -265,6 +890,64 @@ impl SunFrustum {
             .zip(&self.abs)
             .any(|(p, a)| max_of(p, a) < -error)
     }
+}
+
+/// The sun's culling frusta: per cascade with a map, its clip volume (`None`: unusable matrix, every box reaches it).
+struct SunCull {
+    /// Bit c: cascade c has a map.
+    valid: u32,
+    frusta: [Option<SunFrustum>; CASCADES],
+}
+
+impl SunCull {
+    fn new(sun: &SunMap) -> Self {
+        Self {
+            valid: sun.valid,
+            frusta: core::array::from_fn(|c| {
+                (sun.valid & (1 << c) != 0)
+                    .then(|| SunFrustum::new(sun.clip[c]))
+                    .flatten()
+            }),
+        }
+    }
+}
+
+/// The maps a caster box reaches: the cascades in `sure` (known to reach it) and those of `sun` whose volume does
+/// not reject the box (bit c), then point map i (bit [`CASCADES`] + i). A non-finite box reaches every map.
+#[inline]
+fn box_mask(
+    center: Vec3,
+    sun_half: Vec3,
+    point_half: Vec3,
+    sun: Option<&SunCull>,
+    sure: u32,
+    points: &[CastPoint],
+) -> u32 {
+    let mut mask = 0;
+    if let Some(sun) = sun {
+        for (c, frustum) in sun.frusta.iter().enumerate() {
+            if sun.valid & (1 << c) != 0
+                && (sure & (1 << c) != 0
+                    || frustum
+                        .as_ref()
+                        .is_none_or(|f| !f.rejects(center, sun_half)))
+            {
+                mask |= 1 << c;
+            }
+        }
+    }
+    let valid = center.is_finite() && point_half.is_finite() && point_half.min_element() >= 0.0;
+    for (i, p) in points.iter().enumerate() {
+        let outside = valid && {
+            let nearest = p.pos.clamp(center - point_half, center + point_half);
+            center.y - point_half.y >= p.pos.y
+                || nearest.distance_squared(p.pos) > p.range * p.range
+        };
+        if !outside {
+            mask |= 1 << (CASCADES + i);
+        }
+    }
+    mask
 }
 
 fn hidden(vis: Option<&Visibility>, ivis: Option<&InheritedVisibility>) -> bool {
@@ -323,19 +1006,11 @@ fn frustum_corners(world_from_view: Mat4, fov: f32, aspect: f32, far: f32) -> [V
 /// sun's LiSPSM matrix and the point maps' assignment. `env` is the env buffer's vec4 rows.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect<'a>(
-    meshes: &Query<(
-        Entity,
-        &Mesh3d,
-        &GlobalTransform,
-        &MeshMaterial3d<GdMaterial>,
-        Option<&Aabb>,
-        Option<&ChildOf>,
-        Option<&RenderLayers>,
-        Option<&Visibility>,
-        Option<&InheritedVisibility>,
-        Option<&SkinnedMesh>,
-        Has<NotShadowCaster>,
-    )>,
+    meshes: &Query<CastRow, DynamicRows>,
+    static_rows: &Query<CastRow, StaticRows>,
+    static_changes: &Query<(), StaticChanges>,
+    statics: &'a mut StaticCasters,
+    new_session: bool,
     blocks: &Query<(
         &GlobalTransform,
         &SceneBlocks,
@@ -374,12 +1049,24 @@ pub fn collect<'a>(
         points: Vec::new(),
         main: &main_skins.palettes,
         own: Vec::new(),
+        statics: None,
+        light: env
+            .first()
+            .map_or(Vec3::NEG_Y, |e| -Vec3::new(e[0], e[1], e[2]))
+            .normalize_or(Vec3::NEG_Y),
     };
     for event in mesh_events {
         let id = event.id();
         scratch.mesh_boxes.remove(&id);
         scratch.skin_boxes.remove(&id);
     }
+    statics.note_changes(
+        static_rows.iter().len(),
+        !static_changes.is_empty(),
+        mesh_events,
+        material_assets.events(),
+        new_session,
+    );
     if !s.enabled {
         return out;
     }
@@ -423,36 +1110,28 @@ pub fn collect<'a>(
             scans.scope_or(
                 || Scan::with_capacity(hint),
                 |scan| {
-                    // The local box: the entity's Aabb (the skinned parts' conservative bound) or the
-                    // mesh's own, cached (static scenery meshes carry no Aabb without computed bounds).
-                    let local = aabb
-                        .map(|a| (Vec3::from(a.center), Vec3::from(a.half_extents)))
-                        .or_else(|| {
-                            let id = m.0.id();
-                            if let Some(&known) = known_boxes.get(&id) {
-                                return known;
-                            }
-                            let mesh = mesh_assets.get(id)?;
-                            let boxed: Option<(Vec3, Vec3)> = mesh
-                                .aabb()
-                                .map(|a| (a.center.into(), a.half_extents.into()));
-                            scan.boxes.push((id, boxed));
-                            boxed
-                        });
-                    let local = local
-                        .filter(|(c, h)| c.is_finite() && h.is_finite() && h.min_element() >= 0.0);
-                    let (c, h) = local
-                        .map(|(c, h)| world_box(c, h, gt))
-                        .unwrap_or((Vec3::NAN, Vec3::NAN));
-                    if c.is_finite() && h.is_finite() {
-                        let (lo, hi) = (c - h, c + h);
+                    let (world, caster) = scan_row(
+                        e,
+                        m.0.id(),
+                        gt,
+                        mat.0.id(),
+                        material,
+                        aabb,
+                        parent,
+                        skin.is_some(),
+                        no_cast,
+                        mesh_assets,
+                        known_boxes,
+                        &mut scan.boxes,
+                    );
+                    if let Some((lo, hi)) = world {
                         let held = scan.bounds.is_some_and(|(b_lo, b_hi)| {
                             lo.cmpge(b_lo).all() && hi.cmple(b_hi).all()
                         });
                         if !held
                             && frustum.intersects_obb(
                                 &Aabb::from_min_max(lo, hi),
-                                &anvil_scene::math::Affine3A::IDENTITY,
+                                &Affine3A::IDENTITY,
                                 true,
                                 true,
                             )
@@ -460,58 +1139,22 @@ pub fn collect<'a>(
                             extend_bounds(&mut scan.bounds, lo, hi);
                         }
                     }
-                    if no_cast
-                        || material.params.flags.x != KIND_LIT
-                        || !material.states.depth_write
-                        || material.states.outline
-                    {
-                        return;
-                    }
-                    let affine = gt.affine();
-                    // Static bounds need transform-error padding; skins use palette-derived bounds later.
-                    let sun_half = if skin.is_some() {
-                        Vec3::NAN
-                    } else {
-                        local.map_or(Vec3::NAN, |(local_c, local_h)| {
-                            let extent = local_c.abs() + local_h;
-                            let magnitude = Vec3::from(affine.translation.abs())
-                                + Vec3::from(affine.matrix3.x_axis.abs()) * extent.x
-                                + Vec3::from(affine.matrix3.y_axis.abs()) * extent.y
-                                + Vec3::from(affine.matrix3.z_axis.abs()) * extent.z;
-                            h + (magnitude + h + Vec3::ONE) * (32.0 * f32::EPSILON)
-                        })
-                    };
-                    let caster = Caster {
-                        entity: e,
-                        mesh: m.0.id(),
-                        material: mat.0.id(),
-                        world_from_local: affine,
-                        palette: None,
-                        actor: parent.map_or(e, ChildOf::parent),
-                        map_mask: 0,
-                        center: c,
-                        half: h,
-                        sun_half,
-                        skinned: skin.is_some(),
-                        cull: material.states.cull,
-                        alpha_test: material.states.alpha_test,
-                        dissolve: material.params.flags.y & FLAG_DISSOLVE != 0,
-                    };
-                    match skin {
-                        None => scan.statics.push(caster),
-                        Some(_) => scan.skinned.push(caster),
+                    match (caster, skin) {
+                        (None, _) => {}
+                        (Some(c), None) => scan.statics.push(c),
+                        (Some(c), Some(_)) => scan.skinned.push(c),
                     }
                 },
             );
         },
     );
     let mut skinned = core::mem::take(&mut scratch.skinned);
-    let (mut statics, mut skins) = (0, 0);
+    let (mut rigid, mut skins) = (0, 0);
     for scan in scratch.scans.iter_mut() {
-        statics += scan.statics.len();
+        rigid += scan.statics.len();
         skins += scan.skinned.len();
     }
-    out.casters.reserve(statics + skins);
+    out.casters.reserve(rigid + skins);
     skinned.reserve(skins);
     for scan in scratch.scans.iter_mut() {
         out.casters.append(&mut scan.statics);
@@ -523,6 +1166,15 @@ pub fn collect<'a>(
             extend_bounds(&mut bounds, lo, hi);
         }
     }
+    if statics.dirty {
+        statics.rebuild(
+            static_rows,
+            material_assets,
+            mesh_assets,
+            &mut scratch.mesh_boxes,
+        );
+    }
+    statics.extend_bounds(&frustum, &mut bounds);
     // A visible main-view skin already has the identical world-space palette; the other
     // skeletons get one palette each (built after the loop).
     scratch.skinned_meshes.clear();
@@ -576,6 +1228,7 @@ pub fn collect<'a>(
         // The farthest visible opaque pixel bounds the body (`receiver_depth`); none = the plain cut.
         let far = receiver_far.map_or(far, |r| r.clamp(proj.near + 1.0, far));
         let corners = frustum_corners(wfv, proj.fov, aspect, far);
+        let sun_dir = Vec3::new(env[0][0], env[0][1], env[0][2]);
         scratch.actor_list.clear();
         scratch.actor_list.extend(
             scratch
@@ -583,7 +1236,7 @@ pub fn collect<'a>(
                 .values()
                 .map(|&(lo, hi)| ((lo + hi) * 0.5, (hi - lo) * 0.5)),
         );
-        let sun_dir = Vec3::new(env[0][0], env[0][1], env[0][2]);
+        scratch.actor_list.extend_from_slice(&statics.actors);
         let shadow_scene = ShadowScene {
             eye,
             view: forward,
@@ -593,11 +1246,51 @@ pub fn collect<'a>(
             casters: &scratch.actor_list,
             limit_casters: s.quality < 4,
         };
-        if let Some(m) = build_directional(&shadow_scene) {
+        let texel = 0.5 * SHADOW_SOFTNESS / out.sun_size as f32;
+        #[cfg(not(feature = "shadow-csm"))]
+        if let Some(m) = build_directional(&shadow_scene, &mut scratch.sun) {
             out.sun = Some(SunMap {
-                clip: to_shadow_clip(m),
-                texel: 0.5 * SHADOW_SOFTNESS / out.sun_size as f32,
+                clip: [to_shadow_clip(m)],
+                valid: 1,
+                texel,
             });
+        }
+        // `shadow-csm`: the cascades split the depth from the nearest visible depth (the scene box's nearest corner)
+        // to the cut; each is the body's slice between its two depths.
+        #[cfg(feature = "shadow-csm")]
+        {
+            const CUT_NEAR: f32 = 0.001;
+            let nearest = bounds.map_or(proj.near, |(lo, hi)| {
+                forward.dot((lo + hi) * 0.5 - eye) - forward.abs().dot((hi - lo) * 0.5)
+            });
+            let near = nearest.max(proj.near).min((far * 0.5).max(proj.near));
+            let ends = cascade_ends(near, far);
+            let mut clip = [Mat4::ZERO; CASCADES];
+            let mut valid = 0;
+            let mut from = CUT_NEAR;
+            for (c, &end) in ends.iter().enumerate() {
+                let slice = ShadowScene {
+                    frustum: slice_corners(&corners, CUT_NEAR, far, from, end),
+                    ..shadow_scene
+                };
+                if let Some(m) = build_cascade(&slice, &mut scratch.sun, out.sun_size) {
+                    clip[c] = to_shadow_clip(m);
+                    valid |= 1 << c;
+                }
+                from = end;
+            }
+            if valid != 0 {
+                let v = view.uniform.view_from_world;
+                let mut splits = [f32::INFINITY; 4];
+                splits[..CASCADES - 1].copy_from_slice(&ends[..CASCADES - 1]);
+                out.sun = Some(SunMap {
+                    clip,
+                    valid,
+                    texel,
+                    depth_row: Vec4::new(-v.x_axis.z, -v.y_axis.z, -v.z_axis.z, -v.w_axis.z),
+                    splits: Vec4::from_array(splits),
+                });
+            }
         }
     }
     // The point lights' map assignment (`assign_point_shadows`):
@@ -645,7 +1338,7 @@ pub fn collect<'a>(
         return out;
     }
     // Only prepare buffers and bindings for casters used by at least one map.
-    let sun_frustum = out.sun.and_then(|sun| SunFrustum::new(sun.clip));
+    let sun_cull = out.sun.as_ref().map(SunCull::new);
     for &mesh in &scratch.skinned_meshes {
         if let Some(asset) = mesh_assets.get(mesh) {
             scratch
@@ -655,50 +1348,37 @@ pub fn collect<'a>(
         }
     }
     let skin_boxes = &scratch.skin_boxes;
-    let (main, own, points, sun) = (out.main, &out.own, &out.points, out.sun.is_some());
-    let mask_of = |c: &Caster| -> u32 {
-        let (center, half) = if c.skinned {
-            mesh_assets
-                .get(c.mesh)
-                .and_then(|_| skin_boxes.get(&c.mesh))
-                .and_then(|bounds| bounds.as_ref())
-                .and_then(|bounds| {
-                    palette_slice(main, own, c.palette).and_then(|palette| bounds.world(palette))
-                })
-                .unwrap_or((Vec3::NAN, Vec3::NAN))
-        } else {
-            (c.center, c.sun_half)
-        };
-        let mut mask = u32::from(
-            sun && sun_frustum
-                .as_ref()
-                .is_none_or(|f| !f.rejects(center, half)),
-        );
-        let point_half = if c.skinned { half } else { c.half };
-        let valid = center.is_finite() && point_half.is_finite() && point_half.min_element() >= 0.0;
-        for (i, p) in points.iter().enumerate() {
-            let outside = valid && {
-                let nearest = p.pos.clamp(center - point_half, center + point_half);
-                center.y - point_half.y >= p.pos.y
-                    || nearest.distance_squared(p.pos) > p.range * p.range
-            };
-            if !outside {
-                mask |= 1 << (i + 1);
-            }
-        }
-        mask
-    };
+    let (main, own, points) = (out.main, &out.own, &out.points);
+    let sun = sun_cull.as_ref();
     pool.par_chunks_mut(&mut out.casters, MIN_CASTERS_PER_TASK, |_, part| {
         for c in part {
-            c.map_mask = mask_of(c);
+            c.map_mask = if c.skinned {
+                let (center, half) = mesh_assets
+                    .get(c.mesh)
+                    .and_then(|_| skin_boxes.get(&c.mesh))
+                    .and_then(|bounds| bounds.as_ref())
+                    .and_then(|bounds| {
+                        palette_slice(main, own, c.palette)
+                            .and_then(|palette| bounds.world(palette))
+                    })
+                    .map(|(center, half)| (center, if c.wind { half + Vec3::ONE } else { half }))
+                    .unwrap_or((Vec3::NAN, Vec3::NAN));
+                box_mask(center, half, half, sun, 0, points)
+            } else {
+                box_mask(c.center, c.sun_half, c.half, sun, 0, points)
+            };
         }
     });
     out.casters.retain(|c| c.map_mask != 0);
+    statics.update_masks(pool, sun, points);
+    statics.sort_for(out.light);
+    let statics: &'a StaticCasters = statics;
+    out.statics = Some(statics);
     out
 }
 
 /// The pipeline variant, as bits: the dissolve cut, the alpha test, the cull mode (2 bits), skinned,
-/// point paraboloid. The numeric order is the draw order's: skinned, cull, alpha test, dissolve cut.
+/// point paraboloid, wind. The numeric order is the draw order's: wind, skinned, cull, alpha test, dissolve cut.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CastVariant(u8);
 
@@ -707,7 +1387,8 @@ impl CastVariant {
     const ALPHA_TEST: u8 = 2;
     const SKINNED: u8 = 16;
     const POINT: u8 = 32;
-    const COUNT: usize = 64;
+    const WIND: u8 = 64;
+    const COUNT: usize = 128;
 
     fn of(c: &Caster) -> Self {
         let cull = if c.cull > 2 { 0 } else { c.cull };
@@ -720,6 +1401,9 @@ impl CastVariant {
         }
         if c.skinned {
             bits |= Self::SKINNED;
+        }
+        if c.wind {
+            bits |= Self::WIND;
         }
         Self(bits)
     }
@@ -749,18 +1433,32 @@ impl CastVariant {
         self.0 & Self::DISSOLVE != 0
     }
 
+    fn wind(self) -> bool {
+        self.0 & Self::WIND != 0
+    }
+
+    /// Does the variant cut fragments (the alpha test / dissolve)?
+    fn cuts(self) -> bool {
+        self.0 & (Self::ALPHA_TEST | Self::DISSOLVE) != 0
+    }
+
+    /// Does the variant read the full vertex (skinning, the wind's vertex colour)?
+    fn full_vertex(self) -> bool {
+        self.0 & (Self::SKINNED | Self::WIND) != 0
+    }
+
     fn cull(self) -> u8 {
         (self.0 >> 2) & 3
     }
 
-    /// Does the variant's fragment read the material (the alpha-test / dissolve cuts)?
+    /// Does the variant read the material (the alpha-test / dissolve cuts, the wind)?
     fn reads_material(self) -> bool {
-        self.0 & (Self::ALPHA_TEST | Self::DISSOLVE) != 0
+        self.0 & (Self::ALPHA_TEST | Self::DISSOLVE | Self::WIND) != 0
     }
 
     /// Does the variant have a fragment stage (the cuts, and the point maps' horizon test)?
     fn has_fragment(self) -> bool {
-        self.point() || self.reads_material()
+        self.point() || self.cuts()
     }
 }
 
@@ -771,20 +1469,49 @@ struct ShadowTargets {
     point_full: usize,
     point_half: usize,
     views: ShadowViews,
-    sun_target: gpu::TextureView,
+    /// One single-layer view per cascade.
+    sun_targets: [gpu::TextureView; CASCADES],
     /// One single-mip, single-layer view per point map, in pool order (full maps, then half).
     point_targets: Vec<gpu::TextureView>,
+    /// `shadow-point-cache`: the static layers, a texture shaped as the point array, and their per-slot views.
+    #[cfg(feature = "shadow-point-cache")]
+    cache_texture: gpu::Texture,
+    #[cfg(feature = "shadow-point-cache")]
+    cache_targets: Vec<gpu::TextureView>,
 }
 
 impl ShadowTargets {
     fn destroy(&self, gfx: &gpu::Device) {
         gfx.destroy_texture(self.views.sun_texture);
         gfx.destroy_texture(self.views.points_texture);
+        #[cfg(feature = "shadow-point-cache")]
+        gfx.destroy_texture(self.cache_texture);
     }
 }
 
+#[cfg(not(feature = "shadow-d32"))]
 const SUN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
+#[cfg(not(feature = "shadow-d32"))]
 const POINT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth16Unorm;
+#[cfg(feature = "shadow-d32")]
+const SUN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
+#[cfg(feature = "shadow-d32")]
+const POINT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
+
+/// The casters' rasteriser depth bias. Reverse Z: a positive bias moves toward the sun, so `shadow-slope-bias` pushes
+/// the stored depth away from it by 2 steps and 2.5 × the triangle's depth slope.
+#[cfg(not(feature = "shadow-slope-bias"))]
+const CASTER_BIAS: gpu::DepthBiasState = gpu::DepthBiasState {
+    constant: 0,
+    slope_scale: 0.0,
+    clamp: 0.0,
+};
+#[cfg(feature = "shadow-slope-bias")]
+const CASTER_BIAS: gpu::DepthBiasState = gpu::DepthBiasState {
+    constant: -2,
+    slope_scale: -2.5,
+    clamp: 0.0,
+};
 
 /// The (array layer, mip level) of point map `i` in a pool of `full` full-size maps.
 fn point_slot(i: usize, full: usize) -> (u32, u32) {
@@ -802,7 +1529,7 @@ fn create_targets(
     point_full: usize,
     point_half: usize,
 ) -> ShadowTargets {
-    let texture = |label, size, layers, mips, format| {
+    let texture = |label, size, layers, mips, format, usage| {
         gfx.create_texture(&gpu::TextureDescriptor {
             label: Some(label),
             size: gpu::Extent3d {
@@ -812,9 +1539,15 @@ fn create_targets(
             },
             mip_level_count: mips,
             format,
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+            usage,
         })
     };
+    let sampled = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
+    // The point array receives the static layers' copy.
+    #[cfg(feature = "shadow-point-cache")]
+    let points_usage = sampled | gpu::TextureUsages::COPY_DST;
+    #[cfg(not(feature = "shadow-point-cache"))]
+    let points_usage = sampled;
     let array_view = |t: gpu::Texture| {
         gfx.create_view(
             t,
@@ -824,30 +1557,51 @@ fn create_targets(
             },
         )
     };
-    let sun = texture("anvil_gfx_shadow_sun", sun_size, 1, 1, SUN_FORMAT);
+    let sun = texture(
+        "anvil_gfx_shadow_sun",
+        sun_size,
+        CASCADES as u32,
+        1,
+        SUN_FORMAT,
+        sampled,
+    );
+    let layers = point_full.max(point_half) as u32;
     let points = texture(
         "anvil_gfx_shadow_points",
         point_size,
-        point_full.max(point_half) as u32,
+        layers,
         2,
         POINT_FORMAT,
+        points_usage,
     );
-    let point_targets = (0..point_full + point_half)
-        .map(|i| {
-            let (layer, level) = point_slot(i, point_full);
-            gfx.create_view(
-                points,
-                &gpu::TextureViewDescriptor {
-                    dimension: Some(gpu::TextureViewDimension::D2),
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    base_array_layer: layer,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
+    let slot_views = |t: gpu::Texture| {
+        (0..point_full + point_half)
+            .map(|i| {
+                let (layer, level) = point_slot(i, point_full);
+                gfx.create_view(
+                    t,
+                    &gpu::TextureViewDescriptor {
+                        dimension: Some(gpu::TextureViewDimension::D2),
+                        base_mip_level: level,
+                        mip_level_count: Some(1),
+                        base_array_layer: layer,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let point_targets = slot_views(points);
+    #[cfg(feature = "shadow-point-cache")]
+    let cache_texture = texture(
+        "anvil_gfx_shadow_point_cache",
+        point_size,
+        layers,
+        2,
+        POINT_FORMAT,
+        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+    );
     ShadowTargets {
         sun_size,
         point_size,
@@ -859,29 +1613,42 @@ fn create_targets(
             sun_texture: sun,
             points_texture: points,
         },
-        sun_target: gfx.create_view(
-            sun,
-            &gpu::TextureViewDescriptor {
-                dimension: Some(gpu::TextureViewDimension::D2),
-                ..Default::default()
-            },
-        ),
+        sun_targets: core::array::from_fn(|c| {
+            gfx.create_view(
+                sun,
+                &gpu::TextureViewDescriptor {
+                    dimension: Some(gpu::TextureViewDimension::D2),
+                    base_array_layer: c as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                },
+            )
+        }),
+        #[cfg(feature = "shadow-point-cache")]
+        cache_targets: slot_views(cache_texture),
+        #[cfg(feature = "shadow-point-cache")]
+        cache_texture,
         point_targets,
     }
 }
 
-/// The push constants of `gd_shadow_cast.slang`: the map's view, the frame's caster records and the current
-/// material record (re-pushed when the material changes).
+/// The push constants of `gd_shadow_cast.slang`: the map's view, the frame's caster records, the current
+/// material record (re-pushed when the material changes) and the frame globals (the wind's time).
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct CastPush {
     pub(super) view: u64,
     pub(super) draws: u64,
     pub(super) material: u64,
+    pub(super) globals: u64,
+    /// The static casters' persistent records (a caster index with [`STATIC_BIT`]).
+    pub(super) statics: u64,
+    /// The frame's caster index list: instance i of a batch draws caster `indices[i]`.
+    pub(super) indices: u64,
 }
 
-/// One caster's record in the frame arena, read by the vertex shader at its `firstInstance` (the caster's index in
-/// the scene). `bones` is the palette's address (unused by an unskinned caster).
+/// One caster's record (in the frame arena, or the static casters' persistent buffer), read by the vertex shader
+/// through the frame's caster index list. `bones` is the palette's address (unused by an unskinned caster).
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct CastDraw {
@@ -906,8 +1673,13 @@ pub(super) struct CastMaterial {
 struct MaterialRecord {
     buffer: gpu::Buffer,
     uploaded: CastMaterial,
+    /// The buffer's address.
+    addr: u64,
+    /// The [`ShadowCaster::epoch`] of the last frame that bound it.
+    seen: u32,
 }
 
+#[derive(Clone, Copy)]
 struct CastItem {
     shape: CastVariant,
     /// Distance rank to the sun (nearest first), for the sun map's early-Z.
@@ -915,16 +1687,171 @@ struct CastItem {
     material: Option<AssetId<GdMaterial>>,
     material_addr: u64,
     mesh: AssetId<Mesh>,
-    /// Bit 0 is the sun map; bit i+1 is point map i.
+    /// The maps it reaches ([`Caster::map_mask`]).
     mask: u32,
-    /// The caster's index in the scene: its [`CastDraw`] record and the draw's `firstInstance`.
+    /// The caster's entry in the frame's index list: its index in the scene (its [`CastDraw`] in the frame's
+    /// records) or, with [`STATIC_BIT`], in [`StaticCasters`] (its record in the persistent buffer).
     caster: u32,
+    /// `shadow-point-cache`: a static caster whose depth never changes between rebuilds of the cache (no wind, no
+    /// dissolve cut), so a point map's cached layer holds it.
+    #[cfg(feature = "shadow-point-cache")]
+    stable: bool,
 }
+
+impl CastItem {
+    /// The draw order: opaque first, nearest the sun first by slab, then by pipeline, material and mesh (a slab's
+    /// instanced runs).
+    #[inline]
+    fn key(&self) -> (bool, u32, u8, Option<AssetId<GdMaterial>>, AssetId<Mesh>) {
+        (
+            self.shape.cuts(),
+            self.order,
+            self.shape.0,
+            self.material,
+            self.mesh,
+        )
+    }
+}
+
+/// A static material slot's address this frame, not yet resolved.
+const SLOT_UNRESOLVED: u64 = u64::MAX;
+/// A static material slot whose material or base texture is not loaded: its draws wait.
+const SLOT_MISSING: u64 = u64::MAX - 1;
 
 #[derive(Clone, Copy)]
 struct MapPass {
-    layer: usize,
+    target: MapTarget,
+    /// The casters' map bit ([`Caster::map_mask`]).
+    bit: u32,
     view: u64,
+    /// The map's range in [`ShadowCaster::batches`].
+    batches: (u32, u32),
+    #[cfg(feature = "shadow-point-cache")]
+    kind: PassKind,
+}
+
+/// `shadow-point-cache`: which draws a pass takes.
+#[cfg(feature = "shadow-point-cache")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassKind {
+    /// Every draw reaching the map, into a cleared target.
+    All,
+    /// The stable static draws, into a cleared cache layer.
+    Static,
+    /// The other draws, over the copy of the cache layer (loaded, not cleared).
+    Dynamic,
+}
+
+/// A map's depth pass: clears its own target to 0 (far); with `shadow-point-cache` a [`PassKind::Dynamic`] pass
+/// keeps the copied static layer.
+fn map_rendering(targets: &ShadowTargets, map: &MapPass) -> gpu::Rendering<'static> {
+    let view = match map.target {
+        MapTarget::Sun(c) => targets.sun_targets[c],
+        MapTarget::Point(i) => targets.point_targets[i],
+        #[cfg(feature = "shadow-point-cache")]
+        MapTarget::PointCache(i) => targets.cache_targets[i],
+    };
+    #[cfg(feature = "shadow-point-cache")]
+    let load = if map.kind == PassKind::Dynamic {
+        gpu::Load::Load
+    } else {
+        gpu::Load::Clear(0.0)
+    };
+    #[cfg(not(feature = "shadow-point-cache"))]
+    let load = gpu::Load::Clear(0.0);
+    gpu::Rendering {
+        reads: &[],
+        colors: &[],
+        depth: Some(gpu::DepthAttachment {
+            view,
+            load,
+            store: true,
+            read_only: false,
+        }),
+    }
+}
+
+/// `shadow-point-cache`: what a point slot's cache layer holds. A slot's key is the light and the static casters
+/// its layer was (or will be) built for.
+#[cfg(feature = "shadow-point-cache")]
+#[derive(Clone, Copy, Default)]
+struct CacheSlot {
+    pos: Vec3,
+    range: f32,
+    width: u32,
+    /// The [`StaticCasters::generation`] of the casters.
+    generation: u64,
+    /// The layer holds the key's stable static casters' depth.
+    built: bool,
+}
+
+#[cfg(feature = "shadow-point-cache")]
+impl CacheSlot {
+    fn new(p: &CastPoint, generation: u64) -> Self {
+        Self {
+            pos: p.pos,
+            range: p.range,
+            width: p.width,
+            generation,
+            built: false,
+        }
+    }
+
+    #[allow(clippy::float_cmp)] // the key is the light's exact position and range
+    fn holds(&self, p: &CastPoint, generation: u64) -> bool {
+        self.pos == p.pos
+            && self.range == p.range
+            && self.width == p.width
+            && self.generation == generation
+    }
+}
+
+/// `shadow-point-cache`: how a reached point map is drawn this frame.
+#[cfg(feature = "shadow-point-cache")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheMode {
+    /// Its slot's key is new (or was just taken): every draw goes straight into the map, as without the cache.
+    Direct,
+    /// The key held last frame too: the cache layer is built now, then the map takes the copy and the rest.
+    Build,
+    /// The cache layer holds the key's static casters: the map takes the copy and the rest.
+    Cached,
+}
+
+/// `shadow-point-cache`: a point (by scene index) and the slot it is drawn in.
+#[cfg(feature = "shadow-point-cache")]
+#[derive(Clone, Copy)]
+struct CachePlan {
+    slot: u32,
+    mode: CacheMode,
+}
+
+/// The fewest batches one secondary command buffer records: below it, a map's recording stays on one thread.
+const MIN_BATCHES_PER_SECONDARY: u32 = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapTarget {
+    /// Sun cascade c.
+    Sun(usize),
+    /// Point map i (pool order).
+    Point(usize),
+    /// `shadow-point-cache`: the cache layer of point slot i.
+    #[cfg(feature = "shadow-point-cache")]
+    PointCache(usize),
+}
+
+/// One instanced draw: `count` instances of `mesh` whose caster indices start at `first` in the frame's index list.
+#[derive(Clone, Copy)]
+struct Batch {
+    variant: CastVariant,
+    material: u64,
+    mesh: AssetId<Mesh>,
+    first: u32,
+    count: u32,
+    /// The nearest instance's distance rank to the sun.
+    order: u32,
+    /// The map's pipeline and material runs, counted in walk order.
+    run: u32,
 }
 
 /// The caster pass: the pipelines, the shadow targets, the material records and the frame's draws.
@@ -934,18 +1861,52 @@ struct MapPass {
 pub struct ShadowCaster {
     pipelines: Vec<Option<gpu::RenderPipeline>>,
     /// The variants whose pipeline failed to build this frame (one bit each).
-    failed: u64,
+    failed: u128,
     targets: Option<ShadowTargets>,
     materials: HashMap<AssetId<GdMaterial>, MaterialRecord>,
-    seen_materials: HashMap<AssetId<GdMaterial>, u64>,
+    /// The frame count [`MaterialRecord::seen`] is compared with: a record bound this frame is current, one not
+    /// bound (its epoch is older) is dropped at the end of [`Self::prepare`].
+    epoch: u32,
     /// Per-frame palettes this module laid out, by `SkinFrame::palettes` / `CastScene::own`: (address, bone count),
     /// count 0 = not laid out yet.
     main_palettes: Vec<(u64, u32)>,
     own_palettes: Vec<(u64, u32)>,
     records: Vec<CastDraw>,
+    /// [`Self::upload_statics`]' staging records, reused.
+    static_staging: Vec<CastDraw>,
     records_addr: u64,
+    /// The static casters' records ([`StaticCasters::generation`] they were built for) and address.
+    static_records: Option<(gpu::Buffer, u64)>,
+    static_addr: u64,
+    /// The static material slots' addresses this frame.
+    slot_addrs: Vec<u64>,
+    /// The frame's dynamic draws before the merge with the static ones.
+    dynamic: Vec<CastItem>,
+    /// The frame's batches (each map's range in [`MapPass::batches`]), their caster index list and its address.
+    batches: Vec<Batch>,
+    indices: Vec<u32>,
+    indices_addr: u64,
+    /// Per map: its batches (`first` local to its list) and indices, built in parallel.
+    map_batches: Vec<(Vec<Batch>, Vec<u32>)>,
+    /// The frame's [`anvil_gfx::view::Globals`] address.
+    globals: u64,
     draws: Vec<CastItem>,
     maps: Vec<MapPass>,
+    /// `shadow-point-cache`: per point slot, the key its cache layer holds ([`Self::plan_cache`]).
+    #[cfg(feature = "shadow-point-cache")]
+    cache: Vec<CacheSlot>,
+    /// Per scene point, its slot and how it is drawn this frame.
+    #[cfg(feature = "shadow-point-cache")]
+    plan: Vec<CachePlan>,
+    /// The leading [`PassKind::Static`] passes of [`Self::maps`].
+    #[cfg(feature = "shadow-point-cache")]
+    cache_passes: usize,
+    /// The layers of the point array's two mips that take the copy of the cache layers, from layer 0.
+    #[cfg(feature = "shadow-point-cache")]
+    copy_layers: [u32; 2],
+    /// The frame's secondary command buffers and their (map, batch range), maps in order; reused.
+    secondaries: Vec<gpu::Secondary>,
+    secondary_jobs: Vec<(u32, u32, u32)>,
 }
 
 impl ShadowCaster {
@@ -956,12 +1917,13 @@ impl ShadowCaster {
 
     /// Put the maps' views, the casters' records and the palettes the world did not upload (`palettes` is its
     /// per-entity table) in the frame arena, update the material records, build the pipelines, and return the
-    /// receiver inputs.
+    /// receiver inputs. `globals` is the frame's globals address (the wind's time).
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,
         arena: &mut gpu::FrameArena,
+        globals: u64,
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &Assets<GdMaterial>,
@@ -969,9 +1931,11 @@ impl ShadowCaster {
         palettes: &HashMap<Entity, (u64, u32)>,
     ) -> ShadowInputs {
         self.draws.clear();
+        self.dynamic.clear();
         self.maps.clear();
-        self.seen_materials.clear();
+        self.epoch = self.epoch.wrapping_add(1);
         self.failed = 0;
+        self.globals = globals;
         let mut inputs = ShadowInputs::default();
         if scene.sun.is_none() && scene.points.is_empty() {
             for (_, m) in self.materials.drain() {
@@ -1001,30 +1965,31 @@ impl ShadowCaster {
                 scene.point_full,
                 scene.point_half,
             ));
+            #[cfg(feature = "shadow-point-cache")]
+            {
+                self.cache.clear();
+                self.cache
+                    .resize(scene.point_full + scene.point_half, CacheSlot::default());
+            }
         }
         inputs.maps = true;
-        inputs.sun = scene.sun.map(|m| (m.clip, m.texel));
         self.main_palettes.clear();
         self.main_palettes.resize(scene.main.len(), (0, 0));
         self.own_palettes.clear();
         self.own_palettes.resize(scene.own.len(), (0, 0));
         self.records.clear();
         self.records.resize(scene.casters.len(), CastDraw::zeroed());
-        let sun_clip = scene.sun.map(|s| s.clip);
         let mut last_material: Option<(AssetId<GdMaterial>, Option<u64>)> = None;
         for (index, c) in scene.casters.iter().enumerate() {
             if meshes.get(c.mesh).is_none() {
                 continue;
             }
-            let cuts = c.alpha_test || c.dissolve;
-            let material_addr = if cuts {
+            let reads = c.alpha_test || c.dissolve || c.wind;
+            let material_addr = if reads {
                 match last_material {
                     Some((id, addr)) if id == c.material => addr,
                     _ => {
-                        let addr = match self.seen_materials.get(&c.material) {
-                            Some(&addr) => Some(addr),
-                            None => self.bind_material(gfx, textures, materials, c.material),
-                        };
+                        let addr = self.bind_material(gfx, textures, materials, c.material);
                         last_material = Some((c.material, addr));
                         addr
                     }
@@ -1059,10 +2024,10 @@ impl ShadowCaster {
                 continue;
             }
             let shape = CastVariant::of(c);
-            if c.map_mask & 1 != 0 {
+            if c.map_mask & SUN_MASK != 0 {
                 self.ensure_pipeline(gfx, shape.for_map(false));
             }
-            if c.map_mask > 1 {
+            if c.map_mask & !SUN_MASK != 0 {
                 self.ensure_pipeline(gfx, shape.for_map(true));
             }
             self.records[index] = CastDraw {
@@ -1071,27 +2036,107 @@ impl ShadowCaster {
                 bone_count,
                 _pad: 0,
             };
-            let order = sun_clip.map_or(0, |m| {
-                let p = m * c.center.extend(1.0);
-                if p.w > 0.0 {
-                    ((1.0 - (p.z / p.w).clamp(0.0, 1.0)) * 1_048_576.0) as u32
-                } else {
-                    0
-                }
-            });
-            self.draws.push(CastItem {
+            self.dynamic.push(CastItem {
                 shape,
-                order,
-                material: cuts.then_some(c.material),
+                order: sun_order(c.center, scene.light),
+                material: reads.then_some(c.material),
                 material_addr,
                 mesh: c.mesh,
                 mask: c.map_mask,
                 caster: index as u32,
+                #[cfg(feature = "shadow-point-cache")]
+                stable: false,
             });
         }
-        let seen = &self.seen_materials;
-        self.materials.retain(|id, m| {
-            let keep = seen.contains_key(id);
+        self.dynamic.sort_unstable_by_key(CastItem::key);
+        // The static layers can be cached only when every static draw of the frame is complete.
+        #[cfg(feature = "shadow-point-cache")]
+        let mut complete = true;
+        // The static draws, pre-sorted by the same key, merged with the dynamic ones.
+        self.static_addr = 0;
+        if let Some(st) = scene.statics {
+            if self
+                .static_records
+                .is_none_or(|(_, generation)| generation != st.generation)
+            {
+                self.upload_statics(gfx, st);
+            }
+            self.static_addr = self
+                .static_records
+                .map_or(0, |(buffer, _)| gfx.buffer_address(buffer));
+            let mut variants = st.variants;
+            while variants != 0 {
+                let shape = CastVariant(variants.trailing_zeros() as u8);
+                variants &= variants - 1;
+                if scene.sun.is_some() {
+                    self.ensure_pipeline(gfx, shape.for_map(false));
+                }
+                if !scene.points.is_empty() {
+                    self.ensure_pipeline(gfx, shape.for_map(true));
+                }
+            }
+            self.slot_addrs.clear();
+            self.slot_addrs.resize(st.materials.len(), SLOT_UNRESOLVED);
+            let dynamic = core::mem::take(&mut self.dynamic);
+            let mut next = 0;
+            self.draws.reserve(dynamic.len() + st.items.len() / 2);
+            for it in &st.items {
+                let mask = st.masks[it.caster as usize];
+                if mask == 0 {
+                    continue;
+                }
+                let material_addr = if it.slot == u32::MAX {
+                    0
+                } else {
+                    let slot = it.slot as usize;
+                    if self.slot_addrs[slot] == SLOT_UNRESOLVED {
+                        let id = st.materials[slot];
+                        let addr = self.bind_material(gfx, textures, materials, id);
+                        self.slot_addrs[slot] = addr.unwrap_or(SLOT_MISSING);
+                    }
+                    match self.slot_addrs[slot] {
+                        SLOT_MISSING => {
+                            #[cfg(feature = "shadow-point-cache")]
+                            {
+                                complete = false;
+                            }
+                            continue;
+                        }
+                        addr => addr,
+                    }
+                };
+                #[cfg(feature = "shadow-point-cache")]
+                if meshes.get(it.mesh).is_none() {
+                    complete = false;
+                }
+                let item = CastItem {
+                    shape: it.shape,
+                    order: it.order,
+                    material: it.material,
+                    material_addr,
+                    mesh: it.mesh,
+                    mask,
+                    caster: it.caster | STATIC_BIT,
+                    #[cfg(feature = "shadow-point-cache")]
+                    stable: !(it.shape.wind() || it.shape.dissolve()),
+                };
+                let key = item.key();
+                while let Some(d) = dynamic.get(next)
+                    && d.key() <= key
+                {
+                    self.draws.push(*d);
+                    next += 1;
+                }
+                self.draws.push(item);
+            }
+            self.draws.extend_from_slice(&dynamic[next..]);
+            self.dynamic = dynamic;
+        } else {
+            core::mem::swap(&mut self.draws, &mut self.dynamic);
+        }
+        let epoch = self.epoch;
+        self.materials.retain(|_, m| {
+            let keep = m.seen == epoch;
             if !keep {
                 gfx.destroy_buffer(m.buffer);
             }
@@ -1102,27 +2147,15 @@ impl ShadowCaster {
         } else {
             arena.push_slice(&self.records).address
         };
-        if let Some(sun) = &scene.sun {
-            let v = GfxView::new(
-                Mat4::IDENTITY,
-                sun.clip,
-                Vec4::new(0.0, 0.0, scene.sun_size as f32, scene.sun_size as f32),
-                0.0,
-                DollRig::default(),
-            );
-            self.maps.push(MapPass {
-                layer: 0,
-                view: arena.push(&v.uniform),
-            });
-        }
+        // The maps some draw reaches. A map nothing reaches stays all far (every receiver reads it lit), so it is
+        // neither drawn nor bound: the receiver sees no sun map, or the light's layer −1.
+        let reach = self.draws.iter().fold(0u32, |all, d| all | d.mask);
+        // At most 31 point maps (the mask's bits).
+        let mut views = [0u64; 32];
         for (i, p) in scene.points.iter().enumerate() {
-            let (layer, level) = point_slot(i, scene.point_full);
-            inputs.points.push(ShadowPoint {
-                pos: p.pos,
-                layer,
-                level,
-                width: p.width,
-            });
+            if reach & (1 << (CASCADES + i)) == 0 {
+                continue;
+            }
             let width = p.width as f32;
             let v = GfxView::new(
                 Mat4::from_translation(p.pos),
@@ -1131,22 +2164,271 @@ impl ShadowCaster {
                 0.0,
                 DollRig::default(),
             );
+            views[i] = arena.push(&v.uniform);
+        }
+        #[cfg(feature = "shadow-point-cache")]
+        self.plan_cache(scene, reach, complete && self.failed == 0, &views);
+        if let Some(sun) = &scene.sun
+            && reach & SUN_MASK != 0
+        {
+            // A cascade no caster reaches gets no pass; its clip is zeroed, which the receiver reads as lit.
+            let mut record = *sun;
+            for c in 0..CASCADES {
+                if reach & (1 << c) == 0 {
+                    record.clip[c] = Mat4::ZERO;
+                    continue;
+                }
+                let v = GfxView::new(
+                    Mat4::IDENTITY,
+                    sun.clip[c],
+                    Vec4::new(0.0, 0.0, scene.sun_size as f32, scene.sun_size as f32),
+                    0.0,
+                    DollRig::default(),
+                );
+                let view = arena.push(&v.uniform);
+                self.maps.push(MapPass {
+                    target: MapTarget::Sun(c),
+                    bit: 1 << c,
+                    view,
+                    batches: (0, 0),
+                    #[cfg(feature = "shadow-point-cache")]
+                    kind: PassKind::All,
+                });
+            }
+            inputs.sun = Some(record);
+        }
+        for (i, p) in scene.points.iter().enumerate() {
+            if reach & (1 << (CASCADES + i)) == 0 {
+                continue;
+            }
+            #[cfg(not(feature = "shadow-point-cache"))]
+            let slot = i;
+            #[cfg(feature = "shadow-point-cache")]
+            let slot = self.plan[i].slot as usize;
+            let (layer, level) = point_slot(slot, scene.point_full);
+            inputs.points.push(ShadowPoint {
+                pos: p.pos,
+                layer,
+                level,
+                width: p.width,
+            });
             self.maps.push(MapPass {
-                layer: i + 1,
-                view: arena.push(&v.uniform),
+                target: MapTarget::Point(slot),
+                bit: 1 << (CASCADES + i),
+                view: views[i],
+                batches: (0, 0),
+                #[cfg(feature = "shadow-point-cache")]
+                kind: if self.plan[i].mode == CacheMode::Direct {
+                    PassKind::All
+                } else {
+                    PassKind::Dynamic
+                },
             });
         }
-        // One sort for every map: the maps filter the order by their mask bit. The key is precomputed.
-        self.draws.sort_unstable_by_key(|d| {
-            (
-                d.shape.reads_material(),
-                d.order,
-                d.shape.0,
-                d.material,
-                d.mesh,
-            )
-        });
+        self.build_batches(arena);
         inputs
+    }
+
+    /// `shadow-point-cache`: gives every reached point map (scene index i) a slot of its size class (the first
+    /// `point_full` maps are full size) and decides how it is drawn. A slot whose key (light position, cull range,
+    /// map width, [`StaticCasters::generation`]) is the map's keeps its layer however the lights' order changes. A map
+    /// whose key is new is drawn straight into the map for a frame ([`CacheMode::Direct`]: a moving light never pays
+    /// the cache); the next frame with the same key builds the cache layer ([`CacheMode::Build`]), and from then on
+    /// the map copies it ([`CacheMode::Cached`]). `complete`: every static draw of the frame is in the lists (no
+    /// material or mesh still loading), else a layer built now would miss casters and stays unbuilt.
+    /// Fills [`Self::plan`], leads [`Self::maps`] with the [`PassKind::Static`] passes and sets
+    /// [`Self::copy_layers`].
+    #[cfg(feature = "shadow-point-cache")]
+    fn plan_cache(&mut self, scene: &CastScene<'_>, reach: u32, complete: bool, views: &[u64; 32]) {
+        let generation = scene.statics.map_or(0, |s| s.generation);
+        let full = scene.point_full;
+        let class = |i: usize| {
+            if i < full {
+                0..full
+            } else {
+                full..full + scene.point_half
+            }
+        };
+        self.plan.clear();
+        self.plan.resize(
+            scene.points.len(),
+            CachePlan {
+                slot: u32::MAX,
+                mode: CacheMode::Direct,
+            },
+        );
+        let mut taken = 0u32;
+        for (i, p) in scene.points.iter().enumerate() {
+            if reach & (1 << (CASCADES + i)) == 0 {
+                continue;
+            }
+            if let Some(s) =
+                class(i).find(|&s| taken & (1 << s) == 0 && self.cache[s].holds(p, generation))
+            {
+                taken |= 1 << s;
+                self.plan[i] = CachePlan {
+                    slot: s as u32,
+                    mode: if self.cache[s].built {
+                        CacheMode::Cached
+                    } else {
+                        CacheMode::Build
+                    },
+                };
+            }
+        }
+        for (i, p) in scene.points.iter().enumerate() {
+            if reach & (1 << (CASCADES + i)) == 0 || self.plan[i].slot != u32::MAX {
+                continue;
+            }
+            // Take a free slot of the class: one without a built layer first (the pools hold at least as many
+            // slots as the class has maps).
+            let free = |s: &usize| taken & (1 << *s) == 0;
+            let s = class(i)
+                .filter(free)
+                .find(|&s| !self.cache[s].built)
+                .or_else(|| class(i).find(free))
+                .unwrap();
+            taken |= 1 << s;
+            self.cache[s] = CacheSlot::new(p, generation);
+            self.plan[i].slot = s as u32;
+        }
+        self.cache_passes = 0;
+        self.copy_layers = [0; 2];
+        for i in 0..scene.points.len() {
+            if reach & (1 << (CASCADES + i)) == 0 {
+                continue;
+            }
+            let CachePlan { slot, mode } = self.plan[i];
+            if mode == CacheMode::Direct {
+                continue;
+            }
+            let (layer, level) = point_slot(slot as usize, full);
+            let copied = &mut self.copy_layers[level as usize];
+            *copied = (*copied).max(layer + 1);
+            if mode == CacheMode::Build {
+                self.cache[slot as usize].built = complete;
+                self.maps.push(MapPass {
+                    target: MapTarget::PointCache(slot as usize),
+                    bit: 1 << (CASCADES + i),
+                    view: views[i],
+                    batches: (0, 0),
+                    kind: PassKind::Static,
+                });
+                self.cache_passes += 1;
+            }
+        }
+    }
+
+    /// The maps' instanced batches: the draws reaching a map, consecutive ones of one variant, material and mesh
+    /// joined into one call whose instances read their caster through the frame's index list. The maps build in
+    /// parallel; every other map walks the draws backwards, so a pass starts on the pipeline, material and mesh the
+    /// previous one ended on (the command buffer's bind de-duplication drops them).
+    fn build_batches(&mut self, arena: &mut gpu::FrameArena) {
+        let (maps, draws) = (&self.maps, &self.draws);
+        if self.map_batches.len() < maps.len() {
+            self.map_batches.resize_with(maps.len(), Default::default);
+        }
+        let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+        pool.par_chunks_mut(&mut self.map_batches[..maps.len()], 1, |start, part| {
+            for (k, (batches, indices)) in part.iter_mut().enumerate() {
+                let index = start + k;
+                let map = maps[index];
+                let (point, bit) = (!matches!(map.target, MapTarget::Sun(_)), map.bit);
+                batches.clear();
+                indices.clear();
+                let mut add = |d: &CastItem| {
+                    if d.mask & bit == 0 {
+                        return;
+                    }
+                    // The cache layer takes the stable static draws, the map over its copy the rest.
+                    #[cfg(feature = "shadow-point-cache")]
+                    if (map.kind == PassKind::Static && !d.stable)
+                        || (map.kind == PassKind::Dynamic && d.stable)
+                    {
+                        return;
+                    }
+                    let variant = d.shape.for_map(point);
+                    let material = if variant.reads_material() {
+                        d.material_addr
+                    } else {
+                        0
+                    };
+                    let run = match batches.last_mut() {
+                        Some(b) if b.variant == variant && b.material == material => {
+                            if b.mesh == d.mesh {
+                                b.count += 1;
+                                b.order = b.order.min(d.order);
+                                indices.push(d.caster);
+                                return;
+                            }
+                            b.run
+                        }
+                        Some(b) => b.run + 1,
+                        None => 0,
+                    };
+                    batches.push(Batch {
+                        variant,
+                        material,
+                        mesh: d.mesh,
+                        first: indices.len() as u32,
+                        count: 1,
+                        order: d.order,
+                        run,
+                    });
+                    indices.push(d.caster);
+                };
+                if index % 2 == 0 {
+                    draws.iter().for_each(&mut add);
+                } else {
+                    draws.iter().rev().for_each(&mut add);
+                }
+                // Within a pipeline and material run, the batches nearest the sun first: the early depth test
+                // rejects the ones behind. The run leads the key, so the runs stay where they are.
+                batches.sort_unstable_by_key(|b| (b.run, b.order));
+            }
+        });
+        self.batches.clear();
+        self.indices.clear();
+        for (map, (batches, indices)) in self.maps.iter_mut().zip(&self.map_batches) {
+            let offset = self.indices.len() as u32;
+            let first = self.batches.len() as u32;
+            self.batches.extend(batches.iter().map(|b| Batch {
+                first: b.first + offset,
+                ..*b
+            }));
+            self.indices.extend_from_slice(indices);
+            map.batches = (first, self.batches.len() as u32);
+        }
+        self.indices_addr = if self.indices.is_empty() {
+            0
+        } else {
+            arena.push_slice(&self.indices).address
+        };
+    }
+
+    /// The static casters' records in a persistent buffer, rebuilt with the cache.
+    #[cold]
+    fn upload_statics(&mut self, gfx: &gpu::Device, st: &StaticCasters) {
+        if let Some((buffer, _)) = self.static_records.take() {
+            gfx.destroy_buffer(buffer);
+        }
+        if st.casters.is_empty() {
+            return;
+        }
+        self.static_staging.clear();
+        self.static_staging
+            .extend(st.casters.iter().map(|c| CastDraw {
+                world_from_local: Mat4::from(c.world_from_local),
+                bones: 0,
+                bone_count: 1,
+                _pad: 0,
+            }));
+        let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
+            label: Some("anvil_gfx_shadow_statics"),
+            contents: bytemuck::cast_slice(&self.static_staging),
+            usage: gpu::BufferUsages::COPY_DST,
+        });
+        self.static_records = Some((buffer, st.generation));
     }
 
     fn ensure_pipeline(&mut self, gfx: &gpu::Device, v: CastVariant) {
@@ -1161,7 +2443,8 @@ impl ShadowCaster {
     }
 
     /// Make `id`'s material record current (created on first use, rewritten when its params, texture views or
-    /// samplers change) and return its address; `None` when the material or its base texture is not loaded.
+    /// samplers change, once per frame) and return its address; `None` when the material or its base texture is
+    /// not loaded.
     fn bind_material(
         &mut self,
         gfx: &gpu::Device,
@@ -1169,6 +2452,12 @@ impl ShadowCaster {
         materials: &Assets<GdMaterial>,
         id: AssetId<GdMaterial>,
     ) -> Option<u64> {
+        if let Some(held) = self.materials.get(&id)
+            && held.seen == self.epoch
+        {
+            return Some(held.addr);
+        }
+        let epoch = self.epoch;
         let mat = materials.get(id)?;
         let base = textures.get(mat.base.id())?;
         let detail = textures.get(mat.detail.id()).unwrap_or(base);
@@ -1179,76 +2468,108 @@ impl ShadowCaster {
             base_smp: base.sampler_index,
             detail_smp: detail.sampler_index,
         };
-        let held = self.materials.entry(id).or_insert_with(|| MaterialRecord {
-            buffer: gfx.create_buffer_init(&gpu::BufferInitDescriptor {
+        let held = self.materials.entry(id).or_insert_with(|| {
+            let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
                 label: Some("anvil_gfx_shadow_material"),
                 contents: bytemuck::bytes_of(&record),
                 usage: gpu::BufferUsages::COPY_DST,
-            }),
-            uploaded: record,
+            });
+            MaterialRecord {
+                buffer,
+                uploaded: record,
+                addr: gfx.buffer_address(buffer),
+                seen: epoch,
+            }
         });
         if bytemuck::bytes_of(&held.uploaded) != bytemuck::bytes_of(&record) {
             gfx.write_buffer(held.buffer, 0, bytemuck::bytes_of(&record));
             held.uploaded = record;
         }
-        let addr = gfx.buffer_address(held.buffer);
-        self.seen_materials.insert(id, addr);
-        Some(addr)
+        held.seen = epoch;
+        Some(held.addr)
     }
 
     /// Record the frame's depth passes (one per map, each clearing exactly its own target to
     /// 0 = far). Call before any pass that samples the shadow textures.
-    pub fn draw(&self, encoder: &mut gpu::CommandEncoder, meshes: &GpuMeshes) {
+    ///
+    /// The maps' batches are recorded across the task pool: each map in runs of at least
+    /// [`MIN_BATCHES_PER_SECONDARY`], one secondary command buffer each (`gpu::Secondary`), executed in order inside
+    /// the map's pass.
+    pub fn draw(&mut self, encoder: &mut gpu::CommandEncoder, meshes: &GpuMeshes) {
         let Some(targets) = &self.targets else {
             return;
         };
-        for (pass_index, map) in self.maps.iter().enumerate() {
-            let target = match map.layer {
-                0 => targets.sun_target,
-                i => targets.point_targets[i - 1],
-            };
-            let mut pass = encoder.begin_rendering(&gpu::Rendering {
-                reads: &[],
-                colors: &[],
-                depth: Some(gpu::DepthAttachment {
-                    view: target,
-                    load: gpu::Load::Clear(0.0),
-                    store: true,
-                    read_only: false,
-                }),
-            });
-            // Every other pass walks the list backwards: the last pipeline, material and mesh a pass
-            // bound are the first the next one wants, which the command buffer's bind de-duplication
-            // drops.
-            if pass_index % 2 == 0 {
-                self.record_map(&mut pass, meshes, *map, self.draws.iter());
-            } else {
-                self.record_map(&mut pass, meshes, *map, self.draws.iter().rev());
+        let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+        let total = self
+            .maps
+            .iter()
+            .map(|m| m.batches.1 - m.batches.0)
+            .sum::<u32>();
+        let per = (total / pool.thread_num().max(1) as u32).max(MIN_BATCHES_PER_SECONDARY);
+        let mut secondaries = core::mem::take(&mut self.secondaries);
+        secondaries.clear();
+        self.secondary_jobs.clear();
+        for (index, map) in self.maps.iter().enumerate() {
+            let rendering = map_rendering(targets, map);
+            let (mut start, end) = map.batches;
+            while start < end {
+                let stop = (start + per).min(end);
+                secondaries.push(encoder.secondary(&rendering));
+                self.secondary_jobs.push((index as u32, start, stop));
+                start = stop;
             }
         }
+        let this = &*self;
+        pool.par_chunks_mut(&mut secondaries, 1, |start, part| {
+            for (k, secondary) in part.iter_mut().enumerate() {
+                let (index, lo, hi) = this.secondary_jobs[start + k];
+                let mut pass = secondary.pass();
+                this.record_map(&mut pass, meshes, this.maps[index as usize].view, lo..hi);
+            }
+        });
+        let mut next = 0;
+        // The cache layers are drawn first; the point array takes their copy before the maps that draw over it.
+        #[cfg(feature = "shadow-point-cache")]
+        let mut copies = self.copy_layers;
+        for (index, map) in self.maps.iter().enumerate() {
+            #[cfg(feature = "shadow-point-cache")]
+            if index == self.cache_passes {
+                copy_statics(encoder, targets, core::mem::take(&mut copies));
+            }
+            let first = next;
+            while next < self.secondary_jobs.len() && self.secondary_jobs[next].0 == index as u32 {
+                next += 1;
+            }
+            // Nothing to add over the copy.
+            #[cfg(feature = "shadow-point-cache")]
+            if map.kind == PassKind::Dynamic && first == next {
+                continue;
+            }
+            let rendering = map_rendering(targets, map);
+            encoder
+                .begin_rendering_secondaries(&rendering)
+                .execute(&secondaries[first..next]);
+        }
+        #[cfg(feature = "shadow-point-cache")]
+        copy_statics(encoder, targets, copies);
+        self.secondaries = secondaries;
     }
 
-    /// The draws that reach `map`, in the order `draws` walks the sorted list: the state
-    /// changes are the runs.
-    fn record_map<'d>(
+    /// The batches `range` of a map (`view`), one instanced draw each; the state changes are the runs.
+    fn record_map(
         &self,
         pass: &mut gpu::RenderPass<'_>,
         meshes: &GpuMeshes,
-        map: MapPass,
-        draws: impl Iterator<Item = &'d CastItem>,
+        view: u64,
+        range: core::ops::Range<u32>,
     ) {
-        let point = map.layer != 0;
-        let bit = 1u32 << map.layer;
         let mut variant: Option<CastVariant> = None;
         let mut pipelined = false;
         let mut pushed = false;
         let mut material = 0u64;
         let mut gpu: Option<(AssetId<Mesh>, &GpuMesh)> = None;
-        for d in draws {
-            if d.mask & bit == 0 {
-                continue;
-            }
-            let v = d.shape.for_map(point);
+        for b in &self.batches[range.start as usize..range.end as usize] {
+            let v = b.variant;
             if variant != Some(v) {
                 variant = Some(v);
                 pipelined = match self.pipelines[usize::from(v.0)] {
@@ -1258,9 +2579,12 @@ impl ShadowCaster {
                             pass.push(
                                 0,
                                 &CastPush {
-                                    view: map.view,
+                                    view,
                                     draws: self.records_addr,
                                     material: 0,
+                                    globals: self.globals,
+                                    statics: self.static_addr,
+                                    indices: self.indices_addr,
                                 },
                             );
                             pushed = true;
@@ -1275,32 +2599,65 @@ impl ShadowCaster {
             if !pipelined {
                 continue;
             }
-            if v.reads_material() && material != d.material_addr {
+            if v.reads_material() && material != b.material {
                 pass.push(
                     core::mem::offset_of!(CastPush, material) as u32,
-                    &d.material_addr,
+                    &b.material,
                 );
-                material = d.material_addr;
+                material = b.material;
             }
             let mesh = match gpu {
-                Some((id, mesh)) if id == d.mesh => mesh,
+                Some((id, mesh)) if id == b.mesh => mesh,
                 _ => {
-                    let Some(mesh) = meshes.get(d.mesh) else {
+                    let Some(mesh) = meshes.get(b.mesh) else {
                         continue;
                     };
-                    // The unskinned variants read the compact position+uv0 stream.
-                    let buffer = if v.skinned() {
-                        mesh.vertex_buffer
+                    // The unskinned windless variants read the compact stream: the mesh's welded shadow geometry
+                    // (`anvil_scene::mesh::ShadowGeometry`) when it has one.
+                    if v.full_vertex() {
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.range(0));
+                        pass.set_index_buffer(mesh.index_buffer.range(0), mesh.index_format);
                     } else {
-                        mesh.shadow_buffer
-                    };
-                    pass.set_vertex_buffer(0, buffer.range(0));
-                    pass.set_index_buffer(mesh.index_buffer.range(0), mesh.index_format);
-                    gpu = Some((d.mesh, mesh));
+                        pass.set_vertex_buffer(0, mesh.shadow_buffer.range(0));
+                        pass.set_index_buffer(
+                            mesh.shadow_index_buffer.range(0),
+                            mesh.shadow_index_format,
+                        );
+                    }
+                    gpu = Some((b.mesh, mesh));
                     mesh
                 }
             };
-            pass.draw_indexed(0..mesh.index_count, 0, d.caster..d.caster + 1);
+            // The cuts read uv0: their list keeps the uv seams; the rest weld by position alone.
+            let (start, end) = if v.full_vertex() {
+                (0, mesh.index_count)
+            } else if v.cuts() {
+                (0, mesh.shadow_cut_end)
+            } else {
+                mesh.shadow_solid
+            };
+            pass.draw_indexed(start..end, 0, b.first..b.first + b.count);
+        }
+    }
+}
+
+/// `shadow-point-cache`: copies the first `layers[level]` layers of each mip of the cache texture into the point
+/// array (nothing for 0).
+#[cfg(feature = "shadow-point-cache")]
+fn copy_statics(encoder: &mut gpu::CommandEncoder, targets: &ShadowTargets, layers: [u32; 2]) {
+    for (level, &n) in layers.iter().enumerate() {
+        if n != 0 {
+            let size = (targets.point_size >> level).max(1);
+            encoder.copy_texture(
+                targets.cache_texture,
+                targets.views.points_texture,
+                level as u32,
+                gpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: n,
+                },
+            );
         }
     }
 }
@@ -1314,6 +2671,7 @@ fn build_pipeline(
         ("POINT", v.point()),
         ("ALPHA_TEST", v.alpha_test()),
         ("DISSOLVE", v.dissolve()),
+        ("WIND", v.wind()),
     ];
     let shader = super::shader::get("gd_shadow_cast", &defs)?;
     let depth = gpu::DepthStencilState {
@@ -1321,14 +2679,14 @@ fn build_pipeline(
         depth_write_enabled: true,
         // Reverse Z: the sun's squeezed matrix and the paraboloid both hold 1 − engine depth.
         depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
-        bias: gpu::DepthBiasState::default(),
+        bias: CASTER_BIAS,
     };
     let cull_mode = match v.cull() {
         1 => gpu::vk::CullModeFlags::FRONT,
         2 => gpu::vk::CullModeFlags::BACK,
         _ => gpu::vk::CullModeFlags::NONE,
     };
-    let vertex_buffers = [if v.skinned() {
+    let vertex_buffers = [if v.full_vertex() {
         vertex_layout()
     } else {
         shadow_vertex_layout()

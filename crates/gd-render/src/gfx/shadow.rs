@@ -1,5 +1,5 @@
-//! The gfx layer's shadow receiver uniform: the sun's LiSPSM map plus the point lights'
-//! paraboloid layers, as the `gd_shadow.slang` samplers read them.
+//! The gfx layer's shadow receiver uniform: the sun's LiSPSM map (or, with `shadow-csm`, its cascades) plus the point
+//! lights' paraboloid layers, as the `gd_shadow.slang` samplers read them.
 //!
 //! The caster pass ([`super::shadow_cast`]) renders the sun LiSPSM map + point paraboloids into
 //! the two depth textures of [`ShadowViews`] and fills [`ShadowInputs`]; the CPU halves it calls
@@ -7,22 +7,32 @@
 //! (`render/point_shadow.rs`).
 //!
 //! The receiver uniform ([`ShadowInputs::upload`], read by `gd_shadow.slang`):
-//! `[0]` = (sun enabled, texel size, 0, 0); `[1..5]` = the sun's clip_from_world;
-//! `[17 + 2i]` / `[18 + 2i]` = env light i's (position, layer) / (blur, mip level, 0, 0),
-//! layer −1 = no map. A point map is layer `layer` at mip `level` of the point array.
+//! `[0]` = (sun enabled, texel size, 0, 0); `[1 + 4c .. 5 + 4c]` = sun map c's clip_from_world (c < `CASCADES`; a
+//! cascade without a map holds zeros and reads lit);
+//! `shadow-csm` only: `[17]` = the view-depth row (view depth = dot(xyz, world position) + w) and `[18]` = the cascade
+//! boundaries in view depth (cascade c ends at component c; the unused ones are +∞);
+//! `[POINT_BASE + 2i]` / `[POINT_BASE + 1 + 2i]` = env light i's (position, layer) / (blur, mip level, 0, 0),
+//! layer −1 = no map (also a light whose map no caster reaches, and the sun map when none does: those maps are not
+//! drawn and read lit). A point map is layer `layer` at mip `level` of the point array.
 //! The point entries are matched to the env buffer's lights by position (the env list is sorted
 //! by distance — only the position joins them).
 
 use alloc::vec::Vec;
 
 use anvil_ecs::prelude::*;
-use anvil_scene::math::{Mat4, Vec3};
+use anvil_scene::math::Vec3;
 
+use super::shadow_cast::SunMap;
 use anvil_gfx::gpu;
 
 const MAX_LIGHTS: usize = 64;
-/// `[0]` head + 16 matrix + 2 per light.
-const SHADOW_VECS: usize = 17 + 2 * MAX_LIGHTS;
+/// The first point light's rows: after the head and the four cascade matrices, with `shadow-csm` also the view-depth
+/// row and the boundaries.
+#[cfg(feature = "shadow-csm")]
+const POINT_BASE: usize = 19;
+#[cfg(not(feature = "shadow-csm"))]
+const POINT_BASE: usize = 17;
+const SHADOW_VECS: usize = POINT_BASE + 2 * MAX_LIGHTS;
 
 /// The receiver views (bindless) and the textures behind them (a pass lists them in its `reads`).
 #[derive(Clone, Copy)]
@@ -46,8 +56,8 @@ pub struct ShadowPoint {
 pub struct ShadowInputs {
     /// The caster's maps are bound ([`super::shadow_cast::ShadowCaster::views`]); otherwise the null maps.
     pub maps: bool,
-    /// The sun's LiSPSM map: clip-from-world, tap offset (½·shadowBluriness in map UV).
-    pub sun: Option<(Mat4, f32)>,
+    /// The sun's map(s): clip-from-world, tap offset (½·shadowBluriness in map UV).
+    pub sun: Option<SunMap>,
     pub points: Vec<ShadowPoint>,
 }
 
@@ -56,9 +66,16 @@ impl ShadowInputs {
     /// address. Lights past the env list or without a map read layer −1 (lit); no sun map disables the sun taps.
     pub fn upload(&self, arena: &mut gpu::FrameArena, env: &[[f32; 4]]) -> u64 {
         let mut v = [[0.0f32; 4]; SHADOW_VECS];
-        if let Some((clip, texel)) = self.sun {
-            v[0] = [1.0, texel, 0.0, 0.0];
-            v[1..5].copy_from_slice(&clip.to_cols_array_2d());
+        if let Some(sun) = &self.sun {
+            v[0] = [1.0, sun.texel, 0.0, 0.0];
+            for (c, clip) in sun.clip.iter().enumerate() {
+                v[1 + 4 * c..5 + 4 * c].copy_from_slice(&clip.to_cols_array_2d());
+            }
+            #[cfg(feature = "shadow-csm")]
+            {
+                v[17] = sun.depth_row.to_array();
+                v[18] = sun.splits.to_array();
+            }
         }
         let n = env.get(3).map_or(0, |e| e[3] as usize).min(MAX_LIGHTS);
         for i in 0..n {
@@ -75,11 +92,11 @@ impl ShadowInputs {
                         crate::render::shadow::SHADOW_SOFTNESS / p.width as f32,
                     )
                 });
-            v[17 + 2 * i] = [lp[0], lp[1], lp[2], layer];
-            v[18 + 2 * i] = [blur, level, 0.0, 0.0];
+            v[POINT_BASE + 2 * i] = [lp[0], lp[1], lp[2], layer];
+            v[POINT_BASE + 1 + 2 * i] = [blur, level, 0.0, 0.0];
         }
         for i in n..MAX_LIGHTS {
-            v[17 + 2 * i] = [0.0, 0.0, 0.0, -1.0];
+            v[POINT_BASE + 2 * i] = [0.0, 0.0, 0.0, -1.0];
         }
         arena.push_slice(&v).address
     }

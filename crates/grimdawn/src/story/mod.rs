@@ -77,17 +77,17 @@ fn dress_story_objects(
 #[derive(Component)]
 struct DecorationPending;
 
-/// Story NPCs the player can click to talk to, by id: any `Npc` that `Npc::IsAvailableForConversations`;
-/// `Npc::Converse` needs no speech (without one the NPC greets). The service classes (`NpcMerchant`, ...) open
-/// their service through `crate::trade` instead, and talk here only with a speech (`NpcMerchant::Converse`), as
-/// do non-`Npc` story actors. PORT: `Npc::Converse`'s 1 s talk cooldown is not kept.
-fn can_talk(db: &gd_formats::vfs::Database, story: &Story, id: u32) -> bool {
-    story.npc_available(id)
-        && (story.npc_has_speech(id)
-            || story
-                .entities
-                .get(id)
-                .is_some_and(|o| db.get_sym(o.record).is_some_and(|r| r.class == "Npc")))
+/// Story NPCs a click talks to, by id: any `Npc` (`Npc::Converse` needs no speech: without one the NPC greets).
+/// The service classes (`NpcMerchant`, ...) open their service through `crate::trade` instead, and talk here only
+/// with a speech (`NpcMerchant::Converse`), as do non-`Npc` story actors. Availability is not checked here: the
+/// click walks to the NPC and is used up on arrival, and `Npc::Converse` then does nothing while the NPC is not
+/// `Npc::IsAvailableForConversations` (its flags or its 1 s talk cooldown; `gd_game::conversation`).
+fn talks(db: &gd_formats::vfs::Database, story: &Story, id: u32) -> bool {
+    story.npc_has_speech(id)
+        || story
+            .entities
+            .get(id)
+            .is_some_and(|o| db.get_sym(o.record).is_some_and(|r| r.class == "Npc"))
 }
 
 /// A story NPC's `Actor::GetRadius` (`gd_game_core::combat::get_radius`), the radius `NearTarget` and the walk use.
@@ -127,7 +127,7 @@ fn talk_input(
             .single()
             .and_then(|(.., interact)| interact.0)
             .and_then(|e| actors.get(e).ok())
-            .is_some_and(|(_, a, _)| a.0 != view.npc && can_talk(data.db, &rt.story, a.0));
+            .is_some_and(|(_, a, _)| a.0 != view.npc && talks(data.db, &rt.story, a.0));
         if other {
             out.write(Req::Close);
             return;
@@ -168,7 +168,7 @@ fn talk_input(
         return;
     };
     let story = &rt.story;
-    if !can_talk(data.db, story, a.0) {
+    if !talks(data.db, story, a.0) {
         return;
     }
     let d = gt.translation().distance(ptf.translation);
@@ -276,7 +276,7 @@ fn test_talk(
                     && test_talk
                         .1
                         .is_none_or(|(id, t)| id != a.0 || time.elapsed_secs() - t > 2.0)
-                    && can_talk(data.db, story, a.0)
+                    && story.npc_available(a.0)
                     && story.npc_has_speech(a.0)
                     && gt.translation().distance(ptf.translation) < talk_range
                     && talk_rank(a.0).is_some()
@@ -299,7 +299,8 @@ fn test_talk(
             out.write(Req::Talk(a.0));
         } else {
             interact.0 = Some(e);
-            // PORT: no nav path: a straight move, not a talk from afar that `run_conversations` closes at once.
+            // Dev harness only: with no nav path a straight move (the engine's `DefaultRequestNpcAction` does
+            // nothing for an unreachable NPC).
             path.points = gd_game::chests::path_near(
                 &nav.0,
                 &mut scratch,
@@ -317,7 +318,7 @@ fn test_talk(
     let nearest = actors
         .iter()
         .filter(|(_, a, gt)| {
-            can_talk(data.db, story, a.0) && story.npc_has_speech(a.0) && in_range(a.0, gt)
+            story.npc_available(a.0) && story.npc_has_speech(a.0) && in_range(a.0, gt)
         })
         .min_by(|a, b| {
             a.2.translation()

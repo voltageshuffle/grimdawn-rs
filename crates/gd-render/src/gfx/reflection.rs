@@ -1,5 +1,5 @@
 //! Planar water reflection target and mirrored view for the gfx frame graph.
-//! The scene is rendered into a transparent 512-wide target, at the window aspect,
+//! The scene is rendered into a transparent [`WIDTH`]-wide (512) target, at the window aspect,
 //! with reverse-Z depth. The mirrored view clips geometry below the water plane;
 //! its negative determinant reverses winding, so the scene pipelines must invert
 //! culling for this pass. Water samples the target in main-screen coordinates through its bindless index
@@ -28,14 +28,31 @@
 //!   alpha `base.a`, clipped at the water plane — no point lights, shadows,
 //!   specular or glow. `reflectPS` then samples the target at the water pixel's
 //!   screen uv (+ the bump distortion) and blends it over the sky reflection.
+//!
+//! PORT: below very high ([`throttled`]) the reflection redraws every [`INTERVAL`]th frame (and whenever the
+//! plane or quality changes); the water samples the last image in between. Very high and ultra redraw it every frame.
+//! The port also draws the terrain into the reflection (the engine never does).
+//!
+//! Features: `reflection-half-res` makes the target [`WIDTH`] 256 wide; `reflection-no-terrain` draws no terrain into
+//! it (the engine's content flags), the world pass then clears the target and depth.
 
 use anvil_gfx::gpu;
 use anvil_gfx::view::{GfxView, ViewUniform};
 use anvil_scene::math::{Mat4, Vec4};
 use gd_formats::options::Opt;
 
-pub const WIDTH: u32 = 512;
+pub const WIDTH: u32 = if cfg!(feature = "reflection-half-res") {
+    256
+} else {
+    512
+};
 pub const INTERVAL: u32 = 2;
+
+/// Does reflection quality `quality` ([`option_quality`]) redraw only every [`INTERVAL`]th frame?
+#[inline]
+pub const fn throttled(quality: u32) -> bool {
+    quality < 3
+}
 
 pub fn option_quality(options: &gd_game_core::options::GameOptions) -> u32 {
     crate::render::shadow::quality_index(options.quality(Opt::ReflectionQuality))

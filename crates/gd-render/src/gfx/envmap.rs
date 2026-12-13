@@ -231,28 +231,16 @@ impl EnvmapFrame {
         ))
     }
 
-    pub fn draw(
-        &self,
-        encoder: &mut gpu::CommandEncoder,
-        target: gpu::TextureView,
-        depth: gpu::TextureView,
-        p: &EnvmapPipelines,
-        meshes: &GpuMeshes,
-    ) {
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The envmapped meshes' draws into `pass` (a read-only-depth overlay pass, [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &EnvmapPipelines, meshes: &GpuMeshes) {
         let Some(mut push) = self.push else {
             return;
         };
-        if self.draws.is_empty() {
-            return;
-        }
-        let mut pass = state::begin_scene(
-            encoder,
-            &[],
-            target,
-            gpu::Load::Load,
-            depth,
-            gpu::Load::Load,
-        );
         pass.set_pipeline(p.pipeline);
         let mut current = 0u64;
         for (i, draw) in self.draws.iter().enumerate() {

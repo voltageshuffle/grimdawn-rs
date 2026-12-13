@@ -768,18 +768,21 @@ impl Inventory {
     }
 
     /// Right click on a bag / stash item: a component, augment or single-piece transmuter enters the apply mode
-    /// with `relicCursorActivationSound`; false for other items.
-    pub fn start_apply(&mut self, src: ItemLoc, stash: Option<&Stash>) -> bool {
+    /// with `relicCursorActivationSound`; false for other items, and for an augment whose requirements are not met
+    /// (`ItemEnchantment::CreateSecondaryCursorHandler` makes no handler then; a component always gets one, only
+    /// its use on equipment waits on them, [`Self::apply_check`]).
+    pub fn start_apply(&mut self, src: ItemLoc, stash: Option<&Stash>, req: &Requirements) -> bool {
         if matches!(src, ItemLoc::Equip(_)) {
             return false;
         }
         let Some(item) = self.item_in(src, stash) else {
             return false;
         };
-        if !self
-            .db
-            .get(&item.base_name)
-            .is_some_and(|r| matches!(r.class, "ItemRelic" | "ItemEnchantment" | "ItemTransmuter"))
+        let Some(class) = self.db.get(&item.base_name).map(|r| r.class) else {
+            return false;
+        };
+        if !matches!(class, "ItemRelic" | "ItemEnchantment" | "ItemTransmuter")
+            || (class == "ItemEnchantment" && !self.usable(item, req))
         {
             return false;
         }
@@ -879,12 +882,13 @@ impl Inventory {
                 .enumerate()
                 .filter_map(|(i, e)| e.as_ref().map(|it| (ItemLoc::Equip(i), it))),
         );
+        let allow_equipment = self.usable(comp, req);
         locs.into_iter()
             .filter(|(l, it)| {
                 *l != src
                     && !self.refused_at(comp, *l)
                     && !self.apply_blocked(Some(*l), transfer_open)
-                    && self.apply_check(comp, it, req).is_some()
+                    && self.apply_check(comp, it, allow_equipment).is_some()
             })
             .map(|(l, _)| l)
             .collect()
@@ -900,15 +904,16 @@ impl Inventory {
 
     /// Whether `comp` can be used on `target`; `Some` holds the confirmation text tag, if any.
     /// `ItemRelic::CanRelicBeUsedOn`: a partial onto a partial of the same record, unconfirmed; onto equipment
-    /// only with the level requirement met and no component socketed, `tagComponentConfirmation`.
+    /// only with the component's requirements met (`allow_equipment`: [`Self::usable`] of `comp`, the `allowEquipment`
+    /// flag `ItemRelic::CreateSecondaryCursorHandler` takes from `ItemRelic::AreRequirementsMet`) and no
+    /// component socketed, `tagComponentConfirmation`.
     /// `ItemEnchantment::CanBeUsedOn`: equipment + `ItemUseFilter`, always confirmed (`tagEnchantment*` by the
-    /// soulbound states). PORT: soulbound is the base record's or augment's `soulbound`; the component's attribute
-    /// requirements are not tested. Transmuters: [`crate::illusion::transmute_check`].
+    /// soulbound states). PORT: soulbound is the base record's or augment's `soulbound`. Transmuters: [`crate::illusion::transmute_check`].
     pub fn apply_check(
         &self,
         comp: &Item,
         target: &Item,
-        req: &Requirements,
+        allow_equipment: bool,
     ) -> Option<Option<&'static str>> {
         use gd_sim::items::components;
         let db = &self.db;
@@ -955,7 +960,7 @@ impl Inventory {
                 && target.stack_count <= 1;
             return ok.then_some(None);
         }
-        if crec.i32("levelRequirement").unwrap_or(0) > req.level || !target.relic_name.is_empty() {
+        if !allow_equipment || !target.relic_name.is_empty() {
             return None;
         }
         let class = self.info(target).map(|i| i.resolved.class)?;
@@ -1031,7 +1036,7 @@ impl Inventory {
         if self.refused_at(&comp, t) {
             return;
         }
-        match self.apply_check(&comp, &target_item, req) {
+        match self.apply_check(&comp, &target_item, self.usable(&comp, req)) {
             None => {}
             Some(Some(tag)) => {
                 debug!(
@@ -1076,7 +1081,10 @@ impl Inventory {
         ) else {
             return;
         };
-        if self.apply_check(&comp, &target, req).is_none() {
+        if self
+            .apply_check(&comp, &target, self.usable(&comp, req))
+            .is_none()
+        {
             return;
         }
         let Some(crec) = self.db.get(&comp.base_name) else {

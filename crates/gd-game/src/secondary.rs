@@ -208,8 +208,8 @@ impl Activate {
 /// record uses either class);
 /// `AttackProjectileDrop` drops from above as `Skill_AttackProjectileDrop`. `BuffAttackRadiusDrop`
 /// (the Fangs undead nemesis' rock rain) keeps the activation point on the floor and rains around
-/// it like `Skill_BuffAttackRadiusDrop`. PORT: that point is not pulled into line of sight / onto
-/// the path mesh.
+/// it like `Skill_BuffAttackRadiusDrop`; a `targetingMode` Point record's point is first pulled onto the path mesh
+/// ([`storm_point`], `SkillSecondary_BuffAttackRadiusDrop::SetTargetPoint`; other modes use it unchanged).
 pub fn kind(class: &str) -> Option<Kind> {
     let k = class.strip_prefix("SkillSecondary_")?;
     Some(match k {
@@ -335,6 +335,7 @@ fn activate(
     mut tethered: Query<&mut Tethers>,
     chars: Query<&gd_game_core::character::Character>,
     monsters: Query<(), With<crate::combat::MonsterAi>>,
+    nav: Res<crate::nav::Nav>,
 ) {
     for m in msgs.read() {
         let Ok(l) = links.get(m.caster) else { continue };
@@ -444,6 +445,13 @@ fn activate(
                 Kind::TargetRadius if rec.class == "SkillSecondary_AttackRadius" => {
                     (first_at.unwrap_or(m.point), first)
                 }
+                Kind::Storm
+                    if gd_sim::skills::targeting_mode(rec)
+                        == gd_sim::skills::TargetingMode::Point =>
+                {
+                    let from = tfs.get(m.caster).map_or(m.point, |t| t.translation);
+                    (storm_point(&nav.0, from, m.point), None)
+                }
                 _ => (m.point, None),
             };
             procs.write(ProcCast {
@@ -460,6 +468,23 @@ fn activate(
                 },
             });
         }
+    }
+}
+
+/// `SkillSecondary_BuffAttackRadiusDrop::SetTargetPoint` for a `targetingMode` Point record: a point on the path mesh
+/// is used as it is, else it is pulled to the farthest point the straight line from the caster reaches over
+/// walkable ground (`NavManager::FindStraightMovePointOnSlopes`, [`crate::nav::straight_move_point`]).
+/// PORT: the first pull, toward the caster along the line of sight (`Skill::GetPointInLOS`: 1 m steps from the
+/// caster's head, stopping before the first blocking entity), is not ported, nor the `Skill::IsTargetInLOS` test
+/// that guards the unpulled point.
+fn storm_point(nav: &gd_sim::nav::NavWorld, from: Vec3, point: Vec3) -> Vec3 {
+    let on_mesh = nav
+        .ground([point.x, point.y + 1.0, point.z])
+        .is_some_and(|g| (g - point.y).abs() < 1.5);
+    if on_mesh {
+        point
+    } else {
+        crate::nav::straight_move_point(nav, from, point)
     }
 }
 

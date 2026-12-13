@@ -113,24 +113,13 @@ impl RippleFrame {
         }
     }
 
-    pub fn draw(
-        &self,
-        encoder: &mut gpu::CommandEncoder,
-        target: gpu::TextureView,
-        depth: gpu::TextureView,
-        pipeline: &RipplePipelines,
-    ) {
-        if self.draws.is_empty() {
-            return;
-        }
-        let mut pass = state::begin_scene(
-            encoder,
-            &[],
-            target,
-            gpu::Load::Load,
-            depth,
-            gpu::Load::Load,
-        );
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.draws.is_empty()
+    }
+
+    /// The ripples' draws into `pass` (a read-only-depth overlay pass, [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, pipeline: &RipplePipelines) {
         pass.set_pipeline(pipeline.pipeline);
         for draw in &self.draws {
             pass.push(0, &draw.push);

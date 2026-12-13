@@ -164,7 +164,7 @@ pub struct QuestView {
     pub quests: Vec<QuestEntry>,
 }
 
-/// The journal window state. PORT: untracked quests are not saved.
+/// The journal window state. Untracked quests are not saved (see the module doc).
 #[derive(Resource, Default, Clone, PartialEq)]
 pub struct QuestJournal {
     pub open: bool,

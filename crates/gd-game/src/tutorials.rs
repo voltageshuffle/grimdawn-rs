@@ -4,8 +4,12 @@
 //! engine sends event 54 ([`TutorialTip`]). Callers include scripts, riftgate binding, character entry and death,
 //! constitution regeneration and depletion, shrine discovery, faction rank, level ten, loot, Shattered Realm
 //! boss completion, devotion and the loot filter.
-//! PORT: the engine ignores pages past its page count (not traced).
+//! The engine's unlocked set is a 75-bit set (`GameEngine::ResetTutorialState` sizes it, `UnlockAllTutorials` loops
+//! over it): `UnlockTutorialPage` and `ShowTutorialPage` ignore a page at or past [`PAGE_COUNT`].
 use crate::prelude::*;
+
+/// The engine's tutorial page count.
+pub const PAGE_COUNT: u32 = 75;
 
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct TutorialPages {
@@ -49,7 +53,7 @@ pub fn unlock_tutorials(
         _ => None,
     });
     for p in unlocks.read().map(|u| u.0).chain(scripted) {
-        if !pages.pages.contains(&p) {
+        if p < PAGE_COUNT && !pages.pages.contains(&p) {
             pages.pages.push(p);
             tips.write(TutorialTip(p));
         }

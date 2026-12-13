@@ -12,9 +12,11 @@
 //! The props come and go with their level ([`LevelPhysicsProps`]; no saved state).
 //!
 //! PORT: the prop is a life-1 [`Combatant`] — the first hit "kills" it, which tosses the whole mesh
-//! ([`PropTossed`]) with that hit's impulse; the class has no `brokenMesh`, so it does not break into pieces, and
-//! later hits find nothing. It blocks no pathing (the engine's prop is a pushable crowd agent; the port does not
-//! simulate crowd pushing — the prop stands until hit).
+//! ([`PropTossed`]) with that hit's impulse; the class has no `brokenMesh`, so it does not break into pieces. In the
+//! engine every later hit on the tumbling body is accepted too (`TakeAttack` stores the new direction and the next
+//! `PhysicsSync` applies another impulse); the port's tossed mesh is no longer an attackable entity, so later hits
+//! find nothing (re-pushing a moving rigid body needs the rigid-body simulation). It blocks no pathing (the
+//! engine's prop is a pushable crowd agent; the port does not simulate crowd pushing — the prop stands until hit).
 use crate::prelude::*;
 use crate::ragdoll::RagdollMotion;
 use gd_game_core::combat::{Combatant, Dead};

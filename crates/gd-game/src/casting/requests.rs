@@ -176,7 +176,7 @@ pub fn cast_requests(
                 (
                     t,
                     if straight {
-                        crate::nav::straight_move_point(&nav.0, tf.translation, p)
+                        crate::nav::straight_aim_point(&nav.0, tf.translation, p)
                     } else {
                         p
                     },
@@ -729,8 +729,11 @@ pub(crate) fn try_cast(
         return false;
     }
     // `Skill_AttackSpellReflectLink::ActivateNow`: a target beyond `maxRange` starts no link, cooldown or cost.
-    // PORT: measured feet to aim point, not emit point to emit point; a link already on the target is not
-    // looked up.
+    // An existing link on the target is refreshed before the range test (duration reset, cooldown and cost paid),
+    // but `Update` ends a link at `maxRange`, so a linked target is always in range and no lookup is needed here.
+    // PORT: measured feet to aim point; the engine measures the skill's emit point on the caster to the same-named
+    // point on the target (`World::GetDistance`, `<= maxRange`), which needs both meshes and the target's
+    // transform that this entry point does not have.
     if kind == Kind::ReflectLink
         && rec
             .f32("maxRange")

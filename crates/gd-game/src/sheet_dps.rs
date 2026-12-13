@@ -5,11 +5,15 @@
 //! The formulas are `gd_sim::dps`. The skill's cooldown reduction counts
 //! only its unconditional values (`GetTotalSkillAttribute` without the chance roll).
 //! The damage per hit of a mouse skill is the sum of its rollover lines ([`SheetDps::hits`]); the Weapon Damage row
-//! combines the weapon attack's two hands (`CharacterWindow::CombineHandDamage`). PORT: `CharacterWindow::UpdatePage1`
-//! also adds `Player::CalculateSkillDps` of each learned secondary to the page's number (`Player::CalculateDps`, the
-//! item comparison's, does not). A `SkillSecondary` class derives from `Skill`, not `SkillActivated`, and gets no rate
-//! or cooldown in that call, so only `SkillSecondary_BuffAttackRadiusDuration` (its average per use, ×0.95) adds
-//! anything; it is not added here.
+//! combines the weapon attack's two hands (`CharacterWindow::CombineHandDamage`). `CharacterWindow::UpdatePage1`
+//! also adds `Player::CalculateSkillDps` of each learned secondary of a mouse skill to that skill's number
+//! (`Player::CalculateDps`, the item comparison's, does not). A `SkillSecondary` gets the character's attack speed
+//! (`Character::GetAttackSpeed`) as its rate and no cooldown, so its result is the plain formula × 0.95:
+//! `SkillActivatedSpell::CalculateDPS` (shared by `SkillSecondary_ForkLightning`, `…_AttackProjectileOrbiting`,
+//! `…_AttackProjectileRing`, `…_AttackRadius`; `SkillSecondary_ChainLightning` only with `targetPrimary`) is the
+//! main hand's average × the rate, `SkillSecondary_Tether::CalculateDPS` the average × 1000 /
+//! `timeBetweenAttacks` × the rate, `SkillSecondary_BuffAttackRadiusDuration` the average per use; the other
+//! classes add 0 ([`secondary_dps`]).
 use crate::prelude::*;
 use gd_formats::name::Name;
 // The accumulator counts a global-chance "one of" group (Elemental Infusion's cold / fire /
@@ -154,7 +158,7 @@ type SkillValues = (
 
 /// `Player::CalculateSkillDps` for one hotbar skill (the default attack when it cannot be used with
 /// the worn weapons or is unknown).
-fn skill_dps(i: &Inputs, skill: Sym) -> Option<SkillValues> {
+fn skill_dps(i: &Inputs, skill: Sym, with_secondaries: bool) -> Option<SkillValues> {
     let data = i.data;
     let usable = |s: Sym| {
         data.db
@@ -290,7 +294,7 @@ fn skill_dps(i: &Inputs, skill: Sym) -> Option<SkillValues> {
         // `SkillActivatedWeapon`); the other pool classes use `SkillActivatedWeaponPool::CalculateDPS`.
         if class == "Skill_WeaponPool_ChargedFinale" {
             // `Player::CalculateDps` / `CharacterWindow::UpdatePage1` pass the weapon attack's damage in.
-            let [(m1, x1), (m2, x2)] = skill_dps(i, default_skill(i))?.3;
+            let [(m1, x1), (m2, x2)] = skill_dps(i, default_skill(i), false)?.3;
             (info.base_min, info.base_max) = ([m1, m2], [x1, x2]);
             finale_dps(&info)
         } else if matches!(
@@ -355,13 +359,53 @@ fn skill_dps(i: &Inputs, skill: Sym) -> Option<SkillValues> {
     let hit = breakdown
         .iter()
         .fold((0.0, 0.0), |(a, b), l| (a + l.2, b + l.3));
+    let secondary: f32 = if with_secondaries {
+        secondary_recs
+            .iter()
+            .map(|&(r, l)| secondary_dps(i, r, l))
+            .sum()
+    } else {
+        0.0
+    };
     Some((
         rec.str("skillDisplayName").unwrap_or_default().to_owned(),
-        finish(dps, cooldown, cdr),
+        finish(dps, cooldown, cdr) + secondary,
         hit,
         hands,
         breakdown,
     ))
+}
+
+/// `Player::CalculateSkillDps` of a learned secondary, added to its parent mouse skill's number: no cooldown, the
+/// character's attack speed as the rate, then the no-cooldown 5 % cut ([`finish`]).
+fn secondary_dps(i: &Inputs, rec: &Record, li: usize) -> f32 {
+    let mut u = SkillUse::new(rec, li);
+    u.hands = i.links.map(|l| l.hands);
+    let (min, max) = display_damage(i.rules, i.profile, &Some(u));
+    let info = Info {
+        min: [min, 0.0],
+        max: [max, 0.0],
+        rate: i.profile.speeds[1],
+        ..Default::default()
+    };
+    let dps = match rec.class {
+        "SkillSecondary_ForkLightning"
+        | "SkillSecondary_AttackProjectileOrbiting"
+        | "SkillSecondary_AttackProjectileRing"
+        | "SkillSecondary_AttackRadius" => spell_dps(&info),
+        "SkillSecondary_ChainLightning" if rec.i32("targetPrimary").unwrap_or(0) != 0 => {
+            spell_dps(&info)
+        }
+        "SkillSecondary_Tether" => {
+            (min + max) * 500.0 / rec.i32("timeBetweenAttacks").unwrap_or(100) as f32 * info.rate
+        }
+        "SkillSecondary_BuffAttackRadiusDuration" => buff_radius_dps(&Info {
+            active_duration: level_value(rec, "skillActiveDuration", li).unwrap_or(0.0),
+            ..info
+        }),
+        _ => 0.0,
+    };
+    finish(dps, 0.0, 0.0)
 }
 
 /// `SkillManager::GetDefaultSkillId(0)`: the first granted skill of the active shapeshift form (the sub skills of
@@ -377,12 +421,12 @@ fn default_skill(i: &Inputs) -> Sym {
 
 pub fn calculate(i: &Inputs) -> SheetDps {
     // The weapon attack's line is the default skill's (a form's first granted skill).
-    let w = skill_dps(i, default_skill(i));
+    let w = skill_dps(i, default_skill(i), false);
     let (weapon, weapon_hands) = w.map_or((0.0, [(0.0, 0.0); 2]), |w| (w.1, w.3));
     // The Weapon Damage row: `CharacterWindow::CombineHandDamage` of the attack's two hand accumulators.
     let weapon_hit = gd_sim::sheet::both_hands(weapon_hands[1], weapon_hands[0], true);
     let slot = |n: usize| i.caster.slots[n].filter(|s| !s.as_str().is_empty());
-    let one = |n: usize| slot(n).and_then(|s| skill_dps(i, s));
+    let one = |n: usize| slot(n).and_then(|s| skill_dps(i, s, true));
     let split = |v: Option<SkillValues>| match v {
         Some((tag, dps, hit, _, lines)) => (Some((tag, dps)), hit, lines),
         None => (None, (0.0, 0.0), Vec::new()),
@@ -502,8 +546,8 @@ impl crate::prelude::Plugin for SheetDpsPlugin {
 pub fn primary_dps(i: &Inputs) -> f32 {
     i.caster.slots[SLOT_LEFT]
         .filter(|s| !s.as_str().is_empty())
-        .and_then(|s| skill_dps(i, s))
-        .or_else(|| skill_dps(i, default_skill(i)))
+        .and_then(|s| skill_dps(i, s, false))
+        .or_else(|| skill_dps(i, default_skill(i), false))
         .map_or(0.0, |v| v.1)
 }
 

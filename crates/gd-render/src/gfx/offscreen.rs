@@ -32,7 +32,7 @@ use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::camera::{Camera, Projection, RenderTarget};
 use anvil_scene::image::Image;
-use anvil_scene::math::{Mat4, Vec4};
+use anvil_scene::math::Vec4;
 use anvil_scene::mesh::Mesh3d;
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_scene::transform::GlobalTransform;
@@ -50,7 +50,7 @@ use crate::render::material::GdMaterial;
 use anvil_gfx::gpu;
 use anvil_gfx::mesh::GpuMeshes;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{DollRig, GfxView, Globals, ViewAddrs};
+use anvil_gfx::view::{Bone, DollRig, GfxView, Globals, ViewAddrs};
 use gd_formats::pfx::Blend;
 
 /// The layers whose image-target cameras render offscreen: the dolls (gd-game-core
@@ -76,7 +76,7 @@ pub struct OffscreenView {
     pub draws: Vec<WorldDraw>,
     /// Per skinned draw: its index in `draws` and its palette's `(start, len)` in `bones`.
     pub skins: Vec<(usize, u32, u32)>,
-    pub bones: Vec<Mat4>,
+    pub bones: Vec<Bone>,
     pub fx: Vec<FxDraw>,
     /// The glow target whose `GlowComposite` this view draws (layer 26): the host blurs
     /// it and adds the composite over this view's finished target (`gfx::glow`).
@@ -85,7 +85,7 @@ pub struct OffscreenView {
     /// the distort meshes (post-object style first) then the `particledistort*` emitters, with the
     /// skinned meshes' palettes in `distort_bones`.
     pub distort: Vec<DistortDraw>,
-    pub distort_bones: Vec<Mat4>,
+    pub distort_bones: Vec<Bone>,
 }
 
 /// The cameras that render to an image (offscreen views, the scene glow).
@@ -610,38 +610,23 @@ impl OffscreenViews {
                     None,
                 );
             }
-            // Clear the target + depth first: a view with no draws (hidden doll) still ends
-            // up transparent, and the FX pass never loads an uninitialised attachment.
+            // The world pass clears the target + depth even with nothing to draw: a view with no draws (hidden
+            // doll) still ends up transparent, and the FX pass never loads an uninitialised attachment.
             let depth_clear = if v.view.uniform.clip_from_view.z_axis.z == 0.0 {
                 0.0
             } else {
                 1.0
             };
-            {
-                let _ = encoder.begin_rendering(&gpu::Rendering {
-                    reads: &[],
-                    colors: &[gpu::Attachment {
-                        view: target.view,
-                        load: gpu::Load::Clear(v.clear),
-                        store: true,
-                    }],
-                    depth: Some(gpu::DepthAttachment {
-                        view: depth.view,
-                        load: gpu::Load::Clear(depth_clear),
-                        store: true,
-                        read_only: false,
-                    }),
-                });
-            }
             drawer.world_frame.draw(
                 encoder,
                 target.view,
                 depth.view,
                 &drawer.world_pipelines,
                 meshes,
-                gpu::Load::Load,
-                gpu::Load::Load,
+                gpu::Load::Clear(v.clear),
+                gpu::Load::Clear(depth_clear),
                 super::world::WorldPart::All,
+                &mut super::driver::GpuMarks::default(),
             );
             if fx_ready {
                 drawer.fx_frame.draw(

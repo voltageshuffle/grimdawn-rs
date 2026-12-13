@@ -100,6 +100,8 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
         .unwrap()
         .translation
         .x = 2.0;
+    // `Npc::Converse`'s 1 s talk cooldown has to pass first.
+    g.with_story(|rt| rt.story.game.time_ms += 1000);
     g.app
         .world_mut()
         .write_message(ConversationRequest::Talk(NPC));

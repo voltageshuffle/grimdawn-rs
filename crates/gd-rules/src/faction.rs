@@ -181,6 +181,15 @@ pub fn type_of(name: &str) -> Option<usize> {
     (n <= 40).then_some(6 + n)
 }
 
+/// `FactionPack::GetFactionFromString`: a script's or record's faction name (any case) → the type index, which is
+/// also the index into [`KEYS`]: the [`type_of`] names plus `NeutralNPC` for `User1`.
+pub fn from_string(name: &str) -> Option<usize> {
+    if name.trim().eq_ignore_ascii_case("neutralnpc") {
+        return Some(7);
+    }
+    type_of(name)
+}
+
 /// `GetFactionTag`: `tagFaction` + the type name (`tagFactionSurvivors`, `tagFactionUser0` = "Rovers").
 pub fn tag(i: usize) -> Option<&'static str> {
     TAGS.get(i).copied()
@@ -512,8 +521,7 @@ pub fn standing_colour(levels: &Levels, v: i32) -> &'static str {
 }
 
 /// A faction writ / bounty (`ItemFactionBooster`, `ItemFactionWarrant`). `ItemFactionBooster::Load`:
-/// `boostedMultiplier` and `boostedFaction` (`FactionPack::GetFactionFromString`: the
-/// type names, any case, and `NeutralNPC` for `User1`); the warrant shares the load.
+/// `boostedMultiplier` and `boostedFaction` ([`from_string`]); the warrant shares the load.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Booster {
     pub faction: usize,
@@ -529,12 +537,7 @@ impl Booster {
             "ItemFactionWarrant" => true,
             _ => return None,
         };
-        let name = r.str("boostedFaction")?;
-        let faction = if name.trim().eq_ignore_ascii_case("neutralnpc") {
-            7
-        } else {
-            type_of(name)?
-        };
+        let faction = from_string(r.str("boostedFaction")?)?;
         Some(Self {
             faction,
             multiplier: r.f32("boostedMultiplier").unwrap_or(0.0),

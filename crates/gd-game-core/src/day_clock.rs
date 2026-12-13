@@ -6,7 +6,9 @@
 //! `SetTime(GameEngine::GetNewCharacterTimeOfDay)`: `newCharacterTime` of `gameengine.dbr` (9.0 when
 //! absent, 2.0 in the stock data).
 //!
-//! PORT: the clock is reset to 9.0 per session (the engine's `Reset` calls not traced).
+//! The clock is not saved. `AmbianceManager::Reset` runs when the engine is built and whenever the game returns to
+//! the main menu (`Engine::UnloadWorld`, `GameEngine::ExitPlayingMode`), so every game load starts at 9.0; map
+//! changes keep it. Only a new character's first entry sets another hour.
 use crate::prelude::*;
 use anvil_platform::math::Precise as _;
 use core::f32::consts::PI;

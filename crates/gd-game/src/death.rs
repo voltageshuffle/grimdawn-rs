@@ -10,7 +10,8 @@
 //! the maximum level, where `ExperienceLevelControl::AddExperience` keeps the total at that floor. The stone
 //! comes whatever the loss (`ControllerPlayer::CharacterIsDying` → `GameEngine::CreateGravestone`; a zero one
 //! redeems nothing). The registered loss lives only in `GameEngine` (never saved), so after a
-//! reload the engine's stone gives nothing back. PORT: the stone is not persisted either: it lasts the session.
+//! reload the engine's stone gives nothing back. The stone is not saved either: it is a `GameEngine` list entry
+//! (`GameEngine::CreateGravestoneNetHook`) that no save writer serialises, so it lasts the loaded game.
 //!
 //! Softcore characters come back at the difficulty's current respawn point (`Player::GetClosestRespawnPoint`):
 //! `PlayerStart` holds that point and `combat::dead_bodies` moves the body there.

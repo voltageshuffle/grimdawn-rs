@@ -38,6 +38,10 @@ float3 graded(float2 uv)
 {
     PostSettings* s = pc.settings;
     float3 c = g_tex2d[pc.src].Sample(g_samplers[pc.smp], uv).rgb;
+#if defined(GD_POST_MERGED)
+    // `pc.src` is the HDR frame here: the tonemap pass's curve, per tap.
+    c = saturate(pc.tonemap != 0u ? tonemap(c) : c);
+#endif
     if (s->bloom.w > 0.5) {
         // composite.ssh lighten: One / One onto the UNORM frame.
         c = saturate(c + g_tex2d[pc.aux].Sample(g_samplers[pc.smp], uv).rgb);
@@ -62,6 +66,22 @@ float4 finish(FullscreenOut i) : SV_Target0
     float3 c = graded(i.uv);
     return float4(c, 1.0);
 }
+
+#if defined(GD_AA_FXAA_FAST)
+// The frame's luma for the fast FXAA (`gd_post_fxaa.slang`), written to the alpha of the frame it reads.
+float luma_of(float3 c)
+{
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+// `finish` into the FXAA source: luma in alpha.
+[shader("fragment")]
+float4 finish_luma(FullscreenOut i) : SV_Target0
+{
+    float3 c = graded(i.uv);
+    return float4(c, luma_of(c));
+}
+#endif
 
 // downsample.ssh `normal` over the graded frame: one bilinear tap per half-size texel (its centre
 // lies between 2 × 2 source texels: their mean). The graded frame is not stored, so the 4 texels
@@ -91,3 +111,13 @@ float4 depth_of_field(FullscreenOut i) : SV_Target0
     float3 c = lerp(base, blur, f);
     return float4(c, 1.0);
 }
+
+#if defined(GD_AA_FXAA_FAST)
+// `depth_of_field` into the FXAA source: luma in alpha.
+[shader("fragment")]
+float4 depth_of_field_luma(FullscreenOut i) : SV_Target0
+{
+    float4 c = depth_of_field(i);
+    return float4(c.rgb, luma_of(c.rgb));
+}
+#endif

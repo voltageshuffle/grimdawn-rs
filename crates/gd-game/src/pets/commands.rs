@@ -261,7 +261,7 @@ pub(super) fn dismiss(
 
 /// `Monster::UnJoinLeader(false)` on a quest pet (`PetPen::ReleaseEntry` mode 2): it stays alive
 /// with the owner's faction; it loses banner, leader, anger and target, and leaves the pen.
-/// PORT: the leaderless pet stands still ([`ReleasedQuestPet`]).
+/// PORT: the leaderless pet stands still ([`ReleasedQuestPet`]; the engine's keeps its monster AI, see there).
 pub(super) fn release_quest_pet(commands: &mut Commands, e: Entity, cb: &mut Combatant) {
     cb.target = None;
     commands

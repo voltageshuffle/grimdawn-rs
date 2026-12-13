@@ -19,6 +19,26 @@
 //!   conditions hold; with none the window adds "End Conversation"
 //!   ([`DialogView::END`]); no candidate at all closes the window;
 //! * long texts are paged (`split_pages`); the responses show on the last page.
+//! * a reply row's bitmap follows the reply step's own type, its empty-text fallback is
+//!   `ConversationStep::GetTypeTag` ([`DialogView::responses`]: a link's target's tag).
+//!
+//! A step's conditions are a `ScriptableConditionCollection` evaluated with `Evaluate(entity, false)` (nothing is
+//! skipped): mode 0 needs every entry, mode 1 any (none: false), any other mode fails; no collection holds. Each
+//! entry's own `Evaluate` ([`Story::eval_condition`]), traced per type:
+//! * quest state: `OnQuest` (any task in progress), `QuestTaskComplete` (state 3), `OnQuestTask` (state 2), all
+//!   `== value`; an unknown quest makes the first two false and `OnQuestTask` `!value` (an unknown task too);
+//!   `QuestBlocked` is `value == any non-complete blocked task` (never alone); `HasQuestObjective` is false unless
+//!   the task is in progress, then `value ==` the task's `AreObjectivesMet` (objective uid 0) or that objective's
+//!   own collection evaluated live;
+//! * player numbers (`Experience`, `Level`, `Money`, `Tribute`, `TotalDevotion`): `actual <op> wanted`; `Difficulty`
+//!   and `Challenge`: `wanted <op> actual`; `HasItem`: the stash item count `<op> count` (complete items only unless
+//!   variant 1 says otherwise); `CheckRandomValue`: the named value (0 until generated) `<op> value`;
+//! * `HasFaction`: the standing `<op>` the file's integer as a float; false for a name
+//!   `FactionPack::GetFactionFromString` does not know;
+//! * flags: `HasToken`, `ServerHasToken`, `AnyoneHasToken`, `Hardcore`, `HasMastery`, `SkillToggled` compare the
+//!   answer with the entry's bool; `LuaScript` converts the result by its return type (0 `lua_toboolean`,
+//!   1 `lua_tonumber`, 2 string, 3 nil check) and is false when the function failed or does not exist;
+//!   types 13 and 17 are always false.
 //!
 //! A type 8 step ("random speech") takes the text index of a
 //! random direct `IsAvailable` speech child, keeping its own when there is none
@@ -141,9 +161,11 @@ pub struct DialogView {
     pub pages: Vec<String>,
     /// While not the last page, the window offers only "Continue" (`tagContinue`).
     pub page: usize,
-    /// (step index, text, type tag) of each available response; with none,
-    /// [`DialogView::END`] is the only entry.
-    pub responses: Vec<(u32, String, &'static str)>,
+    /// (step index, text, tag, own tag) of each available response; with none,
+    /// [`DialogView::END`] is the only entry. `tag` is `ConversationStep::GetTypeTag` (a link's target's
+    /// tag), the text shown when `text` is empty; `own tag` is the response step's own type tag
+    /// (a link: `tagContinue`), which picks the row's bitmap (`ConversationWindow::BuildReplyRows`).
+    pub responses: Vec<(u32, String, &'static str, &'static str)>,
     /// Empty: none. `ConversationStep::PlayVO`: a link's (type 7) is that of its
     /// first non-link target; a type 8 step plays its own, not the drawn child's.
     pub voice: String,
@@ -360,7 +382,7 @@ impl Story {
                     if !faction.as_str().trim().eq_ignore_ascii_case(npc_faction) {
                         break;
                     }
-                    let missing = (*value as f32 - self.player.faction_sym(*faction)) as i32;
+                    let missing = (*value as f32 - self.player.faction(faction.as_str())) as i32;
                     if missing > 0 && *value > deficit {
                         deficit = missing;
                         best = Some((faction.as_str().to_owned(), missing));
@@ -377,13 +399,26 @@ impl Story {
     }
 
     /// `Npc::IsAvailableForConversations` (without the per-player list): in the world, its own flag
-    /// (`SetAvailableForConversations`) and `GameEngine.npcTalkAllowed` (`Game.AllowNpcTalk`).
+    /// (`SetAvailableForConversations`), `GameEngine.npcTalkAllowed` (`Game.AllowNpcTalk`) and no talk cooldown
+    /// left ([`Self::start_talk_cooldown`]).
     pub fn npc_available(&self, id: u32) -> bool {
         self.game.survival.npc_talk
             && self
                 .entities
                 .get(id)
                 .is_some_and(|o| o.in_world && o.available_for_conversation)
+            && !self
+                .game
+                .talk_ready
+                .iter()
+                .any(|&(n, t)| n == id && t > self.game.time_ms)
+    }
+
+    /// `Npc::Converse`: the NPC takes no new conversation for 1000 ms.
+    pub fn start_talk_cooldown(&mut self, id: u32) {
+        let now = self.game.time_ms;
+        self.game.talk_ready.retain(|&(n, t)| n != id && t > now);
+        self.game.talk_ready.push((id, now + 1000));
     }
 
     /// The NPC's conversation has a speech now.
@@ -406,7 +441,7 @@ impl Story {
         }
         let view = self.advance(ci, conv, npc, 0);
         if view.is_none() {
-            self.log(format!(
+            self.log(format_args!(
                 "No available speech found for conversation '{}'!",
                 convs.paths[ci as usize]
             ));
@@ -449,11 +484,12 @@ impl Story {
                         | StepType::Link
                 );
                 if response && self.eval_conditions(c.conditions.as_ref(), &[]) {
+                    let own = c.kind.tag();
                     let tag = match (c.kind, c.link.and_then(|l| find(&conv.root, l))) {
                         (StepType::Link, Some(t)) => t.kind.tag(),
-                        (k, _) => k.tag(),
+                        _ => own,
                     };
-                    responses.push((c.index, conv.text(c).to_string(), tag));
+                    responses.push((c.index, conv.text(c).to_string(), tag, own));
                 }
             }
             if shown.is_none() {
@@ -485,7 +521,8 @@ impl Story {
         }
         let (text, voice) = shown?;
         if responses.is_empty() {
-            responses.push((DialogView::END, String::new(), StepType::End.tag()));
+            let end = StepType::End.tag();
+            responses.push((DialogView::END, String::new(), end, end));
         }
         let view = DialogView {
             npc,
@@ -568,7 +605,8 @@ impl Story {
     ///    task's objectives are met ([`Story::task_objectives_met`]) and 1
     ///    otherwise; children are visited after (a later hit overwrites,
     ///    except that a 4 returns from its own step's action list at once;
-    ///    a speech child ends the child scan);
+    ///    an available speech child ends the child scan, an unavailable one
+    ///    does not);
     /// 2. else 2 when a quest completed by one of the conversation's steps
     ///    (`Conversation::CollectQuestReferences`: non-link steps' actions,
     ///    depth first) has any task in progress (`Quest2Task::InProgress`:
@@ -606,11 +644,12 @@ impl Story {
         }
     }
 
-    fn quest_punctuation(&self, conv: &Conversation, step: &Step, out: &mut Punctuation) {
+    /// `Conversation::GetQuestPunctuation`; false for an unavailable step.
+    fn quest_punctuation(&self, conv: &Conversation, step: &Step, out: &mut Punctuation) -> bool {
         use super::quest::{STATE_AVAILABLE, STATE_IN_PROGRESS};
         use gd_formats::qst::Action;
         if !self.step_available(conv, step) {
-            return;
+            return false;
         }
         let actions = if step.kind == StepType::Link {
             actions_of(conv, step)
@@ -642,7 +681,7 @@ impl Story {
                     }
                     if self.task_objectives_met(qi, ti) {
                         *out = Punctuation::QuestionGold;
-                        return;
+                        return true;
                     }
                     *out = Punctuation::Exclamation;
                 }
@@ -651,12 +690,12 @@ impl Story {
         }
         if step.kind != StepType::Link {
             for c in &step.children {
-                self.quest_punctuation(conv, c, out);
-                if c.kind == StepType::Speech {
+                if self.quest_punctuation(conv, c, out) && c.kind == StepType::Speech {
                     break;
                 }
             }
         }
+        true
     }
 }
 

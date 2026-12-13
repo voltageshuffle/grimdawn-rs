@@ -50,8 +50,12 @@
 //! as a monster's, the candidates being live friends within `ViewDistance` that have no leader or are
 //! quest pets (`ChooseBestAllyToBuff`) and lack the buff. Pets have a mana pool, full at the summon
 //! ([`Pet::energy`]), spent and burned through the drain pool `CharacterBio::Update` empties (see `ai.rs`). Buffs and initial skills wait out their `skillCooldownTime`.
-//! PORT: the defend / attacked responses are folded into "found a target"; `instantCast` toggles
-//! skip the cast animation.
+//! `DefaultEnemyFoundResponse` (a target other than the state's) and `DefaultAttackedResponse` (an attacker other
+//! than the state's, when `BuffSelfBehavior` is WhenEnemyIsSeen) both run it, and so do the ally-attacked /
+//! ally-needs-help responses; the use is a `UseSkillOnAlly` on itself, an `AttackAction`, so the cast animation
+//! plays whatever `instantCast` says (it only picks the player's request path). PORT: the attacked and ally
+//! responses are folded into "found a target" (a new most-hated target, [`Pet::prev_target`]): an attacker the pet
+//! does not pick as target buffs it only when it does.
 //!
 //! Commands ([`PetCommand`]): the "Pet Attack" skill (`Skill_PetAttack`, granted to every player)
 //! orders every pet of the caster: a target under the cursor → `RequestAllyAttackConfigCmd`, else a
@@ -64,7 +68,8 @@
 //!   the end or on failure. A moving pet does not fight and ignores attack requests, but gains anger.
 //! - Passive states ignore both; Startup ignores requests from a player ([`Pet::startup`]). Startup
 //!   plays animation type 19 (Spawn) once and leaves for Idle at its "End" (at once without one).
-//!   PORT: "End" is the scripted animation's state ending.
+//!   (`ControllerMonsterStateStartup::HandleEvent`: the "End" event of the played clip; the initial skills then
+//!   run at that "End" if the animation played.)
 //! - Sounds: `petAttackSound` / `petAcknowledgeSound`; no stock record sets them.
 //!
 //! Stances ([`Stance`]): `controller` (Normal), `controllerAggressive`, `controllerDefensive`. The

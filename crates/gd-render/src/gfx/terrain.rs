@@ -2,9 +2,14 @@
 //! surface through the port's own pipelines.
 //!
 //! Collects `MeshMaterial3d<GdTerrainMaterial>` entities and records the draws (material records: see
-//! `gd_terrain_port.slang`). In the window frame the terrain draws after the world's opaque part, which owns the
-//! depth clear (`clear_depth` false); the reflection frame's terrain clears. A separate
-//! frame can draw the mirrored reflection view into its target before the reflected world meshes.
+//! `gd_terrain_port.slang`). In the window frame the terrain draws ([`TerrainFrame::record`]) inside the world's
+//! pass after its opaque part, which owns the depth clear; the reflection frame's terrain has a pass of its own
+//! ([`TerrainFrame::draw`]) and clears. A separate frame can draw the mirrored reflection view into its target
+//! before the reflected world meshes.
+//!
+//! Point lights: each draw carries the mask of the env lights whose sphere meets its chunk's bounds
+//! ([`super::world::light_mask`], `light_masks` beside `DrawData`); the fragment shader walks only those bits, and
+//! takes the sun and point shadow taps only where the light adds something. The recorded draw holds its pipeline.
 //! PORT: terrain reflects at enabled quality levels, unlike the engine's reflection content mask.
 
 use alloc::vec::Vec;
@@ -37,6 +42,8 @@ pub(super) struct TerrainPush {
     pub(super) env: u64,
     pub(super) shadow: u64,
     pub(super) material: u64,
+    /// The per-draw point-light masks (`[u32; 2]` per draw, bit i = env light i may reach the draw's chunk).
+    pub(super) light_masks: u64,
     pub(super) shadow_sun: u32,
     pub(super) shadow_points: u32,
 }
@@ -118,6 +125,8 @@ pub struct TerrainFrame {
     draws: Vec<RecordedDraw>,
     visible_draws: Vec<usize>,
     records: Vec<DrawData>,
+    /// The point lights each record's draw can reach ([`super::world::light_mask`]).
+    light_masks: Vec<[u32; 2]>,
     depth_clear: f32,
     push: Option<TerrainPush>,
     /// The shadow maps the receivers sample; the pass lists them in its `reads`.
@@ -126,7 +135,7 @@ pub struct TerrainFrame {
 
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
-    variant: TerrainVariant,
+    pipeline: gpu::RenderPipeline,
     material: u64,
 }
 
@@ -147,6 +156,9 @@ impl TerrainFrame {
         materials: &Assets<GdTerrainMaterial>,
         stamps: &state::Stamps<GdTerrainMaterial>,
         env: u64,
+        // The CPU copy of the env record for the point-light masks; empty: every light may reach every chunk (views
+        // whose shading never reads the point lights).
+        lights: &[[f32; 4]],
         default_bones: gpu::Buffer,
         shadow: u64,
         shadow_views: &super::shadow::ShadowViews,
@@ -178,6 +190,7 @@ impl TerrainFrame {
         }
         self.draws.clear();
         self.records.clear();
+        self.light_masks.clear();
         self.materials.retain(|id, m| {
             let live = materials.get(*id).is_some();
             if !live {
@@ -186,15 +199,49 @@ impl TerrainFrame {
             live
         });
         let bones = gfx.buffer_address(default_bones);
+        // The last draw's material and pipeline: consecutive chunks mostly share both.
+        let mut last_material: Option<(AssetId<GdTerrainMaterial>, u64)> = None;
+        let mut last_pipeline: Option<(bool, bool, gpu::RenderPipeline)> = None;
         for vi in 0..self.visible_draws.len() {
             let draw = &draws[self.visible_draws[vi]];
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
-            let Some(material) =
-                self.material_address(gfx, textures, materials, stamps, draw.material)
-            else {
-                continue;
+            // Only meshes with a real tangent attribute take the tangent frame (patches whose
+            // decoration carries tangents); the grid chunks have none — the zero upload default
+            // would collapse the normal frame to NaN.
+            let pipeline = match last_pipeline {
+                Some((tangents, blended, pipeline))
+                    if tangents == gpu.has_tangents && blended == draw.blended =>
+                {
+                    pipeline
+                }
+                _ => {
+                    let Some(pipeline) = p.get_or_build(
+                        gfx,
+                        format,
+                        depth_format,
+                        gpu.has_tangents,
+                        draw.blended,
+                        depth_compare,
+                    ) else {
+                        continue;
+                    };
+                    last_pipeline = Some((gpu.has_tangents, draw.blended, pipeline));
+                    pipeline
+                }
+            };
+            let material = match last_material {
+                Some((id, address)) if id == draw.material => address,
+                _ => {
+                    let Some(address) =
+                        self.material_address(gfx, textures, materials, stamps, draw.material)
+                    else {
+                        continue;
+                    };
+                    last_material = Some((draw.material, address));
+                    address
+                }
             };
             self.records.push(DrawData {
                 world_from_local: draw.world_from_local,
@@ -202,33 +249,24 @@ impl TerrainFrame {
                 tag: u32::MAX,
                 bone_count: 1,
             });
-            // Only meshes with a real tangent attribute take the tangent frame (patches whose
-            // decoration carries tangents); the grid chunks have none — the zero upload default
-            // would collapse the normal frame to NaN.
-            let _ = p.get_or_build(
-                gfx,
-                format,
-                depth_format,
-                gpu.has_tangents,
-                draw.blended,
-                depth_compare,
-            );
+            self.light_masks.push(super::world::light_mask(
+                lights,
+                gpu.bounds,
+                draw.world_from_local,
+            ));
             self.draws.push(RecordedDraw {
                 mesh: draw.mesh,
-                variant: (
-                    format,
-                    depth_format,
-                    gpu.has_tangents,
-                    draw.blended,
-                    depth_compare,
-                ),
+                pipeline,
                 material,
             });
         }
-        let draws_address = if self.records.is_empty() {
-            0
+        let (draws_address, masks_address) = if self.records.is_empty() {
+            (0, 0)
         } else {
-            arena.push_slice(&self.records).address
+            (
+                arena.push_slice(&self.records).address,
+                arena.push_slice(&self.light_masks).address,
+            )
         };
         self.push = Some(TerrainPush {
             view: addrs.view,
@@ -237,6 +275,7 @@ impl TerrainFrame {
             env,
             shadow,
             material: 0,
+            light_masks: masks_address,
             shadow_sun: gfx.view_index(shadow_views.sun),
             shadow_points: gfx.view_index(shadow_views.points),
         });
@@ -293,7 +332,6 @@ impl TerrainFrame {
         encoder: &mut gpu::CommandEncoder,
         target: gpu::TextureView,
         depth: gpu::TextureView,
-        p: &TerrainPipelines,
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
         clear_depth: bool,
@@ -325,18 +363,24 @@ impl TerrainFrame {
                 read_only: false,
             }),
         });
+        self.record(&mut pass, meshes);
+    }
+
+    /// Records the draws into the open `pass` (its `reads` the shadow maps).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, meshes: &GpuMeshes) {
         let Some(mut push) = self.push else {
             return;
         };
         let mut current = 0u64;
+        let mut current_pipeline: Option<gpu::RenderPipeline> = None;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
-            let Some(pipe) = p.variants.get(&draw.variant) else {
-                continue;
-            };
-            pass.set_pipeline(*pipe);
+            if current_pipeline != Some(draw.pipeline) {
+                pass.set_pipeline(draw.pipeline);
+                current_pipeline = Some(draw.pipeline);
+            }
             if current == 0 {
                 push.material = draw.material;
                 pass.push(0, &push);

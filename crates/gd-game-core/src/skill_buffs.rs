@@ -47,6 +47,9 @@ pub struct ReceivedBuff {
     pub contagion: Option<Contagion>,
     /// Seconds to the buff's next own bonus (`SkillBuff.bonusTimer`: 0 when created, then 1 s).
     pub heal: f32,
+    /// The buff record's `autoCastSkill` and `autoCastController` (both set and the controller record present),
+    /// resolved when the buff is made: the proc the holder gets while it runs (`gd_game::autocast`).
+    pub autocast: Option<(Sym, Sym)>,
 }
 
 /// `spreadTimer`, `spreadBudget`, `SkillBuff.spreading`.
@@ -136,6 +139,12 @@ impl ReceivedBuff {
         let contagion = rec
             .filter(|r| r.class == CONTAGEOUS)
             .map(|r| Contagion::install(r, level_index));
+        let autocast = rec.and_then(|r| {
+            let skill = r.str("autoCastSkill").filter(|s| !s.is_empty())?;
+            let ctl = r.str("autoCastController").filter(|s| !s.is_empty())?;
+            db.get(ctl)?;
+            Some((Sym::new(skill), Sym::new(ctl)))
+        });
         Self {
             buff,
             skill,
@@ -149,6 +158,7 @@ impl ReceivedBuff {
             hold,
             contagion,
             heal: 0.0,
+            autocast,
         }
     }
 

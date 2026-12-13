@@ -17,16 +17,16 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use anvil_ecs::prelude::*;
+use anvil_gfx::view::Bone;
 use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
-use anvil_scene::math::Mat4;
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_scene::transform::GlobalTransform;
 use anvil_tasks::{ComputeTaskPool, TaskPool};
 
 use crate::model::SkinPalette;
 
-pub type Palette<'a> = Cow<'a, [Mat4]>;
+pub type Palette<'a> = Cow<'a, [Bone]>;
 
 /// The palette of `skin`; `None` when the bindposes or a joint are missing, so a skinned mesh never
 /// draws with a partial palette.

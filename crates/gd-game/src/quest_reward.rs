@@ -19,9 +19,10 @@
 //!   own RNG and `Execute` gives exactly those. GiveRandomItem shows one icon per rolled item (a stack size above 1
 //!   drawn at the lower right), GiveItem the first info item with the action's count.
 //!
-//! PORT: the port reads the frame's `QuestTaskStarted` / `QuestTaskCompleted` story effects; a start counts whenever
-//! its incentives hold reward actions (the engine's "was available" test is not visible in the effect), and so does
-//! every completion, including `Complete(false)` (which queues nothing in the engine). A GiveRandomItem's items are
+//! The port reads the frame's `QuestTaskStarted` / `QuestTaskCompleted` story effects, which carry the engine's queue
+//! tests: `Quest2Task::Start` queues only a task that was available (state 1; its other test, the multiplayer-complete
+//! flag, is never set in single player) whose incentives hold reward actions, and `Complete(true)` of a task in
+//! progress queues it when its rewards do; `Complete(false)` queues nothing. PORT: A GiveRandomItem's items are
 //! rolled by `crate::loot::story_rewards` when its effect runs and handed over through [`RandomRewardRolls`]: the
 //! same items the player received. Every shipped GiveRandomItem action is a reward event, so its roll and its
 //! task's completion share the frame; a table's batches match its actions in order. A GiveItem icon is its record
@@ -235,8 +236,16 @@ pub fn show_rewards(
     let mut queued: Vec<(usize, Vec<u32>)> = Vec::new();
     for StoryEffect(e) in effects.read() {
         let (quest, task, start) = match e {
-            Effect::QuestTaskStarted { quest, task } => (*quest, *task, true),
-            Effect::QuestTaskCompleted { quest, task } => (*quest, *task, false),
+            Effect::QuestTaskStarted {
+                quest,
+                task,
+                queued: true,
+            } => (*quest, *task, true),
+            Effect::QuestTaskCompleted {
+                quest,
+                task,
+                queued: true,
+            } => (*quest, *task, false),
             _ => continue,
         };
         let Some(qi) = defs.by_id(quest) else {

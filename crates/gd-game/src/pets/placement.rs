@@ -51,8 +51,11 @@
 //!   a `targetingMode` other than `Point` the target blocks its `GetExtents` and the spots pack around
 //!   the impact; else one spot: the target's coords, without one the impact's.
 //!
-//! PORT: only the spawn event's target blocks (a Reap Spirit beam that hit several foes leaves the
-//! others' footprints free). The nav probe stands in for the floor. Targeted: no line-of-sight test
+//! `TargetResult` blocks every entity of the hit-target vector it is given that `ResolveValidateTarget` accepts, and
+//! the centre is the last of them. PORT: the spawn event ([`gd_game_core::casting::SpawnPet`]) carries the beam's
+//! one target, so only it blocks (a Reap Spirit beam whose radius hit several foes leaves the others' footprints
+//! free; the beam's hit list does not reach the summoner). The nav probe stands in for the floor. Targeted: no
+//! line-of-sight test
 //! and no world ray: a centre off the nav is pulled back to where the straight line from the caster
 //! leaves walkable ground ([`crate::nav::straight_move_point`]), less the spacing.
 use crate::nav::Nav;

@@ -334,7 +334,7 @@ impl UserData for Obj {
         ) -> vm::Result<()> {
             let n = n as f32;
             let s = cx(lua).story();
-            let slot = gd_formats::sym::Sym::get(&f).and_then(crate::story::state::faction_slot);
+            let slot = gd_rules::faction::from_string(&f);
             let value = if SET {
                 n
             } else {

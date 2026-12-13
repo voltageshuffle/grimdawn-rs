@@ -236,7 +236,7 @@ pub(super) fn anger_and_sight(
 /// once more on the killer. `DoDistressCall` reaches every friend within `distressCallRange`; each runs
 /// `ControllerMonster::AllyAttacked`: when the attacker is in its pursuit range and
 /// `ShouldCareAboutDistressCall` holds (RespondToAll; RespondToSameRace: a shared
-/// `characterRacialProfile` entry; RespondToSameGroup: always equal outside the Shattered Realm) it adds
+/// `characterRacialProfile` entry; RespondToSameGroup: equal `Character::distressCallGroup`, empty except on a Shattered Realm boss floor) it adds
 /// `AllyAttackedAnger`. An idle monster also answers (`DefaultAllyAttackedResponse`) at
 /// `ChanceToRespondToDistressCall` % (default 100) with 100 anger when the attacker is not yet its enemy.
 /// The timers decay in [`monster_ai()`] before this system, so a timer armed this frame keeps its interval.
@@ -327,6 +327,7 @@ pub(super) fn anger_from_hits(
             continue;
         };
         let (from, range, race) = (ctf.translation(), cai.distress.range, cai.race);
+        let group = cai.call_group;
         let faction = cai.faction;
         let Ok(apos) = tfs.get(attacker).map(|t| t.translation()) else {
             continue;
@@ -341,6 +342,7 @@ pub(super) fn anger_from_hits(
                 continue;
             }
             let cares = match ai.respond_behavior {
+                0 => ai.call_group == group,
                 1 => ai.race.iter().any(|r| race.contains(r)),
                 _ => true,
             };

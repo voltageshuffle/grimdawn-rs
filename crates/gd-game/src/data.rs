@@ -10,6 +10,7 @@ pub struct DataPlugin {
 impl Plugin for DataPlugin {
     fn build(&self, app: &mut App) {
         let root = &self.root;
+        #[cfg(feature = "dev")]
         let t = anvil_platform::time::Instant::now();
         let data = GameData::open(root).expect("open game data");
         #[cfg(feature = "dev")]
@@ -21,6 +22,7 @@ impl Plugin for DataPlugin {
         {
             error!("GD_SURVIVAL: the Crucible does not mount: {e:#}");
         }
+        #[cfg(feature = "dev")]
         info!(
             "mounted {} files, {} records from {} in {:?}",
             data.vfs.paths().count(),

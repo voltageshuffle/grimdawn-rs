@@ -600,9 +600,9 @@ impl Story {
     /// `Quest2Repository::BeginQuestTask`.
     pub fn begin_task(&mut self, qi: usize, uid: u32, force: bool) {
         let Some(ti) = self.quests.task_index(qi, uid) else {
-            self.log(format!(
+            self.log(format_args!(
                 "BeginQuestTask: invalid task {uid:#x} in {}",
-                self.quests.defs.list[qi].path
+                self.quests.defs_detached().list[qi].path
             ));
             return;
         };
@@ -636,22 +636,23 @@ impl Story {
         self.effects.push(Effect::QuestTaskStarted {
             quest: defs.list[qi].quest.id,
             task: uid,
+            queued: state == STATE_AVAILABLE,
         });
     }
 
     pub fn begin_task_by_path(&mut self, path: &str, uid: u32, force: bool) {
         match self.quests.defs.by_path(path) {
             Some(qi) => self.begin_task(qi, uid, force),
-            None => self.log(format!("BeginQuestTask: unknown quest '{path}'")),
+            None => self.log(format_args!("BeginQuestTask: unknown quest '{path}'")),
         }
     }
 
     /// `Quest2Repository::CompleteQuestTask` → `Quest2Task::Complete(true)`.
     pub fn complete_task(&mut self, qi: usize, uid: u32) {
         let Some(ti) = self.quests.task_index(qi, uid) else {
-            self.log(format!(
+            self.log(format_args!(
                 "CompleteQuestTask: invalid task {uid:#x} in {}",
-                self.quests.defs.list[qi].path
+                self.quests.defs_detached().list[qi].path
             ));
             return;
         };
@@ -662,7 +663,7 @@ impl Story {
     pub fn complete_task_by_path(&mut self, path: &str, uid: u32) {
         match self.quests.defs.by_path(path) {
             Some(qi) => self.complete_task(qi, uid),
-            None => self.log(format!("CompleteQuestTask: unknown quest '{path}'")),
+            None => self.log(format_args!("CompleteQuestTask: unknown quest '{path}'")),
         }
     }
 
@@ -709,6 +710,7 @@ impl Story {
             self.effects.push(Effect::QuestTaskCompleted {
                 quest: quest.id,
                 task: quest.tasks[ti].uid,
+                queued: rewards,
             });
         } else if prev == STATE_AVAILABLE && quest.repeatable() {
             let rt = &mut self.quests.rt[qi].tasks[ti];
@@ -875,9 +877,13 @@ impl Story {
             Condition::KillClassification { count, .. } | Condition::KillFaction { count, .. } => {
                 (counter(), *count)
             }
-            Condition::HasItem { item, count, extra } => (
+            Condition::HasItem {
+                item,
+                count,
+                complete_only,
+            } => (
                 self.player
-                    .item_count_in_stashes(item.as_str(), extra.unwrap_or(false)),
+                    .item_count_in_stashes(item.as_str(), *complete_only),
                 *count,
             ),
             _ => return None,
@@ -982,7 +988,14 @@ impl Story {
                     .unwrap_or(false);
                 on == *value
             }
+            // `ScriptableCondition_QuestBlocked::Evaluate`: an unknown quest is false; else `value == (any task not
+            // complete with `Quest2Task::IsBlocked`)`. Only a multiplayer host sets that flag
+            // (`Quest2Repository::SetServerCompletedBlockerTasks`, `Quest2Task::MpComplete`), so alone it is `!value`.
             Condition::QuestBlocked { quest: path, value } => quest(path).is_some() && !*value,
+            // `ScriptableCondition_HasQuestObjective::Evaluate`: false unless the task is in progress (whatever
+            // `value` is); objective uid 0 asks `Quest2Task::AreObjectivesMet`; else the objective's collection is
+            // evaluated live (every entry's `Evaluate`, type 17 included; no conditions: met; an unknown objective
+            // is false).
             Condition::HasQuestObjective {
                 quest: path,
                 task,
@@ -994,11 +1007,18 @@ impl Story {
                 else {
                     return false;
                 };
-                let met = match objective {
+                if !q.in_progress(qi, ti) {
+                    return false;
+                }
+                let met = match objective.filter(|&uid| uid != 0) {
                     Some(uid) => {
                         let def = &q.defs.list[qi].quest.tasks[ti];
-                        match def.objectives.iter().position(|o| o.uid == *uid) {
-                            Some(oi) => q.rt[qi].tasks[ti].objectives[oi].satisfied == 1,
+                        match def.objectives.iter().position(|o| o.uid == uid) {
+                            Some(oi) => self.eval_conditions_keyed(
+                                def.objectives[oi].conditions.as_ref(),
+                                &q.rt[qi].tasks[ti].objectives[oi].counters,
+                                q.objective_keys(qi, ti, oi),
+                            ),
                             None => return false,
                         }
                     }
@@ -1017,7 +1037,10 @@ impl Story {
             ),
             Condition::Hardcore { value } => p.hardcore == *value,
             Condition::HasFaction { faction, value } => {
-                cmp.compare(p.faction_sym(*faction), *value as f32)
+                match gd_rules::faction::from_string(faction.as_str()) {
+                    Some(i) => cmp.compare(p.factions.0[i], *value as f32),
+                    None => false,
+                }
             }
             Condition::HasToken { token, value }
             | Condition::ServerHasToken { token, value }
@@ -1025,11 +1048,18 @@ impl Story {
             Condition::Money { value } => cmp.compare(p.money, *value),
             Condition::Tribute { value } => cmp.compare(p.tribute, *value),
             Condition::TotalDevotion { value } => cmp.compare(p.total_devotion, *value),
-            Condition::Challenge { value } => cmp.compare(self.game.challenge, *value),
+            // Type 26 `Evaluate`: `value <op> GameInfo::GetChallenge()`, false without `IsExpansion3Loaded`. PORT: the
+            // port always loads every expansion.
+            Condition::Challenge { value } => cmp.compare(*value, self.game.challenge),
             // `ScriptableCondition_HasItem::Evaluate`: `Player::GetItemCountInStashes`, its complete-only flag the
-            // condition's bool (`ScriptableCondition_HasItem.completeOnly`, variant 1; else false).
-            Condition::HasItem { item, count, extra } => cmp.compare(
-                p.item_count_in_stashes(item.as_str(), extra.unwrap_or(false)),
+            // condition's bool (`ScriptableCondition_HasItem.completeOnly`; `Read` sets it for variant 1, the
+            // constructor's value is true).
+            Condition::HasItem {
+                item,
+                count,
+                complete_only,
+            } => cmp.compare(
+                p.item_count_in_stashes(item.as_str(), *complete_only),
                 *count,
             ),
             Condition::KillCreature { count, .. }
@@ -1041,9 +1071,12 @@ impl Story {
             }
             // type 13 `Evaluate` = `xor al,al`; `Manual` is only satisfied by script.
             Condition::False13 { .. } | Condition::Manual => false,
-            Condition::CheckRandomValue { name, value } => {
-                self.random_values.current(name) == Some(*value)
-            }
+            // `ScriptableCondition_CheckRandomValue::Evaluate`: signed `<op>`; a name never generated (or an empty
+            // list) reads 0.
+            Condition::CheckRandomValue { name, value } => cmp.compare(
+                self.random_values.current(name).unwrap_or(0) as i32,
+                *value as i32,
+            ),
             Condition::OwnsDlc { value } => self.game.owned_dlc.contains(value),
             Condition::HasMastery { value, flag } => p.masteries.contains(value) == *flag,
             Condition::SkillToggled { skill, value } => p.toggled_skills.contains(skill) == *value,
@@ -1065,16 +1098,27 @@ impl Story {
                     return false;
                 };
                 let cmp = Comparator::from_u32(*ret_cmp);
-                match (ret_type, ret) {
-                    (0, LuaRet::Bool(b)) => cmp.compare(*b, *want_bool),
-                    // The wanted number is stored as `f32` bits and compared
-                    // as floats (condition 12 `ScriptableCondition_LuaScript::Evaluate`).
-                    (1, LuaRet::Number(n)) => cmp.compare(*n as f32, f32::from_bits(*want_int)),
-                    (1, LuaRet::Bool(b)) => {
-                        cmp.compare(*b as i32 as f32, f32::from_bits(*want_int))
+                // The result is read as the Lua C API would (`lua_toboolean`, `lua_tonumber`, `lua_tolstring`,
+                // `lua_type`); the wanted number is stored as `f32` bits and compared as floats.
+                match ret_type {
+                    0 => cmp.compare(
+                        !matches!(ret, LuaRet::Nil | LuaRet::Bool(false)),
+                        *want_bool,
+                    ),
+                    1 => {
+                        let n = match ret {
+                            LuaRet::Number(n) => *n as f32,
+                            LuaRet::Str(s) => s.trim().parse::<f64>().map_or(0.0, |n| n as f32),
+                            LuaRet::Bool(_) | LuaRet::Nil => 0.0,
+                        };
+                        cmp.compare(n, f32::from_bits(*want_int))
                     }
-                    (2, LuaRet::Str(s)) => cmp.compare(s.as_str(), want_string.as_str()),
-                    (_, LuaRet::Bool(b)) => cmp.compare(*b, *want_bool),
+                    2 => match ret {
+                        LuaRet::Str(s) => cmp.compare(s.as_str(), want_string.as_str()),
+                        _ => false,
+                    },
+                    // Nil check: `Equal` holds for nil, any other comparator for non-nil.
+                    3 => matches!(ret, LuaRet::Nil) == (*ret_cmp == 2),
                     _ => false,
                 }
             }
@@ -1184,7 +1228,7 @@ impl Story {
                 self.effects.push(Effect::GiveMoney(n));
             }
             Action::GiveFaction { faction, amount } => {
-                if let Some(i) = Sym::get(faction).and_then(super::state::faction_slot) {
+                if let Some(i) = gd_rules::faction::from_string(faction) {
                     self.player.factions.0[i] += *amount as f32;
                 }
                 self.effects.push(Effect::Faction {
@@ -1195,7 +1239,7 @@ impl Story {
                 self.effects.push(Effect::UnlockTutorial(51));
             }
             Action::SetFaction { faction, value } => {
-                if let Some(i) = Sym::get(faction).and_then(super::state::faction_slot) {
+                if let Some(i) = gd_rules::faction::from_string(faction) {
                     self.player.factions.0[i] = *value as f32;
                 }
                 self.effects.push(Effect::Faction {
@@ -1260,7 +1304,7 @@ impl Story {
                     args: args.iter().map(lua_arg_value).collect(),
                 });
             }
-            Action::Log { text } => self.log(text.clone()),
+            Action::Log { text } => self.log(format_args!("{text}")),
             Action::PlaySound { sound } => self.effects.push(Effect::PlaySound {
                 record: sound.clone(),
                 at: entity,

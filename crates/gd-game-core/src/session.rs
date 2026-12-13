@@ -269,6 +269,21 @@ pub fn data_dir() -> String {
     path::join(&base, "grimdawn-rs")
 }
 
+/// The port's cache folder (rebuildable data such as the GPU pipeline cache): `%LOCALAPPDATA%\grimdawn-rs` on
+/// Windows, else `$XDG_CACHE_HOME/grimdawn-rs`, else `~/.cache/grimdawn-rs`.
+pub fn cache_dir() -> String {
+    #[cfg(windows)]
+    let base = anvil_platform::env::var(c"LOCALAPPDATA").unwrap_or_default();
+    #[cfg(not(windows))]
+    let base = anvil_platform::env::var(c"XDG_CACHE_HOME").unwrap_or_else(|| {
+        path::join(
+            &anvil_platform::env::var(c"HOME").unwrap_or_default(),
+            ".cache",
+        )
+    });
+    path::join(&base, "grimdawn-rs")
+}
+
 /// The port's save folder; default `<`[`data_dir`]`>/save`, a test gives each game its own.
 #[derive(Resource, Clone, Debug)]
 pub struct SaveDir(pub String);

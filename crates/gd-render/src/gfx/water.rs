@@ -201,28 +201,17 @@ impl WaterFrame {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
-    pub fn draw(
-        &self,
-        encoder: &mut gpu::CommandEncoder,
-        target: gpu::TextureView,
-        depth: gpu::TextureView,
-        p: &WaterPipelines,
-        meshes: &GpuMeshes,
-        load: gpu::Load<[f32; 4]>,
-        reflection: &ReflectionTarget,
-    ) {
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The water's draws into `pass` (a read-only-depth overlay pass that lists the reflection target among its
+    /// reads, [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &WaterPipelines, meshes: &GpuMeshes) {
         let Some(mut push) = self.push else {
             return;
         };
-        let mut pass = state::begin_scene(
-            encoder,
-            &[reflection.color],
-            target,
-            load,
-            depth,
-            gpu::Load::Load,
-        );
         pass.set_pipeline(p.pipeline);
         pass.push(0, &push);
         for (i, draw) in self.draws.iter().enumerate() {

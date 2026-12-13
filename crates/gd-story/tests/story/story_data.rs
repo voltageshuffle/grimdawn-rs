@@ -55,7 +55,7 @@ fn converse(host: &ScriptHost, story: &mut Story, npc: u32) -> Vec<String> {
             .iter()
             .find(|r| r.2 == "tagAccept")
             .or(v.responses.first());
-        let Some(&(idx, _, _)) = pick else { break };
+        let Some(&(idx, ..)) = pick else { break };
         view = host.choose(story, idx);
     }
     seen

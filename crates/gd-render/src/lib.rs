@@ -8,6 +8,24 @@
 #![allow(clippy::type_complexity)] // engine query tuples
 extern crate alloc;
 
+#[cfg(all(feature = "aa-none", feature = "aa-fxaa-fast"))]
+compile_error!("features `aa-none` and `aa-fxaa-fast` are alternatives for the same anti-aliasing");
+
+#[cfg(all(feature = "shadow-pcf1", feature = "shadow-pcf3x3"))]
+compile_error!("features `shadow-pcf1` and `shadow-pcf3x3` are alternatives for the same filter");
+#[cfg(all(feature = "shadow-pcf1", feature = "shadow-pcf-vogel"))]
+compile_error!(
+    "features `shadow-pcf1` and `shadow-pcf-vogel` are alternatives for the same filter"
+);
+#[cfg(all(feature = "shadow-pcf3x3", feature = "shadow-pcf-vogel"))]
+compile_error!(
+    "features `shadow-pcf3x3` and `shadow-pcf-vogel` are alternatives for the same filter"
+);
+#[cfg(all(feature = "shadow-csm", feature = "shadow-ortho"))]
+compile_error!(
+    "features `shadow-csm` and `shadow-ortho` are alternatives for the same sun map fit"
+);
+
 /// The ECS and app surface this crate uses, from the engine facade crates.
 pub mod prelude {
     pub use anvil_app::time::Time;

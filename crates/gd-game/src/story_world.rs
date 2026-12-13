@@ -885,9 +885,14 @@ pub fn hooked_characters(
 ///   engine routes it through the animation's skill; the port fires it for any animation's callback.
 /// - `onRestored`: a devotion shrine restored this session (`StaticShrine::AnimationCallback`, state 5 → 6).
 ///   PORT: fired when `crate::devotion` marks it restored, not at the end of the restoring animation.
-/// - `onPickUp` / `onDrop` (looter id, item id): `Inventory::AddItemToInventory` /
-///   `RemoveItemFromInventory`. PORT: fired only for a picked-up ground item and an item the player
-///   dropped on the ground; the item id is 0 (no object ids).
+/// - `onPickUp` / `onDrop` (looter id, item id): the item's hook pack (`ItemHookPack::LoadHooks`).
+///   `Inventory::AddItemToInventory` fires `onPickUp` when an item enters a character's item list unless the
+///   caller passed its second (silent) argument and the character is the main player; its callers include
+///   `Player::GiveItemToCharacter`, `ControllerCharacter::CreateItemInInventory`, `Character::DetachItemAction`
+///   and `Character::SetInventoryReplica`; `Inventory::RemoveItemFromInventory`
+///   fires `onDrop` whenever one leaves it, for any character (taken, used, equipped, sold, dropped). PORT: fired
+///   only for a picked-up ground item and an item the player dropped on the ground, so items that reach the inventory any other way fire no `onPickUp` and others leaving it no `onDrop`; the item
+///   id is 0 (no object ids). Every call site's silent flag was not traced.
 #[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn record_hooks(

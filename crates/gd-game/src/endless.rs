@@ -899,8 +899,9 @@ pub fn shrine_memory(
 /// `ProxyEndless::RestoreState`: a proxy whose level comes back with the stamp of an older dungeon is reset
 /// to dormant, so a floor used again by a later dungeon runs its proxies afresh. While the level stays
 /// loaded nothing changes. Here: a stale proxy's [`ProxyStates`] (and accessory chests) are dropped once its
-/// level is unloaded. PORT: the engine also disables (state 2) a proxy restored outside the active floor or
-/// with no generator; here it stays dormant. A stale proxy whose level stayed loaded and that a new dungeon
+/// level is unloaded. The engine also disables (state 2) a proxy restored with no generator or in a region
+/// the generator does not list; that only happens to a dungeon level loaded outside a running dungeon, which the
+/// port never does, so there is no such state here. A stale proxy whose level stayed loaded and that a new dungeon
 /// activates keeps its spent state. The dungeon kill rules follow `activated`; the engine decides by the
 /// monster's region (`IsRegionInDungeon`), so a leftover old-dungeon monster outside the new floors gets
 /// the normal rules in both.
@@ -1165,6 +1166,8 @@ pub fn force_floor(
 pub struct DungeonOverrides {
     /// `factionOverride`; none when empty.
     faction: Option<gd_game_core::monsters::FactionPack>,
+    /// `distressCallGroupOverride`; none when empty.
+    call_group: Option<Sym>,
     /// `viewDistanceOverride`, `distressCallRangeOverride`.
     view: f32,
     distress_range: f32,
@@ -1176,8 +1179,10 @@ pub struct DungeonOverrides {
 /// wherever it spawned): unless it is of the player's faction its faction pack becomes the ruleset's
 /// `factionOverride`, so the dungeon's monsters of every stock faction are friends and no longer fight each other;
 /// one standing in the boss floor also takes `viewDistanceOverride` (the controller's `ViewDistance`),
-/// `distressCallRangeOverride` and `roamBehaviorOverride`. PORT: the distress call / response group overrides are
-/// not modelled (`ShouldCareAboutDistressCall`'s group test is always true); the boss-floor monsters' boss tracker
+/// `distressCallRangeOverride`, `distressCallGroupOverride` and `roamBehaviorOverride`; the controller also takes
+/// `distressResponseGroupOverride` (`ControllerMonster::GetDistressResponseGroup` has no reader, so it changes
+/// nothing). `ControllerMonster::ShouldCareAboutDistressCall` with `RespondToSameGroup` compares the two monsters'
+/// `distressCallGroup` strings, empty unless this override sets it. The boss-floor monsters' boss tracker
 /// is the progress rule of [`progress`]. The engine reads the dungeon at the monster's `InitialUpdate`; here
 /// the system runs once the flagged monster exists.
 pub fn dungeon_monsters(
@@ -1212,6 +1217,11 @@ pub fn dungeon_monsters(
                     .as_ref()
                     .and_then(|r| r.str("factionOverride"))
                     .and_then(|p| gd_game_core::monsters::FactionPack::of_pack(data.db, p)),
+                call_group: r
+                    .as_ref()
+                    .and_then(|r| r.str("distressCallGroupOverride"))
+                    .filter(|g| !g.is_empty())
+                    .map(Sym::new),
                 view: f("viewDistanceOverride"),
                 distress_range: f("distressCallRangeOverride"),
                 roam: r.as_ref().and_then(|r| r.str("roamBehaviorOverride")) == Some("Roam"),
@@ -1233,6 +1243,7 @@ pub fn dungeon_monsters(
         }) {
             ai.view = o.view;
             ai.override_distress_range(o.distress_range);
+            ai.override_call_group(o.call_group);
             ai.patrol.settings.roam = o.roam;
         }
     }

@@ -580,9 +580,13 @@ fn run_autocasts(
 type SkillEvent = (Entity, Trigger, Option<Sym>, Entity, Option<Sym>);
 
 /// A running received buff with an `autoCastSkill` / `autoCastController` (the Shattered
-/// Realm's buff shrines, `SkillBuff_PassiveEndless`) gives the player that proc while it lasts,
-/// at level 1 with no cooldown reduction (an item-style proc).
-/// PORT: the engine's call that turns a buff's `autoCast*` fields into a controller is not read.
+/// Realm's buff shrines, `SkillBuff_PassiveEndless`) gives the player that proc while it lasts.
+/// `Skill::LoadResources` creates the child skill from those fields (an item skill with suppressed level titles:
+/// no cooldown reduction); `Skill::Install` (via `SkillBuff::Install`) sets its level to the buff's and, unless the
+/// character's skill services already hold it, registers the controller (`SkillManager::RegisterAutoCastSkill` →
+/// `SkillServices_Character::AddAutoCastController`); `Skill::UnInstall` removes it. The fields are resolved when
+/// the buff is made (`ReceivedBuff::autocast`); each frame compares the procs' (skill, level) with the buffs' and
+/// rebuilds the buff procs only when they differ (a buff gone, added, or replaced at another level).
 fn buff_autocasts(
     data: Res<gd_game_core::data::GameData>,
     mut players: Query<
@@ -596,37 +600,31 @@ fn buff_autocasts(
     let Some((buffs, Some(mut auto))) = players.single_mut() else {
         return;
     };
-    let db = &data.db;
-    let want: Vec<(Sym, String)> = buffs
-        .list
-        .iter()
-        .filter_map(|b| {
-            let r = db.get_sym(b.buff)?;
-            Some((
-                Sym::new(r.str("autoCastSkill").filter(|s| !s.is_empty())?),
-                r.str("autoCastController")
-                    .filter(|s| !s.is_empty())?
-                    .to_owned(),
-            ))
-        })
-        .collect();
-    let have: Vec<Sym> = auto
+    let want = buffs.list.iter().filter_map(|b| {
+        b.autocast
+            .map(|(skill, ctl)| (skill, b.level_index as u32 + 1, ctl))
+    });
+    let have = auto
         .list
         .iter()
         .filter(|a| a.from_buff)
-        .map(|a| a.skill)
-        .collect();
-    if have.len() == want.len() && want.iter().all(|w| have.contains(&w.0)) {
+        .map(|a| (a.skill, a.level));
+    if want
+        .clone()
+        .map(|(skill, level, _)| (skill, level))
+        .eq(have)
+    {
         return;
     }
     auto.list.retain(|a| !a.from_buff);
-    for (skill, ctl) in &want {
-        auto.list
-            .extend(parse(db, *skill, ctl, 1, None).map(|a| Auto {
+    for (skill, level, ctl) in want {
+        auto.list.extend(
+            parse(data.db, skill, ctl.as_str(), level, None).map(|a| Auto {
                 item: true,
                 from_buff: true,
                 ..a
-            }));
+            }),
+        );
     }
 }
 

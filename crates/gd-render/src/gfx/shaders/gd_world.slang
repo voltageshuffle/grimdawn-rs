@@ -8,12 +8,16 @@
 //
 // Permutations beyond the pass states (gfx/world.rs `WorldVariant`): `GD_RARE` compiles in the snow, glacial, icey,
 // detail and dissolve paths (only materials with one of those flags use it), `GD_DOLL` the doll view's lighting (only
-// the offscreen drawers). Compiled out, the common lit path needs far fewer registers: more pixels in flight
-// (−0.5 ms of a 2 ms world pass in a tree field).
+// the offscreen drawers). Compiled out, the common lit path needs far fewer registers: more pixels in flight.
+// `GD_DISCARD` compiles in every `discard` (alpha test, outline mask,
+// vertex alpha, fades, dissolve): a material that cannot discard gets a pipeline without one, marked
+// `[earlydepthstencil]`. `GD_DEPTH_ONLY` (feature `world-zprepass`) is the prepass variant: the discards, then
+// nothing (colour writes are off).
 import anvil_bindless;
 import anvil_view;
 import anvil_mesh;
 import gd_shadow;
+import gd_light_tiles;
 
 // The engine's standard-material parameters (render::material::GdParams).
 struct GdParams {
@@ -146,14 +150,18 @@ WorldVarying vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     uint mode = uint(material.wind.w);
     float3 origin = col(d.world_from_local, 3).xyz;
     float3 p = v.position;
+    // Wind strength 0 moves nothing: skip the sines (the material is draw-uniform).
+    bool windy = material.wind.y != 0.0;
 #if SKINNED
-    if ((mode & 2u) != 0u) {
+    if ((mode & 2u) != 0u && windy) {
         p += wind_offset(material, p, v.color, origin);
     }
     float4x4 world_from_local = skin_model(d, v.joint_indices, v.joint_weights);
     float4x4 first_bone = skin_first_bone(d, v.joint_indices);
 #else
-    p += wind_offset(material, p, v.color, origin);
+    if (windy) {
+        p += wind_offset(material, p, v.color, origin);
+    }
     if ((mode & 4u) != 0u) {
         p += grass_offset(material, d.tag, p, v.uv, v.uv_b);
     }
@@ -161,7 +169,7 @@ WorldVarying vertex(Vertex v, uint instance : SV_VulkanInstanceID)
 #endif
     o.world_position = mul(world_from_local, float4(p, 1.0));
 #if SKINNED
-    if ((mode & 2u) == 0u) {
+    if ((mode & 2u) == 0u && windy) {
         // Mesh frames are uniformly scaled: transpose the basis and divide by scale².
         float4x4 frame = d.world_from_local;
         float3 relative = o.world_position.xyz - origin;
@@ -236,6 +244,23 @@ float3 shade_doll(float4 p, float3 N, float3 albedo, float ambient_add, float3 s
     return c;
 }
 
+// The glow buffer's colour at `uv` (zero without a glow texture): the glow texture's rgb times its alpha, which
+// scrolls with the colour only under `FLAG_GLOW_SCROLL_ALPHA`.
+float3 glow_colour(GdParams material, float2 uv, float t)
+{
+    if (!has(material, FLAG_GLOW)) {
+        return float3(0.0);
+    }
+    bool scroll = has(material, FLAG_GLOW_SCROLL);
+    float2 guv = scroll ? uv + frac(material.scroll.xy * t) : uv;
+    float4 g = tex_sample(2, guv);
+    float ga = g.a;
+    if (scroll && !has(material, FLAG_GLOW_SCROLL_ALPHA)) {
+        ga = tex_sample(2, uv).a;
+    }
+    return g.rgb * ga;
+}
+
 float3 shade(GdParams material, float4 p, float3 N, float3 albedo, float ambient_add, float3 spec, float power)
 {
     if (is_doll_view()) {
@@ -255,8 +280,11 @@ float3 shade(GdParams material, float4 p, float3 N, float3 albedo, float ambient
         float3 L = env[0].xyz;
         float d = dot(N, L);
         float s = spec_term(N, L, V, power);
-        c += min((saturate(d) * albedo + s * spec) * env[1].rgb * sun_shadow(pc.shadow, pc.shadow_sun, p.xyz),
-            float3(env[4].x));
+        float3 lit = saturate(d) * albedo + s * spec;
+        // A facing away surface without specular is unlit whatever the shadow says: skip its taps.
+        if (any(lit != float3(0.0))) {
+            c += min(lit * env[1].rgb * sun_shadow(pc.shadow, pc.shadow_sun, p.xyz), float3(env[4].x));
+        }
     }
     return c;
 }
@@ -292,13 +320,19 @@ float3 shade_points(float4 p, float3 N, float3 albedo, float3 spec, float power,
                 if (extra.y > 0.5) {
                     t += spec_term(N, L, V, power) * spec;
                 }
-                c += min(t * lc.rgb * a * point_shadow(pc.shadow, pc.shadow_points, i, p.xyz), float3(env[4].x));
+                // Nothing to shadow when the light adds nothing (facing away, no specular).
+                if (any(t != float3(0.0))) {
+                    c += min(t * lc.rgb * a * point_shadow(pc.shadow, pc.shadow_points, i, p.xyz), float3(env[4].x));
+                }
             }
         }
     }
     return c;
 }
 
+#if !GD_DISCARD
+[earlydepthstencil]
+#endif
 [shader("fragment")]
 float4 fragment(WorldVarying v) : SV_Target0
 {
@@ -307,7 +341,10 @@ float4 fragment(WorldVarying v) : SV_Target0
     float t = pc.globals->time;
     if (material.flags.x != KIND_LIT) {
         float4 c = tex_sample(0, uv + material.scroll.xy * t);
-        float a = tex_sample(0, uv + material.scroll.zw * t).a;
+        float a = c.a;
+        if (any(material.scroll.xy != material.scroll.zw)) {
+            a = tex_sample(0, uv + material.scroll.zw * t).a;
+        }
         float4 color;
         if (material.flags.x == KIND_MULTIPLY) {
             color = float4(c.rgb * a, 1.0);
@@ -331,12 +368,16 @@ float4 fragment(WorldVarying v) : SV_Target0
         base.a *= v.color.r;
     }
     if (material.outline.w > 0.5) {
+#if GD_DISCARD
         if (base.a < 0.01) { discard; }
+#endif
         return float4(0.0, 0.0, 0.0, material.outline.w);
     }
+#if GD_DISCARD
     if (has(material, FLAG_ALPHA_TEST) && base.a < material.fade.y) {
         discard;
     }
+#endif
     float alpha = base.a * material.fade.x;
 #if GD_FADE_DEPTH
     if (texel_alpha < 0.5) { discard; }
@@ -346,16 +387,34 @@ float4 fragment(WorldVarying v) : SV_Target0
     if (texel_alpha < 0.5 || material.fade.x <= 0.0) { discard; }
     alpha = material.fade.x;
 #endif
+#if GD_DISCARD
     if (has(material, FLAG_BONE_FADE)) {
         if (alpha < 0.01) { discard; }
     } else if (has(material, FLAG_BLENDED_FADE) || has(material, FLAG_VERTEX_ALPHA)) {
         if (alpha < 0.1) { discard; }
     }
-#if GD_RARE
+#endif
+#if GD_RARE && GD_DISCARD
     if (has(material, FLAG_DISSOLVE) && base.a * (tex_sample(3, uv).r - material.fade.z + 0.5) < 0.5) {
         discard;
     }
 #endif
+#if GD_DEPTH_ONLY
+    return float4(0.0);
+#else
+    // The glow view renders only the glow buffer for the blur (the engine's glow target
+    // is UNORM format 2: at most 1). Alpha is the outline-mask channel: opaque passes
+    // leave 0 (the masks come from the outline passes), blended passes return their
+    // colour blend factor (the engine's glow_view_alpha under GD_BLENDED). The reflected
+    // view (exposure > 2) is no glow view.
+    if (is_glow_view() && pc.view->exposure <= 2.0) {
+        return float4(clamp(glow_colour(material, uv, t), float3(0.0), float3(1.0)), glow_view_alpha(alpha));
+    }
+    // A material without a bump texture has its bump slot on the base texture: the fetch repeats.
+    float4 nrm = float4(base.rgb, texel_alpha);
+    if (pc.material->tex[1] != pc.material->tex[0] || pc.material->smp[1] != pc.material->smp[0]) {
+        nrm = tex_sample(1, uv);
+    }
 #if GD_RARE
     if (has(material, FLAG_ICEY)) {
         base = float4(lerp(base.rgb, tex_sample(3, uv).rgb, material.fade.w), base.a);
@@ -366,7 +425,6 @@ float4 fragment(WorldVarying v) : SV_Target0
         base = float4(min(base.rgb * tex_sample(3, v.uv_b).rgb * 2.0, float3(1.0)), base.a);
     }
 #endif
-    float4 nrm = tex_sample(1, uv);
     float power = material.specular.w;
     float3 Nv = normalize(v.world_normal);
     float3 T = float3(1.0, 0.0, 0.0);
@@ -459,22 +517,7 @@ float4 fragment(WorldVarying v) : SV_Target0
         }
         return float4(min(albedo * lit, float3(env[4].x)), alpha);
     }
-    float3 glow = float3(0.0);
-    if (has(material, FLAG_GLOW)) {
-        float2 guv = uv;
-        if (has(material, FLAG_GLOW_SCROLL)) { guv = uv + frac(material.scroll.xy * t); }
-        float4 g = tex_sample(2, guv);
-        float ga = tex_sample(2, uv).a;
-        if (has(material, FLAG_GLOW_SCROLL_ALPHA)) { ga = g.a; }
-        glow = g.rgb * ga;
-    }
-    // The glow view renders only the glow buffer for the blur (the engine's glow target
-    // is UNORM format 2: at most 1). Alpha is the outline-mask channel: opaque passes
-    // leave 0 (the masks come from the outline passes), blended passes return their
-    // colour blend factor (the engine's glow_view_alpha under GD_BLENDED).
-    if (is_glow_view()) {
-        return float4(clamp(glow, float3(0.0), float3(1.0)), glow_view_alpha(alpha));
-    }
+    float3 glow = glow_colour(material, uv, t);
     float highlight = 0.0;
 #if GD_TAGGED
     highlight = float((v.tag >> 16u) & 0x7FFFu) * 0.001;
@@ -483,12 +526,17 @@ float4 fragment(WorldVarying v) : SV_Target0
     }
 #endif
     float3 c = shade(material, v.world_position, N, albedo, material.diffuse.w + highlight, spec, power);
+    uint2 lights = v.lights;
+#if defined(GD_LIGHTS_TILED) && !GD_DOLL
+    // The main view's tile mask (gd_light_tiles.slang): the doll views have no point lights.
+    lights = tile_lights(pc.env, v.position, lights);
+#endif
 #if GD_FADE_COLOUR
     if (material.fade.x >= 0.5) {
-        c += shade_points(v.world_position, N, albedo, spec, power, v.lights) / material.fade.x;
+        c += shade_points(v.world_position, N, albedo, spec, power, lights) / material.fade.x;
     }
 #else
-    c += shade_points(v.world_position, N, albedo, spec, power, v.lights);
+    c += shade_points(v.world_position, N, albedo, spec, power, lights);
 #endif
 #if GD_RARE
     if (has(material, FLAG_DISSOLVE)) {
@@ -498,5 +546,6 @@ float4 fragment(WorldVarying v) : SV_Target0
     }
 #endif
     return float4(min(c + glow, float3(env[4].x)), alpha);
+#endif
 #endif
 }

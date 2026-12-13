@@ -13,8 +13,12 @@
 //!   modifier slot opens the potion's unlocked modifiers. Slots take no choice without a container.
 //! * Saving (`PotionsWindow::Open`): the open window disables saving (`SetSaveEnabled(false)`);
 //!   closing re-enables it and autosaves.
-//!   PORT: F5, the menu's save and the quit save are not blocked; hello / goodbye sounds are not
-//!   played. [`PotionRequest::Open`] with no cauldron opens it without a distance check.
+//!   Only `Player::AutoSave` (the 60 s timer) reads the flag (`GameEngine::IsSaveEnabled`); `InGameUI::SaveGame`
+//!   (the menu's save, the quit save) and `Game::SaveCharacter` do not, so they stay allowed, as here
+//!   ([`save_disabled`] holds back the timed autosave only).
+//! * Voice: the open says hello (`NpcCauldron::OnPlayerInteract`: `Npc::SayHello`), the close goodbye
+//!   (`PotionsWindow::Open(false)`: `Npc::SayGoodbye`), both through [`crate::trade::NpcSay`] like a merchant's.
+//!   PORT: [`PotionRequest::Open`] with no cauldron opens it without a distance check.
 use crate::prelude::*;
 use gd_game_core::character::Character;
 use gd_game_core::data::GameData;
@@ -48,6 +52,7 @@ fn cauldron_window(
             Query<(Entity, &Transform, &mut Loadout), With<Player>>,
             Query<(&GlobalTransform, &Character), Without<Player>>,
             Query<(Entity, &gd_game_core::visuals::BuffFx)>,
+            MessageWriter<crate::trade::NpcSay>,
         ),
         (
             Res<PotionWindow>,
@@ -57,8 +62,8 @@ fn cauldron_window(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5, a6) = s.p0();
-    run_window(a0, a1, a2, a3, a4, a5, a6);
+    let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p0();
+    run_window(a0, a1, a2, a3, a4, a5, a6, a7);
     let (a0, a1, a2, a3) = s.p1();
     cauldron_autosave(a0, a1, a2, a3);
 }
@@ -110,10 +115,13 @@ pub fn cauldron_autosave(
     *was_open = open;
 }
 
-fn close(w: &mut PotionWindow) {
+/// `PotionsWindow::Open(false)`: the cauldron says goodbye (`Npc::SayGoodbye`).
+fn close(w: &mut PotionWindow, says: &mut MessageWriter<crate::trade::NpcSay>) {
     if w.open {
         w.open = false;
-        w.cauldron = None;
+        if let Some(e) = w.cauldron.take() {
+            says.write(crate::trade::NpcSay::Goodbye(e));
+        }
         w.version += 1;
     }
 }
@@ -157,6 +165,7 @@ pub fn reach_cauldron(
     out.write(PotionRequest::Open(Some(e)));
 }
 
+#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn run_window(
     mut commands: Commands,
     data: Res<GameData>,
@@ -165,6 +174,7 @@ pub fn run_window(
     mut players: Query<(Entity, &Transform, &mut Loadout), With<Player>>,
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
     fx: Query<(Entity, &gd_game_core::visuals::BuffFx)>,
+    mut says: MessageWriter<crate::trade::NpcSay>,
 ) {
     let Some((player, ptf, mut loadout)) = players.single_mut() else {
         requests.clear();
@@ -180,12 +190,18 @@ pub fn run_window(
                 {
                     continue;
                 }
+                if !window.open
+                    && let Some(e) = npc
+                {
+                    // `NpcCauldron::OnPlayerInteract` once the window is open.
+                    says.write(crate::trade::NpcSay::Hello(*e));
+                }
                 window.open = true;
                 window.cauldron = *npc;
                 window.version += 1;
                 info!("potions window: open");
             }
-            PotionRequest::Close => close(&mut window),
+            PotionRequest::Close => close(&mut window, &mut says),
             PotionRequest::Page(p) if window.open && *p < 2 && window.page != *p => {
                 window.page = *p;
                 window.version += 1;
@@ -246,7 +262,7 @@ pub fn run_window(
                 > crate::conversation::close_distance(data.db.get_sym(c.record))
         });
         if far {
-            close(&mut window);
+            close(&mut window, &mut says);
         }
     }
 }

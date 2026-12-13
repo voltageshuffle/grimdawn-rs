@@ -16,8 +16,15 @@
 //! - `ChatAction::FaceTarget` faces at once ([`Turn::face_now`]).
 //!
 //! [`Turn::mult`] is the player's channel's `rotationSpeedMultiplier`, 1 with no channel.
-//! PORT: the dead do not turn; `ControllerMonsterStateParalyze` / `AlertBeforePursue`'s own turns
-//! and action state 16's turn are not ported.
+//! - `ControllerMonsterStateAlertBeforePursue::OnUpdate` turns to its enemy every update, in whatever state
+//!   the character is ([`CharState::Alert`] is in the look-at states below).
+//!
+//! The dead do not turn (`Character::UpdateSelf` runs its turns only while the life state is not dead).
+//! Not reached by stock play: `ControllerMonsterStateParalyze::OnUpdate` (turns away from its state-data
+//! object, then `Panic` once its timer ends) is registered by `ControllerMonster::RegisterStates` but nothing
+//! sets the state "Paralyze"; `Character::UpdateSelf` also turns an action state 16 character toward its
+//! controller's target object, and no setter of action state 16 exists in the Character, Action, Controller,
+//! Skill, Monster and Player code.
 use crate::prelude::*;
 use anvil_ecs::entity::EntityHashMap;
 use gd_formats::anm::Callback;
@@ -134,6 +141,7 @@ pub fn turn_characters(
             && matches!(
                 state,
                 CharState::Idle
+                    | CharState::Alert
                     | CharState::Evade
                     | CharState::Cast
                     | CharState::Attack

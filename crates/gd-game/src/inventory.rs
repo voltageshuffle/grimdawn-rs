@@ -94,7 +94,7 @@ fn apply_requests(
             ApplyRequest::Cancel => inv.cancel_apply(),
             ApplyRequest::Answer(yes) => inv.answer_apply(yes, stash.as_deref_mut(), req),
             ApplyRequest::Start(src) => {
-                inv.start_apply(src, stash.as_deref());
+                inv.start_apply(src, stash.as_deref(), req);
             }
             // A component from outside the blocked transfer stash onto an item in it; the confirmation is only
             // ever asked by a click, so this covers its Yes too.
@@ -411,6 +411,7 @@ fn right_click_bag(
             y: placed.y,
         },
         stash.as_deref(),
+        req,
     ) {
         return None;
     }

@@ -1404,6 +1404,15 @@ pub fn is_toggle(class: &str) -> bool {
     class.ends_with("Toggled") || class == "Skill_OnHitAttackRadius"
 }
 
+/// A toggle whose weapons and hand state must qualify to be on: `Skill_BuffSelfToggled` and
+/// `Skill_BuffRadiusToggled` (`AutoActivateNow`, and `Update` / `UpdateSkillController` stop them). The damage
+/// auras (`Skill_BuffAttackRadiusToggled`, `Skill_OnHitAttackRadius`) never test them. Learned and item skills alike.
+pub fn toggle_needs_weapons(class: &str) -> bool {
+    is_toggle(class)
+        && class != "Skill_BuffAttackRadiusToggled"
+        && class != "Skill_OnHitAttackRadius"
+}
+
 pub(crate) fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
     let r = db.get(skills.first()?.as_str())?;
     let n = r

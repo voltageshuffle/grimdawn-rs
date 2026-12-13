@@ -77,8 +77,12 @@ pub(crate) fn spawn_pak_on(
 }
 
 /// `Skill::CreateEndBuffSelfFx` (`ApplyBuffSelfEffects(false)`: a toggle or form switching off): the skill's
-/// `endBuffSelfNames` pak of its level (clamped) in the world at the caster's coords `at`. PORT: not the
-/// learned modifiers' paks; no timed buff plays it when it runs out.
+/// `endBuffSelfNames` pak of its level (clamped) in the world at the caster's coords `at`, then each learned
+/// modifier's own ([`end_buff_mods_fx`]). PORT: the engine runs the modifiers' ones twice (once from the skill's
+/// `CreateEndBuffSelfFx`, once from `ApplyActivatedVisualEffects` on each modifier); here once. The shapeshift
+/// form's end plays the skill's pak only; no timed buff plays it when it runs out (`SkillSecondary_BuffSelfDuration::
+/// ReceiveActiveUpdate` reaches `ApplyBuffSelfEffects` through `ApplyActivatedVisualEffects` with a flag of the
+/// skill that is not resolved here).
 pub(crate) fn end_buff_fx(
     commands: &mut Commands,
     data: &GameData,
@@ -90,6 +94,23 @@ pub(crate) fn end_buff_fx(
         gd_game_core::skill_fx::baked(rec).lvl(gd_game_core::skill_fx::Lvl::EndBuffSelf, li)
     {
         spawn_fx(commands, data, pak, Transform::from_translation(at));
+    }
+}
+
+/// `Skill::CreateEndBuffSelfFx` for the learned and gear modifiers: each one's `endBuffSelfNames` pak of its own
+/// level in the world at `at`.
+pub(crate) fn end_buff_mods_fx(
+    commands: &mut Commands,
+    data: &GameData,
+    mods: &[(&Record, usize)],
+    at: Vec3,
+) {
+    for &(m, ml) in mods {
+        if let Some(pak) =
+            gd_game_core::skill_fx::baked(m).lvl(gd_game_core::skill_fx::Lvl::EndBuffSelf, ml)
+        {
+            spawn_fx(commands, data, pak, Transform::from_translation(at));
+        }
     }
 }
 

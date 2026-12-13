@@ -52,7 +52,8 @@
 //!   has none, `hudActiveTeleportButton` while it has one ([`portal_button`]); pressing it opens a
 //!   portal ([`OpenPortal`]), then both are disabled for 1000 ms. While the game menu / options
 //!   windows are open the active button is hidden and the other takes no press or key.
-//!   PORT: tutorial page 10 isn't unlocked.
+//!   Opening a personal portal (the button or the map's travel from afar) unlocks tutorial page 10
+//!   (`UIPlayerHud::OnToolbarButton`, `RiftgateMap::HandleMouseEvent`).
 use crate::movement::MovePath;
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
@@ -512,6 +513,7 @@ pub fn travel_requests(
     ),
     mut notify: MessageWriter<gd_game_core::story::Notify>,
     mut out: MessageWriter<GateTravel>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
 ) {
     let Some(ptf) = players.single() else { return };
     let p = ptf.translation;
@@ -556,6 +558,7 @@ pub fn travel_requests(
                 notify.write(gd_game_core::story::Notify("tagRiftgateError03".into()));
                 continue;
             }
+            tutorial.write(crate::tutorials::UnlockTutorial(10));
             portal.open(
                 near_spawn(&world.1, &mut scratch, ptf),
                 player_region(unlock.1.as_deref()),
@@ -605,6 +608,7 @@ fn portal_and_rifts(
             Res<Time>,
             Res<gd_game_core::data::GameData>,
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
+            MessageWriter<crate::tutorials::UnlockTutorial>,
         ),
         (
             crate::unique::UniqueEntities,
@@ -613,8 +617,8 @@ fn portal_and_rifts(
         ),
     )>,
 ) {
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) = s.p0();
-    hud_portal(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) = s.p0();
+    hud_portal(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
     let (a0, a1, a2) = s.p1();
     select_rifts(a0, a1, a2);
 }
@@ -632,6 +636,7 @@ pub fn hud_portal(
     time: Res<Time>,
     data: Res<gd_game_core::data::GameData>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
+    mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
 ) {
     portal.button_wait = (portal.button_wait - time.delta_secs()).max(0.0);
     let (Some(tf), Some(state)) = (players.single(), state) else {
@@ -648,6 +653,7 @@ pub fn hud_portal(
                 portal_unlocked(&data, rt.as_deref()),
             )
         {
+            tutorial.write(crate::tutorials::UnlockTutorial(10));
             portal.open(
                 near_spawn(&nav, &mut scratch, tf),
                 player_region(rt.as_deref()),

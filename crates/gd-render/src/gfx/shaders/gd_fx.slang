@@ -9,9 +9,8 @@
 // with D' = D through the inverse object rotation (three dp3 of particle*.ssh's vertex D with
 // the invObjectToWorldMatrix rows). Slots past the buffer header's count collapse to a point.
 //
-// PORT: soft edges — the soft fragment entry fades against a copy of the scene depth over
-// params.w view metres (the engine's soft particles; a drawer that samples the depth
-// attachment itself is invalid, so the soft variant reads a depth copy).
+// PORT: soft edges — the soft fragment entry fades against the scene depth over params.w view metres (the engine's
+// soft particles). The pass holds its depth attachment read-only, so the shader samples it in place.
 //
 // Everything constant over a draw (the uv scroll, the texture / sampler, the soft distance, the view's depth solve,
 // the doll / glow view skip) is resolved per vertex and reaches the fragment flat: the fill-bound particle pass then
@@ -35,9 +34,10 @@ struct FxPush {
     View* view;
     Globals* globals;
     FxRecord* draws;
-    // The scene depth copy (reverse Z: near->1, far->0), for the soft-edge fade.
+    // The scene depth (reverse Z: near->1, far->0), for the soft-edge fade.
     uint scene_depth;
-    uint _pad;
+    // `fx-instanced-quads`: the record a billboard strip draw reads (its instances are the particles).
+    uint record;
 };
 [[vk::push_constant]] ConstantBuffer<FxPush> pc;
 
@@ -78,23 +78,14 @@ Out collapsed()
     return o;
 }
 
-[shader("vertex")]
-Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+// The billboard of particle `index` of record `d`, corner `uv` ((0,0) (1,0) (1,1) (0,1) of the quad).
+Out billboard(FxRecord d, uint index, float2 uv)
 {
-    FxRecord d = pc.draws[instance];
-    uint index = uint(v.slot.x);
-    // Particles are forward-drawn after the opaque passes and are not part of the G-buffer glow:
-    // the port's doll/glow views skip them.
-    if (index >= asuint(d.particles[0].x) || pc.view->rig.on > 0.5) {
-        return collapsed();
-    }
     Out o;
     uint base = 1u + index * 4u;
     float4 p0 = d.particles[base];
     float4 p1 = d.particles[base + 1u];
     float4 p2 = d.particles[base + 2u];
-    uint corner = uint(v.slot.y);
-    float2 uv = float2(float(corner == 1u || corner == 2u), float(corner >= 2u));
     float4x4 m = d.world_from_local;
     float3x3 rot = float3x3(m);
     // Camera forward in object space (invObjectToWorldMatrix · cameraDirection).
@@ -124,6 +115,34 @@ Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     o.solve = float4(col(proj, 2).zw, col(proj, 3).zw);
     return o;
 }
+
+#if defined(GD_FX_INSTANCED)
+// `fx-instanced-quads`: one instanced 4-vertex triangle strip per emitter, no vertex or index buffer. The instance is
+// the particle, the vertex id the corner (0,0) (1,0) (0,1) (1,1), and the draw's record comes from `pc.record`. Only
+// live particles are instanced; the view test is the doll / glow skip.
+[shader("vertex")]
+Out vertex(uint corner : SV_VulkanVertexID, uint index : SV_VulkanInstanceID)
+{
+    if (pc.view->rig.on > 0.5) {
+        return collapsed();
+    }
+    return billboard(pc.draws[pc.record], index, float2(float(corner & 1u), float(corner >> 1u)));
+}
+#else
+[shader("vertex")]
+Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+{
+    FxRecord d = pc.draws[instance];
+    uint index = uint(v.slot.x);
+    // Particles are forward-drawn after the opaque passes and are not part of the G-buffer glow:
+    // the port's doll/glow views skip them.
+    if (index >= asuint(d.particles[0].x) || pc.view->rig.on > 0.5) {
+        return collapsed();
+    }
+    uint corner = uint(v.slot.y);
+    return billboard(d, index, float2(float(corner == 1u || corner == 2u), float(corner >= 2u)));
+}
+#endif
 
 // PS: texture (emissive scroll) x particle colour, blended on the gamma-space target.
 [shader("fragment")]

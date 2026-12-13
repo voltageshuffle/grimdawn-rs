@@ -340,10 +340,14 @@ struct Neighbour {
 
 /// The player walks its [`MovePath`]. Held in place ([`Rooted`]: trapped, immobilized, every [`Stunned`]) the
 /// move is over: `ControllerPlayerState::DefaultBeginTrapAction` sets the "Trapped" state
-/// (so the `MoveTo` state is left; `ControllerPlayerStateMoveToUseSkill::BeginTrap` runs its
-/// `ControllerPlayerState::PreTrap` first, then the same), whose `OnBegin` is a `TakeTrapAction`
-/// (`Character::ExecuteTrap`: action state 13) and whose `EndTrap` goes to "Idle", not back to the move. PORT:
-/// the pending skill move is dropped whole (its state's `PreTrap` was not decompiled); the trapped pose is Idle.
+/// (so the `MoveTo` state is left; `ControllerPlayerStateMoveToUseSkill::BeginTrap` runs the state's
+/// `ControllerPlayerStateMoveToUseSkill::PathFailed` first, then the same), whose `OnBegin` is a `TakeTrapAction`
+/// (`Character::ExecuteTrap`: action state 13) and whose `EndTrap` goes to "Idle", not back to the move. `PathFailed`
+/// sets the "UseSkill" state (`ControllerAI::SetState` runs the old state's end and the new one's begin at once)
+/// with the pending skill, at the player's own position or the stored target point;
+/// `ControllerPlayerStateUseSkill::OnBegin` may start the skill there (`ControllerPlayerStateUseSkill::OnUse`; point clamped to the skill's
+/// range), then "Trapped" replaces the state. PORT: the pending skill move is dropped whole, the skill never
+/// starts (what that start spends before the trap action cancels it was not traced); the trapped pose is Idle.
 /// A move queued while busy ([`gd_game_core::character::QueuedAction`]) runs here once the action allows it: at the
 /// clip's `AllowInterrupt` point (the recovery cancel, its remainder carried as the attack-delay) or when the
 /// action ends; an evade's recovery is cancelable once its dash (`StopJump`) is over.

@@ -14,7 +14,10 @@ use anvil_scene::transform::GlobalTransform;
 use super::glow::{CompositeDraw, SceneGlow};
 use super::palette::SkinGroups;
 use super::state::MaterialStamps;
-use super::world::{SkinDraw, SkinFrame, SkinPose, WorldDraw, WorldFrame, WorldPipelines};
+use super::world::{
+    SkinDraw, SkinFrame, SkinPose, VIS_MAIN, VIS_REFLECTED, VIS_TESTED, WorldDraw, WorldFrame,
+    WorldPipelines,
+};
 use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use anvil_gfx::buffer::ShaderBufferFrame;
@@ -28,6 +31,15 @@ use anvil_gfx::view::{GfxView, Globals, ViewAddrs};
 pub type GpuMarks<'a> = Option<&'a mut anvil_gfx::gputime::GpuTimes>;
 #[cfg(not(feature = "dev"))]
 pub type GpuMarks<'a> = core::marker::PhantomData<&'a ()>;
+
+/// [`gpu_mark`] inside a render pass.
+#[inline]
+fn gpu_mark_pass(_marks: &mut GpuMarks<'_>, _pass: &mut gpu::RenderPass<'_>, _label: &'static str) {
+    #[cfg(feature = "dev")]
+    if let Some(t) = _marks.as_deref_mut() {
+        t.mark_pass(_pass, _label);
+    }
+}
 
 /// Writes the `label` mark when GPU times are on.
 #[inline]
@@ -61,6 +73,11 @@ pub struct GfxRenderer {
     pub water_frame: super::water::WaterFrame,
     pub fx_pipelines: super::fx::FxPipelines,
     pub fx_frame: super::fx::FxFrame,
+    /// The textures the overlay pass samples (reused each frame).
+    overlay_reads: Vec<gpu::Texture>,
+    /// The main view's per-tile point-light masks (`lights-tiled`).
+    #[cfg(feature = "lights-tiled")]
+    light_tiles: super::light_tiles::LightTiles,
     pub lava_pipelines: super::lava::LavaPipelines,
     pub lava_frame: super::lava::LavaFrame,
     pub water_noise: super::water_noise::WaterNoisePass,
@@ -91,9 +108,6 @@ pub struct GfxRenderer {
     pub default_bones: gpu::Buffer,
     pub depth: gpu::Texture,
     pub depth_view: gpu::TextureView,
-    /// The scene-depth copy after the opaque passes (the FX soft edges, the glow blur).
-    pub scene_depth: gpu::Texture,
-    pub scene_depth_view: gpu::TextureView,
     pub glow: super::glow::GlowPass,
     pub distort: super::distort::DistortPass,
     pub hdr: gpu::Texture,
@@ -112,6 +126,9 @@ impl GfxRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self, alloc::string::String> {
+        #[cfg(feature = "world-gpu-driven")]
+        let world_pipelines = WorldPipelines::with_cull(&gfx)?;
+        #[cfg(not(feature = "world-gpu-driven"))]
         let world_pipelines = WorldPipelines::default();
         let terrain_pipelines = super::terrain::TerrainPipelines::default();
         let decal_pipelines = super::decal::DecalPipelines::new(
@@ -156,6 +173,14 @@ impl GfxRenderer {
         reflection_frame.cull_frustum = true;
         let mut world_frame = WorldFrame::default();
         world_frame.cull_frustum = true;
+        #[cfg(feature = "world-gpu-driven")]
+        {
+            world_frame.gpu_driven = true;
+        }
+        #[cfg(feature = "world-zprepass")]
+        {
+            world_frame.prepass = true;
+        }
         let lava_pipelines = super::lava::LavaPipelines::new(
             &gfx,
             super::tonemap::HDR_FORMAT,
@@ -174,11 +199,10 @@ impl GfxRenderer {
         let null_shadow_views = super::shadow::ShadowViews::null(&gfx);
         let default_bones = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_default_bones"),
-            contents: bytemuck::bytes_of(&Mat4::IDENTITY),
+            contents: bytemuck::bytes_of(&anvil_gfx::view::bone_of(Mat4::IDENTITY)),
             usage: gpu::BufferUsages::COPY_DST,
         });
         let (depth, depth_view) = depth_target(&gfx, width, height);
-        let (scene_depth, scene_depth_view) = scene_depth_target(&gfx, width, height);
         let tonemap = super::tonemap::TonemapPass::new(&gfx, surface.format())?;
         let post = super::post::PostChain::new(&gfx, super::tonemap::HDR_FORMAT, surface.format())?;
         let receiver_depth = super::receiver_depth::ReceiverDepth::new(&gfx)?;
@@ -202,6 +226,9 @@ impl GfxRenderer {
             water_frame: super::water::WaterFrame::default(),
             fx_pipelines,
             fx_frame: super::fx::FxFrame::default(),
+            overlay_reads: Vec::new(),
+            #[cfg(feature = "lights-tiled")]
+            light_tiles: Default::default(),
             weather_pipelines,
             weather_frame: Default::default(),
             ripple_pipelines,
@@ -230,8 +257,6 @@ impl GfxRenderer {
             depth,
             depth_view,
             hdr,
-            scene_depth,
-            scene_depth_view,
             glow: super::glow::GlowPass::default(),
             distort: super::distort::DistortPass::default(),
             hdr_view,
@@ -285,12 +310,10 @@ impl GfxRenderer {
         let gfx = self.gfx;
         gfx.destroy_texture(self.depth);
         gfx.destroy_texture(self.hdr);
-        gfx.destroy_texture(self.scene_depth);
         self.reflection_target.destroy(&gfx);
         (self.depth, self.depth_view) = depth_target(&gfx, width, height);
         (self.hdr, self.hdr_view) = super::tonemap::hdr_target(&gfx, width, height);
         self.width = width;
-        (self.scene_depth, self.scene_depth_view) = scene_depth_target(&gfx, width, height);
         self.reflection_target = super::reflection::ReflectionTarget::new(
             &gfx,
             width,
@@ -446,13 +469,24 @@ impl GfxRenderer {
         self.stamps.sync_textures(self.textures.generation());
         self.glow
             .retain(&self.gfx, |id| composites.iter().any(|c| c.glow == id));
+        #[cfg(not(feature = "lights-tiled"))]
         let env_addr = frame.arena.push_slice(env).address;
+        #[cfg(feature = "lights-tiled")]
+        let env_addr = self.light_tiles.push_env(
+            &mut frame.arena,
+            env,
+            &view.uniform,
+            self.width,
+            self.height,
+        );
         let reflection_changed = self.reflection_plane != reflection;
-        let reflection_due = reflection.is_some()
-            && (reflection_changed
+        let reflection_due = reflection.is_some_and(|(_, quality)| {
+            reflection_changed
+                || !super::reflection::throttled(quality)
                 || self
                     .rendered_frames
-                    .is_multiple_of(super::reflection::INTERVAL));
+                    .is_multiple_of(super::reflection::INTERVAL)
+        });
         self.world_frame.upload_skins(
             &mut frame.arena,
             draws,
@@ -463,6 +497,7 @@ impl GfxRenderer {
         let shadow_inputs = self.shadow_caster.prepare(
             &self.gfx,
             &mut frame.arena,
+            main_addrs.globals,
             &self.meshes,
             &self.textures,
             material_assets,
@@ -474,6 +509,7 @@ impl GfxRenderer {
             Some(v) if shadow_inputs.maps => v,
             _ => &self.null_shadow_views,
         };
+        let shadow_reads = shadow_views.reads();
         let format = super::tonemap::HDR_FORMAT;
         self.world_frame.prepare(
             &self.gfx,
@@ -540,12 +576,14 @@ impl GfxRenderer {
                 material_assets,
                 &self.stamps.world,
                 env_addr,
-                env,
+                // The reflected shading returns before the point lights: no masks to build.
+                &[],
                 self.default_bones,
                 shadow_addr,
                 shadow_views,
                 self.grass_buffer,
             );
+            #[cfg(not(feature = "reflection-no-terrain"))]
             self.reflection_terrain_frame.prepare(
                 &self.gfx,
                 &mut self.terrain_pipelines,
@@ -560,6 +598,7 @@ impl GfxRenderer {
                 terrain_material_assets,
                 &self.stamps.terrain,
                 env_addr,
+                &[],
                 self.default_bones,
                 shadow_addr,
                 shadow_views,
@@ -579,6 +618,7 @@ impl GfxRenderer {
             terrain_material_assets,
             &self.stamps.terrain,
             env_addr,
+            env,
             self.default_bones,
             shadow_addr,
             shadow_views,
@@ -594,6 +634,7 @@ impl GfxRenderer {
             decal_material_assets,
             &self.stamps.decal,
             env_addr,
+            env,
             self.default_bones,
         );
         self.water_frame.prepare(
@@ -646,7 +687,7 @@ impl GfxRenderer {
             buffer_assets,
             &mut self.shader_buffers,
             &mut frame.arena,
-            Some(self.scene_depth_view),
+            Some(self.depth_view),
         );
         self.weather_frame.prepare(
             &self.gfx,
@@ -658,7 +699,7 @@ impl GfxRenderer {
             buffer_assets,
             &mut self.shader_buffers,
             &mut frame.arena,
-            self.scene_depth_view,
+            self.depth_view,
         );
         self.ripple_frame.prepare(
             main_addrs,
@@ -684,24 +725,31 @@ impl GfxRenderer {
             self.reflection_target.clear(&mut frame.encoder);
         }
         if reflection_view.is_some() {
-            self.reflection_terrain_frame.draw(
-                &mut frame.encoder,
-                self.reflection_target.view,
-                self.reflection_target.depth_view,
-                &self.terrain_pipelines,
-                &self.meshes,
-                gpu::Load::Clear([0.0; 4]),
-                true,
-            );
+            // The terrain pass clears the target and depth; without it the world pass does (reverse Z: 0).
+            #[cfg(not(feature = "reflection-no-terrain"))]
+            let loads = {
+                self.reflection_terrain_frame.draw(
+                    &mut frame.encoder,
+                    self.reflection_target.view,
+                    self.reflection_target.depth_view,
+                    &self.meshes,
+                    gpu::Load::Clear([0.0; 4]),
+                    true,
+                );
+                (gpu::Load::Load, gpu::Load::Load)
+            };
+            #[cfg(feature = "reflection-no-terrain")]
+            let loads = (gpu::Load::Clear([0.0; 4]), gpu::Load::Clear(0.0));
             self.reflection_frame.draw(
                 &mut frame.encoder,
                 self.reflection_target.view,
                 self.reflection_target.depth_view,
                 &self.world_pipelines,
                 &self.meshes,
-                gpu::Load::Load,
-                gpu::Load::Load,
+                loads.0,
+                loads.1,
                 super::world::WorldPart::All,
+                &mut GpuMarks::default(),
             );
         }
         self.gpu_mark(&mut frame.encoder, "reflect");
@@ -792,66 +840,67 @@ impl GfxRenderer {
             );
         }
         self.gpu_mark(&mut frame.encoder, "glow_scene");
-        // The world's opaque meshes first (nearest first, so the terrain's early depth test rejects what they
-        // cover), then the terrain, then the rest of the world — into the float HDR frame (lit values exceed 1;
-        // the UNORM swapchain would clamp them to white).
-        self.world_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.world_pipelines,
-            &self.meshes,
-            gpu::Load::Clear([0.0, 0.0, 0.0, 1.0]),
-            gpu::Load::Clear(self.terrain_frame.depth_clear()),
-            super::world::WorldPart::Opaque,
-        );
-        self.gpu_mark(&mut frame.encoder, "world");
-        self.terrain_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.terrain_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-            false,
-        );
-        self.gpu_mark(&mut frame.encoder, "terrain");
-        self.world_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.world_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-            gpu::Load::Load,
-            super::world::WorldPart::Rest,
-        );
-        self.gpu_mark(&mut frame.encoder, "world_rest");
-        // SSAO samples an opaque depth copy; transparent passes retain the original depth.
-        frame.encoder.copy_texture(
-            self.depth,
-            self.scene_depth,
-            0,
-            gpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.gpu_mark(&mut frame.encoder, "depth_copy");
-        self.receiver_depth.record(
-            &self.gfx,
-            &mut frame.encoder,
-            self.scene_depth_view,
-            self.width,
-            self.height,
-            view.uniform.world_position.truncate(),
-        );
+        // The window frame's opaque draws are culled and batched on the GPU before the pass that draws them.
+        #[cfg(feature = "world-gpu-driven")]
+        {
+            self.world_frame
+                .cull(&mut frame.encoder, &self.world_pipelines);
+            self.gpu_mark(&mut frame.encoder, "cull");
+        }
+        // One pass over the float HDR frame (lit values exceed 1; the UNORM swapchain would clamp them to white)
+        // and its depth, which nothing reads between the parts: the world's opaque meshes first (nearest first, so
+        // the terrain's early depth test rejects what they cover), then the terrain, then the rest of the world.
+        {
+            #[cfg(feature = "dev")]
+            let mut marks: GpuMarks<'_> = self.gpu_times.as_mut();
+            #[cfg(not(feature = "dev"))]
+            let mut marks = GpuMarks::default();
+            let mut pass = super::state::begin_scene(
+                &mut frame.encoder,
+                &shadow_reads,
+                self.hdr_view,
+                gpu::Load::Clear([0.0, 0.0, 0.0, 1.0]),
+                self.depth_view,
+                gpu::Load::Clear(self.terrain_frame.depth_clear()),
+            );
+            self.world_frame.record(
+                &mut pass,
+                &self.world_pipelines,
+                &self.meshes,
+                super::world::WorldPart::Opaque,
+                &mut marks,
+            );
+            gpu_mark_pass(&mut marks, &mut pass, "world");
+            self.terrain_frame.record(&mut pass, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "terrain");
+            self.world_frame.record(
+                &mut pass,
+                &self.world_pipelines,
+                &self.meshes,
+                super::world::WorldPart::Rest,
+                &mut marks,
+            );
+            gpu_mark_pass(&mut marks, &mut pass, "world_rest");
+        }
+        // The passes after the opaques never write depth (they hold it as a read-only attachment), so the opaque
+        // depth is sampled in place: the receiver reduction, SSAO, soft edges, fog and the glow blur read it.
+        if scene.sun.is_some() {
+            self.receiver_depth.record(
+                &self.gfx,
+                &mut frame.encoder,
+                self.depth_view,
+                self.width,
+                self.height,
+                view.uniform.world_position.truncate(),
+            );
+        } else {
+            self.receiver_depth.invalidate();
+        }
         self.gpu_mark(&mut frame.encoder, "receiver");
         self.post.record_ao(
             &self.gfx,
             &mut frame.encoder,
-            self.scene_depth_view,
+            self.depth_view,
             self.hdr_view,
             self.width,
             self.height,
@@ -863,96 +912,103 @@ impl GfxRenderer {
             &mut GpuMarks::default(),
         );
         self.gpu_mark(&mut frame.encoder, "ao");
-        // The blended drawers over the opaques: depth loaded, tested, never written.
-        self.decal_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.decal_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-        );
-        self.gpu_mark(&mut frame.encoder, "decal");
-        self.water_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.water_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-            &self.reflection_target,
-        );
-        self.gpu_mark(&mut frame.encoder, "water");
-        self.lava_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.lava_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-        );
-        self.gpu_mark(&mut frame.encoder, "lava");
-        self.ripple_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.ripple_pipelines,
-        );
-        self.gpu_mark(&mut frame.encoder, "ripple");
-        self.envmap_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.envmap_pipelines,
-            &self.meshes,
-        );
-        self.gpu_mark(&mut frame.encoder, "envmap");
-        self.weather_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.weather_pipelines,
-            &self.meshes,
-        );
-        self.gpu_mark(&mut frame.encoder, "weather");
-        self.fx_frame.draw(
-            &mut frame.encoder,
-            self.hdr_view,
-            self.depth_view,
-            &self.fx_pipelines,
-            &self.meshes,
-            gpu::Load::Load,
-        );
-        self.gpu_mark(&mut frame.encoder, "fx");
-        self.post.record_fog(
-            &self.gfx,
-            &mut frame.encoder,
-            self.scene_depth_view,
-            self.hdr_view,
-            scene_effects,
-            scene_addr,
-        );
-        self.gpu_mark(&mut frame.encoder, "fog");
-        // The engine's RenderSceneGlow: blur the scene glow (the main view's depth hides
-        // covered texels) and add the composite over the finished scene, before the distortion.
+        // The engine's RenderSceneGlow: blur the scene glow (the main view's depth hides covered texels). The blur
+        // reads only the glow view and the opaque depth, so it runs before the overlay pass.
         for c in composites.iter().filter(|c| c.scene) {
             self.glow.blur(
                 &self.gfx,
                 &self.textures,
                 c,
-                Some(self.scene_depth_view),
-                &mut frame.encoder,
-            );
-            self.glow.composite(
-                &self.gfx,
-                &self.textures,
-                c,
-                self.hdr_view,
-                format,
+                Some(self.depth_view),
                 &mut frame.encoder,
             );
         }
-        self.gpu_mark(&mut frame.encoder, "glow_comp");
+        // The blended drawers over the opaques, then fog and the scene glow's composite, in one pass over the HDR
+        // frame, in draw order: depth loaded, tested, never written (a read-only attachment, so the soft draws and
+        // the fog sample it in place); the water samples the reflection target. Fog blends over the scene first;
+        // its draw also adds the first composite (the same result as two draws: the glow adds to the fogged
+        // scene). Nothing here samples the HDR frame.
+        let fog_on = scene_effects.fog_on();
+        let overlay_any = fog_on
+            || composites.iter().any(|c| c.scene)
+            || !(self.decal_frame.is_empty()
+                && self.water_frame.is_empty()
+                && self.lava_frame.is_empty()
+                && self.ripple_frame.is_empty()
+                && self.envmap_frame.is_empty()
+                && self.weather_frame.is_empty()
+                && self.fx_frame.is_empty());
+        if overlay_any {
+            #[cfg(feature = "dev")]
+            let mut marks: GpuMarks<'_> = self.gpu_times.as_mut();
+            #[cfg(not(feature = "dev"))]
+            let mut marks = GpuMarks::default();
+            let reads = &mut self.overlay_reads;
+            reads.clear();
+            if !self.water_frame.is_empty() {
+                reads.push(self.reflection_target.color);
+            }
+            if fog_on
+                || self.fx_frame.depth_read().is_some()
+                || self.weather_frame.depth_read().is_some()
+            {
+                reads.push(self.gfx.view_texture(self.depth_view));
+            }
+            for c in composites.iter().filter(|c| c.scene) {
+                if let Some(source) = self.glow.source(&self.textures, c) {
+                    reads.push(source.glow);
+                    reads.push(source.blur);
+                }
+            }
+            let mut pass = super::state::begin_overlay(
+                &mut frame.encoder,
+                reads,
+                self.hdr_view,
+                gpu::Load::Load,
+                self.depth_view,
+            );
+            self.decal_frame
+                .record(&mut pass, &self.decal_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "decal");
+            self.water_frame
+                .record(&mut pass, &self.water_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "water");
+            self.lava_frame
+                .record(&mut pass, &self.lava_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "lava");
+            self.ripple_frame.record(&mut pass, &self.ripple_pipelines);
+            gpu_mark_pass(&mut marks, &mut pass, "ripple");
+            self.envmap_frame
+                .record(&mut pass, &self.envmap_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "envmap");
+            self.weather_frame
+                .record(&mut pass, &self.weather_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "weather");
+            self.fx_frame
+                .record(&mut pass, &self.fx_pipelines, &self.meshes);
+            gpu_mark_pass(&mut marks, &mut pass, "fx");
+            let mut fog_due = fog_on;
+            for c in composites.iter().filter(|c| c.scene) {
+                if fog_due && let Some(source) = self.glow.source(&self.textures, c) {
+                    self.post.record_fog(
+                        &self.gfx,
+                        &mut pass,
+                        self.depth_view,
+                        scene_addr,
+                        Some(&source),
+                    );
+                    fog_due = false;
+                    continue;
+                }
+                self.glow
+                    .record_composite(&self.gfx, &self.textures, c, &mut pass);
+            }
+            if fog_due {
+                self.post
+                    .record_fog(&self.gfx, &mut pass, self.depth_view, scene_addr, None);
+            }
+            gpu_mark_pass(&mut marks, &mut pass, "fog_glow");
+        }
         // The engine's pre-tonemap distortion (RenderPostObjects): the two style groups
         // refract frame copies and draw into the HDR frame before the tonemap.
         self.distort.record(
@@ -976,27 +1032,26 @@ impl GfxRenderer {
             &mut frame.encoder,
         );
         self.gpu_mark(&mut frame.encoder, "distort");
-        self.tonemap.record(
-            &self.gfx,
-            &mut frame.encoder,
-            self.hdr_view,
-            frame.view,
+        // The engine's post chain on the finished 8-bit frame (bloom → enhance → DoF → FXAA), before the UI: the
+        // extractHot threshold and FXAA's gamma luma need it. The tonemap writes the chain's frame copy when the
+        // chain runs.
+        let post_frame = super::post::PostFrame {
+            out_texture: frame.texture,
+            out_view: frame.view,
+            depth_view: Some(self.depth_view),
+            settings: post_settings,
+            fxaa,
+            hdr_view: self.hdr_view,
             hdr_lighting,
-        );
+        };
+        self.post
+            .record_tonemap(&self.gfx, &self.tonemap, &mut frame.encoder, &post_frame);
         self.gpu_mark(&mut frame.encoder, "tonemap");
-        // The engine's post chain on the finished back buffer (bloom → enhance → DoF → FXAA),
-        // before the UI: the extractHot threshold and FXAA's gamma luma need the 8-bit frame.
         self.post.record(
             &self.gfx,
             &mut frame.encoder,
             &mut frame.arena,
-            &super::post::PostFrame {
-                out_texture: frame.texture,
-                out_view: frame.view,
-                depth_view: Some(self.depth_view),
-                settings: post_settings,
-                fxaa,
-            },
+            &post_frame,
             #[cfg(feature = "dev")]
             &mut self.gpu_times.as_mut(),
             #[cfg(not(feature = "dev"))]
@@ -1065,34 +1120,15 @@ type FrameDone = Option<(u32, u32, Vec<u8>)>;
 type FrameDone = ();
 
 fn depth_target(gfx: &gpu::Device, width: u32, height: u32) -> (gpu::Texture, gpu::TextureView) {
-    // The first world pass clears depth before any read. TEXTURE_BINDING: DoF; COPY_SRC: the scene-depth copy for
-    // the soft FX / glow blur.
+    // The first world pass clears depth before any read. TEXTURE_BINDING: the receiver reduction, SSAO, DoF, the
+    // soft FX / weather edges, fog and the glow blur sample it (the passes after the opaques hold it read-only).
     super::state::texture_undefined(
         gfx,
         "anvil_gfx_depth",
         width,
         height,
         gpu::TextureFormat::Depth32Float,
-        gpu::TextureUsages::RENDER_ATTACHMENT
-            | gpu::TextureUsages::TEXTURE_BINDING
-            | gpu::TextureUsages::COPY_SRC,
-    )
-}
-
-/// The scene-depth copy target (the FX soft edges + the scene glow's occluded blur sample it;
-/// a render pass cannot sample its own depth attachment, so the driver copies after the opaques).
-fn scene_depth_target(
-    gfx: &gpu::Device,
-    width: u32,
-    height: u32,
-) -> (gpu::Texture, gpu::TextureView) {
-    super::state::texture_undefined(
-        gfx,
-        "anvil_gfx_scene_depth",
-        width,
-        height,
-        gpu::TextureFormat::Depth32Float,
-        gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
     )
 }
 
@@ -1103,6 +1139,7 @@ fn scene_depth_target(
 /// (`shadow_cast::collect` binary-searches them). Skinned meshes of one skeleton (the parts of a
 /// model) share one palette, owned by the first part's entity.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
+#[cfg_attr(feature = "world-gpu-driven", allow(unused_variables))] // the static draws' tests are the GPU's
 pub fn collect_draws<'a>(
     out: &mut Vec<WorldDraw>,
     scratch: &mut WorldCollect,
@@ -1128,12 +1165,14 @@ pub fn collect_draws<'a>(
     reflection_frustum: Option<&anvil_scene::primitives::Frustum>,
     keep_all_skins: bool,
 ) -> SkinFrame<'a> {
+    #[cfg(not(feature = "world-gpu-driven"))]
     let mut changed_meshes = anvil_platform::collections::HashSet::default();
+    #[cfg(not(feature = "world-gpu-driven"))]
     for event in mesh_events {
         changed_meshes.insert(event.id());
     }
     // Visibility and frustum culling are independent per entity: run them across the task pool,
-    // then restore a stable order (entity bits) so equal-distance transparent draws never flicker.
+    // then restore a stable order (entity index) so equal-distance transparent draws never flicker.
     let WorldCollect {
         found,
         candidates,
@@ -1149,17 +1188,24 @@ pub fn collect_draws<'a>(
             if !visible_on_main_layer(vis, ivis, layers) {
                 return;
             }
+            // The frustum results the drawers reuse (`WorldDraw::vis`); 0 where a drawer must test.
+            let mut carried = 0;
             if skin.is_some()
-                && !keep_all_skins
                 && !no_frustum_culling
                 && let (Some(frustum), Some(bounds)) = (main_frustum, bounds)
             {
                 let mut bounds = *bounds;
                 bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
-                if !frustum.intersects_obb(&bounds, &gt.affine(), true, true) {
+                let in_main = frustum.intersects_obb(&bounds, &gt.affine(), true, true);
+                if !in_main && !keep_all_skins {
                     return;
                 }
+                // The reflected pass draws every skinned mesh.
+                carried = VIS_TESTED | VIS_REFLECTED | if in_main { VIS_MAIN } else { 0 };
             }
+            // With `world-gpu-driven` the window frame culls its opaque static draws on the GPU and the other
+            // drawers test them in `WorldFrame::prepare`: nothing is carried for them.
+            #[cfg(not(feature = "world-gpu-driven"))]
             if skin.is_none()
                 && !no_frustum_culling
                 && let Some(main) = main_frustum
@@ -1168,12 +1214,20 @@ pub fn collect_draws<'a>(
             {
                 bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
                 let affine = gt.affine();
-                if !main.intersects_obb(&bounds, &affine, true, true)
-                    && !reflection_frustum
-                        .is_some_and(|f| f.intersects_obb(&bounds, &affine, true, true))
-                {
+                let in_main = main.intersects_obb(&bounds, &affine, true, true);
+                let in_reflected =
+                    reflection_frustum.map(|f| f.intersects_obb(&bounds, &affine, true, true));
+                if !in_main && in_reflected != Some(true) {
                     return;
                 }
+                // Without a reflected frustum the reflected pass (never drawn then) counts it visible.
+                carried = VIS_TESTED
+                    | if in_main { VIS_MAIN } else { 0 }
+                    | if in_reflected != Some(false) {
+                        VIS_REFLECTED
+                    } else {
+                        0
+                    };
             }
             found.scope(|out| {
                 out.push(Candidate {
@@ -1186,6 +1240,7 @@ pub fn collect_draws<'a>(
                     group: NO_GROUP,
                     bounds: bounds.copied(),
                     no_frustum_culling,
+                    vis: carried,
                 })
             });
         },
@@ -1193,18 +1248,18 @@ pub fn collect_draws<'a>(
     for v in found.iter_mut() {
         candidates.append(v);
     }
-    // Sort the small (entity bits, index) keys; the candidates themselves stay put.
+    // Sort packed (entity index, candidate) keys (a live entity's index is unique); the candidates stay put.
     order.extend(
         candidates
             .iter()
             .enumerate()
-            .map(|(i, c)| (c.entity.to_bits(), i as u32)),
+            .map(|(i, c)| (u64::from(c.entity.index_u32()) << 32) | i as u64),
     );
     order.sort_unstable();
     // One palette per skeleton.
     groups.clear();
-    for &(_, i) in order.iter() {
-        let c = &mut candidates[i as usize];
+    for &key in order.iter() {
+        let c = &mut candidates[key as u32 as usize];
         if c.skinned
             && let Ok(item) = meshes.get(c.entity)
             && let Some(skin) = item.7
@@ -1223,8 +1278,8 @@ pub fn collect_draws<'a>(
     let mut skins = SkinFrame::default();
     skins.palettes.reserve(groups.len());
     out.reserve(order.len());
-    for &(_, i) in order.iter() {
-        let c = &candidates[i as usize];
+    for &key in order.iter() {
+        let c = &candidates[key as u32 as usize];
         let palette = match c.group {
             NO_GROUP => None,
             g => match resolved[g as usize] {
@@ -1253,6 +1308,7 @@ pub fn collect_draws<'a>(
             bounds: c.bounds,
             no_frustum_culling: c.no_frustum_culling,
             bones: None,
+            vis: c.vis,
         });
         if let Some(palette) = palette {
             skins.draws.push(SkinDraw {
@@ -1270,7 +1326,8 @@ pub fn collect_draws<'a>(
 pub struct WorldCollect {
     found: anvil_platform::sync::PerThread<Vec<Candidate>>,
     candidates: Vec<Candidate>,
-    order: Vec<(u64, u32)>,
+    /// The candidates' sort keys: entity index << 32 | candidate index.
+    order: Vec<u64>,
     /// Per skin group: its palette's index in the frame's `SkinFrame`, once resolved.
     resolved: Vec<Option<usize>>,
     groups: SkinGroups,
@@ -1288,6 +1345,8 @@ struct Candidate {
     group: u32,
     bounds: Option<anvil_scene::primitives::Aabb>,
     no_frustum_culling: bool,
+    /// [`WorldDraw::vis`].
+    vis: u8,
 }
 
 pub(super) fn visible_on_main_layer(
@@ -1343,21 +1402,24 @@ pub fn collect_decal_draws(
     out: &mut Vec<super::decal::DecalDraw>,
 ) {
     out.clear();
-    for (_e, mesh3d, gt, mat, tag, vis, inherited, layers) in meshes.iter() {
-        if !visible_on_main_layer(vis, inherited, layers) {
-            continue;
-        }
-        out.push(super::decal::DecalDraw {
-            mesh: mesh3d.0.id(),
-            material: mat.0.id(),
-            world_from_local: gt.to_matrix(),
-            tag: tag.map(|t| t.value).unwrap_or(0),
-            late: materials
+    // Two walks of the query (the base layers, then the late ones) keep each group in query order without a sort.
+    for late_pass in [false, true] {
+        for (_e, mesh3d, gt, mat, tag, vis, inherited, layers) in meshes.iter() {
+            let late = materials
                 .get(mat.0.id())
-                .is_some_and(|m| m.params.glow > 0.0 || m.params.unlit > 0.5),
-        });
+                .is_some_and(|m| m.params.glow > 0.0 || m.params.unlit > 0.5);
+            if late != late_pass || !visible_on_main_layer(vis, inherited, layers) {
+                continue;
+            }
+            out.push(super::decal::DecalDraw {
+                mesh: mesh3d.0.id(),
+                material: mat.0.id(),
+                world_from_local: gt.to_matrix(),
+                tag: tag.map(|t| t.value).unwrap_or(0),
+                late,
+            });
+        }
     }
-    out.sort_by_key(|d| d.late);
 }
 
 pub fn collect_water_draws(
@@ -1388,7 +1450,7 @@ pub fn collect_water_draws(
 }
 
 /// Collect the scene's FX draws (ParticleMaterial emitters), sorted by shader queue order then `ParticleMaterial::sort` /
-/// `order`. Beams, lightning and trails are collected by the ribbon drawer. Soft effects use the scene-depth copy when
+/// `order`. Beams, lightning and trails are collected by the ribbon drawer. Soft effects sample the scene depth when
 /// soft particles are enabled.
 pub fn collect_fx_draws(
     meshes: &Query<(

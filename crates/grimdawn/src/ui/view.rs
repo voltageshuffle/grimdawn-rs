@@ -771,8 +771,8 @@ pub struct HotCache(
 );
 
 /// The shown hot slots' state overlays ([`gd_ui::hud::HotSlotState`],
-/// `HotSlotOptionSkill::GetStatus` / `HotSlotButton::Update`): the active-toggle / low-energy blue
-/// highlight, the wrong-weapon red highlight, the unlearned dark rect, and the charged pool skills'
+/// `HotSlotOptionSkill::GetStatus` / `HotSlotButton::Update`): the low-energy blue highlight (never for a
+/// running buff, toggle or aura), the wrong-weapon red highlight, the unlearned dark rect, and the charged pool skills'
 /// charge count. The usability is the hot-slot tooltip's (`gd_sim::skill_tooltip::hot_state`). `cache`
 /// ([`HotStatic`]) is rebuilt when its key moved or `inputs_changed`.
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
@@ -817,8 +817,6 @@ fn hot_slot_states(
         let state = hot_state(energy_ok, cooling, s.weapons_ok);
         let look = if !s.learned {
             SlotLook::Dark
-        } else if active {
-            SlotLook::Blue
         } else {
             match state {
                 HotState::LowMana => SlotLook::Blue,

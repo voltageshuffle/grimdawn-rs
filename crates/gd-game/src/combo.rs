@@ -5,11 +5,16 @@
 //! that hit and gains charges from every skill hit. Charges expire ([`tick`]) and clear on a weapon
 //! change, the swap buttons and riftgate / portal travel ([`clear`]).
 //!
-//! PORT: the gain runs per hit message, not once per skill target result (the lockout makes them
-//! equal); a use spends on its first hit only; the lockout's melee test is "weapon skill without a
-//! ranged weapon" for `AttackInfo.isMelee`; "player teleport" is riftgate / portal travel. The
-//! count's aura (`skillComboChargeAura`) is a buff effect on the player; the "remain" effect /
-//! sound of a kept spend is not played.
+//! The gain (`SkillManager::IncrementComboCharge`) runs once per skill target result and is gated by the
+//! lockout, so one hit message at a time makes the same count; a use spends on its first hit only
+//! (`Skill::CollectComboMultiplier` flags only the first collected `ParametersCombat` for
+//! `Character::SpendComboCharges`).
+//!
+//! PORT: the lockout's melee test is "weapon skill without a ranged weapon" for `AttackInfo.isMelee`; the
+//! clear on "player teleport" (`TeleportLocalClientActivity::PlacePlayer`) is riftgate / portal travel, the
+//! port's only player teleports. The count's aura (`skillComboChargeAura`) is a buff effect on the player; the
+//! kept-spend feedback (`Character::PlayComboChargeRemainFX`: a sound for the main player and the one-shot
+//! "HeadFXUP" particle) is not played.
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_game_core::data::GameData;

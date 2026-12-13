@@ -59,7 +59,11 @@
 //!   `BeginStun` / `BeginSleep` → the controller's `Stunned` / `Sleep` state → `TakeStunAction` /
 //!   `TakeSleepAction`, whose `Execute` on a living character plays `Character::PlayStunSound`
 //!   (`crate::combat_sounds::StunSound`): once per entry into the state, not on a refresh. Trap and
-//!   freeze play none. PORT: every controller state is taken to switch to `Stunned` (not decompiled).
+//!   freeze play none. Every monster controller state does: `ControllerMonsterState::BeginStun` /
+//!   `BeginSleep` (one template per controller class, no state overrides it) clear the temporary states and
+//!   `SetState` `Stunned` / `Sleep`. The player's `ControllerPlayer::BeginStun` asks the current state;
+//!   PORT: the player's `ControllerPlayerStateJumpToUseSkill` ignores the stun and sleep while its skill answers
+//!   a boolean virtual (not traced), which the port does not model.
 //! - Sickness (`Skill_BuffSelfSick`, the Burr witch brew): a `Skill_BuffSelfDuration` reading
 //!   `stunDuration` / `stunPeriod` (s → whole ms) and `stunChance` (int, × 0.01); `ActivateNow` zeroes
 //!   its timer; `Update` while active: timer -= frame ms, at ≤ 0 a `rand() / 32767 < chance` stuns a
@@ -70,8 +74,13 @@
 //!   `EndPetrify` disable it. `Start` plays `freezeSound` and gives the mesh and attached items the
 //!   `icyEffectName` texture; `End` plays `shatterSound` when dead, else `thawSound`. On a death the look
 //!   stays 250 ms (`Character.damageFxLinger`), then shatters ([`shatter_icy`]). The `iceCubeName` actor
-//!   is never spawned (nothing fills `iceCubes`). PORT: `Disable`'s second shatter condition (not
-//!   decompiled) is taken as true; the death timer counts from the first frame the port sees `Dead`.
+//!   is never spawned (nothing fills `iceCubes`). `Disable` (the handler's end, at the death timer) plays
+//!   `shatterSound` only for a dead character whose every death handler answers true to a boolean virtual
+//!   (`DeathManager`'s handlers; [`crate::combat::DeleteBehavior::all_handlers_keep_body`]: the default,
+//!   `PlayEffect` and `PlaySound` ones do, the dissolve (`Delete`, `Dissolve`, `DissolveOnCallback`), fade,
+//!   spawn-actor and spawn-bones ones do not); otherwise it plays `thawSound`. PORT: spawn-actor
+//!   (`chanceToSpawnOnDeath`) and spawn-bones handlers are not ported; the death timer counts from the first frame
+//!   the port sees `Dead`.
 //! - Death ([`clear_on_death`], `DurationDamageManager::ImDead`): both entry lists are emptied, the
 //!   involuntary effect is zeroed without its `End*` call (the icy handler stays the 250 ms) and every
 //!   damage effect stops. [`tick`] skips a character whose life is already 0 (a same-frame script kill
@@ -126,7 +135,7 @@ fn death_cleanup(
             Commands,
             Res<Time>,
             Res<GameData>,
-            Query<(Entity, &mut Icy, &Transform), With<Dead>>,
+            Query<(Entity, &mut Icy, &Transform, Option<&crate::combat::Corpse>), With<Dead>>,
             Local<f32>,
         ),
     )>,
@@ -188,20 +197,20 @@ fn shatter_icy(
     mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
-    mut q: Query<(Entity, &mut Icy, &Transform), With<Dead>>,
+    mut q: Query<(Entity, &mut Icy, &Transform, Option<&crate::combat::Corpse>), With<Dead>>,
     mut carry: Local<f32>,
 ) {
     let ms = gd_game_core::session::frame_ms(&mut carry, &time);
-    for (e, mut icy, tf) in &mut q {
+    for (e, mut icy, tf, corpse) in &mut q {
         icy.bypass_change_detection().dead_ms += ms;
         if icy.dead_ms >= ICY_DEATH_MS {
-            icy_sound(
-                &mut commands,
-                &data,
-                icy.petrify,
-                "shatterSound",
-                tf.translation,
-            );
+            // `Disable`: the shatter sound only when every death handler keeps the body (see the module doc).
+            let field = if corpse.is_none_or(|c| c.delete_behavior.all_handlers_keep_body()) {
+                "shatterSound"
+            } else {
+                "thawSound"
+            };
+            icy_sound(&mut commands, &data, icy.petrify, field, tf.translation);
             commands.entity(e).try_strip::<Icy>();
         }
     }

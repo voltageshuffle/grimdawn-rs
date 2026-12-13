@@ -2147,6 +2147,12 @@ impl<'w, 's> FireCtx<'w, 's> {
                     }
                     if !on {
                         end_buff_fx(&mut commands, data, rec, li, tf.translation);
+                        super::effects::end_buff_mods_fx(
+                            &mut commands,
+                            data,
+                            mod_recs,
+                            tf.translation,
+                        );
                     }
                     commands.entity(entity).put(ProfileDirty);
                 }

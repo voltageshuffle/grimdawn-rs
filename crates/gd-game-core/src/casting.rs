@@ -405,8 +405,10 @@ impl Cooldowns {
         });
     }
     /// `Skill::ReplaceCooldownTime(ms, 0)` (disruption's): `skill` cools down for `secs` unless its running
-    /// cooldown has more left. PORT: a replaced cooldown blocks the skill until it ends, charges left or not (how
-    /// the engine's charge check reads a replaced cooldown is not traced).
+    /// cooldown has more left. A replaced cooldown blocks the skill until it ends, charges left or not
+    /// (`Skill::SetAvailability`: the cooldown flag is `cooldownLeft > 0`, apart from the "no charge" flag). PORT: the
+    /// engine keeps it in a timer of its own (`Skill.cooldownLeft`, ending it gives a charge only while no charge
+    /// cooldown runs) beside the charge cooldown; here a charged skill's one timer is replaced.
     pub fn replace(&mut self, skill: Sym, secs: f32) {
         if secs <= 0.0 {
             return;
@@ -1162,7 +1164,9 @@ pub const IMMOBILIZE_HOLD_SECS: f32 = 0.25;
 
 /// Damaging auras (`Skill_BuffAttackRadiusToggled`): every 1000 ms the skill hits every foe within
 /// `skillTargetRadius` of its owner. Pets and monsters keep it on (their AI casts it as a buffSelf skill and a
-/// toggle never runs out); PORT: the port starts it on, without that first cast.
+/// toggle never runs out). The engine starts a monster's initial toggle with a real cast on itself
+/// (`ControllerMonsterStateStartup::UseInitialSkillIfSet` queues a `UseSkillOnAlly` temporary state on the
+/// monster); PORT: the port starts it on, without that cast (animation, cost, cooldown).
 pub struct DamageAura {
     pub skill: Sym,
     pub level_index: usize,

@@ -7,10 +7,12 @@
 // (cleared 0 = far); gd_shadow.slang point_shadow reads 1 − stored. Skinning uses the same bone
 // palette contract as gd_world.
 // The fragment stage exists only for the point maps (horizon test) and the alpha-test /
-// dissolve cuts; the material record is read only by those cuts.
-// Unskinned variants fetch only position + uv0 (20 B per vertex); skinned ones the full vertex.
+// dissolve cuts; the material record is read only by those cuts and the wind.
+// Unskinned windless variants fetch only position + uv0 (20 B per vertex); skinned and wind ones the full vertex.
+// WIND: the foliage wind of gd_world.slang (`wind_offset`, the same pre- / post-skin modes) moves the caster.
 //
-// One `CastDraw` per caster sits in the frame arena; a draw's `firstInstance` is its caster index.
+// One `CastDraw` per dynamic caster sits in the frame arena, one per static caster in a persistent buffer. A draw is
+// one instanced batch: instance i reads its caster index at `indices[i]`, the top bit selecting the static records.
 import anvil_bindless;
 import anvil_view;
 import anvil_mesh;
@@ -36,7 +38,7 @@ struct GdParams {
 // One caster's record: the model matrix and its bone palette (`bone_count` matrices; unused unskinned).
 struct CastDraw {
     float4x4 world_from_local;
-    float4x4* bones;
+    BonePtr bones;
     uint bone_count;
     uint _pad;
 };
@@ -55,6 +57,9 @@ struct CastPush {
     View* view;
     CastDraw* draws;
     CastMaterial* material;
+    Globals* globals;
+    CastDraw* statics;
+    uint* indices;
 };
 
 [[vk::push_constant]] ConstantBuffer<CastPush> pc;
@@ -64,30 +69,73 @@ struct CasterOutput {
     float3 world_position : TEXCOORD0;
     float2 uv : TEXCOORD1;
 };
-#if !SKINNED
-// The unskinned variants read the mesh's compact position+uv0 stream (anvil_gfx::mesh::shadow_vertex_layout).
+#if !SKINNED && !WIND
+// The unskinned windless variants read the mesh's compact position+uv0 stream (anvil_gfx::mesh::shadow_vertex_layout).
 struct ShadowVertex {
     [[vk::location(0)]] float3 position;
     [[vk::location(2)]] float2 uv;
 };
 #endif
 
+#if WIND
+// gd_world.slang wind_offset.
+float3 wind_offset(GdParams material, float3 p, float4 c, float3 origin)
+{
+    float3 q = p + origin * material.wind.z;
+    float3 a = q * material.ripple_scale.xyz + float3(pc.globals->time * material.wind.x);
+    float3 s = sin(a);
+    float3 d = float3(s.y * s.z, s.z * s.x, s.x * s.y);
+    if ((uint(material.wind.w) & 1u) != 0u) {
+        float3 k = sin(a + float3(1.57));
+        d = float3(s.y * k.z, s.z * k.x, s.x * k.y);
+    }
+    return d * c.rgb * (c.a * 0.1 * material.wind.y) * material.ripple_amplitude.xyz;
+}
+#endif
+
 [shader("vertex")]
-#if SKINNED
+#if SKINNED || WIND
 CasterOutput vertex(Vertex vin, uint instance : SV_VulkanInstanceID)
 #else
 CasterOutput vertex(ShadowVertex vin, uint instance : SV_VulkanInstanceID)
 #endif
 {
     CasterOutput o;
-    CastDraw draw = pc.draws[instance];
+    uint caster = pc.indices[instance];
+    CastDraw draw = (caster & 0x80000000u) != 0u ? pc.statics[caster & 0x7fffffffu] : pc.draws[caster];
+    float3 p = vin.position;
+#if WIND
+    GdParams material = pc.material->params;
+    uint mode = uint(material.wind.w);
+    float3 origin = col(draw.world_from_local, 3).xyz;
+#if SKINNED
+    if ((mode & 2u) != 0u) {
+        p += wind_offset(material, p, vin.color, origin);
+    }
+#else
+    p += wind_offset(material, p, vin.color, origin);
+#endif
+#endif
 #if SKINNED
     DrawData dd = { draw.world_from_local, draw.bones, 0u, draw.bone_count };
     float4x4 world_from_local = skin_model(dd, vin.joint_indices, vin.joint_weights);
 #else
     float4x4 world_from_local = draw.world_from_local;
 #endif
-    float4 world = mul(world_from_local, float4(vin.position, 1.0));
+    float4 world = mul(world_from_local, float4(p, 1.0));
+#if WIND && SKINNED
+    if ((mode & 2u) == 0u) {
+        // The "wiggle" programs move the skinned position in object space (gd_world.slang): mesh frames are
+        // uniformly scaled, so transpose the basis and divide by scale².
+        float4x4 frame = draw.world_from_local;
+        float3 relative = world.xyz - origin;
+        float3 f0 = col(frame, 0).xyz;
+        float scale_sq = dot(f0, f0);
+        float3 local = float3(dot(relative, f0), dot(relative, col(frame, 1).xyz),
+            dot(relative, col(frame, 2).xyz)) / scale_sq;
+        world.xyz += mul(frame, float4(wind_offset(material, local, vin.color, origin), 0.0)).xyz;
+    }
+#endif
     o.world_position = world.xyz;
     o.uv = vin.uv;
 #if !POINT

@@ -49,10 +49,14 @@
 //!   inserted component (`ItemRelic`) and augment (`ItemEnchantment`) add theirs
 //!   as one entry (their race list unsplit).
 //!
-//! PORT: the attack's weapons are the worn weapons (the ids `CollectCombatParameters`
-//! is handed are not traced); the ascendant affix counts with the item (the
-//! third contributor `ItemEquipment.thirdRacialBonus` is not traced); components and
-//! augments at their first value. `PetPlayerScaling` pets attack with their owner's
+//! The attack's weapons are the ids the skill's `GetWeaponIdsForCallback` hands to `CollectCombatParameters`
+//! (`Player::GetWeaponIdsForCallback`): every worn item that is not a `Weapon` class counts always
+//! (`EquipManager::GetAllNonWeapons`); a right-hand hit adds the right weapon and an offhand armor (shield, focus), a
+//! left-hand hit only the left weapon (the player's list is partitioned by hand: [`crate::actor::Profile::racial_hands`]).
+//! The ascendant affix
+//! (`ItemEquipment::AddAscendantBonus`, the item's third contributor) counts with the item; components and
+//! augments at their first value.
+//! PORT: the other callbacks (both ids, e.g. a spell's cast event) are not told apart from a right-hand hit. `PetPlayerScaling` pets attack with their owner's
 //! bonuses.
 use crate::prelude::*;
 use crate::stats::level_value;

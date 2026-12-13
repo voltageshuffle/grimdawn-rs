@@ -148,6 +148,9 @@ pub struct Profile {
     /// Racial bonuses of the worn items and the skill sources
     /// ([`crate::racial`]; the attacking skill's own are added per attack).
     pub racial: Vec<crate::racial::RacialBonus>,
+    /// How many entries at the end of [`Self::racial`] join only a right-hand / a left-hand hit: the list is
+    /// `[every attack | right-hand only | left-hand only]` ([`crate::racial`]; a player's weapons).
+    pub racial_hands: [u32; 2],
     /// The charged `Skill_WeaponPool_ChargedScaling`s the profile was built with
     /// ([`crate::skills::charged_scaling_passive`]) and the offensive modifier fields each put in
     /// `totals`: the skill's own attack leaves them out ([`Attacker::without_skill`]).
@@ -1521,6 +1524,7 @@ fn finish(
         active_costs: [0.0; 3],
         race: Vec::new(),
         racial: Vec::new(),
+        racial_hands: [0; 2],
         req_reduction: crate::items::req_reduction::Reduction::from_acc(acc),
         charged: Vec::new(),
         dot_sources: Vec::new(),
@@ -2963,7 +2967,7 @@ pub(crate) fn combo_fields(rec: &Record, li: usize) -> (i32, f32) {
 /// The racial bonus `[%, absolute]` of an attack on a target of these races:
 /// the skill's own and its modifiers' at their level,
 /// plus the character's unless the skill has `excludeRacialDamage`.
-pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[Sym]) -> [f32; 2] {
+pub fn racial_damage(atk: &Attacker, skill: &Option<SkillUse>, target: &[Sym]) -> [f32; 2] {
     let mut pct = [0.0; 2];
     if let Some(s) = skill {
         for (r, li) in core::iter::once((s.record, s.level_index)).chain(s.mods.iter().copied()) {
@@ -2979,7 +2983,12 @@ pub fn racial_damage(atk: &Profile, skill: &Option<SkillUse>, target: &[Sym]) ->
         .as_ref()
         .is_some_and(|s| bake_of(s.record, s.level_index).exclude_racial)
     {
-        let r = crate::racial::damage_against(&atk.racial, target);
+        let racial = &atk.profile.racial;
+        let [right, left] = atk.profile.racial_hands.map(|n| n as usize);
+        let (all, hands) = racial.split_at(racial.len() - right - left);
+        let (right, left) = hands.split_at(right);
+        let hand = if atk.hands.is_some() { left } else { right };
+        let r = crate::racial::damage_against(all.iter().chain(hand), target);
         pct[0] += r[0];
         pct[1] += r[1];
     }
@@ -3031,7 +3040,7 @@ pub fn attack_linked(
 ) {
     use CombatType as T;
     let ad = |ty| atk_debuffs.get(ty);
-    let [racial_pct, racial_abs] = racial_damage(atk.profile, skill, &def.race);
+    let [racial_pct, racial_abs] = racial_damage(&atk, skill, &def.race);
     let (damage, mana_burn_ratio, crit_damage_bonus) = collect_damage(
         rules,
         atk,
@@ -3495,8 +3504,19 @@ pub fn player_from_items(
         p.dual = Some(Box::new(hands));
     }
     p.shield = worn_shield(db, items.iter().copied());
-    p.racial
-        .extend(items.iter().flat_map(|i| i.sums(db).racial.iter().cloned()));
+    // Weapon-class items join only their hand's hits ([`Profile::racial_hands`]): the non-weapons, then the right
+    // weapons, then the left (a left weapon that is not the dual partner never swings).
+    for hand in [None, Some(false), Some(true)] {
+        let start = p.racial.len();
+        for (n, i) in items.iter().enumerate() {
+            if hand == i.is_weapon.then_some(Some(n) == left) {
+                p.racial.extend(i.sums(db).racial.iter().cloned());
+            }
+        }
+        if let Some(l) = hand {
+            p.racial_hands[l as usize] = (p.racial.len() - start) as u32;
+        }
+    }
     Some(p)
 }
 

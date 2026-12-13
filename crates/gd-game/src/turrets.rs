@@ -17,7 +17,9 @@
 //! Turrets are monsters placed straight in the levels (class `Turret`, not proxies). A placed character takes its
 //! record's `charLevel` equation at the players' average level, clamped to `minLevel` / `maxLevel`
 //! ([`crate::monsters::placed_char_level`]); turrets a proxy or skill spawns keep their spawner's level. PORT: the
-//! random pick uses the port's RNG; a slot whose skill the port cannot cast is skipped.
+//! random pick uses the port's RNG; a slot whose skill is of a class `kind_of` maps to `Unsupported`, or is a
+//! toggle or a held beam (neither runs from a one-shot turret command), is skipped, where
+//! `Skill_TurretFireControl::ActivateNow` hands any slot skill to the controller unfiltered.
 use crate::combat::MonsterAi;
 use crate::prelude::*;
 use gd_game_core::casting::{Casting, ProcCast, kind_of};

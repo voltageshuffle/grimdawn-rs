@@ -342,6 +342,7 @@ pub fn publish_shrines(story: &mut Story, devotion: Option<&crate::devotion::Dev
 
 pub fn setup_story(world: &mut World) {
     world.insert_resource(StorySetUp);
+    #[cfg(feature = "dev")]
     let t = anvil_platform::time::Instant::now();
     let data = *world.resource::<GameData>();
     let lang = data.language();
@@ -354,6 +355,7 @@ pub fn setup_story(world: &mut World) {
         gd_game_core::story_env::item_footprint,
     );
     let (defs, dialogs) = (env.quest_defs(), env.dialogs());
+    #[cfg(feature = "dev")]
     let (nq, nc) = (defs.list.len(), dialogs.len());
     let choice = world.resource::<gd_game_core::session::Choice>().clone();
     let mut player = StoryPlayer::new_character(PLAYER_ID, &choice.name);
@@ -423,9 +425,11 @@ pub fn setup_story(world: &mut World) {
             return;
         }
     };
+    #[cfg(feature = "dev")]
     for l in story.take_log() {
         info!("story: {l}");
     }
+    #[cfg(feature = "dev")]
     info!(
         "story: {nq} quests, {nc} conversations, scripts loaded in {:?}",
         t.elapsed()
@@ -442,7 +446,10 @@ pub fn setup_story(world: &mut World) {
 /// and the held item, not the worn gear, stacks counted; the stash sacks, the transfer stash and
 /// the blacksmith's materials go to `stored_items`; incomplete relics and charms of the bags and
 /// sacks to `incomplete_items`; the bags' layout to `bags` (`Player.IsSpaceAvailable`).
-/// PORT: the held item counts as the inventory's (cursor item placement not traced).
+/// The held item picked up from the bags counts: `CursorHandlerItemMove::SetId` only takes it out of its
+/// `InventorySack` (`PlayerInventoryCtrl::RemoveItem`), so it stays in the character's `Inventory` list that
+/// `Character::GetItemCount` counts. PORT: an item held from a stash page counts as the bags' too (the engine's
+/// stash pick-up bookkeeping was not traced).
 pub fn sync_items(
     inv: Res<gd_game_core::inventory::Inventory>,
     stash: Option<Res<gd_game_core::stash::Stash>>,
@@ -734,6 +741,7 @@ pub fn tick_story(
             _ => info!("story: effect {e:?}"),
         }
     }
+    #[cfg(feature = "dev")]
     for l in rt.story.take_log() {
         info!("story: {l}");
     }
@@ -842,8 +850,8 @@ fn story_mirrors(
             Query<(
                 &StoryActor,
                 &gd_game_core::character::Character,
-                &gd_game_core::character::CharPose,
-                &Transform,
+                Ref<gd_game_core::character::CharPose>,
+                Ref<Transform>,
             )>,
             (
                 Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
@@ -1228,17 +1236,18 @@ pub fn screen_shake(mut events: MessageReader<StoryEffect>, mut shake: ResMut<Sc
     }
 }
 
-/// `Entity:GetAttachedCoords(name)`'s host facts: every frame, the world coords of each story
-/// character's mesh attach points (`Actor::GetAttachedCoords`). The names are rebuilt when the body
-/// mesh changes or the story's list lost them; a character no longer in the world publishes nothing.
+/// `Entity:GetAttachedCoords(name)`'s host facts: the world coords of each story character's mesh attach
+/// points (`Actor::GetAttachedCoords`), recomputed on a frame its pose or transform changed. The names are
+/// rebuilt when the body mesh changes or the story's list lost them; a character no longer in the world
+/// publishes nothing.
 pub fn publish_attach_coords(
     rt: Option<NonSendMut<StoryRuntime>>,
     meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     chars: Query<(
         &StoryActor,
         &gd_game_core::character::Character,
-        &gd_game_core::character::CharPose,
-        &Transform,
+        Ref<gd_game_core::character::CharPose>,
+        Ref<Transform>,
     )>,
     (mut seen, mut fresh): (
         Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
@@ -1250,6 +1259,13 @@ pub fn publish_attach_coords(
     }
     let Some(mut rt) = rt else { return };
     let s = &mut rt.story;
+    // This is the frame's first pose reader: the stale absolute poses rebuild across the task pool
+    // ([`CharPose::posed`] is lazy and thread-safe), and the loop below only reads them.
+    chars.par_iter().for_each(|(_, c, pose, tf)| {
+        if pose.is_changed() || tf.is_changed() {
+            pose.posed(c.mesh(&meshes));
+        }
+    });
     seen.values_mut().for_each(|(_, live)| *live = false);
     for (&StoryActor(id), c, pose, tf) in &chars {
         let body = c.mesh(&meshes);
@@ -1263,6 +1279,9 @@ pub fn publish_attach_coords(
                     .iter()
                     .map(|a| (a.name.clone(), gd_story::story::state::Coords::at([0.0; 3]))),
             );
+        } else if !pose.is_changed() && !tf.is_changed() {
+            // Same body, pose and placement: the published coords stand.
+            continue;
         }
         for (a, (_, out)) in points.iter().zip(list.iter_mut()) {
             let p = a.coords_in(pose.posed(body));

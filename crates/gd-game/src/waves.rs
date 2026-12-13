@@ -40,9 +40,10 @@
 //!   loop sound fades).
 //! - The underground stop: only in a grid-terrain region (`IsUnderground`; every stock level is a heightfield), a
 //!   ray along the heading ends the wave at level geometry of surface 0 or any `FixedItemDoor` within `current`.
-//!   So on stock levels only the creation walk cuts a wave, and a door never does.
+//!   So on stock levels only the creation walk cuts a wave, and a door never does; the port makes no underground
+//!   stop because that branch never runs on stock data.
 //!
-//! PORT: the underground stop is not made; the launch point is the bind pose (the stock points are unparented);
+//! PORT: the launch point is the bind pose (the stock points are unparented);
 //! headings are flat (the engine's raised points can tilt); a foe counts when its world box meets the band's
 //! planes; the fx paks' random offsets draw from the gameplay stream; the trail's `SetLowEfficiencyMode` is not
 //! modelled.

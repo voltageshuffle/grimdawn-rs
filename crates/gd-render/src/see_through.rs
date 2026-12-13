@@ -294,6 +294,8 @@ pub struct SeeThrough {
     /// The static object's mesh-attached effect entities, hidden while any section is below full opacity.
     pub effects: Vec<Entity>,
     effects_hidden: bool,
+    /// Every section and part is fully opaque: a far object skips its update without reading them.
+    settled: bool,
 }
 
 pub fn max_transparency(rec: &gd_formats::arz::Record) -> Option<f32> {
@@ -362,6 +364,7 @@ impl SeeThrough {
             faded: parts.iter().map(|_| None).collect(),
             effects: Vec::new(),
             effects_hidden: false,
+            settled: true,
         })
     }
 }
@@ -428,10 +431,7 @@ fn fade_scenery(
     let dt = time.delta_secs() * 1000.0;
     for mut st in &mut objects {
         let near = st.centre.distance(target) <= reach + st.radius;
-        if !near
-            && st.sections.iter().all(|s| s.0 >= 1.0)
-            && st.parts.iter().all(|p| p.shown >= 1.0)
-        {
+        if !near && st.settled {
             continue;
         }
         let marked = near && st.boxes.iter().any(|b| b.touches(&planes));
@@ -529,5 +529,7 @@ fn fade_scenery(
             }
             part.shown = o;
         }
+        st.settled =
+            st.sections.iter().all(|s| s.0 >= 1.0) && st.parts.iter().all(|p| p.shown >= 1.0);
     }
 }

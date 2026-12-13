@@ -1376,8 +1376,10 @@ impl Character {
             return;
         }
         if !ok && matches!(self.state, CharState::Attack | CharState::Cast) {
-            // No "End" would ever leave the state: over at once. PORT: the engine's skill action without
-            // an animation was not decompiled.
+            // No "End" would ever leave the state: over at once. The engine's skill action without an
+            // animation: `SkillActivatedSpell::StartAction` gets false from the action
+            // state's start, `SkillManager::StartSkill` logs "Animation failed to start" and returns false, so the
+            // skill does not begin and the character stays as it was.
             warn!("{}: no animation for {:?}", self.record, self.state);
             self.state = CharState::Idle;
             self.cast_anim = None;

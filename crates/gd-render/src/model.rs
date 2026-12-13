@@ -46,9 +46,17 @@
 //! camera's frustum, the characters' rule) still advances its channel clock (`AnimChannel::advance_clock`), so its
 //! callbacks and entity events run on and it resumes in phase, but its tracks are not sampled, it is not posed and its
 //! joints are not written until it comes back ([`animate_skeletons`]).
+//!
+//! Feature `shadow-lod` (`shadow_lod`): the unskinned parts' opaque shadow triangle list (the second list of the
+//! mesh's `ShadowGeometry`, the one the opaque, windless casters draw) is replaced at load by a vertex-clustering
+//! simplification of itself; `.msh` files carry no lower levels of detail.
+#[cfg(feature = "shadow-lod")]
+mod shadow_lod;
+
 use crate::prelude::*;
 use crate::render::material::{MaterialAssets, MeshFacts, PartMaterial};
 use crate::textures::Textures;
+use anvil_gfx::view::{Bone, bone_of};
 use anvil_scene::math::{Affine3A, Vec3A};
 use anvil_scene::mesh::Indices;
 use anvil_scene::primitives::Aabb;
@@ -204,11 +212,11 @@ pub struct Skeleton {
 /// (`gfx::palette`); it is empty until the skeleton is first posed, and stays empty for a skeleton
 /// whose joints another system moves (the drawers then build it from the joints).
 #[derive(Component, Default)]
-pub struct SkinPalette(pub Vec<Mat4>);
+pub struct SkinPalette(pub Vec<Bone>);
 
 impl SkinPalette {
-    pub fn entry(world: &Affine3A, inverse_bindpose: &Mat4) -> Mat4 {
-        Mat4::from(*world) * *inverse_bindpose
+    pub fn entry(world: &Affine3A, inverse_bindpose: &Mat4) -> Bone {
+        bone_of(Mat4::from(*world) * *inverse_bindpose)
     }
 }
 
@@ -366,6 +374,17 @@ impl BodyPoint {
     pub fn posed(&mut self, c: &Character, p: &CharPose, meshes: &Assets<Msh>) -> Option<Vec3> {
         let (body, point) = self.point(c, meshes)?;
         Some(Vec3::from(point.coords_in(p.posed(body)).origin))
+    }
+
+    /// The point's frame in model space on `c`'s posed body (`Actor::GetAttachPointCoords`).
+    pub fn posed_frame(
+        &mut self,
+        c: &Character,
+        p: &CharPose,
+        meshes: &Assets<Msh>,
+    ) -> Option<Affine3A> {
+        let (body, point) = self.point(c, meshes)?;
+        Some(coords_to_affine(&point.coords_in(p.posed(body))))
     }
 
     /// The point's origin in model space in the bind pose.
@@ -1037,9 +1056,39 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
             groups[g].2.extend_from_slice(&[t[0], t[2], t[1]]);
         }
     }
+    let mut analysed = Vec::new();
+    if decode_textures {
+        let mut shaders: Vec<gd_formats::sym::Sym> = msh
+            .materials
+            .iter()
+            .map(|m| gd_formats::sym::Sym::new(&m.shader))
+            .collect();
+        shaders.sort_unstable();
+        shaders.dedup();
+        analysed = shaders
+            .into_iter()
+            .map(|s| (s, crate::render::material::analyse_shader(data, s, skinned)))
+            .collect();
+    }
+    // Whether a material's triangle order is free (no blending within the part; a fading section's colour pass
+    // blends only over the depth its depth pass left): those parts are reordered for the vertex cache. `analysed`
+    // is sorted by shader.
+    let order_free = |material: usize| {
+        msh.materials.get(material).is_some_and(|m| {
+            let s = gd_formats::sym::Sym::new(&m.shader);
+            analysed
+                .binary_search_by_key(&s, |(k, _)| *k)
+                .ok()
+                .and_then(|i| analysed[i].1.as_ref())
+                .is_some_and(|i| i.states.blend.is_none() && i.states.depth_write)
+        })
+    };
     // Each part keeps only the vertices its triangles use, renumbered in first-use order.
     let mut remap = vec![u32::MAX; n];
     let mut skin_scratch = anvil_scene::mesh::SkinBoundsScratch::default();
+    let mut shadow_scratch = anvil_scene::mesh::ShadowScratch::default();
+    #[cfg(feature = "shadow-lod")]
+    let mut lod_scratch = shadow_lod::Scratch::default();
     let mut parts = Vec::with_capacity(groups.len());
     for (material, section, mut idx) in groups {
         let mut used: Vec<u32> = Vec::new();
@@ -1086,8 +1135,18 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
             indices: Indices::U16(idx),
             ..Mesh::new()
         };
-        if skinned && !mesh.generate_skin_bounds(&mut skin_scratch) {
-            mesh = Mesh::new();
+        if order_free(material as usize) {
+            mesh.optimize_vertex_cache(&mut shadow_scratch);
+        }
+        if skinned {
+            if !mesh.generate_skin_bounds(&mut skin_scratch) {
+                mesh = Mesh::new();
+            }
+        } else {
+            // The depth passes' welded, cache-ordered geometry (skinned casters read the full vertex).
+            mesh.generate_shadow(&mut shadow_scratch);
+            #[cfg(feature = "shadow-lod")]
+            shadow_lod::simplify_solid(&mut mesh.shadow, &mut lod_scratch);
         }
         parts.push(CpuPart {
             mesh,
@@ -1097,7 +1156,6 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
         });
     }
     let mut textures = Vec::new();
-    let mut analysed = Vec::new();
     if decode_textures {
         let mut keys: Vec<gd_formats::sym::Sym> = msh
             .materials
@@ -1122,17 +1180,6 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
                     .ok();
                 (k, img)
             })
-            .collect();
-        let mut shaders: Vec<gd_formats::sym::Sym> = msh
-            .materials
-            .iter()
-            .map(|m| gd_formats::sym::Sym::new(&m.shader))
-            .collect();
-        shaders.sort_unstable();
-        shaders.dedup();
-        analysed = shaders
-            .into_iter()
-            .map(|s| (s, crate::render::material::analyse_shader(data, s, skinned)))
             .collect();
     }
     ModelCpu {

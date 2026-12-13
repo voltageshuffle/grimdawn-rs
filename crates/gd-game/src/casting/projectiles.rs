@@ -48,7 +48,9 @@ const GRENADE_GRAVITY: f32 = 14.0;
 /// touching an enemy shortens the countdown to the hit TTL, harmless or not. A touched enemy within
 /// `minimumDistance` of the launch point freezes the whole update (countdown included) for that frame.
 /// At the end the usual impact runs, then the `aeProjectileName` area. Walls (physics meshes, closed
-/// doors) are contacts like the ground. PORT: no rigid body: bounce height is `restitution` × fall
+/// doors) are contacts like the ground. PORT: the engine's grenade is a `PhysicsSystem2` rigid body (its contacts
+/// reach `ProjectileGrenade::CollisionCallback`, its pose `PhysicsPost`) whose bounce / slide / spin the rigid-body
+/// solver decides, so there is no rule to port: the port's bounce height is `restitution` × fall
 /// speed, sliding slowed by `friction`; a wall sends it back level-wise at `restitution` × its speed; a
 /// scenery hit within 0.3 m of the ground is the ground contact.
 #[derive(Component)]
@@ -511,6 +513,20 @@ pub(crate) fn spawn_projectile(
         }
         if let Some(mut t) = w.get_mut::<Transform>(proj) {
             t.rotation = q * t.rotation;
+        }
+        // The shooter's "tagFumble" is sent only for the main player itself (`displayDamage`).
+        if w.get::<gd_game_core::player::Player>(attacker).is_some()
+            && w.resource::<gd_game_core::options::GameOptions>()
+                .flag(gd_formats::options::Opt::DisplayDamage)
+            && let Some(tf) = w.get::<Transform>(attacker)
+        {
+            let at = crate::floating::head_point(
+                tf,
+                w.get::<Character>(attacker),
+                w.resource::<Assets<Msh>>(),
+            );
+            let db = w.resource::<GameData>().db;
+            w.write_message(crate::floating::FloatingText::projectile_fumble(db, at));
         }
     });
     if let Some(g) = info.grenade {

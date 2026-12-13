@@ -23,7 +23,11 @@
 //! `PlaySkillSound{n}` forwarding is not ported (the swipe / hit sounds already follow the pick).
 //!
 //! Monsters run the same code: their `Skill_WPAttack*` skills form their pool and a `Skill_WeaponPool_Charged*`
-//! attack keeps [`PoolCharges`]. PORT: the monsters' pool skills' weapon requirements are not checked.
+//! attack keeps [`PoolCharges`]. PORT: the monsters' pool skills' weapon requirements are not checked: the engine
+//! tests them at the pick only through `Skill_WPAttack::GetChanceWeight` → `Skill::IsSkillEnabled` (the
+//! availability `Skill::SetAvailability` caches: `Skill::QualifyingWeapon`, `Skill::QualifyingHandState`) against the
+//! weapons in the monster's own `EquipManager` (`SkillManager::CollectWeaponTypes`), which the port does not model
+//! for monsters.
 //!
 //! Charged pool skills ([`PoolCharges`]):
 //! - `Skill_WeaponPool_ChargedFinale` (Cadence): an attack with targets gains a charge (up to `skillChargeLevel`)
@@ -68,8 +72,9 @@ impl Plugin for WeaponPoolPlugin {
     }
 }
 
-/// A toggled skill switches off when the worn weapons stop suiting it (`Skill_BuffSelfToggled::Update`); the auto
-/// toggle switches it on again once they do.
+/// A toggled skill, learned or from an item, switches off when the worn weapons stop suiting it
+/// (`Skill_BuffSelfToggled::Update`, `Skill_BuffRadiusToggled::UpdateSkillController`; the damage auras test none,
+/// [`gd_sim::skills::toggle_needs_weapons`]); the auto toggle switches it on again once they do.
 fn toggles_need_weapons(
     mut commands: Commands,
     data: Res<GameData>,
@@ -80,11 +85,14 @@ fn toggles_need_weapons(
             .skills
             .skills
             .iter()
-            .filter(|&&(s, l)| l > 0 && !loadout.skills.switched_off(s))
-            .filter_map(|&(s, _)| {
+            .copied()
+            .filter(|&(_, l)| l > 0)
+            .chain(loadout.item_toggles(data.db))
+            .filter(|&(s, _)| !loadout.skills.switched_off(s))
+            .filter_map(|(s, _)| {
                 data.db
                     .get_sym(s)
-                    .filter(|r| gd_sim::skills::is_toggle(r.class))
+                    .filter(|r| gd_sim::skills::toggle_needs_weapons(r.class))
                     .map(|r| (s, r))
             })
             .filter(|&(s, r)| !links.weapons_allow(data.db, r, s))

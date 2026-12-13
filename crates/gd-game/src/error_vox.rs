@@ -11,7 +11,11 @@
 //! Callers ([`ErrorVox`] writers): a requested skill short of energy, a pressed skill cooling
 //! down, a potion that cannot be drunk (id 1 health, 2 energy), a given item that does not fit,
 //! a merchant buy without room. Picking up a ground item with full bags says nothing.
-//! PORT: `Skill::UseDefaultWhenUnavailable` (silent when short of energy) is not checked.
+//! `DefaultRequestSkillAction` plays the energy line only for a skill in the short-of-energy state
+//! (`Skill::SetAvailability`: no energy and not cooling down) with `!Skill::UseDefaultWhenUnavailable`,
+//! which is true for a skill whose weapon or hand-state requirement fails (`Skill::QualifyingWeapon` /
+//! `QualifyingHandState`; its two other terms read `Skill` flags nothing ever sets). The port refuses such a
+//! skill in `request_gates` before the energy check, so it is silent the same way.
 use crate::prelude::*;
 use gd_formats::options::Opt;
 use gd_game_core::data::GameData;

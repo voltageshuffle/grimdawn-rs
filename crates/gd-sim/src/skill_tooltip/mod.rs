@@ -1568,6 +1568,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
         race,
         req_reduction,
         racial,
+        racial_hands,
         charged,
         ..
     } = player;
@@ -1600,6 +1601,7 @@ fn pet_bonus_profile(ctx: &SkillTipCtx, player: &crate::actor::Profile) -> crate
         race: race.clone(),
         req_reduction: *req_reduction,
         racial: racial.clone(),
+        racial_hands: *racial_hands,
         charged: charged.clone(),
         dot_sources: Vec::new(),
         ..Default::default()
@@ -1857,7 +1859,10 @@ fn current_block(
     // `Skill_Evade` constructor sets it, the `Skill_ChargePotion` one `Skill.isPotion` and it, and
     // `Skill_ChargePotion::CreateUIParameterText` prints none either); a potion (`Skill.isPotion`) has
     // no cooldown / cost reduction (`Skill::CreateUIModifierText`). Item and granted skills set it too
-    // (`headless`, [`hot_slot_lines`]). PORT: autocast and static skills' flag is not passed.
+    // (`headless`, [`hot_slot_lines`]). An autocast child (`Skill::LoadResources`, `Skill::SetAutocastSkill`: item
+    // skill + titles suppressed) prints through [`celestial_power_lines`]. `Skill::SetAsStaticSkill` also sets the
+    // flag; PORT: which skills the manager marks static (`SkillManager::SetAsStaticSkills`, reached only through a
+    // vtable) is not traced, only the evade and potion skills are matched here by class.
     let headless = headless || matches!(rec.class, "Skill_Evade" | "Skill_ChargePotion");
     if cur > 0 && headless {
         let reduce = rec.class != "Skill_ChargePotion";

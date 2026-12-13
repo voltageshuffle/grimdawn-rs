@@ -280,9 +280,9 @@ fn len(o: (f32, f32)) -> f32 {
 /// engine's `rand() / 32767`. Engine: `NavManager::IsBlocked`,
 /// `NavManager::BlockPoint`, `NavManager::RequestAndBlockNearPoint`,
 /// `NavManager::RequestAndBlockRandomPointInRadius`,
-/// `NavManager::RequestAndBlockRandomPointOnRadius`. PORT: the on-radius
-/// request's `needPath` reachability test (`NavManager::HasPathTo`) and sector layer
-/// test are not made (`PickRingPoints` passes `false, -1`).
+/// `NavManager::RequestAndBlockRandomPointOnRadius`. The on-radius request has a `needPath`
+/// reachability test (`NavManager::HasPathTo`) and a sector layer test, but
+/// `Skill_AttackPattern::PickRingPoints` passes `false, -1`, which skips both, as here.
 #[derive(Clone, Debug, Default)]
 pub struct NavBlock {
     circles: Vec<(f32, f32, f32)>,

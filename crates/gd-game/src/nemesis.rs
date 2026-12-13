@@ -13,7 +13,9 @@
 //! `GameEngine::OnCreatureDeath` clears the living nemesis. A victim flagged `inEndlessDungeon` is no part of it
 //! (the Shattered Realm's kill rules replace the faction adjustment); PORT: the living nemesis still clears.
 //!
-//! Kills by the player's pets count. The counters are not saved: they start over each session.
+//! Kills by the player's pets count. The counters are not saved: `FactionPack::WriteProperties` (save block 13)
+//! writes per faction only the modified / unlocked flags, the value and the two boosts, so the kill counter and
+//! threshold start over on every game load.
 use crate::combat::{MonsterAi, MonsterKilled};
 use crate::prelude::*;
 use gd_game_core::combat::Combatant;

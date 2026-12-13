@@ -64,12 +64,30 @@ pub fn teleport_landing(nav: &gd_sim::nav::NavWorld, dest: Vec3) -> Option<Vec3>
         .map(|c| Vec3::from(nav.pos(c)))
 }
 
+/// `NavManager::FindStraightMovePointOnSlopes(from, to, probe = false)` as the keyboard aim calls it
+/// (`ControllerPlayerState::DefaultRequestSkillAction`): without the nav probe the engine's loop only walks 1 m
+/// steps toward `to`, standing each on the world floor (`World::PutOnFloor`), and stops once the steps exceed the
+/// distance, so the result is `floor(distance) + 1` m along the line, over any wall or gap. PORT: the floor is the
+/// nav ground under the point (kept at its height when there is none); `from` when `to` is `from`.
+pub fn straight_aim_point(nav: &gd_sim::nav::NavWorld, from: Vec3, to: Vec3) -> Vec3 {
+    let d = to - from;
+    let dist = d.length();
+    if dist < 1e-4 {
+        return from;
+    }
+    let p = from + d / dist * (dist.floor() + 1.0);
+    match nav.ground([p.x, p.y + 1.0, p.z]) {
+        Some(g) => p.with_y(g),
+        None => p,
+    }
+}
+
 /// `NavManager::FindStraightMovePointOnSlopes(from, to)`: the farthest point toward `to` that the straight line from
 /// `from` reaches over walkable ground. A step a dynamic obstacle covers (a closed door) ends it too: the skills'
 /// drop and spawn points call it with its nav probe (`NavManager::ProbeWalkableHeight`), which misses the polygons
 /// the tile cache carved around the obstacle, and a plain move or an evade checks its point with
-/// `NavManager::FindStraightMovePoint`'s raycast over the same mesh (PORT: the keyboard aim's call, without the
-/// probe, stops there too). PORT: the nav ground is walked in 0.25 m steps, stopping at the first step without
+/// `NavManager::FindStraightMovePoint`'s raycast over the same mesh. PORT: the nav ground is walked in 0.25 m
+/// steps, stopping at the first step without
 /// ground, 1.5 m above / below the last or on a cell whose centre (or the step itself) an obstacle covers
 /// ([`NavWorld::set_obstacles`]); `from` itself when the first step fails.
 ///

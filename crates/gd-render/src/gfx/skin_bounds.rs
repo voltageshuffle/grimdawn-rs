@@ -4,7 +4,8 @@
 //! or unsupported attributes and non-finite transforms fail open rather than culling a shadow.
 
 use alloc::vec::Vec;
-use anvil_scene::math::{Mat4, Vec3, Vec3A};
+use anvil_gfx::view::{Bone, bone_matrix};
+use anvil_scene::math::{Vec3, Vec3A};
 use anvil_scene::mesh::Mesh;
 
 pub(super) struct SkinBounds {
@@ -72,14 +73,14 @@ impl SkinBounds {
         })
     }
 
-    pub(super) fn world(&self, palette: &[Mat4]) -> Option<(Vec3, Vec3)> {
+    pub(super) fn world(&self, palette: &[Bone]) -> Option<(Vec3, Vec3)> {
         palette.get(self.max_joint)?;
         let mut lo = Vec3A::splat(f32::INFINITY);
         let mut hi = Vec3A::splat(f32::NEG_INFINITY);
         let mut magnitude = Vec3A::ZERO;
         let extent = self.center.abs() + self.half;
         for &index in &self.joints {
-            let m = &palette[usize::from(index)];
+            let m = &bone_matrix(&palette[usize::from(index)]);
             if !m.is_finite() {
                 return None;
             }

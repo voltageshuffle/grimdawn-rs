@@ -25,5 +25,6 @@ pub struct Special {
 /// below n the caster takes that point, at n it stays and the set is kept whole. A summon spawns on
 /// every point left, then `SetCasterCoords` teleports the caster (animation type 19 `Spawn`, no
 /// controller state). PORT: no stock record has a `casterHintEffect`. `PostPetSpawned` sets
-/// `Monster.mirageCaster` (reader not traced). `SkillSpawnObject` is never sent for this class: not ported.
+/// the copy's `Monster.mirageCaster` (read by `Monster::GetUIActorDescriptionRedirectId`) to the caster; its only reader is
+/// `UIActorDescription::Update` (the target / hover frame), which draws the caster's life bars (`Character::GetUpperHealthDisplayPercentage` / `Character::GetLowerHealthDisplayPercentage`) instead of the copy's. PORT: not kept, so a copy's frame shows its own life. `SkillSpawnObject` is never sent for this class: not ported.
 pub const MIRAGE: &str = "Skill_AktaiosMirage";

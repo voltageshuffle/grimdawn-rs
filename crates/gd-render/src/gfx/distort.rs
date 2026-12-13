@@ -19,6 +19,9 @@
 //! persistent per-material `DistortMeshMaterial` buffers (rewritten on change, holding the views they
 //! index); particle draws are `DistortParticleDraw` records pointing at the emitter's data in the
 //! frame arena. The draw's record index is its `firstInstance`.
+//!
+//! Feature `fx-instanced-quads`: an emitter draws as an instanced 4-vertex triangle strip (`draw(0..4, 0..live)`,
+//! no vertex or index buffer, as [`gfx::fx`](super::fx)); its record index travels in `DistortPush::material`.
 
 use alloc::vec::Vec;
 
@@ -38,7 +41,7 @@ use anvil_gfx::gpu;
 use anvil_gfx::mesh::{GpuMeshes, vertex_layout};
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{DrawData, ViewAddrs, ViewUniform};
+use anvil_gfx::view::{Bone, DrawData, ViewAddrs, ViewUniform};
 
 pub struct DistortDraw {
     pub mesh: AssetId<anvil_scene::mesh::Mesh>,
@@ -59,7 +62,7 @@ pub enum DistortKind {
 #[derive(Default)]
 pub struct DistortFrame {
     pub draws: Vec<DistortDraw>,
-    pub bones: Vec<Mat4>,
+    pub bones: Vec<Bone>,
     /// Skeleton (first joint) → its range in `bones`: the parts of one skeleton share a palette.
     skeletons: HashMap<Entity, (u32, u32)>,
 }
@@ -243,6 +246,9 @@ struct RecordedDraw {
     particles: bool,
     record: u32,
     material: u64,
+    /// The live particle count of an emitter (its strip's instances).
+    #[cfg(feature = "fx-instanced-quads")]
+    instances: u32,
 }
 
 struct MeshSlot {
@@ -264,7 +270,7 @@ impl DistortPass {
         view: &ViewUniform,
         addrs: ViewAddrs,
         draws: &[DistortDraw],
-        bones: &[Mat4],
+        bones: &[Bone],
         mesh_materials: &Assets<DistortMaterial>,
         fx_materials: &Assets<ParticleMaterial>,
         buffers: &Assets<anvil_gfx::buffer::ShaderBuffer>,
@@ -324,6 +330,8 @@ impl DistortPass {
             if meshes.get(draw.mesh).is_none() {
                 continue;
             }
+            #[cfg(feature = "fx-instanced-quads")]
+            let mut instances = 0;
             if self.materials.len() == used {
                 self.materials.push(None);
             }
@@ -381,7 +389,7 @@ impl DistortPass {
                     };
                     let (bone_address, bone_count, skinned) = match draw.bones {
                         Some((first, count)) => (
-                            bone_base + first as u64 * size_of::<Mat4>() as u64,
+                            bone_base + first as u64 * size_of::<Bone>() as u64,
                             count,
                             true,
                         ),
@@ -420,6 +428,18 @@ impl DistortPass {
                     {
                         continue;
                     }
+                    #[cfg(feature = "fx-instanced-quads")]
+                    {
+                        // The buffer header's x: the live particle count as u32 bits.
+                        instances = buffers
+                            .get(mat.particles.id())
+                            .and_then(|b| b.cast_slice::<u32>())
+                            .and_then(|s| s.first().copied())
+                            .unwrap_or(0);
+                        if instances == 0 {
+                            continue;
+                        }
+                    }
                     if self.particle_pipeline.is_none() {
                         let Ok(p) = self.build_particles(gfx, format, depth_compare) else {
                             continue;
@@ -434,11 +454,17 @@ impl DistortPass {
                         tex: tex.view_index,
                         smp: tex.sampler_index,
                     });
+                    let record = self.particle_records.len() as u32 - 1;
                     (
                         self.particle_pipeline.expect("just built"),
                         true,
-                        self.particle_records.len() as u32 - 1,
-                        0,
+                        record,
+                        // The strip's record index rides in the push constants.
+                        if cfg!(feature = "fx-instanced-quads") {
+                            u64::from(record)
+                        } else {
+                            0
+                        },
                     )
                 }
             };
@@ -448,6 +474,8 @@ impl DistortPass {
                 particles,
                 record,
                 material,
+                #[cfg(feature = "fx-instanced-quads")]
+                instances,
             });
             used += 1;
         }
@@ -526,6 +554,11 @@ impl DistortPass {
                         &[draws, draw.material],
                     );
                 }
+                #[cfg(feature = "fx-instanced-quads")]
+                if draw.particles {
+                    pass.draw(0..4, 0..draw.instances);
+                    continue;
+                }
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.range(0));
                 pass.set_index_buffer(gpu.index_buffer.range(0), gpu.index_format);
                 pass.draw_indexed(0..gpu.index_count, 0, draw.record..draw.record + 1);
@@ -595,16 +628,26 @@ impl DistortPass {
             )),
         );
         let depth = state::depth(gpu::TextureFormat::Depth32Float, depth_compare, false);
+        #[cfg(feature = "fx-instanced-quads")]
+        let (layouts, primitive) = (
+            &[],
+            gpu::PrimitiveState {
+                topology: gpu::vk::PrimitiveTopology::TRIANGLE_STRIP,
+                ..Default::default()
+            },
+        );
+        #[cfg(not(feature = "fx-instanced-quads"))]
+        let (layouts, primitive) = (&[vertex_layout()], gpu::PrimitiveState::default());
         Ok(pipeline::create(
             gfx,
             "anvil_gfx_distort_particles",
             shader,
             "vertex",
             Some("fragment"),
-            &[vertex_layout()],
+            layouts,
             &target,
             Some(depth),
-            gpu::PrimitiveState::default(),
+            primitive,
         ))
     }
 }

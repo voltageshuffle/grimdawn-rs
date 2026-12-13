@@ -1,5 +1,5 @@
 //! Weather billboards and the CPU-built beam, lightning and trail ribbons. The caller collects
-//! visible draws in transparent order and provides the opaque scene-depth copy for soft weather.
+//! visible draws in transparent order and provides the scene depth for soft weather (the pass holds it read-only).
 //! Weather's particle buffer is CPU-authoritative: it reaches the shaders through the frame's `ShaderBufferFrame`
 //! address, and each draw is one [`WeatherDraw`] record in the frame arena (draw `i` is `firstInstance` `i`).
 use alloc::vec::Vec;
@@ -256,23 +256,25 @@ impl Frame {
             _pad: 0,
         });
     }
-    pub fn draw(
+
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The scene depth the soft draws sample (a read of the pass that records them).
+    pub fn depth_read(&self) -> Option<gpu::Texture> {
+        self.depth_read
+    }
+
+    /// The ribbons' draws into `pass` (a read-only-depth overlay pass, [`state::begin_overlay`]).
+    pub fn record(
         &self,
-        encoder: &mut gpu::CommandEncoder,
-        target: gpu::TextureView,
-        depth: gpu::TextureView,
+        pass: &mut gpu::RenderPass<'_>,
         pipelines: &Pipelines,
         meshes: &GpuMeshes,
     ) {
         let Some(push) = &self.push else { return };
-        let mut pass = state::begin_scene(
-            encoder,
-            self.depth_read.as_slice(),
-            target,
-            gpu::Load::Load,
-            depth,
-            gpu::Load::Load,
-        );
         let mut pushed = false;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(mesh) = meshes.get(draw.mesh) else {

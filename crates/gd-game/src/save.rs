@@ -15,10 +15,11 @@
 //!
 //! Items outside every grid: the cursor item (`Inventory::held`) and the window item boxes ([`BoxedItems`]).
 //! The engine's `UIPlayerHud::CloseAllWindows` cancels the cursor handler (`CursorHandlerItemMove::Cancel`: back
-//! to its source cell, else `GiveItemToPlayer`) and returns the boxes (`ItemBox_ReturnItemToPlayer`). PORT: the
-//! quit / autosave path is not traced past that; every save writes those items where the give-back's bag step
-//! would put them (main bag, selected bag, the others; then a personal stash page) without touching the
-//! session's state. An item no grid has room for is written into the main bag's sack at cell 0,0; the next
+//! to its source cell, else `GiveItemToPlayer`) and returns the boxes (`ItemBox_ReturnItemToPlayer`). `Game::SaveCharacter`
+//! (the one writer behind F5, autosave and quit: `Player::WriteNewFormatHeader` / `Player::SaveNewFormatData`)
+//! never calls it (what `Player::SaveNewFormatData` does with a cursor or boxed item is not traced). PORT: whether the quit path closes the windows first is not traced; every save writes those
+//! items where the give-back's bag step would put them (main bag, selected bag, the others; then a personal stash
+//! page) without touching the session's state. An item no grid has room for is written into the main bag's sack at cell 0,0; the next
 //! load places or keeps it (`Inventory::unplaced`), so no save path loses an item.
 //!
 //! A shared file that could not be read is never written over ([`write_shared`]), and its store takes no
@@ -1048,8 +1049,8 @@ pub fn save_game(
         );
     }
     let map_folder = pj(&dir, &choice.map_folder());
-    // PORT: the current respawn point's position comes from the map-wide waypoint index (the player's own
-    // position until that index is built).
+    // `Player::GetClosestRespawnPoint`: the current respawn point's uid looked up in the instance-group entity
+    // data (the map-wide waypoint index); the player's own position when it is not found (or not built yet).
     let respawn = travel
         .as_ref()
         .and_then(|t| t.current)

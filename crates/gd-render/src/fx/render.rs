@@ -1,6 +1,11 @@
 //! Particle billboards: per emitter one storage buffer ([`fill_buffer`]) rewritten every frame (grow-only
 //! power-of-two capacity) and a shared static quad mesh ([`quad_mesh`]), expanded on the GPU by a port of the
 //! `particle*.ssh` vertex shader (the gfx drawer, [`crate::gfx::fx`]). PORT: the engine rewrites a dynamic vertex buffer.
+//! The buffer is filled straight into the asset's storage (no intermediate copy); the draw entity's bounds come from
+//! [`half_extents`] in the simulation's parallel pass.
+//!
+//! Feature `fx-instanced-quads`: an emitter's mesh is one quad whatever its capacity ([`quad_mesh`]`(1)`); the
+//! drawer instances a 4-vertex strip per live particle instead of indexing the cap-sized mesh.
 //!
 //! Per particle (`Emitter::RenderPass`): centre, 4 corners uv
 //! (0,0)(1,0)(1,1)(0,1), "dir" = (up or velocity, stretch), params = (rotation
@@ -67,39 +72,45 @@ pub fn quad_mesh(cap: usize) -> Mesh {
     }
 }
 
-/// Fills `out` with the emitter buffer contents: a header vec4 (x = particle
+/// Replaces `buffer`'s contents with the emitter buffer: a header vec4 (x = particle
 /// count as u32 bits), then per particle (positions relative to `anchor`, the
 /// effect origin in the emitter's frame, which is the draw entity's origin):
 /// [centre, half-size], [dir (up or velocity), stretch], [rotation rad,
 /// speed·[stretch>0.01], frame, 0], [colour]. `velocity_aligned` = bools[2]:
 /// D is the velocity and the rotation is dropped (`Emitter::RenderPass`).
 pub fn fill_buffer(
+    buffer: &mut ShaderBuffer,
     particles: &[Particle],
     velocity_aligned: bool,
     anchor: Vec3,
-    out: &mut Vec<[f32; 4]>,
 ) {
-    out.clear();
-    out.reserve(1 + particles.len() * VEC4S_PER_PARTICLE);
-    out.push([f32::from_bits(particles.len() as u32), 0.0, 0.0, 0.0]);
-    for p in particles {
-        let speed = if p.stretch > 0.01 {
-            p.vel.length()
-        } else {
-            0.0
-        };
-        let (d, rot) = if velocity_aligned {
-            (p.vel, 0.0)
-        } else {
-            (Vec3::Y, p.rotation.to_radians())
-        };
-        let c = p.pos - anchor;
-        out.push([c.x, c.y, c.z, p.size]);
-        out.push([d.x, d.y, d.z, p.stretch]);
-        out.push([rot, speed, p.frame as f32, 0.0]);
-        out.push(p.color.to_array());
+    /// Particles built on the stack per append to the asset.
+    const RUN: usize = 32;
+    buffer.clear();
+    buffer.extend_from_slice(&[[f32::from_bits(particles.len() as u32), 0.0, 0.0, 0.0]]);
+    let mut run = [[[0.0f32; 4]; VEC4S_PER_PARTICLE]; RUN];
+    for chunk in particles.chunks(RUN) {
+        for (out, p) in run.iter_mut().zip(chunk) {
+            let speed = if p.stretch > 0.01 {
+                p.vel.length()
+            } else {
+                0.0
+            };
+            let (d, rot) = if velocity_aligned {
+                (p.vel, 0.0)
+            } else {
+                (Vec3::Y, p.rotation.to_radians())
+            };
+            let c = p.pos - anchor;
+            *out = [
+                [c.x, c.y, c.z, p.size],
+                [d.x, d.y, d.z, p.stretch],
+                [rot, speed, p.frame as f32, 0.0],
+                p.color.to_array(),
+            ];
+        }
+        buffer.extend_from_slice(&run[..chunk.len()]);
     }
-    debug_assert_eq!(out.len(), 1 + particles.len() * VEC4S_PER_PARTICLE);
 }
 
 /// Half extents of an origin-centred box holding every particle's quad, in the

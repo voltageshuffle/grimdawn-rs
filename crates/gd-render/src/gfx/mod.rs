@@ -34,9 +34,9 @@
 //! ```text
 //! water noise → shadow maps (sun cascade, point paraboloids) → reflection target →
 //! offscreen views (dolls, portraits, portrait glow composites) → scene glow view →
-//! terrain → world opaque → scene-depth copy → SSAO →
-//! decals, water, lava, ripples, envmaps, weather ribbons, fx → fog →
-//! scene glow composite → distortion → tonemap → post chain (bloom, DoF, FXAA) → UI → swapchain
+//! world opaque + terrain + world rest (one pass) → receiver depth → SSAO →
+//! scene glow blur → overlays (one pass, depth read-only and sampled in place: decals, water, lava, ripples,
+//! envmaps, weather ribbons, fx, then fog + scene glow composite) → distortion → tonemap → post chain (bloom, DoF, FXAA) → UI → swapchain
 //! ```
 //!
 //! # Contracts
@@ -56,6 +56,8 @@ pub mod envmap;
 pub mod fx;
 pub mod glow;
 pub mod lava;
+#[cfg(feature = "lights-tiled")]
+mod light_tiles;
 pub mod offscreen;
 pub mod palette;
 pub mod plugin;

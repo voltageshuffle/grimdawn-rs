@@ -143,6 +143,8 @@ struct TrailState {
     /// entity is hidden while fewer than 2 are left.
     mesh: Option<Handle<Mesh>>,
     cap: usize,
+    /// Indices of the mesh written non-degenerate last frame (the mesh is zero past them).
+    live: usize,
     fade: f32,
     fade_alpha: bool,
     drag_uvs: bool,
@@ -265,6 +267,7 @@ fn update_trails(
             t.state = Some(TrailState {
                 mesh: None,
                 cap: 0,
+                live: 0,
                 fade: info.fade,
                 fade_alpha: info.fade_alpha,
                 drag_uvs: info.drag_uvs,
@@ -419,10 +422,12 @@ fn update_trails(
                 commands.entity(e).insert(Mesh3d(h.clone()));
                 st.mesh = Some(h);
                 st.cap = cap;
+                st.live = 0;
             }
             st.cap
         };
         let s = t.state.as_ref().unwrap();
+        let live = s.live;
         let scratch = &mut *scratch;
         scratch.pos.clear();
         scratch.uv.clear();
@@ -466,19 +471,22 @@ fn update_trails(
                 .idx
                 .extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
         }
-        // Pad with degenerate triangles; the unused vertices keep the last position so the AABB stays on the ribbon.
+        // Only the live prefix is written. The indices past it are degenerate (zeroed where last frame's were live),
+        // so the stale uv / colour there is never read; the unused positions keep the last position so the AABB
+        // stays on the ribbon.
         let last = scratch.pos[n * 2 - 1];
-        scratch.pos.resize(cap * 2, last);
-        scratch.uv.resize(cap * 2, [0.0; 2]);
-        scratch.col.resize(cap * 2, [0.0; 4]);
-        scratch.idx.resize(cap * 6, 0);
         if let Some(mesh) = assets.meshes.get_mut(s.mesh.as_ref().unwrap()) {
-            mesh.positions.copy_from_slice(&scratch.pos);
-            mesh.uv0.copy_from_slice(&scratch.uv);
-            mesh.colors.copy_from_slice(&scratch.col);
+            mesh.positions[..n * 2].copy_from_slice(&scratch.pos);
+            mesh.positions[n * 2..cap * 2].fill(last);
+            mesh.uv0[..n * 2].copy_from_slice(&scratch.uv);
+            mesh.colors[..n * 2].copy_from_slice(&scratch.col);
             if let Indices::U32(a) = &mut mesh.indices {
-                a.copy_from_slice(&scratch.idx);
+                a[..scratch.idx.len()].copy_from_slice(&scratch.idx);
+                if live > scratch.idx.len() {
+                    a[scratch.idx.len()..live].fill(0);
+                }
             }
+            t.state.as_mut().unwrap().live = scratch.idx.len();
         }
     }
 }

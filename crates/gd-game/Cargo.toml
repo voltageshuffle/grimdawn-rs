@@ -9,7 +9,7 @@ license = "MIT"
 
 [features]
 # Set by grimdawn's `dev`: the `GD_*` hook systems and reads. Tests run without it.
-dev = ["gd-game-core/dev"]
+dev = ["gd-game-core/dev", "gd-story/dev"]
 testing = ["gd-formats/testdata"]
 
 [dependencies]

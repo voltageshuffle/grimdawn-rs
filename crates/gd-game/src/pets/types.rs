@@ -56,8 +56,11 @@ pub struct StopSummonSkill {
     pub skill: Sym,
 }
 
-/// A quest pet released by `UnJoinLeader(false)`: alive and friendly, no longer a [`Pet`]. PORT: it stands where it
-/// was (no ambient AI for a leaderless friendly).
+/// A quest pet released by `UnJoinLeader(false)`: alive and friendly, no longer a [`Pet`]. The engine only drops the
+/// banner, restores the monster's own leader, keeps its faction and clears the controller's anger and target:
+/// the `ControllerMonster` keeps running as an ordinary monster's. PORT: it stands where it was (no
+/// [`crate::combat::MonsterAi`] is built for it). Unreachable in shipped data: no record uses `Skill_SpawnQuestPet`
+/// but its base template.
 #[derive(Component)]
 pub struct ReleasedQuestPet;
 
@@ -254,8 +257,8 @@ pub struct Pet {
     pub(super) buff_poll: f32,
     /// Seconds to the next `ChooseBestSkill` poll while pursuing (200 ms).
     pub(super) choose_poll: f32,
-    /// It had a target last frame (`DefaultEnemyFoundResponse` on a new one).
-    pub(super) had_target: bool,
+    /// Its target last frame (`DefaultEnemyFoundResponse` runs when the target differs from the state's).
+    pub(super) prev_target: Option<Entity>,
     /// An attack or cast was running last frame (its end is the Attack
     /// state's "End").
     pub(super) was_busy: bool,

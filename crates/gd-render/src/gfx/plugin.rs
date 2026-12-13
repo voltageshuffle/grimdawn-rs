@@ -122,7 +122,14 @@ fn setup_main_window(world: &mut World) {
         .is_some_and(|h| h.render.vk_validation);
     #[cfg(not(feature = "dev"))]
     let validation = false;
-    let (gfx, mut surface) = match gpu::create(adapter_name.as_deref(), raw_window, validation) {
+    let cache_file =
+        anvil_platform::path::join(&gd_game_core::session::cache_dir(), "pipelines.bin");
+    let (gfx, mut surface) = match gpu::create(
+        adapter_name.as_deref(),
+        raw_window,
+        validation,
+        Some(&cache_file),
+    ) {
         Ok(created) => created,
         Err(e) => {
             log::error!("gfx device: {e}");
@@ -302,20 +309,24 @@ fn drive_main_window(
         Res<Assets<DistortMaterial>>,
     ),
     post_cams: Query<(&GammaOut, Option<&Fxaa>)>,
-    (cast_meshes, cast_blocks, cast_lights, reflection_cameras, reflection_water): (
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<GdMaterial>,
-            Option<&anvil_scene::primitives::Aabb>,
-            Option<&ChildOf>,
-            Option<&RenderLayers>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&SkinnedMesh>,
-            Has<anvil_scene::light::NotShadowCaster>,
-        )>,
+    (
+        cast_meshes,
+        static_casts,
+        (mut static_cache, mut cast_session),
+        cast_blocks,
+        cast_lights,
+        reflection_cameras,
+        reflection_water,
+    ): (
+        Query<super::shadow_cast::CastRow, super::shadow_cast::DynamicRows>,
+        (
+            Query<super::shadow_cast::CastRow, super::shadow_cast::StaticRows>,
+            Query<(), super::shadow_cast::StaticChanges>,
+        ),
+        (
+            Local<super::shadow_cast::StaticCasters>,
+            gd_game_core::session::NewSession,
+        ),
         Query<(
             &GlobalTransform,
             &crate::render::shadow::SceneBlocks,
@@ -620,6 +631,10 @@ fn drive_main_window(
     );
     let scene = super::shadow_cast::collect(
         &cast_meshes,
+        &static_casts.0,
+        &static_casts.1,
+        &mut static_cache,
+        cast_session.begun(),
         &cast_blocks,
         &cast_lights,
         &joints,

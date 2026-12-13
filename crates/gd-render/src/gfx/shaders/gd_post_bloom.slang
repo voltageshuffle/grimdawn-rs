@@ -20,15 +20,27 @@ float3 src_sample(float2 uv)
     return g_tex2d[pc.src].Sample(g_samplers[pc.smp], uv).rgb;
 }
 
+// The extract's source tap: the tone-mapped frame; with `post-merged` the HDR frame, tone-mapped per tap
+// (`pc.tonemap` = 0 only clamps, as the tonemap pass does).
+float3 extract_sample(float2 uv)
+{
+#if defined(GD_POST_MERGED)
+    float3 c = src_sample(uv);
+    return saturate(pc.tonemap != 0u ? tonemap(c) : c);
+#else
+    return src_sample(uv);
+#endif
+}
+
 // filter.ssh psExtractHot: 4 taps at ±½ texel of the 512² frame copy.
 [shader("fragment")]
 float4 extract_hot(FullscreenOut i) : SV_Target0
 {
     float2 o = float2(0.5 / 512.0);
-    float3 avg = 0.25 * (src_sample(i.uv + float2(-o.x, -o.y))
-        + src_sample(i.uv + float2(o.x, -o.y))
-        + src_sample(i.uv + float2(-o.x, o.y))
-        + src_sample(i.uv + float2(o.x, o.y)));
+    float3 avg = 0.25 * (extract_sample(i.uv + float2(-o.x, -o.y))
+        + extract_sample(i.uv + float2(o.x, -o.y))
+        + extract_sample(i.uv + float2(-o.x, o.y))
+        + extract_sample(i.uv + float2(o.x, o.y)));
     float3 h = saturate(avg - float3(pc.settings->bloom.x)) * pc.settings->bloom.y;
     float3 r = h + h;
     float m = dot(r, float3(0.333333));
@@ -37,12 +49,13 @@ float4 extract_hot(FullscreenOut i) : SV_Target0
 
 // `GraphicsCanvas_Blur8Tap`: gain · {.10,.11,.14,.15,.15,.14,.11,.10} at ±{0.5..3.5}
 // source texels.
+static const float BLUR_W[8] = { 0.10, 0.11, 0.14, 0.15, 0.15, 0.14, 0.11, 0.10 };
+
 float4 blur(float2 uv, float2 step, float gain)
 {
-    static const float w[8] = { 0.10, 0.11, 0.14, 0.15, 0.15, 0.14, 0.11, 0.10 };
     float3 c = float3(0.0);
     for (int i = 0; i < 8; i++) {
-        c += w[i] * src_sample(uv + step * (float(i) - 3.5));
+        c += BLUR_W[i] * src_sample(uv + step * (float(i) - 3.5));
     }
     return float4(c * gain, 1.0);
 }
@@ -69,16 +82,41 @@ float depth_at(float2 uv)
     return g_tex2d[pc.depth].Load(int3(clamp(int2(uv * float2(size)), int2(0), size - 1), 0)).r;
 }
 
+// The fog's opacity at depth `d` (reverse Z, > 0) at `uv`.
+float fog_alpha(float2 uv, float d)
+{
+    float4 w = mul(pc.scene->world_from_clip, float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0));
+    float z = pc.scene->depth_scale.x / d;
+    float df = saturate((z - pc.scene->depth_fog.x) * pc.scene->depth_fog.y) * pc.scene->depth_fog.z;
+    float hf = saturate((w.y / w.w - pc.scene->height_fog.x) * pc.scene->height_fog.y) * pc.scene->height_fog.z;
+    return max(df, hf);
+}
+
 [shader("fragment")]
 float4 fog(FullscreenOut i) : SV_Target0
 {
     float d = depth_at(i.uv);
     if (d <= 0.0) { discard; }
-    float4 w = mul(pc.scene->world_from_clip, float4(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, d, 1.0));
-    float z = pc.scene->depth_scale.x / d;
-    float df = saturate((z - pc.scene->depth_fog.x) * pc.scene->depth_fog.y) * pc.scene->depth_fog.z;
-    float hf = saturate((w.y / w.w - pc.scene->height_fog.x) * pc.scene->height_fog.y) * pc.scene->height_fog.z;
-    return float4(pc.scene->fog_color.rgb, max(df, hf));
+    return float4(pc.scene->fog_color.rgb, fog_alpha(i.uv, d));
+}
+
+// `fog` and the scene glow's composite (gd_glow.slang) in one pass, blended One / OneMinusSrcAlpha: fog · a + glow
+// over the scene · (1 − a), the same as the fog's SrcAlpha / OneMinusSrcAlpha blend followed by the glow's One / One.
+// `pc.src` is the glow target (its alpha the outline mask: nothing is added over an outlined object's pixels),
+// `pc.aux` the half-size blur. Where nothing is drawn (depth 0) the fog is off and only the glow is added.
+[shader("fragment")]
+float4 fog_glow(FullscreenOut i) : SV_Target0
+{
+    int2 size = int2(dims2d(g_tex2d[pc.src]));
+    int2 at = clamp(int2(i.uv * float2(size)), int2(0, 0), size - int2(1, 1));
+    float3 glow = float3(0.0);
+    if (g_tex2d[pc.src].Load(int3(at, 0)).a <= 0.5) {
+        glow = g_tex2d[pc.aux].SampleLevel(g_samplers[pc.smp], i.uv, 0.0).rgb;
+    }
+    float d = depth_at(i.uv);
+    if (d <= 0.0) { return float4(glow, 0.0); }
+    float a = fog_alpha(i.uv, d);
+    return float4(pc.scene->fog_color.rgb * a + glow, a);
 }
 
 static const float3 AO_KERNEL[8] = {
@@ -97,6 +135,16 @@ static const float3 AO_ROTATION[16] = {
     float3(0.678431, 0.725490, 0.043137), float3(-0.411765, 0.780392, 0.466667),
     float3(0.725490, 0.678431, 0.058824), float3(-0.803922, -0.090196, -0.600000),
 };
+
+// The AO targets are R8: the grey value is the red channel. The same 8-tap blur as the bloom's.
+float ao_blur(float2 uv, float2 step)
+{
+    float c = 0.0;
+    for (int i = 0; i < 8; i++) {
+        c += BLUR_W[i] * g_tex2d[pc.src].Sample(g_samplers[pc.smp], uv + step * (float(i) - 3.5)).r;
+    }
+    return c;
+}
 
 float ao_depth(float2 uv)
 {
@@ -127,19 +175,15 @@ float4 ao_create(FullscreenOut i) : SV_Target0
 [shader("fragment")]
 float4 ao_blur_v(FullscreenOut i) : SV_Target0
 {
-    return blur(i.uv, float2(0.0, 0.5 / float(dims2d(g_tex2d[pc.src]).y)), 1.0);
+    return float4(ao_blur(i.uv, float2(0.0, 0.5 / float(dims2d(g_tex2d[pc.src]).y))), 0.0, 0.0, 1.0);
 }
 
-[shader("fragment")]
-float4 ao_blur_h(FullscreenOut i) : SV_Target0
-{
-    return blur(i.uv, float2(0.5 / float(dims2d(g_tex2d[pc.src]).x), 0.0), 1.0);
-}
-
+// The horizontal blur of the vertically blurred AO, multiplied into the HDR scene (blend DstColor / Zero).
 [shader("fragment")]
 float4 ao_apply(FullscreenOut i) : SV_Target0
 {
-    return float4(src_sample(i.uv), 1.0);
+    float c = ao_blur(i.uv, float2(0.5 / float(dims2d(g_tex2d[pc.src]).x), 0.0));
+    return float4(float3(c), 1.0);
 }
 
 // The sun receiver body's far bound (gfx/receiver_depth.rs): the minimum non-zero depth (reverse Z: the farthest

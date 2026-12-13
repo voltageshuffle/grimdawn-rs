@@ -70,7 +70,11 @@
 //!   limit). A holder that died then has the buff removed. Infected characters' buffs spread the same way: only the
 //!   budget per buff and the immunity bound it.
 //!
-//! PORT: `SkillBuff.spreading` is taken as set for every new buff; `Skill::ResolveValidateTarget` is not modelled;
+//! `SkillBuff.spreading` is the second flag of the `SkillActiveState` every new buff gets (`SkillManager::
+//! CreateRemoveSkillBuff` builds the state {level, active, spreading} = {n, 1, 1}, `SkillBuff::ReceiveActiveUpdate`
+//! stores it; only `Update` clears it), so it is set for every new buff.
+//!
+//! PORT: `Skill::ResolveValidateTarget` is not modelled;
 //! breakables are no characters; the death spread runs the frame the holder becomes [`Dead`].
 //!
 //! Dispels ([`DispelOn`]): `SkillManager::DispelSkillBuffs` runs `DispelBuff` on each received `SkillBuff` (only
@@ -1127,12 +1131,13 @@ fn auto_toggles(
                     None => current = Some((s, lv)),
                 }
             }
-            for &(s, r, learned, _) in &toggles {
+            for &(s, r, _, _) in &toggles {
                 if is_on(&l, s) || stopped.contains(&s) {
                     continue;
                 }
-                // PORT: item toggles' weapons are not tested.
-                if learned && links.as_ref().is_some_and(|k| !k.weapons_allow(db, r, s)) {
+                if gd_sim::skills::toggle_needs_weapons(r.class)
+                    && links.as_ref().is_some_and(|k| !k.weapons_allow(db, r, s))
+                {
                     continue;
                 }
                 if exclusive(s) {

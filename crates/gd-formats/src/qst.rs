@@ -120,21 +120,24 @@ pub enum Condition {
     Experience { value: u32 },
     /// 3 player level (`Character.charLevel`, `SetCharLevel`) <op> value. No class name exists.
     Level { value: u32 },
-    /// 4 game difficulty: `value <op> difficulty`.
+    /// 4 `ScriptableCondition_Difficulty`: `value <op> difficulty` (the difficulty override when set).
     Difficulty { value: u32 },
     /// 5 `Player::IsHardcore() == value`.
     Hardcore { value: bool },
-    /// 6 `ScriptableCondition_HasFaction`: faction value <op> value.
+    /// 6 `ScriptableCondition_HasFaction`: faction standing <op> value (the file's `i32` converted to `f32`).
+    /// `Read` resolves the name with `FactionPack::GetFactionFromString`; an unknown name (type -1000) makes
+    /// `Evaluate` false whatever the operator.
     HasFaction { faction: Sym, value: i32 },
     /// 7 `Player::HasToken(token) == value`.
     HasToken { token: Sym, value: bool },
     /// 8 money (`Character::GetCurrentMoney`) <op> value.
     Money { value: u32 },
-    /// 9 item count in the player's inventory <op> count; `extra` only for variant 1.
+    /// 9 `ScriptableCondition_HasItem`: item count in the player's inventory <op> count. `complete_only` is
+    /// read for variant 1 only; its constructor sets it, so every other variant counts complete items only.
     HasItem {
         item: Sym,
         count: u32,
-        extra: Option<bool>,
+        complete_only: bool,
     },
     /// 10 `ScriptableCondition_HasKilled`: counter over a list of creature
     /// records (lower-cased, `/`), stored progress `u32` (`numKilled`) in the
@@ -187,7 +190,8 @@ pub enum Condition {
     QuestBlocked { quest: Sym, value: bool },
     /// 20 `Quest2Repository::AnyoneHasToken(token) == value`.
     AnyoneHasToken { token: Sym, value: bool },
-    /// 21 `ScriptableCondition_CheckRandomValue`: named random value == value.
+    /// 21 `ScriptableCondition_CheckRandomValue`: named random value <op> value (signed ints; a value never
+    /// generated reads 0).
     CheckRandomValue { name: String, value: u32 },
     /// 22 `Steamworks::OwnsDLC(value)`.
     OwnsDlc { value: u32 },
@@ -197,9 +201,11 @@ pub enum Condition {
     TotalDevotion { value: u32 },
     /// 25 player has mastery `value` (SkillManager::GetSkillMasteries) == flag.
     HasMastery { value: u32, flag: bool },
-    /// 26 game challenge (`GameInfo::GetChallenge`) <op> value.
+    /// 26 game challenge: `value <op> GameInfo::GetChallenge()` (like Difficulty, the wanted value is the left
+    /// operand); false without `IsExpansion3Loaded`.
     Challenge { value: u32 },
-    /// 27 `SkillManager::IsSkillToggled(skill) == value`; `skill` lowercased at parse.
+    /// 27 (`IsExpansion3Loaded` only, else false) `SkillManager::IsSkillToggled(skill) == value`; `skill` lowercased
+    /// at parse.
     SkillToggled { skill: Sym, value: bool },
     /// 28 kill counter by monster classification (`ScriptableCondition::Create` case 28, vtable
     /// `ScriptableCondition_KillClassification::vftable`): `Read` = `u32 class0, class1, count`;
@@ -267,12 +273,12 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
         9 => {
             let item = sym(r)?;
             let count = r.u32()?;
-            let extra = if variant == 1 {
-                Some(boolean(r)?)
-            } else {
-                None
-            };
-            Condition::HasItem { item, count, extra }
+            let complete_only = if variant == 1 { boolean(r)? } else { true };
+            Condition::HasItem {
+                item,
+                count,
+                complete_only,
+            }
         }
         10 | 16 => {
             let n = r.u32()?;

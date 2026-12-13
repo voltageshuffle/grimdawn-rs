@@ -21,10 +21,17 @@
 //! - `Disband`: the search timer re-armed; each member idle again, its beam freed. "Dying" disbands
 //!   first.
 //!
-//! PORT: the super attack starts once the leader is not mid-action (the engine's `SetState` cuts
-//! in); RepositionForAttack's in-reach test uses the skill the fight states chose, not the super
-//! skill; the reach distance is flat; ties for the target go to the first found; draws use the
-//! port's RNG.
+//! - At charge 1 `SetState("SuperAttack")` cuts in whatever the leader is doing (no mid-action wait); the
+//!   state's `OnBegin` is the `UseSkill`.
+//! - The team's target: the most-shared one; a tie goes to the lowest object id (the counts are an ordered map
+//!   scanned with `>`), here the lowest entity.
+//! - The reach test (`CloseEnoughToUseSkill`): the skill's `GetTargetDistance` (range plus both radii) plus the
+//!   skill use tolerance, against `World::GetDistance` (3-D) of the two coords.
+//! - "End" sets "RepositionForAttack" whose state data carries skill 0 (the "SuperAttack" state is entered with
+//!   `{target, 0, 0}`), so its `CloseEnoughToUseSkill` is false (an "invalid skill" error): it never goes to
+//!   "Attack", only to "Pursue" ([`crate::melee::MeleeAi::reposition`]).
+//!
+//! PORT: draws use the port's RNG.
 use crate::combat::MonsterAi;
 use crate::monster_skills::MonsterSkills;
 use crate::prelude::*;
@@ -188,7 +195,7 @@ fn update(
                 }
                 let mut best: Option<(Entity, usize)> = None;
                 for c in &counts {
-                    if best.is_none_or(|b| c.1 > b.1) {
+                    if best.is_none_or(|b| c.1 > b.1 || (c.1 == b.1 && c.0 < b.0)) {
                         best = Some(*c);
                     }
                 }
@@ -223,7 +230,7 @@ fn update(
                 let Ok((ttf, tcb)) = targets.get(target) else {
                     continue;
                 };
-                if (ttf.translation - me).with_y(0.0).length()
+                if (ttf.translation - me).length()
                     > my_radius
                         + tcb.radius
                         + sup.range
@@ -267,9 +274,6 @@ fn update(
                 let charge = s.charge();
                 if charge >= 1.0 {
                     if !s.fired {
-                        if casting || matches!(ch.state, CharState::Attack | CharState::Cast) {
-                            continue;
-                        }
                         let Some(sup) = s.super_skill.clone() else {
                             continue;
                         };

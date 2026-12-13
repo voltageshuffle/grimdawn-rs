@@ -203,10 +203,12 @@ pub struct RenderHooks {
     pub fog: bool,
     /// `GD_CLEAR` (magenta clear colour), `GD_FPS` (frame time log), `GD_GPU_TIMES` (per-pass GPU times every
     /// second, from timestamp queries; a pass several views draw reports its mean per view, not the sum),
-    /// `GD_VK_VALIDATION` (the Vulkan validation layer and its messages in the log, when installed).
+    /// `GD_VK_VALIDATION` (the Vulkan validation layer and its messages in the log, when installed),
+    /// `GD_SYS_TIMES` (per-system CPU times of every schedule each second, `anvil_ecs::schedule::systime`).
     pub clear: bool,
     pub fps: bool,
     pub gpu_times: bool,
+    pub sys_times: bool,
     pub vk_validation: bool,
     /// `GD_BENCH=<scene>[@<out.json>]`: the frame-time benchmark (grimdawn `dev::bench`, scenes listed there):
     /// skips the menu, turns `GD_GPU_TIMES` on and, for every scene but `world`, the empty test arena.
@@ -625,6 +627,7 @@ impl Hooks {
             clear: has("GD_CLEAR"),
             fps: has("GD_FPS"),
             gpu_times: has("GD_GPU_TIMES") || has("GD_BENCH"),
+            sys_times: has("GD_SYS_TIMES"),
             vk_validation: has("GD_VK_VALIDATION"),
             bench: s("GD_BENCH"),
             doll_rot: f("GD_DOLL_ROT").unwrap_or(0.0),

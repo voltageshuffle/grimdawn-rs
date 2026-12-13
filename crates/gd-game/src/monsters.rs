@@ -823,8 +823,12 @@ pub struct PendingMonsters {
 }
 
 /// Spawns the monsters [`run_proxies`] queued ([`PendingMonsters`]), each once its mesh and clips
-/// are parsed, at most [`crate::creature::SPAWNS_PER_FRAME`] a frame. PORT: the engine spawns a
-/// level's monsters with the level. A monster whose state died or turned pending is dropped.
+/// are parsed, at most [`crate::creature::SPAWNS_PER_FRAME`] a frame. The engine's `Proxy::UpdateSelf` runs a proxy
+/// (`Proxy::RunProxy`, never on a network client) from its first update once its region's navigation data is
+/// loaded (its spawn chance, difficulty, faction and treasure-trove gates, then `Proxy::SelectPoolLocations`; how the
+/// monsters are then created was not traced further). PORT: the creation is spread over frames
+/// and waits for each monster's mesh and clips (asset parsing is asynchronous here), so a monster may appear
+/// frames later than the engine's. A monster whose state died or turned pending is dropped.
 #[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_level_monsters(
     mut commands: Commands,

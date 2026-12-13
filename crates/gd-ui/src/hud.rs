@@ -1962,7 +1962,7 @@ pub fn slot_labels(
 
 /// A hot slot's persistent state highlight (`HotSlotButton::Update` / `HotSlotOptionSkill::GetStatus`:
 /// low energy → `highlightBlue`, wrong weapons → `highlightRed`, outside its form /
-/// not learned → the dark rect). PORT: an active toggle / aura shows the blue highlight too.
+/// not learned → the dark rect). A running buff, toggle or aura shows no highlight of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SlotLook {
     #[default]

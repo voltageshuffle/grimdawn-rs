@@ -203,8 +203,9 @@ pub fn read_shared<T>(
 
 /// Reads `path` under the save guard. `None` = start from a new empty file. An existing file that
 /// cannot be read or parsed has its write `target` renamed to `<file>.bak` (`.bak1`, ...) first; if
-/// that fails the target is blocked ([`SharedFiles`]). PORT: the engine's handling of an unreadable
-/// save file is not traced.
+/// that fails the target is blocked ([`SharedFiles`]). Deliberate deviation: `GameEngine::LoadPlayerTransfer` treats
+/// an unreadable file (`SaveManager::DirectRead` failing, a bad header or `GameEngine::ReadPlayerTransfer` failing) like a
+/// missing one, sets the save-enabled flag and overwrites it with an empty store at the next save; no backup.
 pub fn read_guarded<T>(
     files: &mut SharedFiles,
     path: &str,

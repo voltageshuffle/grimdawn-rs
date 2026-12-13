@@ -12,6 +12,8 @@
 //!   (`ConversationStep::StopVO`) and plays its own ([`DialogView::voice`]); closing stops it. Nothing waits
 //!   for the voice, and a page "Continue" neither restarts nor stops it. [`Conversation::line`] numbers the
 //!   speeches shown.
+//! * `Npc::Converse` runs only while `Npc::IsAvailableForConversations` and then starts the NPC's 1 s talk
+//!   cooldown (`Story::start_talk_cooldown`), during which it is not available.
 //! * PORT: the window's 0.5 s fade in / out is not modelled.
 use crate::prelude::*;
 use gd_game_core::data::GameData;
@@ -111,6 +113,11 @@ pub fn run_conversations(
     for r in requests.read() {
         match (r, conv.view.clone()) {
             (ConversationRequest::Talk(npc), None) => {
+                // `Npc::Converse` does nothing while the NPC is unavailable (its 1 s cooldown included).
+                if !rt.story.npc_available(*npc) {
+                    continue;
+                }
+                rt.story.start_talk_cooldown(*npc);
                 let v = rt.host.talk(&mut rt.story, *npc);
                 // `Npc::Converse` with no speech to give: the NPC's own greeting.
                 if v.is_none()

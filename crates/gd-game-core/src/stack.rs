@@ -4,9 +4,9 @@
 //! Stack size: `Item::GetMaxStackSize` is the record's `maxStackSize` when not 0,
 //! else `itemMaxStackSize` of `gameiteminfo.dbr` (1000); `IsStackFull` is count ≥
 //! that. Components and charms (`ItemRelic::IsComplete`) stack only when complete,
-//! else 1. Equipment, relics (`ItemArtifact`) and formulas never stack. PORT:
-//! `ItemTransmuter` (illusions) stacks only when "complete" (two fields not
-//! traced); taken as never. The rule is `gd_sim::items::resolve::max_stack`.
+//! else 1. Equipment, relics (`ItemArtifact`) and formulas never stack. A transmuter
+//! (`ItemTransmuter::IsComplete`) is complete when it holds a captured target (the sandbox capture
+//! kind, not ported) or its record's `removeTransmute` is set: only the removal flask stacks. The rule is `gd_sim::items::resolve::max_stack`.
 //!
 //! Adding an item to the bags (`PlayerInventoryCtrl::AddItem`) first fills the
 //! non-full stacks of its record (`InventorySack::GetNotFullItem`, sack by sack),

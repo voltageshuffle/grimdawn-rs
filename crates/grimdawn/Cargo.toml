@@ -11,7 +11,7 @@ license = "MIT"
 # Component / resource names for the session audit.
 audit = ["anvil-ecs/debug", "dev"]
 # The `GD_*` hooks, dev tools and scripted test systems.
-dev = ["anvil-app/logger", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
+dev = ["anvil-app/logger", "anvil-ecs/systime", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
 
 [dependencies]
 anyhow.workspace = true

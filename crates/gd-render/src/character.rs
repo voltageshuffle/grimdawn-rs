@@ -1219,14 +1219,14 @@ fn dress(
 /// the player are always posed. The engine's own rule for off-screen animation is not traced.
 const POSE_MARGIN: f32 = 40.0;
 
-pub(crate) fn view_frusta(cameras: &Query<(&Camera, &Frustum)>, out: &mut Vec<Frustum>) {
+pub fn view_frusta(cameras: &Query<(&Camera, &Frustum)>, out: &mut Vec<Frustum>) {
     out.clear();
     out.extend(cameras.iter().filter(|(c, _)| c.is_active).map(|(_, f)| *f));
 }
 
 /// Whether a model reaching `extent` m from `center` lies within [`POSE_MARGIN`] of one of `frusta`
 /// ([`view_frusta`]); with no active camera every model is near.
-pub(crate) fn near_view(frusta: &[Frustum], center: Vec3A, extent: f32) -> bool {
+pub fn near_view(frusta: &[Frustum], center: Vec3A, extent: f32) -> bool {
     let radius = POSE_MARGIN + extent;
     frusta.is_empty()
         || frusta

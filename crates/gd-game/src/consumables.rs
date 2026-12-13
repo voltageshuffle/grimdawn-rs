@@ -8,8 +8,10 @@
 //!
 //! `ItemUsableSkill` (binding stones, pet summons): `Use` plays `useSound` and activates its `skillName` on the
 //! user like a scroll, with no item cooldown and no cooldown test; it is used up unless a single `infiniteUse`
-//! item. PORT: the game looks the skill up in the user's skill manager (`FindSkillId`, not traced); the port casts
-//! the record.
+//! item. `ItemUsableSkill_Use` looks the skill up in the user's skill manager (`SkillManager::FindSkillId`: its skill
+//! list by `skillName`, ignoring case, else the manager's name map; nothing happens when none) and activates that
+//! skill by its reference number at the user's coords. PORT: the port casts the record directly; how the stone's
+//! skill gets into the manager is not traced, so the not-found case is not reproduced.
 //!
 //! `OneShot_Sack` / `OneShot_Food` never stay in the bags: `Inventory::add_to_bags` uses them at once; food is
 //! picked up within 1 m. Food's life / mana fields are `Character::TakeBonus` like the charge potion's own
@@ -799,8 +801,11 @@ pub(crate) fn use_items(
                 info!("drank {}", item.base_name.rsplit('/').next().unwrap_or(""));
                 stats.write(crate::play_stats::PlayStat::PotionUsed(c.to_owned()));
             }
-            // `OneShot_Dye::Use`: the player's base texture becomes `maleTexture` / `femaleTexture`. PORT: not
-            // swapped (no stock dye record); the dye is used up.
+            // `OneShot_Dye::Use`: a player's base texture becomes `maleTexture` or
+            // `femaleTexture` by sex (nothing when that one is empty) and the player's texture-changed flag is
+            // set. PORT: not swapped, the dye is used up: no stock record has the class, and the swap needs a
+            // saved player texture (gdc `texture`, which the port rewrites from `playerTextures` and ignores on
+            // load) the character render reads.
             "OneShot_Dye" => {
                 info!(
                     "dyed with {}",

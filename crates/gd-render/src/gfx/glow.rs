@@ -11,8 +11,14 @@
 //!
 //! PORT: the scene glow view draws only the models that glow (`sync_glow_layers`), so the
 //! blur's vertical pass drops each glow texel the main view's depth covers (`shown_glow`
-//! in `gd_glow_blur.slang`); it reads the driver's scene-depth copy (the opaque passes'
+//! in `gd_glow_blur.slang`); it reads the main view's depth (the opaque passes'
 //! depth — the engine's G-buffer depth). The outline mask rides the glow target's alpha.
+//! A frame with nothing outlined blurs the glow into one target and skips the outline's blur; the glow view's first
+//! pass clears its target and depth. When the fog also runs, the scene composite is added in the fog's pass
+//! ([`super::post::PostChain::record_fog`], [`GlowPass::source`]) instead of its own.
+//!
+//! Feature `glow-blur-kawase`: the glow blur is a 5-tap down pass into the composite's half-size target and a 4-tap
+//! pass over it (two passes, the vertical temporary only for an outline), the occlusion tested once per tap.
 
 use alloc::vec::Vec;
 
@@ -23,7 +29,7 @@ use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::camera::RenderTarget;
 use anvil_scene::image::Image;
-use anvil_scene::math::{Mat4, Vec4};
+use anvil_scene::math::Vec4;
 use anvil_scene::transform::GlobalTransform;
 use anvil_scene::visibility::RenderLayers;
 
@@ -40,7 +46,7 @@ use crate::render::post::{GLOW_LAYER, GlowComposite};
 use anvil_gfx::mesh::GpuMeshes;
 use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
-use anvil_gfx::view::{DollRig, GfxView, Globals, ViewAddrs};
+use anvil_gfx::view::{Bone, DollRig, GfxView, Globals, ViewAddrs};
 
 /// The glow camera's exposure marker (`Exposure { ev100: 0 }`: exp2(0)/1.2 ≈ 0.83): the
 /// shaders' emissive-only branch keys on `view.exposure > 0.1`.
@@ -52,7 +58,7 @@ pub struct SceneGlow {
     pub draws: Vec<WorldDraw>,
     /// Per skinned draw: its index in `draws` and its palette's `(start, len)` in `bones`.
     pub skins: Vec<(usize, u32, u32)>,
-    pub bones: Vec<Mat4>,
+    pub bones: Vec<Bone>,
     pub decals: Vec<DecalDraw>,
     pub fx: Vec<FxDraw>,
 }
@@ -276,6 +282,8 @@ pub struct GlowPass {
     blurs: HashMap<AssetId<Image>, BlurTargets>,
     blur_pipelines: Option<BlurPipelines>,
     composites: HashMap<gpu::TextureFormat, gpu::RenderPipeline>,
+    /// The composite for the overlay pass (a depth attachment, neither tested nor written).
+    scene_composite: Option<gpu::RenderPipeline>,
 }
 
 struct GlowDepth {
@@ -294,10 +302,22 @@ struct BlurTargets {
     textures: [gpu::Texture; 2],
 }
 
+/// The vertical passes with both targets (an outline is shown) and with the glow alone, plain and occluded.
+#[cfg(not(feature = "glow-blur-kawase"))]
 struct BlurPipelines {
     blur_v: gpu::RenderPipeline,
     blur_v_occluded: gpu::RenderPipeline,
+    blur_v_glow: gpu::RenderPipeline,
+    blur_v_occluded_glow: gpu::RenderPipeline,
     blur_h: gpu::RenderPipeline,
+}
+
+#[cfg(feature = "glow-blur-kawase")]
+struct BlurPipelines {
+    down: gpu::RenderPipeline,
+    down_occluded: gpu::RenderPipeline,
+    outline_v: gpu::RenderPipeline,
+    fin: gpu::RenderPipeline,
 }
 
 impl GlowPass {
@@ -397,6 +417,8 @@ impl GlowPass {
                 decal_material_assets,
                 &stamps.decal,
                 env,
+                // The glow view's decals return before any point light.
+                &[],
                 default_bones,
             );
         }
@@ -424,31 +446,17 @@ impl GlowPass {
         } else {
             1.0
         };
-        {
-            let _ = encoder.begin_rendering(&gpu::Rendering {
-                reads: &[],
-                colors: &[gpu::Attachment {
-                    view: target.view,
-                    load: gpu::Load::Clear([0.0; 4]),
-                    store: true,
-                }],
-                depth: Some(gpu::DepthAttachment {
-                    view: depth_view,
-                    load: gpu::Load::Clear(depth_clear),
-                    store: true,
-                    read_only: false,
-                }),
-            });
-        }
+        // The world pass clears the target and depth even with nothing to draw.
         self.world_frame.draw(
             encoder,
             target.view,
             depth_view,
             world_pipelines,
             meshes,
-            gpu::Load::Load,
-            gpu::Load::Load,
+            gpu::Load::Clear([0.0; 4]),
+            gpu::Load::Clear(depth_clear),
             super::world::WorldPart::All,
+            &mut super::driver::GpuMarks::default(),
         );
         if let Some(p) = &self.decal_pipelines {
             self.decal_frame
@@ -464,6 +472,25 @@ impl GlowPass {
                 gpu::Load::Load,
             );
         }
+    }
+
+    /// What the composite of `composite` samples, for a pass that adds it ([`super::post::PostChain::record_fog`]);
+    /// `None` when its targets are missing.
+    pub fn source(
+        &self,
+        textures: &GpuTextures,
+        composite: &CompositeDraw,
+    ) -> Option<super::post::GlowSource> {
+        let (src, blur) = (
+            textures.get(composite.glow)?,
+            textures.get(composite.blurred)?,
+        );
+        Some(super::post::GlowSource {
+            glow: src.texture,
+            glow_index: src.view_index,
+            blur: blur.texture,
+            blur_index: blur.view_index,
+        })
     }
 
     /// Blur one composite's glow target into its half-size result. `scene_depth` (the scene glow): it and the
@@ -495,18 +522,22 @@ impl GlowPass {
         let targets = match self.blurs.get_mut(&composite.glow) {
             Some(t) if t.width == w && t.height == h => t,
             slot => {
-                let make = || {
+                let make = |tw: u32, th: u32| {
                     state::texture(
                         gfx,
                         "anvil_gfx_glow_blur_v",
-                        w,
-                        vh,
+                        tw,
+                        th,
                         out.format,
                         gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
                     )
                 };
-                let (glow_tex, glow_v) = make();
-                let (outline_tex, outline_v) = make();
+                // Kawase: the glow temporary is the result's size.
+                #[cfg(feature = "glow-blur-kawase")]
+                let (glow_tex, glow_v) = make(out.size.width.max(1), out.size.height.max(1));
+                #[cfg(not(feature = "glow-blur-kawase"))]
+                let (glow_tex, glow_v) = make(w, vh);
+                let (outline_tex, outline_v) = make(w, vh);
                 let t = BlurTargets {
                     width: w,
                     height: h,
@@ -538,18 +569,17 @@ impl GlowPass {
             smp: gpu::SAMPLER_LINEAR_CLAMP,
             _pad: [0; 3],
         };
-        let (pipeline, reads_v): (_, &[gpu::Texture]) =
-            match self.glow_depth.as_ref().zip(scene_depth) {
-                Some((own, scene_depth)) => {
-                    push.glow_depth = gfx.view_index(own.view);
-                    push.scene_depth = gfx.view_index(scene_depth);
-                    (
-                        p.blur_v_occluded,
-                        &[src.texture, own.texture, gfx.view_texture(scene_depth)],
-                    )
-                }
-                None => (p.blur_v, &[src.texture]),
-            };
+        // Nothing outlined: the outline target would be zero, so it is neither written nor read.
+        let outline = composite.params.outline.w > 0.5;
+        let occluded = self.glow_depth.as_ref().zip(scene_depth);
+        let reads_v: &[gpu::Texture] = match occluded {
+            Some((own, scene_depth)) => {
+                push.glow_depth = gfx.view_index(own.view);
+                push.scene_depth = gfx.view_index(scene_depth);
+                &[src.texture, own.texture, gfx.view_texture(scene_depth)]
+            }
+            None => &[src.texture],
+        };
         // Every texel is written without blending: the old contents are not needed.
         fn overwrite(view: gpu::TextureView) -> gpu::Attachment {
             gpu::Attachment {
@@ -558,25 +588,62 @@ impl GlowPass {
                 store: true,
             }
         }
+        #[cfg(not(feature = "glow-blur-kawase"))]
         {
+            let pipeline = match (occluded.is_some(), outline) {
+                (true, true) => p.blur_v_occluded,
+                (true, false) => p.blur_v_occluded_glow,
+                (false, true) => p.blur_v,
+                (false, false) => p.blur_v_glow,
+            };
+            let colors = [overwrite(targets.glow_v), overwrite(targets.outline_v)];
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
                 reads: reads_v,
-                colors: &[overwrite(targets.glow_v), overwrite(targets.outline_v)],
+                colors: &colors[..1 + usize::from(outline)],
                 depth: None,
             });
             pass.set_pipeline(pipeline);
             pass.push(0, &push);
             pass.draw(0..3, 0..1);
         }
+        #[cfg(feature = "glow-blur-kawase")]
+        {
+            let mut pass = encoder.begin_rendering(&gpu::Rendering {
+                reads: reads_v,
+                colors: &[overwrite(targets.glow_v)],
+                depth: None,
+            });
+            pass.set_pipeline(if occluded.is_some() {
+                p.down_occluded
+            } else {
+                p.down
+            });
+            pass.push(0, &push);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            if outline {
+                let mut pass = encoder.begin_rendering(&gpu::Rendering {
+                    reads: &[src.texture],
+                    colors: &[overwrite(targets.outline_v)],
+                    depth: None,
+                });
+                pass.set_pipeline(p.outline_v);
+                pass.push(0, &push);
+                pass.draw(0..3, 0..1);
+            }
+        }
         push.src_a = gfx.view_index(targets.glow_v);
         push.src_b = gfx.view_index(targets.outline_v);
         {
             let mut pass = encoder.begin_rendering(&gpu::Rendering {
-                reads: &targets.textures,
+                reads: &targets.textures[..1 + usize::from(outline)],
                 colors: &[overwrite(out.view)],
                 depth: None,
             });
+            #[cfg(not(feature = "glow-blur-kawase"))]
             pass.set_pipeline(p.blur_h);
+            #[cfg(feature = "glow-blur-kawase")]
+            pass.set_pipeline(p.fin);
             pass.push(0, &push);
             pass.draw(0..3, 0..1);
         }
@@ -600,7 +667,7 @@ impl GlowPass {
             return;
         };
         if !self.composites.contains_key(&format) {
-            let Ok(pipe) = composite_pipeline(gfx, format) else {
+            let Ok(pipe) = composite_pipeline(gfx, format, None) else {
                 return;
             };
             self.composites.insert(format, pipe);
@@ -616,6 +683,45 @@ impl GlowPass {
             depth: None,
         });
         pass.set_pipeline(pipe);
+        pass.push(
+            0,
+            &CompositePush {
+                glow: src.view_index,
+                blur: blur.view_index,
+                smp: gpu::SAMPLER_LINEAR_CLAMP,
+                _pad: 0,
+            },
+        );
+        pass.draw(0..3, 0..1);
+    }
+
+    /// [`Self::composite`] as a draw of the overlay pass over the HDR frame (`pass`'s reads must list the glow and
+    /// blur textures, [`Self::source`]).
+    pub fn record_composite(
+        &mut self,
+        gfx: &gpu::Device,
+        textures: &GpuTextures,
+        composite: &CompositeDraw,
+        pass: &mut gpu::RenderPass<'_>,
+    ) {
+        let (Some(src), Some(blur)) = (
+            textures.get(composite.glow),
+            textures.get(composite.blurred),
+        ) else {
+            return;
+        };
+        if self.scene_composite.is_none() {
+            let depth = state::depth(
+                gpu::TextureFormat::Depth32Float,
+                gpu::vk::CompareOp::ALWAYS,
+                false,
+            );
+            let Ok(pipe) = composite_pipeline(gfx, super::tonemap::HDR_FORMAT, Some(depth)) else {
+                return;
+            };
+            self.scene_composite = Some(pipe);
+        }
+        pass.set_pipeline(self.scene_composite.expect("just built"));
         pass.push(
             0,
             &CompositePush {
@@ -661,10 +767,28 @@ impl BlurPipelines {
                 prim,
             )
         };
-        Ok(Self {
+        #[cfg(not(feature = "glow-blur-kawase"))]
+        return Ok(Self {
             blur_v: make("anvil_gfx_glow_blur_v", "blur_v", 2),
             blur_v_occluded: make("anvil_gfx_glow_blur_v_occluded", "blur_v_occluded", 2),
+            blur_v_glow: make("anvil_gfx_glow_blur_v_glow", "blur_v_glow", 1),
+            blur_v_occluded_glow: make(
+                "anvil_gfx_glow_blur_v_occluded_glow",
+                "blur_v_occluded_glow",
+                1,
+            ),
             blur_h: make("anvil_gfx_glow_blur_h", "blur_h", 1),
+        });
+        #[cfg(feature = "glow-blur-kawase")]
+        Ok(Self {
+            down: make("anvil_gfx_glow_kawase_down", "kawase_down", 1),
+            down_occluded: make(
+                "anvil_gfx_glow_kawase_down_occluded",
+                "kawase_down_occluded",
+                1,
+            ),
+            outline_v: make("anvil_gfx_glow_outline_v", "outline_v_only", 1),
+            fin: make("anvil_gfx_glow_kawase_final", "kawase_final", 1),
         })
     }
 }
@@ -672,6 +796,7 @@ impl BlurPipelines {
 fn composite_pipeline(
     gfx: &gpu::Device,
     format: gpu::TextureFormat,
+    depth: Option<gpu::DepthStencilState>,
 ) -> Result<gpu::RenderPipeline, alloc::string::String> {
     let shader = super::shader::get("gd_glow", &[])?;
     let add = gpu::BlendComponent {
@@ -694,7 +819,7 @@ fn composite_pipeline(
         Some("fragment"),
         &[],
         &target,
-        None,
+        depth,
         gpu::PrimitiveState::default(),
     ))
 }

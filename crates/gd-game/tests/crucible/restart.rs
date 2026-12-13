@@ -61,6 +61,8 @@ fn event_npc(g: &mut TestGame) -> (u32, String) {
 
 fn talk(g: &mut TestGame, rows: &[&str]) {
     let (npc, _) = event_npc(g);
+    // `Npc::Converse`'s 1 s talk cooldown.
+    g.with_story(|rt| rt.story.game.time_ms += 1000);
     g.app
         .world_mut()
         .write_message(ConversationRequest::Talk(npc));

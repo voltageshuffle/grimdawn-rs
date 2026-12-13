@@ -922,8 +922,9 @@ fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
 /// modified skill in record name order (a `std::map`). Per skill: the skill's name (class 37,
 /// after its icon, [`modifier_block_icon`]), then each modifier's attribute text at level 1
 /// (`SkillModifierContainer::GetModifierText`, class 26; grey 81 / 82 when [`unlearned`]).
+/// A skill's block is skipped when [`transmuter_hidden`] (`SkillModifierContainer::IsTransmuterExcluded`).
 /// PORT: the lines are `skill_tooltip::stat_lines` of the modifier record, numbers without
-/// the player's conversions; `SkillModifierContainer::IsTransmuterExcluded` is not ported.
+/// the player's conversions.
 fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
     let mut map: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
     for r in recs {
@@ -950,10 +951,14 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
         }
     }
     let mut out = Vec::new();
-    for (target, mods) in map {
+    for (i, (target, mods)) in map.iter().enumerate() {
+        let target = *target;
         let Some(disp) = skill_display(ctx, target) else {
             continue;
         };
+        if transmuter_hidden(ctx, &map, i) {
+            continue;
+        }
         let name = tag(ctx, disp.str("skillDisplayName").unwrap_or("")).to_string();
         // Grey (`SkillModifierContainer::GetGrayText`): name class 81, lines 82 without colours.
         let gray = unlearned(ctx, target);
@@ -963,7 +968,7 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
             (tc::SKILL_NAME, tc::SET_BONUSES)
         };
         let mut body = Vec::new();
-        for m in &mods {
+        for m in mods {
             let lines = match ctx.skills {
                 Some(sk) => crate::skill_tooltip::stat_lines(sk, m, 1, tc::SET_BONUSES),
                 None => {
@@ -1005,6 +1010,31 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
         out.extend(body);
     }
     out
+}
+
+/// `SkillModifierContainer::IsTransmuterExcluded` for the block of `map[i]`'s skill (a non-zero result prints it):
+/// hidden when that skill is a `Skill_Transmuter` that is not enabled, or when another modified skill of the
+/// container is a `Skill_Transmuter` among its modifiers (`Skill.modifiers`, the skill tree's modifiers)
+/// that is enabled: the transmuter's block replaces it. PORT: enabled is a learned level above 0
+/// (`Skill_Modifier::IsSkillEnabled`; its item-modifier exclusivity link is not read); without a player
+/// (`ctx.skills` none) every block prints.
+fn transmuter_hidden(ctx: &TipCtx, map: &[(&'static str, Vec<&'static str>)], i: usize) -> bool {
+    let Some(sk) = ctx.skills else { return false };
+    let target = Sym::new(map[i].0);
+    let transmuter = |s: Sym| {
+        sk.db
+            .get_sym(s)
+            .is_some_and(|r| r.class == "Skill_Transmuter")
+    };
+    let enabled = |s: Sym| sk.book.level(s) > 0;
+    if transmuter(target) && !enabled(target) {
+        return true;
+    }
+    map.iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .map(|(_, e)| Sym::new(e.0))
+        .any(|t| sk.trees.parent(t, true) == Some(target) && transmuter(t) && enabled(t))
 }
 
 /// Before the first skill modifier block (`SkillModifierContainer::GetUIDisplayText`, with blocks to print and
@@ -1527,7 +1557,8 @@ fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     out.push(blank());
     out.push(line(tag(ctx, "tagCraftingCreate"), tc::ARTIFACT_CRAFT));
     // The crafted item ([`super::crafting::made_item`]; `forcedRelicCompletion` makes a
-    // component complete). PORT: a loot table left as the made item is not expanded.
+    // component complete). A loot table left as the made item is not expanded and shows nothing: `Item::CreateItem` of a
+    // non-item record destroys the object and returns null (`LoadArtifact` keeps no item).
     let target = super::crafting::made_item(base).unwrap_or_default();
     let known = ctx.formula_known.is_some_and(|f| {
         f.formula_records()

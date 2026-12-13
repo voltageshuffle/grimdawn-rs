@@ -8,9 +8,10 @@ pub struct HiddenFromCombat;
 
 /// The record's `invincible` (`Character::IsInvincible` / `IsInvincibleInDbr`): `Character::SubtractLife` loses
 /// no life (unless forced), `DurationDamageManager::AddDamage` adds no damage over time, `Character::DebufTarget`
-/// applies nothing and `Monster::IsTargetable` is false. PORT: hits still resolve (block, hit reactions); only
-/// the life loss is undone and over-time damage skipped. `SetInvincible` / Lua `ToggleInvincible` insert and
-/// remove it.
+/// applies nothing and `Monster::IsTargetable` is false. `Character::TakeAttack` never reads it: hits still
+/// resolve (block, hit reactions) and only `SubtractLife` is gated, so the port undoes the life loss. (The
+/// player also counts as invincible while a video plays: `Player::IsInvincible`, not ported.) `SetInvincible` /
+/// Lua `ToggleInvincible` insert and remove it.
 #[derive(Component)]
 pub struct Invincible;
 

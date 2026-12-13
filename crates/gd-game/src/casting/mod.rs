@@ -178,14 +178,15 @@ pub struct KeyboardAim {
 }
 
 /// The keyboard movement modes' skill aim (`ControllerPlayerState::DefaultRequestSkillAction`, InputMode 0):
-/// the target and point the skill is used at, and whether the point is cut to the straight walkable line
-/// (`NavManager::FindStraightMovePointOnSlopes`). Classic leaves both as they are; with `movementType` above 0:
+/// the target and point the skill is used at, and whether the point is re-aimed by
+/// `NavManager::FindStraightMovePointOnSlopes` without its nav probe ([`crate::nav::straight_aim_point`]: no
+/// walkable test). Classic leaves both as they are; with `movementType` above 0:
 /// - the direction is the controller direction while a movement key is held, else the facing;
 /// - a `MoveAndUseSkill` skill ignores the target for the point, and standing aims at the player himself;
 /// - a move-to-point skill drops the target in Keyboard Only without `gamepadTargetLock`, and always for an
 ///   evade;
 /// - with no target left, in Keyboard Only or for a `MoveAndUseSkill` skill, the point is
-///   [`KeyboardAim::range`] along the direction (straight walkable for a move-to-point skill but disengage).
+///   [`KeyboardAim::range`] along the direction (re-aimed for a move-to-point skill but disengage).
 pub fn keyboard_aim(
     a: &KeyboardAim,
     target: Option<Entity>,

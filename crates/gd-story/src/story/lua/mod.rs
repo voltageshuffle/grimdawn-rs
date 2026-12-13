@@ -532,7 +532,7 @@ impl ScriptHost {
         f(&self.lua)
     }
 
-    fn log(&self, line: String) {
+    fn log(&self, line: core::fmt::Arguments<'_>) {
         self.ctx.story().log(line);
     }
 
@@ -555,7 +555,7 @@ impl ScriptHost {
     fn call_in(&self, path: &str, args: impl IntoLuaMulti) -> Option<LuaRet> {
         self.scoped(|| {
             let Some(f) = resolve_function(&self.lua, path) else {
-                self.log(format!("Lua function '{path}' does not exist!"));
+                self.log(format_args!("Lua function '{path}' does not exist!"));
                 return None;
             };
             match self.call_function(&f, args) {
@@ -566,7 +566,7 @@ impl ScriptHost {
                     _ => LuaRet::Nil,
                 }),
                 Err(e) => {
-                    self.log(format!("Lua error in {path}: {e}"));
+                    self.log(format_args!("Lua error in {path}: {e}"));
                     None
                 }
             }
@@ -620,7 +620,9 @@ impl ScriptHost {
             for c in calls {
                 if ran == MAX_QUEUED_CALLS {
                     self.ctx.story().lua_calls.clear();
-                    self.log("Lua action queue overflow: queued calls dropped".into());
+                    self.log(format_args!(
+                        "Lua action queue overflow: queued calls dropped"
+                    ));
                     return;
                 }
                 ran += 1;
@@ -630,7 +632,7 @@ impl ScriptHost {
                 });
             }
         }
-        self.log("Lua action queue did not settle".into());
+        self.log(format_args!("Lua action queue did not settle"));
     }
 }
 
@@ -644,7 +646,7 @@ fn load_script(lua: &Lua, ctx: &Ctx, path: &str) -> bool {
         return true;
     }
     let Some(bytes) = ctx.env.read(&norm) else {
-        ctx.story().log(format!(
+        ctx.story().log(format_args!(
             "Failed to load Lua script '{path}', file doesn't exist!"
         ));
         return false;
@@ -657,7 +659,7 @@ fn load_script(lua: &Lua, ctx: &Ctx, path: &str) -> bool {
         Err(e) => {
             after_memory_error(lua, &e);
             ctx.story()
-                .log(format!("Failed to load Lua script '{path}': {e}"));
+                .log(format_args!("Failed to load Lua script '{path}': {e}"));
             false
         }
     }

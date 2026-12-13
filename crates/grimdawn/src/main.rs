@@ -180,6 +180,10 @@ fn run() -> i32 {
         app.insert_resource(gd_game_core::session::SaveDir(d.into()));
     }
     #[cfg(feature = "dev")]
+    if hooks.render.sys_times {
+        anvil_ecs::schedule::systime::enable();
+    }
+    #[cfg(feature = "dev")]
     app.insert_resource(hooks);
     let plugins = (
         anvil_appcore::TaskPoolPlugin,
@@ -271,7 +275,15 @@ fn run() -> i32 {
     ))
     .add_systems(Startup, setup_lighting)
     .add_systems(PostStartup, place_camera)
-    .add_systems(Update, follow_focus);
+    .add_systems(Update, follow_focus)
+    .add_systems(
+        OnEnter(gd_ui::state::session::AppState::InGame),
+        save_pipeline_cache,
+    )
+    .add_systems(
+        OnExit(gd_ui::state::session::AppState::InGame),
+        save_pipeline_cache,
+    );
     #[cfg(feature = "dev")]
     app.add_systems(Update, magenta_clear);
     #[cfg(feature = "dev")]
@@ -340,6 +352,14 @@ fn magenta_clear(
         for mut c in &mut cams {
             c.clear_color = Color::srgb(1.0, 0.0, 1.0);
         }
+    }
+}
+
+/// Writes the Vulkan pipeline cache at session start and end, so a crash keeps the pipelines a load or a session
+/// built (Anvil skips the write when nothing was added; the device also saves on exit).
+fn save_pipeline_cache(renderer: Option<Res<gd_render::gfx::driver::GfxRenderer>>) {
+    if let Some(r) = renderer {
+        r.gfx.save_pipeline_cache();
     }
 }
 

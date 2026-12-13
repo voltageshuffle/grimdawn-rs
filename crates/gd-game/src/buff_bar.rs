@@ -23,7 +23,9 @@
 //! A pet portrait (`Character::GetActiveStatusSkills`): the same two lists, as skill names; the icon is each
 //! skill's up bitmap.
 //!
-//! PORT: the port has no `SkillBuff` objects. Step 2 for the player is its own switched-on
+//! PORT: the port has no `SkillBuff` objects; the engine's step 2 is a plain vector of skill object ids
+//! (`Character::GetUITempSkillList` hands out the `SkillManager`'s list; who appends to it is not traced), which the
+//! port cannot reproduce without a buff object per effect. Step 2 for the player is its own switched-on
 //! `Skill_BuffRadiusToggled` auras' buffs, then the buffs other characters keep on it (newest first, a curse with
 //! its time left), then the timed buffs it got from a `Skill_BuffRadius` / `Skill_BuffOther`. For a pet: its
 //! switched-on toggles, damage auras and timed self buffs, then the buffs on it, newest first. Item / sub skills

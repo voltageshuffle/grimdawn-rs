@@ -5,6 +5,8 @@
 //   p = (corner − centre)/k + centre (clip xyw);
 //   suv = (p.x/p.w, −p.y/p.w)·½ + ½ + (2·c.rg − 1)·a·screenTextureScale·16;
 //   rgb = lerp(1, t.rgb, a)·screen(suv) (particledistortadditive: t.rgb + screen).
+// Feature `fx-instanced-quads` (GD_FX_INSTANCED): the emitter is one instanced 4-vertex strip like gd_fx's
+// (instance = particle, corner = vertex id) and the record index travels in `material`.
 import anvil_bindless;
 import anvil_view;
 
@@ -23,7 +25,12 @@ struct DistortPush {
     View* view;
     Globals* globals;
     DistortParticleDraw* draws;
+#if defined(GD_FX_INSTANCED)
+    // The draw's record index (particle draws have no material record).
+    uint64_t material;
+#else
     uint* material;
+#endif
     // The frame copy (RenderPostObjects' UpdateFrameBufferCopy).
     uint frame;
     uint frame_smp;
@@ -48,27 +55,16 @@ struct Out {
     float4 corner : TEXCOORD5;
 };
 
-[shader("vertex")]
-Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+// The billboard of particle `index` of record `d` (record index `draw`), corner `uv`.
+Out billboard(DistortParticleDraw d, uint draw, uint index, float2 uv)
 {
-    DistortParticleDraw d = pc.draws[instance];
     float4* particles = d.particles;
-    uint index = uint(v.slot.x);
     Out o = (Out)0;
-    o.centre = float4(0.0, 0.0, 0.0, 1.0);
-    o.corner = float4(0.0, 0.0, 0.0, 1.0);
-    o.clip = float4(0.0, 0.0, 0.0, 1.0);
-    o.draw = instance;
-    if (index >= asuint(particles[0].x)) {
-        // Unused slot of the capacity-sized mesh: collapse to a point.
-        return o;
-    }
+    o.draw = draw;
     uint base = 1u + index * 4u;
     float4 p0 = particles[base];
     float4 p1 = particles[base + 1u];
     float4 p2 = particles[base + 2u];
-    uint corner = uint(v.slot.y);
-    float2 uv = float2(float(corner == 1u || corner == 2u), float(corner >= 2u));
     float4x4 m = d.world_from_local;
     float3x3 rot = transpose(float3x3(col(m, 0).xyz, col(m, 1).xyz, col(m, 2).xyz));
     // Camera forward in object space (invObjectToWorldMatrix · cameraDirection).
@@ -95,6 +91,35 @@ Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     o.layer = uint(p2.z);
     return o;
 }
+
+#if defined(GD_FX_INSTANCED)
+[shader("vertex")]
+Out vertex(uint corner_id : SV_VulkanVertexID, uint index : SV_VulkanInstanceID)
+{
+    uint record = uint(pc.material);
+    DistortParticleDraw d = pc.draws[record];
+    float2 uv = float2(float(corner_id & 1u), float(corner_id >> 1u));
+    return billboard(d, record, index, uv);
+}
+#else
+[shader("vertex")]
+Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+{
+    DistortParticleDraw d = pc.draws[instance];
+    uint index = uint(v.slot.x);
+    if (index >= asuint(d.particles[0].x)) {
+        // Unused slot of the capacity-sized mesh: collapse to a point.
+        Out o = (Out)0;
+        o.centre = float4(0.0, 0.0, 0.0, 1.0);
+        o.corner = float4(0.0, 0.0, 0.0, 1.0);
+        o.clip = float4(0.0, 0.0, 0.0, 1.0);
+        o.draw = instance;
+        return o;
+    }
+    uint corner = uint(v.slot.y);
+    return billboard(d, instance, index, float2(float(corner == 1u || corner == 2u), float(corner >= 2u)));
+}
+#endif
 
 [shader("fragment")]
 float4 fragment(Out i)

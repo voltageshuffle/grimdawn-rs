@@ -33,7 +33,8 @@
 //! item is pickable once released, like the cursor pick) or not visible (a thrown item waiting for its release
 //! is hidden), one the player already has that cannot be picked up twice (`Character::HasItem` by record name
 //! && `cannotPickUpMultiple`, [`Inventory::has_record`]) and one that belongs to another player (single player
-//! here). PORT: a gold pile's radius is 0 (its record is not kept).
+//! here). A gold pile's radius is its `OneShot_Gold` record's ([`crate::loot::GOLD_RECORD`]). The radius is read
+//! from the item's [`crate::player_orders::Interactable`], resolved once at spawn.
 use crate::prelude::*;
 use gd_formats::save::item::Item;
 use gd_game_core::inventory::Inventory;
@@ -190,6 +191,7 @@ pub fn pick_up_nearest(
         &GlobalTransform,
         &crate::loot::GroundItem,
         Option<&crate::loot::Tossed>,
+        &crate::player_orders::Interactable,
     )>,
 ) {
     let Some(&PickUpNearest(mode)) = requests.read().last() else {
@@ -199,7 +201,7 @@ pub fn pick_up_nearest(
         return;
     };
     let mut best: Option<(Entity, Vec3, f32)> = None;
-    for (e, gt, gi, toss) in &items {
+    for (e, gt, gi, toss, interact) in &items {
         let p = gt.translation();
         let d = p.distance(tf.translation);
         if d > PICKUP_SPHERE || best.is_some_and(|b| d >= b.2) {
@@ -208,11 +210,11 @@ pub fn pick_up_nearest(
         if toss.is_some_and(|t| t.wait > 0.0) {
             continue;
         }
-        let rec = gi.item.as_ref().and_then(|it| data.db.get(&it.base_name));
-        if d > cb.radius + rec.map_or(0.0, item_radius) + 2.0 {
+        if d > cb.radius + interact.radius + 2.0 {
             continue;
         }
-        if let (Some(rec), Some(it)) = (&rec, &gi.item)
+        if let Some(it) = &gi.item
+            && let Some(rec) = data.db.get(&it.base_name)
             && (rec.bool("cannotPickUp")
                 || rec.bool("cannotPickUpMultiple")
                     && inv.as_ref().is_some_and(|i| i.has_record(&it.base_name)))

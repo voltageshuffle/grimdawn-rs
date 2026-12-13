@@ -12,8 +12,8 @@
 //!   no target at its coordinates, then removes itself.
 //!
 //! The nav's blocking requests (`NavManager::RequestAndBlock…`) are `gd_sim::pattern::NavBlock`, circles
-//! read only while picking one activation's spots. PORT: the on-radius request's `needPath` / sector tests
-//! are not made; the walkable-ground probe is the nav grid height.
+//! read only while picking one activation's spots. The on-radius request's `needPath` / sector tests are
+//! skipped by `PickRingPoints` itself (`false, -1`). PORT: the walkable-ground probe is the nav grid height.
 use crate::nav::Nav;
 use crate::prelude::*;
 use gd_game_core::data::GameData;

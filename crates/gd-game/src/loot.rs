@@ -584,8 +584,9 @@ impl Tossed {
     }
 }
 
-/// The record whose mesh a gold pile has. PORT: the one stock `OneShot_Gold` record (how the engine picks it
-/// is not decompiled).
+/// The record a gold pile has (mesh, name tag, radius). `GoldGenerator::GetGoldActor` picks one at random from the
+/// generator's `goldActors` for each pile; every stock generator lists this one `OneShot_Gold` record only, so
+/// the port keeps it as a constant instead of a record per pile.
 pub const GOLD_RECORD: &str = "records/items/misc/moneyobject01.dbr";
 
 /// `Entity::PhysicsUpdate`: a body leaves the simulation after 2000 physics updates.
@@ -938,7 +939,9 @@ pub fn refill_energy(
 /// difficulty. PORT: the engine rolls in `OnActivate` and the reward window reads the rolls back; the
 /// port rolls here and hands them over via [`crate::quest_reward::RandomRewardRolls`]. Lua
 /// `GiveItem`'s fourth bool gives a relic / component complete (`LuaPlayer::GiveItem`); the quest
-/// action's `rollBonus` is never set, so a quest-given component stays incomplete.
+/// action (`ScriptableAction_GiveItem::GenerateItem`) does so only with its `rollBonus`, which the
+/// constructor clears and `ScriptableAction_GiveItem::Read` never sets (the `.qst` carries record and
+/// count only), so a quest-given component stays incomplete.
 #[allow(clippy::too_many_arguments)] // the engine system params
 pub fn story_rewards(
     mut commands: Commands,
@@ -1310,6 +1313,7 @@ pub fn pick_up(
         Option<&crate::lore::PlacedNote>,
         Has<crate::item_drop::DroppedByPlayer>,
         Has<PickupDelay>,
+        &crate::player_orders::Interactable,
     )>,
     waiting: Query<&Tossed>,
     #[cfg(feature = "dev")] nav: Res<Nav>,
@@ -1379,7 +1383,7 @@ pub fn pick_up(
     // The player's own drop is never auto-picked, nor an item in its [`PickupDelay`] (a new one
     // included: its delay is inserted this frame).
     let mut auto_taken = None;
-    for (e, gt, gi, placed, own, delayed) in &items {
+    for (e, gt, gi, placed, own, delayed, _) in &items {
         if waiting.get(e).is_ok_and(|t| t.wait > 0.0) {
             continue;
         }
@@ -1430,18 +1434,13 @@ pub fn pick_up(
         return;
     }
     // Another use system's target (an NPC, a chest, a door, …).
-    let Ok((_, gt, gi, placed, ..)) = items.get(e) else {
+    let Ok((_, gt, gi, placed, _, _, reach)) = items.get(e) else {
         return;
     };
     if waiting.get(e).is_ok_and(|t| t.wait > 0.0) {
         return;
     }
-    let item_radius = gi
-        .item
-        .as_ref()
-        .and_then(|i| data.db.get(&i.base_name))
-        .map_or(0.0, crate::loot_filter::item_radius);
-    if gt.translation().distance(tf.translation) >= cb.radius + item_radius + 1.0 {
+    if gt.translation().distance(tf.translation) >= cb.radius + reach.radius + 1.0 {
         return;
     }
     if gi

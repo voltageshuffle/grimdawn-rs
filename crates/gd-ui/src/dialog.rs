@@ -19,7 +19,8 @@
 //!   is at the row's left, the text after it, centred on the row. The
 //!   bitmap follows the reply's step type: Accept `acceptBitmap`, Decline
 //!   `declineBitmap`, End `endBitmap`, any other (Continue, link)
-//!   `continueBitmap`. A reply without text shows its type's tag;
+//!   `continueBitmap`: a link is a Continue here, whatever it points to. A reply without text shows
+//!   `ConversationStep::GetTypeTag` (a link: its target's tag);
 //! - a page before the last lists only "Continue" (`tagContinue`,
 //!   `ConversationWindow::AddContinueButton`); a speech without replies gets "End Conversation"
 //!   (`ConversationWindow::AddEndButton`);
@@ -154,8 +155,8 @@ fn rows(view: &DialogView, fonts: &FontCache) -> Vec<(String, &'static str, Row)
     }
     view.responses
         .iter()
-        .map(|(step, text, tag)| {
-            let bitmap = match *tag {
+        .map(|(step, text, tag, own)| {
+            let bitmap = match *own {
                 "tagAccept" => "acceptBitmap",
                 "tagDecline" => "declineBitmap",
                 "tagEndConversation" => "endBitmap",

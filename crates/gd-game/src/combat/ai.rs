@@ -468,6 +468,9 @@ pub struct MonsterAi {
     pub(super) ally_anger: f32,
     pub(super) respond: f32,
     pub(super) respond_behavior: u8,
+    /// `Character::distressCallGroup`: empty unless the Shattered Realm's boss floor sets it
+    /// (`distressCallGroupOverride`); behavior 0 answers a call of an equal group.
+    pub(super) call_group: Option<Sym>,
     pub(super) race: &'static [Sym],
     /// `pathingViewDistance` (0: off).
     pub(super) pathing_view: f32,
@@ -872,6 +875,11 @@ impl MonsterAi {
         self.distress.range = range;
     }
 
+    /// The Shattered Realm's boss floor `distressCallGroupOverride` (`Monster::InitialUpdate`).
+    pub fn override_call_group(&mut self, group: Option<Sym>) {
+        self.call_group = group;
+    }
+
     /// In "AlertBeforePursue": its event handlers are empty.
     pub fn alerting(&self) -> bool {
         self.alert.on.is_some()
@@ -988,6 +996,7 @@ impl MonsterAi {
             ally_anger: f("AllyAttackedAnger", 1.0),
             respond: f("ChanceToRespondToDistressCall", 100.0),
             respond_behavior,
+            call_group: None,
             race: rec.map_or(&[], races),
             pathing_view: f("pathingViewDistance", 0.0),
             distress: Distress {
@@ -1013,7 +1022,7 @@ impl MonsterAi {
             as_target: AsTarget {
                 causes_anger: rb("causesAnger"),
                 targetable: rb("targetable"),
-                // PORT: absent, 1 (the LoadTable float default is not checked).
+                // Absent: 1 (`Character::Load` passes 1.0 as the `angerMultiplier` default).
                 anger_multiplier: rf("angerMultiplier", 1.0),
             },
             flee: crate::flee::Flee::from_controller(ctl, rec),
@@ -1212,8 +1221,10 @@ pub fn walk_speed(ch: &Character) -> f32 {
 /// `absoluteRunSpeedCapMax` %) moves at the warmed-up run speed: `WarmUpStart` sets `Character.warmUp` and
 /// `ForceSpeedUpdate` re-adjusts the clip to `GetRunSpeed` with the skill's bonus added to the run modifier %
 /// ([`gd_sim::actor::warm_run_speed`]: capped by `CapAbsoluteRunSpeed` instead of the player cap), until the move
-/// ends. A set without the slot does not move. PORT: Run and Walk stand
-/// in for each other: only a set with neither does not move.
+/// ends. A set without the slot does not move (`Character::MoveTo` stops the character when
+/// `AnimationSet::PlayAnimationIfAvailable` fails; neither it nor `ControllerMonsterStatePursue::OnBegin`
+/// substitutes another slot). PORT: Run and Walk stand in for each other: only a set with neither does not move
+/// (whether the set loader fills one slot from the other is not traced).
 pub fn charge_move(
     ch: &Character,
     state: CharState,

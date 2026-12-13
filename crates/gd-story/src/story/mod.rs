@@ -53,6 +53,8 @@ pub struct Story {
     /// Every `LuaScript` condition of the quests and conversations, by handle ([`quest::LuaConds`]); baked by
     /// [`Self::new`] and taken by the script host, which evaluates them.
     pub lua_conds: Vec<quest::LuaCond>,
+    /// The story's diagnostics ([`Self::log`]), drained by the host into its log; `dev` builds only.
+    #[cfg(feature = "dev")]
     pub log_lines: Vec<String>,
     /// The Shattered Realm's running state (`Game.GenerateEndlessDungeon`).
     pub endless: state::Endless,
@@ -117,20 +119,27 @@ impl Story {
             condition_difficulty: None,
             lua_results: HashMap::default(),
             lua_conds: conds.list,
+            #[cfg(feature = "dev")]
             log_lines: Vec::new(),
             endless: state::Endless::default(),
             rng: gd_rules::Rng(0x02f6_e2b1),
         }
     }
 
-    pub fn log(&mut self, line: String) {
-        self.log_lines.push(line);
+    /// Records a diagnostic line ([`Self::take_log`]); formats nothing without `dev`.
+    #[inline]
+    pub fn log(&mut self, line: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "dev")]
+        self.log_lines.push(alloc::fmt::format(line));
+        #[cfg(not(feature = "dev"))]
+        let _ = line;
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
         core::mem::take(&mut self.effects)
     }
 
+    #[cfg(feature = "dev")]
     pub fn take_log(&mut self) -> Vec<String> {
         core::mem::take(&mut self.log_lines)
     }

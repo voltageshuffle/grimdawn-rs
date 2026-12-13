@@ -23,10 +23,17 @@
 //! - DoT ticks (`CombatManager::ApplyDamage` runs every filter) are cut too, but only `TakeAttack`
 //!   passes damage on.
 //!
-//! PORT: the link starts when the cast fires; an out-of-range target (feet to aim point) is refused
-//! unpaid; the reflected attack is a [`crate::combat::CounterHit`] plus a [`crate::combat::LinkedAttack`]
-//! (autocast triggers); a dead caster's links end; the range is centre to centre; the beam and effects
-//! are not drawn.
+//! - `ActivateNow`: the target's id is looked up in the skill's links first; a link already on it is
+//!   refreshed (duration reset, cooldown started, cost paid) and nothing else happens (`start_links`).
+//!   Otherwise the caster's emit point against the target's same-named point must be within
+//!   `maxRange` (`<=`), and only then are the link, cooldown and cost made; `Update` ends the link once the
+//!   distance reaches `maxRange` (`<`).
+//!
+//! PORT: the link starts when the cast fires; an out-of-range target (feet to aim point at the request,
+//! centre to centre at the fire) is refused unpaid; the range is not measured between emit points (needs
+//! both meshes); the reflected attack is a [`crate::combat::CounterHit`] plus a
+//! [`crate::combat::LinkedAttack`] (autocast triggers); a dead caster's links end; the beam and effects are
+//! not drawn.
 use crate::prelude::*;
 use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;

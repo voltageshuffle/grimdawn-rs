@@ -567,7 +567,7 @@ impl SkillKit {
             }
         }
         // Weapon-pool skills (`SkillManager::SelectWeaponPoolSkill`): the list's `Skill_WPAttack*` with a chance
-        // weight make the pool (PORT: their weapon requirements are not checked), and a
+        // weight make the pool (PORT: their weapon requirements are not checked, see [`crate::weapon_pool`]), and a
         // `Skill_WeaponPool_Charged*` skill keeps charges.
         let mut links = gd_game_core::weapon_pool::SkillLinks::of_list(data.db, &levels);
         let autocasts = crate::autocast::SkillAutocasts::of(data.db, &levels);

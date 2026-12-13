@@ -16,8 +16,11 @@
 //!   idle states any other way (a quest `ControllerState` animation) re-enters Idle when the character
 //!   idles again (the quest states' ends are not traced).
 //! - Startup ([`attach_npc_controllers`]): the Spawn animation once when enabled, else Idle at once.
-//! - PORT: Wander, WatchAttraction (no `NpcWanderPoint` / `isNpcAttractor` in stock data) and Alert (not
-//!   registered by `ControllerNpc2::RegisterStates`) are not ported: an NPC never walks or turns on its own.
+//! - `ControllerNpc2::RegisterStates` registers Startup, Idle, LongIdle, Wander, Chat, WatchAttraction and the
+//!   Quest* states; there is no Alert. `ControllerNpcStateWander::OnBegin` returns to Idle when the controller's
+//!   wander-point list is empty (filled only by `NpcWanderPoint` level objects, placed in no stock map), and
+//!   `ControllerNpcStateWatchAttraction` is entered only from Wander (`FindAttraction`, `isNpcAttractor`), so
+//!   neither is reachable in stock data: an NPC never walks or turns on its own outside chat and quests.
 use crate::prelude::*;
 use gd_game_core::character::{CharState, Character, IdleMode};
 use gd_game_core::data::GameData;

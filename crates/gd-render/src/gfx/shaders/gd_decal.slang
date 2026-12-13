@@ -1,7 +1,8 @@
 // The port's ground decals (gfx layer): projected geometry from decal.rs, UVs are the raw
 // decal-space coordinates (u = 0.5 - dot(p-c,U)/width, v = dot(p-c,V)/height + 0.5); outside
 // [0,1] is discarded, u is remapped into the texture variant strip. Gamma-space, raw UNORM
-// sampling, hemisphere + sun + point lighting like gd_terrain_port (no shadow taps).
+// sampling, hemisphere + sun + point lighting like gd_terrain_port (no shadow taps); the point lights are the draw's
+// mask (`DecalPush.light_masks`, gfx/decal.rs), the env lights whose sphere meets its bounds.
 // The layer's opacity (record's, faded, ring alpha) rides in the mesh tag (decal.rs alpha_tag):
 // fade = 1 - asfloat(tag). glow > 0: the additive decal_glow layer (bump texture rgb x
 // alpha x gain, premultiplied); unlit: decal_selfillum (additive, premultiplied); else the lit
@@ -9,6 +10,7 @@
 import anvil_bindless;
 import anvil_view;
 import anvil_mesh;
+import gd_light_tiles;
 
 struct DecalParams {
     float variant_offset;
@@ -38,6 +40,7 @@ struct DecalPush {
     DrawData* draws;
     float4* env;
     DecalMaterial* material;
+    uint2* light_masks;
 };
 [[vk::push_constant]] ConstantBuffer<DecalPush> pc;
 
@@ -46,6 +49,7 @@ static const float BUMP_POWER = 5.0;
 struct DecalOutput {
     VertexOutput v;
     nointerpolation uint tag : TEXCOORD6;
+    nointerpolation uint2 lights : TEXCOORD7;
 };
 
 [shader("vertex")]
@@ -60,6 +64,7 @@ DecalOutput vertex(Vertex v, uint instance : SV_VulkanInstanceID)
     o.v.position = position_world_to_clip(pc.view, o.v.world_position.xyz);
     o.v.color = v.color;
     o.tag = d.tag;
+    o.lights = pc.light_masks[instance];
     return o;
 }
 
@@ -121,24 +126,39 @@ float4 fragment(DecalOutput i) : SV_Target0
         float s = exp2(log2(max(saturate(dot(V, R)), 1e-8)) * BUMP_POWER);
         outc += min((saturate(d) * albedo + s * spec) * env[1].rgb, float3(env[4].x));
     }
+    // The lights of the draw's mask: the rest cannot reach it (their attenuation is 0). The host keeps
+    // n_lights <= MAX_LIGHTS (render/env.rs); a mask without bounds has every bit set.
     uint n_lights = uint(env[3].w);
-    for (uint k = 0u; k < n_lights; k++) {
-        float4 lp = env[5u + 2u * k];
-        float4 lc = env[6u + 2u * k];
-        float3 lv = lp.xyz - wpos;
-        float dist = length(lv);
-        float att = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
-        if (att > 0.0) {
-            float4 extra = env[5u + 2u * n_lights + k];
-            float3 L = lv / dist;
-            float3 t = saturate(dot(N, L)) * albedo;
-            // pointSpecularPS: per light (lightingQuality, simple mode).
-            if (extra.y > 0.5) {
-                float3 V = normalize(view->world_position.xyz - wpos);
-                float3 R = 2.0 * dot(N, L) * N - L;
-                t += exp2(log2(max(saturate(dot(V, R)), 1e-8)) * BUMP_POWER) * spec;
+    uint2 lights = i.lights;
+#if defined(GD_LIGHTS_TILED)
+    // ANDed with the screen tile's mask (gd_light_tiles.slang).
+    lights = tile_lights(env, i.v.position, lights);
+#endif
+    for (uint w = 0u; w < 2u; w++) {
+        uint bits = lights[w];
+        while (bits != 0u) {
+            uint k = firstbitlow(bits) + 32u * w;
+            bits &= bits - 1u;
+            if (k >= n_lights) {
+                break;
             }
-            outc += min(t * lc.rgb * att, float3(env[4].x));
+            float4 lp = env[5u + 2u * k];
+            float4 lc = env[6u + 2u * k];
+            float3 lv = lp.xyz - wpos;
+            float dist = length(lv);
+            float att = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
+            if (att > 0.0) {
+                float4 extra = env[5u + 2u * n_lights + k];
+                float3 L = lv / dist;
+                float3 t = saturate(dot(N, L)) * albedo;
+                // pointSpecularPS: per light (lightingQuality, simple mode).
+                if (extra.y > 0.5) {
+                    float3 V = normalize(view->world_position.xyz - wpos);
+                    float3 R = 2.0 * dot(N, L) * N - L;
+                    t += exp2(log2(max(saturate(dot(V, R)), 1e-8)) * BUMP_POWER) * spec;
+                }
+                outc += min(t * lc.rgb * att, float3(env[4].x));
+            }
         }
     }
     return float4(clamp(outc, float3(0.0), float3(env[4].x)), a);

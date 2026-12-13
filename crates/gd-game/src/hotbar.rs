@@ -66,7 +66,10 @@
 //! `targetLock` option).
 //! PORT: a slot holds its option as a record ([`Caster::slots`]): a skill, [`HEALTH_POTION`] / [`ENERGY_POTION`] /
 //! [`EVADE`] for those options, an `OneShot_Scroll` item record for a scroll ([`option_kind`]). The form skills
-//! granted while shapeshifted are listed after the item skills (`AddSubSkills`' place was not traced). The saved
+//! granted while shapeshifted are listed after the item skills. The engine's pick list (`HotSlotPickList::Fill`) is
+//! `Character::GetUISkillList` in insertion order: `SkillManager::AddSubSkills` (from `Skill_Shapeshift::Install`)
+//! appends each new sub-skill with `SkillManager::AddToUISkillList`, so the port's order differs only for an item
+//! skill gained while already shapeshifted (PORT: the list is rebuilt by group, not kept in insertion order). The saved
 //! scroll text is left empty (the engine writes the item's name).
 use crate::evade::{EVADE, EvadeRequest};
 use crate::prelude::*;

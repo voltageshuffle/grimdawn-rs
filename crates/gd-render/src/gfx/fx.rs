@@ -9,14 +9,21 @@
 //!
 //! PORT: gamma-space, raw UNORM sampling; the depth convention follows the view's projection
 //! (reverse-Z near→1 clears 0 and tests Greater, as `gfx::world`). Soft edges run through the
-//! `fragment_soft` entry against a caller-provided scene-depth copy (a pass cannot sample its
-//! own depth attachment); without a copy the particles draw hard-edged.
+//! `fragment_soft` entry against a caller-provided scene depth (the pass holds its depth attachment read-only, so the
+//! shader samples it in place); without one the particles draw hard-edged.
+//!
+//! Pipeline variants live in a table of 16 indexed by the variant's bits ([`FxVariant::index`]); a draw records the
+//! index, so drawing looks nothing up.
+//!
+//! Feature `fx-instanced-quads`: a billboard emitter draws as one instanced 4-vertex triangle strip (`draw(0..4,
+//! 0..live)`: instance = particle, corner = `SV_VertexID`) with no vertex or index buffer; its record index comes from
+//! `FxPush::record` (a ribbon still uses `firstInstance`). The emitter's mesh is then one placeholder quad
+//! (`crate::fx::FxAssets::emitter_quads`) that only gives the draw entity its transform and sort centre.
 
 use alloc::vec::Vec;
 
 use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
 use anvil_gfx::gpu;
-use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::{Mat4, Vec4};
 use gd_formats::pfx::Blend;
@@ -37,7 +44,7 @@ pub struct FxDraw {
     /// through `mesh_vertex`/`mesh_fragment` with the mesh's own uv + colour.
     pub particles: Option<AssetId<ShaderBuffer>>,
     /// Fade against the scene depth (the soft fragment entry; needs `FxFrame::prepare`'s
-    /// `scene_depth` copy).
+    /// `scene_depth`).
     pub soft: bool,
     /// Additive uv scroll, repeats per second (the emissive scroll; ribbons bake it into uv).
     pub scroll: (f32, f32),
@@ -81,7 +88,8 @@ pub(super) struct FxPush {
     pub(super) globals: u64,
     pub(super) draws: u64,
     pub(super) scene_depth: u32,
-    pub(super) _pad: u32,
+    /// The record a billboard strip draw reads (`fx-instanced-quads`; its instances are the particles).
+    pub(super) record: u32,
 }
 
 #[repr(C)]
@@ -98,18 +106,30 @@ pub(super) struct FxRecord {
 }
 
 /// The pipeline variant: blend × entry pair × soft × depth test.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 struct FxVariant {
     /// `true`: SrcAlpha/One (particleadditive, trailadditive); `false`: SrcAlpha/InvSrcAlpha.
     additive: bool,
     /// `true`: the particle-buffer billboard entries; `false`: the ribbon mesh entries.
     billboard: bool,
     soft: bool,
-    depth_compare: gpu::vk::CompareOp,
+    /// Reverse-Z view (near → 1, tests Greater-or-equal); else Less-or-equal.
+    reverse: bool,
+}
+
+impl FxVariant {
+    /// The variant's slot in [`FxPipelines`].
+    #[inline]
+    fn index(self) -> u8 {
+        u8::from(self.additive)
+            | u8::from(self.billboard) << 1
+            | u8::from(self.soft) << 2
+            | u8::from(self.reverse) << 3
+    }
 }
 
 pub struct FxPipelines {
-    variants: HashMap<FxVariant, gpu::RenderPipeline>,
+    variants: [Option<gpu::RenderPipeline>; 16],
 }
 
 impl FxPipelines {
@@ -119,7 +139,7 @@ impl FxPipelines {
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let mut s = Self {
-            variants: HashMap::default(),
+            variants: [None; 16],
         };
         // The common variants eagerly, so a broken shader fails at startup.
         for additive in [false, true] {
@@ -128,7 +148,7 @@ impl FxPipelines {
                     additive,
                     billboard,
                     soft: false,
-                    depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
+                    reverse: true,
                 };
                 s.build(gfx, format, depth_format, v)?;
             }
@@ -143,7 +163,7 @@ impl FxPipelines {
         depth_format: gpu::TextureFormat,
         v: FxVariant,
     ) -> Result<(), alloc::string::String> {
-        if self.variants.contains_key(&v) {
+        if self.variants[usize::from(v.index())].is_some() {
             return Ok(());
         }
         let shader = super::shader::get("gd_fx", &[])?;
@@ -159,24 +179,41 @@ impl FxPipelines {
         };
         let blend = state::blend(gpu::vk::BlendFactor::SRC_ALPHA, dst, state::KEEP_ALPHA);
         let target = state::target(format, Some(blend));
-        let depth = state::depth(depth_format, v.depth_compare, false);
+        let compare = if v.reverse {
+            gpu::vk::CompareOp::GREATER_OR_EQUAL
+        } else {
+            gpu::vk::CompareOp::LESS_OR_EQUAL
+        };
+        let depth = state::depth(depth_format, compare, false);
+        let layout = [vertex_layout()];
+        // A billboard strip has no vertex input.
+        #[cfg(feature = "fx-instanced-quads")]
+        let (layouts, primitive): (&[_], _) = if v.billboard {
+            (
+                &[],
+                gpu::PrimitiveState {
+                    topology: gpu::vk::PrimitiveTopology::TRIANGLE_STRIP,
+                    ..Default::default()
+                },
+            )
+        } else {
+            (&layout, gpu::PrimitiveState::default())
+        };
+        #[cfg(not(feature = "fx-instanced-quads"))]
+        let (layouts, primitive): (&[_], _) = (&layout, gpu::PrimitiveState::default());
         let p = pipeline::create(
             gfx,
             "anvil_gfx_fx",
             shader,
             vertex,
             Some(fragment),
-            &[vertex_layout()],
+            layouts,
             &target,
             Some(depth),
-            gpu::PrimitiveState::default(),
+            primitive,
         );
-        self.variants.insert(v, p);
+        self.variants[usize::from(v.index())] = Some(p);
         Ok(())
-    }
-
-    fn get(&self, v: FxVariant) -> Option<gpu::RenderPipeline> {
-        self.variants.get(&v).copied()
     }
 }
 
@@ -191,15 +228,17 @@ pub struct FxFrame {
 
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
-    variant: FxVariant,
+    /// [`FxVariant::index`].
+    variant: u8,
     /// Indices to draw: the live particles' quads (6 each) of a billboard emitter, `u32::MAX` for a ribbon mesh
     /// (all of it). The emitter's mesh is sized to its grow-only capacity; the slots past the live count only
-    /// collapse to a point in the vertex shader, so they are not drawn.
+    /// collapse to a point in the vertex shader, so they are not drawn. With `fx-instanced-quads` a billboard's
+    /// is the live particle count (the strip's instances).
     indices: u32,
 }
 
 impl FxFrame {
-    /// Prepare the frame's records + draw list. `scene_depth` is a copy of the scene depth after
+    /// Prepare the frame's records + draw list. `scene_depth` is the scene depth after
     /// the opaque passes (the soft draws fade against it); `None` draws soft items hard-edged.
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
@@ -230,11 +269,7 @@ impl FxFrame {
                 .iter()
                 .map(|d| super::world::bounds_visible(d.bounds, d.world_from_local, &frustum)),
         );
-        let depth_compare = if view.clip_from_view.z_axis.z == 0.0 {
-            gpu::vk::CompareOp::GREATER_OR_EQUAL
-        } else {
-            gpu::vk::CompareOp::LESS_OR_EQUAL
-        };
+        let reverse = view.clip_from_view.z_axis.z == 0.0;
         for (draw, _) in draws.iter().zip(&self.visible).filter(|(_, seen)| **seen) {
             let Some(mat) = materials.get(draw.material) else {
                 continue;
@@ -250,7 +285,7 @@ impl FxFrame {
                 additive: mat.blend == Blend::Additive,
                 billboard: draw.particles.is_some(),
                 soft,
-                depth_compare,
+                reverse,
             };
             if p.build(gfx, format, depth_format, variant).is_err() {
                 continue;
@@ -268,7 +303,11 @@ impl FxFrame {
                     }
                     (
                         shader_buffers.address(arena, buffers, id),
-                        live.saturating_mul(6),
+                        if cfg!(feature = "fx-instanced-quads") {
+                            live
+                        } else {
+                            live.saturating_mul(6)
+                        },
                     )
                 }
                 None => (0, u32::MAX),
@@ -287,7 +326,7 @@ impl FxFrame {
             });
             self.draws.push(RecordedDraw {
                 mesh: draw.mesh,
-                variant,
+                variant: variant.index(),
                 indices,
             });
             if soft && self.depth_read.is_none() {
@@ -302,7 +341,7 @@ impl FxFrame {
             globals: addrs.globals,
             draws: arena.push_slice(&self.records).address,
             scene_depth: scene_depth.map_or(0, |d| gfx.view_index(d)),
-            _pad: 0,
+            record: 0,
         });
     }
 
@@ -315,27 +354,46 @@ impl FxFrame {
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
     ) {
+        if self.is_empty() {
+            return;
+        }
+        let mut pass =
+            state::begin_overlay(encoder, self.depth_read.as_slice(), target, load, depth);
+        self.record(&mut pass, p, meshes);
+    }
+
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The scene depth the soft draws sample (a read of the pass that records them).
+    pub fn depth_read(&self) -> Option<gpu::Texture> {
+        self.depth_read
+    }
+
+    /// The FX draws into `pass` (a read-only-depth overlay pass that lists [`Self::depth_read`] among its reads,
+    /// [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &FxPipelines, meshes: &GpuMeshes) {
         let Some(push) = &self.push else { return };
-        let mut pass = state::begin_scene(
-            encoder,
-            self.depth_read.as_slice(),
-            target,
-            load,
-            depth,
-            gpu::Load::Load,
-        );
         let mut pushed = false;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
-            let Some(pipe) = p.get(draw.variant) else {
+            let Some(pipe) = p.variants[usize::from(draw.variant)] else {
                 continue;
             };
             pass.set_pipeline(pipe);
             if !pushed {
                 pass.push(0, push);
                 pushed = true;
+            }
+            #[cfg(feature = "fx-instanced-quads")]
+            if draw.variant & 2 != 0 {
+                pass.push(core::mem::offset_of!(FxPush, record) as u32, &(i as u32));
+                pass.draw(0..4, 0..draw.indices);
+                continue;
             }
             pass.set_vertex_buffer(0, gpu.vertex_buffer.range(0));
             pass.set_index_buffer(gpu.index_buffer.range(0), gpu.index_format);

@@ -20,9 +20,10 @@
 //!   the remover `tagTransmuteRemove`. A transfer-stash item is never a target (no stock piece
 //!   `CanBePlacedInTransferStash`). `UseOn`: a look piece becomes the item's illusion, the remover clears it; one of
 //!   the stack is used up. No sound.
-//!   PORT: the engine's illusion is the piece itself (and `AddTransmute` marks the item untradeable, soulbound when
-//!   the piece is); the port stores the look record, as the Illusionist window does, and an item's soulbound state
-//!   stays its base record's or augment's. The "capture" kind (no `transmuteDbr`, no `removeTransmute`) exists only
+//!   PORT: the engine's illusion is the piece itself (and `ItemEquipment::AddTransmute` marks the item untradeable,
+//!   soulbound when the piece is); the port stores the look record, as the Illusionist window does, and the item
+//!   flags the consumers read (drop question, transfer stash, tooltip) stay the base record's: see
+//!   [`gd_game_core::illusion`]. The "capture" kind (no `transmuteDbr`, no `removeTransmute`) exists only
 //!   as a sandbox record: not ported.
 use crate::prelude::*;
 use gd_formats::save::Shared;

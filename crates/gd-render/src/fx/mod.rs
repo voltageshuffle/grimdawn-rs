@@ -194,13 +194,14 @@ pub struct Draw {
     /// The buffer's size in bytes: at least [`render::buffer_bytes`]`(cap)`, more for a pooled buffer that grew for
     /// an earlier emitter (uploads keep the size).
     buffer_size: u64,
-    scratch: Vec<[f32; 4]>,
     drawn: Option<Drawn>,
 }
 
 /// A drawn emitter with particles this frame, as [`update_effects`]' parallel pass leaves it for the serial one.
 struct Drawn {
     frame: Transform,
+    /// The effect origin in the emitter's frame (the buffer's particle positions are relative to it).
+    anchor: Vec3,
     ext: Vec3,
     fill: bool,
 }
@@ -223,6 +224,9 @@ pub struct FxAssets {
     fresh_textures: gd_game_core::weak_cache::Fresh<Handle<Image>>,
     in_flight: gd_formats::sym::SymSet,
     quads: HashMap<usize, Handle<Mesh>>,
+    /// `fx-instanced-quads`: the one quad mesh every emitter draws with.
+    #[cfg(feature = "fx-instanced-quads")]
+    strip: Option<Handle<Mesh>>,
     /// Finished emitters' (material, buffer, buffer size) triples, ready for the next emitter ([`cleanup_effect`]).
     pool: Vec<(Handle<ParticleMaterial>, Handle<ShaderBuffer>, u64)>,
 }
@@ -362,6 +366,20 @@ impl FxAssets {
             .entry(cap)
             .or_insert_with(|| meshes.add(render::quad_mesh(cap)))
             .clone()
+    }
+
+    /// The mesh of an emitter with room for `cap` particles: [`quads`](Self::quads), or with `fx-instanced-quads`
+    /// the single shared quad.
+    pub fn emitter_quads(&mut self, cap: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        #[cfg(feature = "fx-instanced-quads")]
+        {
+            let _ = cap;
+            self.strip
+                .get_or_insert_with(|| meshes.add(render::quad_mesh(1)))
+                .clone()
+        }
+        #[cfg(not(feature = "fx-instanced-quads"))]
+        self.quads(cap, meshes)
     }
 }
 
@@ -759,7 +777,7 @@ fn init_effects(
                         });
                         (mat, buffer, size)
                     };
-                let mesh = assets.quads(cap, &mut meshes);
+                let mesh = assets.emitter_quads(cap, &mut meshes);
                 let me = commands
                     .spawn((
                         Mesh3d(mesh.clone()),
@@ -783,7 +801,6 @@ fn init_effects(
                     buffer,
                     cap,
                     buffer_size,
-                    scratch: Vec::new(),
                     drawn: None,
                 })
             } else {
@@ -913,9 +930,10 @@ fn update_effects(
         (Without<Mesh3d>, Without<Effect>),
     >,
     cams: Query<&gd_game_core::camera::GameCamera>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    // Only a growing emitter swaps its quad mesh (`fx-instanced-quads` keeps the one quad).
+    #[cfg(not(feature = "fx-instanced-quads"))] mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut assets: ResMut<FxAssets>,
+    #[cfg(not(feature = "fx-instanced-quads"))] mut assets: ResMut<FxAssets>,
     pfxs: Res<Assets<Pfx>>,
     #[cfg(feature = "dev")] mut stats: ResMut<FxStats>,
 ) {
@@ -983,11 +1001,9 @@ fn update_effects(
                 // Off-screen last frame (frustum-culled in every view): keep simulating but skip the fill. Always
                 // fill when just shown (a pooled or stale buffer) or about to grow.
                 let fill = particles.len() > dr.cap || *vis != Visibility::Visible || seen.get();
-                if fill {
-                    render::fill_buffer(particles, d.velocity_aligned(), anchor, &mut dr.scratch);
-                }
                 dr.drawn = Some(Drawn {
                     frame,
+                    anchor,
                     ext: render::half_extents(particles, anchor),
                     fill,
                 });
@@ -1049,19 +1065,33 @@ fn update_effects(
                 let drawn = dr.drawn.take();
                 if let Ok((mut t, mut gt, mut vis, _, mut aabb)) = draws.get_mut(dr.entity) {
                     // `None`: no particles.
-                    if let Some(Drawn { frame, ext, fill }) = drawn {
-                        // Grow-only power-of-two capacity: a bigger quad mesh and buffer.
+                    if let Some(Drawn {
+                        frame,
+                        anchor,
+                        ext,
+                        fill,
+                    }) = drawn
+                    {
+                        // Grow-only power-of-two capacity: a bigger quad mesh and buffer (`fx-instanced-quads`: the
+                        // one quad stays).
                         let n = em.state.particles.len();
                         if n > dr.cap {
                             dr.cap = n.next_power_of_two();
                             dr.buffer_size = dr.buffer_size.max(render::buffer_bytes(dr.cap));
-                            dr.mesh = assets.quads(dr.cap, &mut meshes);
-                            commands.entity(dr.entity).insert(Mesh3d(dr.mesh.clone()));
+                            #[cfg(not(feature = "fx-instanced-quads"))]
+                            {
+                                dr.mesh = assets.quads(dr.cap, &mut meshes);
+                                commands.entity(dr.entity).insert(Mesh3d(dr.mesh.clone()));
+                            }
                         }
                         aabb.set_if_neq(Aabb::from_min_max(-ext, ext));
                         if fill && let Some(b) = buffers.get_mut(&dr.buffer) {
-                            b.clear();
-                            b.extend_from_slice(&dr.scratch);
+                            render::fill_buffer(
+                                b,
+                                &em.state.particles,
+                                d.velocity_aligned(),
+                                anchor,
+                            );
                             b.resize_buffer(dr.buffer_size);
                         }
                         // The draw entity sits at the effect origin (the sort centre of the static mesh); the

@@ -6,7 +6,10 @@
 //! ([`crate::hotbar::WorldCursor`]), not the cursor at the press. With `evadeFollowCursor` off (or a gamepad,
 //! `movementType` = 2) it is the player's coordinates moved along the facing axis, or the keyboard movement's
 //! direction while a key is held, by the skill's distance. An empty record (no mouse event over the world yet)
-//! evades nowhere. PORT: Space goes through the same rule (the key's way to the evade button was not traced).
+//! evades nowhere. Space goes through the same rule: the `Evade` key action reaches the evade button
+//! (`hudEvadeButton`) as a hot slot key: `UIPlayerHud::Load` registers it with the other hot slot buttons,
+//! `UIPlayerHud::HandleKey` offers every key to them and `UIPlayerHud::PressHotSlotButton` presses it
+//! (`HotSlotButton::Press` → `HotSlotOptionEvade::Activate`).
 //! The record gives the distance (`waveDistance`, 10 m), the speed boost (`characterRunSpeedModifier` +250%) and
 //! the cooldown (`skillCooldownTime` × (1 − CDR)) with its charges (`cooldownCharges` summed over the record and
 //! its modifiers).

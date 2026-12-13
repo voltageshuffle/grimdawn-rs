@@ -12,10 +12,27 @@
 //! `normal` into a half-size blur, depthoffield.ssh lerp by linear view depth) → FXAA
 //! (fxaa.ssh from a full-size frame copy) → the UI over the gamma values.
 //!
+//! Fog and the scene glow's composite are one blend draw (inside the overlay pass) when both run ([`PostChain::record_fog`] with a
+//! [`GlowSource`]): `fog · a + glow` over the scene · (1 − a) equals the fog blend followed by the glow's One / One.
+//! SSAO's targets are R8 (the occlusion is grey), and the horizontal blur runs inside the multiply into the scene
+//! (`ao_apply`), so the blurred value is not rounded to 8 bits before it multiplies.
+//!
+//! Compile-time alternatives (Cargo features of this crate, none on by default):
+//! - `aa-none`: no FXAA pass and no FXAA frame copy; the grade / DoF pass (or the tonemap) writes the swapchain.
+//! - `aa-fxaa-fast`: the grade, DoF and tonemap passes that feed FXAA write the frame's luma to the alpha of its
+//!   copy, and FXAA reads it and exits flat pixels at the 3.11 edge threshold (`gd_post_fxaa.slang`). Exclusive with
+//!   `aa-none`.
+//! - `post-merged`: no separate tonemap pass and no tonemapped frame copy when the grade or DoF runs: the bloom
+//!   extract tonemaps its four taps and the grade / downsample / DoF passes read the HDR frame and tonemap per tap,
+//!   so tonemap + bloom composite + grade (+ DoF) are one full-size pass. The extract averages tone-mapped taps
+//!   rather than tone-mapping the bilinear tap of an 8-bit frame, and no 8-bit rounding sits between tonemap and
+//!   grade.
+//!
 //! PORT: bloom / enhancement / DoF / FXAA run after the HDR finish, as in the engine: they read the finished frame
-//! (values in [0, 1]), copied into an owned temporary of the swapchain's format (the engine's format-2 frame copy),
-//! and work on gamma bytes there. The engine's 512² bloom frame copy is skipped (the extract taps sample the frame
-//! copy at the same points with the same bilinear filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
+//! (values in [0, 1]) from an owned temporary of the swapchain's format (the engine's format-2 frame copy, which
+//! the tonemap writes directly: [`PostChain::tonemap_target`]), and work on gamma bytes there. The engine's 512²
+//! bloom frame copy is skipped (the extract taps sample the frame copy at the same points with the same bilinear
+//! filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
 //! exclusive fullscreen only) stays in the render layer's final `ui_to_linear` pass, after the UI.
 //!
 //! The distortion step is [`gfx::distort`](super::distort): it draws into the HDR frame itself, no pass here.
@@ -23,8 +40,9 @@
 //! One fullscreen triangle per pass, no vertex buffers; every pass pushes a [`PostPush`] (textures by bindless index,
 //! [`PostSettings`] / [`SceneEffects`] by arena address, pushed once per frame and only when the grade / DoF or
 //! AO / fog passes run). Bloom temporaries are the engine's fixed sizes (256², 256 × 128, 128²); the full-size and
-//! half-size temporaries and SSAO's three half-size raw-UNORM targets are recreated on resize inside
-//! [`PostChain::record`]. Fog and SSAO sample the opaque reverse-Z depth copy.
+//! half-size temporaries and SSAO's two half-size R8 targets are recreated on resize inside
+//! [`PostChain::record`]. Fog and SSAO sample the scene depth (read-only from the first transparent pass on, so the
+//! opaque depth stands: the passes after the opaques never write it).
 
 use alloc::string::String;
 
@@ -113,7 +131,7 @@ impl SceneEffects {
 }
 
 pub struct PostFrame<'a> {
-    /// The finished frame on the swapchain (needs `COPY_SRC`), copied into the chain's temporary first.
+    /// The swapchain image the chain's last pass writes (its size sizes the temporaries).
     pub out_texture: gpu::Texture,
     pub out_view: gpu::TextureView,
     /// The scene depth (`textureLoad`, reverse-Z; nothing drawn = 0). `None` skips the
@@ -122,6 +140,25 @@ pub struct PostFrame<'a> {
     pub settings: &'a PostSettings,
     /// The `fxaa` option (`SetFXAAEnabled`; always deferred here, so the option alone).
     pub fxaa: bool,
+    /// The HDR scene the tonemap reads, and whether the curve applies (`hdrLighting`; off: clamp to UNORM).
+    pub hdr_view: gpu::TextureView,
+    pub hdr_lighting: bool,
+}
+
+impl PostFrame<'_> {
+    /// Whether the FXAA pass runs (never with `aa-none`).
+    fn fxaa(&self) -> bool {
+        cfg!(not(feature = "aa-none")) && self.fxaa
+    }
+
+    /// Which of bloom, the grade (enhancement + remap, bloom's composite) and the depth of field run.
+    fn passes(&self) -> (bool, bool, bool) {
+        let s = self.settings;
+        let bloom_on = s.bloom[3] > 0.5;
+        let grade_on = bloom_on || s.adjust[3] > 0.5 || s.remap_r[3] > 0.5;
+        let dof_on = s.dof[3] > 0.5 && self.depth_view.is_some();
+        (bloom_on, grade_on, dof_on)
+    }
 }
 
 /// The push constants of the `gd_post_*.slang` passes. Unused texture indices are 0, unused pointers 0.
@@ -135,7 +172,8 @@ pub(super) struct PostPush {
     pub(super) depth: u32,
     pub(super) blur: u32,
     pub(super) smp: u32,
-    pub(super) _pad: u32,
+    /// 1 = a pass reading the HDR frame applies the tonemap curve (`post-merged`).
+    pub(super) tonemap: u32,
 }
 
 impl PostPush {
@@ -148,7 +186,7 @@ impl PostPush {
             depth: 0,
             blur: 0,
             smp: gpu::SAMPLER_LINEAR_CLAMP,
-            _pad: 0,
+            tonemap: 0,
         }
     }
 
@@ -160,11 +198,20 @@ impl PostPush {
     }
 }
 
+/// What the scene glow's composite reads: the glow target (its alpha the outline mask) and the half-size blur, each
+/// as texture and bindless index ([`super::glow::GlowPass::source`]).
+pub struct GlowSource {
+    pub glow: gpu::Texture,
+    pub glow_index: u32,
+    pub blur: gpu::Texture,
+    pub blur_index: u32,
+}
+
 pub struct PostChain {
     fog: gpu::RenderPipeline,
+    fog_glow: gpu::RenderPipeline,
     ao_create: gpu::RenderPipeline,
     ao_blur_v: gpu::RenderPipeline,
-    ao_blur_h: gpu::RenderPipeline,
     ao_apply: gpu::RenderPipeline,
     extract: gpu::RenderPipeline,
     blur_v: gpu::RenderPipeline,
@@ -174,6 +221,12 @@ pub struct PostChain {
     /// swapchain (all the swapchain's format).
     finish: gpu::RenderPipeline,
     dof: gpu::RenderPipeline,
+    /// `finish` / `dof` writing the luma to alpha, for the frame FXAA reads.
+    #[cfg(feature = "aa-fxaa-fast")]
+    finish_luma: gpu::RenderPipeline,
+    #[cfg(feature = "aa-fxaa-fast")]
+    dof_luma: gpu::RenderPipeline,
+    #[cfg(not(feature = "aa-none"))]
     fxaa: gpu::RenderPipeline,
     ldr_format: gpu::TextureFormat,
     targets: Option<PostTargets>,
@@ -182,10 +235,13 @@ pub struct PostChain {
 struct PostTargets {
     width: u32,
     height: u32,
-    /// The tonemapped frame copy, raw UNORM (the engine's format-2 frame copy).
+    /// The tonemapped frame copy, raw UNORM (the engine's format-2 frame copy). `post-merged` has none: the grade
+    /// reads the HDR frame.
+    #[cfg(not(feature = "post-merged"))]
     frame: Target,
     dof_blur: Target,
-    /// The full-size copy FXAA reads (the chain's finish writes it directly).
+    /// The full-size copy FXAA reads (the chain's finish writes it directly). `aa-none` has none.
+    #[cfg(not(feature = "aa-none"))]
     fxaa_frame: Target,
     /// 256² extractHot result.
     bloom_hot: Target,
@@ -193,9 +249,9 @@ struct PostTargets {
     bloom_v: Target,
     /// 128² horizontal blur (the composite's source).
     bloom_h: Target,
+    /// SSAO at half size, R8: the occlusion and its vertical blur.
     ao: Target,
     ao_v: Target,
-    ao_h: Target,
 }
 
 struct Target {
@@ -214,8 +270,10 @@ impl PostChain {
         let ldr_format = out_format;
         let bloom_shader = super::shader::get("gd_post_bloom", &[])?;
         let finish_shader = super::shader::get("gd_post_finish", &[])?;
+        #[cfg(not(feature = "aa-none"))]
         let fxaa_shader = super::shader::get("gd_post_fxaa", &[])?;
         let raw = state::target(ldr_format, None);
+        let ao_raw = state::target(gpu::TextureFormat::R8Unorm, None);
         let hdr = state::target(hdr_format, None);
         let make = |label: &str,
                     shader: &Shader,
@@ -237,6 +295,34 @@ impl PostChain {
                 },
             )
         };
+        // The fog draws inside the overlay pass (a depth attachment that is neither tested nor written).
+        let make_overlay =
+            |label: &str, entry: &str, target: [Option<gpu::ColorTargetState>; 1]| {
+                pipeline::create(
+                    gfx,
+                    label,
+                    bloom_shader,
+                    "vertex",
+                    Some(entry),
+                    &[],
+                    &target,
+                    Some(state::depth(
+                        gpu::TextureFormat::Depth32Float,
+                        gpu::vk::CompareOp::ALWAYS,
+                        false,
+                    )),
+                    gpu::PrimitiveState {
+                        topology: gpu::vk::PrimitiveTopology::TRIANGLE_LIST,
+                        cull_mode: gpu::vk::CullModeFlags::NONE,
+                        ..Default::default()
+                    },
+                )
+            };
+        let keep_alpha = gpu::BlendComponent {
+            src_factor: gpu::vk::BlendFactor::ZERO,
+            dst_factor: gpu::vk::BlendFactor::ONE,
+            operation: gpu::vk::BlendOp::ADD,
+        };
         let mut fog_target = hdr;
         fog_target[0].as_mut().unwrap().blend = Some(gpu::BlendState {
             color: gpu::BlendComponent {
@@ -244,11 +330,17 @@ impl PostChain {
                 dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
                 operation: gpu::vk::BlendOp::ADD,
             },
-            alpha: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::ZERO,
-                dst_factor: gpu::vk::BlendFactor::ONE,
+            alpha: keep_alpha,
+        });
+        // `fog_glow`: the fog colour premultiplied by its alpha, plus the glow.
+        let mut fog_glow_target = hdr;
+        fog_glow_target[0].as_mut().unwrap().blend = Some(gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::vk::BlendFactor::ONE,
+                dst_factor: gpu::vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
                 operation: gpu::vk::BlendOp::ADD,
             },
+            alpha: keep_alpha,
         });
         let mut ao_target = hdr;
         ao_target[0].as_mut().unwrap().blend = Some(gpu::BlendState {
@@ -257,17 +349,23 @@ impl PostChain {
                 dst_factor: gpu::vk::BlendFactor::ZERO,
                 operation: gpu::vk::BlendOp::ADD,
             },
-            alpha: gpu::BlendComponent {
-                src_factor: gpu::vk::BlendFactor::ZERO,
-                dst_factor: gpu::vk::BlendFactor::ONE,
-                operation: gpu::vk::BlendOp::ADD,
-            },
+            alpha: keep_alpha,
         });
         Ok(Self {
-            fog: make("anvil_gfx_post_fog", bloom_shader, "fog", fog_target),
-            ao_create: make("anvil_gfx_post_ao_create", bloom_shader, "ao_create", raw),
-            ao_blur_v: make("anvil_gfx_post_ao_blur_v", bloom_shader, "ao_blur_v", raw),
-            ao_blur_h: make("anvil_gfx_post_ao_blur_h", bloom_shader, "ao_blur_h", raw),
+            fog: make_overlay("anvil_gfx_post_fog", "fog", fog_target),
+            fog_glow: make_overlay("anvil_gfx_post_fog_glow", "fog_glow", fog_glow_target),
+            ao_create: make(
+                "anvil_gfx_post_ao_create",
+                bloom_shader,
+                "ao_create",
+                ao_raw,
+            ),
+            ao_blur_v: make(
+                "anvil_gfx_post_ao_blur_v",
+                bloom_shader,
+                "ao_blur_v",
+                ao_raw,
+            ),
             ao_apply: make(
                 "anvil_gfx_post_ao_apply",
                 bloom_shader,
@@ -285,6 +383,21 @@ impl PostChain {
             ),
             finish: make("anvil_gfx_post_finish", finish_shader, "finish", raw),
             dof: make("anvil_gfx_post_dof", finish_shader, "depth_of_field", raw),
+            #[cfg(feature = "aa-fxaa-fast")]
+            finish_luma: make(
+                "anvil_gfx_post_finish_luma",
+                finish_shader,
+                "finish_luma",
+                raw,
+            ),
+            #[cfg(feature = "aa-fxaa-fast")]
+            dof_luma: make(
+                "anvil_gfx_post_dof_luma",
+                finish_shader,
+                "depth_of_field_luma",
+                raw,
+            ),
+            #[cfg(not(feature = "aa-none"))]
             fxaa: make("anvil_gfx_post_fxaa", fxaa_shader, "fxaa", raw),
             ldr_format,
             targets: None,
@@ -302,7 +415,7 @@ impl PostChain {
     }
 
     /// Apply SSAO to the opaque HDR scene, using its sampled reverse-Z depth.
-    /// Call after the opaque depth copy and before transparent draws. `scene` is
+    /// Call after the opaque passes and before transparent draws. `scene` is
     /// [`push_scene`](Self::push_scene)'s address.
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn record_ao(
@@ -321,18 +434,7 @@ impl PostChain {
             return;
         }
         debug_assert!(scene != 0);
-        let (width, height) = (width.max(1), height.max(1));
-        if self
-            .targets
-            .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height)
-        {
-            if let Some(old) = self.targets.take() {
-                old.destroy(gfx);
-            }
-            self.targets = Some(PostTargets::new(gfx, self.ldr_format, width, height));
-        }
-        let t = self.targets.as_ref().unwrap();
+        let t = sized_targets(&mut self.targets, gfx, self.ldr_format, width, height);
         draw_pass(
             encoder,
             self.ao_create,
@@ -352,57 +454,116 @@ impl PostChain {
             &[t.ao.texture],
             t.ao_v.view,
         );
-        draw_pass(
-            encoder,
-            self.ao_blur_h,
-            &PostPush::src(gfx, t.ao_v.view),
-            &[t.ao_v.texture],
-            t.ao_h.view,
-        );
         super::driver::gpu_mark(marks, encoder, "ao_blur");
         blend_pass(
             encoder,
             self.ao_apply,
-            &PostPush::src(gfx, t.ao_h.view),
-            &[t.ao_h.texture],
+            &PostPush::src(gfx, t.ao_v.view),
+            &[t.ao_v.texture],
             hdr,
         );
     }
 
-    /// Blend fog over the scene after transparent draws, before scene glow.
-    /// The depth must be a sampleable copy of the opaque reverse-Z depth. `scene` is
-    /// [`push_scene`](Self::push_scene)'s address.
+    /// Blend fog over the scene after transparent draws, before the distortion, and add the scene glow's composite
+    /// (`glow`, `None` when it is drawn separately) in the same draw, into `pass` (the overlay pass: its reads must
+    /// list `depth`'s texture and the [`GlowSource`] textures). The depth is the opaque reverse-Z depth. `scene` is
+    /// [`push_scene`](Self::push_scene)'s address; the fog must be on (`SceneEffects::fog_on`).
     pub fn record_fog(
         &self,
         gfx: &gpu::Device,
-        encoder: &mut gpu::CommandEncoder,
+        pass: &mut gpu::RenderPass<'_>,
         depth: gpu::TextureView,
-        hdr: gpu::TextureView,
-        settings: &SceneEffects,
         scene: u64,
+        glow: Option<&GlowSource>,
     ) {
-        if !settings.fog_on() {
-            return;
-        }
         debug_assert!(scene != 0);
-        blend_pass(
-            encoder,
-            self.fog,
-            &PostPush {
-                scene,
-                depth: gfx.view_index(depth),
-                ..PostPush::new()
-            },
-            &[gfx.view_texture(depth)],
-            hdr,
-        );
+        let push = PostPush {
+            scene,
+            depth: gfx.view_index(depth),
+            ..PostPush::new()
+        };
+        match glow {
+            None => {
+                pass.set_pipeline(self.fog);
+                pass.push(0, &push);
+            }
+            Some(g) => {
+                pass.set_pipeline(self.fog_glow);
+                pass.push(
+                    0,
+                    &PostPush {
+                        src: g.glow_index,
+                        aux: g.blur_index,
+                        ..push
+                    },
+                );
+            }
+        }
+        pass.draw(0..3, 0..1);
     }
 
-    /// Record the chain after [`TonemapPass::record`](super::tonemap::TonemapPass::record),
-    /// before the UI: copy the tonemapped frame into the raw-UNORM temporary, then
-    /// bloom → enhancement + remap → depth of field → FXAA as the settings enable them.
-    /// The last active pass writes `out_view`; with everything off the chain records
-    /// nothing and the tonemap output stands.
+    /// Record the tonemap of the HDR frame: into the back buffer when nothing else follows; into the chain's frame
+    /// copy (the engine's format-2 temporary, or FXAA's source when only FXAA runs) when the chain runs, so the
+    /// tonemap's output needs no copy; not at all with `post-merged` when the grade or DoF runs (they tonemap).
+    /// [`Self::record`] must follow with the same `frame`.
+    pub fn record_tonemap(
+        &mut self,
+        gfx: &gpu::Device,
+        tonemap: &super::tonemap::TonemapPass,
+        encoder: &mut gpu::CommandEncoder,
+        frame: &PostFrame<'_>,
+    ) {
+        let (_, grade_on, dof_on) = frame.passes();
+        if !grade_on && !dof_on && !frame.fxaa() {
+            tonemap.record(
+                gfx,
+                encoder,
+                frame.hdr_view,
+                frame.out_view,
+                frame.hdr_lighting,
+            );
+            return;
+        }
+        // `post-merged`: the grade / DoF tonemap the HDR frame themselves; only FXAA can follow a tonemap here,
+        // and `aa-none` has no FXAA.
+        #[cfg(feature = "post-merged")]
+        if grade_on || dof_on {
+            return;
+        }
+        #[cfg(not(all(feature = "post-merged", feature = "aa-none")))]
+        {
+            let size = gfx.texture_size(frame.out_texture);
+            let t = sized_targets(
+                &mut self.targets,
+                gfx,
+                self.ldr_format,
+                size.width,
+                size.height,
+            );
+            // Only FXAA runs after the tonemap (`post-merged`), or the grade / DoF read the tonemapped frame.
+            #[cfg(all(not(feature = "post-merged"), not(feature = "aa-none")))]
+            let to = if grade_on || dof_on {
+                t.frame.view
+            } else {
+                t.fxaa_frame.view
+            };
+            #[cfg(all(not(feature = "post-merged"), feature = "aa-none"))]
+            let to = t.frame.view;
+            #[cfg(all(feature = "post-merged", not(feature = "aa-none")))]
+            let to = t.fxaa_frame.view;
+            // FXAA's source holds the frame's luma in alpha with `aa-fxaa-fast`.
+            #[cfg(feature = "aa-fxaa-fast")]
+            if !grade_on && !dof_on {
+                tonemap.record_luma(gfx, encoder, frame.hdr_view, to, frame.hdr_lighting);
+                return;
+            }
+            tonemap.record(gfx, encoder, frame.hdr_view, to, frame.hdr_lighting);
+        }
+    }
+
+    /// Record the chain after [`Self::record_tonemap`], before the UI: bloom → enhancement + remap → depth of field →
+    /// FXAA as the settings enable them. The last active pass writes `out_view`; with everything off the chain
+    /// records nothing and the tonemap output stands.
     pub fn record(
         &mut self,
         gfx: &gpu::Device,
@@ -412,52 +573,32 @@ impl PostChain {
         marks: &mut super::driver::GpuMarks<'_>,
     ) {
         let s = frame.settings;
-        let bloom_on = s.bloom[3] > 0.5;
-        let grade_on = bloom_on || s.adjust[3] > 0.5 || s.remap_r[3] > 0.5;
-        let dof_on = s.dof[3] > 0.5 && frame.depth_view.is_some();
-        if !grade_on && !dof_on && !frame.fxaa {
+        let (bloom_on, grade_on, dof_on) = frame.passes();
+        let fxaa = frame.fxaa();
+        if !grade_on && !dof_on && !fxaa {
             return;
         }
-        let size = gfx.texture_size(frame.out_texture);
-        let (width, height) = (size.width.max(1), size.height.max(1));
-        if self
-            .targets
-            .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height)
-        {
-            if let Some(old) = self.targets.take() {
-                old.destroy(gfx);
-            }
-            self.targets = Some(PostTargets::new(gfx, self.ldr_format, width, height));
-        }
         let t = self.targets.as_ref().unwrap();
-        let copy = |encoder: &mut gpu::CommandEncoder, dst: gpu::Texture| {
-            encoder.copy_texture(
-                frame.out_texture,
-                dst,
-                0,
-                gpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        };
         if grade_on || dof_on {
             let settings = arena.push(s);
+            let tonemap = u32::from(frame.hdr_lighting);
             let with = |src: gpu::TextureView| PostPush {
                 settings,
+                tonemap,
                 ..PostPush::src(gfx, src)
             };
-            // The engine's frame copy: the tone-mapped back buffer into the format-2 temporary.
-            copy(encoder, t.frame.texture);
-            super::driver::gpu_mark(marks, encoder, "post_copy");
+            // The grade reads the tonemapped frame copy; with `post-merged` the HDR frame itself (and the bloom
+            // extract too).
+            #[cfg(not(feature = "post-merged"))]
+            let (src_view, src_texture) = (t.frame.view, t.frame.texture);
+            #[cfg(feature = "post-merged")]
+            let (src_view, src_texture) = (frame.hdr_view, gfx.view_texture(frame.hdr_view));
             if bloom_on {
                 draw_pass(
                     encoder,
                     self.extract,
-                    &with(t.frame.view),
-                    &[t.frame.texture],
+                    &with(src_view),
+                    &[src_texture],
                     t.bloom_hot.view,
                 );
                 draw_pass(
@@ -476,38 +617,48 @@ impl PostChain {
                 );
                 super::driver::gpu_mark(marks, encoder, "bloom");
             }
-            // The composite's source when bloom ran; any texture otherwise (the
-            // branch is off in the shader).
-            let aux = if bloom_on { &t.bloom_h } else { &t.frame };
-            // The finish writes the FXAA frame copy directly when FXAA follows (the
-            // engine copies the frame; here the last pass renders into the copy).
-            let dst = if frame.fxaa {
+            // The composite's source when bloom ran; any texture otherwise (the branch is off in the shader).
+            let aux = &t.bloom_h;
+            // The grade writes the FXAA frame copy directly when FXAA follows (the engine copies the frame; here
+            // the last pass renders into the copy).
+            #[cfg(not(feature = "aa-none"))]
+            let dst = if fxaa {
                 t.fxaa_frame.view
             } else {
                 frame.out_view
             };
+            #[cfg(feature = "aa-none")]
+            let dst = frame.out_view;
+            #[cfg(feature = "aa-fxaa-fast")]
+            let (finish, dof) = if fxaa {
+                (self.finish_luma, self.dof_luma)
+            } else {
+                (self.finish, self.dof)
+            };
+            #[cfg(not(feature = "aa-fxaa-fast"))]
+            let (finish, dof) = (self.finish, self.dof);
             let grade = PostPush {
                 aux: gfx.view_index(aux.view),
-                ..with(t.frame.view)
+                ..with(src_view)
             };
             if let Some(depth) = frame.depth_view.filter(|_| dof_on) {
                 draw_pass(
                     encoder,
                     self.downsample,
                     &grade,
-                    &[t.frame.texture, aux.texture],
+                    &[src_texture, aux.texture],
                     t.dof_blur.view,
                 );
                 draw_pass(
                     encoder,
-                    self.dof,
+                    dof,
                     &PostPush {
                         depth: gfx.view_index(depth),
                         blur: gfx.view_index(t.dof_blur.view),
                         ..grade
                     },
                     &[
-                        t.frame.texture,
+                        src_texture,
                         aux.texture,
                         gfx.view_texture(depth),
                         t.dof_blur.texture,
@@ -516,19 +667,12 @@ impl PostChain {
                 );
                 super::driver::gpu_mark(marks, encoder, "dof");
             } else if grade_on {
-                draw_pass(
-                    encoder,
-                    self.finish,
-                    &grade,
-                    &[t.frame.texture, aux.texture],
-                    dst,
-                );
+                draw_pass(encoder, finish, &grade, &[src_texture, aux.texture], dst);
                 super::driver::gpu_mark(marks, encoder, "grade");
             }
-        } else {
-            copy(encoder, t.fxaa_frame.texture);
         }
-        if frame.fxaa {
+        #[cfg(not(feature = "aa-none"))]
+        if fxaa {
             draw_pass(
                 encoder,
                 self.fxaa,
@@ -543,48 +687,79 @@ impl PostChain {
 impl PostTargets {
     fn destroy(&self, gfx: &gpu::Device) {
         for t in [
-            &self.frame,
             &self.dof_blur,
-            &self.fxaa_frame,
             &self.bloom_hot,
             &self.bloom_v,
             &self.bloom_h,
             &self.ao,
             &self.ao_v,
-            &self.ao_h,
         ] {
             gfx.destroy_texture(t.texture);
         }
+        #[cfg(not(feature = "post-merged"))]
+        gfx.destroy_texture(self.frame.texture);
+        #[cfg(not(feature = "aa-none"))]
+        gfx.destroy_texture(self.fxaa_frame.texture);
     }
 
     fn new(gfx: &gpu::Device, format: gpu::TextureFormat, width: u32, height: u32) -> Self {
-        let tex = |label: &'static str, w: u32, h: u32| -> Target {
+        let tex = |label: &'static str, w: u32, h: u32, format: gpu::TextureFormat| -> Target {
             let (texture, view) = state::texture(
                 gfx,
                 label,
                 w,
                 h,
                 format,
-                gpu::TextureUsages::RENDER_ATTACHMENT
-                    | gpu::TextureUsages::TEXTURE_BINDING
-                    | gpu::TextureUsages::COPY_DST,
+                gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
             );
             Target { texture, view }
         };
         Self {
             width,
             height,
-            frame: tex("anvil_gfx_post_frame", width, height),
-            dof_blur: tex("anvil_gfx_post_dof_blur", width / 2, height / 2),
-            fxaa_frame: tex("anvil_gfx_post_fxaa_frame", width, height),
-            bloom_hot: tex("anvil_gfx_post_bloom_hot", 256, 256),
-            bloom_v: tex("anvil_gfx_post_bloom_v", 256, 128),
-            bloom_h: tex("anvil_gfx_post_bloom_h", 128, 128),
-            ao: tex("anvil_gfx_post_ao", width / 2, height / 2),
-            ao_v: tex("anvil_gfx_post_ao_v", width / 2, height / 2),
-            ao_h: tex("anvil_gfx_post_ao_h", width / 2, height / 2),
+            #[cfg(not(feature = "post-merged"))]
+            frame: tex("anvil_gfx_post_frame", width, height, format),
+            dof_blur: tex("anvil_gfx_post_dof_blur", width / 2, height / 2, format),
+            #[cfg(not(feature = "aa-none"))]
+            fxaa_frame: tex("anvil_gfx_post_fxaa_frame", width, height, format),
+            bloom_hot: tex("anvil_gfx_post_bloom_hot", 256, 256, format),
+            bloom_v: tex("anvil_gfx_post_bloom_v", 256, 128, format),
+            bloom_h: tex("anvil_gfx_post_bloom_h", 128, 128, format),
+            ao: tex(
+                "anvil_gfx_post_ao",
+                width / 2,
+                height / 2,
+                gpu::TextureFormat::R8Unorm,
+            ),
+            ao_v: tex(
+                "anvil_gfx_post_ao_v",
+                width / 2,
+                height / 2,
+                gpu::TextureFormat::R8Unorm,
+            ),
         }
     }
+}
+
+/// The post targets at `width` × `height`, recreated on a size change.
+fn sized_targets<'t>(
+    targets: &'t mut Option<PostTargets>,
+    gfx: &gpu::Device,
+    format: gpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> &'t PostTargets {
+    let (width, height) = (width.max(1), height.max(1));
+    if targets
+        .as_ref()
+        .is_none_or(|t| t.width != width || t.height != height)
+    {
+        if let Some(old) = targets.take() {
+            old.destroy(gfx);
+        }
+        *targets = Some(PostTargets::new(gfx, format, width, height));
+    }
+    targets.as_ref().unwrap()
 }
 
 pub(super) fn draw_pass(

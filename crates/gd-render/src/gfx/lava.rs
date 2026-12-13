@@ -188,19 +188,16 @@ impl LavaFrame {
         }
     }
 
-    pub fn draw(
-        &self,
-        encoder: &mut gpu::CommandEncoder,
-        target: gpu::TextureView,
-        depth: gpu::TextureView,
-        p: &LavaPipelines,
-        meshes: &GpuMeshes,
-        load: gpu::Load<[f32; 4]>,
-    ) {
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The lava's draws into `pass` (a read-only-depth overlay pass, [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &LavaPipelines, meshes: &GpuMeshes) {
         let Some(mut push) = self.push else {
             return;
         };
-        let mut pass = state::begin_scene(encoder, &[], target, load, depth, gpu::Load::Load);
         pass.set_pipeline(p.pipeline);
         pass.push(0, &push);
         for (i, (mesh, material)) in self.draws.iter().enumerate() {

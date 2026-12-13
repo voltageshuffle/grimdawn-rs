@@ -917,13 +917,13 @@ pub fn run_services(
     if service_of(data.db, ch.record.as_str()).is_none() {
         return;
     }
-    // A service NPC with a speech talks (`NpcMerchant::Converse`): `talk_input` takes it, in range or at
-    // the walk's end, so the service does not depend on the click distance.
-    if let (Some(rt), Ok(actor)) = (&rt, actors.get(e)) {
-        let s = &rt.story;
-        if s.npc_available(actor.0) && s.npc_has_speech(actor.0) {
-            return;
-        }
+    // A service NPC with a speech talks (`NpcMerchant::Converse` → `Npc::Converse`, which does nothing while the
+    // NPC is unavailable, its talk cooldown included): `talk_input` takes it, in range or at the walk's end, so the
+    // service does not depend on the click distance.
+    if let (Some(rt), Ok(actor)) = (&rt, actors.get(e))
+        && rt.story.npc_has_speech(actor.0)
+    {
+        return;
     }
     // `DefaultRequestNpcAction`: open at once within reach (3D), else at the walk's end
     // (`ControllerPlayerStateMoveToNpc::EndOfPathReached`).

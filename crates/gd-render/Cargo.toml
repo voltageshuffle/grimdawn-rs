@@ -10,6 +10,68 @@ license = "MIT"
 [features]
 # Dev builds: the `GD_*` hook reads and the dev-gated render code (`GD_FPS` effect counters).
 dev = ["gd-game-core/dev", "anvil-gfx/gputime"]
+# Compile-time rendering algorithm choices (all off by default: the default is the stock path). Each is a `cfg` on
+# the Rust side and, when shaders change, a define in `build.rs` `FEATURE_DEFINES`. Features in one group exclude each
+# other (`lib.rs` refuses the build); pick them with `--features gd-render/<name>`.
+# Sun and point shadow receivers' filter (replaces the 4-tap plus pattern; mutually exclusive): one comparison tap.
+shadow-pcf1 = []
+# Shadow filter: 3x3 taps one map texel apart.
+shadow-pcf3x3 = []
+# Shadow filter: 8 taps on a Vogel disk of the plus pattern's radius, rotated per pixel by interleaved-gradient noise.
+shadow-pcf-vogel = []
+# Shadow acne control: a rasteriser slope-scaled bias on the casters and a smaller receiver constant bias (replaces the
+# receivers' constant bias alone).
+shadow-slope-bias = []
+# Sun map fit: a plain orthographic fit of the receiver body (replaces the LiSPSM warp).
+shadow-ortho = []
+# Point maps: the static casters' depth is kept per map and copied in each frame, only the dynamic casters are drawn
+# (replaces drawing every caster into every map each frame; doubles the point array's memory).
+shadow-point-cache = []
+# Shadow maps are Depth32Float (replaces Depth16Unorm).
+shadow-d32 = []
+# Sun shadows in 3 cascades (practical split by view depth, each an orthographic fit of its slice, texel-snapped; layers
+# of the sun texture) instead of the one LiSPSM map. Exclusive with `shadow-ortho`.
+shadow-csm = []
+# Cheaper opaque casters: each unskinned, windless mesh's depth-only triangle list (the one the opaque casters draw) is
+# simplified at load by vertex clustering; the alpha-tested / dissolving casters keep their full list.
+shadow-lod = []
+# Anti-aliasing: no FXAA pass (replaces the FXAA pass and its frame copy; the grade writes the swapchain; exclusive with
+# `aa-fxaa-fast`).
+aa-none = []
+# Anti-aliasing: FXAA 3.11-style (replaces the engine port's FXAA): the grade pass leaves the luma in alpha, flat pixels
+# exit at the edge threshold. Exclusive with `aa-none`.
+aa-fxaa-fast = []
+# Post chain: bloom extract before the tonemap and tonemap + bloom composite + grade (+ DoF) in one pass (replaces the
+# tonemap pass writing a frame copy that the grade pass reads).
+post-merged = []
+# Particle billboards: instanced 4-vertex strips with the corner from the vertex id and no per-emitter quad mesh or
+# index buffer (replaces the cap-sized indexed quad mesh).
+fx-instanced-quads = []
+# Scene glow blur: a 5-tap down pass and a 4-tap up pass per axis pair (a dual Kawase blur) instead of the 8-tap
+# separable blur; the outline blur is unchanged.
+glow-blur-kawase = []
+# Planar reflection target 256 wide instead of 512.
+reflection-half-res = []
+# Planar reflection without the terrain pass.
+reflection-no-terrain = []
+# World pass: opaque meshes sort by pipeline, material, mesh and a coarse distance bucket, and consecutive draws of one
+# mesh and material are one multi-instance draw (replaces the per-entity draws in pipeline / distance order).
+world-instanced = []
+# World pass: the opaque meshes get a depth-only prepass, then draw lit without a depth write (replaces the single lit
+# pass whose front-to-back order is the only occlusion).
+world-zprepass = []
+# World pass (implies `world-instanced`): the window frame's opaque meshes are culled against the view on the GPU by a
+# compute pass and drawn with one indirect draw per pipeline / material / mesh run (replaces the CPU frustum cull and
+# the direct draws of those runs).
+world-gpu-driven = ["world-instanced"]
+# The scene HDR target in B10G11R11 unsigned float instead of Rgba16Float (`gfx::tonemap::HDR_FORMAT`).
+hdr-r11g11b10 = []
+# Point lights: a per-screen-tile light mask of the main view is built each frame and ANDed with each draw's mask in
+# the world, terrain and decal fragment shaders (replaces the per-draw masks alone).
+lights-tiled = []
+# Sun receiver depth: the 16x16-block minimum of the scene depth is one compute dispatch writing the readback buffer
+# (replaces the two raster downsample passes and the texture copy).
+receiver-depth-compute = []
 
 [dependencies]
 anyhow.workspace = true

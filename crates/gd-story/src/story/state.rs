@@ -30,7 +30,7 @@ pub struct Player {
     pub region: Option<usize>,
     /// Mastery indices the player has (`HasMastery` condition / `Player:HasMastery`).
     pub masteries: Vec<u32>,
-    /// Faction standings by [`faction_slot`].
+    /// Faction standings by [`gd_rules::faction::from_string`].
     pub factions: Factions,
     /// [`item_key`] → count in the inventory (bags and the held item, not the equipment).
     pub items: HashMap<u64, u32>,
@@ -101,10 +101,7 @@ impl Player {
     }
     /// A script's standing with the faction `name` (`USER5`, `SURVIVORS`, ..., any case); 0 for an unknown name.
     pub fn faction(&self, name: &str) -> f32 {
-        Sym::get(name).map_or(0.0, |s| self.faction_sym(s))
-    }
-    pub fn faction_sym(&self, name: Sym) -> f32 {
-        faction_slot(name).map_or(0.0, |i| self.factions.0[i])
+        gd_rules::faction::from_string(name).map_or(0.0, |i| self.factions.0[i])
     }
 }
 
@@ -116,14 +113,6 @@ impl Default for Factions {
     fn default() -> Self {
         Self([0.0; gd_rules::faction::FACTION_COUNT])
     }
-}
-
-/// The slot of a script's faction name: the key without its `faction` prefix (`USER5`, `SURVIVORS`, any case).
-pub fn faction_slot(name: Sym) -> Option<usize> {
-    let name = name.as_str();
-    gd_rules::faction::KEYS
-        .iter()
-        .position(|k| k.trim_start_matches("faction").eq_ignore_ascii_case(name))
 }
 
 /// The trigger tokens held: matched by interned name, kept as written (sorted, as the save lists them).
@@ -188,6 +177,9 @@ pub struct GameInfo {
     /// `GameInfo::GetMode() == 1`: a Crucible session.
     pub survival_mode: bool,
     pub survival: Survival,
+    /// `Npc.talkCooldown` (set to 1000 ms by `Npc::Converse`, counted down by `Npc::UpdateSelf`): the NPCs that
+    /// cannot be talked to until the `time_ms` given. Entries are dropped when a new one is added after they pass.
+    pub talk_ready: Vec<(u32, u64)>,
 }
 
 /// Shattered Realm state behind the `Game.*Endless*` bindings.
@@ -557,6 +549,7 @@ impl Default for GameInfo {
             ascendant_tokens: Vec::new(),
             survival_mode: false,
             survival: Survival::default(),
+            talk_ready: Vec::new(),
         }
     }
 }
@@ -997,14 +990,19 @@ pub enum Effect {
         coords: Coords,
     },
     ScriptEvent(String),
-    /// Quest progress for logs / UI.
+    /// Quest progress for logs / UI. `Quest2Repository::BeginQuestTask`'s start; `queued`: the task was available,
+    /// so `Quest2Task::Start` ran its incentives and queued it for the reward window.
     QuestTaskStarted {
         quest: u32,
         task: u32,
+        queued: bool,
     },
+    /// A task in progress completed; `queued`: `Quest2Task::Complete(true)` gave the rewards and queued the task
+    /// for the reward window (`Complete(false)` queues nothing).
     QuestTaskCompleted {
         quest: u32,
         task: u32,
+        queued: bool,
     },
     ObjectiveSatisfied {
         quest: u32,

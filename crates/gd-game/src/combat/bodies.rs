@@ -189,6 +189,14 @@ impl DeleteBehavior {
             _ => Self::Default,
         }
     }
+
+    /// Whether every death handler of this behavior answers true to `DeathHandler`'s boolean virtual that
+    /// `SpecialCharHandler_IcyCharacter::Disable` asks (`DefaultDeathHandler`, `PlayEffectDeathHandler` and
+    /// `PlaySoundDeathHandler` do; `TelkineDeathHandler` for `Delete` / `Dissolve` / `DissolveOnCallback` and
+    /// `FadeActorDeathHandler` do not).
+    pub fn all_handlers_keep_body(self) -> bool {
+        matches!(self, Self::Corpse | Self::Default)
+    }
 }
 
 /// The record's death-handler presentation data (`deleteBehavior`, `dissolve*`), kept on a monster's or pet's
@@ -232,8 +240,10 @@ impl Corpse {
 }
 
 /// Dead monsters and pets stay for their [`corpse_time`]; the player respawns (`Character::StartRespawn`
-/// teleports). PORT: the controller states' death handlers were not decompiled; the pending walk and skill move are
-/// dropped at the death and again with the respawn teleport.
+/// teleports). The pending walk and skill move are dropped at the death:
+/// `ControllerPlayer::CharacterIsDying` gives the current state's death hook, which no player state overrides, and the
+/// state is replaced (`ControllerAI::BeginDeath`: `ClearTemporaryStates`, then the "Dying" state; respawn is the
+/// "Respawning" state, then Idle), so nothing resumes; the respawn teleport drops them again.
 #[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub(super) fn dead_bodies(
     profiles: Res<Profiles>,

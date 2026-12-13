@@ -311,3 +311,28 @@ pub(super) fn begin_scene<'e>(
         }),
     })
 }
+
+/// [`begin_scene`] for a drawer that never writes depth (blended overlays over the opaque scene): the depth is a
+/// read-only attachment, so a shader of the same pass may sample it (soft edges, fog depth) with no depth copy.
+pub(super) fn begin_overlay<'e>(
+    encoder: &'e mut gpu::CommandEncoder,
+    reads: &[gpu::Texture],
+    target: gpu::TextureView,
+    load: gpu::Load<[f32; 4]>,
+    depth: gpu::TextureView,
+) -> gpu::RenderPass<'e> {
+    encoder.begin_rendering(&gpu::Rendering {
+        reads,
+        colors: &[gpu::Attachment {
+            view: target,
+            load,
+            store: true,
+        }],
+        depth: Some(gpu::DepthAttachment {
+            view: depth,
+            load: gpu::Load::Load,
+            store: false,
+            read_only: true,
+        }),
+    })
+}

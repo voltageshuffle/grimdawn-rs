@@ -10,7 +10,8 @@
 //! particle ring alpha) rides in the mesh tag; distance/angle culling is CPU-side
 //! (`DecalRecord::min_normal_y` at projection time). Pipeline variants: lit base (SrcAlpha /
 //! OneMinusSrcAlpha), additive premultiplied (glow + selfillum, One / One). Gamma-space, raw
-//! UNORM sampling. No shadow taps.
+//! UNORM sampling. No shadow taps. Each draw carries the mask of the env lights whose sphere meets its bounds
+//! ([`super::world::light_mask`]); the fragment shader walks only those bits.
 
 use alloc::vec::Vec;
 
@@ -44,6 +45,8 @@ pub(super) struct DecalPush {
     pub(super) draws: u64,
     pub(super) env: u64,
     pub(super) material: u64,
+    /// The per-draw point-light masks (`[u32; 2]` per draw, bit i = env light i may reach the draw).
+    pub(super) light_masks: u64,
 }
 
 #[repr(C)]
@@ -80,15 +83,10 @@ pub(super) struct DecalGpuMaterial {
     pub(super) bump_smp: u32,
 }
 
-/// The pipeline variant: `false` = the lit base (alpha blend), `true` = the additive premultiplied
+/// The pipelines by variant: `[false]` = the lit base (alpha blend), `[true]` = the additive premultiplied
 /// layers (decal_glow / decal_selfillum).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct DecalVariant {
-    additive: bool,
-}
-
 pub struct DecalPipelines {
-    variants: HashMap<DecalVariant, gpu::RenderPipeline>,
+    variants: [gpu::RenderPipeline; 2],
 }
 
 impl DecalPipelines {
@@ -98,7 +96,7 @@ impl DecalPipelines {
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_decal", &[])?;
-        let mut variants = HashMap::default();
+        let mut variants = [None; 2];
         for additive in [false, true] {
             // Base: SrcAlpha / OneMinusSrcAlpha. Glow/selfillum: premultiplied additive (One/One),
             // the shader returns rgb × alpha with alpha 0. Target alpha is kept either way.
@@ -132,9 +130,11 @@ impl DecalPipelines {
                 Some(depth),
                 state::prim(gpu::vk::CullModeFlags::NONE, gpu::vk::FrontFace::CLOCKWISE),
             );
-            variants.insert(DecalVariant { additive }, p);
+            variants[usize::from(additive)] = Some(p);
         }
-        Ok(Self { variants })
+        Ok(Self {
+            variants: variants.map(|p| p.expect("both variants built")),
+        })
     }
 }
 
@@ -146,12 +146,15 @@ pub struct DecalFrame {
     used_materials: HashSet<AssetId<DecalMaterial>>,
     draws: Vec<RecordedDraw>,
     records: Vec<DrawData>,
+    /// The point lights each record's draw can reach ([`super::world::light_mask`]).
+    light_masks: Vec<[u32; 2]>,
     push: Option<DecalPush>,
 }
 
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
-    variant: DecalVariant,
+    /// The additive variant ([`DecalPipelines`]).
+    additive: bool,
     material: u64,
 }
 
@@ -169,10 +172,14 @@ impl DecalFrame {
         materials: &Assets<DecalMaterial>,
         stamps: &state::Stamps<DecalMaterial>,
         env: u64,
+        // The CPU copy of the env record for the point-light masks; empty: every light may reach every decal (views
+        // whose shading never reads the point lights).
+        lights: &[[f32; 4]],
         default_bones: gpu::Buffer,
     ) {
         self.draws.clear();
         self.records.clear();
+        self.light_masks.clear();
         self.push = None;
         self.used_materials.clear();
         self.used_materials
@@ -189,6 +196,8 @@ impl DecalFrame {
         }
         let frustum = super::world::view_frustum(view);
         let bones = gfx.buffer_address(default_bones);
+        // The last draw's material: consecutive decals of one layer share it.
+        let mut last_material: Option<(AssetId<DecalMaterial>, u64)> = None;
         for draw in draws {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
@@ -200,11 +209,20 @@ impl DecalFrame {
                 if let Some(m) = self.materials.remove(&draw.material) {
                     gfx.destroy_buffer(m.buffer);
                 }
+                last_material = None;
                 continue;
             };
-            let Some(material) = self.material_address(gfx, textures, stamps, mat, draw.material)
-            else {
-                continue;
+            let material = match last_material {
+                Some((id, address)) if id == draw.material => address,
+                _ => {
+                    let Some(address) =
+                        self.material_address(gfx, textures, stamps, mat, draw.material)
+                    else {
+                        continue;
+                    };
+                    last_material = Some((draw.material, address));
+                    address
+                }
             };
             self.records.push(DrawData {
                 world_from_local: draw.world_from_local,
@@ -212,10 +230,15 @@ impl DecalFrame {
                 tag: draw.tag,
                 bone_count: 1,
             });
+            self.light_masks.push(super::world::light_mask(
+                lights,
+                gpu.bounds,
+                draw.world_from_local,
+            ));
             let additive = mat.params.glow > 0.0 || mat.params.unlit > 0.5;
             self.draws.push(RecordedDraw {
                 mesh: draw.mesh,
-                variant: DecalVariant { additive },
+                additive,
                 material,
             });
         }
@@ -228,6 +251,7 @@ impl DecalFrame {
             draws: arena.push_slice(&self.records).address,
             env,
             material: 0,
+            light_masks: arena.push_slice(&self.light_masks).address,
         });
     }
 
@@ -279,22 +303,33 @@ impl DecalFrame {
         meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
     ) {
+        if self.is_empty() {
+            return;
+        }
+        let mut pass = state::begin_overlay(encoder, &[], target, load, depth);
+        self.record(&mut pass, p, meshes);
+    }
+
+    /// Whether [`Self::record`] draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.push.is_none() || self.draws.is_empty()
+    }
+
+    /// The decals' draws into `pass` (a read-only-depth overlay pass, [`state::begin_overlay`]).
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &DecalPipelines, meshes: &GpuMeshes) {
         let Some(mut push) = self.push else {
             return;
         };
-        if self.draws.is_empty() {
-            return;
-        }
-        let mut pass = state::begin_scene(encoder, &[], target, load, depth, gpu::Load::Load);
         let mut current = 0u64;
+        let mut current_pipeline: Option<bool> = None;
         for (i, draw) in self.draws.iter().enumerate() {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
-            let Some(pipe) = p.variants.get(&draw.variant) else {
-                continue;
-            };
-            pass.set_pipeline(*pipe);
+            if current_pipeline != Some(draw.additive) {
+                pass.set_pipeline(p.variants[usize::from(draw.additive)]);
+                current_pipeline = Some(draw.additive);
+            }
             if current == 0 {
                 push.material = draw.material;
                 pass.push(0, &push);

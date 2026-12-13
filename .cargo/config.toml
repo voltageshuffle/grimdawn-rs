@@ -115,6 +115,8 @@ lto = "thin"
 # `perf record` build: release code and flags (what players run), symbols kept; 16 units keep rebuilds quick.
 [profile.profiling]
 inherits = "release"
+# Thin, not release's fat LTO: much shorter builds for a marginal runtime difference.
+lto = "thin"
 codegen-units = 16
 strip = "none"
 debug = "line-tables-only"

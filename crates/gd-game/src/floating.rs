@@ -39,7 +39,9 @@
 //!   `HeadEffect`, no object, flags 6, scale `RegisterCombatTextHit(damage)`; the largest multiplier ≤ 1
 //!   `HitFormat` in `hitStyle`, else `CriticalHitFormat(Mult)` in `critStyle[0]` ([`dot_text`]).
 //!
-//!   PORT: `ProjectileBase::ApplyFumbleDamage` is not ported.
+//! - Projectile fumble (`ProjectileBase::ApplyFumbleDamage`, with the `displayDamage` option, only when the shooter is
+//!   the main player itself, not a pet): `tagFumble` at the shooter's `HeadEffect`, no object, `fumbleStyle`,
+//!   flags 6, scale 1 ([`FloatingText::projectile_fumble`]).
 use crate::prelude::*;
 use gd_formats::options::Opt;
 use gd_formats::vfs::Database;
@@ -92,6 +94,18 @@ fn engine_str(db: &Database, field: &str) -> &'static str {
 }
 
 impl FloatingText {
+    /// `ProjectileBase::ApplyFumbleDamage`: the main player's projectile left its aim.
+    pub fn projectile_fumble(db: &Database, position: Vec3) -> Self {
+        Self {
+            entity: None,
+            position,
+            tag: "tagFumble",
+            args: Args::NONE,
+            style: engine_str(db, "fumbleStyle"),
+            flags: EXPERIENCE_FLAGS,
+            scale: 1.0,
+        }
+    }
     /// `Character::TakeBonus`.
     pub fn money(db: &Database, entity: Entity, position: Vec3, amount: u64) -> Self {
         Self {

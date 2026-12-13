@@ -294,11 +294,14 @@ fn fade_bolts(
         if (lo, hi) == b.drawn {
             continue;
         }
+        // The indices past the last strip written are zero already.
+        let span = b.drawn.1.saturating_sub(b.drawn.0);
+        let live = if span >= 2 { span as usize * 6 } else { 0 };
         b.drawn = (lo, hi);
         if let Some(mesh) = meshes.get_mut(&b.mesh)
             && let Indices::U32(idx) = &mut mesh.indices
         {
-            idx.fill(0);
+            idx[..live].fill(0);
             if hi >= lo + 2 {
                 for (q, i) in idx.as_chunks_mut::<6>().0.iter_mut().zip(lo..hi) {
                     let a = i * 2;

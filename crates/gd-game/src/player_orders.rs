@@ -127,7 +127,8 @@ pub enum InteractKind {
     Npc,
 }
 
-/// A ground item's [`Interactable`]: its record's item radius (gold: 0).
+/// A ground item's [`Interactable`]: its record's item radius; a gold pile's is its
+/// [`crate::loot::GOLD_RECORD`]'s.
 fn ground_item_interactable(
     ev: On<Insert<crate::loot::GroundItem>>,
     items: Query<&crate::loot::GroundItem>,
@@ -137,10 +138,13 @@ fn ground_item_interactable(
     let Ok(gi) = items.get(ev.entity) else {
         return;
     };
-    let r = gi
-        .item
-        .as_ref()
-        .and_then(|i| data.db.get(&i.base_name))
+    let r = data
+        .db
+        .get(
+            gi.item
+                .as_ref()
+                .map_or(crate::loot::GOLD_RECORD, |i| i.base_name.as_str()),
+        )
         .map_or(0.0, crate::loot_filter::item_radius);
     commands.entity(ev.entity).put(Interactable::fixed(r));
 }

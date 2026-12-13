@@ -8,9 +8,13 @@
 //! soulbound, item not), `tagTransmuteOverwrite` / `…SoulboundOverwrite` onto an illusion,
 //! `tagTransmuteRemove`. Transfer-stash items are never targets (no stock piece
 //! `CanBePlacedInTransferStash`). `UseOn` consumes one of the stack. No sound.
-//! PORT: the engine's illusion is the piece itself (marking the item untradeable / soulbound); the
-//! port stores the look record and keeps the item's own soulbound state. The sandbox-only "capture"
-//! kind (`tagTransmuteDestroy`) is not ported.
+//! PORT: the engine's illusion is the piece itself; `ItemEquipment::AddTransmute` (run again on every load) sets
+//! the item's untradeable flag and, when the piece is soulbound, its soulbound flag. Those flags only matter
+//! through `Item::CanBePlacedInTransferStash` (soulbound), the drop question and the tooltip's line. The port
+//! stores the look record and every one of those consumers reads the base record's `soulbound` / `untradeable`
+//! only (nor does an augment's `soulbound` reach them), so an illusioned item can be dropped without the
+//! `tagDestroyUntradeable` question and a soulbound piece's item can reach the transfer stash. The sandbox-only
+//! "capture" kind (`tagTransmuteDestroy`) is not ported.
 use crate::prelude::*;
 use gd_formats::save::item::Item;
 use gd_sim::items::illusion::fits;

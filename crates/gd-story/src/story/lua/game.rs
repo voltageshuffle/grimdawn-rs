@@ -21,13 +21,19 @@ impl ScriptHost {
             g.set(lua, name, Value::Nil)?;
         }
         g.set(lua, "Server", self.ctx.story().game.server)?;
+        // `print` goes to the story's diagnostic log, which exists only in `dev` builds.
         def(lua, &g, "print", |lua, args: Variadic<Value>| {
-            let line = args
-                .iter()
-                .map(|v| v.to_string(lua).unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\t");
-            cx(lua).story().log(format!("lua: {line}"));
+            #[cfg(feature = "dev")]
+            {
+                let line = args
+                    .iter()
+                    .map(|v| v.to_string(lua).unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\t");
+                cx(lua).story().log(format_args!("lua: {line}"));
+            }
+            #[cfg(not(feature = "dev"))]
+            let _ = (lua, args);
             Ok(())
         })?;
         // PORT: `math.random` draws from the session stream (`Story::rng`) instead of the VM's unseeded CRT
@@ -72,14 +78,14 @@ impl ScriptHost {
             "RegisterForUpdate",
             |lua, (id, f, period): (u32, String, Option<f64>)| {
                 let Some(func) = resolve_function(lua, &f) else {
-                    cx(lua).story().log(format!(
+                    cx(lua).story().log(format_args!(
                         "Error registering object {id} for updates, function '{f}' does not exist!"
                     ));
                     return Ok(());
                 };
                 let c = cx(lua);
                 if with(&c.updates, |u| u.len()) >= MAX_UPDATE_REGS {
-                    c.story().log(format!("Error registering object {id} for updates, function '{f}': too many registrations"));
+                    c.story().log(format_args!("Error registering object {id} for updates, function '{f}': too many registrations"));
                     return Ok(());
                 }
                 let period = period.unwrap_or(0.0) as i32;
@@ -516,7 +522,7 @@ impl ScriptHost {
                         (d, _) => d as usize,
                     };
                     let Some(rs) = crate::endless::Ruleset::load(db, &ruleset, difficulty) else {
-                        st.log(format!("GenerateEndlessDungeon: no ruleset {ruleset}"));
+                        st.log(format_args!("GenerateEndlessDungeon: no ruleset {ruleset}"));
                         break 'entrance [0.0; 3];
                     };
                     // The host builds the map each frame it is missing (`Endless::map`), ahead of any script.

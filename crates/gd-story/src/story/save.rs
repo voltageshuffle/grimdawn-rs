@@ -28,7 +28,7 @@ impl Story {
         let current = difficulty == self.difficulty();
         for sq in &save.quests {
             let Some(qi) = defs.by_id(sq.id) else {
-                self.log(format!("quests.gdd: unknown quest {:#x}", sq.id));
+                self.log(format_args!("quests.gdd: unknown quest {:#x}", sq.id));
                 continue;
             };
             let quest = &defs.list[qi].quest;

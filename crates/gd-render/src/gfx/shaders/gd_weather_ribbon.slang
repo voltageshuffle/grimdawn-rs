@@ -19,7 +19,7 @@ struct WeatherDraw {
 struct WeatherPush {
     View* view;
     WeatherDraw* draws;
-    // The opaque scene-depth copy, for the soft fragment entry.
+    // The scene depth, for the soft fragment entry.
     uint scene_depth;
     uint _pad;
 };

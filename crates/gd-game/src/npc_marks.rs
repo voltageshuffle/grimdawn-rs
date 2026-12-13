@@ -3,10 +3,13 @@
 //!
 //! * `Character::UpdatePunctuation`: a character with a conversation asks `Conversation::GetPunctuation` at
 //!   most every 500 ms and attaches [`punctuation_record`]. For 0 / 5 (nothing / a heard speech) the record's
-//!   `punctuation` wins when not empty; else a heard speech gets `npcconversationmark01` and nothing detaches
-//!   the mark. A character without a conversation shows its `punctuation` record, or no mark.
-//!   PORT: the Illusionist's mark is its record's `punctuation`, not `NpcTransmuter::Load`'s
-//!   `npcillusionistmark01`; `Npc::SetBoatMasterPunctuation` is not ported.
+//!   `punctuation` wins when not empty; else a heard speech gets `npcconversationmark01`, and without one the
+//!   mark is detached. A character without a conversation shows its `punctuation` record, or no mark.
+//!   `NpcTransmuter::Load` attaches `npcillusionistmark01`, but the first `UpdatePunctuation` detaches it
+//!   unless the record's `punctuation` holds a mark (the same detach as above); every
+//!   shipped Illusionist's `punctuation` is that same record, so the record's own mark is exact.
+//!   `Npc::SetBoatMasterPunctuation` (`npctravelicon01`) and `Npc::SetBoatMaster` have no caller: no NPC is a boat
+//!   master, so no travel mark exists.
 //! * PORT: one shared 500 ms poll for all NPCs instead of each one's own timer; story NPCs ([`StoryActor`])
 //!   and placed level NPCs ([`LevelNpc`]) are covered, not monsters.
 use crate::monsters::LevelNpc;

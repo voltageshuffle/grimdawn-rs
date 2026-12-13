@@ -472,7 +472,7 @@ pub(super) fn spawn_pets(
                     drain: 0.0,
                     buff_poll: SELF_BUFF_POLL,
                     choose_poll: 0.0,
-                    had_target: false,
+                    prev_target: None,
                     was_busy: false,
                     joined: false,
                     dirty,

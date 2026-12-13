@@ -84,6 +84,8 @@ fn tribute(g: &TestGame) -> u32 {
 }
 
 fn click(g: &mut TestGame, rows: &[&str]) {
+    // `Npc::Converse`'s 1 s talk cooldown.
+    g.with_story(|rt| rt.story.game.time_ms += 1000);
     g.app
         .world_mut()
         .write_message(ConversationRequest::Talk(NPC));

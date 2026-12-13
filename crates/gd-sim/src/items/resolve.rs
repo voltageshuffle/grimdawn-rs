@@ -317,7 +317,8 @@ pub fn engine_max_stack(info: Option<&Record>) -> u32 {
 
 /// `Item::GetMaxStackSize`: the record's `maxStackSize` when it is not 0, else `engine`.
 /// Equipment, relics (`ItemArtifact`) and the formula classes never stack; components
-/// and charms (`ItemRelic` / `ItemCharm`) stack only when complete, else 1.
+/// and charms (`ItemRelic` / `ItemCharm`) stack only when complete, else 1; transmuters likewise
+/// (`ItemTransmuter::IsComplete`).
 pub fn max_stack(rec: &Record, item: &Item, engine: u32) -> u32 {
     let stacks = match rec.class {
         c if is_equipment_class(c) => false,
@@ -326,8 +327,10 @@ pub fn max_stack(rec: &Record, item: &Item, engine: u32) -> u32 {
         | "ItemRerollFormula"
         | "ItemRandomSetFormula"
         | "ItemSetFormula"
-        | "ItemAscensionFormula"
-        | "ItemTransmuter" => false,
+        | "ItemAscensionFormula" => false,
+        // `ItemTransmuter::IsComplete`: a piece holding a captured target (the sandbox capture kind,
+        // not ported: none here) or the `removeTransmute` flask.
+        "ItemTransmuter" => rec.bool("removeTransmute"),
         "ItemRelic" | "ItemCharm" => super::components::is_complete(rec, item.var1),
         _ => true,
     };

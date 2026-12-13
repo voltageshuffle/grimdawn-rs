@@ -684,10 +684,11 @@ pub fn story_doors(
                 }
             }
             // `FixedDoor::SetAutoClose`: the flag with the record's `autoClosePeriod`; an open door arms its
-            // countdown at once. PORT: item doors share the flag (`FixedItemDoorBase`'s rule not traced).
+            // countdown at once. `LuaDoor::SetAutoClose` casts the object to `FixedDoor`; a
+            // `FixedItemDoorBase` is a `FixedItem`, not a `FixedDoor`, so an item door ignores it.
             gd_story::story::Effect::SetAutoClose { id, on } => {
                 for (_, _, mut d) in &mut doors {
-                    if d.story == Some(id) {
+                    if d.story == Some(id) && !d.item_door {
                         d.auto_close = on.then(|| {
                             (data
                                 .db

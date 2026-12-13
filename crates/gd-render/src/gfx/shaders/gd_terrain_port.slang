@@ -5,6 +5,7 @@ import anvil_bindless;
 import anvil_view;
 import anvil_mesh;
 import gd_shadow;
+import gd_light_tiles;
 
 struct TerrainParams {
     float4 origin;
@@ -30,32 +31,42 @@ struct TerrainPush {
     float4* env;
     float4* shadow;
     TerrainMaterial* material;
+    // Per draw (indexed like `draws`): the env lights whose sphere meets the chunk's bounds (gfx/terrain.rs).
+    uint2* light_masks;
     uint shadow_sun;
     uint shadow_points;
 };
 [[vk::push_constant]] ConstantBuffer<TerrainPush> pc;
 
+struct TerrainOutput {
+    VertexOutput v;
+    // The draw's point-light mask (`TerrainPush.light_masks`).
+    nointerpolation uint2 lights : TEXCOORD6;
+};
+
 static const float AMBIENT_INTENSITY = 0.65;
 static const float SPECULAR_INTENSITY = 1.56;
 
 [shader("vertex")]
-VertexOutput vertex(Vertex v, uint instance : SV_VulkanInstanceID)
+TerrainOutput vertex(Vertex v, uint instance : SV_VulkanInstanceID)
 {
     DrawData d = pc.draws[instance];
-    VertexOutput o = (VertexOutput)0;
-    o.world_position = mul(d.world_from_local, float4(v.position, 1.0));
-    o.uv = v.uv;
-    o.uv_b = v.uv_b;
-    o.world_normal = mesh_normal_local_to_world(d, v.normal);
-    o.world_tangent = mesh_tangent_local_to_world(d.world_from_local, v.tangent);
-    o.position = position_world_to_clip(pc.view, o.world_position.xyz);
-    o.color = v.color;
+    TerrainOutput o = (TerrainOutput)0;
+    o.v.world_position = mul(d.world_from_local, float4(v.position, 1.0));
+    o.v.uv = v.uv;
+    o.v.uv_b = v.uv_b;
+    o.v.world_normal = mesh_normal_local_to_world(d, v.normal);
+    o.v.world_tangent = mesh_tangent_local_to_world(d.world_from_local, v.tangent);
+    o.v.position = position_world_to_clip(pc.view, o.v.world_position.xyz);
+    o.v.color = v.color;
+    o.lights = pc.light_masks[instance];
     return o;
 }
 
 [shader("fragment")]
-float4 fragment(VertexOutput i) : SV_Target0
+float4 fragment(TerrainOutput input) : SV_Target0
 {
+    VertexOutput i = input.v;
     TerrainMaterial* mat = pc.material;
     float4* env = pc.env;
     View* view = pc.view;
@@ -154,19 +165,41 @@ float4 fragment(VertexOutput i) : SV_Target0
         float d = dot(N, L);
         float3 R = 2.0 * d * N - L;
         float s = exp2(log2(max(saturate(dot(V, R)), 1e-8)) * power);
-        outc += min((saturate(d) * albedo + s * min(spec, 1.0)) * env[1].rgb * sun_shadow(pc.shadow, pc.shadow_sun, wpos), float3(env[4].x));
+        float3 lit = saturate(d) * albedo + s * min(spec, 1.0);
+        // A facing away surface without specular is unlit whatever the shadow says: skip its taps.
+        if (any(lit != float3(0.0))) {
+            outc += min(lit * env[1].rgb * sun_shadow(pc.shadow, pc.shadow_sun, wpos), float3(env[4].x));
+        }
     }
+    // The lights of the chunk's mask: the rest cannot reach it (their attenuation is 0). The host keeps
+    // n_lights <= MAX_LIGHTS (render/env.rs); a mask without bounds has every bit set.
     uint n_lights = uint(env[3].w);
-    for (uint k = 0u; k < n_lights; k++) {
-        float4 lp = env[5u + 2u * k];
-        float4 lc = env[6u + 2u * k];
-        float3 lv = lp.xyz - wpos;
-        float dist = length(lv);
-        float att = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
-        if (att > 0.0) {
-            float3 L = lv / dist;
-            float3 t = saturate(dot(N, L)) * albedo * point_shadow(pc.shadow, pc.shadow_points, k, wpos);
-            outc += min(t * lc.rgb * att, float3(env[4].x));
+    uint2 lights = input.lights;
+#if defined(GD_LIGHTS_TILED)
+    // ANDed with the screen tile's mask (gd_light_tiles.slang).
+    lights = tile_lights(env, i.position, lights);
+#endif
+    for (uint w = 0u; w < 2u; w++) {
+        uint bits = lights[w];
+        while (bits != 0u) {
+            uint k = firstbitlow(bits) + 32u * w;
+            bits &= bits - 1u;
+            if (k >= n_lights) {
+                break;
+            }
+            float4 lp = env[5u + 2u * k];
+            float4 lc = env[6u + 2u * k];
+            float3 lv = lp.xyz - wpos;
+            float dist = length(lv);
+            float att = max(1.0 - (dist / lp.w) * (dist / lp.w), 0.0);
+            if (att > 0.0) {
+                float3 L = lv / dist;
+                float nl = saturate(dot(N, L));
+                if (nl > 0.0) {
+                    float3 t = nl * albedo * point_shadow(pc.shadow, pc.shadow_points, k, wpos);
+                    outc += min(t * lc.rgb * att, float3(env[4].x));
+                }
+            }
         }
     }
     return float4(clamp(outc, float3(0.0), float3(env[4].x)), alpha);

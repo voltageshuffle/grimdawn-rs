@@ -480,8 +480,7 @@ fn dress_ground_items(
                 styled_label(&styles, fonts.tags, idb, a.data.db, &r)
             }
             None => {
-                // PORT: the name tag is the one stock `OneShot_Gold` record's `description` (how the engine
-                // picks the record is not decompiled).
+                // The name tag is the `OneShot_Gold` record's `description` (`gd_game::loot::GOLD_RECORD`).
                 let name_tag = a
                     .data
                     .db

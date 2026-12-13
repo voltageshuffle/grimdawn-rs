@@ -51,6 +51,8 @@ struct Tendril {
     entity: Entity,
     mesh: Option<Handle<Mesh>>,
     cap: usize,
+    /// Indices of the mesh written non-degenerate last time (the mesh is zero past them).
+    live: usize,
     period: f32,
 }
 
@@ -111,6 +113,7 @@ impl Beam {
                         .id(),
                     mesh: None,
                     cap: 0,
+                    live: 0,
                     period: 0.5 + gd_game_core::rng::f32(),
                 })
                 .collect(),
@@ -431,7 +434,7 @@ fn update_beam(
     let len = d.length();
     if len < 0.1 {
         // The ends together: nothing drawn, rather than last frame's tendrils left where they were.
-        for tendril in &beam.tendrils {
+        for tendril in &mut beam.tendrils {
             hide(assets, tendril);
         }
         return;
@@ -483,16 +486,14 @@ fn update_beam(
 
 /// Hides a tendril: every index degenerate, the mesh kept for when it shows again. Written only when not hidden
 /// yet (`get_mut` re-uploads the mesh).
-fn hide(assets: &mut crate::character::CharAssets, tendril: &Tendril) {
-    if let Some(h) = &tendril.mesh
-        && assets
-            .meshes
-            .get(h)
-            .is_some_and(|m| m.indices.iter().any(|i| i != 0))
+fn hide(assets: &mut crate::character::CharAssets, tendril: &mut Tendril) {
+    if tendril.live != 0
+        && let Some(h) = &tendril.mesh
         && let Some(m) = assets.meshes.get_mut(h)
         && let Indices::U32(idx) = &mut m.indices
     {
-        idx.fill(0);
+        idx[..tendril.live].fill(0);
+        tendril.live = 0;
     }
 }
 
@@ -560,23 +561,27 @@ fn write_strip(
             .try_insert(Mesh3d(h.clone()));
         tendril.mesh = Some(h);
         tendril.cap = cap;
+        tendril.live = 0;
     }
     let cap = tendril.cap;
     let last = scratch.pos[m * 2 - 1];
-    scratch.pos.resize(cap * 2, last);
-    scratch.uv.resize(cap * 2, [0.0; 2]);
-    scratch.col.resize(cap * 2, [0.0; 4]);
-    scratch.idx.resize(cap * 6, 0);
     let Some(h) = &tendril.mesh else {
         return;
     };
+    // Only the live prefix is written: the indices past it are degenerate (zeroed where the last strip's were live),
+    // so the stale uv / colour there is never read; the unused positions sit on the last point.
     if let Some(mesh) = assets.meshes.get_mut(h) {
-        mesh.positions.copy_from_slice(&scratch.pos);
-        mesh.uv0.copy_from_slice(&scratch.uv);
-        mesh.colors.copy_from_slice(&scratch.col);
+        mesh.positions[..m * 2].copy_from_slice(&scratch.pos);
+        mesh.positions[m * 2..cap * 2].fill(last);
+        mesh.uv0[..m * 2].copy_from_slice(&scratch.uv);
+        mesh.colors[..m * 2].copy_from_slice(&scratch.col);
         if let Indices::U32(a) = &mut mesh.indices {
-            a.copy_from_slice(&scratch.idx);
+            a[..scratch.idx.len()].copy_from_slice(&scratch.idx);
+            if tendril.live > scratch.idx.len() {
+                a[scratch.idx.len()..tendril.live].fill(0);
+            }
         }
+        tendril.live = scratch.idx.len();
     }
 }
 

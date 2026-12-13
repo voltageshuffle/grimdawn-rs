@@ -458,7 +458,9 @@ pub(super) fn pet_ai(
         // `BuffAllyBehavior`: WhenEnemyIsSeen (2) or the poll (WheneverPossible, 3).
         let has_target = cb.target.is_some();
         pet.found_enemy |= has_target;
-        if (ctl.buff_ally == 3 && poll) || (ctl.buff_ally == 2 && has_target && !pet.had_target) {
+        if (ctl.buff_ally == 3 && poll)
+            || (ctl.buff_ally == 2 && has_target && cb.target != pet.prev_target)
+        {
             pet.ally_due = true;
         }
         if !has_target {
@@ -486,8 +488,8 @@ pub(super) fn pet_ai(
         }
         // `ChooseBestBuffSelfSkill`: on finding an enemy, at an attack's end with an enemy, and on the
         // `WheneverPossible` poll, the first self toggle not yet on is used.
-        let found = has_target && !pet.had_target;
-        pet.had_target = has_target;
+        let found = has_target && cb.target != pet.prev_target;
+        pet.prev_target = cb.target;
         // `ChooseBestSkill`: on finding an enemy, at an attack's end and every 200 ms while pursuing.
         let choose = found || ended || pet.choose_poll <= 0.0;
         if choose {
@@ -509,12 +511,12 @@ pub(super) fn pet_ai(
                 );
                 pet.toggled.push((s, li));
                 pet.dirty = true;
-                if !r.bool("instantCast")
-                    && ch.start_cast(
-                        &gd_sim::skills::skill_class(r),
-                        r.str("skillSpecialAnimationName"),
-                    )
-                {
+                // `ControllerMonsterStateUseSkillOnAlly` → `UseSkill` → `AttackAction`: the cast animation plays
+                // whatever `instantCast` says (that only picks the player's request path).
+                if ch.start_cast(
+                    &gd_sim::skills::skill_class(r),
+                    r.str("skillSpecialAnimationName"),
+                ) {
                     pet.path.clear();
                     continue;
                 }
