@@ -23,8 +23,7 @@ pub(super) fn player_damage_toggles(
 ) {
     for (e, l, eff, auras) in &mut q {
         let want: Vec<(Sym, usize)> = l
-            .skills_and_item_toggles(data.db)
-            .into_iter()
+            .skills_and_item_toggles()
             .filter(|&(s, lv)| {
                 lv > 0
                     && data
@@ -297,7 +296,7 @@ fn loadout_toggles(
     effective: &gd_sim::skills::SkillBook,
 ) -> Vec<(Sym, usize)> {
     let mut out = Vec::new();
-    for (s, lv) in l.skills_and_item_toggles(db) {
+    for (s, lv) in l.skills_and_item_toggles() {
         if lv > 0 && l.skill_active(db, s) {
             let li = l.skill_level(db, effective, s).max(1) as usize - 1;
             out.push((s, li));
@@ -337,11 +336,24 @@ pub(super) fn shields_and_buff_heals(
             >,
         ),
     )>,
+    mut on: Local<Vec<(Sym, usize)>>,
 ) {
     let (a0, a1) = s.p0();
     shields(a0, a1);
     let (a0, a1, a2, a3) = s.p1();
-    self_buff_heals(a0, a1, a2, a3);
+    self_buff_heals(a0, a1, a2, a3, &mut on);
+}
+
+/// A skill record's class as [`self_buff_heals`] keeps it, baked once per record: (a self buff or a `SkillBuff`,
+/// a `Skill_BuffRadius*`).
+fn heal_class(rec: &Record) -> (bool, bool) {
+    static BAKED: gd_formats::arz::Side<(bool, bool)> = gd_formats::arz::Side::new();
+    *BAKED.get_or_fresh(rec, || {
+        (
+            is_self_buff_class(rec.class) || rec.class.starts_with("SkillBuff"),
+            rec.class.starts_with("Skill_BuffRadius"),
+        )
+    })
 }
 
 /// `Skill_BuffSelfToggled::Update`: while a self buff is on, every 1000 ms (the first in the update after it went
@@ -374,6 +386,7 @@ pub(super) fn self_buff_heals(
             )>,
         ),
     >,
+    on: &mut Vec<(Sym, usize)>,
 ) {
     let dt = time.delta_secs();
     let db = &data.db;
@@ -409,19 +422,20 @@ pub(super) fn self_buff_heals(
             .map(|m| m.toggled())
             .or(pet.map(|p| p.toggled()))
             .unwrap_or_default();
-        let mut on: Vec<(Sym, usize)> = timed
-            .iter()
-            .filter(|b| b.2 > 0.0)
-            .map(|b| (b.0, b.1))
-            .chain(loadout_on.iter().chain(toggled).copied())
-            .collect();
+        on.clear();
+        on.extend(
+            timed
+                .iter()
+                .filter(|b| b.2 > 0.0)
+                .map(|b| (b.0, b.1))
+                .chain(loadout_on.iter().chain(toggled).copied()),
+        );
         // A buff another character put in the timed list is a `SkillBuff` (same bonus); so is the player's own
         // radius buff, which the engine's pass puts on the player too.
         on.retain(|(s, _)| {
             db.get_sym(*s).is_some_and(|r| {
-                is_self_buff_class(r.class)
-                    || r.class.starts_with("SkillBuff")
-                    || (loadout.is_some() && r.class.starts_with("Skill_BuffRadius"))
+                let (any, radius) = heal_class(r);
+                any || (loadout.is_some() && radius)
             })
         });
         let Some(mut heals) = heals else {
@@ -431,7 +445,7 @@ pub(super) fn self_buff_heals(
             continue;
         };
         heals.0.retain(|(s, _)| on.iter().any(|o| o.0 == *s));
-        for (s, li) in on {
+        for &(s, li) in on.iter() {
             let t = match heals.0.iter_mut().find(|h| h.0 == s) {
                 Some((_, t)) => {
                     *t -= dt;

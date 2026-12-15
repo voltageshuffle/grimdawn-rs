@@ -144,7 +144,7 @@ pub(super) fn live(
                 let shown = {
                     let mut ui =
                         assets.ui(&mut commands, &data, e, s, 1.0 / w.scale_factor(), screen);
-                    ui.truncate_line(&t.style, t.max_w, &full)
+                    ui.truncate_line(t.style, t.max_w, &full)
                 };
                 text.set(e, &shown, &mut commands, &data, &mut assets);
             }

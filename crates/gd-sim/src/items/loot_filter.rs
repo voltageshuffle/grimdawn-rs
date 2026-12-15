@@ -44,7 +44,6 @@
 //! parent mastery's level).
 use super::Classification;
 use super::resolve::{ResolvedItem, Source, StoreKind};
-use crate::prelude::*;
 
 pub const COUNT: usize = 42;
 
@@ -126,31 +125,34 @@ pub enum Mode {
     HideAll,
 }
 
-/// The player's masteries (record path, lower case) and whether each has
-/// points.
-pub struct Masteries<'a>(pub &'a [(String, bool)]);
+/// The player's masteries (record path) and whether each has points.
+pub struct Masteries<'a>(pub &'a [(gd_formats::sym::Sym, bool)]);
 
 impl Masteries<'_> {
     fn level_of(&self, mastery: &str) -> Option<bool> {
         self.0
             .iter()
-            .find(|(m, _)| m.eq_ignore_ascii_case(mastery))
+            .find(|(m, _)| m.as_str().eq_ignore_ascii_case(mastery))
             .map(|(_, l)| *l)
     }
 
-    fn class_dir(rec: &str) -> Option<String> {
-        let low = rec.to_ascii_lowercase();
-        let i = low.find("playerclass")?;
-        Some(low[i..].split('/').next()?.to_owned())
+    /// The `playerclass…` directory of a record path (ASCII case-insensitive match; compare with
+    /// `eq_ignore_ascii_case`).
+    fn class_dir(rec: &str) -> Option<&str> {
+        let i = rec
+            .as_bytes()
+            .windows(b"playerclass".len())
+            .position(|w| w.eq_ignore_ascii_case(b"playerclass"))?;
+        rec[i..].split('/').next()
     }
 
     fn owns_class(&self, rec: &str) -> bool {
         let Some(c) = Self::class_dir(rec) else {
             return false;
         };
-        self.0
-            .iter()
-            .any(|(m, l)| *l && Self::class_dir(m).as_deref() == Some(c.as_str()))
+        self.0.iter().any(|(m, l)| {
+            *l && Self::class_dir(m.as_str()).is_some_and(|d| d.eq_ignore_ascii_case(c))
+        })
     }
 }
 

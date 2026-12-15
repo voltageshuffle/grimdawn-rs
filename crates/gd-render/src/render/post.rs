@@ -540,21 +540,20 @@ fn sync_glow(
         >,
         Query<&MeshMaterial3d<GlowComposite>>,
     ),
-    b: Query<&MeshMaterial3d<GlowComposite>>,
 ) {
-    sync_glow_camera(a.0, a.1, &mut images, a.2, &mut mats);
-    sync_glow_blur(b, &mut mats, &mut images);
+    sync_glow_camera(a.0, a.1, &mut images, &a.2, &mut mats);
+    sync_glow_blur(&a.2, &mut mats, &mut images);
 }
 
 /// Gives each composite its half-size blur target ([`GlowComposite::blurred`]): ⌈w/2⌉ × ⌈h/2⌉ of its glow
 /// target (quarter screen size for the half-res scene glow view), a new image when that size changes
 /// (the gfx blur rebinds it).
 fn sync_glow_blur(
-    comp: Query<&MeshMaterial3d<GlowComposite>>,
+    comp: &Query<&MeshMaterial3d<GlowComposite>>,
     mats: &mut Assets<GlowComposite>,
     images: &mut Assets<Image>,
 ) {
-    for m in &comp {
+    for m in comp {
         let Some(mat) = mats.get(&m.0) else {
             continue;
         };
@@ -647,7 +646,7 @@ fn sync_glow_camera(
         With<GlowCamera>,
     >,
     images: &mut Assets<Image>,
-    comp: Query<&MeshMaterial3d<GlowComposite>>,
+    comp: &Query<&MeshMaterial3d<GlowComposite>>,
     mats: &mut Assets<GlowComposite>,
 ) {
     let Some((cam, gt, proj)) = mains.iter().next() else {
@@ -668,7 +667,7 @@ fn sync_glow_camera(
                 i.resize(size.x, size.y);
                 // Rebind the new texture in the composite of this target only (a portrait's
                 // full-size glow composite keeps the engine's 4-texel spacing).
-                for m in &comp {
+                for m in comp {
                     if let Some(mat) = mats.get_mut(&m.0)
                         && mat.glow.id() == img.id()
                     {

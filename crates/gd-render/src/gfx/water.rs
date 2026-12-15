@@ -10,7 +10,6 @@
 
 use alloc::vec::Vec;
 
-use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Mat4;
 
@@ -100,16 +99,18 @@ pub(super) struct WaterMaterialRecord {
 
 #[derive(Default)]
 pub struct WaterFrame {
-    materials: HashMap<AssetId<WaterMaterial>, CachedMaterial>,
+    materials: state::MaterialTable<WaterMaterial, WaterMaterialRecord>,
     scratch: Vec<DrawData>,
     draws: Vec<RecordedDraw>,
     push: Option<WaterPush>,
 }
 
-type CachedMaterial = state::MaterialBuffer<WaterMaterialRecord>;
-
+/// A draw `prepare` kept, with its mesh's buffers (the mesh table does not change between `prepare` and `record`).
 struct RecordedDraw {
-    mesh: AssetId<anvil_scene::mesh::Mesh>,
+    vertex_buffer: gpu::Buffer,
+    index_buffer: gpu::Buffer,
+    index_format: gpu::vk::IndexType,
+    index_count: u32,
     material: u64,
 }
 
@@ -132,13 +133,9 @@ impl WaterFrame {
         self.draws.clear();
         self.scratch.clear();
         self.push = None;
-        self.materials.retain(|id, m| {
-            let live = materials.get(*id).is_some_and(|mat| !mat.is_lava);
-            if !live {
-                gfx.destroy_buffer(m.buffer);
-            }
-            live
-        });
+        // Water materials are untracked (no removal stamp): the few held ids are checked every frame.
+        self.materials
+            .prune(gfx, |id| materials.get(id).is_some_and(|mat| !mat.is_lava));
         let bones = gfx.buffer_address(default_bones);
         let frustum = super::world::view_frustum(view);
         for draw in draws {
@@ -169,14 +166,9 @@ impl WaterFrame {
                 noise_smp: noise.sampler_index,
                 sky_smp: sky.sampler_index,
             };
-            let address = state::upload_material(
-                gfx,
-                "anvil_gfx_water_material",
-                &mut self.materials,
-                draw.material,
-                record,
-                0,
-            );
+            let address =
+                self.materials
+                    .upload(gfx, "anvil_gfx_water_material", draw.material, record, 0);
             self.scratch.push(DrawData {
                 world_from_local: draw.world_from_local,
                 bones,
@@ -184,7 +176,10 @@ impl WaterFrame {
                 bone_count: 1,
             });
             self.draws.push(RecordedDraw {
-                mesh: draw.mesh,
+                vertex_buffer: mesh.vertex_buffer,
+                index_buffer: mesh.index_buffer,
+                index_format: mesh.index_format,
+                index_count: mesh.index_count,
                 material: address,
             });
         }
@@ -203,21 +198,18 @@ impl WaterFrame {
 
     /// Whether [`Self::record`] draws nothing.
     pub fn is_empty(&self) -> bool {
-        self.push.is_none() || self.draws.is_empty()
+        self.push.is_none()
     }
 
     /// The water's draws into `pass` (a read-only-depth overlay pass that lists the reflection target among its
     /// reads, [`state::begin_overlay`]).
-    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &WaterPipelines, meshes: &GpuMeshes) {
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, p: &WaterPipelines) {
         let Some(mut push) = self.push else {
             return;
         };
         pass.set_pipeline(p.pipeline);
         pass.push(0, &push);
         for (i, draw) in self.draws.iter().enumerate() {
-            let Some(gpu) = meshes.get(draw.mesh) else {
-                continue;
-            };
             if draw.material != push.material {
                 push.material = draw.material;
                 pass.push(
@@ -225,9 +217,9 @@ impl WaterFrame {
                     &draw.material,
                 );
             }
-            pass.set_vertex_buffer(0, gpu.vertex_buffer.range(0));
-            pass.set_index_buffer(gpu.index_buffer.range(0), gpu.index_format);
-            pass.draw_indexed(0..gpu.index_count, 0, i as u32..i as u32 + 1);
+            pass.set_vertex_buffer(0, draw.vertex_buffer.range(0));
+            pass.set_index_buffer(draw.index_buffer.range(0), draw.index_format);
+            pass.draw_indexed(0..draw.index_count, 0, i as u32..i as u32 + 1);
         }
     }
 }

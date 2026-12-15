@@ -131,8 +131,10 @@ impl SceneEffects {
 }
 
 pub struct PostFrame<'a> {
-    /// The swapchain image the chain's last pass writes (its size sizes the temporaries).
-    pub out_texture: gpu::Texture,
+    /// The renderer's frame size (the HDR / depth targets' and the swapchain image's); it sizes the
+    /// temporaries, the same source as [`PostChain::record_ao`]'s, so they are never rebuilt twice a frame.
+    pub width: u32,
+    pub height: u32,
     pub out_view: gpu::TextureView,
     /// The scene depth (`textureLoad`, reverse-Z; nothing drawn = 0). `None` skips the
     /// depth of field — the driver's depth target needs `TEXTURE_BINDING` to supply it.
@@ -506,6 +508,11 @@ impl PostChain {
     /// copy (the engine's format-2 temporary, or FXAA's source when only FXAA runs) when the chain runs, so the
     /// tonemap's output needs no copy; not at all with `post-merged` when the grade or DoF runs (they tonemap).
     /// [`Self::record`] must follow with the same `frame`.
+    // The early return is the function's last statement only with `post-merged` + `aa-none`.
+    #[cfg_attr(
+        all(feature = "post-merged", feature = "aa-none"),
+        allow(clippy::needless_return)
+    )]
     pub fn record_tonemap(
         &mut self,
         gfx: &gpu::Device,
@@ -525,20 +532,19 @@ impl PostChain {
             return;
         }
         // `post-merged`: the grade / DoF tonemap the HDR frame themselves; only FXAA can follow a tonemap here,
-        // and `aa-none` has no FXAA.
-        #[cfg(feature = "post-merged")]
+        // and `aa-none` has no FXAA (nothing follows).
+        #[cfg(all(feature = "post-merged", not(feature = "aa-none")))]
         if grade_on || dof_on {
             return;
         }
         #[cfg(not(all(feature = "post-merged", feature = "aa-none")))]
         {
-            let size = gfx.texture_size(frame.out_texture);
             let t = sized_targets(
                 &mut self.targets,
                 gfx,
                 self.ldr_format,
-                size.width,
-                size.height,
+                frame.width,
+                frame.height,
             );
             // Only FXAA runs after the tonemap (`post-merged`), or the grade / DoF read the tonemapped frame.
             #[cfg(all(not(feature = "post-merged"), not(feature = "aa-none")))]
@@ -578,7 +584,17 @@ impl PostChain {
         if !grade_on && !dof_on && !fxaa {
             return;
         }
+        // `record_tonemap` sized the targets, except with `post-merged` + `aa-none` (it records no copy there).
+        #[cfg(not(all(feature = "post-merged", feature = "aa-none")))]
         let t = self.targets.as_ref().unwrap();
+        #[cfg(all(feature = "post-merged", feature = "aa-none"))]
+        let t = sized_targets(
+            &mut self.targets,
+            gfx,
+            self.ldr_format,
+            frame.width,
+            frame.height,
+        );
         if grade_on || dof_on {
             let settings = arena.push(s);
             let tonemap = u32::from(frame.hdr_lighting);

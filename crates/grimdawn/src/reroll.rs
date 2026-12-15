@@ -8,7 +8,7 @@ use gd_ui::state::trade::{Panel, Trade};
 /// Sends the open reroll tab / ascension window's button press for the slot item (changed in place,
 /// `CreateArtifactCmd`); it comes back as a `gd_game::crafting::SlotReturn`.
 pub fn reroll(
-    trade: &mut Trade,
+    trade: &mut ResMut<Trade>,
     mut requests: MessageWriter<gd_game::reroll::RerollRequest>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     #[cfg(feature = "dev")] stage: &mut MessageWriter<gd_game::crafting::StageItem>,

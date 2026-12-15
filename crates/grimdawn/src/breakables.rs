@@ -125,7 +125,7 @@ struct Debris {
     /// 0 React, 2 Explode, 3 Fall, else no push (`BreakModeFromString`).
     mode: u8,
     dir: Vec3,
-    statics: Vec<String>,
+    statics: Vec<&'static str>,
     /// The record's `impactSound`: each piece plays it once, where it first lands (`Destructible::CollisionCallback`;
     /// at the destructible's own position). PORT: a piece's landing is its
     /// first contact. `Destructible::PlayBodyFallSound`: a landing on water (surface 7) plays
@@ -491,11 +491,7 @@ fn spawn_broken(
         3 => (tf.rotation * dir).normalize_or(Vec3::Y),
         _ => Vec3::Y,
     };
-    let mut statics: Vec<String> = rec
-        .strs("fixedStatics")
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let mut statics = rec.strs("fixedStatics");
     let mut random = rec.strs("randomStatics");
     let (lo, hi) = (
         rec.i32("minNumRandomStatics").unwrap_or(0),
@@ -510,7 +506,7 @@ fn spawn_broken(
     if n < random.len() {
         gd_game_core::rng::shuffle(&mut random);
     }
-    statics.extend(random.into_iter().take(n).map(str::to_owned));
+    statics.extend(random.into_iter().take(n));
     let ne = commands
         .spawn((tf, Visibility::default(), gd_render::model::ExternalPose))
         .id();
@@ -553,7 +549,7 @@ fn test_debris(
     players: Query<&Transform, With<gd_game_core::player::Player>>,
     mut assets: CharAssets,
 ) {
-    let Some(rec) = hooks.gameplay.debris_test.clone() else {
+    let Some(rec) = hooks.gameplay.debris_test.as_deref() else {
         return;
     };
     let Some(p) = players.single() else { return };
@@ -563,7 +559,7 @@ fn test_debris(
     }
     *timer = 3.0;
     let db = assets.data.db;
-    if let Some(r) = db.get(&rec) {
+    if let Some(r) = db.get(rec) {
         spawn_debris(
             &mut commands,
             &mut assets,

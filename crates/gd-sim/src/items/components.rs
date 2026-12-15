@@ -7,7 +7,7 @@
 //! with the same record (`TestCompatibility`) and cannot be socketed.
 //! A relic (`ItemArtifact`) created without a completion bonus gets one in `ItemArtifact::InitializeItem`,
 //! picked with the second Schrage step of its seed ([`seed_bonus`]); `resolve` applies it.
-use super::loot::RANDOMIZER_ENTRIES;
+use super::loot::{RANDOMIZER_ENTRIES, key};
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
@@ -75,12 +75,17 @@ pub fn roll_bonus(db: &Database, component: &Record, rng: &mut Rng) -> String {
     else {
         return String::new();
     };
-    let mut list = Vec::new();
+    let mut buf = String::with_capacity(32);
+    let mut list: Vec<(&'static str, u32)> = Vec::new();
     for i in 1..=RANDOMIZER_ENTRIES {
-        let name = table.str(&format!("randomizerName{i}")).unwrap_or("");
-        let w = table.i32(&format!("randomizerWeight{i}")).unwrap_or(0);
+        let name = table
+            .str(key(&mut buf, format_args!("randomizerName{i}")))
+            .unwrap_or("");
+        let w = table
+            .i32(key(&mut buf, format_args!("randomizerWeight{i}")))
+            .unwrap_or(0);
         if !name.is_empty() && w > 0 {
-            list.push((name.to_string(), w as u32));
+            list.push((name, w as u32));
         }
     }
     let total = list.iter().fold(0u32, |t, x| t.wrapping_add(x.1));
@@ -92,7 +97,7 @@ pub fn roll_bonus(db: &Database, component: &Record, rng: &mut Rng) -> String {
     for (n, w) in list {
         acc = acc.wrapping_add(w);
         if r <= acc {
-            return n;
+            return n.to_owned();
         }
     }
     String::new()

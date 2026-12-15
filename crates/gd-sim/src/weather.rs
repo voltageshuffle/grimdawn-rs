@@ -601,6 +601,8 @@ impl ParticleSystem {
         self.died.clear();
         let t = &self.template;
         let kind = t.kind;
+        // Movement scales with the particle's size cycle (`vel * dt * size / particleSize`).
+        let unscaled = matches!(kind, Kind::Fog | Kind::GroundFog) || t.size <= 0.0;
         let mut i = 0;
         while i < self.particles.len() {
             let p = &mut self.particles[i];
@@ -612,12 +614,7 @@ impl ParticleSystem {
                 self.particles.swap_remove(i);
                 continue;
             }
-            // Movement scales with the particle's size cycle (`vel * dt * size / particleSize`).
-            let k = if matches!(kind, Kind::Fog | Kind::GroundFog) || t.size <= 0.0 {
-                1.0
-            } else {
-                p.size / t.size
-            };
+            let k = if unscaled { 1.0 } else { p.size / t.size };
             for a in 0..3 {
                 p.pos[a] += p.vel[a] * dt * 0.001 * k;
             }

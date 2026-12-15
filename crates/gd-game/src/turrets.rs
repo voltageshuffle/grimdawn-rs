@@ -51,7 +51,7 @@ pub struct Command {
 }
 
 /// `Game::RecordNamesEqual`: record names equal ignoring case and slash direction.
-fn same_record(a: &str, b: &str) -> bool {
+pub(crate) fn same_record(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes().zip(b.bytes()).all(|(x, y)| {
             x.eq_ignore_ascii_case(&y) || (matches!(x, b'/' | b'\\') && matches!(y, b'/' | b'\\'))
@@ -76,7 +76,7 @@ fn command(
         };
         let (centre, faction) = (ctf.translation, cai.faction);
         let radius = rec.f32("searchRadius").unwrap_or(0.0);
-        let name = rec.str("turretName").unwrap_or("").to_owned();
+        let name = rec.str("turretName").unwrap_or("");
         let found: Vec<(f32, Entity)> = q
             .iter()
             .filter(|(e, tf, mon, ai, _)| {
@@ -91,7 +91,7 @@ fn command(
                         .db
                         .get_sym(mon.record)
                         .is_some_and(|r| r.class == "Turret")
-                    && (name.is_empty() || same_record(mon.record.as_str(), &name))
+                    && (name.is_empty() || same_record(mon.record.as_str(), name))
             })
             .map(|(e, tf, ..)| (tf.translation.distance(centre), e))
             .collect();

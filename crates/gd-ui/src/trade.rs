@@ -426,12 +426,12 @@ fn vendor(
             .data
             .db
             .get(npc)
-            .and_then(|r| r.str("factions").map(str::to_owned))
-            .and_then(|f| ui.data.db.get(&f))
-            .and_then(|f| f.str("factionIcon").map(str::to_owned))
+            .and_then(|r| r.str("factions"))
+            .and_then(|f| ui.data.db.get(f))
+            .and_then(|f| f.str("factionIcon"))
     {
         ui.bitmap(
-            &icon,
+            icon,
             p.f32("bitmapPositionX").unwrap_or(0.0),
             p.f32("bitmapPositionY").unwrap_or(0.0),
             o,
@@ -562,7 +562,12 @@ fn search_box(
         ui.text_line(style, Vec2::new(r.x, y), &search.text, 1.0);
         if search.focused {
             let pre = |ui: &mut Ui, n: usize| {
-                ui.text_width(style, &search.text.chars().take(n).collect::<String>())
+                let end = search
+                    .text
+                    .char_indices()
+                    .nth(n)
+                    .map_or(search.text.len(), |(i, _)| i);
+                ui.text_width(style, &search.text[..end])
             };
             // PORT: the selection highlight colour.
             if let Some((a, b)) = search.edit.selection().filter(|(a, b)| a < b) {
@@ -1333,12 +1338,9 @@ fn crafter_window(
             .unwrap_or(10.0);
         let style = item_rec
             .as_ref()
-            .and_then(|r| r.str("FontStyle").map(str::to_owned))
+            .and_then(|r| r.str("FontStyle"))
             .unwrap_or_default();
-        let header_style = tab
-            .str("craftingListBoxHeaderFont")
-            .map(str::to_owned)
-            .unwrap_or_else(|| style.clone());
+        let header_style = tab.str("craftingListBoxHeaderFont").unwrap_or(style);
         let visible = (f("height") / line) as usize;
         // Relic rows: the list font in the crafted relics' name colour (`name_color`, `artifactColor`).
         let relic_color = super::character::name_color(
@@ -1398,7 +1400,7 @@ fn crafter_window(
                         .fonts
                         .tag(crate::state::crafting::GROUPS[g].1)
                         .to_string();
-                    ui.text_with_style(&tb(indent), &header_style, o, &text);
+                    ui.text_with_style(&tb(indent), header_style, o, &text);
                     layout.headers.push((g, rr));
                 }
                 crate::state::crafting::Row::Recipe(i) => {
@@ -1426,7 +1428,7 @@ fn crafter_window(
                     let e = ui.live_text(
                         super::TextAt::Colored {
                             tb: tb(name_x),
-                            style: style.clone(),
+                            style,
                             origin: o,
                             color,
                         },
@@ -1533,8 +1535,8 @@ fn crafter_window(
     let label = tab
         .str("costText")
         .and_then(|t| ui.record(t))
-        .and_then(|t| t.str("textTag").map(str::to_owned))
-        .map(|t| ui.fonts.tag(&t).to_string())
+        .and_then(|t| t.str("textTag"))
+        .map(|t| ui.fonts.tag(t).to_string())
         .unwrap_or_default();
     text_field(ui, tab, "costText", o, &label);
     if let Some(rec) = selected {
@@ -1722,15 +1724,11 @@ fn action_button(
     if let (Some(style), Some(t)) = (rec.str("style"), rec.str("textTag")) {
         let text = ui.fonts.tag(t).to_string();
         let e = super::widgets::label(ui, r, style, gd_formats::ui::TextAlign::Center, &text);
-        // PORT: the button record has no disabled text style; the label is drawn at 40% brightness.
+        // PORT: the button record has no disabled text style (a guess); the label is drawn at 40% brightness.
         if let (false, Some(e)) = (enabled, e) {
             ui.commands.entity(e).queue(|mut em: EntityWorldMut| {
-                let dim = Color::srgba(0.4, 0.4, 0.4, 1.0);
                 if let Some(mut i) = em.get_mut::<ImageNode>() {
-                    i.color = dim;
-                }
-                if let Some(mut t) = em.get_mut::<ImageNode>() {
-                    t.color = t.color.mix(&Color::BLACK, 0.6);
+                    i.color = Color::srgba(0.4, 0.4, 0.4, 1.0);
                 }
             });
         }
@@ -1824,8 +1822,8 @@ fn cost_texts(
     let tag = tab
         .str(label_field)
         .and_then(|t| ui.record(t))
-        .and_then(|t| t.str("textTag").map(str::to_owned))
-        .map(|t| ui.fonts.tag(&t).to_string())
+        .and_then(|t| t.str("textTag"))
+        .map(|t| ui.fonts.tag(t).to_string())
         .unwrap_or_default();
     text_field(ui, tab, label_field, o, &tag);
     if let Some(c) = cost {
@@ -1912,8 +1910,8 @@ fn dismantle_panel(
     let tag = tab
         .str("dynamiteTotalText")
         .and_then(|t| ui.record(t))
-        .and_then(|t| t.str("textTag").map(str::to_owned))
-        .map(|t| ui.fonts.tag(&t).to_string())
+        .and_then(|t| t.str("textTag"))
+        .map(|t| ui.fonts.tag(t).to_string())
         .unwrap_or_default();
     text_field(ui, tab, "dynamiteTotalText", o, &tag);
     text_field(
@@ -2226,9 +2224,8 @@ fn illusionist_window(
             ui.record_button_sound(r, b);
         }
     }
-    let fmt = ui.fonts.tag("tagTransmutePageFormat").to_string();
     let page = gd_sim::items::tooltip::format(
-        &fmt,
+        ui.fonts.tag("tagTransmutePageFormat"),
         &[
             gd_sim::items::tooltip::Arg::Num((v.page + 1) as f32),
             gd_sim::items::tooltip::Arg::Num(v.pages() as f32),
@@ -2283,8 +2280,8 @@ fn illusionist_window(
         let tag = m
             .str(label)
             .and_then(|t| ui.record(t))
-            .and_then(|t| t.str("textTag").map(str::to_owned))
-            .map(|t| ui.fonts.tag(&t).to_string())
+            .and_then(|t| t.str("textTag"))
+            .map(|t| ui.fonts.tag(t).to_string())
             .unwrap_or_default();
         text_field(ui, m, label, o, &tag);
         if let Some((f, n)) = number {

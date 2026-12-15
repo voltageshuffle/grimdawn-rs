@@ -60,8 +60,8 @@ const BUTTON: &str = HudSlot::MenuFolder.field();
 const BACKGROUND: &str = HudSlot::MenuFolderBackground.field();
 
 fn background(ui: &Ui) -> Option<(String, f32, f32)> {
-    let rec = ui.record(ui.hud_master())?.str(BACKGROUND)?.to_string();
-    match ui.widget(&rec)? {
+    let rec = ui.record(ui.hud_master())?.str(BACKGROUND)?;
+    match ui.widget(rec)? {
         Widget::Bitmap { bitmap, x, y } => Some((bitmap, x, y)),
         _ => None,
     }
@@ -94,10 +94,7 @@ pub fn background_rect(ui: &mut Ui, origin: Vec2) -> Option<URect> {
 }
 
 pub fn draw_folder(ui: &mut Ui, view: FolderView, to: Vec2) {
-    let Some(rec) = ui
-        .record(ui.hud_master())
-        .and_then(|m| m.str(BUTTON).map(str::to_owned))
-    else {
+    let Some(rec) = ui.record(ui.hud_master()).and_then(|m| m.str(BUTTON)) else {
         return;
     };
     if let Some(Widget::Button {
@@ -106,7 +103,7 @@ pub fn draw_folder(ui: &mut Ui, view: FolderView, to: Vec2) {
         x,
         y,
         ..
-    }) = ui.widget(&rec)
+    }) = ui.widget(rec)
     {
         let bitmap = down.filter(|_| view.open).unwrap_or(up);
         ui.bitmap(&bitmap, x, y, to);

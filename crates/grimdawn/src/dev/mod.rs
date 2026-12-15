@@ -34,6 +34,7 @@ impl Plugin for DevPlugin {
                 Update,
                 (
                     fps_log.run_if(|hooks: Res<Hooks>| hooks.render.fps),
+                    pos_log.run_if(|hooks: Res<Hooks>| hooks.render.log_pos),
                     path_test.run_if(|hooks: Res<Hooks>| hooks.gameplay.path_test.is_some()),
                 ),
             );
@@ -109,6 +110,34 @@ fn models(
         c.target = Vec3::new(0.0, 1.5, 0.0);
     }
     commands.insert_resource(SceneCamera);
+}
+
+/// `GD_LOG_POS`: logs the player's position and the camera's yaw and distance as the hooks that restore them
+/// (`GD_START`, `GD_CAM_YAW`, `GD_CAM_DIST`), at most once a second and only after one of them changed.
+fn pos_log(
+    time: Res<Time>,
+    mut state: Local<(f32, [f32; 5])>,
+    player: Query<&Transform, With<gd_game_core::player::Player>>,
+    cams: Query<&gd_game_core::camera::GameCamera>,
+) {
+    state.0 += time.delta_secs();
+    let (Some(t), Some(cam)) = (player.single(), cams.single()) else {
+        return;
+    };
+    let p = t.translation;
+    let now = [p.x, p.y, p.z, cam.yaw, cam.distance];
+    if state.0 < 1.0 || state.1 == now {
+        return;
+    }
+    *state = (0.0, now);
+    info!(
+        "GD_START={:.1},{:.1},{:.1} GD_CAM_YAW={:.1} GD_CAM_DIST={:.1}",
+        p.x,
+        p.y,
+        p.z,
+        cam.yaw.to_degrees(),
+        cam.distance
+    );
 }
 
 /// `GD_FPS`: logs the average / worst frame time every second, with the entity and animated-character

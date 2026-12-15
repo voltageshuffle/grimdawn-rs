@@ -293,7 +293,7 @@ pub(super) fn build_journal(
     );
     ui.req = reqs.single().copied().unwrap_or_default();
     layout.s = ui.s;
-    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("").to_string();
+    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("");
     let wr = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let o = Vec2::new(wr.x, wr.y);
     let db = &ui.data.db;
@@ -322,10 +322,10 @@ pub(super) fn build_journal(
         .into_iter()
         .take(if journal.devotion { 1 } else { 2 })
     {
-        if let Some(b) = ui.record(&field(pr, "background")) {
-            let p = b.str("bitmapName").unwrap_or("").to_string();
+        if let Some(b) = ui.record(field(pr, "background")) {
+            let p = b.str("bitmapName").unwrap_or("");
             ui.bitmap(
-                &p,
+                p,
                 num(b, "bitmapPositionX"),
                 num(b, "bitmapPositionY"),
                 o + Vec2::new(px, py),
@@ -342,7 +342,7 @@ pub(super) fn build_journal(
     .into_iter()
     .enumerate()
     {
-        if let Some(b) = ui.record(&field(rec, k)) {
+        if let Some(b) = ui.record(field(rec, k)) {
             let down = if journal.help {
                 i == 0
             } else if journal.devotion {
@@ -359,7 +359,7 @@ pub(super) fn build_journal(
             };
             let r = ui
                 .bitmap(
-                    &field(b, img),
+                    field(b, img),
                     num(b, "bitmapPositionX"),
                     num(b, "bitmapPositionY"),
                     o,
@@ -371,10 +371,10 @@ pub(super) fn build_journal(
             layout.tabs[i] = r;
         }
     }
-    if let Some(b) = ui.record(&field(rec, "closeButton")) {
+    if let Some(b) = ui.record(field(rec, "closeButton")) {
         layout.close = ui
             .bitmap(
-                &field(b, "bitmapNameUp"),
+                field(b, "bitmapNameUp"),
                 num(b, "bitmapPositionX"),
                 num(b, "bitmapPositionY"),
                 o,
@@ -444,7 +444,7 @@ pub(super) fn build_journal(
     });
     ui.root = inner;
     let mut y = jpane.y;
-    let text_rec = ui.record(&field(jr, "taskText"));
+    let text_rec = ui.record(field(jr, "taskText"));
     let desc_style = text_rec
         .as_ref()
         .map(|r| field(r, "fontStyle"))
@@ -455,33 +455,28 @@ pub(super) fn build_journal(
         field(jr, "objectiveTitleStyle"),
     );
     let checks: Vec<_> = ui
-        .record(&field(jr, "completeBitmap"))
-        .map(|r| {
-            r.strs("bitmaps")
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
+        .record(field(jr, "completeBitmap"))
+        .map(|r| r.strs("bitmaps"))
         .unwrap_or_default()
         .into_iter()
-        .map(|p| ui.image(&p))
+        .map(|p| ui.image(p))
         .collect();
     let major = ui.sc(num(jr, "majorRowHeight"));
     let minor = ui.sc(num(jr, "minorRowHeight"));
     let desc_lh = ui
         .fonts
-        .style(ui.data, &desc_style)
+        .style(ui.data, desc_style)
         .map_or(0.0, |st| st.scaled_size(ui.s) as f32);
-    let obj_lh = ui.line_height(&obj_style);
+    let obj_lh = ui.line_height(obj_style);
     if let Some(q) = list.iter().find(|q| Some(q.id) == journal.selected) {
-        if let Some(t) = ui.record(&field(jr, "questTitle")) {
+        if let Some(t) = ui.record(field(jr, "questTitle")) {
             let tb = TextBox::from_record(t);
             ui.text(&tb, Vec2::new(o.x + jx, y), &q.name);
             y += ui.sc(tb.rect.y + tb.rect.h);
         }
         let desc = |ui: &mut Ui, y: &mut f32, text: &str| {
-            for l in ui.wrap_lines(&desc_style, desc_w, text) {
-                ui.text_line(&desc_style, Vec2::new(content_x, *y), &l, 1.0);
+            for l in ui.wrap_lines(desc_style, desc_w, text) {
+                ui.text_line(desc_style, Vec2::new(content_x, *y), &l, 1.0);
                 *y += desc_lh;
             }
         };
@@ -500,9 +495,9 @@ pub(super) fn build_journal(
                 if !t.objectives.is_empty() {
                     y += ui.sc(num(jr, "objectiveSectionSpacing"));
                     let title = ui.fonts.tag("tagQuestObjectives").to_string();
-                    let lh = ui.line_height(&obj_title_style);
+                    let lh = ui.line_height(obj_title_style);
                     ui.text_line(
-                        &obj_title_style,
+                        obj_title_style,
                         Vec2::new(content_x, y + ((major - lh) * 0.5).round()),
                         &title,
                         1.0,
@@ -523,10 +518,10 @@ pub(super) fn build_journal(
                             }
                             None => (0.0, 0.0),
                         };
-                        let lines = ui.wrap_lines(&obj_style, desc_w - cw, text);
+                        let lines = ui.wrap_lines(obj_style, desc_w - cw, text);
                         let y0 = y;
                         for l in &lines {
-                            ui.text_line(&obj_style, Vec2::new(content_x + cw, y), l, 1.0);
+                            ui.text_line(obj_style, Vec2::new(content_x + cw, y), l, 1.0);
                             y += obj_lh;
                         }
                         y = y.max(y0 + ch);
@@ -536,10 +531,10 @@ pub(super) fn build_journal(
                 let header_y = y;
                 y += major;
                 let reward_style = field(jr, "rewardStyle");
-                let rlh = ui.line_height(&reward_style);
+                let rlh = ui.line_height(reward_style);
                 for r in &t.rewards {
                     ui.text_line(
-                        &reward_style,
+                        reward_style,
                         Vec2::new(content_x, y + ((minor - rlh) * 0.5).round()),
                         r,
                         1.0,
@@ -564,9 +559,9 @@ pub(super) fn build_journal(
                 if !t.rewards.is_empty() || !items.is_empty() {
                     let title = ui.fonts.tag("tagQuestRewards").to_string();
                     let rtitle = field(jr, "rewardTitleStyle");
-                    let lh = ui.line_height(&rtitle);
+                    let lh = ui.line_height(rtitle);
                     ui.text_line(
-                        &rtitle,
+                        rtitle,
                         Vec2::new(content_x, header_y + ((major - lh) * 0.5).round()),
                         &title,
                         1.0,
@@ -605,7 +600,7 @@ pub(super) fn build_journal(
     if content > jpane.h || jr.bool("alwaysShowScroll") {
         layout.bars[0] = scrollbar_live(
             &mut ui,
-            &sb_rec(jr),
+            sb_rec(jr),
             jpane.x + jpane.w,
             top,
             len,
@@ -624,7 +619,7 @@ pub(super) fn build_journal(
     // and the main-quest icon at the tree's x; the selected quest's row gets
     // `nodeBitmap` tinted `selectedColor` from `leftPaddingNode` over the tree
     // width less `rightPaddingNode`. Groups in the order of their first quest.
-    let Some(tree) = ui.record(&field(lr, "tree")) else {
+    let Some(tree) = ui.record(field(lr, "tree")) else {
         return;
     };
     let lpane = URect::new(
@@ -649,26 +644,21 @@ pub(super) fn build_journal(
         ui.sc(num(tree, "treeWidth")),
     );
     let group_style = ui
-        .record(&field(tree, "groupNameText"))
-        .and_then(|r| r.str("style").map(str::to_owned))
+        .record(field(tree, "groupNameText"))
+        .and_then(|r| r.str("style"))
         .unwrap_or_default();
     let (primary, secondary, selected_style) = (
         field(tree, "primaryStyle"),
         field(tree, "secondaryStyle"),
         field(tree, "selectedStyle"),
     );
-    let node = ui.image(&field(tree, "nodeBitmap"));
+    let node = ui.image(field(tree, "nodeBitmap"));
     let frames = |ui: &mut Ui, k: &str| -> Vec<Option<(Handle<Image>, UVec2)>> {
-        ui.record(&field(tree, k))
-            .map(|r| {
-                r.strs("bitmaps")
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
+        ui.record(field(tree, k))
+            .map(|r| r.strs("bitmaps"))
             .unwrap_or_default()
             .into_iter()
-            .map(|p| ui.image(&p))
+            .map(|p| ui.image(p))
             .collect()
     };
     let (expand, track) = (
@@ -676,9 +666,9 @@ pub(super) fn build_journal(
         frames(&mut ui, "trackBitmap"),
     );
     let star = ui
-        .record(&field(tree, "mainQuestIcon"))
-        .and_then(|r| r.str("bitmapName").map(str::to_owned))
-        .and_then(|p| ui.image(&p));
+        .record(field(tree, "mainQuestIcon"))
+        .and_then(|r| r.str("bitmapName"))
+        .and_then(|p| ui.image(p));
     let sel_color = Color::srgba(
         num(tree, "selectedColor.R") / 255.0,
         num(tree, "selectedColor.G") / 255.0,
@@ -719,7 +709,7 @@ pub(super) fn build_journal(
             "tagQuestJournalNoQuests"
         };
         let t = ui.fonts.tag(tag).to_string();
-        ui.text_line(&secondary, Vec2::new(tx, y), &t, 1.0);
+        ui.text_line(secondary, Vec2::new(tx, y), &t, 1.0);
     }
     let mut groups: Vec<&str> = Vec::new();
     for q in &list {
@@ -748,11 +738,11 @@ pub(super) fn build_journal(
             x += (r.w * 1.5).round();
             layout.groups.push((r, g.to_owned()));
         }
-        let glh = ui.line_height(&group_style);
+        let glh = ui.line_height(group_style);
         // PORT: cut the group name to the tree's right edge.
-        let gname = ui.truncate_line(&group_style, (tx + tree_w - rpad - x).max(0.0), g);
+        let gname = ui.truncate_line(group_style, (tx + tree_w - rpad - x).max(0.0), g);
         ui.text_line(
-            &group_style,
+            group_style,
             Vec2::new(x, y + ((gmajor - glh) * 0.5).round()),
             &gname,
             1.0,

@@ -106,8 +106,9 @@ pub struct GdTerrainMaterial {
 pub const MAX_PAINTABLE_ANGLE: f32 = 88.0;
 
 /// A terrain patch's triangles: the mesh's faces whose mean vertex normal, turned by `rotation`
-/// (the placement without its scale), has an up component of at least cos(`max_angle_deg`). Same vertices as
-/// the decoration's own parts (winding reversed the same way). `None` when no face qualifies.
+/// (the placement without its scale), has an up component of at least cos(`max_angle_deg`). Same vertex values as
+/// the decoration's own parts (winding reversed the same way), only those the triangles use, in first-use order (the
+/// layers blend, so the triangle order stays). `None` when no face qualifies.
 pub fn patch_mesh(msh: &gd_formats::msh::Mesh, rotation: Mat3, max_angle_deg: f32) -> Option<Mesh> {
     let v = &msh.vertices;
     let n = msh.num_vertices as usize;
@@ -135,10 +136,26 @@ pub fn patch_mesh(msh: &gd_formats::msh::Mesh, rotation: Mat3, max_angle_deg: f3
     if idx.is_empty() {
         return None;
     }
+    let mut remap = vec![u32::MAX; n];
+    let mut used: Vec<u32> = Vec::new();
+    for i in &mut idx {
+        let r = &mut remap[usize::from(*i)];
+        if *r == u32::MAX {
+            *r = used.len() as u32;
+            used.push(u32::from(*i));
+        }
+        *i = *r as u16;
+    }
+    let tangents = crate::model::msh_tangents(msh);
+    let gather = |src: &[[f32; 3]]| used.iter().map(|&u| src[u as usize]).collect();
     Some(Mesh {
-        positions: v.positions.clone(),
-        normals: v.normals.clone(),
-        tangents: crate::model::msh_tangents(msh),
+        positions: gather(&v.positions),
+        normals: gather(&v.normals),
+        tangents: if tangents.is_empty() {
+            Vec::new()
+        } else {
+            used.iter().map(|&u| tangents[u as usize]).collect()
+        },
         indices: Indices::U16(idx),
         ..Mesh::new()
     })
@@ -191,8 +208,8 @@ pub fn patch_material(
     })
 }
 
-/// Terrain quality 3 from `detailLevel`, read every frame as the engine reads `GraphicsEngine.terrainQuality`:
-/// sets each terrain material's quality flag. PORT: the engine also needs its deferred flag
+/// Terrain quality 3 from `detailLevel`: sets each terrain material's quality flag when the options change (a new
+/// level material takes it in [`TerrainCpu::material`], its patches copy it). PORT: the engine also needs its deferred flag
 /// (`GraphicsEngineOptions.flags` bit 0x80000, generation 7 / 8); the port is always deferred-like.
 pub fn sync_terrain_quality(
     options: Res<gd_game_core::options::GameOptions>,
@@ -251,7 +268,7 @@ fn terrain_blocks(t: &Terrain, xs: Range<usize>, zs: Range<usize>) -> SceneBlock
             ));
         }
     }
-    SceneBlocks(out)
+    SceneBlocks::new(out)
 }
 
 pub struct TerrainChunk {
@@ -272,15 +289,18 @@ pub struct TerrainCpu {
 }
 
 impl TerrainCpu {
+    /// The chunks and the level material; `ultra`: terrain quality 3 ([`is_ultra`], `grid.z`).
     pub fn material(
         self,
         origin: Vec3,
+        ultra: bool,
         images: &mut Assets<Image>,
         defaults: &GdDefaults,
     ) -> (Vec<TerrainChunk>, GdTerrainMaterial) {
         debug_assert_eq!(self.colors.len(), self.layers.len() * layer_bytes());
         let mut params = self.params;
         params.origin = origin.extend(params.origin.w);
+        params.grid.z = if ultra { 1.0 } else { 0.0 };
         let n = self.layers.len() as u32;
         let mips = LAYER_SIZE.ilog2() + 1;
         let repeat = ImageSampler {
@@ -387,6 +407,7 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> anyhow::Result<Terrain
     // vertices, so 16-bit indices.
     let span = CHUNK * BLOCK;
     let mut chunks = Vec::new();
+    let mut mesh_scratch = anvil_scene::mesh::MeshScratch::default();
     for z0 in (0..h - 1).step_by(span) {
         let z1 = (z0 + span).min(h - 1);
         for x0 in (0..w - 1).step_by(span) {
@@ -418,13 +439,15 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> anyhow::Result<Terrain
                     uvs.push([x as f32, z as f32]);
                 }
             }
-            let mesh = Mesh {
+            let mut mesh = Mesh {
                 positions,
                 normals,
                 uv0: uvs,
                 indices: Indices::U16(idx),
                 ..Mesh::new()
             };
+            // Opaque and depth-tested: the triangle order is free. The vertices only hole cells use drop out.
+            mesh.optimize(true, &mut mesh_scratch);
             chunks.push(TerrainChunk {
                 mesh,
                 blocks: terrain_blocks(t, x0..x1, z0..z1),
@@ -681,7 +704,7 @@ fn load_tex(data: &GameData, path: &str) -> anyhow::Result<Vec<u8>> {
     let dds = &tex.frames[0];
     let rgba = dds.decode_rgba8(0)?;
     Ok(with_mips(
-        resample(&rgba, dds.width, dds.height, LAYER_SIZE),
+        resample(rgba, dds.width, dds.height, LAYER_SIZE),
         LAYER_SIZE,
     ))
 }
@@ -697,11 +720,11 @@ fn layer_textures<'a>(data: &GameData, bag: &'a mut LayerBag, key: Sym) -> &'a L
 
 fn decode_layer(data: &GameData, key: Sym) -> LayerTex {
     let rec = data.db.get(key.as_str());
-    let s = |k: &str| rec.as_ref().and_then(|r| r.str(k).map(str::to_owned));
+    let s = |k: &str| rec.and_then(|r| r.str(k));
     let color = s("TextureFileName1")
         .ok_or_else(|| anyhow::anyhow!("no TextureFileName1"))
-        .and_then(|p| load_tex(data, &p));
-    let normal = s("BumpMapFileName1").map(|p| load_tex(data, &p));
+        .and_then(|p| load_tex(data, p));
+    let normal = s("BumpMapFileName1").map(|p| load_tex(data, p));
     LayerTex {
         color: color.unwrap_or_else(|e| {
             warn!("terrain layer {key}: {e:#}");
@@ -711,9 +734,12 @@ fn decode_layer(data: &GameData, key: Sym) -> LayerTex {
             Some(Ok(n)) => n,
             _ => solid([128, 128, 255, 0]),
         },
-        snow: s("ShaderFileName").is_some_and(|p| p.to_ascii_lowercase().contains("snow")),
+        snow: s("ShaderFileName").is_some_and(|p| {
+            p.as_bytes()
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b"snow"))
+        }),
         spec_power: rec
-            .as_ref()
             .and_then(|r| r.f32("specularPower"))
             .unwrap_or(TERRAIN_SPECULAR_POWER)
             .max(1e-3),
@@ -727,7 +753,12 @@ fn solid(c: [u8; 4]) -> Vec<u8> {
     with_mips(base, LAYER_SIZE)
 }
 
-fn resample(src: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
+/// Bilinear resample of `src` (`w`×`h` RGBA8) to `size`²; at `size`² already the samples land on the texels, so
+/// `src` comes back as it is.
+fn resample(src: Vec<u8>, w: u32, h: u32, size: u32) -> Vec<u8> {
+    if w == size && h == size {
+        return src;
+    }
     let mut out = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         let fy = ((y as f32 + 0.5) * h as f32 / size as f32 - 0.5).clamp(0.0, (h - 1) as f32);
@@ -748,12 +779,23 @@ fn resample(src: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
     out
 }
 
-fn with_mips(mut level: Vec<u8>, size: u32) -> Vec<u8> {
-    let mut out = level.clone();
+/// `out` (a `size`² RGBA8 level) followed by its box-filtered mips down to 1², each built from the one before.
+fn with_mips(mut out: Vec<u8>, size: u32) -> Vec<u8> {
+    let mut total = 0;
+    let mut s = size as usize;
+    while s > 0 {
+        total += s * s * 4;
+        s /= 2;
+    }
+    out.reserve_exact(total - out.len());
+    let mut src = 0;
     let mut s = size;
     while s > 1 {
         let n = s / 2;
-        let mut next = vec![0u8; (n * n * 4) as usize];
+        let dst = out.len();
+        out.resize(dst + (n * n * 4) as usize, 0);
+        let (prev, next) = out.split_at_mut(dst);
+        let level = &prev[src..];
         for y in 0..n {
             for x in 0..n {
                 for c in 0..4 {
@@ -766,8 +808,7 @@ fn with_mips(mut level: Vec<u8>, size: u32) -> Vec<u8> {
                 }
             }
         }
-        out.extend_from_slice(&next);
-        level = next;
+        src = dst;
         s = n;
     }
     out

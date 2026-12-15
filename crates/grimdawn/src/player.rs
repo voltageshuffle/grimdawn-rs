@@ -23,6 +23,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_default::<gd_game::movement::MouseCommand>()
+            .init_default::<GroundMemo>()
             .add_systems(
                 Update,
                 (
@@ -190,8 +191,51 @@ fn walk_to_nearby(
     }
 }
 
-/// First point where the cursor ray passes below the walkable ground.
-pub fn pick_ground(ray: Ray3d, nav: &gd_sim::nav::NavWorld) -> Option<Vec3> {
+/// The ground point under the cursor (`InGameUI::PickGroundUnderCursor`): the first terrain or physics-mesh face
+/// not marked Unwalkable the cursor ray meets ([`gd_game::collision::WorldCollision::ray_hit`]); hit boxes and
+/// Unwalkable faces (a wall, a fence) let the ray through to what lies behind. A move there goes to the nav cell
+/// nearest it (`gd_game::movement::move_request`). PORT: a ray that meets nothing takes the first point where it
+/// passes below the walkable ground.
+fn pick_ground(
+    ray: Ray3d,
+    coll: &gd_game::collision::WorldCollision,
+    nav: &gd_sim::nav::NavWorld,
+) -> Option<Vec3> {
+    coll.ray_hit(ray.origin, *ray.direction, 400.0)
+        .or_else(|| below_nav(ray, nav))
+}
+
+/// The last [`pick_ground`]: its frame and ray, and the point. The frame is part of the key: the world under an
+/// unmoved cursor changes as levels stream in.
+#[derive(Resource, Default)]
+pub struct GroundMemo {
+    key: Option<(u32, Ray3d)>,
+    point: Option<Vec3>,
+}
+
+/// The ground point under the cursor for the systems that act on it (the cursor record, the held move, the
+/// casts, a channel's aim, a pet order): the cursor and the camera stay put through `Update`, so the first of them
+/// to ask in a frame picks and the others get its point.
+#[derive(anvil_ecs::system::SystemParam)]
+pub struct GroundPick<'w> {
+    memo: ResMut<'w, GroundMemo>,
+    frame: Res<'w, anvil_app::frame::FrameCount>,
+    coll: Res<'w, gd_game::collision::WorldCollision>,
+    pub nav: Res<'w, Nav>,
+}
+
+impl GroundPick<'_> {
+    pub fn at(&mut self, ray: Ray3d) -> Option<Vec3> {
+        let key = Some((self.frame.0, ray));
+        if self.memo.key != key {
+            let point = pick_ground(ray, &self.coll, &self.nav.0);
+            *self.memo = GroundMemo { key, point };
+        }
+        self.memo.point
+    }
+}
+
+fn below_nav(ray: Ray3d, nav: &gd_sim::nav::NavWorld) -> Option<Vec3> {
     let mut prev = ray.origin;
     let mut t = 0.0;
     while t < 400.0 {
@@ -224,7 +268,7 @@ fn move_input(
         Res<Window>,
         Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
         Res<Time>,
-        Res<Nav>,
+        GroundPick,
         Query<
             (
                 &MovePath,
@@ -328,7 +372,7 @@ fn click_to_move(
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
     time: Res<Time>,
-    nav: Res<Nav>,
+    mut ground: GroundPick,
     players: Query<
         (
             &MovePath,
@@ -449,7 +493,7 @@ fn click_to_move(
     let Some(cursor) = win.cursor_position() else {
         return;
     };
-    let Ok(ray) = cam.viewport_to_world(cam_tf, cursor) else {
+    let Ok(ray) = cam.screen_projection(cam_tf).viewport_to_world(cursor) else {
         return;
     };
     if move_key {
@@ -566,7 +610,7 @@ fn click_to_move(
     // the ground point under the cursor.
     orders.write(PlayerOrder::Move {
         to: walk_to,
-        ground: pick_ground(ray, &nav.0),
+        ground: ground.at(ray),
         camera: cam_tf.translation(),
     });
 }

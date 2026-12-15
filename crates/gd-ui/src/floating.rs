@@ -348,7 +348,9 @@ fn update_texts(
 ) {
     let dt = time.delta_secs() * 1000.0;
     let ds = dt * 0.001;
-    let cam = cams.single();
+    let cam = cams
+        .single()
+        .map(|(cam, ct)| (cam.screen_projection(ct), ct.up().as_vec3()));
     list.slots.retain_mut(|s| {
         s.2 += dt;
         s.2 <= 3000.0
@@ -411,12 +413,12 @@ fn update_texts(
             return true;
         };
         let shown = e.delay <= 0.0
-            && cam.is_some_and(|(cam, ct)| {
+            && cam.is_some_and(|(screen, up)| {
                 let centre = e.position + e.offset;
                 let h = e.size * e.scale * 0.009;
                 let (Ok(c), Ok(top)) = (
-                    cam.world_to_viewport(ct, centre),
-                    cam.world_to_viewport(ct, centre + ct.up().as_vec3() * h),
+                    screen.world_to_viewport(centre),
+                    screen.world_to_viewport(centre + up * h),
                 ) else {
                     return false;
                 };

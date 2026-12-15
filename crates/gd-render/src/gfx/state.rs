@@ -1,9 +1,8 @@
 //! Pipeline state the drawers share: the engine's blend factors, a single colour target, the reverse-Z depth test.
 
-use core::hash::Hash;
+use alloc::vec::Vec;
 
 use anvil_gfx::gpu;
-use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetEvent, AssetId, AssetTable};
 
 /// The target's alpha is kept (the glow view's outline mask rides it).
@@ -141,12 +140,124 @@ fn texture_desc(
     }
 }
 
-/// A material's GPU record buffer and what it last held; `checked` is the [`Stamps::frame`] its record was last
-/// resolved at.
-pub(super) struct MaterialBuffer<R> {
-    pub(super) buffer: gpu::Buffer,
-    pub(super) record: R,
-    pub(super) checked: u64,
+/// A material's GPU record buffer, its device address and what it last held; `checked` is the [`Stamps::frame`]
+/// its record was last resolved at.
+struct MaterialBuffer<R> {
+    buffer: gpu::Buffer,
+    address: u64,
+    record: R,
+    checked: u64,
+}
+
+/// One drawer's material record buffers, dense by asset slot. A buffer lives until its material is pruned, not
+/// until a frame stops drawing it.
+pub(super) struct MaterialTable<M, R> {
+    table: AssetTable<M, MaterialBuffer<R>>,
+    /// The ids `table` holds (it cannot be walked), for pruning.
+    ids: Vec<AssetId<M>>,
+    /// The [`Stamps::frame`] of the last [`Self::prune_removed`] that pruned.
+    pruned: u64,
+}
+
+impl<M, R> Default for MaterialTable<M, R> {
+    fn default() -> Self {
+        Self {
+            table: AssetTable::default(),
+            ids: Vec::new(),
+            pruned: 0,
+        }
+    }
+}
+
+impl<M, R: bytemuck::Pod> MaterialTable<M, R> {
+    /// Destroys the buffers of the materials `live` denies. Before the frame's first [`Self::upload`]: a removed
+    /// asset's slot may be reused.
+    pub(super) fn prune(&mut self, gfx: &gpu::Device, live: impl Fn(AssetId<M>) -> bool) {
+        let table = &mut self.table;
+        self.ids.retain(|&id| {
+            let live = live(id);
+            if !live && let Some(m) = table.remove(id) {
+                gfx.destroy_buffer(m.buffer);
+            }
+            live
+        });
+    }
+
+    /// [`Self::prune`] when a material was removed since the last one ([`Stamps::removed`]).
+    pub(super) fn prune_removed(
+        &mut self,
+        gfx: &gpu::Device,
+        stamps: &Stamps<M>,
+        live: impl Fn(AssetId<M>) -> bool,
+    ) {
+        if stamps.removed() > self.pruned {
+            self.pruned = stamps.frame();
+            self.prune(gfx, live);
+        }
+    }
+
+    /// The address of `id`'s record if it still holds ([`Stamps::is_fresh`]).
+    #[inline]
+    pub(super) fn fresh(&self, stamps: &Stamps<M>, id: AssetId<M>) -> Option<u64> {
+        self.table
+            .get(id)
+            .filter(|m| stamps.is_fresh(id, m.checked))
+            .map(|m| m.address)
+    }
+
+    /// Creates the buffer for `id`'s `record`, or rewrites it if the record changed; returns its device address.
+    pub(super) fn upload(
+        &mut self,
+        gfx: &gpu::Device,
+        label: &'static str,
+        id: AssetId<M>,
+        record: R,
+        checked: u64,
+    ) -> u64 {
+        if let Some(cached) = self.table.get_mut(id) {
+            if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
+                gfx.write_buffer(cached.buffer, 0, bytemuck::bytes_of(&record));
+                cached.record = record;
+            }
+            cached.checked = checked;
+            return cached.address;
+        }
+        let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&record),
+            usage: gpu::BufferUsages::COPY_DST,
+        });
+        let address = gfx.buffer_address(buffer);
+        self.table.insert(
+            id,
+            MaterialBuffer {
+                buffer,
+                address,
+                record,
+                checked,
+            },
+        );
+        self.ids.push(id);
+        address
+    }
+
+    /// Destroys `id`'s buffer, if any (its record cannot be resolved now).
+    #[cold]
+    pub(super) fn remove(&mut self, gfx: &gpu::Device, id: AssetId<M>) {
+        if let Some(m) = self.table.remove(id) {
+            gfx.destroy_buffer(m.buffer);
+            self.ids.retain(|&held| held != id);
+        }
+    }
+
+    /// Destroys every buffer.
+    pub(super) fn clear(&mut self, gfx: &gpu::Device) {
+        for id in self.ids.drain(..) {
+            if let Some(m) = self.table.remove(id) {
+                gfx.destroy_buffer(m.buffer);
+            }
+        }
+    }
 }
 
 /// When each material of one asset type last changed, in the renderer's frames: a cached record resolved at frame
@@ -246,43 +357,6 @@ impl MaterialStamps {
         self.terrain.sync_textures(generation);
         self.decal.sync_textures(generation);
         self.envmap.sync_textures(generation);
-    }
-}
-
-/// Create the buffer for `key`'s `record`, or rewrite it if the record changed; returns its device address.
-pub(super) fn upload_material<K: Hash + Eq, R: bytemuck::Pod>(
-    gfx: &gpu::Device,
-    label: &'static str,
-    materials: &mut HashMap<K, MaterialBuffer<R>>,
-    key: K,
-    record: R,
-    checked: u64,
-) -> u64 {
-    match materials.get_mut(&key) {
-        Some(cached) => {
-            if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
-                gfx.write_buffer(cached.buffer, 0, bytemuck::bytes_of(&record));
-                cached.record = record;
-            }
-            cached.checked = checked;
-            gfx.buffer_address(cached.buffer)
-        }
-        None => {
-            let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::bytes_of(&record),
-                usage: gpu::BufferUsages::COPY_DST,
-            });
-            materials.insert(
-                key,
-                MaterialBuffer {
-                    buffer,
-                    record,
-                    checked,
-                },
-            );
-            gfx.buffer_address(buffer)
-        }
     }
 }
 

@@ -20,8 +20,8 @@
 //! ## Camera shake (`Game.ScreenShake`, LUA-15)
 //! The engine's `Game.ScreenShake(vec, secs, amplitude)` is a game event type 7 → the same
 //! `GameCamera::Update` shake as a skill's (`gd_render::camera::apply_shake`, the [`CameraShake`]
-//! message). The story host sets [`ScreenShake`] (amplitude + seconds left); this bridge forwards a
-//! fresh value to the camera as a [`CameraShake`] and decays `secs_left` by the game frame's dt.
+//! message). The story host sets and decays [`ScreenShake`] (amplitude + seconds left); this bridge only
+//! reads it, forwarding each new shake (`seq`) to the camera as a [`CameraShake`].
 //! PORT: the resource carries no position, so the shake is the player's own (`own`, always applied).
 use crate::prelude::*;
 use anvil_platform::collections::{HashMap, HashSet};
@@ -76,6 +76,8 @@ struct Entry {
 struct Bubbles {
     root: Option<Entity>,
     entries: HashMap<Entity, Entry>,
+    /// The speakers with a live bubble this frame, refilled each frame.
+    active: HashSet<Entity>,
 }
 
 /// The speaker's speech point: the `HeadEffect` attach point (bind pose), else 1.6 m up (the floating
@@ -130,7 +132,10 @@ fn say_bubbles(
     if size.x == 0 || size.y == 0 {
         return;
     }
-    let Some((cam, cam_gt)) = cams.single() else {
+    let Some(screen) = cams
+        .single()
+        .map(|(cam, cam_gt)| cam.screen_projection(cam_gt))
+    else {
         return;
     };
     let scale = assets.scale(size);
@@ -138,12 +143,12 @@ fn say_bubbles(
     let sf = win.scale_factor();
     let generation = assets.fonts.generation;
 
-    let mut active = HashSet::default();
+    state.active.clear();
     for (e, bubble, gt, ch) in &speakers {
         if now >= bubble.until {
             continue;
         }
-        active.insert(e);
+        state.active.insert(e);
         let s = sig(&bubble.tag, generation, size, scale);
         let rebuild = state.entries.get(&e).is_none_or(|en| en.sig != s);
         if rebuild {
@@ -175,8 +180,8 @@ fn say_bubbles(
             }
             let w = tw + 2.0 * pad;
             let h = lh * lines.len() as f32 + 2.0 * pad;
-            let p = cam
-                .world_to_viewport(cam_gt, head(gt, ch, &meshes))
+            let p = screen
+                .world_to_viewport(head(gt, ch, &meshes))
                 .ok()
                 .map(|p| p * sf);
             let (left, top, vis) = match p {
@@ -229,21 +234,30 @@ fn say_bubbles(
             continue;
         };
         if let Ok((mut node, mut vis)) = nodes.get_mut(en.container) {
-            match cam.world_to_viewport(cam_gt, head(gt, ch, &meshes)).ok() {
+            match screen.world_to_viewport(head(gt, ch, &meshes)).ok() {
                 Some(p) => {
                     let p = p * sf;
-                    node.left = Val::Px((p.x - en.w * 0.5) * inv);
-                    node.top = Val::Px((p.y - en.h * 2.0) * inv);
-                    *vis = Visibility::Inherited;
+                    let (left, top) = (
+                        Val::Px((p.x - en.w * 0.5) * inv),
+                        Val::Px((p.y - en.h * 2.0) * inv),
+                    );
+                    if node.left != left || node.top != top {
+                        node.left = left;
+                        node.top = top;
+                    }
+                    vis.set_if_neq(Visibility::Inherited);
                 }
-                None => *vis = Visibility::Hidden,
+                None => {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
             }
         }
         let left = bubble.until - now;
         fader.set(en.container, if left < FADE { left.max(0.0) } else { 1.0 });
     }
-    state.entries.retain(|&e, en| {
-        if active.contains(&e) {
+    let st = &mut *state;
+    st.entries.retain(|&e, en| {
+        if st.active.contains(&e) {
             true
         } else {
             commands.entity(en.container).try_despawn();
@@ -252,15 +266,14 @@ fn say_bubbles(
     });
 }
 
-/// Forwards a fresh [`ScreenShake`] to the render camera and decays its `secs_left` by the game frame's
-/// dt; [`gd_render::camera::apply_shake`] runs the offset.
+/// Forwards a new [`ScreenShake`] (by `seq`) to the render camera; [`gd_render::camera::apply_shake`]
+/// runs the offset.
 fn screen_shake(
-    mut shake: ResMut<ScreenShake>,
-    time: Res<Time>,
+    shake: Res<ScreenShake>,
     mut writer: MessageWriter<gd_game_core::visuals::CameraShake>,
-    mut last: Local<f32>,
+    mut last: Local<u32>,
 ) {
-    if shake.secs_left > 0.0 && shake.secs_left != *last {
+    if shake.seq != *last && shake.secs_left > 0.0 {
         writer.write(gd_game_core::visuals::CameraShake {
             ms: shake.secs_left * 1000.0,
             amp: shake.amplitude,
@@ -268,8 +281,5 @@ fn screen_shake(
             own: true,
         });
     }
-    if shake.secs_left != 0.0 {
-        shake.secs_left = (shake.secs_left - time.delta_secs()).max(0.0);
-    }
-    *last = shake.secs_left;
+    *last = shake.seq;
 }

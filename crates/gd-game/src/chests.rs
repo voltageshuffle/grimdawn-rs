@@ -206,9 +206,7 @@ pub fn open_chests(
         };
         chest.opened = true;
         states.opened.insert(chest.key);
-        stats.write(crate::play_stats::PlayStat::ChestOpened(
-            chest.record.as_str().to_owned(),
-        ));
+        stats.write(crate::play_stats::PlayStat::ChestOpened(chest.record));
         if let Some(pak) = rec.str("idleToActiveSound") {
             sound.write(PlaySound { pak, at: Some(at) });
         }
@@ -226,9 +224,7 @@ pub fn open_chests(
     chest.opened = true;
     states.opened.insert(chest.key);
     info!("chest {} opened at {at:.1}", chest.record);
-    stats.write(crate::play_stats::PlayStat::ChestOpened(
-        chest.record.as_str().to_owned(),
-    ));
+    stats.write(crate::play_stats::PlayStat::ChestOpened(chest.record));
     if let Some(pak) = rec.str("openSound").filter(|s| !s.is_empty()) {
         sound.write(PlaySound { pak, at: Some(at) });
     }
@@ -374,6 +370,9 @@ pub fn story_locks(
             locks.insert(id, locked);
         }
     }
+    if locks.is_empty() {
+        return;
+    }
     for mut c in &mut chests {
         if let ChestKey::Story(id) = c.key
             && let Some(&l) = locks.get(&id)
@@ -446,7 +445,13 @@ pub fn shrine_timers(
         return;
     };
     for (gt, mut chest) in &mut chests {
-        if !chest.shrine {
+        // Only an active or dormant crate has timers running.
+        if !chest.shrine
+            || !matches!(
+                chest.phase,
+                ShrinePhase::Active(..) | ShrinePhase::Dormant(_)
+            )
+        {
             continue;
         }
         let Some(rec) = data.db.get_sym(chest.record) else {

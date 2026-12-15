@@ -175,13 +175,14 @@ pub struct Effect {
     pub emitters: Vec<EmitterRuntime>,
     pub local_orient_fix: bool,
     pub despawn_when_complete: bool,
+    /// This frame's [`coords_of`] the entity, set by [`update_effects`]' parallel pass for its serial one.
+    coords: Coords,
 }
 
 pub struct EmitterRuntime {
     pub state: EmitterState,
     pub draw: Option<Draw>,
     pub light: Option<Entity>,
-    pub drop_decal: Option<gd_formats::sym::Sym>,
 }
 
 /// An emitter's mesh entity: a shared static quad mesh of `cap` particles and
@@ -271,7 +272,7 @@ impl FxAssets {
                 FxLoad::Texture(
                     bytes
                         .and_then(gd_formats::tex::Tex::parse_owned)
-                        .and_then(|t| render::flipbook_image(&t))
+                        .and_then(render::flipbook_image)
                         .inspect_err(|e| warn!("particle texture {key}: {e:#}"))
                         .ok()
                         .map(Box::new),
@@ -349,7 +350,7 @@ impl FxAssets {
             .vfs
             .read(key.as_str())
             .and_then(gd_formats::tex::Tex::parse_owned)
-            .and_then(|t| render::flipbook_image(&t));
+            .and_then(render::flipbook_image);
         let t = match r {
             Ok((img, n)) => Some((images.add(img), n)),
             Err(e) => {
@@ -837,18 +838,14 @@ fn init_effects(
                         .put(crate::render::point_shadow::ShadowPriority(1));
                 }
             }
-            emitters.push(EmitterRuntime {
-                state,
-                draw,
-                light,
-                drop_decal: d.drop_decal,
-            });
+            emitters.push(EmitterRuntime { state, draw, light });
         }
         commands.entity(e).put(Effect {
             pfx,
             emitters,
             local_orient_fix: orient_fix,
             despawn_when_complete: spec.despawn_when_complete,
+            coords: Coords::IDENTITY,
         });
         held.remove(&e);
     }
@@ -950,6 +947,7 @@ fn update_effects(
         |(_, mut effect, g, inherited, _, stop, other_view, anchored)| {
             let coords = coords_of(g);
             let effect = &mut *effect;
+            effect.coords = coords;
             if stop {
                 for em in &mut effect.emitters {
                     em.state.stopped = true;
@@ -1010,9 +1008,9 @@ fn update_effects(
             }
         },
     );
-    for (e, mut effect, g, inherited, restart, stop, other_view, _) in &mut fx {
-        let coords = coords_of(g);
+    for (e, mut effect, _, inherited, restart, stop, other_view, _) in &mut fx {
         let effect = &mut *effect;
+        let coords = effect.coords;
         if !simulated(coords.pos, inherited, other_view, focus) {
             if stop && effect.despawn_when_complete {
                 commands.entity(e).try_despawn();
@@ -1039,26 +1037,25 @@ fn update_effects(
             .expect("a running effect holds its file");
         for (d, em) in pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
             // Dead particles' drop decals (sim space → world: local emitters
-            // live in the effect's coords).
-            for (p, yaw) in em.state.dropped.drain(..) {
-                let Some(decal) = em.drop_decal else {
-                    continue;
-                };
-                let world = if d.local() {
-                    if effect.local_orient_fix {
-                        coords.pos + p
+            // live in the effect's coords). Only an emitter with a drop decal fills `dropped`.
+            if let Some(decal) = d.drop_decal {
+                for (p, yaw) in em.state.dropped.drain(..) {
+                    let world = if d.local() {
+                        if effect.local_orient_fix {
+                            coords.pos + p
+                        } else {
+                            coords.rot * p + coords.pos
+                        }
                     } else {
-                        coords.rot * p + coords.pos
-                    }
-                } else {
-                    p
-                };
-                let rot = Quat::from_rotation_y(yaw.to_radians());
-                commands.spawn((
-                    DropDecal(decal),
-                    GroundTilt,
-                    Transform::from_translation(world).with_rotation(rot),
-                ));
+                        p
+                    };
+                    let rot = Quat::from_rotation_y(yaw.to_radians());
+                    commands.spawn((
+                        DropDecal(decal),
+                        GroundTilt,
+                        Transform::from_translation(world).with_rotation(rot),
+                    ));
+                }
             }
             complete &= em.state.is_complete();
             if let Some(dr) = &mut em.draw {

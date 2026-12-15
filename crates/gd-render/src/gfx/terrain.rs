@@ -83,12 +83,12 @@ impl TerrainPipelines {
         depth_compare: gpu::vk::CompareOp,
     ) -> Option<gpu::RenderPipeline> {
         let v = (format, depth_format, tangents, blended, depth_compare);
-        if !self.variants.contains_key(&v) {
-            let p =
-                build_variant(gfx, format, depth_format, tangents, blended, depth_compare).ok()?;
-            self.variants.insert(v, p);
+        if let Some(&p) = self.variants.get(&v) {
+            return Some(p);
         }
-        self.variants.get(&v).copied()
+        let p = build_variant(gfx, format, depth_format, tangents, blended, depth_compare).ok()?;
+        self.variants.insert(v, p);
+        Some(p)
     }
 }
 
@@ -117,13 +117,10 @@ fn build_variant(
     ))
 }
 
-type CachedMaterial = state::MaterialBuffer<TerrainMaterial>;
-
 #[derive(Default)]
 pub struct TerrainFrame {
-    materials: HashMap<AssetId<GdTerrainMaterial>, CachedMaterial>,
+    materials: state::MaterialTable<GdTerrainMaterial, TerrainMaterial>,
     draws: Vec<RecordedDraw>,
-    visible_draws: Vec<usize>,
     records: Vec<DrawData>,
     /// The point lights each record's draw can reach ([`super::world::light_mask`]).
     light_masks: Vec<[u32; 2]>,
@@ -133,8 +130,12 @@ pub struct TerrainFrame {
     shadow_views: Option<super::shadow::ShadowViews>,
 }
 
+/// A draw `prepare` kept, with its mesh's buffers (the mesh table does not change between `prepare` and `record`).
 struct RecordedDraw {
-    mesh: AssetId<anvil_scene::mesh::Mesh>,
+    vertex_buffer: gpu::Buffer,
+    index_buffer: gpu::Buffer,
+    index_format: gpu::vk::IndexType,
+    index_count: u32,
     pipeline: gpu::RenderPipeline,
     material: u64,
 }
@@ -176,37 +177,24 @@ impl TerrainFrame {
         } else {
             gpu::vk::CompareOp::LESS_OR_EQUAL
         };
-        self.visible_draws.clear();
         let frustum = super::world::view_frustum(view);
-        for (index, draw) in draws.iter().enumerate() {
-            let Some(mesh) = meshes.get(draw.mesh) else {
-                continue;
-            };
-            // An oblique clip plane still gives conservative clip-space half-spaces.
-            if !super::world::bounds_visible(mesh.bounds, draw.world_from_local, &frustum) {
-                continue;
-            }
-            self.visible_draws.push(index);
-        }
         self.draws.clear();
         self.records.clear();
         self.light_masks.clear();
-        self.materials.retain(|id, m| {
-            let live = materials.get(*id).is_some();
-            if !live {
-                gfx.destroy_buffer(m.buffer);
-            }
-            live
-        });
+        self.materials
+            .prune_removed(gfx, stamps, |id| materials.get(id).is_some());
         let bones = gfx.buffer_address(default_bones);
         // The last draw's material and pipeline: consecutive chunks mostly share both.
         let mut last_material: Option<(AssetId<GdTerrainMaterial>, u64)> = None;
         let mut last_pipeline: Option<(bool, bool, gpu::RenderPipeline)> = None;
-        for vi in 0..self.visible_draws.len() {
-            let draw = &draws[self.visible_draws[vi]];
+        for draw in draws {
             let Some(gpu) = meshes.get(draw.mesh) else {
                 continue;
             };
+            // An oblique clip plane still gives conservative clip-space half-spaces.
+            if !super::world::bounds_visible(gpu.bounds, draw.world_from_local, &frustum) {
+                continue;
+            }
             // Only meshes with a real tangent attribute take the tangent frame (patches whose
             // decoration carries tangents); the grid chunks have none — the zero upload default
             // would collapse the normal frame to NaN.
@@ -255,7 +243,10 @@ impl TerrainFrame {
                 draw.world_from_local,
             ));
             self.draws.push(RecordedDraw {
-                mesh: draw.mesh,
+                vertex_buffer: gpu.vertex_buffer,
+                index_buffer: gpu.index_buffer,
+                index_format: gpu.index_format,
+                index_count: gpu.index_count,
                 pipeline,
                 material,
             });
@@ -289,10 +280,8 @@ impl TerrainFrame {
         stamps: &state::Stamps<GdTerrainMaterial>,
         id: AssetId<GdTerrainMaterial>,
     ) -> Option<u64> {
-        if let Some(cached) = self.materials.get(&id)
-            && stamps.is_fresh(id, cached.checked)
-        {
-            return Some(gfx.buffer_address(cached.buffer));
+        if let Some(address) = self.materials.fresh(stamps, id) {
+            return Some(address);
         }
         let mat = materials.get(id)?;
         let colors = textures.get(mat.colors.id())?;
@@ -311,10 +300,9 @@ impl TerrainFrame {
             ],
             _pad: [0; 2],
         };
-        Some(state::upload_material(
+        Some(self.materials.upload(
             gfx,
             "anvil_gfx_terrain_material",
-            &mut self.materials,
             id,
             record,
             stamps.frame(),
@@ -332,7 +320,6 @@ impl TerrainFrame {
         encoder: &mut gpu::CommandEncoder,
         target: gpu::TextureView,
         depth: gpu::TextureView,
-        meshes: &GpuMeshes,
         load: gpu::Load<[f32; 4]>,
         clear_depth: bool,
     ) {
@@ -363,20 +350,17 @@ impl TerrainFrame {
                 read_only: false,
             }),
         });
-        self.record(&mut pass, meshes);
+        self.record(&mut pass);
     }
 
     /// Records the draws into the open `pass` (its `reads` the shadow maps).
-    pub fn record(&self, pass: &mut gpu::RenderPass<'_>, meshes: &GpuMeshes) {
+    pub fn record(&self, pass: &mut gpu::RenderPass<'_>) {
         let Some(mut push) = self.push else {
             return;
         };
         let mut current = 0u64;
         let mut current_pipeline: Option<gpu::RenderPipeline> = None;
         for (i, draw) in self.draws.iter().enumerate() {
-            let Some(gpu) = meshes.get(draw.mesh) else {
-                continue;
-            };
             if current_pipeline != Some(draw.pipeline) {
                 pass.set_pipeline(draw.pipeline);
                 current_pipeline = Some(draw.pipeline);
@@ -392,9 +376,9 @@ impl TerrainFrame {
                 );
                 current = draw.material;
             }
-            pass.set_vertex_buffer(0, gpu.vertex_buffer.range(0));
-            pass.set_index_buffer(gpu.index_buffer.range(0), gpu.index_format);
-            pass.draw_indexed(0..gpu.index_count, 0, i as u32..i as u32 + 1);
+            pass.set_vertex_buffer(0, draw.vertex_buffer.range(0));
+            pass.set_index_buffer(draw.index_buffer.range(0), draw.index_format);
+            pass.draw_indexed(0..draw.index_count, 0, i as u32..i as u32 + 1);
         }
     }
 }

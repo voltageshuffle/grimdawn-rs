@@ -53,7 +53,7 @@ pub fn pet_sheet_bonuses<'a>(
     let types: Vec<&str> = pet.strs_iter("petTypeNames").collect();
     pet_bonus_sources(data, loadout, owner_buffs)
         .into_iter()
-        .filter(|(_, b, _)| bonus_applies(b, &types))
+        .filter(|(_, b, _)| gd_sim::skills::pet_bonus_applies(b, &types))
         .map(|(_, b, li)| (b, li))
         .collect()
 }
@@ -243,10 +243,6 @@ pub(super) fn pet_bonus_sources<'a>(
     out
 }
 
-pub(super) fn bonus_applies(bonus: &gd_formats::arz::Record, pet_types: &[&str]) -> bool {
-    gd_sim::skills::pet_bonus_applies(bonus, pet_types)
-}
-
 /// The owner's pet bonuses that reach `pet`'s own profile (`Pet::ContributeMisc*` →
 /// `GameEngine::ContributePetBonus*`): those sharing a `petTypeNames` name with it. A `PetPlayerScaling` pet gets
 /// none: its `ContributeMisc*` overrides go straight to `Character`'s, skipping the pet layer (it attacks with the
@@ -262,7 +258,10 @@ pub(super) fn bonuses_for<'b>(
     }
     let types: Vec<&str> = pet.strs_iter("petTypeNames").collect();
     let mut out = Vec::with_capacity(all.len());
-    for (b, li) in all.iter().filter(|(b, _)| bonus_applies(b, &types)) {
+    for (b, li) in all
+        .iter()
+        .filter(|(b, _)| gd_sim::skills::pet_bonus_applies(b, &types))
+    {
         split_dot_slots(b, *li, &mut out);
     }
     out
@@ -381,10 +380,10 @@ pub(super) fn bonus_fx(
     let mut out: Vec<(Sym, &'static str)> = Vec::new();
     for (src, b, li) in bonuses {
         let Some(src) = *src else { continue };
-        if !bonus_applies(b, pet_types) {
+        if !gd_sim::skills::pet_bonus_applies(b, pet_types) {
             continue;
         }
-        if let Some(pak) = gd_game_core::skill_fx::level_str(b, "charFxPakPetNames", *li)
+        if let Some(pak) = gd_sim::stats::level_str(b, "charFxPakPetNames", *li)
             && !out.iter().any(|(s, _)| *s == src)
         {
             out.push((src, pak));

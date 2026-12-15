@@ -22,7 +22,7 @@ pub(super) fn start_warm_up(
     commands: &mut Commands,
     data: &GameData,
     caster: Entity,
-    rec: &Record,
+    rec: &'static Record,
     skill: Sym,
     li: usize,
     at: Transform,
@@ -34,7 +34,6 @@ pub(super) fn start_warm_up(
         });
     }
     let data = *data;
-    let rec = rec.clone();
     commands.queue(move |w: &mut World| {
         let mods = warm_up_modifiers(w, caster, skill);
         // Gear modifiers that are off (`IsSkillEnabled`) still start their paks, at level index 0.
@@ -46,7 +45,7 @@ pub(super) fn start_warm_up(
         let warmup = |r: &Record, li| {
             gd_game_core::skill_fx::baked(r).lvl(gd_game_core::skill_fx::Lvl::Warmup, li)
         };
-        let paks: Vec<Sym> = warmup(&rec, li)
+        let paks: Vec<Sym> = warmup(rec, li)
             .into_iter()
             .chain(
                 mods.iter()
@@ -68,7 +67,7 @@ pub(super) fn start_warm_up(
             .filter(|m| m.2)
             .chain(mods.iter().filter(|m| !m.2))
             .find_map(|(m, ..)| db.get_sym(*m).filter(|r| warm_up_effect(r).is_some()));
-        let from = owner.unwrap_or(&rec);
+        let from = owner.unwrap_or(rec);
         let effect = warm_up_effect(from).map(|n| {
             (
                 data.db.get_sym(n).and_then(|r| CharPak::of(&data, r)),

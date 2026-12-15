@@ -218,7 +218,10 @@ pub fn mouse_codes(
 
 impl Default for KeyBindings {
     fn default() -> Self {
-        let keys: KeyMap = DEFAULT_KEYS.iter().map(|&(a, p, s)| (a, [p, s])).collect();
+        let mut keys = KeyMap::new();
+        for (a, p, s) in DEFAULT_KEYS {
+            keys.insert(a, [p, s]);
+        }
         let mut alt = keys.clone();
         for (a, v) in [
             (2, [49, 0]),
@@ -254,21 +257,17 @@ impl KeyBindings {
         }
     }
 
+    #[inline]
     pub fn get(&self, action: u32) -> [u32; 2] {
-        self.map().get(&action).copied().unwrap_or([0, 0])
+        self.map().get(action)
     }
 
     /// Binds `code` to `action`'s slot (0 primary, 1 secondary); the code leaves any other binding
     /// (PORT: the engine's duplicate rule is not decompiled).
     pub fn bind(&mut self, action: u32, slot: usize, code: u32) {
-        for v in self.map_mut().values_mut() {
-            for c in v.iter_mut() {
-                if *c == code {
-                    *c = 0;
-                }
-            }
-        }
-        self.map_mut().entry(action).or_insert([0, 0])[slot.min(1)] = code;
+        let map = self.map_mut();
+        map.unbind(code);
+        map.entry(action)[slot.min(1)] = code;
     }
 
     pub fn just_pressed(&self, action: u32, keys: &ButtonInput<KeyCode>) -> bool {
@@ -460,8 +459,19 @@ const KEYS: &[(u32, KeyCode)] = &{
     ]
 };
 
+/// [`KEYS`] by scan code.
+const KEY_OF_CODE: [Option<KeyCode>; 119] = {
+    let mut t = [None; 119];
+    let mut i = 0;
+    while i < KEYS.len() {
+        t[KEYS[i].0 as usize] = Some(KEYS[i].1);
+        i += 1;
+    }
+    t
+};
+
 pub fn keycode(code: u32) -> Option<KeyCode> {
-    KEYS.iter().find(|(c, _)| *c == code).map(|(_, k)| *k)
+    KEY_OF_CODE.get(code as usize).copied().flatten()
 }
 
 pub fn code_of(key: KeyCode) -> Option<u32> {

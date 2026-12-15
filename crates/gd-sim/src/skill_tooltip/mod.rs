@@ -208,7 +208,15 @@ pub struct Reasons {
 /// the time unit word (`tagSecond` / `tagSeconds`); the caller passes it as
 /// a string argument.
 pub fn format(fmt: &str, args: &[Arg]) -> String {
-    let mut out = String::new();
+    /// The decimal number of the digits at `b`'s head, consumed: 0 for none or past `usize`.
+    fn digits(b: &mut core::iter::Peekable<core::str::Chars<'_>>) -> usize {
+        let mut n = Some(0usize);
+        while let Some(d) = b.next_if(char::is_ascii_digit) {
+            n = n.and_then(|n| n.checked_mul(10)?.checked_add(d as usize - '0' as usize));
+        }
+        n.unwrap_or(0)
+    }
+    let mut out = String::with_capacity(fmt.len());
     let mut b = fmt.chars().peekable();
     while let Some(x) = b.next() {
         match x {
@@ -217,46 +225,26 @@ pub fn format(fmt: &str, args: &[Arg]) -> String {
                 .peek()
                 .is_some_and(|c| matches!(c, '+' | '.' | 'f' | 'd' | 't' | 's' | 'g' | 'z')) =>
             {
-                let mut plus = false;
-                let mut prec = None;
-                if b.peek() == Some(&'+') {
-                    plus = true;
-                    b.next();
-                }
-                if b.peek() == Some(&'.') {
-                    b.next();
-                    let mut p = String::new();
-                    while let Some(d) = b.peek().filter(|c| c.is_ascii_digit()) {
-                        p.push(*d);
-                        b.next();
-                    }
-                    // A huge `%.N` would allocate N digits.
-                    prec = p.parse::<usize>().ok().map(|p| p.min(9));
-                }
+                let plus = b.next_if_eq(&'+').is_some();
+                // A huge `%.N` would allocate N digits.
+                let prec = if b.next_if_eq(&'.').is_some() {
+                    digits(&mut b).min(9)
+                } else {
+                    0
+                };
                 let conv = b.next().unwrap_or('t');
-                let mut idx = String::new();
-                while let Some(d) = b.peek().filter(|c| c.is_ascii_digit()) {
-                    idx.push(*d);
-                    b.next();
-                }
-                let i: usize = idx.parse().unwrap_or(0);
-                let s = match (args.get(i), conv) {
-                    (Some(Arg::Str(s)), _) => s.to_string(),
-                    (Some(Arg::Num(v)), _) => {
-                        out.push_str(&crate::items::tooltip::number(
-                            conv,
-                            plus,
-                            prec.unwrap_or(0),
-                            *v,
-                        ));
+                let s = match args.get(digits(&mut b)) {
+                    Some(Arg::Str(s)) => *s,
+                    Some(Arg::Num(v)) => {
+                        out.push_str(&crate::items::tooltip::number(conv, plus, prec, *v));
                         continue;
                     }
-                    (None, _) => String::new(),
+                    None => "",
                 };
                 if plus && !s.starts_with('-') {
                     out.push('+');
                 }
-                out.push_str(&s);
+                out.push_str(s);
             }
             other => out.push(other),
         }
@@ -294,9 +282,8 @@ impl SkillTipCtx<'_> {
         format(self.tags.get(tag).unwrap_or(tag), args)
     }
 
-    fn name_tag(&self, skill: &str) -> Option<String> {
-        display_record_ref(self.db, skill)
-            .and_then(|r| r.str("skillDisplayName").map(str::to_string))
+    fn name_tag(&self, skill: &str) -> Option<&'static str> {
+        display_record_ref(self.db, skill).and_then(|r| r.str("skillDisplayName"))
     }
 }
 
@@ -371,18 +358,26 @@ fn creation_rank(a: &Attr) -> usize {
 /// level (`conversionInType/OutType/Percentage` and the `2` set; `tagDamageConversion`).
 fn conversion_lines(ctx: &SkillTipCtx, rec: &Record, li: usize) -> Vec<String> {
     let mut out = Vec::new();
-    for sfx in ["", "2"] {
-        let pcts = rec.f32s(&format!("conversionPercentage{sfx}"));
-        let (Some(i), Some(o)) = (
-            rec.str(&format!("conversionInType{sfx}")),
-            rec.str(&format!("conversionOutType{sfx}")),
-        ) else {
+    for [pct_key, in_key, out_key] in [
+        [
+            "conversionPercentage",
+            "conversionInType",
+            "conversionOutType",
+        ],
+        [
+            "conversionPercentage2",
+            "conversionInType2",
+            "conversionOutType2",
+        ],
+    ] {
+        // `str` reads an empty type as absent.
+        let (Some(i), Some(o)) = (rec.str(in_key), rec.str(out_key)) else {
             continue;
         };
-        let Some(&pct) = pcts.get(li.min(pcts.len().saturating_sub(1))) else {
+        let Some(pct) = crate::stats::level_value(rec, pct_key, li) else {
             continue;
         };
-        if pct <= 0.0 || i.is_empty() || o.is_empty() {
+        if pct <= 0.0 {
             continue;
         }
         let (i, o) = (
@@ -436,10 +431,7 @@ fn level_f(rec: &Record, field: &str, level: u32) -> f32 {
     if level == 0 {
         return 0.0;
     }
-    let v = rec.f32s(field);
-    v.get((level as usize - 1).min(v.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or(0.0)
+    crate::stats::level_value(rec, field, level as usize - 1).unwrap_or(0.0)
 }
 
 /// A value of the profile plus the learned modifiers' (`SkillProfile_Modifiers::Accumulate`
@@ -457,17 +449,17 @@ fn total_f(prof: &Record, mods: &[(&Record, usize)], field: &str, level: u32) ->
 
 /// Drops the `^x` colour codes (`LocalizeStripColorTags`: the next level's
 /// lines take their colour from the class alone).
-fn strip_colors(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut c = text.chars();
-    while let Some(x) = c.next() {
-        if x == '^' {
-            c.next();
+fn strip_colors(text: &mut String) {
+    let mut code = false;
+    text.retain(|x| {
+        if code {
+            code = false;
+            false
         } else {
-            out.push(x);
+            code = x == '^';
+            !code
         }
-    }
-    out
+    });
 }
 
 /// The combo charge lines (`SkillProfile_Modifiers::CreateUIText`): `ComboMaxChargeMod` on a
@@ -843,7 +835,7 @@ fn special_lines(
         out.push(line(class, text));
     }
     let projectiles = |l: u32| {
-        if prof.f32s("skillProjectileNumber").is_empty() || l == 0 {
+        if prof.f32s_iter("skillProjectileNumber").next().is_none() || l == 0 {
             1.0
         } else {
             own("skillProjectileNumber", l)
@@ -858,7 +850,7 @@ fn special_lines(
         }
         _ => {}
     }
-    if !prof.f32s("weaponDamagePct").is_empty() {
+    if prof.f32s_iter("weaponDamagePct").next().is_some() {
         // `Skill::GetPotionScale` (a `SkillSecondary`: 100 + its parent's potency when above 0) scales the
         // shown % (`(scale × pct) × 0.01`).
         let scale =
@@ -1022,7 +1014,6 @@ fn shapeshift_lines(
 ) -> Vec<TextLine> {
     let next = prev.is_some();
     let granted = prof.strs("grantedSkills");
-    let granted: Vec<&str> = granted.into_iter().filter(|s| !s.is_empty()).collect();
     if granted.is_empty() {
         return Vec::new();
     }
@@ -1100,19 +1091,12 @@ fn refresh_trigger_lines(
         return out;
     }
     let parent = ctx.trees.parent(Sym::new(skill), false);
-    let source = |f: &str| {
-        rec.str(f)
-            .or_else(|| prof.str(f))
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
+    let source = |f: &str| rec.str(f).or_else(|| prof.str(f));
     let name_of = |target: &str| {
         if parent.is_some_and(|p| p.as_str().eq_ignore_ascii_case(target)) {
             return String::new();
         }
-        ctx.name_tag(target)
-            .map(|t| ctx.tag(&t))
-            .unwrap_or_default()
+        ctx.text(ctx.name_tag(target))
     };
     let moved = |fs: &[&str]| {
         prev.is_none_or(|p| {
@@ -1129,11 +1113,11 @@ fn refresh_trigger_lines(
         "refreshDurationMax",
     ]) {
         let chance = level_f(prof, "refreshDurationChance", level);
-        let cond = refresh_condition(&trigger)
+        let cond = refresh_condition(trigger)
             .map(|t| ctx.fmt(&t, &[Arg::Num(chance)]))
             .unwrap_or_default();
         let (name, amount, max) = (
-            name_of(&target),
+            name_of(target),
             level_f(prof, "refreshDurationAmount", level),
             level_f(prof, "refreshDurationMax", level),
         );
@@ -1182,11 +1166,11 @@ fn refresh_trigger_lines(
     ) && moved(&["refreshCooldownChance", "refreshCooldownAmount"])
     {
         let chance = level_f(prof, "refreshCooldownChance", level);
-        let cond = refresh_condition(&trigger)
+        let cond = refresh_condition(trigger)
             .map(|t| ctx.fmt(&t, &[Arg::Num(chance)]))
             .unwrap_or_default();
         let (name, amount) = (
-            name_of(&target),
+            name_of(target),
             level_f(prof, "refreshCooldownAmount", level),
         );
         let unit = seconds_unit(ctx, amount);
@@ -1462,7 +1446,7 @@ fn section_of(
     ));
     if prev.is_some() {
         for l in &mut out {
-            l.text = strip_colors(&l.text);
+            strip_colors(&mut l.text);
         }
     }
     out
@@ -1748,7 +1732,7 @@ pub fn potion_tracker_lines(
         })
         .flatten()
         .map_or(skill, |(m, _)| m.as_str());
-    let name = ctx.text(ctx.name_tag(named).as_deref());
+    let name = ctx.text(ctx.name_tag(named));
     if !name.is_empty() {
         out.push(line(class::SKILL_NAME, name));
     }
@@ -1805,13 +1789,13 @@ fn celestial_power_lines(
         class::EFFECT_HEADING,
         ctx.fmt("tagSkillGrantEffect", &[]),
     ));
-    let name = ctx.text(ctx.name_tag(child).as_deref());
+    let name = ctx.text(ctx.name_tag(child));
     if !name.is_empty() {
         out.push(line(class::EFFECT_NAME, name));
     }
     out.push(line(0, ""));
-    let ranks =
-        profile_record_ref(ctx.db, child).map_or(0, |p| p.f32s("skillExperienceLevels").len());
+    let ranks = profile_record_ref(ctx.db, child)
+        .map_or(0, |p| p.f32s_iter("skillExperienceLevels").count());
     if ranks > 1 {
         out.push(line(
             class::SKILL_LEVEL_TITLES,
@@ -2207,7 +2191,7 @@ pub fn reasons(
     if let Some(&first) = bases.peek()
         && bases.all(|b| ctx.book.level(b) == 0)
     {
-        r.base_disabled = ctx.name_tag(first.as_str());
+        r.base_disabled = ctx.name_tag(first.as_str()).map(str::to_string);
     }
     // [5] `skillDependancy`: [`SkillBook::dependency_unmet`] decides, the
     // message lists the unlearned ones.
@@ -2217,13 +2201,13 @@ pub fn reasons(
         let missing = deps
             .iter()
             .filter(|d| ctx.book.level(Sym::new(d)) == 0)
-            .filter_map(|d| ctx.name_tag(d))
+            .filter_map(|d| ctx.name_tag(d).map(str::to_string))
             .collect();
         r.dependency = Some((all, missing, deps.len()));
     }
     // [6] `UISkillPane::HasExclusiveConflict`: another active exclusive skill beats it.
     if let Some(other) = ctx.book.exclusive_conflict(ctx.db, trees, sym) {
-        r.exclusive_conflict = ctx.name_tag(other.as_str());
+        r.exclusive_conflict = ctx.name_tag(other.as_str()).map(str::to_string);
     }
     r
 }

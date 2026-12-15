@@ -469,6 +469,8 @@ pub struct TrackMap {
     pub bones: Vec<u16>,
     /// The tracks cover every bone of the skeleton, so a sample overwrites a whole pose.
     pub full: bool,
+    /// Each bone's track, the one [`Animation::track`] finds for its name (`u16::MAX`: none).
+    by_bone: Vec<u16>,
 }
 
 #[derive(Default)]
@@ -653,11 +655,23 @@ impl Animation {
                 *c = true;
             }
         }
+        // At most 4096 tracks (`parse`), so an index fits a `u16`.
+        let by_bone = mesh
+            .bones
+            .iter()
+            .map(|b| {
+                self.tracks
+                    .iter()
+                    .position(|t| t.bone.eq_ignore_ascii_case(&b.name))
+                    .map_or(u16::MAX, |t| t as u16)
+            })
+            .collect();
         TrackMap {
             skeleton: mesh.skeleton,
             next: spin::Once::new(),
             full: covered.iter().all(|&c| c),
             bones,
+            by_bone,
         }
     }
 
@@ -714,6 +728,8 @@ pub fn pose_mesh_abs_into(
     struct Ctx<'a> {
         mesh: &'a crate::msh::Mesh,
         anim: &'a Animation,
+        /// [`TrackMap::by_bone`] of `mesh`'s skeleton.
+        by_bone: &'a [u16],
     }
     fn go(
         i: usize,
@@ -731,15 +747,19 @@ pub fn pose_mesh_abs_into(
             .parent
             .map(|p| go(p, ctx, f, l, abs, done))
             .unwrap_or(Coords::IDENTITY);
-        let key = ctx
-            .anim
-            .track(&b.name)
-            .map_or(IDENTITY_KEY, |t| t.sample(f, l));
+        let key = match ctx.by_bone[i] {
+            u16::MAX => IDENTITY_KEY,
+            t => ctx.anim.tracks[t as usize].sample(f, l),
+        };
         abs[i] = parent.mul(&b.local).mul(&key.to_coords());
         done.insert(i);
         abs[i]
     }
-    let ctx = Ctx { mesh, anim };
+    let ctx = Ctx {
+        mesh,
+        anim,
+        by_bone: &anim.track_map(mesh).by_bone,
+    };
     for i in 0..n {
         go(i, &ctx, frame, looped, abs, &mut done);
     }

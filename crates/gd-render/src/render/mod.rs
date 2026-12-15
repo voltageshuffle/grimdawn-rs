@@ -66,7 +66,7 @@ impl Plugin for GdRenderPlugin {
                     grass::grass_offsets,
                     terrain::sync_terrain_quality
                         .before(anvil_scene::assets::AssetFlushSystems)
-                        .run_if(resource_exists::<gd_game_core::options::GameOptions>),
+                        .run_if(resource_exists_and_changed::<gd_game_core::options::GameOptions>),
                 ),
             );
     }

@@ -21,8 +21,8 @@
 use crate::character::Body;
 use crate::prelude::*;
 use crate::render::material::{
-    FLAG_DETAIL, FLAG_DISSOLVE, FLAG_GLOW, FLAG_GLOW_SCROLL, FLAG_GLOW_SCROLL_ALPHA, FLAG_ICEY,
-    GdMaterial, KIND_LIT,
+    FLAG_ALPHA_TEST, FLAG_DETAIL, FLAG_DISSOLVE, FLAG_GLOW, FLAG_GLOW_SCROLL,
+    FLAG_GLOW_SCROLL_ALPHA, FLAG_ICEY, GdMaterial, KIND_LIT,
 };
 use crate::textures::Textures;
 use gd_game_core::afflictions::{Icy, icy_texture};
@@ -81,9 +81,12 @@ fn draw_icy(
             ip.thawing = true;
             ip.timer = FADE_MS;
             for (_, orig, copy) in &ip.parts {
-                let base = materials.get(orig).map(|m| m.base.clone());
-                if let (Some(base), Some(m)) = (base, materials.get_mut(copy)) {
+                let base = materials
+                    .get(orig)
+                    .map(|m| (m.base.clone(), m.states.alpha_test));
+                if let (Some((base, alpha_test)), Some(m)) = (base, materials.get_mut(copy)) {
                     m.base = base;
+                    m.states.alpha_test = alpha_test;
                 }
             }
         }
@@ -148,6 +151,8 @@ fn draw_icy(
                 m.params.fade.w = icey_factor(FADE_MS, false);
                 m.base = tex.clone();
                 m.detail = tex.clone();
+                // The original's state says whether its own base texture can cut, not this one.
+                m.states.alpha_test = m.params.flags.y & FLAG_ALPHA_TEST != 0;
                 let copy = materials.add(m);
                 list.push((part, mat.0.clone(), copy.clone()));
                 mat.0 = copy;

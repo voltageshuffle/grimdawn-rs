@@ -171,8 +171,18 @@ pub const SLOTS: [EquipSlot; 14] = [
     EquipSlot::OffHand,
 ];
 
+/// [`SLOTS`] lists [`EquipSlot`] in declaration order, so a slot's index is its discriminant.
+const _: () = {
+    let mut i = 0;
+    while i < SLOTS.len() {
+        assert!(SLOTS[i] as usize == i);
+        i += 1;
+    }
+};
+
+#[inline]
 pub fn slot_index(s: EquipSlot) -> usize {
-    SLOTS.iter().position(|x| *x == s).unwrap()
+    s as usize
 }
 
 pub fn sack_cell<'a>(
@@ -657,9 +667,21 @@ impl Inventory {
     /// `Character::HasItem(name)`: an item whose base record equals `record` ignoring case and slash direction.
     /// PORT: the bags and both weapon sets' slots (not the held item).
     pub fn has_record(&self, record: &str) -> bool {
-        let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
-        let want = norm(record);
-        let is = |i: &Item| norm(&i.base_name) == want;
+        let norm = |c: u8| {
+            if c == b'\\' {
+                b'/'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        };
+        let is = |i: &Item| {
+            let name = i.base_name.as_str();
+            name.len() == record.len()
+                && name
+                    .bytes()
+                    .zip(record.bytes())
+                    .all(|(a, b)| norm(a) == norm(b))
+        };
         self.bags.iter().flat_map(|b| &b.items).any(|p| is(&p.item))
             || self.equipped.iter().flatten().any(is)
             || self.other_weapons.iter().flatten().any(is)

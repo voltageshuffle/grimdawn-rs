@@ -184,10 +184,10 @@ fn open(
 pub struct QuestPopup(Popup);
 
 impl QuestPopup {
-    pub fn hovered_item(&self) -> Option<(gd_formats::save::item::Item, Vec2)> {
+    pub fn hovered_item(&self) -> Option<(&gd_formats::save::item::Item, Vec2)> {
         let (i, at) = self.0.hover?;
         match self.0.shown.as_ref()?.icons.get(i)? {
-            RewardIcon::Item { item } => Some(((**item).clone(), at)),
+            RewardIcon::Item { item } => Some((&**item, at)),
             _ => None,
         }
     }
@@ -376,7 +376,7 @@ fn draw(
     let a = 1.0;
     let tint = Color::WHITE;
     let child = |k: &str| rec.str(k).and_then(|p| data.db.get(p));
-    let bitmap_of = |k: &str| child(k).and_then(|r| r.str("bitmapName").map(str::to_owned));
+    let bitmap_of = |k: &str| child(k).and_then(|r| r.str("bitmapName"));
     let o = Vec2::new(base.x, base.y);
     let has_xp = shown.xp > 0;
     let mut y = o.y;
@@ -388,7 +388,7 @@ fn draw(
         if !on {
             continue;
         }
-        if let Some((img, sz)) = bitmap_of(k).and_then(|b| ui.image(&b)) {
+        if let Some((img, sz)) = bitmap_of(k).and_then(|b| ui.image(b)) {
             let r = URect::new(o.x, y, ui.sc(sz.x as f32), ui.sc(sz.y as f32));
             ui.quad(img, r, None, tint);
             y += r.h;
@@ -433,11 +433,7 @@ fn draw(
                 ui.sc(xr.f32("bitmapXPadding").unwrap_or(0.0)),
                 ui.sc(xr.f32("bitmapYPadding").unwrap_or(0.0)),
             );
-            if let Some((img, _)) = xr
-                .str("bitmapName")
-                .map(str::to_owned)
-                .and_then(|b| ui.image(&b))
-            {
+            if let Some((img, _)) = xr.str("bitmapName").and_then(|b| ui.image(b)) {
                 let g = URect::new(
                     (r.x + r.w * 0.5 - w * 0.5 - px).round(),
                     (r.y + r.h * 0.5 - lh * 0.5 - py).round(),
@@ -455,7 +451,7 @@ fn draw(
         .iter()
         .enumerate()
         .filter_map(|(n, i)| {
-            let (img, sz) = bitmap_of(icon_field(&data, i)).and_then(|b| ui.image(&b))?;
+            let (img, sz) = bitmap_of(icon_field(&data, i)).and_then(|b| ui.image(b))?;
             Some((n, img, Vec2::new(ui.sc(sz.x as f32), ui.sc(sz.y as f32)), i))
         })
         .collect();
@@ -478,7 +474,7 @@ fn draw(
     let overlay = data
         .db
         .get(ENGINE)
-        .and_then(|e| e.str("itemOverlayFontName").map(str::to_owned));
+        .and_then(|e| e.str("itemOverlayFontName"));
     p.icons.clear();
     for (n, img, sz, icon) in icons {
         let r = URect::new(x, top, sz.x, sz.y);

@@ -475,13 +475,20 @@ fn tendril_axes(dir: Vec3, rand: &mut impl FnMut() -> i32) -> (Vec3, Vec3) {
     }
 }
 
-/// `Lightning2::GenerateTendril`: the points from `from` towards `to`, width factor `a`.
-fn generate_tendril(from: Vec3, to: Vec3, a: f32, rand: &mut impl FnMut() -> i32) -> Vec<Vec3> {
+/// `Lightning2::GenerateTendril`: the points from `from` towards `to`, width factor `a`, replacing `pts`.
+fn generate_tendril(
+    from: Vec3,
+    to: Vec3,
+    a: f32,
+    rand: &mut impl FnMut() -> i32,
+    pts: &mut Vec<Vec3>,
+) {
     let d = to - from;
     let len2 = d.length_squared();
     let dir = d / len2.sqrt();
     let total = if len2 == 0.0 { 0.0 } else { len2.sqrt() };
-    let mut pts = vec![from];
+    pts.clear();
+    pts.push(from);
     let (axis_a, axis_b) = tendril_axes(dir, rand);
     if total > 0.0001 {
         let inv = 1.0 / total;
@@ -500,18 +507,18 @@ fn generate_tendril(from: Vec3, to: Vec3, a: f32, rand: &mut impl FnMut() -> i32
             pts.push(along + axis_a * (s * ka) + axis_b * (s * kb));
         }
     }
-    pts
 }
 
 /// `Lightning2::GenerateSubTendril` (`Generate` passes `a = 0.5` and no random length): a
-/// tendril from `at` half the bolt's length along `dir`, offset sideways by `4a` along the tendril axes.
+/// tendril from `at` half the bolt's length along `dir`, offset sideways by `4a` along the tendril axes, into `pts`.
 fn generate_sub_tendril(
     at: Vec3,
     dir: Vec3,
     len: f32,
     a: f32,
     rand: &mut impl FnMut() -> i32,
-) -> Vec<Vec3> {
+    pts: &mut Vec<Vec3>,
+) {
     let side = if dir.y.abs() == 1.0 {
         let r1 = unit(rand) * 2.0 - 1.0;
         let r2 = unit(rand) * 2.0 - 1.0;
@@ -523,36 +530,45 @@ fn generate_sub_tendril(
         Vec3::new(z + x * y, -(x * x + z * z), -x + y * z)
     };
     let end = at + dir * (len * a) + side * (a * 4.0);
-    generate_tendril(at, end, a, rand)
+    generate_tendril(at, end, a, rand, pts);
 }
 
 /// `Lightning2::Generate`: the main tendril from the start to the end (width 1), then from
 /// every 1st to 3rd of its points (`i = floor(i + 1 + 2u)`) within the first half of the bolt a sub-tendril
 /// (width 0.5); the texture offset is drawn anew. Returns the strike point relative to the start (the main
-/// tendril's last point).
+/// tendril's last point). `tendrils` is rewritten in place, its point buffers reused.
 fn generate(
     delta: Vec3,
     tendrils: &mut Vec<(Vec<Vec3>, f32)>,
     tex_offset: &mut f32,
     rand: &mut impl FnMut() -> i32,
 ) -> Vec3 {
-    tendrils.clear();
-    let main = generate_tendril(Vec3::ZERO, delta, 1.0, rand);
+    if tendrils.is_empty() {
+        tendrils.push((Vec::new(), 1.0));
+    }
+    let mut main = core::mem::take(&mut tendrils[0].0);
+    generate_tendril(Vec3::ZERO, delta, 1.0, rand, &mut main);
     let len2 = delta.length_squared();
     let dir = delta / len2.sqrt();
     let len = if len2 == 0.0 { 0.0 } else { len2.sqrt() };
-    let mut subs = Vec::new();
+    let mut subs = 1;
     let mut i = 0usize;
     while i < main.len() {
         if main[i].length() / len <= 0.5 {
-            subs.push((generate_sub_tendril(main[i], dir, len, 0.5, rand), 0.5));
+            if tendrils.len() == subs {
+                tendrils.push((Vec::new(), 0.5));
+            }
+            let sub = &mut tendrils[subs];
+            sub.1 = 0.5;
+            generate_sub_tendril(main[i], dir, len, 0.5, rand, &mut sub.0);
+            subs += 1;
         }
         i = (unit(rand) * 2.0 + 1.0 + i as f32) as usize;
     }
+    tendrils.truncate(subs);
     *tex_offset = unit(rand);
     let strike = *main.last().unwrap();
-    tendrils.push((main, 1.0));
-    tendrils.extend(subs);
+    tendrils[0] = (main, 1.0);
     strike
 }
 

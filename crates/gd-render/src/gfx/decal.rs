@@ -16,7 +16,6 @@
 use alloc::vec::Vec;
 
 use anvil_gfx::gpu;
-use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Mat4;
 
@@ -33,7 +32,8 @@ pub struct DecalDraw {
     pub material: AssetId<DecalMaterial>,
     pub world_from_local: Mat4,
     pub tag: u32,
-    /// Additive glow / self-illumination: drawn after the base layers.
+    /// Additive glow / self-illumination (`params.glow > 0 || params.unlit > 0.5`): drawn after the base layers,
+    /// with the additive pipeline.
     pub late: bool,
 }
 
@@ -117,7 +117,6 @@ impl DecalPipelines {
             depth.bias = gpu::DepthBiasState {
                 constant: 4,
                 slope_scale: 2.0,
-                clamp: 0.0,
             };
             let p = pipeline::create(
                 gfx,
@@ -138,12 +137,9 @@ impl DecalPipelines {
     }
 }
 
-type CachedMaterial = state::MaterialBuffer<DecalGpuMaterial>;
-
 #[derive(Default)]
 pub struct DecalFrame {
-    materials: HashMap<AssetId<DecalMaterial>, CachedMaterial>,
-    used_materials: HashSet<AssetId<DecalMaterial>>,
+    materials: state::MaterialTable<DecalMaterial, DecalGpuMaterial>,
     draws: Vec<RecordedDraw>,
     records: Vec<DrawData>,
     /// The point lights each record's draw can reach ([`super::world::light_mask`]).
@@ -181,16 +177,8 @@ impl DecalFrame {
         self.records.clear();
         self.light_masks.clear();
         self.push = None;
-        self.used_materials.clear();
-        self.used_materials
-            .extend(draws.iter().map(|draw| draw.material));
-        self.materials.retain(|id, m| {
-            let used = self.used_materials.contains(id);
-            if !used {
-                gfx.destroy_buffer(m.buffer);
-            }
-            used
-        });
+        self.materials
+            .prune_removed(gfx, stamps, |id| materials.get(id).is_some());
         if draws.is_empty() {
             return;
         }
@@ -205,16 +193,12 @@ impl DecalFrame {
             if !super::world::bounds_visible(gpu.bounds, draw.world_from_local, &frustum) {
                 continue;
             }
-            let Some(mat) = materials.get(draw.material) else {
-                if let Some(m) = self.materials.remove(&draw.material) {
-                    gfx.destroy_buffer(m.buffer);
-                }
-                last_material = None;
-                continue;
-            };
             let material = match last_material {
                 Some((id, address)) if id == draw.material => address,
                 _ => {
+                    let Some(mat) = materials.get(draw.material) else {
+                        continue;
+                    };
                     let Some(address) =
                         self.material_address(gfx, textures, stamps, mat, draw.material)
                     else {
@@ -235,10 +219,9 @@ impl DecalFrame {
                 gpu.bounds,
                 draw.world_from_local,
             ));
-            let additive = mat.params.glow > 0.0 || mat.params.unlit > 0.5;
             self.draws.push(RecordedDraw {
                 mesh: draw.mesh,
-                additive,
+                additive: draw.late,
                 material,
             });
         }
@@ -265,15 +248,11 @@ impl DecalFrame {
         mat: &DecalMaterial,
         id: AssetId<DecalMaterial>,
     ) -> Option<u64> {
-        if let Some(cached) = self.materials.get(&id)
-            && stamps.is_fresh(id, cached.checked)
-        {
-            return Some(gfx.buffer_address(cached.buffer));
+        if let Some(address) = self.materials.fresh(stamps, id) {
+            return Some(address);
         }
         let Some(base) = textures.get(mat.texture.id()) else {
-            if let Some(m) = self.materials.remove(&id) {
-                gfx.destroy_buffer(m.buffer);
-            }
+            self.materials.remove(gfx, id);
             return None;
         };
         let bump = textures.get(mat.bump.id()).unwrap_or(base);
@@ -284,14 +263,10 @@ impl DecalFrame {
             base_smp: base.sampler_index,
             bump_smp: bump.sampler_index,
         };
-        Some(state::upload_material(
-            gfx,
-            "anvil_gfx_decal_material",
-            &mut self.materials,
-            id,
-            record,
-            stamps.frame(),
-        ))
+        Some(
+            self.materials
+                .upload(gfx, "anvil_gfx_decal_material", id, record, stamps.frame()),
+        )
     }
 
     pub fn draw(

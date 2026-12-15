@@ -3,7 +3,7 @@
 //!
 //! The caster pass ([`super::shadow_cast`]) renders the sun LiSPSM map + point paraboloids into
 //! the two depth textures of [`ShadowViews`] and fills [`ShadowInputs`]; the CPU halves it calls
-//! stay: the sun's LiSPSM matrix solve (`render/shadow.rs`) and the point lights' shadow tags
+//! are the sun's LiSPSM matrix solve (`render/shadow.rs`) and the point lights' shadow tags
 //! (`render/point_shadow.rs`).
 //!
 //! The receiver uniform ([`ShadowInputs::upload`], read by `gd_shadow.slang`):
@@ -17,9 +17,6 @@
 //! The point entries are matched to the env buffer's lights by position (the env list is sorted
 //! by distance — only the position joins them).
 
-use alloc::vec::Vec;
-
-use anvil_ecs::prelude::*;
 use anvil_scene::math::Vec3;
 
 use super::shadow_cast::SunMap;
@@ -33,6 +30,8 @@ const POINT_BASE: usize = 19;
 #[cfg(not(feature = "shadow-csm"))]
 const POINT_BASE: usize = 17;
 const SHADOW_VECS: usize = POINT_BASE + 2 * MAX_LIGHTS;
+/// The most point maps a frame draws: each takes a bit of the casters' 32-bit map mask.
+const MAX_POINT_MAPS: usize = 32;
 
 /// The receiver views (bindless) and the textures behind them (a pass lists them in its `reads`).
 #[derive(Clone, Copy)]
@@ -43,7 +42,7 @@ pub struct ShadowViews {
     pub points_texture: gpu::Texture,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct ShadowPoint {
     pub pos: Vec3,
     pub layer: u32,
@@ -52,13 +51,15 @@ pub struct ShadowPoint {
 }
 
 /// This frame's shadow state. Empty until the caster pass fills it (every receiver reads lit).
-#[derive(Resource, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct ShadowInputs {
     /// The caster's maps are bound ([`super::shadow_cast::ShadowCaster::views`]); otherwise the null maps.
     pub maps: bool,
     /// The sun's map(s): clip-from-world, tap offset (½·shadowBluriness in map UV).
     pub sun: Option<SunMap>,
-    pub points: Vec<ShadowPoint>,
+    /// The drawn point maps: the first `point_count`.
+    pub points: [ShadowPoint; MAX_POINT_MAPS],
+    pub point_count: usize,
 }
 
 impl ShadowInputs {
@@ -81,8 +82,7 @@ impl ShadowInputs {
         for i in 0..n {
             let lp = env[5 + 2 * i];
             let pos = Vec3::new(lp[0], lp[1], lp[2]);
-            let (layer, level, blur) = self
-                .points
+            let (layer, level, blur) = self.points[..self.point_count]
                 .iter()
                 .find(|p| (p.pos - pos).abs().max_element() < 1e-3)
                 .map_or((-1.0, 0.0, 0.0), |p| {

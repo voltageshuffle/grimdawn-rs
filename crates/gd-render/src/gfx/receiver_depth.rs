@@ -291,19 +291,21 @@ impl ReceiverDepth {
             return None;
         }
         let bytes = gfx.buffer_mapped(s.buffer)?;
-        let mut d = 0.0f32;
-        // Rg16Float texels: the R half is the first two bytes of each four.
+        // Rg16Float texels: the R half is the first two bytes of each four. Normal positive halves only (bits
+        // 0x0400..0x7C00): 0 = nothing drawn, subnormal = absurdly far, exponent 31 = inf / NaN. Positive halves
+        // order like their bits, so the smallest is found on the bits and converted once.
+        let mut min = u16::MAX;
         for px in bytes.as_chunks::<4>().0 {
             let h = u16::from_le_bytes([px[0], px[1]]);
-            let (exp, mant) = ((h >> 10) & 31, u32::from(h & 1023));
-            // Normal positive halves only: 0 = nothing drawn, subnormal = absurdly far, 31 = inf / NaN.
-            if h & 0x8000 == 0 && exp != 0 && exp != 31 {
-                let v = f32::from_bits(((u32::from(exp) + 112) << 23) | (mant << 13));
-                if d == 0.0 || v < d {
-                    d = v;
-                }
+            if (0x0400..0x7C00).contains(&h) {
+                min = min.min(h);
             }
         }
-        (d > 0.0).then_some(near / d * 1.1 + 4.0)
+        if min == u16::MAX {
+            return None;
+        }
+        let (exp, mant) = (u32::from(min >> 10), u32::from(min & 1023));
+        let d = f32::from_bits(((exp + 112) << 23) | (mant << 13));
+        Some(near / d * 1.1 + 4.0)
     }
 }

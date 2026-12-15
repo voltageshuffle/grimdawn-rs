@@ -32,7 +32,7 @@ impl DayClock {
 
 /// `GameEngine::GetNewCharacterTimeOfDay`.
 pub fn new_character_time(db: &gd_formats::vfs::Database) -> f32 {
-    db.get("records/game/gameengine.dbr")
+    db.get(crate::rules::GAME_ENGINE)
         .and_then(|r| r.f32("newCharacterTime"))
         .unwrap_or(RESET_HOUR)
 }

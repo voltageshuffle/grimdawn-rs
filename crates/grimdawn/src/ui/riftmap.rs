@@ -339,17 +339,38 @@ fn build(
         devotion.as_ref().map_or(0, |d| d.restored.len()),
         devotion.as_ref().map_or(0, |d| d.discovered.len()),
     ];
-    let portal_sig = portal.0.portal.as_ref().map(|p| (p.id, p.area_tag.clone()));
-    let sig = (
-        map.clone(),
-        known,
-        index.is_some() && players.single().is_some(),
-        size,
-        assets.scale(size).to_bits(),
-        portal_sig,
-        (view.centred, shown),
-    );
-    if size.x == 0 || !built.changed(sig) {
+    let has_player = index.is_some() && players.single().is_some();
+    let scale_bits = assets.scale(size).to_bits();
+    let portal_key = portal
+        .0
+        .portal
+        .as_ref()
+        .map(|p| (p.id, p.area_tag.as_deref()));
+    let state = (view.centred, shown);
+    if size.x == 0
+        || !built.changed_by(
+            |(m, k, hp, sz, sc, ps, st)| {
+                *m == *map
+                    && *k == known
+                    && *hp == has_player
+                    && *sz == size
+                    && *sc == scale_bits
+                    && ps.as_ref().map(|(id, t)| (*id, t.as_deref())) == portal_key
+                    && *st == state
+            },
+            || {
+                (
+                    (*map).clone(),
+                    known,
+                    has_player,
+                    size,
+                    scale_bits,
+                    portal_key.map(|(id, t)| (id, t.map(str::to_owned))),
+                    state,
+                )
+            },
+        )
+    {
         return;
     }
     roots.despawn(&mut commands, RIFT_ROOT);

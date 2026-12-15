@@ -56,12 +56,12 @@ pub fn ambush_dissolve(
     mut carry: Local<f32>,
     mut q: Query<(Entity, &mut AmbushDissolve)>,
 ) {
-    let dt = gd_game_core::session::frame_ms(&mut carry, &time) as f32;
+    let dt = gd_game_core::session::frame_ms(&mut carry, &time);
     for (e, mut d) in &mut q {
         if d.is_added() {
             continue;
         }
-        if d.step(dt as i32) {
+        if d.step(dt) {
             commands.entity(e).try_strip::<AmbushDissolve>();
         }
     }
@@ -658,8 +658,19 @@ pub(crate) fn asleep(q: &Sleepers, e: Entity) -> bool {
     q.get(e).is_ok_and(|a| a.asleep())
 }
 
+/// [`quest_interrupt`]'s lists, kept across frames for their allocations.
+#[derive(Default)]
+pub struct QuestScratch {
+    foes: Vec<(Entity, Vec3, f32)>,
+    pets: Vec<Entity>,
+    packs: Vec<Option<gd_game_core::monsters::FactionPack>>,
+    rivals: Vec<(Entity, Vec3, f32, Option<usize>)>,
+    sides: FoeSides,
+}
+
 /// An interruptible `MoveAction` ends when its monster gets an enemy; like every end of "QuestMove" the spot
 /// becomes its spawn point.
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[allow(clippy::type_complexity)] // ECS query tuple
 pub fn quest_interrupt(
     mut commands: Commands,
@@ -688,43 +699,40 @@ pub fn quest_interrupt(
         ),
         Without<Dead>,
     >,
+    moves: Query<&QuestMove, Without<Dead>>,
     sleepers: Sleepers,
     living: crate::anger_rolls::Living,
+    mut scratch: Local<QuestScratch>,
 ) {
-    if !q
-        .iter()
-        .any(|(.., mv, _, _)| mv.is_some_and(|m| m.interruptible))
-    {
+    if !moves.iter().any(|m| m.interruptible) {
         return;
     }
-    let foes: Vec<(Entity, Vec3, f32)> = players
-        .iter()
-        .map(|(e, t, c, _)| (e, t.translation, c.radius))
-        .collect();
-    let pets: Vec<Entity> = players.iter().filter(|p| p.3).map(|p| p.0).collect();
-    let mut packs: Vec<Option<gd_game_core::monsters::FactionPack>> = Vec::new();
-    let mut rivals: Vec<_> = q
-        .iter()
-        .filter(|(.., ai, _)| ai.as_target.targetable)
-        .map(|(e, tf, cb, _, ai, _)| {
-            (
-                e,
-                tf.translation,
-                cb.radius,
-                pack_index(&mut packs, &ai.faction),
-            )
-        })
-        .collect();
-    rivals.extend(joined.iter().map(|(e, tf, cb, j)| {
-        (
-            e,
-            tf.translation,
-            cb.radius,
-            pack_index(&mut packs, &j.pack),
-        )
-    }));
-    let mut sides = FoeSides::default();
-    let mut lists = FoeLists::new(&foes, &packs, &rivals, &mut sides);
+    let QuestScratch {
+        foes,
+        pets,
+        packs,
+        rivals,
+        sides,
+    } = &mut *scratch;
+    foes.clear();
+    foes.extend(
+        players
+            .iter()
+            .map(|(e, t, c, _)| (e, t.translation, c.radius)),
+    );
+    pets.clear();
+    pets.extend(players.iter().filter(|p| p.3).map(|p| p.0));
+    packs.clear();
+    rivals.clear();
+    rivals.extend(q.iter().filter(|(.., ai, _)| ai.as_target.targetable).map(
+        |(e, tf, cb, _, ai, _)| (e, tf.translation, cb.radius, pack_index(packs, &ai.faction)),
+    ));
+    rivals.extend(
+        joined
+            .iter()
+            .map(|(e, tf, cb, j)| (e, tf.translation, cb.radius, pack_index(packs, &j.pack))),
+    );
+    let mut lists = FoeLists::new(foes, packs, rivals, sides);
     for (e, tf, _, mv, mut ai, allied) in &mut q {
         if !mv.is_some_and(|m| m.interruptible) {
             continue;
@@ -734,7 +742,7 @@ pub fn quest_interrupt(
             &mut ai,
             tf.translation,
             lists.get(side),
-            &pets,
+            pets,
             |e| asleep(&sleepers, e),
             &living,
             time.delta_secs(),
@@ -1116,7 +1124,8 @@ pub(super) fn do_flee(
         });
     match path {
         Some(p) => {
-            ai.path = p.into_iter().skip(1).map(Vec3::from).collect();
+            ai.path.clear();
+            ai.path.extend(p.into_iter().skip(1).map(Vec3::from));
             ai.flee.arm();
         }
         None => end_flee(ai, me),

@@ -262,7 +262,7 @@ fn install_world(world: &mut World, mut map: MapFile) {
     let later = map
         .sector_data
         .tail_layers()
-        .map(|t| t.later)
+        .map(|t| t.later.clone())
         .unwrap_or_else(|e| {
             warn!("sector level limits / challenge areas: {e:#}");
             Default::default()
@@ -599,9 +599,10 @@ impl SceneryRecord {
     }
 }
 
-fn classify(data: &GameData, rec_name: &str, scenery: &mut Vec<SceneryRecord>) -> Placement {
-    let lower = rec_name.to_ascii_lowercase();
-    let rec = data.db.get(rec_name);
+fn classify(data: &GameData, sym: Sym, scenery: &mut Vec<SceneryRecord>) -> Placement {
+    // Interned names are lower case already.
+    let lower = sym.as_str();
+    let rec = data.db.get_sym(sym);
     let story = |r: &gd_formats::arz::Record| gd_game::story_world::is_story_record(r);
     // NPCs without story hooks, and every other creature placed as a `Monster`: gd-game makes them monsters at
     // their record's level that fight by faction; `defaultTeamMajor` is not read by the game. Other records
@@ -732,7 +733,9 @@ pub fn build_level(
     let mut scenery = Vec::new();
     let mut lights = Vec::new();
     let mut decals = Vec::new();
-    let mut placements: HashMap<u32, Placement> = HashMap::default();
+    // By the level's record index (`Entity::record`), classified on first use.
+    let mut placements: Vec<Option<Placement>> = Vec::new();
+    placements.resize_with(level.records.len(), || None);
     let mut proxies = Vec::new();
     let mut npcs = Vec::new();
     let mut chests = Vec::new();
@@ -749,11 +752,9 @@ pub fn build_level(
     let mut map_points = Vec::new();
     for (ei, e) in level.entities.iter().enumerate() {
         let rec = level.record_sym(e);
-        let rec_name = rec.as_str();
         let at = origin + Vec3::from(e.position);
-        let placement = placements
-            .entry(e.record)
-            .or_insert_with(|| classify(data, rec_name, &mut scenery));
+        let placement =
+            placements[e.record as usize].get_or_insert_with(|| classify(data, rec, &mut scenery));
         match placement {
             Placement::Skip => {}
             Placement::Npc => {
@@ -825,17 +826,17 @@ pub fn build_level(
                 scenery: scenery_index,
             } => {
                 if *nugget {
-                    map_points.push((Sym::new(rec_name), entity_transform(e, origin, Vec3::ONE)));
+                    map_points.push((rec, entity_transform(e, origin, Vec3::ONE)));
                 }
                 if *light
-                    && let Some(rec) = data.db.get(rec_name)
+                    && let Some(rec) = data.db.get_sym(rec)
                     && let Some(l) = light_from_record(rec, at)
                 {
                     lights.push(l);
                     continue;
                 }
                 if *decal && let Some(t) = &level.terrain {
-                    if let Some(rec) = data.db.get(rec_name)
+                    if let Some(rec) = data.db.get_sym(rec)
                         && let Some(d) = build_decal(rec, e, t, origin)
                     {
                         decals.push(d);
@@ -875,17 +876,12 @@ pub fn build_level(
         .as_ref()
         .map(|t| Vec3::new((t.width - 1) as f32, 0.0, (t.height - 1) as f32))
         .unwrap_or(Vec3::from(region.bbox.half) * 2.0);
-    let sectors = level.sector_layers.clone().map(|s| (extent, s));
     let water = level
         .water
         .as_ref()
         .map(|w| gd_render::water::build(w, level.terrain.as_ref(), origin))
         .unwrap_or_default();
     let effects = gd_render::fx::collect_placed(&level, data, origin);
-    let heights = level
-        .terrain
-        .as_ref()
-        .map(|t| (t.width, t.height, t.heights.clone()));
     let surface_of = |record: &str| {
         data.db
             .get(record)
@@ -894,6 +890,8 @@ pub fn build_level(
     };
     let ground =
         gd_sim::surface::Ground::new(level.terrain.as_ref(), level.water.as_ref(), surface_of);
+    let sectors = level.sector_layers.map(|s| (extent, s));
+    let heights = level.terrain.map(|t| (t.width, t.height, t.heights));
     Ok(LevelCpu {
         index,
         origin,
@@ -1042,9 +1040,11 @@ fn finish_levels(
 }
 
 /// Debug switches: `GD_NO_DECALS` / `GD_NO_TERRAIN` leave the decals / the terrain out (constant `false`
-/// without `dev`).
+/// without `dev`); `terrain_ultra`: the terrain material's quality 3 (`gd_render::render::terrain::is_ultra`, false
+/// without options).
 #[derive(Clone, Copy, Default)]
 pub struct LevelOpts {
+    pub terrain_ultra: bool,
     #[cfg(feature = "dev")]
     no_decals: bool,
     #[cfg(feature = "dev")]
@@ -1052,10 +1052,15 @@ pub struct LevelOpts {
 }
 
 impl LevelOpts {
-    #[cfg(feature = "dev")]
-    pub fn from_hooks(h: &gd_game_core::hooks::RenderHooks) -> Self {
+    pub fn new(
+        terrain_ultra: bool,
+        #[cfg(feature = "dev")] h: &gd_game_core::hooks::RenderHooks,
+    ) -> Self {
         Self {
+            terrain_ultra,
+            #[cfg(feature = "dev")]
             no_decals: h.no_decals,
+            #[cfg(feature = "dev")]
             no_terrain: h.no_terrain,
         }
     }
@@ -1173,8 +1178,9 @@ struct SpawnAcc {
     los: Vec<LosBox>,
     receiving: Vec<SceneryBox>,
     nobj: usize,
-    /// A retextured scenery record's part materials by msh material, resolved once for the level's instances.
-    retexed: HashMap<u32, Vec<(u32, gd_render::render::material::PartMaterial)>>,
+    /// A retextured scenery record's part materials by msh material, resolved once for the level's instances;
+    /// indexed by the record's index in `LevelCpu::scenery` (grown on first use).
+    retexed: Vec<Option<Vec<(u32, gd_render::render::material::PartMaterial)>>>,
 }
 
 /// A level whose GPU spawn is spread over frames ([`spawn_levels`]): the root once made, the object cursor
@@ -1260,7 +1266,7 @@ fn spawn_level_root(
             meshes,
             mats,
         );
-        let (chunks, mat) = t.material(cpu.origin, images, &mats.defaults);
+        let (chunks, mat) = t.material(cpu.origin, opts.terrain_ultra, images, &mats.defaults);
         let mat = terrain_mats.add(mat);
         cpu.terrain_mat = Some(mat.clone());
         for chunk in chunks {
@@ -1434,7 +1440,11 @@ fn spawn_object(
     let e = spawn.id();
     let parts = match &s.retex {
         Some(rt) => {
-            let materials = acc.retexed.entry(o.scenery).or_insert_with(|| {
+            let si = o.scenery as usize;
+            if acc.retexed.len() <= si {
+                acc.retexed.resize_with(si + 1, || None);
+            }
+            let materials = acc.retexed[si].get_or_insert_with(|| {
                 let mut out: Vec<(u32, gd_render::render::material::PartMaterial)> = Vec::new();
                 for (mi, (_, def)) in asset.part_materials.iter().zip(&asset.parts) {
                     if out.iter().any(|(k, _)| k == mi) {
@@ -1478,9 +1488,7 @@ fn spawn_object(
                 .insert(anvil_scene::light::NotShadowCaster);
         }
     }
-    if let (Some((paint, angle, centre)), Some((level_mat, origin))) = (&o.patch, terrain)
-        && let Some(level) = terrain_mats.get(level_mat).cloned()
-    {
+    if let (Some((paint, angle, centre)), Some((level_mat, origin))) = (&o.patch, terrain) {
         let rotation = Mat3::from_cols(
             o.transform.matrix3.x_axis.normalize_or_zero().into(),
             o.transform.matrix3.y_axis.normalize_or_zero().into(),
@@ -1489,8 +1497,9 @@ fn spawn_object(
         let half = Vec2::new(paint.width as f32, paint.depth as f32) * 0.5;
         let corner = origin + (*centre - half).extend(0.0).xzy();
         if let Some(mesh) = gd_render::render::terrain::patch_mesh(msh, rotation, *angle)
-            && let Some(mat) =
-                gd_render::render::terrain::patch_material(&level, paint, corner, images)
+            && let Some(mat) = terrain_mats.get(level_mat).and_then(|level| {
+                gd_render::render::terrain::patch_material(level, paint, corner, images)
+            })
         {
             let p = commands
                 .spawn((
@@ -1659,11 +1668,12 @@ fn spawn_levels(
     mut terrain_mats: ResMut<Assets<TerrainMaterial>>,
     mut decal_mats: gd_render::decal::DecalMats,
     mut mats: gd_render::render::material::MaterialAssets,
-    (mut cache, bodies, models, msh): (
+    (mut cache, bodies, models, msh, options): (
         ResMut<ModelCache>,
         Res<gd_game_core::creature::BodyCache>,
         Res<Assets<model::ModelAsset>>,
         Res<Assets<Msh>>,
+        Option<Res<gd_game_core::options::GameOptions>>,
     ),
     mut textures: ResMut<Textures>,
     mut coll: ResMut<gd_game::collision::WorldCollision>,
@@ -1672,10 +1682,11 @@ fn spawn_levels(
     fast: Option<Res<gd_render::model::LoadFast>>,
     mut keys: Local<Vec<usize>>,
 ) {
-    #[cfg(feature = "dev")]
-    let opts = LevelOpts::from_hooks(&hooks.render);
-    #[cfg(not(feature = "dev"))]
-    let opts = LevelOpts::default();
+    let opts = LevelOpts::new(
+        options.is_some_and(|o| gd_render::render::terrain::is_ultra(&o)),
+        #[cfg(feature = "dev")]
+        &hooks.render,
+    );
     if world.spawning.is_empty() {
         return;
     }

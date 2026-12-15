@@ -799,7 +799,7 @@ pub(crate) fn use_items(
                     ),
                 );
                 info!("drank {}", item.base_name.rsplit('/').next().unwrap_or(""));
-                stats.write(crate::play_stats::PlayStat::PotionUsed(c.to_owned()));
+                stats.write(crate::play_stats::PlayStat::PotionUsed(c));
             }
             // `OneShot_Dye::Use`: a player's base texture becomes `maleTexture` or
             // `femaleTexture` by sex (nothing when that one is empty) and the player's texture-changed flag is

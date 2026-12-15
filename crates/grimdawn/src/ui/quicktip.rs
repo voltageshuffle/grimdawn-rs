@@ -58,7 +58,7 @@ impl QuickTip {
 }
 
 /// A pointer tip: the HUD master field of its widget, the page that triggered it, its tag (with the optional
-/// key action), the resolved text (draw cache) and timing.
+/// key action), the resolved text (draw cache, set on every rebuild) and timing.
 struct Pointer {
     field: &'static str,
     page: u32,
@@ -226,13 +226,7 @@ fn with_key(
 
 /// The pointer tips a page unlock makes: the [`POINTER_FIELDS`] of the HUD table whose record's
 /// `tutorialTrigger` is the page and whose `tutorialTag` is set.
-fn pointer_tips(
-    db: &gd_formats::vfs::Database,
-    fonts: &super::text::FontCache,
-    bindings: &super::keys::KeyBindings,
-    master: &str,
-    page: u32,
-) -> Vec<Pointer> {
+fn pointer_tips(db: &gd_formats::vfs::Database, master: &str, page: u32) -> Vec<Pointer> {
     let Some(m) = db.get(master) else {
         return Vec::new();
     };
@@ -250,7 +244,7 @@ fn pointer_tips(
                 page,
                 tag: tag.to_owned(),
                 key,
-                text: with_key(fonts, bindings, tag, key),
+                text: String::new(),
                 age: 0.0,
                 out_at: None,
                 rect: URect::new(0.0, 0.0, 0.0, 0.0),
@@ -334,12 +328,11 @@ fn tip(
     if menu.is_some() && !state.menu_tip_done {
         state.menu_tip_done = true;
         if options.flag(Opt::TutorialTips) {
-            let text = assets.fonts.tag("tagQuickTipMainMenu").trim().to_owned();
             state.shown = Some(Shown {
                 record: String::new(),
                 tag: "tagQuickTipMainMenu".to_owned(),
                 key: None,
-                text,
+                text: String::new(),
                 age: 0.0,
                 out_at: None,
                 rect: URect::new(0.0, 0.0, 0.0, 0.0),
@@ -360,7 +353,7 @@ fn tip(
     for e in events.read() {
         if options.flag(Opt::TutorialTips) {
             state.queue.push_back(e.0);
-            let tips = pointer_tips(data.db, &assets.fonts, &bindings, master, e.0);
+            let tips = pointer_tips(data.db, master, e.0);
             state.pointers.extend(tips);
         }
     }
@@ -389,12 +382,11 @@ fn tip(
             break;
         };
         if let Some((record, tag, key)) = page_text(&data, page) {
-            let text = with_key(&assets.fonts, &bindings, &tag, key);
             state.shown = Some(Shown {
                 record,
                 tag,
                 key,
-                text,
+                text: String::new(),
                 age: 0.0,
                 out_at: None,
                 rect: URect::new(0.0, 0.0, 0.0, 0.0),

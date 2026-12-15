@@ -17,7 +17,7 @@ use anvil_scene::image::TextureFormat;
 use gd_formats::fnt::{BitmapFont, Font as GdFont};
 use gd_formats::sym::{Sym, SymTable};
 use gd_formats::text::TagTable;
-use gd_formats::ui::{FontStyle, TextLayout, layout_text};
+use gd_formats::ui::{FontStyle, TextLayout, layout_text, measure_text};
 use gd_game_core::data::GameData;
 use spin::RwLockReadGuard;
 
@@ -63,6 +63,7 @@ pub struct CachedText {
     pub image: Handle<Image>,
     pub offset: Vec2,
     pub size: UVec2,
+    /// The block size only: `quads` is empty (the glyphs are in `image`), so a cache hit copies no glyphs.
     pub layout: TextLayout,
 }
 
@@ -132,7 +133,7 @@ const TRANSIENT_CAP: usize = 256;
 /// Text class → (font style record, indent) from `gameengine.dbr` (`GameEngine::GetGameTextStyleName` /
 /// `GetGameTextStyleIndent`: the class's key of `gd_sim::items::tooltip::CLASS_KEYS` and its `{key}Indent`).
 #[derive(Default)]
-struct ClassStyles(HashMap<u8, (Option<&'static str>, f32)>);
+struct ClassStyles(Vec<Option<(Option<&'static str>, f32)>>);
 
 #[derive(Resource)]
 pub struct FontCache {
@@ -185,7 +186,11 @@ impl FontCache {
     }
 
     pub fn class_style(&mut self, data: &GameData, class: u8) -> (Option<&'static str>, f32) {
-        *self.classes.0.entry(class).or_insert_with(|| {
+        let classes = &mut self.classes.0;
+        if classes.len() <= class as usize {
+            classes.resize(class as usize + 1, None);
+        }
+        *classes[class as usize].get_or_insert_with(|| {
             let engine = data.db.get("records/game/gameengine.dbr");
             let key = gd_sim::items::tooltip::CLASS_KEYS.get(class as usize);
             match (engine, key) {
@@ -255,7 +260,11 @@ impl FontCache {
             image: images.add(ti.image),
             offset: ti.offset,
             size: ti.size,
-            layout: ti.layout,
+            layout: TextLayout {
+                quads: Vec::new(),
+                width: ti.layout.width,
+                height: ti.layout.height,
+            },
         };
         lane.insert(hash, text, cached.clone(), cap);
         Some(cached)
@@ -448,18 +457,18 @@ pub fn active_color(s: &str) -> String {
             if n == '^' {
                 continue;
             }
-            out = if n == '-' {
-                String::new()
-            } else {
-                format!("^{n}")
-            };
+            out.clear();
+            if n != '-' {
+                out.push('^');
+                out.push(n);
+            }
         }
     }
     out
 }
 
 pub fn bitmap_width(font: &gd_formats::fnt::BitmapFont, size: u32, flags: u32, text: &str) -> f32 {
-    layout_text(font, size, flags, text, ([1.0; 3], [1.0; 3])).width as f32
+    measure_text(font, size, flags, text).0 as f32
 }
 
 /// Greedy word wrap of a markup string to `max` px wide by `measure`: words split on spaces, the

@@ -11,6 +11,8 @@ pub(super) type MonsterQuery<'w, 's> = Query<
         &'static mut Combatant,
         &'static mut Character,
         Option<&'static gd_game_core::casting::RangedWeapon>,
+        Has<Allied>,
+        Has<crate::movement::Rooted>,
     ),
     (
         Without<Dead>,
@@ -41,6 +43,37 @@ pub(super) struct AiScratch {
     near: Vec<usize>,
     leaders: anvil_ecs::entity::EntityHashMap<crate::patrol::Leader>,
     sides: super::ai::FoeSides,
+    /// Each monster's [`FoeLists::side`], in query order: the second pass reads the first's.
+    side_of: Vec<usize>,
+    /// A fleeing monster's friends ([`fill_friends`]).
+    friends: Vec<(Vec3, f32)>,
+}
+
+/// `out` refilled with the (position, radius) of `all` but `me` that a monster of `faction` counts as friends
+/// (a monster without a pack, or of no pack, is everyone's).
+fn fill_friends(
+    out: &mut Vec<(Vec3, f32)>,
+    all: &[(
+        Entity,
+        Vec3,
+        f32,
+        Option<gd_game_core::monsters::FactionPack>,
+    )],
+    me: Entity,
+    faction: &Option<gd_game_core::monsters::FactionPack>,
+) {
+    out.clear();
+    out.extend(
+        all.iter()
+            .filter(|f| {
+                f.0 != me
+                    && match (faction, &f.3) {
+                        (Some(a), Some(b)) => a.is_friend(b),
+                        _ => true,
+                    }
+            })
+            .map(|f| (f.1, f.2)),
+    );
 }
 
 #[allow(clippy::too_many_arguments)] // ECS system params, one per input
@@ -62,12 +95,10 @@ pub(super) fn monster_ai(
         MonsterQuery,
         Query<&mut MonsterAi>,
     )>,
-    allied: Query<(), With<Allied>>,
     joined: Query<
         (Entity, &Transform, &Combatant, &JoinedPack),
         (Without<Dead>, Without<MonsterAi>),
     >,
-    rooted: Query<(), With<crate::movement::Rooted>>,
     patrol_points: crate::patrol::Points,
     corpses: Query<(Entity, &Transform, &Combatant), With<Dead>>,
     data: Res<gd_game_core::data::GameData>,
@@ -120,6 +151,8 @@ pub(super) fn monster_ai(
         near,
         leaders,
         sides,
+        side_of,
+        friends,
     } = &mut *lists_scratch;
     packs.clear();
     rivals.clear();
@@ -145,7 +178,7 @@ pub(super) fn monster_ai(
         if leaders.contains_key(&l) {
             continue;
         }
-        let found = if let Ok((_, ltf, _, lcb, _, _)) = monsters.get(l) {
+        let found = if let Ok((_, ltf, _, lcb, ..)) = monsters.get(l) {
             Some((ltf.translation, lcb.radius, true))
         } else if let Ok((_, ltf, lcb)) = corpses.get(l) {
             Some((ltf.translation, lcb.radius, false))
@@ -171,7 +204,7 @@ pub(super) fn monster_ai(
         friends_all.extend(
             monsters
                 .iter()
-                .map(|(e, tf, ai, cb, _, _)| (e, tf.translation, cb.radius, ai.faction)),
+                .map(|(e, tf, ai, cb, ..)| (e, tf.translation, cb.radius, ai.faction)),
         );
     }
     foes.clear();
@@ -187,8 +220,10 @@ pub(super) fn monster_ai(
     // angriest living, attackable foe on the anger list whose anger (× 1.3 for the current target)
     // reaches `AngerTolerance`; none: no enemy. The attack / pursue states drop an enemy that fails
     // `IsEnemyValid` (alive, foe, `InPursuitRange`) and return.
-    for (e, tf, mut ai, _, _, _) in &mut monsters {
-        let side = lists.side(&ai.faction, allied.contains(e));
+    side_of.clear();
+    for (_, tf, mut ai, _, _, _, allied, _) in &mut monsters {
+        let side = lists.side(&ai.faction, allied);
+        side_of.push(side);
         let foes = lists.get(side);
         ai.patrol.leader_pos = ai
             .patrol
@@ -209,8 +244,10 @@ pub(super) fn monster_ai(
         }
     }
 
-    for (e, mut tf, mut ai, mut cb, mut ch, ranged) in &mut monsters {
-        let side = lists.side(&ai.faction, allied.contains(e));
+    for (i, (e, mut tf, mut ai, mut cb, mut ch, ranged, allied, rooted)) in
+        (&mut monsters).into_iter().enumerate()
+    {
+        let side = side_of[i];
         let foes = lists.get_mut(side);
         // Only tick while positive: an unconditional write would dirty `Combatant` every frame for
         // its `Changed<Combatant>` consumers; `<= 0.0` means ready either way.
@@ -332,7 +369,7 @@ pub(super) fn monster_ai(
         }
         if ai.dodge.running {
             ai.flee.request = None;
-            let moving = !rooted.contains(e)
+            let moving = !rooted
                 && advance_steered(
                     &mut tf,
                     &mut ai.path,
@@ -347,7 +384,7 @@ pub(super) fn monster_ai(
             {
                 tf.translation.y = g;
             }
-            if ai.path.is_empty() || rooted.contains(e) {
+            if ai.path.is_empty() || rooted {
                 ai.dodge.running = false;
                 ai.path.clear();
                 ai.give_up = true;
@@ -366,19 +403,6 @@ pub(super) fn monster_ai(
             ai.flee.request = None;
         }
         ai.flee.tick(dt);
-        let friends_of = |ai: &MonsterAi| -> Vec<(Vec3, f32)> {
-            friends_all
-                .iter()
-                .filter(|f| {
-                    f.0 != e
-                        && match (&ai.faction, &f.3) {
-                            (Some(a), Some(b)) => a.is_friend(b),
-                            _ => true,
-                        }
-                })
-                .map(|f| (f.1, f.2))
-                .collect()
-        };
         if let Some(enemy) = ai.flee.request.take() {
             debug!(
                 "monster flees from {enemy} (flee {} of {})",
@@ -402,14 +426,14 @@ pub(super) fn monster_ai(
             {
                 debug!("monster flees: roar first");
             } else {
-                let friends = friends_of(&ai);
+                fill_friends(friends, &friends_all[..], e, &ai.faction);
                 do_flee(
                     &mut ai,
                     tf.translation,
                     cb.radius,
                     enemy,
                     foes.all(),
-                    &friends,
+                    &friends[..],
                     &nav,
                     slots.scratch,
                 );
@@ -429,14 +453,14 @@ pub(super) fn monster_ai(
                 crate::flee::Roar::Playing => {
                     run.roar = crate::flee::Roar::None;
                     let enemy = run.enemy;
-                    let friends = friends_of(&ai);
+                    fill_friends(friends, &friends_all[..], e, &ai.faction);
                     do_flee(
                         &mut ai,
                         tf.translation,
                         cb.radius,
                         enemy,
                         foes.all(),
-                        &friends,
+                        &friends[..],
                         &nav,
                         slots.scratch,
                     );
@@ -448,7 +472,7 @@ pub(super) fn monster_ai(
             let run = ai.flee.run.as_mut().unwrap();
             run.timer -= dt;
             let expired = run.timer < 0.0;
-            let moving = !rooted.contains(e)
+            let moving = !rooted
                 && advance_steered(
                     &mut tf,
                     &mut ai.path,
@@ -514,12 +538,15 @@ pub(super) fn monster_ai(
                     p.to_array(),
                     crate::nav::PATH_BUDGET,
                 ) {
-                    Some(path) => ai.path = path.into_iter().skip(1).map(Vec3::from).collect(),
+                    Some(path) => {
+                        ai.path.clear();
+                        ai.path.extend(path.into_iter().skip(1).map(Vec3::from));
+                    }
                     None => ai.reposition = None,
                 }
             }
             if ai.reposition.is_some() {
-                let moving = !rooted.contains(e)
+                let moving = !rooted
                     && advance_steered(
                         &mut tf,
                         &mut ai.path,
@@ -572,7 +599,7 @@ pub(super) fn monster_ai(
                     dt,
                     foe: (pe, pp, pr),
                     app: &approach,
-                    can_move: !rooted.contains(e) && ai.class.can_move(),
+                    can_move: !rooted && ai.class.can_move(),
                     stationary: !ai.class.can_move(),
                     swing_ready: cb.cooldown <= 0.0,
                     view_y: ai.view_y,
@@ -635,7 +662,7 @@ pub(super) fn monster_ai(
                             key.unwrap_or_else(crate::secondary::no_skill),
                             li.unwrap_or(0),
                             &tf,
-                            ai.faction.is_some() && !allied.contains(e),
+                            ai.faction.is_some() && !allied,
                         );
                     }
                 }
@@ -700,7 +727,7 @@ pub(super) fn monster_ai(
                                 }
                                 _ => paced,
                             };
-                            if !rooted.contains(e)
+                            if !rooted
                                 && advance_steered(
                                     &mut tf,
                                     &mut ai.path,
@@ -755,7 +782,7 @@ pub(super) fn monster_ai(
                 } else {
                     run_speed(&ch)
                 };
-                if !rooted.contains(e)
+                if !rooted
                     && advance_steered(
                         &mut tf,
                         &mut ai.path,
@@ -1053,7 +1080,10 @@ pub(super) fn player_attack(
             dest.to_array(),
             crate::nav::PATH_BUDGET_LONG,
         ) {
-            Some(p) => path.points = p.into_iter().skip(1).map(Vec3::from).collect(),
+            Some(p) => {
+                path.points.clear();
+                path.points.extend(p.into_iter().skip(1).map(Vec3::from));
+            }
             None => cb.target = None,
         }
     }

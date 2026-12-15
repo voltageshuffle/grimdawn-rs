@@ -27,7 +27,7 @@ pub(super) fn devotion_page(
     o: Vec2,
     jr: &gd_formats::arz::Record,
 ) {
-    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("").to_string();
+    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("");
     let num = |r: &gd_formats::arz::Record, k: &str| r.f32(k).unwrap_or(0.0);
     let mut names: Vec<String> = devotion
         .into_iter()
@@ -56,7 +56,7 @@ pub(super) fn devotion_page(
     });
     ui.root = inner;
     let mut bottom = pane_r.y;
-    if let Some(t) = ui.record(&field(jr, "devotionTitle")) {
+    if let Some(t) = ui.record(field(jr, "devotionTitle")) {
         let tb = TextBox::from_record(t);
         let (total, max) = devotion.map_or((0, 0), |d| (d.total, max_points));
         let text = crate::floating::format_tag(
@@ -66,15 +66,15 @@ pub(super) fn devotion_page(
         ui.text(&tb, Vec2::new(o.x, pane_r.y), &text);
         bottom = bottom.max(pane_r.y + ui.sc(tb.rect.y + tb.rect.h));
     }
-    let icon = ui.record(&field(jr, "devotionBitmap"));
+    let icon = ui.record(field(jr, "devotionBitmap"));
     let text_tb = ui
-        .record(&field(jr, "devotionText"))
+        .record(field(jr, "devotionText"))
         .map(TextBox::from_record);
     let mut y = 0.0;
     for n in &names {
         let Some(b) = &icon else { break };
         let Some((_, r)) = ui.bitmap(
-            &field(b, "bitmapName"),
+            field(b, "bitmapName"),
             num(b, "bitmapPositionX"),
             num(b, "bitmapPositionY") + y,
             Vec2::new(o.x, pane_r.y),
@@ -95,7 +95,7 @@ pub(super) fn devotion_page(
         let len = ui.sc(num(jr, "height") + num(jr, "scrollbarSizeAdjust"));
         layout.bars[0] = scrollbar_live(
             ui,
-            &field(jr, "verticalScrollbar"),
+            field(jr, "verticalScrollbar"),
             pane_r.x + pane_r.w,
             top,
             len,
@@ -129,7 +129,7 @@ pub(super) fn codex_pages(
     o: Vec2,
     (jr, lr): (&gd_formats::arz::Record, &gd_formats::arz::Record),
 ) {
-    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("").to_string();
+    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("");
     let num = |r: &gd_formats::arz::Record, k: &str| r.f32(k).unwrap_or(0.0);
     struct Note {
         rec: String,
@@ -197,12 +197,12 @@ pub(super) fn codex_pages(
     ui.root = inner;
     let mut y = jpane.y;
     if let Some(n) = list.iter().find(|n| selected.as_ref() == Some(&n.rec)) {
-        if let Some(t) = ui.record(&field(jr, "noteTitle")) {
+        if let Some(t) = ui.record(field(jr, "noteTitle")) {
             let tb = TextBox::from_record(t);
             ui.text(&tb, Vec2::new(o.x + jx, y), &n.title);
             y += ui.sc(tb.rect.y + tb.rect.h);
         }
-        if let Some(t) = ui.record(&field(jr, "noteText")) {
+        if let Some(t) = ui.record(field(jr, "noteText")) {
             let style = field(t, "fontStyle");
             let (x, w) = (
                 o.x + jx + ui.sc(num(t, "positionX")),
@@ -211,10 +211,10 @@ pub(super) fn codex_pages(
             y += ui.sc(num(t, "positionY"));
             let lh = ui
                 .fonts
-                .style(ui.data, &style)
+                .style(ui.data, style)
                 .map_or(0.0, |st| st.scaled_size(ui.s) as f32);
-            for l in ui.wrap_lines(&style, w, &n.text) {
-                ui.text_line(&style, Vec2::new(x, y), &l, 1.0);
+            for l in ui.wrap_lines(style, w, &n.text) {
+                ui.text_line(style, Vec2::new(x, y), &l, 1.0);
                 y += lh;
             }
         }
@@ -227,7 +227,7 @@ pub(super) fn codex_pages(
         let len = ui.sc(num(jr, "height") + num(jr, "scrollbarSizeAdjust"));
         layout.bars[0] = scrollbar_live(
             ui,
-            &sb_rec(jr),
+            sb_rec(jr),
             jpane.x + jpane.w,
             top,
             len,
@@ -237,7 +237,7 @@ pub(super) fn codex_pages(
         );
     }
 
-    let Some(tree) = ui.record(&field(lr, "tree")) else {
+    let Some(tree) = ui.record(field(lr, "tree")) else {
         return;
     };
     let lpane = URect::new(
@@ -262,8 +262,8 @@ pub(super) fn codex_pages(
         ui.sc(num(tree, "treeWidth")),
     );
     let text_style = |ui: &Ui, k: &str| {
-        ui.record(&field(tree, k))
-            .and_then(|r| r.str("style").map(str::to_owned))
+        ui.record(field(tree, k))
+            .and_then(|r| r.str("style"))
             .unwrap_or_default()
     };
     let (group_style, note_style) = (
@@ -271,18 +271,13 @@ pub(super) fn codex_pages(
         text_style(ui, "noteNameText"),
     );
     let selected_style = field(tree, "selectedStyle");
-    let node = ui.image(&field(tree, "nodeBitmap"));
+    let node = ui.image(field(tree, "nodeBitmap"));
     let expand: Vec<_> = ui
-        .record(&field(tree, "expandButton"))
-        .map(|r| {
-            r.strs("bitmaps")
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
+        .record(field(tree, "expandButton"))
+        .map(|r| r.strs("bitmaps"))
         .unwrap_or_default()
         .into_iter()
-        .map(|p| ui.image(&p))
+        .map(|p| ui.image(p))
         .collect();
     let color = |k: &str, b: &str| {
         Color::srgba(
@@ -333,9 +328,9 @@ pub(super) fn codex_pages(
             x += (w * 1.5).round();
             layout.groups.push((r, key));
         }
-        let glh = ui.line_height(&group_style);
+        let glh = ui.line_height(group_style);
         ui.text_line(
-            &group_style,
+            group_style,
             Vec2::new(x, y + ((gmajor - glh) * 0.5).round()),
             g,
             1.0,
@@ -396,21 +391,18 @@ pub(super) fn help_pages(
     o: Vec2,
     (jr, lr): (&gd_formats::arz::Record, &gd_formats::arz::Record),
 ) {
-    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("").to_string();
+    let field = |r: &gd_formats::arz::Record, k: &str| r.str(k).unwrap_or("");
     let num = |r: &gd_formats::arz::Record, k: &str| r.f32(k).unwrap_or(0.0);
     let mut pages: Vec<(String, String)> = Vec::new();
     for p in lr.strs("tutorialPages") {
         if pages.iter().any(|(r, _)| r == p) {
             continue;
         }
-        let Some(first) = ui
-            .record(p)
-            .and_then(|r| r.strs("NuggetArray").first().map(|s| s.to_string()))
-        else {
+        let Some(first) = ui.record(p).and_then(|r| r.strs_iter("NuggetArray").next()) else {
             continue;
         };
         let name = ui
-            .record(&first)
+            .record(first)
             .and_then(|n| n.str("TextTag").map(|t| ui.fonts.tag(t).to_string()))
             .unwrap_or_default();
         pages.push((p.to_string(), name));
@@ -473,15 +465,15 @@ pub(super) fn help_pages(
                 };
                 let lh = ui
                     .fonts
-                    .style(ui.data, &style)
+                    .style(ui.data, style)
                     .map_or(0.0, |st| st.scaled_size(ui.s) as f32);
-                for l in ui.wrap_lines(&style, cw, &text) {
+                for l in ui.wrap_lines(style, cw, &text) {
                     let x = if n.bool("TextCentering") {
-                        cx + ((cw - ui.text_width(&style, &l)) * 0.5).max(0.0)
+                        cx + ((cw - ui.text_width(style, &l)) * 0.5).max(0.0)
                     } else {
                         cx
                     };
-                    ui.text_line(&style, Vec2::new(x, y + text_h), &l, 1.0);
+                    ui.text_line(style, Vec2::new(x, y + text_h), &l, 1.0);
                     text_h += lh;
                 }
             }
@@ -513,7 +505,7 @@ pub(super) fn help_pages(
         let len = ui.sc(num(jr, "height") + num(jr, "scrollbarSizeAdjust"));
         layout.bars[0] = scrollbar_live(
             ui,
-            &sb_rec(jr),
+            sb_rec(jr),
             jpane.x + jpane.w,
             top,
             len,
@@ -523,7 +515,7 @@ pub(super) fn help_pages(
         );
     }
 
-    let Some(tree) = ui.record(&field(lr, "tree")) else {
+    let Some(tree) = ui.record(field(lr, "tree")) else {
         return;
     };
     let lpane = URect::new(
@@ -546,11 +538,11 @@ pub(super) fn help_pages(
         ui.sc(num(tree, "treeWidth")),
     );
     let entry_style = ui
-        .record(&field(tree, "entryNameText"))
-        .and_then(|r| r.str("style").map(str::to_owned))
+        .record(field(tree, "entryNameText"))
+        .and_then(|r| r.str("style"))
         .unwrap_or_default();
     let selected_style = field(tree, "selectedStyle");
-    let node = ui.image(&field(tree, "nodeBitmap"));
+    let node = ui.image(field(tree, "nodeBitmap"));
     let color = |k: &str, b: &str| {
         Color::srgba(
             num(tree, &format!("{k}.R")) / 255.0,

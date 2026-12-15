@@ -73,19 +73,25 @@ float3 shown_glow(int2 p)
 
 // The outline's vertical pass: taps half a source texel apart, centred on the output
 // texel's centre, source row 2y + ½. Each tap lands between two texel centres: the
-// two classes are decoded then mixed, so they do not blend before decoding.
+// two classes are decoded then mixed, so they do not blend before decoding. Tap i lies at row 2y − 1.25 + i / 2,
+// between rows 2y − 2 + (i + 1) / 2 and the next: the six rows 2y − 2 .. 2y + 3 are loaded and decoded once.
 float3 outline_v(float4 position, int2 size)
 {
     float3 o = float3(0.0);
     if (pc.params.outline.w > 0.5) {
         int x = int(position.x);
-        float y = float(int(position.y)) * 2.0 + 0.5;
+        int row = int(position.y) * 2;
+        float y = float(row) + 0.5;
+        float3 c[6];
+        [unroll]
+        for (int k = 0; k < 6; k++) {
+            c[k] = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(row - 2 + k, 0, size.y - 1), 0)).a);
+        }
+        [unroll]
         for (int i = 0; i < 8; i++) {
             float t = y + 0.5 * (float(i) - 3.5);
-            int r = int(floor(t));
-            float3 a = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(r, 0, size.y - 1), 0)).a);
-            float3 b = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(r + 1, 0, size.y - 1), 0)).a);
-            o += W[i] * lerp(a, b, t - floor(t));
+            int k = (i + 1) >> 1;
+            o += W[i] * lerp(c[k], c[k + 1], t - floor(t));
         }
     }
     return o;

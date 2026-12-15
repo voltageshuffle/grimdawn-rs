@@ -46,8 +46,17 @@
 //! baked `Story::lua_conds` (conditions are evaluated by handle) and keeps the area triggers' hook names
 //! (handles in `AreaTrigger::on_enter` ...).
 //!
+//! Condition calls: [`ScriptHost::new`] bakes each condition's path keys and string arguments into kept Lua strings
+//! (`host::CondCalls`). They are immutable VM values, valid as long as the VM: one VM per host, never reset in place,
+//! closed with every ref when the host drops (a session end removes it). The function itself is not cached: every
+//! evaluation looks it up through the keys (`Lua::call_global`, the same steps as [`resolve_function`]), since a
+//! script may reassign any table or function on the path at any time and Lua 5.1 offers no cheaper change check
+//! than that lookup. Every evaluation calls the function once (no result is reused): a condition function may read
+//! or change any script state.
+//!
 //! Layout: `api` (the object methods the class tables forward), `obj` (object methods), `game` (global and
-//! class tables), `host` (the host's entry points: frame update, world objects, hooks, conversations).
+//! class tables), `host` (the host's entry points: frame update, world objects, hooks, conversations; the baked
+//! condition calls).
 mod api;
 mod env;
 mod game;
@@ -55,7 +64,7 @@ mod host;
 mod obj;
 
 use super::Story;
-use super::quest::{LuaCond, LuaRet, LuaValue};
+use super::quest::{LuaRet, LuaValue};
 use super::state::{Coords, Effect, ObjClass, WorldObject};
 use super::syntax::to_lua51;
 use super::trigger::{AreaTrigger, TriggerCall};
@@ -76,8 +85,10 @@ struct Ctx {
     /// The story of the running entry point ([`ScriptHost::bind`]); null between entry points.
     story: Cell<*mut Story>,
     env: ScriptEnv,
-    /// Every `LuaScript` condition by handle ([`Story::lua_conds`], taken at construction).
-    conds: Vec<LuaCond>,
+    /// Every `LuaScript` condition by handle ([`Story::lua_conds`], baked at construction).
+    conds: host::CondCalls,
+    /// The kept key `__gd_vec`: [`vec_value`] looks the constructor up through it (the lookup makes no handle).
+    vec_ctor: vm::LuaString,
     updates: Cell<Vec<UpdateReg>>,
     /// The functions of unregistered updates, freed by the next [`ScriptHost::update`] (a frame in flight may
     /// still hold a [`Due`] copy).
@@ -232,8 +243,12 @@ fn get_coords(lua: &Lua, v: &Value) -> Option<Coords> {
 }
 
 fn vec_value(lua: &Lua, v: [f32; 3]) -> vm::Result<Value> {
-    let ctor: Function = lua.globals().get(lua, "__gd_vec")?;
-    ctor.call(lua, (v[0], v[1], v[2]))
+    lua.call_global(
+        core::slice::from_ref(&cx(lua).vec_ctor),
+        (v[0], v[1], v[2]),
+        || (),
+    )
+    .unwrap_or_else(|| Err(vm::Error::runtime("function expected, got nil")))
 }
 
 fn coords_value(lua: &Lua, c: &Coords) -> vm::Result<Table> {
@@ -478,10 +493,14 @@ impl ScriptHost {
     pub fn new(story: &mut Story, env: ScriptEnv) -> vm::Result<Self> {
         let lua = Lua::new()?;
         lua.set_memory_limit(MEMORY_LIMIT);
+        let mark = lua.mark();
+        let vec_ctor = lua.create_string("__gd_vec")?.keep(&lua)?;
+        lua.release_to(mark);
         let ctx = Box::new(Ctx {
             story: Cell::new(core::ptr::null_mut()),
             env,
-            conds: take(&mut story.lua_conds),
+            conds: host::CondCalls::bake(&lua, take(&mut story.lua_conds))?,
+            vec_ctor,
             updates: Cell::default(),
             retired: Cell::default(),
             update_names: Cell::default(),

@@ -306,15 +306,15 @@ pub fn scrollbar_live(
 ) -> Option<Bar> {
     use gd_formats::ui::Rect as URect;
     let r = ui.record(rec)?;
-    let field = |k: &str| r.str(k).unwrap_or("").to_owned();
+    let field = |k: &str| r.str(k).unwrap_or("");
     let img = |ui: &mut super::Ui, rec: &str, k: &str| {
         ui.record(rec)
-            .and_then(|b| b.str(k).map(str::to_owned))
-            .and_then(|p| ui.image(&p))
+            .and_then(|b| b.str(k))
+            .and_then(|p| ui.image(p))
     };
     let (up, down) = (
-        img(ui, &field("upButton"), "bitmapNameUp"),
-        img(ui, &field("downButton"), "bitmapNameUp"),
+        img(ui, field("upButton"), "bitmapNameUp"),
+        img(ui, field("downButton"), "bitmapNameUp"),
     );
     let w = up.as_ref().map_or(0.0, |(_, s)| ui.sc(s.x as f32));
     let x = right - w;
@@ -346,13 +346,13 @@ pub fn scrollbar_live(
             lh,
         ))
     };
-    piece(ui, &field("scrollTrack"), t0, t1);
+    piece(ui, field("scrollTrack"), t0, t1);
     let track = (t1 - t0).max(1.0);
     let thumb = (track * visible / content.max(1.0)).clamp(ui.sc(16.0), track);
     let max = (content - visible).max(1.0);
     let top = t0 + (track - thumb) * (scroll / max).clamp(0.0, 1.0);
     if let Some(([first, mid, last], fh, lh)) =
-        piece(ui, &field("scrollBar"), top.round(), (top + thumb).round())
+        piece(ui, field("scrollBar"), top.round(), (top + thumb).round())
     {
         let travel = track - thumb;
         for (e, base_y, round_add) in [(first, t0, 0.0), (mid, t0, fh), (last, t0 + thumb, -lh)] {
@@ -641,7 +641,7 @@ pub fn static_button_live(
     } else {
         "bitmapNameUp"
     };
-    let (img, size) = rec.str(key).map(str::to_owned).and_then(|p| ui.image(&p))?;
+    let (img, size) = rec.str(key).and_then(|p| ui.image(p))?;
     let r = URect::new(
         o.x + ui.sc(rec.f32("bitmapPositionX").unwrap_or(0.0)),
         o.y + ui.sc(rec.f32("bitmapPositionY").unwrap_or(0.0)),
@@ -649,12 +649,7 @@ pub fn static_button_live(
         ui.sc(size.y as f32),
     );
     let e = ui.quad(img.clone(), r, None, Color::WHITE);
-    let load = |ui: &mut super::Ui, k: &str| {
-        rec.str(k)
-            .map(str::to_owned)
-            .and_then(|p| ui.image(&p))
-            .map(|(h, _)| h)
-    };
+    let load = |ui: &mut super::Ui, k: &str| rec.str(k).and_then(|p| ui.image(p)).map(|(h, _)| h);
     let over = load(ui, "bitmapNameInFocus");
     let disabled = load(ui, "bitmapNameDisabled");
     ui.commands.entity(e).put(ButtonLook {

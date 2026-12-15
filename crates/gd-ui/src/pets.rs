@@ -146,7 +146,7 @@ fn stance_record(s: Stance) -> &'static str {
 #[derive(Clone, PartialEq)]
 struct Shown {
     pet: Entity,
-    icon: String,
+    icon: &'static str,
     stance: Stance,
     selected: bool,
     buffs: Vec<String>,
@@ -181,8 +181,12 @@ fn build(
     roots: Roots,
     mut layout: ResMut<PortraitLayout>,
     mut flashes: Query<&mut PortraitFlash>,
-    // The pet records' (StatusIcon, StatusIconRed), keyed by record address; cleared with a new session.
-    mut icons: Local<HashMap<usize, (&'static str, &'static str)>>,
+    // The pet records' (StatusIcon, StatusIconRed), keyed by record address, cleared with a new session; and the
+    // frame's portraits (pet, icon, stance, selected, its `HudValues::pet_buffs` index), a reused buffer.
+    (mut icons, mut seen): (
+        Local<HashMap<usize, (&'static str, &'static str)>>,
+        Local<Vec<(Entity, &'static str, Stance, bool, Option<usize>)>>,
+    ),
     mut built: Local<Option<(UVec3, Vec<Shown>, PetMenu, Option<usize>)>>,
     (values, profiles): (Res<super::HudValues>, Res<gd_game_core::combat::Profiles>),
     mut assets: gd_ui_kit::UiAssets,
@@ -213,19 +217,8 @@ fn build(
         })
         .unwrap_or_default();
     let dt = time.delta_secs();
-    for &e in &order {
-        let Ok((_, pet, _, _)) = pets.get(e) else {
-            continue;
-        };
-        icons
-            .entry(pet.record().as_ptr() as usize)
-            .or_insert_with(|| {
-                let prec = data.db.get(pet.record());
-                let g = |k: &str| prec.and_then(|r| r.str(k)).unwrap_or_default();
-                (g("StatusIcon"), g("StatusIconRed"))
-            });
-    }
-    let mut shown: Vec<(Entity, &str, Stance, bool, &[String])> = Vec::new();
+    let buffs_of = |i: Option<usize>| i.map_or(&[][..], |i| values.pet_buffs[i].1.as_slice());
+    seen.clear();
     for &e in &order {
         let Ok((_, pet, cb, dead)) = pets.get(e) else {
             continue;
@@ -250,14 +243,16 @@ fn build(
             }
         };
         let red = dead || cb.life <= 0.0 || left > 0.0;
-        let (normal, red_icon) = icons[&(pet.record().as_ptr() as usize)];
-        let buffs = values
-            .pet_buffs
-            .iter()
-            .find(|b| b.0 == e)
-            .map(|b| b.1.as_slice())
-            .unwrap_or(&[]);
-        shown.push((
+        let (normal, red_icon) =
+            *icons
+                .entry(pet.record().as_ptr() as usize)
+                .or_insert_with(|| {
+                    let prec = data.db.get(pet.record());
+                    let g = |k: &str| prec.and_then(|r| r.str(k)).unwrap_or_default();
+                    (g("StatusIcon"), g("StatusIconRed"))
+                });
+        let buffs = values.pet_buffs.iter().position(|b| b.0 == e);
+        seen.push((
             e,
             if red { red_icon } else { normal },
             PetStances::portrait(stances, pet.summon),
@@ -275,29 +270,29 @@ fn build(
         *s == sk
             && *m == *menu
             && *h == hover
-            && sh.len() == shown.len()
+            && sh.len() == seen.len()
             && sh
                 .iter()
-                .zip(&shown)
+                .zip(seen.iter())
                 .all(|(a, &(e, icon, stance, selected, buffs))| {
                     a.pet == e
                         && a.icon == icon
                         && a.stance == stance
                         && a.selected == selected
-                        && a.buffs == buffs
+                        && a.buffs == buffs_of(buffs)
                 })
     });
     if size.x == 0 || same {
         return;
     }
-    let shown: Vec<Shown> = shown
-        .into_iter()
-        .map(|(pet, icon, stance, selected, buffs)| Shown {
+    let shown: Vec<Shown> = seen
+        .iter()
+        .map(|&(pet, icon, stance, selected, buffs)| Shown {
             pet,
-            icon: icon.to_owned(),
+            icon,
             stance,
             selected,
-            buffs: buffs.to_vec(),
+            buffs: buffs_of(buffs).to_vec(),
         })
         .collect();
     *built = Some((sk, shown.clone(), *menu, hover));
@@ -328,7 +323,7 @@ fn build(
             ui.sc(f(&format!("{k}Height"))),
         )
     };
-    let field = |k: &str| rec.str(k).unwrap_or("").to_string();
+    let field = |k: &str| rec.str(k).unwrap_or("");
     // PORT: the engine steps `panelDistance` per portrait whatever the buffs
     // (`PlayerStatusPanel::LayoutPortraits`); here an icon row ending below the step pushes the
     // next portrait down by the excess.
@@ -362,7 +357,7 @@ fn build(
                 inv: 1.0 / win.scale_factor(),
             });
         }
-        if let Some((img, sz)) = ui.image(&p.icon) {
+        if let Some((img, sz)) = ui.image(p.icon) {
             let r = URect::new(
                 pos.x + ui.sc(3.0),
                 pos.y + ui.sc(3.0),
@@ -374,23 +369,23 @@ fn build(
         let mut hit = PortraitHit {
             pet: p.pet,
             frame: ui
-                .bitmap(&field("BackgroundImagePet"), 0.0, 0.0, pos)
+                .bitmap(field("BackgroundImagePet"), 0.0, 0.0, pos)
                 .map(|(_, r)| r),
             stance: None,
         };
         if p.selected {
             ui.bitmap(
-                &field("BackgroundImagePetHighlight"),
+                field("BackgroundImagePetHighlight"),
                 f("BackgroundImagePetHighlightXOffset"),
                 f("BackgroundImagePetHighlightYOffset"),
                 pos,
             );
         }
         if let Some(b) = ui.record(stance_record(p.stance)) {
-            let path = b.str("bitmapName").unwrap_or("").to_string();
+            let path = b.str("bitmapName").unwrap_or("");
             hit.stance = ui
                 .bitmap(
-                    &path,
+                    path,
                     b.f32("bitmapPositionX").unwrap_or(0.0),
                     b.f32("bitmapPositionY").unwrap_or(0.0),
                     pos,

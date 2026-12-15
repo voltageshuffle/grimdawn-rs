@@ -465,6 +465,7 @@ impl DecalReceivers {
         dynamic: bool,
     ) {
         let (lo, hi) = (c - Vec3::splat(e), c + Vec3::splat(e));
+        let mut map = HashMap::default();
         for level in &self.levels {
             if (level.min - hi).max_element() > 0.0 || (lo - level.max).max_element() > 0.0 {
                 continue;
@@ -472,7 +473,7 @@ impl DecalReceivers {
             for r in &level.list {
                 if (r.min - hi).max_element() <= 0.0 && (lo - r.max).max_element() <= 0.0 {
                     let mesh = &self.meshes[r.mesh as usize].mesh;
-                    r.gather(mesh, patch, c, e, dec.min_normal_y, dynamic);
+                    r.gather(mesh, patch, &mut map, c, e, dec.min_normal_y, dynamic);
                 }
             }
         }
@@ -516,18 +517,21 @@ impl Receiver {
     /// (normals rotated by `rot`) whose world AABB overlaps the box (centre
     /// `c`, half-extent `e`) and whose front normal has y ≥ `min_normal_y`;
     /// vertices pushed out 0.001 along their normal. A dynamic decal leaves
-    /// them out of N. The padded `tri_bounds` only pre-reject; the exact tests decide.
+    /// them out of N. The padded `tri_bounds` only pre-reject; the exact tests decide. `map` is scratch (mesh vertex →
+    /// patch vertex), cleared here.
+    #[allow(clippy::too_many_arguments)] // the box, the record's cut and the scratch map
     fn gather(
         &self,
         mesh: &ReceiverMesh,
         patch: &mut DecalPatch,
+        map: &mut HashMap<u16, u32>,
         c: Vec3,
         e: f32,
         min_normal_y: f32,
         dynamic: bool,
     ) {
         let (lo, hi) = (c - Vec3::splat(e), c + Vec3::splat(e));
-        let mut map: HashMap<u16, u32> = HashMap::default();
+        map.clear();
         for (t, &(tlo, thi)) in mesh.tris.iter().zip(&self.tri_bounds) {
             if (tlo - hi).max_element() > 0.0 || (lo - thi).max_element() > 0.0 {
                 continue;

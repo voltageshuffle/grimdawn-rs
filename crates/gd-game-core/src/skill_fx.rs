@@ -73,10 +73,6 @@ impl EnchPak {
 #[derive(Component)]
 pub struct ToggleFx(pub Vec<&'static str>);
 
-pub fn level_str(rec: &Record, key: &str, li: usize) -> Option<&'static str> {
-    gd_sim::stats::level_str(rec, key, li)
-}
-
 /// A skill's target effect pak (`Skill::GetTargetFX`): the modifiers' `targetFxPakOverride` (per level, module-doc
 /// order), else the skill's own `targetFxPakName` (per level, clamped). `mods`: the enabled gear modifiers, then the
 /// learned ones.
@@ -293,10 +289,6 @@ pub fn name(rec: &Record, k: One) -> Option<Sym> {
 
 /// The last of `mods` that sets `k`.
 pub fn override_name(mods: &[(&Record, usize)], k: One) -> Option<Sym> {
-    override_sym(mods, k)
-}
-
-fn override_sym(mods: &[(&Record, usize)], k: One) -> Option<Sym> {
     mods.iter().rev().find_map(|(m, _)| baked(m).one(k))
 }
 
@@ -405,7 +397,7 @@ pub fn other_fx(rec: &Record) -> Option<Sym> {
 
 /// `Skill::GetProjectileFragmentsName`: `projectileFragmentsOverride`, else the skill's `projectileFragmentsName`.
 pub fn fragments_name(rec: &Record, mods: &[(&Record, usize)]) -> Option<Sym> {
-    override_sym(mods, One::FragmentsOverride).or_else(|| baked(rec).one(One::Fragments))
+    override_name(mods, One::FragmentsOverride).or_else(|| baked(rec).one(One::Fragments))
 }
 
 /// `Skill::GetParticleEffect1` / `…2` / `…3` (`slot` 0..3): `particleEffect{n}Override`, else the skill's
@@ -417,7 +409,7 @@ pub fn particle_effect(rec: &Record, slot: usize, mods: &[(&Record, usize)]) -> 
         One::Particle3Override,
     ];
     const NAME: [One; 3] = [One::Particle1, One::Particle2, One::Particle3];
-    override_sym(mods, OVERRIDE[slot]).or_else(|| baked(rec).one(NAME[slot]))
+    override_name(mods, OVERRIDE[slot]).or_else(|| baked(rec).one(NAME[slot]))
 }
 
 /// `Skill::GetParticleEffectAttach1` / `…2` / `…3`: the skill's `particleEffectAttachPoint{n}` (no override).
@@ -428,12 +420,12 @@ pub fn particle_attach(rec: &Record, slot: usize) -> Option<Sym> {
 
 /// `Skill::GetLightning`: `lightningOverride`, else the skill's `lightningName`.
 pub fn lightning(rec: &Record, mods: &[(&Record, usize)]) -> Option<Sym> {
-    override_sym(mods, One::LightningOverride).or_else(|| baked(rec).one(One::Lightning))
+    override_name(mods, One::LightningOverride).or_else(|| baked(rec).one(One::Lightning))
 }
 
 /// `SkillActivated::AddProjectileEffects`: `projectileFXOverride`, else the skill's `additionalProjectileFX`.
 pub fn projectile_fx(rec: &Record, mods: &[(&Record, usize)]) -> Option<Sym> {
-    override_sym(mods, One::ProjectileFxOverride)
+    override_name(mods, One::ProjectileFxOverride)
         .or_else(|| baked(rec).one(One::AdditionalProjectileFx))
 }
 

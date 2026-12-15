@@ -54,9 +54,8 @@ impl Leaderboard {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = (self.entries.len() as u32).to_le_bytes().to_vec();
         for e in &self.entries {
-            let units: Vec<u16> = e.name.encode_utf16().collect();
-            out.extend((units.len() as u32).to_le_bytes());
-            for u in units {
+            out.extend((e.name.encode_utf16().count() as u32).to_le_bytes());
+            for u in e.name.encode_utf16() {
                 out.extend(u.to_le_bytes());
             }
             out.extend(e.difficulty.to_le_bytes());

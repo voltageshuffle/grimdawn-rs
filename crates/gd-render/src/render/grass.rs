@@ -317,6 +317,7 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> TerrainGrass {
     let bx = (t.width - 1).div_ceil(BLOCK);
     let bz = (t.height - 1).div_ceil(BLOCK);
     out.field = GrassField::layout(t, spacing, bx, bz);
+    let mut grid = Vec::new();
     for (li, ty) in types.iter().enumerate() {
         let Some(ty) = ty else { continue };
         if !high && (ty.height < LOW_MIN_HEIGHT || ty.clutter) {
@@ -330,7 +331,9 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> TerrainGrass {
                 for j in cj..(cj + CHUNK).min(bz) {
                     for i in ci..(ci + CHUNK).min(bx) {
                         let fb = &out.field.blocks[(i + j * bx) as usize];
-                        block(t, li, ty, spacing, i, j, fb, &mut pos, &mut uv, &mut field);
+                        block(
+                            t, li, ty, spacing, i, j, fb, &mut grid, &mut pos, &mut uv, &mut field,
+                        );
                     }
                 }
                 if pos.is_empty() {
@@ -1036,6 +1039,7 @@ fn block(
     bi: u32,
     bj: u32,
     fb: &FieldBlock,
+    grid: &mut Vec<i32>,
     pos: &mut Vec<[f32; 3]>,
     uv: &mut Vec<[f32; 2]>,
     field: &mut Vec<u32>,
@@ -1047,7 +1051,7 @@ fn block(
     let steps_x = ((x1 - x0) * (1.0 / s)) as i32;
     let steps_z = ((z1 - z0) * (1.0 / s)) as i32;
     let vars = ty.variations;
-    let mut grid = Vec::new();
+    grid.clear();
     let mut z = z0;
     while z <= z1 {
         let mut x = x0;
@@ -1065,7 +1069,7 @@ fn block(
     }
     if vars > 1 {
         let seed = wang(13u32.wrapping_mul((x0 as i32 + 871 * z0 as i32) as u32));
-        ty.clump(seed, &mut grid, steps_x + 1, steps_z + 1);
+        ty.clump(seed, grid, steps_x + 1, steps_z + 1);
     }
     let min = (ty.min_opacity as f32 * 2.55) as u32 as f32;
     let du = 1.0 / vars as f32;
@@ -1078,12 +1082,17 @@ fn block(
             if count >= MAX_PER_BLOCK {
                 return;
             }
-            let mut o = layer_opacity(t, li, x, z);
-            for above in li + 1..t.layers.len() {
-                o *= (255.0 - layer_opacity(t, above, x, z)) * (1.0 / 255.0);
-            }
             let v = grid.get(cell).copied().unwrap_or(-1);
-            if o >= min && v != -1 {
+            let o = if v == -1 {
+                0.0
+            } else {
+                let mut o = layer_opacity(t, li, x, z);
+                for above in li + 1..t.layers.len() {
+                    o *= (255.0 - layer_opacity(t, above, x, z)) * (1.0 / 255.0);
+                }
+                o
+            };
+            if v != -1 && o >= min {
                 let h = t.sample(x, z);
                 let k = (x * 3219.0 + z * 23113.0) as i64 as u32;
                 let degrees = wang(k) % 360;

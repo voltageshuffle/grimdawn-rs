@@ -327,7 +327,13 @@ impl Rule {
         }
     }
 
-    fn matches(&self, item: &StyledItem, kind: &mut Option<Kind>) -> bool {
+    /// `kind` and `built` (the name built from [`Name::Tags`]) are filled by the first rule that needs them.
+    fn matches(
+        &self,
+        item: &StyledItem,
+        kind: &mut Option<Kind>,
+        built: &mut Option<String>,
+    ) -> bool {
         let r = item.resolved;
         if self.rarity != 0 && !Rarity::of(r.classification).is_some_and(|x| self.has_rarity(x)) {
             return false;
@@ -353,7 +359,10 @@ impl Rule {
             return match item.name {
                 Name::Shown(n) => contains_ci(n, &self.name),
                 // Only a rule that got this far with a name condition builds the name.
-                Name::Tags(tags) => contains_ci(&super::naming::item_name(tags, r), &self.name),
+                Name::Tags(tags) => contains_ci(
+                    built.get_or_insert_with(|| super::naming::item_name(tags, r)),
+                    &self.name,
+                ),
             };
         }
         true
@@ -415,10 +424,10 @@ pub struct StyleRules {
 
 impl StyleRules {
     pub fn find(&self, item: &StyledItem) -> Option<&Style> {
-        let mut kind = None;
+        let (mut kind, mut built) = (None, None);
         self.rules
             .iter()
-            .find(|r| r.matches(item, &mut kind))
+            .find(|r| r.matches(item, &mut kind, &mut built))
             .map(|r| &r.style)
     }
 

@@ -6,13 +6,17 @@ use alloc::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_scene::assets::{AssetId, Assets};
-use anvil_scene::math::{Affine3A, Mat4};
-use anvil_scene::mesh::Mesh;
+use anvil_scene::math::{Affine3A, Mat4, Vec3A};
+use anvil_scene::mesh::{Mesh, Mesh3d, MeshTag};
+use anvil_scene::primitives::{Aabb, Frustum};
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_scene::transform::GlobalTransform;
+use anvil_scene::visibility::{InheritedVisibility, NoFrustumCulling, RenderLayers, Visibility};
+use anvil_tasks::{ComputeTaskPool, TaskPool};
 
 use super::glow::{CompositeDraw, SceneGlow};
 use super::palette::SkinGroups;
+use super::shadow_cast::{DynamicRows, StaticRows};
 use super::state::MaterialStamps;
 use super::world::{
     SkinDraw, SkinFrame, SkinPose, VIS_MAIN, VIS_REFLECTED, VIS_TESTED, WorldDraw, WorldFrame,
@@ -22,6 +26,7 @@ use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use anvil_gfx::buffer::ShaderBufferFrame;
 use anvil_gfx::gpu;
+use anvil_gfx::material::MeshMaterial3d;
 use anvil_gfx::mesh::GpuMeshes;
 use anvil_gfx::texture::GpuTextures;
 use anvil_gfx::view::{GfxView, Globals, ViewAddrs};
@@ -501,8 +506,9 @@ impl GfxRenderer {
             &self.meshes,
             &self.textures,
             material_assets,
+            &self.stamps.world,
             scene,
-            &self.world_frame.palettes,
+            &self.world_frame.skin_palettes,
         );
         let shadow_addr = shadow_inputs.upload(&mut frame.arena, env);
         let shadow_views = match self.shadow_caster.views() {
@@ -732,7 +738,6 @@ impl GfxRenderer {
                     &mut frame.encoder,
                     self.reflection_target.view,
                     self.reflection_target.depth_view,
-                    &self.meshes,
                     gpu::Load::Clear([0.0; 4]),
                     true,
                 );
@@ -871,7 +876,7 @@ impl GfxRenderer {
                 &mut marks,
             );
             gpu_mark_pass(&mut marks, &mut pass, "world");
-            self.terrain_frame.record(&mut pass, &self.meshes);
+            self.terrain_frame.record(&mut pass);
             gpu_mark_pass(&mut marks, &mut pass, "terrain");
             self.world_frame.record(
                 &mut pass,
@@ -970,8 +975,7 @@ impl GfxRenderer {
             self.decal_frame
                 .record(&mut pass, &self.decal_pipelines, &self.meshes);
             gpu_mark_pass(&mut marks, &mut pass, "decal");
-            self.water_frame
-                .record(&mut pass, &self.water_pipelines, &self.meshes);
+            self.water_frame.record(&mut pass, &self.water_pipelines);
             gpu_mark_pass(&mut marks, &mut pass, "water");
             self.lava_frame
                 .record(&mut pass, &self.lava_pipelines, &self.meshes);
@@ -1036,7 +1040,8 @@ impl GfxRenderer {
         // extractHot threshold and FXAA's gamma luma need it. The tonemap writes the chain's frame copy when the
         // chain runs.
         let post_frame = super::post::PostFrame {
-            out_texture: frame.texture,
+            width: self.width,
+            height: self.height,
             out_view: frame.view,
             depth_view: Some(self.depth_view),
             settings: post_settings,
@@ -1132,57 +1137,136 @@ fn depth_target(gfx: &gpu::Device, width: u32, height: u32) -> (gpu::Texture, gp
     )
 }
 
+/// The mesh rows [`collect_draws`] scans every frame: the [`DynamicRows`] (what moves or is skinned).
+pub type WorldRow = (
+    Entity,
+    &'static Mesh3d,
+    &'static GlobalTransform,
+    &'static MeshMaterial3d<GdMaterial>,
+    Option<&'static MeshTag>,
+    Option<&'static Visibility>,
+    Option<&'static InheritedVisibility>,
+    Option<&'static SkinnedMesh>,
+    Option<&'static RenderLayers>,
+    Has<NoFrustumCulling>,
+    Option<&'static Aabb>,
+);
+/// The rows [`WorldCollect`] caches: the [`StaticRows`] (never skinned).
+pub type StaticWorldRow = (
+    Entity,
+    &'static Mesh3d,
+    &'static GlobalTransform,
+    &'static MeshMaterial3d<GdMaterial>,
+    Option<&'static MeshTag>,
+    Option<&'static Visibility>,
+    Option<&'static InheritedVisibility>,
+    Option<&'static RenderLayers>,
+    Has<NoFrustumCulling>,
+    Option<&'static Aabb>,
+);
+/// A [`StaticWorldRow`] as a query yields it.
+type StaticRowItem<'a> = (
+    Entity,
+    &'a Mesh3d,
+    &'a GlobalTransform,
+    &'a MeshMaterial3d<GdMaterial>,
+    Option<&'a MeshTag>,
+    Option<&'a Visibility>,
+    Option<&'a InheritedVisibility>,
+    Option<&'a RenderLayers>,
+    bool,
+    Option<&'a Aabb>,
+);
+/// A cached static row whose draw may have changed: every [`StaticWorldRow`] component. A spawn shows here (an
+/// inserted component is a changed one), a despawn in the row count. Invariant: the optional components are never
+/// removed from a static row (a removal is no change).
+/// Every component in the `Or` has the engine's summary tick (`#[component(summary_tick)]`), so a table
+/// without a change is skipped whole; one without it would have every static row tested every frame.
+pub type StaticDrawChanges = (
+    StaticRows,
+    Or<(
+        Changed<Mesh3d>,
+        Changed<MeshMaterial3d<GdMaterial>>,
+        Changed<GlobalTransform>,
+        Changed<MeshTag>,
+        Changed<Visibility>,
+        Changed<InheritedVisibility>,
+        Changed<RenderLayers>,
+        Changed<Aabb>,
+        Added<NoFrustumCulling>,
+    )>,
+);
+
 /// Collect the scene's mesh draws + bone palettes. Runs after `PostUpdate`: palette[j] = joint_world ×
 /// inverse_bindpose[j] maps a bind-space vertex straight to world; a skinned mesh without a complete palette is skipped.
 ///
 /// The draws, and the `SkinFrame` skin draws with them, are in ascending entity order
 /// (`shadow_cast::collect` binary-searches them). Skinned meshes of one skeleton (the parts of a
 /// model) share one palette, owned by the first part's entity.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
+///
+/// Only the [`DynamicRows`] are scanned (`meshes`). The static draws come from `scratch`'s cache, brought up to date
+/// by [`WorldCollect::sync_statics`] this frame: their records are tested across the pool without ECS access and
+/// merged with the dynamic draws by entity index.
+#[allow(clippy::too_many_arguments)] // engine system params
 #[cfg_attr(feature = "world-gpu-driven", allow(unused_variables))] // the static draws' tests are the GPU's
 pub fn collect_draws<'a>(
     out: &mut Vec<WorldDraw>,
     scratch: &mut WorldCollect,
-    meshes: &Query<(
-        Entity,
-        &anvil_scene::mesh::Mesh3d,
-        &GlobalTransform,
-        &anvil_gfx::material::MeshMaterial3d<GdMaterial>,
-        Option<&anvil_scene::mesh::MeshTag>,
-        Option<&crate::prelude::Visibility>,
-        Option<&anvil_scene::visibility::InheritedVisibility>,
-        Option<&SkinnedMesh>,
-        Option<&anvil_scene::visibility::RenderLayers>,
-        Has<anvil_scene::visibility::NoFrustumCulling>,
-        Option<&anvil_scene::primitives::Aabb>,
-    )>,
+    meshes: &Query<WorldRow, DynamicRows>,
     joints: &Query<&GlobalTransform>,
     palettes: &'a Query<&SkinPalette>,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     gpu_meshes: &GpuMeshes,
     mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
-    main_frustum: Option<&anvil_scene::primitives::Frustum>,
-    reflection_frustum: Option<&anvil_scene::primitives::Frustum>,
+    main_frustum: Option<&Frustum>,
+    reflection_frustum: Option<&Frustum>,
     keep_all_skins: bool,
 ) -> SkinFrame<'a> {
-    #[cfg(not(feature = "world-gpu-driven"))]
-    let mut changed_meshes = anvil_platform::collections::HashSet::default();
-    #[cfg(not(feature = "world-gpu-driven"))]
-    for event in mesh_events {
-        changed_meshes.insert(event.id());
-    }
-    // Visibility and frustum culling are independent per entity: run them across the task pool,
-    // then restore a stable order (entity index) so equal-distance transparent draws never flicker.
     let WorldCollect {
         found,
-        candidates,
         order,
+        merged,
         resolved,
         groups,
+        #[cfg(not(feature = "world-gpu-driven"))]
+        changed_meshes,
+        statics,
     } = scratch;
-    candidates.clear();
+    #[cfg(not(feature = "world-gpu-driven"))]
+    let changed_meshes = {
+        changed_meshes.clear();
+        changed_meshes.extend(mesh_events.iter().map(|event| event.id()));
+        statics.resolve_bounds(changed_meshes, gpu_meshes);
+        &*changed_meshes
+    };
+    for list in found.iter_mut() {
+        list.clear();
+    }
     order.clear();
+    merged.clear();
     out.clear();
+    let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+    // The static draws' frustum tests: dense records, no ECS access.
+    let StaticDraws {
+        entities,
+        draws: static_draws,
+        cull,
+        vis: static_vis,
+        ..
+    } = statics;
+    let cull = &*cull;
+    pool.par_chunks_mut(
+        static_vis.as_mut_slice(),
+        MIN_STATICS_PER_TASK,
+        |start, part| {
+            for (vis, c) in part.iter_mut().zip(&cull[start..]) {
+                *vis = c.vis(main_frustum, reflection_frustum);
+            }
+        },
+    );
+    let (entities, static_draws, static_vis) = (&*entities, &*static_draws, &*static_vis);
+    // Visibility and frustum culling are independent per entity: run them across the task pool,
+    // then restore a stable order (entity index) so equal-distance transparent draws never flicker.
     meshes.par_iter().for_each(
         |(entity, mesh3d, gt, mat, tag, vis, ivis, skin, layers, no_frustum_culling, bounds)| {
             if !visible_on_main_layer(vis, ivis, layers) {
@@ -1195,7 +1279,7 @@ pub fn collect_draws<'a>(
                 && let (Some(frustum), Some(bounds)) = (main_frustum, bounds)
             {
                 let mut bounds = *bounds;
-                bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
+                bounds.half_extents += Vec3A::splat(1.0);
                 let in_main = frustum.intersects_obb(&bounds, &gt.affine(), true, true);
                 if !in_main && !keep_all_skins {
                     return;
@@ -1212,7 +1296,7 @@ pub fn collect_draws<'a>(
                 && (changed_meshes.is_empty() || !changed_meshes.contains(&mesh3d.0.id()))
                 && let Some(mut bounds) = gpu_meshes.get(mesh3d.0.id()).and_then(|mesh| mesh.bounds)
             {
-                bounds.half_extents += anvil_scene::math::Vec3A::splat(1.0);
+                bounds.half_extents += Vec3A::splat(1.0);
                 let affine = gt.affine();
                 let in_main = main.intersects_obb(&bounds, &affine, true, true);
                 let in_reflected =
@@ -1229,14 +1313,14 @@ pub fn collect_draws<'a>(
                         0
                     };
             }
-            found.scope(|out| {
-                out.push(Candidate {
+            found.scope(|list| {
+                list.push(Candidate {
                     entity,
                     mesh: mesh3d.0.id(),
                     material: mat.0.id(),
                     world_from_local: gt.affine(),
                     tag: tag.map(|t| t.value).unwrap_or(u32::MAX),
-                    skinned: skin.is_some(),
+                    skin: skin.map_or(core::ptr::null(), core::ptr::from_ref),
                     group: NO_GROUP,
                     bounds: bounds.copied(),
                     no_frustum_culling,
@@ -1245,95 +1329,373 @@ pub fn collect_draws<'a>(
             });
         },
     );
-    for v in found.iter_mut() {
-        candidates.append(v);
-    }
-    // Sort packed (entity index, candidate) keys (a live entity's index is unique); the candidates stay put.
-    order.extend(
-        candidates
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (u64::from(c.entity.index_u32()) << 32) | i as u64),
-    );
-    order.sort_unstable();
-    // One palette per skeleton.
+    // The candidates stay in their threads' lists; one palette per skeleton. Sorted are packed keys: entity index
+    // << 32 (a live entity's is unique) | list << 24 | index in the list << 1 | skinned.
     groups.clear();
-    for &key in order.iter() {
-        let c = &mut candidates[key as u32 as usize];
-        if c.skinned
-            && let Ok(item) = meshes.get(c.entity)
-            && let Some(skin) = item.7
-        {
-            c.group = groups.group(c.entity, skin) as u32;
+    let mut lists: [&[Candidate]; anvil_platform::thread::MAX_THREADS] =
+        [&[]; anvil_platform::thread::MAX_THREADS];
+    for (l, list) in found.iter_mut().enumerate() {
+        debug_assert!(list.len() < 1 << 23);
+        for (i, c) in list.iter_mut().enumerate() {
+            // SAFETY: a row of `meshes`, set by this call's scan.
+            if let Some(skin) = unsafe { c.skin.as_ref() } {
+                c.group = groups.group(skin) as u32;
+            }
+            order.push(
+                (u64::from(c.entity.index_u32()) << 32)
+                    | ((l as u64) << 24)
+                    | ((i as u64) << 1)
+                    | u64::from(c.group != NO_GROUP),
+            );
         }
+        lists[l] = list;
     }
-    let mut built = groups.palettes(
-        |e| meshes.get(e).unwrap().7.unwrap(),
-        palettes,
-        joints,
-        bindposes,
-    );
+    let lists = &lists;
+    let candidate =
+        |key: u64| &lists[(key >> 24) as u8 as usize][(key as u32 as usize & 0xff_ffff) >> 1];
+    order.sort_unstable();
+    let mut built = Vec::new();
+    // SAFETY: the skins grouped above are rows of `meshes`.
+    unsafe { groups.palettes(palettes, joints, bindposes, &mut built) };
     resolved.clear();
     resolved.resize(groups.len(), None);
     let mut skins = SkinFrame::default();
     skins.palettes.reserve(groups.len());
-    out.reserve(order.len());
+    // The drawn static rows and the dynamic candidates, merged by entity index (a live entity is in one of the two).
+    // The skinned draws take their skeleton's palette, in order; the parts of a skeleton without one go.
+    merged.reserve(entities.len() + order.len());
+    let mut s = 0;
     for &key in order.iter() {
-        let c = &candidates[key as u32 as usize];
-        let palette = match c.group {
-            NO_GROUP => None,
-            g => match resolved[g as usize] {
-                Some(palette) => Some(palette),
+        let index = (key >> 32) as u32;
+        while let Some(e) = entities.get(s)
+            && e.index_u32() < index
+        {
+            if static_vis[s] != DROPPED {
+                merged.push(STATIC_KEY | s as u64);
+            }
+            s += 1;
+        }
+        if key & 1 != 0 {
+            let c = candidate(key);
+            let palette = match resolved[c.group as usize] {
+                Some(palette) => palette,
                 None => {
-                    let Some(matrices) = built[g as usize].take() else {
+                    let Some(matrices) = built[c.group as usize].take() else {
                         continue;
                     };
                     let palette = skins.palettes.len();
-                    skins.palettes.push(SkinPose {
-                        owner: c.entity,
-                        matrices,
-                    });
-                    resolved[g as usize] = Some(palette);
-                    Some(palette)
+                    skins.palettes.push(SkinPose { matrices });
+                    resolved[c.group as usize] = Some(palette);
+                    palette
                 }
-            },
-        };
-        let draw = out.len();
-        out.push(WorldDraw {
-            mesh: c.mesh,
-            material: c.material,
-            world_from_local: Mat4::from(c.world_from_local),
-            tag: c.tag,
-            skinned: c.skinned,
-            bounds: c.bounds,
-            no_frustum_culling: c.no_frustum_culling,
-            bones: None,
-            vis: c.vis,
-        });
-        if let Some(palette) = palette {
+            };
             skins.draws.push(SkinDraw {
-                draw,
+                draw: merged.len(),
                 entity: c.entity,
                 palette,
             });
         }
+        merged.push(key & u64::from(u32::MAX));
     }
+    for (i, &vis) in static_vis.iter().enumerate().skip(s) {
+        if vis != DROPPED {
+            merged.push(STATIC_KEY | i as u64);
+        }
+    }
+    // The draws, gathered across the pool.
+    let n = merged.len();
+    out.reserve(n);
+    let merged = &*merged;
+    pool.par_chunks_mut(
+        &mut out.spare_capacity_mut()[..n],
+        MIN_DRAWS_PER_TASK,
+        |start, part| {
+            for (slot, &key) in part.iter_mut().zip(&merged[start..]) {
+                slot.write(if key & STATIC_KEY != 0 {
+                    let i = key as u32 as usize;
+                    WorldDraw {
+                        vis: static_vis[i],
+                        ..static_draws[i].clone()
+                    }
+                } else {
+                    let c = candidate(key);
+                    WorldDraw {
+                        mesh: c.mesh,
+                        material: c.material,
+                        world_from_local: Mat4::from(c.world_from_local),
+                        tag: c.tag,
+                        skinned: !c.skin.is_null(),
+                        bounds: c.bounds,
+                        no_frustum_culling: c.no_frustum_culling,
+                        bones: None,
+                        vis: c.vis,
+                    }
+                });
+            }
+        },
+    );
+    // SAFETY: the tasks wrote the first `n` slots of the cleared vector.
+    unsafe { out.set_len(n) };
     skins
 }
 
-/// The scratch of [`collect_draws`], kept across frames.
+/// The fewest draws one task gathers.
+const MIN_DRAWS_PER_TASK: usize = 512;
+/// The fewest static rows one task tests.
+const MIN_STATICS_PER_TASK: usize = 1024;
+
+/// The scratch of [`collect_draws`] and its cache of the static draws, kept across frames.
+///
+/// The [`StaticRows`] (`shadow_cast`'s static scenery: `StaticTransform`, unskinned) are not scanned per frame:
+/// their draws are kept ready in entity order with their culling inputs, and [`collect_draws`] only tests them.
+/// [`Self::sync_statics`] patches each row the [`StaticDrawChanges`] filter reports (every component a draw reads)
+/// in place, and rebuilds the cache when it is new, a session began, the row count changed (a spawn or despawn) or
+/// a changed row is not cached (a spawn hidden by a despawn). A row's mesh's GPU bounds (its carried test's box)
+/// are dropped while its mesh has a pending event and read again once the GPU mesh is in place: the GPU mesh table
+/// changes only for a mesh in `collect_draws`' `mesh_events` (or from empty, at its first upload).
 #[derive(Default)]
 pub struct WorldCollect {
     found: anvil_platform::sync::PerThread<Vec<Candidate>>,
-    candidates: Vec<Candidate>,
-    /// The candidates' sort keys: entity index << 32 | candidate index.
+    /// The dynamic candidates' sort keys: entity index << 32 | list << 24 | index in the list << 1 | skinned.
     order: Vec<u64>,
+    /// The frame's draws in output order: [`STATIC_KEY`] | a static row, else the low half of a key of `order`.
+    merged: Vec<u64>,
     /// Per skin group: its palette's index in the frame's `SkinFrame`, once resolved.
     resolved: Vec<Option<usize>>,
     groups: SkinGroups,
+    /// The meshes with a pending event (`collect_draws`' `mesh_events`).
+    #[cfg(not(feature = "world-gpu-driven"))]
+    changed_meshes: anvil_platform::collections::HashSet<AssetId<Mesh>>,
+    statics: StaticDraws,
+}
+
+impl WorldCollect {
+    /// Brings the cached static draws in line with their rows ([`WorldCollect`]). Runs every frame before any
+    /// early-out, so no change tick is missed.
+    pub fn sync_statics(
+        &mut self,
+        rows: &Query<StaticWorldRow, StaticRows>,
+        changes: &Query<StaticWorldRow, StaticDrawChanges>,
+        new_session: bool,
+    ) {
+        let statics = &mut self.statics;
+        if !statics.built
+            || new_session
+            || rows.iter().len() != statics.entities.len()
+            || !changes.iter().all(|row| statics.patch(row))
+        {
+            statics.rebuild(rows);
+        }
+    }
 }
 
 const NO_GROUP: u32 = u32::MAX;
+/// A key of [`WorldCollect::merged`] naming a static row (its index in the low half).
+const STATIC_KEY: u64 = 1 << 32;
+/// A static row's frame `vis` when it is not drawn.
+const DROPPED: u8 = u8::MAX;
+/// [`StaticCull::flags`]: visible on the main layer.
+const SHOWN: u8 = 1;
+/// Frustum culling applies (no `NoFrustumCulling`).
+const CULLED: u8 = 2;
+/// The GPU bounds were read since the mesh's last event.
+const RESOLVED: u8 = 4;
+/// With [`RESOLVED`]: the GPU mesh has bounds, in [`StaticCull::bounds`].
+const BOUNDED: u8 = 8;
+
+/// The cached draws of the [`StaticRows`], every row (hidden ones too), in ascending entity order.
+#[derive(Default)]
+struct StaticDraws {
+    built: bool,
+    entities: Vec<Entity>,
+    /// Each row's draw, ready but for `vis`.
+    draws: Vec<WorldDraw>,
+    cull: Vec<StaticCull>,
+    /// The frame's `vis` per row ([`DROPPED`]: not drawn).
+    vis: Vec<u8>,
+    /// The rows without [`RESOLVED`]: a row is listed iff its flag is clear.
+    unresolved: Vec<u32>,
+    /// Rebuild scratch: the rows per thread and their sort keys (entity index << 32 | list << 24 | index in it).
+    scans: anvil_platform::sync::PerThread<Vec<(Entity, WorldDraw, StaticCull)>>,
+    keys: Vec<u64>,
+}
+
+/// A static row's culling inputs.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "world-gpu-driven", allow(dead_code))] // the GPU tests the static draws
+struct StaticCull {
+    world_from_local: Affine3A,
+    /// The mesh's GPU bounds grown by 1 m, as the dynamic draws' test ([`BOUNDED`]).
+    bounds: Aabb,
+    mesh: AssetId<Mesh>,
+    flags: u8,
+}
+
+impl StaticCull {
+    /// The row's frame `vis` ([`WorldDraw::vis`], [`DROPPED`]): `collect_draws`' test of an unskinned draw.
+    #[inline]
+    #[cfg_attr(feature = "world-gpu-driven", allow(unused_variables))] // the GPU tests the static draws
+    fn vis(&self, main: Option<&Frustum>, reflection: Option<&Frustum>) -> u8 {
+        if self.flags & SHOWN == 0 {
+            return DROPPED;
+        }
+        #[cfg(not(feature = "world-gpu-driven"))]
+        if self.flags & (CULLED | BOUNDED) == CULLED | BOUNDED
+            && let Some(main) = main
+        {
+            let in_main = main.intersects_obb(&self.bounds, &self.world_from_local, true, true);
+            let in_reflected = reflection
+                .map(|f| f.intersects_obb(&self.bounds, &self.world_from_local, true, true));
+            if !in_main && in_reflected != Some(true) {
+                return DROPPED;
+            }
+            // Without a reflected frustum the reflected pass (never drawn then) counts it visible.
+            return VIS_TESTED
+                | if in_main { VIS_MAIN } else { 0 }
+                | if in_reflected != Some(false) {
+                    VIS_REFLECTED
+                } else {
+                    0
+                };
+        }
+        0
+    }
+}
+
+/// A static row's cached draw and culling inputs (bounds unresolved).
+fn static_record(
+    (entity, mesh3d, gt, mat, tag, vis, ivis, layers, no_frustum_culling, bounds): StaticRowItem<
+        '_,
+    >,
+) -> (Entity, WorldDraw, StaticCull) {
+    let world_from_local = gt.affine();
+    let draw = WorldDraw {
+        mesh: mesh3d.0.id(),
+        material: mat.0.id(),
+        world_from_local: Mat4::from(world_from_local),
+        tag: tag.map(|t| t.value).unwrap_or(u32::MAX),
+        skinned: false,
+        bounds: bounds.copied(),
+        no_frustum_culling,
+        bones: None,
+        vis: 0,
+    };
+    let flags = if visible_on_main_layer(vis, ivis, layers) {
+        SHOWN
+    } else {
+        0
+    } | if no_frustum_culling { 0 } else { CULLED };
+    let cull = StaticCull {
+        world_from_local,
+        bounds: Aabb::default(),
+        mesh: mesh3d.0.id(),
+        flags,
+    };
+    (entity, draw, cull)
+}
+
+impl StaticDraws {
+    #[cold]
+    fn rebuild(&mut self, rows: &Query<StaticWorldRow, StaticRows>) {
+        self.built = true;
+        for list in self.scans.iter_mut() {
+            list.clear();
+        }
+        let scans = &self.scans;
+        rows.par_iter()
+            .for_each(|row| scans.scope(|list| list.push(static_record(row))));
+        let mut lists: [&[(Entity, WorldDraw, StaticCull)]; anvil_platform::thread::MAX_THREADS] =
+            [&[]; anvil_platform::thread::MAX_THREADS];
+        self.keys.clear();
+        for (l, list) in self.scans.iter_mut().enumerate() {
+            debug_assert!(list.len() < 1 << 24);
+            for (i, (e, ..)) in list.iter().enumerate() {
+                self.keys
+                    .push((u64::from(e.index_u32()) << 32) | ((l as u64) << 24) | i as u64);
+            }
+            lists[l] = list;
+        }
+        self.keys.sort_unstable();
+        self.entities.clear();
+        self.draws.clear();
+        self.cull.clear();
+        for &key in &self.keys {
+            let (e, draw, cull) = &lists[(key >> 24) as u8 as usize][key as usize & 0xff_ffff];
+            self.entities.push(*e);
+            self.draws.push(draw.clone());
+            self.cull.push(*cull);
+        }
+        self.unresolved.clear();
+        self.unresolved.extend(0..self.entities.len() as u32);
+        self.vis.clear();
+        self.vis.resize(self.entities.len(), 0);
+        log::debug!("world statics rebuilt: {} rows", self.entities.len());
+    }
+
+    /// Rewrites the cached row of `row` in place; false when the cache holds no such row.
+    fn patch(&mut self, row: StaticRowItem<'_>) -> bool {
+        let entity = row.0;
+        let Ok(i) = self
+            .entities
+            .binary_search_by_key(&entity.index_u32(), |e| e.index_u32())
+        else {
+            return false;
+        };
+        if self.entities[i] != entity {
+            return false;
+        }
+        let (_, draw, mut cull) = static_record(row);
+        let old = self.cull[i];
+        if old.flags & RESOLVED != 0 {
+            if old.mesh == cull.mesh {
+                cull.flags |= old.flags & (RESOLVED | BOUNDED);
+                cull.bounds = old.bounds;
+            } else {
+                self.unresolved.push(i as u32);
+            }
+        }
+        self.draws[i] = draw;
+        self.cull[i] = cull;
+        true
+    }
+
+    /// Drops the GPU bounds of the rows whose mesh has a pending event (`changed`) and reads them for the unresolved
+    /// rows whose GPU mesh is in place.
+    #[cfg(not(feature = "world-gpu-driven"))]
+    fn resolve_bounds(
+        &mut self,
+        changed: &anvil_platform::collections::HashSet<AssetId<Mesh>>,
+        gpu_meshes: &GpuMeshes,
+    ) {
+        let Self {
+            cull, unresolved, ..
+        } = self;
+        if !changed.is_empty() {
+            for (i, c) in cull.iter_mut().enumerate() {
+                if c.flags & RESOLVED != 0 && changed.contains(&c.mesh) {
+                    c.flags &= !(RESOLVED | BOUNDED);
+                    unresolved.push(i as u32);
+                }
+            }
+        }
+        unresolved.retain(|&i| {
+            let c = &mut cull[i as usize];
+            if !changed.is_empty() && changed.contains(&c.mesh) {
+                return true;
+            }
+            let Some(gpu) = gpu_meshes.get(c.mesh) else {
+                return true;
+            };
+            c.flags |= RESOLVED;
+            if let Some(mut bounds) = gpu.bounds {
+                bounds.half_extents += Vec3A::splat(1.0);
+                c.bounds = bounds;
+                c.flags |= BOUNDED;
+            }
+            false
+        });
+    }
+}
 
 struct Candidate {
     entity: Entity,
@@ -1341,13 +1703,18 @@ struct Candidate {
     material: AssetId<GdMaterial>,
     world_from_local: Affine3A,
     tag: u32,
-    skinned: bool,
+    /// The row's skin (null: a rigid mesh): valid during the [`collect_draws`] call that set it, read by it only.
+    skin: *const SkinnedMesh,
     group: u32,
-    bounds: Option<anvil_scene::primitives::Aabb>,
+    bounds: Option<Aabb>,
     no_frustum_culling: bool,
     /// [`WorldDraw::vis`].
     vis: u8,
 }
+// SAFETY: `skin` is a shared reference's pointer, only read.
+unsafe impl Send for Candidate {}
+// SAFETY: as above.
+unsafe impl Sync for Candidate {}
 
 pub(super) fn visible_on_main_layer(
     vis: Option<&crate::prelude::Visibility>,
@@ -1386,7 +1753,8 @@ pub fn collect_terrain_draws(
 }
 
 /// Collect the scene's decal draws (DecalMaterial layer entities). The opacity rides in the
-/// entity's `MeshTag` (`decal::alpha_tag`); base layers first, additive glow/selfillum last.
+/// entity's `MeshTag` (`decal::alpha_tag`); base layers first, additive glow/selfillum last, each group in query
+/// order. `late_draws` is scratch (the late layers until they are appended).
 pub fn collect_decal_draws(
     meshes: &Query<(
         Entity,
@@ -1400,26 +1768,31 @@ pub fn collect_decal_draws(
     )>,
     materials: &Assets<crate::decal::DecalMaterial>,
     out: &mut Vec<super::decal::DecalDraw>,
+    late_draws: &mut Vec<super::decal::DecalDraw>,
 ) {
     out.clear();
-    // Two walks of the query (the base layers, then the late ones) keep each group in query order without a sort.
-    for late_pass in [false, true] {
-        for (_e, mesh3d, gt, mat, tag, vis, inherited, layers) in meshes.iter() {
-            let late = materials
-                .get(mat.0.id())
-                .is_some_and(|m| m.params.glow > 0.0 || m.params.unlit > 0.5);
-            if late != late_pass || !visible_on_main_layer(vis, inherited, layers) {
-                continue;
-            }
-            out.push(super::decal::DecalDraw {
-                mesh: mesh3d.0.id(),
-                material: mat.0.id(),
-                world_from_local: gt.to_matrix(),
-                tag: tag.map(|t| t.value).unwrap_or(0),
-                late,
-            });
+    late_draws.clear();
+    for (_e, mesh3d, gt, mat, tag, vis, inherited, layers) in meshes.iter() {
+        if !visible_on_main_layer(vis, inherited, layers) {
+            continue;
+        }
+        let late = materials
+            .get(mat.0.id())
+            .is_some_and(|m| m.params.glow > 0.0 || m.params.unlit > 0.5);
+        let draw = super::decal::DecalDraw {
+            mesh: mesh3d.0.id(),
+            material: mat.0.id(),
+            world_from_local: gt.to_matrix(),
+            tag: tag.map(|t| t.value).unwrap_or(0),
+            late,
+        };
+        if late {
+            late_draws.push(draw);
+        } else {
+            out.push(draw);
         }
     }
+    out.append(late_draws);
 }
 
 pub fn collect_water_draws(

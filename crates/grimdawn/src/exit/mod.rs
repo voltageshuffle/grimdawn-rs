@@ -80,6 +80,7 @@ fn end_session(world: &mut World) {
     reset::<gd_ui::state::trade::Trade>(world);
     reset::<crate::casting::MoveKeyHeld>(world);
     reset::<gd_game::movement::MouseCommand>(world);
+    reset::<crate::player::GroundMemo>(world);
     reset::<gd_render::decal::DecalReceivers>(world);
     reset::<gd_ui::state::pets::PetSelection>(world);
     reset::<gd_ui::state::ascendant::AltarMenu>(world);
@@ -142,8 +143,6 @@ const KEEP: &[&str] = &[
     "gd_render::render::GdDefaults",
     // A field's range is freed when its terrain despawns, so it only mirrors the live levels.
     "gd_render::render::grass::GrassOffsets",
-    // The shadow caster's receiver inputs (the gfx caster pass fills them).
-    "gd_render::gfx::shadow::ShadowInputs",
     "gd_game_core::hooks::Hooks",
     "gd_ui_kit::keys::KeyBindings",
     // The install's, read at start-up from the port's settings folder.

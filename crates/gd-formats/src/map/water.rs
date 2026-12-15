@@ -104,14 +104,6 @@ pub struct Water {
     pub wave_sets: Vec<WaterWaveSet>,
 }
 
-fn floats<const N: usize>(r: &mut Reader) -> Result<[f32; N]> {
-    let mut a = [0f32; N];
-    for x in &mut a {
-        *x = r.f32()?;
-    }
-    Ok(a)
-}
-
 impl Water {
     pub fn read(r: &mut Reader) -> Result<Self> {
         let magic = r.u32()?;
@@ -154,7 +146,7 @@ impl Water {
             let n = r.u32()?;
             let mut points = vec![];
             for _ in 0..n {
-                points.push(floats::<16>(r)?);
+                points.push(r.f32s::<16>()?);
             }
             paths.push(WaterPath {
                 water_type,
@@ -165,11 +157,11 @@ impl Water {
         let mut wave_sets = vec![];
         for _ in 0..nwaves {
             let value = r.f32()?;
-            let params = floats::<14>(r)?;
+            let params = r.f32s::<14>()?;
             let n = r.u32()?;
             let mut points = vec![];
             for _ in 0..n {
-                points.push(floats::<16>(r)?);
+                points.push(r.f32s::<16>()?);
             }
             wave_sets.push(WaterWaveSet {
                 value,
@@ -189,7 +181,7 @@ impl Water {
 
 fn read_type(r: &mut Reader) -> Result<WaterType> {
     let version = r.u32()?;
-    let params = floats::<14>(r)?;
+    let params = r.f32s::<14>()?;
     let name = r.string()?;
     let mut shader = String::new();
     let mut shader_params = vec![];

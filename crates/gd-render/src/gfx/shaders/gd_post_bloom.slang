@@ -188,7 +188,7 @@ float4 ao_apply(FullscreenOut i) : SV_Target0
 
 // The sun receiver body's far bound (gfx/receiver_depth.rs): the minimum non-zero depth (reverse Z: the farthest
 // receiver) of each 16×16 block of the scene depth, 0 = nothing drawn there, in two 4×4 steps (one 16×16 loop
-// per fragment left most of the GPU idle): `receiver_depth_4` reduces `pc.depth` into a quarter-size R32F target,
+// per fragment left most of the GPU idle): `receiver_depth_4` reduces `pc.depth` into a quarter-size Rg16Float target,
 // `receiver_depth` reduces that (`pc.src`) once more. min over non-zero is associative: the same result.
 float receiver_min_4x4(uint tex, int2 origin)
 {

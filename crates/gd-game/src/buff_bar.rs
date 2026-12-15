@@ -225,21 +225,20 @@ impl PlayerIcons {
         self.built = true;
         self.skills.clear();
         self.auras.clear();
-        let skills = loadout.skills_and_item_toggles(db);
-        for (s, l) in &skills {
-            if *l == 0 {
+        for (s, l) in loadout.skills_and_item_toggles() {
+            if l == 0 {
                 continue;
             }
-            let Some(rec) = db.get_sym(*s) else {
+            let Some(rec) = db.get_sym(s) else {
                 continue;
             };
             let c = rec.class;
-            let li = (*l as usize).saturating_sub(1);
-            let kind = if self_trackable(c) && loadout.skill_active(db, *s) {
+            let li = (l as usize).saturating_sub(1);
+            let kind = if self_trackable(c) && loadout.skill_active(db, s) {
                 SkillKind::SelfBuff { plain: plain(c) }
             } else if (c == "Skill_BuffRadius" || c == "Skill_BuffRadiusToggled")
                 && crate::auras::is_debuf(db, rec)
-                && loadout.skill_active(db, *s)
+                && loadout.skill_active(db, s)
             {
                 SkillKind::DebufAura
             } else if is_passive(c) || c == "Skill_PassiveOnHitBuffShield" {
@@ -251,7 +250,7 @@ impl PlayerIcons {
                 // Skill_TargetedSpawnPet::TrackableTotalTime: GetPetLimit(level), the modifier-summed limit.
                 let mods: Vec<(&gd_formats::arz::Record, usize)> = links
                     .map(|l| {
-                        l.mods_of(*s)
+                        l.mods_of(s)
                             .iter()
                             .filter_map(|(m, ml)| db.get_sym(*m).map(|r| (r, *ml)))
                             .collect()
@@ -274,22 +273,22 @@ impl PlayerIcons {
                 continue;
             };
             self.skills.push(Listed {
-                name: *s,
+                name: s,
                 kind,
                 flags: flags(rec, false),
             });
         }
         // 2. The player's own switched-on auras put their buff on it.
-        for (s, l) in &skills {
-            if *l == 0 {
+        for (s, l) in loadout.skills_and_item_toggles() {
+            if l == 0 {
                 continue;
             }
-            let Some(rec) = db.get_sym(*s) else {
+            let Some(rec) = db.get_sym(s) else {
                 continue;
             };
             if rec.class != "Skill_BuffRadiusToggled"
                 || crate::auras::is_debuf(db, rec)
-                || !loadout.skill_active(db, *s)
+                || !loadout.skill_active(db, s)
             {
                 continue;
             }
@@ -299,7 +298,7 @@ impl PlayerIcons {
             if !brec.bool("hideFromUI") {
                 self.auras.push(OwnAura {
                     buff: b,
-                    skill: *s,
+                    skill: s,
                     flags: flags(brec, round(rec)),
                 });
             }

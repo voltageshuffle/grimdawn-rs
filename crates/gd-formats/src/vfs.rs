@@ -27,7 +27,7 @@
 //! borrowed from its string table), so mounting allocates per archive, not per entry.
 use crate::arc::Archive;
 use crate::arz::{self, Arz, Record, Slot};
-use crate::sym::{CHUNK_LEN, CHUNK_SHIFT, MAX_CHUNKS, Sym};
+use crate::sym::{CHUNK_LEN, CHUNK_SHIFT, MAX_CHUNKS, Sym, with_normalized};
 use alloc::borrow::{Cow, ToOwned};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use anvil_platform::collections::HashMap;
@@ -120,9 +120,6 @@ pub fn survival_files_exist(root: &str) -> bool {
 struct Mods<T> {
     head: Once<Box<Mounted<T>>>,
     active: AtomicUsize,
-    /// Bumped on every mount / unmount (even back to the same mod), so a reader can tell a
-    /// swap happened mid-build and discard a cache entry keyed by the old mod ([`Vfs::mod_stamp`]).
-    stamp: AtomicU64,
     mounting: Mutex<()>,
 }
 
@@ -137,7 +134,6 @@ impl<T> Default for Mods<T> {
         Self {
             head: Once::new(),
             active: AtomicUsize::new(0),
-            stamp: AtomicU64::new(0),
             mounting: Mutex::new(()),
         }
     }
@@ -176,13 +172,11 @@ impl<T> Mods<T> {
             }
         };
         self.active.store(i + 1, Ordering::Release);
-        self.stamp.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
     fn remove(&self) {
         self.active.store(0, Ordering::Release);
-        self.stamp.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -302,13 +296,6 @@ impl Vfs {
         self.mods.active().map(|m| m.name.as_str())
     }
 
-    /// A counter bumped on every mount / unmount. Capture it before reading mod-dependent data
-    /// and re-check after: unchanged means no swap happened mid-read, so a cache entry keyed by
-    /// [`Self::active_mod`] is safe to keep (a name-only re-check is fooled by a swap away and back).
-    pub fn mod_stamp(&self) -> u64 {
-        self.mods.stamp.load(Ordering::Acquire)
-    }
-
     fn entry(&self, key: &str) -> Option<(&Archive, &crate::arc::Entry, &AtomicU64)> {
         self.mods
             .active()
@@ -317,12 +304,12 @@ impl Vfs {
     }
 
     pub fn exists(&self, path: &str) -> bool {
-        self.entry(&normalized(path)).is_some()
+        self.entry_slot(path).is_some()
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         let (arc, e, _) = self
-            .entry(&normalized(path))
+            .entry_slot(path)
             .with_context(|| format!("resource not found: {path}"))?;
         arc.read(e)
     }
@@ -334,13 +321,13 @@ impl Vfs {
         &self,
         path: &str,
     ) -> Option<(&Archive, &crate::arc::Entry, &AtomicU64)> {
-        self.entry(&normalized(path))
+        with_normalized(path, |key| self.entry(key))
     }
 
     /// A seekable reader of a resource (the file [`Vfs::read`] would return), decoding only what is read.
     pub fn open_entry(&self, path: &str) -> Result<crate::arc::EntryReader> {
         let (arc, e, _) = self
-            .entry(&normalized(path))
+            .entry_slot(path)
             .with_context(|| format!("resource not found: {path}"))?;
         arc.open_entry(e)
     }
@@ -540,12 +527,13 @@ impl Database {
     }
 
     pub fn get(&self, name: &str) -> Option<&Record> {
-        let key = normalized(name);
-        self.mods
-            .active()
-            .and_then(|m| m.layer.get(&key))
-            .or_else(|| self.base.get(&key))
-            .flatten()
+        with_normalized(name, |key| {
+            self.mods
+                .active()
+                .and_then(|m| m.layer.get(key))
+                .or_else(|| self.base.get(key))
+                .flatten()
+        })
     }
 
     /// [`Self::get`] for an interned name: no hashing once the name has been looked up.

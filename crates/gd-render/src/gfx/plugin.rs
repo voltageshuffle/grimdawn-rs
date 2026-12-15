@@ -20,15 +20,16 @@ use anvil_scene::camera::Projection;
 use anvil_scene::image::Image;
 use anvil_scene::math::{Vec2, Vec4};
 use anvil_scene::mesh::{Mesh, Mesh3d, MeshTag};
-use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use anvil_scene::skin::SkinnedMeshInverseBindposes;
 use anvil_scene::transform::GlobalTransform;
 use anvil_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use anvil_scene::window::{PresentMode, Window};
 
 use super::decal::DecalDraw;
 use super::driver::{
-    GfxRenderer, WorldCollect, collect_decal_draws, collect_draws, collect_fx_draws,
-    collect_terrain_draws, collect_water_draws, visible_on_main_layer as visible,
+    GfxRenderer, StaticDrawChanges, StaticWorldRow, WorldCollect, WorldRow, collect_decal_draws,
+    collect_draws, collect_fx_draws, collect_terrain_draws, collect_water_draws,
+    visible_on_main_layer as visible,
 };
 use super::envmap::EnvmapDraw;
 use super::fx::FxDraw;
@@ -175,10 +176,13 @@ struct FrameDraws {
     world: Vec<WorldDraw>,
     terrain: Vec<TerrainDraw>,
     decal: Vec<DecalDraw>,
+    /// [`collect_decal_draws`]' scratch.
+    decal_late: Vec<DecalDraw>,
     water: Vec<WaterDraw>,
     fx: Vec<FxDraw>,
     envmap: Vec<EnvmapDraw>,
-    ordered_effects: Vec<(f32, u32, WeatherRibbonDraw)>,
+    /// The frame's weather draws with their material `order` (sorted by it, stably).
+    weather: Vec<(u32, WeatherRibbonDraw)>,
     weather_ribbon: Vec<WeatherRibbonDraw>,
     ripple: Vec<AssetId<RippleMaterial>>,
     composite: Vec<CompositeDraw>,
@@ -194,20 +198,13 @@ fn drive_main_window(
     mut renderer: ResMut<GfxRenderer>,
     #[cfg(feature = "dev")] mut shot: ResMut<GfxScreenshot>,
     window: Res<Window>,
-    (meshes, terrain_meshes): (
-        Query<(
-            Entity,
-            &Mesh3d,
-            &GlobalTransform,
-            &MeshMaterial3d<GdMaterial>,
-            Option<&MeshTag>,
-            Option<&Visibility>,
-            Option<&InheritedVisibility>,
-            Option<&SkinnedMesh>,
-            Option<&RenderLayers>,
-            Has<anvil_scene::visibility::NoFrustumCulling>,
-            Option<&anvil_scene::primitives::Aabb>,
-        )>,
+    (meshes, (static_meshes, static_mesh_changes, mut world_session), terrain_meshes): (
+        Query<WorldRow, super::shadow_cast::DynamicRows>,
+        (
+            Query<StaticWorldRow, super::shadow_cast::StaticRows>,
+            Query<StaticWorldRow, StaticDrawChanges>,
+            gd_game_core::session::NewSession,
+        ),
         Query<(
             Entity,
             &Mesh3d,
@@ -312,7 +309,7 @@ fn drive_main_window(
     (
         cast_meshes,
         static_casts,
-        (mut static_cache, mut cast_session),
+        mut static_cache,
         cast_blocks,
         cast_lights,
         reflection_cameras,
@@ -323,10 +320,7 @@ fn drive_main_window(
             Query<super::shadow_cast::CastRow, super::shadow_cast::StaticRows>,
             Query<(), super::shadow_cast::StaticChanges>,
         ),
-        (
-            Local<super::shadow_cast::StaticCasters>,
-            gd_game_core::session::NewSession,
-        ),
+        Local<super::shadow_cast::StaticCasters>,
         Query<(
             &GlobalTransform,
             &crate::render::shadow::SceneBlocks,
@@ -421,10 +415,11 @@ fn drive_main_window(
         world: draws,
         terrain: terrain_draws,
         decal: decal_draws,
+        decal_late,
         water: water_draws,
         fx: fx_draws,
         envmap: envmap_draws,
-        ordered_effects,
+        weather: weather_draws,
         weather_ribbon: weather_ribbon_draws,
         ripple: ripple_draws,
         composite: composite_draws,
@@ -434,11 +429,26 @@ fn drive_main_window(
         scene_glow,
         ui: ui_quads,
     } = &mut *lists;
+    // Before the early-outs: the change filters' ticks advance every run.
+    let new_session = world_session.begun();
+    collect.sync_statics(&static_meshes, &static_mesh_changes, new_session);
+    static_cache.note_changes(
+        static_casts.0.iter().len(),
+        !static_casts.1.is_empty(),
+        &pending_mesh_events,
+        material_assets.events(),
+        new_session,
+    );
     // Consume UI changes even when this frame has no active camera.
     let size = Vec2::new(w as f32, h as f32);
     ui_collector.collect(size, win.physical_size().as_vec2(), ui_quads);
     collect_terrain_draws(&terrain_meshes, terrain_draws);
-    collect_decal_draws(&decal_meshes, &decal_material_assets, decal_draws);
+    collect_decal_draws(
+        &decal_meshes,
+        &decal_material_assets,
+        decal_draws,
+        decal_late,
+    );
     collect_water_draws(&water_meshes, water_draws);
     collect_fx_draws(
         &fx_meshes,
@@ -448,8 +458,8 @@ fn drive_main_window(
             .is_none_or(|o| o.flag(Opt::SoftParticles)),
         fx_draws,
     );
-    // Weather's engine pass sorts at 6200; ribbons sort first.
-    ordered_effects.clear();
+    // Weather's engine pass sorts at 6200: the ribbons (query order) draw first, then the weather by `order`.
+    weather_draws.clear();
     if let Some(materials) = weather_material_assets.as_deref() {
         for (mesh, transform, handle, vis, inherited, layers) in &weather_meshes {
             if !visible(vis, inherited, layers) {
@@ -458,8 +468,7 @@ fn drive_main_window(
             let Some(material) = materials.get(&handle.0) else {
                 continue;
             };
-            ordered_effects.push((
-                6200.0_f32,
+            weather_draws.push((
                 material.order,
                 WeatherRibbonDraw {
                     mesh: mesh.0.id(),
@@ -476,6 +485,7 @@ fn drive_main_window(
             ));
         }
     }
+    weather_ribbon_draws.clear();
     for (mesh, transform, handle, vis, inherited, layers) in &ribbon_meshes {
         if !visible(vis, inherited, layers) {
             continue;
@@ -486,22 +496,17 @@ fn drive_main_window(
         let Some(texture) = &material.texture else {
             continue;
         };
-        ordered_effects.push((
-            0.0,
-            0,
-            WeatherRibbonDraw {
-                mesh: mesh.0.id(),
-                texture: texture.id(),
-                world_from_local: transform.to_matrix(),
-                tint: material.tint,
-                additive: material.additive,
-                weather: None,
-            },
-        ));
+        weather_ribbon_draws.push(WeatherRibbonDraw {
+            mesh: mesh.0.id(),
+            texture: texture.id(),
+            world_from_local: transform.to_matrix(),
+            tint: material.tint,
+            additive: material.additive,
+            weather: None,
+        });
     }
-    ordered_effects.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    weather_ribbon_draws.clear();
-    weather_ribbon_draws.extend(ordered_effects.drain(..).map(|(_, _, draw)| draw));
+    weather_draws.sort_by_key(|(order, _)| *order);
+    weather_ribbon_draws.extend(weather_draws.drain(..).map(|(_, draw)| draw));
     ripple_draws.clear();
     ripple_draws.extend(
         ripple_meshes
@@ -523,7 +528,7 @@ fn drive_main_window(
                 .filter_map(|(water, blocks, transform, _, _, _)| {
                     let affine = transform.affine();
                     blocks
-                        .0
+                        .blocks
                         .iter()
                         .filter(|(lo, hi)| {
                             frustum.intersects_obb(
@@ -632,15 +637,14 @@ fn drive_main_window(
     let scene = super::shadow_cast::collect(
         &cast_meshes,
         &static_casts.0,
-        &static_casts.1,
         &mut static_cache,
-        cast_session.begun(),
         &cast_blocks,
         &cast_lights,
         &joints,
         &skin_palettes,
         &bindposes,
         &mesh_assets,
+        &mesh_bounds,
         &pending_mesh_events,
         &material_assets,
         options.as_deref(),
@@ -728,4 +732,5 @@ fn drive_main_window(
             });
         }
     }
+    renderer.cast_scratch.recycle(scene);
 }

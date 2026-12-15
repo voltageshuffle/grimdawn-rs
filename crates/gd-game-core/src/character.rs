@@ -386,6 +386,7 @@ pub struct CharCold {
 }
 
 /// Freezes attacks at this fraction of their length (test hook, `GD_CHAR_HOLD`).
+#[cfg(feature = "dev")]
 #[derive(Component)]
 pub struct AttackHold(pub f32);
 

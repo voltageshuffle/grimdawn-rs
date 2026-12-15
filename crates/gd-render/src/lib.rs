@@ -54,6 +54,7 @@ pub mod gfx;
 pub mod hover;
 pub mod icy;
 pub mod lightning;
+mod mesh_cache;
 pub mod model;
 pub mod render;
 pub mod see_through;

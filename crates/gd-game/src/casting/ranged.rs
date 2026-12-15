@@ -8,12 +8,12 @@ pub(super) fn sync_ranged(
     inv: Res<gd_game_core::inventory::Inventory>,
     players: Query<(Entity, Option<&RangedWeapon>), With<Player>>,
 ) {
-    let Some((e, cur)) = players.single() else {
-        return;
-    };
     if !inv.is_changed() && !inv.is_added() {
         return;
     }
+    let Some((e, cur)) = players.single() else {
+        return;
+    };
     let ranged = inv.equipped[12]
         .as_ref()
         .and_then(|i| ranged_weapon(&data, &i.base_name))

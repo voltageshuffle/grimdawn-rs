@@ -66,39 +66,43 @@ fn random_point(nav: &Nav, me: Vec3, home: Vec3, min: f32, max: f32) -> Option<V
     (0..5).find_map(|_| one_point(nav, me, home, min, max))
 }
 
-/// The path from `me` to `to` without `me`'s own point; `None`: no path.
+/// `out` refilled with the path from `me` to `to` without `me`'s own point; false (`out` empty): no path.
 fn find_path(
     nav: &Nav,
     scratch: &mut gd_sim::nav::PathScratch,
     me: Vec3,
     to: Vec3,
-) -> Option<Vec<Vec3>> {
-    nav.0
-        .find_path(
-            scratch,
-            me.to_array(),
-            to.to_array(),
-            crate::nav::PATH_BUDGET,
-        )
-        .map(|p| p.into_iter().skip(1).map(Vec3::from).collect())
+    out: &mut Vec<Vec3>,
+) -> bool {
+    out.clear();
+    match nav.0.find_path(
+        scratch,
+        me.to_array(),
+        to.to_array(),
+        crate::nav::PATH_BUDGET,
+    ) {
+        Some(p) => {
+            out.extend(p.into_iter().skip(1).map(Vec3::from));
+            true
+        }
+        None => false,
+    }
 }
 
-/// A path to a random point 2 r..7 m from home (empty: none found; a point without a path tries the next).
+/// `out` refilled with a path to a random point 2 r..7 m from home (empty: none found; a point without a path
+/// tries the next).
 fn wander_path(
     nav: &Nav,
     scratch: &mut gd_sim::nav::PathScratch,
     me: Vec3,
     home: Vec3,
     radius: f32,
-) -> Vec<Vec3> {
-    (0..5)
+    out: &mut Vec<Vec3>,
+) {
+    out.clear();
+    let _found = (0..5)
         .filter_map(|_| one_point(nav, me, home, 2.0 * radius, 7.0))
-        .find_map(|p| find_path(nav, scratch, me, p))
-        .unwrap_or_default()
-}
-
-fn path_to(nav: &Nav, scratch: &mut gd_sim::nav::PathScratch, me: Vec3, to: Vec3) -> Vec<Vec3> {
-    find_path(nav, scratch, me, to).unwrap_or_default()
+        .any(|p| find_path(nav, scratch, me, p, out));
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // ECS query tuple and system params
@@ -146,18 +150,34 @@ fn cc_states(
         >,
     )>,
     mut crowd: Query<&mut CrowdAgent>,
+    mut scarers: Local<Vec<(Entity, Vec3)>>,
 ) {
     let dt = time.delta_secs();
-    if !set.p1().iter().any(|(.., aff, _, ctl, _, _)| {
-        ctl.is_some() || matches!(aff.cc_state(), Some(T::Fear | T::Confusion))
-    }) {
+    // The feared monsters' last attackers, resolved to the positions of the living characters among them.
+    let mut active = false;
+    scarers.clear();
+    for (.., aff, attackers, ctl, _, _) in set.p1().iter() {
+        let cc = aff.cc_state();
+        active |= ctl.is_some() || matches!(cc, Some(T::Fear | T::Confusion));
+        if matches!(cc, Some(T::Fear))
+            && let Some(en) = attackers.last
+        {
+            scarers.push((en, Vec3::ZERO));
+        }
+    }
+    if !active {
         return;
     }
-    let all: Vec<(Entity, Vec3, f32)> = set
-        .p0()
-        .iter()
-        .map(|(e, tf, cb)| (e, tf.translation, cb.radius))
-        .collect();
+    {
+        let chars = set.p0();
+        scarers.retain_mut(|s| match chars.get(s.0) {
+            Ok((_, tf, _)) => {
+                s.1 = tf.translation;
+                true
+            }
+            Err(_) => false,
+        });
+    }
     for (e, mut tf, mut ai, mut cb, mut ch, aff, attackers, ctl, rooted, mut ms) in &mut set.p1() {
         let cc = aff.cc_state();
         if !matches!(cc, Some(T::Fear | T::Confusion)) {
@@ -193,10 +213,12 @@ fn cc_states(
                 repick -= dt;
                 let enemy = attackers
                     .last
-                    .and_then(|en| all.iter().find(|(oe, ..)| *oe == en));
-                if let Some((_, ep, _)) = enemy {
+                    .and_then(|en| scarers.iter().find(|s| s.0 == en))
+                    .map(|s| s.1);
+                if let Some(ep) = enemy {
                     if can_move && (repick <= 0.0 || ai.path.is_empty() || failed) {
-                        ai.path = path_to(&nav, &mut scratch, me, ai.flee.scare_point(me, *ep));
+                        let to = ai.flee.scare_point(me, ep);
+                        find_path(&nav, &mut scratch, me, to, &mut ai.path);
                         repick = 1.0 + gd_game_core::rng::f32();
                     }
                 } else {
@@ -261,7 +283,8 @@ fn cc_states(
                 // Meanwhile it wanders (`WalkRandomly`).
                 if can_move && !swinging && !casting {
                     if ai.path.is_empty() || failed {
-                        ai.path = wander_path(&nav, &mut scratch, me, ai.home, cb.radius);
+                        let home = ai.home;
+                        wander_path(&nav, &mut scratch, me, home, cb.radius, &mut ai.path);
                     }
                     moving = advance_steered(
                         &mut tf,

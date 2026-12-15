@@ -449,13 +449,24 @@ pub fn calculate(i: &Inputs) -> SheetDps {
 #[derive(crate::prelude::Resource, Default)]
 pub struct SheetDpsValues(pub SheetDps);
 
-#[derive(Default)]
 pub struct UpdateState {
     wait: f32,
     /// The profile last seen ([`gd_game_core::combat::Profiles::key`]).
     profile: Option<(u32, u32)>,
-    slots: Vec<Option<Sym>>,
+    slots: [Option<Sym>; gd_game_core::casting::SLOTS],
     dirty: bool,
+}
+
+/// Dirty until the first computation.
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self {
+            wait: 0.0,
+            profile: None,
+            slots: [None; gd_game_core::casting::SLOTS],
+            dirty: true,
+        }
+    }
 }
 
 /// Recomputes when the profile, hotbar, skills or gear changed, at most twice a second, once the
@@ -493,7 +504,7 @@ pub fn update(
         || effective.is_changed()
         || links.as_ref().is_some_and(|l| l.is_changed())
         || Some(ptr) != state.profile
-        || caster.slots[..] != state.slots[..]
+        || caster.slots != state.slots
     {
         state.dirty = true;
     }
@@ -502,8 +513,7 @@ pub fn update(
     }
     state.wait = 0.5;
     state.profile = Some(ptr);
-    state.slots.clear();
-    state.slots.extend_from_slice(&caster.slots);
+    state.slots = caster.slots;
     state.dirty = false;
     let v = calculate(&Inputs {
         data: &data,
@@ -559,14 +569,15 @@ pub fn compare_dps(i: &Inputs, now: &Gear, with: &Gear, with_components: bool) -
     let trees = i.data.skill_trees();
     let dps = |g: &Gear| -> Option<f32> {
         let data = i.data;
-        let mut loadout = i.loadout.clone();
-        loadout.items = g.items.clone();
+        let mut items = g.items.clone();
         if !with_components {
-            for it in &mut loadout.items {
+            for it in &mut items {
                 it.relic_name = Name::EMPTY;
                 it.augment_name = Name::EMPTY;
             }
         }
+        let mut loadout = i.loadout.clone();
+        loadout.wear_items(data.db, items);
         let effective = loadout.effective_skills(data.db, trees);
         let profile = loadout.profile(data, i.rules, i.profile.level)?;
         let rec = data.db.get(i.record)?;

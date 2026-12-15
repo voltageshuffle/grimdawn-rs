@@ -66,7 +66,7 @@ Out billboard(DistortParticleDraw d, uint draw, uint index, float2 uv)
     float4 p1 = particles[base + 1u];
     float4 p2 = particles[base + 2u];
     float4x4 m = d.world_from_local;
-    float3x3 rot = transpose(float3x3(col(m, 0).xyz, col(m, 1).xyz, col(m, 2).xyz));
+    float3x3 rot = float3x3(m);
     // Camera forward in object space (invObjectToWorldMatrix · cameraDirection).
     float3 fwd = -col(pc.view->world_from_view, 2).xyz;
     float3 c0 = normalize(mul(transpose(rot), fwd));

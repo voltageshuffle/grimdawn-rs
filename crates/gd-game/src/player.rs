@@ -148,15 +148,16 @@ pub fn unequipped_toggles(
     >,
 ) {
     for (e, tf, mut loadout, current, caster) in &mut q {
-        let now = loadout.item_toggles(data.db);
+        let now: Vec<(Sym, u32)> = loadout.item_toggles().collect();
         let sets = gd_sim::items::sets::worn_sets(data.db, &loadout.items);
-        let mut skills: Vec<Sym> = gd_sim::skills::item_skill_grants(data.db, &loadout.items)
-            .into_iter()
+        // `item_granted` lists each skill once.
+        let mut skills: Vec<Sym> = loadout
+            .item_granted
+            .iter()
             .map(|g| g.skill)
             .filter(|s| loadout.skills.level(*s) == 0)
             .collect();
         skills.sort_unstable();
-        skills.dedup();
         let Some(mut current) = current else {
             commands.entity(e).try_put(ItemToggles(now, sets, skills));
             continue;

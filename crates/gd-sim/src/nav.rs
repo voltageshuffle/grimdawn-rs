@@ -24,9 +24,13 @@
 //! shut the goal in (a flood from it within a quarter of the budget, `NavWorld::enclosed`; the static connections
 //! are symmetric). A strict search toward another component fails at once ([`NavWorld::connected`]); the
 //! components see the dynamic obstacles, so a goal a closed door shuts off is in another one.
+//! A search keeps its per-cell and per-block-node state in dense per-layer ranges stamped per search
+//! ([`PathScratch`]): nothing is hashed or cleared per node. Each obstacle's test values are derived once
+//! (`Shape`) and each layer lists the obstacles over it, so a step tests only its own layer's few, with the same
+//! result as [`NavWorld::blocked`] at the cell's centre.
 use crate::prelude::*;
 use alloc::collections::BinaryHeap;
-use anvil_platform::collections::{Entry, HashMap, HashSet};
+use anvil_platform::collections::{HashMap, HashSet};
 use core::cmp::Ordering;
 use core::marker::PhantomData;
 
@@ -75,8 +79,12 @@ impl NavLayer {
             .then(|| (z as u32 * self.w + x as u32) as usize)
     }
     pub fn walkable(&self, x: i32, z: i32) -> bool {
+        self.walkable_at(x, z).is_some()
+    }
+    /// The index of cell (x, z) when it is on the layer and walkable.
+    fn walkable_at(&self, x: i32, z: i32) -> Option<usize> {
         self.idx(x, z)
-            .is_some_and(|i| self.areas[i] != 0 && self.heights[i] != 0xff)
+            .filter(|&i| self.areas[i] != 0 && self.heights[i] != 0xff)
     }
     pub fn y(&self, i: usize) -> f32 {
         self.bmin[1] + self.heights[i] as f32 * self.ch
@@ -132,7 +140,7 @@ impl<'w> Cell<'w> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 struct CellKey {
     layer: u32,
     x: i16,
@@ -146,10 +154,15 @@ pub struct NavWorld {
     by_tile: HashMap<(i32, i32), Vec<u32>>,
     /// Owner key (e.g. region index) → layer slots, for unloading.
     owners: HashMap<u64, Vec<u32>>,
-    /// Owner key → dynamic obstacles.
-    obstacles: HashMap<u64, Vec<Obstacle>>,
-    /// 4 m grid cell → (owner, index) of the obstacles overlapping it.
-    obstacle_grid: HashMap<(i32, i32), Vec<(u64, usize)>>,
+    /// Owner key → its dynamic obstacles' [`NavWorld::shapes`].
+    obstacles: HashMap<u64, Vec<u32>>,
+    /// The dynamic obstacles' test values; the slots in [`NavWorld::free_shapes`] are unused.
+    shapes: Vec<Shape>,
+    free_shapes: Vec<u32>,
+    /// 4 m grid cell → the shapes listed in it ([`Shape::grid`]), for [`NavWorld::blocked`] at any point.
+    obstacle_grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Per layer slot: the shapes listed in a grid cell it spans ([`layer_grid`]), for the cell tests.
+    layer_obstacles: Vec<Vec<u32>>,
     /// Which components the loaded layers form ([`NavWorld::settle`]).
     conn: Conn,
     /// Renewed by every change ([`PathScratch`]'s memo).
@@ -320,28 +333,61 @@ impl Obstacle {
             ],
         }
     }
+}
 
-    pub fn covers(&self, p: [f32; 3]) -> bool {
-        match self {
+/// A dynamic obstacle as the point test reads it, derived once by [`NavWorld::set_obstacles`].
+#[derive(Clone, Copy)]
+struct Shape {
+    /// xz bounds ([`Obstacle::bounds`]).
+    bounds: [f32; 4],
+    /// The [`OBSTACLE_CELL`] grid cells it is listed in (min x, min z, max x, max z), inclusive; [`UNLISTED`] when
+    /// it covers no point or too many cells.
+    grid: [i32; 4],
+    foot: Footprint,
+}
+
+/// The point test of a [`Shape`].
+#[derive(Clone, Copy)]
+enum Footprint {
+    /// A box: `p.y` not outside `y`, and `p` = `c` ± s·u ± t·w with |s|, |t| ≤ 1 (xz; u = axis 0, w = axes 1 + 2,
+    /// scaled by the half extents; `det` = u × w): its xz footprint from twice its vertical half extent below its
+    /// centre to one above.
+    Box {
+        c: [f32; 2],
+        y: [f32; 2],
+        u: [f32; 2],
+        w: [f32; 2],
+        det: f32,
+    },
+    /// A cylinder: `p` within √`r2` of `c` (xz), `p.y` within `y` (`max(height, 3)` from half of that below its
+    /// base to that above it).
+    Cylinder { c: [f32; 2], r2: f32, y: [f32; 2] },
+}
+
+/// [`Shape::grid`] of a shape listed in no grid cell: an empty range that overlaps no layer.
+const UNLISTED: [i32; 4] = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+
+impl Shape {
+    fn new(o: &Obstacle) -> Self {
+        let bounds = o.bounds();
+        let (foot, degenerate) = match o {
             Obstacle::Box { center, axes, half } => {
                 let ey: f32 = axes.iter().zip(half).map(|(a, h)| (a[1] * h).abs()).sum();
-                if p[1] < center[1] - 2.0 * ey || p[1] > center[1] + ey {
-                    return false;
-                }
-                // Footprint: centre ± u ± w, u = axis 0, w = axes 1 + 2 (xz).
                 let u = [axes[0][0] * half[0], axes[0][2] * half[0]];
                 let w = [
                     axes[1][0] * half[1] + axes[2][0] * half[2],
                     axes[1][2] * half[1] + axes[2][2] * half[2],
                 ];
                 let det = u[0] * w[1] - u[1] * w[0];
-                if det.abs() < 1e-6 {
-                    return false;
-                }
-                let d = [p[0] - center[0], p[2] - center[2]];
-                let s = (d[0] * w[1] - d[1] * w[0]) / det;
-                let t = (u[0] * d[1] - u[1] * d[0]) / det;
-                s.abs() <= 1.0 && t.abs() <= 1.0
+                let foot = Footprint::Box {
+                    c: [center[0], center[2]],
+                    y: [center[1] - 2.0 * ey, center[1] + ey],
+                    u,
+                    w,
+                    det,
+                };
+                // A flat footprint covers no point.
+                (foot, det.abs() < 1e-6)
             }
             Obstacle::Cylinder {
                 base,
@@ -349,13 +395,71 @@ impl Obstacle {
                 height,
             } => {
                 let h = height.max(3.0);
-                let (dx, dz) = (p[0] - base[0], p[2] - base[2]);
-                dx * dx + dz * dz <= radius * radius
-                    && p[1] >= base[1] - 0.5 * h
-                    && p[1] <= base[1] + h
+                let foot = Footprint::Cylinder {
+                    c: [base[0], base[2]],
+                    r2: radius * radius,
+                    y: [base[1] - 0.5 * h, base[1] + h],
+                };
+                (foot, false)
+            }
+        };
+        let c = |v: f32| (v / OBSTACLE_CELL).floor() as i32;
+        let grid = [c(bounds[0]), c(bounds[1]), c(bounds[2]), c(bounds[3])];
+        // Bad data: a huge radius / extent or a far centre would list it in up to 2^64 cells; it is left out.
+        let n = (i64::from(grid[2]) - i64::from(grid[0]) + 1)
+            .saturating_mul(i64::from(grid[3]) - i64::from(grid[1]) + 1);
+        Shape {
+            bounds,
+            grid: if degenerate || n > MAX_OBSTACLE_CELLS {
+                UNLISTED
+            } else {
+                grid
+            },
+            foot,
+        }
+    }
+
+    /// The grid cells it is listed in.
+    fn grid_cells(&self) -> impl Iterator<Item = (i32, i32)> {
+        let g = self.grid;
+        (g[0]..=g[2]).flat_map(move |x| (g[1]..=g[3]).map(move |z| (x, z)))
+    }
+
+    /// Whether it covers `p`. Only for a listed shape (a degenerate box's `det` is near zero).
+    #[inline]
+    fn covers(&self, p: [f32; 3]) -> bool {
+        match self.foot {
+            Footprint::Box { c, y, u, w, det } => {
+                if p[1] < y[0] || p[1] > y[1] {
+                    return false;
+                }
+                let d = [p[0] - c[0], p[2] - c[1]];
+                let s = (d[0] * w[1] - d[1] * w[0]) / det;
+                let t = (u[0] * d[1] - u[1] * d[0]) / det;
+                s.abs() <= 1.0 && t.abs() <= 1.0
+            }
+            Footprint::Cylinder { c, r2, y } => {
+                let (dx, dz) = (p[0] - c[0], p[2] - c[1]);
+                dx * dx + dz * dz <= r2 && p[1] >= y[0] && p[1] <= y[1]
             }
         }
     }
+}
+
+/// The [`OBSTACLE_CELL`] grid cells layer `l` spans (min x, min z, max x, max z), inclusive: every cell centre's.
+fn layer_grid(l: &NavLayer) -> [i32; 4] {
+    let g = |v: f32| (v / OBSTACLE_CELL).floor() as i32;
+    [
+        g(l.bmin[0]),
+        g(l.bmin[2]),
+        g(l.bmin[0] + l.w as f32 * l.cs),
+        g(l.bmin[2] + l.h as f32 * l.cs),
+    ]
+}
+
+/// Whether two inclusive grid ranges (min x, min z, max x, max z) share a cell.
+fn grid_overlaps(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
 }
 
 /// An open-list entry of a search over cells (`K` = [`CellKey`]) or block nodes ([`BlockKey`]).
@@ -380,19 +484,17 @@ impl<K: PartialEq> PartialOrd for Open<K> {
 
 /// The scratch of a path search (the open heaps, the visited block nodes and cells, the corridor), reused between
 /// searches: a caller keeps one in a `Local` and passes it to [`NavWorld::find_path`] /
-/// [`NavWorld::find_path_strict`], so a search allocates nothing once it has grown. It also keeps the last
-/// [`MEMO`] searches' results: a search is a function of the world's [`Version`], its end cells, budget and mode,
-/// so the same one again (a held click on the same spot) is answered from there.
+/// [`NavWorld::find_path_strict`], so a search allocates nothing once it has grown ([`Stamped`]). It also keeps the
+/// last [`MEMO`] searches' results: a search is a function of the world's [`Version`], its end cells, budget and
+/// mode, so the same one again (a held click on the same spot) is answered from there.
 #[derive(Default)]
 pub struct PathScratch {
     open: BinaryHeap<Open<CellKey>>,
-    /// Cell → (cost so far, parent) of the cell search.
-    seen: HashMap<CellKey, (f32, CellKey)>,
+    /// Per cell: (cost so far, parent) of the cell search.
+    seen: Stamped<CellSeen>,
     coarse_open: BinaryHeap<Open<BlockKey>>,
-    /// Block node → (cost so far, parent) of the coarse search.
-    coarse: HashMap<BlockKey, (f32, BlockKey)>,
-    /// The block nodes the cell search may enter.
-    corridor: HashSet<BlockKey>,
+    /// Per block node: (cost so far, parent) of the coarse search, and the corridor the cell search may enter.
+    coarse: Stamped<BlockSeen>,
     /// The cells of the found path, start to end, before smoothing.
     cells: Vec<CellKey>,
     /// The last searches: (key, path found, the path).
@@ -403,6 +505,89 @@ pub struct PathScratch {
 
 /// Searches a [`PathScratch`] remembers.
 const MEMO: usize = 4;
+
+/// A search's entries over the cells (or block nodes) of the layers it reaches. A layer gets a range of `pool` (an
+/// entry per cell or node) the first time the search reaches it; a range or entry is the search's only while it
+/// carries the search's stamp, so a search clears nothing and allocates only when it reaches more layers' worth
+/// than every search before it.
+#[derive(Default)]
+struct Stamped<T> {
+    /// The current search's.
+    stamp: u32,
+    /// Per layer slot: (stamp, start in `pool`) of its range.
+    ranges: Vec<(u32, u32)>,
+    pool: Vec<T>,
+    /// The end of the ranges handed out to the current search.
+    used: usize,
+}
+
+impl<T: Default + Clone> Stamped<T> {
+    /// Starts a search over a nav of `slots` layer slots; its stamp.
+    fn begin(&mut self, slots: usize) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            // The stamps came round: no range or entry may carry the new one.
+            self.ranges.clear();
+            self.pool.clear();
+            self.stamp = 1;
+        }
+        if self.ranges.len() < slots {
+            self.ranges.resize(slots, (0, 0));
+        }
+        self.used = 0;
+        self.stamp
+    }
+
+    /// Entry `i` of layer `slot`, whose range holds `n` entries: the search's once its stamp is.
+    #[inline]
+    fn entry(&mut self, slot: u32, n: usize, i: usize) -> &mut T {
+        debug_assert!(i < n);
+        let (stamp, start) = self.ranges[slot as usize];
+        let start = if stamp == self.stamp {
+            start as usize
+        } else {
+            self.hand_out(slot, n)
+        };
+        // SAFETY: a range handed out to this search lies within `pool`, and `i < n`.
+        unsafe { self.pool.get_unchecked_mut(start + i) }
+    }
+
+    /// Entry `i` of layer `slot` when the search has reached the layer.
+    #[inline]
+    fn get(&self, slot: u32, i: usize) -> Option<&T> {
+        let (stamp, start) = self.ranges[slot as usize];
+        (stamp == self.stamp).then(|| &self.pool[start as usize + i])
+    }
+
+    #[inline(never)]
+    fn hand_out(&mut self, slot: u32, n: usize) -> usize {
+        let start = self.used;
+        self.used += n;
+        if self.pool.len() < self.used {
+            self.pool.resize(self.used, T::default());
+        }
+        self.ranges[slot as usize] = (self.stamp, start as u32);
+        start
+    }
+}
+
+/// A cell's entry of the cell search: cost so far and parent, once `stamp` is the search's.
+#[derive(Clone, Copy, Default)]
+struct CellSeen {
+    stamp: u32,
+    g: f32,
+    parent: CellKey,
+}
+
+/// A block node's entry of the coarse search: cost so far and parent once `stamp` is the search's; in the corridor
+/// once `corridor` is.
+#[derive(Clone, Copy, Default)]
+struct BlockSeen {
+    stamp: u32,
+    corridor: u32,
+    g: f32,
+    parent: BlockKey,
+}
 
 /// What a search's result depends on.
 #[derive(Clone, Copy, PartialEq)]
@@ -456,7 +641,21 @@ impl NavWorld {
                     (self.layers.len() - 1) as u32
                 }
             };
-            let tile = self.layers[slot as usize].as_ref().unwrap().tile;
+            let l = self.layers[slot as usize].as_ref().unwrap();
+            let (tile, lg) = (l.tile, layer_grid(l));
+            if self.layer_obstacles.len() <= slot as usize {
+                self.layer_obstacles
+                    .resize_with(slot as usize + 1, Vec::new);
+            }
+            let listed = &mut self.layer_obstacles[slot as usize];
+            listed.clear();
+            listed.extend(
+                self.obstacles
+                    .values()
+                    .flatten()
+                    .copied()
+                    .filter(|&i| grid_overlaps(self.shapes[i as usize].grid, lg)),
+            );
             self.by_tile.entry(tile).or_default().push(slot);
             self.owners.entry(owner).or_default().push(slot);
             let conn = &mut self.conn;
@@ -478,6 +677,7 @@ impl NavWorld {
                     v.retain(|&s| s != slot);
                 }
                 self.free.push(slot);
+                self.layer_obstacles[slot as usize].clear();
                 // What still names this layer (links, exits into tiles, jobs) goes stale with its generation.
                 let s = &mut self.conn.slots[slot as usize];
                 s.0 = s.0.wrapping_add(1);
@@ -778,34 +978,25 @@ impl NavWorld {
             ((p[0] - ol.bmin[0]) / ol.cs).floor() as i32,
             ((p[2] - ol.bmin[2]) / ol.cs).floor() as i32,
         );
-        ol.idx(ox, oz)
-            .filter(|_| ol.walkable(ox, oz))
+        ol.walkable_at(ox, oz)
             .filter(|&i| (ol.y(i) - p[1]).abs() <= CLIMB)
     }
 
-    /// The cells of `l` a dynamic obstacle covers, as [`Self::blocked`] sees them; `None` when there are none.
-    fn covered_cells(&self, l: &NavLayer) -> Option<Vec<bool>> {
-        let g = |v: f32| (v / OBSTACLE_CELL).floor() as i32;
-        let (x1, z1) = (l.bmin[0] + l.w as f32 * l.cs, l.bmin[2] + l.h as f32 * l.cs);
-        let mut found: Vec<(u64, usize)> = (g(l.bmin[0])..=g(x1))
-            .flat_map(|x| (g(l.bmin[2])..=g(z1)).map(move |z| (x, z)))
-            .filter_map(|k| self.obstacle_grid.get(&k))
-            .flatten()
-            .copied()
-            .collect();
+    /// The cells of layer `slot` (`l`) a dynamic obstacle covers, as [`Self::blocked`] sees them; `None` when there
+    /// are none.
+    fn covered_cells(&self, slot: u32, l: &NavLayer) -> Option<Vec<bool>> {
+        let found = &self.layer_obstacles[slot as usize];
         if found.is_empty() || l.w == 0 || l.h == 0 {
             return None;
         }
-        found.sort_unstable();
-        found.dedup();
         let mut covered = vec![false; (l.w * l.h) as usize];
         let mut any = false;
         let cell = |v: f32, min: f32, n: u32| {
             (((v - min) / l.cs).floor() as i64).clamp(0, i64::from(n) - 1) as i32
         };
-        for (w, i) in found {
-            let o = &self.obstacles[&w][i];
-            let b = o.bounds();
+        for &i in found {
+            let o = &self.shapes[i as usize];
+            let b = o.bounds;
             for z in cell(b[1], l.bmin[2], l.h)..=cell(b[3], l.bmin[2], l.h) {
                 for x in cell(b[0], l.bmin[0], l.w)..=cell(b[2], l.bmin[0], l.w) {
                     if l.walkable(x, z) && o.covers(l.center(x, z)) {
@@ -830,7 +1021,7 @@ impl NavWorld {
     fn obstructed(&self, slot: u32) -> Option<Obstructed> {
         let lc = self.conn.slots.get(slot as usize)?.1.as_ref()?;
         let l = self.layers.get(slot as usize)?.as_ref()?;
-        let covered = self.covered_cells(l)?;
+        let covered = self.covered_cells(slot, l)?;
         let open = |i: usize| l.areas[i] != 0 && l.heights[i] != 0xff && !covered[i];
         // Either cell's connection bit, as `label`.
         let joined = |i: usize, j: usize, d: usize| {
@@ -991,32 +1182,58 @@ impl NavWorld {
         Some(comp(a)? == comp(b)?)
     }
 
-    /// Replaces the obstacles of `owner` (an empty list removes them).
+    /// Replaces the obstacles of `owner` (an empty list removes them): derives their [`Shape`]s and lists them in
+    /// the grid and the layers they overlap.
     pub fn set_obstacles(&mut self, owner: u64, obstacles: Vec<Obstacle>) {
         self.version = Version::next();
         // The layers the old and new obstacles overlap are labelled around them again ([`Self::settle`]).
         let mut touched: Vec<[f32; 4]> = Vec::new();
-        if let Some(old) = self.obstacles.remove(&owner) {
-            for o in &old {
-                for k in Self::grid_cells(o) {
-                    if let Some(v) = self.obstacle_grid.get_mut(&k) {
-                        v.retain(|(w, _)| *w != owner);
-                        if v.is_empty() {
-                            self.obstacle_grid.remove(&k);
-                        }
+        let old = self.obstacles.remove(&owner).unwrap_or_default();
+        for &i in &old {
+            let s = &self.shapes[i as usize];
+            for k in s.grid_cells() {
+                if let Some(v) = self.obstacle_grid.get_mut(&k) {
+                    v.retain(|&j| j != i);
+                    if v.is_empty() {
+                        self.obstacle_grid.remove(&k);
                     }
                 }
-                touched.push(o.bounds());
             }
+            touched.push(s.bounds);
+            self.free_shapes.push(i);
         }
-        for (i, o) in obstacles.iter().enumerate() {
-            for k in Self::grid_cells(o) {
-                self.obstacle_grid.entry(k).or_default().push((owner, i));
+        let mut new = Vec::with_capacity(obstacles.len());
+        for o in &obstacles {
+            let s = Shape::new(o);
+            let i = match self.free_shapes.pop() {
+                Some(i) => {
+                    self.shapes[i as usize] = s;
+                    i
+                }
+                None => {
+                    self.shapes.push(s);
+                    (self.shapes.len() - 1) as u32
+                }
+            };
+            for k in s.grid_cells() {
+                self.obstacle_grid.entry(k).or_default().push(i);
             }
-            touched.push(o.bounds());
+            touched.push(s.bounds);
+            new.push(i);
         }
         for (s, l) in self.layers.iter().enumerate() {
             let Some(l) = l else { continue };
+            // The old shapes go first: a new one may reuse an old one's index.
+            let listed = &mut self.layer_obstacles[s];
+            if !old.is_empty() {
+                listed.retain(|i| !old.contains(i));
+            }
+            let lg = layer_grid(l);
+            listed.extend(
+                new.iter()
+                    .copied()
+                    .filter(|&i| grid_overlaps(self.shapes[i as usize].grid, lg)),
+            );
             let (x0, z0) = (l.bmin[0], l.bmin[2]);
             let (x1, z1) = (x0 + l.w as f32 * l.cs, z0 + l.h as f32 * l.cs);
             if touched
@@ -1027,25 +1244,12 @@ impl NavWorld {
                 self.conn.roots = None;
             }
         }
-        if !obstacles.is_empty() {
-            self.obstacles.insert(owner, obstacles);
+        if !new.is_empty() {
+            self.obstacles.insert(owner, new);
         }
     }
 
-    fn grid_cells(o: &Obstacle) -> impl Iterator<Item = (i32, i32)> {
-        let b = o.bounds();
-        let c = |v: f32| (v / OBSTACLE_CELL).floor() as i32;
-        let (x0, z0, x1, z1) = (c(b[0]), c(b[1]), c(b[2]), c(b[3]));
-        // Bad data: a huge radius / extent or a far centre would index up to
-        // 2^64 cells; such an obstacle is left out of the grid.
-        let n =
-            (i64::from(x1) - i64::from(x0) + 1).saturating_mul(i64::from(z1) - i64::from(z0) + 1);
-        (n <= MAX_OBSTACLE_CELLS)
-            .then(|| (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z))))
-            .into_iter()
-            .flatten()
-    }
-
+    /// Whether a dynamic obstacle covers `p`.
     pub fn blocked(&self, p: [f32; 3]) -> bool {
         let k = (
             (p[0] / OBSTACLE_CELL).floor() as i32,
@@ -1053,7 +1257,26 @@ impl NavWorld {
         );
         self.obstacle_grid
             .get(&k)
-            .is_some_and(|v| v.iter().any(|(w, i)| self.obstacles[w][*i].covers(p)))
+            .is_some_and(|v| v.iter().any(|&i| self.shapes[i as usize].covers(p)))
+    }
+
+    /// [`Self::blocked`] at cell `c`'s centre, from the shapes its layer lists: those listed in the centre's grid
+    /// cell are the ones [`Self::blocked`] tests.
+    #[inline]
+    fn blocked_cell(&self, c: Cell<'_>) -> bool {
+        let listed = &self.layer_obstacles[c.layer as usize];
+        if listed.is_empty() {
+            return false;
+        }
+        let p = self.pos(c);
+        let (gx, gz) = (
+            (p[0] / OBSTACLE_CELL).floor() as i32,
+            (p[2] / OBSTACLE_CELL).floor() as i32,
+        );
+        listed.iter().any(|&i| {
+            let s = &self.shapes[i as usize];
+            gx >= s.grid[0] && gx <= s.grid[2] && gz >= s.grid[1] && gz <= s.grid[3] && s.covers(p)
+        })
     }
 
     fn layer(&self, slot: u32) -> &NavLayer {
@@ -1087,10 +1310,10 @@ impl NavWorld {
             let l = self.layer(slot);
             let x = ((p[0] - l.bmin[0]) / l.cs).floor() as i32;
             let z = ((p[2] - l.bmin[2]) / l.cs).floor() as i32;
-            if !l.walkable(x, z) {
+            let Some(i) = l.walkable_at(x, z) else {
                 continue;
-            }
-            let dy = (l.y(l.idx(x, z).unwrap()) - p[1]).abs();
+            };
+            let dy = (l.y(i) - p[1]).abs();
             if best.is_none_or(|(b, _)| dy < b) {
                 best = Some((dy, Cell::new(slot, x, z)));
             }
@@ -1108,10 +1331,10 @@ impl NavWorld {
             let l = self.layer(slot);
             let x = ((p[0] - l.bmin[0]) / l.cs).floor() as i32;
             let z = ((p[2] - l.bmin[2]) / l.cs).floor() as i32;
-            if !l.walkable(x, z) {
+            let Some(i) = l.walkable_at(x, z) else {
                 continue;
-            }
-            let y = l.y(l.idx(x, z).unwrap());
+            };
+            let y = l.y(i);
             if y <= top && best.is_none_or(|(b, _)| y > b) {
                 best = Some((y, Cell::new(slot, x, z)));
             }
@@ -1181,13 +1404,7 @@ impl NavWorld {
         let v = (p[2] - l.bmin[2]) / l.cs - 0.5;
         let (x0, z0) = (u.floor() as i32, v.floor() as i32);
         let (tu, tv) = (u - x0 as f32, v - z0 as f32);
-        let h = |x: i32, z: i32| {
-            if l.walkable(x, z) {
-                l.y(l.idx(x, z).unwrap())
-            } else {
-                base
-            }
-        };
+        let h = |x: i32, z: i32| l.walkable_at(x, z).map_or(base, |i| l.y(i));
         let (h00, h10) = (h(x0, z0), h(x0 + 1, z0));
         let (h01, h11) = (h(x0, z0 + 1), h(x0 + 1, z0 + 1));
         Some((h00 * (1.0 - tu) + h10 * tu) * (1.0 - tv) + (h01 * (1.0 - tu) + h11 * tu) * tv)
@@ -1196,7 +1413,7 @@ impl NavWorld {
     /// The neighbour of `c` in direction `d` (0..4), if connected.
     pub fn step<'w>(&'w self, c: Cell<'w>, d: usize) -> Option<Cell<'w>> {
         let n = self.step_static(c, d)?;
-        (self.obstacles.is_empty() || !self.blocked(self.pos(n))).then_some(n)
+        (!self.blocked_cell(n)).then_some(n)
     }
 
     fn step_static<'w>(&'w self, c: Cell<'w>, d: usize) -> Option<Cell<'w>> {
@@ -1227,10 +1444,10 @@ impl NavWorld {
             let o = self.layer(slot);
             let ox = ((p[0] - o.bmin[0]) / o.cs).floor() as i32;
             let oz = ((p[2] - o.bmin[2]) / o.cs).floor() as i32;
-            if !o.walkable(ox, oz) {
+            let Some(oi) = o.walkable_at(ox, oz) else {
                 continue;
-            }
-            let dy = (o.y(o.idx(ox, oz).unwrap()) - p[1]).abs();
+            };
+            let dy = (o.y(oi) - p[1]).abs();
             if dy <= CLIMB && best.is_none_or(|(b, _)| dy < b) {
                 best = Some((dy, Cell::new(slot, ox, oz)));
             }
@@ -1240,7 +1457,8 @@ impl NavWorld {
 
     /// A* from `from` to `to` over cells (8-connected; a diagonal needs both
     /// orthogonal steps). Expands at most `max_nodes`. Returns cell centres,
-    /// smoothed by line of sight. When `to` cannot be reached (an obstacle, a
+    /// smoothed by line of sight; the first point is the start, which the
+    /// walker drops ([`Self::walked_from`]). When `to` cannot be reached (an obstacle, a
     /// gap) the path leads to the explored cell closest to it; `None` only
     /// without a start cell or when no step is possible. This is the game's
     /// partial mode (Engine `NavManager::FindPath` → `NavManager::HasPathTo`:
@@ -1293,7 +1511,7 @@ impl NavWorld {
             partial,
         };
         if let Some((_, found, path)) = scratch.memo.iter().find(|m| m.0 == key) {
-            return found.then(|| path.clone());
+            return found.then(|| self.walked_from(path.clone(), from, start));
         }
         let path = self.search_cells(scratch, start, goal, max_nodes, partial);
         if scratch.memo.len() < MEMO {
@@ -1305,7 +1523,38 @@ impl NavWorld {
         m.2.clear();
         m.2.extend_from_slice(path.as_deref().unwrap_or_default());
         scratch.memo_next = (scratch.memo_next + 1) % MEMO;
+        path.map(|p| self.walked_from(p, from, start))
+    }
+
+    /// The cell path as walked from `from`. The path's legs are checked between cell centres, and the walker drops
+    /// the first point (the start cell's centre) to walk from where it stands: up to half a cell beside the checked
+    /// line, which can take it across a cell that line passes by, off the mesh. When the line from `from` itself to
+    /// the second point leaves the mesh, `from` goes in front as the dropped point and the walker starts by the
+    /// centre. A `from` outside the start cell (the nearest cell to a point off the mesh) is not checked.
+    fn walked_from(
+        &self,
+        mut path: Vec<[f32; 3]>,
+        from: [f32; 3],
+        start: Cell<'_>,
+    ) -> Vec<[f32; 3]> {
+        let l = self.layer(start.layer);
+        if path.len() >= 2
+            && ((from[0] - l.bmin[0]) / l.cs).floor() as i32 == start.x as i32
+            && ((from[2] - l.bmin[2]) / l.cs).floor() as i32 == start.z as i32
+            && let Some(next) = self.locate(path[1])
+            && !self.segment_walkable(start, from, path[1], next)
+        {
+            path.insert(0, from);
+        }
         path
+    }
+
+    /// Whether the straight line from `a` to `b` stays on the walkable mesh; false when either point is off it.
+    pub fn line_clear(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        match (self.locate(a), self.locate(b)) {
+            (Some(ca), Some(cb)) => self.segment_walkable(ca, a, b, cb),
+            _ => false,
+        }
     }
 
     /// The coarse pass over block nodes, then the cell search kept to its corridor. When the corridor does not lead
@@ -1325,7 +1574,7 @@ impl NavWorld {
             return None;
         }
         // An obstacle covering the goal cell keeps every path out of it.
-        if !partial && start != goal && !self.obstacles.is_empty() && self.blocked(self.pos(goal)) {
+        if !partial && start != goal && self.blocked_cell(goal) {
             return None;
         }
         let fine = |scratch: &mut PathScratch, corridor| {
@@ -1359,15 +1608,20 @@ impl NavWorld {
     ) -> bool {
         let PathScratch { open, seen, .. } = scratch;
         open.clear();
-        seen.clear();
-        seen.insert(goal.key(), (0.0, goal.key()));
+        let stamp = seen.begin(self.layers.len());
+        *self.cell_seen(seen, goal.key()) = CellSeen {
+            stamp,
+            g: 0.0,
+            parent: goal.key(),
+        };
+        let mut listed = 1;
         open.push(Open {
             f: 0.0,
             g: 0.0,
             cell: goal.key(),
         });
         while let Some(Open { cell: key, .. }) = open.pop() {
-            if seen.len() > budget {
+            if listed > budget {
                 return false;
             }
             let cell = Cell::from_key(key);
@@ -1375,15 +1629,21 @@ impl NavWorld {
                 // A path may leave an obstacle-covered start cell: its way back in counts.
                 let Some(n) = self
                     .step_static(cell, d)
-                    .filter(|&n| n == start || !self.blocked(self.pos(n)))
+                    .filter(|&n| n == start || !self.blocked_cell(n))
                 else {
                     continue;
                 };
                 if n == start {
                     return false;
                 }
-                if let Entry::Vacant(v) = seen.entry(n.key()) {
-                    v.insert((0.0, key));
+                let e = self.cell_seen(seen, n.key());
+                if e.stamp != stamp {
+                    *e = CellSeen {
+                        stamp,
+                        g: 0.0,
+                        parent: key,
+                    };
+                    listed += 1;
                     open.push(Open {
                         f: 0.0,
                         g: 0.0,
@@ -1393,6 +1653,27 @@ impl NavWorld {
             }
         }
         true
+    }
+
+    /// Cell `c`'s entry of a cell search.
+    #[inline]
+    fn cell_seen<'s>(&self, seen: &'s mut Stamped<CellSeen>, c: CellKey) -> &'s mut CellSeen {
+        let l = self.layer(c.layer);
+        seen.entry(
+            c.layer,
+            (l.w * l.h) as usize,
+            (c.z as u32 * l.w + c.x as u32) as usize,
+        )
+    }
+
+    /// Block node `k`'s entry of a coarse search.
+    #[inline]
+    fn block_seen<'s>(&self, seen: &'s mut Stamped<BlockSeen>, k: BlockKey) -> &'s mut BlockSeen {
+        let lc = self.conn.slots[k.0 as usize]
+            .1
+            .as_ref()
+            .expect("a block key names a labelled layer");
+        seen.entry(k.0, lc.nodes.len(), k.1 as usize)
     }
 
     fn block_of(&self, c: Cell<'_>) -> Option<BlockKey> {
@@ -1431,9 +1712,9 @@ impl NavWorld {
     }
 
     /// The coarse pass: A* over block nodes from `start`'s to `goal`'s, expanding at most `max_nodes /`
-    /// [`COARSE_SHARE`]; the corridor (`scratch.corridor`) is the path's nodes and their neighbours. A partial search
-    /// that does not reach the goal leads to the explored node nearest it. Dynamic obstacles are left to the cell
-    /// search.
+    /// [`COARSE_SHARE`]; the corridor ([`BlockSeen::corridor`]) is the path's nodes and their neighbours. A partial
+    /// search that does not reach the goal leads to the explored node nearest it. Dynamic obstacles are left to the
+    /// cell search.
     fn coarse(
         &self,
         scratch: &mut PathScratch,
@@ -1455,13 +1736,12 @@ impl NavWorld {
         let PathScratch {
             coarse_open: open,
             coarse: seen,
-            corridor,
             ..
         } = scratch;
         open.clear();
-        seen.clear();
-        corridor.clear();
-        seen.insert(s, (0.0, s));
+        let stamp = seen.begin(self.layers.len());
+        let e = self.block_seen(seen, s);
+        (e.stamp, e.g, e.parent) = (stamp, 0.0, s);
         open.push(Open {
             f: dist(self.block_node(s).pos, b),
             g: 0.0,
@@ -1471,7 +1751,7 @@ impl NavWorld {
         let mut expanded = 0;
         let mut reached = false;
         while let Some(Open { cell: k, g, .. }) = open.pop() {
-            if g > seen[&k].0 {
+            if g > self.block_seen(seen, k).g {
                 continue;
             }
             if k == t {
@@ -1490,8 +1770,9 @@ impl NavWorld {
             self.block_neighbours(k, |m| {
                 let pm = self.block_node(m).pos;
                 let ng = g + dist(pk, pm);
-                if seen.get(&m).is_none_or(|e| ng < e.0) {
-                    seen.insert(m, (ng, k));
+                let e = self.block_seen(seen, m);
+                if e.stamp != stamp || ng < e.g {
+                    (e.stamp, e.g, e.parent) = (stamp, ng, k);
                     open.push(Open {
                         f: ng + dist(pm, b),
                         g: ng,
@@ -1505,14 +1786,14 @@ impl NavWorld {
         }
         let mut k = if reached { t } else { closest.1 };
         loop {
-            corridor.insert(k);
+            self.block_seen(seen, k).corridor = stamp;
             self.block_neighbours(k, |m| {
-                corridor.insert(m);
+                self.block_seen(seen, m).corridor = stamp;
             });
             if k == s {
                 break;
             }
-            k = seen[&k].1;
+            k = self.block_seen(seen, k).parent;
         }
         if reached {
             Coarse::Reached
@@ -1521,8 +1802,8 @@ impl NavWorld {
         }
     }
 
-    /// A* over cells from `start` toward `goal`, kept to `scratch.corridor` with `corridor`; the smoothed path and
-    /// whether it reaches `goal`.
+    /// A* over cells from `start` toward `goal`, kept to the coarse pass's corridor with `corridor`; the smoothed path
+    /// and whether it reaches `goal`.
     fn fine(
         &self,
         scratch: &mut PathScratch,
@@ -1540,13 +1821,17 @@ impl NavWorld {
         let PathScratch {
             open,
             seen,
-            corridor: blocks,
+            coarse: blocks,
             cells,
             ..
         } = scratch;
         open.clear();
-        seen.clear();
-        seen.insert(start.key(), (0.0, start.key()));
+        let stamp = seen.begin(self.layers.len());
+        *self.cell_seen(seen, start.key()) = CellSeen {
+            stamp,
+            g: 0.0,
+            parent: start.key(),
+        };
         open.push(Open {
             f: h(start),
             g: 0.0,
@@ -1557,7 +1842,7 @@ impl NavWorld {
         let mut closest = (h(start), start);
         while let Some(Open { cell: key, g, .. }) = open.pop() {
             let cell = Cell::from_key(key);
-            let gc = seen[&key].0;
+            let gc = self.cell_seen(seen, key).g;
             if g > gc {
                 // Stale entry: the cell was re-pushed with a better cost.
                 continue;
@@ -1599,13 +1884,24 @@ impl NavWorld {
             for &(n, cost) in &cand[..n_cand] {
                 if corridor {
                     let k = self.block_of(n);
-                    if k != here && !k.is_some_and(|k| blocks.contains(&k)) {
+                    if k != here
+                        && !k.is_some_and(|k| {
+                            blocks
+                                .get(k.0, k.1 as usize)
+                                .is_some_and(|e| e.corridor == blocks.stamp)
+                        })
+                    {
                         continue;
                     }
                 }
                 let ng = gc + cost;
-                if seen.get(&n.key()).is_none_or(|&(old, _)| ng < old) {
-                    seen.insert(n.key(), (ng, key));
+                let e = self.cell_seen(seen, n.key());
+                if e.stamp != stamp || ng < e.g {
+                    *e = CellSeen {
+                        stamp,
+                        g: ng,
+                        parent: key,
+                    };
                     open.push(Open {
                         f: ng + h(n),
                         g: ng,
@@ -1625,7 +1921,7 @@ impl NavWorld {
         cells.push(end.key());
         let mut c = end.key();
         while c != start.key() {
-            c = seen[&c].1;
+            c = self.cell_seen(seen, c).parent;
             cells.push(c);
         }
         cells.reverse();
@@ -1656,10 +1952,20 @@ impl NavWorld {
         out
     }
 
-    /// Walks the straight line between two cells in quarter-cell steps,
-    /// following connections; true if it reaches `b` without leaving the mesh.
+    /// [`Self::segment_walkable`] between two cells' centres.
     fn line_walkable<'w>(&'w self, a: Cell<'w>, b: Cell<'w>) -> bool {
-        let (pa, pb) = (self.pos(a), self.pos(b));
+        self.segment_walkable(a, self.pos(a), self.pos(b), b)
+    }
+
+    /// Walks the straight line from `pa` in cell `a` to `pb` in cell `b` in quarter-cell steps,
+    /// following connections; true if it reaches `b` without leaving the mesh.
+    fn segment_walkable<'w>(
+        &'w self,
+        a: Cell<'w>,
+        pa: [f32; 3],
+        pb: [f32; 3],
+        b: Cell<'w>,
+    ) -> bool {
         let len = ((pb[0] - pa[0]).powi(2) + (pb[2] - pa[2]).powi(2)).sqrt();
         let n = (len / 0.0625).ceil().max(1.0) as usize;
         let mut cur = a;

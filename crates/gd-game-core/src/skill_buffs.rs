@@ -20,7 +20,8 @@
 //! ([`Contagion`]) and gives its holder a plague immunity to its own record
 //! ([`plague_immunity_secs`]) so a spread never re-infects a recent holder.
 use crate::prelude::*;
-use gd_formats::arz::Record;
+use alloc::borrow::Cow;
+use gd_formats::arz::{Record, Side};
 use gd_formats::sym::Sym;
 use gd_formats::sym::SymMap;
 use gd_formats::vfs::Database;
@@ -222,6 +223,37 @@ pub fn is_debuff(rec: &Record) -> bool {
     is_debuff_class(rec.class)
 }
 
+/// [`ReceivedBuffs::stat_records`]'s copy of `r`: without `characterManaLimitReserve…`, as a debuff (`debuff`) also
+/// without `offensive*` and with [`gd_sim::stats::DEBUFF_MARK`]. Made on first use per (record, debuff) and slotted
+/// ([`Record::derive`]); a record without a slot has its copy made for the call.
+fn stripped(r: &Record, debuff: bool) -> Cow<'static, Record> {
+    static BUFF: Side<Record> = Side::new();
+    static DEBUFF: Side<Record> = Side::new();
+    let make = || {
+        let mut fields: Vec<_> = r
+            .fields()
+            .iter()
+            .filter(|(k, _)| {
+                !k.starts_with("characterManaLimitReserve")
+                    && !(debuff && k.starts_with("offensive"))
+            })
+            .cloned()
+            .collect();
+        if debuff {
+            fields.push((
+                gd_sim::stats::DEBUFF_MARK,
+                gd_formats::arz::RawValue::Bool(true).into(),
+            ));
+        }
+        r.derive(fields)
+    };
+    let side = if debuff { &DEBUFF } else { &BUFF };
+    match side.get(r, make) {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(make()),
+    }
+}
+
 /// A buff record a curse wrapper lands through `Character::DebufTarget` rather than hitting: the debuffs and
 /// `SkillBuff_DispelMagic`.
 pub fn lands_as_debuff(rec: &Record) -> bool {
@@ -398,36 +430,19 @@ impl ReceivedBuffs {
     /// the reserve is the toggle's penalty on the caster), a debuff's also without its `offensive*` fields and
     /// marked [`gd_sim::stats::DEBUFF_MARK`] (`SkillBuff_Debuf::CollectPassiveCharAttributes` flags the accumulator
     /// for the record and its modifiers: the holder's slow resistance scales their negative speed modifiers).
-    pub fn stat_records(&self, db: &Database) -> Vec<(Record, usize)> {
-        let strip = |r: &Record, debuff: bool| {
-            let mut fields: Vec<_> = r
-                .fields()
-                .iter()
-                .filter(|(k, _)| {
-                    !k.starts_with("characterManaLimitReserve")
-                        && !(debuff && k.starts_with("offensive"))
-                })
-                .cloned()
-                .collect();
-            if debuff {
-                fields.push((
-                    gd_sim::stats::DEBUFF_MARK,
-                    gd_formats::arz::RawValue::Bool(true).into(),
-                ));
-            }
-            Record::new(r.name, r.class, fields)
-        };
+    /// Each stripped copy is made once per (record, debuff) ([`stripped`]).
+    pub fn stat_records(&self, db: &Database) -> Vec<(Cow<'static, Record>, usize)> {
         let mut out = Vec::new();
         for b in &self.list {
             let Some(r) = db.get_sym(b.buff) else {
                 continue;
             };
             let debuff = is_debuff(r);
-            out.push((strip(r, debuff), b.level_index));
+            out.push((stripped(r, debuff), b.level_index));
             out.extend(
                 b.mods
                     .iter()
-                    .filter_map(|(m, li)| db.get_sym(*m).map(|r| (strip(r, debuff), *li))),
+                    .filter_map(|(m, li)| db.get_sym(*m).map(|r| (stripped(r, debuff), *li))),
             );
         }
         out

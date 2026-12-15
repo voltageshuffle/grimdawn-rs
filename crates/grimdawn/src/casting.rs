@@ -9,7 +9,6 @@ pub use gd_game::casting::*;
 use gd_game::combat::MonsterAi;
 use gd_game::combat::side_ref_of;
 use gd_game::hotbar::{ArmedSlot, CursorOverWorld, UseArmedSlot};
-use gd_game::nav::Nav;
 pub use gd_game_core::casting::*;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::player::Player;
@@ -206,7 +205,7 @@ pub fn world_cursor(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
-    nav: Res<Nav>,
+    mut ground: crate::player::GroundPick,
     (capture, over_slot): (Res<UiCapture>, Res<gd_ui::hotbar_pick::OverHotSlot>),
     players: Query<Entity, (With<Player>, Without<Dead>)>,
     pickable: Pickable,
@@ -222,15 +221,8 @@ pub fn world_cursor(
         Res<ArmedSlot>,
     ),
 ) {
-    let presses: Vec<MouseButton> = clicked
-        .read()
-        .filter(|e| {
-            e.state == anvil_app::input::ButtonState::Pressed
-                && matches!(e.button, MouseButton::Left | MouseButton::Right)
-        })
-        .map(|e| e.button)
-        .collect();
     if capture.0 || over_slot.0 {
+        clicked.clear();
         return;
     }
     let held = buttons.any_pressed([MouseButton::Left, MouseButton::Right]);
@@ -244,6 +236,13 @@ pub fn world_cursor(
                     gd_ui::state::hover::Kind::Object | gd_ui::state::hover::Kind::Npc
                 )
         };
+    let presses = clicked
+        .read()
+        .filter(|e| {
+            e.state == anvil_app::input::ButtonState::Pressed
+                && matches!(e.button, MouseButton::Left | MouseButton::Right)
+        })
+        .map(|e| e.button);
     for b in presses {
         mouse.write(gd_game::hotbar::WorldMouse {
             press: true,
@@ -265,7 +264,7 @@ pub fn world_cursor(
     };
     let Some(ray) = win
         .cursor_position()
-        .and_then(|c| cam.viewport_to_world(cam_gt, c).ok())
+        .and_then(|c| cam.screen_projection(cam_gt).viewport_to_world(c).ok())
     else {
         return;
     };
@@ -274,7 +273,7 @@ pub fn world_cursor(
             target: Some(e),
             point: at,
         }),
-        None => crate::player::pick_ground(ray, &nav.0).map(|point| CursorOverWorld {
+        None => ground.at(ray).map(|point| CursorOverWorld {
             target: None,
             point,
         }),
@@ -293,7 +292,7 @@ pub fn armed_click(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
-    nav: Res<Nav>,
+    mut ground: crate::player::GroundPick,
     mut capture: ResMut<UiCapture>,
     armed: Res<ArmedSlot>,
     players: Query<(Entity, &Transform, &Caster), (With<Player>, Without<Dead>)>,
@@ -338,7 +337,7 @@ pub fn armed_click(
     };
     let Some(ray) = win
         .cursor_position()
-        .and_then(|c| cam.viewport_to_world(cam_gt, c).ok())
+        .and_then(|c| cam.screen_projection(cam_gt).viewport_to_world(c).ok())
     else {
         return;
     };
@@ -347,10 +346,7 @@ pub fn armed_click(
             (record.target, record.point.unwrap_or(tf.translation))
         }
         Some((e, at)) => (Some(e), at),
-        None => (
-            None,
-            crate::player::pick_ground(ray, &nav.0).unwrap_or(tf.translation),
-        ),
+        None => (None, ground.at(ray).unwrap_or(tf.translation)),
     };
     out.write(UseArmedSlot { target, point });
     if !moving {
@@ -472,7 +468,7 @@ pub fn cast_input(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
-    nav: Res<Nav>,
+    mut ground: crate::player::GroundPick,
     capture: Res<UiCapture>,
     players: Query<
         (Entity, &Transform, &Caster),
@@ -539,7 +535,7 @@ pub fn cast_input(
     let cursor = win
         .cursor_position()
         .unwrap_or(Vec2::new(win.width() * 0.5, win.height() * 0.4));
-    let Ok(ray) = cam.viewport_to_world(cam_gt, cursor) else {
+    let Ok(ray) = cam.screen_projection(cam_gt).viewport_to_world(cursor) else {
         return;
     };
     let mut hit = under_cursor(&hovered, ray, &pickable, me).filter(|_| !keys.force_move());
@@ -559,7 +555,8 @@ pub fn cast_input(
     let mut target = hit.map(|h| h.0);
     let mut point = match hit {
         Some((_, at)) => at,
-        None => crate::player::pick_ground(ray, &nav.0)
+        None => ground
+            .at(ray)
             .unwrap_or(tf.translation + gd_game_core::character::facing(tf) * 5.0),
     };
     // The Move skill on the left button: only a breakable stays the target, with `breakingMoveTo`
@@ -586,7 +583,9 @@ pub fn cast_input(
         target = None;
         point = Vec3::new(
             x,
-            nav.0
+            ground
+                .nav
+                .0
                 .ground([x, tf.translation.y + 2.0, z])
                 .unwrap_or(tf.translation.y),
             z,
@@ -607,7 +606,7 @@ fn channel_input(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
-    nav: Res<Nav>,
+    mut ground: crate::player::GroundPick,
     mut players: Query<&mut Channel, With<Player>>,
 ) {
     let Some(mut ch) = players.single_mut() else {
@@ -630,8 +629,8 @@ fn channel_input(
     };
     ch.input_aim = win
         .cursor_position()
-        .and_then(|c| cam.viewport_to_world(cgt, c).ok())
-        .and_then(|ray| crate::player::pick_ground(ray, &nav.0));
+        .and_then(|c| cam.screen_projection(cgt).viewport_to_world(c).ok())
+        .and_then(|ray| ground.at(ray));
 }
 
 /// Dresses a projectile's model (`ProjectileMesh`, its record's `glowTexture` replacing the mesh's glow) and keeps
@@ -848,7 +847,8 @@ fn fx_decals(
         };
         // A `Decal` record itself (a `Lightning2` strike decal); else `EffectEntity::Load`: `decalChance` %, one
         // of the `decal` list.
-        let (rec, decal_rotate) = if fx.class == "Decal" {
+        let strike = fx.class == "Decal";
+        let (rec, decal_rotate) = if strike {
             (fx, false)
         } else {
             let chance = fx.i32("decalChance").filter(|&c| c != 0).unwrap_or(100);
@@ -862,7 +862,6 @@ fn fx_decals(
             (rec, fx.i32("decalRotate").unwrap_or(0) != 0)
         };
         // Keyed by the interned record name's address and the adjustments below.
-        let strike = fx.class == "Decal";
         let key = (rec.name.as_ptr() as usize, strike, owner.is_some());
         let pick = rec.name;
         let Some(dec) = &*records.entry(key).or_insert_with(|| {

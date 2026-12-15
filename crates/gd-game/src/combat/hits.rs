@@ -39,6 +39,14 @@ fn fill_records(
     );
 }
 
+/// Refills `out` with `aff`'s debuffs; empty without afflictions.
+fn fill_debuffs(aff: Option<&crate::afflictions::Afflictions>, out: &mut gd_sim::actor::Debuffs) {
+    match aff {
+        Some(a) => a.fill_debuffs(out),
+        None => out.0.clear(),
+    }
+}
+
 /// Energy absorbed by `who` (`TakeAttack`'s `characterEnergyAbsorptionPercent` share, a counter-attack's too):
 /// `CharacterBio::AddManaSlow` puts it into the energy restore pool (held to `manaOverStorageLimit` × `usable`, fed
 /// to the energy at max / `manaFeedRate` s by `potion_over_time`). A monster's or pet's bio has `manaOverStorageLimit`
@@ -71,7 +79,8 @@ fn absorb_energy(
 
 /// Per-system buffers, cleared and refilled per hit: the todo / swing lists, the attack's [`Hit`](gd_sim::actor::Hit)
 /// and the counter-attack's (reflection, link, retaliation), the damage list a reflection consumes and the target's
-/// absorb filters.
+/// absorb filters, and the debuffs of the attacker, a debuff's holder, the target, a reflect link and the reflect
+/// receiver.
 #[derive(Default)]
 pub(super) struct HitScratch {
     todo: Vec<Todo>,
@@ -81,6 +90,11 @@ pub(super) struct HitScratch {
     counter: gd_sim::actor::Hit,
     copy_damage: Vec<gd_sim::combat::Damage>,
     absorb: Vec<gd_sim::combat::Absorb>,
+    adeb: gd_sim::actor::Debuffs,
+    hdeb: gd_sim::actor::Debuffs,
+    tdeb: gd_sim::actor::Debuffs,
+    ldeb: gd_sim::actor::Debuffs,
+    rdeb: gd_sim::actor::Debuffs,
     own_mods: Vec<(&'static gd_formats::arz::Record, usize)>,
     parent_mods: Vec<(&'static gd_formats::arz::Record, usize)>,
 }
@@ -168,6 +182,11 @@ pub(super) fn apply_hits(
         counter,
         copy_damage,
         absorb,
+        adeb,
+        hdeb,
+        tdeb,
+        ldeb,
+        rdeb,
         own_mods,
         parent_mods,
     } = &mut *scratch;
@@ -340,13 +359,11 @@ pub(super) fn apply_hits(
             .as_ref()
             .and_then(|&(s, _)| hand.without_skill(s))
             .unwrap_or(hand);
-        let adeb = aaff.map(|a| a.debuffs()).unwrap_or_default();
+        fill_debuffs(aaff, adeb);
         let holder_da = debuff.as_ref().and_then(|(h, ..)| q.get(*h).ok()).map(
             |(_, hcb, _, _, _, haff, ..)| {
-                gd_sim::actor::debuffed_defensive_ability(
-                    &profiles[hcb.profile],
-                    &haff.map(|a| a.debuffs()).unwrap_or_default(),
-                )
+                fill_debuffs(haff, hdeb);
+                gd_sim::actor::debuffed_defensive_ability(&profiles[hcb.profile], hdeb)
             },
         );
         if debuff.is_some() && holder_da.is_none() {
@@ -361,7 +378,7 @@ pub(super) fn apply_hits(
             continue;
         }
         let tprof = &profiles[tcb.profile];
-        let tdeb = taff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
+        fill_debuffs(taff.as_deref(), tdeb);
         let rec = skill.and_then(|(s, _)| db.get_sym(s));
         let weapon = rec.is_none_or(|r| {
             gd_game_core::casting::kind_of(r) == gd_game_core::casting::Kind::Weapon
@@ -425,7 +442,7 @@ pub(super) fn apply_hits(
                 // OA and the holder's DA.
                 let pth = gd_sim::combat::probability_to_hit(
                     &rules.0.formulas,
-                    gd_sim::actor::debuffed_offensive_ability(aprof, &adeb),
+                    gd_sim::actor::debuffed_offensive_ability(aprof, adeb),
                     holder_da,
                 );
                 gd_sim::combat::AttackKind::Debuff(
@@ -447,9 +464,7 @@ pub(super) fn apply_hits(
         if let (Some(u), Some((s, _))) = (use_.as_mut(), skill)
             && u.costs_energy()
         {
-            u.item_skill = loadouts
-                .get(attacker)
-                .is_ok_and(|l| l.is_item_skill(data.db, s));
+            u.item_skill = loadouts.get(attacker).is_ok_and(|l| l.is_item_skill(s));
         }
         let mut sh = shields.get_mut(target).ok();
         let tlinks = reflect_links.get(target).ok();
@@ -482,8 +497,8 @@ pub(super) fn apply_hits(
                 &mut tcb.block_cooldown_ms,
                 rng,
                 &use_,
-                &adeb,
-                &tdeb,
+                adeb,
+                tdeb,
                 absorb,
                 tlinks.map_or(0.0, |l| l.absorb()),
                 hit,
@@ -491,12 +506,13 @@ pub(super) fn apply_hits(
             );
         }
         // `Character::SubtractLife` takes nothing from an invincible character.
-        if marks.get(target).is_ok_and(|m| m.2) {
+        let (_, _, invincible, dummy) = marks.get(target).unwrap_or_default();
+        if invincible {
             tcb.life = life_before;
             hit.leeched = 0.0;
             hit.applied.clear();
         }
-        if marks.get(target).is_ok_and(|m| m.3) {
+        if dummy {
             tcb.life = tcb.life.max(1.0);
         }
         // `TakeAttack`'s attacker and `ApplyDamage`'s `RegisterDamage` ([`Attackers`]).
@@ -560,8 +576,8 @@ pub(super) fn apply_hits(
             multiplier: hit.multiplier,
             tier: hit.tier,
             total: hit.total,
-            offensive_ability: gd_sim::actor::debuffed_offensive_ability(aprof, &adeb),
-            defensive_ability: gd_sim::actor::debuffed_defensive_ability(tprof, &tdeb),
+            offensive_ability: gd_sim::actor::debuffed_offensive_ability(aprof, adeb),
+            defensive_ability: gd_sim::actor::debuffed_defensive_ability(tprof, tdeb),
             debuff: debuff.is_some(),
         });
         if !hit.missed {
@@ -685,7 +701,7 @@ pub(super) fn apply_hits(
                 if lcb.life <= 0.0 {
                     continue;
                 }
-                let ldeb = laff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
+                fill_debuffs(laff.as_deref(), ldeb);
                 let lprof = &profiles[lcb.profile];
                 gd_sim::actor::link_reflection(
                     &rules.0,
@@ -715,7 +731,7 @@ pub(super) fn apply_hits(
                     &mut lcb.life,
                     copy_damage,
                     rng,
-                    &ldeb,
+                    ldeb,
                     counter,
                 ) {
                     if marks.get(link.target).is_ok_and(|m| m.3) {
@@ -781,7 +797,7 @@ pub(super) fn apply_hits(
                 q.get_mut(attacker)
             && acb.life > 0.0
         {
-            let adeb = aaff.as_ref().map(|a| a.debuffs()).unwrap_or_default();
+            fill_debuffs(aaff.as_deref(), rdeb);
             core::mem::swap(copy_damage, &mut hit.reflected);
             let made = gd_sim::actor::reflect(
                 &rules.0,
@@ -790,7 +806,7 @@ pub(super) fn apply_hits(
                 &mut acb.life,
                 copy_damage,
                 rng,
-                &adeb,
+                rdeb,
                 counter,
             );
             let applied = if made { counter.applied_total() } else { 0.0 };
@@ -869,8 +885,8 @@ pub(super) fn apply_hits(
             own_prof,
             &mut acb.life,
             rng,
-            &tdeb,
-            &adeb,
+            tdeb,
+            adeb,
             counter,
         );
         let applied = if made { counter.applied_total() } else { 0.0 };
@@ -938,6 +954,9 @@ pub(super) fn apply_hits(
 
 pub(super) fn block_recovery(time: Res<Time>, mut q: Query<&mut Combatant>, mut carry: Local<f32>) {
     let ms = gd_game_core::session::frame_ms(&mut carry, &time);
+    if ms == 0 {
+        return;
+    }
     for mut c in &mut q {
         if c.block_cooldown_ms > 0 {
             c.block_cooldown_ms -= ms;

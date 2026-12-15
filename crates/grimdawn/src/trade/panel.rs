@@ -15,7 +15,7 @@ pub(super) fn panel_clicks(
     keys: Res<ButtonInput<KeyCode>>,
     window: Res<Window>,
     layout: Res<TradeLayout>,
-    trade: &mut Trade,
+    trade: &mut ResMut<Trade>,
     inv: Option<Res<Inventory>>,
     data: Res<gd_game_core::data::GameData>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -42,25 +42,32 @@ pub(super) fn panel_clicks(
         }
     }
     if !trade.slot_panel() {
-        for it in trade.take_boxes() {
-            requests.write(gd_game_core::inventory::InvRequest::Stow(it));
+        if trade.slot.is_some() || trade.results.iter().any(Option::is_some) {
+            for it in trade.take_boxes() {
+                requests.write(gd_game_core::inventory::InvRequest::Stow(it));
+            }
         }
-        trade.kind = None;
-        trade.confirm = false;
-        trade.go = false;
+        if trade.kind.is_some() {
+            trade.kind = None;
+        }
+        if trade.confirm {
+            trade.confirm = false;
+        }
+        if trade.go {
+            trade.go = false;
+        }
         return;
-    }
-    if trade.hover.is_some() {
-        trade.hover = None;
     }
     let win = &*window;
     let Some(p) = gd_ui_kit::cursor_px(win) else {
+        set_hover(trade, None);
         return;
     };
     // The dismantle warning (the dialog manager's Yes / No box) takes every click while up.
     if trade.confirm
         && let Some(rects) = layout.confirm
     {
+        set_hover(trade, None);
         capture.0 = true;
         let look = rects.look(Some(p), buttons.pressed(MouseButton::Left));
         if trade.confirm_look != look {
@@ -84,31 +91,39 @@ pub(super) fn panel_clicks(
         return;
     }
     // The stack window takes its own clicks; a modal question takes every click.
-    if stack.covers(p) || gd_ui::apply::question_up(&inv, trade, &confirm) {
-        return;
-    }
-    let Some(wr) = layout.window.filter(|w| contains(w, p)) else {
-        return;
-    };
-    let _ = wr;
-    capture.0 = true;
-    trade.hover = layout
-        .boxes
-        .iter()
-        .find(|(_, r)| contains(r, p))
-        .map(|(it, _)| (it.clone(), None));
-    if layout.slot.is_some_and(|r| contains(&r, p))
-        && let Some(it) = &trade.slot
+    if stack.covers(p)
+        || gd_ui::apply::question_up(&inv, trade, &confirm)
+        || !layout.window.is_some_and(|w| contains(&w, p))
     {
-        trade.hover = Some((it.clone(), None));
+        set_hover(trade, None);
+        return;
     }
+    capture.0 = true;
     let result = layout
         .results
         .iter()
         .find(|(_, r)| contains(r, p))
         .map(|(i, _)| *i);
-    if let Some(it) = result.and_then(|i| trade.results[i].as_ref()) {
-        trade.hover = Some((it.clone(), None));
+    // A filled result box's item, else the filled slot's, else a plain box's (`layout.boxes`).
+    let hover = result
+        .and_then(|i| trade.results[i].as_ref())
+        .or_else(|| {
+            layout
+                .slot
+                .is_some_and(|r| contains(&r, p))
+                .then_some(trade.slot.as_ref())
+                .flatten()
+        })
+        .or_else(|| {
+            layout
+                .boxes
+                .iter()
+                .find(|(_, r)| contains(r, p))
+                .map(|(it, _)| it)
+        })
+        .map(|it| (it, None));
+    if hover_differs(trade, hover) {
+        trade.hover = hover.map(|(it, price)| (it.clone(), price));
     }
     let left = buttons.just_pressed(MouseButton::Left);
     if !left && !buttons.just_pressed(MouseButton::Right) {

@@ -47,11 +47,30 @@
 //! callbacks and entity events run on and it resumes in phase, but its tracks are not sampled, it is not posed and its
 //! joints are not written until it comes back ([`animate_skeletons`]).
 //!
-//! Feature `shadow-lod` (`shadow_lod`): the unskinned parts' opaque shadow triangle list (the second list of the
-//! mesh's `ShadowGeometry`, the one the opaque, windless casters draw) is replaced at load by a vertex-clustering
-//! simplification of itself; `.msh` files carry no lower levels of detail.
-#[cfg(feature = "shadow-lod")]
-mod shadow_lod;
+//! Load-time mesh pipeline ([`model_cpu`], per part; `anvil_scene::mesh`'s module doc has the passes):
+//! - `Mesh::optimize`, lossless: the vertices identical in every attribute (vertex colours included) weld, the
+//!   triangles left with two equal corners drop, a part whose triangle order is free (its material neither blends
+//!   nor skips the depth write) is Tipsify-ordered, and every part's vertices are renumbered in first-use order.
+//!   Skinned and wind parts keep all their attributes (joints, weights, colours move with their vertex).
+//! - Unskinned parts: `Mesh::generate_shadow`, the depth passes' 20-byte stream (welded by position + uv0 for the
+//!   alpha-tested / dissolving casters, by position for the rest), its position-only list simplified within
+//!   [`SHADOW_ERROR`]. `.msh` files carry no lower levels of detail; skinned casters draw their full mesh.
+//! - Both run once per exact part input: the model's parts go through the on-disk cache (`mesh_cache`, keyed by
+//!   their vertex and index arrays and the passes' parameters), which replays the recorded result bit-identically.
+//!
+//! [`SHADOW_ERROR`] is the simplification's geometric bound (object space, metres): no surface of the position-only
+//! list moves off an original triangle's plane, and no open edge or fold off its line, by more than it. Only the
+//! opaque, windless, unskinned casters draw that list. 2 mm is about a tenth of an ultra sun-map texel near the view
+//! (the 3072-texel LiSPSM map spans the receivers out to the 80 m shadow distance, warped toward the camera: about
+//! 1-3 cm per texel at the 10-40 m camera distances), under half a 1024-texel point map's texel 2.5 m from its light
+//! (the paraboloid's texel is 2-4 mrad, 5-10 mm there), under a pixel of the main view at its nearest zoom, and under
+//! a quarter of the point receivers' 9 mm depth bias (the sun's is centimetres), so a surface the collapse moved
+//! toward the light stays inside the depth tolerance the receivers already have (no new self-shadowing). The art is
+//! already low-poly, so the bound, not the simplifier, limits the reduction. The alpha-tested lists stay whole: their
+//! outline is the texture's alpha, which a geometric bound does not hold. Skinned parts are left out: they draw the
+//! full vertex and index buffers, and a bound in bind pose does not survive skinning unless every collapse joins
+//! vertices of identical joints and weights. Wind parts draw the full vertex (the sway reads the colour) and so the
+//! full list.
 
 use crate::prelude::*;
 use crate::render::material::{MaterialAssets, MeshFacts, PartMaterial};
@@ -728,7 +747,7 @@ pub fn coords_to_mat4(c: &Coords) -> Mat4 {
 }
 
 pub fn coords_to_affine(c: &Coords) -> Affine3A {
-    Affine3A::from_mat4(coords_to_mat4(c))
+    Affine3A::from_cols(c.x.into(), c.y.into(), c.z.into(), c.origin.into())
 }
 
 impl ModelCache {
@@ -967,13 +986,16 @@ struct ModelCpu {
 }
 
 /// One part of a [`ModelCpu`]: the face sets of one material and fading section merged into one mesh over the
-/// vertices they use (module doc).
+/// vertices they use (module doc). The mesh carries the vertex colours of a mesh that has them; [`finish_model`]
+/// drops them when the material reads none.
 struct CpuPart {
     mesh: Mesh,
     material: u32,
     section: Option<u32>,
-    colors: Option<Vec<[f32; 4]>>,
 }
+
+/// The shadow simplification's geometric bound, metres in object space (module doc).
+const SHADOW_ERROR: f32 = 0.002;
 
 fn gather<T: Copy>(src: &[T], used: &[u32]) -> Vec<T> {
     used.iter().map(|&u| src[u as usize]).collect()
@@ -1056,20 +1078,18 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
             groups[g].2.extend_from_slice(&[t[0], t[2], t[1]]);
         }
     }
-    let mut analysed = Vec::new();
-    if decode_textures {
-        let mut shaders: Vec<gd_formats::sym::Sym> = msh
-            .materials
-            .iter()
-            .map(|m| gd_formats::sym::Sym::new(&m.shader))
-            .collect();
-        shaders.sort_unstable();
-        shaders.dedup();
-        analysed = shaders
-            .into_iter()
-            .map(|s| (s, crate::render::material::analyse_shader(data, s, skinned)))
-            .collect();
-    }
+    // Analysed here for both paths (the main-thread load files them in the cache, as the background one).
+    let mut shaders: Vec<gd_formats::sym::Sym> = msh
+        .materials
+        .iter()
+        .map(|m| gd_formats::sym::Sym::new(&m.shader))
+        .collect();
+    shaders.sort_unstable();
+    shaders.dedup();
+    let analysed: Vec<_> = shaders
+        .into_iter()
+        .map(|s| (s, crate::render::material::analyse_shader(data, s, skinned)))
+        .collect();
     // Whether a material's triangle order is free (no blending within the part; a fading section's colour pass
     // blends only over the depth its depth pass left): those parts are reordered for the vertex cache. `analysed`
     // is sorted by shader.
@@ -1085,11 +1105,9 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
     };
     // Each part keeps only the vertices its triangles use, renumbered in first-use order.
     let mut remap = vec![u32::MAX; n];
-    let mut skin_scratch = anvil_scene::mesh::SkinBoundsScratch::default();
-    let mut shadow_scratch = anvil_scene::mesh::ShadowScratch::default();
-    #[cfg(feature = "shadow-lod")]
-    let mut lod_scratch = shadow_lod::Scratch::default();
-    let mut parts = Vec::with_capacity(groups.len());
+    let mut meshes = Vec::with_capacity(groups.len());
+    let mut passes = Vec::with_capacity(groups.len());
+    let mut slots = Vec::with_capacity(groups.len());
     for (material, section, mut idx) in groups {
         let mut used: Vec<u32> = Vec::new();
         for i in &mut idx {
@@ -1103,7 +1121,7 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
         for &u in &used {
             remap[u as usize] = u32::MAX;
         }
-        let mut mesh = Mesh {
+        meshes.push(Mesh {
             positions: gather(&v.positions, &used),
             normals: if v.normals.len() == n {
                 gather(&v.normals, &used)
@@ -1132,29 +1150,38 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
             } else {
                 Vec::new()
             },
+            colors: if has_colors {
+                gather(&colors, &used)
+            } else {
+                Vec::new()
+            },
             indices: Indices::U16(idx),
             ..Mesh::new()
-        };
-        if order_free(material as usize) {
-            mesh.optimize_vertex_cache(&mut shadow_scratch);
-        }
-        if skinned {
-            if !mesh.generate_skin_bounds(&mut skin_scratch) {
+        });
+        passes.push(anvil_scene::mesh::Prepare {
+            order_free: order_free(material as usize),
+            // The depth passes' welded, cache-ordered geometry (skinned casters read the full vertex).
+            shadow_error: (!skinned).then_some(SHADOW_ERROR),
+        });
+        slots.push((material, section));
+    }
+    let mut mesh_scratch = anvil_scene::mesh::MeshScratch::default();
+    crate::mesh_cache::prepare(&mut meshes, &passes, &mut mesh_scratch);
+    let mut skin_scratch = anvil_scene::mesh::SkinBoundsScratch::default();
+    let parts = meshes
+        .into_iter()
+        .zip(slots)
+        .map(|(mut mesh, (material, section))| {
+            if skinned && !mesh.generate_skin_bounds(&mut skin_scratch) {
                 mesh = Mesh::new();
             }
-        } else {
-            // The depth passes' welded, cache-ordered geometry (skinned casters read the full vertex).
-            mesh.generate_shadow(&mut shadow_scratch);
-            #[cfg(feature = "shadow-lod")]
-            shadow_lod::simplify_solid(&mut mesh.shadow, &mut lod_scratch);
-        }
-        parts.push(CpuPart {
-            mesh,
-            material,
-            section,
-            colors: has_colors.then(|| gather(&colors, &used)),
-        });
-    }
+            CpuPart {
+                mesh,
+                material,
+                section,
+            }
+        })
+        .collect();
     let mut textures = Vec::new();
     if decode_textures {
         let mut keys: Vec<gd_formats::sym::Sym> = msh
@@ -1255,13 +1282,10 @@ fn finish_model(
         mut mesh,
         material,
         section,
-        colors,
     } in cpu_parts
     {
-        if color_material.get(material as usize) == Some(&true)
-            && let Some(c) = colors
-        {
-            mesh.colors = c;
+        if color_material.get(material as usize) != Some(&true) {
+            mesh.colors = Vec::new();
         }
         let mat = materials
             .get(material as usize)

@@ -895,18 +895,17 @@ impl Mesh {
             for _ in 0..np {
                 let name = r.string()?;
                 let ty = r.u32()?;
-                let mut fl = |k: usize| -> Result<Vec<f32>> { (0..k).map(|_| r.f32()).collect() };
                 let value = match ty {
                     0 => ParamValue::Int(r.i32()?),
                     1 => ParamValue::Bool(r.u32()? != 0),
                     2 => ParamValue::String(r.string()?),
-                    3 => ParamValue::Float4x3(fl(12)?.try_into().unwrap()),
-                    4 => ParamValue::Float4x4(fl(16)?.try_into().unwrap()),
+                    3 => ParamValue::Float4x3(r.f32s()?),
+                    4 => ParamValue::Float4x4(r.f32s()?),
                     7 => ParamValue::Texture(r.string()?),
-                    8 => ParamValue::Float2(fl(2)?.try_into().unwrap()),
-                    9 => ParamValue::Float3(fl(3)?.try_into().unwrap()),
+                    8 => ParamValue::Float2(r.f32s()?),
+                    9 => ParamValue::Float3(r.f32s()?),
                     10 => ParamValue::Float(r.f32()?),
-                    11 => ParamValue::Float4(fl(4)?.try_into().unwrap()),
+                    11 => ParamValue::Float4(r.f32s()?),
                     _ => bail!("material param {name}: unknown type {ty}"),
                 };
                 params.push(MaterialParam { name, value });

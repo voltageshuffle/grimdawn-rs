@@ -7,7 +7,6 @@
 //! cache entry keeps the five indexed views alive.
 
 use alloc::vec::Vec;
-use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
 
 use super::state;
@@ -83,13 +82,11 @@ pub(super) struct LavaMaterialRecord {
 
 #[derive(Default)]
 pub struct LavaFrame {
-    materials: HashMap<AssetId<WaterMaterial>, CachedMaterial>,
+    materials: state::MaterialTable<WaterMaterial, LavaMaterialRecord>,
     scratch: Vec<DrawData>,
     draws: Vec<(AssetId<anvil_scene::mesh::Mesh>, u64)>,
     push: Option<LavaPush>,
 }
-
-type CachedMaterial = state::MaterialBuffer<LavaMaterialRecord>;
 
 impl LavaFrame {
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
@@ -109,13 +106,9 @@ impl LavaFrame {
         self.draws.clear();
         self.scratch.clear();
         self.push = None;
-        self.materials.retain(|id, m| {
-            let live = materials.get(*id).is_some_and(|mat| mat.is_lava);
-            if !live {
-                gfx.destroy_buffer(m.buffer);
-            }
-            live
-        });
+        // Water materials are untracked (no removal stamp): the few held ids are checked every frame.
+        self.materials
+            .prune(gfx, |id| materials.get(id).is_some_and(|mat| mat.is_lava));
         let bones = gfx.buffer_address(default_bones);
         let frustum = super::world::view_frustum(view);
         for draw in draws {
@@ -161,14 +154,9 @@ impl LavaFrame {
                 smp: images.map(|image| image.sampler_index),
                 _pad: [0; 2],
             };
-            let address = state::upload_material(
-                gfx,
-                "anvil_gfx_lava_material",
-                &mut self.materials,
-                draw.material,
-                record,
-                0,
-            );
+            let address =
+                self.materials
+                    .upload(gfx, "anvil_gfx_lava_material", draw.material, record, 0);
             self.scratch.push(DrawData {
                 world_from_local: draw.world_from_local,
                 bones,

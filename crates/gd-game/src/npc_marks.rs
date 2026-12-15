@@ -34,7 +34,7 @@ impl Plugin for NpcMarksPlugin {
 
 /// The FX record attached over this NPC (`Entity::AttachPunctuation`).
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct NpcMark(pub String);
+pub struct NpcMark(pub &'static str);
 
 /// The FX record each conversation mark attaches (`UpdatePunctuation`).
 pub fn punctuation_record(p: Punctuation) -> Option<&'static str> {
@@ -49,7 +49,7 @@ pub fn punctuation_record(p: Punctuation) -> Option<&'static str> {
 
 /// The mark record `UpdatePunctuation` picks: `p` is the conversation's punctuation (`None` without a
 /// conversation), `own` the record's `punctuation`.
-pub fn mark_record(p: Option<Punctuation>, own: &str) -> Option<&str> {
+pub fn mark_record(p: Option<Punctuation>, own: &'static str) -> Option<&'static str> {
     if let Some(r) = p.and_then(punctuation_record) {
         return Some(r);
     }
@@ -89,9 +89,9 @@ pub fn update_npc_marks(
             .and_then(|o| o.conversation)
             .map(|c| story.conversation_punctuation(c));
         let want = mark_record(p, own);
-        if want != current.map(|m| m.0.as_str()) {
+        if want != current.map(|m| m.0) {
             match want {
-                Some(m) => commands.entity(e).try_put(NpcMark(m.to_owned())),
+                Some(m) => commands.entity(e).try_put(NpcMark(m)),
                 None => commands.entity(e).try_strip::<NpcMark>(),
             };
         }

@@ -244,8 +244,8 @@ pub struct StatContext<'a> {
     /// The story's Crucible records, when a story runs.
     pub survival: Option<&'a gd_story::story::state::Survival>,
     pub pets: u32,
-    /// Active buff records and their profile names, lower-case.
-    pub active_buffs: Vec<String>,
+    /// Active buff records and their profile names (compared ignoring ASCII case).
+    pub active_buffs: Vec<&'a str>,
 }
 
 impl StatContext<'_> {
@@ -371,30 +371,26 @@ pub fn faction_unlocks<'a>(
             if a.kind != "Faction" {
                 return false;
             }
-            let indices: Vec<usize> = if a.faction_names.is_empty() {
-                (1..all).collect()
+            let hit = |&i: &usize| {
+                let v = factions.value(i) as i32;
+                if a.faction_value < 0 {
+                    v <= a.faction_value
+                } else {
+                    v >= a.faction_value
+                }
+            };
+            let need = a.faction_count as usize;
+            let count = if a.faction_names.is_empty() {
+                (1..all).filter(hit).take(need).count()
             } else {
                 a.faction_names
                     .iter()
                     .filter_map(|n| gd_rules::faction::type_of(n))
-                    .collect()
+                    .filter(hit)
+                    .take(need)
+                    .count()
             };
-            let mut count = 0u32;
-            for i in indices {
-                let v = factions.value(i) as i32;
-                let hit = if a.faction_value < 0 {
-                    v <= a.faction_value
-                } else {
-                    v >= a.faction_value
-                };
-                if hit {
-                    count += 1;
-                    if count == a.faction_count {
-                        break;
-                    }
-                }
-            }
-            count >= a.faction_count
+            count >= need
         })
         .map(|a| a.id.as_str())
         .collect()
@@ -431,7 +427,6 @@ fn achievement_checks(
         ),
         (
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
-            GroupList,
             Local<Option<(usize, gd_formats::sym::SymSet)>>,
             gd_game_core::session::NewSession,
             MessageWriter<UnlockAchievement>,
@@ -439,7 +434,6 @@ fn achievement_checks(
         ),
         (
             MessageReader<crate::combat::MonsterKilled>,
-            GroupList,
             Res<gd_game_core::session::GameMode>,
             (
                 Option<Res<gd_game_core::session::LoadedCharacter>>,
@@ -455,7 +449,6 @@ fn achievement_checks(
             Res<Time>,
             (Local<f32>, Local<bool>),
             gd_game_core::session::NewSession,
-            GroupList,
             Res<gd_game_core::session::GameMode>,
             (
                 Option<Res<gd_game_core::session::LoadedCharacter>>,
@@ -483,23 +476,25 @@ fn achievement_checks(
         (
             MessageReader<SyncAchievement>,
             MessageReader<UnlockAchievement>,
-            GroupList,
             ResMut<Achievements>,
             MessageWriter<gd_game_core::story::CinematicText>,
             MessageWriter<AchievementUnlocked>,
         ),
     )>,
+    mut list: GroupList,
 ) {
     let (a0, a1, a2, a3) = s.p0();
     script_events(a0, a1, a2, a3);
-    let (a0, a1, a2, a3, a4, a5) = s.p1();
-    token_events(a0, a1, a2, a3, a4, a5);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8) = s.p2();
-    kill_events(a0, a1, a2, a3, a4, a5, a6, a7, a8);
-    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) = s.p3();
-    periodic_events(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
-    let (a0, a1, a2, a3, a4, a5) = s.p4();
-    unlock(a0, a1, a2, a3, a4, a5);
+    let (a0, a1, a2, a3, a4) = s.p1();
+    token_events(a0, &mut list, a1, a2, a3, a4);
+    let (a0, a1, a2, a3, a4, a5, a6, a7) = s.p2();
+    kill_events(a0, &mut list, a1, a2, a3, a4, a5, a6, a7);
+    let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = s.p3();
+    periodic_events(
+        a0, a1, a2, &mut list, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
+    );
+    let (a0, a1, a2, a3, a4) = s.p4();
+    unlock(a0, a1, &mut list, a2, a3, a4);
 }
 
 fn script_events(
@@ -555,7 +550,7 @@ impl GroupList<'_, '_> {
 /// Tokens the player newly holds unlock ([`token_unlocks`]); those held at story start are synced.
 fn token_events(
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
-    mut list: GroupList,
+    list: &mut GroupList,
     mut seen: Local<Option<(usize, gd_formats::sym::SymSet)>>,
     mut fresh: gd_game_core::session::NewSession,
     mut out: MessageWriter<UnlockAchievement>,
@@ -588,26 +583,21 @@ fn token_events(
         return;
     }
     let groups = list.get();
-    for t in tokens
-        .iter()
-        .filter(|t| !held.contains(&gd_formats::sym::Sym::new(t)))
-    {
-        for id in token_unlocks(groups, t) {
-            out.write(UnlockAchievement(id.to_owned()));
+    for t in tokens.iter() {
+        if held.insert(gd_formats::sym::Sym::new(t)) {
+            for id in token_unlocks(groups, t) {
+                out.write(UnlockAchievement(id.to_owned()));
+            }
         }
     }
     *count = tokens.len();
-    *held = tokens
-        .iter()
-        .map(|t| gd_formats::sym::Sym::new(t))
-        .collect();
 }
 
 /// The `Kill` achievements' counting ([`kill_index`]).
 #[allow(clippy::too_many_arguments)] // the engine system params
 fn kill_events(
     mut killed: MessageReader<crate::combat::MonsterKilled>,
-    mut list: GroupList,
+    list: &mut GroupList,
     mode: Res<gd_game_core::session::GameMode>,
     (loaded, choice): (
         Option<Res<gd_game_core::session::LoadedCharacter>>,
@@ -658,7 +648,7 @@ fn periodic_events(
     time: Res<Time>,
     (mut timer, mut synced): (Local<f32>, Local<bool>),
     mut fresh: gd_game_core::session::NewSession,
-    mut list: GroupList,
+    list: &mut GroupList,
     mode: Res<gd_game_core::session::GameMode>,
     (loaded, choice, progress): (
         Option<Res<gd_game_core::session::LoadedCharacter>>,
@@ -696,17 +686,13 @@ fn periodic_events(
         return;
     };
     let story = rt.as_ref().map(|rt| &rt.story);
-    let mut active_buffs = Vec::new();
+    let mut active_buffs: Vec<&'static str> = Vec::new();
     if let Ok((received, loadout)) = buffed.get(player) {
-        let mut add = |s: &str| {
-            active_buffs.push(s.to_ascii_lowercase());
-            if let Some(p) = list
-                .data
-                .db
-                .get(s)
-                .and_then(|r| gd_sim::skills::profile_name(r).map(str::to_owned))
-            {
-                active_buffs.push(p.to_ascii_lowercase());
+        let db = list.data.db;
+        let mut add = |s: &'static str| {
+            active_buffs.push(s);
+            if let Some(p) = db.get(s).and_then(gd_sim::skills::profile_name) {
+                active_buffs.push(p);
             }
         };
         if let Some(r) = received {
@@ -760,7 +746,7 @@ fn periodic_events(
 fn unlock(
     mut syncs: MessageReader<SyncAchievement>,
     mut requests: MessageReader<UnlockAchievement>,
-    mut list: GroupList,
+    list: &mut GroupList,
     mut state: ResMut<Achievements>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
     mut events: MessageWriter<AchievementUnlocked>,

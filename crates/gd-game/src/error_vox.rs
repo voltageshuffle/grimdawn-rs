@@ -52,15 +52,12 @@ impl VoxKind {
 #[derive(Message, Clone, Debug)]
 pub struct ErrorVox {
     pub kind: VoxKind,
-    pub id: String,
+    pub id: &'static str,
 }
 
 impl ErrorVox {
-    pub fn new(kind: VoxKind, id: impl Into<String>) -> Self {
-        Self {
-            kind,
-            id: id.into(),
-        }
+    pub fn new(kind: VoxKind, id: &'static str) -> Self {
+        Self { kind, id }
     }
 }
 
@@ -70,7 +67,7 @@ impl ErrorVox {
 pub struct VoxTimers {
     pub repeat: i32,
     pub any: i32,
-    last: [Option<String>; 3],
+    last: [Option<&'static str>; 3],
 }
 
 impl VoxTimers {
@@ -84,19 +81,19 @@ impl VoxTimers {
     }
 
     /// Whether `kind` with `id` speaks now (and arms the timers if so).
-    pub fn admit(&mut self, kind: VoxKind, id: &str) -> bool {
+    pub fn admit(&mut self, kind: VoxKind, id: &'static str) -> bool {
         let i = match kind {
             VoxKind::NotEnoughEnergy => 0,
             VoxKind::SkillCooldown => 1,
             VoxKind::ItemCooldown => 2,
             VoxKind::InventoryFull => return true,
         };
-        if self.any > 0 || (self.repeat > 0 && self.last[i].as_deref() == Some(id)) {
+        if self.any > 0 || (self.repeat > 0 && self.last[i] == Some(id)) {
             return false;
         }
         self.repeat = REPEAT_MS;
         self.any = ANY_MS;
-        self.last[i] = Some(id.to_owned());
+        self.last[i] = Some(id);
         true
     }
 }
@@ -140,7 +137,7 @@ fn speak(
     timers.tick(gd_game_core::session::frame_ms(&mut carry, &time));
     let on = options.flag(Opt::ErrorSpeech);
     for r in requests.read() {
-        if !on || !timers.admit(r.kind, &r.id) {
+        if !on || !timers.admit(r.kind, r.id) {
             continue;
         }
         if let Some(pak) = crate::char_sounds::sound(&data, ch, r.kind.slot()) {

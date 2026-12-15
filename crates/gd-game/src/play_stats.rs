@@ -72,13 +72,13 @@ pub enum PlayStat {
     /// The crafting command made items; the first one's record.
     Crafted(gd_formats::name::Name),
     /// The player opened the container of this record.
-    ChestOpened(String),
+    ChestOpened(Sym),
     /// The player used a one-shot of this class.
-    PotionUsed(String),
+    PotionUsed(&'static str),
     ShrineRestored,
     /// A charged buff (`buff` record) landed on the player at `level` (its charge).
     Essence {
-        buff: String,
+        buff: &'static str,
         level: u32,
     },
 }
@@ -499,7 +499,7 @@ fn count_events(
                 }
             }
             PlayStat::ChestOpened(record) => {
-                if let Some(rec) = data.db.get(record) {
+                if let Some(rec) = data.db.get(record.as_str()) {
                     if rec.bool("countsAsOneShot") {
                         counts.one_shot_chests_opened += 1;
                     }
@@ -508,7 +508,7 @@ fn count_events(
                     }
                 }
             }
-            PlayStat::PotionUsed(class) => match class.as_str() {
+            PlayStat::PotionUsed(class) => match *class {
                 "OneShot_PotionHealth" => counts.health_potions_used += 1,
                 "OneShot_PotionMana" => counts.mana_potions_used += 1,
                 _ => {}

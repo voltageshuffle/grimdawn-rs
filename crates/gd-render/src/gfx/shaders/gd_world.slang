@@ -467,9 +467,9 @@ float4 fragment(WorldVarying v) : SV_Target0
     }
 #endif
     float3 n = 2.0 * (nrm.rgb - float3(0.5));
-    float3 N = normalize(n.x * T + n.y * Bn + n.z * Nv);
-    if (!has(material, FLAG_HAS_TANGENTS)) {
-        N = Nv;
+    float3 N = Nv;
+    if (has(material, FLAG_HAS_TANGENTS)) {
+        N = normalize(n.x * T + n.y * Bn + n.z * Nv);
     }
     float3 dc2 = material.diffuse.rgb * 2.0;
     float3 spec = nrm.a * material.specular.rgb;

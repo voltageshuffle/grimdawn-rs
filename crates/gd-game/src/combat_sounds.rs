@@ -261,13 +261,13 @@ impl Holdings<'_, '_> {
     }
 }
 
-/// The player's attached main hand, off hand and chest items, with their illusions.
 /// A record's interned name; `None` for an empty or unknown name.
 fn intern(data: &GameData, name: gd_formats::name::Name) -> Option<Sym> {
     let sym = name.sym();
     data.db.get_sym(sym).map(|_| sym)
 }
 
+/// The player's attached main hand, off hand and chest items, with their illusions.
 pub fn player_held(data: &GameData, inv: &gd_game_core::inventory::Inventory) -> Held {
     use gd_formats::inventory::EquipSlot as S;
     let slot = |s: S| {
@@ -835,7 +835,7 @@ fn held_loops(
     mut gone_tethers: RemovedComponents<gd_game_core::secondary::Tethers>,
     mut gone_links: RemovedComponents<gd_game_core::reflect_link::ReflectLinks>,
     at: Query<&Transform>,
-    mut held: Local<Vec<HeldLoop>>,
+    mut lists: Local<(Vec<HeldLoop>, Vec<(Entity, Sym, Option<Entity>)>)>,
     mut out: MessageWriter<PlaySound>,
 ) {
     let gone =
@@ -843,8 +843,9 @@ fn held_loops(
     if gone == 0 && changed.is_empty() {
         return;
     }
-    let mut now: Vec<(Entity, Sym, Option<Entity>)> =
-        channels.iter().map(|(e, c)| (e, c.skill, None)).collect();
+    let (held, now) = &mut *lists;
+    now.clear();
+    now.extend(channels.iter().map(|(e, c)| (e, c.skill, None)));
     now.extend(
         tethers
             .iter()
@@ -876,7 +877,7 @@ fn held_loops(
         }
         false
     });
-    for (owner, skill, target) in now {
+    for &(owner, skill, target) in now.iter() {
         if held
             .iter()
             .any(|h| (h.owner, h.skill, h.target) == (owner, skill, target))
@@ -973,7 +974,12 @@ fn critical_fx(
     players: Query<(), With<gd_game_core::player::Player>>,
     chars: Query<&Transform>,
     mut paks: Local<Option<[Option<Sym>; 2]>>,
+    mut fresh: gd_game_core::session::NewSession,
 ) {
+    // A new session may run another mod's records.
+    if fresh.begun() {
+        *paks = None;
+    }
     for m in made.read() {
         if m.miss.is_some() || m.multiplier <= 1.0 || m.total < 1.0 || !players.contains(m.attacker)
         {
@@ -1047,7 +1053,7 @@ fn impact_sounds(
             RemovedComponents<gd_game_core::secondary::Tethers>,
             RemovedComponents<gd_game_core::reflect_link::ReflectLinks>,
             Query<&Transform>,
-            Local<Vec<HeldLoop>>,
+            Local<(Vec<HeldLoop>, Vec<(Entity, Sym, Option<Entity>)>)>,
             MessageWriter<PlaySound>,
         ),
         (
@@ -1069,6 +1075,7 @@ fn impact_sounds(
             Query<(), With<gd_game_core::player::Player>>,
             Query<&Transform>,
             Local<Option<[Option<Sym>; 2]>>,
+            gd_game_core::session::NewSession,
         ),
     )>,
 ) {
@@ -1082,8 +1089,8 @@ fn impact_sounds(
     beam_ground_sounds(a0, a1, a2, a3);
     let (a0, a1, a2, a3) = s.p4();
     stun_sounds(a0, a1, a2, a3);
-    let (a0, a1, a2, a3, a4, a5) = s.p5();
-    critical_fx(a0, a1, a2, a3, a4, a5);
+    let (a0, a1, a2, a3, a4, a5, a6) = s.p5();
+    critical_fx(a0, a1, a2, a3, a4, a5, a6);
 }
 
 /// The attacker's [`strike`] and the defender's [`struck`] sounds of the frame's attacks.

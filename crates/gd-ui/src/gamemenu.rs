@@ -435,12 +435,15 @@ fn draw_dim(
         }
         return;
     }
+    let c = dim_color();
     for (_, mut bg) in &mut roots {
-        bg.0 = dim_color();
+        bg.set_if_neq(BackgroundColor(c));
     }
-    let a = (dim.alpha / 0.7).min(1.0);
+    let tint = Color::srgba(1.0, 1.0, 1.0, (dim.alpha / 0.7).min(1.0));
     for mut img in &mut parts {
-        img.color = Color::srgba(1.0, 1.0, 1.0, a);
+        if img.color != tint {
+            img.color = tint;
+        }
     }
 }
 

@@ -180,6 +180,12 @@ impl EditState {
         None
     }
 
+    /// A key repeat is armed: [`EditState::tick`] changes nothing while this is false.
+    #[inline]
+    pub fn repeating(&self) -> bool {
+        self.repeat.is_some()
+    }
+
     /// Any key release stops the repeat (`EditBox::HandleKey`: release event).
     pub fn release(&mut self) {
         self.repeat = None;

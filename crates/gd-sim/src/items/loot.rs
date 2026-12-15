@@ -31,8 +31,8 @@
 //!   The worn slots follow `Character::LoadLoot`'s order; a two-handed left-hand weapon
 //!   (`Weapon::IsTwoHanded`, `Weapon::IsTwoHandedMeleeWeapon`) leaves the right hand unrolled.
 //!
-//! PORT: a table's, randomizer's, monster's or container's fields are read once into [`Baked`] ([`BAKED`]): a roll reads arrays and interned names, not field keys. Item levels are still read from the item records
-//! per roll.
+//! PORT: a table's, randomizer's, monster's or container's fields (a dynamic table's entries' `itemLevel` included)
+//! are read once into [`Baked`] ([`BAKED`]): a roll reads arrays and interned names, not field keys.
 use super::resolve::{Classification, ResolvedItem};
 use crate::prelude::*;
 use gd_formats::arz::{RawValue, Record, Side};
@@ -242,7 +242,7 @@ fn level_vars(p: &LootParams) -> [f32; 6] {
 }
 
 /// The formatted key in the reused `buf`.
-fn key<'k>(buf: &'k mut String, args: core::fmt::Arguments) -> &'k str {
+pub(super) fn key<'k>(buf: &'k mut String, args: core::fmt::Arguments) -> &'k str {
     use core::fmt::Write;
     buf.clear();
     buf.write_fmt(args).unwrap();
@@ -1273,7 +1273,8 @@ fn monster_slots(
     let Some(rec) = db.get_sym(monster) else {
         return Vec::new();
     };
-    let class = monster_bake(rec).classification;
+    let bake = monster_bake(rec);
+    let class = bake.classification;
     // The classification's weight modifiers, Broken allowed. Only the misc slots
     // take the challenge area's (`Monster::Load` runs before `InitialUpdate` finds the area).
     let p = &LootParams {
@@ -1296,7 +1297,7 @@ fn monster_slots(
         if loc == 7 && both_hands {
             continue;
         }
-        let mut chance = monster_bake(rec).chance[loc];
+        let mut chance = bake.chance[loc];
         if !(10..=12).contains(&loc) {
             chance *= worn_mod;
         }

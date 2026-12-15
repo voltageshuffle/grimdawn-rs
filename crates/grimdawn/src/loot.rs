@@ -189,8 +189,21 @@ fn filter_toss_beams(
             ),
         >,
     ),
+    mut masteries: Local<Vec<(Sym, bool)>>,
 ) {
-    filter_labels(a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8, a.9);
+    filter_labels(
+        a.0,
+        a.1,
+        a.2,
+        a.3,
+        a.4,
+        a.5,
+        a.6,
+        a.7,
+        a.8,
+        a.9,
+        &mut masteries,
+    );
     toss_visibility(b);
     start_beams(c.0, c.1);
 }
@@ -209,6 +222,7 @@ fn filter_labels(
     items: Query<(Entity, &GroundItem, Has<FilteredOut>, Has<Unpickable>)>,
     pending: Query<Entity, With<Unfiltered>>,
     new: Query<Entity, Added<GroundItem>>,
+    masteries: &mut Vec<(Sym, bool)>,
 ) {
     let (Some(filter), Some(inv)) = (filter, inv) else {
         return;
@@ -220,12 +234,13 @@ fn filter_labels(
     if !all && pending.is_empty() {
         return;
     }
-    let loadout = players.single();
+    gd_game::loot_filter::masteries_of(players.single(), masteries);
+    let masteries = &masteries[..];
     let mut mark = |(e, gi, hidden, unpickable): (Entity, &GroundItem, bool, bool)| {
         let passes = |m| {
             gi.item
                 .as_ref()
-                .is_none_or(|it| filter.passes(&styles, &inv, &data, it, m, loadout))
+                .is_none_or(|it| filter.passes(&styles, &inv, &data, it, m, masteries))
         };
         let show = passes(mode.0);
         let can_pick = if pick.0 == mode.0 {
@@ -453,18 +468,13 @@ fn dress_ground_items(
 ) {
     let win = &*windows;
     let db = a.data.db;
-    let idb = db;
     for (e, gi) in &new {
         let record = gi
             .item
             .as_ref()
             .map_or(gd_game::loot::GOLD_RECORD, |i| i.base_name.as_str());
-        let db = a.data.db;
-        let model = match db
-            .get(record)
-            .and_then(|r| r.str("mesh"))
-            .map(|m| a.model_ready(m))
-        {
+        let rec = db.get(record);
+        let model = match rec.and_then(|r| r.str("mesh")).map(|m| a.model_ready(m)) {
             Some(Ready::Loading) => continue,
             Some(Ready::Done(model)) => Some(model),
             Some(Ready::Failed) | None => None,
@@ -473,22 +483,17 @@ fn dress_ground_items(
         let mut beam = None;
         let (label, color) = match &gi.item {
             Some(item) => {
-                let Some(r) = gd_sim::items::resolve(idb, item) else {
+                let Some(r) = gd_sim::items::resolve(db, item) else {
                     continue;
                 };
-                beam = beam_record(a.data.db, &r, "Loop");
-                styled_label(&styles, fonts.tags, idb, a.data.db, &r)
+                beam = beam_record(db, &r, "Loop");
+                styled_label(&styles, fonts.tags, db, &r)
             }
             None => {
                 // The name tag is the `OneShot_Gold` record's `description` (`gd_game::loot::GOLD_RECORD`).
-                let name_tag = a
-                    .data
-                    .db
-                    .get(gd_game::loot::GOLD_RECORD)
-                    .and_then(|r| r.str("description").map(str::to_owned))
-                    .unwrap_or_default();
+                let name_tag = rec.and_then(|r| r.str("description")).unwrap_or_default();
                 let (label, color) =
-                    gd_sim::items::naming::money_label(fonts.tags, &name_tag, gi.gold);
+                    gd_sim::items::naming::money_label(fonts.tags, name_tag, gi.gold);
                 (
                     label,
                     color.map_or(gd_sim::items::Classification::Common.rgb(), |c| {
@@ -497,8 +502,7 @@ fn dress_ground_items(
                 )
             }
         };
-        let scale = db
-            .get(record)
+        let scale = rec
             .and_then(|r| r.f32("scale"))
             .filter(|s| *s > 0.0)
             .unwrap_or(1.0);
@@ -571,14 +575,13 @@ fn dress_ground_items(
 fn styled_label(
     styles: &gd_game::item_style::ItemStyles,
     tags: &gd_formats::text::TagTable,
-    idb: &gd_formats::vfs::Database,
     db: &gd_formats::vfs::Database,
     r: &gd_sim::items::ResolvedItem,
 ) -> (String, [f32; 3]) {
     use gd_sim::items::item_style::{Name, StyledItem};
     let mut name = gd_sim::items::naming::item_name(tags, r);
     let stock = || gd_ui::character::name_color(db, r.display_color_index());
-    let styled = StyledItem::new(r, idb.get(&r.item.base_name), Name::Shown(&name));
+    let styled = StyledItem::new(r, db.get(&r.item.base_name), Name::Shown(&name));
     let Some(style) = styles.style(&styled) else {
         return (name, stock());
     };
@@ -604,17 +607,16 @@ fn restyle_labels(
     }
     let win = &*windows;
     let db = a.data.db;
-    let idb = db;
     for (le, l) in &labels {
         let Some(r) = items
             .get(l.owner)
             .ok()
             .and_then(|g| g.item.as_ref())
-            .and_then(|it| gd_sim::items::resolve(idb, it))
+            .and_then(|it| gd_sim::items::resolve(db, it))
         else {
             continue;
         };
-        let (label, color) = styled_label(&styles, fonts.tags, idb, db, &r);
+        let (label, color) = styled_label(&styles, fonts.tags, db, &r);
         commands.entity(le).try_despawn();
         let (root, backgrounds) = label_box(
             &mut commands,
@@ -653,8 +655,8 @@ fn label_box(
         .data
         .db
         .get(LABEL_STYLE_HOLDER)
-        .and_then(|r| r.str("uiGroundItemRolloverStyle").map(str::to_owned))
-        .and_then(|p| a.data.db.get(&p));
+        .and_then(|r| r.str("uiGroundItemRolloverStyle"))
+        .and_then(|p| a.data.db.get(p));
     let f = |k: &str, d: f32| rec.as_ref().and_then(|r| r.f32(k)).unwrap_or(d);
     let backgrounds = [
         [
@@ -683,10 +685,9 @@ fn label_box(
         ))
         .id();
     let style_path = rec
-        .as_ref()
-        .and_then(|r| r.str("style").map(str::to_owned))
-        .unwrap_or_else(|| "records/ui/styles/text/style_textwhite_sizen_bold.dbr".to_owned());
-    let style = fonts.style(&a.data, &style_path);
+        .and_then(|r| r.str("style"))
+        .unwrap_or("records/ui/styles/text/style_textwhite_sizen_bold.dbr");
+    let style = fonts.style(&a.data, style_path);
     let font = style.as_ref().and_then(|st| fonts.font(&a.data, st.font));
     let text_node = match (style, font) {
         (Some(style), Some(font)) => {
@@ -735,10 +736,10 @@ fn label_box(
     };
     commands.entity(root).add_child(text_node);
     let mut tex = |key: &str| -> Option<(Handle<Image>, Vec2)> {
-        let path = rec.as_ref()?.str(key)?.to_owned();
+        let path = rec?.str(key)?;
         let h = a
             .textures
-            .get(&a.data, gd_formats::sym::Sym::new(&path), &mut a.images)?;
+            .get(&a.data, gd_formats::sym::Sym::new(path), &mut a.images)?;
         let sz = a.images.get(&h)?.size().as_vec2() * s;
         Some((h, sz.round()))
     };
@@ -962,6 +963,7 @@ fn place_labels(
         sync_label_glow(&mut commands, &glow, &listed, want, cur);
         return;
     };
+    let screen = cam.screen_projection(cam_gt);
     let sf = windows.scale_factor();
     shown.clear();
     for (le, mut l, _, mut vis, computed, _) in &mut labels {
@@ -972,7 +974,7 @@ fn place_labels(
                 let filtered = filtered || toss.is_some_and(|t| t.wait > 0.0);
                 let near = cam_gt.translation().distance(gt.translation()) < 80.0;
                 (!filtered && near)
-                    .then(|| cam.world_to_viewport(cam_gt, label_anchor(gt, com)).ok())
+                    .then(|| screen.world_to_viewport(label_anchor(gt, com)).ok())
                     .flatten()
             });
         match p {
@@ -984,7 +986,9 @@ fn place_labels(
             }
             None => {
                 vis.set_if_neq(Visibility::Hidden);
-                l.offsets = None;
+                if l.offsets.is_some() {
+                    l.offsets = None;
+                }
             }
         }
     }
@@ -1004,14 +1008,24 @@ fn place_labels(
         };
         let Some(r) = stack_label(natural, placed) else {
             vis.set_if_neq(Visibility::Hidden);
-            l.offsets = None;
+            if l.offsets.is_some() {
+                l.offsets = None;
+            }
             continue;
         };
         placed.push(r);
         let (t, c) = animate_offset(l.offsets, r[1] - natural[1], dt);
-        l.offsets = Some((t, c));
-        node.left = Val::Px(natural[0] / sf);
-        node.top = Val::Px((natural[1] + c) / sf);
+        if l.offsets != Some((t, c)) {
+            l.offsets = Some((t, c));
+        }
+        // A rewritten `Node` is laid out again: only a moved label is written.
+        let (left, top) = (Val::Px(natural[0] / sf), Val::Px((natural[1] + c) / sf));
+        if node.left != left {
+            node.left = left;
+        }
+        if node.top != top {
+            node.top = top;
+        }
         vis.set_if_neq(Visibility::Visible);
         drawn.push((owner, [natural[0], natural[1] + c, natural[2], natural[3]]));
     }
@@ -1025,16 +1039,22 @@ fn place_labels(
     let model = || {
         cursor
             .filter(|_| fresh && !capture.0)
-            .and_then(|c| cam.viewport_to_world(cam_gt, c).ok())
+            .and_then(|c| screen.viewport_to_world(c).ok())
             .and_then(|ray| model_under(ray, drawn, &models))
     };
     let world = ko_item
         .filter(|e| drawn.iter().any(|(o, _)| o == e))
         .or_else(model);
-    hovered.0 = cursor.and_then(|c| label_at(c * sf, drawn)).or(world);
-    listed.1 = hovered.0.filter(|_| fresh);
+    let hover = cursor.and_then(|c| label_at(c * sf, drawn)).or(world);
+    if hovered.0 != hover {
+        hovered.0 = hover;
+    }
+    let selected = hover.filter(|_| fresh);
+    if listed.1 != selected {
+        listed.1 = selected;
+    }
     for (_, mut l, _, _, _, mut bg) in &mut labels {
-        let lit = hovered.0 == Some(l.owner);
+        let lit = hover == Some(l.owner);
         if l.lit != lit {
             l.lit = lit;
             *bg = label_background(l.backgrounds[lit as usize]);
@@ -1109,7 +1129,7 @@ fn test_drops(
     if hooks.items.drop_after.is_some_and(|d| *since < d) {
         return;
     }
-    let Some(v) = hooks.items.drop_items.clone() else {
+    let Some(v) = hooks.items.drop_items.as_deref() else {
         *done = true;
         return;
     };

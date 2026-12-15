@@ -722,7 +722,7 @@ pub fn player_body_ready(
     let mut taken = Waiting::default();
     let mut ready = true;
     for (mesh, tex) in
-        core::iter::once((look.mesh.as_str(), &look.tex)).chain(items.iter().map(|(m, t)| (*m, t)))
+        core::iter::once((look.mesh, &look.tex)).chain(items.iter().map(|(m, t)| (*m, t)))
     {
         match a.model_ready(mesh) {
             crate::model::Ready::Done(m) => {
@@ -747,10 +747,10 @@ pub fn player_body_ready(
 struct PlayerLook<'d> {
     path: &'static str,
     rec: &'d Record,
-    mesh: String,
+    mesh: &'static str,
     tex: TexOverride,
     hands: [Option<WeaponType>; 2],
-    by_slot: HashMap<Slot, String>,
+    by_slot: HashMap<Slot, &'static str>,
 }
 
 fn player_look<'d>(
@@ -765,9 +765,9 @@ fn player_look<'d>(
     if let Some(t) = rec.strs_iter("playerTextures").next() {
         tex.base = Some(Sym::new(t));
     }
-    let mesh = rec.str("mesh")?.to_owned();
+    let mesh = rec.str("mesh")?;
     // EquipManager::Load: default pieces, hidden while a real item occupies the slot.
-    let mut by_slot: HashMap<Slot, String> = HashMap::default();
+    let mut by_slot: HashMap<Slot, &'static str> = HashMap::default();
     for (key, slot) in [
         ("defaultHeadPiece", Slot::Head),
         ("defaultShouldersPiece", Slot::Shoulders),
@@ -777,7 +777,7 @@ fn player_look<'d>(
         ("defaultHandsPiece", Slot::Hands),
     ] {
         if let Some(p) = rec.str(key) {
-            by_slot.insert(slot, p.to_owned());
+            by_slot.insert(slot, p);
         }
     }
     let mut hands = [None; 2];
@@ -811,7 +811,7 @@ fn player_look<'d>(
         } else {
             &look.base
         };
-        by_slot.insert(slot, visual.as_str().to_owned());
+        by_slot.insert(slot, visual.as_str());
     }
     Some(PlayerLook {
         path,
@@ -844,12 +844,12 @@ fn player_body(
         transform,
         look.path,
         look.rec,
-        &look.mesh,
+        look.mesh,
         look.tex,
         &look
             .by_slot
             .iter()
-            .map(|(s, i)| (*s, i.as_str()))
+            .map(|(s, i)| (*s, *i))
             .collect::<Vec<_>>(),
         look.hands,
         female,
@@ -1358,13 +1358,7 @@ pub(crate) fn pose_bodies(
                         p.0.clear();
                     }
                     for (i, (j, m)) in skel.joints.iter().zip(abs).enumerate() {
-                        let world = root
-                            * anvil_scene::math::Affine3A::from_cols(
-                                m.x.into(),
-                                m.y.into(),
-                                m.z.into(),
-                                m.origin.into(),
-                            );
+                        let world = root * coords_to_affine(m);
                         // SAFETY: a joint entity belongs to the skeletons of one character's parts, and
                         // this task is the only one posing that character, so no other task holds it.
                         if let Ok(mut g) = unsafe { globals.get_unchecked(*j) } {

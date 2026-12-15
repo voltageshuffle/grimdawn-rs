@@ -166,13 +166,9 @@ pub fn same_look(a_name: &str, a: &Record, b_name: &str, b: &Record) -> bool {
     if item_type(a.class) != item_type(b.class) {
         return false;
     }
-    let mesh = |r: &Record| {
-        r.str("mesh")
-            .or(r.str("armorMaleMesh"))
-            .unwrap_or("")
-            .to_ascii_lowercase()
-    };
-    if mesh(a).is_empty() || mesh(a) != mesh(b) {
+    let mesh = |r: &Record| r.str("mesh").or(r.str("armorMaleMesh")).unwrap_or("");
+    let ma = mesh(a);
+    if ma.is_empty() || !ma.eq_ignore_ascii_case(mesh(b)) {
         return false;
     }
     LOOK_FIELDS.iter().all(|f| {

@@ -806,17 +806,23 @@ pub fn sync_requirements(
     mut inv: ResMut<Inventory>,
     data: Res<GameData>,
     progress: Option<Res<PlayerProgress>>,
-    mut players: Query<(&Combatant, &Loadout, &mut Requirements), With<Player>>,
+    mut players: Query<(&Combatant, Ref<Loadout>, &mut Requirements), With<Player>>,
 ) {
     let Some((cb, loadout, mut req)) = players.single_mut() else {
         return;
     };
     let s = &profiles[cb.profile].sheet;
+    // The mask reads only the loadout's skills and items.
+    let dual = if loadout.is_changed() || req.is_added() {
+        loadout.dual_mask(data.db)
+    } else {
+        req.dual
+    };
     let new = Requirements {
         level: progress.map_or(1, |p| p.progress.level),
         attributes: [s.physique, s.cunning, s.spirit],
         reduction: profiles[cb.profile].req_reduction,
-        dual: loadout.dual_mask(data.db),
+        dual,
     };
     if *req != new {
         *req = new;
@@ -831,7 +837,7 @@ pub fn play_sounds(
     if inv.sounds.is_empty() {
         return;
     }
-    for pak in core::mem::take(&mut inv.sounds) {
+    for pak in inv.sounds.drain(..) {
         out.write(gd_game_core::visuals::PlaySound { pak, at: None });
     }
 }

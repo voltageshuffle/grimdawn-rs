@@ -193,7 +193,10 @@ pub(super) fn local_map(
     };
     let target = MapTiles::target(&mut tiles.local, &mut assets.images, cache.size);
     if drawn && let Some(img) = assets.images.get_mut(&target) {
-        img.data = Some(cache.rgba.clone());
+        let mut buf = img.data.take().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(&cache.rgba);
+        img.data = Some(buf);
     }
     let shown = cache.shown(o);
     let isz = (24.0 * s).round();
@@ -253,22 +256,24 @@ pub(super) fn local_map(
         1.0 / win.scale_factor(),
         size.as_vec2(),
     );
-    let map_sig = (
-        target.id(),
-        placed
-            .iter()
-            .map(|(p, i, a)| (p.round(), i.kind, (a * 100.0) as i32))
-            .collect::<Vec<_>>(),
-        blink_sig,
-    );
-    if built.map.as_ref() == Some(&map_sig) {
+    let icon_sig = |(p, i, a): &(Vec2, MapIcon, f32)| (p.round(), i.kind, (a * 100.0) as i32);
+    let map_same = built.map.as_ref().is_some_and(|(id, sig, blinks)| {
+        *id == target.id()
+            && *blinks == blink_sig
+            && sig.iter().copied().eq(placed.iter().map(icon_sig))
+    });
+    if map_same {
         for mut img in &mut nodes.quad {
             if img.rect != Some(src_rect) {
                 img.rect = Some(src_rect);
             }
         }
     } else {
-        built.map = Some(map_sig);
+        built.map = Some((
+            target.id(),
+            placed.iter().map(icon_sig).collect(),
+            blink_sig,
+        ));
         ui.root = nodes.relayer(ui.commands, ui.seq, root, LocalLayer::Map);
         let src = URect::new(o.x as f32, o.y as f32, px.x as f32, px.y as f32);
         let e = ui.quad(target, pane, Some(src), Color::WHITE);
@@ -294,14 +299,22 @@ pub(super) fn local_map(
             icon_node(&mut ui, img, *p, sz, *angle, 1.0);
         }
     }
-    let chrome_sig = (
-        values.area_tag.clone(),
-        win_state.legend_hover,
-        win_state.button_hover,
-        s.to_bits(),
-    );
-    if built.chrome.as_ref() != Some(&chrome_sig) {
-        built.chrome = Some(chrome_sig);
+    let chrome_same = built
+        .chrome
+        .as_ref()
+        .is_some_and(|(tag, legend, button, scale)| {
+            *tag == values.area_tag
+                && *legend == win_state.legend_hover
+                && *button == win_state.button_hover
+                && *scale == s.to_bits()
+        });
+    if !chrome_same {
+        built.chrome = Some((
+            values.area_tag.clone(),
+            win_state.legend_hover,
+            win_state.button_hover,
+            s.to_bits(),
+        ));
         ui.root = nodes.relayer(ui.commands, ui.seq, root, LocalLayer::Chrome);
         let mut layout = LocalLayout::default();
         if let Some((img, sz)) = rec

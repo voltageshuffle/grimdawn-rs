@@ -442,12 +442,15 @@ fn show(
         }
         if let Some(gl) = gl {
             if let Some(q) = quad.as_mut() {
-                q.color = Color::linear_rgba(
+                let c = Color::linear_rgba(
                     gl.rgb.red,
                     gl.rgb.green,
                     gl.rgb.blue,
                     gl.base_alpha * alpha,
                 );
+                if q.color != c {
+                    q.color = c;
+                }
             }
             super::set_node_rect(&mut node, grow_rect(gl.base, gl.centre, grow), inv);
         }

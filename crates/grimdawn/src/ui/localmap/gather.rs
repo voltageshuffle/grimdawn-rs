@@ -245,6 +245,10 @@ pub struct IconMemo {
     /// `<rarity>ItemMapNugget` bitmaps by `display_color_index`.
     nuggets: Option<[Option<&'static str>; 18]>,
     exit_gate: Option<Sym>,
+    /// The player's masteries the loot filter reads ([`gd_game::loot_filter::masteries_of`]), built at the first
+    /// item lookup after `items` was cleared (`masteries_built`).
+    masteries: Vec<(Sym, bool)>,
+    masteries_built: bool,
 }
 
 impl IconMemo {
@@ -519,6 +523,10 @@ fn item_icon(
     if let Some(&v) = memo.items.get(&e) {
         return v;
     }
+    if !memo.masteries_built {
+        gd_game::loot_filter::masteries_of(loadout, &mut memo.masteries);
+        memo.masteries_built = true;
+    }
     let v = inv.info(item).map(|info| {
         let bitmap = memo
             .nuggets(data)
@@ -533,7 +541,7 @@ fn item_icon(
                     data,
                     item,
                     gd_sim::items::loot_filter::Mode::Filter,
-                    loadout,
+                    &memo.masteries,
                 )
             })
             .then_some(bitmap)
@@ -560,6 +568,7 @@ pub(super) fn gather(
         || src.memo.items.len() > 2048
     {
         src.memo.items.clear();
+        src.memo.masteries_built = false;
     }
     let near = |p: Vec3| (Vec2::new(p.x, p.z) - centre).abs().max_element() <= radius;
     let ppos = player.map_or(Vec3::ZERO, |p| p.0);
@@ -574,10 +583,12 @@ pub(super) fn gather(
     }
     for (t, m) in &src.points {
         let p = t.translation();
-        let Some(rec) = data.db.get_sym(m.record).filter(|_| near(p)) else {
+        if !near(p) {
+            continue;
+        }
+        let Some(ri) = data.db.get_sym(m.record).and_then(RecIcon::of) else {
             continue;
         };
-        let Some(ri) = RecIcon::of(rec) else { continue };
         if ri.is_area_of_interest {
             if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) && !ri.quest_only {
                 out.push(MapIcon::new(p, 6, Label::Tag(ri.area_desc)));
@@ -622,12 +633,10 @@ pub(super) fn gather(
     }
     for (t, b) in &src.breakables {
         let p = t.translation();
-        let Some(ri) = data
-            .db
-            .get_sym(b.record)
-            .filter(|_| near(p))
-            .and_then(RecIcon::of)
-        else {
+        if !near(p) {
+            continue;
+        }
+        let Some(ri) = data.db.get_sym(b.record).and_then(RecIcon::of) else {
             continue;
         };
         if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
@@ -636,12 +645,10 @@ pub(super) fn gather(
     }
     for (t, c) in &src.chests {
         let p = t.translation();
-        let Some(ri) = data
-            .db
-            .get_sym(c.record)
-            .filter(|_| near(p) && !c.opened)
-            .and_then(RecIcon::of)
-        else {
+        if c.opened || !near(p) {
+            continue;
+        }
+        let Some(ri) = data.db.get_sym(c.record).and_then(RecIcon::of) else {
             continue;
         };
         if !marker(out, &mut src.memo, story, ri, p, forward(t), ppos) {
@@ -652,11 +659,8 @@ pub(super) fn gather(
     // PORT: always drawn, used or not (whether a used state changes it is not traced).
     for (t, s) in &src.endless_shrines {
         let p = t.translation();
-        if let Some(ri) = data
-            .db
-            .get_sym(s.record)
-            .filter(|_| near(p))
-            .and_then(RecIcon::of)
+        if near(p)
+            && let Some(ri) = data.db.get_sym(s.record).and_then(RecIcon::of)
         {
             out.extend(ri.actor_icon(p, forward(t), ri.described()));
         }
@@ -738,10 +742,12 @@ pub(super) fn gather(
     // with its bitmap until cleared); `hideMapIcon` hides either.
     for (t, s) in &src.shrines {
         let p = t.translation();
+        if !near(p) {
+            continue;
+        }
         let Some(ri) = data
             .db
             .get_sym(s.record)
-            .filter(|_| near(p))
             .and_then(RecIcon::of)
             .filter(|ri| !ri.hide_icon)
         else {

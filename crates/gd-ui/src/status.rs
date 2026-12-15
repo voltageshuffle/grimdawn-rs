@@ -58,11 +58,8 @@ use gd_game_core::data::GameData;
 
 /// `orbhud/hud_playerstatusicons.dbr` or, with `standardHUD`, `hud_playerstatusicons.dbr`.
 fn record<'a>(ui: &Ui<'a, '_, '_>) -> Option<&'a gd_formats::arz::Record> {
-    let rec = ui
-        .record(ui.hud_master())?
-        .str("hudPlayerStatusIcons")?
-        .to_string();
-    ui.record(&rec)
+    let rec = ui.record(ui.hud_master())?.str("hudPlayerStatusIcons")?;
+    ui.record(rec)
 }
 
 /// An icon's size without `iconWidth` / `iconHeight` (the classic record has none): `PlayerStatusIcons::AddIcon`
@@ -608,13 +605,15 @@ fn sweep_colors(rec: &gd_formats::arz::Record) -> [[u8; 4]; 2] {
     ]
 }
 
-/// The icon's index in the bar, its size, shape and the record's two sweep colours.
+/// The icon's index in the bar, its size, shape, the record's two sweep colours and the (step, cooldown) its image
+/// shows.
 #[derive(Component)]
 pub struct IconSweep {
     index: usize,
     size: (u32, u32),
     round: bool,
     colors: [[u8; 4]; 2],
+    shown: (u8, bool),
 }
 
 #[derive(Component)]
@@ -623,13 +622,13 @@ pub struct IconText(usize);
 pub struct BarLayout {
     size: UVec2,
     scale: u32,
-    icons: Vec<(String, bool, bool, bool)>,
+    icons: Vec<(Sym, bool, bool, bool)>,
 }
 
 impl BarLayout {
-    fn key(i: &StatusIcon) -> (&str, bool, bool, bool) {
+    fn key(i: &StatusIcon) -> (Sym, bool, bool, bool) {
         (
-            i.icon.as_str(),
+            i.icon,
             i.debuff,
             i.round,
             i.text.as_ref().is_some_and(|t| t.1),
@@ -640,10 +639,11 @@ impl BarLayout {
         self.size == size
             && self.scale == scale
             && self.icons.len() == icons.len()
-            && self.icons.iter().zip(icons).all(|(a, b)| {
-                let k = Self::key(b);
-                (a.0.as_str(), a.1, a.2, a.3) == k
-            })
+            && self
+                .icons
+                .iter()
+                .zip(icons)
+                .all(|(a, b)| *a == Self::key(b))
     }
 }
 
@@ -688,7 +688,7 @@ pub fn draw(
     (panels, mut built): (Res<super::UiPanels>, ResMut<StatusLayout>),
     mut assets: gd_ui_kit::UiAssets,
     (mut sweep_nodes, mut texts, parents): (
-        Query<(&IconSweep, &mut ImageNode, &mut Visibility)>,
+        Query<(&mut IconSweep, &mut ImageNode, &mut Visibility)>,
         Query<(Entity, &IconText, &mut super::LiveText)>,
         Query<&ChildOf>,
     ),
@@ -721,11 +721,12 @@ pub fn draw(
         icons.is_empty(),
     );
     if same {
-        for (s, mut img, mut vis) in &mut sweep_nodes {
+        for (mut s, mut img, mut vis) in &mut sweep_nodes {
             let Some(icon) = icons.get(s.index) else {
                 continue;
             };
-            if icon.sweep.0 > 0 {
+            if icon.sweep.0 > 0 && icon.sweep != s.shown {
+                s.shown = icon.sweep;
                 let h = sweep_handle(
                     &mut sweeps,
                     &mut assets.images,
@@ -745,8 +746,9 @@ pub fn draw(
             });
         }
         for (e, t, mut live) in &mut texts {
+            // A bar text is a direct child of its frame root.
             if let Some(icon) = icons.get(t.0)
-                && kept == Some(parents.root_ancestor(e))
+                && parents.get(e).is_ok_and(|p| kept == Some(p.parent()))
             {
                 live.set(e, icon_text(icon), &mut commands, &data, &mut assets);
             }
@@ -756,13 +758,7 @@ pub fn draw(
     *last = Some(BarLayout {
         size,
         scale,
-        icons: icons
-            .iter()
-            .map(|i| {
-                let (a, b, c, d) = BarLayout::key(i);
-                (a.to_owned(), b, c, d)
-            })
-            .collect(),
+        icons: icons.iter().map(BarLayout::key).collect(),
     });
     built.0.clear();
     if icons.is_empty() {
@@ -781,14 +777,13 @@ pub fn draw(
     let colors = sweep_colors(rec);
     let style = rec
         .str("cooldownFontStyle")
-        .unwrap_or("records/ui/styles/text/style_skillcooldowntext.dbr")
-        .to_owned();
+        .unwrap_or("records/ui/styles/text/style_skillcooldowntext.dbr");
     let (tx, ty) = (
         ui.sc(rec.f32("cooldownTextLocationX").unwrap_or(0.0)),
         ui.sc(rec.f32("cooldownTextLocationY").unwrap_or(0.0)),
     );
     built.0 = layout(&mut ui, icons);
-    let lh = ui.line_height(&style);
+    let lh = ui.line_height(style);
     for (index, (icon, &r)) in icons.iter().zip(&built.0).enumerate() {
         if let Some((img, _)) = ui.image_sym(icon.icon) {
             ui.quad_stretch(img, r, Color::WHITE);
@@ -798,12 +793,13 @@ pub fn draw(
             size: (r.w as u32, r.h as u32),
             round: icon.round,
             colors,
+            shown: (icon.sweep.0.max(1), icon.sweep.1),
         };
         let h = sweep_handle(
             &mut sweeps,
             ui.images,
             sweep.size,
-            (icon.sweep.0.max(1), icon.sweep.1),
+            sweep.shown,
             icon.round,
             &colors,
         );
@@ -821,7 +817,7 @@ pub fn draw(
             Color::srgb(1.0, 0.0, 0.0)
         };
         let at = super::TextAt::Line {
-            style: style.clone(),
+            style,
             at: Vec2::new(r.x + tx, r.y + ty - lh),
             centre: false,
             tint,
@@ -1148,10 +1144,11 @@ pub fn hotbar_tooltip(
         .filter(|(sk, _)| !evade && !potion && values.skills.level(*sk) == 0)
         .and_then(|(sk, _)| {
             let l = loadout?;
-            let gear = gd_sim::skills::granted_level(
-                &gd_sim::skills::item_skill_grants(canvas.data.db, &l.items),
-                *sk,
-            );
+            let gear = l
+                .item_granted
+                .iter()
+                .find(|g| g.skill == *sk)
+                .map_or(0, |g| g.level);
             let form = l
                 .granted
                 .iter()

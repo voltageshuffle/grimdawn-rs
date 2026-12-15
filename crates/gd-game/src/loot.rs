@@ -1314,8 +1314,8 @@ pub fn pick_up(
         Has<crate::item_drop::DroppedByPlayer>,
         Has<PickupDelay>,
         &crate::player_orders::Interactable,
+        Option<&Tossed>,
     )>,
-    waiting: Query<&Tossed>,
     #[cfg(feature = "dev")] nav: Res<Nav>,
     (mut inv, mut taken): (
         Option<ResMut<gd_game_core::inventory::Inventory>>,
@@ -1342,7 +1342,7 @@ pub fn pick_up(
     {
         let near = items
             .iter()
-            .filter(|(e, ..)| !waiting.get(*e).is_ok_and(|t| t.wait > 0.0))
+            .filter(|(.., toss)| !toss.is_some_and(|t| t.wait > 0.0))
             .map(|(e, gt, ..)| {
                 (
                     e,
@@ -1383,23 +1383,22 @@ pub fn pick_up(
     // The player's own drop is never auto-picked, nor an item in its [`PickupDelay`] (a new one
     // included: its delay is inserted this frame).
     let mut auto_taken = None;
-    for (e, gt, gi, placed, own, delayed, _) in &items {
-        if waiting.get(e).is_ok_and(|t| t.wait > 0.0) {
+    for (e, gt, gi, placed, own, delayed, _, toss) in &items {
+        if !scan {
+            break;
+        }
+        if own || delayed || gi.is_added() || toss.is_some_and(|t| t.wait > 0.0) {
             continue;
         }
         let dist3 = gt.translation().distance(tf.translation);
-        let auto = scan
-            && !own
-            && !delayed
-            && !gi.is_added()
-            && if gi.gold > 0 {
-                dist3 < auto_pickup_radius(None, loot_radius)
-            } else {
-                gi.item
-                    .as_ref()
-                    .and_then(|i| data.db.get(&i.base_name))
-                    .is_some_and(|r| dist3 < auto_pickup_radius(Some(r.class), loot_radius))
-            };
+        let auto = if gi.gold > 0 {
+            dist3 < auto_pickup_radius(None, loot_radius)
+        } else {
+            gi.item
+                .as_ref()
+                .and_then(|i| data.db.get(&i.base_name))
+                .is_some_and(|r| dist3 < auto_pickup_radius(Some(r.class), loot_radius))
+        };
         if auto
             && take_ground_item(
                 &profiles,
@@ -1434,10 +1433,10 @@ pub fn pick_up(
         return;
     }
     // Another use system's target (an NPC, a chest, a door, …).
-    let Ok((_, gt, gi, placed, _, _, reach)) = items.get(e) else {
+    let Ok((_, gt, gi, placed, _, _, reach, toss)) = items.get(e) else {
         return;
     };
-    if waiting.get(e).is_ok_and(|t| t.wait > 0.0) {
+    if toss.is_some_and(|t| t.wait > 0.0) {
         return;
     }
     if gt.translation().distance(tf.translation) >= cb.radius + reach.radius + 1.0 {

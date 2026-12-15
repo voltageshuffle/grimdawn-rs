@@ -271,13 +271,14 @@ fn clicks(
     }
     let hit = slots(values.hotbar_row)
         .find(|(_, s)| hud_layout.rect(*s).is_some_and(|r| contains(&r, p)));
-    let blocked = sounds.iter().any(|(b, c, v)| {
-        v.get()
-            && contains(&b.rect, p)
-            && zs
-                .get(c.parent())
-                .is_ok_and(|z| z.0 >= super::window::Z_MODAL)
-    });
+    let blocked = hit.is_some()
+        && sounds.iter().any(|(b, c, v)| {
+            v.get()
+                && contains(&b.rect, p)
+                && zs
+                    .get(c.parent())
+                    .is_ok_and(|z| z.0 >= super::window::Z_MODAL)
+        });
     over_slot.0 = hit.is_some() && !blocked;
     let hit = hit.filter(|_| !blocked);
     if let Some((slot, _)) = hit

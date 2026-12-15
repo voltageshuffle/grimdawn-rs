@@ -46,7 +46,7 @@ use anvil_ecs::system::SystemParam;
 use anvil_platform::collections::HashMap;
 use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
-use gd_formats::ui::layout_text;
+use gd_formats::ui::measure_text;
 use gd_game::loot::GroundItem;
 use gd_game_core::data::GameData;
 use gd_game_core::inventory::{Inventory, SLOTS};
@@ -187,14 +187,7 @@ fn layout(
         let sample = wrap_sample(screen_w);
         let size = default_style.scaled_size(s);
         let v = fonts.loaded(f).bitmap(size, 0, sample);
-        sample_w = layout_text(
-            v.font(),
-            size,
-            0,
-            sample,
-            (default_style.color0, default_style.color1),
-        )
-        .width as f32;
+        sample_w = measure_text(v.font(), size, 0, sample).0 as f32;
     }
     let max_total = if sample_w > 0.0 {
         sample_w + pad(6.0) + right
@@ -237,7 +230,7 @@ fn layout(
         });
         let line_h = {
             let v = fonts.loaded(f).bitmap(size, st.flags, "A");
-            layout_text(v.font(), size, st.flags, "A", (st.color0, st.color1)).height as f32
+            measure_text(v.font(), size, st.flags, "A").1 as f32
         };
         if l.text.is_empty() && icon.is_none() {
             // An empty `GameTextString` is one line of its style.
@@ -413,7 +406,7 @@ fn hover(
             hovered = Some((Cow::Borrowed(item), Spot::Inventory, None));
         } else if let Some((item, _)) = gfx.quest.hovered_item() {
             // The Quest Complete window's item icon.
-            hovered = Some((Cow::Owned(item), Spot::Inventory, None));
+            hovered = Some((Cow::Borrowed(item), Spot::Inventory, None));
         } else if let Some(item) = &gfx.shrine.hover_item {
             hovered = Some((Cow::Borrowed(item), Spot::Inventory, None));
         } else if let Some((item, price)) = &gfx.trade.hover {

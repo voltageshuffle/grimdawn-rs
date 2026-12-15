@@ -481,8 +481,8 @@ fn pick(
     };
     #[cfg(feature = "dev")]
     let hooked = hooks.ui.hover.as_deref().and_then(|v| {
-        let cam = cams.single()?;
-        let project = |p: Vec3| cam.0.world_to_viewport(cam.1, p + Vec3::Y).ok();
+        let screen = cams.single().map(|(cam, tf)| cam.screen_projection(tf))?;
+        let project = |p: Vec3| screen.world_to_viewport(p + Vec3::Y).ok();
         fn near(it: impl Iterator<Item = Vec3>, ppos: Vec3) -> Option<Vec3> {
             it.min_by(|a, b| a.distance(ppos).total_cmp(&b.distance(ppos)))
         }
@@ -503,7 +503,7 @@ fn pick(
             )
             .and_then(project),
             "decoration" => near(described.iter().map(|d| d.1.translation()), ppos)
-                .and_then(|p| cam.0.world_to_viewport(cam.1, p + Vec3::Y * 2.0).ok()),
+                .and_then(|p| screen.world_to_viewport(p + Vec3::Y * 2.0).ok()),
             "npc" => near(
                 friends
                     .iter()
@@ -541,7 +541,7 @@ fn pick(
         cursor
             .filter(|_| !capture.0 && !pause.menu)
             .zip(cams.single())
-            .and_then(|(c, (cam, tf))| cam.viewport_to_world(tf, c).ok())
+            .and_then(|(c, (cam, tf))| cam.screen_projection(tf).viewport_to_world(c).ok())
             .map(Probe::Ray)
     };
     // The held button (option `targetLock`, `InGameUI::HandleMouseEvent`).
@@ -1179,21 +1179,21 @@ fn describe(
         &texts.0,
         Color::WHITE,
     );
-    let sub = |k: &str| desc.str(k).map(str::to_owned).unwrap_or_default();
+    let sub = |k: &str| desc.str(k).unwrap_or_default();
     if hovered.kind == Kind::Breakable {
         if let Some(ratio) = ratio
-            && let Some(Widget::BarGraph(bar)) = ui.widget(&sub("healthBar"))
+            && let Some(Widget::BarGraph(bar)) = ui.widget(sub("healthBar"))
         {
             health_bar(&mut ui, bar, anchor, ratio);
         }
-        tier_border(&mut ui, &sub("healthBarTier1Bitmap"), anchor);
+        tier_border(&mut ui, sub("healthBarTier1Bitmap"), anchor);
         return;
     }
     if hovered.kind != Kind::Character {
         return;
     }
     if !texts.1.is_empty()
-        && let Some(r) = data.db.get(&sub("raceTextBox"))
+        && let Some(r) = data.db.get(sub("raceTextBox"))
     {
         text(&mut ui, &TextBox::from_record(r), &texts.1, Color::WHITE);
     }
@@ -1201,7 +1201,7 @@ fn describe(
         let wide = size.x >= 1920;
         let boss = hovered.classification >= 3 && wide;
         if let Some(Widget::BarGraph(bar)) =
-            ui.widget(&sub(if boss { "healthBarBoss" } else { "healthBar" }))
+            ui.widget(sub(if boss { "healthBarBoss" } else { "healthBar" }))
         {
             health_bar(&mut ui, bar, anchor, ratio);
         }
@@ -1212,13 +1212,13 @@ fn describe(
             4 if wide => 4,
             _ => 3,
         };
-        tier_border(&mut ui, &sub(&format!("healthBarTier{tier}Bitmap")), anchor);
+        tier_border(&mut ui, sub(&format!("healthBarTier{tier}Bitmap")), anchor);
         if !strip.is_empty() {
-            debuff_strip(&mut ui, &data, &sub("statusIcons"), anchor, strip);
+            debuff_strip(&mut ui, &data, sub("statusIcons"), anchor, strip);
         }
     }
     if let Some(level) = level
-        && let Some(r) = data.db.get(&sub("levelTextBox"))
+        && let Some(r) = data.db.get(sub("levelTextBox"))
     {
         let d = level - plevel;
         let tier = match d {

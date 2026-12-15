@@ -236,6 +236,7 @@ fn finish_scene(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut backdrop: ResMut<MenuBackdrop>,
     mut layers: ResMut<gd_render::render::terrain::TerrainLayers>,
+    options: Option<Res<GameOptions>>,
 ) {
     let Some(task) = scene.task.as_mut() else {
         return;
@@ -253,10 +254,11 @@ fn finish_scene(
     };
     let mut coll = crate::collision::WorldCollision::default();
     let mut receivers = gd_render::decal::DecalReceivers::default();
-    #[cfg(feature = "dev")]
-    let opts = gd_world::LevelOpts::from_hooks(&hooks.render);
-    #[cfg(not(feature = "dev"))]
-    let opts = gd_world::LevelOpts::default();
+    let opts = gd_world::LevelOpts::new(
+        options.is_some_and(|o| gd_render::render::terrain::is_ultra(&o)),
+        #[cfg(feature = "dev")]
+        &hooks.render,
+    );
     for (i, mut cpu) in levels {
         let (origin, sectors) = (cpu.origin(), cpu.take_sectors());
         let root = gd_world::spawn_level(

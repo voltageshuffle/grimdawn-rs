@@ -32,30 +32,27 @@ pub struct SceneView {
 
 impl SceneView {
     pub fn from_record(r: &gd_formats::arz::Record) -> Self {
-        let v = |k: &str| {
-            Vec3::new(
-                r.f32(&format!("{k}.x")).unwrap_or(0.0),
-                r.f32(&format!("{k}.y")).unwrap_or(0.0),
-                r.f32(&format!("{k}.z")).unwrap_or(0.0),
-            )
-        };
-        let c = |k: &str| {
-            Vec3::new(
-                r.f32(&format!("{k}.r")).unwrap_or(0.0),
-                r.f32(&format!("{k}.g")).unwrap_or(0.0),
-                r.f32(&format!("{k}.b")).unwrap_or(0.0),
-            )
-        };
+        let f = |k: &str| r.f32(k).unwrap_or(0.0);
+        let v = |[x, y, z]: [&str; 3]| Vec3::new(f(x), f(y), f(z));
         Self {
-            fov: r.f32("cameraFov").unwrap_or(0.0).to_radians(),
-            near: r.f32("cameraNearPlane").unwrap_or(0.0),
-            far: r.f32("cameraFarPlane").unwrap_or(0.0),
-            target_point: v("targetPoint"),
-            target_offset: v("targetOffset"),
-            light_dir: v("lightDirection").normalize_or_zero(),
-            light_color: c("lightColor"),
-            sky: c("skyAmbientColor"),
-            ground: c("groundAmbientColor"),
+            fov: f("cameraFov").to_radians(),
+            near: f("cameraNearPlane"),
+            far: f("cameraFarPlane"),
+            target_point: v(["targetPoint.x", "targetPoint.y", "targetPoint.z"]),
+            target_offset: v(["targetOffset.x", "targetOffset.y", "targetOffset.z"]),
+            light_dir: v(["lightDirection.x", "lightDirection.y", "lightDirection.z"])
+                .normalize_or_zero(),
+            light_color: v(["lightColor.r", "lightColor.g", "lightColor.b"]),
+            sky: v([
+                "skyAmbientColor.r",
+                "skyAmbientColor.g",
+                "skyAmbientColor.b",
+            ]),
+            ground: v([
+                "groundAmbientColor.r",
+                "groundAmbientColor.g",
+                "groundAmbientColor.b",
+            ]),
         }
     }
 
@@ -84,6 +81,8 @@ pub struct Doll {
     pub buttons: [Option<RotateButton>; 2],
     pub button_look: Option<((usize, bool), Entity)>,
     pub record: String,
+    /// `record`'s scene view, read when `record` changes; `None`: no such record.
+    pub view: Option<SceneView>,
     pub shown: bool,
     pub rotation: f32,
     pub hold: Option<(bool, f32)>,
@@ -132,6 +131,18 @@ pub fn panel(ui: &mut gd_ui_kit::Ui, view: DollView, record: &str, rect: URect) 
             .get(&view)
             .and_then(|d| d.target.as_ref())
             .is_none_or(|t| t.0 != size);
+        let scene_view = world
+            .resource::<Dolls>()
+            .0
+            .get(&view)
+            .is_none_or(|d| d.record != record)
+            .then(|| {
+                world
+                    .resource::<gd_game_core::data::GameData>()
+                    .db
+                    .get(&record)
+                    .map(SceneView::from_record)
+            });
         let fresh = stale.then(|| {
             let image = world
                 .resource_mut::<Assets<Image>>()
@@ -153,7 +164,10 @@ pub fn panel(ui: &mut gd_ui_kit::Ui, view: DollView, record: &str, rect: URect) 
         }
         d.shown = true;
         d.rect = Some(rect);
-        d.record = record;
+        if let Some(scene_view) = scene_view {
+            d.view = scene_view;
+            d.record = record;
+        }
         if fresh.is_some() {
             d.target = fresh;
         }

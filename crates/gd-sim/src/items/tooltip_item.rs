@@ -238,30 +238,27 @@ pub(crate) fn symbol_bitmap(ctx: &TipCtx, r: &ResolvedItem) -> Option<String> {
     let info = ctx.db.get("records/game/gameiteminfo.dbr")?;
     let index = r.display_color_index();
     let field = if pre_awakened(ctx.db, &r.item.base_name) {
-        "awakenedItemSymbol".into()
+        "awakenedItemSymbol"
     } else if !r.item.ascendant_name.is_empty() {
-        let key = match index {
-            0 => "common",
-            1 => "magical",
-            2 => "rare",
-            3 => "epic",
-            4 => "legendary",
-            16 => "doubleRare",
-            17 => "monsterDoubleRare",
+        match index {
+            0 => "commonAscendedSymbol",
+            1 => "magicalAscendedSymbol",
+            2 => "rareAscendedSymbol",
+            3 => "epicAscendedSymbol",
+            4 => "legendaryAscendedSymbol",
+            16 => "doubleRareAscendedSymbol",
+            17 => "monsterDoubleRareAscendedSymbol",
             _ => return None,
-        };
-        format!("{key}AscendedSymbol")
+        }
     } else {
         match index {
-            17 => "doubleRareMonsterInfrequentSymbol".into(),
-            16 => "doubleRareSymbol".into(),
-            _ if r.base_classification == Classification::Rare => "monsterInfrequentSymbol".into(),
+            17 => "doubleRareMonsterInfrequentSymbol",
+            16 => "doubleRareSymbol",
+            _ if r.base_classification == Classification::Rare => "monsterInfrequentSymbol",
             _ => return None,
         }
     };
-    info.str(&field)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
+    info.str(field).filter(|t| !t.is_empty()).map(str::to_owned)
 }
 
 /// Whether `base` is a pre-awakened item (`GameEngine::IsPreAwakenedItem`): the first

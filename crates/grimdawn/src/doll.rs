@@ -50,7 +50,7 @@ use anvil_scene::visibility::RenderLayers;
 use gd_game_core::player::WornLook;
 use gd_render::character::{self, Body, CharAssets};
 use gd_render::model::Skeleton;
-use gd_ui::doll::{Dolls, SceneView};
+use gd_ui::doll::Dolls;
 use gd_ui_kit::contains;
 
 pub struct DollPlugin;
@@ -429,13 +429,14 @@ fn sync_dolls(
             }
             continue;
         }
-        let Some(rec) = (d.shown).then(|| a.data.db.get(&d.record)).flatten() else {
-            if let Some((mut cam, ..)) = d.camera.and_then(|c| cams.get_mut(c).ok()) {
+        let Some(sv) = d.view.as_ref().filter(|_| d.shown) else {
+            if let Some((mut cam, ..)) = d.camera.and_then(|c| cams.get_mut(c).ok())
+                && cam.is_active
+            {
                 cam.is_active = false;
             }
             continue;
         };
-        let sv = SceneView::from_record(rec);
         let Some((size, image)) = d.target.clone() else {
             continue;
         };
@@ -451,12 +452,14 @@ fn sync_dolls(
         let rig = sv.rig();
         match d.camera.and_then(|c| cams.get_mut(c).ok()) {
             Some((mut cam, mut t, mut p, mut g, mut target)) => {
-                cam.is_active = true;
+                if !cam.is_active {
+                    cam.is_active = true;
+                }
                 if !matches!(&*target, RenderTarget::Image(i) if *i == image) {
                     *target = RenderTarget::Image(image.clone());
                 }
-                *t = tf;
-                *p = proj;
+                t.set_if_neq(tf);
+                p.set_if_neq(proj);
                 if *g != rig {
                     *g = rig;
                 }

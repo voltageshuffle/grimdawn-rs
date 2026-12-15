@@ -297,11 +297,11 @@ fn dress_portals(
         return;
     };
     for (e, gt, p, anim) in &q {
-        let (key, snd) = match (new.contains(e), p.closing.is_some()) {
-            (true, _) => ("openAnimation", "openSound"),
+        let (key, speed, snd) = match (new.contains(e), p.closing.is_some()) {
+            (true, _) => ("openAnimation", "openAnimationSpeed", "openSound"),
             (false, true) => {
                 commands.entity(e).put(PortalClosed);
-                ("closedAnimation", "closedSound")
+                ("closedAnimation", "closedAnimationSpeed", "closedSound")
             }
             _ => continue,
         };
@@ -316,7 +316,7 @@ fn dress_portals(
             commands.entity(e).put(gd_render::model::Animator {
                 anim: an,
                 time: 0.0,
-                speed: rec.f32(&format!("{key}Speed")).unwrap_or(1.0),
+                speed: rec.f32(speed).unwrap_or(1.0),
                 looped: false,
             });
         }
@@ -377,12 +377,12 @@ fn test_portal(
     >,
     nav: Res<Nav>,
 ) {
-    let Some(v) = hooks.gameplay.portal.clone() else {
+    let Some(v) = hooks.gameplay.portal.as_deref() else {
         return;
     };
     let (secs, open_only) = match v.split_once(':') {
         Some((s, "open")) => (s, true),
-        _ => (v.as_str(), false),
+        _ => (v, false),
     };
     let times: Vec<f32> = secs.split(',').filter_map(|s| s.parse().ok()).collect();
     if open_only {

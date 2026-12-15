@@ -1105,7 +1105,7 @@ impl Absorb {
 }
 
 /// Defender state (`CombatManager`/`Character` fields read by `TakeAttack`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Defender<'a> {
     /// Final DA (`DesignerCalculateDefensiveAbility(0)`, debuffs included).
     pub defensive_ability: f32,
@@ -1126,8 +1126,8 @@ pub struct Defender<'a> {
     /// `defensiveReflect` total (%).
     pub reflect: f32,
     pub shield: Option<Shield>,
-    /// Damage-absorbing buffs ([`Absorb`]).
-    pub absorb: Vec<Absorb>,
+    /// Damage-absorbing buffs ([`Absorb`]), borrowed from the caller: pools run down in place.
+    pub absorb: &'a mut [Absorb],
     /// `SkillManager::GetReflectLinkDamageReduction`: the summed
     /// `damageAbsorptionPercent` of the defender's reflect links (0: none),
     /// see [`HitResult::link_copy`].
@@ -1258,7 +1258,7 @@ pub struct HitResult {
 
 impl Default for HitResult {
     fn default() -> Self {
-        let mut res = HitResult {
+        HitResult {
             miss: None,
             pth: 0.0,
             roll: HitRoll {
@@ -1281,9 +1281,7 @@ impl Default for HitResult {
             reflect_pct: 0.0,
             reflected: Vec::new(),
             link_copy: Vec::new(),
-        };
-        res.reset(Region::Torso);
-        res
+        }
     }
 }
 
@@ -1814,7 +1812,8 @@ impl DotManager {
     }
 
     /// [`Self::update_from`] without a main player, summed per type (in entry order).
-    pub fn update(&mut self, ms: i32) -> Vec<(CombatType, f32)> {
+    #[cfg(test)]
+    fn update(&mut self, ms: i32) -> Vec<(CombatType, f32)> {
         let mut u = DotUpdate::default();
         self.update_from(ms, None, &mut u);
         let mut per_type: Vec<(CombatType, f32)> = Vec::new();
@@ -2292,7 +2291,7 @@ mod tests {
             reflection_resist: 0.0,
             reflect: 0.0,
             shield: None,
-            absorb: Vec::new(),
+            absorb: &mut [],
             link_absorb: 0.0,
             block_cooldown_ms: 0,
             block_recovery_reduction: 0.0,

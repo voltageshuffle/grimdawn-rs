@@ -62,7 +62,7 @@ impl Sounds {
 
     fn read_pak(&mut self, rec: &Record) -> PakInfo {
         let first = self.pak_files.len() as u32;
-        for (i, n) in numbered(rec, "soundName").iter().enumerate() {
+        for (i, n) in numbered(rec, "soundName").into_iter().enumerate() {
             let id = self.file_id(n);
             self.pak_files.push(id);
             self.pak_weights
@@ -344,11 +344,11 @@ fn in_widened_view(f: &anvil_scene::primitives::Frustum, p: Vec3) -> bool {
 }
 
 /// `key1..keyN` string values in order (stops at the first gap after 1).
-pub(super) fn numbered(rec: &Record, key: &str) -> Vec<String> {
+pub(super) fn numbered(rec: &Record, key: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
     for i in 1..=64 {
         match rec.str(&format!("{key}{i}")) {
-            Some(s) => out.push(s.to_owned()),
+            Some(s) => out.push(s),
             None if i > 1 && out.len() < i - 1 => break,
             None => {}
         }

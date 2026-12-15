@@ -23,8 +23,9 @@
 //! frustum once and carries the result in [`WorldDraw::vis`]; [`WorldFrame::upload_skins`] and
 //! [`WorldFrame::prepare`] read it and only test a draw `collect_draws` could not (a mesh whose bounds changed).
 //!
-//! Draw order: the depth-writing opaque draws sort by pipeline variant, then distance to the camera (near first, so
-//! the early depth test rejects what a nearer draw covers); material and mesh bindings change as the draws come.
+//! Draw order: the depth-writing opaque draws sort by distance band to the camera ([`ORDER_BAND_SHIFT`], near first,
+//! so the early depth test rejects what a nearer draw covers whatever its pipeline), then pipeline variant, then
+//! distance; material and mesh bindings change as the draws come.
 //! The draws without a depth write (the outline masks) keep their collection order after them, and the
 //! blended / faded draws come last, farthest first (equal distances in collection order): neither order is a sort
 //! key. A draw's record holds its material record's address, so recording looks nothing up.
@@ -48,7 +49,7 @@
 //! Feature `world-gpu-driven` (implies `world-instanced`, whose sort makes the batches): the window frame
 //! ([`WorldFrame::gpu_driven`]) leaves the frustum culling of its opaque static draws to a compute pass. The CPU
 //! still builds every record, light mask and a [`CullRecord`] (the grown local bounds) per record, but
-//! `driver::collect_draws` no longer tests unskinned draws against the main view and [`WorldFrame::prepare`] only
+//! `driver::collect_draws` does not test unskinned draws against the main view and [`WorldFrame::prepare`] only
 //! tests the draws the GPU does not cull (blended, outline and skinned ones: a skinned draw's CPU result decides its
 //! palette upload). Each run of one pipeline, material and mesh in the opaque draws is a batch with one
 //! `DrawIndexedIndirectCommand` (`first_instance` the run's first slot, `instance_count` 0), written into a
@@ -66,7 +67,7 @@
 use alloc::vec::Vec;
 use anvil_ecs::entity::Entity;
 use anvil_platform::collections::HashMap;
-use anvil_scene::assets::{AssetId, AssetTable};
+use anvil_scene::assets::AssetId;
 use anvil_scene::math::Mat4;
 use anvil_tasks::{ComputeTaskPool, TaskPool};
 
@@ -110,20 +111,34 @@ impl WorldVariant {
     }
 }
 
-/// The flags of a lit material that make `gd_world.slang` discard (besides the outline mask).
-const DISCARD_FLAGS: u32 = crate::render::material::FLAG_ALPHA_TEST
-    | crate::render::material::FLAG_VERTEX_ALPHA
+/// The opaque draws' distance band: the bits of the squared distance above this shift, i.e. two bands per doubling
+/// (a factor 1.19 of the distance). Within a band the draws go by pipeline. Measured at Kurnhold (1080p, ultra):
+/// 5.6 → 5.1 ms GPU inside a building against the pipeline-first order, 5.2 → 4.9 at the spawn; one band per
+/// doubling and the plain distance order are both slower.
+#[cfg(not(feature = "world-instanced"))]
+const ORDER_BAND_SHIFT: u32 = 22;
+
+/// The flags of a lit material that make `gd_world.slang` discard (besides the alpha test and the outline mask).
+const DISCARD_FLAGS: u32 = crate::render::material::FLAG_VERTEX_ALPHA
     | crate::render::material::FLAG_BONE_FADE
     | crate::render::material::FLAG_BLENDED_FADE
     | crate::render::material::FLAG_DISSOLVE;
 
-/// Whether `mat`'s fragments can be discarded: a lit material with an alpha test, vertex alpha, bone / blended
-/// fade, dissolve or outline mask; the blended and faded passes always (they are `GD_DISCARD` variants only).
+/// Whether `mat`'s fragments can be discarded: a lit material with an alpha test that can cut, vertex alpha,
+/// bone / blended fade, dissolve or outline mask; the blended and faded passes always (they are `GD_DISCARD`
+/// variants only). The alpha test can cut when the base texture has a texel under the cut
+/// (`PassStates::alpha_test`, as the shadow caster) or the vertex colour's alpha scales it. Most scenery
+/// declares the test over an opaque texture: those draw `[earlydepthstencil]`, so hidden fragments are not shaded.
 fn discards(mat: &crate::render::material::GdMaterial) -> bool {
+    use crate::render::material::{FLAG_ALPHA_TEST, FLAG_VERTEX_COLOR, KIND_LIT};
+    let flags = mat.params.flags.y;
     mat.states.blend.is_some()
         || mat.states.fade.is_some()
-        || (mat.params.flags.x == crate::render::material::KIND_LIT
-            && (mat.params.flags.y & DISCARD_FLAGS != 0 || mat.params.outline.w > 0.5))
+        || (mat.params.flags.x == KIND_LIT
+            && (flags & DISCARD_FLAGS != 0
+                || mat.params.outline.w > 0.5
+                || (flags & FLAG_ALPHA_TEST != 0
+                    && (mat.states.alpha_test || flags & FLAG_VERTEX_COLOR != 0))))
 }
 
 /// The material flags only `GD_RARE` pipelines shade (`gd_world.slang` header).
@@ -270,7 +285,6 @@ pub struct SkinFrame<'a> {
 }
 
 pub(crate) struct SkinPose<'a> {
-    pub owner: Entity,
     pub matrices: Palette<'a>,
 }
 
@@ -538,11 +552,7 @@ pub(super) struct WorldMaterial {
 
 #[derive(Default)]
 pub struct WorldFrame {
-    materials: AssetTable<crate::render::material::GdMaterial, CachedMaterial>,
-    /// The ids `materials` holds (it cannot be walked), for pruning.
-    material_ids: Vec<AssetId<crate::render::material::GdMaterial>>,
-    /// The [`state::Stamps::frame`] `materials` was last pruned of removed assets at.
-    pruned: u64,
+    materials: state::MaterialTable<crate::render::material::GdMaterial, WorldMaterial>,
     draws: Vec<RecordedDraw>,
     /// The transparent draws of [`Self::prepare`]'s sort, kept for their capacity.
     transparent: Vec<RecordedDraw>,
@@ -559,8 +569,8 @@ pub struct WorldFrame {
     push: WorldPush,
     /// The shadow views the push indexes, and the pass's `reads`.
     shadow: Option<super::shadow::ShadowViews>,
-    pub(super) palettes: HashMap<Entity, (u64, u32)>,
-    skin_palettes: Vec<Option<(u64, u32)>>,
+    /// Per [`SkinFrame`] palette, its upload (address, bone count) this frame; `None` when no main-view draw used it.
+    pub(super) skin_palettes: Vec<Option<(u64, u32)>>,
     used_skins: Vec<bool>,
     /// Per frame palette, its first matrix in the frame's one palette block (prefix sums; an unused palette adds
     /// none), then the total.
@@ -580,14 +590,6 @@ pub struct WorldFrame {
     pub gpu_driven: bool,
     #[cfg(feature = "world-gpu-driven")]
     cull: GpuCull,
-}
-
-struct CachedMaterial {
-    buffer: gpu::Buffer,
-    address: u64,
-    record: WorldMaterial,
-    /// The [`state::Stamps::frame`] the record was resolved at.
-    checked: u64,
 }
 
 /// Which of the frame's draws one [`WorldFrame::draw`] records: the opaque ones (depth-writing, not blended or
@@ -623,17 +625,19 @@ struct RecordedDraw {
 
 impl RecordedDraw {
     #[cfg(not(feature = "world-instanced"))]
-    fn order_key(&self) -> (bool, u32, u32, usize) {
+    fn order_key(&self) -> (bool, u32, u32, u32, usize) {
         if self.variant.depth_write {
+            // A squared distance is >= 0: its bit pattern orders like the value.
+            let distance = self.distance.to_bits();
             (
                 false,
+                distance >> ORDER_BAND_SHIFT,
                 self.pipeline.unwrap_or(u32::MAX),
-                // A squared distance is >= 0: its bit pattern orders like the value.
-                self.distance.to_bits(),
+                distance,
                 self.slot,
             )
         } else {
-            (true, 0, 0, self.slot)
+            (true, 0, 0, 0, self.slot)
         }
     }
 
@@ -710,7 +714,6 @@ impl WorldFrame {
         view: &ViewUniform,
         reflection_due: bool,
     ) {
-        self.palettes.clear();
         self.skin_palettes.clear();
         self.used_skins.clear();
         self.used_skins
@@ -774,16 +777,13 @@ impl WorldFrame {
                     range.address + u64::from(self.skin_starts[index]) * stride,
                     palette.matrices.len() as u32,
                 );
-                self.palettes.insert(palette.owner, pushed);
                 self.skin_palettes.push(Some(pushed));
             }
         } else {
             self.skin_palettes.resize(skins.palettes.len(), None);
         }
         for skin in &skins.draws {
-            if let Some(draw) = draws.get_mut(skin.draw) {
-                draw.bones = self.skin_palettes[skin.palette];
-            }
+            draws[skin.draw].bones = self.skin_palettes[skin.palette];
         }
     }
 
@@ -843,17 +843,8 @@ impl WorldFrame {
         }
         let reverse_z = self.reverse_culling || view.clip_from_view.z_axis.z == 0.0;
         let frame = stamps.frame();
-        if stamps.removed() > self.pruned {
-            self.pruned = frame;
-            let table = &mut self.materials;
-            self.material_ids.retain(|&id| {
-                let live = materials.get(id).is_some();
-                if !live && let Some(m) = table.remove(id) {
-                    gfx.destroy_buffer(m.buffer);
-                }
-                live
-            });
-        }
+        self.materials
+            .prune_removed(gfx, stamps, |id| materials.get(id).is_some());
         let frustum = view_frustum(view);
         let cull_frustum = self.cull_frustum;
         let reverse_culling = self.reverse_culling;
@@ -890,6 +881,13 @@ impl WorldFrame {
             let Some(mat) = materials.get(draw.material) else {
                 continue;
             };
+            // A see-through part at opacity 0 draws nothing in a colour view (the engine keeps only its shadow):
+            // its fragments would all discard after a texture read.
+            if mat.states.fade == Some(crate::render::material::FadePass::Colour)
+                && mat.params.fade.x <= 0.0
+            {
+                continue;
+            }
             // The GPU culls an opaque static draw. A skinned draw keeps its CPU test: only the draws it passes have
             // their palettes uploaded.
             #[cfg(feature = "world-gpu-driven")]
@@ -905,56 +903,27 @@ impl WorldFrame {
             let address = match checked {
                 Some((id, address)) if id == draw.material => address,
                 _ => {
-                    let fresh = self
-                        .materials
-                        .get(draw.material)
-                        .is_some_and(|cached| stamps.is_fresh(draw.material, cached.checked));
-                    if !fresh {
-                        let Some(texs) = material_textures(mat, textures) else {
-                            if let Some(m) = self.materials.remove(draw.material) {
-                                gfx.destroy_buffer(m.buffer);
-                                self.material_ids.retain(|&id| id != draw.material);
-                            }
-                            continue;
-                        };
-                        let record = WorldMaterial {
-                            params: mat.params,
-                            tex: texs.map(|t| t.view_index),
-                            smp: texs.map(|t| t.sampler_index),
-                        };
-                        match self.materials.get_mut(draw.material) {
-                            Some(cached) => {
-                                if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record)
-                                {
-                                    gfx.write_buffer(cached.buffer, 0, bytemuck::bytes_of(&record));
-                                    cached.record = record;
-                                }
-                                cached.checked = frame;
-                            }
-                            None => {
-                                let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
-                                    label: Some("anvil_gfx_world_material"),
-                                    contents: bytemuck::bytes_of(&record),
-                                    usage: gpu::BufferUsages::COPY_DST,
-                                });
-                                self.materials.insert(
-                                    draw.material,
-                                    CachedMaterial {
-                                        buffer,
-                                        address: gfx.buffer_address(buffer),
-                                        record,
-                                        checked: frame,
-                                    },
-                                );
-                                self.material_ids.push(draw.material);
-                            }
+                    let address = match self.materials.fresh(stamps, draw.material) {
+                        Some(address) => address,
+                        None => {
+                            let Some(texs) = material_textures(mat, textures) else {
+                                self.materials.remove(gfx, draw.material);
+                                continue;
+                            };
+                            let record = WorldMaterial {
+                                params: mat.params,
+                                tex: texs.map(|t| t.view_index),
+                                smp: texs.map(|t| t.sampler_index),
+                            };
+                            self.materials.upload(
+                                gfx,
+                                "anvil_gfx_world_material",
+                                draw.material,
+                                record,
+                                frame,
+                            )
                         }
-                    }
-                    let address = self
-                        .materials
-                        .get(draw.material)
-                        .expect("resolved above")
-                        .address;
+                    };
                     checked = Some((draw.material, address));
                     address
                 }
@@ -1379,7 +1348,7 @@ impl WorldFrame {
                 mark_group(_marks, pass, &mut group, Some(&draw.variant));
                 pass.set_pipeline(p.pipelines[index as usize]);
                 cur_pipeline = Some(index);
-                // The whole push after a pipeline change: a non-migrated drawer's layout may have disturbed it.
+                // The whole push after a pipeline change: another drawer recording into the pass may have changed it.
                 pass.push(0, &push);
             } else if new_material {
                 pass.push(
@@ -1422,8 +1391,8 @@ impl WorldFrame {
     }
 }
 
-/// Ends the running pipeline group's GPU time with its mark when `next` (`None`: the pass's end) starts another.
-/// Groups: blended / non-depth-writing draws, else skinned × rare × culled.
+/// Ends the running group's GPU time with its mark when `next` (`None`: the pass's end) starts another.
+/// Groups: the depth-writing opaque draws, and the blended / non-depth-writing ones.
 #[cfg(feature = "dev")]
 fn mark_group(
     marks: &mut super::driver::GpuMarks<'_>,
@@ -1431,27 +1400,11 @@ fn mark_group(
     group: &mut Option<usize>,
     next: Option<&WorldVariant>,
 ) {
-    const LABELS: [&str; 9] = [
-        "w_static",
-        "w_skin",
-        "w_rare",
-        "w_skin_rare",
-        "w_static_2s",
-        "w_skin_2s",
-        "w_rare_2s",
-        "w_skin_rare_2s",
-        "w_blend",
-    ];
+    const LABELS: [&str; 2] = ["w_opaque", "w_blend"];
     let Some(times) = marks.as_deref_mut() else {
         return;
     };
-    let next = next.map(|v| {
-        if !v.depth_write || v.blend.is_some() || v.fade.is_some() {
-            8
-        } else {
-            usize::from(v.skinned) | usize::from(v.rare) << 1 | usize::from(v.cull == 0) << 2
-        }
-    });
+    let next = next.map(|v| usize::from(!v.depth_write || v.blend.is_some() || v.fade.is_some()));
     if next == *group {
         return;
     }

@@ -12,7 +12,6 @@
 //! `gameengine.dbr` `petBannerName` banner and play its `petAcknowledgeSound` (no stock record sets either).
 use crate::prelude::*;
 use gd_game::combat::side_ref_of;
-use gd_game::nav::Nav;
 use gd_game::pets::{Pet, PetCommand, portrait_pets};
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::player::Player;
@@ -82,7 +81,7 @@ pub fn world_input(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     cams: Query<(&Camera, &GlobalTransform), With<gd_game_core::camera::GameCamera>>,
-    nav: Res<Nav>,
+    mut ground: crate::player::GroundPick,
     mut capture: ResMut<UiCapture>,
     mut selection: ResMut<PetSelection>,
     players: Query<Entity, With<Player>>,
@@ -171,9 +170,13 @@ pub fn world_input(
                 Some(m) => (Some(m.0), m.1.translation()),
                 None => (
                     None,
-                    nav.0
+                    ground
+                        .nav
+                        .0
                         .nearest([xz.x, me_y + 2.0, xz.y], 4.0)
-                        .map_or(Vec3::new(xz.x, me_y, xz.y), |c| Vec3::from(nav.0.pos(c))),
+                        .map_or(Vec3::new(xz.x, me_y, xz.y), |c| {
+                            Vec3::from(ground.nav.0.pos(c))
+                        }),
                 ),
             },
         };
@@ -192,7 +195,7 @@ pub fn world_input(
     let Some(cursor) = win.cursor_position() else {
         return;
     };
-    let Ok(ray) = cam.viewport_to_world(cam_gt, cursor) else {
+    let Ok(ray) = cam.screen_projection(cam_gt).viewport_to_world(cursor) else {
         return;
     };
     capture.0 = true;
@@ -210,7 +213,7 @@ pub fn world_input(
     let target = crate::combat::pick_monster(ray, foes());
     let point = match target.and_then(|t| monsters.get(t).ok()) {
         Some((_, gt, ..)) => gt.translation(),
-        None => match crate::player::pick_ground(ray, &nav.0) {
+        None => match ground.at(ray) {
             Some(p) => p,
             None => return,
         },

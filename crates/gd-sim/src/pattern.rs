@@ -73,10 +73,7 @@ pub struct Params {
 
 impl Params {
     pub fn from_record(rec: &gd_formats::arz::Record, level: usize) -> Self {
-        let counts = rec.f32s("spawnLocations");
-        let count = counts
-            .get(level.max(1).min(counts.len().max(1)) - 1)
-            .copied()
+        let count = crate::stats::level_value(rec, "spawnLocations", level.max(1) - 1)
             .unwrap_or(0.0) as i32;
         Self {
             pattern: Pattern::resolve(rec.str("pattern").unwrap_or("")),

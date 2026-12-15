@@ -768,7 +768,7 @@ pub(crate) fn story_scene_effects(
             Query<(Entity, &StoryActor)>,
             Query<(Entity, &SayBubble)>,
         ),
-        (MessageReader<StoryEffect>, ResMut<ScreenShake>),
+        (MessageReader<StoryEffect>, ResMut<ScreenShake>, Res<Time>),
     )>,
 ) {
     let (a0, a1, a2) = s.p0();
@@ -777,8 +777,8 @@ pub(crate) fn story_scene_effects(
     fire_npc_casts(a0, a1, a2, a3);
     let (a0, a1, a2, a3, a4) = s.p2();
     say_bubbles(a0, a1, a2, a3, a4);
-    let (a0, a1) = s.p3();
-    screen_shake(a0, a1);
+    let (a0, a1, a2) = s.p3();
+    screen_shake(a0, a1, a2);
 }
 
 /// Quest `ControllerState` actions and `Character.PlayAnimation`: the character plays the
@@ -1190,12 +1190,14 @@ pub struct SayBubble {
     pub until: f32,
 }
 
-/// `Game.ScreenShake(vec, secs, amplitude)`: the render camera decays `secs_left` and offsets by
-/// `amplitude`.
+/// `Game.ScreenShake(vec, secs, amplitude)`: [`screen_shake`] sets and decays it; the camera bridge
+/// forwards each new shake (by `seq`) and offsets by `amplitude`.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ScreenShake {
     pub amplitude: f32,
     pub secs_left: f32,
+    /// Bumped on every new shake, so a reader forwards it once.
+    pub seq: u32,
 }
 
 /// `LuaCharacter::Say`: a [`SayBubble`] over the entity for ~3 s (no sound, no gameplay).
@@ -1226,12 +1228,21 @@ pub fn say_bubbles(
     }
 }
 
-/// `Game.ScreenShake` (GameEvent type 7, ms): sets [`ScreenShake`].
-pub fn screen_shake(mut events: MessageReader<StoryEffect>, mut shake: ResMut<ScreenShake>) {
+/// `Game.ScreenShake` (GameEvent type 7, ms): decays [`ScreenShake::secs_left`] by the game frame's dt,
+/// then sets it from this frame's events (so a new shake is read whole the frame it is set).
+pub fn screen_shake(
+    mut events: MessageReader<StoryEffect>,
+    mut shake: ResMut<ScreenShake>,
+    time: Res<Time>,
+) {
+    if shake.secs_left != 0.0 {
+        shake.secs_left = (shake.secs_left - time.delta_secs()).max(0.0);
+    }
     for ev in events.read() {
         if let Effect::ScreenShake { ms, amplitude, .. } = &ev.0 {
             shake.amplitude = *amplitude;
             shake.secs_left = *ms as f32 / 1000.0;
+            shake.seq = shake.seq.wrapping_add(1);
         }
     }
 }

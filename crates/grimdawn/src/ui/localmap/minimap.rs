@@ -169,6 +169,7 @@ pub(super) fn minimap(
         mut placed,
         mut quads,
         mut hover_name,
+        mut hud_table,
     ): (
         Local<(Option<MapCache>, Option<(UVec2, AssetId<Image>)>)>,
         Local<Option<MiniLayout>>,
@@ -179,11 +180,15 @@ pub(super) fn minimap(
         Local<Vec<(Vec2, u32, f32)>>,
         Local<Vec<Quad>>,
         Local<String>,
+        // The HUD table's compass corner ([`compass_window`]) and floating alphas ([`map_alphas`]) per
+        // (HUD style, window, UI scale bits).
+        Local<Option<((bool, UVec2, u32), Vec2, (f32, f32))>>,
     ),
 ) {
     if fresh.begun() {
         *map = Default::default();
         *built = None;
+        *hud_table = None;
     }
     let mode = compass.map_or(gd_game::compass::NEW_CHARACTER_MODE, |c| c.0);
     let (win, Some(world), Some((cam_t, cam))) = (&*window, world, cams.single()) else {
@@ -195,7 +200,17 @@ pub(super) fn minimap(
     }
     let s = assets.scale(size);
     let (w, h) = (size.x as f32, size.y as f32);
-    let geometry = compass_geometry(mode, w, s, compass_window(&data, &options, w, h, s));
+    let table_key = (gd_ui_kit::classic(Some(&options)), size, s.to_bits());
+    let (compass_at, alphas) = match &*hud_table {
+        Some((k, at, al)) if *k == table_key => (*at, *al),
+        _ => {
+            let at = compass_window(&data, &options, w, h, s);
+            let al = map_alphas(&data, &options);
+            *hud_table = Some((table_key, at, al));
+            (at, al)
+        }
+    };
+    let geometry = compass_geometry(mode, w, s, compass_at);
     let Some(geometry) = geometry.filter(|_| !panels.devotion) else {
         nodes.roots.despawn(&mut commands, MINI_ROOT);
         *built = None;
@@ -287,7 +302,7 @@ pub(super) fn minimap(
     });
     let inv = 1.0 / win.scale_factor();
     let (map_a, marker_a) = if geometry.floating {
-        map_alphas(&data, &options)
+        alphas
     } else {
         (1.0, 1.0)
     };

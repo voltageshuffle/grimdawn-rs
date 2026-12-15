@@ -511,13 +511,19 @@ fn build_pane(
     {
         return;
     }
-    let mut key = view.clone();
-    key.counters = [0; 4];
-    key.objectives.clear();
-    if size.x == 0
-        || built
-            .as_ref()
-            .is_some_and(|(s, g, v)| *s == sk && *g == generation && *v == key)
+    let key = SurvivalView {
+        counters: [0; 4],
+        objectives: Vec::new(),
+        ..*view
+    };
+    if size.x == 0 {
+        // Minimised: the view may change unseen, so the pane rebuilds whole on restore.
+        *built = None;
+        return;
+    }
+    if built
+        .as_ref()
+        .is_some_and(|(s, g, v)| *s == sk && *g == generation && *v == key)
     {
         return;
     }
@@ -1424,15 +1430,19 @@ fn low_health_overlay(
     mut built: Local<Option<UVec2>>,
     mut assets: UiAssets,
     options: Res<gd_game_core::options::GameOptions>,
+    mut limits: Local<Option<(f32, f32)>>,
 ) {
     if fresh.begun() {
         *built = None;
+        *limits = None;
     }
-    let (thr, min) = data.db.get(gd_ui_kit::MASTER).map_or((0.3, 0.7), |m| {
-        (
-            m.f32("lowHealthEffectPercentage").unwrap_or(0.3),
-            m.f32("lowHealthEffectMinOpacity").unwrap_or(0.7),
-        )
+    let (thr, min) = *limits.get_or_insert_with(|| {
+        data.db.get(gd_ui_kit::MASTER).map_or((0.3, 0.7), |m| {
+            (
+                m.f32("lowHealthEffectPercentage").unwrap_or(0.3),
+                m.f32("lowHealthEffectMinOpacity").unwrap_or(0.7),
+            )
+        })
     });
     let p = if values.health_max > 0.0 {
         values.health / values.health_max

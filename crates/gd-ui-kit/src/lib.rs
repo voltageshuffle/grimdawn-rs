@@ -143,7 +143,7 @@ pub fn set_image_src(img: &mut Mut<ImageNode>, src: URect) {
 #[derive(Clone)]
 pub enum TextAt {
     Line {
-        style: String,
+        style: &'static str,
         at: Vec2,
         centre: bool,
         tint: Color,
@@ -154,7 +154,7 @@ pub enum TextAt {
     },
     Colored {
         tb: TextBox,
-        style: String,
+        style: &'static str,
         origin: Vec2,
         color: Option<[f32; 3]>,
     },
@@ -571,14 +571,7 @@ impl<'a> Ui<'a, '_, '_> {
         match self.fonts.font(self.data, style.font) {
             Some(f) => {
                 let v = self.fonts.loaded(f).bitmap(size, style.flags, "A");
-                gd_formats::ui::layout_text(
-                    v.font(),
-                    size,
-                    style.flags,
-                    "A",
-                    (style.color0, style.color1),
-                )
-                .height as f32
+                gd_formats::ui::measure_text(v.font(), size, style.flags, "A").1 as f32
             }
             None => (size as f32 * 1.2).round(),
         }
@@ -614,11 +607,16 @@ impl<'a> Ui<'a, '_, '_> {
             }
             n
         };
+        // `chars[..n]` without trailing whitespace, then "...".
+        let cut_text = |t: &mut String, n: usize| {
+            t.clear();
+            t.extend(&chars[..n]);
+            t.truncate(t.trim_end().len());
+            t.push_str("...");
+        };
+        let mut t = String::new();
         let mut fits = |n: usize| {
-            let t = format!(
-                "{}...",
-                chars[..cut(n)].iter().collect::<String>().trim_end()
-            );
+            cut_text(&mut t, cut(n));
             self.text_width(style, &t) <= max_w
         };
         if !fits(0) {
@@ -633,8 +631,8 @@ impl<'a> Ui<'a, '_, '_> {
                 hi = mid - 1;
             }
         }
-        let n = cut(lo);
-        format!("{}...", chars[..n].iter().collect::<String>().trim_end())
+        cut_text(&mut t, cut(lo));
+        t
     }
 
     /// most `max_w` px wide.
@@ -651,15 +649,18 @@ impl<'a> Ui<'a, '_, '_> {
             .map(|f| self.fonts.loaded(f));
         let mut out = Vec::new();
         let mut carry = String::new();
+        let mut part_c = String::new();
         for part in text.split('\n') {
-            let part_c = format!("{carry}{part}");
+            part_c.clear();
+            part_c.push_str(&carry);
+            part_c.push_str(part);
             carry = text::active_color(&part_c);
             match font {
                 Some(f) => out.extend(text::wrap_by(&part_c, max_w.trunc(), |t| {
                     let v = f.bitmap(size, style.flags, t);
                     text::bitmap_width(v.font(), size, style.flags, t)
                 })),
-                None => out.push(part_c),
+                None => out.push(part_c.clone()),
             }
         }
         out
@@ -728,12 +729,12 @@ impl<'a> Ui<'a, '_, '_> {
     /// y − ulh / y + h; the left / right edges span `h` at x − ulw / x + w.
     pub fn border(&mut self, rec: &gd_formats::arz::Record, prefix: &str, r: URect, alpha: f32) {
         let key = |k: &str| {
-            let k = if prefix.is_empty() {
-                k.to_string()
+            let v = if prefix.is_empty() {
+                rec.str(k)
             } else {
-                format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..])
+                rec.str(&format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..]))
             };
-            rec.str(&k).unwrap_or("").to_owned()
+            v.unwrap_or("")
         };
         let keys = [
             "upperLeftTexture",
@@ -745,8 +746,7 @@ impl<'a> Ui<'a, '_, '_> {
             "leftTexture",
             "rightTexture",
         ];
-        let paths = keys.map(key);
-        self.border_paths(&paths.each_ref().map(String::as_str), r, alpha);
+        self.border_paths(&keys.map(key), r, alpha);
     }
 
     pub fn border_paths(&mut self, paths: &[&str; 8], r: URect, alpha: f32) {

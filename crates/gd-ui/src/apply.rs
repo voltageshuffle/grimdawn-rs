@@ -426,22 +426,27 @@ fn highlights(
     ),
     mut seq: ResMut<gd_ui_kit::UiSeqCounter>,
     mut shown: Local<(Vec<(URect, Mark)>, f32)>,
+    mut scratch: Local<Vec<(URect, Mark)>>,
 ) {
-    let mut marks: Vec<(URect, Mark)> = Vec::new();
+    let marks = &mut *scratch;
+    marks.clear();
     let k = 1.0 / window.scale_factor();
-    mark(
-        &mut marks,
-        (
-            &*inv,
-            &reqs.single().copied().unwrap_or_default(),
-            shared.accepts(&choice, &save_dir, gd_formats::save::Shared::Transfer),
-        ),
-        super::cursor_px(&window),
-        &layout,
-        &panels,
-        (&*trade, &*trade_layout, stash.as_deref()),
-    );
-    if shown.0 == marks && shown.1 == k && old.is_empty() == marks.is_empty() {
+    // `mark` marks nothing outside an unconfirmed apply: skip the transfer store's path lookup.
+    if inv.applying.as_ref().is_some_and(|a| a.confirm.is_none()) {
+        mark(
+            marks,
+            (
+                &*inv,
+                &reqs.single().copied().unwrap_or_default(),
+                shared.accepts(&choice, &save_dir, gd_formats::save::Shared::Transfer),
+            ),
+            super::cursor_px(&window),
+            &layout,
+            &panels,
+            (&*trade, &*trade_layout, stash.as_deref()),
+        );
+    }
+    if shown.0 == *marks && shown.1 == k && old.is_empty() == marks.is_empty() {
         return;
     }
     for e in &old {
@@ -449,7 +454,7 @@ fn highlights(
     }
     // PORT: valid targets get a bright border over the engine's 0.5 green.
     let edge = Color::srgba(0.4, 1.0, 0.4, 1.0);
-    for (r, m) in &marks {
+    for (r, m) in marks.iter() {
         let (c, border) = match m {
             Mark::Source => (Color::srgba(0.0, 0.0, 1.0, 0.5), None),
             Mark::Valid => (Color::srgba(0.0, 1.0, 0.0, 0.5), Some(edge)),
@@ -473,7 +478,8 @@ fn highlights(
             e.insert(BorderColor(b));
         }
     }
-    *shown = (marks, k);
+    shown.1 = k;
+    core::mem::swap(&mut shown.0, marks);
 }
 
 fn mark(

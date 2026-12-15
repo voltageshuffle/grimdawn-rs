@@ -184,14 +184,7 @@ pub fn draw_wrapped(
                 (Some(st), Some(f)) => {
                     let size = st.scaled_size(s);
                     let v = ui.fonts.loaded(f).bitmap(size, st.flags, SAMPLE_TEXT);
-                    gd_formats::ui::layout_text(
-                        v.font(),
-                        size,
-                        st.flags,
-                        SAMPLE_TEXT,
-                        (st.color0, st.color1),
-                    )
-                    .width as f32
+                    gd_formats::ui::measure_text(v.font(), size, st.flags, SAMPLE_TEXT).0 as f32
                 }
                 _ => ui.sc(TIP_WIDTH),
             }
@@ -216,14 +209,8 @@ pub fn draw_wrapped(
             match (&style, font) {
                 (Some(st), Some(f)) => {
                     let v = ui.fonts.loaded(f).bitmap(px, st.flags, t);
-                    let lay = gd_formats::ui::layout_text(
-                        v.font(),
-                        px,
-                        st.flags,
-                        t,
-                        (st.color0, st.color1),
-                    );
-                    (lay.width as f32, lay.height as f32)
+                    let (w, h) = gd_formats::ui::measure_text(v.font(), px, st.flags, t);
+                    (w as f32, h as f32)
                 }
                 _ => (
                     gd_formats::text::strip_markup(t).chars().count() as f32 * px as f32 * 0.5,
@@ -271,9 +258,8 @@ pub fn draw_wrapped(
     for (style, text, rh, icon, indent) in rows {
         let mut tx = x + pad + indent;
         if let Some(a) = icon
-            && let Some(path) =
-                engine.and_then(|r| r.str(&format!("affinity{}Icon", a + 1)).map(str::to_owned))
-            && let Some((_, r)) = ui.bitmap(&path, 0.0, 0.0, Vec2::new(tx, cy))
+            && let Some(path) = engine.and_then(|r| r.str(&format!("affinity{}Icon", a + 1)))
+            && let Some((_, r)) = ui.bitmap(path, 0.0, 0.0, Vec2::new(tx, cy))
         {
             tx += r.w + ui.sc(3.0);
         }

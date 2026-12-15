@@ -225,11 +225,49 @@ pub fn kind(class: &str) -> Option<Kind> {
     })
 }
 
-fn cast_record(data: &GameData, sec: Sym) -> Sym {
-    data.db
-        .get_sym(sec)
-        .and_then(gd_game_core::casting::profile_sym)
-        .unwrap_or(sec)
+/// The `SkillSecondary_*` classes the activations tell apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Tether,
+    BuffRadius,
+    AttackRadius,
+    OnKillAttackRadius,
+    OnHitBuffRadius,
+    Other,
+}
+
+/// A secondary record's class facts, baked once per record ([`info`]): its [`Class`], [`kind`],
+/// `specialSecondaryActivation`, `targetingMode` Point and `debuff`.
+#[derive(Clone, Copy)]
+struct Info {
+    class: Class,
+    kind: Option<Kind>,
+    special: bool,
+    point_mode: bool,
+    debuff: bool,
+}
+
+fn info(rec: &gd_formats::arz::Record) -> Info {
+    static BAKED: gd_formats::arz::Side<Info> = gd_formats::arz::Side::new();
+    *BAKED.get_or_fresh(rec, || Info {
+        class: match rec.class {
+            "SkillSecondary_Tether" => Class::Tether,
+            "SkillSecondary_BuffRadius" => Class::BuffRadius,
+            "SkillSecondary_AttackRadius" => Class::AttackRadius,
+            "SkillSecondary_OnKillAttackRadius" => Class::OnKillAttackRadius,
+            "SkillSecondary_OnHitBuffRadius" => Class::OnHitBuffRadius,
+            _ => Class::Other,
+        },
+        kind: kind(rec.class),
+        special: rec.bool("specialSecondaryActivation"),
+        point_mode: gd_sim::skills::targeting_mode(rec) == gd_sim::skills::TargetingMode::Point,
+        debuff: rec.bool("debuff"),
+    })
+}
+
+/// The record a secondary `sec` (record `rec`) casts.
+fn cast_record(rec: &gd_formats::arz::Record, sec: Sym) -> Sym {
+    gd_game_core::casting::profile_sym(rec).unwrap_or(sec)
 }
 
 /// `SkillSecondary_Tether::GetTargets`: a foe counts when the ray from `from` to `to` enters its
@@ -277,10 +315,13 @@ fn tethers(
         let side = side_of(&sd);
         t.0.retain_mut(|t| {
             t.left -= dt;
+            if t.left <= 0.0 {
+                return false;
+            }
             let Ok((_, ft, ..)) = foes.get(t.target) else {
                 return false;
             };
-            if t.left <= 0.0 || ft.translation.distance(tf.translation) > t.max_range {
+            if ft.translation.distance(tf.translation) > t.max_range {
                 return false;
             }
             if t.delay > 0.0 {
@@ -363,7 +404,8 @@ fn activate(
             let Some(rec) = data.db.get_sym(*sec) else {
                 continue;
             };
-            if rec.class == "SkillSecondary_Tether" && matches!(m.mode, Mode::Normal | Mode::All) {
+            let i = info(rec);
+            if i.class == Class::Tether && matches!(m.mode, Mode::Normal | Mode::All) {
                 let lv = |k: &str, d: f32| {
                     rec.get(k)
                         .map_or(d, |_| gd_game_core::casting::level_f(rec, k, *li))
@@ -419,15 +461,15 @@ fn activate(
                 }
                 continue;
             }
-            let Some(kind) = kind(rec.class) else {
+            let Some(kind) = i.kind else {
                 continue;
             };
             // `SkillSecondary_BuffRadius` acts only at the parent's cast (`PrimaryActivateNow`).
-            if (m.mode == Mode::Primary) != (rec.class == "SkillSecondary_BuffRadius") {
+            if (m.mode == Mode::Primary) != (i.class == Class::BuffRadius) {
                 continue;
             }
             // `specialSecondaryActivation` routes to the special pair; Primary skips them.
-            let special = rec.bool("specialSecondaryActivation");
+            let special = i.special;
             match m.mode {
                 Mode::Normal | Mode::Primary if special => continue,
                 Mode::Special if !special => continue,
@@ -438,17 +480,14 @@ fn activate(
                 sec.as_str().rsplit('/').next().unwrap_or(""),
                 m.skill.as_str().rsplit('/').next().unwrap_or("")
             );
-            let skill = cast_record(&data, *sec);
+            let skill = cast_record(rec, *sec);
             // `AttackRadius` and the chains at the first target, the rest at the coordinates.
             let (point, target) = match kind {
                 Kind::Chain => (first_at.unwrap_or(m.point), first),
-                Kind::TargetRadius if rec.class == "SkillSecondary_AttackRadius" => {
+                Kind::TargetRadius if i.class == Class::AttackRadius => {
                     (first_at.unwrap_or(m.point), first)
                 }
-                Kind::Storm
-                    if gd_sim::skills::targeting_mode(rec)
-                        == gd_sim::skills::TargetingMode::Point =>
-                {
+                Kind::Storm if i.point_mode => {
                     let from = tfs.get(m.caster).map_or(m.point, |t| t.translation);
                     (storm_point(&nav.0, from, m.point), None)
                 }
@@ -512,7 +551,7 @@ fn on_kill(
             let Some(rec) = data
                 .db
                 .get_sym(*sec)
-                .filter(|r| r.class == "SkillSecondary_OnKillAttackRadius")
+                .filter(|r| info(r).class == Class::OnKillAttackRadius)
             else {
                 continue;
             };
@@ -557,15 +596,15 @@ fn on_hit_taken(
                 let Some(rec) = data
                     .db
                     .get_sym(*sec)
-                    .filter(|r| r.class == "SkillSecondary_OnHitBuffRadius")
+                    .filter(|r| info(r).class == Class::OnHitBuffRadius)
                 else {
                     continue;
                 };
                 if !chance(rec, *li) {
                     continue;
                 }
-                let skill = cast_record(&data, *sec);
-                let (kind, point, target) = match rec.bool("debuff") {
+                let skill = cast_record(rec, *sec);
+                let (kind, point, target) = match info(rec).debuff {
                     true => (
                         Kind::TargetRadius,
                         tfs.get(h.attacker)

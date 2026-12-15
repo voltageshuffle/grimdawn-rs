@@ -242,19 +242,20 @@ pub fn static_button(
         (true, true) if rec.str("bitmapNameInFocus").is_some() => "bitmapNameInFocus",
         _ => "bitmapNameUp",
     };
-    let (img, size) = rec.str(key).map(str::to_owned).and_then(|p| ui.image(&p))?;
+    let (img, size) = rec.str(key).and_then(|p| ui.image(p))?;
     let frame = if enabled || key == "bitmapNameDisabled" {
         Color::WHITE
     } else {
         Color::srgb(0.6, 0.6, 0.6)
     };
+    let tags = ui.fonts.tags;
     let text = match label {
         Label::None => None,
-        Label::Record => rec.str("textTag").map(|t| ui.fonts.tag(t).to_string()),
-        Label::Text(t) => Some(t.to_owned()),
+        Label::Record => rec.str("textTag").map(|t| tags.get(t).unwrap_or(t)),
+        Label::Text(t) => Some(t),
     };
     let tex_w = ui.sc(size.x as f32);
-    let w = button_width(ui, rec, tex_w, text.as_deref());
+    let w = button_width(ui, rec, tex_w, text);
     let r = URect::new(
         o.x + ui.sc(rec.f32("bitmapPositionX").unwrap_or(0.0)),
         o.y + ui.sc(rec.f32("bitmapPositionY").unwrap_or(0.0)),
@@ -268,7 +269,7 @@ pub fn static_button(
     }
     if let (Some(style), Some(t)) = (rec.str("style"), text) {
         let grey = (!enabled).then_some([0.5; 3]);
-        label_colored(ui, r, style, TextAlign::Center, &t, grey);
+        label_colored(ui, r, style, TextAlign::Center, t, grey);
     }
     Some(r)
 }

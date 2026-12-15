@@ -8,7 +8,7 @@ description = "Grim Dawn story layer: quests, conversations, area triggers, the 
 license = "MIT"
 
 [features]
-# The story's diagnostic log buffer (`Story::log` / `take_log`); set by gd-game's `dev`.
+# The story's diagnostic log buffer (`Story::log` / `take_log`) and `EndlessMap::forced_floor`; set by gd-game's `dev`.
 dev = []
 
 [dependencies]

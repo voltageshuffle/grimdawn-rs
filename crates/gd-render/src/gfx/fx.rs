@@ -220,7 +220,6 @@ impl FxPipelines {
 #[derive(Default)]
 pub struct FxFrame {
     records: Vec<FxRecord>,
-    visible: Vec<bool>,
     draws: Vec<RecordedDraw>,
     push: Option<FxPush>,
     depth_read: Option<gpu::Texture>,
@@ -263,14 +262,11 @@ impl FxFrame {
         self.draws.clear();
         self.records.clear();
         let frustum = super::world::view_frustum(view);
-        self.visible.clear();
-        self.visible.extend(
-            draws
-                .iter()
-                .map(|d| super::world::bounds_visible(d.bounds, d.world_from_local, &frustum)),
-        );
         let reverse = view.clip_from_view.z_axis.z == 0.0;
-        for (draw, _) in draws.iter().zip(&self.visible).filter(|(_, seen)| **seen) {
+        for draw in draws {
+            if !super::world::bounds_visible(draw.bounds, draw.world_from_local, &frustum) {
+                continue;
+            }
             let Some(mat) = materials.get(draw.material) else {
                 continue;
             };

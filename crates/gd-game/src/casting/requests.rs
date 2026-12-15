@@ -346,6 +346,7 @@ pub fn cast_requests(
                     rec.f32("rotationSpeedMultiplier"),
                 )
                 .unwrap_or(1.0),
+                grow: gd_game_core::casting::GrowRadius::of(rec, li),
                 level_index: li,
                 slot,
                 tick: 0.0,
@@ -624,7 +625,7 @@ pub(crate) fn try_cast(
         rec,
         li,
         &mods,
-        loadout.is_item_skill(data.db, skill),
+        loadout.is_item_skill(skill),
         gd_sim::actor::skill_attribute(totals, gd_sim::actor::SkillAttr::ManaCostReduction),
         |c| gd_game_core::rng::f32() * 100.0 <= c,
     );
@@ -988,7 +989,7 @@ pub fn channels(
             .collect(),
         ChannelKind::Spin | ChannelKind::Grow => {
             let r = if ch.kind == ChannelKind::Grow {
-                grow_radius(rec, li, ch.held, character.spell_speed)
+                ch.grow.at(ch.held, character.spell_speed)
             } else {
                 level_f(rec, "skillTargetRadius", li).max(1.0)
             };

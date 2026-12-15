@@ -193,6 +193,9 @@ fn apply_stash_requests(
         Res<gd_game_core::session::SaveDir>,
     ),
 ) {
+    if msgs.is_empty() {
+        return;
+    }
     // A store the save does not write takes no deposits.
     let transfer_open = shared.accepts(&choice, &save_dir, Shared::Transfer);
     let reagents_open = shared.accepts(&choice, &save_dir, Shared::Reagents);
@@ -434,6 +437,7 @@ fn apply_stash_requests(
                 inv.changed();
                 done.write(Default::default());
             }
+            #[cfg(feature = "dev")]
             StashRequest::TestTransfer => {
                 if !transfer_open {
                     error.write(QuickActionError { notify: true });

@@ -172,13 +172,7 @@ pub fn window_rect(data: &GameData, screen: Vec2, s: f32) -> Option<URect> {
 pub(super) fn skill_icon(data: &GameData, skill: Sym, level: u32) -> Option<String> {
     let rec = gd_sim::skills::display_record_ref(data.db, skill.as_str())?;
     let i = level.max(1) as usize - 1;
-    let pick = |k: &str| {
-        let v = rec.strs(k);
-        v.get(i)
-            .or(v.last())
-            .filter(|p| !p.is_empty())
-            .map(|p| p.to_string())
-    };
+    let pick = |k: &str| rec.strs_iter(k).take(i + 1).last().map(str::to_string);
     pick("skillUpAlternateBitmapName").or_else(|| pick("skillUpBitmapName"))
 }
 
@@ -199,12 +193,7 @@ fn potion_button(
         o.x + ui.sc(field_pos(b, "bitmapPositionX")),
         o.y + ui.sc(field_pos(b, "bitmapPositionY")),
     );
-    let size_of = |ui: &mut Ui, k: &str| {
-        b.str(k)
-            .map(str::to_owned)
-            .and_then(|p| ui.image(&p))
-            .map(|(_, s)| s)
-    };
+    let size_of = |ui: &mut Ui, k: &str| b.str(k).and_then(|p| ui.image(p)).map(|(_, s)| s);
     let size = size_of(ui, "bitmapNameInFocus")
         .or_else(|| size_of(ui, "bitmapNameUp"))
         .unwrap_or(UVec2::new(64, 64));
@@ -214,11 +203,7 @@ fn potion_button(
     } else {
         Color::WHITE
     };
-    if let Some((img, sz)) = frame
-        .and_then(|k| b.str(k))
-        .map(str::to_owned)
-        .and_then(|p| ui.image(&p))
-    {
+    if let Some((img, sz)) = frame.and_then(|k| b.str(k)).and_then(|p| ui.image(p)) {
         let e = ui.quad(
             img,
             URect::new(r.x, r.y, ui.sc(sz.x as f32), ui.sc(sz.y as f32)),
@@ -226,12 +211,7 @@ fn potion_button(
             tint,
         );
         if let Some((part, down, enabled)) = look {
-            let h = |ui: &mut Ui, k: &str| {
-                b.str(k)
-                    .map(str::to_owned)
-                    .and_then(|p| ui.image(&p))
-                    .map(|(h, _)| h)
-            };
+            let h = |ui: &mut Ui, k: &str| b.str(k).and_then(|p| ui.image(p)).map(|(h, _)| h);
             if let (Some(up), Some(over)) = (h(ui, "bitmapNameUp"), h(ui, "bitmapNameInFocus")) {
                 ui.commands.entity(e).put(FrameLook {
                     part,
@@ -405,12 +385,12 @@ fn build(
         1.0 / win.scale_factor(),
         Vec2::new(size.x as f32, size.y as f32),
     );
-    let field = |k: &str| rec.str(k).unwrap_or("").to_string();
+    let field = |k: &str| rec.str(k).unwrap_or("");
     let Some(r) = window_rect(&data, ui.screen, s) else {
         return;
     };
     let o = Vec2::new(r.x, r.y);
-    if let Some(bg) = ui.record(&field("potionsBaseBitmap"))
+    if let Some(bg) = ui.record(field("potionsBaseBitmap"))
         && let Some(path) = bg.str("bitmapName")
     {
         ui.bitmap(
@@ -420,7 +400,7 @@ fn build(
             o,
         );
     }
-    if let Some(t) = ui.record(&field("potionsWindowTitle")) {
+    if let Some(t) = ui.record(field("potionsWindowTitle")) {
         let tb = TextBox::from_record(t);
         let text = tb
             .tag
@@ -430,7 +410,7 @@ fn build(
         ui.text(&tb, o, &text);
     }
     for (i, key) in ["potions1Button", "potions2Button"].into_iter().enumerate() {
-        let Some(b) = ui.record(&field(key)) else {
+        let Some(b) = ui.record(field(key)) else {
             continue;
         };
         let frame = if open.page == i {
@@ -455,7 +435,7 @@ fn build(
         layout.parts.push((br, Part::Tab(i)));
     }
     for (i, c) in tree.containers.iter().enumerate().take(3) {
-        let Some(b) = ui.record(&field(&format!("potionsContainer{}", i + 1))) else {
+        let Some(b) = ui.record(field(&format!("potionsContainer{}", i + 1))) else {
             continue;
         };
         let tier = book.unlock.get(c).copied().unwrap_or(0);
@@ -482,7 +462,7 @@ fn build(
     layout.slots_enabled = enabled;
     let mut slot_rects = [None; 2];
     for (i, slot) in slots.iter().enumerate() {
-        let Some(b) = ui.record(&field(&format!("potionsModifier{}", i + 1))) else {
+        let Some(b) = ui.record(field(&format!("potionsModifier{}", i + 1))) else {
             continue;
         };
         let frame = if view.list == Some(i) {
@@ -508,8 +488,8 @@ fn build(
     // Description: the window's only child, in a `UIScrollWindow` like the
     // journal's (`PotionsWindow::Load`), scroll bar always shown.
     if let (Some(sw), Some(bx)) = (
-        ui.record(&field("potionsModifiersScrollWindow")),
-        ui.record(&field("potionsModifiersBox")),
+        ui.record(field("potionsModifiersScrollWindow")),
+        ui.record(field("potionsModifiersBox")),
     ) {
         let tb = TextBox::from_record(bx);
         let num = |k: &str| field_pos(sw, k);
@@ -573,11 +553,8 @@ fn build(
             );
         }
     }
-    if let Some(b) = ui.record(&field("potionsCloseButton"))
-        && let Some((img, sz)) = b
-            .str("bitmapNameUp")
-            .map(str::to_owned)
-            .and_then(|p| ui.image(&p))
+    if let Some(b) = ui.record(field("potionsCloseButton"))
+        && let Some((img, sz)) = b.str("bitmapNameUp").and_then(|p| ui.image(p))
     {
         let br = URect::new(
             o.x + ui.sc(field_pos(b, "bitmapPositionX")),
@@ -586,12 +563,7 @@ fn build(
             ui.sc(sz.y as f32),
         );
         let e = ui.quad(img, br, None, Color::WHITE);
-        let h = |ui: &mut Ui, k: &str| {
-            b.str(k)
-                .map(str::to_owned)
-                .and_then(|p| ui.image(&p))
-                .map(|(h, _)| h)
-        };
+        let h = |ui: &mut Ui, k: &str| b.str(k).and_then(|p| ui.image(p)).map(|(h, _)| h);
         if let (Some(up), Some(over)) =
             (h(&mut ui, "bitmapNameUp"), h(&mut ui, "bitmapNameInFocus"))
         {
@@ -608,7 +580,7 @@ fn build(
     layout.window = Some(r);
     if let Some(slot) = view.list.filter(|_| enabled)
         && let Some(anchor) = slot_rects[slot]
-        && let Some(sel) = ui.record(&field("skillSelect"))
+        && let Some(sel) = ui.record(field("skillSelect"))
     {
         // `selectedBorder` is never drawn.
         let list = gd_sim::potions::unlocked_modifiers(book, tree);
@@ -617,8 +589,8 @@ fn build(
             .map(|sk| super::slot_select::Pick {
                 icon: skill_icon(&data, *sk, 1),
                 name: gd_sim::skills::display_record_ref(data.db, sk.as_str())
-                    .and_then(|r| r.str("skillDisplayName").map(str::to_owned))
-                    .map(|t| ui.fonts.tag(&t).to_string())
+                    .and_then(|r| r.str("skillDisplayName"))
+                    .map(|t| ui.fonts.tag(t).to_string())
                     .unwrap_or_default(),
                 selected: slots.iter().flatten().any(|s| s == sk),
                 look: Default::default(),

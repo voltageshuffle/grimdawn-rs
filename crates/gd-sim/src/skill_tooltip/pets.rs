@@ -5,10 +5,8 @@ use super::*;
 /// `spawnObjects` record of a summon at `level`, replaced by the last
 /// modifier's non-empty `modSpawnObjects` (`Skill::GetSpawnObject`,
 /// `Skill_Modifier::GetModifierSpawnObject1`; the last entry holds for later levels).
-fn spawn_record(prof: &Record, mods: &[(&Record, usize)], level: u32) -> Option<String> {
-    let pick = |r: &Record, f: &str| {
-        crate::stats::level_str(r, f, level.max(1) as usize - 1).map(str::to_string)
-    };
+fn spawn_record(prof: &Record, mods: &[(&Record, usize)], level: u32) -> Option<&'static str> {
+    let pick = |r: &Record, f: &str| crate::stats::level_str(r, f, level.max(1) as usize - 1);
     mods.iter()
         .rev()
         .find_map(|(m, _)| pick(m, "modSpawnObjects"))
@@ -126,10 +124,9 @@ pub(super) fn pet_lines(
     let mut out = pet_limit_lines(ctx, rec, prof, mods, level, prev, class);
     let pet = spawn_record(prof, mods, level);
     // The next level's pet: only when its record differs.
-    let pet = pet.filter(|p| {
-        prev.is_none_or(|old| old == 0 || spawn_record(prof, mods, old).as_deref() != Some(p))
-    });
-    let Some(pet) = pet.and_then(|p| ctx.db.get(&p).map(|r| (p, r))) else {
+    let pet = pet
+        .filter(|&p| prev.is_none_or(|old| old == 0 || spawn_record(prof, mods, old) != Some(p)));
+    let Some(pet) = pet.and_then(|p| ctx.db.get(p).map(|r| (p, r))) else {
         out.extend(pet_ttl_lines(ctx, rec, prof, mods, level, prev, class));
         return out;
     };
@@ -146,7 +143,7 @@ pub(super) fn pet_lines(
         ctx.fmt("SkillPetDescriptionHeading", &[Arg::Str(&name)]),
     ));
     out.extend(pet_ttl_lines(ctx, rec, prof, mods, level, prev, class));
-    out.extend(pet_summary(ctx, &pet.0, pet.1, next, depth));
+    out.extend(pet_summary(ctx, pet.0, pet.1, next, depth));
     out
 }
 
@@ -223,7 +220,12 @@ fn pet_summary(
             class::PET_BONUS_TITLE,
         )
     };
-    let tidy = |s: String| if next { strip_colors(&s) } else { s };
+    let tidy = |mut s: String| {
+        if next {
+            strip_colors(&mut s);
+        }
+        s
+    };
     let mut out = Vec::new();
     // `PetPlayerScaling` summons hide both.
     let scaling = pet.class == "PetPlayerScaling";

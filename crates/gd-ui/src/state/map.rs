@@ -22,6 +22,22 @@ pub const LEGEND: [&str; 12] = [
     "smith",
 ];
 
+/// `records/ui/mapaerial/iconbutton_<LEGEND[i]>rollover.dbr`.
+const LEGEND_ROLLOVERS: [&str; 12] = [
+    "records/ui/mapaerial/iconbutton_herorollover.dbr",
+    "records/ui/mapaerial/iconbutton_missionrollover.dbr",
+    "records/ui/mapaerial/iconbutton_riftgaterollover.dbr",
+    "records/ui/mapaerial/iconbutton_npcrollover.dbr",
+    "records/ui/mapaerial/iconbutton_shrinerollover.dbr",
+    "records/ui/mapaerial/iconbutton_transmutenpcrollover.dbr",
+    "records/ui/mapaerial/iconbutton_aoirollover.dbr",
+    "records/ui/mapaerial/iconbutton_caravanrollover.dbr",
+    "records/ui/mapaerial/iconbutton_inventorrollover.dbr",
+    "records/ui/mapaerial/iconbutton_vendorrollover.dbr",
+    "records/ui/mapaerial/iconbutton_witchrollover.dbr",
+    "records/ui/mapaerial/iconbutton_smithrollover.dbr",
+];
+
 #[derive(Resource)]
 pub struct MapWindow {
     pub open: bool,
@@ -84,8 +100,8 @@ impl MapWindow {
     }
 
     /// The rollover record of the [`LEGEND`] entry `i`.
-    pub fn legend_record(i: usize) -> String {
-        format!("records/ui/mapaerial/iconbutton_{}rollover.dbr", LEGEND[i])
+    pub fn legend_record(i: usize) -> &'static str {
+        LEGEND_ROLLOVERS[i]
     }
 
     pub fn switch(&mut self, rift: &RiftgateMap) {

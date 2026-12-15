@@ -51,9 +51,9 @@ fn pct_f(v: f32) -> String {
 }
 
 /// `%.0f` of a value (rounded), without a "-0".
-fn round0(v: f32) -> String {
+fn round0(v: f32) -> i64 {
     let r = v.round_ties_even();
-    format!("{}", if r == 0.0 { 0 } else { r as i64 })
+    if r == 0.0 { 0 } else { r as i64 }
 }
 
 /// `tagFormatPlusPercent` (`+ {%.0f}%`).
@@ -288,14 +288,20 @@ pub(crate) fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::comba
         // The plain sum plus each chance-gated instance (`Gated`)
         // weighted by its chance, as the display accumulator does.
         let s = syms(d);
-        let mut parts: Vec<(f32, f32, f32)> = Vec::new();
+        // Running (min, max) sums of the parts (from -0.0, as `f32: Sum`); `None` while there is none.
+        let mut sum: Option<(f32, f32)> = None;
+        let mut add = |min: f32, max: f32, w: f32| {
+            let (lo, hi) = sum.get_or_insert((-0.0, -0.0));
+            *lo += min * w;
+            *hi += max * w;
+        };
         let min = tot(s.min?);
         if min > 0.0 {
             let max = s.max.map(tot).filter(|m| *m >= min).unwrap_or(min);
             // The plain chance field of `totals` (a gated one is in `Profile::gated`).
             let c = s.chance.map(tot).unwrap_or(0.0);
             let w = if c > 0.0 && c < 100.0 { c * 0.01 } else { 1.0 };
-            parts.push((min, max, w));
+            add(min, max, w);
         }
         for (c, fields) in instances.iter().copied() {
             let Some(min) = fields.get(&s.min?).copied().filter(|m| *m > 0.0) else {
@@ -307,15 +313,9 @@ pub(crate) fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::comba
                 .copied()
                 .filter(|m| *m >= min)
                 .unwrap_or(min);
-            parts.push((min, max, c * 0.01));
+            add(min, max, c * 0.01);
         }
-        if parts.is_empty() {
-            return None;
-        }
-        Some((
-            parts.iter().map(|(l, _, w)| l * w).sum(),
-            parts.iter().map(|(_, h, w)| h * w).sum(),
-        ))
+        sum
     };
     let hit = |ty, min, max| {
         Damage::Hit(HitDamage {
@@ -550,7 +550,7 @@ fn list_values(
         None => (0.0, 0.0),
     };
     put(Row::ListChanceToBlock, pct_f(chance));
-    put(Row::ListDamageBlocked, round0(blocked));
+    put(Row::ListDamageBlocked, round0(blocked).to_string());
     put(
         Row::ListBlockRecovery,
         pct_f(s.block_recovery_reduction.min(100.0)),
@@ -890,7 +890,7 @@ fn numbers(
     put(Row::DPSNumber, dps);
     for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
         let red = if r.reduced { "^r" } else { "" };
-        put(*k, format!("{red}{}", pct_f(r.shown)));
+        put(*k, format!("{red}{}%", round0(r.shown)));
     }
     m.extend(list_values(p, rules, aps, hd, res));
     m

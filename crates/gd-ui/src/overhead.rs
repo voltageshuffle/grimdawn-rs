@@ -146,9 +146,10 @@ fn spawn_widget_root(
 }
 
 fn health_text_at(ui: &mut Ui) -> Option<super::TextAt> {
-    let tb = TextBox::from_record(ui.record(HEALTH_TEXT)?);
+    let rec = ui.record(HEALTH_TEXT)?;
+    let tb = TextBox::from_record(rec);
     Some(super::TextAt::Line {
-        style: tb.style.clone()?,
+        style: rec.str("style")?,
         at: Vec2::new(ui.sc(tb.rect.x), ui.sc(tb.rect.y)),
         centre: true,
         tint: Color::srgba(1.0, 1.0, 1.0, 1.0),
@@ -276,7 +277,7 @@ fn player_health(
         }
     });
     let head = ptf.translation() + Vec3::Y * (m.top.unwrap_or(2.0) + m.desc_offset);
-    let Ok(p) = cam.world_to_viewport(cam_tf, head) else {
+    let Ok(p) = cam.screen_projection(cam_tf).world_to_viewport(head) else {
         return;
     };
     let span = (gc.distance_max - gc.distance_min).max(1e-3);
@@ -553,6 +554,7 @@ fn monster_bars(
     if size.x == 0 || size.y == 0 {
         return;
     }
+    let screen = cam.screen_projection(cam_tf);
     let inv = 1.0 / win.scale_factor();
     let span = (gc.distance_max - gc.distance_min).max(1e-3);
     let zoom = 1.2 - (gc.distance - gc.distance_min) / span * 0.4;
@@ -604,7 +606,7 @@ fn monster_bars(
             continue;
         }
         let head = gt.translation() + Vec3::Y * (f.top.unwrap_or(2.0) * f.scale + f.desc_offset);
-        let Ok(p) = cam.world_to_viewport(cam_tf, head) else {
+        let Ok(p) = screen.world_to_viewport(head) else {
             continue;
         };
         let p = (p * win.scale_factor()).round();
@@ -724,17 +726,17 @@ fn draw_monster(
     let Some(desc) = ui.record(DESC_WIDGET) else {
         return (None, None);
     };
-    let field = |k: &str| desc.str(k).map(str::to_owned).unwrap_or_default();
-    let icon_key = match classification {
-        2 => Some("heroIcon"),
-        3 | 5 => Some("nemesisIcon"),
-        4 => Some("bossIcon"),
-        _ => None,
+    let field = |k: &str| desc.str(k).unwrap_or_default();
+    let (icon_key, small_key) = match classification {
+        2 => (Some("heroIcon"), Some("heroIconSmall")),
+        3 | 5 => (Some("nemesisIcon"), Some("nemesisIconSmall")),
+        4 => (Some("bossIcon"), Some("bossIconSmall")),
+        _ => (None, None),
     };
     let anchor = Vec2::ZERO;
     let Some(large) = seen.look.bar else {
         if let Some(k) = icon_key
-            && let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&field(k))
+            && let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(field(k))
             && let Some((h, sz)) = ui.image(&bitmap)
         {
             let (w, hh) = (ui.sc(sz.x as f32), ui.sc(sz.y as f32));
@@ -750,14 +752,14 @@ fn draw_monster(
     };
     monster_text(text_buf, seen.numbers);
     let text = health_text_at(ui).map(|at| ui.live_text(at, text_buf));
-    let Some(Widget::BarGraph(bar)) = ui.widget(&field(if large {
+    let Some(Widget::BarGraph(bar)) = ui.widget(field(if large {
         "largeMonsterHealthBar"
     } else {
         "monsterHealthBar"
     })) else {
         return (None, text);
     };
-    let small = |ui: &mut Ui, k: &str| match ui.widget(&field(k)) {
+    let small = |ui: &mut Ui, k: &str| match ui.widget(field(k)) {
         Some(Widget::Bitmap { bitmap, x, y }) => ui.image(&bitmap).map(|(h, sz)| (h, x, y, sz)),
         _ => None,
     };
@@ -771,8 +773,8 @@ fn draw_monster(
     );
     let (w, h) = (ui.sc(bw), ui.sc(bh));
     let top = (anchor.y + iy + ih * 0.5 - h * 0.5).round();
-    if let Some(k) = icon_key.map(|k| format!("{k}Small"))
-        && let Some((hdl, x, y, sz)) = small(ui, &k)
+    if let Some(k) = small_key
+        && let Some((hdl, x, y, sz)) = small(ui, k)
     {
         let iw = ui.sc(sz.x as f32);
         let left = anchor.x - iw * 0.5;

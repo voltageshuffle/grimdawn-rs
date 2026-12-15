@@ -87,7 +87,7 @@ fn toggles_need_weapons(
             .iter()
             .copied()
             .filter(|&(_, l)| l > 0)
-            .chain(loadout.item_toggles(data.db))
+            .chain(loadout.item_toggles())
             .filter(|&(s, _)| !loadout.skills.switched_off(s))
             .filter_map(|(s, _)| {
                 data.db
@@ -357,22 +357,26 @@ fn charged_profiles(
     mut commands: Commands,
     data: Res<GameData>,
     q: Query<(Entity, &PoolCharges, &gd_game_core::combat::Combatant), With<Player>>,
+    (now, built): &mut (Vec<Sym>, Vec<Sym>),
 ) {
     for (e, charges, cb) in &q {
-        let mut now: Vec<Sym> = charges
-            .0
-            .iter()
-            .filter(|(s, c)| {
-                c.count > 0
-                    && data
-                        .db
-                        .get_sym(**s)
-                        .is_some_and(|r| r.class == "Skill_WeaponPool_ChargedScaling")
-            })
-            .map(|(&s, _)| s)
-            .collect();
+        now.clear();
+        now.extend(
+            charges
+                .0
+                .iter()
+                .filter(|(s, c)| {
+                    c.count > 0
+                        && data
+                            .db
+                            .get_sym(**s)
+                            .is_some_and(|r| r.class == "Skill_WeaponPool_ChargedScaling")
+                })
+                .map(|(&s, _)| s),
+        );
         now.sort_unstable();
-        let mut built: Vec<Sym> = profiles[cb.profile].charged.iter().map(|c| c.0).collect();
+        built.clear();
+        built.extend(profiles[cb.profile].charged.iter().map(|c| c.0));
         built.sort_unstable();
         if now != built {
             commands
@@ -398,11 +402,12 @@ fn charge_profiles(
             Query<(Entity, &PoolCharges, &gd_game_core::combat::Combatant), With<Player>>,
         ),
     )>,
+    mut bufs: Local<(Vec<Sym>, Vec<Sym>)>,
 ) {
     let (a0, a1, a2, a3) = s.p0();
     tick_charges(a0, a1, a2, a3);
     let (p, a0, a1, a2) = s.p1();
-    charged_profiles(p, a0, a1, a2);
+    charged_profiles(p, a0, a1, a2, &mut bufs);
 }
 
 fn tick_charges(
@@ -449,6 +454,18 @@ fn tick_charges(
         }
     }
 }
+
+/// An item's `modifiedSkillName{n}` / `modifierSkillName{n}` pairs, n = 1..=8.
+const MODIFIED_SKILL_KEYS: [(&str, &str); 8] = [
+    ("modifiedSkillName1", "modifierSkillName1"),
+    ("modifiedSkillName2", "modifierSkillName2"),
+    ("modifiedSkillName3", "modifierSkillName3"),
+    ("modifiedSkillName4", "modifierSkillName4"),
+    ("modifiedSkillName5", "modifierSkillName5"),
+    ("modifiedSkillName6", "modifierSkillName6"),
+    ("modifiedSkillName7", "modifierSkillName7"),
+    ("modifiedSkillName8", "modifierSkillName8"),
+];
 
 /// The [`SkillLinks`] of a loadout with the skill modifiers of the worn items `gear` and the weapon types `hands`
 /// (right, left); also built for the tooltip's DPS compare (`Player::CompareItems` equips the candidate, so its
@@ -530,14 +547,12 @@ pub fn build_links(
                 .filter(|n| !n.is_empty())
                 .filter_map(|n| data.db.get(n.as_str()))
                 .flat_map(|r| {
-                    (1..=8)
-                        .filter_map(|n| {
-                            let target = r.str(&format!("modifiedSkillName{n}"))?;
-                            let m = r.str(&format!("modifierSkillName{n}"))?;
-                            (!target.is_empty() && !m.is_empty())
-                                .then(|| (Sym::new(target), Sym::new(m)))
-                        })
-                        .collect::<Vec<_>>()
+                    MODIFIED_SKILL_KEYS.iter().filter_map(move |&(target, m)| {
+                        let target = r.str(target)?;
+                        let m = r.str(m)?;
+                        (!target.is_empty() && !m.is_empty())
+                            .then(|| (Sym::new(target), Sym::new(m)))
+                    })
                 })
                 .collect();
             for &(target, m) in &pairs {

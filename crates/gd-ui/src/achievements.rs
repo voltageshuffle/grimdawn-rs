@@ -297,7 +297,10 @@ fn build(
     }
     for (i, p) in layout.panes.iter().enumerate() {
         if let Some(p) = p {
-            view.scroll[i] = view.scroll[i].clamp(0.0, p.max.max(1.0));
+            let v = view.scroll[i].clamp(0.0, p.max.max(1.0));
+            if v != view.scroll[i] {
+                view.scroll[i] = v;
+            }
         }
     }
     let bar_sig = layout.version;

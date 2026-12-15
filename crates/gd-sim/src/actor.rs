@@ -76,7 +76,6 @@ use crate::prelude::*;
 use crate::stat;
 use crate::stat_map::{Gated, Stats, StatsExt, add_gated, def_of, sort_gated, syms};
 use crate::stats::*;
-use alloc::collections::BTreeMap;
 use core::cell::Cell;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
@@ -1595,7 +1594,7 @@ fn player_inner(
     bio_values: Option<[f32; 3]>,
     allocated: AllocatedPoints,
     mut totals: Totals,
-    regions: BTreeMap<Region, f32>,
+    regions: RegionArmor,
     equipment: Vec<&[crate::items::resolve::Attr]>,
     item_sets: Vec<&[crate::items::resolve::Attr]>,
     skills: &[(&Record, usize)],
@@ -1678,7 +1677,7 @@ fn player_inner(
             original: [original[0], original[1], original[2]],
         };
     }
-    p.armor_regions = regions.into_iter().collect();
+    p.armor_regions = region_list(&regions);
     p.race = crate::racial::races_of(rec);
     p.racial = crate::racial::of_skills(skills.iter().copied());
     // Passive skills / devotions (`Skill_Passive::CollectPassiveConversionAttributes`).
@@ -2125,7 +2124,7 @@ type GroupMods = Vec<(Sym, f32)>;
 type GroupDmg = (u64, Box<[SlotVals; OFFENSE_SLOTS]>);
 
 /// Per-attack buffers (the damage list, the global groups' modifier sums and damage sources, the chance-gated
-/// modifiers, the skill's conversions, the retaliation part, the defender's absorb copy, the conversion buffers, the hit result): one per
+/// modifiers, the skill's conversions, the retaliation part, the conversion buffers, the hit result): one per
 /// thread, taken empty and returned cleared, so a nested or parallel attack never shares buffers and no value
 /// survives an attack.
 #[derive(Default)]
@@ -2136,7 +2135,6 @@ struct AttackScratch {
     group_damage: Vec<GroupDmg>,
     convs: Vec<combat::Conversion>,
     retaliation: Vec<combat::Damage>,
-    absorb: Vec<combat::Absorb>,
     convert: combat::ConvertScratch,
     result: combat::HitResult,
 }
@@ -3076,18 +3074,13 @@ pub fn attack_linked(
     if let Some(e) = def_energy {
         d.energy = e.min(d.energy_max).max(0.0);
     }
-    sc.absorb.clear();
-    sc.absorb.extend_from_slice(absorb);
-    d.absorb = core::mem::take(&mut sc.absorb);
+    d.absorb = absorb;
     d.link_absorb = link_absorb;
     d.block_cooldown_ms = *block_cooldown_ms;
     [d.racial_reduction, d.racial_defense] =
         crate::racial::defense_against(&def.racial, &atk.profile.race);
     combat::take_attack(&rules.formulas, &mut attack, &mut d, rng, &mut sc.result);
     *block_cooldown_ms = d.block_cooldown_ms;
-    absorb.clone_from_slice(&d.absorb);
-    sc.absorb = core::mem::take(&mut d.absorb);
-    sc.absorb.clear();
     sc.damage = core::mem::take(&mut attack.damage);
     sc.damage.clear();
     let damage = (*life - d.life).max(0.0);
@@ -3243,7 +3236,7 @@ fn defender<'a>(rules: &Rules, def: &'a Profile, life: f32, def_debuffs: &Debuff
         // types 55 `defensiveBlockModifier` / 56 `defensiveBlockAmountModifier`,
         // character attribute 25 shortens the recovery).
         shield: def.shield,
-        absorb: Vec::new(),
+        absorb: &mut [],
         link_absorb: 0.0,
         block_cooldown_ms: 0,
         block_recovery_reduction: def.sheet.block_recovery_reduction,
@@ -3404,7 +3397,7 @@ pub fn player_from_items(
     // The items' fields, then the sets' and the items' general armor, summed in that order. Armor pieces protect
     // their body region only (hit regions, `combatRegion*Chance`); the rest of the protection is general.
     let mut totals = Totals::default();
-    let mut regions: BTreeMap<Region, f32> = BTreeMap::new();
+    let mut regions: RegionArmor = [None; REGION_SLOTS];
     for (n, i) in items.iter().enumerate() {
         let sums = i.sums(db);
         extra_armor += sums.extra_armor;
@@ -3520,11 +3513,35 @@ pub fn player_from_items(
     Some(p)
 }
 
+const REGION_SLOTS: usize = Region::Shoulders as usize + 1;
+
+/// A profile's armor per body region while it is summed: indexed by `Region as usize`, `None` for a region without
+/// an entry.
+type RegionArmor = [Option<f32>; REGION_SLOTS];
+
+/// The regions with an entry, in `Region` order ([`Profile::armor_regions`]).
+fn region_list(armor: &RegionArmor) -> Vec<(Region, f32)> {
+    use Region as R;
+    [
+        R::FullyProtected,
+        R::Unprotected,
+        R::Head,
+        R::Torso,
+        R::Arms,
+        R::Legs,
+        R::Feet,
+        R::Shoulders,
+    ]
+    .into_iter()
+    .filter_map(|r| armor[r as usize].map(|v| (r, v)))
+    .collect()
+}
+
 /// Adds one field of a worn item (or set) into a player's totals: an armor piece's protection goes to its body region
 /// (`region`), the rest to the totals.
 fn add_item_field(
     totals: &mut Stats,
-    regions: &mut BTreeMap<Region, f32>,
+    regions: &mut RegionArmor,
     region: Option<Region>,
     k: Sym,
     v: f32,
@@ -3532,7 +3549,7 @@ fn add_item_field(
     if let Some(r) = region
         && k == stat!("defensiveProtection")
     {
-        *regions.entry(r).or_insert(0.0) += v;
+        *regions[r as usize].get_or_insert(0.0) += v;
     } else {
         totals.add(k, v);
     }

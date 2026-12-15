@@ -16,7 +16,7 @@
 //! weapon checks ([`qualifies`]).
 use crate::equip::{HandState, WeaponType};
 use crate::stats::level_value;
-use gd_formats::arz::Record;
+use gd_formats::arz::{Derived, Record, Side};
 use gd_rules::Rng;
 
 /// Dual-wield flags and their hand-state bits (
@@ -62,6 +62,35 @@ pub fn weapon_list_override<'a>(learned: &[&'a Record], gear: &[&'a Record]) -> 
         .copied()
 }
 
+/// A record's weapon qualification fields, read once ([`qualifying`]).
+struct Qualifying {
+    /// Bit `1 << Weapon_Type` of each listed [`WEAPON_FLAGS`] field; 0: no flags.
+    weapons: u32,
+    /// [`DUAL_WIELD_FLAGS`] bits of the set fields.
+    dual: u32,
+    unarmed: bool,
+}
+
+fn qualifying(rec: &Record) -> Derived<'static, Qualifying> {
+    static BAKED: Side<Qualifying> = Side::new();
+    BAKED.get_or_fresh(rec, || Qualifying {
+        weapons: WEAPON_FLAGS
+            .iter()
+            .filter(|(k, _)| rec.bool(k))
+            .fold(0, |m, &(_, w)| m | 1 << w as u32),
+        dual: DUAL_WIELD_FLAGS
+            .iter()
+            .filter(|(k, _)| rec.bool(k))
+            .fold(0, |m, (_, bits)| m | bits),
+        unarmed: rec.bool("unarmedOnly"),
+    })
+}
+
+/// The [`DUAL_WIELD_FLAGS`] bits `rec` sets (`Skill::GetQualifyingDualWeapons` of its own record).
+pub(crate) fn dual_bits(rec: &Record) -> u32 {
+    qualifying(rec).dual
+}
+
 /// Whether `rec` can be used with these weapons: `Skill::QualifyingWeapon`
 /// (no flags, or either hand's type listed) and `QualifyingHandState`
 /// (dual-wield flags against the hand state; `unarmedOnly` needs empty
@@ -74,22 +103,15 @@ pub fn qualifies(
     right: Option<WeaponType>,
     left: Option<WeaponType>,
 ) -> bool {
-    let flags = list_from.unwrap_or(rec);
-    let (mut listed, mut held) = (false, false);
-    for (k, w) in WEAPON_FLAGS {
-        if flags.bool(k) {
-            listed = true;
-            held |= Some(w) == right || Some(w) == left;
-        }
-    }
-    if listed && !held {
+    let own = qualifying(rec);
+    let listed = list_from.map(qualifying);
+    let flags = listed.as_deref().unwrap_or(&*own);
+    let bit = |w: Option<WeaponType>| w.map_or(0, |w| 1u32 << w as u32);
+    if flags.weapons != 0 && flags.weapons & (bit(right) | bit(left)) == 0 {
         return false;
     }
     let hs = HandState::from_weapons(right, left) as u32;
-    let dual = DUAL_WIELD_FLAGS
-        .iter()
-        .filter(|(k, _)| flags.bool(k))
-        .fold(0, |m, (_, bits)| m | bits);
+    let dual = flags.dual;
     let mut ok = true;
     if dual != 0 {
         if dual & 1 != 0 {
@@ -111,7 +133,7 @@ pub fn qualifies(
             ok = hs == 10 || hs == 11;
         }
     }
-    if rec.bool("unarmedOnly") {
+    if own.unarmed {
         return ok && hs == 0;
     }
     ok

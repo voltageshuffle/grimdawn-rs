@@ -20,10 +20,10 @@ impl UserData for Obj {
             } else {
                 s.entities.get(o.id).map(|e| e.record)
             };
-            Ok(record.map_or_else(String::new, |r| r.as_str().to_owned()))
+            Ok(record.map_or("", Sym::as_str))
         });
         // Player.GetPlayerName (`LuaPlayer::GetPlayerName`): always `Game::emptyWideString`.
-        m.add_method("GetPlayerName", |_, _, _: MultiValue| Ok(String::new()));
+        m.add_method("GetPlayerName", |_, _, _: MultiValue| Ok(""));
         // `obj:IsType()`: the object already passed its fetching class's check; the static
         // `Class.IsType(id)` is on the class tables.
         m.add_method("IsType", |_, _, _: MultiValue| Ok(true));

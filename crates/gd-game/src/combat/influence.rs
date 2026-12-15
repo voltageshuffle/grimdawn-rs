@@ -327,11 +327,7 @@ pub(super) fn disrupt_skills(
                 .filter(|s| s.1 > 0)
                 .map(|s| s.0)
                 .collect();
-            names.extend(
-                gd_sim::skills::item_skill_grants(data.db, &loadout.items)
-                    .into_iter()
-                    .map(|g| g.skill),
-            );
+            names.extend(loadout.item_granted.iter().map(|g| g.skill));
             names.extend(loadout.granted.iter().map(|g| g.0));
             names.retain(|n| !n.as_str().starts_with("records/skills/default/"));
             names.sort_unstable();

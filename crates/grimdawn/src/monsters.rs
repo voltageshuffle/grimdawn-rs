@@ -62,8 +62,10 @@ fn spawn_test_monsters(
         let Some(y) = nav.0.ground([*x, 100.0, *z]) else {
             return true;
         };
+        let record = Sym::new(rec);
         let m = gd_game::monsters::MonsterState {
-            record: Sym::new(rec),
+            record,
+            class: gd_game::monsters::class_of(assets.data.db, record),
             level,
             position: Vec3::new(*x, y, *z),
             yaw: 0.0,
@@ -388,9 +390,9 @@ fn draw_ambush_dissolve(
         let path = data
             .db
             .get_sym(monster.record)
-            .and_then(|r| r.str("ambushDissolveTexture").map(str::to_owned))
-            .unwrap_or_else(|| "System/Textures/Cloud.tex".into());
-        let Some(tex) = textures.get(&data, gd_formats::sym::Sym::new(&path), &mut images) else {
+            .and_then(|r| r.str("ambushDissolveTexture"))
+            .unwrap_or("System/Textures/Cloud.tex");
+        let Some(tex) = textures.get(&data, gd_formats::sym::Sym::new(path), &mut images) else {
             continue;
         };
         let mut list = Vec::new();

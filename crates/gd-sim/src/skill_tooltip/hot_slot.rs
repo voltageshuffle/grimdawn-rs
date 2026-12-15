@@ -127,16 +127,23 @@ pub fn hot_slot_lines(
         return Vec::new();
     };
     let item_skill = granted.is_some();
-    let mut book = ctx.book.clone();
-    if let Some(l) = granted {
-        let sym = Sym::new(skill);
-        book.skills.retain(|(n, _)| *n != sym);
-        book.skills.push((sym, l));
-        book.touched();
-    }
-    let ctx = &SkillTipCtx {
-        book: &book,
-        ..*ctx
+    let book;
+    let granted_ctx;
+    let ctx = match granted {
+        Some(l) => {
+            let sym = Sym::new(skill);
+            let mut b = ctx.book.clone();
+            b.skills.retain(|(n, _)| *n != sym);
+            b.skills.push((sym, l));
+            b.touched();
+            book = b;
+            granted_ctx = SkillTipCtx {
+                book: &book,
+                ..*ctx
+            };
+            &granted_ctx
+        }
+        None => ctx,
     };
     let disp = display_record_ref(ctx.db, skill).unwrap_or(rec);
     let mut out = heading_lines(ctx, disp);

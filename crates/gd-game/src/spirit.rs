@@ -28,6 +28,7 @@
 use crate::combat::{Invincible, MonsterAi, Suicide};
 use crate::nav::Nav;
 use crate::prelude::*;
+use crate::turrets::same_record;
 use gd_game_core::character::{CharState, Character};
 use gd_game_core::combat::{Combatant, ControllerClass, Dead};
 use gd_game_core::data::GameData;
@@ -61,11 +62,6 @@ pub struct SpiritHost {
     pub attackers: Vec<Entity>,
     /// `ControllerSpiritHost.assignedSpirits`.
     pub assigned: Vec<Entity>,
-}
-
-fn same_record(a: &str, b: &str) -> bool {
-    a.replace('\\', "/")
-        .eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
 impl SpiritHost {

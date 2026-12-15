@@ -92,50 +92,49 @@ pub fn collect(
             .iter()
             .zip(rts)
             .enumerate()
-            .map(|(ti, (t, r))| TaskView {
-                name: plain(q.texts.get(t.name_text)),
-                description: plain(q.texts.get(t.desc_text)),
-                state: r.state,
-                finished: r.finished[d],
-                objectives: t
-                    .objectives
-                    .iter()
-                    .zip(&r.objectives)
-                    .enumerate()
-                    .map(|(oi, (o, ort))| {
-                        (
-                            gd_game_core::story::objective_text(
-                                fonts.tags,
-                                story,
-                                q.texts.get(o.text).to_owned(),
-                                (qi, ti, oi),
-                                o,
-                            ),
-                            ort.satisfied == 1,
-                        )
-                    })
-                    .filter(|(t, _)| !t.is_empty())
-                    .collect(),
-                rewards: t
-                    .rewards
-                    .iter()
-                    .map(|e| event_text(&fonts, plain(q.texts.get(e.text)), &e.actions))
-                    .filter(|t| !t.is_empty())
-                    .collect(),
-                reward_items: t
-                    .rewards
-                    .iter()
-                    .filter(|e| {
-                        event_text(&fonts, plain(q.texts.get(e.text)), &e.actions).is_empty()
-                    })
-                    .flat_map(|e| e.actions.iter())
-                    .filter_map(|a| match a {
-                        gd_formats::qst::Action::GiveItem { item, count } if *count > 0 => {
-                            Some(item.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect(),
+            .map(|(ti, (t, r))| {
+                // A reward event with text lists that text; one without lists the items it gives.
+                let (mut rewards, mut reward_items) = (Vec::new(), Vec::new());
+                for e in &t.rewards {
+                    let text = event_text(&fonts, plain(q.texts.get(e.text)), &e.actions);
+                    if text.is_empty() {
+                        reward_items.extend(e.actions.iter().filter_map(|a| match a {
+                            gd_formats::qst::Action::GiveItem { item, count } if *count > 0 => {
+                                Some(item.clone())
+                            }
+                            _ => None,
+                        }));
+                    } else {
+                        rewards.push(text);
+                    }
+                }
+                TaskView {
+                    name: plain(q.texts.get(t.name_text)),
+                    description: plain(q.texts.get(t.desc_text)),
+                    state: r.state,
+                    finished: r.finished[d],
+                    objectives: t
+                        .objectives
+                        .iter()
+                        .zip(&r.objectives)
+                        .enumerate()
+                        .map(|(oi, (o, ort))| {
+                            (
+                                gd_game_core::story::objective_text(
+                                    fonts.tags,
+                                    story,
+                                    q.texts.get(o.text).to_owned(),
+                                    (qi, ti, oi),
+                                    o,
+                                ),
+                                ort.satisfied == 1,
+                            )
+                        })
+                        .filter(|(t, _)| !t.is_empty())
+                        .collect(),
+                    rewards,
+                    reward_items,
+                }
             })
             .collect();
         quests.push(QuestEntry {

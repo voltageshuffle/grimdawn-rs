@@ -500,7 +500,8 @@ pub(super) fn collect_preload(
     if sounds.holds.is_empty() && sounds.preload.is_empty() {
         return;
     }
-    let mut landed: Vec<(u32, Option<Loaded>)> = Vec::new();
+    let mut landed = core::mem::take(&mut sounds.landed);
+    landed.clear();
     let mut i = 0;
     while i < sounds.preload.len() {
         if let Some(result) = sounds.preload[i].poll() {
@@ -546,6 +547,7 @@ pub(super) fn collect_preload(
         }
         sounds.held.push(Held { owner, files });
     }
+    sounds.landed = landed;
 }
 
 /// A creature's `CharacterSounds` paks warmed when it spawns.
@@ -613,11 +615,7 @@ pub(super) fn preload_sounds(
                 paks.extend(gd_game::char_sounds::sound(&data, c, slot));
             }
             if let Some(rec) = data.db.get_sym(c.record) {
-                paks.extend(
-                    CALLBACK_PAKS
-                        .iter()
-                        .filter_map(|k| rec.str(k).filter(|s| !s.is_empty())),
-                );
+                paks.extend(CALLBACK_PAKS.iter().filter_map(|k| rec.str(k)));
             }
         }
         // `Holdings::of` includes the shown weapon enchantment's swipe / hit paks

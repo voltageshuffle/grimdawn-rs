@@ -64,25 +64,24 @@ pub struct Ambience {
 /// `BossMusicSession::Update`: intro, loop, then the boss death or player death stinger; each state's
 /// sound is one entity.
 struct Boss {
-    name: String,
-    looping: Option<(String, f32)>,
-    boss_death: Option<(String, f32)>,
-    player_death: Option<(String, f32)>,
+    name: &'static str,
+    looping: Option<(&'static str, f32)>,
+    boss_death: Option<(&'static str, f32)>,
+    player_death: Option<(&'static str, f32)>,
     /// `EndXFadeMS`: the fade of the playing sound when a stinger starts.
     end_fade: f32,
     state: u8,
     sound: Option<Entity>,
 }
 
-fn boss_track(rec: &Record, key: &str, vkey: &str) -> Option<(String, f32)> {
-    rec.str(key)
-        .map(|p| (p.to_owned(), rec.f32(vkey).unwrap_or(1.0)))
+fn boss_track(rec: &Record, key: &str, vkey: &str) -> Option<(&'static str, f32)> {
+    rec.str(key).map(|p| (p, rec.f32(vkey).unwrap_or(1.0)))
 }
 
 /// A monster's `MonsterMusic` facts.
 #[derive(Component)]
 pub(super) struct MonsterMusic {
-    name: String,
+    name: &'static str,
     radius: f32,
     ignore_layer: bool,
 }
@@ -96,11 +95,11 @@ pub(super) fn cache_monster_music(
         let Some(rec) = data.db.get_sym(m.record) else {
             continue;
         };
-        let Some(name) = rec.str("MonsterMusic").filter(|n| !n.is_empty()) else {
+        let Some(name) = rec.str("MonsterMusic") else {
             continue;
         };
         commands.entity(e).try_put(MonsterMusic {
-            name: name.to_owned(),
+            name,
             radius: rec.f32("MonsterMusicRadius").unwrap_or(0.0),
             ignore_layer: rec.bool("ignoreBossMusicLayer"),
         });
@@ -141,13 +140,13 @@ fn is_day_now(is_day: Option<&gd_game_core::day_clock::IsDay>, tod: f32) -> bool
 }
 
 struct AmbientLoop {
-    path: Option<String>,
+    path: Option<&'static str>,
     volume: f32,
 }
 
 #[derive(Default)]
 struct ShotClass {
-    paths: Vec<String>,
+    paths: Vec<&'static str>,
     force2d: Vec<bool>,
     volume: f32,
     min: i32,
@@ -349,7 +348,7 @@ pub(super) fn boss_and_event_music(
         );
         if amb.boss.is_none()
             && (amb.in_boss_zone || mm.ignore_layer)
-            && let Some(rec) = data.db.get(&mm.name)
+            && let Some(rec) = data.db.get(mm.name)
         {
             info!("boss music: {}", mm.name);
             if let Some((e, name)) = amb.event.take() {
@@ -359,9 +358,9 @@ pub(super) fn boss_and_event_music(
             amb.music.stop();
             amb.music_record = None;
             let sound = boss_track(rec, "IntroMusic", "IntroVolume")
-                .and_then(|(p, v)| play_once(&mut commands, &data, sounds, &p, v));
+                .and_then(|(p, v)| play_once(&mut commands, &data, sounds, p, v));
             amb.boss = Some(Boss {
-                name: mm.name.clone(),
+                name: mm.name,
                 looping: boss_track(rec, "LoopMusic", "LoopingVolume"),
                 boss_death: boss_track(rec, "BossDeathMusic", "BossDeathVolume"),
                 player_death: boss_track(rec, "PlayerDeathMusic", "PlayerDeathVolume"),
@@ -375,7 +374,7 @@ pub(super) fn boss_and_event_music(
         let bosses_dead =
             !amb.tracked.is_empty() && amb.tracked.iter().all(|e| monsters.get(*e).is_err());
         let playing = boss.sound.is_some_and(|e| alive_sounds.contains(e));
-        let mut play = |track: &Option<(String, f32)>, commands: &mut Commands| {
+        let mut play = |track: &Option<(&'static str, f32)>, commands: &mut Commands| {
             track
                 .as_ref()
                 .and_then(|(p, v)| play_once(commands, &data, sounds, p, *v))
@@ -441,12 +440,7 @@ pub(super) fn boss_and_event_music(
         .is_some_and(|(e, _)| !alive_sounds.contains(*e))
         && let Some((_, name)) = amb.event.take()
     {
-        match data
-            .db
-            .get(&name)
-            .and_then(|r| r.str("randomMusicPak"))
-            .filter(|p| !p.is_empty())
-        {
+        match data.db.get(&name).and_then(|r| r.str("randomMusicPak")) {
             Some(pak) => {
                 amb.music_record = Some(pak.to_owned());
                 amb.music.load(pak, MUSIC_SWITCH_MS, false, false);
@@ -566,7 +560,7 @@ pub(super) fn drive_sessions(
                 |rec| {
                     let night = uses_night(rec, slot.flag);
                     AmbientLoop {
-                        path: rec.str(&skey(night, "ambientLoop")).map(str::to_owned),
+                        path: rec.str(&skey(night, "ambientLoop")),
                         volume: rec.f32(&skey(night, "ambientLoopVolume")).unwrap_or(1.0),
                     }
                 },
@@ -581,7 +575,7 @@ pub(super) fn drive_sessions(
             b.set_if_neq(BaseVolume(v));
             continue;
         }
-        if let Some(path) = &l.path
+        if let Some(path) = l.path
             && let Ok(f) = sounds.file_or_fetch(&data, path)
         {
             info!("ambience: {path}");
@@ -674,7 +668,7 @@ pub(super) fn ambient_oneshots(
             continue;
         }
         let pick = gd_game_core::rng::usize(..class.paths.len());
-        let f = match sounds.file_or_fetch(&data, &class.paths[pick]) {
+        let f = match sounds.file_or_fetch(&data, class.paths[pick]) {
             Ok(f) => f,
             Err(true) => continue,
             Err(false) => {

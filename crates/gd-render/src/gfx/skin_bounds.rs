@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use anvil_gfx::view::{Bone, bone_matrix};
 use anvil_scene::math::{Vec3, Vec3A};
-use anvil_scene::mesh::Mesh;
+use anvil_scene::mesh::{Indices, Mesh};
 
 pub(super) struct SkinBounds {
     center: Vec3A,
@@ -24,7 +24,18 @@ impl SkinBounds {
             || mesh.indices.is_empty()
             || joints.len() != positions.len()
             || weights.len() != positions.len()
-            || mesh.indices.iter().any(|i| i >= positions.len())
+            || match &mesh.indices {
+                Indices::U16(v) => v
+                    .iter()
+                    .copied()
+                    .max()
+                    .is_some_and(|m| usize::from(m) >= positions.len()),
+                Indices::U32(v) => v
+                    .iter()
+                    .copied()
+                    .max()
+                    .is_some_and(|m| m as usize >= positions.len()),
+            }
         {
             return None;
         }
@@ -80,7 +91,8 @@ impl SkinBounds {
         let mut magnitude = Vec3A::ZERO;
         let extent = self.center.abs() + self.half;
         for &index in &self.joints {
-            let m = &bone_matrix(&palette[usize::from(index)]);
+            // SAFETY: every joint is at most `max_joint`, which `palette` holds (checked above).
+            let m = &bone_matrix(unsafe { palette.get_unchecked(usize::from(index)) });
             if !m.is_finite() {
                 return None;
             }

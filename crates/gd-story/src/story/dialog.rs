@@ -267,13 +267,12 @@ fn find(step: &Step, index: u32) -> Option<&Step> {
 fn steps_of<'a>(conv: &'a Conversation, step: &'a Step) -> &'a [Step] {
     let mut s = step;
     for _ in 0..64 {
-        match (
-            s.kind,
-            s.children.is_empty(),
-            s.link.and_then(|l| find(&conv.root, l)),
-        ) {
-            (StepType::Link, true, Some(t)) => s = t,
-            _ => break,
+        if s.kind != StepType::Link || !s.children.is_empty() {
+            break;
+        }
+        match s.link.and_then(|l| find(&conv.root, l)) {
+            Some(t) => s = t,
+            None => break,
         }
     }
     &s.children
@@ -283,13 +282,12 @@ fn steps_of<'a>(conv: &'a Conversation, step: &'a Step) -> &'a [Step] {
 fn actions_of<'a>(conv: &'a Conversation, step: &'a Step) -> &'a [gd_formats::qst::Action] {
     let mut s = step;
     for _ in 0..64 {
-        match (
-            s.kind,
-            s.actions.is_empty(),
-            s.link.and_then(|l| find(&conv.root, l)),
-        ) {
-            (StepType::Link, true, Some(t)) => s = t,
-            _ => break,
+        if s.kind != StepType::Link || !s.actions.is_empty() {
+            break;
+        }
+        match s.link.and_then(|l| find(&conv.root, l)) {
+            Some(t) => s = t,
+            None => break,
         }
     }
     &s.actions
@@ -321,9 +319,12 @@ impl Story {
             if !self.eval_conditions(s.conditions.as_ref(), &[]) {
                 return false;
             }
-            match (s.kind, s.link.and_then(|l| find(&conv.root, l))) {
-                (StepType::Link, Some(t)) => s = t,
-                _ => return true,
+            if s.kind != StepType::Link {
+                return true;
+            }
+            match s.link.and_then(|l| find(&conv.root, l)) {
+                Some(t) => s = t,
+                None => return true,
             }
         }
         true
@@ -621,19 +622,8 @@ impl Story {
         if p != Punctuation::None {
             return p;
         }
-        let mut refs = Vec::new();
-        collect_complete_refs(&conv.root, &mut refs);
-        for quest in refs {
-            let Some(qi) = self.quests.defs.by_path(quest) else {
-                continue;
-            };
-            if self.quests.rt[qi]
-                .tasks
-                .iter()
-                .any(|t| t.state == super::quest::STATE_IN_PROGRESS)
-            {
-                return Punctuation::QuestionGray;
-            }
+        if self.completes_quest_in_progress(&conv.root) {
+            return Punctuation::QuestionGray;
         }
         match self.first_speech(conv, &conv.root) {
             None => Punctuation::None,
@@ -699,18 +689,26 @@ impl Story {
     }
 }
 
-/// The quests of the `CompleteQuestTask` actions of a step tree, in
-/// `CollectQuestReferences` order (link steps are not entered).
-fn collect_complete_refs<'a>(step: &'a Step, out: &mut Vec<&'a str>) {
-    if step.kind == StepType::Link {
-        return;
-    }
-    for a in &step.actions {
-        if let gd_formats::qst::Action::CompleteQuestTask { quest, .. } = a {
-            out.push(quest);
+impl Story {
+    /// Whether a quest of the `CompleteQuestTask` actions of a step tree (`CollectQuestReferences`: link steps are
+    /// not entered) has a task in progress.
+    fn completes_quest_in_progress(&self, step: &Step) -> bool {
+        if step.kind == StepType::Link {
+            return false;
         }
-    }
-    for c in &step.children {
-        collect_complete_refs(c, out);
+        step.actions.iter().any(|a| {
+            let gd_formats::qst::Action::CompleteQuestTask { quest, .. } = a else {
+                return false;
+            };
+            self.quests.defs.by_path(quest).is_some_and(|qi| {
+                self.quests.rt[qi]
+                    .tasks
+                    .iter()
+                    .any(|t| t.state == super::quest::STATE_IN_PROGRESS)
+            })
+        }) || step
+            .children
+            .iter()
+            .any(|c| self.completes_quest_in_progress(c))
     }
 }

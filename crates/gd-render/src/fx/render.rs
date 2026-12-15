@@ -135,11 +135,12 @@ pub fn half_extents(particles: &[Particle], anchor: Vec3) -> Vec3 {
 
 /// `.tex` → 2D array image, one layer per flipbook frame. From the first frame that does not match frame 0's
 /// size / format / mip count on, the frames are dropped.
-pub fn flipbook_image(tex: &gd_formats::tex::Tex) -> anyhow::Result<(Image, u32)> {
-    let mut first = crate::textures::dds_to_image(&tex.frames[0])?;
+pub fn flipbook_image(tex: gd_formats::tex::Tex) -> anyhow::Result<(Image, u32)> {
+    let mut frames = tex.frames.into_iter();
+    let mut first = crate::textures::dds_to_image(frames.next().expect("a TEX has a frame"))?;
     let mut data = first.data.take().unwrap_or_default();
     let mut layers = 1;
-    for f in &tex.frames[1..] {
+    for f in frames {
         let img = crate::textures::dds_to_image(f)?;
         if img.size() != first.size()
             || img.format != first.format

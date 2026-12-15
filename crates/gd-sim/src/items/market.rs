@@ -144,7 +144,8 @@ fn refresh(
             record.i32(&format!("marketNum{c}{k}")).unwrap_or(0).max(0)
         })
     };
-    let (lo, hi) = (count("Min"), count("Max").max(count("Min")));
+    let lo = count("Min");
+    let hi = count("Max").max(lo);
     // `MarketMiniMart::Refresh`: int arithmetic, wrapping.
     let span = hi.wrapping_sub(lo).wrapping_add(1) as u32;
     // Bad-data guard: a huge `marketNum*Max` would loop for minutes.
@@ -416,10 +417,10 @@ pub fn prices(
 /// The item at `cell` of a merchant's tab `tab` (`pages`: its stock, `buyback`: the stored sale price per
 /// buyback cell) and its price: the buyback tab charges the stored sale price (`Market::GetBuyPrice`:
 /// without the faction discount or the `marketCostAdjustment` markup), the rest [`prices`]' buy price with
-/// the faction `discount`.
+/// the faction `discount`. The item is borrowed from `pages`.
 #[allow(clippy::too_many_arguments, reason = "flat price inputs")]
-pub fn stock_price(
-    pages: &[Sack<Item>],
+pub fn stock_price<'a>(
+    pages: &'a [Sack<Item>],
     buyback: Option<&HashMap<(u32, u32), u64>>,
     idb: &Database,
     market: &str,
@@ -427,7 +428,7 @@ pub fn stock_price(
     cell: (u32, u32),
     difficulty: usize,
     discount: i32,
-) -> Option<(Item, u64)> {
+) -> Option<(&'a Item, u64)> {
     let placed = pages
         .get(tab.min(VENDOR_TABS - 1))?
         .item_at(cell.0, cell.1)?;
@@ -442,5 +443,5 @@ pub fn stock_price(
                 .0
         }
     };
-    Some((placed.item.clone(), buy))
+    Some((&placed.item, buy))
 }

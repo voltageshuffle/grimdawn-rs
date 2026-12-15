@@ -196,7 +196,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let mut defines: Vec<&str> = FEATURE_DEFINES
         .iter()
-        .filter(|(feature, _)| std::env::var_os(feature).is_some())
+        .filter(|(feature, _)| on(feature))
         .map(|&(_, define)| define)
         .collect();
     // anvil-gfx's `skin-affine` feature: the shared `anvil_mesh` module reads 3x4 bones, as the palettes written here.

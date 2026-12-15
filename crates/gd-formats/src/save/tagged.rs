@@ -78,16 +78,21 @@ fn is_key_at(d: &[u8], p: usize) -> bool {
 }
 
 fn stringy_key(k: &str) -> bool {
-    let l = k.to_ascii_lowercase();
-    l.contains("name") || l.contains("path") || l.contains("file")
+    let has = |w: &[u8]| {
+        k.as_bytes()
+            .windows(w.len())
+            .any(|x| x.eq_ignore_ascii_case(w))
+    };
+    has(b"name") || has(b"path") || has(b"file")
 }
 
-fn key_at(d: &[u8], p: usize) -> Option<(String, usize)> {
+/// The key bytes at `p` and the offset after them.
+fn key_at(d: &[u8], p: usize) -> Option<(&[u8], usize)> {
     if p == d.len() || !is_key_at(d, p) {
         return None;
     }
     let n = u32_at(d, p)? as usize;
-    Some((bytes_to_string(&d[p + 4..p + 4 + n]), p + 4 + n))
+    Some((&d[p + 4..p + 4 + n], p + 4 + n))
 }
 
 /// A `formulas.gst` header: `begin_block` then `formulasVersion`. Detected by
@@ -96,17 +101,18 @@ fn formulas_header(d: &[u8]) -> bool {
     let Some((key, p)) = key_at(d, 0) else {
         return false;
     };
-    key == "begin_block" && key_at(d, p + 4).is_some_and(|(k, _)| k == "formulasVersion")
+    key == b"begin_block" && key_at(d, p + 4).is_some_and(|(k, _)| k == b"formulasVersion")
 }
 
 fn expect_key(d: &[u8], p: &mut usize, expect: &str) -> Result<()> {
     match key_at(d, *p) {
-        Some((key, next)) if key == expect => {
+        Some((key, next)) if key == expect.as_bytes() => {
             *p = next;
             Ok(())
         }
         Some((key, _)) => bail!(
-            "formulas.gst: expected \"{expect}\", found \"{key}\" at {:#x}",
+            "formulas.gst: expected \"{expect}\", found \"{}\" at {:#x}",
+            bytes_to_string(key),
             *p
         ),
         None => bail!("formulas.gst: expected \"{expect}\" at {:#x}", *p),
@@ -292,8 +298,10 @@ impl Tagged {
     /// closing `end_block`) and bumps `numEntries`; false if already known.
     pub fn learn_formula(&mut self, record: &str) -> bool {
         if self
-            .formula_records()
+            .entries
             .iter()
+            .filter(|e| e.key == "itemName")
+            .filter_map(|e| e.value.as_str())
             .any(|r| r.eq_ignore_ascii_case(record))
         {
             return false;

@@ -188,7 +188,6 @@ fn draw_paged_live(
     let style = pick
         .as_ref()
         .and_then(|r| r.str("style"))
-        .map(str::to_owned)
         .unwrap_or_default();
     let (icon_w, icon_h) = (
         ui.sc(p("bitmapWidth", 32.0)),
@@ -204,7 +203,7 @@ fn draw_paged_live(
         .map(|k| {
             icon_w
                 + ui.sc(p("textBoxXSize", 150.0))
-                    .max(ui.text_width(&style, &k.name) + 10.0)
+                    .max(ui.text_width(style, &k.name) + 10.0)
         })
         .fold(1.0f32, f32::max);
     let rows = picks.len().clamp(1, rows_max);
@@ -267,18 +266,15 @@ fn draw_paged_live(
         ),
     );
     ui.border_paths(&FRAME, lr, 1.0);
-    let hover_bitmap = pick
-        .as_ref()
-        .and_then(|r| r.str("displayBitmap"))
-        .map(str::to_owned);
+    let hover_bitmap = pick.as_ref().and_then(|r| r.str("displayBitmap"));
     let (text_x, text_h) = (ui.sc(p("textBoxX", 37.0)), ui.sc(p("textBoxYSize", 32.0)));
-    let text_lh = ui.line_height(&style);
+    let text_lh = ui.line_height(style);
     let draw_pick =
         |ui: &mut Ui, k: &Pick, cx: f32, cy: f32, hovered: bool, t: Option<LiveTint>| {
             let tint_rect = URect::new(cx + icon_w, cy, col_w - icon_w, icon_h);
             if let Some(t) = t {
                 if k.look != PickLook::Disabled
-                    && let Some((img, _)) = hover_bitmap.as_deref().and_then(|p| ui.image(p))
+                    && let Some((img, _)) = hover_bitmap.and_then(|p| ui.image(p))
                 {
                     let e = ui.quad_stretch(img, tint_rect, Color::srgba(1.0, 1.0, 1.0, 0.55));
                     let mut e = ui.commands.entity(e);
@@ -288,9 +284,7 @@ fn draw_paged_live(
                         LiveTint::Arrow(next) => e.insert(ArrowHover(next)),
                     };
                 }
-            } else if hovered
-                && let Some((img, _)) = hover_bitmap.as_deref().and_then(|p| ui.image(p))
-            {
+            } else if hovered && let Some((img, _)) = hover_bitmap.and_then(|p| ui.image(p)) {
                 ui.quad_stretch(img, tint_rect, Color::srgba(1.0, 1.0, 1.0, 0.55));
             }
             let disabled = k.look == PickLook::Disabled;
@@ -319,7 +313,7 @@ fn draw_paged_live(
                 PickLook::Selected => Some([0.4, 0.6, 1.0]),
             };
             ui.text_line_colored(
-                &style,
+                style,
                 Vec2::new(cx + text_x, (cy + (text_h - text_lh) * 0.5).round()),
                 &k.name,
                 Color::WHITE,

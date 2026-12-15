@@ -152,24 +152,24 @@ impl Story {
     /// list is used up. `CheckRandomValue` reads the entry at the index (none for an empty list). PORT: the list is built on the first execution, not at quest load, and shuffled
     /// (Fisher–Yates) with [`Self::rng`].
     pub fn random_value(&mut self, name: &str, min: u32, max: u32) {
-        let key = RandomValues::key(name);
-        if !self.random_values.0.contains_key(&key) {
-            let (lo, hi) = (min as i32 as i64, max as i32 as i64);
-            let hi = hi.min(lo + MAX_RANDOM_VALUES - 1);
-            let mut list: Vec<u32> = (lo..=hi).map(|v| v as i32 as u32).collect();
-            for i in (1..list.len()).rev() {
-                let j = self.rng.next() as usize % (i + 1);
-                list.swap(i, j);
-            }
-            self.random_values.0.insert(
-                key,
+        let rng = &mut self.rng;
+        let l = self
+            .random_values
+            .0
+            .entry(RandomValues::key(name))
+            .or_insert_with(|| {
+                let (lo, hi) = (min as i32 as i64, max as i32 as i64);
+                let hi = hi.min(lo + MAX_RANDOM_VALUES - 1);
+                let mut list: Vec<u32> = (lo..=hi).map(|v| v as i32 as u32).collect();
+                for i in (1..list.len()).rev() {
+                    let j = rng.next() as usize % (i + 1);
+                    list.swap(i, j);
+                }
                 RandomList {
                     list,
                     at: usize::MAX,
-                },
-            );
-        }
-        let l = self.random_values.0.get_mut(&key).expect("inserted above");
+                }
+            });
         l.at = if l.at == usize::MAX || l.at + 1 >= l.list.len() {
             0
         } else {

@@ -27,7 +27,6 @@ use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_game_core::character::{CharState, Character};
 use gd_game_core::combat::{Combatant, Dead};
-use gd_game_core::data::GameData;
 
 /// The controller's dodge fields (`ControllerMonster::Load`) and its dodge timer and state.
 #[derive(Clone, Debug, Default)]
@@ -73,7 +72,6 @@ pub fn notify_monsters(
     mut commands: Commands,
     time: Res<Time>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
-    data: Res<GameData>,
     nav: Res<Nav>,
     mut projectiles: Query<(
         Entity,
@@ -131,54 +129,40 @@ pub fn notify_monsters(
                 commands.entity(pe).try_put(NotifyTimer(left));
             }
         }
-        let (owner, hostile, record) = p.owner();
+        let (owner, hostile, radius) = p.owner();
         if !due {
             continue;
         }
-        let radius = data
-            .db
-            .get(record)
-            .and_then(|r| r.f32("notificationRadius"))
-            .unwrap_or(5.0);
         let at = ptf.translation;
         // `AngerManager::AddAnger` scales by the owner's `angerMultiplier` (0 without `causesAnger`);
-        // the player: 1.
-        let mult = monsters
-            .get(owner)
-            .map(|m| {
-                let t = m.2.as_target;
-                if t.causes_anger {
-                    t.anger_multiplier
-                } else {
-                    0.0
-                }
-            })
-            .or_else(|_| {
-                pets.get(owner).map(|p| {
-                    if p.2.causes_anger {
-                        p.2.anger_multiplier
-                    } else {
-                        0.0
-                    }
-                })
-            })
-            .unwrap_or(1.0);
-        // A live monster's or pet's side, else the one the projectile kept.
-        let side = monsters
-            .get(owner)
-            .ok()
-            .map(|m| Side::Monster {
+        // the player: 1. A live monster's or pet's side, else the one the projectile kept.
+        let (mult, side) = if let Ok(m) = monsters.get(owner) {
+            let t = m.2.as_target;
+            let mult = if t.causes_anger {
+                t.anger_multiplier
+            } else {
+                0.0
+            };
+            let side = Side::Monster {
                 pack: m.2.faction,
                 allied: m.7,
-            })
-            .or_else(|| {
-                pets.get(owner).ok().map(|p| {
-                    p.5.map_or(Side::Player, |j| Side::Monster {
-                        pack: j.pack,
-                        allied: j.allied,
-                    })
-                })
-            })
+            };
+            (mult, Some(side))
+        } else if let Ok(o) = pets.get(owner) {
+            let mult = if o.2.causes_anger {
+                o.2.anger_multiplier
+            } else {
+                0.0
+            };
+            let side = o.5.map_or(Side::Player, |j| Side::Monster {
+                pack: j.pack,
+                allied: j.allied,
+            });
+            (mult, Some(side))
+        } else {
+            (1.0, None)
+        };
+        let side = side
             .or_else(|| p.side.clone())
             .unwrap_or_else(|| Side::from_hostile(hostile));
         for (e, tf, mut pet, cb, ch, joined) in &mut pets {

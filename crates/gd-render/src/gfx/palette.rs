@@ -69,21 +69,28 @@ pub struct SkinGroups {
         ),
         usize,
     >,
-    /// Per group, the entity of the first skinned mesh that named it.
-    owners: Vec<Entity>,
+    /// Per group, the first skin that named it: valid from its [`group`](Self::group) to the next
+    /// [`clear`](Self::clear) at most, read by [`palettes`](Self::palettes) only.
+    skins: Vec<SkinRef>,
 }
+
+struct SkinRef(*const SkinnedMesh);
+// SAFETY: a shared reference's pointer, only read.
+unsafe impl Send for SkinRef {}
+// SAFETY: as above.
+unsafe impl Sync for SkinRef {}
 
 impl SkinGroups {
     pub(super) fn clear(&mut self) {
         self.keys.clear();
-        self.owners.clear();
+        self.skins.clear();
     }
 
     pub(super) fn len(&self) -> usize {
-        self.owners.len()
+        self.skins.len()
     }
 
-    pub(super) fn group(&mut self, entity: Entity, skin: &SkinnedMesh) -> usize {
+    pub(super) fn group(&mut self, skin: &SkinnedMesh) -> usize {
         let key = (
             skin.inverse_bindposes.id(),
             skin.joints.len(),
@@ -91,33 +98,37 @@ impl SkinGroups {
             skin.joints.last().copied(),
         );
         *self.keys.entry(key).or_insert_with(|| {
-            self.owners.push(entity);
-            self.owners.len() - 1
+            self.skins.push(SkinRef(skin));
+            self.skins.len() - 1
         })
     }
 
-    /// Every group's palette, in group order; `skin_of` gives a group owner's skin. The skeletons are
-    /// independent and a palette built from the joints visits every joint entity, so the groups are
-    /// built across the task pool.
-    pub(super) fn palettes<'a, 'q>(
+    /// Every group's palette, in group order, into `out` (its contents replaced, capacity kept). The
+    /// skeletons are independent and a palette built from the joints visits every joint entity, so the
+    /// groups are built across the task pool.
+    ///
+    /// # Safety
+    /// Every skin passed to [`group`](Self::group) since the last [`clear`](Self::clear) is still
+    /// borrowed.
+    pub(super) unsafe fn palettes<'a>(
         &self,
-        skin_of: impl Fn(Entity) -> &'q SkinnedMesh + Sync,
         palettes: &'a Query<&SkinPalette>,
         joints: &Query<&GlobalTransform>,
         bindposes: &Assets<SkinnedMeshInverseBindposes>,
-    ) -> Vec<Option<Palette<'a>>> {
-        let mut out: Vec<Option<Palette<'a>>> = Vec::new();
-        out.resize_with(self.owners.len(), || None);
+        out: &mut Vec<Option<Palette<'a>>>,
+    ) {
+        out.clear();
+        out.resize_with(self.skins.len(), || None);
         ComputeTaskPool::get_or_init(TaskPool::default).par_chunks_mut(
-            &mut out,
+            out,
             MIN_GROUPS_PER_TASK,
             |start, slots| {
-                for (&owner, slot) in self.owners[start..].iter().zip(slots) {
-                    *slot = palette_of(skin_of(owner), palettes, joints, bindposes);
+                for (skin, slot) in self.skins[start..].iter().zip(slots) {
+                    // SAFETY: the caller's contract.
+                    *slot = palette_of(unsafe { &*skin.0 }, palettes, joints, bindposes);
                 }
             },
         );
-        out
     }
 }
 

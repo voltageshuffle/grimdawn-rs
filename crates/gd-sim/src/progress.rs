@@ -283,16 +283,17 @@ pub fn gold_drop(
 /// `tagSkillClassName<NN><MM>` (the table is symmetric, the lower number first; NN = enumeration + 1); none
 /// an empty tag.
 pub fn class_tag(db: &Database, book: &crate::skills::SkillBook) -> String {
-    let masteries: Vec<u32> = crate::skills::class_trees(db)
-        .iter()
-        .filter_map(|(_, tree)| {
-            let skills = crate::skills::tree_skills(db, tree);
-            (book.level(*skills.first()?) > 0)
-                .then(|| crate::skills::tree_enumeration(db, &skills))
-                .flatten()
-        })
-        .collect();
-    class_tag_of(&masteries)
+    let (mut masteries, mut n) = ([0u32; 10], 0);
+    for tree in crate::skills::CLASS_TREE_PATHS.iter() {
+        if let Some(m) = crate::skills::tree_mastery(db, tree)
+            && book.level(m) > 0
+            && let Some(e) = crate::skills::tree_enumeration(db, &[m])
+        {
+            masteries[n] = e;
+            n += 1;
+        }
+    }
+    class_tag_of(&masteries[..n])
 }
 
 /// [`class_tag`] of the masteries' enumerations (`GameEngine::GetClassTag(a)` / `GetClassTag(a, b)`).

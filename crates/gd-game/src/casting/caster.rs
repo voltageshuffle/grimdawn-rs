@@ -108,12 +108,14 @@ pub struct Projectile {
     /// A `Skill_AttackProjectileChain`'s spark list, collected at launch: the impact attacks
     /// every entry (`Skill_AttackProjectileChain::TargetResult`).
     pub(crate) chain: Vec<Entity>,
+    /// The record's `notificationRadius` (default 5), read at launch.
+    pub(crate) notify_radius: f32,
 }
 
 impl Projectile {
-    /// Attacker, hostile, record: what `ProjectileBase::NotifyMonsters` reads.
-    pub fn owner(&self) -> (Entity, bool, &str) {
-        (self.attacker, self.hostile, self.record.as_str())
+    /// Attacker, hostile, `notificationRadius`: what `ProjectileBase::NotifyMonsters` reads.
+    pub fn owner(&self) -> (Entity, bool, f32) {
+        (self.attacker, self.hostile, self.notify_radius)
     }
 }
 
@@ -329,7 +331,7 @@ fn end_costly_toggles(commands: &mut Commands, data: &GameData, e: Entity, l: &m
         .iter()
         .filter(|(_, lv)| *lv > 0)
         .map(|&(s, _)| s)
-        .chain(l.item_toggles(data.db).into_iter().map(|t| t.0))
+        .chain(l.item_toggles().map(|t| t.0))
         .collect::<Vec<_>>();
     for s in toggles {
         let Some(r) = data.db.get_sym(s) else {

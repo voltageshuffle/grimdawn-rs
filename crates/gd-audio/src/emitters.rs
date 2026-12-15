@@ -41,12 +41,7 @@ pub fn spawn_emitter(
     at: Vec3,
 ) -> Option<Entity> {
     let rec = data.db.get(record)?;
-    spawn_loop(
-        commands,
-        data,
-        rec.str("ambientSound").filter(|s| !s.is_empty())?,
-        at,
-    )
+    spawn_loop(commands, data, rec.str("ambientSound")?, at)
 }
 
 pub fn spawn_loop(

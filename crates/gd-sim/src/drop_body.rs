@@ -249,8 +249,9 @@ pub struct DropBody {
     pub spin: V3,
     pub half: V3,
     pub friction: f32,
-    /// The kept contact points, per world object.
-    manifolds: Vec<(u64, Vec<ManifoldPoint>)>,
+    /// The kept contact points with their world object, each object's points contiguous: the objects in the order
+    /// their first kept point came, each object's points in the order they joined.
+    manifolds: Vec<(u64, ManifoldPoint)>,
     /// Per-step buffers, empty between steps.
     scratch: Scratch,
 }
@@ -459,48 +460,47 @@ impl DropBody {
                 impulse: 0.0,
                 lateral: 0.0,
             };
-            let at = match self.manifolds.iter().position(|m| m.0 == owner) {
-                Some(i) => i,
-                None => {
-                    self.manifolds.push((owner, Vec::new()));
-                    self.manifolds.len() - 1
-                }
-            };
-            let points = &mut self.manifolds[at].1;
+            let start = self
+                .manifolds
+                .iter()
+                .position(|m| m.0 == owner)
+                .unwrap_or(self.manifolds.len());
+            let len = self.manifolds[start..]
+                .iter()
+                .take_while(|m| m.0 == owner)
+                .count();
+            let points = &mut self.manifolds[start..start + len];
             let near = points
                 .iter()
                 .enumerate()
-                .map(|(i, p)| {
+                .map(|(i, (_, p))| {
                     let d = sub(p.local, point.local);
                     (i, dot(d, d))
                 })
                 .filter(|(_, d)| *d < CONTACT_THRESHOLD * CONTACT_THRESHOLD)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((i, _)) = near {
-                let kept = points[i];
-                points[i] = ManifoldPoint {
+                let kept = points[i].1;
+                points[i].1 = ManifoldPoint {
                     impulse: kept.impulse,
                     lateral: kept.lateral,
                     ..point
                 };
-            } else if points.len() < MANIFOLD_POINTS {
-                points.push(point);
+            } else if len < MANIFOLD_POINTS {
+                self.manifolds.insert(start + len, (owner, point));
             } else {
-                let i = replaced_point(points, point.local);
-                points[i] = point;
+                let i = replaced_point(&core::array::from_fn(|i| points[i].1), point.local);
+                points[i].1 = point;
             }
         }
         let (pos, rot) = (self.pos, self.rot);
-        for (_, points) in &mut self.manifolds {
-            points.retain_mut(|p| {
-                let a = add(pos, rotate(rot, p.local));
-                p.depth = dot(p.n, sub(a, p.world));
-                let drift = sub(sub(a, scale(p.n, p.depth)), p.world);
-                p.depth <= CONTACT_THRESHOLD
-                    && dot(drift, drift) <= CONTACT_THRESHOLD * CONTACT_THRESHOLD
-            });
-        }
-        self.manifolds.retain(|m| !m.1.is_empty());
+        self.manifolds.retain_mut(|(_, p)| {
+            let a = add(pos, rotate(rot, p.local));
+            p.depth = dot(p.n, sub(a, p.world));
+            let drift = sub(sub(a, scale(p.n, p.depth)), p.world);
+            p.depth <= CONTACT_THRESHOLD
+                && dot(drift, drift) <= CONTACT_THRESHOLD * CONTACT_THRESHOLD
+        });
     }
 
     pub fn step(&mut self, world: &[Tri]) -> bool {
@@ -515,7 +515,7 @@ impl DropBody {
         let touching = !self.manifolds.is_empty();
         if touching {
             let mu = self.friction.clamp(0.0, MAX_FRICTION);
-            let count = self.manifolds.iter().map(|m| m.1.len()).sum();
+            let count = self.manifolds.len();
             let (normals, frictions) = (&mut sc.normals, &mut sc.frictions);
             normals.clear();
             frictions.clear();
@@ -523,7 +523,7 @@ impl DropBody {
             frictions.reserve(count);
             let (v0, w0) = (self.vel, self.spin);
             let (mut v, mut w) = (self.vel, self.spin);
-            for c in self.manifolds.iter().flat_map(|m| &m.1) {
+            for (_, c) in &self.manifolds {
                 let r = rotate(self.rot, c.local);
                 let pv = self.point_vel(v0, w0, r);
                 let vn = dot(c.n, pv);
@@ -595,13 +595,13 @@ impl DropBody {
                 }
             }
             // The solved impulses go back to the kept points.
-            let mut k = 0;
-            for (_, kept) in &mut self.manifolds {
-                for p in kept.iter_mut() {
-                    p.impulse = normals[k].acc;
-                    p.lateral = frictions[k].acc;
-                    k += 1;
-                }
+            for ((_, p), (n, f)) in self
+                .manifolds
+                .iter_mut()
+                .zip(normals.iter().zip(frictions.iter()))
+            {
+                p.impulse = n.acc;
+                p.lateral = f.acc;
             }
             self.vel = v;
             self.spin = w;
@@ -616,7 +616,7 @@ impl DropBody {
 
 /// Which of 4 kept points `new` replaces (`btPersistentManifold::sortCachedPoints`): never the deepest; of
 /// the others, the one whose replacement leaves the largest area.
-fn replaced_point(points: &[ManifoldPoint], new: V3) -> usize {
+fn replaced_point(points: &[ManifoldPoint; MANIFOLD_POINTS], new: V3) -> usize {
     let deepest = (0..points.len()).fold(0, |m, i| {
         if points[i].depth < points[m].depth {
             i

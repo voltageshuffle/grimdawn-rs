@@ -88,10 +88,10 @@ impl Plugin for EnchantPlugin {
 
 #[derive(Component)]
 pub struct WeaponDress {
-    pak: Option<String>,
+    pak: Option<Sym>,
     takes_pak: bool,
     effect: Option<Entity>,
-    trail: Option<(String, Entity)>,
+    trail: Option<(&'static str, Entity)>,
     finishing: Option<Entity>,
     swing: Option<AnimType>,
     /// The pak's `weaponTint` when `useWeaponTint` is set (rgb, 0..1).
@@ -133,15 +133,14 @@ fn dress_weapons(
     for (owner, body, ench, player) in &chars {
         let shown = ench
             .filter(|_| enchantment_visible(&options, player))
-            .and_then(|w| w.shown())
-            .map(gd_formats::sym::Sym::as_str);
+            .and_then(|w| w.shown());
         for w in &body.weapons {
             let Ok(dress) = weapons.get_mut(w.root) else {
                 continue;
             };
             if dress
                 .as_ref()
-                .is_some_and(|d| d.pak.as_deref() == shown.filter(|_| d.takes_pak))
+                .is_some_and(|d| d.pak == shown.filter(|_| d.takes_pak))
             {
                 continue;
             }
@@ -149,14 +148,13 @@ fn dress_weapons(
                 continue;
             };
             let takes = takes_pak(rec.class);
-            let pak = shown.filter(|_| takes).map(str::to_owned);
+            let pak = shown.filter(|_| takes);
             if dress.as_ref().is_some_and(|d| d.pak == pak) {
                 continue;
             }
-            let prec = pak.as_deref().and_then(|p| data.db.get(p));
-            let (old_effect, old_trail) = dress
-                .as_ref()
-                .map_or((None, None), |d| (d.effect, d.trail.clone()));
+            let prec = pak.and_then(|p| data.db.get(p.as_str()));
+            let (old_effect, old_trail) =
+                dress.as_ref().map_or((None, None), |d| (d.effect, d.trail));
             if let Some(f) = old_effect {
                 if let Ok(g) = effects.get(f) {
                     commands
@@ -185,8 +183,7 @@ fn dress_weapons(
             let want = prec
                 .as_ref()
                 .and_then(|p| p.str("weaponTrail"))
-                .or(rec.str("weaponTrail"))
-                .map(str::to_owned);
+                .or(rec.str("weaponTrail"));
             let anchors = gd_game_core::visuals::anchors_of(
                 gd_game_core::character::mesh_of(&meshes, &w.msh),
                 false,
@@ -208,7 +205,7 @@ fn dress_weapons(
                     want.zip(anchors).map(|(r, a)| {
                         let e = commands
                             .spawn(
-                                Trail::new(w.root, Sym::new(&r), 0.0)
+                                Trail::new(w.root, Sym::new(r), 0.0)
                                     .with_anchors(a)
                                     .stopped(),
                             )
@@ -221,11 +218,11 @@ fn dress_weapons(
             if let Some(f) = old_finishing.filter(|f| Some(*f) != finishing) {
                 commands.entity(f).try_put(StopEmitting);
             }
-            if pak.as_deref() != dress.as_ref().and_then(|d| d.pak.as_deref()) {
+            if pak != dress.as_ref().and_then(|d| d.pak) {
                 debug!(
                     "{owner}: weapon {} enchantment {:?}",
                     w.item.rsplit('/').next().unwrap_or(""),
-                    pak.as_deref().map(|p| p.rsplit('/').next().unwrap_or(""))
+                    pak.map(|p| p.as_str().rsplit('/').next().unwrap_or(""))
                 );
             }
             let tint = prec
@@ -532,11 +529,11 @@ fn swipe_trails(
             let Ok(mut d) = weapons.get_mut(w.root) else {
                 continue;
             };
-            let Some((rec, t)) = d.trail.clone() else {
+            let Some((rec, t)) = &d.trail else {
                 continue;
             };
-            if let Ok(mut t) = trails.get_mut(t) {
-                gd_game_core::visuals::notify(&mut commands, &rec);
+            if let Ok(mut t) = trails.get_mut(*t) {
+                gd_game_core::visuals::notify(&mut commands, rec);
                 debug!(
                     "{}: trail {} starts",
                     cb.entity,

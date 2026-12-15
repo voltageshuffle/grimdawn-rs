@@ -160,12 +160,6 @@ pub fn activate_proxies(
     }
 }
 
-fn class_of(data: &gd_game_core::data::GameData, record: &str) -> gd_game_core::monsters::Class {
-    data.db.get(record).map_or_else(Default::default, |r| {
-        gd_game_core::monsters::MonsterInfo::of(data.db, r).class
-    })
-}
-
 /// The running dungeon's ruleset, loaded once per ruleset record and mode slot and shared by the systems that read
 /// it (`progress`, the dungeon monsters' loot). `progress` drops it with each new session.
 #[derive(Resource, Default)]
@@ -223,6 +217,7 @@ pub fn progress(
     ),
     mode: Res<gd_game_core::session::GameMode>,
     (mut fresh, mut cached): (gd_game_core::session::NewSession, ResMut<DungeonRules>),
+    mut keys_buf: Local<Vec<(usize, u32)>>,
 ) {
     if fresh.begun() {
         *cached = DungeonRules::default();
@@ -244,12 +239,14 @@ pub fn progress(
     let dt = gd_game_core::session::frame_ms(&mut carry, &time);
     let revealed = d.reveal_monsters();
     let active = d.active;
-    let keys: Vec<(usize, u32)> = e
-        .activated
-        .iter()
-        .filter(|(f, _)| *f == active)
-        .map(|(_, k)| *k)
-        .collect();
+    keys_buf.clear();
+    keys_buf.extend(
+        e.activated
+            .iter()
+            .filter(|(f, _)| *f == active)
+            .map(|(_, k)| *k),
+    );
+    let keys: &[(usize, u32)] = &keys_buf;
     let boss_floor = d.floors.get(active).is_some_and(|f| f.floor.boss);
     // `GameEngine::OnCreatureDeath`: a dungeon monster not on `blacklistedHeroes` adds bonus time while the
     // boss lives and joins the kill chain; one of the active non-boss floor adds progress and rolls its
@@ -301,19 +298,15 @@ pub fn progress(
         if let Some(f) = d.floors.get_mut(active) {
             f.progress += rec.f32("progressAmount").unwrap_or(0.0);
         }
-        let Some(skill) = rec.str("skillName").map(str::to_owned) else {
+        let Some(skill) = rec.str("skillName") else {
             continue;
         };
-        let Some(buff) = data
-            .db
-            .get(&skill)
-            .and_then(|s| s.str("buffSkillName").map(str::to_owned))
-        else {
+        let Some(buff) = data.db.get(skill).and_then(|s| s.str("buffSkillName")) else {
             continue;
         };
         // `Skill_ChargedBuffOther::IncrementCharge(skillIncrement)` (default 1), clamped to
         // `skillChargeLevel`.
-        let buff_rec = data.db.get(&buff);
+        let buff_rec = data.db.get(buff);
         let max = buff_rec
             .and_then(|b| gd_sim::stats::level_value(b, "skillChargeLevel", 0))
             .unwrap_or(0.0)
@@ -327,7 +320,7 @@ pub fn progress(
         if let Some((player, list)) = players.single_mut() {
             // `Skill_ChargedBuffOther::TargetResult` at the charge's level.
             stats.write(crate::play_stats::PlayStat::Essence {
-                buff: buff.clone(),
+                buff,
                 level: e.soul_charges,
             });
             // Each pickup refreshes the buff for `skillChargeDuration` at the charge level.
@@ -342,8 +335,8 @@ pub fn progress(
                 .unwrap_or(0.0);
             let b = ReceivedBuff::new(
                 data.db,
-                Sym::new(&buff),
-                Sym::new(&skill),
+                Sym::new(buff),
+                Sym::new(skill),
                 e.soul_charges as usize - 1,
                 player,
                 &[],
@@ -383,22 +376,23 @@ pub fn progress(
         gd_game_core::visuals::notify(&mut commands, "endlessreveal");
     }
     // Living monsters come from the level state, not the loaded entities (`IsReallyDead` reads the proxy's
-    // spawned list).
+    // spawned list). The floor rules only test for none left: 0 or 1.
     let alive = |states: &ProxyStates, keys: &[(usize, u32)], bosses_only: bool| {
-        keys.iter()
-            .filter_map(|k| states.0.get(k))
-            .flatten()
-            .filter(|m| {
-                m.alive
-                    && !m.pending
-                    && (!bosses_only
-                        || matches!(
-                            class_of(&data, m.record.as_str()),
-                            gd_game_core::monsters::Class::Boss
-                                | gd_game_core::monsters::Class::Quest
-                        ))
-            })
-            .count()
+        usize::from(
+            keys.iter()
+                .filter_map(|k| states.0.get(k))
+                .flatten()
+                .any(|m| {
+                    m.alive
+                        && !m.pending
+                        && (!bosses_only
+                            || matches!(
+                                m.class,
+                                gd_game_core::monsters::Class::Boss
+                                    | gd_game_core::monsters::Class::Quest
+                            ))
+                }),
+        )
     };
     let finish = |d: &mut gd_story::endless::Dungeon,
                   e_keys: &mut Vec<(usize, u32)>,
@@ -418,13 +412,13 @@ pub fn progress(
         e_keys.extend(keys);
     };
     if boss_floor {
-        if !e.boss_dead && d.boss_floor_done(alive(&states, &keys, true)) {
+        if !e.boss_dead && d.boss_floor_done(alive(&states, keys, true)) {
             e.boss_dead = true;
             if st.game.survival.timer_ms > 0 {
                 e.bonus_complete = true;
             }
             info!("endless: the boss is dead (bonus {})", e.bonus_complete);
-            finish(d, &mut e.kill_keys, &keys, &mut states);
+            finish(d, &mut e.kill_keys, keys, &mut states);
             // `SetEndlessTimer(0, 0, reset 1)` (event 64), then event 67 type 1: the HUD, while shown,
             // unlocks the end-of-Shard tutorial page.
             st.game.survival.reset_timer(false);
@@ -435,8 +429,8 @@ pub fn progress(
         }
         return;
     }
-    if d.normal_floor_done(alive(&states, &keys, false)) {
-        finish(d, &mut e.kill_keys, &keys, &mut states);
+    if d.normal_floor_done(alive(&states, keys, false)) {
+        finish(d, &mut e.kill_keys, keys, &mut states);
         d.active += 1;
         info!("endless: floor {active} done, floor {} is active", d.active);
     }
@@ -1026,9 +1020,12 @@ pub fn shrine_shield(
     }
     for (buffs, mut shields) in &mut holders {
         let absorb = buffs.list.iter().find_map(|b| {
-            let r = data.db.get_sym(b.buff)?;
+            let r = data
+                .db
+                .get_sym(b.buff)
+                .filter(|r| r.class == "SkillBuff_PassiveEndless")?;
             let pct = r.f32("damageAbsorptionPercent").filter(|p| *p > 0.0)?;
-            (r.class == "SkillBuff_PassiveEndless").then(|| {
+            Some({
                 let absorb = gd_sim::combat::Absorb {
                     pct,
                     flat: 0.0,

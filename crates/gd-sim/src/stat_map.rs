@@ -1,9 +1,8 @@
 //! Attribute sums keyed by interned field name: [`Stats`], the [`stat!`](crate::stat) constants, and the catalog's
 //! field names as [`Sym`]s ([`syms`], [`def_of`]).
 //!
-//! A [`Stats`] read is one `u32` hash probe (about 2.4 ns at 30 to 600 keys; a sorted `Vec` binary search is
-//! 4 to 10 ns and builds slower above ~100 keys, a `BTreeMap<String, _>` 45 to 80 ns). Iteration order follows
-//! the interning order, which is process-local: anything order-sensitive (RNG rolls) goes by catalog order ([`Gated`]).
+//! A [`Stats`] read is one `u32` hash probe. Iteration order follows the interning order, which is
+//! process-local: anything order-sensitive (RNG rolls) goes by catalog order ([`Gated`]).
 //! Keys are lower-case ([`Sym`]); chance-gated instances are kept apart as [`Gated`] entries.
 
 use crate::attributes::FieldDef;

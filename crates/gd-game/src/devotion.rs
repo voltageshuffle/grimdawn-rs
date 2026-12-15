@@ -133,7 +133,40 @@ impl DevotionState {
     }
 }
 
-pub const DIFFICULTY: [&str; 3] = ["normal", "epic", "legendary"];
+/// A shrine record's per-difficulty fields (normal, epic, legendary): `<difficulty>Disabled`, `Offering1..3`,
+/// `MonsterSpawn`, `XPReward`, `LootTable`, `Locked`.
+const SHRINE_KEYS: [[&str; 8]; 3] = [
+    [
+        "normalDisabled",
+        "normalOffering1",
+        "normalOffering2",
+        "normalOffering3",
+        "normalMonsterSpawn",
+        "normalXPReward",
+        "normalLootTable",
+        "normalLocked",
+    ],
+    [
+        "epicDisabled",
+        "epicOffering1",
+        "epicOffering2",
+        "epicOffering3",
+        "epicMonsterSpawn",
+        "epicXPReward",
+        "epicLootTable",
+        "epicLocked",
+    ],
+    [
+        "legendaryDisabled",
+        "legendaryOffering1",
+        "legendaryOffering2",
+        "legendaryOffering3",
+        "legendaryMonsterSpawn",
+        "legendaryXPReward",
+        "legendaryLootTable",
+        "legendaryLocked",
+    ],
+];
 
 pub struct DevotionRequestsPlugin;
 
@@ -460,7 +493,7 @@ pub fn undo_devotion(
         && let Some((player, mut loadout)) = players.single_mut()
     {
         let engine = data.engine();
-        let crystal = engine.aether_crystal.as_deref();
+        let crystal = engine.aether_crystal;
         // The material storage takes the crystals back only while the save writes it; else the bags, or the undo
         // is refused.
         let mut to_storage = true;
@@ -651,7 +684,7 @@ const DISCOVER_RANGE: f32 = 50.0;
 /// A script's `shrine:SetLocked` on the shrine of `record` at `at`.
 #[derive(Message, Clone, Debug)]
 pub struct ShrineLock {
-    pub record: String,
+    pub record: &'static str,
     pub at: Vec3,
     pub locked: bool,
 }
@@ -699,13 +732,9 @@ pub fn spawn_shrine(
 ) -> Option<Entity> {
     let rec = db.get(record)?;
     let difficulty = mode.difficulty;
-    let d = DIFFICULTY[difficulty.min(2)];
-    let f = |k: &str| {
-        rec.str(&format!("{d}{k}"))
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    if rec.i32(&format!("{d}Disabled")).unwrap_or(0) != 0 {
+    let [disabled, o1, o2, o3, spawn, xp, loot, locked] = SHRINE_KEYS[difficulty.min(2)];
+    let f = |k: &str| rec.str(k).filter(|s| !s.is_empty()).map(str::to_owned);
+    if rec.i32(disabled).unwrap_or(0) != 0 {
         return None;
     }
     let shrine = Shrine {
@@ -714,19 +743,19 @@ pub fn spawn_shrine(
         radius: gd_game_core::combat::get_radius(Some(rec), gd_game_core::combat::ACTOR_RADIUS),
         range: gd_game_core::combat::fixed_usable_range(Some(rec)),
         points: rec.i32("devotionPoints").unwrap_or(0).max(0) as u32,
-        offerings: core::array::from_fn(|i| f(&format!("Offering{}", i + 1))),
-        proxy: f("MonsterSpawn"),
-        xp: rec.i32(&format!("{d}XPReward")).unwrap_or(0).max(0) as u32,
+        offerings: [f(o1), f(o2), f(o3)],
+        proxy: f(spawn),
+        xp: rec.i32(xp).unwrap_or(0).max(0) as u32,
         // Ultimate Veteran: `ascendantLootTable` (`StaticShrine::Load`).
         loot: if mode.ultimate_veteran() {
             rec.str("ascendantLootTable")
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
-                .or_else(|| f("LootTable"))
+                .or_else(|| f(loot))
         } else {
-            f("LootTable")
+            f(loot)
         },
-        locked: (rec.i32(&format!("{d}Locked")).unwrap_or(0) != 0)
+        locked: (rec.i32(locked).unwrap_or(0) != 0)
             .then(|| rec.str("lockedTextTag").unwrap_or("").to_owned()),
         totem: rec.class == "MonsterShrine",
         fight: None,
@@ -823,7 +852,7 @@ pub fn story_devotion(
     rules: Res<gd_game_core::rules::CombatRules>,
     data: Res<gd_game_core::data::GameData>,
     mut shrines: Query<(&Transform, &mut Shrine)>,
-    mut locks: Local<Vec<(String, Vec3, bool)>>,
+    mut locks: Local<Vec<(&'static str, Vec3, bool)>>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
 ) {
     if fresh.begun() {
@@ -856,8 +885,8 @@ pub fn story_devotion(
     }
     let new_locks = !shrine_locks.is_empty();
     for l in shrine_locks.read() {
-        locks.retain(|(r, p, _)| !(r.eq_ignore_ascii_case(&l.record) && p.distance(l.at) < 1.0));
-        locks.push((l.record.clone(), l.at, l.locked));
+        locks.retain(|(r, p, _)| !(r.eq_ignore_ascii_case(l.record) && p.distance(l.at) < 1.0));
+        locks.push((l.record, l.at, l.locked));
     }
     // The match only changes with a new lock or a shrine streamed in.
     if locks.is_empty() || (!new_locks && !shrines.iter_mut().any(|(_, sh)| sh.is_added())) {

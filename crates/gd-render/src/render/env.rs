@@ -128,8 +128,8 @@ fn player_light(
         let Some(rec) = data
             .db
             .get(record)
-            .and_then(|g| g.str("playerLight").map(str::to_owned))
-            .and_then(|l| data.db.get(&l))
+            .and_then(|g| g.str("playerLight"))
+            .and_then(|l| data.db.get(l))
         else {
             continue;
         };

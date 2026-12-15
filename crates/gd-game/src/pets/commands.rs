@@ -695,11 +695,7 @@ impl Pet {
             .map(|(r, li)| (Cow::Borrowed(r), li))
             .collect();
         if let Some(a) = received {
-            out.extend(
-                a.stat_records(db)
-                    .into_iter()
-                    .map(|(r, li)| (Cow::Owned(r), li)),
-            );
+            out.extend(a.stat_records(db));
         }
         out
     }

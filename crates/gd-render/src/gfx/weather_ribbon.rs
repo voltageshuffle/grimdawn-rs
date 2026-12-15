@@ -96,7 +96,7 @@ pub(super) struct WeatherDraw {
 
 /// All blend, weather/ribbon, soft and depth-convention variants.
 pub struct Pipelines {
-    pipelines: Vec<gpu::RenderPipeline>,
+    pipelines: [gpu::RenderPipeline; 16],
 }
 fn variant(weather: bool, additive: bool, soft: bool, reverse: bool) -> usize {
     (weather as usize)
@@ -111,8 +111,7 @@ impl Pipelines {
         depth_format: gpu::TextureFormat,
     ) -> Result<Self, alloc::string::String> {
         let shader = super::shader::get("gd_weather_ribbon", &[])?;
-        let mut pipelines = Vec::with_capacity(16);
-        for i in 0..16 {
+        let pipelines = core::array::from_fn(|i| {
             let weather = i & 1 != 0;
             let additive = i & 2 != 0;
             let soft = i & 4 != 0;
@@ -136,7 +135,7 @@ impl Pipelines {
                 gpu::vk::CompareOp::LESS_OR_EQUAL
             };
             let depth = state::depth(depth_format, compare, false);
-            pipelines.push(pipeline::create(
+            pipeline::create(
                 gfx,
                 "gd_weather_ribbon",
                 shader,
@@ -150,8 +149,8 @@ impl Pipelines {
                 &targets,
                 Some(depth),
                 gpu::PrimitiveState::default(),
-            ));
-        }
+            )
+        });
         Ok(Self { pipelines })
     }
 }
@@ -259,7 +258,7 @@ impl Frame {
 
     /// Whether [`Self::record`] draws nothing.
     pub fn is_empty(&self) -> bool {
-        self.push.is_none() || self.draws.is_empty()
+        self.push.is_none()
     }
 
     /// The scene depth the soft draws sample (a read of the pass that records them).

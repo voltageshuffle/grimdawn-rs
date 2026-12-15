@@ -140,7 +140,7 @@ pub fn build(
     hover: Option<u8>,
 ) {
     let Some(m) = ui.record(MASTER) else { return };
-    let field = |k: &str| m.str(k).map(str::to_string).unwrap_or_default();
+    let field = |k: &str| m.str(k).unwrap_or_default();
     let w = WindowDef::from_record(m).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     let o = Vec2::new(w.x, w.y);
     ui.sound_blocker(w);
@@ -148,10 +148,10 @@ pub fn build(
         window: Some(w),
         ..default()
     };
-    if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&field("skillsBaseBitmap")) {
+    if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(field("skillsBaseBitmap")) {
         ui.bitmap(&bitmap, x, y, o);
     }
-    if let Some(r) = super::window::close_button(ui, &field("skillsCloseButton"), o) {
+    if let Some(r) = super::window::close_button(ui, field("skillsCloseButton"), o) {
         layout.hits.push((SkillHit::Close, r));
     }
     let masteries = chosen(ui, values);
@@ -167,7 +167,7 @@ pub fn build(
     let mut segs = Vec::new();
     for i in 1..=ntabs {
         let key = format!("skillsTab{i}Button");
-        let Some(Widget::Button { up, down, x, y, .. }) = ui.widget(&field(&key)) else {
+        let Some(Widget::Button { up, down, x, y, .. }) = ui.widget(field(&key)) else {
             continue;
         };
         let Some(b) = (if i == tab { down.or(up) } else { up }) else {
@@ -175,15 +175,15 @@ pub fn build(
         };
         let title = match &panes[i - 1] {
             Some((n, _)) => ui
-                .record(&field(&format!("skillCtrlPane{n}")))
-                .and_then(|t| t.str("skillTabTitle").map(str::to_string))
-                .map(|t| ui.fonts.tag(&t).to_string())
+                .record(field(&format!("skillCtrlPane{n}")))
+                .and_then(|t| t.str("skillTabTitle"))
+                .map(|t| ui.fonts.tag(t).to_string())
                 .unwrap_or_default(),
             None => ui.fonts.tag("tagSkillClassSelect").to_string(),
         };
         segs.push((key, SkillHit::Tab(i as u8), b, title, x, y));
     }
-    if let Some(Widget::Button { up, down, x, y, .. }) = ui.widget(&field("skillsTab3Button"))
+    if let Some(Widget::Button { up, down, x, y, .. }) = ui.widget(field("skillsTab3Button"))
         && let Some(b) = up.or(down)
     {
         let title = ui.fonts.tag("tagSkillDevotion").to_string();
@@ -227,7 +227,7 @@ pub fn build(
         } else {
             ui.quad(img, r, None, Color::WHITE);
         }
-        button_sound(ui, r, &field(&key));
+        button_sound(ui, r, field(&key));
         layout.hits.push((hit, r));
         super::widgets::label(ui, r, tab_style, gd_formats::ui::TextAlign::Center, &title);
     }
@@ -246,7 +246,7 @@ pub fn build(
         Some((n, tree)) => mastery_pane(
             ui,
             values,
-            &field(&format!("skillCtrlPane{n}")),
+            field(&format!("skillCtrlPane{n}")),
             tree,
             pane_o,
             level,
@@ -254,7 +254,7 @@ pub fn build(
         ),
         None => select_pane(
             ui,
-            &field("masterySelectWindow"),
+            field("masterySelectWindow"),
             pane_o,
             (
                 slot as u8,
@@ -272,8 +272,8 @@ pub fn build(
             && values.reclaim.is_none()
             && let Some(ur) = base
                 .as_ref()
-                .and_then(|b| b.str("undoMasterySelectionButton").map(str::to_string))
-                .and_then(|p| ui.record(&p))
+                .and_then(|b| b.str("undoMasterySelectionButton"))
+                .and_then(|p| ui.record(p))
             && let Some(r) = super::widgets::static_button(
                 ui,
                 ur,
@@ -292,8 +292,8 @@ pub fn build(
             .any(|t| t.eq_ignore_ascii_case(&pane.1));
         let undo = base
             .as_ref()
-            .and_then(|b| b.str("undoButton").map(str::to_string))
-            .and_then(|p| ui.record(&p))
+            .and_then(|b| b.str("undoButton"))
+            .and_then(|p| ui.record(p))
             .and_then(|ur| {
                 let r = super::widgets::static_button(
                     ui,
@@ -313,8 +313,8 @@ pub fn build(
         }
         if let Some(r) = base
             .as_ref()
-            .and_then(|b| b.str("pointsRemaining").map(str::to_string))
-            .and_then(|p| ui.record(&p))
+            .and_then(|b| b.str("pointsRemaining"))
+            .and_then(|p| ui.record(p))
         {
             let tb = TextBox::from_record(r);
             let n = values.skill_points;
@@ -349,7 +349,7 @@ fn reclaim_texts(
     po: Vec2,
 ) {
     let Some(r) = &values.reclaim else { return };
-    let field = |k: &str| base.and_then(|b| b.str(k).map(str::to_string));
+    let field = |k: &str| base.and_then(|b| b.str(k));
     let money = super::overhead::thousands(values.gold as i64);
     let gold = if values.gold == 0 {
         format!("^r{money}")
@@ -372,13 +372,13 @@ fn reclaim_texts(
             cost,
         ),
     ] {
-        if let Some(lr) = field(label).and_then(|p| ui.record(&p)) {
+        if let Some(lr) = field(label).and_then(|p| ui.record(p)) {
             super::reclamation::label(ui, lr, po);
         }
-        if let Some(Widget::Bitmap { bitmap, x, y }) = field(bitmap).and_then(|p| ui.widget(&p)) {
+        if let Some(Widget::Bitmap { bitmap, x, y }) = field(bitmap).and_then(|p| ui.widget(p)) {
             ui.bitmap(&bitmap, x, y, po);
         }
-        if let Some(nr) = field(number).and_then(|p| ui.record(&p)) {
+        if let Some(nr) = field(number).and_then(|p| ui.record(p)) {
             ui.text(&TextBox::from_record(nr), po, &text);
         }
     }
@@ -437,7 +437,7 @@ fn mastery_pane(
     layout: &mut SkillLayout,
 ) {
     let Some(t) = ui.record(table) else { return };
-    let f = |k: &str| t.str(k).map(str::to_string).unwrap_or_default();
+    let f = |k: &str| t.str(k).unwrap_or_default();
     let data = ui.data;
     let trees = data.skill_trees();
     let class_tree = trees.tree(tree);
@@ -449,11 +449,11 @@ fn mastery_pane(
     let cannot_raise = |skill: Sym| {
         class_tree.and_then(|t| values.skills.cannot_raise(data.db, trees, t, skill, level))
     };
-    let bar = ui.record(&f("masteryBar"));
+    let bar = ui.record(f("masteryBar"));
     let bar_image = bar
         .as_ref()
-        .and_then(|b| b.str("bitmapFullName").map(str::to_string))
-        .and_then(|p| ui.image(&p));
+        .and_then(|b| b.str("bitmapFullName"))
+        .and_then(|p| ui.image(p));
     // The tier beams (`UISkillPane::Draw`): before the background, a rect
     // in the pane's `peekThroughColor` (alpha 1) at the pane's x + 187 · s, as
     // tall as the background bitmap and as wide as the mastery bar × the tier
@@ -466,7 +466,7 @@ fn mastery_pane(
     ];
     let pt = Color::srgb(pt_rgb[0], pt_rgb[1], pt_rgb[2]);
     if let (Some((_, bar_size)), Some(Widget::Bitmap { bitmap, .. })) =
-        (bar_image.as_ref(), ui.widget(&f("skillPaneBaseBitmap")))
+        (bar_image.as_ref(), ui.widget(f("skillPaneBaseBitmap")))
         && let Some((_, bg)) = ui.image(&bitmap)
     {
         let s = ui.s;
@@ -486,7 +486,7 @@ fn mastery_pane(
     } else {
         "skillPaneBaseBitmap"
     };
-    if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&f(back))
+    if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(f(back))
         && let Some((h, size)) = ui.image(&bitmap)
     {
         let r = URect::new(
@@ -499,11 +499,11 @@ fn mastery_pane(
     }
     let class_image = if reclaim {
         ui.record(BASE_PANE)
-            .and_then(|b| b.str("reallocationBitmap").map(str::to_string))
+            .and_then(|b| b.str("reallocationBitmap"))
     } else {
         Some(f("skillPaneMasteryBitmap"))
     };
-    if let Some(Widget::Bitmap { bitmap, x, y }) = class_image.and_then(|p| ui.widget(&p))
+    if let Some(Widget::Bitmap { bitmap, x, y }) = class_image.and_then(|p| ui.widget(p))
         && !bitmap.is_empty()
     {
         ui.bitmap(&bitmap, x, y, po);
@@ -534,17 +534,17 @@ fn mastery_pane(
         .record("records/ui/skills/classcommon/skillbuttons_skilllevelstyle.dbr")
         .map(TextBox::from_record);
     let base = ui.record(BASE_PANE);
-    let bs = |k: &str| base.and_then(|b| b.str(k).map(str::to_string));
-    let buttons: Vec<(String, &gd_formats::arz::Record)> = t
+    let bs = |k: &str| base.and_then(|b| b.str(k));
+    let buttons: Vec<&gd_formats::arz::Record> = t
         .strs("tabSkillButtons")
         .into_iter()
-        .filter_map(|b| ui.record(b).map(|r| (b.to_string(), r)))
+        .filter_map(|b| ui.record(b))
         .collect();
     // Tier numbers on the bottom bar (`masteryMilestoneNumberN` text, `skillMasteryTierLevel` values): the text
     // widgets take the pane's `peekThroughColor` as their colour override (`UISkillPane::Load` sets
     // `TextWidget.color` / `overrideColor`; `UITextStaticString::Draw` renders with it), so each mastery has its own.
     for (i, lv) in tiers.iter().enumerate() {
-        let Some(r) = bs(&format!("masteryMilestoneNumber{}", i + 1)).and_then(|p| ui.record(&p))
+        let Some(r) = bs(&format!("masteryMilestoneNumber{}", i + 1)).and_then(|p| ui.record(p))
         else {
             continue;
         };
@@ -580,12 +580,12 @@ fn mastery_pane(
             tier: i32,
             branch: bool,
             mastery: bool,
-            on: Vec<String>,
-            off: Vec<String>,
+            on: Vec<&'static str>,
+            off: Vec<&'static str>,
         }
         let entries: Vec<Entry> = buttons
             .iter()
-            .filter_map(|(_, br)| {
+            .filter_map(|br| {
                 let skill = Sym::new(br.str("skillName")?);
                 let rec = ui.data.db.get(skill.as_str())?;
                 let disp = gd_sim::skills::display_record_ref(ui.data.db, skill.as_str());
@@ -611,16 +611,7 @@ fn mastery_pane(
                             .filter(|r| has(r))
                     })
                 };
-                let strs = |k: &str| {
-                    res.as_ref()
-                        .map(|r| {
-                            r.strs(k)
-                                .into_iter()
-                                .map(str::to_string)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                };
+                let strs = |k: &str| res.map(|r| r.strs(k)).unwrap_or_default();
                 Some(Entry {
                     on: strs("skillConnectionOn"),
                     off: strs("skillConnectionOff"),
@@ -642,13 +633,14 @@ fn mastery_pane(
                 })
             })
             .collect();
-        type Cell = (String, f32, f32);
+        type Cell = (&'static str, f32, f32);
         let mut cells: Vec<(Vec<Cell>, Vec<Cell>)> = vec![(Vec::new(), Vec::new()); entries.len()];
         let mut owner: Vec<Option<usize>> = vec![None; entries.len()];
         let width = |ui: &mut Ui, t: &str| ui.image(t).map_or(0.0, |(_, s)| s.x as f32);
         for (ei, e) in entries.iter().enumerate() {
-            let mut on: alloc::collections::VecDeque<String> = e.on.iter().cloned().collect();
-            let mut off: alloc::collections::VecDeque<String> = e.off.iter().cloned().collect();
+            let mut on: alloc::collections::VecDeque<&'static str> = e.on.iter().copied().collect();
+            let mut off: alloc::collections::VecDeque<&'static str> =
+                e.off.iter().copied().collect();
             let mut budget = on.len() as i32;
             let mut chain = vec![ei];
             let mut cur = ei;
@@ -676,15 +668,15 @@ fn mastery_pane(
                 for k in 0..n {
                     let last = k + 1 == n;
                     if let Some(t) = on.pop_front() {
-                        cells[pair[1]].1.push((t.clone(), ax, py));
+                        cells[pair[1]].1.push((t, ax, py));
                         if !last || !ys.branch {
-                            ax += width(ui, &t);
+                            ax += width(ui, t);
                         }
                     }
                     if let Some(t) = off.pop_front() {
-                        cells[pair[1]].0.push((t.clone(), bx, py));
+                        cells[pair[1]].0.push((t, bx, py));
                         if !last || !ys.branch {
-                            bx += width(ui, &t);
+                            bx += width(ui, t);
                         }
                     }
                 }
@@ -716,7 +708,7 @@ fn mastery_pane(
             }
         }
     }
-    for (_, br) in &buttons {
+    for &br in &buttons {
         let Some(skill) = br.str("skillName").map(Sym::new) else {
             continue;
         };
@@ -772,8 +764,8 @@ fn mastery_pane(
         let rf = class_tree.and_then(|t| reclaim_flags(ui, values, trees, t, skill, full));
         let gray = rf.map_or(f11, |rf| rf.grayed());
         let mut hit: Option<URect> = None;
-        if let Some(border) = br.str("bitmapNameUp").map(str::to_string)
-            && let Some((h, size)) = ui.image(&border)
+        if let Some(border) = br.str("bitmapNameUp")
+            && let Some((h, size)) = ui.image(border)
         {
             let r = URect::new(
                 po.x + ui.sc(x),
@@ -790,11 +782,11 @@ fn mastery_pane(
         );
         // `SkillButton::GetIcon`: the up bitmap; the down one only shows while the button is pressed (`+642`), which
         // the pane never sets.
-        if let Some(icon) = sr.str("skillUpBitmapName").map(str::to_string)
+        if let Some(icon) = sr.str("skillUpBitmapName")
             && let Some((h, size)) = if gray {
-                ui.image_gray75(&icon)
+                ui.image_gray75(icon)
             } else {
-                ui.image(&icon)
+                ui.image(icon)
             }
         {
             let r = URect::new(
@@ -836,7 +828,7 @@ fn mastery_pane(
                     bitmap,
                     x: fx,
                     y: fy,
-                }) = bs(&key).and_then(|p| ui.widget(&p))
+                }) = bs(&key).and_then(|p| ui.widget(p))
                 {
                     ui.bitmap(&bitmap, x + fx, y + fy, po);
                 }
@@ -882,7 +874,7 @@ fn mastery_pane(
             );
             let at = Vec2::new(po.x + ui.sc(x), po.y + ui.sc(y));
             match font {
-                Some(f) => ui.text_with_style(tb, &f, at, &text),
+                Some(f) => ui.text_with_style(tb, f, at, &text),
                 None => ui.text(tb, at, &text),
             };
         }
@@ -941,23 +933,14 @@ fn select_pane(
     }
     let trees = class_trees(ui.data.db);
     let free = masteries_allowed(level) > usize::from(slot);
-    let texts: Vec<String> = t
-        .strs("masteryMasteryText")
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    for (i, b) in t
-        .strs("masteryMasteryButtons")
-        .into_iter()
-        .map(str::to_string)
-        .enumerate()
-    {
+    let texts = t.strs("masteryMasteryText");
+    for (i, b) in t.strs("masteryMasteryButtons").into_iter().enumerate() {
         let Some((_, tree)) = trees.iter().find(|(n, _)| *n as usize == i + 1) else {
             continue;
         };
         let Some(Widget::Button {
             up, disabled, x, y, ..
-        }) = ui.widget(&b)
+        }) = ui.widget(b)
         else {
             continue;
         };
@@ -968,7 +951,7 @@ fn select_pane(
         };
         layout.masteries.push((i as u8, r));
         if usable && let Some(mastery) = tree_skills(ui.data.db, tree).first().copied() {
-            button_sound(ui, r, &b);
+            button_sound(ui, r, b);
             layout.hits.push((
                 SkillHit::Pick {
                     slot,
@@ -983,7 +966,6 @@ fn select_pane(
                 .str("textTag")
                 .map(|t| ui.fonts.tag(t).to_string())
                 .unwrap_or_default();
-            let _ = r;
             ui.text(&TextBox::from_record(tr), po, &tag);
         }
     }

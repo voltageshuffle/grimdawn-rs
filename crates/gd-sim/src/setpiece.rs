@@ -128,6 +128,14 @@ fn modulo(r: u32, n: i64) -> i64 {
     i64::from(r) % n.max(1)
 }
 
+/// `{name}{i}` in the reused `buf`.
+fn key<'k>(buf: &'k mut String, name: &str, i: usize) -> &'k str {
+    use core::fmt::Write;
+    buf.clear();
+    write!(buf, "{name}{i}").unwrap();
+    buf
+}
+
 /// Placement / part count ceiling (bad data: a huge `minToPlace` / `minParts`).
 const MAX_PICKS: i64 = 1000;
 
@@ -159,11 +167,12 @@ pub fn run_set_piece_shared(
     }
     let mut own = Rng(rng.next().max(1));
     own.next();
+    let mut buf = String::new();
     let pools: Vec<(&str, i32)> = (1..=5)
         .filter_map(|i| {
             Some((
-                r.str(&format!("pool{i}"))?,
-                r.i32(&format!("weight{i}")).unwrap_or(0),
+                r.str(key(&mut buf, "pool", i))?,
+                r.i32(key(&mut buf, "weight", i)).unwrap_or(0),
             ))
         })
         .filter(|p| p.1 != 0)
@@ -192,32 +201,32 @@ pub fn run_set_piece_shared(
     let p = db.get(pool)?;
     let mut entries: Vec<Entry> = (1..=10)
         .filter_map(|i| {
-            let objects = p.strs(&format!("object{i}"));
+            let objects = p.strs(key(&mut buf, "object", i));
             if objects.is_empty() {
                 return None;
             }
-            let lo = p.f32(&format!("scaleMin{i}")).unwrap_or(1.0);
-            let hi = p.f32(&format!("scaleMax{i}")).unwrap_or(lo).max(lo);
-            let limit = p.i32(&format!("limit{i}")).unwrap_or(0);
+            let lo = p.f32(key(&mut buf, "scaleMin", i)).unwrap_or(1.0);
+            let hi = p.f32(key(&mut buf, "scaleMax", i)).unwrap_or(lo).max(lo);
+            let limit = p.i32(key(&mut buf, "limit", i)).unwrap_or(0);
             // The template's record is overwritten by each pick.
             let first = Sym::new(objects[0]);
             Some(Entry {
                 objects,
                 left: limit,
                 limit,
-                weight: p.i32(&format!("weight{i}")).unwrap_or(0),
+                weight: p.i32(key(&mut buf, "weight", i)).unwrap_or(0),
                 template: Placement {
                     record: first,
                     entry: i,
                     tags: p
-                        .strs_iter(&format!("tags{i}"))
+                        .strs_iter(key(&mut buf, "tags", i))
                         .map(tag)
                         .fold(0, |a, b| a | b),
-                    rotation: rotation(p.str(&format!("rotation{i}")).unwrap_or("None")),
+                    rotation: rotation(p.str(key(&mut buf, "rotation", i)).unwrap_or("None")),
                     scale: (lo, hi),
-                    buffer: p.f32(&format!("buffer{i}")).unwrap_or(0.0),
-                    force: p.bool(&format!("force{i}")),
-                    block_pathing: p.bool(&format!("blockPathing{i}")),
+                    buffer: p.f32(key(&mut buf, "buffer", i)).unwrap_or(0.0),
+                    force: p.bool(key(&mut buf, "force", i)),
+                    block_pathing: p.bool(key(&mut buf, "blockPathing", i)),
                     radius: 0.0,
                     offset: None,
                 },

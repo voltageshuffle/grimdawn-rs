@@ -387,14 +387,9 @@ pub fn run_buffs(
             }
             b.heal = 1.0;
             if let Some(r) = data.db.get_sym(b.buff) {
-                let mods: Vec<_> = b
-                    .mods
-                    .iter()
-                    .filter_map(|(m, l)| data.db.get_sym(*m).map(|r| (r, *l)))
-                    .collect();
-                let li = b.level_index;
+                let (mods, li) = (b.mods, b.level_index);
                 crate::casting::Bonus::buff_duration(|k| {
-                    level_f(r, k, li) + mods.iter().map(|(m, l)| level_f(m, k, *l)).sum::<f32>()
+                    level_f(r, k, li) + mod_sum(data.db, mods, k)
                 })
                 .queue(&mut commands, e);
             }
@@ -866,10 +861,9 @@ fn dispel_on(
                     b.2 = 0.0;
                 }
                 let on: Vec<Sym> = l
-                    .skills_and_item_toggles(data.db)
-                    .iter()
-                    .chain(l.granted.iter())
-                    .filter(|&&(s, lv)| {
+                    .skills_and_item_toggles()
+                    .chain(l.granted.iter().copied())
+                    .filter(|&(s, lv)| {
                         lv > 0
                             && !keep(s)
                             && l.skill_active(data.db, s)
@@ -878,7 +872,7 @@ fn dispel_on(
                                 .get_sym(s)
                                 .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
                     })
-                    .map(|&(s, _)| s)
+                    .map(|(s, _)| s)
                     .collect();
                 if !on.is_empty() {
                     debug!("dispel: {} toggles off", on.len());
@@ -1075,7 +1069,7 @@ fn auto_toggles(
             .iter()
             .filter(|(_, lv)| *lv > 0)
             .map(|&(s, _)| (s, true, 0))
-            .chain(l.item_toggles(db).into_iter().map(|(s, lv)| (s, false, lv)))
+            .chain(l.item_toggles().map(|(s, lv)| (s, false, lv)))
             .filter_map(|(s, learned, lv)| {
                 db.get_sym(s)
                     .filter(|r| gd_sim::skills::is_toggle(r.class))

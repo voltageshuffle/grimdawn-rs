@@ -31,8 +31,8 @@ pub(super) fn tracker_button(
         let b = data
             .db
             .get(TRACKER)
-            .and_then(|t| t.str("toggleButton").map(str::to_owned))
-            .and_then(|b| data.db.get(&b));
+            .and_then(|t| t.str("toggleButton"))
+            .and_then(|b| data.db.get(b));
         if let (Some(r), Some(b)) = (fade.button.filter(|_| fade.alpha > 0.0), b) {
             *built_at = Vec2::new(r.x, r.y);
             let root =
@@ -45,7 +45,7 @@ pub(super) fn tracker_button(
                 1.0 / win.scale_factor(),
                 Vec2::new(size.x as f32, size.y as f32),
             );
-            let mut img = |key: &str| b.str(key).map(str::to_owned).and_then(|p| ui.image(&p));
+            let mut img = |key: &str| b.str(key).and_then(|p| ui.image(p));
             let up = img("bitmapNameUp");
             let over = img("bitmapNameInFocus").map(|(h, _)| h);
             if let Some((up, _)) = up {
@@ -178,7 +178,7 @@ pub(super) fn build_tracker(
         1.0 / win.scale_factor(),
         Vec2::new(size.x as f32, size.y as f32),
     );
-    let field = |k: &str| rec.str(k).unwrap_or("").to_string();
+    let field = |k: &str| rec.str(k).unwrap_or("");
     let mut wr = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, ui.s);
     if let Some(p) = pos {
         (wr.x, wr.y) = (p.x, p.y);
@@ -189,30 +189,25 @@ pub(super) fn build_tracker(
         field("objectiveFontStyle"),
     );
     let (title_lh, task_lh, obj_lh) = (
-        ui.line_height(&title_style),
-        ui.line_height(&task_style),
-        ui.line_height(&obj_style),
+        ui.line_height(title_style),
+        ui.line_height(task_style),
+        ui.line_height(obj_style),
     );
     let icon = ui
-        .record(&field("mainQuestIcon"))
-        .and_then(|r| r.str("bitmapName").map(str::to_owned))
-        .and_then(|p| ui.image(&p));
-    let check = ui.record(&field("objectiveBitmap"));
+        .record(field("mainQuestIcon"))
+        .and_then(|r| r.str("bitmapName"))
+        .and_then(|p| ui.image(p));
+    let check = ui.record(field("objectiveBitmap"));
     let check_y = check
         .as_ref()
         .and_then(|r| r.f32("bitmapPositionY"))
         .unwrap_or(0.0);
     let checks: Vec<_> = check
         .as_ref()
-        .map(|r| {
-            r.strs("bitmaps")
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
+        .map(|r| r.strs("bitmaps"))
         .unwrap_or_default()
         .into_iter()
-        .map(|p| ui.image(&p))
+        .map(|p| ui.image(p))
         .collect();
     let check_w = checks
         .iter()
@@ -223,9 +218,9 @@ pub(super) fn build_tracker(
     let icon_w = icon.as_ref().map_or(0.0, |(_, s)| ui.sc(s.x as f32));
     fade.title = Some(URect::new(wr.x, wr.y, wr.w, title_lh));
     if let Some((_, bs)) = ui
-        .record(&field("toggleButton"))
-        .and_then(|b| b.str("bitmapNameUp").map(str::to_owned))
-        .and_then(|p| ui.image(&p))
+        .record(field("toggleButton"))
+        .and_then(|b| b.str("bitmapNameUp"))
+        .and_then(|p| ui.image(p))
     {
         let (bw, bh) = (ui.sc(bs.x as f32), ui.sc(bs.y as f32));
         fade.button = Some(URect::new(
@@ -249,7 +244,7 @@ pub(super) fn build_tracker(
     let mut height = title_lh;
     let mut y = title_lh + 3.0;
     for q in &quests {
-        let name = ui.truncate_line(&task_style, wr.w - icon_w, &q.name);
+        let name = ui.truncate_line(task_style, wr.w - icon_w, &q.name);
         let mark = q.main.then_some(usize::MAX);
         lines.push((
             if q.main { y - 1.0 } else { y },
@@ -264,7 +259,7 @@ pub(super) fn build_tracker(
         height += task_lh;
         for t in q.tasks.iter().filter(|t| t.state == STATE_IN_PROGRESS) {
             for (o, done) in &t.objectives {
-                let ol = ui.wrap_lines(&obj_style, wr.w - check_w, o);
+                let ol = ui.wrap_lines(obj_style, wr.w - check_w, o);
                 for (i, l) in ol.iter().enumerate() {
                     lines.push((
                         y,
@@ -294,8 +289,8 @@ pub(super) fn build_tracker(
         ),
     );
     ui.border(rec, "", r, 1.0);
-    let title = ui.fonts.tag(&field("titleTag")).to_string();
-    ui.text_line(&title_style, Vec2::new(r.x, r.y), &title, 1.0);
+    let title = ui.fonts.tag(field("titleTag")).to_string();
+    ui.text_line(title_style, Vec2::new(r.x, r.y), &title, 1.0);
     for (ly, l) in lines {
         let p = Vec2::new(r.x, r.y + ly);
         match l.mark {

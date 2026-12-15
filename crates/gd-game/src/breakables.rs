@@ -84,13 +84,12 @@ pub fn spawn_breakable(
     }
     let life = rec
         .str("maxLifeEquation")
-        .and_then(|eq| gd_sim::stats::record_expr(rec, "maxLifeEquation", eq))
-        .map(|e| {
-            e.eval(&|n| {
-                n.eq_ignore_ascii_case("charLevel")
-                    .then_some(player_level as f32)
+        .and_then(|eq| {
+            gd_sim::stats::record_expr_slots(rec, "maxLifeEquation", eq, &|n| {
+                n.eq_ignore_ascii_case("charLevel").then_some(0)
             })
         })
+        .map(|e| e.eval_slots(&[player_level as f32]))
         .or(rec.f32("maxLife"))
         .or(rec.f32("life"))
         .unwrap_or(1.0)

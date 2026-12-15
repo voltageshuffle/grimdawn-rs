@@ -427,7 +427,7 @@ pub fn build(water: &Water, terrain: Option<&Terrain>, origin: Vec3) -> Vec<Wate
                 vec![[0.0; 2]; n],
                 idx,
             )),
-            blocks: crate::render::shadow::SceneBlocks(blocks),
+            blocks: crate::render::shadow::SceneBlocks::new(blocks),
             water_type: wt.clone(),
             path: false,
             points: WaterPoints {
@@ -573,7 +573,7 @@ fn build_path(
     }
     Some(WaterSurface {
         mesh: Some(water_mesh(pos, colors, uv, flow, idx)),
-        blocks: crate::render::shadow::SceneBlocks(blocks),
+        blocks: crate::render::shadow::SceneBlocks::new(blocks),
         water_type: wt.clone(),
         path: true,
         points: WaterPoints {
@@ -778,7 +778,10 @@ fn finish_water(
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         };
-        let is_lava = wt.shader.to_ascii_lowercase().ends_with("lavabasic.ssh");
+        let is_lava = {
+            let s = wt.shader.as_bytes();
+            s.len() >= 13 && s[s.len() - 13..].eq_ignore_ascii_case(b"lavabasic.ssh")
+        };
         let sky_path = param("skyTexture").map(Sym::new);
         // A new material waits for its textures (a lava pool's four, the sky cubemap) to decode in the background.
         if !cache.mats.contains_key(&key) {

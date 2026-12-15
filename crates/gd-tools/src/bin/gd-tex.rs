@@ -6,7 +6,8 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use gd_formats::{arc::Archive, fnt::Font, ssh, tex::Tex, text::TagTable};
+use gd_formats::{fnt::Font, ssh, tex::Tex, text::TagTable};
+use gd_tools::load_input;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -52,21 +53,6 @@ enum Cmd {
     },
     /// Look up a tag in tags*.txt files (dir or Text_XX.arc)
     Text { input: PathBuf, tag: Option<String> },
-}
-
-fn load(spec: &str) -> Result<(String, Vec<u8>)> {
-    if let Some((arc, entry)) = spec.split_once("::") {
-        let a = Archive::open(arc)?;
-        let e = a
-            .find(entry)
-            .with_context(|| format!("{entry} not in {arc}"))?;
-        Ok((e.name.to_owned(), a.read(e)?))
-    } else {
-        Ok((
-            spec.to_string(),
-            std::fs::read(spec).with_context(|| spec.to_string())?,
-        ))
-    }
 }
 
 /// Visit every (name, bytes) in .arc files / directories.
@@ -215,7 +201,7 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Scan { inputs, verbose } => scan(&inputs, verbose)?,
         Cmd::TexInfo { input } => {
-            let (_, b) = load(&input)?;
+            let (_, b) = load_input(&input)?;
             let t = Tex::parse(&b)?;
             println!(
                 "version {} fps {} frames {}",
@@ -245,7 +231,7 @@ fn main() -> Result<()> {
             frame,
             mip,
         } => {
-            let (name, b) = load(&input)?;
+            let (name, b) = load_input(&input)?;
             if name.to_ascii_lowercase().ends_with(".fnt") {
                 let Font::Bitmap(f) = Font::parse(&b)? else {
                     bail!("dynamic (TTF) font has no atlas")
@@ -262,7 +248,7 @@ fn main() -> Result<()> {
             println!("wrote {}", out.display());
         }
         Cmd::FntInfo { input } => {
-            let (_, b) = load(&input)?;
+            let (_, b) = load_input(&input)?;
             match Font::parse(&b)? {
                 Font::Dynamic(d) => println!(
                     "FNTD header {:?}, embedded font {} bytes",
@@ -304,7 +290,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::SshDump { input, profile } => {
-            let (_, b) = load(&input)?;
+            let (_, b) = load_input(&input)?;
             let s = ssh::Ssh::parse(&b)?;
             println!(
                 "profiles: {:?}",
@@ -388,7 +374,7 @@ fn main() -> Result<()> {
             out,
             profile,
         } => {
-            let (_, b) = load(&input)?;
+            let (_, b) = load_input(&input)?;
             let s = ssh::Ssh::parse(&b)?;
             let p = s.profile(&profile).context("no such profile")?;
             std::fs::create_dir_all(&out)?;

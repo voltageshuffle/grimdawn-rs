@@ -143,15 +143,13 @@ pub fn convert(
     rng: &mut Rng,
 ) -> Option<String> {
     let set = target_set(db, formula, item_set, item_level, rng)?;
-    let members: Vec<String> = db
+    let members: Vec<&str> = db
         .get(&set)?
-        .strs("setMembers")
-        .into_iter()
+        .strs_iter("setMembers")
         .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case(base_name))
-        .map(str::to_owned)
         .collect();
     if members.is_empty() {
         return None;
     }
-    Some(members[(rng.next() % members.len() as u32) as usize].clone())
+    Some(members[(rng.next() % members.len() as u32) as usize].to_owned())
 }

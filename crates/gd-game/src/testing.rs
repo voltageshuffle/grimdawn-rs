@@ -306,6 +306,7 @@ impl TestGame {
             .cloned();
         let m = crate::monsters::MonsterState {
             record: Sym::new(record),
+            class: crate::monsters::class_of(data.db, Sym::new(record)),
             level,
             position: at,
             yaw: 0.0,

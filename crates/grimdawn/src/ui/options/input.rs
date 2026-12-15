@@ -37,12 +37,13 @@ pub fn input(
     } = reads;
     let released = gd_ui_kit::left_released(&mut clicks);
     if !win.open {
-        win.draft = None;
-        win.drag = None;
-        win.key_grab = None;
-        win.dropdown = None;
-        win.keys = None;
-        win.rebind = None;
+        let w = win.bypass_change_detection();
+        w.draft = None;
+        w.drag = None;
+        w.key_grab = None;
+        w.dropdown = None;
+        w.keys = None;
+        w.rebind = None;
         wheel.clear();
         return;
     }

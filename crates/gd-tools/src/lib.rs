@@ -1,5 +1,5 @@
 //! Helpers shared by the gd-tools binaries.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gd_formats::arc::Archive;
 use std::path::{Path, PathBuf};
 // Dependencies of the binaries only (the lib target would report them unused).
@@ -19,6 +19,22 @@ pub fn safe_join(base: &str, name: &str) -> Result<String> {
         anyhow::bail!("unsafe entry name \"{name}\"");
     }
     Ok(anvil_platform::path::join(base, name))
+}
+
+/// The bytes of `spec`: `ARCHIVE.arc::entry` or a plain file, with the entry's name or `spec`.
+pub fn load_input(spec: &str) -> Result<(String, Vec<u8>)> {
+    if let Some((arc, entry)) = spec.split_once("::") {
+        let a = Archive::open(arc)?;
+        let e = a
+            .find(entry)
+            .with_context(|| format!("{entry} not in {arc}"))?;
+        Ok((e.name.to_owned(), a.read(e)?))
+    } else {
+        Ok((
+            spec.to_string(),
+            std::fs::read(spec).with_context(|| spec.to_string())?,
+        ))
+    }
 }
 
 /// Every file under `dir` (recursive), sorted.

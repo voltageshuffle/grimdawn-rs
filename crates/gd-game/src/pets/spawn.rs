@@ -540,24 +540,30 @@ pub(super) fn refresh_profiles(
         ),
         Without<Dead>,
     >,
+    mut buff_bonus: Local<Vec<(Sym, usize)>>,
 ) {
+    if pets.is_empty() {
+        return;
+    }
     for (owner, loadout, owner_buffs) in &owners {
         // The owner's buffs that carry a pet bonus; their coming or going rebuilds its pets' profiles.
-        let buff_bonus: Vec<(Sym, usize)> = owner_buffs
-            .into_iter()
-            .flat_map(|a| &a.list)
-            .filter(|b| {
-                data.db
-                    .get_sym(b.buff)
-                    .is_some_and(|r| r.str("petBonusName").is_some_and(|p| !p.is_empty()))
-            })
-            .map(|b| (b.buff, b.level_index))
-            .collect();
+        buff_bonus.clear();
+        buff_bonus.extend(
+            owner_buffs
+                .into_iter()
+                .flat_map(|a| &a.list)
+                .filter(|b| {
+                    data.db
+                        .get_sym(b.buff)
+                        .is_some_and(|r| r.str("petBonusName").is_some_and(|p| !p.is_empty()))
+                })
+                .map(|b| (b.buff, b.level_index)),
+        );
         let mut all = None;
         for (mut pet, mut cb, mut auras, area) in pets.iter_mut().filter(|(p, ..)| p.owner == owner)
         {
             let auras_changed = auras.as_mut().is_some_and(|a| a.take_changed());
-            let buffs_changed = pet.owner_buff_bonus != buff_bonus;
+            let buffs_changed = pet.owner_buff_bonus != *buff_bonus;
             if !(loadout.is_changed()
                 || core::mem::take(&mut pet.dirty)
                 || auras_changed
@@ -578,7 +584,7 @@ pub(super) fn refresh_profiles(
                 .as_ref()
                 .map(|a| a.stat_records(data.db))
                 .unwrap_or_default();
-            extra.extend(received_recs.iter().map(|(r, li)| (r, *li)));
+            extra.extend(received_recs.iter().map(|(r, li)| (&**r, *li)));
             let Some(profile) = gd_sim::actor::monster_with(
                 data.db,
                 area.map_or(&rules.0, |a| areas.rules_of(*a)),

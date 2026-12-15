@@ -376,8 +376,9 @@ pub(super) fn player_regen(
         if cb.life <= 0.0 {
             continue;
         }
-        let max = profiles[cb.profile].sheet.life;
-        let mut regen = profiles[cb.profile].sheet.life_regen_per_sec * dt;
+        let prof = &profiles[cb.profile];
+        let max = prof.sheet.life;
+        let mut regen = prof.sheet.life_regen_per_sec * dt;
         if regen < 0.0 && (-regen >= cb.life || cb.life <= 1.0) {
             regen = 0.0;
         }
@@ -386,7 +387,7 @@ pub(super) fn player_regen(
         // second, then `skillActivePercentLifeCost` of max life per second, each paid only while life is above 1 and
         // above the cost (`SkillManager::SubtractLife`: an `IsInvincible` character loses none).
         if !invincible {
-            let [flat, _, pct] = profiles[cb.profile].active_costs;
+            let [flat, _, pct] = prof.active_costs;
             let cost = flat * dt;
             if cost > 0.0 && cost < life && life > 1.0 {
                 life -= cost;

@@ -234,11 +234,7 @@ fn build(
     let Some(bg) = field("stackBackground") else {
         return;
     };
-    let Some((bg_img, bg_size)) = bg
-        .str("bitmapName")
-        .map(str::to_owned)
-        .and_then(|p| ui.image(&p))
-    else {
+    let Some((bg_img, bg_size)) = bg.str("bitmapName").and_then(|p| ui.image(p)) else {
         return;
     };
     let (w, h) = (ui.sc(bg_size.x as f32), ui.sc(bg_size.y as f32));
@@ -274,7 +270,7 @@ fn build(
         } else {
             Color::srgb(0.6, 0.6, 0.6)
         };
-        if let Some((img, sz)) = b.str(key).map(str::to_owned).and_then(|p| ui.image(&p)) {
+        if let Some((img, sz)) = b.str(key).and_then(|p| ui.image(p)) {
             let r = URect::new(
                 o.x + ui.sc(b.f32("bitmapPositionX").unwrap_or(0.0)),
                 o.y + ui.sc(b.f32("bitmapPositionY").unwrap_or(0.0)),
@@ -323,7 +319,12 @@ fn edit_box(ui: &mut super::Ui, rec: Option<&gd_formats::arz::Record>, open: &St
     let x = (r.x + r.w - tw).round();
     let y = (r.y + (r.h - lh) * 0.5).round();
     let pre = |ui: &mut super::Ui, n: usize| {
-        ui.text_width(style, &open.text.chars().take(n).collect::<String>())
+        let end = open
+            .text
+            .char_indices()
+            .nth(n)
+            .map_or(open.text.len(), |(i, _)| i);
+        ui.text_width(style, &open.text[..end])
     };
     // PORT: the selection highlight colour (the vendor search box's).
     if let Some((a, b)) = open.edit.selection().filter(|(a, b)| a < b) {

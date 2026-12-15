@@ -176,9 +176,23 @@ fn apply_options(
 }
 
 /// A mesh that enters the scene bounds as its blocks inside the view frustum
-/// (local AABBs, min / max): the terrain and water render batches.
+/// (local AABBs, min / max): the terrain and water render batches. `union` is the box of all of them, so a
+/// mesh wholly outside or inside the frustum takes one test.
 #[derive(Component, Clone, Debug, Default)]
-pub struct SceneBlocks(pub Vec<(Vec3, Vec3)>);
+pub struct SceneBlocks {
+    pub blocks: Vec<(Vec3, Vec3)>,
+    pub union: (Vec3, Vec3),
+}
+
+impl SceneBlocks {
+    pub fn new(blocks: Vec<(Vec3, Vec3)>) -> Self {
+        let union = blocks.iter().fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(lo, hi), (b_lo, b_hi)| (lo.min(*b_lo), hi.max(*b_hi)),
+        );
+        Self { blocks, union }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane {
@@ -198,24 +212,32 @@ impl Plane {
 /// The inside planes of a frustum from its corners (near: bottom-right,
 /// top-right, top-left, bottom-left, then the same for the far plane, as
 /// `Projection::get_frustum_corners` returns them).
+///
+/// No plane is spanned by two near corners: a near plane 1 mm from the eye puts them 0.3 mm apart, below the `f32`
+/// step of a world position a few km from the origin. A side is spanned by its far edge and a near-to-far edge;
+/// the near plane is the far one turned around.
 pub fn frustum_planes(c: [Vec3; 8]) -> [Plane; 6] {
     let centre = c.iter().copied().sum::<Vec3>() / 8.0;
-    let face = |a: Vec3, b: Vec3, d: Vec3| {
-        let n = (b - a).cross(d - a).normalize_or_zero();
-        let p = Plane::through(n, a);
+    let towards_centre = |n: Vec3, through: Vec3| {
+        let p = Plane::through(n, through);
         if p.dist(centre) < 0.0 {
-            Plane::through(-n, a)
+            Plane::through(-n, through)
         } else {
             p
         }
     };
+    // The side through the far corners `a`, `b` and the near corner under `a`.
+    let side = |a: Vec3, b: Vec3, near: Vec3| {
+        towards_centre((b - a).cross(a - near).normalize_or_zero(), a)
+    };
+    let far = towards_centre((c[5] - c[4]).cross(c[6] - c[4]).normalize_or_zero(), c[4]);
     [
-        face(c[0], c[1], c[2]), // near
-        face(c[4], c[5], c[6]), // far
-        face(c[0], c[1], c[4]), // right
-        face(c[2], c[3], c[6]), // left
-        face(c[1], c[2], c[5]), // top
-        face(c[3], c[0], c[7]), // bottom
+        Plane::through(-far.n, c[0]), // near
+        far,                          // far
+        side(c[4], c[5], c[0]),       // right
+        side(c[6], c[7], c[2]),       // left
+        side(c[5], c[6], c[1]),       // top
+        side(c[7], c[4], c[3]),       // bottom
     ]
 }
 
@@ -671,8 +693,18 @@ pub struct SunScratch {
     body: Vec<Vec3>,
     /// The body's planes extruded toward the sun, then the cap plane.
     volume: Vec<Plane>,
+    /// The planes of `volume` before the cap.
+    extruded: usize,
     /// The vertices of the capped volume.
     cut: Vec<Vec3>,
+}
+
+impl SunScratch {
+    /// The planes of the last fit's caster volume (the receiver body extruded toward the sun, without the cap),
+    /// inside where `n·p + d ≥ 0`: a point outside one of them shadows nothing in the body.
+    pub fn volume(&self) -> &[Plane] {
+        &self.volume[..self.extruded]
+    }
 }
 
 /// Fills `sc.body` (the receiver body's vertices) and `sc.volume` (its extrusion toward the sun); `false` when the
@@ -683,6 +715,7 @@ pub fn shadow_volume(s: &ShadowScene, sc: &mut SunScratch) -> bool {
         planes,
         body,
         volume,
+        extruded,
         ..
     } = sc;
     planes.clear();
@@ -696,6 +729,7 @@ pub fn shadow_volume(s: &ShadowScene, sc: &mut SunScratch) -> bool {
     }
     let inside = body.iter().copied().sum::<Vec3>() / body.len() as f32;
     extrude_toward_light(planes, s.light, inside, volume);
+    *extruded = volume.len();
     true
 }
 

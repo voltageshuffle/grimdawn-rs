@@ -666,8 +666,7 @@ pub(crate) fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool)
                 return None;
             }
             let regen = min.values.first().is_some_and(|(k, _)| {
-                k.as_str().eq_ignore_ascii_case("characterLifeRegen")
-                    || k.as_str().eq_ignore_ascii_case("characterManaRegen")
+                *k == crate::stat!("characterLifeRegen") || *k == crate::stat!("characterManaRegen")
             });
             let f = if regen {
                 "Float1Format"

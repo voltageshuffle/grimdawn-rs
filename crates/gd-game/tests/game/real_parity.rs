@@ -190,6 +190,7 @@ pub(crate) fn compute(
     let mut lo = Loadout {
         female: false,
         items: Vec::new(),
+        item_granted: Vec::new(),
         bio: Some(bio),
         allocated,
         skills: book,

@@ -45,7 +45,7 @@ pub(super) fn rollover(
                     win.drop_top,
                     p,
                 ) {
-                    Some(Hit::DropRow(k)) => layout.drop_rows.get(k).cloned(),
+                    Some(Hit::DropRow(k)) => layout.drop_rows.get(k).map(String::as_str),
                     _ => None,
                 }
             } else {
@@ -53,14 +53,14 @@ pub(super) fn rollover(
                     .tips
                     .iter()
                     .find(|(r, _)| contains(r, p))
-                    .map(|t| t.1.clone())
+                    .map(|t| t.1.as_str())
             }
         });
-    if tag != tip.tag {
+    if tag != tip.tag.as_deref() {
         if let Some(e) = tip.root.take() {
             commands.entity(e).try_despawn();
         }
-        tip.tag = tag.clone();
+        tip.tag = tag.map(str::to_owned);
         if let (Some(tag), Some(p)) = (tag, p) {
             let now = time.elapsed_secs();
             let first = first.get_or_insert(now);
@@ -71,7 +71,7 @@ pub(super) fn rollover(
                     gd_ui::rollover::MENU_TIP_ROOT,
                     gd_ui::hud::KeepsShown,
                     Visibility::Hidden,
-                    gd_ui_kit::tip::TipDelay::menu(tag.clone(), gd_ui::rollover::MENU_TIP_DELAY)
+                    gd_ui_kit::tip::TipDelay::menu(tag.to_owned(), gd_ui::rollover::MENU_TIP_DELAY)
                         .with_ms(((now - *first) * 1000.0).max(0.0)),
                 ),
                 gd_ui::window::Z_OPTIONS + 5,
@@ -86,9 +86,9 @@ pub(super) fn rollover(
                 screen,
             );
             let size = if win.dropdown.is_some() {
-                gd_ui::rollover::menu_tip_text(&mut ui, &tag)
+                gd_ui::rollover::menu_tip_text(&mut ui, tag)
             } else {
-                gd_ui::rollover::menu_tip(&mut ui, &tag)
+                gd_ui::rollover::menu_tip(&mut ui, tag)
             };
             let o = gd_ui::rollover::menu_tip_origin(p, size, screen) / w.scale_factor();
             commands.entity(root).put(Node {
@@ -113,8 +113,11 @@ pub(super) fn rollover(
     }
     let screen = Vec2::new(w.physical_size().x as f32, w.physical_size().y as f32);
     let o = gd_ui::rollover::menu_tip_origin(p, tip.size, screen) / w.scale_factor();
-    node.left = Val::Px(o.x);
-    node.top = Val::Px(o.y);
+    let (left, top) = (Val::Px(o.x), Val::Px(o.y));
+    if node.left != left || node.top != top {
+        node.left = left;
+        node.top = top;
+    }
     if *state.get() != gd_ui::state::session::AppState::InGame {
         let shown = first
             .is_some_and(|t| time.elapsed_secs() - t >= gd_ui::rollover::MENU_TIP_DELAY / 1000.0);
@@ -162,7 +165,7 @@ pub(super) enum Look {
 #[derive(Component)]
 pub(super) struct DropText {
     pub(super) shown: Shown,
-    pub(super) style: String,
+    pub(super) style: &'static str,
     pub(super) max_w: f32,
 }
 
@@ -363,26 +366,47 @@ pub(super) fn build(
     let language = win
         .draft
         .as_ref()
-        .map_or(language_option(&options), |d| language_option(d))
-        .to_string();
+        .map_or(language_option(&options), |d| language_option(d));
     let device = win
         .draft
         .as_ref()
         .map_or(options.int(Opt::Device), |d| d.int(Opt::Device));
-    let sig = (
-        size,
-        win.open,
-        win.tab,
-        win.dropdown,
-        win.rebind,
-        movement,
-        language,
-        device,
-        win.keys_ver,
-        assets.fonts.generation,
-        assets.scale(size).to_bits(),
-    );
-    if size.x == 0 || !built.changed(sig) {
+    let (generation, scale) = (assets.fonts.generation, assets.scale(size).to_bits());
+    if size.x == 0
+        || !built.changed_by(
+            |(sz, open, tab, drop, rebind, mv, lang, dev, kv, g, sc)| {
+                (*sz, *open, *tab, *drop, *rebind, *mv, *dev, *kv, *g, *sc)
+                    == (
+                        size,
+                        win.open,
+                        win.tab,
+                        win.dropdown,
+                        win.rebind,
+                        movement,
+                        device,
+                        win.keys_ver,
+                        generation,
+                        scale,
+                    )
+                    && lang == language
+            },
+            || {
+                (
+                    size,
+                    win.open,
+                    win.tab,
+                    win.dropdown,
+                    win.rebind,
+                    movement,
+                    language.to_owned(),
+                    device,
+                    win.keys_ver,
+                    generation,
+                    scale,
+                )
+            },
+        )
+    {
         return;
     }
     roots.despawn(&mut commands, OPTIONS_ROOT);
@@ -500,10 +524,7 @@ pub(super) fn build(
         .str("optionsFontName")
         .unwrap_or(LABEL_STYLE)
         .to_string();
-    let value_style = consts
-        .str("dropboxListFont")
-        .unwrap_or(VALUE_STYLE)
-        .to_string();
+    let value_style = consts.str("dropboxListFont").unwrap_or(VALUE_STYLE);
     let drop_border = consts
         .str("dropboxBorder")
         .unwrap_or("ui/mainmenu/borderthin_*.tex")
@@ -664,11 +685,11 @@ pub(super) fn build(
                 // PORT: the value is ellipsised to the box's inner width (`UITextBox::TruncateLine`);
                 // [`live`] re-truncates it on a pick. The full string drives the pick matching.
                 let max_w = r.w - 2.0 * ui.sc(4.0);
-                let text = ui.truncate_line(&value_style, max_w, &text);
-                let lh = ui.line_height(&value_style);
+                let text = ui.truncate_line(value_style, max_w, &text);
+                let lh = ui.line_height(value_style);
                 let e = ui.live_text(
                     TextAt::Line {
-                        style: value_style.clone(),
+                        style: value_style,
                         at: Vec2::new(r.x + ui.sc(4.0), (r.y + (h - lh) * 0.5).round()),
                         centre: false,
                         tint: Color::WHITE,
@@ -677,7 +698,7 @@ pub(super) fn build(
                 );
                 ui.commands.entity(e).put(DropText {
                     shown,
-                    style: value_style.clone(),
+                    style: value_style,
                     max_w,
                 });
                 let mut hit_r = r;
@@ -780,7 +801,7 @@ pub(super) fn build(
         );
         let select = color4(consts, "dropboxSelectColor");
         let select_border = color4(consts, "dropboxSelectBorderColor");
-        let lh = ui.line_height(&value_style);
+        let lh = ui.line_height(value_style);
         let text_max_w = r.w
             - 2.0 * ui.sc(4.0)
             - if rows.len() > DROP_ROWS {
@@ -826,9 +847,9 @@ pub(super) fn build(
             ui.solid(URect::new(0.0, 0.0, hr.w, 1.0), select_border);
             ui.solid(URect::new(0.0, hr.h, hr.w, 1.0), select_border);
             ui.root = hl_root;
-            let drawn = ui.truncate_line(&value_style, text_max_w, text);
+            let drawn = ui.truncate_line(value_style, text_max_w, text);
             ui.text_line(
-                &value_style,
+                value_style,
                 Vec2::new(rr.x + ui.sc(4.0), (rr.y + (row_h - lh) * 0.5).round()),
                 &drawn,
                 1.0,

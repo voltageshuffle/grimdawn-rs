@@ -927,12 +927,12 @@ impl<'w, 's> FireCtx<'w, 's> {
                 } else {
                     let item = loadout
                         .as_ref()
-                        .is_some_and(|l| l.is_item_skill(data.db, cast.skill))
+                        .is_some_and(|l| l.is_item_skill(cast.skill))
                         || wrappers.get(entity).is_ok_and(|w| {
                             w.0.buff == cast.skill
                                 && loadout
                                     .as_ref()
-                                    .is_some_and(|l| l.is_item_skill(data.db, w.0.wrapper))
+                                    .is_some_and(|l| l.is_item_skill(w.0.wrapper))
                         });
                     let cost = gd_sim::actor::skill_energy_cost(
                         rec,

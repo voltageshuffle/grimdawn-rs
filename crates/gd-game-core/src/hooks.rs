@@ -207,6 +207,8 @@ pub struct RenderHooks {
     /// `GD_SYS_TIMES` (per-system CPU times of every schedule each second, `anvil_ecs::schedule::systime`).
     pub clear: bool,
     pub fps: bool,
+    /// `GD_LOG_POS`: logs the player position and the camera yaw / distance, as the hooks that set them.
+    pub log_pos: bool,
     pub gpu_times: bool,
     pub sys_times: bool,
     pub vk_validation: bool,
@@ -626,6 +628,7 @@ impl Hooks {
             fog: is("GD_FOG", "1"),
             clear: has("GD_CLEAR"),
             fps: has("GD_FPS"),
+            log_pos: has("GD_LOG_POS"),
             gpu_times: has("GD_GPU_TIMES") || has("GD_BENCH"),
             sys_times: has("GD_SYS_TIMES"),
             vk_validation: has("GD_VK_VALIDATION"),

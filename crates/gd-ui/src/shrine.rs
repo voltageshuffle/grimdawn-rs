@@ -172,12 +172,12 @@ fn build(
         1.0 / win.scale_factor(),
         Vec2::new(size.x as f32, size.y as f32),
     );
-    let field = |k: &str| rec.str(k).unwrap_or("").to_string();
+    let field = |k: &str| rec.str(k).unwrap_or("");
     let r = WindowDef::from_record(rec).screen_rect(ui.screen.x, ui.screen.y, s);
     let o = Vec2::new(r.x, r.y);
     ui.sound_blocker(r);
     let proxy = open.proxy;
-    if let Some(bg) = ui.record(&field(if proxy {
+    if let Some(bg) = ui.record(field(if proxy {
         "shrineCorruptedBitmap"
     } else {
         "shrineRuinedBitmap"
@@ -187,7 +187,7 @@ fn build(
             ui.bitmap(path, f("bitmapPositionX"), f("bitmapPositionY"), o);
         }
     }
-    if let Some(t) = ui.record(&field(if proxy {
+    if let Some(t) = ui.record(field(if proxy {
         "shrineCorruptedTitle"
     } else {
         "shrineTitle"
@@ -200,7 +200,7 @@ fn build(
             .unwrap_or_default();
         ui.text(&tb, o, &text);
     }
-    if let Some(t) = ui.record(&field("shrineInfo")) {
+    if let Some(t) = ui.record(field("shrineInfo")) {
         let tb = TextBox::from_record(t);
         let text = ui
             .fonts
@@ -230,7 +230,7 @@ fn build(
         for (i, slot) in slots.iter().enumerate() {
             let n = i + 1;
             let Some((item, have)) = slot else {
-                if let Some(c) = ui.record(&field(&format!("shrineCover{n}"))) {
+                if let Some(c) = ui.record(field(&format!("shrineCover{n}"))) {
                     let f = |k: &str| c.f32(k).unwrap_or(0.0);
                     if let Some(path) = c.str("bitmapName") {
                         ui.bitmap(path, f("bitmapPositionX"), f("bitmapPositionY"), o);
@@ -238,7 +238,7 @@ fn build(
                 }
                 continue;
             };
-            let Some(b) = ui.record(&field(&format!("shrineBox{n}"))) else {
+            let Some(b) = ui.record(field(&format!("shrineBox{n}"))) else {
                 continue;
             };
             let f = |k: &str| b.f32(k).unwrap_or(0.0);
@@ -252,9 +252,8 @@ fn build(
             if !have {
                 let tex = b
                     .str("highlightTexture")
-                    .unwrap_or("ui/character/itembackground.tex")
-                    .to_owned();
-                if let Some((h, _)) = ui.image(&tex) {
+                    .unwrap_or("ui/character/itembackground.tex");
+                if let Some((h, _)) = ui.image(tex) {
                     ui.quad_stretch(
                         h,
                         br,
@@ -282,7 +281,7 @@ fn build(
         }
     }
     let ready = proxy || slots.iter().flatten().all(|(_, have)| *have);
-    if let Some(b) = ui.record(&field("shrineButton")) {
+    if let Some(b) = ui.record(field("shrineButton")) {
         let text = if proxy {
             Some("tagShrineButton02")
         } else {
@@ -296,7 +295,7 @@ fn build(
             layout.buttons.push((br, Part::Accept));
         }
     }
-    if let Some(b) = ui.record(&field("closeButton"))
+    if let Some(b) = ui.record(field("closeButton"))
         && let Some(br) = live_button(
             &mut ui,
             b,
@@ -308,7 +307,7 @@ fn build(
     {
         layout.buttons.push((br, Part::Close));
     }
-    if let Some(b) = ui.record(&field("cancelButton")) {
+    if let Some(b) = ui.record(field("cancelButton")) {
         let text = b.str("textTag").map(|t| ui.fonts.tag(t).to_string());
         let label = text
             .as_deref()
@@ -461,8 +460,7 @@ pub(crate) fn rarity_plate(ui: &mut super::Ui, inv: &Inventory, item: &Item, r: 
         let color = Color::srgba(c("r"), c("g"), c("b"), c("a"));
         let tex = rec
             .str(&format!("{key}ItemBackground"))
-            .unwrap_or("ui/character/itembackground.tex")
-            .to_owned();
+            .unwrap_or("ui/character/itembackground.tex");
         let (w, h) = (ui.sc(icon.x as f32), ui.sc(icon.y as f32));
         let d = URect::new(
             r.x + ((r.w - w) * 0.5).trunc(),
@@ -471,7 +469,7 @@ pub(crate) fn rarity_plate(ui: &mut super::Ui, inv: &Inventory, item: &Item, r: 
             h,
         );
         if c("a") > 0.0
-            && let Some((t, _)) = ui.image(&tex)
+            && let Some((t, _)) = ui.image(tex)
         {
             ui.quad_stretch(t, d, color);
         }

@@ -68,13 +68,13 @@ impl Illusions {
         let Some(mut rec) = db.get(record) else {
             return false;
         };
-        let mut record = record.to_owned();
+        let mut record = record;
         // A DLC unlock item stores the look it unlocks.
         if rec.class == "ItemTransmuter" {
-            let Some(target) = rec.str("transmuteDbr").map(str::to_owned) else {
+            let Some(target) = rec.str("transmuteDbr") else {
                 return false;
             };
-            let Some(t) = db.get(&target) else {
+            let Some(t) = db.get(target) else {
                 return false;
             };
             rec = t;
@@ -105,14 +105,16 @@ impl Illusions {
                 at
             }
         };
-        let known = self.file.entries[i].records.iter().any(|r| {
-            r.eq_ignore_ascii_case(&record)
-                || db.get(r).is_some_and(|o| same_look(r, o, &record, rec))
-        });
+        // The name compare first: most unlocks repeat a known record and need no record lookups.
+        let records = &self.file.entries[i].records;
+        let known = records.iter().any(|r| r.eq_ignore_ascii_case(record))
+            || records
+                .iter()
+                .any(|r| db.get(r).is_some_and(|o| same_look(r, o, record, rec)));
         if known {
             return false;
         }
-        self.file.entries[i].records.push(record);
+        self.file.entries[i].records.push(record.to_owned());
         self.file.count = self.file.entries.len() as u32;
         self.changed = true;
         true
@@ -166,13 +168,12 @@ pub fn unlock_items(
         return;
     }
     *seen = Some(inv.version);
-    let records: Vec<&str> = inv
+    let records = inv
         .bags
         .iter()
         .flat_map(|b| &b.items)
         .map(|p| p.item.base_name.as_str())
-        .chain(inv.equipped.iter().flatten().map(|i| i.base_name.as_str()))
-        .collect();
+        .chain(inv.equipped.iter().flatten().map(|i| i.base_name.as_str()));
     for r in records {
         if ill.unlock(data.db, r) {
             debug!("illusions: unlocked {r}");

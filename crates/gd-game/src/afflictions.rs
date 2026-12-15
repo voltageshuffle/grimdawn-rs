@@ -288,8 +288,10 @@ impl Afflictions {
         [get(T::Fumble), get(T::ProjectileFumble)]
     }
 
-    pub fn debuffs(&self) -> Debuffs {
-        Debuffs(self.fixed.iter().map(|f| (f.0, f.1)).collect())
+    /// Fills `out` (cleared first) with the fixed entries' (type, value): the caller owns and reuses the buffer.
+    pub fn fill_debuffs(&self, out: &mut Debuffs) {
+        out.0.clear();
+        out.0.extend(self.fixed.iter().map(|f| (f.0, f.1)));
     }
 
     /// Action state 11 (`Character::ExecuteSleep`), read by `ignoreSleepingEnemies`.
@@ -542,15 +544,20 @@ pub(crate) fn tick(
     mut took: Local<Vec<(Entity, f32)>>,
     mut upd: Local<gd_sim::combat::DotUpdate>,
     mut fx_paks: Local<Option<[Option<&'static gd_game_core::casting::CharPak>; 10]>>,
-    (players, mut numbers, invincible, links, mut pets, dummies): (
+    (players, mut numbers, invincible, links, mut pets, dummies, mut fresh): (
         Query<Entity, With<Player>>,
         MessageWriter<DotNumbers>,
         Query<(), With<crate::combat::Invincible>>,
         Query<&gd_game_core::reflect_link::ReflectLinks>,
         Query<&mut crate::pets::Pet>,
         Query<(), With<gd_game_core::world::Dummy>>,
+        gd_game_core::session::NewSession,
     ),
 ) {
+    // The paks come from the session's database (its mod).
+    if fresh.begun() {
+        *fx_paks = None;
+    }
     let player = players.single().map(Entity::to_bits);
     let dt = time.delta_secs();
     let ms = gd_game_core::session::frame_ms(&mut carry, &time);
@@ -672,7 +679,7 @@ pub(crate) fn tick(
             }
         }
         // Damage without an attacker, through the same filters.
-        for (ty, v) in core::mem::take(&mut a.direct) {
+        for (ty, v) in a.direct.drain(..) {
             let v = absorb_damage(&mut a.racial_pool, shield.as_deref_mut(), tlinks, ty, v);
             debug!("{e}: {ty:?} over time {v:.1}");
             lost += v;
@@ -814,7 +821,7 @@ pub(crate) fn tick(
             });
         }
 
-        if lost > 0.0 && !invincible.contains(e) {
+        if lost > 0.0 && !invincible_now {
             for (s, d) in took.drain(..) {
                 let master = pets.get(s).map_or(s, |p| p.owner);
                 attackers.register(s, master, d, !is_player);
@@ -908,21 +915,24 @@ fn sick_stuns(
         ),
         (With<Player>, Without<Dead>),
     >,
+    mut running: Local<Vec<(gd_formats::sym::Sym, f32, &'static gd_formats::arz::Record)>>,
 ) {
     let dt = time.delta_secs();
+    let db = data.db;
     for (e, loadout, mut aff, sick) in &mut q {
-        let running: Vec<(gd_formats::sym::Sym, f32, &gd_formats::arz::Record)> = loadout
-            .buffs
-            .list
-            .iter()
-            .filter(|b| b.2 > 0.0)
-            .filter_map(|b| {
-                data.db
-                    .get_sym(b.0)
-                    .filter(|r| r.class == BUFF_SELF_SICK)
-                    .map(|r| (b.0, b.2, r))
-            })
-            .collect();
+        running.clear();
+        running.extend(
+            loadout
+                .buffs
+                .list
+                .iter()
+                .filter(|b| b.2 > 0.0)
+                .filter_map(|b| {
+                    db.get_sym(b.0)
+                        .filter(|r| r.class == BUFF_SELF_SICK)
+                        .map(|r| (b.0, b.2, r))
+                }),
+        );
         let Some(mut sick) = sick else {
             if !running.is_empty() {
                 commands.entity(e).try_put(Sickness::default());
@@ -930,7 +940,7 @@ fn sick_stuns(
             continue;
         };
         sick.0.retain(|t| running.iter().any(|r| r.0 == t.0));
-        for (skill, left, rec) in running {
+        for &(skill, left, rec) in running.iter() {
             let i = match sick.0.iter().position(|t| t.0 == skill) {
                 Some(i) => i,
                 None => {

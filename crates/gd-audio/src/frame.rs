@@ -1,6 +1,6 @@
-//! The sound modules' per-frame steps grouped into a few systems: the steps in one group run in the order they
-//! had as separate systems and share the `Sounds` / `Ambience` borrows, so the schedule holds a handful of
-//! systems instead of one per step.
+//! The sound modules' per-frame steps grouped into a few systems: the steps in one group run in the order
+//! listed and share the `Sounds` / `Ambience` borrows, so the schedule holds a handful of systems instead of
+//! one per step.
 use crate::prelude::*;
 use crate::{Ambience, Sounds};
 
@@ -205,6 +205,6 @@ pub(crate) fn start_audio(
     mut sounds: ResMut<Sounds>,
     b: Res<gd_game_core::options::GameOptions>,
 ) {
-    crate::devices::init_devices(&mut devices);
+    devices.refresh();
     crate::mixer::start_bus(&mut sounds, b, &devices);
 }

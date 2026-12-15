@@ -521,38 +521,58 @@ pub struct TextLayout {
     pub height: i32,
 }
 
-/// Markup pass of `GraphicsFont2::ProcessCharacter`: returns
+/// Markup pass of `GraphicsFont2::ProcessCharacter`, lazily: yields the
 /// printable chars with the colour pair in effect for each.
-pub fn process_markup(text: &str, base: ([f32; 3], [f32; 3])) -> Vec<(char, [f32; 3], [f32; 3])> {
-    let (mut c0, mut c1) = base;
-    let mut out = Vec::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, chars.peek().copied()) {
-            ('^', Some('^')) | ('&', Some('&')) => {
-                out.push((c, c0, c1));
-                chars.next();
-            }
-            ('^', Some('-')) => {
-                (c0, c1) = base;
-                chars.next();
-            }
-            ('^', Some(x)) => {
-                // Colour letters set both colours; other letters are swallowed.
-                if let Some(rgb) = crate::text::color_code(x) {
-                    c0 = [rgb[0], rgb[1], rgb[2]];
-                    c1 = c0;
-                }
-                chars.next();
-            }
-            ('&', Some('b' | 'B' | 'i' | 'I' | 's' | 'S')) => {
-                chars.next();
-            }
-            ('{' | '}', _) => {}
-            _ => out.push((c, c0, c1)),
+struct Markup<'a> {
+    chars: core::iter::Peekable<core::str::Chars<'a>>,
+    base: ([f32; 3], [f32; 3]),
+    c0: [f32; 3],
+    c1: [f32; 3],
+}
+
+impl<'a> Markup<'a> {
+    fn new(text: &'a str, base: ([f32; 3], [f32; 3])) -> Self {
+        Self {
+            chars: text.chars().peekable(),
+            base,
+            c0: base.0,
+            c1: base.1,
         }
     }
-    out
+}
+
+impl Iterator for Markup<'_> {
+    type Item = (char, [f32; 3], [f32; 3]);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let c = self.chars.next()?;
+            match (c, self.chars.peek().copied()) {
+                ('^', Some('^')) | ('&', Some('&')) => {
+                    self.chars.next();
+                    return Some((c, self.c0, self.c1));
+                }
+                ('^', Some('-')) => {
+                    (self.c0, self.c1) = self.base;
+                    self.chars.next();
+                }
+                ('^', Some(x)) => {
+                    // Colour letters set both colours; other letters are swallowed.
+                    if let Some(rgb) = crate::text::color_code(x) {
+                        self.c0 = [rgb[0], rgb[1], rgb[2]];
+                        self.c1 = self.c0;
+                    }
+                    self.chars.next();
+                }
+                ('&', Some('b' | 'B' | 'i' | 'I' | 's' | 'S')) => {
+                    self.chars.next();
+                }
+                ('{' | '}', _) => {}
+                _ => return Some((c, self.c0, self.c1)),
+            }
+        }
+    }
 }
 
 /// Lays out `text` with an FNTX font at pixel `size` (style chosen like
@@ -565,8 +585,47 @@ pub fn layout_text(
     text: &str,
     colors: ([f32; 3], [f32; 3]),
 ) -> TextLayout {
+    let mut quads = Vec::new();
+    let (width, height) = walk_text::<true>(font, size, flags, text, colors, &mut quads);
+    TextLayout {
+        quads,
+        width,
+        height,
+    }
+}
+
+/// [`layout_text`]'s (width, height) without the quads; allocates nothing.
+pub fn measure_text(
+    font: &crate::fnt::BitmapFont,
+    size: u32,
+    flags: u32,
+    text: &str,
+) -> (i32, i32) {
+    walk_text::<false>(
+        font,
+        size,
+        flags,
+        text,
+        ([1.0; 3], [1.0; 3]),
+        &mut Vec::new(),
+    )
+}
+
+/// The one walk over `text`'s markup behind [`layout_text`] and [`measure_text`]: the extent
+/// (`GraphicsFont2::MeasureText`) and, with `DRAW`, the quads into `quads` (`GraphicsFont2::DrawText`,
+/// left-to-right branch); returns (width, height). Each line ends at a `'\n'`, the last at the one chained after
+/// the text, so `n` newlines make `n + 1` lines.
+#[inline(always)]
+fn walk_text<const DRAW: bool>(
+    font: &crate::fnt::BitmapFont,
+    size: u32,
+    flags: u32,
+    text: &str,
+    colors: ([f32; 3], [f32; 3]),
+    quads: &mut Vec<GlyphQuad>,
+) -> (i32, i32) {
     let Some(style) = pick_style(font, size, flags).filter(|s| s.size > 0) else {
-        return TextLayout::default();
+        return (0, 0);
     };
     let scale = size as f32 / style.size as f32;
     let line_h = (style.line_height as f32 * scale) as i32;
@@ -581,52 +640,63 @@ pub fn layout_text(
     };
     let wpx = |g: &crate::fnt::Glyph| round_px(g.width as f32 * scale) as i32;
 
-    let mut out = TextLayout {
-        quads: Vec::new(),
-        width: 0,
-        height: 0,
-    };
-    for line in process_markup(text, colors).split(|c| c.0 == '\n') {
-        // Measure (`GraphicsFont2::MeasureText`).
-        let mut x = 0i32;
-        let mut prev: Option<(char, &crate::fnt::Glyph)> = None;
-        for &(c, ..) in line {
-            let Some(g) = glyph(c) else { continue };
-            if let Some((pc, pg)) = prev {
-                if c != ' ' || pc == ' ' {
-                    x += pg.c as i32;
-                }
-                x += style.kerning(pc as u16, c as u16);
-                if g.a < 0 {
-                    x = x.max(-(g.a as i32));
-                }
-                x += g.a as i32;
+    let (mut width, mut height) = (0i32, 0i32);
+    // Measure: the line's advance and its last char that has a glyph.
+    let mut x = 0i32;
+    let mut prev: Option<(char, &crate::fnt::Glyph)> = None;
+    // Draw: the pen, the line's previous char (and whether it has a glyph) and the last glyph's `c`.
+    let mut pen = 0i32;
+    let mut last: Option<(char, bool)> = None;
+    let mut prev_c = 0i32;
+    for (c, c0, c1) in Markup::new(text, colors).chain(core::iter::once(('\n', colors.0, colors.1)))
+    {
+        if c == '\n' {
+            if let Some((_, pg)) = prev {
+                x += pg.c as i32;
             }
-            x += wpx(g);
-            prev = Some((c, g));
+            width = width.max(x);
+            height += line_h;
+            (x, prev) = (0, None);
+            if DRAW {
+                (pen, last, prev_c) = (0, None, 0);
+            }
+            continue;
         }
-        if let Some((_, pg)) = prev {
-            x += pg.c as i32;
+        // DrawText's kerning after the previous char's glyph, against this char.
+        if DRAW && let Some((pc, true)) = last {
+            pen += style.kerning(pc as u16, c as u16);
         }
-        out.width = out.width.max(x);
-
-        // Draw (`GraphicsFont2::DrawText`, left-to-right branch).
-        let y = out.height as f32;
-        let mut pen = 0i32;
-        let mut prev_c = 0i32;
-        for (n, &(c, c0, c1)) in line.iter().enumerate() {
-            let Some(g) = glyph(c) else { continue };
-            if n > 0 {
+        let Some(g) = glyph(c) else {
+            if DRAW {
+                last = Some((c, false));
+            }
+            continue;
+        };
+        if let Some((pc, pg)) = prev {
+            if c != ' ' || pc == ' ' {
+                x += pg.c as i32;
+            }
+            x += style.kerning(pc as u16, c as u16);
+            if g.a < 0 {
+                x = x.max(-(g.a as i32));
+            }
+            x += g.a as i32;
+        }
+        let w = wpx(g);
+        x += w;
+        prev = Some((c, g));
+        if DRAW {
+            if let Some((pc, _)) = last {
                 pen += g.a as i32;
-                if c == ' ' && line[n - 1].0 != ' ' {
+                if c == ' ' && pc != ' ' {
                     pen -= prev_c;
                 }
             }
             if g.width != 0 {
-                let w = wpx(g);
+                let y = height as f32;
                 let top = (g.y_offset as f32 * scale) as i32;
                 let bottom = ((g.y_offset as i32 + g.height as i32) as f32 * scale) as i32;
-                out.quads.push(GlyphQuad {
+                quads.push(GlyphQuad {
                     x0: pen as f32,
                     y0: y + top as f32,
                     x1: (pen + w) as f32,
@@ -637,15 +707,12 @@ pub fn layout_text(
                     c1,
                 });
             }
-            pen += wpx(g) + g.c as i32;
-            if let Some(&(nc, ..)) = line.get(n + 1) {
-                pen += style.kerning(c as u16, nc as u16);
-            }
+            pen += w + g.c as i32;
             prev_c = g.c as i32;
+            last = Some((c, true));
         }
-        out.height += line_h;
     }
-    out
+    (width, height)
 }
 
 /// `GraphicsFont2::GetStyle` fallback (`GraphicsFont2::FindFallbackStyle`, Engine).

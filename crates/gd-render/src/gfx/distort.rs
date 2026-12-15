@@ -174,7 +174,8 @@ pub struct DistortPass {
     /// The frame copy (HDR format, frame size) a style group refracts: one texture cannot be a pass's colour
     /// target and a sampled binding at once.
     frame: Option<FrameCopy>,
-    materials: Vec<Option<MeshSlot>>,
+    /// The mesh materials' records, by material (pruned at each [`Self::record`] with draws).
+    materials: state::MaterialTable<DistortMaterial, DistortMeshMaterial>,
     mesh_records: Vec<DrawData>,
     particle_records: Vec<DistortParticleDraw>,
     groups: [Vec<RecordedDraw>; 2],
@@ -251,11 +252,6 @@ struct RecordedDraw {
     instances: u32,
 }
 
-struct MeshSlot {
-    buffer: gpu::Buffer,
-    record: DistortMeshMaterial,
-}
-
 impl DistortPass {
     /// Record `RenderPostObjects`: per non-empty style group, copy the frame (`hdr`) and draw the group into
     /// `hdr_view` refracting the copy. Returns whether anything was drawn. `depth` is the scene depth (tested,
@@ -325,16 +321,15 @@ impl DistortPass {
         } else {
             arena.push_slice(bones).address
         };
-        let mut used = 0;
+        // Before the first upload: a removed material's slot may be reused.
+        self.materials
+            .prune(gfx, |id| mesh_materials.get(id).is_some());
         for draw in draws {
             if meshes.get(draw.mesh).is_none() {
                 continue;
             }
             #[cfg(feature = "fx-instanced-quads")]
             let mut instances = 0;
-            if self.materials.len() == used {
-                self.materials.push(None);
-            }
             let (pipeline, particles, record, material) = match draw.kind {
                 DistortKind::Mesh(id) => {
                     let Some(mat) = mesh_materials.get(id) else {
@@ -368,25 +363,9 @@ impl DistortPass {
                         base_smp: base.sampler_index,
                         bump_smp: bump.sampler_index,
                     };
-                    let address = match &mut self.materials[used] {
-                        Some(m) => {
-                            if bytemuck::bytes_of(&m.record) != bytemuck::bytes_of(&record) {
-                                gfx.write_buffer(m.buffer, 0, bytemuck::bytes_of(&record));
-                                m.record = record;
-                            }
-                            gfx.buffer_address(m.buffer)
-                        }
-                        slot => {
-                            let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
-                                label: Some("anvil_gfx_distort_material"),
-                                contents: bytemuck::bytes_of(&record),
-                                usage: gpu::BufferUsages::COPY_DST,
-                            });
-                            let address = gfx.buffer_address(buffer);
-                            *slot = Some(MeshSlot { buffer, record });
-                            address
-                        }
-                    };
+                    let address =
+                        self.materials
+                            .upload(gfx, "anvil_gfx_distort_material", id, record, 0);
                     let (bone_address, bone_count, skinned) = match draw.bones {
                         Some((first, count)) => (
                             bone_base + first as u64 * size_of::<Bone>() as u64,
@@ -402,16 +381,19 @@ impl DistortPass {
                         bone_count,
                     });
                     let variant = MeshVariant { skinned, ..variant };
-                    if !self.mesh_variants.contains_key(&variant) {
-                        let Ok(p) = self.build_mesh(gfx, format, depth_compare, variant) else {
-                            self.mesh_records.pop();
-                            continue;
-                        };
-                        self.mesh_variants
-                            .insert(variant, self.pipelines.len() as u32);
-                        self.pipelines.push(p);
-                    }
-                    let pipeline = self.mesh_variants[&variant];
+                    let pipeline = match self.mesh_variants.get(&variant).copied() {
+                        Some(pipeline) => pipeline,
+                        None => {
+                            let Ok(p) = self.build_mesh(gfx, format, depth_compare, variant) else {
+                                self.mesh_records.pop();
+                                continue;
+                            };
+                            let pipeline = self.pipelines.len() as u32;
+                            self.mesh_variants.insert(variant, pipeline);
+                            self.pipelines.push(p);
+                            pipeline
+                        }
+                    };
                     (pipeline, false, self.mesh_records.len() as u32 - 1, address)
                 }
                 DistortKind::Particles(id) => {
@@ -477,7 +459,6 @@ impl DistortPass {
                 #[cfg(feature = "fx-instanced-quads")]
                 instances,
             });
-            used += 1;
         }
         let mesh_draws = if self.mesh_records.is_empty() {
             0

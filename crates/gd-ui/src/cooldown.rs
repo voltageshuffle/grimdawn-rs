@@ -313,8 +313,9 @@ pub struct SlotShade {
     kind: Shade,
 }
 
+/// `Wipe`: the slot quad draws its geometry's atlas (bound at build); `rows` is the atlas's steps per column.
 enum Shade {
-    Wipe { w: u32, h: u32, circular: bool },
+    Wipe { w: u32, h: u32, rows: u32 },
     Mask { r: URect, top: f32, region: f32 },
 }
 
@@ -423,16 +424,9 @@ pub fn draw(
             };
             let st = step(c);
             let shown = match shade.kind {
-                Shade::Wipe { w, h, circular } => {
-                    let (handle, rows) = wipes.entry((w, h, circular)).or_insert_with(|| {
-                        let (image, rows) = wipe_atlas(&WipeMap::new(w, h, circular), w, h);
-                        (assets.images.add(image), rows)
-                    });
+                Shade::Wipe { w, h, rows } => {
                     if let Some(mut img) = img {
-                        if img.image != *handle {
-                            img.image = handle.clone();
-                        }
-                        gd_ui_kit::set_image_src(&mut img, atlas_src(w, h, *rows, st));
+                        gd_ui_kit::set_image_src(&mut img, atlas_src(w, h, rows, st));
                     }
                     st < STEPS
                 }
@@ -536,7 +530,7 @@ pub fn draw(
                 Some(atlas_src(w, h, *rows, st)),
                 Color::WHITE,
             );
-            (e, Shade::Wipe { w, h, circular }, st < STEPS)
+            (e, Shade::Wipe { w, h, rows: *rows }, st < STEPS)
         };
         ui.commands.entity(e).insert((
             SlotShade { slot: c.slot, kind },

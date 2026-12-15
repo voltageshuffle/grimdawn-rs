@@ -1959,6 +1959,7 @@ pub(crate) fn cast_on_ally(
 }
 
 /// `TryToHealAlly` every `healSkillDelay` seconds.
+#[allow(clippy::too_many_arguments)] // the engine system params
 #[allow(clippy::type_complexity)] // the engine system params
 fn heal_allies(
     profiles: Res<Profiles>,
@@ -1978,6 +1979,14 @@ fn heal_allies(
     >,
     leaders: Query<&Combatant, Without<Dead>>,
     mut land: MessageWriter<AllyLanded>,
+    mut snapshot: Local<
+        Vec<(
+            Entity,
+            Vec3,
+            f32,
+            Option<gd_game_core::monsters::FactionPack>,
+        )>,
+    >,
 ) {
     let dt = time.delta_secs();
     let mut due = false;
@@ -2003,15 +2012,11 @@ fn heal_allies(
         return;
     }
     let pct_of = |c: &Combatant| c.life.max(0.0) / profiles[c.profile].sheet.life.max(1.0) * 100.0;
-    let snapshot: Vec<(
-        Entity,
-        Vec3,
-        f32,
-        Option<gd_game_core::monsters::FactionPack>,
-    )> = q
-        .iter()
-        .map(|(e, t, c, _, ai, _)| (e, t.translation, pct_of(c), ai.faction))
-        .collect();
+    snapshot.clear();
+    snapshot.extend(
+        q.iter()
+            .map(|(e, t, c, _, ai, _)| (e, t.translation, pct_of(c), ai.faction)),
+    );
     for (e, tf, _, ms, ai, mut ch) in &mut q {
         let Some(mut ms) = ms else { continue };
         let (pct, leader_pct) = (ms.kit.heal_pct, ms.kit.heal_leader_pct);
@@ -2115,6 +2120,17 @@ type AllyQuery<'w, 's> = Query<
     (Without<Dead>, Without<gd_game_core::world::Breakable>),
 >;
 
+/// A [`buff_allies`] candidate; its running buffs are `on` of the shared list.
+struct BuffAlly {
+    e: Entity,
+    at: Vec3,
+    life: f32,
+    frac: f32,
+    on: core::ops::Range<usize>,
+    side: crate::combat::Side,
+    by_leader: bool,
+}
+
 /// Buff-other skills on allies (`BuffAllyBehavior`): the player and pets are candidates too, busy monsters as
 /// well.
 fn buff_allies(
@@ -2137,16 +2153,8 @@ fn buff_allies(
         >,
     )>,
     mut land: MessageWriter<AllyLanded>,
+    mut scratch: Local<(Vec<BuffAlly>, Vec<Sym>)>,
 ) {
-    struct Ally {
-        e: Entity,
-        at: Vec3,
-        life: f32,
-        frac: f32,
-        on: Vec<Sym>,
-        side: crate::combat::Side,
-        by_leader: bool,
-    }
     let due = set.p1().iter().any(|(.., ch, ms)| {
         (ms.ally_poll || ms.ally_on_found)
             && !matches!(
@@ -2157,32 +2165,31 @@ fn buff_allies(
     if !due {
         return;
     }
-    let snapshot: Vec<Ally> = set
-        .p0()
-        .iter()
-        .map(|(e, t, c, sd, ms, received, loadout, pet)| {
-            // `Character::IsSkillBuffActive`.
-            let mut on: Vec<Sym> = ms
-                .map(|m| m.buffs.list.iter().map(|b| b.0).collect())
-                .unwrap_or_default();
-            on.extend(
-                loadout
-                    .iter()
-                    .flat_map(|l| l.buffs.list.iter().map(|b| b.0)),
-            );
-            on.extend(pet.iter().flat_map(|p| p.buffs().iter().map(|b| b.0)));
-            on.extend(received.iter().flat_map(|a| a.list.iter().map(|b| b.buff)));
-            Ally {
-                e,
-                at: t.translation,
-                life: c.life,
-                frac: c.life / profiles[c.profile].sheet.life.max(1.0),
-                on,
-                side: side_of(&sd),
-                by_leader: buff_candidate_by_leader(sd.0, pet),
-            }
-        })
-        .collect();
+    let (snapshot, on_all) = &mut *scratch;
+    snapshot.clear();
+    on_all.clear();
+    for (e, t, c, sd, ms, received, loadout, pet) in set.p0().iter() {
+        // `Character::IsSkillBuffActive`.
+        let start = on_all.len();
+        on_all.extend(ms.iter().flat_map(|m| m.buffs.list.iter().map(|b| b.0)));
+        on_all.extend(
+            loadout
+                .iter()
+                .flat_map(|l| l.buffs.list.iter().map(|b| b.0)),
+        );
+        on_all.extend(pet.iter().flat_map(|p| p.buffs().iter().map(|b| b.0)));
+        on_all.extend(received.iter().flat_map(|a| a.list.iter().map(|b| b.buff)));
+        snapshot.push(BuffAlly {
+            e,
+            at: t.translation,
+            life: c.life,
+            frac: c.life / profiles[c.profile].sheet.life.max(1.0),
+            on: start..on_all.len(),
+            side: side_of(&sd),
+            by_leader: buff_candidate_by_leader(sd.0, pet),
+        });
+    }
+    let (snapshot, on_all) = (&*snapshot, &*on_all);
     for (e, tf, ai, allied, cb, mut ch, mut ms) in &mut set.p1() {
         if !(ms.ally_poll || ms.ally_on_found)
             || matches!(
@@ -2213,7 +2220,7 @@ fn buff_allies(
         let cands = snapshot.iter().filter(|a| {
             a.e != e
                 && buff_ally_candidate(&sphere, a.at, a.side.as_ref(), a.by_leader)
-                && !a.on.contains(&inner)
+                && !on_all[a.on.clone()].contains(&inner)
         });
         let pick = match ms.kit.buff_targeting {
             0 => cands.min_by(|a, b| {
@@ -2496,7 +2503,7 @@ pub(crate) fn rebuild_profiles(
                 .as_ref()
                 .map(|a| a.stat_records(data.db))
                 .unwrap_or_default();
-            extra.extend(received_recs.iter().map(|(r, li)| (r, *li)));
+            extra.extend(received_recs.iter().map(|(r, li)| (&**r, *li)));
             let worn = worn.map_or(&[][..], |w| &w.resolved[..]);
             let Some(p) = gd_sim::actor::monster_full(
                 data.db,
@@ -2798,15 +2805,10 @@ fn mirage_availability(
             }
             continue;
         }
-        let off: Vec<Sym> = ms
-            .kit
-            .mirages
-            .iter()
-            .filter(|s| minions.iter().any(|m| m.owner == e && m.summon == **s))
-            .copied()
-            .collect();
-        if off != ms.unavailable {
-            ms.unavailable = off;
+        let kit = ms.kit;
+        let live = |s: &&Sym| minions.iter().any(|m| m.owner == e && m.summon == **s);
+        if !kit.mirages.iter().filter(live).eq(ms.unavailable.iter()) {
+            ms.unavailable = kit.mirages.iter().filter(live).copied().collect();
         }
     }
 }

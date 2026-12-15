@@ -21,7 +21,7 @@ pub struct GameEngineRules {
     /// `freezeDamageHandler` / `petrifyDamageHandler`: the icy look's handler records.
     pub freeze_handler: &'static str,
     pub petrify_handler: &'static str,
-    pub aether_crystal: Option<String>,
+    pub aether_crystal: Option<&'static str>,
 }
 
 /// The `gameengine.dbr` record.
@@ -57,7 +57,7 @@ impl GameEngineRules {
                 "petrifyDamageHandler",
                 "records/fx/damagedefault/dmgspecial_petrify_handler.dbr",
             ),
-            aether_crystal: r.and_then(|r| r.str("aetherCrystal")).map(str::to_owned),
+            aether_crystal: r.and_then(|r| r.str("aetherCrystal")),
         }
     }
 

@@ -57,17 +57,31 @@ use gd_formats::sym::{SymMap, SymSet};
 use gd_formats::vfs::Database;
 use spin::LazyLock;
 
+/// The class tree record paths of classes 1..=10, in class order.
+pub(crate) static CLASS_TREE_PATHS: LazyLock<[String; 10]> = LazyLock::new(|| {
+    core::array::from_fn(|i| {
+        let n = i + 1;
+        format!("records/skills/playerclass{n:02}/_classtree_class{n:02}.dbr")
+    })
+});
+
 pub fn class_trees(db: &Database) -> Vec<(u32, String)> {
-    (1..=10)
+    (1..=10u32)
         .filter_map(|n| {
-            let path = format!("records/skills/playerclass{n:02}/_classtree_class{n:02}.dbr");
-            db.get(&path).map(|_| (n, path))
+            let path = &CLASS_TREE_PATHS[n as usize - 1];
+            db.get(path).map(|_| (n, path.clone()))
         })
         .collect()
 }
 
 static SKILL_NAME_KEYS: LazyLock<[String; 64]> =
     LazyLock::new(|| core::array::from_fn(|i| format!("skillName{}", i + 1)));
+
+/// The first of [`tree_skills`] (the mastery bar), without listing the rest.
+pub(crate) fn tree_mastery(db: &Database, tree: &str) -> Option<Sym> {
+    let r = db.get(tree)?;
+    SKILL_NAME_KEYS.iter().find_map(|k| r.str(k)).map(Sym::new)
+}
 
 pub fn tree_skills(db: &Database, tree: &str) -> Vec<Sym> {
     let Some(r) = db.get(tree) else {
@@ -1414,7 +1428,7 @@ pub fn toggle_needs_weapons(class: &str) -> bool {
 }
 
 pub(crate) fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
-    let r = db.get(skills.first()?.as_str())?;
+    let r = db.get_sym(*skills.first()?)?;
     let n = r
         .str("MasteryEnumeration")?
         .strip_prefix("SkillClass")?
@@ -1571,10 +1585,9 @@ impl SkillTrees {
     /// The mastery level `skill`'s tier needs (`Skill::GetMasteryLevelRequirement`:
     /// `skillTier` of the display record, else the skill's, default 1).
     pub(crate) fn tier_requirement(&self, db: &Database, skill: Sym) -> u32 {
-        let skill = skill.as_str();
-        let tier = display_record_ref(db, skill)
+        let tier = display_record_ref(db, skill.as_str())
             .and_then(|d| d.i32("skillTier"))
-            .or_else(|| db.get(skill).and_then(|r| r.i32("skillTier")))
+            .or_else(|| db.get_sym(skill).and_then(|r| r.i32("skillTier")))
             .unwrap_or(1)
             .max(1) as usize;
         self.tiers.get(tier - 1).copied().unwrap_or(1)
@@ -1856,8 +1869,12 @@ pub fn item_skill_grants(
             });
             let lv = r
                 .str("itemSkillLevelEq")
-                .and_then(|s| crate::stats::record_expr(r, "itemSkillLevelEq", s))
-                .map(|e| e.eval(&|n| n.eq_ignore_ascii_case("itemLevel").then_some(item_level)))
+                .and_then(|s| {
+                    crate::stats::record_expr_slots(r, "itemSkillLevelEq", s, &|n| {
+                        n.eq_ignore_ascii_case("itemLevel").then_some(0)
+                    })
+                })
+                .map(|e| e.eval_slots(&[item_level]))
                 .unwrap_or(1.0);
             out.push(ItemSkillGrant {
                 skill: Sym::new(skill),
@@ -2080,8 +2097,8 @@ impl SkillBook {
     /// `max(skillUltimateLevel, skillMaxLevel)` of the skill's own record;
     /// u32::MAX when neither is set.
     pub(crate) fn ultimate_level(&self, db: &Database, skill: Sym) -> u32 {
+        let own = db.get_sym(skill);
         let skill = skill.as_str();
-        let own = db.get(skill);
         let both = |r: &Record| {
             r.i32("skillUltimateLevel")
                 .unwrap_or(0)
@@ -2301,8 +2318,7 @@ impl SkillBook {
         self.skills
             .iter()
             .filter(|(_, l)| *l > 0)
-            .map(|&(s, _)| (s, self.effective_level(db, s)))
-            .filter_map(|(s, l)| {
+            .filter_map(|&(s, _)| {
                 // A toggle switched off gives nothing, nor do its modifiers.
                 let p = parent.get(&s).copied();
                 if self.switched_off(s) || p.is_some_and(|p| self.switched_off(p)) {
@@ -2311,6 +2327,13 @@ impl SkillBook {
                 let r = db.get_sym(s)?;
                 let modifier = is_skill_modifier_class(r.class);
                 let pr = p.filter(|_| modifier).and_then(|p| db.get_sym(p));
+                let stat = STAT.contains(&r.class)
+                    || pr.as_ref().is_some_and(|pr| {
+                        p.is_some_and(|p| self.level(p) > 0) && STAT.contains(&pr.class)
+                    });
+                if !stat {
+                    return None;
+                }
                 // A passive, a mastery bar and a modifier collect only while `Skill::IsSkillEnabled`: the
                 // availability `Skill::SetAvailability` leaves (the worn weapons qualify,
                 // `QualifyingWeapon` / `QualifyingHandState`). A toggle's gate is its on flag, which the
@@ -2323,10 +2346,6 @@ impl SkillBook {
                 if unavailable(r) || pr.as_ref().is_some_and(|pr| unavailable(pr)) {
                     return None;
                 }
-                let stat = STAT.contains(&r.class)
-                    || pr.as_ref().is_some_and(|pr| {
-                        p.is_some_and(|p| self.level(p) > 0) && STAT.contains(&pr.class)
-                    });
                 // A debuff aura's modifier: only its penalty store; so is a replaced aura's.
                 let r = if pr
                     .as_ref()
@@ -2346,7 +2365,7 @@ impl SkillBook {
                 } else {
                     r
                 };
-                stat.then(|| (r, (l - 1) as usize))
+                Some((r, (self.effective_level(db, s) - 1) as usize))
             })
             // Toggled auras keep their effect in a linked buff record.
             .flat_map(|(r, li)| {
@@ -2594,11 +2613,7 @@ pub fn dual_mask(db: &Database, skills: impl IntoIterator<Item = (Sym, u32)>) ->
         let Some(r) = db.get_sym(s) else {
             continue;
         };
-        for (k, bits) in crate::weapon_pool::DUAL_WIELD_FLAGS {
-            if r.bool(k) {
-                m |= bits;
-            }
-        }
+        m |= crate::weapon_pool::dual_bits(r);
     }
     m
 }

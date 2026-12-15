@@ -17,7 +17,7 @@
 //! they are picked).
 //!
 //! PORT test hook: [`EndlessMap::forced_floor`] names a floor record that takes floor 0's slot in every
-//! generated section, bypassing the recent queue.
+//! generated section, bypassing the recent queue (`dev` only).
 use crate::prelude::*;
 use alloc::collections::VecDeque;
 use gd_formats::vfs::Database;
@@ -216,9 +216,8 @@ pub fn bonus_text(template: &str, kills: Option<u32>, ms: i32) -> String {
     let mut t = template.to_owned();
     match kills {
         Some(k) => {
-            t = t
-                .replace("{%d0}", &k.to_string())
-                .replace("%d0", &k.to_string());
+            let k = k.to_string();
+            t = t.replace("{%d0}", &k).replace("%d0", &k);
             t = t.replace("{%.0f1}", &secs).replace("%.0f1", &secs);
         }
         None => t = t.replace("{%.0f0}", &secs).replace("%.0f0", &secs),
@@ -262,13 +261,14 @@ pub fn weighted_index(weights: &[u32], rng: &mut Rng) -> usize {
 
 /// `PickFloors`: `floors` normal floors of the shuffled `floorList` that are not in `recent`, then the
 /// first of the shuffled boss list. The picked normal floors join `recent` (capped at [`RECENT_FLOORS`]).
-/// `forced` ([`EndlessMap::forced_floor`]) takes the first slot even when recent; an unknown record is ignored.
+/// With `dev`, `forced` ([`EndlessMap::forced_floor`]) takes the first slot even when recent; an unknown
+/// record is ignored.
 pub fn pick_floors(
     rs: &Ruleset,
     db: &Database,
     recent: &mut VecDeque<String>,
     rng: &mut Rng,
-    forced: Option<&str>,
+    #[cfg(feature = "dev")] forced: Option<&str>,
 ) -> Vec<Floor> {
     let load = |record: &str, boss: bool| {
         db.get(record).map(|r| Floor {
@@ -277,9 +277,10 @@ pub fn pick_floors(
             boss,
         })
     };
-    let mut list = rs.floor_list.clone();
+    let mut list: Vec<&str> = rs.floor_list.iter().map(String::as_str).collect();
     shuffle(&mut list, rng);
     let mut out: Vec<Floor> = Vec::new();
+    #[cfg(feature = "dev")]
     if rs.floors > 0
         && let Some(f) = forced.and_then(|name| load(name, false))
     {
@@ -289,10 +290,10 @@ pub fn pick_floors(
         if out.len() >= rs.floors {
             break;
         }
-        if recent.contains(&name) || out.iter().any(|f| f.record == name) {
+        if recent.iter().any(|r| r == name) || out.iter().any(|f| f.record == name) {
             continue;
         }
-        if let Some(f) = load(&name, false) {
+        if let Some(f) = load(name, false) {
             out.push(f);
         }
     }
@@ -302,7 +303,7 @@ pub fn pick_floors(
             recent.pop_front();
         }
     }
-    let mut bosses = rs.boss_floor_list.clone();
+    let mut bosses: Vec<&str> = rs.boss_floor_list.iter().map(String::as_str).collect();
     shuffle(&mut bosses, rng);
     if let Some(b) = bosses.first().and_then(|b| load(b, true)) {
         out.push(b);
@@ -364,6 +365,7 @@ pub struct EndlessMap {
     pub entrances: Vec<Entity>,
     pub proxy_groups: Vec<(ProxyKind, Vec<Entity>)>,
     /// PORT test hook: the floor record forced into floor 0's slot of every generation.
+    #[cfg(feature = "dev")]
     pub forced_floor: Option<String>,
 }
 
@@ -509,7 +511,7 @@ fn finite(v: f32) -> f32 {
 /// within 50 hops; a floor not yet placed whose level path is a suffix of a connected region name
 /// takes that region set and that entrance.
 pub fn pick_exits(floors: &mut [FloorState], map: &EndlessMap, rng: &mut Rng) {
-    let mut entrances = map.entrances.clone();
+    let mut entrances: Vec<&Entity> = map.entrances.iter().collect();
     shuffle(&mut entrances, rng);
     // `region_names` are already normalised by `EndlessMap::from_world`.
     let paths: Vec<Vec<String>> = floors
@@ -608,7 +610,11 @@ pub fn generate(
     tier: u32,
     id: u32,
 ) -> Dungeon {
-    let mut floors: Vec<FloorState> = pick_floors(rs, db, recent, rng, map.forced_floor.as_deref())
+    #[cfg(feature = "dev")]
+    let picked = pick_floors(rs, db, recent, rng, map.forced_floor.as_deref());
+    #[cfg(not(feature = "dev"))]
+    let picked = pick_floors(rs, db, recent, rng);
+    let mut floors: Vec<FloorState> = picked
         .into_iter()
         .map(|floor| FloorState {
             floor,
@@ -665,6 +671,7 @@ mod tests {
                 ),
                 (ProxyKind::Hero, vec![entity(30, 1), entity(31, 3)]),
             ],
+            #[cfg(feature = "dev")]
             forced_floor: None,
         };
         let floor = |rec: &str, path: &str, boss| FloorState {

@@ -1,31 +1,108 @@
-//! The host's entry points: the frame update, world objects coming and going, record hooks and conversations.
+//! The host's entry points: the frame update, world objects coming and going, record hooks and conversations; the
+//! `LuaScript` condition calls baked at construction ([`CondCalls`]).
 use super::*;
+use crate::story::quest::LuaCond;
+use crate::vm::LuaString;
+
+/// The `LuaScript` conditions by handle ([`Story::lua_conds`]), baked once by [`ScriptHost::new`]: each call's dotted
+/// path (cut at `(`, as [`resolve_function`] does) split into kept Lua string keys, and its arguments as kept Lua
+/// values. An evaluation splits no name and makes no string or handle; the function is looked up through the keys
+/// at every call (module doc of `lua`, condition calls).
+pub(super) struct CondCalls {
+    calls: Vec<CondCall>,
+    path: Vec<LuaString>,
+    args: Vec<Value>,
+}
+
+/// One condition: the key of its result in `Story::lua_results`, its function name as written (for the log) and its
+/// ranges in [`CondCalls::path`] / [`CondCalls::args`].
+struct CondCall {
+    key: u64,
+    function: String,
+    path: (u32, u32),
+    args: (u32, u32),
+}
+
+impl CondCalls {
+    /// Bakes `conds`. The keys and string arguments are [`LuaString::keep`] handles, never freed: they live as long
+    /// as the VM, which closes with the host.
+    pub(super) fn bake(lua: &Lua, conds: Vec<LuaCond>) -> vm::Result<Self> {
+        let mark = lua.mark();
+        let kept = |s: &str| -> vm::Result<LuaString> { lua.create_string(s)?.keep(lua) };
+        let mut out = Self {
+            calls: Vec::with_capacity(conds.len()),
+            path: Vec::new(),
+            args: Vec::new(),
+        };
+        for c in conds {
+            let path = out.path.len() as u32;
+            for part in c.function.split('(').next().unwrap_or("").trim().split('.') {
+                out.path.push(kept(part)?);
+            }
+            let args = out.args.len() as u32;
+            for a in &c.args {
+                out.args.push(match a {
+                    LuaValue::Nil => Value::Nil,
+                    LuaValue::Bool(b) => Value::Boolean(*b),
+                    LuaValue::Number(n) => Value::Number(*n),
+                    LuaValue::Str(s) => Value::String(kept(s)?),
+                });
+            }
+            out.calls.push(CondCall {
+                key: c.key,
+                path: (path, out.path.len() as u32),
+                args: (args, out.args.len() as u32),
+                function: c.function,
+            });
+        }
+        lua.release_to(mark);
+        Ok(out)
+    }
+}
 
 impl ScriptHost {
-    /// The call's result; `None` when the function does not exist or raised an error.
-    fn eval_lua_condition(&self, function: &str, args: &[LuaValue]) -> Option<LuaRet> {
-        self.scoped(|| {
-            let args = self.lua_values(args);
-            self.call_in(function, args)
-        })
+    /// Calls condition `h` as [`Self::call_in`] would call its function with its arguments: one call, the same
+    /// lookup and log lines. The result; `None` when the function does not exist or raised an error.
+    fn eval_lua_condition(&self, h: u32) -> Option<LuaRet> {
+        let conds = &self.ctx.conds;
+        let c = &conds.calls[h as usize];
+        let path = &conds.path[c.path.0 as usize..c.path.1 as usize];
+        let args = &conds.args[c.args.0 as usize..c.args.1 as usize];
+        let r: Option<vm::Result<LuaRet>> =
+            self.lua.call_global(path, args, || self.ctx.enter_scope());
+        match r {
+            Some(Ok(r)) => Some(r),
+            Some(Err(e)) => {
+                after_memory_error(&self.lua, &e);
+                self.log(format_args!("Lua error in {}: {e}", c.function));
+                None
+            }
+            None => {
+                self.log(format_args!(
+                    "Lua function '{}' does not exist!",
+                    c.function
+                ));
+                None
+            }
+        }
     }
 
     /// Evaluates the conditions `fill` collects from the story into the reused scratch lists. A failed call leaves
     /// no result, so the condition reads false.
     fn eval_lua_conds(&self, fill: impl FnOnce(&Story, &mut [bool], &mut Vec<u32>)) {
         let (mut seen, mut pending) = (self.ctx.seen.take(), self.ctx.pending.take());
-        seen.resize(self.ctx.conds.len(), false);
+        seen.resize(self.ctx.conds.calls.len(), false);
         fill(self.ctx.story(), &mut seen, &mut pending);
         for &h in &pending {
-            let c = &self.ctx.conds[h as usize];
-            let r = self.eval_lua_condition(&c.function, &c.args);
+            let r = self.eval_lua_condition(h);
+            let key = self.ctx.conds.calls[h as usize].key;
             let results = &mut self.ctx.story().lua_results;
             match r {
                 Some(r) => {
-                    results.insert(c.key, r);
+                    results.insert(key, r);
                 }
                 None => {
-                    results.remove(&c.key);
+                    results.remove(&key);
                 }
             }
         }

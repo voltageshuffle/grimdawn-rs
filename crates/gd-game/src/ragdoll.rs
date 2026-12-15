@@ -500,13 +500,16 @@ fn store_motion(
         Has<KnockedDown>,
     )>,
     places: Query<&Transform, With<Combatant>>,
+    mut levels: Local<Vec<(Entity, Entity, Sym, usize)>>,
+    mut hits: Local<Vec<(Entity, RagdollMotion, f32)>>,
 ) {
     // The level each skill hit was used at (the hit messages name the skill alone).
-    let levels: Vec<(Entity, Entity, Sym, usize)> = skill_hits
-        .read()
-        .map(|h| (h.attacker, h.target, h.skill, h.level_index))
-        .collect();
-    let mut hits: Vec<(Entity, RagdollMotion, f32)> = Vec::new();
+    levels.clear();
+    levels.extend(
+        skill_hits
+            .read()
+            .map(|h| (h.attacker, h.target, h.skill, h.level_index)),
+    );
     for m in made.read() {
         if m.miss.is_some() {
             continue;
@@ -537,7 +540,7 @@ fn store_motion(
             hits.push((c.target, RagdollMotion::default(), c.hit.total));
         }
     }
-    for (target, motion, damage) in hits {
+    for (target, motion, damage) in hits.drain(..) {
         let Ok((cb, ch, stored, knocked)) = targets.get_mut(target) else {
             continue;
         };

@@ -504,6 +504,7 @@ Jukebox::Update	fn	Engine.dll	0x18012c2e0	export
 LeavesSystem::LeavesSystem	fn	Engine.dll	0x180210dc0	ours
 LeavesSystem::SpawnParticle	fn	Engine.dll	0x180211180	ours
 Level::AddToScene	fn	Engine.dll	0x180133a00	export
+Level::GetIntersection	fn	Engine.dll	0x180132960	export
 Level::Load	fn	Engine.dll	0x18012efa0	export
 Level::RestoreState	fn	Engine.dll	0x180134090	export
 Level::SaveState	fn	Engine.dll	0x180133c90	export

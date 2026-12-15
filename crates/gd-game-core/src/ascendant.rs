@@ -3,21 +3,22 @@ use crate::prelude::*;
 
 /// Reagent → (formula record, exclusive).
 pub fn formula_of(db: &gd_formats::vfs::Database, reagent: &str) -> Option<(String, bool)> {
+    formula_name(db, reagent).map(|(f, excl)| (f.to_owned(), excl))
+}
+
+/// [`formula_of`] borrowing the record name.
+fn formula_name(db: &gd_formats::vfs::Database, reagent: &str) -> Option<(&'static str, bool)> {
     let g = db.get(gd_sim::ascendant::GAME_ASCENDANT)?;
     for (field, excl) in [
         ("altarExclusiveRecipes", true),
         ("altarInclusiveRecipes", false),
     ] {
-        for f in g.strs(field) {
-            if db
-                .get(f)
-                .and_then(|r| {
-                    r.str("reagentBaseBaseName")
-                        .map(|n| n.eq_ignore_ascii_case(reagent))
-                })
-                .unwrap_or(false)
-            {
-                return Some((f.to_string(), excl));
+        for f in g.strs_iter(field) {
+            if db.get(f).is_some_and(|r| {
+                r.str("reagentBaseBaseName")
+                    .is_some_and(|n| n.eq_ignore_ascii_case(reagent))
+            }) {
+                return Some((f, excl));
             }
         }
     }
@@ -49,7 +50,7 @@ impl Offering {
     /// Exclusive reagents go in the free centre, inclusive in the first free box.
     /// False when not a formula reagent or its box is taken.
     pub fn place(&mut self, db: &gd_formats::vfs::Database, reagent: &str) -> bool {
-        let Some((_, excl)) = formula_of(db, reagent) else {
+        let Some((_, excl)) = formula_name(db, reagent) else {
             return false;
         };
         if excl {
@@ -78,12 +79,12 @@ impl Offering {
 pub fn formula_levels(db: &gd_formats::vfs::Database, placed: &[String]) -> Vec<(String, u32)> {
     let mut levels: Vec<(String, u32)> = Vec::new();
     for r in placed {
-        let Some((f, _)) = formula_of(db, r) else {
+        let Some((f, _)) = formula_name(db, r) else {
             continue;
         };
         match levels.iter_mut().find(|l| l.0 == f) {
             Some(l) => l.1 += 1,
-            None => levels.push((f, 1)),
+            None => levels.push((f.to_owned(), 1)),
         }
     }
     levels
@@ -91,8 +92,8 @@ pub fn formula_levels(db: &gd_formats::vfs::Database, placed: &[String]) -> Vec<
 
 /// Reagents per box (`reagentBaseQuantity`, min 1; `ItemArtifactFormula::GetReagentBaseQuantityForFormula`).
 pub fn reagent_quantity(db: &gd_formats::vfs::Database, reagent: &str) -> u32 {
-    formula_of(db, reagent)
-        .and_then(|(f, _)| db.get(&f))
+    formula_name(db, reagent)
+        .and_then(|(f, _)| db.get(f))
         .and_then(|f| f.i32("reagentBaseQuantity"))
         .unwrap_or(1)
         .max(1) as u32

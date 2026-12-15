@@ -281,6 +281,9 @@ pub(super) fn channel_fx(
                                 len: 0.0,
                                 retract: None,
                                 speed: rec.f32("travelSpeed").unwrap_or(0.0),
+                                start_width: level_f(rec, "startWidth", ch.level_index),
+                                end_width: level_f(rec, "endWidth", ch.level_index),
+                                range: level_f(rec, "maxRange", ch.level_index),
                                 emit,
                                 aim,
                                 rotation,
@@ -315,7 +318,7 @@ pub(super) fn channel_fx(
                 }
             }
             gd_game_core::casting::ChannelKind::Grow => {
-                let radius = grow_radius(rec, ch.level_index, ch.held, character.spell_speed);
+                let radius = ch.grow.at(ch.held, character.spell_speed);
                 let step = gd_game_core::skill_fx::grow_step(rec, radius);
                 if fx.step != Some(step) {
                     fx.step = Some(step);
@@ -412,7 +415,7 @@ pub(super) fn channel_fx(
         c.caster_rot = otf.rotation;
         let side = crate::combat::Side::lookup(&sides, c.owner, false);
         for (m, gt, mcb, v) in &foes {
-            if m != c.owner && side.hits(&v) && c.strikes(rec, &mcb.body_box(&gt.affine())) {
+            if m != c.owner && side.hits(&v) && c.strikes(&mcb.body_box(&gt.affine())) {
                 hits.write(SkillHit {
                     left_hand: false,
                     attacker: c.owner,

@@ -70,9 +70,10 @@ use gd_game_core::combat::Dead;
 use gd_game_core::data::GameData;
 use gd_game_core::player::Loadout;
 use gd_game_core::skill_buffs::ReceivedBuffs;
-use gd_game_core::skill_fx::{ToggleFx, WeaponEnchantments, level_str, timed_aura};
+use gd_game_core::skill_fx::{ToggleFx, WeaponEnchantments, timed_aura};
 use gd_game_core::visuals::BuffFx;
 use gd_game_core::weapon_pool::SkillLinks;
+use gd_sim::stats::level_str;
 
 pub struct SkillFxPlugin;
 
@@ -177,21 +178,21 @@ fn player_sources(
     out: &mut Vec<Source>,
 ) {
     // Learned and worn items' toggles.
-    for (s, lv) in &l.skills_and_item_toggles(db) {
-        if *lv == 0
-            || !l.skill_active(db, *s)
+    for (s, lv) in l.skills_and_item_toggles() {
+        if lv == 0
+            || !l.skill_active(db, s)
             || !db
-                .get_sym(*s)
+                .get_sym(s)
                 .is_some_and(|r| gd_sim::skills::is_toggle(r.class))
         {
             continue;
         }
-        let li = l.skill_level(db, effective, *s).max(1) as usize - 1;
+        let li = l.skill_level(db, effective, s).max(1) as usize - 1;
         toggle_sources(
             db,
-            *s,
+            s,
             li,
-            links.map_or(&[][..], |k| k.mods_of(*s)),
+            links.map_or(&[][..], |k| k.mods_of(s)),
             true,
             out,
         );

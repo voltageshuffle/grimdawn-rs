@@ -63,6 +63,13 @@ impl<'a> Reader<'a> {
     pub fn vec3(&mut self) -> Result<[f32; 3]> {
         Ok([self.f32()?, self.f32()?, self.f32()?])
     }
+    pub fn f32s<const N: usize>(&mut self) -> Result<[f32; N]> {
+        let mut a = [0f32; N];
+        for x in &mut a {
+            *x = self.f32()?;
+        }
+        Ok(a)
+    }
     pub fn string(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         Ok(latin1(self.bytes(n)?))

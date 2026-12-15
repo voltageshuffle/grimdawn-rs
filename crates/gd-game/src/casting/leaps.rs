@@ -64,7 +64,6 @@ pub(super) fn path_charges(
     let dt = time.delta_secs();
     let cap = data.engine().absolute_run_cap;
     for (e, mut tf, mut ch, mut c) in &mut q {
-        let side = crate::combat::Side::lookup(&sides, e, c.hostile);
         c.left -= dt;
         let speed = match (c.speed, ch.as_deref_mut()) {
             (Some(s), _) => s,
@@ -108,6 +107,7 @@ pub(super) fn path_charges(
             if c.path.0 > 0.0 && c.path.2 <= 0.0 {
                 c.path.2 += c.path.1;
                 let at = tf.translation;
+                let side = crate::combat::Side::lookup(&sides, e, c.hostile);
                 let mut struck = Vec::new();
                 for (t, gt, cb, v) in &all {
                     if t != e
@@ -156,6 +156,7 @@ pub(super) fn path_charges(
             continue;
         }
         let at = tf.translation;
+        let side = crate::combat::Side::lookup(&sides, e, c.hostile);
         let mut struck = Vec::new();
         for (t, gt, cb, v) in &all {
             if c.radius > 0.0 && t != e && side.hits(&v) && cb.in_radius(&gt.affine(), at, c.radius)

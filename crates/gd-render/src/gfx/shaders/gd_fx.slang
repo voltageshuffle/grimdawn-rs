@@ -2,7 +2,7 @@
 // the gfx view module, gamma-space, raw UNORM sampling. The beams / lightning / trails
 // ribbons share the fragment path (trailadditive / trailcombine = texture x vertex colour).
 //
-// The vertex port of particle.wesl: the game builds the billboard in object space,
+// The vertex port of particle*.ssh: the game builds the billboard in object space,
 // C = camera direction (or +Y with orientVertically), A = D' x C (or +X), B = normalize(A x C),
 //   U = B·sin θ − Â·cos θ,  V = (B·sin(θ+1.57) − Â·cos(θ+1.57))·(1 + stretch·speed)
 //   pos = centre + (U·(u−½) + V·(v−½))·2·size
@@ -13,8 +13,8 @@
 // soft particles). The pass holds its depth attachment read-only, so the shader samples it in place.
 //
 // Everything constant over a draw (the uv scroll, the texture / sampler, the soft distance, the view's depth solve,
-// the doll / glow view skip) is resolved per vertex and reaches the fragment flat: the fill-bound particle pass then
-// does one texture tap (and the soft depth load) per pixel and no record loads (3.7 → 3.2 ms in a fire field).
+// the doll view skip) is resolved per vertex and reaches the fragment flat: the fill-bound particle pass then
+// does one texture tap (and the soft depth load) per pixel and no record loads.
 import anvil_bindless;
 import anvil_view;
 
@@ -62,8 +62,8 @@ struct Out {
     nointerpolation float4 solve : TEXCOORD6;
 };
 
-/// A vertex of no fragments: doll / glow views draw no particles (marked by exposure, as in gd_world), and the
-/// capacity slots past the live count.
+/// A vertex of no fragments: doll views (`rig.on`) draw no particles, and the capacity slots past the live count.
+/// The glow view draws the particles on its layer (`gfx::glow`).
 Out collapsed()
 {
     Out o;
@@ -119,7 +119,7 @@ Out billboard(FxRecord d, uint index, float2 uv)
 #if defined(GD_FX_INSTANCED)
 // `fx-instanced-quads`: one instanced 4-vertex triangle strip per emitter, no vertex or index buffer. The instance is
 // the particle, the vertex id the corner (0,0) (1,0) (0,1) (1,1), and the draw's record comes from `pc.record`. Only
-// live particles are instanced; the view test is the doll / glow skip.
+// live particles are instanced; the view test is the doll skip.
 [shader("vertex")]
 Out vertex(uint corner : SV_VulkanVertexID, uint index : SV_VulkanInstanceID)
 {
@@ -134,8 +134,7 @@ Out vertex(Vertex v, uint instance : SV_VulkanInstanceID)
 {
     FxRecord d = pc.draws[instance];
     uint index = uint(v.slot.x);
-    // Particles are forward-drawn after the opaque passes and are not part of the G-buffer glow:
-    // the port's doll/glow views skip them.
+    // Doll views draw no particles.
     if (index >= asuint(d.particles[0].x) || pc.view->rig.on > 0.5) {
         return collapsed();
     }

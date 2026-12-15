@@ -26,17 +26,21 @@ pub const MAGIC: u32 = 0x3254_5351; // "QST2"
 /// Engine-side cap of `BinaryReader` strings (longer ones are skipped).
 const MAX_STR: u32 = 0x10_0000;
 
-fn string(r: &mut Reader) -> Result<String> {
+fn str_bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
     let n = r.u32()?;
     if n > MAX_STR {
         bail!("string length {n:#x} at {:#x}", r.pos - 4);
     }
-    Ok(crate::util::latin1(r.bytes(n as usize)?))
+    r.bytes(n as usize)
+}
+
+fn string(r: &mut Reader) -> Result<String> {
+    Ok(crate::util::latin1(str_bytes(r)?))
 }
 
 /// A string read as an interned name (names normalise to lower case with `/` separators).
 fn sym(r: &mut Reader) -> Result<Sym> {
-    Ok(Sym::new(&string(r)?))
+    Ok(Sym::new(&crate::util::latin1_cow(str_bytes(r)?)))
 }
 
 fn boolean(r: &mut Reader) -> Result<bool> {

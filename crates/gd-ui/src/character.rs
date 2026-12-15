@@ -712,13 +712,13 @@ fn zero_text(name: &str) -> &'static str {
 /// A canonical sheet value ("+15%", "-22%", "+2") in the engine's tag
 /// format (`tagFormatPlusPercent`, `tagFormatMinusPercent`, `tagFormatPlus`;
 /// the tags add their own spacing).
-fn tag_value(fonts: &super::text::FontCache, value: String) -> String {
+fn tag_value<'a>(fonts: &super::text::FontCache, value: &'a str) -> alloc::borrow::Cow<'a, str> {
     use gd_sim::items::tooltip::{Arg, format};
     let num = |v: &str| v.parse::<f32>().ok();
     let with = |tag: &str, n: f32| {
-        let f = fonts.tag(tag).to_string();
+        let f = fonts.tag(tag);
         if f.contains('%') {
-            Some(format(&f, &[Arg::Num(n)]))
+            Some(format(f, &[Arg::Num(n)]))
         } else {
             None
         }
@@ -740,7 +740,10 @@ fn tag_value(fonts: &super::text::FontCache, value: String) -> String {
     } else {
         None
     };
-    out.unwrap_or(value)
+    out.map_or(
+        alloc::borrow::Cow::Borrowed(value),
+        alloc::borrow::Cow::Owned,
+    )
 }
 
 /// Page I's rows with a rollover (the page's mouse handler
@@ -952,14 +955,16 @@ fn stat_list(
                 .unwrap_or_default();
             let value = if *n != "AvgDmgText" && *n != "GreatestMonsterKilledText" {
                 let key = n.trim_end_matches("Text");
-                Some(tag_value(
-                    &*ui.fonts,
-                    values
-                        .stats
-                        .get_named(&format!("list.{key}"))
-                        .cloned()
-                        .unwrap_or_else(|| zero_text(n).to_string()),
-                ))
+                Some(
+                    tag_value(
+                        &*ui.fonts,
+                        values
+                            .stats
+                            .get_named(&format!("list.{key}"))
+                            .map_or(zero_text(n), String::as_str),
+                    )
+                    .into_owned(),
+                )
             } else {
                 None
             };
@@ -1452,8 +1457,14 @@ fn fit_sheet(ui: &mut Ui, tb: &gd_formats::ui::TextBox, text: &str) -> String {
 }
 
 fn vital_text(stat: super::hud::Stat, v: &super::HudVitals) -> String {
-    use core::fmt::Write;
     let mut s = String::new();
+    write_vital(stat, v, &mut s);
+    s
+}
+
+/// Appends [`vital_text`] to `s`.
+fn write_vital(stat: super::hud::Stat, v: &super::HudVitals, s: &mut String) {
+    use core::fmt::Write;
     // `CharacterWindow::UpdatePage1`: `GetCurrentLifeInt` / `GetCurrentMana` (≥ 0), then the total's `(int)`.
     match stat {
         super::hud::Stat::Health => write!(
@@ -1470,7 +1481,6 @@ fn vital_text(stat: super::hud::Stat, v: &super::HudVitals) -> String {
         ),
     }
     .unwrap();
-    s
 }
 
 /// `HudValues::stats` row (as-is or through [`tag_value`]), or the greatest monster's name.
@@ -1503,6 +1513,7 @@ pub fn sheet_vitals(
     window: Res<Window>,
     nodes: Query<(Entity, Ref<SheetVital>, &ChildOf)>,
     mut assets: super::UiAssets,
+    mut buf: Local<String>,
 ) {
     let win = &*window;
     let size = win.physical_size();
@@ -1517,7 +1528,14 @@ pub fn sheet_vitals(
             continue;
         }
         let text = match &v.source {
-            VitalSource::Vital(stat) => vital_text(*stat, &vitals),
+            VitalSource::Vital(stat) => {
+                buf.clear();
+                write_vital(*stat, &vitals, &mut buf);
+                if *buf == v.shown {
+                    continue;
+                }
+                (*buf).clone()
+            }
             VitalSource::Gold => super::overhead::thousands(values.gold as i64),
             VitalSource::Stats(row, fallback) => {
                 let t = row.and_then(|r| values.stats.get(r)).unwrap_or(fallback);
@@ -1526,12 +1544,16 @@ pub fn sheet_vitals(
                 }
                 t.clone()
             }
-            VitalSource::TagStats(row, zero) => tag_value(
-                &assets.fonts,
-                row.and_then(|r| values.stats.get(r))
-                    .unwrap_or(zero)
-                    .clone(),
-            ),
+            VitalSource::TagStats(row, zero) => {
+                let t = tag_value(
+                    &assets.fonts,
+                    row.and_then(|r| values.stats.get(r)).unwrap_or(zero),
+                );
+                if *t == *v.shown {
+                    continue;
+                }
+                t.into_owned()
+            }
             VitalSource::Monster(code) => {
                 let tag = values
                     .stats
@@ -1539,7 +1561,13 @@ pub fn sheet_vitals(
                     .map(String::as_str)
                     .filter(|t| !t.is_empty() && assets.fonts.tags.get(t).is_some())
                     .unwrap_or("tagNone");
-                format!("{code}{}", assets.fonts.tag(tag))
+                buf.clear();
+                buf.push_str(code);
+                buf.push_str(assets.fonts.tag(tag));
+                if *buf == v.shown {
+                    continue;
+                }
+                (*buf).clone()
             }
         };
         if text == v.shown {

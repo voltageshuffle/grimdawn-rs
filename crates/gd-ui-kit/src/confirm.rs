@@ -87,22 +87,18 @@ fn box_button(
         (Some(h), _) if h == hit && rec.str("bitmapNameInFocus").is_some() => "bitmapNameInFocus",
         _ => "bitmapNameUp",
     };
-    let (img, size) = rec.str(key).map(str::to_owned).and_then(|p| ui.image(&p))?;
-    let text = rec.str("textTag").map(|t| ui.fonts.tag(t).to_string());
+    let (img, size) = rec.str(key).and_then(|p| ui.image(p))?;
+    let tags = ui.fonts.tags;
+    let text = rec.str("textTag").map(|t| tags.get(t).unwrap_or(t));
     let tex_w = ui.sc(size.x as f32);
-    let w = super::widgets::button_width(ui, rec, tex_w, text.as_deref());
+    let w = super::widgets::button_width(ui, rec, tex_w, text);
     let r = URect::new(pos.x, pos.y, w, ui.sc(size.y as f32));
     let e = if w > tex_w {
         ui.quad_stretch(img.clone(), r, Color::WHITE)
     } else {
         ui.quad(img.clone(), r, None, Color::WHITE)
     };
-    let load = |ui: &mut Ui, k: &str| {
-        rec.str(k)
-            .map(str::to_owned)
-            .and_then(|p| ui.image(&p))
-            .map(|(h, _)| h)
-    };
+    let load = |ui: &mut Ui, k: &str| rec.str(k).and_then(|p| ui.image(p)).map(|(h, _)| h);
     let over = load(ui, "bitmapNameInFocus");
     let down = load(ui, "bitmapNameDown");
     ui.commands.entity(e).put(ConfirmLook {
@@ -113,7 +109,7 @@ fn box_button(
         down,
     });
     if let (Some(style), Some(t)) = (rec.str("style"), text) {
-        super::widgets::label(ui, r, style, TextAlign::Center, &t);
+        super::widgets::label(ui, r, style, TextAlign::Center, t);
     }
     // The close button's sound is its handler's ([`close_sound`]).
     if hit != Hit::Close {
@@ -136,10 +132,7 @@ fn frame<'a>(
     buttons: &[(&str, Hit)],
 ) -> Option<(Vec<URect>, Option<URect>)> {
     let rec = ui.record(PROMPT)?;
-    let (bg, sz) = rec
-        .str("Background")
-        .map(str::to_owned)
-        .and_then(|p| ui.image(&p))?;
+    let (bg, sz) = rec.str("Background").and_then(|p| ui.image(p))?;
     let (w0, h0) = (ui.sc(sz.x as f32), ui.sc(sz.y as f32));
     struct Btn<'a> {
         rec: &'a gd_formats::arz::Record,
@@ -150,16 +143,11 @@ fn frame<'a>(
     }
     let mut btns = Vec::new();
     for (field, hit) in buttons {
-        let b = rec
-            .str(field)
-            .map(str::to_owned)
-            .and_then(|p| ui.record(&p))?;
-        let (_, bsz) = b
-            .str("bitmapNameUp")
-            .map(str::to_owned)
-            .and_then(|p| ui.image(&p))?;
-        let label = b.str("textTag").map(|t| ui.fonts.tag(t).to_string());
-        let w = super::widgets::button_width(ui, b, ui.sc(bsz.x as f32), label.as_deref());
+        let b = rec.str(field).and_then(|p| ui.record(p))?;
+        let (_, bsz) = b.str("bitmapNameUp").and_then(|p| ui.image(p))?;
+        let tags = ui.fonts.tags;
+        let label = b.str("textTag").map(|t| tags.get(t).unwrap_or(t));
+        let w = super::widgets::button_width(ui, b, ui.sc(bsz.x as f32), label);
         let y = ui.sc(b.f32("bitmapPositionY").unwrap_or(0.0));
         btns.push(Btn {
             rec: b,
@@ -171,11 +159,13 @@ fn frame<'a>(
     }
     let tb = ui.record(PROMPT_TEXT).map(TextBox::from_record);
     let mut grow = 0.0;
+    let mut lines = Vec::new();
     if let Some(tb) = &tb
         && let Some(style) = tb.style.as_deref()
     {
         let bw = ui.sc(tb.rect.w);
-        let text_h = ui.wrap_lines(style, bw, text).len() as f32 * ui.line_height(style);
+        lines = ui.wrap_lines(style, bw, text);
+        let text_h = lines.len() as f32 * ui.line_height(style);
         grow = (text_h - ui.sc(tb.rect.h)).max(0.0);
     }
     // Grow the box width when the row exceeds the texture (stock side margin).
@@ -210,7 +200,7 @@ fn frame<'a>(
         let bw = ui.sc(tb.rect.w);
         let lh = ui.line_height(style);
         let mut y = o.y + ui.sc(tb.rect.y);
-        for l in ui.wrap_lines(style, bw, text) {
+        for l in lines {
             super::widgets::label(
                 ui,
                 URect::new(o.x + ui.sc(tb.rect.x), y, bw, lh),
@@ -235,8 +225,8 @@ fn frame<'a>(
 }
 
 pub fn ok_box(ui: &mut Ui, tag: &str, look: Look) -> Option<(URect, Option<URect>)> {
-    let text = ui.fonts.tag(tag).to_string();
-    ok_text(ui, &text, look)
+    let text = ui.fonts.tags.get(tag).unwrap_or(tag);
+    ok_text(ui, text, look)
 }
 
 pub fn ok_text(ui: &mut Ui, text: &str, look: Look) -> Option<(URect, Option<URect>)> {
@@ -245,8 +235,8 @@ pub fn ok_text(ui: &mut Ui, text: &str, look: Look) -> Option<(URect, Option<URe
 }
 
 pub fn confirm_box(ui: &mut Ui, tag: &str, look: Look) -> Option<ConfirmRects> {
-    let text = ui.fonts.tag(tag).to_string();
-    confirm_text(ui, &text, look)
+    let text = ui.fonts.tags.get(tag).unwrap_or(tag);
+    confirm_text(ui, text, look)
 }
 
 pub fn confirm_text(ui: &mut Ui, text: &str, look: Look) -> Option<ConfirmRects> {

@@ -129,6 +129,8 @@ fn spawn_root(commands: &mut Commands) -> Entity {
 
 #[derive(Default)]
 struct Scratch {
+    /// Per point, the part shared by every tendril of a beam: the swayed centre line and the wave scale.
+    base: Vec<(Vec3, f32)>,
     pts: Vec<Vec3>,
     pos: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
@@ -453,31 +455,44 @@ fn update_beam(
     // Reduce a common fundamental before narrowing; the other frequencies are integer multiples.
     let common_phase = ((t / 3.0) % core::f64::consts::TAU) as f32;
     let wave_phase = ((t * shape.wave_speed as f64 / 6.0) % core::f64::consts::TAU) as f32;
-    for tendril in &mut beam.tendrils {
-        if hi - lo < 2 {
+    if hi - lo < 2 {
+        for tendril in &mut beam.tendrils {
             hide(assets, tendril);
-            continue;
         }
+        return;
+    }
+    if beam.tendrils.is_empty() {
+        return;
+    }
+    scratch.base.clear();
+    scratch.base.extend((0..hi).map(|i| {
+        let fi = i as f32;
+        let along = fi * step;
+        let ramp = (fi * 0.05).min((n as f32 - fi) * 0.05).min(1.0);
+        let common = ramp
+            * 2.0
+            * shape.total_amp
+            * ((0.043_478_26 * fi - common_phase).sin()
+                + (0.032_258_064 * fi + 6.0 * common_phase).cos());
+        (
+            a + dir * along + perp1 * common,
+            shape.wave_amp * scale_at(shape, along, len),
+        )
+    }));
+    for tendril in &mut beam.tendrils {
         let period = tendril.period;
-        scratch.pts.clear();
-        scratch.pts.extend((0..hi).map(|i| {
+        let Scratch { base, pts, .. } = &mut *scratch;
+        pts.clear();
+        pts.extend(base.iter().enumerate().map(|(i, &(centre, k))| {
             let fi = i as f32;
-            let along = fi * step;
-            let ramp = (fi * 0.05).min((n as f32 - fi) * 0.05).min(1.0);
-            let common = ramp
-                * 2.0
-                * shape.total_amp
-                * ((0.043_478_26 * fi - common_phase).sin()
-                    + (0.032_258_064 * fi + 6.0 * common_phase).cos());
-            let wave = shape.wave_amp
-                * scale_at(shape, along, len)
+            let wave = k
                 * (perp1
                     * ((0.1 / period) * fi + 2.0 * wave_phase).cos()
                     * (12.0 * wave_phase + 0.25 * fi).sin()
                     + perp2
                         * (fi * period * 0.5 + 3.0 * wave_phase).sin()
                         * (12.0 * wave_phase + 0.1 * fi).cos());
-            a + dir * along + perp1 * common + wave
+            centre + wave
         }));
         strip(scratch, lo, hi, side, shape);
         write_strip(commands, assets, tendril, scratch, hi - lo);
@@ -507,6 +522,7 @@ fn strip(scratch: &mut Scratch, lo: usize, hi: usize, side: Vec3, s: &Shape) {
         uv,
         col,
         idx,
+        ..
     } = scratch;
     pos.clear();
     uv.clear();

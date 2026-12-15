@@ -92,8 +92,12 @@ pub fn set_skills(db: &Database, items: &[Item]) -> Vec<SetSkill> {
         let item_level = rec.f32("itemLevel").unwrap_or(1.0);
         let level = rec
             .str("itemSkillLevelEq")
-            .and_then(|s| crate::stats::record_expr(rec, "itemSkillLevelEq", s))
-            .map(|e| e.eval(&|v| v.eq_ignore_ascii_case("itemLevel").then_some(item_level)))
+            .and_then(|s| {
+                crate::stats::record_expr_slots(rec, "itemSkillLevelEq", s, &|v| {
+                    v.eq_ignore_ascii_case("itemLevel").then_some(0)
+                })
+            })
+            .map(|e| e.eval_slots(&[item_level]))
             .unwrap_or(1.0);
         out.push(SetSkill {
             set,
@@ -138,22 +142,14 @@ pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillB
         all += crate::stats::level_value(rec, "augmentAllLevel", li)
             .unwrap_or(0.0)
             .max(0.0) as u32;
-        for k in 1..=6 {
-            for (name, level, out, slots) in [
-                ("augmentSkillName", "augmentSkillLevel", &mut skills, 6),
-                (
-                    "augmentMasteryName",
-                    "augmentMasteryLevel",
-                    &mut masteries,
-                    crate::skills::MASTERY_SLOTS,
-                ),
-            ] {
-                if k > slots {
-                    continue;
-                }
+        for (keys, out) in [
+            (&SKILL_KEYS[..], &mut skills),
+            (&MASTERY_KEYS[..], &mut masteries),
+        ] {
+            for &(name, level) in keys {
                 if let (Some(s), Some(l)) = (
-                    rec.str(&format!("{name}{k}")).filter(|s| !s.is_empty()),
-                    crate::stats::level_value(rec, &format!("{level}{k}"), li),
+                    rec.str(name).filter(|s| !s.is_empty()),
+                    crate::stats::level_value(rec, level, li),
                 ) && l > 0.0
                 {
                     out.push((Sym::new(s), l as u32));
@@ -163,6 +159,23 @@ pub fn set_skill_bonuses(db: &Database, items: &[Item]) -> crate::skills::SkillB
     }
     (skills, masteries, all)
 }
+
+/// `ItemSkillAugment::Load`'s skill slots: (name, level) fields.
+const SKILL_KEYS: [(&str, &str); 6] = [
+    ("augmentSkillName1", "augmentSkillLevel1"),
+    ("augmentSkillName2", "augmentSkillLevel2"),
+    ("augmentSkillName3", "augmentSkillLevel3"),
+    ("augmentSkillName4", "augmentSkillLevel4"),
+    ("augmentSkillName5", "augmentSkillLevel5"),
+    ("augmentSkillName6", "augmentSkillLevel6"),
+];
+
+/// Its mastery slots ([`crate::skills::MASTERY_SLOTS`]).
+const MASTERY_KEYS: [(&str, &str); crate::skills::MASTERY_SLOTS] = [
+    ("augmentMasteryName1", "augmentMasteryLevel1"),
+    ("augmentMasteryName2", "augmentMasteryLevel2"),
+    ("augmentMasteryName3", "augmentMasteryLevel3"),
+];
 
 /// Number of bonus tiers a set's tooltip lists: `setSize`, or the
 /// `setMembers` count when it is 0 (`ItemSet::GetUIDisplayText`). Not the distinct

@@ -190,9 +190,7 @@ fn open_bus(sounds: &mut Sounds, devices: &AudioDevices, index: i32) {
     let out = &mut sink.out;
     let selected = devices::selected_output(devices, index);
     let mut opened = index;
-    let mut ok = selected
-        .as_deref()
-        .is_some_and(|id| out.set_device(APP_NAME, Some(id)));
+    let mut ok = selected.is_some_and(|id| out.set_device(APP_NAME, Some(id)));
     if !ok {
         if selected.is_some() {
             warn!("sound device failed to open; using the default");

@@ -371,18 +371,16 @@ fn update(
     mut activations: MessageWriter<crate::secondary::Activate>,
     mut candidates: Local<Vec<(Entity, gd_sim::bounds::Aabb)>>,
 ) {
-    let mut alive: Vec<(Entity, &str)> = Vec::new();
+    let mut alive: Vec<(Entity, Sym)> = Vec::new();
     if !launches.is_empty() {
-        alive.extend(fans.iter().map(|(_, f)| (f.caster, f.skill.as_str())));
+        alive.extend(fans.iter().map(|(_, f)| (f.caster, f.skill)));
     }
     for l in launches.read() {
         let Ok((tf, ch)) = casters.get(l.caster) else {
             continue;
         };
         let body = ch.map(|c| c.mesh(&meshes));
-        let alternate = alive
-            .iter()
-            .any(|(c, s)| *c == l.caster && s.eq_ignore_ascii_case(l.skill.as_str()));
+        let alternate = alive.iter().any(|&(c, s)| c == l.caster && s == l.skill);
         if let Some(fan) = create(&mut commands, &data, &nav, &coll, l, (tf, body), alternate) {
             debug!(
                 "line fan {}: {} lines, {:.0}°",
@@ -390,7 +388,7 @@ fn update(
                 fan.lines.len(),
                 l.angle
             );
-            alive.push((l.caster, l.skill.as_str()));
+            alive.push((l.caster, l.skill));
             commands.spawn(fan);
         }
     }
@@ -492,10 +490,8 @@ fn update(
                     line.last_explosion = line.dist;
                 }
                 let (start, dir, tip) = (line.start, line.dir, line.tip);
-                let new: Vec<Entity> = ray(start, dir, tip.distance(start), width)
-                    .into_iter()
-                    .filter(|t| !fan.hit.contains(t))
-                    .collect();
+                let mut new = ray(start, dir, tip.distance(start), width);
+                new.retain(|t| !fan.hit.contains(t));
                 if !new.is_empty() {
                     debug!(
                         "line fan {} line {i} hits {} at {:.1} m",
@@ -529,7 +525,7 @@ fn update(
             }
             fan.lines[i].life -= dt;
             if fan.lines[i].life <= 0.0 {
-                let line = fan.lines[i].clone();
+                let line = &fan.lines[i];
                 let burst = ray(line.start, line.dir, fan.length, fan.width);
                 if !burst.is_empty() {
                     debug!(
@@ -569,7 +565,7 @@ fn update(
                         );
                     }
                 }
-                stop_line(&mut commands, &line);
+                stop_line(&mut commands, line);
                 if !fan.ended {
                     if let Some(l) = fan.loop_sound {
                         commands.entity(l).try_despawn();

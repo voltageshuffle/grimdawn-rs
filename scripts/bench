@@ -4,6 +4,11 @@
 # window is forced fullscreen with `hyprctl` (a tiling compositor otherwise sizes it to a tile); the scene's settle
 # time covers the resize.
 # Usage: scripts/bench [scene...]   (default: fx shadows geometry chars world)
+#   FEATURES=gd-render/<name>,...  extra cargo features (the compile-time rendering alternatives).
+#   SAVE=<character>  `world` loads a copy of this character of yours (main/<character>) and measures where it
+#          spawns, instead of a new character's start.
+#   SYS=1  per-system CPU times instead (`GD_SYS_TIMES`): one run per scene, the last one-second window of each
+#          schedule in target/bench/<scene>-systime.txt. The clock reads cost time: no medians from these runs.
 # Results: target/bench/<scene>-<run>.json, medians in target/bench/summary.txt.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,7 +16,14 @@ cd "$root"
 scenes=("$@")
 [ ${#scenes[@]} -gt 0 ] || scenes=(fx shadows geometry chars world)
 runs=${RUNS:-3}
-scripts/with-env cargo build -q --profile profiling -p grimdawn --features dev
+log=warn,grimdawn::dev::bench=info
+sys=()
+if [ -n "${SYS:-}" ]; then
+  runs=1
+  log+=,anvil_ecs::schedule::systime=info
+  sys=(GD_SYS_TIMES=1)
+fi
+scripts/with-env cargo build -q --profile profiling -p grimdawn --features "dev${FEATURES:+,$FEATURES}"
 mkdir -p target/bench
 # Fullscreens the bench window once it maps (Hyprland only, Lua dispatch of 0.56+, without taking focus); fails the
 # run if it never does.
@@ -31,8 +43,15 @@ for scene in "${scenes[@]}"; do
   for run in $(seq 1 "$runs"); do
     out="target/bench/$scene-$run.json"
     rm -f "$out"
-    GD_BENCH="$scene@$out" GD_OPTIONS="$root/scripts/bench.options" GD_GOD=1 \
-      GD_SAVE_DIR="$root/target/bench/save" RUST_LOG=warn,grimdawn::dev::bench=info \
+    save=()
+    if [ -n "${SAVE:-}" ] && [ "$scene" = world ]; then
+      rm -rf target/bench/save/main
+      mkdir -p target/bench/save/main
+      cp -r "${XDG_DATA_HOME:-$HOME/.local/share}/grimdawn-rs/save/main/$SAVE" target/bench/save/main/
+      save=(GD_SAVE="$root/target/bench/save/main/$SAVE/player.gdc")
+    fi
+    env "${sys[@]}" "${save[@]}" GD_BENCH="$scene@$out" GD_OPTIONS="$root/scripts/bench.options" GD_GOD=1 \
+      GD_SAVE_DIR="$root/target/bench/save" RUST_LOG="$log" \
       timeout 300 scripts/with-env target/profiling/grimdawn > "target/bench/$scene-$run.log" 2>&1 &
     game=$!
     fullscreen || { kill "$game"; exit 1; }
@@ -40,6 +59,24 @@ for scene in "${scenes[@]}"; do
     [ -s "$out" ] || { echo "$scene run $run: no result (target/bench/$scene-$run.log)" >&2; exit 1; }
   done
 done
+if [ -n "${SYS:-}" ]; then
+  for scene in "${scenes[@]}"; do
+    python3 - "target/bench/$scene-1.log" <<'EOF' | tee "target/bench/$scene-systime.txt"
+import re, sys
+last = {}
+for line in open(sys.argv[1], errors="replace"):
+    m = re.search(r"cpu ms/run (\S+) over (\d+) runs: total ([\d.]+):(.*)", line)
+    if m:
+        last[m[1]] = m
+print(sys.argv[1])
+for name, m in sorted(last.items(), key=lambda kv: -float(kv[1][3])):
+    print(f"{name:12} {float(m[3]):8.3f}  ({m[2]} runs)")
+    for system, ms in re.findall(r"(\S+) ([\d.]+)(?= |$)", m[4]):
+        print(f"  {float(ms):8.3f}  {system}")
+EOF
+  done
+  exit 0
+fi
 python3 - "${scenes[@]}" <<'EOF' | tee target/bench/summary.txt
 import json, statistics, sys, os
 runs = int(os.environ.get("RUNS", "3"))

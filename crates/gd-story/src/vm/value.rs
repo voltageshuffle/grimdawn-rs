@@ -1,4 +1,5 @@
-//! Values, registry-ref handles and the conversion traits between Rust and Lua.
+//! Values, registry-ref handles and the conversion traits between Rust and Lua; [`Lua::call_global`], the call of a
+//! global function through kept keys that makes no handle.
 use super::callback;
 use super::ffi::*;
 use super::{Error, Lua, Result, take_error};
@@ -259,6 +260,73 @@ impl Function {
             let r = R::from_stack(lua, l, top + 1, lua_gettop(l) - top);
             lua_settop(l, top);
             r
+        }
+    }
+}
+
+impl Lua {
+    /// Calls the function at `globals[path[0]][path[1]]...` with `args`, holding `enter()` from after the lookup until
+    /// the call returns. Each step reads as [`Table::get`] does (through a table with a metatable under `lua_pcall`,
+    /// so `__index` runs); `None` when a step is not a table, a lookup raises or the value found is not a function.
+    /// The lookup stays on the stack: with kept `path` keys and arguments, no handle is made.
+    pub fn call_global<R: FromLuaMulti, G>(
+        &self,
+        path: &[LuaString],
+        args: impl IntoLuaMulti,
+        enter: impl FnOnce() -> G,
+    ) -> Option<Result<R>> {
+        let l = self.state();
+        // SAFETY: the state is live; the value looked up so far sits at `cur`, and the stack is restored before
+        // returning.
+        unsafe {
+            ensure(l, 5).ok()?;
+            let top = lua_gettop(l);
+            let cur = top + 1;
+            lua_pushvalue(l, LUA_GLOBALSINDEX);
+            for k in path {
+                if lua_type(l, cur) != LUA_TTABLE {
+                    lua_settop(l, top);
+                    return None;
+                }
+                let found = if lua_getmetatable(l, cur) != 0 {
+                    lua_settop(l, -2);
+                    lua_pushcclosure(l, protected_get, 0);
+                    lua_pushvalue(l, cur);
+                    k.0.push(self, l).is_ok() && self.in_lua(|| lua_pcall(l, 2, 1, 0)) == 0
+                } else {
+                    let pushed = k.0.push(self, l).is_ok();
+                    if pushed {
+                        lua_gettable(l, cur);
+                    }
+                    pushed
+                };
+                if !found {
+                    lua_settop(l, top);
+                    return None;
+                }
+                lua_replace(l, cur);
+            }
+            if lua_type(l, cur) != LUA_TFUNCTION {
+                lua_settop(l, top);
+                return None;
+            }
+            let _entered = enter();
+            let n = match args.push_multi(self, l) {
+                Ok(n) => n,
+                Err(e) => {
+                    lua_settop(l, top);
+                    return Some(Err(e));
+                }
+            };
+            let status = self.in_lua(|| lua_pcall(l, n, LUA_MULTRET, 0));
+            if status != 0 {
+                let e = take_error(l, status);
+                lua_settop(l, top);
+                return Some(Err(e));
+            }
+            let r = R::from_stack(self, l, cur, lua_gettop(l) - top);
+            lua_settop(l, top);
+            Some(r)
         }
     }
 }
@@ -591,6 +659,41 @@ impl IntoLuaMulti for MultiValue {
             }
         }
         Ok(n)
+    }
+}
+
+impl IntoLuaMulti for &[Value] {
+    unsafe fn push_multi(self, lua: &Lua, l: *mut lua_State) -> Result<c_int> {
+        let n = self.len() as c_int;
+        // SAFETY: per the contract.
+        unsafe {
+            ensure(l, n.saturating_add(1))?;
+            for v in self {
+                v.push(lua, l)?;
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// The script host's call result: the first result read in place (no handle), a string as lossy UTF-8, anything
+/// but a boolean, number or string as `Nil`.
+impl FromLuaMulti for crate::story::LuaRet {
+    unsafe fn from_stack(_: &Lua, l: *mut lua_State, base: c_int, n: c_int) -> Result<Self> {
+        if n == 0 {
+            return Ok(Self::Nil);
+        }
+        // SAFETY: per the contract; the string is copied out while it is on the stack.
+        Ok(unsafe {
+            match lua_type(l, base) {
+                LUA_TBOOLEAN => Self::Bool(lua_toboolean(l, base) != 0),
+                LUA_TNUMBER => Self::Number(lua_tonumber(l, base)),
+                LUA_TSTRING => Self::Str(
+                    String::from_utf8_lossy(string_at(l, base).unwrap_or_default()).into_owned(),
+                ),
+                _ => Self::Nil,
+            }
+        })
     }
 }
 

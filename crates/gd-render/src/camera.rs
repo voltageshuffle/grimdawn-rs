@@ -122,11 +122,15 @@ fn apply_shake(
         return;
     };
     let on = options.flag(Opt::CameraShake);
+    let mut screen = None;
     for ev in events.read() {
         let inside = ev.own
-            || camera.world_to_ndc(gt, ev.at).is_some_and(|n| {
-                n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && (0.0..=1.0).contains(&n.z)
-            });
+            || screen
+                .get_or_insert_with(|| camera.screen_projection(gt))
+                .world_to_ndc(ev.at)
+                .is_some_and(|n| {
+                    n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && (0.0..=1.0).contains(&n.z)
+                });
         if on && inside && ev.ms > 0.0 {
             debug!("camera: shake {} ms, amplitude {}", ev.ms, ev.amp);
             *state = ShakeState {

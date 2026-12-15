@@ -13,7 +13,7 @@ use super::sector::SectorLayers;
 use super::terrain::{Impassable, Terrain};
 use super::water::Water;
 use super::{ABBox, chunks};
-use crate::util::Reader;
+use crate::util::{Reader, latin1_cow};
 use alloc::{format, vec::Vec};
 use anyhow::{Context, Result, bail};
 
@@ -218,7 +218,9 @@ impl Level {
 fn read_entities(c: &mut Reader, lvl: &mut Level) -> Result<()> {
     let n = c.i32()?;
     for _ in 0..n.max(0) {
-        lvl.records.push(crate::sym::Sym::new(&c.string()?));
+        let len = c.u32()? as usize;
+        lvl.records
+            .push(crate::sym::Sym::new(&latin1_cow(c.bytes(len)?)));
     }
     let count = c.u32()? as usize;
     lvl.entities.reserve(c.capacity(count, 56));

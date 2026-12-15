@@ -54,15 +54,14 @@ impl MinimapImage {
             bail!("minimap TGA truncated");
         }
         let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-        for y in 0..h {
-            for x in 0..w {
-                let s = ((y * w + x) as usize) * bpp;
-                let d = (y * w + x) as usize * 4;
-                rgba[d] = data[s + 2];
-                rgba[d + 1] = data[s + 1];
-                rgba[d + 2] = data[s];
-                rgba[d + 3] = if bpp == 4 { data[s + 3] } else { 255 };
-            }
+        // `data` holds at least the `w * h` pixels `rgba` has room for.
+        for (d, s) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(data.chunks_exact(bpp))
+        {
+            *d = [s[2], s[1], s[0], if bpp == 4 { s[3] } else { 255 }];
         }
         Ok(Self { w, h, rgba })
     }

@@ -239,6 +239,8 @@ pub(crate) struct ProjectileInfo {
     hit_sound: Option<&'static str>,
     exploding_hit_sound: Option<&'static str>,
     destruct_sound: Option<&'static str>,
+    /// `notificationRadius` (default 5).
+    notify_radius: f32,
 }
 
 impl ProjectileInfo {
@@ -307,6 +309,7 @@ impl ProjectileInfo {
             hit_sound: text("projectileHitSound"),
             exploding_hit_sound: text("projectileExplodingHitSound"),
             destruct_sound: text("projectileDestructSound"),
+            notify_radius: prec.f32("notificationRadius").unwrap_or(5.0),
         }
     }
 
@@ -449,6 +452,7 @@ pub(crate) fn spawn_projectile(
             spawns_pet,
             debuf: None,
             chain: Vec::new(),
+            notify_radius: info.notify_radius,
         },
         tf,
     ));

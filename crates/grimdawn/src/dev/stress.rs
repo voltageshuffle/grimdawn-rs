@@ -107,8 +107,10 @@ fn keep_foes(
             local.next += 1;
             continue;
         };
+        let record = Sym::new(FOES[(i as usize) % FOES.len()]);
         let m = gd_game::monsters::MonsterState {
-            record: Sym::new(FOES[(i as usize) % FOES.len()]),
+            record,
+            class: gd_game::monsters::class_of(assets.data.db, record),
             level,
             position: Vec3::new(p.x, y, p.z),
             yaw: 0.0,

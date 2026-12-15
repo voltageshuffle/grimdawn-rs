@@ -140,11 +140,12 @@ impl<'a> Decoder<'a> {
         if n > self.data.len() {
             bail!("implausible string length {n} at {:#x}", self.pos);
         }
-        let mut b = Vec::with_capacity(n);
+        // Bytes map 1:1 to chars, as `bytes_to_string`.
+        let mut s = String::with_capacity(n);
         for _ in 0..n {
-            b.push(self.u8()?);
+            s.push(self.u8()? as char);
         }
-        Ok(bytes_to_string(&b))
+        Ok(s)
     }
 
     pub fn name(&mut self) -> Result<crate::name::Name> {
@@ -274,11 +275,14 @@ impl Encoder {
         }
     }
 
+    /// `s` as [`string_to_bytes`] maps it; nothing is written when a char does not fit a byte.
     pub fn string(&mut self, s: &str) -> Result<()> {
-        let b = string_to_bytes(s)?;
-        self.u32(b.len() as u32);
-        for c in b {
-            self.u8(c);
+        if let Some(c) = s.chars().find(|&c| c as u32 > 0xff) {
+            bail!("character '{c}' does not fit a byte string");
+        }
+        self.u32(s.chars().count() as u32);
+        for c in s.chars() {
+            self.u8(c as u8);
         }
         Ok(())
     }
@@ -288,9 +292,8 @@ impl Encoder {
     }
 
     pub fn wstring(&mut self, s: &str) {
-        let u: Vec<u16> = s.encode_utf16().collect();
-        self.u32(u.len() as u32);
-        for c in u {
+        self.u32(s.encode_utf16().count() as u32);
+        for c in s.encode_utf16() {
             self.u8(c as u8);
             self.u8((c >> 8) as u8);
         }

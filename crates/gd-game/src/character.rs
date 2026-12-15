@@ -7,8 +7,8 @@ use anvil_scene::transform::TransformSystems;
 use gd_formats::anm::{Animation, Callback};
 use gd_formats::msh::Mesh as Msh;
 use gd_game_core::character::{
-    AnimCache, AnimCallback, AttackHold, CharCold, CharPose, CharState, Character, CharacterStage,
-    IdleMode, LONG_IDLE_AFTER_MS, mesh_of,
+    AnimCache, AnimCallback, CharCold, CharPose, CharState, Character, CharacterStage, IdleMode,
+    LONG_IDLE_AFTER_MS, mesh_of,
 };
 use gd_game_core::data::GameData;
 use gd_sim::anim::{self, AnimType, SpeedKind};
@@ -175,10 +175,18 @@ fn start_hooks(
             _ => CharState::Idle,
         };
         if let Some(h) = hooks.render.char_hold {
-            commands.entity(e).insert(AttackHold(h));
+            commands
+                .entity(e)
+                .insert(gd_game_core::character::AttackHold(h));
         }
     }
 }
+
+/// The `GD_CHAR_HOLD` read of [`advance_animations`]; nothing in release.
+#[cfg(feature = "dev")]
+type HoldRead = Option<&'static gd_game_core::character::AttackHold>;
+#[cfg(not(feature = "dev"))]
+type HoldRead = ();
 
 /// Advances every character's animation by the frame time (scaled by slows): stores the pose, the world-space
 /// root-motion velocity, and sends the callback points crossed before the gameplay readers (the engine
@@ -190,13 +198,7 @@ pub fn advance_animations(
     time: Res<Time>,
     meshes: Res<Assets<Msh>>,
     cache: Res<AnimCache>,
-    mut chars: Query<(
-        Entity,
-        &Transform,
-        &mut Character,
-        &mut CharPose,
-        Option<&AttackHold>,
-    )>,
+    mut chars: Query<(Entity, &Transform, &mut Character, &mut CharPose, HoldRead)>,
     mut out: MessageWriter<AnimCallback>,
 ) {
     let dt_ms = time.delta_secs() * 1000.0;
@@ -215,8 +217,12 @@ pub fn advance_animations(
             }
             let c = &mut *c;
             let p = &mut *p;
+            #[cfg(not(feature = "dev"))]
+            let _ = hold;
+            #[cfg_attr(not(feature = "dev"), allow(unused_mut))]
             let mut dt = dt_ms;
-            if let (Some(AttackHold(h)), CharState::Attack, Some(cur)) =
+            #[cfg(feature = "dev")]
+            if let (Some(gd_game_core::character::AttackHold(h)), CharState::Attack, Some(cur)) =
                 (hold, c.state, &c.channel.current)
             {
                 let len_ms =

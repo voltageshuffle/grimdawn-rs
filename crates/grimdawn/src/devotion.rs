@@ -69,7 +69,7 @@ fn story_locks(
         let Some(o) = story.entities.get(id) else {
             continue;
         };
-        let (record, at) = (o.record.as_str().to_owned(), Vec3::from(o.origin));
+        let (record, at) = (o.record.as_str(), Vec3::from(o.origin));
         match o.class {
             ObjClass::Shrine => {
                 out.write(ShrineLock { record, at, locked });

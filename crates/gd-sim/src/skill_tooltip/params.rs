@@ -178,12 +178,14 @@ pub(super) fn param_lines(
     // `GetSkillModifierData`); a `Skill_Modifier` itself lists its values with
     // the `...Mod` tags (`+23.4 Energy Cost`).
     let is_mod = uses_mod_tags(rec, prof, level);
-    let mod_tag = |tag: &str, v: f32| {
-        if is_mod && ctx.tags.get(&format!("{tag}Mod")).is_some() && v > 0.0 {
-            format!("{tag}Mod")
-        } else {
-            tag.to_string()
+    let mod_tag = |tag: &'static str, v: f32| -> alloc::borrow::Cow<'static, str> {
+        if is_mod && v > 0.0 {
+            let m = format!("{tag}Mod");
+            if ctx.tags.get(&m).is_some() {
+                return m.into();
+            }
         }
+        tag.into()
     };
     // PORT: `explosionRadius` of the profile is the projectile skills'
     // `projectileExplosionRadius` field.
@@ -337,7 +339,7 @@ pub(super) fn param_lines(
         } else {
             mod_tag(tag, v)
         };
-        let tag = tag.as_str();
+        let tag = &*tag;
         let text = match tag {
             // `SkillProfile_Modifiers::CreateUIText`: a duration of -1000 or less reads as permanent; the
             // stock Blade Barrier modifier's -1 is an ordinary (negative) duration.

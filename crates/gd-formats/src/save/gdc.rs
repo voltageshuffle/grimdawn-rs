@@ -1245,11 +1245,10 @@ impl Gdc {
         e.finish()
     }
 
-    pub fn masteries(&self) -> Vec<&Skill> {
+    pub fn masteries(&self) -> impl Iterator<Item = &Skill> {
         self.skills
             .skills
             .iter()
             .filter(|s| s.name.contains("/_classtree") || s.name.contains("_classtraining"))
-            .collect()
     }
 }

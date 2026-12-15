@@ -29,7 +29,7 @@ struct Entry {
     info: Option<ItemInfo>,
 }
 
-/// Memo of the resolved item per exact [`Item`] (every field, as the old string-keyed cache), read through `&self`
+/// Memo of the resolved item per exact [`Item`] (every field), read through `&self`
 /// by every system: open-addressed once-cell slots each owning its entry, so a hit is one hash, a short probe and
 /// atomic loads, and resolves of different items run in parallel without a lock. Only `&mut` access frees entries
 /// ([`Self::trim`]), so a borrowed [`ItemInfo`] never dangles.

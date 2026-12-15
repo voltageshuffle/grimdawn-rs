@@ -45,9 +45,9 @@ impl ChallengeHud {
             return true;
         }
         let next = area
-            .filter(|a| gd_game::challenge_areas::displays_ui(data, &a.record))
+            .filter(|a| gd_game::challenge_areas::displays_ui(data, a.record.as_str()))
             .map(|area| {
-                let rec = data.db.get(&area.record);
+                let rec = data.db.get_sym(area.record);
                 let tag = |k: &str| rec.and_then(|r| r.str(k)).unwrap_or("").to_owned();
                 Self {
                     id: area.id,

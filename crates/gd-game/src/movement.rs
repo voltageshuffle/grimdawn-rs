@@ -239,7 +239,7 @@ pub fn apply_move_order(
     nav: &gd_sim::nav::NavWorld,
     scratch: &mut gd_sim::nav::PathScratch,
     data: &gd_game_core::data::GameData,
-    record: &str,
+    record: Sym,
     from: Vec3,
     order: MoveOrder,
 ) -> bool {
@@ -247,7 +247,7 @@ pub fn apply_move_order(
     let rules = MoveRules {
         max_ratio: data
             .db
-            .get(record)
+            .get_sym(record)
             .and_then(|r| r.f32("maxMoveToRatio"))
             .unwrap_or(MAX_MOVE_TO_RATIO),
         min_dot: -1.0,
@@ -456,7 +456,7 @@ pub fn follow_path(
                 &nav.0,
                 &mut scratch,
                 &data,
-                ch.record.as_str(),
+                ch.record,
                 tf.translation,
                 order,
             );
@@ -688,18 +688,27 @@ pub fn move_request(
             )
             .ok_or(4u8)?;
         let mut pts: Vec<Vec3> = p.into_iter().skip(1).map(Vec3::from).collect();
-        // Detour's path ends at the target itself; the cell path at its cell's centre.
-        if let Some(last) = pts.last_mut()
-            && (*last - to).with_y(0.0).length() < 0.5
+        // Detour's path ends at the target itself; the cell path at its cell's centre. The target replaces the
+        // centre when the line to it from the point before stays on the mesh (that leg was checked to the centre),
+        // else it follows the centre when that short line does.
+        if let Some(&last) = pts.last()
+            && (last - to).with_y(0.0).length() < 0.5
             && nav.ground([to.x, to.y + 0.5, to.z]).is_some()
         {
-            *last = Vec3::new(to.x, last.y, to.z);
+            let end = Vec3::new(to.x, last.y, to.z);
+            let n = pts.len();
+            let before = if n >= 2 { pts[n - 2] } else { from };
+            if nav.line_clear(before.to_array(), end.to_array()) {
+                pts[n - 1] = end;
+            } else if nav.line_clear(last.to_array(), end.to_array()) {
+                pts.push(end);
+            }
         }
-        let len: f32 = core::iter::once(from)
-            .chain(pts.iter().copied())
-            .collect::<Vec<_>>()
-            .windows(2)
-            .map(|w| w[0].distance(w[1]))
+        let len: f32 = pts
+            .iter()
+            .scan(from, |prev, &p| {
+                Some(core::mem::replace(prev, p).distance(p))
+            })
             .sum();
         let straight = (to - from).length();
         if let Some(first) = pts.first() {
@@ -844,34 +853,31 @@ impl CrowdAgent {
 pub fn crowd_begin(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
-    mut agents: Query<
+    mut agents: Query<(
         (
-            (
-                Entity,
-                &Transform,
-                &Character,
-                Option<&mut CrowdAgent>,
-                Option<&gd_game_core::monsters::Monster>,
-                Option<&gd_game_core::casting::Channel>,
-            ),
-            (
-                Option<&gd_game_core::combat::Combatant>,
-                Has<Player>,
-                Has<crate::pets::Pet>,
-                Has<crate::combat::Allied>,
-                Has<gd_game_core::combat::Dead>,
-                Has<crate::ragdoll::KnockedDown>,
-            ),
-            (
-                Has<gd_game_core::casting::PathCharge>,
-                Has<gd_game_core::casting::Leap>,
-                Has<gd_game_core::casting::Charge>,
-                Has<crate::evade::Evading>,
-                Option<&MoveToUseSkill>,
-            ),
+            Entity,
+            &Transform,
+            &Character,
+            Option<&mut CrowdAgent>,
+            Option<&gd_game_core::monsters::Monster>,
+            Option<&gd_game_core::casting::Channel>,
         ),
-        With<Character>,
-    >,
+        (
+            Option<&gd_game_core::combat::Combatant>,
+            Has<Player>,
+            Has<crate::pets::Pet>,
+            Has<crate::combat::Allied>,
+            Has<gd_game_core::combat::Dead>,
+            Has<crate::ragdoll::KnockedDown>,
+        ),
+        (
+            Has<gd_game_core::casting::PathCharge>,
+            Has<gd_game_core::casting::Leap>,
+            Has<gd_game_core::casting::Charge>,
+            Has<crate::evade::Evading>,
+            Option<&MoveToUseSkill>,
+        ),
+    )>,
     mut scratch: Local<SeparationScratch>,
 ) {
     use gd_sim::crowd;

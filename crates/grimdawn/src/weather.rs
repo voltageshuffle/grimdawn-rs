@@ -83,7 +83,7 @@ struct WeatherDraw {
 }
 
 #[derive(Component)]
-struct WeatherLoop(String, &'static str);
+struct WeatherLoop(&'static str, &'static str);
 
 #[derive(Clone, Copy, PartialEq)]
 struct WeatherOptions {
@@ -276,7 +276,7 @@ fn simulate_weather(
                 .map(|t| {
                     t.later
                         .climate
-                        .into_iter()
+                        .iter()
                         .map(|c| (c.base.ints, gd_formats::sym::Sym::new(&c.record)))
                         .collect()
                 })
@@ -596,7 +596,7 @@ fn weather_sounds(
     let wind_pak = weather.templates.wind_sound;
     let wind = (!wind_pak.is_empty() && weather.wind_sound_on()).then(|| weather.wind_volume());
     for (e, l, mut b) in &mut loops {
-        match wanted(weather, wind, &l.0) {
+        match wanted(weather, wind, l.0) {
             Some(v) => {
                 let Some(info) = sounds.pak(&data, l.1) else {
                     continue;
@@ -651,7 +651,7 @@ fn weather_sounds(
             file,
             true,
         );
-        commands.entity(e).insert(WeatherLoop(pak.to_owned(), name));
+        commands.entity(e).insert(WeatherLoop(pak, name));
     }
 }
 

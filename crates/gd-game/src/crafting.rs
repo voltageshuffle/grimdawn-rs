@@ -131,13 +131,12 @@ pub fn craft(
 pub fn dismantle_cost(table: &gd_formats::arz::Record, item_level: u32) -> u64 {
     table
         .str("dismantleCost")
-        .and_then(|e| gd_sim::stats::record_expr(table, "dismantleCost", e))
-        .map_or(0.0, |e| {
-            e.eval(&|n| {
-                n.eq_ignore_ascii_case("itemLevel")
-                    .then_some(item_level as f32)
+        .and_then(|e| {
+            gd_sim::stats::record_expr_slots(table, "dismantleCost", e, &|n| {
+                n.eq_ignore_ascii_case("itemLevel").then_some(0)
             })
         })
+        .map_or(0.0, |e| e.eval_slots(&[item_level as f32]))
         .max(0.0) as u64
 }
 
@@ -414,9 +413,9 @@ pub fn dismantle_unlocked(
     let token = data
         .db
         .get(DISMANTLE)
-        .and_then(|t| t.str("dismantleToken").map(str::to_owned))
-        .unwrap_or_else(|| "DISMANTLING_UNLOCKED".to_owned());
-    rt.is_none_or(|r| has_token(r, &token))
+        .and_then(|t| t.str("dismantleToken"))
+        .unwrap_or("DISMANTLING_UNLOCKED");
+    rt.is_none_or(|r| has_token(r, token))
 }
 
 /// `MainPlayerCanUseConvert`: the `gameengine.dbr` `convertToken` story token (unlocked without a story).
@@ -427,9 +426,9 @@ pub fn convert_unlocked(
     let token = data
         .db
         .get("records/game/gameengine.dbr")
-        .and_then(|t| t.str("convertToken").map(str::to_owned))
-        .unwrap_or_else(|| "CONVERTING_UNLOCKED".to_owned());
-    rt.is_none_or(|r| has_token(r, &token))
+        .and_then(|t| t.str("convertToken"))
+        .unwrap_or("CONVERTING_UNLOCKED");
+    rt.is_none_or(|r| has_token(r, token))
 }
 
 /// `UIEnchanterConvertTab::CanAcceptItem`: equipment whose record has an `itemSetName`.
@@ -600,9 +599,9 @@ pub fn reroll_unlocked(
     let token = data
         .db
         .get("records/game/gameengine.dbr")
-        .and_then(|r| r.str("rerollToken").map(str::to_owned))
+        .and_then(|r| r.str("rerollToken"))
         .unwrap_or_default();
-    token.is_empty() || rt.is_some_and(|r| r.story.player.tokens.contains(&token))
+    token.is_empty() || rt.is_some_and(|r| r.story.player.tokens.contains(token))
 }
 
 /// The inventor's, blacksmith's and enchanter's requests; [`apply_inventor`] applies them and answers with a

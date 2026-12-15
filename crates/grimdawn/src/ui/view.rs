@@ -398,7 +398,11 @@ pub fn collect(
         .clamp(0.0, 1.0);
         vitals.constitution_max = profiles[cb.profile].sheet.constitution;
         vitals.constitution = constitution.single().map_or(0.0, |c| c.current);
-        if let Some(rules) = &rules {
+        // The sheet rows feed only the character window: with it closed `cache.0` keeps the old inputs, so the
+        // rows rebuild on the frame the window opens.
+        if let Some(rules) = &rules
+            && panels.character
+        {
             // The first living pet (`GameEngine::GetLocalPetList` order).
             let pet = pet_cbs
                 .iter()
@@ -413,12 +417,11 @@ pub fn collect(
                 .filter(|(_, _, _, _, (t, _))| *t == aff_tick)
                 .map(|(_, _, _, _, (_, r))| *r)
                 .unwrap_or_else(|| {
-                    gd_sim::sheet::Reductions::new(
-                        &afflictions
-                            .as_ref()
-                            .map(|a| a.debuffs())
-                            .unwrap_or_default(),
-                    )
+                    let mut deb = gd_sim::actor::Debuffs::default();
+                    if let Some(a) = &afflictions {
+                        a.fill_debuffs(&mut deb);
+                    }
+                    gd_sim::sheet::Reductions::new(&deb)
                 });
             let sheet_changed = cache.0.as_ref().is_none_or(|(p, pet_p, d, f, (_, r))| {
                 *p != profiles.key(cb.profile)
@@ -427,9 +430,7 @@ pub fn collect(
                     || !foes.is(f)
                     || *r != red
             });
-            // The rows feed only the character window: with it closed `cache.0` keeps the old inputs, so
-            // `sheet_changed` stays true and the rows rebuild on the frame the window opens.
-            if sheet_changed && panels.character {
+            if sheet_changed {
                 let pet = pet.map(|p| {
                     let bonuses = loadout
                         .and_then(|l| {
@@ -488,13 +489,12 @@ pub fn collect(
                     + 0.5)
                     .floor() as i64,
             );
-            if panels.character
-                && (sheet_changed
-                    || cache.5.is_empty()
-                    || cache.6 != stat_key
-                    || loadout_changed
-                    || mode.is_changed()
-                    || loaded.as_ref().is_some_and(|l| l.is_changed()))
+            if sheet_changed
+                || cache.5.is_empty()
+                || cache.6 != stat_key
+                || loadout_changed
+                || mode.is_changed()
+                || loaded.as_ref().is_some_and(|l| l.is_changed())
             {
                 let mut stats = cache.1.clone();
                 stats.extend(stat_rows(
@@ -522,10 +522,10 @@ pub fn collect(
                     changed = true;
                 }
             }
-            if v.skill_breakdown != dps.0.breakdown {
-                v.skill_breakdown.clone_from(&dps.0.breakdown);
-                changed = true;
-            }
+        }
+        if rules.is_some() && v.skill_breakdown != dps.0.breakdown {
+            v.skill_breakdown.clone_from(&dps.0.breakdown);
+            changed = true;
         }
         let mut skills_changed = false;
         if let Some(s) = skills

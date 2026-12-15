@@ -16,7 +16,7 @@ pub(super) fn trade_clicks(
     keys: Res<ButtonInput<KeyCode>>,
     window: Res<Window>,
     layout: Res<TradeLayout>,
-    trade: &mut Trade,
+    trade: &mut ResMut<Trade>,
     markets: Res<Markets>,
     stash: Option<Res<Stash>>,
     inv: Option<Res<Inventory>>,
@@ -48,7 +48,17 @@ pub(super) fn trade_clicks(
     let idb = data.db;
     let difficulty = loaded.as_ref().map(|c| c.0.info.difficulty()).unwrap_or(0);
     let discount = trade.discount;
-    let Some(open) = trade.open.clone() else {
+    // What the code below needs of the open window, copied out so `trade.open` is only borrowed here.
+    let Some((stash_open, vendor, illusionist)) = trade.open.as_ref().map(|o| {
+        (
+            matches!(o, TradeOpen::Stash { .. }),
+            match *o {
+                TradeOpen::Vendor { key, market, .. } => Some((key, market)),
+                _ => None,
+            },
+            matches!(o, TradeOpen::Illusionist { .. }),
+        )
+    }) else {
         if trade.hover.is_some() || trade.prompt.is_some() {
             trade.hover = None;
             trade.prompt = None;
@@ -65,7 +75,7 @@ pub(super) fn trade_clicks(
     if let Some(prompt) = trade.prompt {
         use gd_ui_kit::confirm::Hit;
         capture.0 = true;
-        trade.hover = None;
+        set_hover(trade, None);
         let win = &*window;
         let p = gd_ui_kit::cursor_px(win);
         let hit = match (prompt, layout.confirm, layout.ok) {
@@ -105,11 +115,7 @@ pub(super) fn trade_clicks(
         return;
     }
     #[cfg(feature = "dev")]
-    if hooks.items.transfer
-        && matches!(open, TradeOpen::Stash { .. })
-        && stash.is_some()
-        && !*tested
-    {
+    if hooks.items.transfer && stash_open && stash.is_some() && !*tested {
         *tested = true;
         trade.transfer = true;
         trade.reagents = hooks.items.reagents;
@@ -120,8 +126,8 @@ pub(super) fn trade_clicks(
     }
     #[cfg(feature = "dev")]
     if hooks.items.trade_buy
-        && let TradeOpen::Vendor { key, market, .. } = &open
-        && let Some(first) = markets.0.get(key).and_then(|m| m[0].items.first())
+        && let Some((key, market)) = vendor
+        && let Some(first) = markets.0.get(&key).and_then(|m| m[0].items.first())
         && !*tested
         && let Some(shop) = trade.shop(loaded.as_deref())
     {
@@ -148,7 +154,7 @@ pub(super) fn trade_clicks(
     #[cfg(feature = "dev")]
     let scripted = {
         let script = script.get_or_insert_with(|| hooks.items.inv_clicks.clone());
-        matches!(open, TradeOpen::Stash { .. })
+        stash_open
             .then(|| gd_game_core::hooks::take_due(script, time.elapsed_secs()))
             .flatten()
             .filter(|c| layout.window.is_some_and(|r| contains(&r, c.at)))
@@ -160,7 +166,7 @@ pub(super) fn trade_clicks(
     let Some(p) = p else {
         return;
     };
-    if !matches!(open, TradeOpen::Illusionist { .. })
+    if !illusionist
         && buttons.just_pressed(MouseButton::Left)
         && layout
             .buttons
@@ -173,282 +179,291 @@ pub(super) fn trade_clicks(
         close.write(ServiceRequest::Close);
         return;
     }
-    if matches!(
-        open,
-        TradeOpen::Crafter { .. }
-            | TradeOpen::Inventor { .. }
-            | TradeOpen::Ascension { .. }
-            | TradeOpen::Illusionist { .. }
-    ) {
+    // Crafter, Inventor, Runekeeper and Illusionist take their input elsewhere.
+    if !stash_open && vendor.is_none() {
         return;
     }
     let Some(wr) = layout.window else { return };
-    trade.hover = None;
-    if stack.covers(p) {
-        return;
-    }
-    if gd_ui::apply::question_up(&inv, trade, &confirm) {
-        return;
-    }
-    let (left, right) = (
-        buttons.just_pressed(MouseButton::Left),
-        buttons.just_pressed(MouseButton::Right),
-    );
-    #[cfg(feature = "dev")]
-    let (left, right) = match scripted {
-        Some(c) => {
-            info!(
-                "scripted stash {} click at {}",
-                if c.right { "right" } else { "left" },
-                c.at
-            );
-            (!c.right, c.right)
+    // The item under the cursor, set below the block (`set_hover`); the reagent plates set their own.
+    let hover = 'hover: {
+        if stack.covers(p) || gd_ui::apply::question_up(&inv, trade, &confirm) {
+            break 'hover None;
         }
-        None => (left, right),
-    };
-    if left && matches!(open, TradeOpen::Vendor { .. } | TradeOpen::Stash { .. }) {
-        if layout.search.is_some_and(|r| contains(&r, p)) {
-            trade.search.text.clear();
-            trade.search.edit = Default::default();
-            trade.search.focused = true;
-            trade.version += 1;
-            capture.0 = true;
-            return;
-        }
-        if layout.clear_search.is_some_and(|r| contains(&r, p)) {
-            trade.search.text.clear();
-            trade.search.edit = Default::default();
-            trade.version += 1;
-            capture.0 = true;
-            return;
-        }
-        if trade.search.focused {
-            trade.search.focused = false;
-            trade.version += 1;
-        }
-    }
-    if !contains(&wr, p) {
-        return;
-    }
-    capture.0 = true;
-    if left {
-        stack.hide();
-    }
-    if left && let Some((t, _)) = layout.reagent_tabs.iter().find(|(_, r)| contains(r, p)) {
-        trade.reagents = Some(*t);
-        trade.version += 1;
-        return;
-    }
-    if let Some((record, _)) = layout.reagent_boxes.iter().find(|(_, r)| contains(r, p))
-        && let Some(stash) = stash.as_ref()
-    {
-        let have = stash
-            .materials
-            .entries
-            .iter()
-            .find(|e| e.record.eq_ignore_ascii_case(record))
-            .map_or(0, |e| e.count);
-        trade.hover = Some((
-            Item {
-                base_name: record.as_str().into(),
-                stack_count: have.max(1),
-                ..Default::default()
-            },
-            None,
-        ));
-        if !left {
-            return;
-        }
-        stash_req.write(gd_game_core::stash::StashRequest::Material {
-            record: record.clone(),
-            shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-        });
-        return;
-    }
-    // Sort the shown page (`StashRequest::Sort`).
-    if left
-        && let Some(r) = layout.sort
-        && contains(&r, p)
-        && stash.is_some()
-    {
-        stash_req.write(gd_game_core::stash::StashRequest::Sort {
-            transfer: trade.transfer,
-            page: trade.tab,
-        });
-        return;
-    }
-    // The buy tab asks first (`CaravanWindow::PromptBuy`): short of gold, the Ok box `tagTransferError01`; else the
-    // Yes / No question.
-    if left
-        && let Some(r) = layout.buy
-        && contains(&r, p)
-        && let Some(cost) = stash
-            .as_deref()
-            .and_then(|s| gd_game_core::stash::next_page_cost(data.db, s, trade.transfer))
-    {
-        trade.prompt = Some(if progress.gold < cost {
-            Prompt::Message(gd_game::trade::TradeRefused {
-                tag: "tagTransferError01",
-                arg: Some(cost),
-            })
-        } else {
-            Prompt::BuyPage {
-                transfer: trade.transfer,
-                cost,
+        let (left, right) = (
+            buttons.just_pressed(MouseButton::Left),
+            buttons.just_pressed(MouseButton::Right),
+        );
+        #[cfg(feature = "dev")]
+        let (left, right) = match scripted {
+            Some(c) => {
+                info!(
+                    "scripted stash {} click at {}",
+                    if c.right { "right" } else { "left" },
+                    c.at
+                );
+                (!c.right, c.right)
             }
-        });
-        trade.confirm_look = Default::default();
-        trade.version += 1;
-        return;
-    }
-    if left
-        && let Some(r) = layout.toggle
-        && contains(&r, p)
-    {
-        trade.transfer = !trade.transfer;
-        trade.reagents = None;
-        trade.tab = 0;
-        trade.version += 1;
-        return;
-    }
-    if left && let Some((t, _)) = layout.tabs.iter().find(|(_, r)| contains(r, p)) {
-        trade.reagents = None;
-        // A faction tier above the player's rank is browsed; its purchases are refused.
-        // An empty vendor tab's button is disabled.
-        if let TradeOpen::Vendor { key, .. } = &open
-            && !markets
-                .0
-                .get(key)
-                .is_some_and(|m| gd_sim::items::market::tab_enabled(m, *t))
+            None => (left, right),
+        };
+        if left {
+            if layout.search.is_some_and(|r| contains(&r, p)) {
+                trade.search.text.clear();
+                trade.search.edit = Default::default();
+                trade.search.focused = true;
+                trade.version += 1;
+                capture.0 = true;
+                break 'hover None;
+            }
+            if layout.clear_search.is_some_and(|r| contains(&r, p)) {
+                trade.search.text.clear();
+                trade.search.edit = Default::default();
+                trade.version += 1;
+                capture.0 = true;
+                break 'hover None;
+            }
+            if trade.search.focused {
+                trade.search.focused = false;
+                trade.version += 1;
+            }
+        }
+        if !contains(&wr, p) {
+            break 'hover None;
+        }
+        capture.0 = true;
+        if left {
+            stack.hide();
+        }
+        if left && let Some((t, _)) = layout.reagent_tabs.iter().find(|(_, r)| contains(r, p)) {
+            trade.reagents = Some(*t);
+            trade.version += 1;
+            break 'hover None;
+        }
+        if let Some((record, _)) = layout.reagent_boxes.iter().find(|(_, r)| contains(r, p))
+            && let Some(stash) = stash.as_ref()
         {
-            return;
-        }
-        trade.tab = *t;
-        if matches!(open, TradeOpen::Vendor { .. }) && trade.faction.is_none() {
-            trade.vendor_tab = *t;
-        }
-        trade.version += 1;
-        return;
-    }
-    let Some((gr, cell)) = layout.grid else {
-        return;
-    };
-    if !contains(&gr, p) {
-        return;
-    }
-    let (cx, cy) = (((p.x - gr.x) / cell) as u32, ((p.y - gr.y) / cell) as u32);
-    match &open {
-        TradeOpen::Crafter { .. }
-        | TradeOpen::Inventor { .. }
-        | TradeOpen::Ascension { .. }
-        | TradeOpen::Illusionist { .. } => {}
-        TradeOpen::Vendor { key, market, .. } => {
-            // A held item goes to the merchant: sold whole, a split-off part of a stack too
-            // (`CursorHandlerItemMove::PrimaryMarketActivate`); nothing is bought while an item is held.
-            if inv.held.is_some() {
-                if left && let Some(shop) = trade.shop(loaded.as_deref()) {
-                    sell_held.write(gd_game::trade::SellHeld { shop });
+            let have = stash
+                .materials
+                .entries
+                .iter()
+                .find(|e| e.record.eq_ignore_ascii_case(record))
+                .map_or(0, |e| e.count);
+            // The plate shows the stored count of a bare item of the record.
+            let n = have.max(1);
+            let shown = match &trade.hover {
+                Some((h, None)) => {
+                    h.stack_count == n
+                        && h.base_name == *record
+                        && *h
+                            == Item {
+                                base_name: h.base_name,
+                                stack_count: n,
+                                ..Default::default()
+                            }
                 }
-                return;
-            }
-            let Some((item, buy)) = gd_sim::items::market::stock_price(
-                markets.0.get(key).map_or(&[][..], Vec::as_slice),
-                markets.1.get(key),
-                idb,
-                market.as_str(),
-                trade.tab,
-                (cx, cy),
-                difficulty,
-                discount,
-            ) else {
-                return;
+                _ => false,
             };
-            trade.hover = Some((item, Some(buy)));
-            if !(left || right) {
-                return;
+            if !shown {
+                trade.hover = Some((
+                    Item {
+                        base_name: record.as_str().into(),
+                        stack_count: n,
+                        ..Default::default()
+                    },
+                    None,
+                ));
             }
-            if let Some(shop) = trade.shop(loaded.as_deref()) {
-                buy_req.write(gd_game::trade::BuyRequest {
-                    shop,
-                    tab: trade.tab,
-                    cell: (cx, cy),
+            if left {
+                stash_req.write(gd_game_core::stash::StashRequest::Material {
+                    record: record.clone(),
+                    shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
                 });
             }
+            return;
         }
-        TradeOpen::Stash { .. } => {
-            let Some(stash) = stash else { return };
-            let tab = trade
-                .tab
-                .min(stash.view(trade.transfer).len().saturating_sub(1));
-            // Apply mode: right click selects a component / augment here; in the mode either button uses it on the
-            // item under the cursor.
-            let transfer = trade.transfer;
-            let loc = move |x, y| gd_game_core::inventory::ItemLoc::Stash {
-                transfer,
-                page: tab,
-                x,
-                y,
-            };
-            if (left || right) && inv.held.is_none() && inv.applying.is_some() {
-                if inv.applying.as_ref().is_some_and(|a| a.confirm.is_none()) {
-                    apply.write(gd_game_core::inventory::ApplyRequest::Click(Some(loc(
-                        cx, cy,
-                    ))));
-                }
-                return;
-            }
-            let under = stash
-                .view(trade.transfer)
-                .get(tab)
-                .and_then(|p| p.item_at(cx, cy));
-            if right
-                && inv.held.is_none()
-                && let Some(q) = under
-            {
-                apply.write(gd_game_core::inventory::ApplyRequest::Start(loc(q.x, q.y)));
-            }
-            if let Some(placed) = under {
-                trade.hover = Some((placed.item.clone(), None));
-            }
-            if !left {
-                return;
-            }
-            // Ctrl + left click (Shift not held) on a stack of more than one opens the stack window
-            // (`UIPlayerHud::OpenStackWindow`).
-            let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-            if inv.held.is_none()
-                && !shift
-                && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-            {
-                if let Some(q) = under
-                    && gd_game_core::stack::count(&q.item) > 1
-                {
-                    stack.open(
-                        loc(q.x, q.y),
-                        Vec2::new(
-                            gr.x + (q.x + q.size.w) as f32 * cell,
-                            gr.y + q.y as f32 * cell,
-                        ),
-                        gd_game_core::stack::count(&q.item),
-                        &data,
-                    );
-                }
-                return;
-            }
-            stash_req.write(gd_game_core::stash::StashRequest::Click {
+        // Sort the shown page (`StashRequest::Sort`).
+        if left
+            && let Some(r) = layout.sort
+            && contains(&r, p)
+            && stash.is_some()
+        {
+            stash_req.write(gd_game_core::stash::StashRequest::Sort {
                 transfer: trade.transfer,
-                page: tab,
-                cell: (cx, cy),
-                cursor: Vec2::new((p.x - gr.x) / cell, (p.y - gr.y) / cell),
+                page: trade.tab,
             });
+            break 'hover None;
         }
-    }
+        // The buy tab asks first (`CaravanWindow::PromptBuy`): short of gold, the Ok box `tagTransferError01`; else
+        // the Yes / No question.
+        if left
+            && let Some(r) = layout.buy
+            && contains(&r, p)
+            && let Some(cost) = stash
+                .as_deref()
+                .and_then(|s| gd_game_core::stash::next_page_cost(data.db, s, trade.transfer))
+        {
+            trade.prompt = Some(if progress.gold < cost {
+                Prompt::Message(gd_game::trade::TradeRefused {
+                    tag: "tagTransferError01",
+                    arg: Some(cost),
+                })
+            } else {
+                Prompt::BuyPage {
+                    transfer: trade.transfer,
+                    cost,
+                }
+            });
+            trade.confirm_look = Default::default();
+            trade.version += 1;
+            break 'hover None;
+        }
+        if left
+            && let Some(r) = layout.toggle
+            && contains(&r, p)
+        {
+            trade.transfer = !trade.transfer;
+            trade.reagents = None;
+            trade.tab = 0;
+            trade.version += 1;
+            break 'hover None;
+        }
+        if left && let Some((t, _)) = layout.tabs.iter().find(|(_, r)| contains(r, p)) {
+            if trade.reagents.is_some() {
+                trade.reagents = None;
+            }
+            // A faction tier above the player's rank is browsed; its purchases are refused.
+            // An empty vendor tab's button is disabled.
+            if let Some((key, _)) = vendor
+                && !markets
+                    .0
+                    .get(&key)
+                    .is_some_and(|m| gd_sim::items::market::tab_enabled(m, *t))
+            {
+                break 'hover None;
+            }
+            trade.tab = *t;
+            if vendor.is_some() && trade.faction.is_none() {
+                trade.vendor_tab = *t;
+            }
+            trade.version += 1;
+            break 'hover None;
+        }
+        let Some((gr, cell)) = layout.grid else {
+            break 'hover None;
+        };
+        if !contains(&gr, p) {
+            break 'hover None;
+        }
+        let (cx, cy) = (((p.x - gr.x) / cell) as u32, ((p.y - gr.y) / cell) as u32);
+        match vendor {
+            Some((key, market)) => {
+                // A held item goes to the merchant: sold whole, a split-off part of a stack too
+                // (`CursorHandlerItemMove::PrimaryMarketActivate`); nothing is bought while an item is held.
+                if inv.held.is_some() {
+                    if left && let Some(shop) = trade.shop(loaded.as_deref()) {
+                        sell_held.write(gd_game::trade::SellHeld { shop });
+                    }
+                    break 'hover None;
+                }
+                let Some((item, buy)) = gd_sim::items::market::stock_price(
+                    markets.0.get(&key).map_or(&[][..], Vec::as_slice),
+                    markets.1.get(&key),
+                    idb,
+                    market.as_str(),
+                    trade.tab,
+                    (cx, cy),
+                    difficulty,
+                    discount,
+                ) else {
+                    break 'hover None;
+                };
+                if (left || right)
+                    && let Some(shop) = trade.shop(loaded.as_deref())
+                {
+                    buy_req.write(gd_game::trade::BuyRequest {
+                        shop,
+                        tab: trade.tab,
+                        cell: (cx, cy),
+                    });
+                }
+                Some((item, Some(buy)))
+            }
+            None => {
+                let Some(stash) = stash.as_deref() else {
+                    break 'hover None;
+                };
+                let tab = trade
+                    .tab
+                    .min(stash.view(trade.transfer).len().saturating_sub(1));
+                // Apply mode: right click selects a component / augment here; in the mode either button uses it on
+                // the item under the cursor.
+                let transfer = trade.transfer;
+                let loc = move |x, y| gd_game_core::inventory::ItemLoc::Stash {
+                    transfer,
+                    page: tab,
+                    x,
+                    y,
+                };
+                if (left || right) && inv.held.is_none() && inv.applying.is_some() {
+                    if inv.applying.as_ref().is_some_and(|a| a.confirm.is_none()) {
+                        apply.write(gd_game_core::inventory::ApplyRequest::Click(Some(loc(
+                            cx, cy,
+                        ))));
+                    }
+                    break 'hover None;
+                }
+                let under = stash
+                    .view(transfer)
+                    .get(tab)
+                    .and_then(|p| p.item_at(cx, cy));
+                if right
+                    && inv.held.is_none()
+                    && let Some(q) = under
+                {
+                    apply.write(gd_game_core::inventory::ApplyRequest::Start(loc(q.x, q.y)));
+                }
+                let hover = under.map(|q| (&q.item, None));
+                if !left {
+                    break 'hover hover;
+                }
+                // Ctrl + left click (Shift not held) on a stack of more than one opens the stack window
+                // (`UIPlayerHud::OpenStackWindow`).
+                let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+                if inv.held.is_none()
+                    && !shift
+                    && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+                {
+                    if let Some(q) = under
+                        && gd_game_core::stack::count(&q.item) > 1
+                    {
+                        stack.open(
+                            loc(q.x, q.y),
+                            Vec2::new(
+                                gr.x + (q.x + q.size.w) as f32 * cell,
+                                gr.y + q.y as f32 * cell,
+                            ),
+                            gd_game_core::stack::count(&q.item),
+                            &data,
+                        );
+                    }
+                    break 'hover hover;
+                }
+                stash_req.write(gd_game_core::stash::StashRequest::Click {
+                    transfer,
+                    page: tab,
+                    cell: (cx, cy),
+                    cursor: Vec2::new((p.x - gr.x) / cell, (p.y - gr.y) / cell),
+                });
+                hover
+            }
+        }
+    };
+    set_hover(trade, hover);
 }
 
 pub(super) fn trade_done(
     mut done: MessageReader<gd_game::trade::TradeDone>,
     mut refused: MessageReader<gd_game::trade::TradeRefused>,
-    trade: &mut Trade,
+    trade: &mut ResMut<Trade>,
 ) {
     for d in done.read() {
         if let Some(page) = d.page {

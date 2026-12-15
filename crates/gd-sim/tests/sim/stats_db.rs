@@ -145,7 +145,7 @@ fn player_hits_boar_with_starting_sword() {
         reflection_resist: 0.0,
         reflect: 0.0,
         shield: None,
-        absorb: Vec::new(),
+        absorb: &mut [],
         link_absorb: 0.0,
         block_cooldown_ms: 0,
         block_recovery_reduction: 0.0,

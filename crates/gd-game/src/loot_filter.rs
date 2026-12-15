@@ -60,8 +60,8 @@ impl LootFilter {
         self.options.iter().map(|b| *b as u8).collect()
     }
 
-    /// Whether `item` gets a label in `mode` for a player with `loadout`: the stock filter, then the item
-    /// styles' hide (module doc).
+    /// Whether `item` gets a label in `mode` for a player with `masteries` ([`masteries_of`]): the stock filter,
+    /// then the item styles' hide (module doc).
     pub fn passes(
         &self,
         styles: &crate::item_style::ItemStyles,
@@ -69,7 +69,7 @@ impl LootFilter {
         data: &gd_game_core::data::GameData,
         item: &Item,
         mode: Mode,
-        loadout: Option<&Loadout>,
+        masteries: &[(Sym, bool)],
     ) -> bool {
         let Some(info) = inv.info(item) else {
             return true;
@@ -97,16 +97,6 @@ impl LootFilter {
                 },
             )
         };
-        let masteries: Vec<(String, bool)> = loadout
-            .map(|l| {
-                l.skills
-                    .skills
-                    .iter()
-                    .filter(|(n, _)| n.as_str().contains("_classtraining_"))
-                    .map(|(n, lv)| (n.as_str().to_owned(), *lv > 0))
-                    .collect()
-            })
-            .unwrap_or_default();
         let stock = passes(
             &self.options,
             mode,
@@ -115,10 +105,25 @@ impl LootFilter {
                 pet_bonus,
                 skills: &skills,
             },
-            &Masteries(&masteries),
+            &Masteries(masteries),
         );
         // The item styles' hide can only hide more, never under "Show Items (No Filter)" (module doc).
         stock && (mode == Mode::ShowAll || !styles.hides(inv, data, item))
+    }
+}
+
+/// The masteries [`LootFilter::passes`] reads, into `out` (cleared): the learned `_classtraining_` skills of
+/// `loadout` and whether each has points. Built once per pass over the items.
+pub fn masteries_of(loadout: Option<&Loadout>, out: &mut Vec<(Sym, bool)>) {
+    out.clear();
+    if let Some(l) = loadout {
+        out.extend(
+            l.skills
+                .skills
+                .iter()
+                .filter(|(n, _)| n.as_str().contains("_classtraining_"))
+                .map(|&(n, lv)| (n, lv > 0)),
+        );
     }
 }
 
@@ -200,6 +205,8 @@ pub fn pick_up_nearest(
     let Some((tf, mut cb, loadout, mut target, mut path)) = players.single_mut() else {
         return;
     };
+    let mut masteries = Vec::new();
+    masteries_of(loadout, &mut masteries);
     let mut best: Option<(Entity, Vec3, f32)> = None;
     for (e, gt, gi, toss, interact) in &items {
         let p = gt.translation();
@@ -222,7 +229,7 @@ pub fn pick_up_nearest(
             continue;
         }
         let pass = match (&gi.item, inv.as_deref()) {
-            (Some(it), Some(inv)) => filter.passes(&styles, inv, &data, it, mode, loadout),
+            (Some(it), Some(inv)) => filter.passes(&styles, inv, &data, it, mode, &masteries),
             _ => true,
         };
         if pass {

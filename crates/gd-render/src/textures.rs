@@ -300,7 +300,7 @@ pub fn decode(data: &GameData, key: &str) -> anyhow::Result<(Image, u8)> {
     data.vfs
         .read(key)
         .and_then(Tex::parse_owned)
-        .and_then(|t| dds_to_image(&t.frames[0]))
+        .and_then(|mut t| dds_to_image(t.frames.swap_remove(0)))
         .map(|img| {
             let a = min_alpha(&img);
             (img, a)
@@ -474,7 +474,8 @@ fn skipped_mips(width: u32, height: u32, mips: u32, reduction: u32, block: bool)
     skip
 }
 
-pub fn dds_to_image(dds: &Dds) -> anyhow::Result<Image> {
+/// The image of `dds`'s first face; a format uploaded as stored keeps `dds`'s buffer (no copy).
+pub fn dds_to_image(dds: Dds) -> anyhow::Result<Image> {
     let bc_ok = dds.width % 4 == 0 && dds.height % 4 == 0;
     // Only the formats uploaded as they are skip mips; the CPU-decoded ones keep their top level.
     let is_bc = matches!(
@@ -494,27 +495,15 @@ pub fn dds_to_image(dds: &Dds) -> anyhow::Result<Image> {
         0
     };
     let (width, height) = dds.level_dims(skip);
-    let (format, bytes, mips) = match dds.format {
-        PixelFormat::Bc1 if bc_ok => (
-            TextureFormat::Bc1RgbaUnorm,
-            face0(dds, skip),
-            dds.mip_levels - skip,
-        ),
-        PixelFormat::Bc2 if bc_ok => (
-            TextureFormat::Bc2RgbaUnorm,
-            face0(dds, skip),
-            dds.mip_levels - skip,
-        ),
-        PixelFormat::Bc3 if bc_ok => (
-            TextureFormat::Bc3RgbaUnorm,
-            face0(dds, skip),
-            dds.mip_levels - skip,
-        ),
-        PixelFormat::Bgra8 | PixelFormat::Bgrx8 => (
-            TextureFormat::Bgra8Unorm,
-            face0(dds, skip),
-            dds.mip_levels - skip,
-        ),
+    let left = dds.mip_levels - skip;
+    let stored = dds.format;
+    let (format, bytes, mips) = match stored {
+        PixelFormat::Bc1 if bc_ok => (TextureFormat::Bc1RgbaUnorm, face0(dds, skip), left),
+        PixelFormat::Bc2 if bc_ok => (TextureFormat::Bc2RgbaUnorm, face0(dds, skip), left),
+        PixelFormat::Bc3 if bc_ok => (TextureFormat::Bc3RgbaUnorm, face0(dds, skip), left),
+        PixelFormat::Bgra8 | PixelFormat::Bgrx8 => {
+            (TextureFormat::Bgra8Unorm, face0(dds, skip), left)
+        }
         _ => {
             // Odd-sized BC, SNORM bump maps, A8: decoded on the CPU, every stored level (one allocation). The
             // top level alone left the bump maps without mips: minified normal taps thrashed the texture cache
@@ -619,8 +608,16 @@ pub fn min_alpha(img: &Image) -> u8 {
     }
 }
 
-fn face0(dds: &Dds, skip: u32) -> Vec<u8> {
+/// Face 0's levels from `skip` on: `dds`'s own buffer when nothing is skipped, else a copy of the kept levels (the
+/// skipped top levels' capacity is not held).
+fn face0(dds: Dds, skip: u32) -> Vec<u8> {
     let start = dds.level_range(0, skip).start;
     let end = dds.level_range(0, dds.mip_levels - 1).end;
-    dds.data[start..end].to_vec()
+    if start != 0 {
+        return dds.data[start..end].to_vec();
+    }
+    let mut data = dds.data;
+    assert!(end <= data.len());
+    data.truncate(end);
+    data
 }

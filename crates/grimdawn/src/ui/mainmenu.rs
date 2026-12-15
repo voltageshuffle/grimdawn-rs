@@ -69,7 +69,7 @@ impl Plugin for MainMenuUiPlugin {
             (
                 build.run_if(resource_exists::<MainMenu>),
                 live.run_if(resource_exists::<MainMenu>),
-                clear.run_if(resource_missing::<MainMenu>),
+                clear,
             )
                 .chain(),
         );
@@ -80,8 +80,19 @@ const MENU_Z: i32 = 120;
 
 const MENU_ROOT: RootTag = RootTag("main menu");
 
-fn clear(mut commands: Commands, roots: Roots) {
-    roots.despawn(&mut commands, MENU_ROOT);
+/// Despawns the menu's tree once after [`MainMenu`] goes (only [`build`] spawns it, and only while the menu exists).
+fn clear(
+    mut commands: Commands,
+    roots: Roots,
+    menu: Option<Res<MainMenu>>,
+    mut cleared: Local<bool>,
+) {
+    if menu.is_some() {
+        *cleared = false;
+    } else if !*cleared {
+        *cleared = true;
+        roots.despawn(&mut commands, MENU_ROOT);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -511,7 +522,20 @@ fn build(
         return;
     }
     let view = backdrop.as_ref().map(|b| &b.view);
-    let sig = (
+    let key = (
+        size,
+        menu.revision,
+        options.open,
+        credits.open,
+        view.map(|v| v.index),
+        assets.fonts.generation,
+    );
+    if built.as_ref().is_some_and(|(sz, rev, w, o, c, v, g)| {
+        (*sz, *rev, *o, *c, *v, *g) == key && *w == menu.window
+    }) {
+        return;
+    }
+    *built = Some((
         size,
         menu.revision,
         menu.window.clone(),
@@ -519,11 +543,7 @@ fn build(
         credits.open,
         view.map(|v| v.index),
         assets.fonts.generation,
-    );
-    if built.as_ref() == Some(&sig) {
-        return;
-    }
-    *built = Some(sig);
+    ));
     roots.despawn(&mut commands, MENU_ROOT);
     let s = assets.scale(size);
     let root = gd_ui_kit::spawn_root(&mut commands, MENU_ROOT, MENU_Z, &mut assets.seq);

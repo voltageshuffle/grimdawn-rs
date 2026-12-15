@@ -226,8 +226,10 @@ fn spawn_scene(
                 for i in 0..CHARS {
                     let a = (i % 24) as f32 * 2.399_963 + (i / 24) as f32 * 0.7;
                     let r = 4.0 + (i / 24) as f32 * 2.5;
+                    let record = Sym::new(FOES[i as usize % FOES.len()]);
                     let m = gd_game::monsters::MonsterState {
-                        record: Sym::new(FOES[i as usize % FOES.len()]),
+                        record,
+                        class: gd_game::monsters::class_of(data.db, record),
                         level,
                         position: base + Vec3::new(a.cos() * r, 0.0, a.sin() * r),
                         yaw: a,
@@ -258,11 +260,15 @@ fn spawn_scene(
                 error!("bench: unknown scene {other}");
             }
         }
+        // The default view, or the one `GD_CAM_YAW` / `GD_CAM_DIST` name (a spot of the real world).
         for mut c in &mut cams {
-            c.yaw = gd_game_core::camera::DEFAULT_YAW;
+            c.yaw = hooks
+                .render
+                .cam_yaw
+                .map_or(gd_game_core::camera::DEFAULT_YAW, f32::to_radians);
             c.wanted_yaw = c.yaw;
             c.zoom = None;
-            c.distance = c.distance_default;
+            c.distance = hooks.render.cam_dist.unwrap_or(c.distance_default);
         }
     }
     if scene == "world"

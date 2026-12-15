@@ -153,21 +153,28 @@ static TABLE: Table = Table {
     insert: Mutex::new(()),
 };
 
-/// `name` as [`normalized`] keys it, byte for byte (`\` and `/` are ASCII, so UTF-8 survives), and its hash.
-/// Names that already are keys (the usual case) are used as they are; others are mapped into a stack buffer.
+/// `name` as [`normalized`] keys it, byte for byte (`\` and `/` are ASCII, so UTF-8 survives). Names that
+/// already are keys (the usual case) are used as they are; others are mapped into a stack buffer.
 #[inline]
-fn with_key<R>(name: &str, f: impl FnOnce(&[u8], u32) -> R) -> R {
+pub(crate) fn with_normalized<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = [MaybeUninit::<u8>::uninit(); STACK_KEY];
     let heap;
     let key = if is_key(name.as_bytes()) {
-        name.as_bytes()
+        name
     } else if let Some(key) = normalize_into(name, &mut buf) {
-        key
+        // SAFETY: `normalize_into` changes only ASCII bytes of the `&str`, to ASCII.
+        unsafe { core::str::from_utf8_unchecked(key) }
     } else {
         heap = normalized(name);
-        heap.as_bytes()
+        &heap
     };
-    f(key, hash(key))
+    f(key)
+}
+
+/// [`with_normalized`] with the key's hash.
+#[inline]
+fn with_key<R>(name: &str, f: impl FnOnce(&[u8], u32) -> R) -> R {
+    with_normalized(name, |key| f(key.as_bytes(), hash(key.as_bytes())))
 }
 
 /// Whether `src` is its own key: no leading `/`, no `\`, no ASCII capital. Branch-free over fixed-size blocks

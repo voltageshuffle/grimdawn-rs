@@ -781,11 +781,11 @@ fn run_menu(
                     _ => {}
                 }
             }
-            let word = fonts.tag("tagMenuDeleteConfirm").to_owned();
+            let word = fonts.tag("tagMenuDeleteConfirm");
             if esc || hit == Some(Hit::Cancel) {
                 m.window = MenuWindow::None;
             } else if (enter || hit == Some(Hit::Accept))
-                && confirm.trim().eq_ignore_ascii_case(&word)
+                && confirm.trim().eq_ignore_ascii_case(word)
                 && m.selected < m.entries.len()
             {
                 let path = m.entries[m.selected].path.clone();
@@ -894,21 +894,17 @@ fn run_menu(
             }
         }
     }
-    let now = (
-        m.selected,
-        m.first,
-        m.option,
-        m.window.clone(),
-        (m.crucible, m.arena, m.custom.clone()),
-    );
-    if now != before {
+    // The remembered fields (`playmenu.cpn`): the selection, the difficulty option and the game mode.
+    let remembered = (m.selected, m.option, (m.crucible, m.arena, &m.custom))
+        != (before.0, before.2, (before.4.0, before.4.1, &before.4.2));
+    if remembered || m.first != before.1 || m.window != before.3 {
         m.error = None;
         m.revision += 1;
         #[cfg(feature = "dev")]
         let hooked = hooked(&hooks.ui);
         #[cfg(not(feature = "dev"))]
         let hooked = false;
-        if (now.0, now.2, &now.4) != (before.0, before.2, &before.4) && !hooked {
+        if remembered && !hooked {
             write_playmenu(m, data.root(), &save_dir);
         }
     }

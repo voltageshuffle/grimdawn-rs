@@ -6,7 +6,6 @@
 use alloc::vec::Vec;
 
 use anvil_ecs::prelude::Query;
-use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::{Mat4, Vec3};
 use anvil_scene::transform::GlobalTransform;
@@ -40,15 +39,12 @@ pub fn collect(
     camera_position: Vec3,
     out: &mut Vec<EnvmapDraw>,
 ) {
-    let main_layer = anvil_scene::visibility::RenderLayers::default();
     out.clear();
     out.extend(
         meshes
             .iter()
             .filter(|(_, _, _, vis, inherited, layers)| {
-                !matches!(vis, Some(crate::prelude::Visibility::Hidden))
-                    && inherited.is_none_or(|v| v.get())
-                    && layers.is_none_or(|l| l.intersects(&main_layer))
+                super::driver::visible_on_main_layer(*vis, *inherited, *layers)
             })
             .map(|(mesh, transform, material, _, _, _)| EnvmapDraw {
                 mesh: mesh.0.id(),
@@ -121,12 +117,9 @@ struct RecordedDraw {
     material: u64,
 }
 
-type CachedMaterial = state::MaterialBuffer<EnvmapGpuMaterial>;
-
 #[derive(Default)]
 pub struct EnvmapFrame {
-    materials: HashMap<AssetId<EnvmapMaterial>, CachedMaterial>,
-    used_materials: HashSet<AssetId<EnvmapMaterial>>,
+    materials: state::MaterialTable<EnvmapMaterial, EnvmapGpuMaterial>,
     draws: Vec<RecordedDraw>,
     records: Vec<DrawData>,
     push: Option<EnvmapPush>,
@@ -149,16 +142,8 @@ impl EnvmapFrame {
         self.draws.clear();
         self.records.clear();
         self.push = None;
-        self.used_materials.clear();
-        self.used_materials
-            .extend(draws.iter().map(|draw| draw.material));
-        self.materials.retain(|id, m| {
-            let used = self.used_materials.contains(id);
-            if !used {
-                gfx.destroy_buffer(m.buffer);
-            }
-            used
-        });
+        self.materials
+            .prune_removed(gfx, stamps, |id| materials.get(id).is_some());
         if draws.is_empty() {
             return;
         }
@@ -201,18 +186,14 @@ impl EnvmapFrame {
         stamps: &state::Stamps<EnvmapMaterial>,
         id: AssetId<EnvmapMaterial>,
     ) -> Option<u64> {
-        if let Some(cached) = self.materials.get(&id)
-            && stamps.is_fresh(id, cached.checked)
-        {
-            return Some(gfx.buffer_address(cached.buffer));
+        if let Some(address) = self.materials.fresh(stamps, id) {
+            return Some(address);
         }
         let found = materials
             .get(id)
             .and_then(|mat| Some((textures.get(mat.base.id())?, textures.get(mat.envmap.id())?)));
         let Some((base, env)) = found else {
-            if let Some(m) = self.materials.remove(&id) {
-                gfx.destroy_buffer(m.buffer);
-            }
+            self.materials.remove(gfx, id);
             return None;
         };
         let record = EnvmapGpuMaterial {
@@ -221,14 +202,10 @@ impl EnvmapFrame {
             base_smp: base.sampler_index,
             env_smp: env.sampler_index,
         };
-        Some(state::upload_material(
-            gfx,
-            "anvil_gfx_envmap_material",
-            &mut self.materials,
-            id,
-            record,
-            stamps.frame(),
-        ))
+        Some(
+            self.materials
+                .upload(gfx, "anvil_gfx_envmap_material", id, record, stamps.frame()),
+        )
     }
 
     /// Whether [`Self::record`] draws nothing.

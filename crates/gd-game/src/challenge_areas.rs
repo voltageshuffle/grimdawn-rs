@@ -49,7 +49,7 @@ pub const CHALLENGE_LAYER: usize = 13;
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct InChallengeArea {
     pub id: [i32; 4],
-    pub record: String,
+    pub record: Sym,
 }
 
 /// The combat rules of a character in a challenge area, as the index of [`ChallengeAreas::rules_of`]; the profile
@@ -60,7 +60,7 @@ pub struct AreaRules(pub u32);
 /// One area object: its record and the mutator paks `GenerateMutators` rolled.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Area {
-    pub record: String,
+    pub record: Sym,
     pub mutators: Vec<String>,
 }
 
@@ -77,10 +77,10 @@ pub struct ChallengeAreas {
 
 impl ChallengeAreas {
     /// `GameEngine::GetChallengeArea`: the area of `id`, made (mutators rolled) on first use.
-    pub fn area(&mut self, db: &gd_formats::vfs::Database, id: [i32; 4], record: &str) -> &Area {
+    pub fn area(&mut self, db: &gd_formats::vfs::Database, id: [i32; 4], record: Sym) -> &Area {
         self.areas.entry(id).or_insert_with(|| Area {
-            record: record.to_owned(),
-            mutators: roll_mutators(db, record),
+            record,
+            mutators: roll_mutators(db, record.as_str()),
         })
     }
 
@@ -124,7 +124,7 @@ impl ChallengeAreas {
     ) -> Option<Rules> {
         let area = self.areas.get(&id)?;
         let adjustment = db
-            .get(&area.record)
+            .get_sym(area.record)
             .and_then(|r| r.str("difficultyAdjustment"));
         Some(base.with_challenge_area(db, adjustment, (!keep).then_some(&area.mutators[..])))
     }
@@ -252,24 +252,23 @@ fn track_challenge_area(
             if left <= 0
                 && let Some(cur) = cur
             {
-                let area = areas.area(data.db, cur.id, &cur.record).clone();
+                let area = areas.area(data.db, cur.id, cur.record);
                 apply_debuff(
                     &mut commands,
                     &data,
                     player,
                     tf.translation,
-                    &area,
+                    area,
                     &mut target,
                 );
-                left = debuff_ms(&data, &area.record);
+                left = debuff_ms(&data, area.record.as_str());
             }
         }
         let changed = now.map(|n| n.0) != cur.map(|c| c.id);
         if changed {
             if let Some(old) = cur {
-                let old = Sym::get(&old.record);
                 for (e, b) in &fx {
-                    if b.owner == player && Some(b.skill) == old {
+                    if b.owner == player && b.skill == old.record {
                         commands.entity(e).try_despawn();
                     }
                 }
@@ -277,12 +276,12 @@ fn track_challenge_area(
             match now {
                 Some((id, record)) => {
                     debug!("challenge area: {record}");
-                    let area = areas.area(data.db, id, record).clone();
-                    commands.entity(player).try_put(InChallengeArea {
-                        id,
-                        record: record.to_owned(),
-                    });
-                    let rec = data.db.get(record);
+                    let sym = Sym::new(record);
+                    let area = areas.area(data.db, id, sym);
+                    commands
+                        .entity(player)
+                        .try_put(InChallengeArea { id, record: sym });
+                    let rec = data.db.get_sym(sym);
                     let pak = rec
                         .as_ref()
                         .and_then(|r| r.str("auraCharFxPakName"))
@@ -293,7 +292,7 @@ fn track_challenge_area(
                             &data,
                             Sym::new(pak),
                             player,
-                            Sym::new(record),
+                            sym,
                             false,
                         );
                     }
@@ -302,7 +301,7 @@ fn track_challenge_area(
                         &data,
                         player,
                         tf.translation,
-                        &area,
+                        area,
                         &mut target,
                     );
                     left = debuff_ms(&data, record);
@@ -343,7 +342,7 @@ pub fn announce(
     id: [i32; 4],
     record: &str,
 ) -> Option<String> {
-    if !displays_ui(data, record) || areas.announced == Some(id) {
+    if areas.announced == Some(id) || !displays_ui(data, record) {
         return None;
     }
     areas.announced = Some(id);
@@ -395,7 +394,7 @@ fn apply_debuff(
     area: &Area,
     target: &mut anvil_ecs::query::QueryItem<'_, DebuffTarget>,
 ) {
-    let Some(rec) = data.db.get(&area.record) else {
+    let Some(rec) = data.db.get_sym(area.record) else {
         return;
     };
     let check = rec.str("skillBuffCheck").unwrap_or("");
@@ -409,7 +408,7 @@ fn apply_debuff(
     {
         return;
     }
-    let secs = debuff_ms(data, &area.record) as f32 / 1000.0;
+    let secs = debuff_ms(data, area.record.as_str()) as f32 / 1000.0;
     let b = gd_game_core::skill_buffs::ReceivedBuff::new(
         data.db,
         Sym::new(debuff),
@@ -459,11 +458,9 @@ fn monster_challenge_area(
         let Some((id, record)) = challenge_area_at(&levels, Some(m.slot.0), tf.translation) else {
             continue;
         };
+        let record = Sym::new(record);
         areas.area(data.db, id, record);
-        commands.entity(e).try_put(InChallengeArea {
-            id,
-            record: record.to_owned(),
-        });
+        commands.entity(e).try_put(InChallengeArea { id, record });
     }
 }
 
@@ -484,11 +481,9 @@ fn pet_challenge_area(
         }
         match now {
             Some((id, record)) => {
+                let record = Sym::new(record);
                 areas.area(data.db, id, record);
-                commands.entity(e).try_put(InChallengeArea {
-                    id,
-                    record: record.to_owned(),
-                });
+                commands.entity(e).try_put(InChallengeArea { id, record });
             }
             None => {
                 commands.entity(e).try_strip::<InChallengeArea>();
@@ -552,7 +547,7 @@ fn area_rules(
         }
         let region = monster.map(|m| m.slot.0).or(player_region);
         let keep = keeps_mutators(rt.as_deref(), region);
-        areas.area(data.db, area.id, &area.record);
+        areas.area(data.db, area.id, area.record);
         let Some(r) = areas.rules(data.db, &rules.0, area.id, keep) else {
             continue;
         };

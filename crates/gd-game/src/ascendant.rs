@@ -58,12 +58,12 @@ pub fn dread(
     let db = assets.data.db;
     let disable = db
         .get("records/game/gameengine.dbr")
-        .and_then(|r| r.str("superBossDisableToken").map(str::to_owned))
+        .and_then(|r| r.str("superBossDisableToken"))
         .unwrap_or_default();
     let disabled = !disable.is_empty()
         && rt
             .as_ref()
-            .is_some_and(|rt| rt.story.player.tokens.contains(&disable));
+            .is_some_and(|rt| rt.story.player.tokens.contains(disable));
     let (st, mode) = (session.ascendant(), session.mode());
     if disabled && st.super_boss_chance <= 0.0 && st.super_boss_spawn <= 0.0 {
         return;
@@ -433,9 +433,9 @@ pub fn may_use_altar(
 ) -> bool {
     let token = db
         .get("records/game/gameengine.dbr")
-        .and_then(|r| r.str("ascendantToken").map(str::to_owned))
+        .and_then(|r| r.str("ascendantToken"))
         .unwrap_or_default();
-    let allowed = token.is_empty() || rt.is_some_and(|rt| rt.story.player.tokens.contains(&token));
+    let allowed = token.is_empty() || rt.is_some_and(|rt| rt.story.player.tokens.contains(token));
     if !allowed {
         info!("ascendant: the altar needs {token}");
     }
@@ -496,11 +496,10 @@ pub fn apply_altar(
             profiles.clear_monsters();
         }
     }
-    if let Some(mut rt) = rt {
-        let story = &mut rt.story;
-        if story.game.ascendant_tokens != state.formulas.tokens {
-            story.game.ascendant_tokens = state.formulas.tokens.clone();
-        }
+    if let Some(mut rt) = rt
+        && rt.story.game.ascendant_tokens != state.formulas.tokens
+    {
+        rt.story.game.ascendant_tokens = state.formulas.tokens.clone();
     }
 }
 

@@ -15,7 +15,6 @@
 //! only (nor does an augment's `soulbound` reach them), so an illusioned item can be dropped without the
 //! `tagDestroyUntradeable` question and a soulbound piece's item can reach the transfer stash. The sandbox-only
 //! "capture" kind (`tagTransmuteDestroy`) is not ported.
-use crate::prelude::*;
 use gd_formats::save::item::Item;
 use gd_sim::items::illusion::fits;
 
@@ -34,16 +33,11 @@ pub fn transmute_check(
     if !fits(base.class, look.class) {
         return None;
     }
-    let mesh = |r: &gd_formats::arz::Record| {
-        r.str("mesh")
-            .or(r.str("armorMaleMesh"))
-            .unwrap_or("")
-            .to_ascii_lowercase()
-    };
+    let mesh = |r: &gd_formats::arz::Record| r.str("mesh").or(r.str("armorMaleMesh")).unwrap_or("");
     let now = db
         .get(gd_sim::items::illusion::look_record(target))
         .unwrap_or(base);
-    if mesh(now) == mesh(look) {
+    if mesh(now).eq_ignore_ascii_case(mesh(look)) {
         return None;
     }
     let binds = tr.bool("soulbound") && !bound;
@@ -55,10 +49,10 @@ pub fn transmute_check(
     })
 }
 
-pub fn transmute_result(tr: &gd_formats::arz::Record) -> String {
+pub fn transmute_result(tr: &gd_formats::arz::Record) -> &'static str {
     if tr.bool("removeTransmute") {
-        String::new()
+        ""
     } else {
-        tr.str("transmuteDbr").unwrap_or("").to_owned()
+        tr.str("transmuteDbr").unwrap_or("")
     }
 }

@@ -254,9 +254,9 @@ use gd_game_core::casting::{
     ImmobilizeRefresh, Kind, LastCast, Leap, PakFx, PathCharge, PotionOverTime, ProcCast, ProjMods,
     RangedWeapon, SLOT_LEFT, SLOTS, SelfBuffHeals, SelfBuffToggles, Shield, ShieldKind, Shields,
     SkillHit, SkillNotReady, SpawnPet, SpellAttacker, SpellBeams, Storm, Use, UsePotion, Walk,
-    WarmPaid, WarmUp, bonus_life, charges_to_range, cone_rotation, cone_slope, fan, grow_radius,
-    is_leap, is_self_buff_class, kind_of, level_f, own_skill_attribute, qualifying_types,
-    ranged_weapon, resource_behavior, spawn_on, spell_left, start_char_pak_sounds, storm_landing,
+    WarmPaid, WarmUp, bonus_life, charges_to_range, cone_rotation, cone_slope, fan, is_leap,
+    is_self_buff_class, kind_of, level_f, own_skill_attribute, qualifying_types, ranged_weapon,
+    resource_behavior, spawn_on, spell_left, start_char_pak_sounds, storm_landing,
     walks_into_range, warms_up,
 };
 use gd_game_core::casting::{default_attack, energy_potion, health_potion};

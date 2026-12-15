@@ -33,6 +33,7 @@
 //! of [`Flags::tip`] (class 52; `tagReclaimPoint` class 51), nothing while f1.
 use crate::prelude::*;
 use crate::skills::{ClassTree, SkillBook, SkillTrees, profile_record_ref};
+use gd_formats::arz::{Derived, Side};
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
@@ -51,36 +52,40 @@ pub fn cost(tiers: &[u32], costs: &[u32], count: u32) -> u64 {
     costs.get(i).copied().unwrap_or(0) as u64
 }
 
-/// The player record's skill reclamation price table: (tiers, costs).
-pub fn table(db: &Database) -> (Vec<u32>, Vec<u32>) {
+/// The player record's skill reclamation price table: (tiers, costs), read once per record.
+fn table(db: &Database) -> Derived<'static, (Vec<u32>, Vec<u32>)> {
+    static PRICES: Side<(Vec<u32>, Vec<u32>)> = Side::new();
     let Some(r) = db.get(PLAYER_RECORD) else {
-        return (Vec::new(), Vec::new());
+        return Derived::Fresh((Vec::new(), Vec::new()));
     };
-    let ints = |k: &str| {
-        r.f32s(k)
-            .into_iter()
-            .map(|v| v.max(0.0) as u32)
-            .collect::<Vec<_>>()
-    };
-    (ints("reclamationPointTiers"), ints("reclamationPointCosts"))
+    PRICES.get_or_fresh(r, || {
+        let ints = |k: &str| {
+            r.f32s_iter(k)
+                .map(|v| v.max(0.0) as u32)
+                .collect::<Vec<_>>()
+        };
+        (ints("reclamationPointTiers"), ints("reclamationPointCosts"))
+    })
 }
 
 /// The cost of the next refund after `count` refunds.
 pub fn current_cost(db: &Database, count: u32) -> u64 {
-    let (t, c) = table(db);
-    cost(&t, &c, count)
+    let t = table(db);
+    cost(&t.0, &t.1, count)
 }
 
 /// Money paid for refunding `n` points from `count` (count after: `count + n`).
 pub fn charge(db: &Database, count: u32, n: u32) -> u64 {
-    let (t, c) = table(db);
-    (0..n).map(|k| cost(&t, &c, count + k)).sum()
+    let t = table(db);
+    (0..n).map(|k| cost(&t.0, &t.1, count + k)).sum()
 }
 
 /// Money paid back for undoing `n` refunds from `count` (count after: `count - n`).
 pub fn payback(db: &Database, count: u32, n: u32) -> u64 {
-    let (t, c) = table(db);
-    (1..=n.min(count)).map(|k| cost(&t, &c, count - k)).sum()
+    let t = table(db);
+    (1..=n.min(count))
+        .map(|k| cost(&t.0, &t.1, count - k))
+        .sum()
 }
 
 /// Money text: `%i` with a comma before each group of three digits (`Game::FormatMoney`; the
@@ -88,13 +93,15 @@ pub fn payback(db: &Database, count: u32, n: u32) -> u64 {
 pub fn money(v: u64) -> String {
     let d = v.to_string();
     let n = d.len();
-    d.chars().enumerate().fold(String::new(), |mut s, (i, c)| {
-        if i > 0 && (n - i) % 3 == 0 {
-            s.push(',');
-        }
-        s.push(c);
-        s
-    })
+    d.chars()
+        .enumerate()
+        .fold(String::with_capacity(n + n / 3), |mut s, (i, c)| {
+            if i > 0 && (n - i) % 3 == 0 {
+                s.push(',');
+            }
+            s.push(c);
+            s
+        })
 }
 
 fn dependencies(db: &Database, skill: Sym) -> (Vec<Sym>, bool) {

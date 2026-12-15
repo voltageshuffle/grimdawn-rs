@@ -110,7 +110,7 @@ pub fn player_emissions(
             })
         };
     let mut out = Vec::new();
-    for &(s, l) in &loadout.skills_and_item_toggles(db) {
+    for (s, l) in loadout.skills_and_item_toggles() {
         if l == 0
             || !db
                 .get_sym(s)

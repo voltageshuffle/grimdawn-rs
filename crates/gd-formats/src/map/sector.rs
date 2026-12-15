@@ -643,11 +643,11 @@ fn read_tail(r: &mut Reader, layer_count: i32) -> Result<TailLayers> {
 }
 
 impl SectorDataSet {
-    /// The day/night layer and layers 5..=13 (decoded at load; this clones them), or why they failed to decode.
-    pub fn tail_layers(&self) -> Result<TailLayers> {
+    /// The day/night layer and layers 5..=13 (decoded at load), or why they failed to decode.
+    pub fn tail_layers(&self) -> Result<&TailLayers> {
         match &self.tail_error {
             Some(e) => Err(anyhow::anyhow!("{e}")),
-            None => Ok(self.tail.clone()),
+            None => Ok(&self.tail),
         }
     }
 }

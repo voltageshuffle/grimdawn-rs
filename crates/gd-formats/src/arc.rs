@@ -220,17 +220,22 @@ impl Archive {
             let Some(parts) = parts else {
                 return Ok(file.read_exact_at(&mut out, e.offset as u64)?);
             };
-            let (mut buf, mut at) = (Vec::new(), 0);
+            let (mut buf, mut whole, mut at) = (Vec::new(), Vec::new(), 0);
             for p in parts {
                 if at >= n {
                     break;
                 }
-                let end = (at + p.size as usize).min(n);
-                // A part decodes whole; only the wanted slice is kept.
-                let mut whole = vec![0; p.size as usize];
-                decode_part(file, p, &mut buf, &mut whole)
-                    .with_context(|| format!("part of {}", e.name))?;
-                out[at..end].copy_from_slice(&whole[..end - at]);
+                let size = p.size as usize;
+                let end = (at + size).min(n);
+                let decoded = if end - at == size {
+                    decode_part(file, p, &mut buf, &mut out[at..end])
+                } else {
+                    // A part decodes whole; only the wanted slice is kept.
+                    whole.resize(size, 0);
+                    decode_part(file, p, &mut buf, &mut whole)
+                        .map(|()| out[at..end].copy_from_slice(&whole[..end - at]))
+                };
+                decoded.with_context(|| format!("part of {}", e.name))?;
                 at = end;
             }
             Ok(())

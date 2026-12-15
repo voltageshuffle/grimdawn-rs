@@ -263,6 +263,7 @@ fn roll(
             tops,
             total: y,
             shown: Vec::new(),
+            want: Vec::new(),
         });
     }
     let Some(b) = built.as_mut() else { return };
@@ -270,8 +271,10 @@ fn roll(
         return;
     };
     let off = credits.offset.floor();
-    let mut want: Vec<(usize, f32, f32)> = Vec::new();
-    for (i, ((style, text), top)) in lines.iter().zip(&b.tops).enumerate() {
+    b.want.clear();
+    // `tops` ascend: the lines at or above the clip band's top are never shown.
+    let first = b.tops.partition_point(|t| off + t <= 80.0);
+    for (i, ((style, text), top)) in lines.iter().zip(&b.tops).enumerate().skip(first) {
         let y = off + top;
         if y > h {
             break;
@@ -280,19 +283,19 @@ fn roll(
         if y > 80.0 && y + adv < h - 100.0 && !text.is_empty() {
             let a = alpha(y / h);
             if a > 0.0 {
-                want.push((i, y, a));
+                b.want.push((i, y, a));
             }
         }
     }
     b.shown.retain(|(i, e)| {
-        let keep = want.iter().any(|w| w.0 == *i);
+        let keep = b.want.iter().any(|w| w.0 == *i);
         if !keep {
             commands.entity(*e).try_despawn();
         }
         keep
     });
     let mut missing = Vec::new();
-    for (i, y, a) in want {
+    for &(i, y, a) in &b.want {
         let top = Val::Px(y * inv);
         if let Some((_, e)) = b.shown.iter().find(|x| x.0 == i) {
             if let Ok(mut n) = nodes.get_mut(*e)
@@ -335,4 +338,6 @@ struct Built {
     total: f32,
     /// (line index, its fade group).
     shown: Vec<(usize, Entity)>,
+    /// This frame's visible lines (line index, y, alpha), reused across frames.
+    want: Vec<(usize, f32, f32)>,
 }

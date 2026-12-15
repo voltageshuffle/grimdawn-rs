@@ -50,23 +50,18 @@ fn baseline(world: &mut World) {
 }
 
 fn report(world: &mut World) {
+    let census_secs = world
+        .resource::<gd_game_core::hooks::Hooks>()
+        .audit
+        .census_secs;
     let Some(b) = world.get_resource::<Baseline>() else {
         return;
     };
-    if b.reported {
-        return;
-    }
-    let audit = world.resource::<gd_game_core::hooks::Hooks>().audit.clone();
-    let Some(b) = world.get_resource::<Baseline>() else {
-        return;
-    };
-    if b.at.elapsed().as_secs_f32() < audit.census_secs {
+    if b.reported || b.at.elapsed().as_secs_f32() < census_secs {
         return;
     }
     world.resource_mut::<Baseline>().reported = true;
-    let Some(b) = world.get_resource::<Baseline>() else {
-        return;
-    };
+    let b = world.resource::<Baseline>();
     let now = world.read_change_tick();
     let mut out = String::new();
     let mut created = Vec::new();
@@ -120,7 +115,7 @@ fn report(world: &mut World) {
     for (k, n) in kinds {
         out += &format!("{n}\t{k}\n");
     }
-    if let Some(path) = &audit.census {
+    if let Some(path) = &world.resource::<gd_game_core::hooks::Hooks>().audit.census {
         anvil_platform::fs::write(path, out.as_bytes()).unwrap_or_default();
     }
 }

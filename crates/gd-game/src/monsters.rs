@@ -27,18 +27,22 @@ pub fn placed_char_level(db: &gd_formats::vfs::Database, record: &str, player_le
     };
     let min = r.i32("minLevel").unwrap_or(1).max(0);
     let max = r.i32("maxLevel").unwrap_or(1).max(0);
-    let Some(eq) = r
-        .str("charLevel")
-        .filter(|e| !e.is_empty())
-        .and_then(|e| gd_sim::stats::record_expr(r, "charLevel", e))
-    else {
+    let Some(eq) = r.str("charLevel").filter(|e| !e.is_empty()).and_then(|e| {
+        gd_sim::stats::record_expr_slots(r, "charLevel", e, &|n| {
+            n.eq_ignore_ascii_case("charLevel").then_some(0)
+        })
+    }) else {
         return min;
     };
-    let v = eq.eval(&|n| {
-        n.eq_ignore_ascii_case("charLevel")
-            .then_some(player_level as f32)
-    }) as i64 as u32;
+    let v = eq.eval_slots(&[player_level as f32]) as i64 as u32;
     v.max(min as u32).min(max as u32) as i32
+}
+
+/// `record`'s [`gd_game_core::monsters::MonsterInfo::class`] (Common without the record).
+pub fn class_of(db: &gd_formats::vfs::Database, record: Sym) -> gd_game_core::monsters::Class {
+    db.get_sym(record).map_or_else(Default::default, |r| {
+        gd_game_core::monsters::MonsterInfo::of(db, r).class
+    })
 }
 
 /// A placed NPC of a level (despawned with it; `usize::MAX`: a story monster's, left to the story).
@@ -48,6 +52,8 @@ pub struct LevelNpc(pub usize);
 #[derive(Clone, Debug)]
 pub struct MonsterState {
     pub record: Sym,
+    /// The record's classification ([`class_of`]), resolved when the state is made.
+    pub class: gd_game_core::monsters::Class,
     pub level: i32,
     pub position: Vec3,
     pub yaw: f32,
@@ -223,10 +229,12 @@ pub fn spawn_state(
     )?
     .0;
     let record = m.record;
-    if stands_as_npc(data.db, factions, name) {
+    // [`stands_as_npc`] with the friendliness kept for the `Allied` mark.
+    let friendly = is_friendly(data.db, factions, name);
+    if is_npc(data.db, name) || (friendly && !is_fighter(data.db, name)) {
         return Some(e);
     }
-    if is_friendly(data.db, factions, name) {
+    if friendly {
         commands.entity(e).put(crate::combat::Allied);
     }
     commands.entity(e).put(Monster {
@@ -1157,6 +1165,7 @@ pub fn run_proxies(
                             let level = gd_sim::proxy::area_level(player_level, limits);
                             vec![MonsterState {
                                 record: o.record,
+                                class: class_of(assets.data.db, o.record),
                                 level,
                                 position: o.position,
                                 yaw: o.yaw,
@@ -1302,6 +1311,7 @@ pub fn run_proxies(
                     .zip(points)
                     .map(|(s, pos)| MonsterState {
                         record: s.record,
+                        class: class_of(assets.data.db, s.record),
                         level: s.level,
                         position: pos,
                         yaw: gd_game_core::rng::f32() * core::f32::consts::TAU,
@@ -1393,6 +1403,7 @@ pub fn run_proxies(
                         let z = gd_game_core::character::facing(tf);
                         vec![MonsterState {
                             record: *rec,
+                            class: class_of(assets.data.db, *rec),
                             level: placed_char_level(assets.data.db, rec.as_str(), player_level),
                             position: tf.translation,
                             yaw: z.x.atan2(z.z),
@@ -1454,6 +1465,7 @@ pub fn run_proxies(
                     let z = gd_game_core::character::facing(&tf);
                     vec![MonsterState {
                         record: *rec,
+                        class: class_of(assets.data.db, *rec),
                         level: placed_char_level(assets.data.db, rec.as_str(), player_level),
                         position: tf.translation,
                         yaw: z.x.atan2(z.z),
@@ -1525,49 +1537,32 @@ pub fn death_actors(
     if fresh.begun() {
         *seq = DropSeq::default();
     }
+    let db = spawner.data.db;
     for (tf, ms, m, in_dungeon) in &q {
         for (skill, li) in ms.on_death() {
-            let Some(rec) = spawner.data.db.get_sym(*skill) else {
+            let Some(rec) = db.get_sym(*skill) else {
                 continue;
             };
             let Some(obj) = rec
                 .strs_iter("spawnObjects")
                 .nth(*li)
                 .or_else(|| rec.strs_iter("spawnObjects").last())
-                .map(|s| s.to_string())
             else {
                 continue;
             };
             let at = tf.translation;
             let floor = nav.0.ground([at.x, at.y + 1.0, at.z]).unwrap_or(at.y);
             let t = Transform::from_translation(at.with_y(floor)).with_rotation(tf.rotation);
-            if spawner
-                .data
-                .db
-                .get(&obj)
-                .is_some_and(|r| r.class.contains("Container"))
-            {
+            let orec = db.get(obj);
+            if orec.is_some_and(|r| r.class.contains("Container")) {
                 let key = gd_game_core::world::ChestKey::Accessory(usize::MAX, seq.next(), 0);
-                crate::chests::spawn_chest(
-                    &mut commands,
-                    spawner.data.db,
-                    t,
-                    &obj,
-                    key,
-                    m.level,
-                    false,
-                );
+                crate::chests::spawn_chest(&mut commands, db, t, obj, key, m.level, false);
                 info!(
                     "{} dropped {}",
                     m.record.as_str().rsplit('/').next().unwrap_or(""),
                     obj.rsplit('/').next().unwrap_or("")
                 );
-            } else if spawner
-                .data
-                .db
-                .get(&obj)
-                .is_some_and(|r| r.class == "Destructible")
-            {
+            } else if orec.is_some_and(|r| r.class == "Destructible") {
                 crate::breakables::spawn_breakable(
                     &mut profiles,
                     &mut commands,
@@ -1577,7 +1572,7 @@ pub fn death_actors(
                     &rules,
                     &broken,
                     t,
-                    &obj,
+                    obj,
                     (usize::MAX, seq.next()),
                     m.level,
                 );
@@ -1586,10 +1581,7 @@ pub fn death_actors(
                     m.record.as_str().rsplit('/').next().unwrap_or(""),
                     obj.rsplit('/').next().unwrap_or("")
                 );
-            } else if let Some((npc, radius)) = spawner
-                .data
-                .db
-                .get(&obj)
+            } else if let Some((npc, radius)) = orec
                 .filter(|r| r.class == "Monster" || r.class == "Npc")
                 .map(|r| {
                     (
@@ -1602,34 +1594,41 @@ pub fn death_actors(
                     &mut commands,
                     &mut spawner,
                     t,
-                    &obj,
+                    obj,
                     gd_game_core::rng::u32(..),
                 ) else {
                     continue;
                 };
                 if npc {
                     commands.entity(ne).insert(LevelNpc(m.slot.0));
-                } else if let Some(profile) = gd_sim::actor::monster_full(
-                    spawner.data.db,
-                    &rules.0,
-                    Sym::new(&obj),
-                    m.level,
-                    gd_sim::actor::Side::Monster,
-                    in_dungeon,
-                    &[],
-                    &[],
-                ) {
-                    commands.entity(ne).insert((
-                        Monster {
-                            record: Sym::new(&obj),
-                            level: m.level,
-                            slot: (m.slot.0, u32::MAX, usize::MAX),
-                        },
-                        profiles.combatant(profile, radius),
-                        crate::combat::MonsterAi::from_record(&spawner.data, &obj, t.translation),
-                    ));
-                    if in_dungeon {
-                        commands.entity(ne).put(InEndlessDungeon);
+                } else {
+                    let sym = Sym::new(obj);
+                    if let Some(profile) = gd_sim::actor::monster_full(
+                        db,
+                        &rules.0,
+                        sym,
+                        m.level,
+                        gd_sim::actor::Side::Monster,
+                        in_dungeon,
+                        &[],
+                        &[],
+                    ) {
+                        commands.entity(ne).insert((
+                            Monster {
+                                record: sym,
+                                level: m.level,
+                                slot: (m.slot.0, u32::MAX, usize::MAX),
+                            },
+                            profiles.combatant(profile, radius),
+                            crate::combat::MonsterAi::from_record(
+                                &spawner.data,
+                                obj,
+                                t.translation,
+                            ),
+                        ));
+                        if in_dungeon {
+                            commands.entity(ne).put(InEndlessDungeon);
+                        }
                     }
                 }
                 info!(
@@ -1789,11 +1788,13 @@ pub fn spawn_story_proxy(
         ) else {
             continue;
         };
-        if stands_as_npc(data.db, factions, name) {
+        // [`stands_as_npc`] with the friendliness kept for the `Allied` mark.
+        let friendly = is_friendly(data.db, factions, name);
+        if is_npc(data.db, name) || (friendly && !is_fighter(data.db, name)) {
             out.push(e);
             continue;
         }
-        if is_friendly(data.db, factions, name) {
+        if friendly {
             commands.entity(e).put(crate::combat::Allied);
         }
         commands.entity(e).put(Monster {

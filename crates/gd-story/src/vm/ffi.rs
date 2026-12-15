@@ -54,6 +54,7 @@ unsafe extern "C" {
     pub fn lua_gettop(l: *mut lua_State) -> c_int;
     pub fn lua_settop(l: *mut lua_State, idx: c_int);
     pub fn lua_pushvalue(l: *mut lua_State, idx: c_int);
+    pub fn lua_replace(l: *mut lua_State, idx: c_int);
     pub fn lua_checkstack(l: *mut lua_State, sz: c_int) -> c_int;
 
     pub fn lua_type(l: *mut lua_State, idx: c_int) -> c_int;

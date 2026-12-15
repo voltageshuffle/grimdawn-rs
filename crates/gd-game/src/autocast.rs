@@ -1270,6 +1270,9 @@ pub(crate) fn trigger_skill_autocasts(
     for (me, tf, cb, mut auto, ms, pet, auras) in &mut owners {
         let auto = &mut *auto;
         auto.cooldowns.tick(dt);
+        if !events.iter().any(|e| e.0 == me) {
+            continue;
+        }
         let side = crate::combat::Side::lookup(&sides, me, pet.is_none());
         // The parent skill's `Skill.active`: a toggle on, a timed buff or damage aura running.
         let active = |s: Sym| {

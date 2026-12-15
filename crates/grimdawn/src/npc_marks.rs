@@ -64,7 +64,7 @@ fn dress_marks(
             commands.entity(obj).try_despawn();
         }
         let db = a.data.db;
-        let Some(rec) = db.get(&mark.0) else {
+        let Some(rec) = db.get(mark.0) else {
             continue;
         };
         debug!("npc mark {} on {npc:?}", mark.0);

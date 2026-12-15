@@ -119,6 +119,8 @@ pub struct Sounds {
     pak_weights: Vec<u32>,
     pub listener: listener::Listener,
     preload: Vec<anvil_tasks::Job<Vec<(u32, Option<cache::Fetched>)>>>,
+    /// `cache::collect_preload`'s scratch: the files landed this frame.
+    landed: Vec<(u32, Option<cache::Loaded>)>,
     holds: Vec<cache::Hold>,
     held: Vec<cache::Held>,
     pending: Vec<pak::PendingPlay>,

@@ -29,10 +29,11 @@
 //! `antiAliasing`, `tripleBuffer`, `alphatocoverage`, `deferredrendering`, `refreshRate`,
 //! `windowPosition`, ...) is kept verbatim and written back, so a shared `options.txt` loses nothing.
 //!
-//! The key binding files map an action to two key codes: lines `action: primary secondary` (0 = none).
+//! The key binding files map an action to two key codes: lines `action: primary secondary` (0 = none), read into a
+//! [`KeyMap`] (dense over the engine's [`KEY_ACTIONS`] actions; a file's line for any other action number is kept and
+//! written back) and written in action order.
 use alloc::{
     borrow::ToOwned,
-    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -338,7 +339,98 @@ impl Options {
     }
 }
 
-pub type KeyMap = BTreeMap<u32, [u32; 2]>;
+/// The engine's key actions are 0 to 67 (`KeyBindings::GetActionTag`'s table).
+pub const KEY_ACTIONS: usize = 68;
+const _: () = assert!(KEY_ACTIONS <= 128, "KeyMap::present is a u128");
+
+/// Action → [primary, secondary] key code (0 = none), and which actions have a line in the file (written back even
+/// when both codes are 0). An action without a line holds `[0, 0]`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct KeyMap {
+    codes: [[u32; 2]; KEY_ACTIONS],
+    /// Bit `a`: action `a` has a line.
+    present: u128,
+    /// Lines for action numbers past [`KEY_ACTIONS`], sorted by action.
+    extra: Vec<(u32, [u32; 2])>,
+}
+
+impl Default for KeyMap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> From<[(u32, [u32; 2]); N]> for KeyMap {
+    fn from(lines: [(u32, [u32; 2]); N]) -> Self {
+        let mut m = Self::new();
+        for (a, v) in lines {
+            m.insert(a, v);
+        }
+        m
+    }
+}
+
+impl KeyMap {
+    pub const fn new() -> Self {
+        Self {
+            codes: [[0; 2]; KEY_ACTIONS],
+            present: 0,
+            extra: Vec::new(),
+        }
+    }
+
+    /// `action`'s codes; `[0, 0]` without a line.
+    #[inline]
+    pub fn get(&self, action: u32) -> [u32; 2] {
+        match self.codes.get(action as usize) {
+            Some(v) => *v,
+            None => self.get_extra(action),
+        }
+    }
+
+    #[cold]
+    fn get_extra(&self, action: u32) -> [u32; 2] {
+        self.extra
+            .binary_search_by_key(&action, |e| e.0)
+            .map_or([0, 0], |i| self.extra[i].1)
+    }
+
+    pub fn insert(&mut self, action: u32, codes: [u32; 2]) {
+        *self.entry(action) = codes;
+    }
+
+    /// `action`'s codes, giving it a line (`[0, 0]`) if it has none.
+    pub fn entry(&mut self, action: u32) -> &mut [u32; 2] {
+        if let Some(v) = self.codes.get_mut(action as usize) {
+            self.present |= 1u128 << action;
+            return v;
+        }
+        let i = match self.extra.binary_search_by_key(&action, |e| e.0) {
+            Ok(i) => i,
+            Err(i) => {
+                self.extra.insert(i, (action, [0, 0]));
+                i
+            }
+        };
+        &mut self.extra[i].1
+    }
+
+    /// Clears `code` from every action that holds it.
+    pub fn unbind(&mut self, code: u32) {
+        // A line-less action's `[0, 0]` stays so: a match writes 0 over 0.
+        for v in self
+            .codes
+            .iter_mut()
+            .chain(self.extra.iter_mut().map(|e| &mut e.1))
+        {
+            for c in v.iter_mut() {
+                if *c == code {
+                    *c = 0;
+                }
+            }
+        }
+    }
+}
 
 /// Reads `action: primary secondary` lines into `map` (over its defaults; a missing or unparsable code is 0, a
 /// line without an action number is skipped).
@@ -358,9 +450,18 @@ pub fn parse_keybindings(text: &str, map: &mut KeyMap) {
 }
 
 pub fn write_keybindings(map: &KeyMap) -> String {
-    map.iter()
-        .map(|(a, [p, s])| format!("{a}: {p} {s}\n"))
-        .collect()
+    use core::fmt::Write;
+    let mut s = String::new();
+    let dense = map
+        .codes
+        .iter()
+        .enumerate()
+        .filter(|&(a, _)| (map.present >> a) & 1 != 0)
+        .map(|(a, v)| (a as u32, v));
+    for (a, [p, c]) in dense.chain(map.extra.iter().map(|(a, v)| (*a, v))) {
+        writeln!(s, "{a}: {p} {c}").unwrap();
+    }
+    s
 }
 
 #[cfg(test)]

@@ -343,7 +343,6 @@ pub fn potion_bitmap(db: &Database, book: &SkillBook, tree: &PotionTree) -> Opti
         }
     }
     let engine = db.get(crate::ascendant::GAME_ASCENDANT)?;
-    let has = |list: &[&str], name: &str| list.iter().any(|m| m.eq_ignore_ascii_case(name));
     for path in engine
         .strs_iter("healthPotionModifierCombos")
         .chain(engine.strs_iter("energyPotionModifierCombos"))
@@ -356,11 +355,12 @@ pub fn potion_bitmap(db: &Database, book: &SkillBook, tree: &PotionTree) -> Opti
         {
             continue;
         }
-        let (m1, m2) = (c.strs("modifier1"), c.strs("modifier2"));
-        let hit = match &last {
-            _ if chosen == 1 && !m1.is_empty() && !m2.is_empty() => false,
-            None => m1.is_empty() && m2.is_empty(),
-            Some(last) => has(&m1, last) || has(&m2, last),
+        let empty = |k: &str| c.strs_iter(k).next().is_none();
+        let has = |k: &str, name: &str| c.strs_iter(k).any(|m| m.eq_ignore_ascii_case(name));
+        let hit = match last {
+            _ if chosen == 1 && !empty("modifier1") && !empty("modifier2") => false,
+            None => empty("modifier1") && empty("modifier2"),
+            Some(last) => has("modifier1", last) || has("modifier2", last),
         };
         if hit {
             return Some(PotionBitmap {

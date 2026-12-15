@@ -701,6 +701,8 @@ pub struct Channel {
     pub kind: ChannelKind,
     /// `gd_sim::turn::speed_multiplier` of the record (1 without one), read once at the start.
     pub turn_mult: f32,
+    /// The grow radius' record values, read once at the start (used by [`ChannelKind::Grow`] only).
+    pub grow: GrowRadius,
     pub level_index: usize,
     pub slot: usize,
     pub tick: f32,
@@ -737,14 +739,35 @@ impl ChannelKind {
 }
 
 /// `Skill_AttackRadiusGrow::Update`: `skillTargetRadius` plus `radiusIncrement` per `timeBetweenGrow` ms
-/// (default 100) ÷ cast speed, up to `explosionRadius`.
-pub fn grow_radius(rec: &Record, li: usize, held: f32, spell_speed: f32) -> f32 {
-    let r = level_f(rec, "skillTargetRadius", li).max(1.0);
-    let steps = (held * 1000.0 * spell_speed.max(0.2)
-        / rec.f32("timeBetweenGrow").unwrap_or(100.0).max(1.0))
-    .floor();
-    (r + steps * rec.f32("radiusIncrement").unwrap_or(0.0))
-        .min(rec.f32("explosionRadius").unwrap_or(r).max(r))
+/// (default 100) ÷ cast speed, up to `explosionRadius`. The record values are read once at the channel's start.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GrowRadius {
+    /// `skillTargetRadius` (at least 1).
+    pub base: f32,
+    /// `timeBetweenGrow` ms (default 100, at least 1).
+    pub period: f32,
+    /// `radiusIncrement`.
+    pub step: f32,
+    /// `explosionRadius` (default and at least `base`).
+    pub cap: f32,
+}
+
+impl GrowRadius {
+    pub fn of(rec: &Record, li: usize) -> Self {
+        let base = level_f(rec, "skillTargetRadius", li).max(1.0);
+        Self {
+            base,
+            period: rec.f32("timeBetweenGrow").unwrap_or(100.0).max(1.0),
+            step: rec.f32("radiusIncrement").unwrap_or(0.0),
+            cap: rec.f32("explosionRadius").unwrap_or(base).max(base),
+        }
+    }
+
+    #[inline]
+    pub fn at(&self, held: f32, spell_speed: f32) -> f32 {
+        let steps = (held * 1000.0 * spell_speed.max(0.2) / self.period).floor();
+        (self.base + steps * self.step).min(self.cap)
+    }
 }
 
 /// The cone's frustum (`Skill_AttackSpellCone::BuildFrustum`): the near face at `near`, the far face at `far`,
@@ -1572,6 +1595,10 @@ pub struct ConeFx {
     pub len: f32,
     pub retract: Option<f32>,
     pub speed: f32,
+    /// `startWidth`, `endWidth` and `maxRange` at the level, read at the activation.
+    pub start_width: f32,
+    pub end_width: f32,
+    pub range: f32,
     /// The last placement (frozen once retracting): the emit point, `aimPoint`, the effect's rotation, the caster's
     /// rotation and `GetMaxConeLength`.
     pub emit: Vec3,
@@ -1595,13 +1622,8 @@ impl ConeFx {
     /// `GetTargets`: from `emit + dir * retract` to `emit + dir * len`, `startWidth` wide at the near face and
     /// `startWidth + len / maxRange * (endWidth - startWidth)` at the far one, [`CONE_HEIGHT`] high, faced along
     /// the caster's axes.
-    pub fn strikes(&self, rec: &Record, foe_box: &gd_sim::bounds::Aabb) -> bool {
-        let li = self.level_index;
-        let (w0, w1, range) = (
-            level_f(rec, "startWidth", li),
-            level_f(rec, "endWidth", li),
-            level_f(rec, "maxRange", li),
-        );
+    pub fn strikes(&self, foe_box: &gd_sim::bounds::Aabb) -> bool {
+        let (w0, w1, range) = (self.start_width, self.end_width, self.range);
         let far_w = if range > 0.0 {
             w0 + self.len / range * (w1 - w0)
         } else {

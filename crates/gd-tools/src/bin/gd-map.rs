@@ -1012,7 +1012,7 @@ fn sector_at(path: &Path, x: f32, z: f32) -> Result<()> {
 
 fn challenge_cells(path: &Path, filter: &str) -> Result<()> {
     let m = open_map(path)?;
-    let entries = m.sector_data.tail_layers()?.later.challenge;
+    let entries = &m.sector_data.tail_layers()?.later.challenge;
     let f = filter.to_lowercase();
     for i in 0..m.regions.len() {
         let Ok(l) = m.level(i) else { continue };

@@ -139,10 +139,7 @@ pub struct Global {
 
 impl Attr {
     pub fn get(&self, field: &str) -> Option<f32> {
-        self.values
-            .iter()
-            .find(|(k, _)| k.as_str().eq_ignore_ascii_case(field))
-            .map(|(_, v)| *v)
+        self.get_sym(Sym::get(field)?)
     }
 
     pub(crate) fn get_sym(&self, field: Sym) -> Option<f32> {
@@ -473,8 +470,10 @@ fn load_dmg(def: &FieldDef, kind: DmgKind, t: &Record, source: Source) -> Option
         .map(|c| level_value(t, c, 0).unwrap_or(0.0))
         .unwrap_or(0.0);
     let tag = |sfx: &str| {
+        let mut buf = [0u8; 64];
         def.global_stem()
-            .is_some_and(|stem| t.f32(&format!("{stem}{sfx}")).unwrap_or(0.0) != 0.0)
+            .and_then(|stem| join_key(&mut buf, &[stem, sfx]))
+            .is_some_and(|k| t.f32(k).unwrap_or(0.0) != 0.0)
     };
     let (global, xor) = (tag("Global"), tag("XOR"));
     let mut inst = DmgInst {
@@ -1348,9 +1347,9 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
         } else {
             tab.f32("lootRandomizerJitter").unwrap_or(0.0)
         };
-        for sfx in ["", "2"] {
-            let pcts = nonzero_values(tab, &format!("conversionPercentage{sfx}"));
-            let in_t = tab.str(&format!("conversionInType{sfx}")).unwrap_or("");
+        for [pct_f, in_f, out_f] in CONVERSION_FIELDS {
+            let pcts = nonzero_values(tab, pct_f);
+            let in_t = tab.str(in_f).unwrap_or("");
             if pcts.is_empty() || in_t.is_empty() {
                 continue;
             }
@@ -1366,10 +1365,10 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
                 store: StoreKind::Conversion,
                 class: "ConversionAttribute",
                 source: sources[k],
-                values: vec![(Sym::new(&format!("conversionPercentage{sfx}")), v)],
+                values: vec![(Sym::new(pct_f), v)],
                 conv: Some(ConvTypes {
                     from: in_t,
-                    to: tab.str(&format!("conversionOutType{sfx}")).unwrap_or(""),
+                    to: tab.str(out_f).unwrap_or(""),
                 }),
             });
         }
@@ -1486,8 +1485,10 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
             }
             let at = |f: &str| level_value(r, f, level_index).unwrap_or(0.0);
             let tag = |sfx: &str| {
+                let mut buf = [0u8; 64];
                 def.global_stem()
-                    .is_some_and(|stem| at(&format!("{stem}{sfx}")) != 0.0)
+                    .and_then(|stem| join_key(&mut buf, &[stem, sfx]))
+                    .is_some_and(|k| at(k) != 0.0)
             };
             let global = (store == StoreKind::Damage && tag("Global")).then(|| Global {
                 chance: at("offensiveGlobalChance"),
@@ -1560,9 +1561,15 @@ fn augment_count(records: [Option<&Record>; 3]) -> u32 {
     let (mut ns, mut nm, mut n) = (0, 0, 0);
     for r in records.into_iter().flatten() {
         for i in 1..=6 {
+            let n = ["1", "2", "3", "4", "5", "6"][i - 1];
             let slot = |name: &str, level: &str| {
-                let has = r.get(&format!("{level}{i}")).is_some_and(|l| !l.is_empty());
-                r.str(&format!("{name}{i}")).filter(|_| has)
+                let mut buf = [0u8; 32];
+                let has = join_key(&mut buf, &[level, n])
+                    .and_then(|k| r.get(k))
+                    .is_some_and(|l| !l.is_empty());
+                join_key(&mut buf, &[name, n])
+                    .and_then(|k| r.str(k))
+                    .filter(|_| has)
             };
             if let Some(s) = slot("augmentSkillName", "augmentSkillLevel")
                 && !skills[..ns].contains(&s)
@@ -1688,8 +1695,6 @@ fn equation_var(
     })
 }
 
-/// The item's requirements; the level one is raised to its component's and
-/// augment's (`ItemEquipment::GetLevelRequirement`).
 /// Concatenates `parts` into `buf` (a field name built without allocating); `None` if it does not fit.
 fn join_key<'a>(buf: &'a mut [u8], parts: &[&str]) -> Option<&'a str> {
     let mut n = 0;
@@ -1700,6 +1705,8 @@ fn join_key<'a>(buf: &'a mut [u8], parts: &[&str]) -> Option<&'a str> {
     core::str::from_utf8(&buf[..n]).ok()
 }
 
+/// The item's requirements; the level one is raised to its component's and
+/// augment's (`ItemEquipment::GetLevelRequirement`).
 fn requirements(
     db: &Database,
     saved: &Item,

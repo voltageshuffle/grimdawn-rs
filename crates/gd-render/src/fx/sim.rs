@@ -124,7 +124,9 @@ pub struct EmitterState {
     /// `SetAnchored` emitters: the anchor history (anchor 1, anchor 2),
     /// oldest first, at most 4 (`Emitter::SetAnchor1/2`), and whether a
     /// fifth entry has pushed one out.
-    anchors: Vec<(Vec3, Vec3)>,
+    anchors: [(Vec3, Vec3); 4],
+    /// How many of `anchors` are set.
+    anchor_len: u8,
     anchors_full: bool,
     rng: CrtRand,
 }
@@ -173,7 +175,8 @@ impl EmitterState {
             frames: frames.max(1),
             density,
             dropped: Vec::new(),
-            anchors: Vec::new(),
+            anchors: [(Vec3::ZERO, Vec3::ZERO); 4],
+            anchor_len: 0,
             anchors_full: false,
             rng: CrtRand(lowbias32(stream)),
         }
@@ -183,9 +186,13 @@ impl EmitterState {
     /// anchors (world) join the history; from then on the emitter is
     /// anchored ([`Self::update`]).
     pub fn set_anchors(&mut self, a: Vec3, b: Vec3) {
-        self.anchors.push((a, b));
-        if self.anchors.len() > 4 {
-            self.anchors.remove(0);
+        let n = usize::from(self.anchor_len);
+        if n < 4 {
+            self.anchors[n] = (a, b);
+            self.anchor_len += 1;
+        } else {
+            self.anchors.copy_within(1.., 0);
+            self.anchors[3] = (a, b);
             self.anchors_full = true;
         }
     }
@@ -194,7 +201,10 @@ impl EmitterState {
     /// (the engine fills it with a fifth entry and drops the oldest), until
     /// then four copies of the first entry.
     fn anchor_points(&self) -> Option<[[Vec3; 4]; 2]> {
-        let first = *self.anchors.first()?;
+        if self.anchor_len == 0 {
+            return None;
+        }
+        let first = self.anchors[0];
         let full = self.anchors_full;
         Some(core::array::from_fn(|k| {
             core::array::from_fn(|i| {
@@ -265,22 +275,32 @@ impl EmitterState {
                 self.rot *= Mat3::from_axis_angle(axis, rotation_angle(a));
             }
         }
+        if n <= 0 {
+            return;
+        }
+        // The emission curves at the emitter time, the same for every particle of this update.
+        let speed = d.curve(c::SPEED).eval(t);
         // `Emitter::EmitParticles`: an anchored emitter
         // emits particle i of n between the two anchors' Catmull-Rom points
         // at i / n (`Emitter::CatmullRomPoint`: from the history's second entry to its
         // third). PORT: the engine skips this while `Engine.skipAnchoredEmit` is set
         // (unidentified).
         if let Some([p1, p2]) = self.anchor_points() {
-            for i in 0..n.max(0) {
+            for i in 0..n {
                 let t = i as f32 / n as f32;
-                self.emit_anchored(d, catmull_rom(p1, t), catmull_rom(p2, t));
+                self.emit_anchored(d, catmull_rom(p1, t), catmull_rom(p2, t), speed);
                 self.emitted += 1;
             }
             return;
         }
+        let at = EmitAt {
+            spread: d.curve(c::SPREAD).eval(t) * DEG,
+            speed,
+            radius: (self.scale * d.curve(c::RADIUS).eval(t)).max(0.01),
+        };
         let local = d.local();
         let prev = self.prev_pos.unwrap_or(coords.pos);
-        for i in 0..n.max(0) {
+        for i in 0..n {
             let w = if local {
                 Coords::IDENTITY
             } else {
@@ -291,7 +311,7 @@ impl EmitterState {
                     pos: prev * (1.0 - f) + coords.pos * f,
                 }
             };
-            self.emit_particle(d, w);
+            self.emit_particle(d, w, at);
             self.emitted += 1;
         }
     }
@@ -302,7 +322,7 @@ impl EmitterState {
     /// the speed curve's value; the emitter's shape, spread, offset and
     /// rotation play no part. The anchors are world positions whatever the
     /// emitter's space, as in the engine.
-    fn emit_anchored(&mut self, d: &Data, a: Vec3, mut b: Vec3) {
+    fn emit_anchored(&mut self, d: &Data, a: Vec3, mut b: Vec3, speed: f32) {
         if self.particles.len() >= self.capacity {
             return;
         }
@@ -312,7 +332,7 @@ impl EmitterState {
         let mut r = || (self.rng.rand() % 1000) as f32 * 0.001;
         let pos = a + (b - a) * r();
         let dir = Vec3::new(r() - 0.5, r() - 0.5, r() - 0.5);
-        let mut vel = dir.normalize_or_zero() * d.curve(c::SPEED).eval(self.time);
+        let mut vel = dir.normalize_or_zero() * speed;
         if vel.length_squared() < 0.001 {
             vel = Vec3::new(0.0, 0.001, 0.0);
         }
@@ -330,12 +350,11 @@ impl EmitterState {
         self.particles.push(part);
     }
 
-    fn emit_particle(&mut self, d: &Data, w: Coords) {
+    fn emit_particle(&mut self, d: &Data, w: Coords, at: EmitAt) {
         if self.particles.len() >= self.capacity {
             return;
         }
-        let t = self.time;
-        let spread = d.curve(c::SPREAD).eval(t) * DEG;
+        let spread = at.spread;
         let polar = if spread == 0.0 {
             0.0
         } else {
@@ -348,9 +367,9 @@ impl EmitterState {
         if d.horizontal() {
             dir.y = 0.0;
         }
-        let vel_e = dir.normalize_or_zero() * d.curve(c::SPEED).eval(t);
+        let vel_e = dir.normalize_or_zero() * at.speed;
         let mut p = self.offset * self.scale;
-        let r = (self.scale * d.curve(c::RADIUS).eval(t)).max(0.01);
+        let r = at.radius;
         let in_ball = |rng: &mut CrtRand, dims: usize| -> Vec3 {
             // Rejection sampling in the cube [-r, r]; gives up after 10 tries.
             let mut tries = 0;
@@ -507,6 +526,14 @@ impl EmitterState {
             intensity: self.max_alpha.clamp(0.0, 1.0),
         })
     }
+}
+
+/// The spread (radians), speed and spawn radius curves at the emitter time, read once per update's emissions.
+#[derive(Clone, Copy)]
+struct EmitAt {
+    spread: f32,
+    speed: f32,
+    radius: f32,
 }
 
 /// Segments a [`Baked`] curve holds; a curve with more points is looked up unbaked.

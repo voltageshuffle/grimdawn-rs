@@ -10,9 +10,10 @@ license = "MIT"
 [features]
 # Dev builds: the `GD_*` hook reads and the dev-gated render code (`GD_FPS` effect counters).
 dev = ["gd-game-core/dev", "anvil-gfx/gputime"]
-# Compile-time rendering algorithm choices (all off by default: the default is the stock path). Each is a `cfg` on
-# the Rust side and, when shaders change, a define in `build.rs` `FEATURE_DEFINES`. Features in one group exclude each
-# other (`lib.rs` refuses the build); pick them with `--features gd-render/<name>`.
+default = ["receiver-depth-compute"]
+# Compile-time rendering algorithm choices (off unless named in `default`). Each is a `cfg` on the Rust side and, when
+# shaders change, a define in `build.rs` `FEATURE_DEFINES`. Features in one group exclude each other (`lib.rs` refuses
+# the build); pick them with `--features gd-render/<name>`.
 # Sun and point shadow receivers' filter (replaces the 4-tap plus pattern; mutually exclusive): one comparison tap.
 shadow-pcf1 = []
 # Shadow filter: 3x3 taps one map texel apart.
@@ -32,9 +33,6 @@ shadow-d32 = []
 # Sun shadows in 3 cascades (practical split by view depth, each an orthographic fit of its slice, texel-snapped; layers
 # of the sun texture) instead of the one LiSPSM map. Exclusive with `shadow-ortho`.
 shadow-csm = []
-# Cheaper opaque casters: each unskinned, windless mesh's depth-only triangle list (the one the opaque casters draw) is
-# simplified at load by vertex clustering; the alpha-tested / dissolving casters keep their full list.
-shadow-lod = []
 # Anti-aliasing: no FXAA pass (replaces the FXAA pass and its frame copy; the grade writes the swapchain; exclusive with
 # `aa-fxaa-fast`).
 aa-none = []
@@ -81,7 +79,7 @@ anvil-base = { workspace = true, features = ["bytemuck"] }
 anvil-utils = { workspace = true }
 anvil-tasks = { workspace = true }
 anvil-app = { workspace = true }
-anvil-gfx = { workspace = true, features = ["ui"] }
+anvil-gfx = { workspace = true, features = ["ui", "skin-affine", "upload-rebar"] }
 gd-formats = { path = "../gd-formats" }
 anvil-platform = { workspace = true }
 gd-game-core = { path = "../gd-game-core" }

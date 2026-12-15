@@ -13,7 +13,7 @@
 //! The Inventor's tabs: dismantling ([`dismantle`]), salvage ([`salvage`]),
 //! set conversion ([`convert`]); reroll in `reroll.rs`.
 use crate::prelude::*;
-use crate::trade::Stash;
+use crate::trade::{Stash, set_hover};
 pub use gd_game::crafting::{convert_unlocked, dismantle_unlocked};
 use gd_game_core::inventory::Inventory;
 use gd_ui::state::crafting::CraftList;
@@ -29,17 +29,17 @@ pub fn craft_clicks(
     scroll: Res<anvil_app::input::AccumulatedMouseScroll>,
     window: Res<Window>,
     layout: Res<gd_ui::state::trade::TradeLayout>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
     list: Option<Res<CraftList>>,
     stash: Option<Res<Stash>>,
     inv: Option<Res<Inventory>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     capture: &mut gd_ui::state::inventory::UiCapture,
     mut requests: MessageWriter<gd_game::crafting::CraftRequest>,
-    // Keyed by `Trade::version`, which restarts with each session.
-    (mut rows, mut last_query, mut fresh): (
+    // Keyed by `Trade::version`, which restarts with each session; the search text last seen and its query.
+    (mut rows, mut last, mut fresh): (
         Local<Option<(u64, bool, usize)>>,
-        Local<String>,
+        Local<(String, String)>,
         gd_game_core::session::NewSession,
     ),
     #[cfg(feature = "dev")] mut tested: Local<bool>,
@@ -52,7 +52,8 @@ pub fn craft_clicks(
     use gd_ui_kit::contains;
     if fresh.begun() {
         *rows = None;
-        last_query.clear();
+        last.0.clear();
+        last.1.clear();
     }
     if !matches!(trade.open, Some(crate::trade::TradeOpen::Crafter { .. })) {
         return;
@@ -90,12 +91,12 @@ pub fn craft_clicks(
         trade.version += 1;
     }
     let p = gd_ui_kit::cursor_px(&window);
-    trade.hover = None;
     // The game menu, a modal question or the stack window takes every click and the wheel.
     if pause.menu
         || gd_ui::apply::question_up(&inv, trade, &confirm)
         || p.is_some_and(|p| stack.covers(p))
     {
+        set_hover(trade, None);
         return;
     }
     if let Some(p) = p
@@ -103,6 +104,7 @@ pub fn craft_clicks(
         && trade.panel == gd_ui::state::trade::Panel::Craft
     {
         if layout.search.is_some_and(|r| contains(&r, p)) {
+            set_hover(trade, None);
             trade.search.text.clear();
             trade.search.edit = Default::default();
             trade.search.focused = true;
@@ -111,6 +113,7 @@ pub fn craft_clicks(
             return;
         }
         if layout.clear_search.is_some_and(|r| contains(&r, p)) {
+            set_hover(trade, None);
             trade.search.text.clear();
             trade.search.edit = Default::default();
             trade.version += 1;
@@ -122,19 +125,24 @@ pub fn craft_clicks(
             trade.version += 1;
         }
     }
-    let query = trade.search.query();
-    if *last_query != query {
-        *last_query = query;
-        if trade.scroll != 0 {
-            trade.scroll = 0;
-            trade.version += 1;
+    // The query is a function of the text: recomputed only when the text changes.
+    let last = &mut *last;
+    if last.0 != trade.search.text {
+        last.0.clone_from(&trade.search.text);
+        let query = trade.search.query();
+        if last.1 != query {
+            last.1 = query;
+            if trade.scroll != 0 {
+                trade.scroll = 0;
+                trade.version += 1;
+            }
         }
     }
     let key = (trade.version, list.search_lines_ready);
     let n = match *rows {
         Some((v, ready, n)) if (v, ready) == key => n,
         _ => {
-            let n = list.row_count(trade.tab, &trade.search.query(), &trade.collapsed);
+            let n = list.row_count(trade.tab, &last.1, &trade.collapsed);
             *rows = Some((key.0, key.1, n));
             n
         }
@@ -148,15 +156,14 @@ pub fn craft_clicks(
     if trade.scroll > max_scroll {
         trade.scroll = max_scroll;
     }
-    if let (Some(p), Some(wr)) = (p, layout.window)
-        && contains(&wr, p)
-    {
+    let over = p.filter(|&p| layout.window.is_some_and(|wr| contains(&wr, p)));
+    set_hover(
+        trade,
+        over.and_then(|p| layout.boxes.iter().find(|(_, r)| contains(r, p)))
+            .map(|(it, _)| (it, None)),
+    );
+    if let Some(p) = over {
         capture.0 = true;
-        trade.hover = layout
-            .boxes
-            .iter()
-            .find(|(_, r)| contains(r, p))
-            .map(|(it, _)| (it.clone(), None));
         if let Some(lr) = layout.list
             && contains(&lr, p)
             && scroll.line_delta.y + scroll.pixel_delta.y != 0.0
@@ -340,7 +347,7 @@ pub fn craft_scroll(
 /// `gd_game::crafting`.
 pub fn dismantle(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
     mut requests: MessageWriter<gd_game::crafting::DismantleRequest>,
     #[cfg(feature = "dev")] stage: &mut MessageWriter<gd_game::crafting::StageItem>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,
@@ -375,7 +382,7 @@ pub fn dismantle(
 /// Both boxes play the tab's sound (`UIDismantleTab.sound`; PORT: taken as its `dismantleItemSound`).
 pub fn dismantle_results(
     mut msgs: MessageReader<gd_game::crafting::DismantleResult>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
     data: Res<gd_game_core::data::GameData>,
     requests: &mut MessageWriter<gd_game_core::inventory::InvRequest>,
     sound: &mut MessageWriter<gd_game_core::visuals::PlaySound>,
@@ -410,7 +417,7 @@ pub fn dismantle_results(
 /// and rebuilds the window.
 pub fn slot_returns(
     mut msgs: MessageReader<gd_game::crafting::SlotReturn>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
 ) {
     for m in msgs.read() {
         if let Some(item) = &m.item {
@@ -436,7 +443,7 @@ pub fn slot_returns(
 /// only Yes sends the request.
 pub fn salvage(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
     mut requests: MessageWriter<gd_game::crafting::SalvageRequest>,
     #[cfg(feature = "dev")] stage: &mut MessageWriter<gd_game::crafting::StageItem>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,
@@ -486,7 +493,7 @@ pub fn salvage(
 /// keeps it when they are full.
 pub fn convert(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    trade: &mut gd_ui::state::trade::Trade,
+    trade: &mut ResMut<gd_ui::state::trade::Trade>,
     mut requests: MessageWriter<gd_game::crafting::ConvertRequest>,
     #[cfg(feature = "dev")] stage: &mut MessageWriter<gd_game::crafting::StageItem>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,

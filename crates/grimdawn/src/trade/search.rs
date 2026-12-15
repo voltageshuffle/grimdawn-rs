@@ -90,12 +90,17 @@ pub(super) fn search_input(
     ) else {
         return;
     };
-    let style = rec.str("Style").unwrap_or_default().to_owned();
+    // No key event and no armed repeat: `tick` changes nothing and neither does anything below.
+    if typed.is_empty() && !trade.search.edit.repeating() {
+        keys.reset_all();
+        return;
+    }
+    let style = rec.str("Style").unwrap_or_default();
     let max = rec.f32("Width").unwrap_or(0.0) - 10.0;
     let mut text = trade.search.text.clone();
     let mut edit = trade.search.edit.clone();
     let mut focused = true;
-    let mut fits = |t: &str| fonts.text_width(&data, &style, 1.0, t) <= max;
+    let mut fits = |t: &str| fonts.text_width(&data, style, 1.0, t) <= max;
     edit.tick(&mut text, time.delta_secs() * 1000.0, &mut fits);
     for ev in typed.read() {
         use anvil_app::input::KeyCode as K;
@@ -152,7 +157,8 @@ pub(super) fn search_input(
         trade.search.edit = edit;
         trade.search.focused = focused;
         trade.version += 1;
-    } else {
+    } else if edit.repeating() || trade.search.edit.repeating() {
+        // Caret and selection as they were: only the key repeat (timer, armed or stopped) differs.
         trade.search.edit = edit;
     }
     keys.reset_all();
@@ -266,10 +272,11 @@ pub(super) fn search_hits(
             .map(|l| gd_sim::items::market::search_line(&l.text))
             .collect()
     });
-    let search = &mut trade.search;
-    search.searched = searched;
-    if search.hits != hits {
-        search.hits = hits;
+    if trade.search.searched != searched {
+        trade.search.searched = searched;
+    }
+    if trade.search.hits != hits {
+        trade.search.hits = hits;
         trade.version += 1;
     }
 }

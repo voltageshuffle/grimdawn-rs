@@ -48,39 +48,43 @@ pub(super) fn sight_anger(
         near,
         mine,
     } = &mut *lists;
+    // The lists are built only on a frame where a monster ticks; otherwise the timers only count down.
+    if !monsters.iter().any(|m| m.2.anger_tick - dt < 0.0) {
+        for (_, _, mut ai, _) in &mut monsters {
+            ai.anger_tick -= dt;
+        }
+        return;
+    }
     seen.clear();
     seen.extend(
         foes.iter()
             .map(|(e, t, p)| (e, t.translation(), p.map_or(1.0, |p| p.anger_multiplier))),
     );
     // The monsters a foe-faction monster may see: the `causesAnger` ones (`GetCharactersInSphere`), anger
-    // scaled by `angerMultiplier` (`AngerManager::AddAnger`). Built only on a frame where a monster ticks.
-    let ticking = monsters.iter().any(|m| m.2.anger_tick - dt < 0.0);
+    // scaled by `angerMultiplier` (`AngerManager::AddAnger`).
     packs.clear();
     rivals.clear();
-    if ticking {
-        rivals.extend(
-            monsters
-                .iter()
-                .filter(|m| m.2.as_target.causes_anger && m.2.faction.is_some())
-                .map(|m| {
-                    (
-                        m.0,
-                        m.1.translation(),
-                        m.2.as_target.anger_multiplier,
-                        pack_index(packs, &m.2.faction),
-                    )
-                }),
-        );
-        rivals.extend(joined.iter().filter(|j| j.3.pack.is_some()).map(|j| {
-            (
-                j.0,
-                j.1.translation(),
-                j.2.anger_multiplier,
-                pack_index(packs, &j.3.pack),
-            )
-        }));
-    }
+    rivals.extend(
+        monsters
+            .iter()
+            .filter(|m| m.2.as_target.causes_anger && m.2.faction.is_some())
+            .map(|m| {
+                (
+                    m.0,
+                    m.1.translation(),
+                    m.2.as_target.anger_multiplier,
+                    pack_index(packs, &m.2.faction),
+                )
+            }),
+    );
+    rivals.extend(joined.iter().filter(|j| j.3.pack.is_some()).map(|j| {
+        (
+            j.0,
+            j.1.translation(),
+            j.2.anger_multiplier,
+            pack_index(packs, &j.3.pack),
+        )
+    }));
     index.rebuild(grid::CELL, rivals.iter().map(|r| grid::xz(r.1)));
     // `ShouldRemoveEnemy`'s friend test of a monster on an anger list.
     rival_of.clear();

@@ -91,11 +91,13 @@ fn animate_new_items(
         Res<super::stack::StackWindow>,
     ),
     panels: Res<super::UiPanels>,
-    mut was_open: Local<bool>,
+    // `inventory_grid0.dbr`'s (min, max, period), read once a session.
+    (mut was_open, mut grid): (Local<bool>, Local<Option<(f32, f32, f32)>>),
     mut fresh: gd_game_core::session::NewSession,
 ) {
     if fresh.begun() {
         *was_open = false;
+        *grid = None;
     }
     // Closing the character window ends every glow (`BagWidget::Rebuild` tests and clears the fresh flag).
     if *was_open && !panels.character {
@@ -107,15 +109,17 @@ fn animate_new_items(
     if glows.is_empty() {
         return;
     }
-    let grid = data
-        .db
-        .get("records/ui/character/characterinventory/inventory_grid0.dbr");
-    let f = |k: &str, d: f32| grid.as_ref().and_then(|g| g.f32(k)).unwrap_or(d);
-    let (min, max, period) = (
-        f("minNewItemAlpha", 0.25),
-        f("maxNewItemAlpha", 0.75),
-        f("newItemPeriod", 2.0),
-    );
+    let (min, max, period) = *grid.get_or_insert_with(|| {
+        let grid = data
+            .db
+            .get("records/ui/character/characterinventory/inventory_grid0.dbr");
+        let f = |k: &str, d: f32| grid.as_ref().and_then(|g| g.f32(k)).unwrap_or(d);
+        (
+            f("minNewItemAlpha", 0.25),
+            f("maxNewItemAlpha", 0.75),
+            f("newItemPeriod", 2.0),
+        )
+    });
     let mid = (max - min) * 0.5 + min;
     let ph = if period > 0.0 {
         (clock.elapsed_secs() % period) / period
@@ -132,7 +136,6 @@ fn animate_new_items(
             .as_deref()
             .is_some_and(|i| crate::apply::question_up(i, &trade, &confirm));
     let cursor = super::cursor_px(&window).filter(|p| !blocked && !stack.covers(*p));
-    let white = defaults.white.clone();
     for (e, g, color, mat) in &glows {
         let base = match color {
             Some(c) => c.0,
@@ -152,7 +155,7 @@ fn animate_new_items(
             commands
                 .entity(e)
                 .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
-                    image: white.clone(),
+                    image: defaults.white.clone(),
                     color: base.with_alpha(a).into(),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                     kind: anvil_gfx::ui::pass::QuadKind::Additive,

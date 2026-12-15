@@ -840,10 +840,10 @@ pub enum Glow {
     SkillsMenu,
 }
 
+/// A [`Glow`]'s additive quad.
 #[derive(Component)]
 pub struct GlowNode {
     glow: Glow,
-    image: Handle<Image>,
 }
 
 /// The plain bitmap a [`Glow`] replaces while it pulses (the classic menu buttons).
@@ -860,10 +860,10 @@ fn pulse_glow(ui: &mut Ui, bitmap: &str, x: f32, y: f32, origin: Vec2, glow: Glo
         ui.sc(size.x as f32),
         ui.sc(size.y as f32),
     );
-    let e = super::additive::quad(ui, image.clone(), r, Color::NONE);
+    let e = super::additive::quad(ui, image, r, Color::NONE);
     ui.commands
         .entity(e)
-        .insert((Visibility::Hidden, GlowNode { glow, image }));
+        .insert((Visibility::Hidden, GlowNode { glow }));
 }
 
 /// The HUD's pulse state (`UIPlayerHud.levelUpPulse`, the window-button pulses `UIPlayerHud.journalPulse`,
@@ -904,7 +904,6 @@ pub struct LevelUpIndicator(pub bool);
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn pulse_hud(
-    mut commands: Commands,
     time: Res<Time>,
     data: Res<GameData>,
     panels: Res<super::UiPanels>,
@@ -915,10 +914,9 @@ pub fn pulse_hud(
     mut fresh: gd_game_core::session::NewSession,
     (mut state, mut indicator): (Local<HudPulses>, ResMut<LevelUpIndicator>),
     mut glows: Query<(
-        Entity,
         &GlowNode,
         &mut Visibility,
-        Option<&anvil_gfx::ui::pass::UiMaterialQuad>,
+        &mut anvil_gfx::ui::pass::UiMaterialQuad,
     )>,
     mut plains: Query<(&PlainOfGlow, &mut Visibility), Without<GlowNode>>,
 ) {
@@ -1006,23 +1004,14 @@ pub fn pulse_hud(
         Glow::CharacterMenu => button[0],
         Glow::SkillsMenu => button[1],
     };
-    for (e, g, mut vis, shown) in &mut glows {
+    for (g, mut vis, mut quad) in &mut glows {
         let Some(c) = color(g.glow) else {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         };
         vis.set_if_neq(Visibility::Inherited);
-        if shown.is_none_or(|m| m.color != c) {
-            commands
-                .entity(e)
-                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
-                    image: g.image.clone(),
-                    color: c,
-                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
-                    mask: None,
-                    mask_rect: Rect::default(),
-                });
+        if quad.color != c {
+            quad.color = c;
         }
     }
     for (p, mut vis) in &mut plains {
@@ -1373,10 +1362,7 @@ pub fn fps_overlay(
                 return;
             };
             let clock = m.str("hudClockText").unwrap_or("").to_string();
-            let Some(style) = ui
-                .record(&clock)
-                .and_then(|r| r.str("style").map(str::to_owned))
-            else {
+            let Some(style) = ui.record(&clock).and_then(|r| r.str("style")) else {
                 return;
             };
             let text = format!("{:.0} FPS", *ema);

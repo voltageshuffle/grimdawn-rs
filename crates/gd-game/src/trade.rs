@@ -313,6 +313,8 @@ pub fn buy_item(
         );
         return Err(CANNOT_AFFORD);
     }
+    // Owned: the stock page is changed below while the item is still logged and recorded.
+    let item = item.clone();
     if !inv.add_to_bags(item.clone()) {
         info!("trade: no room in the bags");
         return Err(NO_ROOM);
@@ -636,7 +638,12 @@ fn services_ready(
 }
 
 pub fn service_of(db: &gd_formats::vfs::Database, record: &str) -> Option<&'static str> {
-    match db.get(record)?.class {
+    service_of_class(db.get(record)?.class)
+}
+
+/// [`service_of`] of a record class.
+fn service_of_class(class: &str) -> Option<&'static str> {
+    match class {
         "NpcMerchant" => Some("merchant"),
         "NpcCaravan" => Some("caravan"),
         "NpcCrafter" => Some("crafter"),
@@ -914,7 +921,7 @@ pub fn run_services(
         return;
     };
     // A plain NPC is `talk_input`'s.
-    if service_of(data.db, ch.record.as_str()).is_none() {
+    if service_of_class(rec.class).is_none() {
         return;
     }
     // A service NPC with a speech talks (`NpcMerchant::Converse` → `Npc::Converse`, which does nothing while the
@@ -1078,7 +1085,9 @@ impl DialogPak {
             *long_until = now + self.period;
             one(&self.long).or_else(|| one(&self.short))
         }?;
-        (!line.to_ascii_lowercase().ends_with(".ogg")).then_some(line)
+        let b = line.as_bytes();
+        let ogg = b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".ogg");
+        (!ogg).then_some(line)
     }
 }
 

@@ -281,7 +281,13 @@ impl Dds {
     /// The upload payload copied from the kept level slices (24-bit RGB
     /// expanded to BGRA with A=255).
     fn copy_levels(dds: &Self, levels: &[Vec<&[u8]>]) -> Vec<u8> {
-        let mut data = Vec::new();
+        let n: usize = levels.iter().flatten().map(|l| l.len()).sum();
+        // 24-bit levels are whole pixels, 3 bytes each.
+        let mut data = Vec::with_capacity(if dds.format == PixelFormat::Bgrx8 {
+            n / 3 * 4
+        } else {
+            n
+        });
         for face in levels {
             for lvl in face {
                 if dds.format == PixelFormat::Bgrx8 {

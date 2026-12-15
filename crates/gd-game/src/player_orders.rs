@@ -306,7 +306,7 @@ pub fn apply_orders(
                         &nav.0,
                         &mut scratch,
                         &data,
-                        ch.record.as_str(),
+                        ch.record,
                         from,
                         order,
                     );

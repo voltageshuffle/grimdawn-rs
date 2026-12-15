@@ -80,14 +80,14 @@ pub fn death_penalty(db: &gd_formats::vfs::Database, level: i32) -> u64 {
     let l = level as f32;
     let v = r
         .str("deathPenaltyEquation")
-        .and_then(|e| gd_sim::stats::record_expr(r, "deathPenaltyEquation", e))
-        .map(|e| {
-            e.eval(&|n| {
+        .and_then(|e| {
+            gd_sim::stats::record_expr_slots(r, "deathPenaltyEquation", e, &|n| {
                 (n.eq_ignore_ascii_case("playerLevel")
                     || n.eq_ignore_ascii_case("currentPlayerLevel"))
-                .then_some(l)
+                .then_some(0)
             })
         })
+        .map(|e| e.eval_slots(&[l]))
         .unwrap_or(0.0);
     // `GameEngine::GetPlayerDeathExperiencePenalty`: `(int)(max(v, 0) + 0.5)`, then `min(max(n, min), max)`.
     let (lo, hi) = (

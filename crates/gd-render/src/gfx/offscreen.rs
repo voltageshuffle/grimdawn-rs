@@ -12,12 +12,10 @@
 //! - One pipeline family per target format: `WorldVariant`/`FxVariant` keys carry no format, so
 //!   the UNORM doll/portrait targets get their own `WorldPipelines`/`FxPipelines` instead of
 //!   colliding with the window's HDR family.
-//! - Each view owns a `Depth32Float` texture sized to its target (recreated on resize). The
-//!   target is cleared by an explicit pass first (a doll with no draws still clears to
-//!   transparent); the world pass then loads colour and re-clears depth, the FX pass loads both.
+//! - Each view owns a `Depth32Float` texture sized to its target (recreated on resize). The world pass clears the
+//!   target and depth (a doll with no draws still clears to transparent); the FX pass loads both.
 //! - Distortion (`distort*.ssh` meshes, `particledistort*` emitters) is drawn after the view's glow
-//!   composite, as the engine's `RenderFinalScene` → `RenderPostObjects`: the view's frame is copied,
-//!   refracted into a second copy, and copied back into the target.
+//!   composite, as the engine's `RenderFinalScene` → `RenderPostObjects` ([`super::distort`]).
 //! - The portrait glow view (layer 25) renders here too: the emissive-only branch keys
 //!   on the camera's `Exposure` (ev100 0 → 0.83, `gd_world.slang`), and the glow composite
 //!   (a `GlowComposite` triangle on layer 26) is held out of the draw list — the host
@@ -425,8 +423,7 @@ struct DepthTarget {
 }
 
 impl OffscreenViews {
-    /// Draw each view's distortion over its finished target (after the portrait's glow composite):
-    /// the pass refracts and resolves into its own frame copy, which is copied back into the target.
+    /// Draw each view's distortion over its finished target (after the portrait's glow composite).
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn distort(
         &mut self,
@@ -480,8 +477,8 @@ impl OffscreenViews {
     }
 
     /// Upload the bone palettes and record every view into the frame's encoder (before the
-    /// window passes). `views` comes from [`collect`] this frame; the texture cache must have
-    /// run (`GpuTextures::update`) so the targets exist.
+    /// window passes). `views` comes from [`collect`] this frame (sorted by camera order); the texture cache must
+    /// have run (`GpuTextures::update`) so the targets exist.
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render(
         &mut self,
@@ -502,7 +499,6 @@ impl OffscreenViews {
         shader_buffers: &mut ShaderBufferFrame,
         encoder: &mut gpu::CommandEncoder,
     ) {
-        views.sort_by_key(|v| v.order);
         self.depths.retain(|id, d| {
             let live = views.iter().any(|v| v.target == *id);
             if !live {
@@ -517,28 +513,20 @@ impl OffscreenViews {
             };
             let format = target.format;
             let (w, h) = (target.size.width, target.size.height);
-            if !drawers.contains_key(&format) {
-                let world_pipelines = WorldPipelines::default();
-                let fx_pipelines =
-                    FxPipelines::new(gfx, format, gpu::TextureFormat::Depth32Float).ok();
+            let drawer = drawers.entry(format).or_insert_with(|| {
                 // Paper dolls and portraits: the doll lighting (`GD_DOLL`).
                 let mut world_frame = WorldFrame::default();
                 world_frame.doll_views = true;
-                drawers.insert(
-                    format,
-                    Drawer {
-                        world_pipelines,
-                        world_frame,
-                        shadow_views: super::shadow::ShadowViews::null(gfx),
-                        fx_pipelines,
-                        fx_frame: FxFrame::default(),
-                        distort: super::distort::DistortPass::default(),
-                    },
-                );
-            }
-            let Some(drawer) = drawers.get_mut(&format) else {
-                continue;
-            };
+                Drawer {
+                    world_pipelines: WorldPipelines::default(),
+                    world_frame,
+                    shadow_views: super::shadow::ShadowViews::null(gfx),
+                    fx_pipelines: FxPipelines::new(gfx, format, gpu::TextureFormat::Depth32Float)
+                        .ok(),
+                    fx_frame: FxFrame::default(),
+                    distort: super::distort::DistortPass::default(),
+                }
+            });
             // Each view pushes its own view and globals: the drawers of one format are reused view after view.
             let addrs = ViewAddrs::push(arena, &v.view.uniform, &Globals::new(time));
             let depth = match depths.get_mut(&v.target) {

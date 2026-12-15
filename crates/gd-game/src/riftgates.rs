@@ -90,7 +90,7 @@ impl Waypoint {
 /// A script's `riftgate:SetLocked` on the gate of `record` at `at`.
 #[derive(Message, Clone, Debug)]
 pub struct RiftgateLock {
-    pub record: String,
+    pub record: &'static str,
     pub at: Vec3,
     pub locked: bool,
 }
@@ -100,7 +100,7 @@ pub fn riftgate_locks(
     mut fresh: gd_game_core::session::NewSession,
     mut ev: MessageReader<RiftgateLock>,
     mut gates: Query<(&Transform, &mut Waypoint)>,
-    mut locks: Local<Vec<(String, Vec3, bool)>>,
+    mut locks: Local<Vec<(&'static str, Vec3, bool)>>,
 ) {
     if fresh.begun() {
         *locks = Default::default();
@@ -108,8 +108,8 @@ pub fn riftgate_locks(
     let mut any = false;
     for l in ev.read() {
         any = true;
-        locks.retain(|(r, p, _)| !(r.eq_ignore_ascii_case(&l.record) && p.distance(l.at) < 1.0));
-        locks.push((l.record.clone(), l.at, l.locked));
+        locks.retain(|(r, p, _)| !(r.eq_ignore_ascii_case(l.record) && p.distance(l.at) < 1.0));
+        locks.push((l.record, l.at, l.locked));
     }
     if locks.is_empty() || (!any && !gates.iter_mut().any(|(_, w)| w.is_added())) {
         return;
@@ -638,7 +638,9 @@ pub fn hud_portal(
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     mut tutorial: MessageWriter<crate::tutorials::UnlockTutorial>,
 ) {
-    portal.button_wait = (portal.button_wait - time.delta_secs()).max(0.0);
+    if portal.button_wait > 0.0 {
+        portal.button_wait = (portal.button_wait - time.delta_secs()).max(0.0);
+    }
     let (Some(tf), Some(state)) = (players.single(), state) else {
         reqs.clear();
         return;
@@ -760,7 +762,7 @@ pub struct DynamicRift {
 
 /// `DynamicTeleporter::RequestToUse`'s destination for the rift `uid`, remembered as an arrival.
 pub fn rift_destination(unique: &mut crate::unique::UniqueEntities, uid: &Uid) -> Option<Vec3> {
-    let groups = unique.groups.0.clone();
+    let groups = &unique.groups.0;
     let Some(g) = groups.containing(uid).next() else {
         warn!("Player used ungrouped DynamicTeleporter!");
         return None;

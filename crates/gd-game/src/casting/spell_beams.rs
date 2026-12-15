@@ -40,17 +40,20 @@ pub fn spell_beams(
     meshes: Res<Assets<Msh>>,
     coll: Res<crate::collision::WorldCollision>,
     mut commands: Commands,
-    mut casters: Query<(
-        Entity,
-        &Transform,
-        &Character,
-        Option<&Channel>,
-        Option<&mut SpellBeams>,
-        Has<Player>,
-        Option<&gd_game_core::weapon_pool::SkillLinks>,
-        Option<&mut Caster>,
-        Option<&gd_game_core::player::Loadout>,
-    )>,
+    mut casters: Query<
+        (
+            Entity,
+            &Transform,
+            &Character,
+            Option<&Channel>,
+            Option<&mut SpellBeams>,
+            Has<Player>,
+            Option<&gd_game_core::weapon_pool::SkillLinks>,
+            Option<&mut Caster>,
+            Option<&gd_game_core::player::Loadout>,
+        ),
+        Or<(With<Channel>, With<SpellBeams>)>,
+    >,
     // `FilterInvalidTargets`: the caster's foes.
     foes: Query<
         (
@@ -64,6 +67,7 @@ pub fn spell_beams(
     sides: Query<crate::combat::SideData>,
     mut hits: MessageWriter<SkillHit>,
     mut ids: Local<u64>,
+    mut max_lens: Local<Vec<f32>>,
 ) {
     let dt = time.delta_secs();
     for (e, tf, character, ch, beams, player, links, mut caster, loadout) in &mut casters {
@@ -150,7 +154,7 @@ pub fn spell_beams(
                 let slope = (to.y / to.with_y(0.0).length().max(0.5)).clamp(-1.0, 1.0);
                 node.heading = (flat + Vec3::Y * slope).normalize_or(flat);
             }
-            let mut max_lens = Vec::with_capacity(node.angles.len());
+            max_lens.clear();
             for (k, a) in node.angles.iter().enumerate() {
                 let d = Quat::from_rotation_y(*a) * node.heading;
                 let (len, surface) = max_beam_length(&coll, node.emit, d, range);

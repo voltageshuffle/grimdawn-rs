@@ -22,7 +22,7 @@
 //! The character view is the paper doll (`crate::doll`), wearing the pending
 //! picks (`Paperdoll::SetItemAppearance`).
 use crate::prelude::*;
-use crate::trade::TradeOpen;
+use crate::trade::{TradeOpen, set_hover};
 use gd_formats::save::item::Item;
 use gd_game::illusion::{ApplyIllusions, Illusions, choices};
 use gd_game_core::inventory::Inventory;
@@ -37,7 +37,7 @@ pub fn illusion_clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Res<Window>,
     layout: Res<TradeLayout>,
-    trade: &mut Trade,
+    trade: &mut ResMut<Trade>,
     inv: Option<Res<Inventory>>,
     illusions: Option<Res<Illusions>>,
     choice: Res<gd_game_core::session::Choice>,
@@ -134,16 +134,17 @@ pub fn illusion_clicks(
     let Some(p) = gd_ui_kit::cursor_px(win) else {
         return;
     };
-    trade.hover = None;
-    if !layout.window.is_some_and(|w| contains(&w, p)) {
+    let over = layout.window.is_some_and(|w| contains(&w, p));
+    set_hover(
+        trade,
+        over.then(|| layout.boxes.iter().find(|(_, r)| contains(r, p)))
+            .flatten()
+            .map(|(it, _)| (it, None)),
+    );
+    if !over {
         return;
     }
     capture.0 = true;
-    trade.hover = layout
-        .boxes
-        .iter()
-        .find(|(_, r)| contains(r, p))
-        .map(|(it, _)| (it.clone(), None));
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }

@@ -143,12 +143,16 @@ fn pan_and_pulse(
         Res<RealTime>,
         Res<DevotionLayout>,
         ResMut<StarPulses>,
-        Query<(&PulseSprite, &mut Node, &mut Visibility, Entity)>,
-        Commands,
+        Query<(
+            &PulseSprite,
+            &mut Node,
+            &mut Visibility,
+            &mut anvil_gfx::ui::pass::UiMaterialQuad,
+        )>,
     ),
 ) {
     pan_map(a.0, a.1);
-    pulse_stars(b.0, b.1, b.2, b.3, b.4);
+    pulse_stars(b.0, b.1, b.2, b.3);
 }
 
 fn pan_map(view: Res<DevotionView>, mut maps: Query<(&DevotionMap, &mut UiTransform)>) {
@@ -208,9 +212,9 @@ pub struct DevotionLayout {
     pub sidebar: Option<f32>,
     pub arts: Vec<(usize, URect)>,
     /// Stars a pulse may land on (taken, or not locked) and the glow bitmap
-    /// (image, offset and size in map px, logical px per screen px).
+    /// (offset and size in map px, logical px per screen px).
     pub pulse_stars: Vec<(usize, usize)>,
-    pub pulse_art: Option<(Handle<Image>, Vec2, Vec2, f32)>,
+    pub pulse_art: Option<(Vec2, Vec2, f32)>,
     /// Every star's `InFocus` bitmap and rectangle (map build px), and logical px per screen px.
     pub focus_art: Vec<((usize, usize), Handle<Image>, URect)>,
     pub focus_inv: f32,
@@ -218,17 +222,15 @@ pub struct DevotionLayout {
     pub build: u64,
 }
 
-/// A constellation art's partly-taken highlight pass in the shared `constellationColorPulse` colour.
+/// A constellation art's partly-taken highlight pass (an additive quad) in the shared `constellationColorPulse`
+/// colour.
 #[derive(Component)]
-pub struct ConstHighlight {
-    pub image: Handle<Image>,
-}
+pub struct ConstHighlight;
 
-/// A constellation art's completion-flash pass, white while `constellationFlashPulse` runs.
+/// A constellation art's completion-flash pass (an additive quad), white while `constellationFlashPulse` runs.
 #[derive(Component)]
 pub struct ConstFlash {
     pub ci: usize,
-    pub image: Handle<Image>,
 }
 
 fn is_power(db: &gd_formats::vfs::Database, powers: &SymMap<bool>, skill: Sym) -> bool {
@@ -628,7 +630,7 @@ fn tooltip(
     });
     let same = match (&*shown, &key) {
         (None, None) => true,
-        (Some((k, book)), Some(key)) => k == key && *book == values.skills,
+        (Some((k, book)), Some(key)) => k == key && book.same(&values.skills),
         _ => false,
     };
     if same {
@@ -788,17 +790,20 @@ fn pulse_stars(
     time: Res<RealTime>,
     layout: Res<DevotionLayout>,
     mut pulses: ResMut<StarPulses>,
-    mut sprites: Query<(&PulseSprite, &mut Node, &mut Visibility, Entity)>,
-    mut commands: Commands,
+    mut sprites: Query<(
+        &PulseSprite,
+        &mut Node,
+        &mut Visibility,
+        &mut anvil_gfx::ui::pass::UiMaterialQuad,
+    )>,
 ) {
-    let Some((image, off, size, inv)) = &layout.pulse_art else {
+    let Some((off, size, inv)) = layout.pulse_art else {
         return;
     };
-    let (off, size, inv) = (*off, *size, *inv);
     let dt = time.delta_secs() * 1000.0;
     if pulses.warmup > 0.0 {
         pulses.warmup -= dt;
-        for (sp, _node, mut vis, _e) in &mut sprites {
+        for (sp, _node, mut vis, _quad) in &mut sprites {
             if sp.1 == layout.build {
                 vis.set_if_neq(Visibility::Hidden);
             }
@@ -835,7 +840,7 @@ fn pulse_stars(
         }
         pulses.slots[i] = slot;
     }
-    for (sp, mut node, mut vis, e) in &mut sprites {
+    for (sp, mut node, mut vis, mut quad) in &mut sprites {
         if sp.1 != layout.build {
             continue;
         }
@@ -866,16 +871,10 @@ fn pulse_stars(
             node.height = height;
         }
         vis.set_if_neq(Visibility::Inherited);
-        commands
-            .entity(e)
-            .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
-                image: image.clone(),
-                color: Color::srgba(col[0], col[1], col[2], col[3]),
-                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                kind: anvil_gfx::ui::pass::QuadKind::Additive,
-                mask: None,
-                mask_rect: Rect::default(),
-            });
+        let color = Color::srgba(col[0], col[1], col[2], col[3]);
+        if quad.color != color {
+            quad.color = color;
+        }
     }
 }
 
@@ -891,16 +890,24 @@ fn devotion_fx(
     reclaim: Option<Res<gd_game::reclamation::SkillReclamation>>,
     loadouts: Query<Ref<gd_game_core::player::Loadout>, With<Player>>,
     data: Res<gd_game_core::data::GameData>,
-    mut highlights: Query<(&ConstHighlight, Entity)>,
-    mut flashes: Query<(&ConstFlash, &mut Visibility, Entity)>,
-    mut commands: Commands,
+    mut highlights: Query<
+        &mut anvil_gfx::ui::pass::UiMaterialQuad,
+        (With<ConstHighlight>, Without<ConstFlash>),
+    >,
+    mut flashes: Query<(
+        &ConstFlash,
+        &mut Visibility,
+        &mut anvil_gfx::ui::pass::UiMaterialQuad,
+    )>,
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
 ) {
     let dt = time.delta_secs() * 1000.0;
     let open = panels.devotion && layout.window.is_some();
     if !open {
-        view.fx.ready = false;
-        view.fx.flash_on.fill(false);
+        if view.fx.ready || view.fx.flash_on.contains(&true) {
+            view.fx.ready = false;
+            view.fx.flash_on.fill(false);
+        }
         return;
     }
     let reclaiming = reclaim.as_ref().is_some_and(|m| m.devotion_mode());
@@ -981,17 +988,10 @@ fn devotion_fx(
         Color::srgba(r, g, b, a)
     });
     if let Some(col) = hl {
-        for (h, e) in &mut highlights {
-            commands
-                .entity(e)
-                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
-                    image: h.image.clone(),
-                    color: col,
-                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
-                    mask: None,
-                    mask_rect: Rect::default(),
-                });
+        for mut quad in &mut highlights {
+            if quad.color != col {
+                quad.color = col;
+            }
         }
     }
     if view.fx.flash.len() == n {
@@ -1004,20 +1004,14 @@ fn devotion_fx(
             }
         }
     }
-    for (f, mut vis, e) in &mut flashes {
+    for (f, mut vis, mut quad) in &mut flashes {
         let active = view.fx.flash_on.get(f.ci).copied().unwrap_or(false)
             && view.fx.flash.get(f.ci).is_some_and(|p| p.is_pulsing());
         if active {
-            commands
-                .entity(e)
-                .try_put(anvil_gfx::ui::pass::UiMaterialQuad {
-                    image: f.image.clone(),
-                    color: view.fx.flash[f.ci].color(),
-                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    kind: anvil_gfx::ui::pass::QuadKind::Additive,
-                    mask: None,
-                    mask_rect: Rect::default(),
-                });
+            let color = view.fx.flash[f.ci].color();
+            if quad.color != color {
+                quad.color = color;
+            }
             vis.set_if_neq(Visibility::Inherited);
         } else {
             vis.set_if_neq(Visibility::Hidden);
@@ -1237,18 +1231,12 @@ pub fn build(
             if let Some((h, _)) = ui.image(&bitmap) {
                 if any && !complete {
                     let e = additive::quad(ui, h.clone(), r, Color::srgba(1.0, 0.7, 0.4, 0.0));
-                    ui.commands
-                        .entity(e)
-                        .put(ConstHighlight { image: h.clone() });
+                    ui.commands.entity(e).put(ConstHighlight);
                 }
-                let e = additive::quad(ui, h.clone(), r, Color::srgba(1.0, 1.0, 1.0, 0.0));
-                ui.commands.entity(e).insert((
-                    ConstFlash {
-                        ci,
-                        image: h.clone(),
-                    },
-                    Visibility::Hidden,
-                ));
+                let e = additive::quad(ui, h, r, Color::srgba(1.0, 1.0, 1.0, 0.0));
+                ui.commands
+                    .entity(e)
+                    .insert((ConstFlash { ci }, Visibility::Hidden));
             }
         }
     }
@@ -1307,8 +1295,8 @@ pub fn build(
         }
     }
     // Stars (`DevotionStar::Render`, `DevotionWindow::RenderMap`).
-    let glow = mf("effectBgBitmap");
-    let bound_off_bmp = mf("disabledBitmap");
+    let glow = ui.widget(&mf("effectBgBitmap"));
+    let bound_off_bmp = ui.widget(&mf("disabledBitmap"));
     // `DevotionWindow::Update`: trimmed of spaces and braces, lowercased.
     let query = view
         .search
@@ -1338,10 +1326,10 @@ pub fn build(
             if is_taken || avail && !lock_links {
                 pulse_stars.push((ci, si));
             }
-            if power && let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&glow) {
+            if power && let Some(Widget::Bitmap { bitmap, x, y }) = &glow {
                 add_bitmap(
                     ui,
-                    &bitmap,
+                    bitmap,
                     s.pos[0] + x,
                     s.pos[1] + y,
                     Color::srgba(1.0, 1.0, 1.0, if avail { 0.8 } else { 0.5 }),
@@ -1389,8 +1377,8 @@ pub fn build(
             // blend) at the star's top-left + its bitmapPosition x zoom (not size-scaled).
             if let Some(skill) = bound
                 && values.skills.level(skill) == 0
-                && let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&bound_off_bmp)
-                && let Some((h, isz)) = ui.image(&bitmap)
+                && let Some(Widget::Bitmap { bitmap, x, y }) = &bound_off_bmp
+                && let Some((h, isz)) = ui.image(bitmap)
             {
                 ui.quad(
                     h,
@@ -1428,7 +1416,7 @@ pub fn build(
     if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&mf("starColorPulseBitmap"))
         && let Some((h, size)) = ui.image(&bitmap)
     {
-        layout.pulse_art = Some((h.clone(), Vec2::new(x, y), size.as_vec2(), ui.inv));
+        layout.pulse_art = Some((Vec2::new(x, y), size.as_vec2(), ui.inv));
         for i in 0..PULSE_SLOTS {
             let e = ui
                 .commands
@@ -2276,11 +2264,13 @@ pub fn clicks(
         }
         return;
     }
+    if !released {
+        return;
+    }
     // A left click on a taken celestial power opens the skill-select list centred on the star
     // (`DevotionWindow::HandleStarClick`).
     let centre = star_centre(&layout, (c, s), &view, screen).unwrap_or(p);
-    if released
-        && let Some(loadout) = loadouts.single()
+    if let Some(loadout) = loadouts.single()
         && loadout.skills.level(skill) > 0
         && is_power(data.db, &view.powers, skill)
     {
@@ -2288,14 +2278,12 @@ pub fn clicks(
         view.version += 1;
         return;
     }
-    if released {
-        requests.take.write(gd_game::devotion::TakeStar {
-            constellation: c,
-            star: s,
-        });
-        if is_power(data.db, &view.powers, skill) {
-            view.pick_after = Some(((c, s), centre));
-        }
+    requests.take.write(gd_game::devotion::TakeStar {
+        constellation: c,
+        star: s,
+    });
+    if is_power(data.db, &view.powers, skill) {
+        view.pick_after = Some(((c, s), centre));
     }
 }
 

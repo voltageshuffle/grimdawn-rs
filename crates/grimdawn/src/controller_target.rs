@@ -237,7 +237,8 @@ fn targeting(
     ),
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     mut state: Local<Targeting>,
-    mut candidates: Local<Vec<Candidate>>,
+    // The candidates, and each with its record and marker lift.
+    mut scratch: Local<(Vec<Candidate>, Vec<(Candidate, &'static str, f32)>)>,
     (mut facts, fonts): (ResMut<RecordFacts>, Res<FontCache>),
     mut current: ResMut<ControllerPick>,
     mut out: MessageWriter<ControllerTarget>,
@@ -259,10 +260,11 @@ fn targeting(
         return;
     };
     let me = pgt.translation();
+    let screen = cam.screen_projection(cam_gt);
     let near = |p: Vec3| {
         (p - me).with_y(0.0).length() <= SCAN_RADIUS
-            && cam
-                .world_to_ndc(cam_gt, p + Vec3::Y * 0.5)
+            && screen
+                .world_to_ndc(p + Vec3::Y * 0.5)
                 .is_some_and(|n| n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && (0.0..=1.0).contains(&n.z))
     };
     let mut fact = |rec: &'static str| rec_facts(&data, &fonts, &mut facts, rec);
@@ -275,7 +277,8 @@ fn targeting(
         })
         .unwrap_or(true)
     };
-    let mut list: Vec<(Candidate, &'static str, f32)> = Vec::new();
+    let (candidates, list) = &mut *scratch;
+    list.clear();
     let mut add = |entity: Entity, pos: Vec3, kind: Kind, record, lift: f32| {
         if near(pos) {
             list.push((Candidate { entity, pos, kind }, record, lift));
@@ -334,7 +337,7 @@ fn targeting(
     let p = pick(
         me,
         controller.aim,
-        &candidates,
+        candidates,
         &mut state,
         time.elapsed_secs(),
     );
@@ -592,6 +595,7 @@ fn marker(
 ) {
     if fresh.begun() {
         *shown = None;
+        tops.clear();
     }
     let clear =
         |commands: &mut Commands,
@@ -619,8 +623,8 @@ fn marker(
             let rec = data.db.get_sym(Sym::new(facts.record));
             let top = rec
                 .as_ref()
-                .and_then(|r| r.str("mesh").map(str::to_owned))
-                .and_then(|p| data.vfs.read(&p).ok())
+                .and_then(|r| r.str("mesh"))
+                .and_then(|p| data.vfs.read(p).ok())
                 .and_then(|b| gd_formats::msh::Mesh::parse(&b).ok())
                 .and_then(|m| m.bounding_box)
                 .map_or(2.0, |(_, max)| max[1]);
@@ -632,7 +636,10 @@ fn marker(
             let f = |k: &str| rec.as_ref().and_then(|r| r.i32(k)).unwrap_or(0) as f32;
             (top * scale, f("worldDescOffset"), f("interactIconPosition"))
         });
-    let Ok(p) = cam.world_to_viewport(cam_gt, gt.translation() + Vec3::Y * (top + desc)) else {
+    let Ok(p) = cam
+        .screen_projection(cam_gt)
+        .world_to_viewport(gt.translation() + Vec3::Y * (top + desc))
+    else {
         return;
     };
     let span = (gc.distance_max - gc.distance_min).max(1e-3);

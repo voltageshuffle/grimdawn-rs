@@ -33,12 +33,8 @@ impl AudioDevices {
     }
 }
 
-pub(super) fn init_devices(devices: &mut AudioDevices) {
-    devices.refresh();
-}
-
 /// The output device id a `soundDevice` index selects: None = the system default (index 0, or out of range).
-pub fn selected_output(devices: &AudioDevices, index: i32) -> Option<String> {
+pub fn selected_output(devices: &AudioDevices, index: i32) -> Option<&str> {
     let entry = devices.output.get(index.checked_sub(1)? as usize)?;
-    Some(entry.id.clone())
+    Some(&entry.id)
 }

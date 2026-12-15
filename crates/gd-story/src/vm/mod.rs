@@ -13,7 +13,8 @@
 //!   `u32` registry refs plus the VM's generation: every use takes the [`Lua`] explicitly and a handle of another
 //!   VM is refused. A handle is a temporary of the open scope: the host's entry points and every callback release
 //!   the refs they created when they end ([`Lua::mark`] / [`Lua::release_to`]); [`Function::keep`] makes one that
-//!   outlives scopes until [`Function::free`].
+//!   outlives scopes until [`Function::free`]. [`Lua::call_global`] looks up and calls a global function through kept
+//!   keys without making a handle.
 //!
 //! Memory: Lua allocates through [`lua_alloc`], which counts bytes and refuses growth past
 //! [`Lua::set_memory_limit`] (Lua then raises its memory error). Rust code that runs between Lua calls (callbacks,

@@ -224,10 +224,14 @@ pub(super) fn posed_bounds(
     mut q: Query<(&mut Combatant, &Character, &CharPose)>,
 ) {
     q.par_iter_mut().for_each(|(mut cb, ch, pose)| {
-        let body = ch.mesh(&meshes);
-        if ch.channel.settled() || body.bones.is_empty() || body.hit_boxes.is_empty() {
+        if ch.channel.settled() {
             return;
         }
-        cb.bypass_change_detection().bounds = body_bounds(ch, pose, &meshes);
+        let body = ch.mesh(&meshes);
+        if body.bones.is_empty() || body.hit_boxes.is_empty() {
+            return;
+        }
+        cb.bypass_change_detection().bounds =
+            gd_sim::bounds::Aabb::posed(body, ch.scale, pose.posed(body));
     });
 }

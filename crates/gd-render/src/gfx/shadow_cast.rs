@@ -37,7 +37,13 @@
 //! only the alpha-test / dissolve / wind variants read the material record. The unskinned windless variants read the
 //! mesh's compact position+uv0 stream (20 B per vertex) instead of the full 68 B vertex (wind needs the vertex colour):
 //! for model meshes its welded, Tipsify-ordered shadow geometry (`anvil_scene::mesh::ShadowGeometry`, built by the
-//! model loader), the cut variants drawing the list welded by position + uv0, the rest the one welded by position.
+//! model loader), the cut variants drawing the list welded by position + uv0, the rest the one welded by position,
+//! which the loader simplified within a geometric bound (`model` module doc, `SHADOW_ERROR`).
+//!
+//! Sun culling: a caster is drawn into the sun map when its box meets the map's clip volume and the receiver body's
+//! extrusion toward the sun (`render::shadow::SunScratch::volume`, [`VOLUME_MARGIN`]): the map's light-space
+//! trapezoid is wider than that extrusion, and a caster beside it shadows nothing in the body. A reflected view reads
+//! the same map, so what it shows outside the main view's body is lit by the casters of the main view only.
 //!
 //! Cost: the caster pass is bound by triangle setup (the vertices shaded per triangle), not by fill or fragments.
 //!
@@ -50,9 +56,6 @@
 //!   reaches (map-mask bit c; the point maps follow at bit [`CASCADES`] + i). A cascade no caster reaches gets no
 //!   pass and a zero matrix in the receiver record, which reads lit. Costs [`CASCADES`] × the single map's memory and
 //!   caster passes; the receivers' extra work is the cascade pick (three compares, no extra taps).
-//! - `shadow-lod`: the opaque, windless, unskinned casters draw a coarser triangle list of their mesh (made at load by
-//!   `model::shadow_lod`: vertex clustering of the position-welded list); the alpha-test / dissolve casters, the
-//!   wind casters and the skinned ones draw their full geometry.
 //! - `shadow-slope-bias`: the caster pipelines carry a rasteriser depth bias (2 steps + 2.5 × the depth slope, away from
 //!   the sun), and the receivers' constant bias shrinks to −0.0002 (sun) / −0.0001 (point) from the engine's −0.001 /
 //!   −0.0003.
@@ -73,10 +76,16 @@
 //! union those meshes' boxes with the terrain / water `SceneBlocks` in the view frustum;
 //! the caster boxes union per model root for the sun-side cap. A skinned caster uses the world's
 //! palette of its entity, else the main view's palette of its skeleton or one built here per
-//! skeleton, laid out once in the frame arena; the parts of a skeleton share it.
+//! skeleton, laid out once in the frame arena; the parts of a skeleton share it. A skinned caster's map mask comes
+//! from its posed box ([`SkinBounds`](super::skin_bounds::SkinBounds)), which takes its palette: one whose model box
+//! (the box the main view culls it by) grown by [`SKIN_REACH`] reaches no map is dropped before that, so the
+//! skeletons far from the view resolve no palette (deviation: the engine has no such second box).
 //!
 //! The caster scan, the skeletons' palettes and the per-map culling run across the task pool: the
 //! casters come in no fixed order (the draws are sorted once, [`ShadowCaster::prepare`]).
+//! The scene's caster, point and palette lists are [`CastScratch`]'s buffers, lent to the frame's [`CastScene`]
+//! and handed back by [`CastScratch::recycle`] once the frame is recorded. A main-view skeleton's palette is the one
+//! the world pass uploaded (by its [`SkinFrame`] palette index); only the skeletons it did not upload get a copy.
 //!
 //! Static casters (the [`StaticTransform`] scenery, unskinned) are not rescanned per frame: [`StaticCasters`] keeps
 //! their casters and scene-bounds boxes in a 16 m grid, their draws pre-sorted and their records in a persistent
@@ -98,10 +107,10 @@ use anvil_platform::math::Float as _;
 
 use anvil_ecs::prelude::*;
 use anvil_platform::collections::{HashMap, HashSet};
-use anvil_scene::assets::{AssetEvent, AssetId, Assets};
+use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};
 use anvil_scene::light::{NotShadowCaster, PointLight};
 use anvil_scene::math::{Affine3A, Mat4, ObbClass, Vec3, Vec4};
-use anvil_scene::mesh::{Mesh, Mesh3d};
+use anvil_scene::mesh::{Mesh, Mesh3d, MeshAabbs};
 use anvil_scene::primitives::Aabb;
 use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_scene::transform::{GlobalTransform, StaticTransform};
@@ -111,6 +120,7 @@ use bytemuck::Zeroable as _;
 
 use super::palette::{Palette, SkinGroups};
 use super::shadow::{ShadowInputs, ShadowPoint, ShadowViews};
+use super::skin_bounds::SkinBounds;
 use super::world::{SkinDraw, SkinFrame, SkinPose};
 use crate::camera::world_projection;
 use crate::model::SkinPalette;
@@ -230,6 +240,8 @@ pub type DynamicRows = Or<(Without<StaticTransform>, With<SkinnedMesh>)>;
 /// The rows [`StaticCasters`] caches.
 pub type StaticRows = (With<StaticTransform>, Without<SkinnedMesh>);
 /// A cached row whose caster or box may have changed (a despawn shows in the row count).
+/// Every component in the `Or` has the engine's summary tick (`#[component(summary_tick)]`), so a table
+/// without a change is skipped whole; one without it would have every static row tested every frame.
 pub type StaticChanges = (
     With<StaticTransform>,
     Without<SkinnedMesh>,
@@ -283,6 +295,8 @@ struct Cell {
     point_lo: Vec3,
     point_hi: Vec3,
     bounds: (u32, u32),
+    /// Its members' range in [`StaticCasters::casters`] (sorted by cell).
+    casters: (u32, u32),
     /// The casters without a finite box sit in one cell that reaches every map.
     loose: bool,
 }
@@ -303,7 +317,6 @@ struct StaticItem {
 struct StaticScan {
     casters: Vec<Caster>,
     bounds: Vec<(Vec3, Vec3)>,
-    boxes: Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
     meshes: Vec<AssetId<Mesh>>,
     missing: bool,
 }
@@ -341,6 +354,8 @@ pub struct StaticCasters {
     /// This frame's maps per caster (0: none).
     masks: Vec<u32>,
     cell_masks: Vec<u32>,
+    /// [`Self::update_masks`]' work list: (caster, its cell's mask, then its own).
+    live: Vec<(u32, u32)>,
     scans: anvil_platform::sync::PerThread<StaticScan>,
     /// Rebuild scratch: per model root its casters' box union; per material its slot.
     actor_boxes: HashMap<Entity, (Vec3, Vec3)>,
@@ -368,9 +383,9 @@ fn sun_order(center: Vec3, light: Vec3) -> u32 {
 }
 
 impl StaticCasters {
-    /// Marks the cache stale when its rows changed since the last frame. Runs every frame, shadows on or not, so
-    /// no change is missed while the maps are off.
-    fn note_changes(
+    /// Marks the cache stale when its rows changed since the last frame. Runs every frame before the renderer's
+    /// early-outs, shadows on or not: the change filter's ticks and the material events advance every run.
+    pub(super) fn note_changes(
         &mut self,
         rows: usize,
         changed: bool,
@@ -394,15 +409,13 @@ impl StaticCasters {
         &mut self,
         rows: &Query<CastRow, StaticRows>,
         materials: &Assets<GdMaterial>,
-        mesh_assets: &Assets<Mesh>,
-        mesh_boxes: &mut HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
+        mesh_bounds: &MeshAabbs,
     ) {
         self.built = true;
         self.dirty = false;
         self.generation += 1;
         self.rows = rows.iter().len();
         let main_layer = RenderLayers::layer(0);
-        let known = &*mesh_boxes;
         let scans = &self.scans;
         rows.par_iter().for_each(
             |(e, m, gt, mat, aabb, parent, layers, vis, ivis, _, no_cast)| {
@@ -425,9 +438,7 @@ impl StaticCasters {
                         parent,
                         false,
                         no_cast,
-                        mesh_assets,
-                        known,
-                        &mut scan.boxes,
+                        mesh_bounds,
                     );
                     if let Some(b) = world {
                         scan.bounds.push(b);
@@ -446,9 +457,6 @@ impl StaticCasters {
             self.casters.append(&mut scan.casters);
             self.boxes.append(&mut scan.bounds);
             self.meshes.extend(scan.meshes.drain(..));
-            for (id, boxed) in scan.boxes.drain(..) {
-                mesh_boxes.insert(id, boxed);
-            }
             self.missing_material |= core::mem::take(&mut scan.missing);
         }
         self.casters.sort_unstable_by_key(|c| cell_key(c.center));
@@ -484,6 +492,7 @@ impl StaticCasters {
                 point_lo: empty.0,
                 point_hi: empty.1,
                 bounds: (bi as u32, bi as u32),
+                casters: (ci as u32, ci as u32),
                 loose: key == i64::MAX,
             };
             while let Some((lo, hi)) = self.boxes.get(bi)
@@ -506,6 +515,7 @@ impl StaticCasters {
                 self.cell_of.push(cell_index);
                 ci += 1;
             }
+            cell.casters.1 = ci as u32;
             self.cells.push(cell);
         }
         // The model roots' boxes, the material slots and the draws.
@@ -602,7 +612,7 @@ impl StaticCasters {
 
     /// This frame's map mask per caster: a cell the maps cannot reach skips its members; the others take
     /// [`box_mask`] as the dynamic casters.
-    fn update_masks(&mut self, pool: &TaskPool, sun: Option<&SunCull>, points: &[CastPoint]) {
+    fn update_masks(&mut self, pool: &TaskPool, sun: Option<&SunCull<'_>>, points: &[CastPoint]) {
         let every = sun.map_or(0, |s| s.valid) | (((1u32 << points.len()) - 1) << CASCADES);
         self.cell_masks.clear();
         self.cell_masks.extend(self.cells.iter().map(|cell| {
@@ -629,6 +639,9 @@ impl StaticCasters {
                     };
                 }
             }
+            if mask != 0 && sun.is_some_and(|s| s.outside_volume(center, half)) {
+                mask = 0;
+            }
             for (i, p) in points.iter().enumerate() {
                 let nearest = p.pos.clamp(cell.point_lo, cell.point_hi);
                 if cell.point_lo.y < p.pos.y && nearest.distance_squared(p.pos) <= p.range * p.range
@@ -638,20 +651,27 @@ impl StaticCasters {
             }
             mask
         }));
-        let (cull, cell_of, cell_masks) = (&self.cull, &self.cell_of, &self.cell_masks);
-        pool.par_chunks_mut(&mut self.masks, MIN_CASTERS_PER_TASK, |start, part| {
-            for (k, mask) in part.iter_mut().enumerate() {
-                let i = start + k;
-                let cell = cell_masks[cell_of[i] as usize];
-                *mask = if cell == 0 {
-                    0
-                } else {
-                    let b = &cull[i];
-                    let sure = (cell >> SURE_SHIFT) & SUN_MASK;
-                    box_mask(b.center, b.sun_half, b.half, sun, sure, points) & cell
-                };
+        // The members of the cells a map reaches, gathered first: they cluster in the cell-sorted list, and the pool
+        // splits what it is given evenly.
+        self.live.clear();
+        for (cell, &mask) in self.cells.iter().zip(&self.cell_masks) {
+            if mask != 0 {
+                self.live
+                    .extend((cell.casters.0..cell.casters.1).map(|i| (i, mask)));
+            }
+        }
+        let cull = &self.cull;
+        pool.par_chunks_mut(&mut self.live, MIN_MEMBERS_PER_TASK, |_, part| {
+            for (i, mask) in part {
+                let b = &cull[*i as usize];
+                let sure = (*mask >> SURE_SHIFT) & SUN_MASK;
+                *mask &= box_mask(b.center, b.sun_half, b.half, sun, sure, points);
             }
         });
+        self.masks.fill(0);
+        for &(i, mask) in &self.live {
+            self.masks[i as usize] = mask;
+        }
     }
 
     /// Re-sorts the draws once the sun turned (or after a rebuild): opaque first, nearest the sun first, then by
@@ -671,8 +691,7 @@ impl StaticCasters {
 }
 
 /// One visible layer-0 row with a loaded material: its world box for the scene bounds (finite ones only) and its
-/// caster, if it casts. The mesh's local box comes from the entity's Aabb or the mesh, cached in `known` (new ones
-/// go to `new_boxes`).
+/// caster, if it casts. The mesh's local box comes from the entity's Aabb or the mesh's ([`MeshAabbs`]).
 #[allow(clippy::too_many_arguments)] // one ECS row, split
 fn scan_row(
     e: Entity,
@@ -684,25 +703,14 @@ fn scan_row(
     parent: Option<&ChildOf>,
     skinned: bool,
     no_cast: bool,
-    mesh_assets: &Assets<Mesh>,
-    known: &HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
-    new_boxes: &mut Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
+    mesh_bounds: &MeshAabbs,
 ) -> (Option<(Vec3, Vec3)>, Option<Caster>) {
-    // The local box: the entity's Aabb (the skinned parts' conservative bound) or the mesh's own, cached (static
-    // scenery meshes carry no Aabb without computed bounds).
+    // The local box: the entity's Aabb (the skinned parts' conservative bound) or the mesh's own (static scenery
+    // meshes carry no Aabb without computed bounds).
     let local = aabb
-        .map(|a| (Vec3::from(a.center), Vec3::from(a.half_extents)))
-        .or_else(|| {
-            if let Some(&known) = known.get(&mesh) {
-                return known;
-            }
-            let asset = mesh_assets.get(mesh)?;
-            let boxed: Option<(Vec3, Vec3)> = asset
-                .aabb()
-                .map(|a| (a.center.into(), a.half_extents.into()));
-            new_boxes.push((mesh, boxed));
-            boxed
-        });
+        .copied()
+        .or_else(|| mesh_bounds.get(mesh))
+        .map(|a| (Vec3::from(a.center), Vec3::from(a.half_extents)));
     let local = local.filter(|(c, h)| c.is_finite() && h.is_finite() && h.min_element() >= 0.0);
     let (c, h) = local
         .map(|(c, h)| world_box(c, h, gt))
@@ -777,22 +785,67 @@ fn main_skin<'f>(frame: &'f SkinFrame<'_>, entity: Entity) -> Option<&'f SkinDra
     frame.draws.get(i)
 }
 
+/// A skinned caster and its row's skin, until its maps are known.
+struct SkinCaster {
+    caster: Caster,
+    /// The row's skin: a row of `collect`'s `meshes`, dereferenced only within the `collect` that scanned it.
+    skin: *const SkinnedMesh,
+}
+
+// SAFETY: `skin` is a shared reference's pointer, only read.
+unsafe impl Send for SkinCaster {}
+// SAFETY: as above.
+unsafe impl Sync for SkinCaster {}
+
 #[derive(Default)]
 pub struct CastScratch {
-    skin_boxes: HashMap<AssetId<Mesh>, Option<super::skin_bounds::SkinBounds>>,
-    mesh_boxes: HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
-    actors: HashMap<Entity, (Vec3, Vec3)>,
+    /// Per mesh, kept across frames: its skin bounds (`None`: the mesh cannot bound a skin). An entry is made only
+    /// for a loaded mesh and dropped on any event of its mesh, so an entry's mesh is loaded.
+    skin_boxes: AssetTable<Mesh, Option<SkinBounds>>,
+    /// The frame's caster boxes as (model root's `Entity::to_bits`, lo, hi), sorted by root so each root is one run.
+    actors: Vec<(u64, Vec3, Vec3)>,
+    /// Per model root, (centre, half) of its casters' boxes, then the static roots'.
     actor_list: Vec<(Vec3, Vec3)>,
     areas: Vec<(i64, usize)>,
     ids: Vec<(Vec3, f32)>,
     casters: usize,
     groups: SkinGroups,
-    skinned: Vec<Caster>,
-    skinned_meshes: Vec<AssetId<Mesh>>,
+    /// The frame's skinned casters, until their maps are known.
+    skinned: Vec<SkinCaster>,
     /// The sun fit's buffers.
     sun: SunScratch,
+    /// [`CastScene`]'s lists, lent per frame and returned by [`Self::recycle`]: empty between frames.
+    scene_casters: Vec<Caster>,
+    scene_points: Vec<CastPoint>,
+    scene_own: Vec<Option<Palette<'static>>>,
     /// The per-thread scan buffers, drained and reused every frame.
     scans: anvil_platform::sync::PerThread<Scan>,
+}
+
+impl CastScratch {
+    /// Take back the frame's [`CastScene`] lists, emptied, keeping their capacity.
+    pub fn recycle(&mut self, scene: CastScene<'_>) {
+        let CastScene {
+            mut casters,
+            mut points,
+            own,
+            ..
+        } = scene;
+        casters.clear();
+        points.clear();
+        self.scene_casters = casters;
+        self.scene_points = points;
+        self.scene_own = relifetime(own);
+    }
+}
+
+/// An emptied palette list's allocation, for another borrow's lifetime.
+fn relifetime<'b>(mut v: Vec<Option<Palette<'_>>>) -> Vec<Option<Palette<'b>>> {
+    v.clear();
+    let mut v = core::mem::ManuallyDrop::new(v);
+    // SAFETY: the vector is empty and the two element types differ only by lifetime (same layout), so the
+    // allocation is reused with no element reinterpreted.
+    unsafe { Vec::from_raw_parts(v.as_mut_ptr().cast(), 0, v.capacity()) }
 }
 
 fn world_box(c: Vec3, h: Vec3, gt: &GlobalTransform) -> (Vec3, Vec3) {
@@ -892,15 +945,21 @@ impl SunFrustum {
     }
 }
 
+/// How far (m) outside the sun's caster volume a caster is still drawn: the receivers' taps reach ±0.75 texel beside
+/// the body, and the body's far end is a few frames old.
+const VOLUME_MARGIN: f32 = 0.5;
+
 /// The sun's culling frusta: per cascade with a map, its clip volume (`None`: unusable matrix, every box reaches it).
-struct SunCull {
+struct SunCull<'a> {
     /// Bit c: cascade c has a map.
     valid: u32,
     frusta: [Option<SunFrustum>; CASCADES],
+    /// The planes of the receiver body's extrusion toward the sun (`SunScratch::volume`); empty: no test.
+    volume: &'a [crate::render::shadow::Plane],
 }
 
-impl SunCull {
-    fn new(sun: &SunMap) -> Self {
+impl<'a> SunCull<'a> {
+    fn new(sun: &SunMap, volume: &'a [crate::render::shadow::Plane]) -> Self {
         Self {
             valid: sun.valid,
             frusta: core::array::from_fn(|c| {
@@ -908,7 +967,16 @@ impl SunCull {
                     .then(|| SunFrustum::new(sun.clip[c]))
                     .flatten()
             }),
+            volume,
         }
+    }
+
+    /// The box lies outside the sun's caster volume by more than [`VOLUME_MARGIN`]: it shadows nothing visible.
+    #[inline]
+    fn outside_volume(&self, center: Vec3, half: Vec3) -> bool {
+        self.volume
+            .iter()
+            .any(|p| p.n.dot(center) + p.d + p.n.abs().dot(half) < -VOLUME_MARGIN * p.n.length())
     }
 }
 
@@ -919,7 +987,7 @@ fn box_mask(
     center: Vec3,
     sun_half: Vec3,
     point_half: Vec3,
-    sun: Option<&SunCull>,
+    sun: Option<&SunCull<'_>>,
     sure: u32,
     points: &[CastPoint],
 ) -> u32 {
@@ -934,6 +1002,10 @@ fn box_mask(
             {
                 mask |= 1 << c;
             }
+        }
+        // Inside the map's clip volume but beside the receiver body's extrusion: only the sun bits are set here.
+        if mask != 0 && sun.outside_volume(center, sun_half) {
+            mask = 0;
         }
     }
     let valid = center.is_finite() && point_half.is_finite() && point_half.min_element() >= 0.0;
@@ -955,13 +1027,20 @@ fn hidden(vis: Option<&Visibility>, ivis: Option<&InheritedVisibility>) -> bool 
 }
 
 const MIN_CASTERS_PER_TASK: usize = 256;
+/// The fewest static members of live cells one task tests.
+const MIN_MEMBERS_PER_TASK: usize = 64;
+/// The fewest skinned casters one task bounds: [`SkinBounds::world`](super::skin_bounds::SkinBounds::world) walks
+/// every joint of the part.
+const MIN_SKINS_PER_TASK: usize = 16;
+/// How far (m) beyond its model box (the box the main view culls the model by) a skinned caster is still taken to
+/// reach: a pose leaving that box by more would already drop out of the main view at the screen's edge.
+const SKIN_REACH: f32 = 4.0;
 
 struct Scan {
     statics: Vec<Caster>,
     /// The skinned casters; their palettes are resolved once the scan is done.
-    skinned: Vec<Caster>,
+    skinned: Vec<SkinCaster>,
     bounds: Option<(Vec3, Vec3)>,
-    boxes: Vec<(AssetId<Mesh>, Option<(Vec3, Vec3)>)>,
 }
 
 impl Scan {
@@ -970,7 +1049,6 @@ impl Scan {
             statics: Vec::with_capacity(statics),
             skinned: Vec::new(),
             bounds: None,
-            boxes: Vec::new(),
         }
     }
 }
@@ -1008,9 +1086,7 @@ fn frustum_corners(world_from_view: Mat4, fov: f32, aspect: f32, far: f32) -> [V
 pub fn collect<'a>(
     meshes: &Query<CastRow, DynamicRows>,
     static_rows: &Query<CastRow, StaticRows>,
-    static_changes: &Query<(), StaticChanges>,
     statics: &'a mut StaticCasters,
-    new_session: bool,
     blocks: &Query<(
         &GlobalTransform,
         &SceneBlocks,
@@ -1027,6 +1103,7 @@ pub fn collect<'a>(
     palettes: &'a Query<&SkinPalette>,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     mesh_assets: &Assets<Mesh>,
+    mesh_bounds: &MeshAabbs,
     mesh_events: &[AssetEvent<Mesh>],
     material_assets: &Assets<GdMaterial>,
     options: Option<&gd_game_core::options::GameOptions>,
@@ -1045,10 +1122,10 @@ pub fn collect<'a>(
         point_full,
         point_half,
         sun: None,
-        casters: Vec::new(),
-        points: Vec::new(),
+        casters: core::mem::take(&mut scratch.scene_casters),
+        points: core::mem::take(&mut scratch.scene_points),
         main: &main_skins.palettes,
-        own: Vec::new(),
+        own: relifetime(core::mem::take(&mut scratch.scene_own)),
         statics: None,
         light: env
             .first()
@@ -1056,17 +1133,8 @@ pub fn collect<'a>(
             .normalize_or(Vec3::NEG_Y),
     };
     for event in mesh_events {
-        let id = event.id();
-        scratch.mesh_boxes.remove(&id);
-        scratch.skin_boxes.remove(&id);
+        scratch.skin_boxes.remove(event.id());
     }
-    statics.note_changes(
-        static_rows.iter().len(),
-        !static_changes.is_empty(),
-        mesh_events,
-        material_assets.events(),
-        new_session,
-    );
     if !s.enabled {
         return out;
     }
@@ -1084,9 +1152,24 @@ pub fn collect<'a>(
             continue;
         }
         let affine = gt.affine();
-        for (lo, hi) in &sb.0 {
+        // One test settles a mesh wholly outside or well inside the frustum (empty: its union is inverted).
+        let class = if sb.blocks.is_empty() {
+            ObbClass::Outside
+        } else {
+            frustum.classify_obb(
+                &Aabb::from_min_max(sb.union.0, sb.union.1),
+                &affine,
+                CONTAINED_MARGIN,
+                true,
+                true,
+            )
+        };
+        if class == ObbClass::Outside {
+            continue;
+        }
+        for (lo, hi) in &sb.blocks {
             let b = Aabb::from_min_max(*lo, *hi);
-            if frustum.intersects_obb(&b, &affine, true, true) {
+            if class == ObbClass::Contained || frustum.intersects_obb(&b, &affine, true, true) {
                 let (c, h) = world_box((*lo + *hi) * 0.5, (*hi - *lo) * 0.5, gt);
                 if c.is_finite() && h.is_finite() {
                     extend_bounds(&mut bounds, c - h, c + h);
@@ -1096,7 +1179,6 @@ pub fn collect<'a>(
     }
     let pool = ComputeTaskPool::get_or_init(TaskPool::default);
     let threads = pool.thread_num().max(1);
-    let known_boxes = &scratch.mesh_boxes;
     let hint = scratch.casters / threads + 1;
     let scans = &scratch.scans;
     meshes.par_iter().for_each(
@@ -1120,9 +1202,7 @@ pub fn collect<'a>(
                         parent,
                         skin.is_some(),
                         no_cast,
-                        mesh_assets,
-                        known_boxes,
-                        &mut scan.boxes,
+                        mesh_bounds,
                     );
                     if let Some((lo, hi)) = world {
                         let held = scan.bounds.is_some_and(|(b_lo, b_hi)| {
@@ -1142,79 +1222,34 @@ pub fn collect<'a>(
                     match (caster, skin) {
                         (None, _) => {}
                         (Some(c), None) => scan.statics.push(c),
-                        (Some(c), Some(_)) => scan.skinned.push(c),
+                        (Some(caster), Some(skin)) => {
+                            scan.skinned.push(SkinCaster { caster, skin });
+                        }
                     }
                 },
             );
         },
     );
-    let mut skinned = core::mem::take(&mut scratch.skinned);
+    scratch.skinned.clear();
     let (mut rigid, mut skins) = (0, 0);
     for scan in scratch.scans.iter_mut() {
         rigid += scan.statics.len();
         skins += scan.skinned.len();
     }
     out.casters.reserve(rigid + skins);
-    skinned.reserve(skins);
+    scratch.skinned.reserve(skins);
+    scratch.casters = rigid + skins;
     for scan in scratch.scans.iter_mut() {
         out.casters.append(&mut scan.statics);
-        skinned.append(&mut scan.skinned);
-        for (id, boxed) in scan.boxes.drain(..) {
-            scratch.mesh_boxes.insert(id, boxed);
-        }
+        scratch.skinned.append(&mut scan.skinned);
         if let Some((lo, hi)) = scan.bounds.take() {
             extend_bounds(&mut bounds, lo, hi);
         }
     }
     if statics.dirty {
-        statics.rebuild(
-            static_rows,
-            material_assets,
-            mesh_assets,
-            &mut scratch.mesh_boxes,
-        );
+        statics.rebuild(static_rows, material_assets, mesh_bounds);
     }
     statics.extend_bounds(&frustum, &mut bounds);
-    // A visible main-view skin already has the identical world-space palette; the other
-    // skeletons get one palette each (built after the loop).
-    scratch.skinned_meshes.clear();
-    for mut c in skinned.drain(..) {
-        let skin = meshes.get(c.entity).unwrap().9.unwrap();
-        c.palette = Some(match main_skin(main_skins, c.entity) {
-            Some(d) => PaletteRef::Main(d.palette),
-            None => PaletteRef::Own(scratch.groups.group(c.entity, skin)),
-        });
-        scratch.skinned_meshes.push(c.mesh);
-        out.casters.push(c);
-    }
-    scratch.skinned = skinned;
-    scratch.casters = out.casters.len();
-    out.own = scratch.groups.palettes(
-        |e| meshes.get(e).unwrap().9.unwrap(),
-        palettes,
-        joints,
-        bindposes,
-    );
-    scratch.actors.clear();
-    let own = &out.own;
-    out.casters.retain(|c| {
-        if let Some(PaletteRef::Own(group)) = c.palette
-            && own[group].is_none()
-        {
-            return false;
-        }
-        if c.center.is_finite() && c.half.is_finite() {
-            scratch
-                .actors
-                .entry(c.actor)
-                .and_modify(|(lo, hi)| {
-                    *lo = lo.min(c.center - c.half);
-                    *hi = hi.max(c.center + c.half);
-                })
-                .or_insert((c.center - c.half, c.center + c.half));
-        }
-        true
-    });
     // The sun's LiSPSM map over the receiver body (the camera frustum cut at the farthest visible opaque pixel, at
     // 80 m below ultra).
     if env.first().is_some_and(|e| e[3] > 0.5) {
@@ -1229,13 +1264,25 @@ pub fn collect<'a>(
         let far = receiver_far.map_or(far, |r| r.clamp(proj.near + 1.0, far));
         let corners = frustum_corners(wfv, proj.fov, aspect, far);
         let sun_dir = Vec3::new(env[0][0], env[0][1], env[0][2]);
-        scratch.actor_list.clear();
-        scratch.actor_list.extend(
-            scratch
-                .actors
-                .values()
-                .map(|&(lo, hi)| ((lo + hi) * 0.5, (hi - lo) * 0.5)),
+        // The model roots' boxes, for the sun-side cap: the finite caster boxes sorted by root, one union per run.
+        scratch.actors.clear();
+        scratch.actors.extend(
+            out.casters
+                .iter()
+                .chain(scratch.skinned.iter().map(|s| &s.caster))
+                .filter(|c| c.center.is_finite() && c.half.is_finite())
+                .map(|c| (c.actor.to_bits(), c.center - c.half, c.center + c.half)),
         );
+        scratch.actors.sort_unstable_by_key(|a| a.0);
+        scratch.actor_list.clear();
+        for run in scratch.actors.chunk_by(|a, b| a.0 == b.0) {
+            let (_, mut lo, mut hi) = run[0];
+            for &(_, a, b) in &run[1..] {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+            scratch.actor_list.push(((lo + hi) * 0.5, (hi - lo) * 0.5));
+        }
         scratch.actor_list.extend_from_slice(&statics.actors);
         let shadow_scene = ShadowScene {
             eye,
@@ -1338,38 +1385,80 @@ pub fn collect<'a>(
         return out;
     }
     // Only prepare buffers and bindings for casters used by at least one map.
-    let sun_cull = out.sun.as_ref().map(SunCull::new);
-    for &mesh in &scratch.skinned_meshes {
-        if let Some(asset) = mesh_assets.get(mesh) {
-            scratch
-                .skin_boxes
-                .entry(mesh)
-                .or_insert_with(|| super::skin_bounds::SkinBounds::from_mesh(asset));
-        }
-    }
-    let skin_boxes = &scratch.skin_boxes;
-    let (main, own, points) = (out.main, &out.own, &out.points);
+    // `shadow-csm`: each cascade has a volume of its own; the clip volumes alone cull.
+    #[cfg(not(feature = "shadow-csm"))]
+    let volume = scratch.sun.volume();
+    #[cfg(feature = "shadow-csm")]
+    let volume = &[];
+    let sun_cull = out.sun.as_ref().map(|s| SunCull::new(s, volume));
     let sun = sun_cull.as_ref();
+    let points = &out.points;
     pool.par_chunks_mut(&mut out.casters, MIN_CASTERS_PER_TASK, |_, part| {
         for c in part {
-            c.map_mask = if c.skinned {
-                let (center, half) = mesh_assets
-                    .get(c.mesh)
-                    .and_then(|_| skin_boxes.get(&c.mesh))
-                    .and_then(|bounds| bounds.as_ref())
-                    .and_then(|bounds| {
-                        palette_slice(main, own, c.palette)
-                            .and_then(|palette| bounds.world(palette))
-                    })
-                    .map(|(center, half)| (center, if c.wind { half + Vec3::ONE } else { half }))
-                    .unwrap_or((Vec3::NAN, Vec3::NAN));
-                box_mask(center, half, half, sun, 0, points)
-            } else {
-                box_mask(c.center, c.sun_half, c.half, sun, 0, points)
-            };
+            c.map_mask = box_mask(c.center, c.sun_half, c.half, sun, 0, points);
         }
     });
     out.casters.retain(|c| c.map_mask != 0);
+    // A skinned caster's own box takes its palette. Most skeletons are nowhere near a map: the model box grown by
+    // `SKIN_REACH` settles those first, and only the rest resolve a palette.
+    pool.par_chunks_mut(&mut scratch.skinned, MIN_CASTERS_PER_TASK, |_, part| {
+        for s in part {
+            let c = &mut s.caster;
+            let half = c.half + Vec3::splat(SKIN_REACH);
+            c.map_mask = box_mask(c.center, half, half, sun, 0, points);
+        }
+    });
+    scratch.skinned.retain(|s| s.caster.map_mask != 0);
+    // A visible main-view skin already has the identical world-space palette; the other skeletons get one
+    // palette each. A mesh's skin bounds are built the first time a caster of it gets here.
+    for s in &mut scratch.skinned {
+        let c = &mut s.caster;
+        c.palette = Some(match main_skin(main_skins, c.entity) {
+            Some(d) => PaletteRef::Main(d.palette),
+            // SAFETY: `s.skin` is a row of `meshes`, scanned by this `collect`.
+            None => PaletteRef::Own(scratch.groups.group(unsafe { &*s.skin })),
+        });
+        if scratch.skin_boxes.get(c.mesh).is_none()
+            && let Some(asset) = mesh_assets.get(c.mesh)
+        {
+            scratch
+                .skin_boxes
+                .insert(c.mesh, SkinBounds::from_mesh(asset));
+        }
+    }
+    // SAFETY: the skins grouped above are rows of `meshes`.
+    unsafe {
+        scratch
+            .groups
+            .palettes(palettes, joints, bindposes, &mut out.own)
+    };
+    let skin_boxes = &scratch.skin_boxes;
+    let (main, own) = (out.main, &out.own);
+    pool.par_chunks_mut(&mut scratch.skinned, MIN_SKINS_PER_TASK, |_, part| {
+        for s in part {
+            let c = &mut s.caster;
+            // A skeleton without a complete palette casts nothing.
+            let Some(palette) = palette_slice(main, own, c.palette) else {
+                c.map_mask = 0;
+                continue;
+            };
+            let bounds = skin_boxes.get(c.mesh);
+            debug_assert!(bounds.is_none() || mesh_assets.contains(c.mesh));
+            let (center, half) = bounds
+                .and_then(|bounds| bounds.as_ref())
+                .and_then(|bounds| bounds.world(palette))
+                .map(|(center, half)| (center, if c.wind { half + Vec3::ONE } else { half }))
+                .unwrap_or((Vec3::NAN, Vec3::NAN));
+            c.map_mask = box_mask(center, half, half, sun, 0, points);
+        }
+    });
+    out.casters.extend(
+        scratch
+            .skinned
+            .drain(..)
+            .filter(|s| s.caster.map_mask != 0)
+            .map(|s| s.caster),
+    );
     statics.update_masks(pool, sun, points);
     statics.sort_for(out.light);
     let statics: &'a StaticCasters = statics;
@@ -1504,13 +1593,11 @@ const POINT_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const CASTER_BIAS: gpu::DepthBiasState = gpu::DepthBiasState {
     constant: 0,
     slope_scale: 0.0,
-    clamp: 0.0,
 };
 #[cfg(feature = "shadow-slope-bias")]
 const CASTER_BIAS: gpu::DepthBiasState = gpu::DepthBiasState {
     constant: -2,
     slope_scale: -2.5,
-    clamp: 0.0,
 };
 
 /// The (array layer, mip level) of point map `i` in a pool of `full` full-size maps.
@@ -1668,15 +1755,6 @@ pub(super) struct CastMaterial {
     pub(super) detail: u32,
     pub(super) base_smp: u32,
     pub(super) detail_smp: u32,
-}
-
-struct MaterialRecord {
-    buffer: gpu::Buffer,
-    uploaded: CastMaterial,
-    /// The buffer's address.
-    addr: u64,
-    /// The [`ShadowCaster::epoch`] of the last frame that bound it.
-    seen: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1863,10 +1941,7 @@ pub struct ShadowCaster {
     /// The variants whose pipeline failed to build this frame (one bit each).
     failed: u128,
     targets: Option<ShadowTargets>,
-    materials: HashMap<AssetId<GdMaterial>, MaterialRecord>,
-    /// The frame count [`MaterialRecord::seen`] is compared with: a record bound this frame is current, one not
-    /// bound (its epoch is older) is dropped at the end of [`Self::prepare`].
-    epoch: u32,
+    materials: super::state::MaterialTable<GdMaterial, CastMaterial>,
     /// Per-frame palettes this module laid out, by `SkinFrame::palettes` / `CastScene::own`: (address, bone count),
     /// count 0 = not laid out yet.
     main_palettes: Vec<(u64, u32)>,
@@ -1916,7 +1991,7 @@ impl ShadowCaster {
     }
 
     /// Put the maps' views, the casters' records and the palettes the world did not upload (`palettes` is its
-    /// per-entity table) in the frame arena, update the material records, build the pipelines, and return the
+    /// upload per [`SkinFrame`] palette) in the frame arena, update the material records, build the pipelines, and return the
     /// receiver inputs. `globals` is the frame's globals address (the wind's time).
     #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
@@ -1927,22 +2002,22 @@ impl ShadowCaster {
         meshes: &GpuMeshes,
         textures: &GpuTextures,
         materials: &Assets<GdMaterial>,
+        stamps: &super::state::Stamps<GdMaterial>,
         scene: &CastScene<'_>,
-        palettes: &HashMap<Entity, (u64, u32)>,
+        palettes: &[Option<(u64, u32)>],
     ) -> ShadowInputs {
         self.draws.clear();
         self.dynamic.clear();
         self.maps.clear();
-        self.epoch = self.epoch.wrapping_add(1);
         self.failed = 0;
         self.globals = globals;
         let mut inputs = ShadowInputs::default();
         if scene.sun.is_none() && scene.points.is_empty() {
-            for (_, m) in self.materials.drain() {
-                gfx.destroy_buffer(m.buffer);
-            }
+            self.materials.clear(gfx);
             return inputs;
         }
+        self.materials
+            .prune_removed(gfx, stamps, |id| materials.get(id).is_some());
         if self.pipelines.is_empty() {
             self.pipelines.resize_with(CastVariant::COUNT, || None);
         }
@@ -1989,7 +2064,7 @@ impl ShadowCaster {
                 match last_material {
                     Some((id, addr)) if id == c.material => addr,
                     _ => {
-                        let addr = self.bind_material(gfx, textures, materials, c.material);
+                        let addr = self.bind_material(gfx, textures, materials, stamps, c.material);
                         last_material = Some((c.material, addr));
                         addr
                     }
@@ -2003,13 +2078,17 @@ impl ShadowCaster {
             let (bones, bone_count) = match c.palette {
                 None => (0, 1),
                 Some(palette_ref) => {
-                    let (table, i) = match palette_ref {
-                        PaletteRef::Main(i) => (&mut self.main_palettes, i),
-                        PaletteRef::Own(i) => (&mut self.own_palettes, i),
+                    let shared = match palette_ref {
+                        PaletteRef::Main(i) => palettes[i],
+                        PaletteRef::Own(_) => None,
                     };
-                    if let Some(&shared) = palettes.get(&c.entity) {
+                    if let Some(shared) = shared {
                         shared
                     } else {
+                        let (table, i) = match palette_ref {
+                            PaletteRef::Main(i) => (&mut self.main_palettes, i),
+                            PaletteRef::Own(i) => (&mut self.own_palettes, i),
+                        };
                         if table[i].1 == 0 {
                             let Some(palette) = scene.palette(c).filter(|p| !p.is_empty()) else {
                                 continue;
@@ -2091,7 +2170,7 @@ impl ShadowCaster {
                     let slot = it.slot as usize;
                     if self.slot_addrs[slot] == SLOT_UNRESOLVED {
                         let id = st.materials[slot];
-                        let addr = self.bind_material(gfx, textures, materials, id);
+                        let addr = self.bind_material(gfx, textures, materials, stamps, id);
                         self.slot_addrs[slot] = addr.unwrap_or(SLOT_MISSING);
                     }
                     match self.slot_addrs[slot] {
@@ -2134,14 +2213,6 @@ impl ShadowCaster {
         } else {
             core::mem::swap(&mut self.draws, &mut self.dynamic);
         }
-        let epoch = self.epoch;
-        self.materials.retain(|_, m| {
-            let keep = m.seen == epoch;
-            if !keep {
-                gfx.destroy_buffer(m.buffer);
-            }
-            keep
-        });
         self.records_addr = if self.records.is_empty() {
             0
         } else {
@@ -2206,12 +2277,13 @@ impl ShadowCaster {
             #[cfg(feature = "shadow-point-cache")]
             let slot = self.plan[i].slot as usize;
             let (layer, level) = point_slot(slot, scene.point_full);
-            inputs.points.push(ShadowPoint {
+            inputs.points[inputs.point_count] = ShadowPoint {
                 pos: p.pos,
                 layer,
                 level,
                 width: p.width,
-            });
+            };
+            inputs.point_count += 1;
             self.maps.push(MapPass {
                 target: MapTarget::Point(slot),
                 bit: 1 << (CASCADES + i),
@@ -2443,21 +2515,18 @@ impl ShadowCaster {
     }
 
     /// Make `id`'s material record current (created on first use, rewritten when its params, texture views or
-    /// samplers change, once per frame) and return its address; `None` when the material or its base texture is
-    /// not loaded.
+    /// samplers changed) and return its address; `None` when the material or its base texture is not loaded.
     fn bind_material(
         &mut self,
         gfx: &gpu::Device,
         textures: &GpuTextures,
         materials: &Assets<GdMaterial>,
+        stamps: &super::state::Stamps<GdMaterial>,
         id: AssetId<GdMaterial>,
     ) -> Option<u64> {
-        if let Some(held) = self.materials.get(&id)
-            && held.seen == self.epoch
-        {
-            return Some(held.addr);
+        if let Some(address) = self.materials.fresh(stamps, id) {
+            return Some(address);
         }
-        let epoch = self.epoch;
         let mat = materials.get(id)?;
         let base = textures.get(mat.base.id())?;
         let detail = textures.get(mat.detail.id()).unwrap_or(base);
@@ -2468,25 +2537,10 @@ impl ShadowCaster {
             base_smp: base.sampler_index,
             detail_smp: detail.sampler_index,
         };
-        let held = self.materials.entry(id).or_insert_with(|| {
-            let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
-                label: Some("anvil_gfx_shadow_material"),
-                contents: bytemuck::bytes_of(&record),
-                usage: gpu::BufferUsages::COPY_DST,
-            });
-            MaterialRecord {
-                buffer,
-                uploaded: record,
-                addr: gfx.buffer_address(buffer),
-                seen: epoch,
-            }
-        });
-        if bytemuck::bytes_of(&held.uploaded) != bytemuck::bytes_of(&record) {
-            gfx.write_buffer(held.buffer, 0, bytemuck::bytes_of(&record));
-            held.uploaded = record;
-        }
-        held.seen = epoch;
-        Some(held.addr)
+        Some(
+            self.materials
+                .upload(gfx, "anvil_gfx_shadow_material", id, record, stamps.frame()),
+        )
     }
 
     /// Record the frame's depth passes (one per map, each clearing exactly its own target to
@@ -2681,11 +2735,7 @@ fn build_pipeline(
         depth_compare: gpu::vk::CompareOp::GREATER_OR_EQUAL,
         bias: CASTER_BIAS,
     };
-    let cull_mode = match v.cull() {
-        1 => gpu::vk::CullModeFlags::FRONT,
-        2 => gpu::vk::CullModeFlags::BACK,
-        _ => gpu::vk::CullModeFlags::NONE,
-    };
+    let cull_mode = super::state::cull(v.cull());
     let vertex_buffers = [if v.full_vertex() {
         vertex_layout()
     } else {

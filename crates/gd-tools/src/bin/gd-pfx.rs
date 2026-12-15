@@ -4,9 +4,9 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use gd_formats::{arc::Archive, pfx::Pfx};
+use gd_formats::pfx::Pfx;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -74,15 +74,7 @@ fn main() -> Result<()> {
             println!("{files} files, {errors} errors");
         }
         Cmd::Info { input } => {
-            let data = if let Some((arc, entry)) = input.split_once("::") {
-                let a = Archive::open(arc)?;
-                let e = a
-                    .find(entry)
-                    .with_context(|| format!("{entry} not in {arc}"))?;
-                a.read(e)?
-            } else {
-                std::fs::read(&input).with_context(|| input.clone())?
-            };
+            let (_, data) = gd_tools::load_input(&input)?;
             let p = Pfx::parse(&data)?;
             for e in &p.emitters {
                 println!(

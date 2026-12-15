@@ -233,12 +233,14 @@ pub fn level_str(rec: &Record, field: &str, level_index: usize) -> Option<&'stat
     }
 }
 
-/// Per-record parsed field equations ([`EXPRS`]): an append-only list, one node per field
-/// asked for (a parse failure is cached as `None`).
+/// Per-record parsed field equations ([`EXPRS`], [`SLOT_EXPRS`]): an append-only list, one node
+/// per field asked for (a parse failure is cached as `None`).
 #[derive(Default)]
 pub(crate) struct RecordExprs(spin::Once<Box<ExprNode>>);
 
 static EXPRS: Side<RecordExprs> = Side::new();
+/// [`record_expr_slots`]' table, apart from [`EXPRS`] so a field is never read both ways.
+static SLOT_EXPRS: Side<RecordExprs> = Side::new();
 
 struct ExprNode {
     field: Box<str>,
@@ -249,15 +251,37 @@ struct ExprNode {
 /// [`Expr::parse`] of `src` cached on `rec` under `field`; `None` on a parse error. The
 /// caller reads the field's string first (absent / empty fields are not cached here).
 pub fn record_expr<'r>(rec: &'r Record, field: &str, src: &str) -> Option<Derived<'r, Expr>> {
-    let Some(exprs) = EXPRS.get(rec, RecordExprs::default) else {
-        return Expr::parse(src).ok().map(Derived::Fresh);
+    cached_expr(&EXPRS, rec, field, || Expr::parse(src).ok())
+}
+
+/// [`Expr::parse_with`] of `src` and `slot` cached on `rec` under `field`, for
+/// [`Expr::eval_slots`]; `None` on a parse error. Every caller of one `field` passes the same
+/// `slot` map (the first call's parse is kept).
+pub fn record_expr_slots<'r>(
+    rec: &'r Record,
+    field: &str,
+    src: &str,
+    slot: &impl Fn(&str) -> Option<u8>,
+) -> Option<Derived<'r, Expr>> {
+    cached_expr(&SLOT_EXPRS, rec, field, || Expr::parse_with(src, slot).ok())
+}
+
+fn cached_expr<'r>(
+    table: &'r Side<RecordExprs>,
+    rec: &Record,
+    field: &str,
+    parse: impl FnOnce() -> Option<Expr>,
+) -> Option<Derived<'r, Expr>> {
+    let Some(exprs) = table.get(rec, RecordExprs::default) else {
+        return parse().map(Derived::Fresh);
     };
+    let mut parse = Some(parse);
     let mut link = &exprs.0;
     loop {
         let n = link.call_once(|| {
             Box::new(ExprNode {
                 field: field.into(),
-                expr: Expr::parse(src).ok(),
+                expr: parse.take().and_then(|p| p()),
                 next: spin::Once::new(),
             })
         });

@@ -16,6 +16,10 @@
 //!
 //! The windows close with Esc or the inventory toggle (`ServiceRequest::Close`, whoever sends it), or when
 //! gd-game closes the service (walking away, `ServiceAnswer::Closed`); [`service_answers`] owns the reset.
+//!
+//! [`Trade`] is marked changed only when a field's value changes: the input helpers take the `ResMut` itself,
+//! read through `Deref` and assign a field only after comparing it ([`set_hover`] for the hovered item), so its
+//! change flag (`doll.rs` looks, [`search_hits`], [`boxed_items`]) means a real change.
 mod panel;
 mod search;
 mod vendor;
@@ -76,6 +80,21 @@ impl Plugin for TradePlugin {
                     .after(TradeInputSet)
                     .before(gd_game::save::SaveStage::Save),
             );
+    }
+}
+
+/// [`Trade::hover`] is not `hover` (the item under the cursor and its price).
+#[inline]
+pub(crate) fn hover_differs(trade: &Trade, hover: Option<(&Item, Option<u64>)>) -> bool {
+    trade.hover.as_ref().map(|(it, price)| (it, *price)) != hover
+}
+
+/// Sets [`Trade::hover`] to `hover`, cloning and writing only when it differs. An item borrowed from `trade`
+/// itself goes through [`hover_differs`] and a plain assignment instead.
+#[inline]
+pub(crate) fn set_hover(trade: &mut ResMut<Trade>, hover: Option<(&Item, Option<u64>)>) {
+    if hover_differs(trade, hover) {
+        trade.hover = hover.map(|(it, price)| (it.clone(), price));
     }
 }
 
@@ -248,7 +267,7 @@ pub(super) fn trade_inputs(
         MessageWriter<gd_game::crafting::CraftRequest>,
         (
             Local<Option<(u64, bool, usize)>>,
-            Local<String>,
+            Local<(String, String)>,
             gd_game_core::session::NewSession,
         ),
         (

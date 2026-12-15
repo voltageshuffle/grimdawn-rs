@@ -226,9 +226,10 @@ impl TagTable {
     /// name starts with `tags`, skipping `tags_console.txt`.
     pub fn is_tag_file(file_name: &str) -> bool {
         let base = file_name.rsplit('/').next().unwrap_or(file_name);
-        base.len() >= 4
-            && base.as_bytes()[..4].eq_ignore_ascii_case(b"tags")
-            && base.to_ascii_lowercase().ends_with(".txt")
+        let b = base.as_bytes();
+        b.len() >= 4
+            && b[..4].eq_ignore_ascii_case(b"tags")
+            && b[b.len() - 4..].eq_ignore_ascii_case(b".txt")
             && !base.eq_ignore_ascii_case("tags_console.txt")
     }
 
@@ -239,10 +240,12 @@ impl TagTable {
     /// no base tag file repeats another's key.
     pub fn sort_files(paths: &mut [&str]) {
         let layer = |p: &str| {
-            let base = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
-            base.strip_prefix("tagsgdx")
-                .and_then(|r| r.get(..1).and_then(|d| d.parse::<u32>().ok()))
-                .unwrap_or(0)
+            let b = p.rsplit('/').next().unwrap_or(p).as_bytes();
+            if b.len() > 7 && b[..7].eq_ignore_ascii_case(b"tagsgdx") && b[7].is_ascii_digit() {
+                u32::from(b[7] - b'0')
+            } else {
+                0
+            }
         };
         paths.sort_by(|a, b| layer(b).cmp(&layer(a)).then(a.cmp(b)));
     }
@@ -382,8 +385,8 @@ pub mod gender {
     /// Index of feminine singular.
     pub const FEMALE: u8 = 2;
 
-    /// The marker at the start of `s` (`[ms]`..`[np]`): its gender index and its length (4).
-    fn marker_at(s: &str) -> Option<u8> {
+    /// The marker at the start of `s` (`[ms]`..`[np]`, 4 bytes): its gender index.
+    pub fn marker(s: &str) -> Option<u8> {
         let b = s.as_bytes();
         if b.len() < 4 || b[0] != b'[' || b[3] != b']' {
             return None;
@@ -394,10 +397,6 @@ pub mod gender {
             .map(|i| i as u8)
     }
 
-    pub fn marker(s: &str) -> Option<u8> {
-        marker_at(s)
-    }
-
     /// The variants of `s`: each marker's gender and its text up to the next `[` or `]`
     /// (the engine's variant end), outer spaces trimmed.
     fn variants(s: &str) -> impl Iterator<Item = (u8, &str)> {
@@ -406,7 +405,7 @@ pub mod gender {
             while let Some(p) = s[at..].find('[') {
                 let start = at + p;
                 at = start + 1;
-                let Some(g) = marker_at(&s[start..]) else {
+                let Some(g) = marker(&s[start..]) else {
                     continue;
                 };
                 let from = start + 4;
@@ -421,7 +420,7 @@ pub mod gender {
     /// A noun's display text: its leading marker and the spaces after it dropped (the text up to
     /// the next marker when there are several). Text without a marker is returned as is.
     pub fn noun(s: &str) -> &str {
-        if marker_at(s).is_some() {
+        if marker(s).is_some() {
             variants(s).next().map_or(s, |(_, v)| v)
         } else {
             s
@@ -458,7 +457,7 @@ pub mod gender {
         while i < text.len() {
             let rest = &text[i..];
             // `[[ms]…]`: an outer bracket directly in front of a marker run, closed by a `]`.
-            if rest.starts_with('[') && marker_at(&rest[1..]).is_some() {
+            if rest.starts_with('[') && marker(&rest[1..]).is_some() {
                 let pos = run_end(rest, 1);
                 if rest[pos..].starts_with(']') {
                     out.push_str(pick(&rest[1..pos], want));
@@ -467,7 +466,7 @@ pub mod gender {
                 }
             }
             // A bare marker run, up to the first `]` or non-marker `[`, or the end of the text.
-            if marker_at(rest).is_some() {
+            if marker(rest).is_some() {
                 let end = run_end(rest, 0);
                 out.push_str(pick(&rest[..end], want));
                 i += end;
@@ -484,7 +483,7 @@ pub mod gender {
     /// `[` or `]`, and the run goes on while a marker follows.
     fn run_end(s: &str, from: usize) -> usize {
         let mut end = from;
-        while marker_at(&s[end..]).is_some() {
+        while marker(&s[end..]).is_some() {
             let start = end + 4;
             end = s[start..].find(['[', ']']).map_or(s.len(), |e| start + e);
         }

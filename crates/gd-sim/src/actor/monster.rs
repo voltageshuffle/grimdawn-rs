@@ -2,8 +2,8 @@
 //!
 //! What a record and a level alone decide is baked once per (record, level) ([`MonsterBase`]: the bio, the
 //! record's and its passive skills' summed fields, conversions and racial bonuses); a rebuild adds the active
-//! buffs, the game-balance paks and the worn items on top of a copy, in the order the sums have always run, so
-//! the floats are the same.
+//! buffs, the game-balance paks and the worn items on top of a copy, in the engine's summing order, so the floats
+//! match an unbaked build.
 use super::*;
 use crate::paged::Paged;
 use gd_formats::arz::Derived;
@@ -275,7 +275,7 @@ pub fn monster_full(
         add_fields(&mut totals, &mut groups, &mut dots, r, col);
     }
     let main = items.iter().position(|i| i.sums(db).main_hand);
-    let mut regions: BTreeMap<Region, f32> = BTreeMap::new();
+    let mut regions: RegionArmor = [None; REGION_SLOTS];
     for (n, i) in items.iter().enumerate() {
         let sums = i.sums(db);
         totals
@@ -295,7 +295,7 @@ pub fn monster_full(
                 if let Some(r) = sums.region
                     && k == stat!("defensiveProtection")
                 {
-                    *regions.entry(r).or_insert(0.0) += v;
+                    *regions[r as usize].get_or_insert(0.0) += v;
                     continue;
                 }
                 totals.plain.add(k, v);
@@ -354,7 +354,7 @@ pub fn monster_full(
         SpeedClass::Monster
     };
     p.set_speeds(rules, &acc, &base.bio.base, class, false);
-    p.armor_regions = regions.into_iter().collect();
+    p.armor_regions = region_list(&regions);
     // The character's conversion order (`Player::CalculateDamageValues`, `Skill::CollectCombatParameters`):
     // `SkillManager::GetConversionAttributes` (the passives and buffs, which include the pet bonus records),
     // `Character::GetEquipConversionAttributes`, then `ContributeMiscConversionAttributes`.

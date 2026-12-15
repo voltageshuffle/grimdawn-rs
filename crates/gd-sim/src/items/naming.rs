@@ -11,7 +11,6 @@
 //! `tagItemNameAndStack` when the stack is > 1.
 use super::resolve::{NameTags, ResolvedItem};
 use crate::prelude::*;
-use alloc::string::{String, ToString};
 use gd_formats::text::{TagTable, gender, strip_markup};
 
 fn lookup<'a>(tags: &'a TagTable, tag: &'a str) -> &'a str {
@@ -89,7 +88,10 @@ pub(crate) fn compose(tags: &TagTable, n: &NameTags) -> String {
         }
         out.push_str(text);
     }
-    out.trim().to_string()
+    out.truncate(out.trim_end().len());
+    let lead = out.len() - out.trim_start().len();
+    out.drain(..lead);
+    out
 }
 
 pub fn item_name(tags: &TagTable, item: &ResolvedItem) -> String {

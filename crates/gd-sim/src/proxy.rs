@@ -734,7 +734,7 @@ pub fn pick_endless_accessory(
         ],
     };
     let mut buf = String::new();
-    let pools: Vec<(&str, i32)> = columns
+    let mut pools: Vec<(&str, i32)> = columns
         .iter()
         .map(|(p, w)| {
             (1..=5)
@@ -745,10 +745,7 @@ pub fn pick_endless_accessory(
                 .collect::<Vec<_>>()
         })
         .find(|v| !v.is_empty())?;
-    let pools: Vec<(&str, i32)> = pools
-        .into_iter()
-        .filter(|(p, _)| !used.iter().any(|u| u.eq_ignore_ascii_case(p)))
-        .collect();
+    pools.retain(|(p, _)| !used.iter().any(|u| u.eq_ignore_ascii_case(p)));
     let roll = irange(rng, 0, weight_sum(pools.iter().map(|p| p.1)));
     let mut acc = 0;
     let &(pool_name, _) = pools.iter().find(|(_, w)| {
@@ -799,23 +796,21 @@ fn run_accessory(
     trove_chance: f32,
     rng: &mut Rng,
 ) -> Option<String> {
-    let mut keys = Vec::new();
-    if difficulty == 2 {
-        keys.push("accessoryLegendary1");
-    }
-    if difficulty >= 1 {
-        keys.push("accessoryEpic1");
-    }
-    keys.push("accessory1");
-    let pool = db.get(keys.into_iter().find_map(|k| proxy.str(k))?)?;
+    let keys: &[&str] = match difficulty {
+        0 => &["accessory1"],
+        2 => &["accessoryLegendary1", "accessoryEpic1", "accessory1"],
+        _ => &["accessoryEpic1", "accessory1"],
+    };
+    let pool = db.get(keys.iter().find_map(|k| proxy.str(k))?)?;
     // A treasure trove: the pool's `ascendantFixedItem` instead (`Proxy::RunProxy`).
-    let trove = pool.str("ascendantFixedItem").map(str::to_owned);
-    let trove = trove.filter(|_| crate::ascendant::roll(rng, trove_chance));
+    let trove = pool
+        .str("ascendantFixedItem")
+        .filter(|_| crate::ascendant::roll(rng, trove_chance));
     if irange(rng, 0, 100) > pool.i32("fixedItemChance").unwrap_or(0) {
         return None;
     }
-    if trove.is_some() {
-        return trove;
+    if let Some(t) = trove {
+        return Some(t.to_owned());
     }
     fixed_item(pool, rng)
 }

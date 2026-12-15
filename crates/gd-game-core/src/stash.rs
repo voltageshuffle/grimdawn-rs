@@ -55,14 +55,14 @@ impl Stash {
     }
 }
 
-pub fn matches(names: &[String], item: &Item) -> bool {
+pub fn matches(names: &[impl AsRef<str>], item: &Item) -> bool {
     names
         .iter()
-        .any(|n| n.eq_ignore_ascii_case(&item.base_name))
+        .any(|n| n.as_ref().eq_ignore_ascii_case(&item.base_name))
 }
 
 /// How many of a reagent the player has, everywhere it can be taken from.
-pub fn count(names: &[String], inv: &Inventory, stash: &Stash) -> u32 {
+pub fn count(names: &[impl AsRef<str>], inv: &Inventory, stash: &Stash) -> u32 {
     let sacks = inv.bags.iter().chain(&stash.pages).chain(&stash.transfer);
     let items: u32 = sacks
         .flat_map(|s| &s.items)
@@ -73,7 +73,11 @@ pub fn count(names: &[String], inv: &Inventory, stash: &Stash) -> u32 {
         .materials
         .entries
         .iter()
-        .filter(|e| names.iter().any(|n| n.eq_ignore_ascii_case(&e.record)))
+        .filter(|e| {
+            names
+                .iter()
+                .any(|n| n.as_ref().eq_ignore_ascii_case(&e.record))
+        })
         .map(|e| e.count)
         .sum();
     items + stored
@@ -88,7 +92,7 @@ pub fn held(record: &String, inv: &Inventory, stash: Option<&Stash>) -> u32 {
 }
 
 pub fn take_from_sack(
-    names: &[String],
+    names: &[impl AsRef<str>],
     left: &mut u32,
     sack: &mut gd_formats::inventory::Sack<Item>,
 ) {
@@ -119,13 +123,17 @@ pub fn store_material(m: &mut gd_formats::save::gst::Reagents, record: &str, n: 
 }
 
 /// Takes `n` of a reagent (`CreateArtifactConfigCmd::TakeReagents` order).
-pub fn take(names: &[String], n: u32, inv: &mut Inventory, stash: &mut Stash) {
+pub fn take(names: &[impl AsRef<str>], n: u32, inv: &mut Inventory, stash: &mut Stash) {
     let mut left = n;
     for b in &mut inv.bags {
         take_from_sack(names, &mut left, b);
     }
     for e in &mut stash.materials.entries {
-        if left > 0 && names.iter().any(|m| m.eq_ignore_ascii_case(&e.record)) {
+        if left > 0
+            && names
+                .iter()
+                .any(|m| m.as_ref().eq_ignore_ascii_case(&e.record))
+        {
             let k = e.count.min(left);
             e.count -= k;
             left -= k;
@@ -422,6 +430,7 @@ pub enum StashRequest {
     /// the bags. Right click (use on an item) is not ported.
     Material { record: String, shift: bool },
     /// Test hook `GD_TRANSFER`: the first personal stash item to the transfer stash.
+    #[cfg(feature = "dev")]
     TestTransfer,
     /// Shift + left click on the bag item at `cell` of `bag` with the caravan open ([`quick_move`]).
     QuickMove {

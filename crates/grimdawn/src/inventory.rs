@@ -18,7 +18,7 @@
 //!   Shift is ignored.
 //! - A bag item never goes to the ground from a click (`BagWidget_HandleMouseEvent` has no drop branch).
 use crate::prelude::*;
-use gd_formats::inventory::{Footprint, Sack, overlaps};
+use gd_formats::inventory::{Footprint, overlaps};
 use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_formats::ui::Rect as URect;
@@ -604,9 +604,10 @@ fn held_overlay(
         Res<gd_game_core::pause::GamePause>,
         Res<gd_ui::apply::InvConfirm>,
     ),
+    mut wanted: Local<Vec<(URect, Color)>>,
 ) {
     // None under the game menu or a modal question (the preview's z is above the question box).
-    let mut wanted: Vec<(URect, Color)> = Vec::new();
+    wanted.clear();
     if let Some(inv) = inv
         && !pause.menu
         && !question_up(&inv, &trade, &confirm)
@@ -617,23 +618,24 @@ fn held_overlay(
             .info(h)
             .map(|i| i.size)
             .unwrap_or(Footprint { w: 1, h: 1 });
-        let mut grids: Vec<(URect, f32, &Sack<Item>)> = Vec::new();
-        if panels.character {
-            for (b, r, cell) in &layout.grids {
-                if let Some(bag) = inv.bags.get(*b) {
-                    grids.push((*r, *cell, bag));
-                }
-            }
-        }
-        if let Some(st) = stash.as_ref()
-            && matches!(trade.open, Some(crate::trade::TradeOpen::Stash { .. }))
-            && let Some((r, cell)) = trade_layout.grid
-        {
-            let pages = st.view(trade.transfer);
-            if let Some(page) = pages.get(trade.tab.min(pages.len().saturating_sub(1))) {
-                grids.push((r, cell, page));
-            }
-        }
+        // The bags (character window open), then the shown stash page (caravan open).
+        let bags = layout
+            .grids
+            .iter()
+            .filter(|_| panels.character)
+            .filter_map(|(b, r, cell)| Some((*r, *cell, inv.bags.get(*b)?)));
+        let page = stash
+            .as_ref()
+            .filter(|_| matches!(trade.open, Some(crate::trade::TradeOpen::Stash { .. })))
+            .zip(trade_layout.grid)
+            .and_then(|(st, (r, cell))| {
+                let pages = st.view(trade.transfer);
+                Some((
+                    r,
+                    cell,
+                    pages.get(trade.tab.min(pages.len().saturating_sub(1)))?,
+                ))
+            });
         let inv_scale = 1.0 / window.scale_factor();
         let mut fill = |r: URect, c: Color| {
             wanted.push((
@@ -646,16 +648,12 @@ fn held_overlay(
                 c,
             ));
         };
-        for (r, cell, sack) in grids {
+        for (r, cell, sack) in bags.chain(page) {
             if !contains(&r, p) {
                 continue;
             }
             let (x, y) = drop_cell(p, &r, cell, (sack.width, sack.height), size);
-            let overlap: Vec<_> = sack
-                .items
-                .iter()
-                .filter(|q| overlaps(q, x, y, size))
-                .collect();
+            let overlap = || sack.items.iter().filter(move |q| overlaps(q, x, y, size));
             let cell_rect = |x: u32, y: u32, w: u32, h: u32| {
                 URect::new(
                     r.x + x as f32 * cell,
@@ -664,20 +662,16 @@ fn held_overlay(
                     h as f32 * cell,
                 )
             };
-            if overlap.len() >= 2 {
-                for q in overlap {
-                    fill(
-                        cell_rect(q.x, q.y, q.size.w, q.size.h),
-                        Color::srgba(1.0, 0.0, 0.0, 0.5),
-                    );
-                }
+            let many = overlap().nth(1).is_some();
+            let tint = if many {
+                Color::srgba(1.0, 0.0, 0.0, 0.5)
             } else {
-                for q in overlap {
-                    fill(
-                        cell_rect(q.x, q.y, q.size.w, q.size.h),
-                        Color::srgba(0.0, 0.0, 1.0, 0.5),
-                    );
-                }
+                Color::srgba(0.0, 0.0, 1.0, 0.5)
+            };
+            for q in overlap() {
+                fill(cell_rect(q.x, q.y, q.size.w, q.size.h), tint);
+            }
+            if !many {
                 fill(
                     cell_rect(x, y, size.w, size.h),
                     Color::srgba(0.0, 1.0, 0.0, 0.5),
@@ -687,7 +681,7 @@ fn held_overlay(
         }
     }
     let mut it = nodes.iter_mut();
-    for (r, c) in &wanted {
+    for (r, c) in wanted.iter() {
         if let Some((_, mut node, mut bg)) = it.next() {
             let (l, t, w, h) = (Val::Px(r.x), Val::Px(r.y), Val::Px(r.w), Val::Px(r.h));
             if node.left != l {

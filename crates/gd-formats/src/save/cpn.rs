@@ -103,9 +103,8 @@ fn bstr_guarded(r: &mut Reader) -> Result<String> {
 }
 
 fn put_w(o: &mut Vec<u8>, s: &str) {
-    let u: Vec<u16> = s.encode_utf16().collect();
-    o.extend_from_slice(&(u.len() as u32).to_le_bytes());
-    for c in u {
+    o.extend_from_slice(&(s.encode_utf16().count() as u32).to_le_bytes());
+    for c in s.encode_utf16() {
         o.extend_from_slice(&c.to_le_bytes());
     }
 }
