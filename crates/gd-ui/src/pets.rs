@@ -1,7 +1,7 @@
 //! Pet portraits (upper left of the HUD) and their right-click menu. The
-//! portraits show `gd_game::pets::portrait_pets` (which pets, in which
+//! portraits show `gd_game_actors::pets::portrait_pets` (which pets, in which
 //! order); clicks toggle the pet selection ([`crate::state::pets::PetSelection`])
-//! and the menu sends [`SetPetStance`] / [`DisbandPet`]. Rules: `gd_game::pets`.
+//! and the menu sends [`SetPetStance`] / [`DisbandPet`]. Rules: `gd_game_actors::pets`.
 //!
 //! Layout, `Grim Dawn.exe` (panel loader `PlayerStatusPanel::Load`, positions
 //! `PlayerStatusPanel::LayoutPortraits`, portrait loader `PlayerPortrait::Load`, setup `PlayerPortrait::Setup`, update
@@ -60,9 +60,9 @@ use super::contains;
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
 use crate::state::pets::PetSelection;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::IdMap;
 use gd_formats::ui::{BarGraph, Rect as URect};
-use gd_game::pets::{DisbandPet, Pet, PetStances, SetPetStance, Stance, portrait_pets};
+use gd_game_actors::pets::{DisbandPet, Pet, PetStances, SetPetStance, Stance, portrait_pets};
 use gd_game_core::casting::CastOnAlly;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
@@ -107,14 +107,16 @@ impl Plugin for PetPortraitPlugin {
     }
 }
 
-#[derive(Resource, Default, Clone, Copy, PartialEq)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct PetMenu(pub Option<(Entity, Vec2)>);
+anvil_ecs::resources!(PetMenu);
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PortraitLayout {
     pub portraits: Vec<PortraitHit>,
     pub menu: Option<(URect, f32)>,
 }
+anvil_ecs::resources!(PortraitLayout);
 
 /// The frame (`BackgroundImagePet`, the rect a cast with an armed slot needs) and the stance bitmap.
 #[derive(Clone, PartialEq)]
@@ -152,7 +154,6 @@ struct Shown {
     buffs: Vec<String>,
 }
 
-#[derive(Component)]
 struct PetBarFill {
     pet: Entity,
     mana: bool,
@@ -160,12 +161,13 @@ struct PetBarFill {
     rect: URect,
     inv: f32,
 }
+anvil_ecs::components!(PetBarFill);
 
-#[derive(Component)]
 struct PortraitFlash {
     life: f32,
     left: f32,
 }
+anvil_ecs::components!(PortraitFlash);
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
@@ -184,7 +186,7 @@ fn build(
     // The pet records' (StatusIcon, StatusIconRed), keyed by record address, cleared with a new session; and the
     // frame's portraits (pet, icon, stance, selected, its `HudValues::pet_buffs` index), a reused buffer.
     (mut icons, mut seen): (
-        Local<HashMap<usize, (&'static str, &'static str)>>,
+        Local<IdMap<usize, (&'static str, &'static str)>>,
         Local<Vec<(Entity, &'static str, Stance, bool, Option<usize>)>>,
     ),
     mut built: Local<Option<(UVec3, Vec<Shown>, PetMenu, Option<usize>)>>,
@@ -317,10 +319,10 @@ fn build(
     let dist = f("panelDistance") * s;
     let rect = |ui: &Ui, pos: Vec2, k: &str| {
         URect::new(
-            pos.x + ui.sc(f(&format!("{k}X"))),
-            pos.y + ui.sc(f(&format!("{k}Y"))),
-            ui.sc(f(&format!("{k}Width"))),
-            ui.sc(f(&format!("{k}Height"))),
+            pos.x + ui.sc(f(&text!(k, "X"))),
+            pos.y + ui.sc(f(&text!(k, "Y"))),
+            ui.sc(f(&text!(k, "Width"))),
+            ui.sc(f(&text!(k, "Height"))),
         )
     };
     let field = |k: &str| rec.str(k).unwrap_or("");
@@ -550,7 +552,7 @@ fn test_hooks(
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn clicks(
     buttons: Res<ButtonInput<MouseButton>>,
-    armed: Res<gd_game::hotbar::ArmedSlot>,
+    armed: Res<gd_game_actors::hotbar::ArmedSlot>,
     window: Res<Window>,
     layout: Res<PortraitLayout>,
     mut menu: ResMut<PetMenu>,

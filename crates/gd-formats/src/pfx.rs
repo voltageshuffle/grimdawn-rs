@@ -8,8 +8,10 @@
 //! `CurveData::BinaryRead`).
 use crate::sym::Sym;
 use crate::util::{Reader, byte_list};
-use alloc::{string::String, vec, vec::Vec};
-use anyhow::{Result, bail, ensure};
+use anvil_platform::error::Result;
+use anvil_platform::string::StrExt;
+use anvil_platform::{bail, ensure};
+use anvil_platform::{string::String, vec, vec::Vec};
 
 pub const VERSION: u32 = 101;
 pub const NUM_CURVES: usize = 26;
@@ -17,7 +19,7 @@ pub const NUM_BOOLS: usize = 14;
 
 /// Piecewise-linear curve (`GAME::CurveData`). `x` runs over `[0, domain]`
 /// (seconds of particle life or of emitter time), `y` over `[0, range]`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Curve {
     pub domain: f32,
     pub range: f32,
@@ -56,7 +58,7 @@ impl Curve {
 }
 
 /// Spawn volume (`ints[0]`, `Emitter::EmitParticle`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     /// 0: uniform in a ball of the emission radius.
     Sphere,
@@ -87,7 +89,7 @@ impl Shape {
 
 /// Blend mode implied by the shader (`EmitterData::UpdateShader` and
 /// the shaders' src/dst blend states).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Blend {
     /// `particleadditive*`: SrcAlpha, One (sort order 6100).
     Additive,
@@ -141,7 +143,7 @@ pub mod curve {
     pub const LIGHT_RADIUS: usize = 25;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Emitter {
     pub name: String,
     /// The flipbook `.tex`, `None` for an emitter without one.
@@ -149,15 +151,14 @@ pub struct Emitter {
     pub shader: String,
     /// Decal placed where each particle dies (`DecalType` record), usually none.
     pub drop_decal: Option<Sym>,
-    /// Read through the accessors below; unread slots: bools[8] scales the light by the night factor,
-    /// bools[13] shows the light at every light-quality setting.
+    /// Read through the accessors below; unread slots: `bools[8]` scales the light by the night factor,
+    /// `bools[13]` shows the light at every light-quality setting.
     pub bools: [bool; NUM_BOOLS],
-    /// ints[0]: spawn shape.
+    /// `ints[0]`: spawn shape.
     pub shape: Shape,
-    pub shape_raw: i32,
-    /// ints[1]: flipbook fps; 0 = frames spread over the particle's life.
+    /// `ints[1]`: flipbook fps; 0 = frames spread over the particle's life.
     pub fps: i32,
-    /// floats[0]: particle life, seconds.
+    /// `floats[0]`: particle life, seconds.
     pub life: f32,
     /// floats[1..3]: initial emitter rotation about X, Y, Z, degrees (`Emitter::Reset`).
     pub rotation: [f32; 3],
@@ -170,45 +171,45 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    /// bools[0]: emitter time wraps (else emission stops after `duration`).
+    /// `bools[0]`: emitter time wraps (else emission stops after `duration`).
     pub fn looping(&self) -> bool {
         self.bools[0]
     }
-    /// bools[1]: particles live in the emitter's space (move with it).
+    /// `bools[1]`: particles live in the emitter's space (move with it).
     pub fn local(&self) -> bool {
         self.bools[1]
     }
-    /// bools[2]: billboards aligned to (and stretched along) velocity.
+    /// `bools[2]`: billboards aligned to (and stretched along) velocity.
     pub fn velocity_aligned(&self) -> bool {
         self.bools[2]
     }
-    /// bools[3]: particles fly towards the emitter origin and die there.
+    /// `bools[3]`: particles fly towards the emitter origin and die there.
     pub fn converge(&self) -> bool {
         self.bools[3]
     }
-    /// bools[4]: random initial rotation 0..359°.
+    /// `bools[4]`: random initial rotation 0..359°.
     pub fn random_rotation(&self) -> bool {
         self.bools[4]
     }
-    /// bools[5]: emission direction flattened to the XZ plane.
+    /// `bools[5]`: emission direction flattened to the XZ plane.
     pub fn horizontal(&self) -> bool {
         self.bools[5]
     }
-    /// bools[6]: emitter carries a point light (curves 22–25).
+    /// `bools[6]`: emitter carries a point light (curves 22–25).
     pub fn light(&self) -> bool {
         self.bools[6]
     }
-    /// bools[7]: light casts shadows (`Emitter::UpdateLight`: the light's
+    /// `bools[7]`: light casts shadows (`Emitter::UpdateLight`: the light's
     /// shadow priority is 1 when set, else 0; the bools sit in `EmitterData.bools`).
     pub fn light_shadows(&self) -> bool {
         self.bools[7]
     }
-    /// bools[11]: the light is in simple mode (`Emitter::UpdateLight` copies it to the
+    /// `bools[11]`: the light is in simple mode (`Emitter::UpdateLight` copies it to the
     /// light's `Light.simpleMode`): `Light::AddToScene` gives it neither specular nor a shadow.
     pub fn light_simple(&self) -> bool {
         self.bools[11]
     }
-    /// bools[10]: billboards lie in the emitter's XZ plane (`orientVertically`).
+    /// `bools[10]`: billboards lie in the emitter's XZ plane (`orientVertically`).
     pub fn orient_vertically(&self) -> bool {
         self.bools[10]
     }
@@ -240,7 +241,7 @@ impl Emitter {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Pfx {
     pub emitters: Vec<Emitter>,
 }
@@ -250,7 +251,7 @@ impl Pfx {
         let mut r = Reader::new(data);
         let ver = r.u32()?;
         if ver != VERSION {
-            bail!("pfx version {ver}, expected {VERSION}");
+            bail!("pfx version ", ver, ", expected ", VERSION);
         }
         let mut emitters = Vec::new();
         while r.remaining() > 0 {
@@ -266,38 +267,41 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
     // Pre-PFX1 data goes through EmitterData::OldBinaryRead; no stock file uses it.
     ensure!(
         magic == b"PFX1",
-        "emitter \"{name}\": magic {}, old format not supported",
-        byte_list(magic, true)
+        "emitter \"",
+        name,
+        "\": magic ",
+        byte_list(magic, true),
+        ", old format not supported"
     );
     let _zero = r.u32()?;
     let body = r.u32()? as usize;
     let start = r.pos;
     let n = r.u32()? as usize;
-    ensure!(n <= 3, "emitter \"{name}\": {n} strings");
+    ensure!(n <= 3, "emitter \"", name, "\": ", n, " strings");
     let mut strs = [String::new(), String::new(), String::new()];
     for s in strs.iter_mut().take(n) {
         *s = r.string()?;
     }
     let n = r.u32()? as usize;
-    ensure!(n <= NUM_BOOLS, "emitter \"{name}\": {n} bools");
+    ensure!(n <= NUM_BOOLS, "emitter \"", name, "\": ", n, " bools");
     let mut bools = [false; NUM_BOOLS];
     for b in bools.iter_mut().take(n) {
         *b = r.u32()? != 0;
     }
     let n = r.u32()? as usize;
-    ensure!(n <= 2, "emitter \"{name}\": {n} ints");
+    ensure!(n <= 2, "emitter \"", name, "\": ", n, " ints");
     let mut ints = [0i32; 2];
     for i in ints.iter_mut().take(n) {
         *i = r.i32()?;
     }
     let n = r.u32()? as usize;
-    ensure!(n <= 4, "emitter \"{name}\": {n} floats");
+    ensure!(n <= 4, "emitter \"", name, "\": ", n, " floats");
     let mut floats = [10.0f32, 0.0, 0.0, 0.0];
     for f in floats.iter_mut().take(n) {
         *f = r.f32()?;
     }
     let n = r.u32()? as usize;
-    ensure!(n <= NUM_CURVES, "emitter \"{name}\": {n} curves");
+    ensure!(n <= NUM_CURVES, "emitter \"", name, "\": ", n, " curves");
     let mut curves = vec![Curve::default(); NUM_CURVES];
     for c in curves.iter_mut().take(n) {
         c.domain = r.f32()?;
@@ -305,7 +309,11 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
         let k = r.u32()? as usize;
         ensure!(
             k <= r.remaining() / 8,
-            "emitter \"{name}\": curve with {k} points"
+            "emitter \"",
+            name,
+            "\": curve with ",
+            k,
+            " points"
         );
         c.points = (0..k)
             .map(|_| Ok([r.f32()?, r.f32()?]))
@@ -313,7 +321,11 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
     }
     ensure!(
         r.pos - start == body,
-        "emitter \"{name}\": body {body} bytes, read {}",
+        "emitter \"",
+        name,
+        "\": body ",
+        body,
+        " bytes, read ",
         r.pos - start
     );
     let [texture, shader, drop_decal] = strs;
@@ -345,7 +357,6 @@ fn read_emitter(r: &mut Reader) -> Result<Emitter> {
         drop_decal: (!drop_decal.is_empty()).then(|| Sym::new(&drop_decal)),
         bools,
         shape: Shape::from_int(ints[0]),
-        shape_raw: ints[0],
         fps: ints[1],
         life: floats[0],
         rotation: [floats[1], floats[2], floats[3]],

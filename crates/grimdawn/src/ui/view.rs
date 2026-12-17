@@ -13,15 +13,16 @@
 //! every change regardless.
 use crate::afflictions::Afflictions;
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 use gd_game::sheet_dps::{SheetDps, SheetDpsValues};
-use gd_game_core::casting::Caster;
+use gd_game_core::casting::{Caster, SLOTS};
 use gd_game_core::combat::{Combatant, Profiles};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{EffectiveSkills, Player};
 use gd_game_core::progress::PlayerProgress;
 use gd_game_core::rules::CombatRules;
 use gd_game_core::session::LoadedCharacter;
-use gd_ui::hud::HudSlot;
+use gd_ui::hud::{HudSlot, SKILL_SLOTS};
 use gd_ui::status::{BuffBar, DotIcon, debuff_icons};
 use gd_ui::{HudValues, HudVitals};
 
@@ -35,7 +36,7 @@ type PlayerParts<'a> = (
     Option<&'a gd_game_core::weapon_pool::PoolCharges>,
     Option<&'a gd_game_core::skill_buffs::ReceivedBuffs>,
     Option<&'a gd_game_core::casting::Shields>,
-    Option<&'a gd_game::combo::Combo>,
+    Option<&'a gd_game_actors::combo::Combo>,
     Option<Ref<'a, gd_game_core::weapon_pool::SkillLinks>>,
     Option<&'a gd_game_core::casting::PotionOverTime>,
 );
@@ -73,7 +74,7 @@ struct PetIconInputs {
 impl PetIconInputs {
     fn matches(
         &self,
-        pet: &gd_game::pets::Pet,
+        pet: &gd_game_actors::pets::Pet,
         da: Option<&gd_game_core::casting::DamageAuras>,
         received: (Option<anvil_ecs::change_detection::Tick>, usize),
     ) -> bool {
@@ -95,7 +96,7 @@ impl PetIconInputs {
                 .map(|a| a.skill))
     }
     fn of(
-        pet: &gd_game::pets::Pet,
+        pet: &gd_game_actors::pets::Pet,
         da: Option<&gd_game_core::casting::DamageAuras>,
         received: (Option<anvil_ecs::change_detection::Tick>, usize),
     ) -> Self {
@@ -153,9 +154,9 @@ pub fn collect(
     (skill_undo, reclaim, devotion_state, stash, factions, devotion_undo): (
         Res<gd_game::points::SkillUndo>,
         Option<Res<gd_game::reclamation::SkillReclamation>>,
-        Option<Res<gd_game::devotion::DevotionState>>,
+        Option<Res<gd_game_core::devotion::DevotionState>>,
         Option<Res<gd_game_core::stash::Stash>>,
-        Option<Res<gd_game::factions::PlayerFactions>>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
         Res<gd_game::devotion::DevotionUndo>,
     ),
     player: Query<PlayerParts, With<Player>>,
@@ -166,13 +167,13 @@ pub fn collect(
         Res<gd_game_core::session::GameMode>,
         Option<Res<gd_game_core::save::MapLayout>>,
         Res<gd_game_core::inventory::Inventory>,
-        Option<Res<gd_game::combo::ComboRules>>,
+        Option<Res<gd_game_actors::combo::ComboRules>>,
     ),
     (pets, mut bar, mut fresh, mut strip_seen): (
         Query<
             (
                 Entity,
-                &gd_game::pets::Pet,
+                &gd_game_actors::pets::Pet,
                 Option<&gd_game_core::casting::DamageAuras>,
                 Option<Ref<gd_game_core::skill_buffs::ReceivedBuffs>>,
             ),
@@ -186,7 +187,7 @@ pub fn collect(
         Res<gd_game::play_stats::PlayCounts>,
         Query<
             (
-                &gd_game::pets::Pet,
+                &gd_game_actors::pets::Pet,
                 &Combatant,
                 Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
             ),
@@ -199,8 +200,8 @@ pub fn collect(
             Option<Ref<gd_game_core::skill_buffs::ReceivedBuffs>>,
             Option<&gd_game_core::monsters::Monster>,
         )>,
-        Query<&gd_game::challenge_areas::InChallengeArea, With<Player>>,
-        Res<gd_game::challenge_areas::ChallengeAreas>,
+        Query<&gd_game_actors::challenge_areas::InChallengeArea, With<Player>>,
+        Res<gd_game_actors::challenge_areas::ChallengeAreas>,
     ),
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
@@ -233,11 +234,14 @@ pub fn collect(
     });
     changed |= put(&mut v.devotion_reclaim, dv);
     changed |= put(&mut v.devotion_undo, devotion_undo.available());
-    if let Some(f) = &factions
-        && v.factions != f.list
-    {
-        v.factions.clone_from(&f.list);
-        changed = true;
+    // The window reads only the first `FACTION_COUNT` entries; a loaded file may carry more.
+    if let Some(f) = &factions {
+        let list = &f.list[..f.list.len().min(gd_rules::faction::FACTION_COUNT)];
+        if v.factions[..] != *list {
+            v.factions.clear();
+            v.factions.extend_from_slice(list);
+            changed = true;
+        }
     }
     let name = match &loaded {
         Some(c) => Some(&c.0.header.name),
@@ -434,9 +438,9 @@ pub fn collect(
                 let pet = pet.map(|p| {
                     let bonuses = loadout
                         .and_then(|l| {
-                            data.db
-                                .get_sym(p.0.record)
-                                .map(|r| gd_game::pets::pet_sheet_bonuses(&data, l, received, r))
+                            data.db.get_sym(p.0.record).map(|r| {
+                                gd_game_actors::pets::pet_sheet_bonuses(&data, l, received, r)
+                            })
                         })
                         .unwrap_or_default();
                     (p.1.profile, p.0.buff_stats(data.db, p.2), bonuses)
@@ -508,15 +512,19 @@ pub fn collect(
                 cache.6 = stat_key;
                 if cache.5 != v.stats {
                     debug!(
-                        "sheet {:?}",
-                        cache
-                            .5
-                            .iter()
-                            .filter(|(k, _)| {
-                                k.name().ends_with("Number") && !k.name().contains("Resist")
-                            })
-                            .take(40)
-                            .collect::<Vec<_>>()
+                        "sheet ",
+                        Join(
+                            &cache
+                                .5
+                                .iter()
+                                .filter(|(k, _)| {
+                                    k.name().ends_with("Number") && !k.name().contains("Resist")
+                                })
+                                .take(40)
+                                .map(|(k, _)| k.name())
+                                .collect::<Vec<_>>(),
+                            ", "
+                        )
                     );
                     publish_rows(&mut v.stats, &cache.5);
                     changed = true;
@@ -536,21 +544,19 @@ pub fn collect(
             changed = true;
         }
         if let Some(c) = caster {
-            if skills_changed || cache.4 != c.slots || v.hotbar.len() != c.slots.len() {
-                v.hotbar = c
-                    .slots
-                    .iter()
-                    .map(|s| s.and_then(|s| gd_ui::hotbar_pick::option_icon(&data, s, &v.skills)))
-                    .collect();
-                cache.4.clear();
-                cache.4.extend_from_slice(&c.slots);
+            if skills_changed || cache.4 != c.slots {
+                v.hotbar = c.slots.map(|s| {
+                    s.and_then(|s| gd_ui::hotbar_pick::option_icon(&data, s, &v.skills))
+                        .map(|path| Sym::new(&path))
+                });
+                cache.4 = c.slots;
                 changed = true;
             }
             let max = profiles[cb.profile].sheet.energy;
             vitals.energy = c.energy.min(max);
             vitals.energy_max = max;
             vitals.energy_reserved = profiles[cb.profile].sheet.energy_reserve;
-            gd_ui::cooldown::slots(c, v.hotbar_row, &v.hotbar_labels, &mut vitals.cooldowns);
+            gd_ui::cooldown::slots(c, v.hotbar_row, &mut vitals.cooldowns);
             hot_slot_states(
                 &profiles,
                 &data,
@@ -766,8 +772,8 @@ impl EnergyRule {
 /// inputs invalidate it when they change).
 #[derive(Default)]
 pub struct HotCache(
-    Option<((u32, u32), usize, Vec<Option<Sym>>)>,
-    Vec<HotStatic>,
+    Option<((u32, u32), usize, [Option<Sym>; SLOTS])>,
+    ArrayVec<HotStatic, SKILL_SLOTS>,
 );
 
 /// The shown hot slots' state overlays ([`gd_ui::hud::HotSlotState`],
@@ -789,7 +795,7 @@ fn hot_slot_states(
     row: usize,
     inputs_changed: bool,
     cache: &mut HotCache,
-    out: &mut Vec<gd_ui::hud::HotSlotState>,
+    out: &mut ArrayVec<gd_ui::hud::HotSlotState, SKILL_SLOTS>,
 ) {
     use gd_sim::skill_tooltip::{HotState, hot_state};
     use gd_ui::hud::{HotSlotState, SlotLook};
@@ -805,7 +811,7 @@ fn hot_slot_states(
         };
     if stale {
         cache.1 = hot_statics(profiles, data, book, c, loadout, links, rules, cb, row);
-        cache.0 = Some((key, row, c.slots.to_vec()));
+        cache.0 = Some((key, row, c.slots));
     }
     out.extend(cache.1.iter().map(|s| {
         let active = loadout.is_some_and(|l| {
@@ -850,7 +856,7 @@ fn hot_statics(
     rules: Option<&CombatRules>,
     cb: &Combatant,
     row: usize,
-) -> Vec<HotStatic> {
+) -> ArrayVec<HotStatic, SKILL_SLOTS> {
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2, energy_potion, health_potion};
     use gd_sim::skill_tooltip::SkillTipCtx;
     let tags = data.tags();
@@ -876,7 +882,7 @@ fn hot_statics(
         (s, skill)
     });
     let grants = loadout.map(|l| gd_sim::skills::item_skill_grants(data.db, &l.items));
-    let mut out = Vec::new();
+    let mut out = ArrayVec::new();
     for (slot, skill) in shown {
         let Some(skill) = skill else { continue };
         let is_default = skill == evade || skill == health_potion() || skill == energy_potion();
@@ -945,7 +951,7 @@ pub struct StripSeen {
     target: Option<Entity>,
     keys: Vec<StripKey>,
     /// The last [`target_strip`] output and its inputs: the received buffs' change tick and count (their timers
-    /// tick without a change tick, `gd_game::skill_buffs::run_buffs`; an expiry only shrinks the list) and the
+    /// tick without a change tick, `gd_game_actors::skill_buffs::run_buffs`; an expiry only shrinks the list) and the
     /// afflictions' change tick.
     strip: Vec<(StripKey, gd_ui::status::TargetDebuff)>,
     src: (
@@ -1085,7 +1091,7 @@ pub struct SheetCache(
     gd_sim::sheet::Rows<gd_sim::sheet::RollValues>,
     gd_sim::sheet::ArmorBreakdown,
     /// The caster's hot slots the hotbar icons were built from.
-    Vec<Option<Sym>>,
+    [Option<Sym>; SLOTS],
     /// Sheet rows + play stat rows (what `HudValues::stats` shows).
     gd_sim::sheet::Rows<String>,
     /// The play-stat values the stat rows were built from (the minute of play time, kills, champion
@@ -1170,8 +1176,8 @@ fn sheet(
     loadout: Option<&gd_game_core::player::Loadout>,
     pet: Option<&(
         u32,
-        Vec<(alloc::borrow::Cow<gd_formats::arz::Record>, usize)>,
-        Vec<(alloc::borrow::Cow<gd_formats::arz::Record>, usize)>,
+        Vec<(anvil_platform::borrow::Cow<gd_formats::arz::Record>, usize)>,
+        Vec<(anvil_platform::borrow::Cow<gd_formats::arz::Record>, usize)>,
     )>,
     reduction: &gd_sim::sheet::Reductions,
     foes: &gd_sim::sheet::LastFoes,
@@ -1193,7 +1199,7 @@ fn sheet(
             gd_sim::skills::sheet_augments(data.db, data.skill_trees(), &l.items);
         stats.extend(gd_sim::sheet::augment_rows(all, masteries));
         fn refs<'a>(
-            v: &'a [(alloc::borrow::Cow<gd_formats::arz::Record>, usize)],
+            v: &'a [(anvil_platform::borrow::Cow<gd_formats::arz::Record>, usize)],
         ) -> Vec<(&'a gd_formats::arz::Record, usize)> {
             v.iter().map(|(r, li)| (&**r, *li)).collect()
         }
@@ -1213,7 +1219,7 @@ fn sheet(
             let red = if reduction.damage { "^r" } else { "" };
             stats.insert(
                 [Row::ListSkillDmg0, Row::ListSkillDmg1][n],
-                format!("{red}{}", SheetDps::hit_text(dps.hits[n])),
+                format!(red, SheetDps::hit_text(dps.hits[n])),
             );
         }
     }

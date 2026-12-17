@@ -9,7 +9,7 @@
 use super::material::PassStates;
 use crate::prelude::*;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EnvmapMaterial {
     pub base: Handle<Image>,
     pub envmap: Handle<Image>,

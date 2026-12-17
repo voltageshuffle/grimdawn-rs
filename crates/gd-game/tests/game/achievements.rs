@@ -29,7 +29,7 @@ fn kill_record(g: &TestGame, id: &str) -> String {
 
 /// A `Kill` achievement: the player's kill of its record unlocks it; a kill without credit does not, and the
 /// Ultimate-only and hardcore-only variants of the same kill stay locked on Normal softcore.
-#[test]
+#[test_case]
 fn kill_achievement_unlocks_on_the_players_kill() {
     let Some(mut g) = TestGame::new_character("AchKill", false, false) else {
         return;
@@ -38,13 +38,13 @@ fn kill_achievement_unlocks_on_the_players_kill() {
     g.steps(2);
     let record = kill_record(&g, "ACH013");
     kill(&mut g, &record, None);
-    assert!(!has(&g, "ACH013"), "a kill without the player's credit");
+    assert!(!has(&g, "ACH013"));
     kill(&mut g, &record, Some(p));
     assert!(has(&g, "ACH013"));
-    assert!(!has(&g, "ACH014"), "the Ultimate variant");
-    assert!(!has(&g, "ACH017"), "the hardcore variant");
+    assert!(!has(&g, "ACH014"));
+    assert!(!has(&g, "ACH017"));
     // A record no Kill achievement lists unlocks nothing.
     let before = unlocked(&g).len();
     kill(&mut g, "records/creatures/enemies/zombie_a01.dbr", Some(p));
-    assert_eq!(unlocked(&g).len(), before);
+    assert!(unlocked(&g).len() == before);
 }

@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-world"
 version.workspace = true
@@ -11,11 +14,9 @@ license = "MIT"
 dev = ["gd-game-core/dev"]
 
 [dependencies]
-anyhow.workspace = true
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
 anvil-tasks = { workspace = true }
-anvil-utils = { workspace = true }
 anvil-base = { workspace = true }
 anvil-app = { workspace = true }
 anvil-platform = { workspace = true }
@@ -23,7 +24,7 @@ anvil-scene = { workspace = true }
 anvil-gfx = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
+gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
 gd-render = { path = "../gd-render" }
 gd-sim = { path = "../gd-sim" }
-log.workspace = true

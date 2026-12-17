@@ -2,7 +2,7 @@
 //! share: one cache, resolved on first use, cleared when the mod data changes.
 
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::IdMap;
 use gd_game_core::data::GameData;
 use gd_ui::state::hover::Interact;
 use gd_ui_kit::text::FontCache;
@@ -20,13 +20,14 @@ impl Plugin for RecordFactsPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RecordFacts {
     /// Object, friend, enemy (`GameEngine::LoadFromDatabase`).
     colours: Option<[Vec3; 3]>,
     /// Keyed by the record's `&'static str` address.
-    records: HashMap<usize, RecordFact>,
+    records: IdMap<usize, RecordFact>,
 }
+anvil_ecs::resources!(RecordFacts);
 
 pub struct RecordFact {
     /// `Actor::GetRadius`.
@@ -77,7 +78,7 @@ impl RecordFacts {
         *self.colours.get_or_insert_with(|| {
             let r = data.db.get(ENGINE);
             let c = |k: &str, d: [f32; 3]| {
-                let f = |ch: &str, d: f32| r.and_then(|r| r.f32(&format!("{k}.{ch}"))).unwrap_or(d);
+                let f = |ch: &str, d: f32| r.and_then(|r| r.f32(&text!(k, ".", ch))).unwrap_or(d);
                 Vec3::new(f("R", d[0]), f("G", d[1]), f("B", d[2]))
             };
             [
@@ -110,7 +111,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
         if prof.is_empty() {
             base
         } else {
-            format!("{base} - {}", tag(prof))
+            format!(base, " - ", tag(prof))
         }
     } else {
         // `Monster::GetGameDescription`: the classification's colour code first.
@@ -123,7 +124,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
             "bossMonsterColor",
         ][cls as usize];
         let code = engine.and_then(|e| e.str(key)).unwrap_or_default();
-        format!("{code}{}", tag(s("description")))
+        format!(code, tag(s("description")))
     };
     // `Monster::GetRaceText` (`GameEngine::GetMonsterRaceTagSingular`:
     // `RaceNNN` → `tagRaceNNN`, 1 ≤ NNN ≤ `numMonsterRaces`).
@@ -139,7 +140,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
                 .and_then(|n| n.parse::<i32>().ok())
                 .is_some_and(|n| (1..=races).contains(&n));
             tag(&if known {
-                format!("tag{x}")
+                format!("tag", x)
             } else {
                 "noTagUnknownRace".to_owned()
             })

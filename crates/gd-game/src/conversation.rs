@@ -36,7 +36,7 @@ impl Plugin for ConversationPlugin {
     }
 }
 
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum ConversationRequest {
     /// Talk to a story NPC (object id). Ignored while a conversation is open.
     Talk(u32),
@@ -45,9 +45,10 @@ pub enum ConversationRequest {
     NextPage,
     Close,
 }
+anvil_ecs::messages!(ConversationRequest);
 
 /// The open conversation. `version` changes with every change of `view`.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Conversation {
     pub view: Option<DialogView>,
     pub version: u64,
@@ -65,6 +66,7 @@ pub struct Conversation {
     /// Taken when the window opens.
     close_distance: f32,
 }
+anvil_ecs::resources!(Conversation);
 
 impl Conversation {
     fn set(&mut self, view: Option<DialogView>) {
@@ -92,7 +94,6 @@ pub fn close_distance(rec: Option<&gd_formats::arz::Record>) -> f32 {
 }
 
 /// Applies the requests, then closes the window when the player walked away or the NPC left.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn run_conversations(
     rt: Option<NonSendMut<StoryRuntime>>,
@@ -101,7 +102,7 @@ pub fn run_conversations(
     players: Query<&Transform, With<Player>>,
     actors: Query<(&StoryActor, &Transform)>,
     data: Res<GameData>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mut says: MessageWriter<crate::trade::NpcSay>,
     ids: Query<(Entity, &StoryActor)>,
 ) {
@@ -126,7 +127,7 @@ pub fn run_conversations(
                     says.write(crate::trade::NpcSay::Greet(e));
                 }
                 if let Some(v) = &v {
-                    info!("conversation: {}: {}", v.speaker, v.text);
+                    info!("conversation: ", v.speaker, ": ", v.text);
                 }
                 let record = rt
                     .story
@@ -160,7 +161,7 @@ pub fn run_conversations(
             {
                 let next = rt.host.choose(&mut rt.story, *step);
                 if let Some(n) = &next {
-                    info!("conversation: {}: {}", n.speaker, n.text);
+                    info!("conversation: ", n.speaker, ": ", n.text);
                 }
                 conv.set(next);
             }
@@ -184,13 +185,17 @@ pub fn run_conversations(
         .zip(actors.iter().find(|(a, _)| a.0 == npc))
         .is_some_and(|(p, (_, a))| p.translation.distance(a.translation) <= conv.close_distance);
     if !in_world || !near {
-        debug!("conversation: closed (npc in world {in_world}, near {near})");
+        debug!(
+            "conversation: closed (npc in world ",
+            in_world, ", near ", near, ")"
+        );
         rt.host.choose(&mut rt.story, DialogView::END);
         conv.set(None);
     }
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConversationStage {
     Run,
 }
+anvil_ecs::system_sets!(ConversationStage { Run });

@@ -10,10 +10,16 @@
 //!
 //! The kit reads gameplay data only; it sends no requests and mutates no gameplay state.
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
-extern crate alloc;
 #[cfg(test)]
-extern crate std;
+anvil_platform::test_entry!();
 
 pub mod prelude {
     pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
@@ -27,6 +33,7 @@ pub mod prelude {
         ImageNode, Node, Overflow, UiRect, UiSeq, UiSeqCounter, UiSystems, UiTransform, Val,
         ZIndex,
     };
+    pub use anvil_platform::log::{debug, error, info, trace, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
@@ -34,7 +41,6 @@ pub mod prelude {
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_scene::window::Window;
     pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, trace, warn};
 }
 
 pub mod additive;
@@ -46,6 +52,7 @@ pub mod masked;
 pub mod state;
 pub mod text;
 pub mod tip;
+mod truetype;
 pub mod widgets;
 
 pub use anvil_gfx::ui::{UiSeq, UiSeqCounter};
@@ -72,18 +79,21 @@ pub fn classic(options: Option<&gd_game_core::options::GameOptions>) -> bool {
 
 /// Window input systems: before the player's click-to-move and world clicks, so a click on a window
 /// never reaches the world.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UiInputSet;
+anvil_ecs::system_sets!(UiInputSet);
 
 /// Everything that shows or reads the playing session (`AppState::InGame`); [`UiInputSet`] and
 /// [`HudSet`] are inside it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UiPlaySet;
+anvil_ecs::system_sets!(UiPlaySet);
 
 /// The HUD chain, after [`gd_game_core::inventory::InventorySet`] so a click's result is applied
 /// before the rebuild reads it. What reads or extends the built HUD runs `.after(HudSet)`.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HudSet;
+anvil_ecs::system_sets!(HudSet);
 
 /// Whether the left mouse button was released this frame, from the raw messages: after
 /// `ButtonInput::reset_all` the release is never recorded.
@@ -160,7 +170,6 @@ pub enum TextAt {
     },
 }
 
-#[derive(Component)]
 pub struct LiveText {
     at: TextAt,
     s: f32,
@@ -168,6 +177,7 @@ pub struct LiveText {
     screen: Vec2,
     shown: String,
 }
+anvil_ecs::components!(LiveText);
 
 impl LiveText {
     pub fn set(
@@ -252,12 +262,13 @@ impl Ui<'_, '_, '_> {
 
 /// The frame a rebuilt overlay's root was spawned: a fresh UI root is not drawn on its first frame,
 /// so [`retire_roots`] keeps the root being replaced until its successor is drawn.
-#[derive(Component)]
 pub struct RootFrame(pub u32);
+anvil_ecs::components!(RootFrame);
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct FrameRoots<'w, 's> {
     roots: Query<'w, 's, (Entity, &'static RootFrame, &'static RootTag)>,
+}
 }
 
 impl FrameRoots<'_, '_> {
@@ -271,29 +282,25 @@ impl FrameRoots<'_, '_> {
 /// Despawns an overlay's old roots: all of them when `clear`; else every root but the newest, once
 /// the newest has been drawn (spawned before `frame`) or `replacing`. Returns the root that stays;
 /// an overlay updating parts in place must only touch parts under it (the others' despawn is queued).
-pub fn retire_roots(
+pub fn retire_roots<I: Iterator<Item = (Entity, u32)>>(
     commands: &mut Commands,
-    roots: impl Iterator<Item = (Entity, u32)>,
+    roots: impl Fn() -> I,
     frame: u32,
     replacing: bool,
     clear: bool,
 ) -> Option<Entity> {
-    let roots: Vec<(Entity, u32)> = roots.collect();
-    // Entity's own Ord is descending in index (inverted NonMax bits) — key on the index.
-    let newest = roots
-        .iter()
-        .max_by_key(|r| (r.1, r.0.index().index()))
-        .copied();
-    for (e, f) in &roots {
-        let keep = !clear && Some((*e, *f)) == newest;
+    // Entity's own Ord is descending in index (inverted NonMax bits): key on the index.
+    let newest = roots().max_by_key(|r| (r.1, r.0.index().index()));
+    for (e, _) in roots() {
+        let keep = !clear && Some(e) == newest.map(|n| n.0);
         if !keep && (clear || replacing || newest.is_some_and(|n| n.1 < frame)) {
-            commands.entity(*e).try_despawn();
+            commands.entity(e).try_despawn();
         }
     }
     newest.filter(|_| !clear).map(|n| n.0)
 }
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct UiAssets<'w> {
     pub tex: ResMut<'w, Textures>,
     pub images: ResMut<'w, Assets<Image>>,
@@ -301,6 +308,7 @@ pub struct UiAssets<'w> {
     pub seq: ResMut<'w, UiSeqCounter>,
     options: Option<Res<'w, gd_game_core::options::GameOptions>>,
     scale: Res<'w, state::settings::UiScaleOption>,
+}
 }
 
 impl UiAssets<'_> {
@@ -340,12 +348,14 @@ impl UiAssets<'_> {
 }
 
 /// Names the window or overlay a root belongs to; unique per window, queried through [`Roots`].
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RootTag(pub &'static str);
+anvil_ecs::components!(RootTag);
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct Roots<'w, 's> {
     roots: Query<'w, 's, (Entity, &'static RootTag)>,
+}
 }
 
 impl Roots<'_, '_> {
@@ -397,6 +407,10 @@ pub fn spawn_root(
         ))
         .id()
 }
+
+/// `GlobalZIndex` of world-attached overlay text (floating combat text, nameplates, item labels, say
+/// bubbles): over the 3D scene, under every HUD group and window (their roots sit at global z 0).
+pub const Z_WORLD_TEXT: i32 = -1;
 
 /// The HUD overlays' local [`ZIndex`]: over the HUD group, under the HUD-group windows (even local
 /// z) and every `GlobalZIndex` window.
@@ -452,7 +466,7 @@ impl<'a> Ui<'a, '_, '_> {
         }
         let r = self.data.db.get(path);
         if r.is_none() {
-            warn!("ui: missing record {path}");
+            warn!("ui: missing record ", path);
         }
         r
     }
@@ -570,7 +584,7 @@ impl<'a> Ui<'a, '_, '_> {
         let size = style.scaled_size(self.s);
         match self.fonts.font(self.data, style.font) {
             Some(f) => {
-                let v = self.fonts.loaded(f).bitmap(size, style.flags, "A");
+                let v = self.fonts.loaded_mut(f).bitmap(size, style.flags, "A");
                 gd_formats::ui::measure_text(v.font(), size, style.flags, "A").1 as f32
             }
             None => (size as f32 * 1.2).round(),
@@ -643,10 +657,10 @@ impl<'a> Ui<'a, '_, '_> {
             return Vec::new();
         };
         let size = style.scaled_size(self.s);
-        let font = self
+        let mut font = self
             .fonts
             .font(self.data, style.font)
-            .map(|f| self.fonts.loaded(f));
+            .map(|f| self.fonts.loaded_mut(f));
         let mut out = Vec::new();
         let mut carry = String::new();
         let mut part_c = String::new();
@@ -655,7 +669,7 @@ impl<'a> Ui<'a, '_, '_> {
             part_c.push_str(&carry);
             part_c.push_str(part);
             carry = text::active_color(&part_c);
-            match font {
+            match font.as_deref_mut() {
                 Some(f) => out.extend(text::wrap_by(&part_c, max_w.trunc(), |t| {
                     let v = f.bitmap(size, style.flags, t);
                     text::bitmap_width(v.font(), size, style.flags, t)
@@ -732,7 +746,7 @@ impl<'a> Ui<'a, '_, '_> {
             let v = if prefix.is_empty() {
                 rec.str(k)
             } else {
-                rec.str(&format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..]))
+                rec.str(&text!(prefix, k[..1].to_uppercase(), &k[1..]))
             };
             v.unwrap_or("")
         };

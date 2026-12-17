@@ -33,8 +33,9 @@ impl Plugin for NpcMarksPlugin {
 }
 
 /// The FX record attached over this NPC (`Entity::AttachPunctuation`).
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NpcMark(pub &'static str);
+anvil_ecs::components!(NpcMark);
 
 /// The FX record each conversation mark attaches (`UpdatePunctuation`).
 pub fn punctuation_record(p: Punctuation) -> Option<&'static str> {
@@ -59,7 +60,6 @@ pub fn mark_record(p: Option<Punctuation>, own: &'static str) -> Option<&'static
     (p == Some(Punctuation::Speech)).then_some("records/fx/ui/npcconversationmark01.dbr")
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn update_npc_marks(
     mut commands: Commands,
     time: Res<Time>,

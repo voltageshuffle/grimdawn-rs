@@ -10,7 +10,7 @@ const TOKEN: &str = "TEST_STORY_TOKEN";
 /// A new character with a story token at level 12, saved by the port; the
 /// session started from that save loads the token (`quests.gdd`) and the
 /// story's player level follows the game's.
-#[test]
+#[test_case]
 fn story_loads_the_save_and_ticks() {
     let Some(mut first) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -35,9 +35,6 @@ fn story_loads_the_save_and_ticks() {
     g.steps(5);
     let rt = g.app.world().non_send::<StoryRuntime>();
     let story = &rt.story;
-    assert!(story.player.tokens.contains(TOKEN), "the save's tokens");
-    assert_eq!(
-        story.player.level, 12,
-        "the player's level follows the game"
-    );
+    assert!(story.player.tokens.contains(TOKEN));
+    assert!(story.player.level == 12);
 }

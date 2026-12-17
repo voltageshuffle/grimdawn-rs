@@ -2,7 +2,7 @@
 //!
 //! Each attribute class has a display tag ([`DISPLAY_TAGS`]);
 //! ranges use the tag + `R` with (min, max); requirements use
-//! `MeetsRequirement` / `FailsRequirement[WithReduction]` ([`requirement_lines_reduced`]).
+//! `MeetsRequirement` / `FailsRequirement[WithReduction]` ([`requirement_lines`]).
 //! The base classes build their text in code (`DamageBasePhysical[R]` +
 //! `DamageBasePierceRatio`, `DefenseAbsorptionProtection`); the weapon's
 //! base attack speed (base + the modifier table's affix) is the
@@ -41,9 +41,12 @@ use super::display_tags::DISPLAY_TAGS;
 use super::resolve::{Attr, ResolvedItem, StoreKind};
 use crate::attributes::AttrFamily;
 use crate::prelude::*;
+use anvil_platform::fmt::StrBuf;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::text;
 use gd_formats::text::TagTable;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Name,
     Base,
@@ -51,7 +54,7 @@ pub enum LineKind {
     Requirement { met: bool },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Line {
     pub text: String,
     pub kind: LineKind,
@@ -61,7 +64,7 @@ pub struct Line {
     pub icon: Option<(String, f32)>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Arg<'a> {
     Num(f32),
     Str(&'a str),
@@ -85,7 +88,7 @@ pub fn format_rich(fmt: &str, args: &[Arg]) -> String {
     render(fmt, args, true)
 }
 
-/// [`format`] keeping the text's own spacing (a tag's double spaces; only the ends are trimmed).
+/// [`fn@format`] keeping the text's own spacing (a tag's double spaces; only the ends are trimmed).
 pub(crate) fn format_spaced(fmt: &str, args: &[Arg]) -> String {
     let mut s = expand(fmt, args, false, false);
     trim_in_place(&mut s);
@@ -126,14 +129,13 @@ impl Text {
     }
 }
 
-impl core::fmt::Write for Text {
-    fn write_str(&mut self, t: &str) -> core::fmt::Result {
+impl Sink for Text {
+    fn put(&mut self, t: &str) {
         if self.collapse {
             t.chars().for_each(|c| self.push(c));
         } else {
             self.s.push_str(t);
         }
-        Ok(())
     }
 }
 
@@ -144,7 +146,6 @@ fn trim_in_place(s: &mut String) {
 }
 
 fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
-    use core::fmt::Write as _;
     let mut out = Text {
         s: String::with_capacity(fmt.len()),
         collapse,
@@ -174,7 +175,7 @@ fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
                 let conv = b.next_if(|&(_, c)| matches!(c, 'f' | 'd' | 't' | 's' | 'g'));
                 let Some((_, conv)) = conv else {
                     let end = b.peek().map_or(fmt.len(), |&(i, _)| i);
-                    out.write_str(&fmt[at..end]).unwrap();
+                    out.put(&fmt[at..end]);
                     continue;
                 };
                 // An index past `usize` reads argument 0.
@@ -187,7 +188,7 @@ fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
                         if plus && !s.starts_with('-') {
                             out.push('+');
                         }
-                        out.write_str(s).unwrap();
+                        out.put(s);
                         continue;
                     }
                     Some(Arg::Num(v)) => *v,
@@ -200,7 +201,7 @@ fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
                 };
                 // Numbers have no whitespace.
                 out.flush();
-                out.s.push_str(&number(conv, plus, prec, v));
+                number(&mut out.s, conv, plus, prec, v);
             }
             other => out.push(other),
         }
@@ -215,15 +216,13 @@ fn expand(fmt: &str, args: &[Arg], rich: bool, collapse: bool) -> String {
 /// decimal. Ties: `FloatParamToString` prints through the UCRT's `__stdio_common_vswprintf_s`, which since Windows 10
 /// 2004 rounds an exactly representable tie to even (12.5 → "12", 0.125 → `%.2f` "0.12"): the same as Rust's `{:.N}`.
 /// The ucrtbase 10.0.10240 the install bundles rounded ties up.
-pub(crate) fn number(conv: char, plus: bool, prec: usize, v: f32) -> String {
-    use core::fmt::Write as _;
-    let mut s = String::new();
+pub(crate) fn number(out: &mut String, conv: char, plus: bool, prec: usize, v: f32) {
+    let mut s = StrBuf::new();
     match conv {
-        'd' => write!(s, "{}", v as i64),
-        't' => write!(s, "{}", Num(v)),
-        _ => write!(s, "{v:.prec$}"),
+        'd' => fmt!(s, v as i64),
+        't' => fmt!(s, Num(v)),
+        _ => fmt!(s, Fixed(v, prec)),
     }
-    .unwrap();
     if conv != 'd' && conv != 't' && s.len() > 2 && s.ends_with(".0") {
         s.truncate(s.len() - 2);
     }
@@ -233,20 +232,20 @@ pub(crate) fn number(conv: char, plus: bool, prec: usize, v: f32) -> String {
         !s.starts_with('-')
     };
     if plus && positive {
-        s.insert(0, '+');
+        out.push('+');
     }
-    s
+    out.push_str(&s);
 }
 
 struct Num(f32);
 
-impl core::fmt::Display for Num {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+impl Fmt for Num {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
         let v = self.0;
         if (v - v.round()).abs() < 0.05 {
-            write!(f, "{}", v.round() as i64)
+            fmt!(f, v.round() as i64)
         } else {
-            write!(f, "{v:.1}")
+            fmt!(f, Fixed(v, 1))
         }
     }
 }
@@ -259,7 +258,7 @@ fn class_tag(class: &str) -> Option<&'static str> {
 }
 
 /// What the lines of an attribute read besides the attribute itself.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct LineCtx {
     /// The [`attack_speed_line`] player context (player base attack speed, weapon animation
     /// rate); `None` leaves that line out.
@@ -379,7 +378,7 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
         let ty = |n: &str| {
             Some(n)
                 .filter(|n| !n.is_empty())
-                .and_then(|n| t(&format!("tagConversion{n}")))
+                .and_then(|n| t(&text!("tagConversion", n)))
         };
         let inp = ty(conv.from)?;
         return Some(match ty(conv.to) {
@@ -424,7 +423,7 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
         BASE_PROTECTION => {
             let [base, plus] = armor_lines(tags, a, ctx.base_protection, rich);
             return match (base, plus) {
-                (Some(b), Some(p)) => Some(format!("{b}\n{p}")),
+                (Some(b), Some(p)) => Some(format!(b, "\n", p)),
                 (b, p) => b.or(p),
             };
         }
@@ -521,7 +520,7 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
                 .or_else(|| {
                     def.min
                         .and_then(|f| f.strip_suffix("Min"))
-                        .and_then(|b| a.get(&format!("{b}Max")))
+                        .and_then(|b| a.get(&text!(b, "Max")))
                 })
                 .unwrap_or(0.0);
             if min == 0.0 && max == 0.0 {
@@ -540,18 +539,14 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
                 } else {
                     "SingleFormatTime"
                 };
-                let f = t(&format!("{stem}{key}")).unwrap_or("");
+                let f = t(&text!(stem, key)).unwrap_or("");
                 let when = render(f, &[Arg::Num(min), Arg::Num(max)], rich);
-                render(
-                    t(tag)?,
-                    &[Arg::Str(&format!(" {}", when.trim_start()))],
-                    rich,
-                )
+                render(t(tag)?, &[Arg::Str(&text!(" ", when.trim_start()))], rich)
             } else {
                 // A negative value without a max field is no range (a curse's
                 // "-50% Movement Speed").
                 let ranged = max > min + 0.5 && max > 0.0;
-                match t(&format!("{tag}R")) {
+                match t(&text!(tag, "R")) {
                     Some(fr) if ranged => render(fr, &[Arg::Num(min), Arg::Num(max)], rich),
                     // No range tag: `%t0` takes the `DamageRangeFormat` text.
                     None if ranged => {
@@ -586,10 +581,10 @@ fn attr_text(tags: &TagTable, a: &Attr, ctx: LineCtx, rich: bool) -> Option<Stri
             "tagChanceOf"
         };
         let prefix = t(key).map_or_else(
-            || format!("{}% Chance of", Num(chance)),
+            || format!(Num(chance), "% Chance of"),
             |f| render(f, &[Arg::Num(chance)], rich),
         );
-        s = format!("{prefix} {s}");
+        s = format!(prefix, " ", s);
     }
     Some(s)
 }
@@ -642,12 +637,12 @@ pub(crate) fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool)
         if lo == hi {
             single(sf, lo)
         } else {
-            format!("({})", render(t(rf), &[Arg::Num(lo), Arg::Num(hi)], rich))
+            format!("(", render(t(rf), &[Arg::Num(lo), Arg::Num(hi)], rich), ")")
         }
     };
     let join = |parts: Vec<String>| {
         let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-        (!parts.is_empty()).then(|| format!(" {}", parts.join(" ")))
+        (!parts.is_empty()).then(|| format!(" ", parts.join(" ")))
     };
     let pair = |f: &'static str, a: f32, b: f32| append(&single(f, a), &single(f, b));
     let first = |a: &Attr| a.values.first().map_or(0.0, |(_, v)| *v);
@@ -769,7 +764,7 @@ pub(crate) fn range_numbers(tags: &TagTable, min: &Attr, max: &Attr, rich: bool)
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Have {
     pub level: f32,
     pub physique: f32,

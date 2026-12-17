@@ -46,11 +46,11 @@ fn spawn_test_monsters(
     mut pending: Local<Option<Vec<(String, f32, f32)>>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut assets: CharAssets,
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
     mut profiles: ResMut<gd_game_core::combat::Profiles>,
-    factions: Option<Res<gd_game::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
     let (Some(rules), Some(_)) = (rules, progress.as_ref()) else {
@@ -63,7 +63,7 @@ fn spawn_test_monsters(
             return true;
         };
         let record = Sym::new(rec);
-        let m = gd_game::monsters::MonsterState {
+        let m = gd_game_core::monsters::MonsterState {
             record,
             class: gd_game::monsters::class_of(assets.data.db, record),
             level,
@@ -87,7 +87,7 @@ fn spawn_test_monsters(
             (usize::MAX, 0, 9000),
             &[],
         );
-        info!("test monster {rec} at {x},{z}");
+        info!("test monster ", rec, " at ", x, ",", z);
         false
     });
 }
@@ -175,7 +175,7 @@ fn spawn_level_props(
 
 fn death_record<'a>(
     m: Option<&'a Monster>,
-    pet: Option<&'a gd_game::pets::Pet>,
+    pet: Option<&'a gd_game_actors::pets::Pet>,
 ) -> Option<&'a str> {
     m.map(|m| m.record.as_str())
         .or(pet.map(|p| p.record.as_str()))
@@ -190,12 +190,12 @@ fn death_and_gibs(
                 Entity,
                 &GlobalTransform,
                 Option<&Monster>,
-                Option<&gd_game::pets::Pet>,
+                Option<&gd_game_actors::pets::Pet>,
                 Option<&gd_game_core::character::Character>,
             ),
             (
                 Added<gd_game_core::combat::Dead>,
-                Or<(With<Monster>, With<gd_game::pets::Pet>)>,
+                Or<(With<Monster>, With<gd_game_actors::pets::Pet>)>,
             ),
         >,
     ),
@@ -208,12 +208,12 @@ fn death_and_gibs(
                 Entity,
                 &GlobalTransform,
                 Option<&Monster>,
-                Option<&gd_game::pets::Pet>,
+                Option<&gd_game_actors::pets::Pet>,
                 Option<&gd_game_core::character::Character>,
             ),
             (
-                Added<gd_game::combat::Overkill>,
-                Or<(With<Monster>, With<gd_game::pets::Pet>)>,
+                Added<gd_game_actors::combat::Overkill>,
+                Or<(With<Monster>, With<gd_game_actors::pets::Pet>)>,
             ),
         >,
     ),
@@ -236,12 +236,12 @@ fn gib_deaths(
             Entity,
             &GlobalTransform,
             Option<&Monster>,
-            Option<&gd_game::pets::Pet>,
+            Option<&gd_game_actors::pets::Pet>,
             Option<&gd_game_core::character::Character>,
         ),
         (
-            Added<gd_game::combat::Overkill>,
-            Or<(With<Monster>, With<gd_game::pets::Pet>)>,
+            Added<gd_game_actors::combat::Overkill>,
+            Or<(With<Monster>, With<gd_game_actors::pets::Pet>)>,
         ),
     >,
 ) {
@@ -290,12 +290,12 @@ fn death_effects(
             Entity,
             &GlobalTransform,
             Option<&Monster>,
-            Option<&gd_game::pets::Pet>,
+            Option<&gd_game_actors::pets::Pet>,
             Option<&gd_game_core::character::Character>,
         ),
         (
             Added<gd_game_core::combat::Dead>,
-            Or<(With<Monster>, With<gd_game::pets::Pet>)>,
+            Or<(With<Monster>, With<gd_game_actors::pets::Pet>)>,
         ),
     >,
 ) {
@@ -335,12 +335,12 @@ fn death_effects(
     }
 }
 
-#[derive(Component)]
 struct DissolveParts(Vec<(Entity, Handle<GdMaterial>, Handle<GdMaterial>)>);
+anvil_ecs::components!(DissolveParts);
 
-/// Draws a hidden monster's un-dissolve ([`gd_game::combat::AmbushDissolve`], `ControllerMonsterStateHidden::OnUpdate`):
+/// Draws a hidden monster's un-dissolve ([`gd_game_actors::combat::AmbushDissolve`], `ControllerMonsterStateHidden::OnUpdate`):
 /// every lit mesh part under it swaps to a copy of its material drawn as the `standarddissolve*` override shader
-/// ([`FLAG_DISSOLVE`]: `fade.z` = the value, the record's `ambushDissolveTexture`, default
+/// ([`gd_render::render::material::FLAG_DISSOLVE`]: `fade.z` = the value, the record's `ambushDissolveTexture`, default
 /// `System/Textures/Cloud.tex`, in the detail slot); the originals come back when the component goes.
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn draw_ambush_dissolve(
@@ -351,14 +351,14 @@ fn draw_ambush_dissolve(
     dissolving: Query<
         (
             Entity,
-            &gd_game::combat::AmbushDissolve,
+            &gd_game_actors::combat::AmbushDissolve,
             &Monster,
             Option<&DissolveParts>,
         ),
-        Changed<gd_game::combat::AmbushDissolve>,
+        Changed<gd_game_actors::combat::AmbushDissolve>,
     >,
-    held: Query<&DissolveParts, Without<gd_game::combat::AmbushDissolve>>,
-    mut ended: RemovedComponents<gd_game::combat::AmbushDissolve>,
+    held: Query<&DissolveParts, Without<gd_game_actors::combat::AmbushDissolve>>,
+    mut ended: RemovedComponents<gd_game_actors::combat::AmbushDissolve>,
     children: Query<&Children>,
     mut parts: Query<&mut MeshMaterial3d<GdMaterial>>,
     mut materials: ResMut<Assets<GdMaterial>>,
@@ -421,12 +421,12 @@ fn draw_ambush_dissolve(
 
 /// A corpse's death-handler drawing: its lit parts' per-instance copies (part, copy, the material's diffuse
 /// colour, an attachment flag), the dissolve's light and its radius.
-#[derive(Component)]
 struct CorpseLook {
     parts: Vec<(Entity, Handle<GdMaterial>, Vec4, bool)>,
     light: Option<Entity>,
     radius: f32,
 }
+anvil_ecs::components!(CorpseLook);
 
 /// A corpse's dissolve or fade over the last `dissolveTime` s of its `Dead` countdown:
 /// - `Dissolve` / `DissolveOnCallback` (`DissolveActorDeathHandler::StartDissolve` →
@@ -450,7 +450,7 @@ fn draw_corpses(
     mut corpses: Query<(
         Entity,
         &gd_game_core::combat::Dead,
-        &gd_game::combat::Corpse,
+        &gd_game_actors::combat::Corpse,
         &gd_game_core::character::Character,
         &gd_game_core::character::CharPose,
         Option<&gd_render::character::Body>,
@@ -465,7 +465,7 @@ fn draw_corpses(
     use gd_render::render::material::*;
     let dt = time.delta_secs();
     for (e, dead, corpse, ch, cpose, body, look, hidden) in &mut corpses {
-        use gd_game::combat::DeleteBehavior as D;
+        use gd_game_actors::combat::DeleteBehavior as D;
         let dissolve = matches!(corpse.delete_behavior, D::Dissolve | D::DissolveOnCallback);
         if !(dissolve || corpse.delete_behavior == D::Fade)
             || corpse.dissolve_time <= 0.0

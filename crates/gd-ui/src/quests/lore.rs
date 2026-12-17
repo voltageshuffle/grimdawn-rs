@@ -7,7 +7,7 @@ use super::*;
 ///   `Character::GetTotalDevotionPoints` / `GetMaxDevotionPoints`;
 /// - a row per shrine the player restored (`Player::GetShrineUIDs`) that is
 ///   in the map's "Devotion Shrines" instance group: its record's
-///   localized `journalTag`, rows sorted by that text (ordinal, std::sort
+///   localized `journalTag`, rows sorted by that text (ordinal, plain sort
 ///   `DevotionJournal::AddRows`); a row is the `devotionBitmap` icon at its position plus
 ///   the running height, the `devotionText` box right of the icon (its
 ///   `textBoxX` / `textBoxY` from the icon's top-right), the running height
@@ -21,7 +21,7 @@ pub(super) fn devotion_page(
     ui: &mut Ui,
     journal: &QuestJournal,
     layout: &mut JournalLayout,
-    devotion: Option<&gd_game::devotion::DevotionState>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
     index: Option<&gd_game::riftgates::WaypointIndex>,
     max_points: u32,
     o: Vec2,
@@ -281,10 +281,10 @@ pub(super) fn codex_pages(
         .collect();
     let color = |k: &str, b: &str| {
         Color::srgba(
-            num(tree, &format!("{k}.R")) / 255.0,
-            num(tree, &format!("{k}.G")) / 255.0,
+            num(tree, &text!(k, ".R")) / 255.0,
+            num(tree, &text!(k, ".G")) / 255.0,
             num(tree, b) / 255.0,
-            num(tree, &format!("{k}.A")) / 255.0,
+            num(tree, &text!(k, ".A")) / 255.0,
         )
     };
     // The record spells the hover blue `hoverCover.B` (loaded as 0).
@@ -317,9 +317,9 @@ pub(super) fn codex_pages(
         layout.hovers.push((URect::new(tx, y, tree_w, h), key));
     };
     for g in groups {
-        let key = format!("lore:{g}");
+        let key = format!("lore:", g);
         let open = !journal.collapsed.contains(&key);
-        hover_node(ui, &mut *layout, format!("g{key}"), y, gmajor);
+        hover_node(ui, &mut *layout, format!("g", key), y, gmajor);
         let mut x = tx;
         if let Some((img, s)) = expand.get(open as usize).cloned().flatten() {
             let (w, h) = (ui.sc(s.x as f32), ui.sc(s.y as f32));
@@ -342,7 +342,7 @@ pub(super) fn codex_pages(
         for n in list.iter().filter(|n| n.group == g) {
             let sel = selected.as_ref() == Some(&n.rec);
             shade(ui, sel, sel_color, y, minor);
-            hover_node(ui, &mut *layout, format!("n{}", n.rec), y, minor);
+            hover_node(ui, &mut *layout, format!("n", n.rec), y, minor);
             let style = if sel { &selected_style } else { &note_style };
             let lh = ui.line_height(style);
             ui.text_line(
@@ -545,10 +545,10 @@ pub(super) fn help_pages(
     let node = ui.image(field(tree, "nodeBitmap"));
     let color = |k: &str, b: &str| {
         Color::srgba(
-            num(tree, &format!("{k}.R")) / 255.0,
-            num(tree, &format!("{k}.G")) / 255.0,
+            num(tree, &text!(k, ".R")) / 255.0,
+            num(tree, &text!(k, ".G")) / 255.0,
             num(tree, b) / 255.0,
-            num(tree, &format!("{k}.A")) / 255.0,
+            num(tree, &text!(k, ".A")) / 255.0,
         )
     };
     let (sel_color, hover_color) = (
@@ -568,7 +568,7 @@ pub(super) fn help_pages(
                 sel_color,
             );
         }
-        let key = format!("n{rec}");
+        let key = format!("n", rec);
         if let Some((img, _)) = node.clone() {
             let e = ui.quad_stretch(
                 img,

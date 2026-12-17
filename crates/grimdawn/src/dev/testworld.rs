@@ -13,7 +13,7 @@
 use crate::combat::MonsterAi;
 use crate::prelude::*;
 use anvil_gfx::material::MeshMaterial3d;
-use gd_game::nav::Nav;
+use gd_game_actors::nav::Nav;
 use gd_game_core::combat::Combatant;
 use gd_game_core::rules::CombatRules;
 use gd_game_core::session::PlayerStart;
@@ -123,7 +123,10 @@ fn setup(
         MeshMaterial3d(mats.flat(Some(images.add(img)))),
         Transform::from_translation(origin + Vec3::new(side * 0.5, 0.0, side * 0.5)),
     ));
-    info!("test world: {side} m arena at {CENTER:?}");
+    info!(
+        "test world: ",
+        side, " m arena at ", CENTER.x, ",", CENTER.y, ",", CENTER.z
+    );
 }
 
 /// A ring of eight at 4 m, then rows of five at 6, 12 and 18 m towards -z, 2.5 m apart.
@@ -150,7 +153,7 @@ fn spawn_dummies(
     mut done: Local<bool>,
     rules: Option<Res<CombatRules>>,
     players: Query<(), With<gd_game_core::player::Player>>,
-    mut assets: gd_game::creature::Spawner,
+    mut assets: gd_game_actors::creature::Spawner,
 ) {
     if *done || players.is_empty() {
         return;
@@ -170,7 +173,7 @@ fn spawn_dummies(
         level,
         gd_sim::actor::Side::Monster,
     ) else {
-        error!("test world: no monster profile for {record}");
+        error!("test world: no monster profile for ", record);
         return;
     };
     let mut profile = profile;
@@ -180,7 +183,8 @@ fn spawn_dummies(
     for (i, p) in spots.iter().enumerate() {
         let tf = Transform::from_translation(*p)
             .looking_to(*p - Vec3::new(CENTER.x, p.y, CENTER.z), Vec3::Y);
-        let Some(e) = gd_game::creature::spawn(&mut commands, &mut assets, tf, &record, i as u32)
+        let Some(e) =
+            gd_game_actors::creature::spawn(&mut commands, &mut assets, tf, &record, i as u32)
         else {
             continue;
         };
@@ -190,14 +194,15 @@ fn spawn_dummies(
             .entity(e)
             .insert((profiles.combatant(profile.clone(), radius), ai, Dummy));
     }
-    info!("test world: {} dummies ({record})", spots.len());
+    info!("test world: ", spots.len(), " dummies (", record, ")");
     let mut n = 0;
     for (rec, count) in &hooks.session.arena_monsters {
         for _ in 0..*count {
             let p = CENTER + Vec3::new(10.0 + (n % 3) as f32 * 1.5, 0.0, (n / 3) as f32 * 1.5);
             n += 1;
             let tf = Transform::from_translation(p);
-            let Some(e) = gd_game::creature::spawn(&mut commands, &mut assets, tf, rec, 1000 + n)
+            let Some(e) =
+                gd_game_actors::creature::spawn(&mut commands, &mut assets, tf, rec, 1000 + n)
             else {
                 continue;
             };
@@ -223,7 +228,7 @@ fn spawn_dummies(
         }
     }
     if n > 0 {
-        info!("test world: {n} arena monsters");
+        info!("test world: ", n, " arena monsters");
     }
 }
 

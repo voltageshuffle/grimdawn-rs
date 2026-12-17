@@ -10,7 +10,6 @@ use gd_game_core::stash::{
     quick_move_worn, read_shared, shared_path, store_material, to_pages, ui_drop_sound,
 };
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn init_stash(
     mut commands: Commands,
@@ -51,12 +50,17 @@ pub fn init_stash(
     }
     let count = |v: &[Sack<Item>]| v.iter().map(|p| p.items.len()).sum::<usize>();
     info!(
-        "stash: {} pages, {} items; transfer ({}): {} pages, {} items",
+        "stash: ",
         pages.len(),
+        " pages, ",
         count(&pages),
+        " items; transfer (",
         path,
+        "): ",
         transfer.len(),
-        count(&transfer)
+        " pages, ",
+        count(&transfer),
+        " items"
     );
     let materials = read_shared(&mut shared, &choice, &save_dir, Shared::Reagents, |b| {
         gd_formats::save::gst::Reagents::parse(b)
@@ -80,12 +84,14 @@ pub fn init_stash(
             .is_some_and(|rec| gd_sim::items::crafting::formula_valid(data.db, rec))
     });
     if dropped > 0 {
-        info!("crafting: {dropped} invalid learned blueprints dropped");
+        info!("crafting: ", dropped, " invalid learned blueprints dropped");
     }
     info!(
-        "crafting: {} stored materials, {} learned blueprints",
+        "crafting: ",
         materials.entries.len(),
-        formulas.formula_records().len()
+        " stored materials, ",
+        formulas.formula_records().len(),
+        " learned blueprints"
     );
     commands.insert_resource(Stash {
         pages,
@@ -154,7 +160,10 @@ fn deposit_reagents(
         return;
     }
     let n = deposit_reagents_now(data.db, &mut inv, &mut stash);
-    debug!("stash: {n} reagent stacks moved to the material storage");
+    debug!(
+        "stash: ",
+        n, " reagent stacks moved to the material storage"
+    );
 }
 
 #[inline(never)]
@@ -174,7 +183,6 @@ fn quick_action_errors(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_stash_requests(
     mut msgs: MessageReader<StashRequest>,
     mut done: MessageWriter<crate::trade::TradeDone>,
@@ -366,12 +374,12 @@ fn apply_stash_requests(
                     if progress.gold >= cost {
                         progress.gold -= cost;
                         pages.push(Sack::new(STASH_W, STASH_H, true));
-                        info!("stash: bought page {} for {cost}", pages.len());
+                        info!("stash: bought page ", pages.len(), " for ", cost);
                         done.write(crate::trade::TradeDone {
                             page: Some(pages.len() - 1),
                         });
                     } else {
-                        info!("stash: a new page costs {cost}");
+                        info!("stash: a new page costs ", cost);
                         refused.write(crate::trade::TradeRefused {
                             tag: "tagTransferError01",
                             arg: Some(cost),
@@ -461,8 +469,11 @@ fn apply_stash_requests(
                             .any(|pg| pg.add(p.item.clone(), size).is_some());
                     }
                     info!(
-                        "transfer test: moved {} ({ok:?})",
-                        p.item.base_name.rsplit('/').next().unwrap_or("")
+                        "transfer test: moved ",
+                        p.item.base_name.rsplit('/').next().unwrap_or(""),
+                        " (",
+                        ok.is_some(),
+                        ")"
                     );
                 }
                 done.write(Default::default());

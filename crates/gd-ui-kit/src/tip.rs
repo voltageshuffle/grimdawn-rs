@@ -15,13 +15,12 @@
 //! same object keeps its counter.
 use super::Ui;
 use crate::prelude::*;
-use anvil_ecs::system::SystemParam;
 use gd_formats::ui::{Rect as URect, TextBox};
 use gd_game_core::data::GameData;
 
 const TIP_WIDTH: f32 = 300.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TipOwner {
     Skills,
     Devotion,
@@ -32,8 +31,8 @@ pub enum TipOwner {
     HotbarPick,
 }
 
-#[derive(Component)]
 pub struct TipRoot(pub TipOwner);
+anvil_ecs::components!(TipRoot);
 
 impl TipOwner {
     fn style(self) -> &'static str {
@@ -49,13 +48,13 @@ impl TipOwner {
     }
 }
 
-#[derive(Component)]
 pub struct TipDelay {
     object: String,
     ms: f32,
     delay: f32,
     menu_hidden: bool,
 }
+anvil_ecs::components!(TipDelay);
 
 impl TipDelay {
     pub fn skill(object: String, delay: f32) -> Self {
@@ -123,14 +122,14 @@ fn shown(d: &TipDelay, pause: &gd_game_core::pause::GamePause) -> Visibility {
 
 /// How tall a blank line (`GameTextLines::AddBlankLine`, class 0) is. PORT: the default style's
 /// line, or the last description line's (the devotion map).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Blank {
     #[default]
     DefaultLine,
     DescriptionLine,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Wrap {
     /// [`TIP_WIDTH`] (PORT).
     #[default]
@@ -183,7 +182,7 @@ pub fn draw_wrapped(
             match (&style, font) {
                 (Some(st), Some(f)) => {
                     let size = st.scaled_size(s);
-                    let v = ui.fonts.loaded(f).bitmap(size, st.flags, SAMPLE_TEXT);
+                    let v = ui.fonts.loaded_mut(f).bitmap(size, st.flags, SAMPLE_TEXT);
                     gd_formats::ui::measure_text(v.font(), size, st.flags, SAMPLE_TEXT).0 as f32
                 }
                 _ => ui.sc(TIP_WIDTH),
@@ -205,10 +204,10 @@ pub fn draw_wrapped(
             .as_ref()
             .and_then(|st| ui.fonts.font(ui.data, st.font));
         let px = style.as_ref().map_or(12, |st| st.scaled_size(s));
-        let measure = |t: &str| -> (f32, f32) {
+        let mut measure = |t: &str| -> (f32, f32) {
             match (&style, font) {
                 (Some(st), Some(f)) => {
-                    let v = ui.fonts.loaded(f).bitmap(px, st.flags, t);
+                    let v = ui.fonts.loaded_mut(f).bitmap(px, st.flags, t);
                     let (w, h) = gd_formats::ui::measure_text(v.font(), px, st.flags, t);
                     (w as f32, h as f32)
                 }
@@ -258,7 +257,7 @@ pub fn draw_wrapped(
     for (style, text, rh, icon, indent) in rows {
         let mut tx = x + pad + indent;
         if let Some(a) = icon
-            && let Some(path) = engine.and_then(|r| r.str(&format!("affinity{}Icon", a + 1)))
+            && let Some(path) = engine.and_then(|r| r.str(&text!("affinity", a + 1, "Icon")))
             && let Some((_, r)) = ui.bitmap(path, 0.0, 0.0, Vec2::new(tx, cy))
         {
             tx += r.w + ui.sc(3.0);
@@ -278,7 +277,7 @@ pub fn draw_wrapped(
     }
 }
 
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
 pub struct TipCanvas<'w, 's> {
     commands: Commands<'w, 's>,
     window: Res<'w, Window>,
@@ -286,6 +285,7 @@ pub struct TipCanvas<'w, 's> {
     pub assets: super::UiAssets<'w>,
     roots: Query<'w, 's, (Entity, &'static TipRoot, Option<&'static TipDelay>)>,
     pause: Res<'w, gd_game_core::pause::GamePause>,
+}
 }
 
 impl<'w, 's> TipCanvas<'w, 's> {

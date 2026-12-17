@@ -19,26 +19,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `profile` is the cargo alias and profile of `.cargo/config.toml`, which hold every flag.
           - os: ubuntu-latest
             archive: grimdawn-rs-linux-x86_64.tar.gz
             target: x86_64-unknown-linux-gnu
-            rustflags: >-
-              -Ctarget-cpu=x86-64-v3 -Zthreads=8 -Zlocation-detail=none -Zfmt-debug=none
-              -Cforce-unwind-tables=no
-              -Zmerge-functions=aliases -Crelocation-model=static
-              -Clink-arg=-fuse-ld=mold -Clink-arg=-no-pie -Clink-arg=-Wl,-z,pack-relative-relocs
-              -Clink-arg=-Wl,--no-eh-frame-hdr -Clink-arg=-Wl,--icf=all -Clink-arg=-Wl,-z,norelro
-              -Clink-arg=-Wl,--build-id=none -Clink-arg=-Wl,--hash-style=gnu
+            profile: dist
           - os: windows-latest
             archive: grimdawn-rs-windows-x86_64.zip
             target: x86_64-pc-windows-msvc
-            rustflags: -Ctarget-cpu=x86-64-v3 -Zthreads=8 -Zlocation-detail=none -Zfmt-debug=none
+            profile: dist-windows
     runs-on: ${{ matrix.os }}
-    env:
-      # `--target` keeps these flags off build scripts and proc macros (the shader compiler formats with `{:?}`).
-      RUSTFLAGS: ${{ matrix.rustflags }}
-      # Every panic aborts the process at once, no message (needs the rebuilt core / alloc of -Zbuild-std).
-      CARGO_PROFILE_RELEASE_PANIC: immediate-abort
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,7 +50,7 @@ jobs:
       - name: Slang
         shell: pwsh
         run: |
-          $v = "2026.23.1"
+          $v = "2026.24.1"
           $asset = if ($IsWindows) { "slang-$v-windows-x86_64.zip" } else { "slang-$v-linux-x86_64.tar.gz" }
           Invoke-WebRequest "https://github.com/shader-slang/slang/releases/download/v$v/$asset" -OutFile $asset
           New-Item -ItemType Directory slang | Out-Null
@@ -70,15 +60,13 @@ jobs:
           "SLANGC=$slangc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Build
-        run: >-
-          cargo build -p grimdawn --release --locked -Zembed-metadata=no
-          --target ${{ matrix.target }} "-Zbuild-std=core,alloc,compiler_builtins" -Zunstable-options
+        run: cargo ${{ matrix.profile }}
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/grimdawn README.md LICENSE dist/
+          cp target/${{ matrix.target }}/${{ matrix.profile }}/grimdawn README.md LICENSE dist/
           tar -czf ${{ matrix.archive }} -C dist .
 
       - name: Package (Windows)
@@ -86,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/grimdawn.exe, README.md, LICENSE dist/
+          Copy-Item target/${{ matrix.target }}/${{ matrix.profile }}/grimdawn.exe, README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }}
 
       - uses: actions/upload-artifact@v7

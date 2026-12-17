@@ -1,58 +1,96 @@
-//! Quests / conversations / scripts inspection.
-//!
-//! gd-story check [--game DIR] [--mod NAME]
-//!                                      parse every .qst/.cnv of base+gdx1-3 (or the mod's layers),
-//!                                      print counts + type stats (`--game` defaults to `GD_ROOT`)
-//! gd-story quest <name-substring>      dump matching quests (tasks, objectives, conditions, texts)
-//! gd-story conv <name-substring>       dump matching conversations as an indented tree
-//! gd-story conv-file <file.cnv>...     dump conversation files (e.g. the Crucible's, extracted)
-//! gd-story save <quests.gdd>           match a save's quest / task uids and condition words against the data
-extern crate alloc;
+//! Quests / conversations / scripts inspection (see `HELP`).
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
 
-use alloc::collections::BTreeMap;
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::format;
+use anvil_platform::path::join;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{fs, println};
+
+use anvil_platform::collections::SortedMap;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::{Hex, HexW, Left, Right, Zeros};
+use anvil_platform::{bail, ensure};
 use gd_formats::arc::Archive;
 use gd_formats::cnv::{Conversation, Step};
 use gd_formats::qst::{Action, Conditions, Quest};
 use gd_formats::vfs::{LAYERS, SURVIVAL_LAYERS, mod_layers};
-use std::path::PathBuf;
+use gd_tools::cli;
+use gd_tools::show::{Dbg, action_name, condition_name};
 
-#[derive(Parser)]
+const HELP: &str = "\
+Quests / conversations / scripts inspection.
+
+Usage: gd-story [--game DIR] [--mod NAME] <command> ...
+
+  --game DIR    the Grim Dawn install (default: GD_ROOT)
+  --mod NAME    mount a mod's story layers (`mods/<name>`, the Crucible packs for `survivalmode`)
+                instead of the default Crucible layers
+
+Commands:
+  check                 parse every .qst/.cnv of base+gdx1-3 (or the mod's layers), print counts + type stats
+  quest <name>          dump matching quests (tasks, objectives, conditions, texts)
+  conv <name>           dump matching conversations as an indented tree
+  conv-file <file>...   dump conversation files (e.g. the Crucible's, extracted)
+  save <quests.gdd>     match a save's quest / task uids and condition words against the data
+";
+
 struct Args {
-    /// The Grim Dawn install.
-    #[arg(long, env = "GD_ROOT")]
-    game: PathBuf,
-    /// Mount a mod's story layers (`mods/<name>`, the Crucible packs for `survivalmode`)
-    /// instead of the default Crucible layers.
-    #[arg(long = "mod", value_name = "NAME")]
+    game: String,
     mod_name: Option<String>,
-    #[command(subcommand)]
     cmd: Cmd,
 }
 
-#[derive(Subcommand)]
 enum Cmd {
     Check,
-    Quest {
-        name: String,
-    },
-    Conv {
-        name: String,
-    },
-    ConvFile {
-        files: Vec<PathBuf>,
-    },
-    /// Match a quests.gdd against the quest files: quest/task MD5 uids and saved condition words.
-    Save {
-        path: PathBuf,
-    },
+    Quest { name: String },
+    Conv { name: String },
+    ConvFile { files: Vec<String> },
+    Save { path: String },
+}
+
+fn parse_args() -> Result<Args> {
+    let mut a = cli::Args::from_env(HELP);
+    let game = match a.opt_str("--game")? {
+        Some(g) => g,
+        None => anvil_platform::env::var(c"GD_ROOT").context("pass --game or set GD_ROOT")?,
+    };
+    let mod_name = a.opt_str("--mod")?;
+    let cmd = match a.command()?.as_str() {
+        "check" => Cmd::Check,
+        "quest" => Cmd::Quest {
+            name: a.arg("name")?,
+        },
+        "conv" => Cmd::Conv {
+            name: a.arg("name")?,
+        },
+        "conv-file" => Cmd::ConvFile { files: a.strings() },
+        "save" => Cmd::Save {
+            path: a.arg("path")?,
+        },
+        other => bail!("unknown command ", other, " (see --help)"),
+    };
+    a.finish()?;
+    Ok(Args {
+        game,
+        mod_name,
+        cmd,
+    })
 }
 
 /// (layer, entry name, bytes) of every entry with `ext` in `<layer>/resources/<arc>`:
 /// the install's layers, then the mod's ([`mod_layers`]) or the Crucible's by default.
 fn entries(
-    game: &std::path::Path,
+    game: &str,
     arc: &str,
     ext: &str,
     mod_name: Option<&str>,
@@ -67,19 +105,18 @@ fn entries(
         .copied()
         .chain(extra.iter().map(String::as_str))
     {
-        let p = game.join(layer).join("resources").join(arc);
+        let dir = join(&join(game, layer), "resources");
+        let p = join(&dir, arc);
         // survivalmode2 names its archives in lower case.
-        let p = if p.exists() {
+        let p = if fs::exists(&p) {
             p
         } else {
-            game.join(layer)
-                .join("resources")
-                .join(arc.to_ascii_lowercase())
+            join(&dir, &arc.to_ascii_lowercase())
         };
-        if !p.exists() {
+        if !fs::exists(&p) {
             continue;
         }
-        let a = Archive::open(p.to_str().unwrap())?;
+        let a = Archive::open(&p)?;
         for e in &a.entries {
             if e.name.to_ascii_lowercase().ends_with(ext) {
                 out.push((
@@ -97,15 +134,10 @@ fn entries(
     Ok(out)
 }
 
-fn variant_name<T: core::fmt::Debug>(v: &T) -> String {
-    let s = format!("{v:?}");
-    s.split([' ', '{', '(']).next().unwrap_or("").to_string()
-}
-
 #[derive(Default)]
 struct Stats {
-    conds: BTreeMap<String, (usize, String)>,
-    actions: BTreeMap<String, (usize, String)>,
+    conds: SortedMap<String, (usize, String)>,
+    actions: SortedMap<String, (usize, String)>,
 }
 
 impl Stats {
@@ -113,20 +145,20 @@ impl Stats {
         for c in c.iter().flat_map(|c| &c.list) {
             let e = self
                 .conds
-                .entry(format!("{:02} {}", c.kind, variant_name(&c.cond)))
+                .entry(format!(Zeros(c.kind, 2), " ", condition_name(&c.cond)))
                 .or_default();
             e.0 += 1;
             if e.1.is_empty() {
-                e.1 = format!("{:?} {:?}", c.comparator, c.cond);
+                e.1 = format!(Dbg(&c.comparator), " ", Dbg(&c.cond));
             }
         }
     }
     fn acts(&mut self, a: &[Action]) {
         for a in a {
-            let e = self.actions.entry(variant_name(a)).or_default();
+            let e = self.actions.entry(action_name(a).to_string()).or_default();
             e.0 += 1;
             if e.1.is_empty() {
-                e.1 = format!("{a:?}");
+                e.1 = format!(Dbg(a));
             }
         }
     }
@@ -141,16 +173,29 @@ impl Stats {
 
 fn print_conds(c: &Option<Conditions>, ind: &str) {
     if let Some(c) = c {
-        println!("{ind}conditions ({}):", if c.any() { "any" } else { "all" });
+        println!(
+            ind,
+            "conditions (",
+            if c.any() { "any" } else { "all" },
+            "):"
+        );
         for e in &c.list {
-            println!("{ind}  [{}] {:?} {:?}", e.kind, e.comparator, e.cond);
+            println!(
+                ind,
+                "  [",
+                e.kind,
+                "] ",
+                Dbg(&e.comparator),
+                " ",
+                Dbg(&e.cond)
+            );
         }
     }
 }
 
 fn print_acts(a: &[Action], ind: &str) {
     for a in a {
-        println!("{ind}action {a:?}");
+        println!(ind, "action ", Dbg(a));
     }
 }
 
@@ -158,33 +203,53 @@ fn print_step(c: &Conversation, s: &Step, depth: usize) {
     let ind = "  ".repeat(depth);
     let text: String = c.text(s).chars().take(90).collect();
     println!(
-        "{ind}#{} {:?} flags={} link={:?} \"{}\"",
-        s.index, s.kind, s.flags, s.link, text
+        ind,
+        "#",
+        s.index,
+        " ",
+        Dbg(&s.kind),
+        " flags=",
+        s.flags,
+        " link=",
+        Dbg(&s.link),
+        " \"",
+        text,
+        "\""
     );
     if !s.voice.is_empty() {
-        println!("{ind}    vo {}", s.voice);
+        println!(ind, "    vo ", s.voice);
     }
-    print_conds(&s.conditions, &format!("{ind}    "));
-    print_acts(&s.actions, &format!("{ind}    "));
+    print_conds(&s.conditions, &format!(ind, "    "));
+    print_acts(&s.actions, &format!(ind, "    "));
     for ch in &s.children {
         print_step(c, ch, depth + 1);
     }
 }
 
-fn main() -> Result<()> {
-    let args = Args::parse();
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let args = parse_args()?;
     if let Some(m) = &args.mod_name {
-        anyhow::ensure!(
-            mod_layers(m).iter().any(|l| args.game.join(l).is_dir()),
-            "mod {m}: no layer folder under {}",
-            args.game.display()
+        ensure!(
+            mod_layers(m)
+                .iter()
+                .any(|l| fs::is_dir(&join(&args.game, l))),
+            "mod ",
+            m,
+            ": no layer folder under ",
+            args.game
         );
     }
     match args.cmd {
         Cmd::Check => {
             let mut stats = Stats::default();
             for (arc, ext) in [("Quests.arc", ".qst"), ("Conversations.arc", ".cnv")] {
-                let mut per: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+                let mut per: SortedMap<String, (usize, usize)> = SortedMap::new();
                 for (layer, name, data) in entries(&args.game, arc, ext, args.mod_name.as_deref())?
                 {
                     let e = per.entry(layer.clone()).or_default();
@@ -208,25 +273,33 @@ fn main() -> Result<()> {
                         Ok(()) => e.0 += 1,
                         Err(err) => {
                             e.1 += 1;
-                            println!("ERROR {layer}/{name}: {err:#}");
+                            println!("ERROR ", layer, "/", name, ": ", err);
                         }
                     }
                 }
                 for (layer, (ok, bad)) in per {
-                    println!("{arc} {layer}: {ok} ok, {bad} errors");
+                    println!(arc, " ", layer, ": ", ok, " ok, ", bad, " errors");
                 }
             }
             println!("\ncondition types:");
             for (k, (n, ex)) in &stats.conds {
                 println!(
-                    "  {k:28} {n:6}  e.g. {}",
+                    "  ",
+                    Left(k, 28),
+                    " ",
+                    Right(n, 6),
+                    "  e.g. ",
                     ex.chars().take(150).collect::<String>()
                 );
             }
             println!("\naction types:");
             for (k, (n, ex)) in &stats.actions {
                 println!(
-                    "  {k:28} {n:6}  e.g. {}",
+                    "  ",
+                    Left(k, 28),
+                    " ",
+                    Right(n, 6),
+                    "  e.g. ",
                     ex.chars().take(150).collect::<String>()
                 );
             }
@@ -240,33 +313,55 @@ fn main() -> Result<()> {
                 }
                 let q = Quest::parse(&data)?;
                 println!(
-                    "== {layer}/{n}: v{} id {:#010x} flags {} \"{}\" / \"{}\"",
+                    "== ",
+                    layer,
+                    "/",
+                    n,
+                    ": v",
                     q.version,
-                    q.id,
+                    " id ",
+                    "0x",
+                    HexW(q.id, 8),
+                    " flags ",
                     q.flags,
+                    " \"",
                     q.group(),
-                    q.name()
+                    "\" / \"",
+                    q.name(),
+                    "\""
                 );
                 for t in &q.tasks {
                     println!(
-                        "  task {:#010x} flag {} blocker {} \"{}\"",
-                        t.uid,
+                        "  task ",
+                        "0x",
+                        HexW(t.uid, 8),
+                        " flag ",
                         t.flag,
+                        " blocker ",
                         t.blocker,
-                        q.texts.get(t.name_text)
+                        " \"",
+                        q.texts.get(t.name_text),
+                        "\""
                     );
                     for ev in &t.incentives {
-                        println!("    incentive \"{}\"", q.texts.get(ev.text));
+                        println!("    incentive \"", q.texts.get(ev.text), "\"");
                         print_conds(&ev.conditions, "      ");
                         print_acts(&ev.actions, "      ");
                     }
                     for o in &t.objectives {
-                        println!("    objective {:#010x} \"{}\"", o.uid, q.texts.get(o.text));
+                        println!(
+                            "    objective ",
+                            "0x",
+                            HexW(o.uid, 8),
+                            " \"",
+                            q.texts.get(o.text),
+                            "\""
+                        );
                         print_conds(&o.conditions, "      ");
                         print_acts(&o.actions, "      ");
                     }
                     for ev in &t.rewards {
-                        println!("    reward \"{}\"", q.texts.get(ev.text));
+                        println!("    reward \"", q.texts.get(ev.text), "\"");
                         print_conds(&ev.conditions, "      ");
                         print_acts(&ev.actions, "      ");
                     }
@@ -274,7 +369,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Save { path } => {
-            let save = gd_formats::save::gdd::Quests::parse(&std::fs::read(&path)?)?;
+            let save = gd_formats::save::gdd::Quests::parse(&fs::read(&path)?)?;
             let mut defs = anvil_platform::collections::HashMap::default();
             for (_, n, data) in entries(&args.game, "Quests.arc", ".qst", args.mod_name.as_deref())?
             {
@@ -295,7 +390,7 @@ fn main() -> Result<()> {
                 }
                 for st in &sq.tasks {
                     let Some(t) = q.task(st.id) else {
-                        println!("{n}: unknown task {:#x}", st.id);
+                        println!(n, ": unknown task ", "0x", Hex(st.id));
                         continue;
                     };
                     if t.hash == st.uid {
@@ -309,29 +404,54 @@ fn main() -> Result<()> {
                     } else {
                         wbad += 1;
                         println!(
-                            "{n} task {:#x}: {} condition bytes, expected {} words",
-                            st.id,
+                            n,
+                            " task ",
+                            "0x",
+                            Hex(st.id),
+                            ": ",
                             st.conditions.len(),
-                            words
+                            " condition bytes, expected ",
+                            words,
+                            " words"
                         );
                     }
                     if st.state != 1 && !st.conditions.is_empty() {
                         println!(
-                            "  {n} task {:#x} state {} words {:?}",
-                            st.id,
+                            "  ",
+                            n,
+                            " task ",
+                            "0x",
+                            Hex(st.id),
+                            " state ",
                             st.state,
-                            st.conditions
+                            " words ",
+                            Dbg(&st
+                                .conditions
                                 .as_chunks::<4>()
                                 .0
                                 .iter()
                                 .map(|w| u32::from_le_bytes(*w))
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>())
                         );
                     }
                 }
             }
             println!(
-                "quests: {qok} hash ok, {qbad} hash mismatch, {missing} not in data; tasks: {tok} hash ok, {tbad} mismatch; condition words: {wok} ok, {wbad} bad"
+                "quests: ",
+                qok,
+                " hash ok, ",
+                qbad,
+                " hash mismatch, ",
+                missing,
+                " not in data; tasks: ",
+                tok,
+                " hash ok, ",
+                tbad,
+                " mismatch; condition words: ",
+                wok,
+                " ok, ",
+                wbad,
+                " bad"
             );
         }
         Cmd::Conv { name } => {
@@ -345,14 +465,24 @@ fn main() -> Result<()> {
                     continue;
                 }
                 let c = Conversation::parse(&data)?;
-                println!("== {layer}/{n}: v{} id {:#010x}", c.version, c.id);
+                println!(
+                    "== ",
+                    layer,
+                    "/",
+                    n,
+                    ": v",
+                    c.version,
+                    " id ",
+                    "0x",
+                    HexW(c.id, 8)
+                );
                 print_step(&c, &c.root, 1);
             }
         }
         Cmd::ConvFile { files } => {
             for f in files {
-                let c = Conversation::parse(&std::fs::read(&f)?)?;
-                println!("== {}: v{} id {:#010x}", f.display(), c.version, c.id);
+                let c = Conversation::parse(&fs::read(&f)?)?;
+                println!("== ", f, ": v", c.version, " id ", "0x", HexW(c.id, 8));
                 print_step(&c, &c.root, 1);
             }
         }

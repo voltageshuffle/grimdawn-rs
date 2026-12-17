@@ -142,14 +142,14 @@ impl Plugin for LootFilterWindowPlugin {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     Defaults,
     Preset,
     Clear,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct LootFilterView {
     pub open: bool,
     window: Option<URect>,
@@ -163,6 +163,7 @@ pub struct LootFilterView {
     confirm: Option<Confirm>,
     yes_no: Option<super::confirm::ConfirmRects>,
 }
+anvil_ecs::resources!(LootFilterView);
 
 impl LootFilterView {
     /// The shared Esc dispatcher's cancel of a confirmation or of the Item Styles page's text field
@@ -188,7 +189,7 @@ impl LootFilterView {
 
     pub(super) fn tip_tag(&self, tip: Tip) -> String {
         match tip {
-            Tip::Box(i) => format!("{}Info", self.boxes[i].2),
+            Tip::Box(i) => format!(self.boxes[i].2, "Info"),
             Tip::Defaults => "tagLootFilterResetInfo".to_owned(),
         }
     }
@@ -280,7 +281,7 @@ fn closed_by_others(
     *was = now;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudButton {
     #[default]
     Up,

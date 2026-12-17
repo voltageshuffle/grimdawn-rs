@@ -3,11 +3,13 @@
 //! loaded save's equipment (or the record's starting gear for a new
 //! character); movement speed comes from the run animation's root motion, as
 //! in the engine.
+//! The camera distance (the mouse-wheel zoom) comes back from the loaded character's `player.gdc` (block 14,
+//! `UiSettings::camera_distance`, written by `gd_game::save`), clamped to the camera's range, when the player spawns.
 use crate::prelude::*;
 use gd_formats::options::Opt;
-use gd_game::nav::Nav;
-use gd_game::player_orders::PlayerOrder;
+use gd_game_actors::nav::Nav;
 use gd_game_core::camera::CameraFocus;
+use gd_game_core::player_orders::PlayerOrder;
 use gd_game_core::session::{LoadedCharacter, PlayerStart};
 use gd_game_core::{
     combat::{Combatant, Dead},
@@ -15,24 +17,24 @@ use gd_game_core::{
 };
 use gd_render::character::{self, CharAssets};
 
-pub use gd_game::movement::MovePath;
+pub use gd_game_actors::movement::MovePath;
 pub use gd_game_core::player::{Player, PlayerSet};
 
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_default::<gd_game::movement::MouseCommand>()
+        app.init_default::<gd_game_actors::movement::MouseCommand>()
             .init_default::<GroundMemo>()
             .add_systems(
                 Update,
                 (
                     spawn_player,
-                    move_input.in_set(gd_game::player_orders::PlayerInputSet),
+                    move_input.in_set(gd_game_core::player_orders::PlayerInputSet),
                 )
                     .chain()
                     .in_set(PlayerSet)
-                    .before(gd_game::movement::MovementStage::Follow),
+                    .before(gd_game_actors::movement::MovementStage::Follow),
             );
         #[cfg(feature = "dev")]
         app.add_systems(
@@ -41,7 +43,7 @@ impl Plugin for PlayerPlugin {
                 .after(gd_game::player_orders::apply_orders)
                 .after(spawn_player)
                 .in_set(PlayerSet)
-                .before(gd_game::movement::MovementStage::Follow),
+                .before(gd_game_actors::movement::MovementStage::Follow),
         );
     }
 }
@@ -76,7 +78,7 @@ fn spawn_player(
         return;
     };
     let gdc = loaded.as_ref().map(|ch| &ch.0);
-    let Some(spawn) = gd_game::player::spawn_data(
+    let Some(spawn) = gd_game_actors::player::spawn_data(
         &mut profiles,
         &assets.data,
         &rules.0,
@@ -126,14 +128,32 @@ fn spawn_player(
         return;
     };
     info!(
-        "player spawned at {sp:?} (ground {y}), {} equipped items; life {} OA {} DA {} damage {:?}",
+        "player spawned at ",
+        sp.x,
+        ",",
+        sp.z,
+        " (ground ",
+        y,
+        "), ",
         equipment.len(),
+        " equipped items; life ",
         profile.sheet.life,
+        " OA ",
         profile.sheet.offensive_ability,
+        " DA ",
         profile.sheet.defensive_ability,
-        profile.physical
+        " damage ",
+        profile.physical.0,
+        "-",
+        profile.physical.1
     );
     commands.entity(root).insert((player, CameraFocus, path));
+    if let Some(d) = gdc.map(|g| g.ui.camera_distance).filter(|d| d.is_finite()) {
+        for mut c in &mut cams {
+            c.distance = d.clamp(c.distance_min, c.distance_max);
+            c.zoom = None;
+        }
+    }
 }
 
 /// `GD_WALK_TO` (hooks.rs), later half: the route's next point is walked to as soon as the player stands idle
@@ -153,7 +173,7 @@ fn walk_to_nearby(
     // area).
     mut state: Local<(usize, f32)>,
     nav: Res<Nav>,
-    teleport: Res<gd_game::teleport::TeleportActivity>,
+    teleport: Res<gd_game_actors::teleport::TeleportActivity>,
     mut players: Query<(&Transform, &mut MovePath), With<Player>>,
 ) {
     if fresh.begun() {
@@ -183,7 +203,10 @@ fn walk_to_nearby(
         .0
         .find_path(&mut scratch, p.to_array(), [x, p.y, z], 100_000)
     {
-        info!("player: GD_WALK_TO walk to {x},{z} from {p:?}");
+        info!(
+            "player: GD_WALK_TO walk to ",
+            x, ",", z, " from ", p.x, ",", p.y, ",", p.z
+        );
         if state.0 + 1 == hooks.gameplay.walk_to.len() {
             state.0 += 1;
         }
@@ -192,13 +215,13 @@ fn walk_to_nearby(
 }
 
 /// The ground point under the cursor (`InGameUI::PickGroundUnderCursor`): the first terrain or physics-mesh face
-/// not marked Unwalkable the cursor ray meets ([`gd_game::collision::WorldCollision::ray_hit`]); hit boxes and
+/// not marked Unwalkable the cursor ray meets ([`gd_game_actors::collision::WorldCollision::ray_hit`]); hit boxes and
 /// Unwalkable faces (a wall, a fence) let the ray through to what lies behind. A move there goes to the nav cell
-/// nearest it (`gd_game::movement::move_request`). PORT: a ray that meets nothing takes the first point where it
+/// nearest it (`gd_game_actors::movement::move_request`). PORT: a ray that meets nothing takes the first point where it
 /// passes below the walkable ground.
 fn pick_ground(
     ray: Ray3d,
-    coll: &gd_game::collision::WorldCollision,
+    coll: &gd_game_actors::collision::WorldCollision,
     nav: &gd_sim::nav::NavWorld,
 ) -> Option<Vec3> {
     coll.ray_hit(ray.origin, *ray.direction, 400.0)
@@ -207,21 +230,23 @@ fn pick_ground(
 
 /// The last [`pick_ground`]: its frame and ray, and the point. The frame is part of the key: the world under an
 /// unmoved cursor changes as levels stream in.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct GroundMemo {
     key: Option<(u32, Ray3d)>,
     point: Option<Vec3>,
 }
+anvil_ecs::resources!(GroundMemo);
 
+anvil_ecs::system_param! {
 /// The ground point under the cursor for the systems that act on it (the cursor record, the held move, the
 /// casts, a channel's aim, a pet order): the cursor and the camera stay put through `Update`, so the first of them
 /// to ask in a frame picks and the others get its point.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct GroundPick<'w> {
     memo: ResMut<'w, GroundMemo>,
     frame: Res<'w, anvil_app::frame::FrameCount>,
-    coll: Res<'w, gd_game::collision::WorldCollision>,
+    coll: Res<'w, gd_game_actors::collision::WorldCollision>,
     pub nav: Res<'w, Nav>,
+}
 }
 
 impl GroundPick<'_> {
@@ -283,12 +308,12 @@ fn move_input(
                 &GlobalTransform,
                 &Combatant,
                 Option<&gd_game_core::world::Breakable>,
-                gd_game::combat::SideData,
+                gd_game_actors::combat::SideData,
             ),
             (
                 Without<Player>,
                 Without<Dead>,
-                Without<gd_game::combat::Invincible>,
+                Without<gd_game_actors::combat::Invincible>,
             ),
         >,
         Query<
@@ -304,12 +329,12 @@ fn move_input(
         Res<gd_ui::state::loot::HoveredLabel>,
         (
             Res<crate::casting::MoveKeyHeld>,
-            Res<gd_game::hotbar::ArmedSlot>,
+            Res<gd_game_actors::hotbar::ArmedSlot>,
         ),
         (
             Res<gd_ui::state::hover::Hovered>,
             Query<&GlobalTransform>,
-            ResMut<gd_game::movement::MouseCommand>,
+            ResMut<gd_game_actors::movement::MouseCommand>,
         ),
     ),
     b: (
@@ -351,17 +376,17 @@ fn move_input(
 }
 
 /// Hold the left button: walk to the cursor, attack the foe / breakable clicked, pick up the label clicked. With the
-/// Move skill on a mouse button's slot (`gd_game::hotbar::move_slot_keeps_target`) that button only walks (a right
+/// Move skill on a mouse button's slot (`gd_game_actors::hotbar::move_slot_keeps_target`) that button only walks (a right
 /// one too), to the object under the cursor or the ground point, and a left press keeps a breakable as its target
 /// (the weapon attack breaks it) only with `breakingMoveTo`. A press with an armed Move slot follows the same rule,
 /// and while the Move key is held (`crate::casting::MoveKeyHeld`, Classic movement) the player walks to the cursor.
 /// A left press on an object the player interacts with (NPC, fixed item, item label) sends one
 /// [`PlayerOrder::Interact`] (the object's entity), never a walk to the ground behind it, and the held button then
-/// issues nothing more ([`gd_game::movement::MouseCommand`]); gd-game routes it by component and walks beside it.
-/// Every ground move follows [`gd_game::movement::request_move`]. What the click means is sent as
+/// issues nothing more ([`gd_game_actors::movement::MouseCommand`]); gd-game routes it by component and walks beside it.
+/// Every ground move follows [`gd_game_actors::movement::request_move`]. What the click means is sent as
 /// [`PlayerOrder`]s, which `gd_game::player_orders` applies.
 /// The foe / breakable clicked is the hover pick ([`gd_ui::state::hover::Hovered`], `combat::pick_enemy` — one pick
-/// feeds the hover and the attack). A press attacks it once ([`gd_game::player_orders::PrimaryUse`]); while the
+/// feeds the hover and the attack). A press attacks it once ([`gd_game_core::player_orders::PrimaryUse`]); while the
 /// button is held, every repeat takes that pick again and re-issues the attack (`InGameUI::HandleMouseEvent`: the
 /// pick runs on every mouse event while held; its wider held frustum is the stickiness), so the attacks chain, and a
 /// skill key pressed meanwhile goes between two of them: a different pick switches the attack, and a target's death
@@ -388,12 +413,12 @@ fn click_to_move(
             &GlobalTransform,
             &Combatant,
             Option<&gd_game_core::world::Breakable>,
-            gd_game::combat::SideData,
+            gd_game_actors::combat::SideData,
         ),
         (
             Without<Player>,
             Without<Dead>,
-            Without<gd_game::combat::Invincible>,
+            Without<gd_game_actors::combat::Invincible>,
         ),
     >,
     items: Query<
@@ -409,16 +434,16 @@ fn click_to_move(
     hovered_label: Res<gd_ui::state::loot::HoveredLabel>,
     (move_held, armed): (
         Res<crate::casting::MoveKeyHeld>,
-        Res<gd_game::hotbar::ArmedSlot>,
+        Res<gd_game_actors::hotbar::ArmedSlot>,
     ),
     (hovered, objects, mut gate): (
         Res<gd_ui::state::hover::Hovered>,
         Query<&GlobalTransform>,
-        ResMut<gd_game::movement::MouseCommand>,
+        ResMut<gd_game_actors::movement::MouseCommand>,
     ),
 ) {
-    use gd_game::hotbar::{is_move_to, move_slot_keeps};
-    // The frame's mouse event opens or closes the world command gate (`gd_game::movement::MouseCommand`,
+    use gd_game_actors::hotbar::{is_move_to, move_slot_keeps};
+    // The frame's mouse event opens or closes the world command gate (`gd_game_actors::movement::MouseCommand`,
     // `InGameUI::HandleMouseEvent`), for this system and the world clicks after it (`casting::cast_input`): a press
     // the UI took (`UiCapture`) leaves the held buttons without commands until they are released, also once the
     // cursor leaves the window or the window closed.
@@ -501,7 +526,7 @@ fn click_to_move(
     }
     let moving = moving || move_key;
     // The enemy the hover pick chose (`hover::pick` → `combat::pick_enemy`): a character / targetable
-    // breakable the player's side may attack (`gd_game::combat::player_target`). Force Move skips it (the
+    // breakable the player's side may attack (`gd_game_actors::combat::player_target`). Force Move skips it (the
     // press acts on the ground point). Else the attack's own cursor pick (`InGameUIActorCapture::
     // PickObjectUnderCursor`, validated by `GameEngine::IsAttackableClass`): a breakable under the ray even
     // without `targetable` — plain furniture is smashed though it is never hovered, named or outlined.
@@ -518,13 +543,13 @@ fn click_to_move(
                 monsters
                     .get(*e)
                     .ok()
-                    .is_some_and(|m| gd_game::combat::player_target(m.3, &m.4))
+                    .is_some_and(|m| gd_game_actors::combat::player_target(m.3, &m.4))
             })
             .or_else(|| {
                 // Nothing hovered and no Force Move: the breakable pick. A hovered ally / decoration stays a
                 // walk, and Force Move walks wherever it is held.
                 (!force && hover.is_none()).then(|| {
-                    gd_game::combat::pick_monster(
+                    gd_game_actors::combat::pick_monster(
                         ray,
                         monsters
                             .iter()
@@ -557,7 +582,8 @@ fn click_to_move(
             walk_to = interactable.map(|o| o.1);
         }
         if moving && let Some(e) = target {
-            let (_, gt, _, breakable, _) = monsters.get(e).expect("picked from the query");
+            // SAFETY: `hovered_enemy` picks from `monsters`.
+            let (_, gt, _, breakable, _) = unsafe { monsters.get(e).unwrap_unchecked() };
             if !move_slot_keeps(
                 right,
                 breakable.is_some(),
@@ -574,7 +600,8 @@ fn click_to_move(
     } else if !move_key {
         let mut target = hovered_enemy();
         if moving && let Some(e) = target {
-            let (_, gt, _, breakable, _) = monsters.get(e).expect("picked from the query");
+            // SAFETY: `hovered_enemy` picks from `monsters`.
+            let (_, gt, _, breakable, _) = unsafe { monsters.get(e).unwrap_unchecked() };
             if !move_slot_keeps(
                 right,
                 breakable.is_some(),
@@ -686,8 +713,8 @@ fn wasd_move(
     if rotate_only {
         // A running channel refuses the turn (`ControllerPlayerStateUseSkill::RequestRotateAction`,
         // a `SkillChanneled` that `IsRunning`); Keyboard Only steers it by the controller direction
-        // (`gd_game::casting::channels`).
-        // `RotateAction` (`RequestRotateAction`): a look-at point one step along the keys (`gd_game::turning`).
+        // (`gd_game_actors::casting::channels`).
+        // `RotateAction` (`RequestRotateAction`): a look-at point one step along the keys (`gd_game_actors::turning`).
         if !channelling && dir3 != Vec3::ZERO {
             orders.write(PlayerOrder::Turn(tf.translation + dir3));
         }

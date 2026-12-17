@@ -3,8 +3,8 @@
 //! Two levels of lazily made `Once` cells ([`PAGE`] keys per page): a reader walks two array reads, a first use
 //! makes the value once (a racing thread spins until it is published), and nothing is ever freed or moved, so
 //! the `&T` stays valid for the process. A key past the table's end has no cell ([`Paged::get`] is `None`).
-use alloc::boxed::Box;
-use spin::Once;
+use anvil_platform::boxed::Box;
+use anvil_platform::sync::Once;
 
 const PAGE: usize = 16;
 

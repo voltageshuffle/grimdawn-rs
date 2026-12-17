@@ -14,8 +14,8 @@
 //! Each emitter is drawn by its own top-level mesh entity whose transform is
 //! the engine's render frame (identity for world-space emitters, the effect's
 //! coords for local ones), refilled every frame from the CPU simulation in
-//! [`sim`] (storage buffer per emitter, see [`render`]). Lights (bools[6]) become point lights; with
-//! bools[7] and not in simple mode one casts a point shadow of priority 1
+//! [`sim`] (storage buffer per emitter, see [`render`]). Lights (`bools[6]`) become point lights; with
+//! `bools[7]` and not in simple mode one casts a point shadow of priority 1
 //! ([`crate::render::point_shadow`]).
 //!
 //! Draw entities are frustum-culled by an origin-centred `Aabb` refitted each frame from the particles
@@ -44,7 +44,7 @@ use crate::prelude::*;
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, IdMap};
 use anvil_scene::light::NotShadowCaster;
 use anvil_scene::math::Affine3A;
 use anvil_scene::primitives::Aabb;
@@ -62,15 +62,16 @@ pub const SIM_RADIUS: f32 = 90.0;
 /// On a [`gd_game_core::visuals::PendingDecal`]: the decal of an effect spawned with
 /// [`WithDecal`] (level-placed, mesh- or gate-attached), kept while that effect
 /// lives (and by its own `life`).
-#[derive(Component, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DecalOwner(pub Entity);
+anvil_ecs::components!(DecalOwner);
 
 /// On a particle's [`DropDecal`]: its quad is tilted to the terrain normal
 /// under it (`Emitter::UpdateParticles`: the coords' Y is the level
 /// terrain's `GetNormalInterpolated` at the point, up without terrain, with
 /// the particle's random yaw about it).
-#[derive(Component)]
 pub struct GroundTilt;
+anvil_ecs::components!(GroundTilt);
 
 pub struct FxPlugin;
 
@@ -114,21 +115,25 @@ impl Plugin for FxPlugin {
 pub use gd_game_core::visuals::{EffectSource, EffectSpec, Restart, StopEmitting};
 
 #[cfg(feature = "dev")]
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct FxStats {
     pub update_ms: f32,
 }
+#[cfg(feature = "dev")]
+anvil_ecs::resources!(FxStats);
 
 /// The effect start-up and simulation systems (PostUpdate, after transform
 /// propagation): systems that place effects by hand run before them.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FxSystems;
+anvil_ecs::system_sets!(FxSystems);
 
 /// On an effect drawn by another view than the world camera (a paper doll):
 /// its emitter meshes and lights take these render layers, and it runs
 /// whatever its distance from the world camera's focus ([`SIM_RADIUS`]).
-#[derive(Component, Clone)]
+#[derive(Clone)]
 pub struct FxView(pub RenderLayers);
+anvil_ecs::components!(FxView);
 
 /// Spawns an `EffectEntity` record (e.g. `records/fx/.../x_fx01.dbr`) at
 /// `transform`, with the record's ground decal ([`WithDecal`]).
@@ -157,8 +162,8 @@ pub fn spawn_effect(commands: &mut Commands, record: Sym, transform: Transform) 
 /// [`spawn_effect_record`] (level-placed, mesh-, gate- and shrine-attached
 /// effects); gameplay effects (`gd_game_core::visuals::spawn_fx`) place their
 /// own timed decal.
-#[derive(Component)]
 pub struct WithDecal;
+anvil_ecs::components!(WithDecal);
 
 pub struct PlacedEffect {
     pub record: Sym,
@@ -169,7 +174,6 @@ pub fn spawn_placed(commands: &mut Commands, p: &PlacedEffect) -> Entity {
     spawn_effect(commands, p.record, p.transform)
 }
 
-#[derive(Component)]
 pub struct Effect {
     pub pfx: Handle<Pfx>,
     pub emitters: Vec<EmitterRuntime>,
@@ -178,6 +182,7 @@ pub struct Effect {
     /// This frame's [`coords_of`] the entity, set by [`update_effects`]' parallel pass for its serial one.
     coords: Coords,
 }
+anvil_ecs::components!(Effect);
 
 pub struct EmitterRuntime {
     pub state: EmitterState,
@@ -210,7 +215,7 @@ struct Drawn {
 /// How many finished emitters' material + buffer pairs the pool keeps; beyond this the pairs drop and their assets
 /// free with the despawned draw entities.
 const PARTICLE_POOL_CAP: usize = 128;
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct FxAssets {
     /// Parsed effect files and flipbook textures (with their frame count), held weakly: a running effect holds
     /// its `.pfx` and its emitters' materials the textures; the last effect files used stay parsed (the cache's
@@ -224,13 +229,14 @@ pub struct FxAssets {
     fresh_pfx: gd_game_core::weak_cache::Fresh<Handle<Pfx>>,
     fresh_textures: gd_game_core::weak_cache::Fresh<Handle<Image>>,
     in_flight: gd_formats::sym::SymSet,
-    quads: HashMap<usize, Handle<Mesh>>,
+    quads: IdMap<usize, Handle<Mesh>>,
     /// `fx-instanced-quads`: the one quad mesh every emitter draws with.
     #[cfg(feature = "fx-instanced-quads")]
     strip: Option<Handle<Mesh>>,
     /// Finished emitters' (material, buffer, buffer size) triples, ready for the next emitter ([`cleanup_effect`]).
     pool: Vec<(Handle<ParticleMaterial>, Handle<ShaderBuffer>, u64)>,
 }
+anvil_ecs::resources!(FxAssets);
 
 enum FxLoad {
     Pfx(Option<Pfx>),
@@ -273,7 +279,7 @@ impl FxAssets {
                     bytes
                         .and_then(gd_formats::tex::Tex::parse_owned)
                         .and_then(render::flipbook_image)
-                        .inspect_err(|e| warn!("particle texture {key}: {e:#}"))
+                        .inspect_err(|e| warn!("particle texture ", key, ": ", e))
                         .ok()
                         .map(Box::new),
                 )
@@ -281,7 +287,7 @@ impl FxAssets {
                 FxLoad::Pfx(
                     bytes
                         .and_then(|b| Pfx::parse(&b))
-                        .inspect_err(|e| warn!("pfx {key}: {e:#}"))
+                        .inspect_err(|e| warn!("pfx ", key, ": ", e))
                         .ok(),
                 )
             };
@@ -332,7 +338,7 @@ impl FxAssets {
             data.vfs
                 .read(key.as_str())
                 .and_then(|b| Pfx::parse(&b))
-                .inspect_err(|e| warn!("pfx {key}: {e:#}"))
+                .inspect_err(|e| warn!("pfx ", key, ": ", e))
                 .ok()
         })
     }
@@ -354,7 +360,7 @@ impl FxAssets {
         let t = match r {
             Ok((img, n)) => Some((images.add(img), n)),
             Err(e) => {
-                warn!("particle texture {key}: {e:#}");
+                warn!("particle texture ", key, ": ", e);
                 None
             }
         };
@@ -386,11 +392,12 @@ impl FxAssets {
 
 /// A preloaded effect file and its flipbook textures, held so the caches keep them ([`preload_effects`]): on a
 /// placed effect entity until it goes, and the player's skill effects for the session.
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct WarmFx {
     _pfx: Vec<Handle<Pfx>>,
     _textures: Vec<Handle<Image>>,
 }
+anvil_ecs::components!(WarmFx);
 
 /// Parses `path`'s pfx and decodes its emitters' flipbook textures into the caches (no emitter builds), held by
 /// `warm`.
@@ -457,7 +464,6 @@ impl EffectInfo {
 /// pfx / texture caches once per session (file IO only; `init_effects` still defers a far placed effect's emitter
 /// builds). The caches hold weakly, so what is warmed is held ([`WarmFx`]): by the placed entity, and the skills' by
 /// `skills` for the session.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn preload_effects(
     mut commands: Commands,
     data: Res<GameData>,
@@ -596,7 +602,7 @@ fn collect_fx_loads(
                 }
             }
             FxLoad::Texture(t) => {
-                let t = t.map(|b| (images.add(b.0), b.1));
+                let t = t.map(Box::into_inner).map(|(img, n)| (images.add(img), n));
                 assets
                     .textures
                     .insert(key, t.as_ref().map(|(h, n)| (h, *n)));
@@ -617,7 +623,6 @@ struct FxWaiting {
     textures: Vec<Handle<Image>>,
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn init_effects(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -702,12 +707,20 @@ fn init_effects(
         }
         taken.textures.clear();
         debug!(
-            "effect {:?} -> {:?} ({} emitters) at {} rot {:?}",
-            spec.source,
-            path,
+            "effect ",
+            match &spec.source {
+                EffectSource::Pfx(s) | EffectSource::Record(s) => s.as_str(),
+            },
+            " -> ",
+            path.map_or("-", |p| p.as_str()),
+            " (",
             file.emitters.len(),
-            tf.translation,
-            gt.rotation()
+            " emitters) at ",
+            tf.translation.x,
+            ",",
+            tf.translation.y,
+            ",",
+            tf.translation.z
         );
         // The record's ground decal ([`WithDecal`]), framed by the effect's world coords.
         if let (&EffectSource::Record(r), true, true) = (&spec.source, with_decal, has_decal) {
@@ -897,7 +910,6 @@ pub fn simulated(
 /// and buffer contents are computed ([`Drawn`]). The serial one, in query order as one loop over the effects
 /// would, applies what touches the world: the drop decals, the mesh growth, the buffer uploads, the draw and
 /// light components, the despawns and restarts.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_effects(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -1142,7 +1154,7 @@ pub fn collect_placed(
     data: &GameData,
     origin: Vec3,
 ) -> Vec<PlacedEffect> {
-    let mut is_fx: HashMap<u32, bool> = HashMap::default();
+    let mut is_fx: IdMap<u32, bool> = IdMap::default();
     let mut out = Vec::new();
     for e in &level.entities {
         let rec = level.record_sym(e);
@@ -1221,14 +1233,14 @@ pub(crate) fn mesh_creations(data: &GameData, m: &gd_formats::msh::Mesh) -> Vec<
 }
 
 /// What a [`MeshCreation`]'s record is (the classes the port creates).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CreationKind {
     Effect,
     FxMesh,
     Light,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MeshCreation {
     pub record: Sym,
     pub class: CreationKind,

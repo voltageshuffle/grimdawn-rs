@@ -14,7 +14,7 @@
 //!   (`lightingQuality` low) only for a light with `Light.forceShadows`
 //!   set (`Light::SetForceShadows`, called by none of Engine.dll /
 //!   Game.dll / Grim Dawn.exe), so then none ([`lights_cast`]). Effect lights:
-//!   priority 1 with the emitter's bools[7].
+//!   priority 1 with the emitter's `bools[7]`.
 //! - Map pools (`GraphicsEngine::GetShadowMapSizes` → `GraphicsMTRenderer::RecreateRenderTargets` /
 //!   `CreateRenderTargets`): `full` maps of the point size
 //!   256 / 384 / 512 / 1024 / 2048 (`GraphicsMTRenderer.pointShadowSize`, `fullShadowCount` 1 / 2 / 3 / 3 / 4)
@@ -62,8 +62,9 @@ use crate::prelude::*;
 use anvil_scene::primitives::Frustum;
 use gd_formats::options::Opt;
 
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ShadowPriority(pub i32);
+anvil_ecs::components!(ShadowPriority);
 
 /// `GraphicsLight::SetShadowPriority`: does a light of this priority cast at
 /// this `shadowQuality` index?

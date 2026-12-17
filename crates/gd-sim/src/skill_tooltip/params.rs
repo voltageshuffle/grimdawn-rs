@@ -178,9 +178,9 @@ pub(super) fn param_lines(
     // `GetSkillModifierData`); a `Skill_Modifier` itself lists its values with
     // the `...Mod` tags (`+23.4 Energy Cost`).
     let is_mod = uses_mod_tags(rec, prof, level);
-    let mod_tag = |tag: &'static str, v: f32| -> alloc::borrow::Cow<'static, str> {
+    let mod_tag = |tag: &'static str, v: f32| -> anvil_platform::borrow::Cow<'static, str> {
         if is_mod && v > 0.0 {
-            let m = format!("{tag}Mod");
+            let m = format!(tag, "Mod");
             if ctx.tags.get(&m).is_some() {
                 return m.into();
             }
@@ -399,8 +399,9 @@ pub(super) fn param_lines(
         let single = if n <= 1.0 { "Single" } else { "" };
         let full = chance >= 100.0;
         let key = format!(
-            "tagSparkMaxNumber{}{single}{}",
+            "tagSparkMaxNumber",
             if full { "" } else { "Chance" },
+            single,
             if is_mod { "Mod" } else { "" }
         );
         let args = if full {

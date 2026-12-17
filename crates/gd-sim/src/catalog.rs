@@ -73,7 +73,7 @@ const fn family_ranges() -> [(usize, usize); AttrFamily::COUNT] {
     while i < TABLE.len() {
         let f = TABLE[i].family as usize;
         if i == 0 || TABLE[i - 1].family as usize != f {
-            assert!(!seen[f], "FIELDS must group entries by family");
+            assert!(!seen[f]);
             seen[f] = true;
             ranges[f].0 = i;
         }

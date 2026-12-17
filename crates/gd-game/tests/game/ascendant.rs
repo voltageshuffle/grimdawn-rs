@@ -8,7 +8,7 @@ use gd_game::testing::TestGame;
 use gd_game_core::ascendant::AltarState;
 use gd_game_core::inventory::Inventory;
 
-#[test]
+#[test_case]
 fn altar_takes_reagents_and_installs() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -46,8 +46,7 @@ fn altar_takes_reagents_and_installs() {
                 None,
                 &mut state
             )
-            .is_err(),
-            "no reagents"
+            .is_err()
         );
         assert!(!state.activated);
         for _ in 0..q {
@@ -66,15 +65,12 @@ fn altar_takes_reagents_and_installs() {
             None,
             &mut state,
         )
+        .ok()
         .expect("activates");
-        assert_eq!(levels, vec![(formula.clone(), 1)]);
+        assert!(levels == vec![(formula.clone(), 1)]);
         assert!(state.activated);
-        assert_eq!(
-            state.reagents.placed(),
-            vec![reagent.clone()],
-            "the boxes as activated"
-        );
-        assert_eq!(inv.count_by_record(&reagent), 0);
+        assert!(state.reagents.placed() == vec![reagent.clone()]);
+        assert!(inv.count_by_record(&reagent) == 0);
     });
     g.steps(1);
     let paks = g
@@ -84,13 +80,12 @@ fn altar_takes_reagents_and_installs() {
         .formulas
         .monster_paks
         .clone();
-    assert_eq!(
-        g.app
+    assert!(
+        (g.app
             .world()
             .resource::<gd_game_core::rules::CombatRules>()
             .0
-            .ascendant_paks,
-        paks,
-        "monster rules take the formulas' paks"
+            .ascendant_paks)
+            == paks
     );
 }

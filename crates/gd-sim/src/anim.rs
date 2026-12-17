@@ -32,12 +32,12 @@
 use crate::equip::HandState;
 use crate::prelude::*;
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::Once;
 use anvil_scene::assets::{Assets, Handle};
 use gd_formats::anm::{self, Animation, Callback, IDENTITY_KEY, Key, TrailerEventKind};
 use gd_formats::arz::Record;
 use gd_formats::msh::{BoneSet, Coords, Mesh};
 use gd_formats::sym::Sym;
-use spin::Once;
 
 /// `GAME::AnimationSet_Type`, in engine order (one name per [`AnimType::ALL`]
 /// entry; the length is checked by the type).
@@ -96,7 +96,7 @@ pub const ANIM_TYPE_NAMES: [&str; AnimType::COUNT] = [
     "MenuFidget",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum AnimType {
     None = 0,
@@ -224,19 +224,19 @@ impl AnimType {
 const _: () = {
     let mut i = 0;
     while i < AnimType::COUNT {
-        assert!(AnimType::ALL[i] as usize == i, "AnimType::ALL out of order");
+        assert!(AnimType::ALL[i] as usize == i);
         i += 1;
     }
 };
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum WeightSrc {
     Const(f32),
     Key(String),
 }
 
 /// One `AnimationSet::AddAnimation` call: animation key, speed key, weight, reference key.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct KeySpec {
     pub ty: AnimType,
     pub anim: String,
@@ -275,40 +275,40 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     let k = |s: String| WeightSrc::Key(s);
     add(
         T::AttackIdle,
-        format!("{p}AttackIdleAnim"),
-        format!("{p}AttackIdleAnimSpeed"),
+        format!(p, "AttackIdleAnim"),
+        format!(p, "AttackIdleAnimSpeed"),
         c(100.0),
         None,
     );
     for i in 2..=5 {
         add(
             T::AttackIdle,
-            format!("{p}AttackIdleAnim{i}"),
-            format!("{p}AttackIdleAnimSpeed{i}"),
-            k(format!("{p}AttackIdleAnimWeight{i}")),
+            format!(p, "AttackIdleAnim", i),
+            format!(p, "AttackIdleAnimSpeed", i),
+            k(format!(p, "AttackIdleAnimWeight", i)),
             None,
         );
     }
     add(
         T::IdleTransition,
-        format!("{p}IdleTransAnim"),
-        format!("{p}IdleTranAnimSpeed"),
+        format!(p, "IdleTransAnim"),
+        format!(p, "IdleTranAnimSpeed"),
         c(0.0),
         None,
     );
     add(
         T::LongIdle,
-        format!("{p}LongIdleAnim"),
-        format!("{p}LongIdleAnimSpeed"),
+        format!(p, "LongIdleAnim"),
+        format!(p, "LongIdleAnimSpeed"),
         c(0.0),
         None,
     );
     for i in 1..=3 {
         add(
             T::Fidget,
-            format!("{p}FidgetAnim{i}"),
-            format!("{p}FidgetAnimSpeed{i}"),
-            k(format!("{p}FidgetAnimWeight{i}")),
+            format!(p, "FidgetAnim", i),
+            format!(p, "FidgetAnimSpeed", i),
+            k(format!(p, "FidgetAnimWeight", i)),
             None,
         );
     }
@@ -324,8 +324,8 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     ] {
         add(
             t,
-            format!("{p}{n}Anim"),
-            format!("{p}{n}AnimSpeed"),
+            format!(p, n, "Anim"),
+            format!(p, n, "AnimSpeed"),
             c(0.0),
             None,
         );
@@ -333,9 +333,9 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     for i in 1..=3 {
         add(
             T::Die,
-            format!("{p}DieAnim{i}"),
-            format!("{p}DieAnimSpeed{i}"),
-            k(format!("{p}DieAnimWeight{i}")),
+            format!(p, "DieAnim", i),
+            format!(p, "DieAnimSpeed", i),
+            k(format!(p, "DieAnimWeight", i)),
             None,
         );
     }
@@ -343,69 +343,69 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
         for i in 1..=3 {
             add(
                 t,
-                format!("{p}{n}Anim{i}"),
-                format!("{p}{n}Speed{i}"),
-                k(format!("{p}{n}Weight{i}")),
+                format!(p, n, "Anim", i),
+                format!(p, n, "Speed", i),
+                k(format!(p, n, "Weight", i)),
                 None,
             );
         }
     }
     add(
         T::SpellCast,
-        format!("{p}SpellAttackAnim"),
-        format!("{p}SpellAttackAnimSpeed"),
-        k(format!("{p}SpellAttackAnimWeight")),
+        format!(p, "SpellAttackAnim"),
+        format!(p, "SpellAttackAnimSpeed"),
+        k(format!(p, "SpellAttackAnimWeight")),
         None,
     );
     for i in 2..=3 {
         add(
             T::SpellCast,
-            format!("{p}SpellAttackAnim{i}"),
-            format!("{p}SpellAttackAnimSpeed{i}"),
-            k(format!("{p}SpellAttackAnimWeight{i}")),
+            format!(p, "SpellAttackAnim", i),
+            format!(p, "SpellAttackAnimSpeed", i),
+            k(format!(p, "SpellAttackAnimWeight", i)),
             None,
         );
     }
     for i in 1..=3 {
         add(
             T::Attack,
-            format!("{p}AttackAnim{i}"),
-            format!("{p}AttackAnimSpeed{i}"),
-            k(format!("{p}AttackAnimWeight{i}")),
+            format!(p, "AttackAnim", i),
+            format!(p, "AttackAnimSpeed", i),
+            k(format!(p, "AttackAnimWeight", i)),
             None,
         );
     }
     for i in 1..=160 {
         add(
             T::Special,
-            format!("{p}SpecialAnim{i}"),
-            format!("{p}SpecialAnimSpeed{i}"),
+            format!(p, "SpecialAnim", i),
+            format!(p, "SpecialAnimSpeed", i),
             c(100.0),
-            Some(format!("{p}SpecialAnimRef{i}")),
+            Some(format!(p, "SpecialAnimRef", i)),
         );
     }
     for i in 1..=3 {
         for s in ["A", "B", "C"] {
             add(
                 T::Special,
-                format!("{p}SpecialAnimPool{i}{s}"),
-                format!("{p}SpecialAnimPoolSpeed{i}{s}"),
-                k(format!("{p}SpecialAnimPoolWeight{i}{s}")),
-                Some(format!("{p}SpecialAnimPoolRef{i}")),
+                format!(p, "SpecialAnimPool", i, s),
+                format!(p, "SpecialAnimPoolSpeed", i, s),
+                k(format!(p, "SpecialAnimPoolWeight", i, s)),
+                Some(format!(p, "SpecialAnimPoolRef", i)),
             );
         }
     }
     add(
         T::Spawn,
-        format!("{p}SpawnAnim"),
-        format!("{p}SpawnAnimSpeed"),
+        format!(p, "SpawnAnim"),
+        format!(p, "SpawnAnimSpeed"),
         c(0.0),
         None,
     );
     add(
         T::Respawn,
-        format!("{p}RespawnAnim"),
-        format!("{p}RespawnAnimSpeed"),
+        format!(p, "RespawnAnim"),
+        format!(p, "RespawnAnimSpeed"),
         c(0.0),
         None,
     );
@@ -426,8 +426,8 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     ] {
         add(
             t,
-            format!("{p}{n}Anim"),
-            format!("{p}{n}AnimSpeed"),
+            format!(p, n, "Anim"),
+            format!(p, n, "AnimSpeed"),
             c(turn_w),
             None,
         );
@@ -442,9 +442,9 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
         for i in 1..=3 {
             add(
                 t,
-                format!("{p}{n}Anim{i}"),
-                format!("{p}{n}AnimSpeed{i}"),
-                k(format!("{p}{n}AnimWeight{i}")),
+                format!(p, n, "Anim", i),
+                format!(p, n, "AnimSpeed", i),
+                k(format!(p, n, "AnimWeight", i)),
                 None,
             );
         }
@@ -464,8 +464,8 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     ] {
         add(
             t,
-            format!("{p}{n}Anim"),
-            format!("{p}{n}AnimSpeed"),
+            format!(p, n, "Anim"),
+            format!(p, n, "AnimSpeed"),
             c(100.0),
             None,
         );
@@ -477,23 +477,23 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
     };
     add(
         T::Transform,
-        format!("{p}TransformAnim"),
-        format!("{p}{transform_speed}"),
+        format!(p, "TransformAnim"),
+        format!(p, transform_speed),
         c(100.0),
         None,
     );
     let m = hand.menu_infix();
     add(
         T::MenuIdle,
-        format!("{p}{m}MenuIdleAnim"),
-        format!("{p}{m}MenuIdleAnimSpeed"),
+        format!(p, m, "MenuIdleAnim"),
+        format!(p, m, "MenuIdleAnimSpeed"),
         c(100.0),
         None,
     );
     add(
         T::MenuFidget,
-        format!("{p}{m}MenuFidgetAnim"),
-        format!("{p}{m}MenuFidgetAnimSpeed"),
+        format!(p, m, "MenuFidgetAnim"),
+        format!(p, m, "MenuFidgetAnimSpeed"),
         c(100.0),
         None,
     );
@@ -501,7 +501,7 @@ fn build_keys(hand: HandState) -> Vec<KeySpec> {
 }
 
 /// One loaded variant: `.anm` path, record speed, selection weight.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct AnimEntry {
     pub path: Sym,
     /// The clip's index in [`AnimSet::paths`].
@@ -512,7 +512,7 @@ pub struct AnimEntry {
 
 /// One `AnimationBase` slot. Single-animation slots keep only the first
 /// successfully added entry; variant slots append and sum weights.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AnimSlot {
     pub entries: Vec<AnimEntry>,
     pub total_weight: f32,
@@ -576,7 +576,7 @@ pub(crate) fn is_variant_slot(t: AnimType) -> bool {
     )
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnimSet {
     pub hand: HandState,
     pub slots: Vec<AnimSlot>,
@@ -719,7 +719,7 @@ pub fn blend_ms(prev: AnimType, next: AnimType, slot_ms: f32, is_player: bool) -
 /// when the skeleton changes (a shapeshift). A pose belongs to one channel.
 #[derive(Default)]
 pub struct Pose {
-    /// One key per bone of [`Self::mesh`] (the identity key where unposed).
+    /// One key per bone of the skeleton (the identity key where unposed).
     keys: Vec<Key>,
     /// Each key as a transform ([`Key::to_coords`]), built when first asked ([`Self::key_coords`]) and
     /// kept in step with `keys` from then on: every mesh posed with these keys reads them.
@@ -829,7 +829,7 @@ fn foreign_map<'a>(maps: &'a mut Vec<ForeignMap>, mesh: &Mesh, home: &[u64]) -> 
 /// cap, and `AnimEntry::Play` plays at that value). Carried with
 /// the clip instead of inferred from its [`AnimType`]: a `Special` may be a
 /// weapon-pool proc (attack slow) or a spell (cast slow).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SpeedKind {
     Run,
     Attack,
@@ -903,7 +903,7 @@ struct Fading {
 
 /// A `CreateEntity` / `RemoveEntity` trailer event an advance crossed: the record to create /
 /// remove at the attach point.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AnimEntityEvent {
     /// `CreateEntity` (false: `RemoveEntity`).
     pub create: bool,
@@ -913,7 +913,7 @@ pub struct AnimEntityEvent {
 
 /// One advance's events. The caller owns the value and passes it to [`AnimChannel::update`] /
 /// [`AnimChannel::advance_clock`], which clear and refill it, so the buffers are reused.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct ChannelEvents {
     /// Callback points crossed this tick, in order (incl. `End`).
     pub callbacks: Vec<Callback>,

@@ -167,7 +167,7 @@ pub(crate) fn mastery_needed(
 }
 
 /// A skill button's reclaim flags (`UISkillPane::GetRequirementFlags`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Flags {
     pub mastery: bool,
     pub level: u32,
@@ -185,7 +185,7 @@ pub struct Flags {
 }
 
 /// A reclaim tooltip line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tip {
     /// `tagReclaimMastery`.
     MasteryNeeded,

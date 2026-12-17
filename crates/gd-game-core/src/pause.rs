@@ -22,7 +22,7 @@
 //! before `PlayerSet`, so a request holds the game the same frame.
 use crate::prelude::*;
 
-#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct GamePause {
     pub menu: bool,
     pub key: bool,
@@ -30,6 +30,7 @@ pub struct GamePause {
     /// A video plays (`Game::UpdateVideo` pauses game time and sounds, not the video's own stream).
     pub video: bool,
 }
+anvil_ecs::resources!(GamePause);
 
 impl GamePause {
     pub fn paused(&self) -> bool {
@@ -38,8 +39,9 @@ impl GamePause {
 }
 
 /// A request to change the pause key's hold ([`GamePause::key`]): `Some(v)` sets it, `None` toggles.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PauseKey(pub Option<bool>);
+anvil_ecs::messages!(PauseKey);
 
 pub fn running(pause: Res<GamePause>) -> bool {
     !pause.paused()

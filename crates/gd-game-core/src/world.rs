@@ -15,15 +15,16 @@ use anvil_platform::collections::{HashMap, HashSet};
 /// A training dummy: never moves, attacks or dies (the Target Dummy and the test arena's dummies). No AI runs on
 /// it and its life never drops below 1. PORT: the real dummy relies on its 15 %-life shield alone, so a one-frame
 /// burst from above 15 % could kill it; the floor rules that out.
-#[derive(Component)]
 pub struct Dummy;
+anvil_ecs::components!(Dummy);
 
 pub const DUMMY_TAG: &str = "tagMiscTargetDummy";
 
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Described {
     pub tag: &'static str,
 }
+anvil_ecs::components!(Described);
 
 impl Described {
     pub fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {
@@ -36,46 +37,49 @@ impl Described {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Broken(pub HashSet<(usize, u32)>);
+anvil_ecs::resources!(Broken);
 
-#[derive(Component)]
 pub struct Breakable {
     pub record: Sym,
     pub key: (usize, u32),
     /// `Destructible::IsTargetable`: whether the cursor picks it as an enemy. Others only break by area damage.
     pub targetable: bool,
 }
+anvil_ecs::components!(Breakable);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChestKey {
     Level(usize, u32),
     Accessory(usize, u32, usize),
     Story(u32),
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct DoorMarker;
+anvil_ecs::components!(DoorMarker);
 
 /// An accessory a proxy's pool made: record, position, yaw.
 pub type Accessory = (String, Vec3, f32);
 
 /// Session memory: opened chests and what each proxy's accessory pool made.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ChestStates {
     pub opened: HashSet<ChestKey>,
     pub accessories: HashMap<(usize, u32), Vec<Accessory>>,
 }
+anvil_ecs::resources!(ChestStates);
 
-#[derive(Component)]
 pub struct MapPoint {
     pub record: gd_formats::sym::Sym,
 }
+anvil_ecs::components!(MapPoint);
 
 /// `SoundPeriodic::Load` / `Update`: a `Decoration`'s periodic sound. Counts down from one period (or a random
 /// draw); at 0 plays and re-arms, skipping the play while the previous one still sounds (PORT: its last voice
 /// entity being alive stands for `pak.IsPlaying()`).
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct PeriodicSound {
     pub pak: &'static str,
     period: f32,
@@ -83,6 +87,7 @@ pub struct PeriodicSound {
     pub left: f32,
     pub last: Option<Entity>,
 }
+anvil_ecs::components!(PeriodicSound);
 
 impl PeriodicSound {
     pub fn from_record(rec: &gd_formats::arz::Record) -> Option<Self> {

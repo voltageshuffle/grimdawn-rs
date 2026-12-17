@@ -35,7 +35,7 @@ use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Random,
     Grid,
@@ -43,7 +43,7 @@ pub enum Scheme {
     Ring,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rotation {
     None,
     Y,
@@ -56,7 +56,7 @@ pub enum Rotation {
 pub const TAG_MAIN: u32 = 1;
 pub const TAG_SECONDARY: u32 = 2;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Placement {
     pub record: Sym,
     pub entry: usize,
@@ -75,7 +75,7 @@ pub struct Placement {
     pub offset: Option<[f32; 3]>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SetPieceRun {
     pub scheme: Scheme,
     pub radius: f32,
@@ -130,9 +130,8 @@ fn modulo(r: u32, n: i64) -> i64 {
 
 /// `{name}{i}` in the reused `buf`.
 fn key<'k>(buf: &'k mut String, name: &str, i: usize) -> &'k str {
-    use core::fmt::Write;
     buf.clear();
-    write!(buf, "{name}{i}").unwrap();
+    fmt!(buf, name, i);
     buf
 }
 

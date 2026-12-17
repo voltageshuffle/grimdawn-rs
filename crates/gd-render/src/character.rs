@@ -36,11 +36,10 @@ use crate::prelude::*;
 use crate::render::material::{MaterialAssets, PartMaterial};
 use crate::textures::Textures;
 use anvil_ecs::batching::BatchingStrategy;
-use anvil_ecs::system::SystemParam;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{ArrayVec, HashMap, IdMap, SmallMap};
 use anvil_scene::math::Vec3A;
 use anvil_scene::primitives::Frustum;
-use anvil_scene::skin::SkinnedMeshInverseBindposes;
+use anvil_scene::skin::{JointPoses, SkinnedMeshInverseBindposes};
 use anvil_scene::visibility::RenderLayers;
 use gd_formats::arz::{RawValue, Record};
 use gd_formats::inventory::{EquipSlot, hand_types};
@@ -124,30 +123,31 @@ fn hide_actors(
 
 /// On a weapon's root: the character holding it. Weapons are top-level entities placed at the hand each frame;
 /// despawned with it (`linked_spawn`).
-#[derive(Component)]
-#[relationship(relationship_target = HeldWeapons)]
 pub struct WeaponOf(pub Entity);
 
-#[derive(Component)]
-#[relationship_target(relationship = WeaponOf, linked_spawn)]
 pub struct HeldWeapons(Vec<Entity>);
+anvil_ecs::relationship!(WeaponOf.0 => HeldWeapons.0, linked_spawn);
 
 pub fn doll_own_layer(view: gd_game_core::character::DollView) -> Option<RenderLayers> {
     (view != gd_game_core::character::DollView::Menu).then(|| RenderLayers::layer(view.layer()))
 }
 
-#[derive(Component)]
 pub struct Body {
-    pub parts: Vec<Entity>,
-    pub weapons: Vec<AttachedWeapon>,
-    pub armour: Vec<(Entity, Slot)>,
+    /// The body mesh and one piece per non-hand slot (each slot is worn once): at most 1 + 6.
+    pub parts: ArrayVec<Entity, 7>,
+    /// One per hand slot.
+    pub weapons: ArrayVec<AttachedWeapon, 2>,
+    /// One per non-hand slot.
+    pub armour: ArrayVec<(Entity, Slot), 6>,
     pub form: Option<FormPart>,
 }
+anvil_ecs::components!(Body);
 
 pub struct FormPart {
     pub mesh: String,
     pub part: Entity,
-    pub hidden: Vec<Entity>,
+    /// The body's `parts` while the form is worn.
+    pub hidden: ArrayVec<Entity, 7>,
 }
 
 /// Draws the form mesh of a shapeshifted character (`Character::form_mesh`)
@@ -157,7 +157,6 @@ pub(crate) fn wear_forms(
     mut commands: Commands,
     mut a: CharAssets,
     mut chars: Query<(Entity, &Character, &mut Body), Without<DollBody>>,
-    skels: Query<&Skeleton>,
     mut vis: Query<&mut Visibility>,
 ) {
     for (root, c, mut body) in &mut chars {
@@ -176,11 +175,6 @@ pub(crate) fn wear_forms(
         };
         let body = &mut *body;
         if let Some(f) = body.form.take() {
-            if let Ok(s) = skels.get(f.part) {
-                for j in &s.joints {
-                    commands.entity(*j).try_despawn();
-                }
-            }
             commands.entity(f.part).try_despawn();
             body.parts.retain(|p| *p != f.part);
             let kept = core::mem::replace(&mut body.parts, f.hidden);
@@ -219,7 +213,7 @@ pub(crate) fn wear_forms(
         crate::fx::items::attach_armour(&mut commands, asset, &a.msh, &c.body, root, e);
         let hidden = core::mem::take(&mut body.parts);
         body.parts.push(e);
-        debug!("{}: shapeshift mesh {mesh}", c.record);
+        debug!(c.record, ": shapeshift mesh ", mesh);
         body.form = Some(FormPart {
             mesh: mesh.to_owned(),
             part: e,
@@ -234,7 +228,7 @@ pub struct AttachedWeapon {
     pub point: AttachPoint,
     pub scale: f32,
     pub right: bool,
-    pub item: String,
+    pub item: &'static str,
     /// The weapon mesh (attach points: the trail's `Anchor1` / `Anchor2`).
     pub msh: Handle<gd_formats::msh::Mesh>,
     /// The animation hid the hand (Game.dll `Character::
@@ -247,10 +241,10 @@ pub struct AttachedWeapon {
 
 /// On an entity a dressing system gave its record model once it was ready ([`CharAssets::record_ready`]): those
 /// systems take the entities without it, so one still loading is dressed on a later frame, and once.
-#[derive(Component)]
 pub struct RecordDressed;
+anvil_ecs::components!(RecordDressed);
 
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
 pub struct CharAssets<'w> {
     pub data: Res<'w, GameData>,
     pub cache: ResMut<'w, ModelCache>,
@@ -264,6 +258,7 @@ pub struct CharAssets<'w> {
     pub models: ResMut<'w, Assets<ModelAsset>>,
     pub msh: ResMut<'w, Assets<gd_formats::msh::Mesh>>,
     pub anims: ResMut<'w, gd_game_core::character::AnimCache>,
+}
 }
 
 impl CharAssets<'_> {
@@ -370,7 +365,7 @@ impl CharAssets<'_> {
         let model = self.model(mesh)?;
         let asset = self.models.get(&model).expect("just built");
         let tex = TexOverride::from_record(rec);
-        let mut mats: HashMap<u32, PartMaterial> = HashMap::default();
+        let mut mats: IdMap<u32, PartMaterial> = IdMap::default();
         for (mi, (_, def)) in asset.part_materials.iter().zip(&asset.parts) {
             // Parts of one material (split by fading section) share its default and so its override.
             if mats.contains_key(mi) {
@@ -432,7 +427,7 @@ impl CharAssets<'_> {
         // The record's own textures and shader (`MaterialAssets`), so the override renders (and outlines)
         // like the mesh's own.
         let bump = tex.bump;
-        let mut made: HashMap<u32, PartMaterial> = HashMap::default();
+        let mut made: IdMap<u32, PartMaterial> = IdMap::default();
         let (data, textures, images, mats, models, msh) = (
             &self.data,
             &mut self.textures,
@@ -475,7 +470,7 @@ fn texture_sym(s: Option<&str>) -> Option<Sym> {
 /// A per-material texture list (`baseTextures` / `bumpTextures` / `glowTextures`): entry i is msh material i, an
 /// empty or non-string one keeps the material's own texture.
 fn texture_syms(r: &Record, key: &str) -> &'static [Option<Sym>] {
-    let list: Box<[Option<Sym>]> = r
+    let list: Vec<Option<Sym>> = r
         .get(key)
         .unwrap_or(&[])
         .iter()
@@ -484,12 +479,12 @@ fn texture_syms(r: &Record, key: &str) -> &'static [Option<Sym>] {
             _ => None,
         })
         .collect();
-    Box::leak(list)
+    list.leak()
 }
 
 /// The record's texture / shader overrides, baked once per record (the lists are leaked with it: they live as long as
 /// the database does).
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct TexOverride {
     pub base: Option<Sym>,
     pub bump: Option<Sym>,
@@ -639,7 +634,6 @@ pub fn spawn_player(
 /// [`despawn_body`]); its gameplay components stay, `character` keeps its animation state and only takes the new
 /// hand state. `hands_hidden` (right, left) carries a `Hide…Hand` callback over to the new weapons. A caller in game
 /// waits for [`player_body_ready`] first.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn rebuild_player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -662,35 +656,23 @@ pub fn rebuild_player_body(
     )
 }
 
-/// Despawns a character's body (mesh parts, their joints, weapons) but not
+/// Despawns a character's body (mesh parts, weapons) and strips the skeleton off the root, but not
 /// the character entity itself.
 pub fn despawn_body(
     commands: &mut Commands,
     root: Entity,
     ch: &Body,
-    skels: &Query<&crate::model::Skeleton>,
 ) {
     let hidden = ch
         .form
         .as_ref()
         .map(|f| f.hidden.as_slice())
         .unwrap_or_default();
-    for e in core::iter::once(&root)
-        .chain(&ch.parts)
-        .chain(hidden)
-        .chain(
-            ch.weapons
-                .iter()
-                .flat_map(|w| core::iter::once(&w.root).chain(&w.parts)),
-        )
-    {
-        if let Ok(s) = skels.get(*e) {
-            for j in &s.joints {
-                commands.entity(*j).try_despawn();
-            }
-        }
-    }
-    commands.entity(root).try_strip::<crate::model::Skeleton>();
+    commands
+        .entity(root)
+        .try_strip::<crate::model::Skeleton>()
+        .try_strip::<JointPoses>()
+        .try_strip::<SkinPalette>();
     for e in ch.parts.iter().chain(hidden).chain(
         ch.weapons
             .iter()
@@ -750,7 +732,8 @@ struct PlayerLook<'d> {
     mesh: &'static str,
     tex: TexOverride,
     hands: [Option<WeaponType>; 2],
-    by_slot: HashMap<Slot, &'static str>,
+    // Small: at most the eight equipment slots, built once per look.
+    by_slot: SmallMap<Slot, &'static str>,
 }
 
 fn player_look<'d>(
@@ -767,7 +750,7 @@ fn player_look<'d>(
     }
     let mesh = rec.str("mesh")?;
     // EquipManager::Load: default pieces, hidden while a real item occupies the slot.
-    let mut by_slot: HashMap<Slot, &'static str> = HashMap::default();
+    let mut by_slot: SmallMap<Slot, &'static str> = SmallMap::default();
     for (key, slot) in [
         ("defaultHeadPiece", Slot::Head),
         ("defaultShouldersPiece", Slot::Shoulders),
@@ -823,7 +806,6 @@ fn player_look<'d>(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn player_body(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -999,7 +981,6 @@ pub struct Waiting {
     textures: Vec<Handle<Image>>,
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_character(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -1009,7 +990,7 @@ fn spawn_character(
     rec: &Record,
     mesh: &str,
     tex: TexOverride,
-    items: &[(Slot, &str)],
+    items: &[(Slot, &'static str)],
     [right, left]: [Option<WeaponType>; 2],
     female: bool,
     is_player: bool,
@@ -1087,31 +1068,43 @@ fn log_body(path: &str, mesh: &str, character: &Character, body: &Body) {
     // Animation table (Character::LoadAnimations).
     let set = &character.anims;
     debug!(
-        "{path}: mesh {mesh}, scale {}, hand {:?}, {} parts, {} weapons, idle {:?} run {:?} attack {:?}",
+        path,
+        ": mesh ",
+        mesh,
+        ", scale ",
         character.scale,
-        character.hand,
+        ", hand ",
+        character.hand as u8,
+        ", ",
         body.parts.len(),
+        " parts, ",
         body.weapons.len(),
-        set.slot(AnimType::AttackIdle)
-            .entries
-            .iter()
-            .map(|e| e.path.as_str())
-            .collect::<Vec<_>>(),
+        " weapons, idle ",
+        Join(
+            set.slot(AnimType::AttackIdle)
+                .entries
+                .iter()
+                .map(|e| e.path.as_str()),
+            ", "
+        ),
+        " run ",
         set.slot(AnimType::Run)
             .entries
             .first()
-            .map(|e| e.path.as_str()),
-        set.slot(AnimType::Attack)
-            .entries
-            .iter()
-            .map(|e| (e.path.as_str(), e.weight))
-            .collect::<Vec<_>>()
+            .map_or("-", |e| e.path.as_str()),
+        " attack ",
+        Join(
+            set.slot(AnimType::Attack)
+                .entries
+                .iter()
+                .map(|e| e.path.as_str()),
+            ", "
+        )
     );
 }
 
 /// Spawns `root`'s body: the `mesh` with `tex`, armour pieces posed with its
 /// skeleton and weapons at its hand attach points.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn dress(
     commands: &mut Commands,
     a: &mut CharAssets,
@@ -1120,14 +1113,14 @@ fn dress(
     rec: &Record,
     mesh: &str,
     tex: TexOverride,
-    items: &[(Slot, &str)],
+    items: &[(Slot, &'static str)],
     female: bool,
     hands_hidden: [bool; 2],
 ) -> Option<Body> {
     let body = a.model(mesh)?;
     let body_msh = a.models.get(&body)?.msh.clone();
-    let mut parts = Vec::new();
-    let mut armour = Vec::new();
+    let mut parts = ArrayVec::new();
+    let mut armour = ArrayVec::new();
     let (e, _) = a.spawn_textured(commands, root, &body, &tex);
     commands.entity(e).put(ExternalPose);
     // The body mesh's own `CreateEntity` effects (`Actor::CreateAttachmentsFromMesh`, every actor), on its bones
@@ -1135,7 +1128,7 @@ fn dress(
     crate::fx::items::attach_armour(commands, a.models.get(&body)?, &a.msh, &body_msh, root, e);
     parts.push(e);
     let weapon_scale = rec.f32("weaponScale").filter(|s| *s > 0.0).unwrap_or(1.0);
-    let mut weapons = Vec::new();
+    let mut weapons = ArrayVec::new();
     let mut slots = items.to_vec();
     slots.sort_by_key(|(s, _)| s.name());
     // The database by its own handle: a record stays borrowed while `a` spawns.
@@ -1156,7 +1149,7 @@ fn dress(
                     "L Hand"
                 };
                 let Some(point) = a.msh.get(&body_msh)?.attach_point(name).cloned() else {
-                    warn!("{path}: no attach point {name}");
+                    warn!(path, ": no attach point ", name);
                     continue;
                 };
                 let hidden = hands_hidden[(*slot == Slot::LeftHand) as usize];
@@ -1180,7 +1173,7 @@ fn dress(
                     point,
                     scale: weapon_scale * item_scale,
                     right: *slot == Slot::RightHand,
-                    item: (*item).to_owned(),
+                    item,
                     msh: a.models.get(&model)?.msh.clone(),
                     hand_hidden: hidden,
                 });
@@ -1188,7 +1181,7 @@ fn dress(
             _ => {
                 let asset = a.models.get(&model)?;
                 if asset.inverse_bindposes.is_none() {
-                    warn!("{path}: armour mesh {m} is not skinned");
+                    warn!(path, ": armour mesh ", m, " is not skinned");
                     continue;
                 }
                 let model_msh = asset.msh.clone();
@@ -1196,8 +1189,12 @@ fn dress(
                 let asset = a.models.get(&model)?;
                 crate::fx::items::attach_armour(commands, asset, &a.msh, &model_msh, root, e);
                 debug!(
-                    "{path}: part {m} ({} bones)",
-                    a.msh.get(&model_msh).map_or(0, |x| x.bones.len())
+                    path,
+                    ": part ",
+                    m,
+                    " (",
+                    a.msh.get(&model_msh).map_or(0, |x| x.bones.len()),
+                    " bones)"
                 );
                 commands.entity(e).put(ExternalPose);
                 parts.push(e);
@@ -1234,10 +1231,9 @@ pub fn near_view(frusta: &[Frustum], center: Vec3A, extent: f32) -> bool {
             .any(|f| f.intersects_sphere(center, radius, false))
 }
 
-/// Writes joints of every part and places weapons from the character's posed bones
+/// Writes the joint poses of every part and places weapons from the character's posed bones
 /// (`CharPose::posed`). Runs after transform propagation. The characters are posed in parallel: each one
-/// writes only its own parts' joints and its own weapons (see the SAFETY notes).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
+/// writes only its own parts' poses and its own weapons (see the SAFETY notes).
 pub(crate) fn pose_bodies(
     mut chars: Query<(
         &GlobalTransform,
@@ -1249,9 +1245,8 @@ pub(crate) fn pose_bodies(
         Has<gd_game_core::visuals::Hidden>,
     )>,
     cameras: Query<(&Camera, &Frustum)>,
-    skels: Query<&Skeleton>,
+    skels: Query<(&Skeleton, &mut JointPoses, &mut SkinPalette)>,
     globals: Query<&mut GlobalTransform, Without<Character>>,
-    palettes: Query<&mut SkinPalette>,
     bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     meshes: Res<Assets<gd_formats::msh::Mesh>>,
     mut vis: Query<&mut Visibility>,
@@ -1299,16 +1294,13 @@ pub(crate) fn pose_bodies(
                 let root = root_tf.affine();
                 // PORT: characters well outside every camera's view keep their last pose (see POSE_MARGIN).
                 if !doll && !player && !near_view(frusta, root.translation + Vec3A::Y * 1.5, 0.0) {
-                    // A skeleton not posed yet has its palette written once from its spawn joints, so the drawers
+                    // A skeleton not posed yet has its palette written once from its spawn poses, so the drawers
                     // read it like any other.
                     for &p in &body.parts {
-                        let Ok(skel) = skels.get(p) else { continue };
-                        let Some(&first) = skel.joints.first() else {
-                            continue;
-                        };
-                        // SAFETY: as the pose below: a skeleton's joints belong to one character's
-                        // parts, and this task is the only one touching that character.
-                        let Ok(mut palette) = (unsafe { palettes.get_unchecked(first) }) else {
+                        // SAFETY: a part's skeleton (poses and palette) belongs to one character's parts,
+                        // and this task is the only one touching that character.
+                        let Ok((skel, poses, mut palette)) = (unsafe { skels.get_unchecked(p) })
+                        else {
                             continue;
                         };
                         if !palette.0.is_empty() {
@@ -1317,24 +1309,28 @@ pub(crate) fn pose_bodies(
                         let Some(ibp) = bindposes.get(&skel.inverse_bindposes) else {
                             continue;
                         };
-                        if ibp.len() != skel.joints.len() {
+                        if ibp.len() != poses.0.len() {
                             continue;
                         }
-                        for (j, ib) in skel.joints.iter().zip(ibp.iter()) {
-                            // SAFETY: as above.
-                            let Ok(g) = (unsafe { globals.get_unchecked(*j) }) else {
-                                palette.0.clear();
-                                break;
-                            };
-                            palette.0.push(SkinPalette::entry(&g.affine(), ib));
-                        }
+                        palette.0.extend(
+                            poses
+                                .0
+                                .iter()
+                                .zip(ibp.iter())
+                                .map(|(world, ib)| SkinPalette::entry(world, ib)),
+                        );
                     }
                     return;
                 }
-                // Every part's joints: the body's own from the posed bones, another (armour) posed on them.
+                // Every part's joint poses: the body's own from the posed bones, another (armour) posed on them.
                 let body_abs = pose.posed(c.mesh(&meshes));
                 for &p in &body.parts {
-                    let Ok(skel) = skels.get(p) else { continue };
+                    // SAFETY: as above: this task is the only one posing this character's parts, so no other
+                    // task holds their skeletons.
+                    let Ok((skel, mut poses, mut palette)) = (unsafe { skels.get_unchecked(p) })
+                    else {
+                        continue;
+                    };
                     let abs = if skel.msh == c.body {
                         body_abs
                     } else {
@@ -1347,27 +1343,19 @@ pub(crate) fn pose_bodies(
                         );
                         &part_abs[..]
                     };
-                    let ibp = bindposes.get(&skel.inverse_bindposes);
-                    let mut palette = skel.joints.first().and_then(|j| {
-                        // SAFETY: a skeleton's first joint is one of its joints, which belong to one
-                        // character's parts, and this task is the only one posing that character, so no
-                        // other task holds it.
-                        unsafe { palettes.get_unchecked(*j) }.ok()
-                    });
-                    if let Some(p) = &mut palette {
-                        p.0.clear();
+                    let poses = &mut poses.0;
+                    let n = poses.len().min(abs.len());
+                    for (slot, m) in poses.iter_mut().zip(abs) {
+                        *slot = root * coords_to_affine(m);
                     }
-                    for (i, (j, m)) in skel.joints.iter().zip(abs).enumerate() {
-                        let world = root * coords_to_affine(m);
-                        // SAFETY: a joint entity belongs to the skeletons of one character's parts, and
-                        // this task is the only one posing that character, so no other task holds it.
-                        if let Ok(mut g) = unsafe { globals.get_unchecked(*j) } {
-                            *g = GlobalTransform::from(world);
-                        }
-                        if let (Some(p), Some(ib)) = (palette.as_mut(), ibp.and_then(|b| b.get(i)))
-                        {
-                            p.0.push(SkinPalette::entry(&world, ib));
-                        }
+                    palette.0.clear();
+                    if let Some(ibp) = bindposes.get(&skel.inverse_bindposes) {
+                        palette.0.extend(
+                            poses[..n]
+                                .iter()
+                                .zip(ibp.iter())
+                                .map(|(world, ib)| SkinPalette::entry(world, ib)),
+                        );
                     }
                 }
                 for w in &body.weapons {
@@ -1387,8 +1375,9 @@ pub(crate) fn pose_bodies(
 
 /// The character's render steps: `Pose` poses the bodies, `WearForms` swaps bodies for shape changes; what draws on
 /// them orders after.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CharacterRenderStage {
     Pose,
     WearForms,
 }
+anvil_ecs::system_sets!(CharacterRenderStage { Pose, WearForms });

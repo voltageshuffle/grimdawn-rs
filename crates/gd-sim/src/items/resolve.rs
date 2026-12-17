@@ -34,14 +34,15 @@ use crate::prelude::*;
 use crate::stat;
 use crate::stat_map::syms;
 use crate::stats::{level_value, nonzero_values};
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::sync::{LazyLock, Once};
 use gd_formats::arz::{RawValue, Record};
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
-use spin::{LazyLock, Once};
 
 /// Attribute store of `ItemEquipment` (creation order = this order).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StoreKind {
     Char,
     Skill,
@@ -51,7 +52,7 @@ pub enum StoreKind {
     Conversion,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Creator {
     /// `CharAttributeVal_BaseAttackSpeed`: weapons only, modifier table only, never jittered.
     BaseAttackSpeed,
@@ -88,7 +89,7 @@ pub const STORE_JITTER: f32 = 20.0;
 /// conversion store.
 pub(crate) const JITTER_CAP: f32 = 50.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Source {
     Base,
     Prefix,
@@ -101,12 +102,13 @@ pub enum Source {
     Ascendant,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Attr {
     pub store: StoreKind,
     pub class: &'static str,
     pub source: Source,
-    pub values: Vec<(Sym, f32)>,
+    /// At most the 9 fields of one attribute definition ([`FieldDef::fields`]).
+    pub values: ArrayVec<(Sym, f32), 9>,
     /// Set for a damage attribute flagged `<stem>Global`: it joins its
     /// store's global-chance group instead of counting on its own.
     pub global: Option<Global>,
@@ -116,7 +118,7 @@ pub struct Attr {
 
 /// The `conversionInType` / `conversionOutType` names of a conversion, as the record writes them (`to` empty: the
 /// conversion removes the damage).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ConvTypes {
     pub from: &'static str,
     pub to: &'static str,
@@ -131,10 +133,15 @@ pub struct ConvTypes {
 /// (`DamageAttributeStore::SetGlobalChance` / `GetGlobalChance`
 /// at level 1); a component / augment record has its
 /// own store and chance.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Global {
     pub chance: f32,
     pub xor: bool,
+}
+
+/// An [`Attr::values`] list from its entries.
+fn vals<const K: usize>(v: [(Sym, f32); K]) -> ArrayVec<(Sym, f32), 9> {
+    v.into_iter().collect()
 }
 
 impl Attr {
@@ -152,7 +159,7 @@ impl Attr {
 
 /// `GameEngine::ResolveItemClassificationEnum` (names/values for 0..=13; 7 and 12 unused). 14 has no
 /// name there: only `ItemEnchantment::Load` sets it (augments), whatever the record says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Classification {
     Common = 0,
     Magical = 1,
@@ -241,7 +248,7 @@ impl Classification {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct NameTags {
     pub prefix: &'static str,
     pub quality: &'static str,
@@ -250,7 +257,7 @@ pub struct NameTags {
     pub suffix: &'static str,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Requirements {
     pub level: u32,
     pub physique: u32,
@@ -258,7 +265,7 @@ pub struct Requirements {
     pub spirit: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedItem {
     pub item: Item,
     pub class: &'static str,
@@ -280,8 +287,8 @@ pub struct ResolvedItem {
     pub(crate) sums: ItemMemo,
 }
 
-/// The cache slot of a [`ResolvedItem`]'s [`ItemSums`]: `attrs` never change after resolve.
-#[derive(Debug, Default)]
+/// The cache slot of a [`ResolvedItem`]'s [`crate::actor::ItemSums`]: `attrs` never change after resolve.
+#[derive(Default)]
 pub(crate) struct ItemMemo(Once<crate::actor::ItemSums>);
 
 impl Clone for ItemMemo {
@@ -379,7 +386,7 @@ struct Tables<'a> {
 
 const AFFIX_SOURCES: [Source; 3] = [Source::Prefix, Source::Suffix, Source::Modifier];
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum DmgKind {
     /// `DamageAttributeAbs*` / `Reflex_*`: (min, max-min) per level.
     Abs,
@@ -435,7 +442,7 @@ fn scale_is_noop(class: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct DmgInst {
     kind: DmgKind,
     pairs: Vec<(f32, f32)>,
@@ -639,7 +646,7 @@ impl DmgInst {
         global_chance: Option<f32>,
     ) -> Attr {
         let s = syms(def);
-        let mut values = Vec::new();
+        let mut values = ArrayVec::new();
         let mut push = |f: Option<Sym>, v: Option<f32>| {
             if let (Some(f), Some(v)) = (f, v) {
                 values.push((f, v));
@@ -723,7 +730,7 @@ fn merge_slots<T>(slots: &mut [Option<T>; 4], mut f: impl FnMut(&mut T, &T) -> b
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct DefInst {
     values: Vec<f32>,
     chance: f32,
@@ -805,7 +812,7 @@ pub fn resolve(db: &Database, item: &Item) -> Option<ResolvedItem> {
 
 /// The `_Min` / `_Max` attribute sets of an equipment item: every jitter replaced by
 /// its bound ([`Roll::Bound`]). Entry `i` pairs with `ResolvedItem::attrs[i]`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AttrBounds {
     pub min: Vec<Attr>,
     pub max: Vec<Attr>,
@@ -1084,6 +1091,76 @@ static RELIC_ORDER: LazyLock<Vec<(StoreKind, Creator)>> = LazyLock::new(|| {
     order
 });
 
+/// Per record and creator order, bit `i` set when the record gives maskable creator `i` ([`gives`]) something. A
+/// maskable creator draws and adds nothing unless a record of the item gives it something, so [`build_attrs`]
+/// skips creators no record's bit sets. Baked once per record.
+type Mask = [u64; MASK_WORDS];
+const MASK_WORDS: usize = 6;
+static EQUIP_MASKS: gd_formats::arz::Side<Mask> = gd_formats::arz::Side::new();
+static RELIC_MASKS: gd_formats::arz::Side<Mask> = gd_formats::arz::Side::new();
+
+/// Whether `rec` gives the creator something (as base or affix); `None`: the creator always runs. `Char` /
+/// `Skill`: a base array [`nonzero_values`] keeps, or a nonzero first value (the affix read). A damage /
+/// retaliation class: [`load_dmg`] loads an instance. A defence class: its value field keeps a value.
+fn gives(rec: &Record, store: StoreKind, mut c: &Creator) -> Option<bool> {
+    loop {
+        match c {
+            Creator::WeaponOnly(inner) | Creator::NonWeaponOnly(inner) => c = inner,
+            Creator::Char { field, .. } | Creator::Skill { field } => {
+                return Some(!nonzero_values(rec, field).is_empty() || rec.f32(field).unwrap_or(0.0) != 0.0);
+            }
+            Creator::Class { class, .. } => {
+                return match store {
+                    StoreKind::Damage | StoreKind::Retaliation => Some(
+                        class_def(class)
+                            .is_some_and(|d| load_dmg(d, dmg_kind(class), rec, Source::Base).is_some()),
+                    ),
+                    StoreKind::Defense => Some(
+                        class_def(class)
+                            .and_then(|d| d.value)
+                            .is_some_and(|f| !nonzero_values(rec, f).is_empty()),
+                    ),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `rec`'s [`Mask`] over `order`; every bit for a record without a cache slot.
+fn mask_of(rec: &Record, order: &[(StoreKind, Creator)], relic: bool) -> Mask {
+    debug_assert!(order.len() <= MASK_WORDS * 64);
+    let side = if relic { &RELIC_MASKS } else { &EQUIP_MASKS };
+    side.get(rec, || {
+        let mut m = [0u64; MASK_WORDS];
+        for (i, (store, c)) in order.iter().enumerate() {
+            if gives(rec, *store, c) == Some(true) {
+                m[i / 64] |= 1 << (i % 64);
+            }
+        }
+        m
+    })
+    .copied()
+    .unwrap_or([u64::MAX; MASK_WORDS])
+}
+
+/// The creators [`gives`] decides, per order: bit `i` set when creator `i` may be skipped.
+fn maskable(order: &[(StoreKind, Creator)], relic: bool) -> &'static Mask {
+    static EQUIP: Once<Mask> = Once::new();
+    static RELIC: Once<Mask> = Once::new();
+    (if relic { &RELIC } else { &EQUIP }).call_once(|| {
+        let empty = Record::new("", "", Vec::new());
+        let mut m = [0u64; MASK_WORDS];
+        for (i, (store, c)) in order.iter().enumerate() {
+            if gives(&empty, *store, c).is_some() {
+                m[i / 64] |= 1 << (i % 64);
+            }
+        }
+        m
+    })
+}
+
 /// `relic`: the stores of an `AttributePak` (`ItemArtifact` and its completion
 /// bonus, [`RELIC_ORDER`]) rather than of `ItemEquipment`; the skill base jitter's place differs too.
 fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: &mut Vec<Attr>) {
@@ -1105,7 +1182,19 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
     // `AddJitter(20)`: (index in `attrs`, base array, affix parts).
     let mut skill_pending: Vec<(usize, Vec<f32>, [f32; 3])> = Vec::new();
     let order: &[(StoreKind, Creator)] = if relic { &RELIC_ORDER } else { EQUIPMENT_ORDER };
-    for (store, creator) in order {
+    let mut given = mask_of(t.base, order, relic);
+    for a in t.affixes.iter().flatten() {
+        let m = mask_of(a, order, relic);
+        for (g, w) in given.iter_mut().zip(m) {
+            *g |= w;
+        }
+    }
+    let skippable = maskable(order, relic);
+    for (i, (store, creator)) in order.iter().enumerate() {
+        let bit = 1 << (i % 64);
+        if given[i / 64] & bit == 0 && skippable[i / 64] & bit != 0 {
+            continue;
+        }
         let mut c = creator;
         loop {
             match c {
@@ -1127,7 +1216,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Char,
                     class: "CharAttributeVal_BaseAttackSpeed",
                     source: Source::Base,
-                    values: vec![(Sym::new(f), v)],
+                    values: vals([(Sym::new(f), v)]),
                     conv: None,
                 });
             }
@@ -1162,7 +1251,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Char,
                     class: "CharAttribute",
                     source: Source::Base,
-                    values: vec![(Sym::new(field), v)],
+                    values: vals([(Sym::new(field), v)]),
                     conv: None,
                 });
             }
@@ -1194,7 +1283,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Skill,
                     class: "SkillAttribute",
                     source: Source::Base,
-                    values: vec![(Sym::new(field), v)],
+                    values: vals([(Sym::new(field), v)]),
                     conv: None,
                 });
             }
@@ -1207,14 +1296,14 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                     store: StoreKind::Damage,
                     class: "DamageAttribute_BasePhysical",
                     source: Source::Base,
-                    values: vec![
+                    values: vals([
                         (stat!("offensivePhysicalMin"), min),
                         (stat!("offensivePhysicalMax"), min + range),
                         (
                             stat!("offensivePierceRatioMin"),
                             t.base.f32("offensivePierceRatioMin").unwrap_or(0.0),
                         ),
-                    ],
+                    ]),
                     conv: None,
                 });
             }
@@ -1236,7 +1325,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                 for (d, def) in create_def(class, *jitter, t, store_pct, rng) {
                     let s = syms(def);
                     let mut values =
-                        vec![(s.value.unwrap(), d.values.first().copied().unwrap_or(0.0))];
+                        vals([(s.value.unwrap(), d.values.first().copied().unwrap_or(0.0))]);
                     if let (Some(c), true) = (s.chance, d.chance != 0.0) {
                         values.push((c, d.chance));
                     }
@@ -1251,7 +1340,7 @@ fn build_attrs(t: &Tables, is_weapon: bool, relic: bool, rng: &mut Roll, attrs: 
                 }
             }
             (StoreKind::Conversion, Creator::Conversion) => attrs.extend(conversions(t, rng)),
-            (s, c) => debug_assert!(false, "unhandled creator {s:?} {c:?}"),
+            _ => debug_assert!(false),
         }
     }
     // Damage scale (`InitializeItem`: prefix + suffix `lootRandomizerScale` + base
@@ -1317,14 +1406,14 @@ fn armor(t: &Tables, store_pct: f32, rng: &mut Roll) -> Attr {
         store: StoreKind::Defense,
         class: "DefenseAttribute_BaseProtectionAbsorption",
         source: Source::Base,
-        values: vec![
+        values: vals([
             (stat!("defensiveProtection"), base_p),
             (
                 stat!("defensiveBonusProtection"),
                 // `DefenseAttribute_BaseProtectionAbsorption::CreateText`'s sum order.
                 (((ap[1] + ap[0]) + ap[2]) + base_b + ap[3] + ap[4]) + ap[5],
             ),
-        ],
+        ]),
         conv: None,
     }
 }
@@ -1365,7 +1454,7 @@ fn conversions(t: &Tables, rng: &mut Roll) -> Vec<Attr> {
                 store: StoreKind::Conversion,
                 class: "ConversionAttribute",
                 source: sources[k],
-                values: vec![(Sym::new(pct_f), v)],
+                values: vals([(Sym::new(pct_f), v)]),
                 conv: Some(ConvTypes {
                     from: in_t,
                     to: tab.str(out_f).unwrap_or(""),
@@ -1430,7 +1519,7 @@ fn pak_conversions(r: &Record, source: Source) -> Vec<Attr> {
             store: StoreKind::Conversion,
             class: "ConversionAttribute",
             source,
-            values: vec![(Sym::new(pct_f), pct)],
+            values: vals([(Sym::new(pct_f), pct)]),
             conv: Some(ConvTypes {
                 from: in_t,
                 to: r.str(out_f).unwrap_or(""),
@@ -1450,7 +1539,7 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
     let mut out = Vec::new();
     for def in FIELDS {
         let s = syms(def);
-        let mut values = Vec::new();
+        let mut values = ArrayVec::new();
         for (f, sym) in def.fields().zip(s.fields()) {
             if let Some(x) = level_value(r, f, level_index)
                 && x != 0.0

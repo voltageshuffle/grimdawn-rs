@@ -33,7 +33,7 @@ fn load_rules(
             ));
         }
         Err(e) => {
-            error!("combat rules: {e:#}");
+            error!("combat rules: ", e);
             commands.insert_resource(RulesFailed);
         }
     }

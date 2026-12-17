@@ -77,9 +77,15 @@ fn log_stats(
             .sum::<usize>();
     }
     info!(
-        "fx: {} effects, {active} simulated, {particles} particles, update {:.2} ms/frame",
+        "fx: ",
         fx.iter().len(),
-        acc.1 / acc.2 as f32
+        " effects, ",
+        active,
+        " simulated, ",
+        particles,
+        " particles, update ",
+        Fixed(acc.1 / acc.2 as f32, 2),
+        " ms/frame"
     );
     *acc = (0.0, 0.0, 0);
 }

@@ -116,7 +116,7 @@ use crate::prelude::*;
 use crate::state::inventory::UiCapture;
 use anvil_app::input::AccumulatedMouseScroll;
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox, Widget};
-use gd_game::devotion::DevotionState;
+use gd_game_core::devotion::DevotionState;
 use gd_game_core::player::Player;
 
 const MASTER: &str = "records/ui/skills/devotion/devotion_mastertable.dbr";
@@ -127,11 +127,11 @@ const ZOOM_RANGE: (f32, f32) = (0.5, 1.0);
 /// The pan (px, per axis) at which the window is rebuilt around the new scroll.
 const REBUILD_PAN: f32 = 200.0;
 
-#[derive(Component)]
 pub struct DevotionMap {
     built: Vec2,
     inv: f32,
 }
+anvil_ecs::components!(DevotionMap);
 
 fn panned(hit: Option<DevHit>) -> bool {
     matches!(hit, None | Some(DevHit::Star(..)))
@@ -167,7 +167,7 @@ fn pan_map(view: Res<DevotionView>, mut maps: Query<(&DevotionMap, &mut UiTransf
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum DevHit {
     Star(usize, usize),
     Close,
@@ -187,7 +187,7 @@ pub enum DevHit {
 
 /// The open skill-select list (`devotion_skillselect`): the star it binds, the star's centre (physical px), what it
 /// offers and the hovered row.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PickState {
     pub star: (usize, usize),
     pub at: Vec2,
@@ -197,14 +197,14 @@ pub struct PickState {
 
 pub type PickSkill = (Sym, Option<gd_game_core::player::ItemSkillSource>);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PowerPick {
     pub skill: Option<PickSkill>,
     pub look: super::slot_select::PickLook,
     pub suffix: Option<&'static str>,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct DevotionLayout {
     pub window: Option<URect>,
     pub hits: Vec<(DevHit, URect)>,
@@ -221,17 +221,18 @@ pub struct DevotionLayout {
     /// `DevotionView::version` of the build that made this layout: an older build's pulse sprites keep their place.
     pub build: u64,
 }
+anvil_ecs::resources!(DevotionLayout);
 
 /// A constellation art's partly-taken highlight pass (an additive quad) in the shared `constellationColorPulse`
 /// colour.
-#[derive(Component)]
 pub struct ConstHighlight;
+anvil_ecs::components!(ConstHighlight);
 
 /// A constellation art's completion-flash pass (an additive quad), white while `constellationFlashPulse` runs.
-#[derive(Component)]
 pub struct ConstFlash {
     pub ci: usize,
 }
+anvil_ecs::components!(ConstFlash);
 
 fn is_power(db: &gd_formats::vfs::Database, powers: &SymMap<bool>, skill: Sym) -> bool {
     powers.get(&skill).copied().unwrap_or_else(|| {
@@ -330,15 +331,15 @@ const PULSE_B: [f32; 4] = [1.0, 1.0, 1.0, 0.8];
 /// The sidebar slide in ms (`DevotionSidebar::DevotionSidebar`, `DevotionSidebar.slideTime`).
 const SIDEBAR_TIME: f32 = 200.0;
 
-#[derive(Component)]
 struct SidebarPanel {
     base_x: f32,
     width: f32,
     inv: f32,
 }
+anvil_ecs::components!(SidebarPanel);
 
-#[derive(Component)]
 struct SidebarHandle(bool);
+anvil_ecs::components!(SidebarHandle);
 
 #[inline(never)]
 fn sidebar_and_tooltip(
@@ -403,13 +404,13 @@ struct PulseSlot {
     played: f32,
 }
 
-#[derive(Resource)]
 pub struct StarPulses {
     slots: [PulseSlot; PULSE_SLOTS],
     rng: u32,
     /// The first-run empty pulse: ms left before any star may attach.
     warmup: f32,
 }
+anvil_ecs::resources!(StarPulses);
 
 impl Default for StarPulses {
     fn default() -> Self {
@@ -430,8 +431,8 @@ impl StarPulses {
     }
 }
 
-#[derive(Component)]
 pub struct PulseSprite(usize, u64);
+anvil_ecs::components!(PulseSprite);
 
 pub struct DevotionUiPlugin;
 
@@ -473,7 +474,6 @@ impl Plugin for DevotionUiPlugin {
 /// The star map's view: scroll (px), zoom, and the constellation (and star)
 /// under the cursor with the cursor position the tooltip was anchored at.
 /// `version` is bumped on a change that rebuilds the window.
-#[derive(Resource)]
 pub struct DevotionView {
     pub scroll: Vec2,
     pub zoom: f32,
@@ -492,6 +492,7 @@ pub struct DevotionView {
     /// Whether each star skill is a celestial power: session state, reset on mod change.
     pub powers: SymMap<bool>,
 }
+anvil_ecs::resources!(DevotionView);
 
 fn to_map(view: &DevotionView, screen: Vec2, p: Vec2) -> Vec2 {
     let c = screen * 0.5;
@@ -1045,7 +1046,7 @@ fn zoom_by(view: &mut DevotionView, screen: Vec2, delta: f32, at: Vec2) {
 }
 
 fn rgba(r: &gd_formats::arz::Record, p: &str) -> Color {
-    let f = |c: &str, d: f32| r.f32(&format!("{p}{c}")).unwrap_or(d);
+    let f = |c: &str, d: f32| r.f32(&text!(p, c)).unwrap_or(d);
     Color::srgba(
         f("Red", 1.0),
         f("Green", 1.0),
@@ -1480,11 +1481,11 @@ pub fn build(
         }
         for n in 1..=5 {
             if let Some(Widget::Bitmap { bitmap, x, y }) =
-                ui.widget(&mf(&format!("affinity0{n}Bitmap")))
+                ui.widget(&mf(&text!("affinity0", n, "Bitmap")))
             {
                 ui.bitmap(&bitmap, x, y, po);
             }
-            if let Some(r) = ui.record(&mf(&format!("affinity0{n}Number"))) {
+            if let Some(r) = ui.record(&mf(&text!("affinity0", n, "Number"))) {
                 let tb = TextBox::from_record(r);
                 ui.text(&tb, po, &aff[n - 1].to_string());
             }
@@ -1517,7 +1518,7 @@ pub fn build(
             } else {
                 TEXT_STYLE
             };
-            let t = text(ui, key, &state.points.to_string(), "");
+            let t = text(ui, key, &text!(state.points), "");
             ui.text_with_style(&tb, st, po, &t);
         }
         if let Some(r) = ui.record(&mf("pointsTotal")) {
@@ -1526,8 +1527,8 @@ pub fn build(
             let t = text(
                 ui,
                 "DevotionPointsTotal",
-                &state.total.to_string(),
-                &max_points.to_string(),
+                &text!(state.total),
+                &text!(max_points),
             );
             ui.text_with_style(&tb, TEXT_STYLE, po, &t);
         }
@@ -1652,10 +1653,7 @@ pub fn build(
             match trees.learned(&values.skills).nth(tab as usize - 1) {
                 Some(t) => ui
                     .record("records/ui/skills/skills_mastertable.dbr")
-                    .and_then(|mt| {
-                        mt.str(&format!("skillCtrlPane{}", t.class))
-                            .map(str::to_owned)
-                    })
+                    .and_then(|mt| mt.str(&text!("skillCtrlPane", t.class)).map(str::to_owned))
                     .and_then(|p| ui.record(&p))
                     .and_then(|t| t.str("skillTabTitle").map(str::to_owned))
                     .map(|t| ui.fonts.tag(&t).to_owned())
@@ -1749,7 +1747,7 @@ fn reclaim_texts(
     o: Vec2,
 ) {
     let mf = |k: &str| m.str(k).map(str::to_owned).unwrap_or_default();
-    let red = |n: u64, t: String| if n == 0 { format!("^r{t}") } else { t };
+    let red = |n: u64, t: String| if n == 0 { format!("^r", t) } else { t };
     let money = |v: u64| super::overhead::thousands(v as i64);
     let (cost, _) = gd_game::devotion::reclaim_cost(ui.data.db, state.reclaimed);
     for (label, number, text) in [
@@ -2013,7 +2011,7 @@ pub fn clicks(
         }
     {
         *hooked = true;
-        info!("devotion: pick list for star {ci},{si}");
+        info!("devotion: pick list for star ", ci, ",", si);
         let at = star_centre(&layout, (ci, si), &view, screen).unwrap_or(screen * 0.5);
         view.pick = Some(pick_state((ci, si), at, loadout, &state, data.db));
         view.version += 1;
@@ -2300,7 +2298,7 @@ fn star_centre(
         .map(|(_, r)| to_screen(view, screen, Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)))
 }
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct DevotionRequests<'w> {
     take: MessageWriter<'w, gd_game::devotion::TakeStar>,
     remove: MessageWriter<'w, gd_game::devotion::RemoveStar>,
@@ -2311,6 +2309,7 @@ pub struct DevotionRequests<'w> {
     commit: MessageWriter<'w, gd_game::devotion::CommitDevotionUndo>,
     journal: ResMut<'w, super::quests::QuestJournal>,
     unlock: MessageWriter<'w, gd_game::tutorials::UnlockTutorial>,
+}
 }
 
 /// The tutorial page `helpButton` shows (`ShowTutorialPage(0x3B)`: entry 59 of the help index's `tutorialPages`).

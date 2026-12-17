@@ -1,7 +1,8 @@
 //! Every resource of the game crates is either reset / removed when the session ends or listed in
 //! [`super::KEEP`]. The engine's own resources (`anvil_*`) are not checked: the engine has no session.
 //!
-//! The resources are the types that derive `Resource` plus whatever a plugin registers by type (the
+//! The resources are the types declared by `resources!(...)` or `impl Resource for ...`, plus whatever a plugin
+//! registers by type (the
 //! `init_resource` / `init_default` / `insert_resource` families and the non-send forms; the engine's generic ones are skipped). A
 //! reset is a call site inside one of the teardown functions ([`HANDLERS`]): the `remove_resource`,
 //! `remove`, `reset` and `insert_resource` families. A mention anywhere else (a registration, a system
@@ -11,8 +12,13 @@
 //!
 //! Not seen here: a system `Local` that holds session data (it takes `NewSession`, module docs).
 
-use alloc::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use anvil_platform::collections::{SortedMap, SortedSet};
+use anvil_platform::format;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::string::ToString;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 
 const HANDLERS: &[(&str, &str)] = &[
     ("grimdawn::exit", "fn end_session("),
@@ -31,23 +37,21 @@ struct Src {
 }
 
 /// The sources below `dir`, without unit tests and gd-game's test harness (`testing.rs`).
-fn sources(krate: &str, root: &Path, dir: &Path, out: &mut Vec<Src>) {
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() {
+fn sources(krate: &str, root: &str, dir: &str, out: &mut Vec<Src>) {
+    for e in anvil_platform::fs::read_dir(dir).ok().unwrap() {
+        let p = anvil_platform::path::join(dir, &e.name);
+        if e.is_dir {
             sources(krate, root, &p, out);
-        } else if p.extension().is_some_and(|x| x == "rs")
-            && !p
-                .file_stem()
-                .is_some_and(|s| s == "tests" || s == "testing")
+        } else if anvil_platform::path::extension(&p) == Some("rs")
+            && !matches!(anvil_platform::path::file_stem(&p), "tests" | "testing")
         {
-            let mut text = std::fs::read_to_string(&p).unwrap();
+            let mut text = anvil_platform::fs::read_to_string(&p).ok().unwrap();
             if let Some(i) = text.find("#[cfg(test)]\nmod ") {
                 text.truncate(i);
             }
-            let rel = p.strip_prefix(root).unwrap().with_extension("");
+            let rel = anvil_platform::path::with_extension(&p[root.len()..], "");
             let mut module = vec![krate.to_string()];
-            module.extend(rel.iter().map(|s| s.to_string_lossy().into_owned()));
+            module.extend(rel.split('/').filter(|s| !s.is_empty()).map(str::to_string));
             if matches!(
                 module.last().map(String::as_str),
                 Some("mod" | "lib" | "main")
@@ -93,8 +97,8 @@ fn type_at(s: &str) -> Option<String> {
 }
 
 /// The names `src`'s `use` items bring in, to the path they name as written (`a::{b, c::D as E}`).
-fn uses(src: &str) -> BTreeMap<String, String> {
-    fn flatten(prefix: &str, tree: &str, out: &mut BTreeMap<String, String>) {
+fn uses(src: &str) -> SortedMap<String, String> {
+    fn flatten(prefix: &str, tree: &str, out: &mut SortedMap<String, String>) {
         let tree = tree.trim();
         if let Some(open) = tree.find('{') {
             let head = tree[..open].trim_end_matches("::");
@@ -134,18 +138,18 @@ fn uses(src: &str) -> BTreeMap<String, String> {
                 .copied()
                 .collect::<Vec<_>>()
                 .join("::");
-            out.insert(format!("*{full}"), full);
+            out.insert(format!("*", full), full);
             return;
         }
         let full = match (prefix.is_empty(), path) {
             (false, "self") => prefix.to_string(),
             (true, _) => path.to_string(),
-            (false, _) => format!("{prefix}::{path}"),
+            (false, _) => format!(prefix, "::", path),
         };
         let name = alias.unwrap_or_else(|| last(&full)).to_string();
         out.insert(name, full);
     }
-    let mut out = BTreeMap::new();
+    let mut out = SortedMap::new();
     for line in src.lines() {
         let l = line.trim_start();
         let l = l
@@ -166,6 +170,7 @@ const CRATES: &[&str] = &[
     "gd_formats",
     "gd_sim",
     "gd_game",
+    "gd_game_actors",
     "gd_game_core",
     "gd_rules",
     "gd_story",
@@ -188,17 +193,17 @@ const CRATES: &[&str] = &[
 ];
 
 struct Ctx {
-    defs: BTreeMap<String, BTreeSet<String>>,
-    uses: BTreeMap<String, BTreeMap<String, String>>,
-    derived: BTreeSet<String>,
+    defs: SortedMap<String, SortedSet<String>>,
+    uses: SortedMap<String, SortedMap<String, String>>,
+    derived: SortedSet<String>,
 }
 
 impl Ctx {
     fn new(files: &[Src]) -> Self {
         let mut ctx = Ctx {
-            defs: BTreeMap::new(),
-            uses: BTreeMap::new(),
-            derived: BTreeSet::new(),
+            defs: SortedMap::new(),
+            uses: SortedMap::new(),
+            derived: SortedSet::new(),
         };
         for f in files {
             let words: Vec<&str> = f.text.split_whitespace().collect();
@@ -267,10 +272,10 @@ impl Ctx {
                     return full;
                 }
             }
-            return format!("{parent}::{name}");
+            return format!(parent, "::", name);
         }
         if self.defines(module, name) {
-            return format!("{module}::{name}");
+            return format!(module, "::", name);
         }
         let used = self.uses.get(module);
         if let Some(u) = used.and_then(|u| u.get(*name))
@@ -279,7 +284,7 @@ impl Ctx {
             let path: Vec<&str> = u.split("::").collect();
             let (_, prefix) = path.split_last().unwrap();
             let parent = self.module_path(module, prefix, depth).join("::");
-            return self.resolve_at(&parent, &format!("self::{}", last(u)), depth + 1);
+            return self.resolve_at(&parent, &format!("self::", last(u)), depth + 1);
         }
         for (k, glob) in used.into_iter().flatten() {
             if !k.starts_with('*') || depth >= 8 {
@@ -305,33 +310,28 @@ impl Ctx {
     }
 }
 
-fn derived(src: &Src, out: &mut BTreeSet<String>) {
+fn derived(src: &Src, out: &mut SortedSet<String>) {
     let text = &src.text;
-    for (i, _) in text.match_indices("#[derive(") {
-        let rest = &text[i..];
-        let Some(end) = rest.find(")]") else { continue };
-        if !rest[..end]
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "Resource")
-        {
-            continue;
-        }
-        let item = rest[end + 2..]
-            .lines()
+    for (i, m) in text.match_indices("resources!(") {
+        let rest = &text[i + m.len()..];
+        let Some(end) = rest.find(')') else { continue };
+        for name in rest[..end]
+            .split(',')
             .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("#[") && !l.starts_with("//"));
-        let name = item.and_then(|l| {
-            l.split_whitespace()
-                .skip_while(|w| *w != "struct" && *w != "enum")
-                .nth(1)
-        });
+            .filter(|n| !n.is_empty())
+        {
+            out.insert(format!(src.module, "::", ident(name)));
+        }
+    }
+    for (i, m) in text.match_indices("::Resource for ") {
+        let name = text[i + m.len()..].split_whitespace().next();
         if let Some(name) = name {
-            out.insert(format!("{}::{}", src.module, ident(name)));
+            out.insert(format!(src.module, "::", ident(name)));
         }
     }
 }
 
-fn registered(ctx: &Ctx, src: &Src, out: &mut BTreeSet<String>) {
+fn registered(ctx: &Ctx, src: &Src, out: &mut SortedSet<String>) {
     for pat in [
         "init_resource::<",
         "init_default::<",
@@ -351,9 +351,7 @@ fn registered(ctx: &Ctx, src: &Src, out: &mut BTreeSet<String>) {
 }
 
 fn body<'a>(src: &'a str, sig: &str) -> &'a str {
-    let at = src
-        .find(sig)
-        .unwrap_or_else(|| panic!("teardown function `{sig}` not found"));
+    let at = src.find(sig).unwrap_or_else(|| panic!());
     let open = at + src[at..].find('{').unwrap();
     let mut depth = 0;
     for (i, c) in src[open..].char_indices() {
@@ -368,10 +366,10 @@ fn body<'a>(src: &'a str, sig: &str) -> &'a str {
             _ => {}
         }
     }
-    panic!("unbalanced braces after `{sig}`");
+    panic!();
 }
 
-fn resets(ctx: &Ctx, src: &Src, sig: &str, out: &mut BTreeSet<String>) {
+fn resets(ctx: &Ctx, src: &Src, sig: &str, out: &mut SortedSet<String>) {
     let body = body(&src.text, sig);
     for pat in [
         "remove_resource::<",
@@ -385,7 +383,7 @@ fn resets(ctx: &Ctx, src: &Src, sig: &str, out: &mut BTreeSet<String>) {
             let arg = body[i + pat.len()..].trim_start();
             let ty = type_at(arg).or_else(|| {
                 // A value built earlier in the function: `let world = StreamedMap { .. }`.
-                let bound = format!("let {} = ", ident(arg));
+                let bound = format!("let ", ident(arg), " = ");
                 body.find(&bound)
                     .and_then(|j| type_at(&body[j + bound.len()..]))
             });
@@ -397,29 +395,30 @@ fn resets(ctx: &Ctx, src: &Src, sig: &str, out: &mut BTreeSet<String>) {
 }
 
 /// (every resource, the ones `handlers` reset), by full path.
-fn scan(files: &[Src], handlers: &[(&str, &str)]) -> (BTreeSet<String>, BTreeSet<String>) {
+fn scan(files: &[Src], handlers: &[(&str, &str)]) -> (SortedSet<String>, SortedSet<String>) {
     let ctx = Ctx::new(files);
     let mut all = ctx.derived.clone();
     for f in files {
         registered(&ctx, f, &mut all);
     }
-    let mut reset = BTreeSet::new();
+    let mut reset = SortedSet::new();
     for (module, sig) in handlers {
         let src = files
             .iter()
             .find(|f| f.module == *module && f.text.contains(sig))
-            .unwrap_or_else(|| panic!("no `{sig}` in {module}"));
+            .unwrap_or_else(|| panic!());
         resets(&ctx, src, sig, &mut reset);
     }
     (all, reset)
 }
 
-#[test]
+#[test_case]
 fn every_registered_resource_is_reset_or_kept() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = anvil_platform::path::join(env!("CARGO_MANIFEST_DIR"), "../..");
     let mut files = Vec::new();
     for (krate, dir) in [
         ("gd_game", "crates/gd-game"),
+        ("gd_game_actors", "crates/gd-game-actors"),
         ("gd_game_core", "crates/gd-game-core"),
         ("gd_ui_kit", "crates/gd-ui-kit"),
         ("gd_ui", "crates/gd-ui"),
@@ -428,31 +427,22 @@ fn every_registered_resource_is_reset_or_kept() {
         ("gd_world", "crates/gd-world"),
         ("gd_audio", "crates/gd-audio"),
     ] {
-        let src = root.join(dir).join("src");
+        let src = anvil_platform::path::join(&anvil_platform::path::join(&root, dir), "src");
         sources(krate, &src, &src, &mut files);
     }
     let (mut all, reset) = scan(&files, HANDLERS);
     // The engine has no session: its resources (the clock, the window state, the asset stores, ...) live as long as the process.
     all.retain(|t| !t.starts_with("anvil_"));
-    let keep: BTreeSet<String> = super::KEEP.iter().map(|k| k.to_string()).collect();
-    assert_eq!(keep.len(), super::KEEP.len(), "KEEP has a duplicate");
+    let keep: SortedSet<String> = super::KEEP.iter().map(|k| k.to_string()).collect();
+    assert!(keep.len() == super::KEEP.len());
 
     let missing: Vec<_> = all
         .iter()
         .filter(|t| !reset.contains(*t) && !keep.contains(*t))
         .collect();
-    assert!(
-        missing.is_empty(),
-        "resources neither reset on exit nor in KEEP (exit/mod.rs): {missing:?}"
-    );
+    assert!(missing.is_empty());
     let both: Vec<_> = keep.intersection(&reset).collect();
-    assert!(
-        both.is_empty(),
-        "KEEP entries that a teardown function resets: {both:?}"
-    );
+    assert!(both.is_empty());
     let stale: Vec<_> = keep.difference(&all).collect();
-    assert!(
-        stale.is_empty(),
-        "KEEP entries that name no resource: {stale:?}"
-    );
+    assert!(stale.is_empty());
 }

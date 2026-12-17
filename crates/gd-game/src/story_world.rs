@@ -26,7 +26,7 @@
 //! A script-placed `delayedRun` proxy spawns nothing until `Proxy:Run()` (`Story::is_present`); its
 //! `AllKilled()` answers true meanwhile (`LuaProxy::AllKilled` of an empty spawned list).
 use crate::prelude::*;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::{DenseMap, IdMap, IdSet};
 use anvil_tasks::Job;
 use gd_formats::anm::Callback;
 use gd_game_core::data::GameData;
@@ -86,31 +86,38 @@ impl Plugin for StoryWorldPlugin {
 }
 
 /// By story id.
-#[derive(Resource, Default)]
-pub struct SpawnedActors(pub HashMap<u32, Entity>);
+// Dense: swept every frame (`retain`) as well as probed per object.
+#[derive(Default)]
+pub struct SpawnedActors(pub DenseMap<u32, Entity>);
+anvil_ecs::resources!(SpawnedActors);
 
 /// The game's side of the story: streamed-in levels and their scans in flight, level objects' uids and
 /// placement scales, the levels streamed out this session and the placed objects destroyed before that.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct StoryWorld {
-    regions: HashMap<usize, Vec<u32>>,
-    pending: HashMap<usize, Job<Vec<LevelObject>>>,
-    uids: HashMap<u32, [u32; 4]>,
-    scales: HashMap<u32, f32>,
-    saved: HashSet<usize>,
-    destroyed: HashSet<u32>,
+    // Dense: both are walked every frame (unload radius check, job polling) and hold a few levels.
+    regions: DenseMap<usize, Vec<u32>>,
+    pending: DenseMap<usize, Job<Vec<LevelObject>>>,
+    uids: IdMap<u32, [u32; 4]>,
+    scales: IdMap<u32, f32>,
+    saved: IdSet<usize>,
+    destroyed: IdSet<u32>,
     focus: Option<Vec3>,
     /// Object ids of [`HookedChild`]ren removed since [`hooked_characters`] last ran.
     gone_children: Vec<u32>,
     /// `Destructible:Destroy`'s timed despawns: object id and seconds left ([`despawn_broken`]).
     broken_despawn: Vec<(u32, f32)>,
 }
+anvil_ecs::resources!(StoryWorld);
 
 /// The story object of a spawned character [`hooked_characters`] bound hooks to; its removal takes the
 /// object out of the story.
-#[derive(Component)]
-#[component(on_remove = queue_gone_child)]
 pub struct HookedChild(pub u32);
+impl anvil_ecs::component::Component for HookedChild {
+    fn on_remove() -> ::core::option::Option<anvil_ecs::lifecycle::ComponentHook> {
+        ::core::option::Option::Some(queue_gone_child)
+    }
+}
 
 fn queue_gone_child(
     mut world: anvil_ecs::world::DeferredWorld,
@@ -175,7 +182,7 @@ fn scan_level(
     // The monsters a `Monsters` / `AnyEntity` area trigger detects by name are script objects too: the
     // trigger hands their object id to its hooks.
     let mut detected = gd_formats::sym::SymSet::default();
-    let mut seen: HashSet<u32> = HashSet::default();
+    let mut seen: IdSet<u32> = IdSet::default();
     for e in &level.entities {
         if seen.insert(e.record)
             && let Some(r) = data.db.get_sym(level.record_sym(e))
@@ -185,7 +192,7 @@ fn scan_level(
             detected.extend(detected_names(r));
         }
     }
-    let mut cache: HashMap<u32, bool> = HashMap::default();
+    let mut cache: IdMap<u32, bool> = IdMap::default();
     let mut out = Vec::new();
     for (i, e) in level.entities.iter().enumerate() {
         let keep = *cache.entry(e.record).or_insert_with(|| {
@@ -208,7 +215,7 @@ fn scan_level(
                 axes,
             },
             uid: e.uid,
-            scale: e.scale()[1],
+            scale: e.scale[1],
         });
     }
     out
@@ -222,7 +229,7 @@ pub fn stream_story_objects(
     layout: Res<gd_game_core::save::MapLayout>,
     focus: Res<StreamFocus>,
     data: Res<GameData>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     mut unique: crate::unique::UniqueEntities,
 ) {
     let Some(mut rt) = rt else { return };
@@ -239,7 +246,7 @@ pub fn stream_story_objects(
     }
     crate::story::publish_shrines(&mut rt.story, devotion.as_deref());
     let mut done: Vec<(usize, Vec<LevelObject>)> = Vec::new();
-    sw.pending.retain(|&i, t| match t.poll() {
+    sw.pending.retain(|i, t| match t.poll() {
         Some(objs) => {
             done.push((i, objs));
             false
@@ -277,7 +284,7 @@ pub fn stream_story_objects(
             }
             rt.host.add_object(&mut rt.story, o.id, o.record, o.coords);
         }
-        debug!("story: region {i} registered {} objects", ids.len());
+        debug!("story: region ", i, " registered ", ids.len(), " objects");
         sw.regions.insert(i, ids);
     }
 }
@@ -301,14 +308,14 @@ fn scan_regions(
         let (name, region, data) = (layout.0.name.clone(), r.clone(), *data);
         sw.pending
             .insert(i, Job::spawn(move || scan_level(&name, region, &data)));
-        debug!("story: scanning region {i}");
+        debug!("story: scanning region ", i);
     }
     let far = |i: usize| {
         regions
             .get(i)
             .is_some_and(|r| region_distance(r, p) > UNLOAD_RADIUS)
     };
-    let mut gone: Vec<usize> = sw.regions.keys().copied().filter(|&i| far(i)).collect();
+    let mut gone: Vec<usize> = sw.regions.keys().filter(|&i| far(i)).collect();
     gone.sort_unstable();
     for &i in &gone {
         let Some(ids) = sw.regions.remove(&i) else {
@@ -325,7 +332,7 @@ fn scan_regions(
         sw.saved.insert(i);
     }
     // Dropping the Task cancels a scan for a region that left the radius.
-    sw.pending.retain(|&i, _| !far(i));
+    sw.pending.retain(|i, _| !far(i));
     // Script-placed objects in the regions that streamed out leave with them, unless also in a region still
     // streamed in or scanning.
     if gone.is_empty() {
@@ -348,7 +355,7 @@ fn scan_regions(
                     .regions
                     .keys()
                     .chain(sw.pending.keys())
-                    .any(|i| inside(i, q))
+                    .any(|i| inside(&i, q))
         })
         .map(|o| o.id)
         .collect();
@@ -390,7 +397,6 @@ fn placed(c: &Coords) -> Transform {
 
 /// Spawns the world's side of the story objects present in the world and takes away the gone ones;
 /// scripted monsters' deaths run their `onDie` hooks.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn sync_actors(
     mut commands: Commands,
@@ -423,26 +429,26 @@ pub fn sync_actors(
     mut chests_opened: MessageReader<crate::chests::ChestOpened>,
     (session, factions): (
         crate::session::Session,
-        Option<Res<crate::factions::PlayerFactions>>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
     ),
     levels: Res<Levels>,
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
     (progress, patrol_groups): (
         Option<Res<gd_game_core::progress::PlayerProgress>>,
-        Res<crate::patrol::PatrolGroups>,
+        Res<gd_game_actors::patrol::PatrolGroups>,
     ),
     (nav, mut anims, layout): (
-        Res<crate::nav::Nav>,
+        Res<gd_game_actors::nav::Nav>,
         ResMut<gd_game_core::character::AnimCache>,
         Option<Res<gd_game_core::save::MapLayout>>,
     ),
-    mut spawner: crate::creature::Spawner,
+    mut spawner: gd_game_actors::creature::Spawner,
     (mut clips, mut new, mut want, mut fresh, mut live): (
-        Local<crate::creature::ClipLists>,
+        Local<gd_game_actors::creature::ClipLists>,
         gd_game_core::session::NewSession,
         Local<Vec<u32>>,
-        Local<HashSet<u32>>,
-        Local<HashSet<u32>>,
+        Local<IdSet<u32>>,
+        Local<IdSet<u32>>,
     ),
 ) {
     if new.begun() {
@@ -492,7 +498,7 @@ pub fn sync_actors(
             }
         }
         // Objects that left the story come back as new ones.
-        spawned.retain(|&id, _| keeps(id, true));
+        spawned.retain(|id, _| keeps(id, true));
         want.extend(
             st.entities
                 .hot()
@@ -503,7 +509,7 @@ pub fn sync_actors(
     }
     // Proxies whose monsters spawned this frame (not in the queries yet).
     fresh.clear();
-    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + gd_game_actors::creature::CLIPS_BUDGET;
     for &id in want.iter() {
         if spawned.contains_key(&id) {
             continue;
@@ -540,7 +546,7 @@ pub fn sync_actors(
                 Some(id),
             )
             .unwrap_or(Entity::PLACEHOLDER);
-            debug!("story door/lever {id} {record} -> {e:?}");
+            debug!("story door/lever ", id, " ", record, " -> ", e);
             if e != Entity::PLACEHOLDER {
                 commands.entity(e).put(StoryActor(id));
             }
@@ -625,7 +631,9 @@ pub fn sync_actors(
             let e = commands
                 .spawn((
                     Transform::from_translation(p),
-                    crate::nav::NavObstacle(vec![crate::obstacles::nav_blocker(r, p)]),
+                    gd_game_actors::nav::NavObstacle(vec![gd_game_actors::obstacles::nav_blocker(
+                        r, p,
+                    )]),
                     StoryActor(id),
                 ))
                 .id();
@@ -639,7 +647,10 @@ pub fn sync_actors(
             && class == ObjClass::Entity
         {
             let fx_name = fx_record.name;
-            info!("story: effect {record} at {:?}", c.origin);
+            info!(
+                "story: effect ",
+                record, " at ", c.origin[0], ",", c.origin[2]
+            );
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &spawner.data,
@@ -713,16 +724,16 @@ pub fn sync_actors(
                     || (r.class.starts_with("FixedItem") && r.class != "FixedItemDoor")
             });
             let o = if hit_boxes {
-                crate::obstacles::hit_box_obstacles(
+                gd_game_actors::obstacles::hit_box_obstacles(
                     gd_game_core::character::mesh_of(&spawner.meshes, &body),
                     &tf,
                 )
             } else {
                 Vec::new()
             };
-            debug!("story obstacle {record}: {} shapes", o.len());
+            debug!("story obstacle ", record, ": ", o.len(), " shapes");
             if !o.is_empty() {
-                commands.entity(e).put(crate::nav::NavObstacle(o));
+                commands.entity(e).put(gd_game_actors::nav::NavObstacle(o));
             }
             spawned.insert(id, e);
             continue;
@@ -741,15 +752,23 @@ pub fn sync_actors(
         let tf = Transform::from_translation(p).with_rotation(rot);
         // A placed character at its placement's scale; a script-created one at its record's.
         let placed = sw.scales.get(&id).copied();
-        let Some(e) =
-            crate::creature::spawn_placed(&mut commands, &mut spawner, tf, record, id, placed)
-        else {
+        let Some(e) = gd_game_actors::creature::spawn_placed(
+            &mut commands,
+            &mut spawner,
+            tf,
+            record,
+            id,
+            placed,
+        ) else {
             // Failures too, so they are not retried every frame.
             spawned.insert(id, Entity::PLACEHOLDER);
             continue;
         };
         commands.entity(e).insert(StoryActor(id));
-        debug!("story actor {id} {record} at {:?} -> y {}", c.origin, p.y);
+        debug!(
+            "story actor ",
+            id, " ", record, " at ", c.origin[0], ",", c.origin[2], " -> y ", p.y
+        );
         spawned.insert(id, e);
     }
     // `LuaProxy::AllKilled`: false while a Monster the proxy spawned lives; a run proxy stays active until
@@ -763,8 +782,8 @@ pub fn sync_actors(
     let st = &mut *st;
     let entities = &st.entities;
     st.host_facts.proxies_active.retain(|id| {
-        let in_world = entities.get(*id).is_some_and(|o| o.in_world);
-        in_world && !(spawned.contains_key(id) && !fresh.contains(id) && !live.contains(id))
+        let in_world = entities.get(id).is_some_and(|o| o.in_world);
+        in_world && !(spawned.contains_key(&id) && !fresh.contains(&id) && !live.contains(&id))
     });
 }
 
@@ -785,15 +804,15 @@ fn spawnable(class: ObjClass) -> bool {
 /// Whether everything [`sync_actors`] reads to spawn story object `id` is parsed; one not yet parsed starts
 /// its background load.
 fn object_ready(
-    s: &mut crate::creature::Spawner,
+    s: &mut gd_game_actors::creature::Spawner,
     anims: &mut gd_game_core::character::AnimCache,
-    clips: &mut crate::creature::ClipLists,
+    clips: &mut gd_game_actors::creature::ClipLists,
     record: &str,
     class: ObjClass,
     id: u32,
     deadline: anvil_platform::time::Instant,
 ) -> bool {
-    let crate::creature::Spawner { data, bodies, .. } = s;
+    let gd_game_actors::creature::Spawner { data, bodies, .. } = s;
     let Some(rec) = data.db.get(record) else {
         return true;
     };
@@ -805,7 +824,7 @@ fn object_ready(
         ObjClass::Door | ObjClass::Lever => crate::doors::door_ready(data, bodies, anims, record),
         ObjClass::Destructible => mesh_ready(bodies),
         ObjClass::Entity if !rec.class.starts_with("Npc") => mesh_ready(bodies),
-        _ => crate::creature::ready_to_spawn(s, anims, clips, record, id, deadline),
+        _ => gd_game_actors::creature::ready_to_spawn(s, anims, clips, record, id, deadline),
     }
 }
 
@@ -814,7 +833,6 @@ fn object_ready(
 /// `onSpawn`. It gets a script object id and [`StoryActor`], runs its `onAddToWorld`, then, for a story
 /// proxy's monster, the proxy's `onSpawn` with that id (`Proxy::PlaceObjects`). When the character goes
 /// ([`HookedChild`]), its object leaves the story: `onRemoveFromWorld`, `onDestroy`.
-#[allow(clippy::type_complexity)] // the engine system params
 pub fn hooked_characters(
     mut commands: Commands,
     rt: Option<NonSendMut<StoryRuntime>>,
@@ -893,7 +911,6 @@ pub fn hooked_characters(
 ///   fires `onDrop` whenever one leaves it, for any character (taken, used, equipped, sold, dropped). PORT: fired
 ///   only for a picked-up ground item and an item the player dropped on the ground, so items that reach the inventory any other way fire no `onPickUp` and others leaving it no `onDrop`; the item
 ///   id is 0 (no object ids). Every call site's silent flag was not traced.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn record_hooks(
     rt: Option<NonSendMut<StoryRuntime>>,
@@ -910,7 +927,7 @@ pub fn record_hooks(
             Without<crate::loot::Restored>,
         ),
     >,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     (mut restored_seen, mut fresh): (Local<Option<usize>>, gd_game_core::session::NewSession),
 ) {
     if fresh.begun() {
@@ -956,7 +973,7 @@ pub fn record_hooks(
                 .object_uids
                 .iter()
                 .find(|(_, u)| *u == uid)
-                .map(|(id, _)| *id);
+                .map(|(id, _)| id);
             if let Some(id) = id {
                 rt.host.object_hook(&mut rt.story, id, "onRestored");
             }
@@ -989,14 +1006,13 @@ type PlayerMove<'w, 's> = Query<
     (
         Entity,
         &'static mut Transform,
-        &'static mut crate::movement::MovePath,
+        &'static mut gd_game_actors::movement::MovePath,
     ),
     (With<gd_game_core::player::Player>, Without<StoryActor>),
 >;
 
 /// Story effects on the world: `Kill` (counts as a normal death), `TeleportPlayer`, the character commands
 /// and `DestroyItems`.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn world_effects(
     mut commands: Commands,
@@ -1017,7 +1033,7 @@ pub fn world_effects(
         ),
     >,
     mut player: PlayerMove,
-    mut ais: Query<&mut crate::combat::MonsterAi>,
+    mut ais: Query<&mut gd_game_actors::combat::MonsterAi>,
     positions: Query<
         (Entity, &StoryActor, &Transform),
         (
@@ -1027,11 +1043,14 @@ pub fn world_effects(
     >,
     items: Query<(Entity, &GlobalTransform, &crate::loot::GroundItem)>,
     rt: Option<NonSend<StoryRuntime>>,
-    nav: Res<crate::nav::Nav>,
-    mut states: ResMut<crate::monsters::ProxyStates>,
-    mut killed: crate::combat::KillWriter,
+    nav: Res<gd_game_actors::nav::Nav>,
+    mut states: ResMut<gd_game_core::monsters::ProxyStates>,
+    mut killed: gd_game_actors::combat::KillWriter,
     chars: Query<(), With<gd_game_core::character::Character>>,
-    (data, factions): (Res<GameData>, Option<Res<crate::factions::PlayerFactions>>),
+    (data, factions): (
+        Res<GameData>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
+    ),
     (mut broken, mut broke, mut spawned_actors): (
         ResMut<gd_game_core::world::Broken>,
         MessageWriter<crate::breakables::Broke>,
@@ -1066,7 +1085,7 @@ pub fn world_effects(
                 for (e, a, tf, mut ch, mut cb, monster) in &mut actors {
                     if a.0 == *id {
                         cb.life = 0.0;
-                        crate::combat::kill(
+                        gd_game_actors::combat::kill(
                             &mut commands,
                             e,
                             tf.translation,
@@ -1084,7 +1103,10 @@ pub fn world_effects(
                 if let Some((_, mut tf, mut path)) = player.single_mut() {
                     tf.translation = Vec3::from(coords.origin);
                     path.points.clear();
-                    info!("story: teleported to {:?}", coords.origin);
+                    info!(
+                        "story: teleported to ",
+                        coords.origin[0], ",", coords.origin[2]
+                    );
                 }
             }
             // `Character::GetSpawnPoint`: the placement (or the last `MoveAction`'s end); anger is forgotten.
@@ -1098,9 +1120,10 @@ pub fn world_effects(
                     ai.go_idle();
                     cb.target = None;
                     ch.state = gd_game_core::character::CharState::Idle;
-                    commands
-                        .entity(e)
-                        .remove::<(crate::combat::QuestMove, gd_game_core::casting::Casting)>();
+                    commands.entity(e).remove::<(
+                        gd_game_actors::combat::QuestMove,
+                        gd_game_core::casting::Casting,
+                    )>();
                     commands.queue(move |w: &mut World| {
                         if let Some(mut tf) = w.get_mut::<Transform>(e) {
                             tf.translation = home;
@@ -1124,14 +1147,14 @@ pub fn world_effects(
                         &mut scratch,
                         tf.translation.to_array(),
                         dest.to_array(),
-                        crate::nav::PATH_BUDGET,
+                        gd_game_actors::nav::PATH_BUDGET,
                     ) {
                         if let Ok(mut ai) = ais.get_mut(e) {
                             ai.clear_path();
                             ai.aggro = false;
                             ai.patrol.interrupt();
                         }
-                        commands.entity(e).put(crate::combat::QuestMove {
+                        commands.entity(e).put(gd_game_actors::combat::QuestMove {
                             path: p.into_iter().skip(1).map(Vec3::from).collect(),
                             interruptible: *interruptible,
                             anim: false,
@@ -1153,7 +1176,7 @@ pub fn world_effects(
                         };
                     commands
                         .entity(e)
-                        .put(crate::monster_skills::QuestUseSkill {
+                        .put(gd_game_actors::monster_skills::QuestUseSkill {
                             skill: Sym::new(skill),
                             target: Some(te),
                             point,
@@ -1183,14 +1206,14 @@ pub fn world_effects(
                         &mut scratch,
                         tf.translation.to_array(),
                         dest.to_array(),
-                        crate::nav::PATH_BUDGET,
+                        gd_game_actors::nav::PATH_BUDGET,
                     ) {
                         if let Ok(mut ai) = ais.get_mut(e) {
                             ai.clear_path();
                             ai.aggro = false;
                             ai.patrol.interrupt();
                         }
-                        commands.entity(e).put(crate::combat::QuestMove {
+                        commands.entity(e).put(gd_game_actors::combat::QuestMove {
                             path: p.into_iter().skip(1).map(Vec3::from).collect(),
                             interruptible: false,
                             anim: false,
@@ -1205,7 +1228,10 @@ pub fn world_effects(
                 };
                 let player_e = player.single().map(|(e, _, _)| e);
                 let target_pack = if Some(te) == player_e {
-                    Some(crate::monsters::player_pack(data.db, factions.as_deref()))
+                    Some(gd_game_core::monsters::player_pack(
+                        data.db,
+                        factions.as_deref(),
+                    ))
                 } else {
                     ais.get(te).ok().and_then(|t| t.faction)
                 };
@@ -1215,7 +1241,10 @@ pub fn world_effects(
                     }
                     let Ok(mut ai) = ais.get_mut(e) else { continue };
                     if !gd_game_core::monsters::FactionPack::foes(&ai.faction, &target_pack) {
-                        debug!("story: attack {id} -> {target} refused (not hostile)");
+                        debug!(
+                            "story: attack ",
+                            id, " -> ", target, " refused (not hostile)"
+                        );
                         continue;
                     }
                     ai.enemy = Some(te);
@@ -1230,9 +1259,11 @@ pub fn world_effects(
                 for (e, a, _, _, _, _) in &actors {
                     if a.0 == *id {
                         if *on {
-                            commands.entity(e).put(crate::combat::Invincible);
+                            commands.entity(e).put(gd_game_actors::combat::Invincible);
                         } else {
-                            commands.entity(e).try_strip::<crate::combat::Invincible>();
+                            commands
+                                .entity(e)
+                                .try_strip::<gd_game_actors::combat::Invincible>();
                         }
                     }
                 }
@@ -1244,11 +1275,11 @@ pub fn world_effects(
                         if *on {
                             commands
                                 .entity(e)
-                                .try_strip::<crate::monster_skills::SkillsDisabled>();
+                                .try_strip::<gd_game_actors::monster_skills::SkillsDisabled>();
                         } else {
                             commands
                                 .entity(e)
-                                .put(crate::monster_skills::SkillsDisabled);
+                                .put(gd_game_actors::monster_skills::SkillsDisabled);
                         }
                     }
                 }

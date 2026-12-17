@@ -37,12 +37,12 @@ impl Plugin for ItemFxPlugin {
     }
 }
 
-#[derive(Component)]
 pub struct ItemFx {
     pub owner: Entity,
     pub anchor: Anchor,
     pub local: Affine3A,
 }
+anvil_ecs::components!(ItemFx);
 
 pub enum Anchor {
     Weapon(Entity),
@@ -122,7 +122,6 @@ fn spawn(
 }
 
 /// Places every item effect at its weapon / bone this frame; a doll's effects take the doll's render layer.
-#[allow(clippy::too_many_arguments, reason = "engine system params")]
 pub(crate) fn follow(
     mut commands: Commands,
     owners: Query<

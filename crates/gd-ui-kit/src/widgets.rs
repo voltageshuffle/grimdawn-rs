@@ -23,12 +23,13 @@ use super::Ui;
 use crate::prelude::*;
 use gd_formats::ui::{Rect as URect, TextAlign};
 
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ButtonSound {
     pub rect: URect,
     pub over: Option<&'static str>,
     pub down: Option<&'static str>,
 }
+anvil_ecs::components!(ButtonSound);
 
 impl Ui<'_, '_, '_> {
     pub fn button_sound(

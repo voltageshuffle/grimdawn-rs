@@ -54,15 +54,14 @@ fn ready(state: Option<Res<SkillReclamation>>, progress: Option<Res<PlayerProgre
 
 /// The interact order's spirit guide in reach: [`ReclaimRequest::Open`]
 /// (`NpcSkillReallocator::OnPlayerInteract`).
-#[allow(clippy::type_complexity)] // the engine system params
 fn reach_spirit_guide(
     data: Res<GameData>,
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<Player>,
@@ -88,7 +87,7 @@ fn reach_spirit_guide(
     out.write(ReclaimRequest::Open(e));
 }
 
-#[derive(Resource, Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SkillReclamation {
     /// `SkillManager.reclamationPointsUsed`; prices the next refund.
     pub used: u32,
@@ -97,6 +96,7 @@ pub struct SkillReclamation {
     /// The mode is the devotion window's (`DevotionPane.reclaimMode`), not the skills window's.
     pub devotion: bool,
 }
+anvil_ecs::resources!(SkillReclamation);
 
 impl SkillReclamation {
     pub fn active(&self) -> bool {
@@ -112,7 +112,7 @@ impl SkillReclamation {
     }
 }
 
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum ReclaimRequest {
     /// `NpcSkillReallocator::OnPlayerInteract`.
     Open(Entity),
@@ -123,9 +123,10 @@ pub enum ReclaimRequest {
     /// A click on a skill button of `tree` in the mode.
     Refund { tree: String, skill: Sym },
 }
+anvil_ecs::messages!(ReclaimRequest);
 
 /// What [`ReclaimRequest::Open`] opened.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReclaimAnswer {
     /// A mastery: the skills window in reclamation mode.
     Skills,
@@ -136,6 +137,7 @@ pub enum ReclaimAnswer {
     /// The mode of the skills window (`devotion` false) or the devotion window ended.
     Closed { devotion: bool },
 }
+anvil_ecs::messages!(ReclaimAnswer);
 
 pub fn is_spirit_guide(rec: &gd_formats::arz::Record) -> bool {
     rec.class == "NpcSkillReallocator"
@@ -158,7 +160,6 @@ pub fn init_reclamation(
     });
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn flags_for(
     data: &gd_game_core::data::GameData,
     loadout: &Loadout,
@@ -167,7 +168,7 @@ pub fn flags_for(
     gold: u64,
     used: u32,
     player_level: i32,
-    devotion: Option<&crate::devotion::DevotionState>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
 ) -> gd_sim::reclamation::Flags {
     let trees = data.skill_trees();
     let full = gd_sim::skills::masteries_allowed(player_level) <= trees.masteries(&loadout.skills);
@@ -191,7 +192,7 @@ pub fn flags_for(
 fn spent(
     data: &gd_game_core::data::GameData,
     loadout: &Loadout,
-    devotion: Option<&crate::devotion::DevotionState>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
 ) -> (usize, u32) {
     (
         data.skill_trees().masteries(&loadout.skills),
@@ -241,15 +242,20 @@ fn open(
     state.npc = Some(npc);
     state.devotion = to_devotion;
     if to_devotion {
-        info!("reclamation: devotion window ({devotion_spent} points spent)");
+        info!(
+            "reclamation: devotion window (",
+            devotion_spent, " points spent)"
+        );
         answers.write(ReclaimAnswer::Devotion);
     } else {
-        info!("reclamation: skills window ({} refunds so far)", state.used);
+        info!(
+            "reclamation: skills window (",
+            state.used, " refunds so far)"
+        );
         answers.write(ReclaimAnswer::Skills);
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn run_reclamation(
     mut commands: Commands,
@@ -260,7 +266,7 @@ fn run_reclamation(
     mut state: ResMut<SkillReclamation>,
     mut progress: ResMut<PlayerProgress>,
     mut undo: ResMut<SkillUndo>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     mut players: Query<(Entity, &Transform, &mut Loadout), With<Player>>,
     npcs: Query<(&GlobalTransform, &Character), Without<Player>>,
     mut says: MessageWriter<crate::trade::NpcSay>,
@@ -318,7 +324,7 @@ fn run_reclamation(
                     devotion.as_deref(),
                 );
                 if f.disabled() {
-                    info!("reclamation: cannot refund {skill}: {f:?}");
+                    info!("reclamation: cannot refund ", skill);
                     continue;
                 }
                 let cost = gd_sim::reclamation::charge(data.db, state.used, 1);
@@ -332,9 +338,15 @@ fn run_reclamation(
                 undo.record(tree, *skill, -1);
                 undo.refund(tree);
                 info!(
-                    "reclamation: {skill} -> {} for {cost} iron bits ({} refunds)",
+                    "reclamation: ",
+                    skill,
+                    " -> ",
                     loadout.skills.level(*skill),
-                    state.used
+                    " for ",
+                    cost,
+                    " iron bits (",
+                    state.used,
+                    " refunds)"
                 );
                 commands.entity(player).try_put(ProfileDirty);
             }

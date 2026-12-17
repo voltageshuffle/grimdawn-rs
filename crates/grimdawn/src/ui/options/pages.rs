@@ -366,9 +366,9 @@ pub(super) fn language_option(o: &GameOptions) -> &str {
     }
 }
 
-/// A render adapter's row label: "[i] name" — 1-based display, the stored `device` index is 0-based.
+/// A render adapter's row label: "`[i] name`" — 1-based display, the stored `device` index is 0-based.
 fn adapter_label(i: usize, e: &crate::render_devices::RenderAdapter) -> String {
-    format!("[{}] {}", i + 1, e.name)
+    format!("[", i + 1, "] ", e.name)
 }
 
 /// The aspect suffix the engine appends to a resolution label (`OptionsWindow::AddResolutionDropBox`): the
@@ -393,10 +393,12 @@ fn aspect_suffix(w: u32, h: u32) -> &'static str {
 /// A mode's row label: "{w} x {h} @{hz}hz" + the aspect suffix.
 fn mode_label(w: u32, h: u32, millihertz: u32) -> String {
     format!(
-        "{} x {} @{}hz{}",
         w,
+        " x ",
         h,
+        " @",
         millihertz / 1000,
+        "hz",
         aspect_suffix(w, h)
     )
 }
@@ -451,7 +453,7 @@ fn resolution_rows(o: &GameOptions, ctx: &ChoiceCtx) -> Vec<(String, Vec<(Opt, V
     {
         let (w, h) = (ctx.screen.x as u32, ctx.screen.y as u32);
         rows.push((
-            format!("{} x {}", w, h),
+            format!(w, " x ", h),
             vec![(Opt::Resolution, Value::Vec2(w as i32, h as i32))],
         ));
     }
@@ -473,7 +475,7 @@ fn resolution_shown(o: &GameOptions, ctx: &ChoiceCtx) -> String {
             matches!(sets.first(), Some((_, Value::Vec2(rw, rh))) if (*rw as u32, *rh as u32) == (w, h))
         })
         .map(|(label, _)| label)
-        .unwrap_or_else(|| format!("{} x {}", w, h))
+        .unwrap_or_else(|| format!(w, " x ", h))
 }
 
 /// Movement-type rows (`OptionsWindow::Load`): (display tag, English fallback) in `movementType` order.
@@ -545,7 +547,7 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
         Shown::Resolution => resolution_shown(o, ctx),
         Shown::Aniso => match o.int(Opt::AnisotropicFiltering) {
             n if n <= 1 => label(ctx, "tagOptionOff", "Off"),
-            n => format!("{n}x"),
+            n => format!(n, "x"),
         },
         Shown::Quality(_) | Shown::Weather | Shown::Shadows => {
             let i = selected(s, o);
@@ -570,7 +572,7 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
             if n <= 0 {
                 label(ctx, "tagOptionOff", "Off")
             } else {
-                format!("{n}")
+                format!(n)
             }
         }
     }
@@ -684,7 +686,7 @@ pub(super) fn choices(
         .chain(
             FPS_CAPS
                 .iter()
-                .map(|&n| (format!("{n}"), vec![(Opt::MaxFPS, Value::Int(n))])),
+                .map(|&n| (format!(n), vec![(Opt::MaxFPS, Value::Int(n))])),
         )
         .collect(),
         Shown::Aniso => [1, 2, 4, 8, 16]
@@ -694,7 +696,7 @@ pub(super) fn choices(
                     if n == 1 {
                         label(ctx, "tagOptionOff", "Off")
                     } else {
-                        format!("{n}x")
+                        format!(n, "x")
                     },
                     vec![(Opt::AnisotropicFiltering, Value::Int(n))],
                 )

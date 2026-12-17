@@ -45,16 +45,17 @@
 //! stays registered for the session. PORT: the registry keys are interned record paths ([`Sym`], lower case, as
 //! the engine's map compares the strings as written; stock pool names are lowercase).
 //!
-//! A pool record's entry lists are baked once ([`BAKED`]) and copied per run, as is a proxy's
+//! A pool record's entry lists are baked once ([`POOLS`]) and copied per run, as is a proxy's
 //! pool columns.
 use crate::prelude::*;
+use anvil_platform::slice::SliceExt;
 use gd_formats::arz::{Record, Side};
 use gd_formats::sym::{Sym, SymSet};
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 use gd_rules::mode::Mode;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Spawn {
     pub record: Sym,
     pub level: i32,
@@ -70,7 +71,7 @@ pub struct Spawn {
 /// `Proxy::RunProxy`'s faction gate, resolved when the proxy record is read (`Proxy::Load`: `factionRequired`,
 /// `factionGreaterThan`, `factionStanding`; the standing is `GameEngine::GetFactionLevelValue`, the rank's
 /// `gamefactions.dbr` `factionValue<N>`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct FactionGate {
     /// The required faction's save index.
     pub faction: usize,
@@ -92,7 +93,7 @@ impl FactionGate {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ProxyInfo {
     /// Half-size of the square the monsters are scattered in.
     pub placement_extents: f32,
@@ -168,9 +169,8 @@ fn eval(rec: &Record, field: &str, src: &str, vars: &impl Fn(&str) -> Option<f32
 
 /// `{a}{b}{i}` in the reused `buf`.
 fn key<'k>(buf: &'k mut String, a: &str, b: &str, i: usize) -> &'k str {
-    use core::fmt::Write;
     buf.clear();
-    write!(buf, "{a}{b}{i}").unwrap();
+    fmt!(buf, a, b, i);
     buf
 }
 
@@ -188,13 +188,13 @@ struct Entry {
 
 /// A pool record's normal and champion entries ([`POOLS`]).
 struct PoolEntries {
-    normal: Box<[Entry]>,
-    champs: Box<[Entry]>,
+    normal: Vec<Entry>,
+    champs: Vec<Entry>,
 }
 
 static POOLS: Side<PoolEntries> = Side::new();
 
-fn entries(r: &Record, prefix: &str, default_limit: i32) -> Box<[Entry]> {
+fn entries(r: &Record, prefix: &str, default_limit: i32) -> Vec<Entry> {
     let mut buf = String::new();
     let mut out = Vec::new();
     // `ProxyPool::LoadEntries` reads 15 entries per list.
@@ -222,7 +222,7 @@ fn entries(r: &Record, prefix: &str, default_limit: i32) -> Box<[Entry]> {
                 .unwrap_or(200),
         });
     }
-    out.into()
+    out
 }
 
 /// Whether the entry's monster record is a boss entry (`ProxyPool::Load`'s entry loader: Hero / Boss /
@@ -480,7 +480,7 @@ pub fn run_pool(
     out
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ProxyRun {
     pub monsters: Vec<Spawn>,
     pub accessories: Vec<String>,
@@ -526,7 +526,7 @@ pub fn run_proxy(
 /// nothing found yet the plain `pool<N>`. An empty pool name skips its slot; `time` is matched exactly.
 fn pool_selection(r: &Record, mode: Mode) -> Vec<(&'static str, i32, u8)> {
     /// Column families: `LegendaryVeteran`, `Legendary`, `Epic`, plain.
-    type Columns = [Box<[(&'static str, i32, u8)]>; 4];
+    type Columns = [Vec<(&'static str, i32, u8)>; 4];
     static COLUMNS: Side<Columns> = Side::new();
     fn load(r: &Record) -> Columns {
         let mut buf = String::new();
@@ -547,7 +547,7 @@ fn pool_selection(r: &Record, mode: Mode) -> Vec<(&'static str, i32, u8)> {
                     time,
                 ));
             }
-            out.into()
+            out
         })
     }
     let cols = COLUMNS.get_or_fresh(r, || load(r));

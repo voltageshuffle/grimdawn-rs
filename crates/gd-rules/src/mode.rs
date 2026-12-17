@@ -3,7 +3,7 @@
 /// Difficulty 0..=2 (Normal, Elite, Ultimate) and challenge
 /// (`GameInfo::GetChallenge`: 0 none, 1 Veteran on Normal, 3 Ultimate
 /// Veteran on Ultimate).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mode {
     pub difficulty: usize,
     pub challenge: u32,

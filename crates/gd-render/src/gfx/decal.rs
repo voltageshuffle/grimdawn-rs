@@ -13,7 +13,7 @@
 //! UNORM sampling. No shadow taps. Each draw carries the mask of the env lights whose sphere meets its bounds
 //! ([`super::world::light_mask`]); the fragment shader walks only those bits.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_gfx::gpu;
 use anvil_scene::assets::{AssetId, Assets};
@@ -38,7 +38,7 @@ pub struct DecalDraw {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct DecalPush {
     pub(super) view: u64,
     pub(super) globals: u64,
@@ -49,8 +49,10 @@ pub(super) struct DecalPush {
     pub(super) light_masks: u64,
 }
 
+anvil_base::unsafe_pod!(DecalPush);
+
 #[repr(C)]
-#[derive(Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, PartialEq)]
 pub(super) struct DecalGpuParams {
     pub(super) variant_offset: f32,
     pub(super) variant_scale: f32,
@@ -59,6 +61,8 @@ pub(super) struct DecalGpuParams {
     pub(super) unlit: f32,
     pub(super) _pad: [f32; 3],
 }
+
+anvil_base::unsafe_pod!(DecalGpuParams);
 
 impl From<&crate::decal::DecalParams> for DecalGpuParams {
     fn from(p: &crate::decal::DecalParams) -> Self {
@@ -74,7 +78,7 @@ impl From<&crate::decal::DecalParams> for DecalGpuParams {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, PartialEq)]
 pub(super) struct DecalGpuMaterial {
     pub(super) params: DecalGpuParams,
     pub(super) base: u32,
@@ -82,6 +86,8 @@ pub(super) struct DecalGpuMaterial {
     pub(super) base_smp: u32,
     pub(super) bump_smp: u32,
 }
+
+anvil_base::unsafe_pod!(DecalGpuMaterial);
 
 /// The pipelines by variant: `[false]` = the lit base (alpha blend), `[true]` = the additive premultiplied
 /// layers (decal_glow / decal_selfillum).
@@ -94,7 +100,7 @@ impl DecalPipelines {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_decal", &[])?;
         let mut variants = [None; 2];
         for additive in [false, true] {
@@ -155,7 +161,6 @@ struct RecordedDraw {
 }
 
 impl DecalFrame {
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,

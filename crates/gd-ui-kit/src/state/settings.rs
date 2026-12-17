@@ -16,8 +16,9 @@ pub fn store(options: &GameOptions) {
 
 /// `uiScale` (float 11): the slider in [0, 1]; the menus use 0.5.
 /// PORT: takes effect on Apply, not as the slider moves.
-#[derive(Resource, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UiScaleOption(pub f32);
+anvil_ecs::resources!(UiScaleOption);
 
 impl Default for UiScaleOption {
     fn default() -> Self {

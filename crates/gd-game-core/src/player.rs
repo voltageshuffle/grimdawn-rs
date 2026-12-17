@@ -36,7 +36,7 @@
 use crate::combat::Combatant;
 use crate::data::GameData;
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
 use gd_formats::arz::Record;
 use gd_formats::inventory::{EquipSlot, slots_for_class};
 use gd_formats::name::Name;
@@ -46,26 +46,43 @@ use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_sim::skills::{SkillBook, SkillTrees};
 
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PlayerSet;
+anvil_ecs::system_sets!(PlayerSet);
 
-#[derive(Component)]
-#[require(ControllerDirection, crate::inventory::Requirements)]
 pub struct Player;
+impl anvil_ecs::component::Component for Player {
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<ControllerDirection>(
+            <ControllerDirection as ::core::default::Default>::default,
+        );
+        r.register_required::<crate::inventory::Requirements>(
+            <crate::inventory::Requirements as ::core::default::Default>::default,
+        );
+    }
+}
+
+/// A player the Crucible keeps dead (`Game.DisableRespawn`; gd-game's `survival`).
+pub struct RespawnHeld;
+anvil_ecs::components!(RespawnHeld);
 
 /// The keyboard movement's controller direction (`ControllerPlayer.controllerDirection`, horizontal, normalised) and
 /// length (`ControllerPlayer.movementLength`: 1, or 1.414 for a diagonal; 0 with no key held), set every frame by
 /// `InGameUI::Update`, and Keyboard Only's aim direction (`InGameUI.aimDirection`: the last direction a key gave,
 /// kept when the keys are let go; zero before the first). Written by the game's input only.
-#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct ControllerDirection {
     pub dir: Vec3,
     pub length: f32,
     pub aim: Vec3,
 }
+anvil_ecs::components!(ControllerDirection);
 
-#[derive(Component)]
 pub struct ProfileDirty;
+anvil_ecs::components!(ProfileDirty);
 
 /// `records/skills/default/` skills: always level 1 for the player.
 pub fn is_default_skill(skill: &str) -> bool {
@@ -139,8 +156,8 @@ pub fn starting_gear(db: &Database, female: bool) -> Vec<String> {
             "Legs",
             "Feet",
         ] {
-            if r.f32(&format!("chanceToEquip{s}")).unwrap_or(0.0) > 0.0
-                && let Some(i) = r.str(&format!("loot{s}Item1"))
+            if r.f32(&text!("chanceToEquip", s)).unwrap_or(0.0) > 0.0
+                && let Some(i) = r.str(&text!("loot", s, "Item1"))
             {
                 out.push(i.to_owned());
             }
@@ -432,7 +449,7 @@ pub fn skill_book_from_save(db: &Database, gdc: Option<&Gdc>) -> SkillBook {
 }
 
 /// What the player's combat profile is built from: worn gear and the bio base values (save).
-#[derive(Component, Clone)]
+#[derive(Clone)]
 pub struct Loadout {
     pub female: bool,
     /// The worn items; written only by [`Self::wear_items`].
@@ -457,9 +474,10 @@ pub struct Loadout {
     /// load's [`attach_order`], then each skill put on later appended.
     pub worn_item_skills: Vec<ItemSkillKey>,
 }
+anvil_ecs::components!(Loadout);
 
 /// A skill the worn items or sets grant ([`Loadout::item_granted`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ItemGrantedSkill {
     pub skill: Sym,
     /// The highest level a worn item or set grants it at ([`gd_sim::skills::granted_level`]); at least 1.
@@ -468,7 +486,7 @@ pub struct ItemGrantedSkill {
     pub toggle: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ItemSkillSource {
     /// A worn item, by its record and seed (the port's identity of the engine's item object).
     Item { record: Sym, seed: u32 },
@@ -477,7 +495,7 @@ pub enum ItemSkillSource {
 }
 
 /// An item skill cache entry (`SkillManager.itemSkillCache`): the skill at level 0 and its source.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CachedItemSkill {
     pub grant: gd_sim::skills::ItemSkillGrant,
     pub source: ItemSkillSource,
@@ -559,7 +577,7 @@ impl Loadout {
     pub fn wear_items(&mut self, db: &Database, items: Vec<Item>) {
         self.item_granted.clear();
         for g in &gd_sim::skills::item_skill_grants(db, &items) {
-            debug_assert!(g.level > 0, "an item skill grant is at least level 1");
+            debug_assert!(g.level > 0);
             match self.item_granted.iter_mut().find(|e| e.skill == g.skill) {
                 Some(e) => e.level = e.level.max(g.level),
                 None => self.item_granted.push(ItemGrantedSkill {
@@ -1116,8 +1134,9 @@ pub struct SpawnData {
 
 /// The player's skill book with equipment bonuses applied ([`Loadout::effective_skills`]): what every reader uses
 /// as the player's skill levels.
-#[derive(Component, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct EffectiveSkills(pub SkillBook);
+anvil_ecs::components!(EffectiveSkills);
 
 impl core::ops::Deref for EffectiveSkills {
     type Target = SkillBook;
@@ -1129,9 +1148,10 @@ impl core::ops::Deref for EffectiveSkills {
 
 /// The worn items' toggles of the player (record, level), the worn sets' piece counts and every item / set skill
 /// that is not also learned, kept to see one leave with its item or a set's count change.
-#[derive(Component, Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ItemToggles(
     pub Vec<(Sym, u32)>,
-    pub Vec<(&'static str, u32)>,
+    pub gd_sim::items::sets::WornSets,
     pub Vec<Sym>,
 );
+anvil_ecs::components!(ItemToggles);

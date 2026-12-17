@@ -12,7 +12,7 @@
 //! takes the sun and point shadow taps only where the light adds something. The recorded draw holds its pipeline.
 //! PORT: terrain reflects at enabled quality levels, unlike the engine's reflection content mask.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_gfx::gpu;
 use anvil_platform::collections::HashMap;
@@ -34,7 +34,7 @@ pub struct TerrainDraw {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct TerrainPush {
     pub(super) view: u64,
     pub(super) globals: u64,
@@ -48,8 +48,10 @@ pub(super) struct TerrainPush {
     pub(super) shadow_points: u32,
 }
 
+anvil_base::unsafe_pod!(TerrainPush);
+
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct TerrainMaterial {
     pub(super) params: TerrainParams,
     pub(super) colors: u32,
@@ -58,6 +60,8 @@ pub(super) struct TerrainMaterial {
     pub(super) smp: [u32; 3],
     pub(super) _pad: [u32; 2],
 }
+
+anvil_base::unsafe_pod!(TerrainMaterial);
 
 type TerrainVariant = (
     gpu::TextureFormat,
@@ -99,7 +103,7 @@ fn build_variant(
     tangents: bool,
     blended: bool,
     depth_compare: gpu::vk::CompareOp,
-) -> Result<gpu::RenderPipeline, alloc::string::String> {
+) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
     let defs = [("VERTEX_TANGENTS", tangents)];
     let shader = super::shader::get("gd_terrain_port", &defs)?;
     let target = state::target(format, blended.then(|| state::src_alpha(state::OVER_ALPHA)));
@@ -141,7 +145,6 @@ struct RecordedDraw {
 }
 
 impl TerrainFrame {
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,
@@ -314,7 +317,6 @@ impl TerrainFrame {
         self.depth_clear
     }
 
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,

@@ -78,7 +78,7 @@ impl Plugin for CursorPlugin {
 }
 
 /// The cursor kinds, by the engine's index.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorKind {
     #[default]
     Default = 1,
@@ -105,11 +105,11 @@ impl CursorKind {
             Self::MerchantNoBuy => "cursormerchantnobuy",
             Self::NoPlacement => "cursornoplacement",
         };
-        format!("ui/cursor/{name}{}.tex", if large { "_lg" } else { "" })
+        format!("ui/cursor/", name, if large { "_lg" } else { "" }, ".tex")
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct CursorMarks {
     pub pet_order: bool,
     pub attack: bool,
@@ -146,15 +146,17 @@ pub fn select(m: &CursorMarks) -> CursorKind {
     }
 }
 
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct GameCursor {
     pub kind: CursorKind,
     pub large: bool,
 }
+anvil_ecs::resources!(GameCursor);
 
 #[cfg(feature = "dev")]
-#[derive(Component)]
 struct CursorSprite;
+#[cfg(feature = "dev")]
+anvil_ecs::components!(CursorSprite);
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
@@ -162,7 +164,7 @@ fn choose(
     hovered: Res<Hovered>,
     point: Res<HoverPoint>,
     window: Res<Window>,
-    armed: Res<gd_game::hotbar::ArmedSlot>,
+    armed: Res<gd_game_actors::hotbar::ArmedSlot>,
     pets: Res<crate::state::pets::PetSelection>,
     trade: Res<crate::state::trade::Trade>,
     trade_layout: Res<crate::state::trade::TradeLayout>,
@@ -222,8 +224,8 @@ fn choose(
     };
     if *cursor != next {
         debug!(
-            "cursor: {:?}{}",
-            next.kind,
+            "cursor: ",
+            next.kind as u8,
             if next.large { " (large)" } else { "" }
         );
         *cursor = next;

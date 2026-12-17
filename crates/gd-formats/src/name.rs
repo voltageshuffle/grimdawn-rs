@@ -9,11 +9,10 @@
 //! lock-free index `Sym` uses; only a new text takes a lock. Id 0 is the empty name.
 
 use crate::sym::{Index, Sym, hash};
-use alloc::boxed::Box;
-use alloc::string::String;
-use alloc::vec;
+use anvil_platform::fmt::{Fmt, Sink};
+use anvil_platform::string::String;
 use anvil_platform::sync::Mutex;
-use core::fmt;
+use anvil_platform::vec;
 use core::ops::Deref;
 use core::sync::atomic::{
     AtomicPtr,
@@ -43,7 +42,7 @@ struct Table {
     insert: Mutex<u32>,
 }
 
-static EMPTY_SYM: spin::Once<Sym> = spin::Once::new();
+static EMPTY_SYM: anvil_platform::sync::Once<Sym> = anvil_platform::sync::Once::new();
 
 static TABLE: Table = Table {
     chunks: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_CHUNKS],
@@ -117,11 +116,11 @@ fn intern(text: &str, hash: u32, sym: Sym) -> Name {
     if let Some(name) = find(text, hash) {
         return name;
     }
-    let text: &'static str = Box::leak(Box::from(text));
+    let text: &'static str = String::from(text).leak();
     *count += 1;
     let id = *count;
     let chunk = (id >> CHUNK_SHIFT) as usize;
-    assert!(chunk < MAX_CHUNKS, "name table full");
+    assert!(chunk < MAX_CHUNKS);
     let mut base = TABLE.chunks[chunk].load(Acquire);
     if base.is_null() {
         base = vec![Entry { text: "", sym }; CHUNK_LEN].leak().as_mut_ptr();
@@ -163,15 +162,10 @@ impl AsRef<str> for Name {
     }
 }
 
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl fmt::Debug for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_str(), f)
+impl Fmt for Name {
+    #[inline]
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+        out.put(self.as_str())
     }
 }
 

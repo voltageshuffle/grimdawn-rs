@@ -38,7 +38,6 @@ const LEGEND_ROLLOVERS: [&str; 12] = [
     "records/ui/mapaerial/iconbutton_smithrollover.dbr",
 ];
 
-#[derive(Resource)]
 pub struct MapWindow {
     pub open: bool,
     pub local: bool,
@@ -52,6 +51,7 @@ pub struct MapWindow {
     pub button_hover: Option<usize>,
     pub drag: Option<(Vec2, Vec2)>,
 }
+anvil_ecs::resources!(MapWindow);
 
 #[derive(Default, Clone, PartialEq)]
 pub struct LocalLayout {

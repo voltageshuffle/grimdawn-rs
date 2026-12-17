@@ -51,7 +51,7 @@ fn view(g: &TestGame) -> Option<gd_story::story::DialogView> {
     g.app.world().resource::<Conversation>().view.clone()
 }
 
-#[test]
+#[test_case]
 fn talking_opens_and_walking_away_or_close_ends_it() {
     let Some((mut g, npc)) = setup() else { return };
     g.app
@@ -59,7 +59,7 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
         .write_message(ConversationRequest::Talk(NPC));
     g.step();
     let v = view(&g).expect("the conversation opens");
-    assert_eq!(v.npc, NPC);
+    assert!(v.npc == NPC);
     // The name line's faction icon: the merchant's `faction_survivors.dbr`.
     let icon = |g: &TestGame| {
         g.app
@@ -68,14 +68,8 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
             .faction_icon
             .clone()
     };
-    assert_eq!(
-        icon(&g).as_deref(),
-        Some("ui/character/faction_survivors.tex")
-    );
-    assert!(
-        !v.responses.is_empty() || !v.on_last_page(),
-        "something to click"
-    );
+    assert!(icon(&g).as_deref() == Some("ui/character/faction_survivors.tex"));
+    assert!(!v.responses.is_empty() || !v.on_last_page());
     // 4 m away: still within the default `uiCloseDistance` (5 m).
     g.app
         .world_mut()
@@ -84,7 +78,7 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
         .translation
         .x = 4.0;
     g.step();
-    assert!(view(&g).is_some(), "open within the close distance");
+    assert!(view(&g).is_some());
     g.app
         .world_mut()
         .get_mut::<Transform>(npc)
@@ -92,8 +86,8 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
         .translation
         .x = 6.0;
     g.step();
-    assert!(view(&g).is_none(), "walking away closes the window");
-    assert_eq!(icon(&g), None, "no icon once closed");
+    assert!(view(&g).is_none());
+    assert!(icon(&g).is_none());
     g.app
         .world_mut()
         .get_mut::<Transform>(npc)
@@ -111,8 +105,5 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
     g.step();
     assert!(view(&g).is_none());
     let rt = g.app.world().non_send::<StoryRuntime>();
-    assert!(
-        rt.story.dialogs.session.is_none(),
-        "the story's session ended"
-    );
+    assert!(rt.story.dialogs.session.is_none());
 }

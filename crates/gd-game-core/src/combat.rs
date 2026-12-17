@@ -52,14 +52,15 @@ pub fn fixed_use_range(
     )
 }
 
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CombatSet;
+anvil_ecs::system_sets!(CombatSet);
 
 /// The combat profiles of the session in dense columns: [`Combatant::profile`] indexes them. Monsters of one
 /// (record, level, dungeon) share a slot ([`Self::monster`]); every other combatant owns one. `refs` counts the
 /// combatants plus the cache entry on a slot; the last [`Self::release`] frees it for reuse and bumps its generation,
 /// so a reader that kept a [`Self::key`] sees a replaced profile as a different one.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Profiles {
     slots: Vec<Profile>,
     generation: Vec<u32>,
@@ -68,6 +69,7 @@ pub struct Profiles {
     /// Monster profile (and actor radius; `None`: the record builds none) by (record, level, in endless dungeon).
     monsters: HashMap<(Sym, i32, bool), Option<(u32, f32)>>,
 }
+anvil_ecs::resources!(Profiles);
 
 impl core::ops::Index<u32> for Profiles {
     type Output = Profile;
@@ -164,9 +166,6 @@ impl Profiles {
     }
 }
 
-#[derive(Component)]
-#[require(Attackers, crate::casting::Shields)]
-#[component(on_discard = release_profile)]
 pub struct Combatant {
     /// Index into [`Profiles`]; the combatant holds one reference.
     pub profile: u32,
@@ -180,6 +179,20 @@ pub struct Combatant {
     /// `CombatManager.blockCooldown`: milliseconds until the shield can block again.
     pub block_cooldown_ms: i32,
 }
+impl anvil_ecs::component::Component for Combatant {
+    fn on_discard() -> ::core::option::Option<anvil_ecs::lifecycle::ComponentHook> {
+        ::core::option::Option::Some(release_profile)
+    }
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<Attackers>(<Attackers as ::core::default::Default>::default);
+        r.register_required::<crate::casting::Shields>(
+            <crate::casting::Shields as ::core::default::Default>::default,
+        );
+    }
+}
 
 fn release_profile(mut world: DeferredWorld, ctx: HookContext) {
     let id = world.get::<Combatant>(ctx.entity).unwrap().profile;
@@ -190,11 +203,12 @@ fn release_profile(mut world: DeferredWorld, ctx: HookContext) {
 /// `DurationDamageManager::ExecuteDamage` before each damaging duration entry, mana leech excluded), and
 /// `GameEngine::RegisterDamage`: on a non-`Player`, every applied amount (overkill included) summed per
 /// `GetMasterAttacker`, for `PlayerManagerServer::GetExperienceMultiplier`.
-#[derive(Component, Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub struct Attackers {
     pub last: Option<Entity>,
     by: Vec<(Entity, f32)>,
 }
+anvil_ecs::components!(Attackers);
 
 impl Attackers {
     /// An attack by `attacker` (master `master`) that dealt `damage`; `share`: the defender is no player.
@@ -218,10 +232,10 @@ impl Attackers {
 }
 
 /// A dying or dead combatant; `timer` counts down to its next step (body removal or player respawn).
-#[derive(Component)]
 pub struct Dead {
     pub timer: f32,
 }
+anvil_ecs::components!(Dead);
 
 impl Combatant {
     /// A combatant of `profile`, whose reference (from [`Profiles::add`] or [`Profiles::monster`]) it takes over.
@@ -287,7 +301,7 @@ impl Combatant {
 /// * `ControllerMonsterHidden`: `appearDistance` (default 5) and "Startup" replaced by
 ///   `ControllerMonsterStateHidden`.
 /// * `ControllerGraeae` and `ControllerMonsterSynergy`: the monster's states plus their own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ControllerClass {
     #[default]
     Monster,

@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-formats"
 version.workspace = true
@@ -8,19 +11,12 @@ description = "Readers for Grim Dawn data formats"
 license = "MIT"
 
 [features]
-# Test support (`testdata`): data-test paths and temp dirs; std-free, never in a runtime build.
-testdata = []
+# Test support (`testdata`): data-test paths and temp dirs, and error text for failing tests; std-free, never in a runtime build.
+testdata = ["anvil-platform/error-text"]
 
 [dependencies]
-anyhow.workspace = true
-foldhash.workspace = true
 anvil-platform = { workspace = true }
-lewton.workspace = true
-theora_nrp.workspace = true
-# Single-player, trusted install data: the unsafe fast encode/decode paths, no frame format.
-lz4_flex = { workspace = true, features = ["alloc"] }
-spin = { workspace = true, features = ["once", "lazylock", "spin_mutex"] }
-texture2ddecoder.workspace = true
+anvil-codec = { workspace = true }
 
 [dev-dependencies]
 gd-formats = { path = ".", features = ["testdata"] }

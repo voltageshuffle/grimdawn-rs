@@ -53,8 +53,7 @@ pub(crate) fn jitter_skill(v: f32, pct: f32, rng: &mut Rng) -> f32 {
 
 /// Conversion percentages (`ConversionAttribute::Jitter`): continuous,
 /// `v * (1 + unit*2p - p)` clamped to [0, 100], one draw per value.
-// `max().min()`, not `clamp`: a NaN becomes 0.
-#[allow(clippy::manual_clamp)]
+#[allow(clippy::manual_clamp, reason = "`max().min()` turns a NaN into 0")]
 pub(crate) fn jitter_continuous(v: f32, pct: f32, rng: &mut Rng) -> f32 {
     let p = pct * PCT;
     let lo = -p;
@@ -113,8 +112,7 @@ impl Roll<'_> {
 
     /// [`jitter_continuous`], or `v * (1 -/+ pct/100)` clamped to [0, 100]
     /// (`ConversionAttribute::MinJitter` / `MaxJitter`).
-    // `max().min()`, not `clamp`: a NaN becomes 0.
-    #[allow(clippy::manual_clamp)]
+    #[allow(clippy::manual_clamp, reason = "`max().min()` turns a NaN into 0")]
     pub(crate) fn continuous(&mut self, v: f32, pct: f32) -> f32 {
         match self {
             Roll::Seeded(rng) => jitter_continuous(v, pct, rng),
@@ -148,32 +146,32 @@ pub fn scale(v: f32, pct: f32) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn stream_and_jitter() {
         // One Schrage step from seed 1 is 16807.
-        assert_eq!(item_stream(1).0, 16807);
+        assert!(item_stream(1).0 == 16807);
         // 10% of 10 = 1 -> span 3 values {9,10,11}; r = 16807*16807 mod m.
         let mut r = Rng(16807);
         let v = jitter_int(10.0, 10.0, &mut r, false);
-        assert_eq!(r.0, 282_475_249);
-        assert_eq!(v, (282_475_249u32 % 3) as f32 - 1.0 + 10.0);
+        assert!(r.0 == 282_475_249);
+        assert!(v == ((282_475_249u32 % 3) as f32 - 1.0 + 10.0));
         // Zero values never draw.
         let mut r = Rng(5);
-        assert_eq!(jitter_int(0.0, 20.0, &mut r, false), 0.0);
-        assert_eq!(r.0, 5);
+        assert!(jitter_int(0.0, 20.0, &mut r, false) == 0.0);
+        assert!(r.0 == 5);
         // Char variant: pct 0 doesn't draw, defense variant still does (±1).
         let mut r = Rng(5);
-        assert_eq!(jitter_int(7.0, 0.0, &mut r, true), 7.0);
-        assert_eq!(r.0, 5);
+        assert!(jitter_int(7.0, 0.0, &mut r, true) == 7.0);
+        assert!(r.0 == 5);
         jitter_int(7.0, 0.0, &mut r, false);
-        assert_ne!(r.0, 5);
+        assert!(r.0 != 5);
         // Small values never collapse below 1.
         let mut r = Rng(1);
         for _ in 0..100 {
             let v = jitter_int(1.0, 50.0, &mut r, false);
-            assert!(v == 1.0 || v == 2.0, "{v}");
+            assert!(v == 1.0 || v == 2.0);
         }
-        assert_eq!(scale(17.0, 30.0), 22.0);
+        assert!(scale(17.0, 30.0) == 22.0);
         let mut r = Rng(1);
         let c = jitter_continuous(50.0, 20.0, &mut r);
         assert!((40.0..=60.0).contains(&c));

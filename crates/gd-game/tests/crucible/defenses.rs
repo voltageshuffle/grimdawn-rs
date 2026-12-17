@@ -4,7 +4,7 @@ use super::*;
 /// Building a Fire Turret at site 1 spawns `turret_fire` (level `avg + avg / 50 + 1`), swaps the site NPC for
 /// its upgrade NPC and grants `SURVIVALMODE_DEFENSEBUILT`; the upgrades replace it by `turret_fire02`, then
 /// `turret_fire03` with no NPC left, granting no token.
-#[test]
+#[test_case]
 fn a_defense_is_built_and_upgraded_twice() {
     let Some((mut g, _, _)) = setup() else {
         return;
@@ -35,11 +35,11 @@ fn a_defense_is_built_and_upgraded_twice() {
             v.sort();
             v
         };
-        assert_eq!(npcs(rt), ["npc_defensesite_01.dbr"]);
+        assert!(npcs(rt) == ["npc_defensesite_01.dbr"]);
         rt.story.take_effects();
         let step = |rt: &mut StoryRuntime, code: &str| -> Vec<(String, [f32; 3])> {
             rt.host
-                .with_lua(&mut rt.story, |lua| lua.load(code).exec().unwrap());
+                .with_lua(&mut rt.story, |lua| lua.load(code).exec().ok().unwrap());
             rt.host.run_queued(&mut rt.story);
             rt.story
                 .take_effects()
@@ -56,21 +56,21 @@ fn a_defense_is_built_and_upgraded_twice() {
         };
         let built = rt.story.game.survival.defenses_built;
         let spawned = step(rt, "gd.survival.defenses.setDefensePoint01_TurretFire()");
-        assert_eq!(
-            spawned,
-            [(
-                "records/creatures/defenses/turret_fire.dbr".to_owned(),
-                point
-            )]
+        assert!(
+            spawned
+                == [(
+                    "records/creatures/defenses/turret_fire.dbr".to_owned(),
+                    point
+                )]
         );
-        assert_eq!(npcs(rt), ["npc_defensesite_01b.dbr"]);
-        assert_eq!(rt.story.game.survival.defenses_built, built + 1);
+        assert!(npcs(rt) == ["npc_defensesite_01b.dbr"]);
+        assert!(rt.story.game.survival.defenses_built == built + 1);
         let spawned = step(rt, "gd.survival.defenses.upgradeDefensePoint01()");
-        assert_eq!(spawned[0].0, "records/creatures/defenses/turret_fire02.dbr");
-        assert_eq!(npcs(rt), ["npc_defensesite_01c.dbr"]);
+        assert!(spawned[0].0 == "records/creatures/defenses/turret_fire02.dbr");
+        assert!(npcs(rt) == ["npc_defensesite_01c.dbr"]);
         let spawned = step(rt, "gd.survival.defenses.upgradeDefensePoint01()");
-        assert_eq!(spawned[0].0, "records/creatures/defenses/turret_fire03.dbr");
+        assert!(spawned[0].0 == "records/creatures/defenses/turret_fire03.dbr");
         assert!(npcs(rt).is_empty());
-        assert_eq!(rt.story.game.survival.defenses_built, built + 1);
+        assert!(rt.story.game.survival.defenses_built == built + 1);
     });
 }

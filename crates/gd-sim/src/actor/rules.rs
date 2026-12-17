@@ -6,7 +6,7 @@
 //! accumulator's run value ([`warm_run_speed`]); the plain run speed's `Player::CapRunSpeed` bounds scale by the
 //! same base value ([`SpeedCap`]).
 use super::*;
-use anyhow::{Context, Result};
+use anvil_platform::error::{Context, Result};
 
 #[derive(Clone)]
 pub struct Rules {
@@ -49,10 +49,10 @@ pub struct Rules {
     pub area_adjustment: Option<Sym>,
 }
 
-/// `gameengine.dbr`'s speed caps, read once: `min` by [class][difficulty][run, attack, cast], `max` by
+/// `gameengine.dbr`'s speed caps, read once: `min` by `[class][difficulty][run, attack, cast]`, `max` by
 /// [class][run, attack, cast] (classes as [`SpeedClass`]), `dual_wield` = `dwWeaponSpeedFactor`, `abs_min` =
 /// `absoluteRunSpeedCapMin` by difficulty. All 0 (1 for `dual_wield`) without the record.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SpeedTable {
     min: [[[f32; 3]; 3]; 3],
     max: [[f32; 3]; 3],
@@ -123,7 +123,7 @@ impl Default for SpeedTable {
 }
 
 /// Speed cap class (`Player::Cap*`, `Monster::Cap*`: monster or boss caps).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SpeedClass {
     Player,
     Monster,
@@ -132,7 +132,7 @@ pub enum SpeedClass {
 
 /// One speed before its cap: the uncapped value and the absolute
 /// `Cap*Speed` bounds (0 = no cap, e.g. without `gameengine.dbr`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SpeedCap {
     pub raw: f32,
     pub min: f32,
@@ -270,7 +270,7 @@ pub fn speed_caps(
 pub(crate) const HAND_HIT_DAMAGE: (f32, f32) = (1.0, 1.0);
 
 /// Whose game-balance pak a creature gets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Monster,
     Pet,

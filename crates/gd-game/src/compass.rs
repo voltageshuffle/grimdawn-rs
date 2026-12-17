@@ -6,13 +6,15 @@
 use crate::prelude::*;
 use gd_game_core::player::Player;
 
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CompassMode(pub u8);
+anvil_ecs::resources!(CompassMode);
 
 pub const NEW_CHARACTER_MODE: u8 = 3;
 
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ToggleCompass;
+anvil_ecs::messages!(ToggleCompass);
 
 pub fn next_mode(mode: u8) -> u8 {
     match mode {

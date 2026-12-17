@@ -6,12 +6,13 @@
 //! bit is not applied, as the engine uploads the rows as stored): the first
 //! row is the region's high-z edge.
 use super::MapFile;
-use alloc::{vec, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::{vec, vec::Vec};
 
 /// A decoded region minimap: RGBA8 rows in file order, the first row at the
 /// region's high-z edge.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MinimapImage {
     pub w: u32,
     pub h: u32,
@@ -24,7 +25,7 @@ impl MinimapImage {
     pub fn from_tga(t: &[u8]) -> Result<Self> {
         if t.len() < 18 || (t[2] != 2 && t[2] != 10) {
             bail!(
-                "unsupported minimap TGA type {}",
+                "unsupported minimap TGA type ",
                 t.get(2).copied().unwrap_or(0)
             );
         }
@@ -32,16 +33,16 @@ impl MinimapImage {
         let w = u16::from_le_bytes([t[12], t[13]]) as u32;
         let h = u16::from_le_bytes([t[14], t[15]]) as u32;
         if w == 0 || h == 0 {
-            bail!("minimap TGA {w}x{h}");
+            bail!("minimap TGA ", w, "x", h);
         }
         let bpp = t[16] as usize / 8;
         if bpp != 3 && bpp != 4 {
-            bail!("minimap TGA {bpp} bytes per pixel");
+            bail!("minimap TGA ", bpp, " bytes per pixel");
         }
         // File row order whatever the TGA's origin bit (module docs).
         let n = (w as usize) * (h as usize) * bpp;
         let Some(src) = t.get(18 + idlen..) else {
-            bail!("minimap TGA id length {idlen} past end");
+            bail!("minimap TGA id length ", idlen, " past end");
         };
         let rle;
         let data = if t[2] == 10 {

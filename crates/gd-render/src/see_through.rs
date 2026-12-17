@@ -72,7 +72,7 @@
 //! dummy draw per (fade states, wind) key of the dressed scenery builds the pipelines; the dummies go when play starts.
 use crate::prelude::*;
 use crate::render::material::{FadePass, GdMaterial, GdParams, PassStates};
-use anvil_platform::collections::HashSet;
+use anvil_platform::collections::SmallSet;
 use anvil_scene::light::NotShadowCaster;
 use anvil_scene::math::Affine3A;
 use anvil_scene::mesh::MeshTag;
@@ -123,12 +123,14 @@ impl Plugin for SeeThroughPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct FadeWarm {
     dummies: Vec<Entity>,
     /// (the fade pass's states, wind): the material's pipeline key; the dummy carries the part's own mesh.
-    keys: HashSet<(PassStates, bool)>,
+    // Small: the fade pass's few state sets times wind.
+    keys: SmallSet<(PassStates, bool)>,
 }
+anvil_ecs::resources!(FadeWarm);
 
 /// Queues every dressed scenery part's two fade pipeline variants once, as invisible dummy draws (the colour clone at
 /// opacity 0, the depth clone writes no colour; both beyond the far plane).
@@ -195,7 +197,7 @@ fn clear_fade_warm(mut commands: Commands, mut warm: ResMut<FadeWarm>) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Obb {
     centre: Vec3,
     axes: [Vec3; 3],
@@ -281,7 +283,6 @@ struct Faded {
     depth: Entity,
 }
 
-#[derive(Component)]
 pub struct SeeThrough {
     min: f32,
     boxes: Vec<Obb>,
@@ -297,6 +298,7 @@ pub struct SeeThrough {
     /// Every section and part is fully opaque: a far object skips its update without reading them.
     settled: bool,
 }
+anvil_ecs::components!(SeeThrough);
 
 pub fn max_transparency(rec: &gd_formats::arz::Record) -> Option<f32> {
     rec.bool("allowTransparency")

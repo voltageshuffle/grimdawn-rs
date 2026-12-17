@@ -16,7 +16,7 @@ use gd_formats::sym::Sym;
 use gd_sim::equip::WeaponType;
 
 /// Equipment slot of an item record (`EquipManager::AttachItemAction`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
     RightHand,
     LeftHand,
@@ -27,6 +27,9 @@ pub enum Slot {
     Legs,
     Feet,
 }
+
+// A one-byte key: `SmallMap<Slot, _>` compares all stored slots in one vector instruction.
+anvil_platform::small_key!(Slot => u8);
 
 impl Slot {
     pub const ALL: [Slot; 8] = [
@@ -70,7 +73,7 @@ pub fn slot_of(class: &str) -> Option<Slot> {
 
 /// A creature's look: body mesh, the variant's base / bump texture, and the
 /// item worn in each slot (default pieces, then the rolled gear).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct CreatureLook {
     pub mesh: &'static str,
     pub base_texture: Option<&'static str>,
@@ -200,12 +203,13 @@ fn look_mesh(
 /// Parsed meshes (skeleton, attach points, hit boxes) by path, shared with the render models: the meshes live in
 /// `Assets<Msh>`, this names them. A mesh lives while a holder does ([`crate::weak_cache`]);
 /// [`BodyCache::ready`] parses it in the background.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct BodyCache {
     pub cache: crate::weak_cache::WeakCache<Msh>,
     pub loading: Vec<anvil_tasks::Job<(Sym, Option<Msh>)>>,
-    pub in_flight: anvil_platform::collections::HashSet<Sym>,
+    pub in_flight: anvil_platform::collections::IdSet<Sym>,
 }
+anvil_ecs::resources!(BodyCache);
 
 impl BodyCache {
     pub fn count(&self) -> usize {
@@ -223,7 +227,7 @@ impl BodyCache {
             data.vfs
                 .read(key.as_str())
                 .and_then(|b| Msh::parse(&b))
-                .inspect_err(|e| warn!("mesh {key}: {e:#}"))
+                .inspect_err(|e| warn!("mesh ", key, ": ", e))
                 .ok()
         })
     }
@@ -250,7 +254,7 @@ impl BodyCache {
                     .vfs
                     .read(key.as_str())
                     .and_then(|b| Msh::parse(&b))
-                    .inspect_err(|e| warn!("mesh {key}: {e:#}"))
+                    .inspect_err(|e| warn!("mesh ", key, ": ", e))
                     .ok();
                 (key, msh)
             }));
@@ -265,11 +269,12 @@ impl BodyCache {
     }
 }
 
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct BodyRequest {
     pub record: Sym,
     pub look: CreatureLook,
 }
+anvil_ecs::components!(BodyRequest);
 
 /// `Actor::Load`; missing or 0: 1.
 pub fn record_scale(rec: &gd_formats::arz::Record) -> f32 {

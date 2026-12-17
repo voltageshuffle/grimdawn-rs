@@ -1,6 +1,6 @@
 //! Pipeline state the drawers share: the engine's blend factors, a single colour target, the reverse-Z depth test.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_gfx::gpu;
 use anvil_scene::assets::{AssetEvent, AssetId, AssetTable};
@@ -169,7 +169,7 @@ impl<M, R> Default for MaterialTable<M, R> {
     }
 }
 
-impl<M, R: bytemuck::Pod> MaterialTable<M, R> {
+impl<M, R: anvil_base::pod::Pod> MaterialTable<M, R> {
     /// Destroys the buffers of the materials `live` denies. Before the frame's first [`Self::upload`]: a removed
     /// asset's slot may be reused.
     pub(super) fn prune(&mut self, gfx: &gpu::Device, live: impl Fn(AssetId<M>) -> bool) {
@@ -215,8 +215,8 @@ impl<M, R: bytemuck::Pod> MaterialTable<M, R> {
         checked: u64,
     ) -> u64 {
         if let Some(cached) = self.table.get_mut(id) {
-            if bytemuck::bytes_of(&cached.record) != bytemuck::bytes_of(&record) {
-                gfx.write_buffer(cached.buffer, 0, bytemuck::bytes_of(&record));
+            if anvil_base::pod::bytes_of(&cached.record) != anvil_base::pod::bytes_of(&record) {
+                gfx.write_buffer(cached.buffer, 0, anvil_base::pod::bytes_of(&record));
                 cached.record = record;
             }
             cached.checked = checked;
@@ -224,7 +224,7 @@ impl<M, R: bytemuck::Pod> MaterialTable<M, R> {
         }
         let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some(label),
-            contents: bytemuck::bytes_of(&record),
+            contents: anvil_base::pod::bytes_of(&record),
             usage: gpu::BufferUsages::COPY_DST,
         });
         let address = gfx.buffer_address(buffer);
@@ -262,7 +262,7 @@ impl<M, R: bytemuck::Pod> MaterialTable<M, R> {
 
 /// When each material of one asset type last changed, in the renderer's frames: a cached record resolved at frame
 /// `checked` is stale iff `checked < stamp`. A change is a `Modified` event (the asset type is tracked
-/// [`anvil_scene::assets::Tracking::All`]) or a texture created, recreated or removed ([`GpuTextures::generation`]:
+/// [`anvil_scene::assets::Tracking::All`]) or a texture created, recreated or removed (the textures' `generation`:
 /// any material's texture indices may differ). A mutator must run before `AssetFlushSystems`, else its event is
 /// published a frame after the frame that drew it.
 pub struct Stamps<M> {

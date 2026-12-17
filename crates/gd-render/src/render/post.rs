@@ -41,7 +41,7 @@ impl Plugin for PostPlugin {
     }
 }
 
-#[derive(Component, Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct GammaOut {
     /// 1 − a, ½ / a, saturation, 1 = bloom on.
     pub bloom: Vec4,
@@ -71,6 +71,7 @@ pub struct GammaOut {
     /// The fullscreen gamma ramp ([`GammaOut::with_gamma_ramp`]): 2c, 2b − 1, 1 / g, 1 = on.
     pub gamma_ramp: Vec4,
 }
+anvil_ecs::components!(GammaOut);
 
 impl GammaOut {
     /// `advancedEffects` ("Post Processing"): off skips the bloom / contrast / colour-grade chain
@@ -129,7 +130,7 @@ impl GammaOut {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct VideoOptions {
     pub fog: bool,
     pub depth_of_field: bool,
@@ -161,8 +162,9 @@ impl VideoOptions {
 
 /// `GraphicsMTRenderer::SetFXAAEnabled` (`GraphicsMTRenderer.fxaa`) on a main camera: on with the `fxaa` option (the
 /// engine also needs `deferredrendering`, always on here), read every frame (`Ui::ApplyVideoOptions`).
-#[derive(Component, Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Fxaa(pub bool);
+anvil_ecs::components!(Fxaa);
 
 fn apply_fxaa_option(
     options: Option<Res<gd_game_core::options::GameOptions>>,
@@ -248,9 +250,7 @@ fn setup_cameras(mut commands: Commands, cams: Query<Entity, (With<Camera>, With
 // ±{0.5..3.5}·4 texels, vertical into a half-height then horizontal into a
 // half-size target, composited additively (postprocessing/glow.ssh `normal`).
 //
-// Here a second camera renders the same view into a half-size float image (PORT: ⌈w/2⌉ × ⌈h/2⌉,
-// a deliberate perf difference — the engine's glow target is full-size G-buffer; the result is
-// blurred and composited up, so the glow is softer by one downsample) with
+// Here a second camera renders the same view into a full-size float image with
 // the materials in "glow only" mode (marked by its exposure); the engine's two passes
 // run over it in the gfx glow blur (`crate::gfx::glow`, gd_glow_blur.slang: vertical into glow
 // w × h/2, horizontal into w/2 × h/2: quarter screen size), and the composite fullscreen
@@ -274,9 +274,8 @@ fn setup_cameras(mut commands: Commands, cams: Query<Entity, (With<Camera>, With
 // stencil group `GraphicsDeferredRenderer.stencilGroup`, enabled by GraphicsMeshInstance::
 // GetNumRenderPasses only while outlined), so the blurred outline (and the
 // scene glow's blur too) is added only around the object's visible pixels,
-// never over them: a soft halo of about 4 screen px (PORT: with the half-res glow view the outline
-// taps are half a glow texel apart — the engine's 1-texel spacing in screen pixels — and the halo
-// is a glow texel coarser at the mask edge).
+// never over them: a soft halo of about 4 screen px (PORT: the outline taps are 1 glow texel = 1 screen px apart,
+// `GlowParams::gains.w`; a portrait's glow view taps half a texel apart).
 //
 // Nothing else limits the halo: it is added to whatever lies next to those
 // pixels, an occluder's edge included. Occluded parts of the object add
@@ -286,10 +285,10 @@ fn setup_cameras(mut commands: Commands, cams: Query<Entity, (With<Camera>, With
 // leaves 0 and the outlined parts' copies (`GdMaterial::outline_mask`, in the
 // glow view only) draw their palette class (1 / 2 / 3)
 // after them, with the passes' states. The vertical pass decodes the texels'
-// class colours before it blends them (8 loads half a glow texel apart: two classes decoded then
-// mixed, where the engine's bilinear taps land at full resolution), the horizontal pass blends the
+// class colours before it blends them (8 taps `gains.w` texels apart, each blending two decoded texels: two classes
+// decoded then mixed, where the engine's bilinear taps blend colours), the horizontal pass blends the
 // colours; gain 1.25². Both blurs are skipped where the unblurred mask is set at
-// the pixel (the composite reads it at the glow view's half resolution). PORT: scene glow and
+// the pixel (the composite reads it at full resolution). PORT: scene glow and
 // outline share the passes (two targets in the vertical one, summed by the
 // horizontal one); the targets are float, not format 2, so values are not
 // clamped between the passes.
@@ -345,7 +344,7 @@ fn sync_glow_layers(
     changed: Query<(Entity, Option<&ChildOf>), Changed<MeshMaterial3d<GdMaterial>>>,
     parts: Query<(Entity, &MeshMaterial3d<GdMaterial>, Option<&RenderLayers>)>,
     children: Query<&Children>,
-    mut done: Local<anvil_base::collections::HashSet<Entity>>,
+    mut done: Local<anvil_platform::collections::IdSet<Entity>>,
 ) {
     let main = RenderLayers::layer(0);
     for (e, parent) in &changed {
@@ -382,15 +381,15 @@ fn sync_glow_layers(
     done.clear();
 }
 
-#[derive(Component)]
 pub struct GlowCamera {
     composite: Entity,
 }
+anvil_ecs::components!(GlowCamera);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct GlowParams {
-    /// x: scene glow gain (0.75²), y: its tap spacing in source texels (2 at half resolution: the
-    /// engine's 4 screen px), z: outline gain (1.25²), w unused.
+    /// x: scene glow gain (0.75²), y: its tap spacing in source texels (the engine's 4 screen px at
+    /// full resolution), z: outline gain (1.25²), w: the outline's tap spacing in source texels.
     pub gains: Vec4,
     /// Outline palette ([`OutlineGlow`]): class 1's colour (rgb; w 1 = something is outlined), classes 2 and 3.
     pub outline: Vec4,
@@ -398,7 +397,7 @@ pub struct GlowParams {
     pub outline3: Vec4,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GlowComposite {
     pub params: GlowParams,
     /// The glow view's target: the unblurred outline mask at the pixel, and the blur's source.
@@ -410,12 +409,12 @@ pub struct GlowComposite {
 
 impl GlowComposite {
     /// The scene glow's composite of the glow target `glow` (gain 0.75², taps 4 source texels apart —
-    /// the engine's spacing at full resolution, a conversation portrait's glow view; the half-resolution
-    /// scene glow view halves it to 2, [`setup_glow`] — outline gain 1.25², no outline yet).
+    /// the engine's spacing at full resolution; outline gain 1.25², taps half a texel apart — a conversation
+    /// portrait's glow view; the scene glow view widens them to 1 texel, [`setup_glow`] — no outline yet).
     pub fn scene(glow: Handle<Image>) -> Self {
         Self {
             params: GlowParams {
-                gains: Vec4::new(0.75 * 0.75, 4.0, 1.25 * 1.25, 0.0),
+                gains: Vec4::new(0.75 * 0.75, 4.0, 1.25 * 1.25, 0.5),
                 ..default()
             },
             glow,
@@ -458,8 +457,9 @@ impl Plugin for GlowPlugin {
 /// The outline pass's palette this frame: the colour of each mask class 1, 2, 3 (the outlined parts'
 /// `GdParams::outline.w`; zero: no part of that class). Each part's mask holds its class, so objects of different
 /// outline colours share the pass (`Actor::SetOutlineColor` per actor).
-#[derive(Resource, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct OutlineGlow(pub [Vec3; 3]);
+anvil_ecs::resources!(OutlineGlow);
 
 fn sync_outline(
     outline: Res<OutlineGlow>,
@@ -541,12 +541,12 @@ fn sync_glow(
         Query<&MeshMaterial3d<GlowComposite>>,
     ),
 ) {
-    sync_glow_camera(a.0, a.1, &mut images, &a.2, &mut mats);
+    sync_glow_camera(a.0, a.1, &mut images);
     sync_glow_blur(&a.2, &mut mats, &mut images);
 }
 
 /// Gives each composite its half-size blur target ([`GlowComposite::blurred`]): ⌈w/2⌉ × ⌈h/2⌉ of its glow
-/// target (quarter screen size for the half-res scene glow view), a new image when that size changes
+/// target, a new image when that size changes
 /// (the gfx blur rebinds it).
 fn sync_glow_blur(
     comp: &Query<&MeshMaterial3d<GlowComposite>>,
@@ -571,9 +571,7 @@ fn sync_glow_blur(
     }
 }
 
-/// Spawns the scene glow view at half the window's resolution (⌈w/2⌉ × ⌈h/2⌉): its content is only
-/// blurred and composited up, so the downsample costs little and quarters the view's shading cost
-/// (PORT: deliberate perf difference, see the section doc).
+/// Spawns the scene glow view at the window's resolution.
 fn setup_glow(
     mut commands: Commands,
     mains: Query<Entity, (With<Camera>, With<GammaOut>)>,
@@ -588,14 +586,11 @@ fn setup_glow(
         return;
     }
     let win = &*window;
-    let (w, h) = (
-        win.physical_size().x.div_ceil(2).max(1),
-        win.physical_size().y.div_ceil(2).max(1),
-    );
+    let (w, h) = (win.physical_size().x.max(1), win.physical_size().y.max(1));
     let image = images.add(Image::target(w, h, GLOW_FORMAT));
     let mut mat = GlowComposite::scene(image.clone());
-    // Half-resolution view: 2 source texels = the engine's 4 screen px ([`sync_glow_camera`]).
-    mat.params.gains.y = 2.0;
+    // Full-resolution view: 1 source texel = 1 screen px, the engine's outline tap spacing.
+    mat.params.gains.w = 1.0;
     let composite = commands
         .spawn((
             Mesh3d(meshes.add(fullscreen_triangle())),
@@ -628,9 +623,8 @@ fn setup_glow(
 }
 
 /// The glow view follows the main camera: same transform and projection,
-/// and a target of half its size (⌈size/2⌉, [`setup_glow`]; the composite samples by uv, so glow and
-/// outlines keep their place after a resize). The scene glow's tap spacing is half the engine's
-/// 4 screen texels: at half resolution that is the same on-screen blur radius.
+/// and a target of its size ([`setup_glow`]; the composite samples by uv, so glow and
+/// outlines keep their place after a resize).
 fn sync_glow_camera(
     mains: Query<
         (&Camera, &GlobalTransform, Ref<Projection>),
@@ -646,8 +640,6 @@ fn sync_glow_camera(
         With<GlowCamera>,
     >,
     images: &mut Assets<Image>,
-    comp: &Query<&MeshMaterial3d<GlowComposite>>,
-    mats: &mut Assets<GlowComposite>,
 ) {
     let Some((cam, gt, proj)) = mains.iter().next() else {
         return;
@@ -659,22 +651,11 @@ fn sync_glow_camera(
             *p = *proj;
         }
         if let (Some(size), RenderTarget::Image(img)) = (cam.physical_target_size(), target) {
-            let size = (size + UVec2::ONE) / 2;
             let size = size.max(UVec2::ONE);
             if images.get(img).is_some_and(|i| i.size() != size)
                 && let Some(i) = images.get_mut(img)
             {
                 i.resize(size.x, size.y);
-                // Rebind the new texture in the composite of this target only (a portrait's
-                // full-size glow composite keeps the engine's 4-texel spacing).
-                for m in comp {
-                    if let Some(mat) = mats.get_mut(&m.0)
-                        && mat.glow.id() == img.id()
-                    {
-                        // 2 source texels = the engine's 4 screen px at half resolution.
-                        mat.params.gains.y = 2.0;
-                    }
-                }
             }
         }
     }

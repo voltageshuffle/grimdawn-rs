@@ -1,8 +1,8 @@
 //! The story runtime (quests, conversations, Lua scripts) and its effects for gameplay.
-use crate::combat::side_ref_of;
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{DenseMap, HashMap, InsertMap};
 use gd_formats::text::LanguageDef;
+use gd_game_actors::combat::side_ref_of;
 use gd_game_core::data::GameData;
 use gd_game_core::story::{
     CinematicText, Notify, NpcCast, PLAYER_ID, PlayerSkillCast, StoryActor, StoryEffect,
@@ -61,14 +61,14 @@ impl Plugin for StoryPlugin {
 }
 
 /// Every monster death goes to the quest kill counters (`gd_story::story::Kill`), credited by
-/// [`crate::combat::KillCredit`]; a monster flagged `inEndlessDungeon`
-/// ([`crate::monsters::InEndlessDungeon`], tested by region when it enters the world) never counts.
+/// [`gd_game_actors::combat::KillCredit`]; a monster flagged `inEndlessDungeon`
+/// ([`gd_game_core::monsters::InEndlessDungeon`], tested by region when it enters the world) never counts.
 pub fn count_story_kills(
     rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
-    mut kills: MessageReader<crate::combat::MonsterKilled>,
-    credit: crate::combat::KillCredit,
-    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
+    mut kills: MessageReader<gd_game_actors::combat::MonsterKilled>,
+    credit: gd_game_actors::combat::KillCredit,
+    dungeon: Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
 ) {
     let Some(mut rt) = rt else {
         kills.clear();
@@ -100,14 +100,13 @@ pub fn count_story_kills(
 ///
 /// A step's actions run in order, synchronously, so a script that destroys the owner leaves a
 /// later `CastSkill` without an owner: nothing happens.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn cast_story_skills(
     mut commands: Commands,
     mut events: MessageReader<StoryEffect>,
     data: Res<GameData>,
     rt: Option<NonSend<StoryRuntime>>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     actors: Query<(Entity, &StoryActor, &Transform)>,
     mut targets: Query<
         (
@@ -116,7 +115,7 @@ pub fn cast_story_skills(
             &gd_game_core::combat::Combatant,
             Option<&mut gd_game_core::skill_buffs::ReceivedBuffs>,
             Has<gd_game_core::player::Player>,
-            crate::combat::SideData,
+            gd_game_actors::combat::SideData,
         ),
         (
             Without<gd_game_core::combat::Dead>,
@@ -139,7 +138,10 @@ pub fn cast_story_skills(
             Effect::CastSkill { skill, caster } => match caster {
                 Some(id) => Some((skill.clone(), Some(*id))),
                 None => {
-                    debug!("story: CastSkill {skill} without a character owner: nothing");
+                    debug!(
+                        "story: CastSkill ",
+                        skill, " without a character owner: nothing"
+                    );
                     None
                 }
             },
@@ -160,11 +162,14 @@ pub fn cast_story_skills(
                     Some((record, e, tf.translation))
                 });
                 let Some(found) = found else {
-                    debug!("story: CastSkill {skill}: owner {id} has no character in the world");
+                    debug!(
+                        "story: CastSkill ",
+                        skill, ": owner ", id, " has no character in the world"
+                    );
                     continue;
                 };
                 let Some(level) = owner_skill_level(&data, &found.0, skill) else {
-                    debug!("story: CastSkill {skill}: not a skill of {}", found.0);
+                    debug!("story: CastSkill ", skill, ": not a skill of ", found.0);
                     continue;
                 };
                 Some((found, level))
@@ -187,16 +192,27 @@ pub fn cast_story_skills(
                 .unwrap_or(0.0);
             let (side, from, at) = match &npc {
                 Some((record, e, at)) => (
-                    crate::combat::Side::Monster {
+                    gd_game_actors::combat::Side::Monster {
                         pack: gd_game_core::monsters::FactionPack::of(data.db, record),
-                        allied: crate::monsters::is_friendly(data.db, factions.as_deref(), record),
+                        allied: gd_game_core::monsters::is_friendly(
+                            data.db,
+                            factions.as_deref(),
+                            record,
+                        ),
                     },
                     *e,
                     *at,
                 ),
-                None => (crate::combat::Side::Player, player, ptf.translation),
+                None => (
+                    gd_game_actors::combat::Side::Player,
+                    player,
+                    ptf.translation,
+                ),
             };
-            info!("story: buff {buff} for {secs} s (radius {radius})");
+            info!(
+                "story: buff ",
+                buff, " for ", secs, " s (radius ", radius, ")"
+            );
             let mut fresh = Vec::new();
             let buff_sym = Sym::new(buff);
             for (t, ttf, cb, buffs, is_player, tsd) in &mut targets {
@@ -217,7 +233,12 @@ pub fn cast_story_skills(
                 let put = match buffs {
                     Some(mut l) => {
                         let put = l.land(b.clone(), |_| true);
-                        crate::skill_buffs::mark_player(&mut commands, t, Some(l), is_player);
+                        gd_game_actors::skill_buffs::mark_player(
+                            &mut commands,
+                            t,
+                            Some(l),
+                            is_player,
+                        );
                         put
                     }
                     None => {
@@ -228,7 +249,7 @@ pub fn cast_story_skills(
                     }
                 };
                 if put.created() {
-                    crate::skill_buffs::on_created(
+                    gd_game_actors::skill_buffs::on_created(
                         &mut commands,
                         &data,
                         &b,
@@ -259,7 +280,7 @@ pub fn cast_story_skills(
                 skill: sym,
                 level_index,
             };
-            info!("story: npc cast {skill} (animates: {animates})");
+            info!("story: npc cast ", skill, " (animates: ", animates, ")");
             if animates {
                 commands.entity(*e).try_put(cast);
             } else if let Some(fx) = cast.effect(&data) {
@@ -274,10 +295,13 @@ pub fn cast_story_skills(
         }
         let kind = gd_game_core::casting::kind_of(rec);
         if kind == gd_game_core::casting::Kind::Unsupported {
-            warn!("story: CastSkill {skill} ({}) not supported", rec.class);
+            warn!(
+                "story: CastSkill ",
+                skill, " (", rec.class, ") not supported"
+            );
             continue;
         }
-        info!("story: cast {skill}");
+        info!("story: cast ", skill);
         procs.write(gd_game_core::casting::ProcCast {
             left_hand: false,
             caster: player,
@@ -302,7 +326,8 @@ pub fn fire_npc_casts(
     mut events: MessageReader<gd_game_core::character::AnimCallback>,
     casts: Query<(&NpcCast, &Transform)>,
 ) {
-    let mut fired = anvil_platform::collections::HashSet::default();
+    // Small: the animation callbacks of one frame (a few events).
+    let mut fired = anvil_platform::collections::SmallSet::default();
     for ev in events.read() {
         if !matches!(
             ev.name,
@@ -320,7 +345,7 @@ pub fn fire_npc_casts(
         }
         commands.entity(ev.entity).try_strip::<NpcCast>();
         if let Some(fx) = cast.effect(&data) {
-            info!("story: npc cast {} fires {}", cast.skill, fx);
+            info!("story: npc cast ", cast.skill, " fires ", fx);
             gd_game_core::visuals::spawn_fx(
                 &mut commands,
                 &data,
@@ -332,7 +357,10 @@ pub fn fire_npc_casts(
 }
 
 /// `Shrine:IsRestored` reads the devotion shrines restored on this difficulty.
-pub fn publish_shrines(story: &mut Story, devotion: Option<&crate::devotion::DevotionState>) {
+pub fn publish_shrines(
+    story: &mut Story,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
+) {
     if let Some(d) = devotion
         && story.host_facts.restored_shrines.len() != d.restored.len()
     {
@@ -421,18 +449,23 @@ pub fn setup_story(world: &mut World) {
     let host = match ScriptHost::new(&mut story, ScriptEnv::Data(env)) {
         Ok(h) => h,
         Err(e) => {
-            error!("story: Lua: {e}");
+            error!("story: Lua: ", e);
             return;
         }
     };
     #[cfg(feature = "dev")]
     for l in story.take_log() {
-        info!("story: {l}");
+        info!("story: ", l);
     }
     #[cfg(feature = "dev")]
     info!(
-        "story: {nq} quests, {nc} conversations, scripts loaded in {:?}",
-        t.elapsed()
+        "story: ",
+        nq,
+        " quests, ",
+        nc,
+        " conversations, scripts loaded in ",
+        Fixed(t.elapsed().as_secs_f64() * 1e3, 1),
+        " ms"
     );
     world.insert_non_send(StoryRuntime {
         story,
@@ -474,7 +507,7 @@ pub fn sync_items(
     counts.clear();
     stored.clear();
     incomplete.clear();
-    let mut add = |map: &mut HashMap<u64, u32>, it: &gd_formats::save::item::Item| {
+    let mut add = |map: &mut InsertMap<u64, u32>, it: &gd_formats::save::item::Item| {
         let key = item_key(&it.base_name);
         let n = it.stack_count.max(1);
         let partial = data.db.get(&it.base_name).is_some_and(|r| {
@@ -508,15 +541,18 @@ pub fn sync_items(
         }
     }
     debug!(
-        "story: {} item records held, {} stored",
+        "story: ",
         counts.len(),
-        stored.len()
+        " item records held, ",
+        stored.len(),
+        " stored"
     );
     let engine =
         gd_game_core::stack::engine_max_in(inv.db().get(gd_game_core::stack::GAME_ITEM_INFO));
     story.player.bags = inv
         .bags
         .iter()
+        .take(gd_formats::inventory::MAX_SACKS)
         .map(|b| gd_formats::inventory::Sack {
             width: b.width,
             height: b.height,
@@ -586,10 +622,13 @@ fn load_map_folder(
         };
         story.load_quests(&q, d);
         info!(
-            "story: loaded {} quest states, {} tokens ({})",
+            "story: loaded ",
             q.quests.len(),
+            " quest states, ",
             q.tokens.len(),
-            dir
+            " tokens (",
+            dir,
+            ")"
         );
     }
     let dir = crate::fog::FogOfWar::dir_name(difficulty);
@@ -604,7 +643,6 @@ fn load_map_folder(
 
 use anvil_platform::path::join as pj;
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn tick_story(
     rt: Option<NonSendMut<StoryRuntime>>,
     time: Res<Time>,
@@ -617,7 +655,7 @@ pub fn tick_story(
         With<gd_game_core::player::Player>,
     >,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     mut out: MessageWriter<StoryEffect>,
     mut cinematic: MessageWriter<CinematicText>,
 ) {
@@ -656,7 +694,7 @@ pub fn tick_story(
         if time.elapsed_secs() >= after {
             *lua_ran = true;
             if let Err(e) = rt.host.with_lua(&mut rt.story, |lua| lua.load(code).exec()) {
-                error!("GD_LUA: {e}");
+                error!("GD_LUA: ", e);
             }
         }
     }
@@ -685,13 +723,13 @@ pub fn tick_story(
             Effect::QuestTaskStarted { .. }
             | Effect::QuestTaskCompleted { .. }
             | Effect::ObjectiveSatisfied { .. } => {
-                info!("story: {e:?}");
+                info!("story: quest task effect");
                 // The quest reward window reads the task starts / completions.
                 out.write(StoryEffect(e));
             }
             // `GameEngine::ScriptEvent`: it only unlocks achievements.
             Effect::ScriptEvent(name) => {
-                debug!("story: script event {name}");
+                debug!("story: script event ", name);
                 out.write(StoryEffect(e));
             }
             Effect::GiveExperience(_)
@@ -735,15 +773,15 @@ pub fn tick_story(
             | Effect::BreakDestructible { .. }
             | Effect::SetAutoClose { .. }
             | Effect::TeleportPlayer { .. } => {
-                info!("story: effect {e:?}");
+                info!("story: effect");
                 out.write(StoryEffect(e));
             }
-            _ => info!("story: effect {e:?}"),
+            _ => info!("story: effect"),
         }
     }
     #[cfg(feature = "dev")]
     for l in rt.story.take_log() {
-        info!("story: {l}");
+        info!("story: ", l);
     }
 }
 
@@ -807,7 +845,7 @@ pub fn play_story_animations(
                 && c.play_scripted_with(ty, *hold)
                 && let Some(allow) = quest
             {
-                commands.entity(e).put(crate::combat::QuestMove {
+                commands.entity(e).put(gd_game_actors::combat::QuestMove {
                     path: Vec::new(),
                     interruptible: *allow,
                     anim: true,
@@ -840,9 +878,9 @@ fn story_mirrors(
         (
             Option<NonSendMut<StoryRuntime>>,
             Res<GameData>,
-            MessageReader<crate::combat::MonsterKilled>,
-            crate::combat::KillCredit,
-            Query<(), With<crate::monsters::InEndlessDungeon>>,
+            MessageReader<gd_game_actors::combat::MonsterKilled>,
+            gd_game_actors::combat::KillCredit,
+            Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
         ),
         (
             Option<NonSendMut<StoryRuntime>>,
@@ -854,7 +892,7 @@ fn story_mirrors(
                 Ref<Transform>,
             )>,
             (
-                Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
+                Local<DenseMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
                 gd_game_core::session::NewSession,
             ),
         ),
@@ -966,7 +1004,6 @@ pub fn pick_up_story_essences(
 /// `Character.Create(record, level)` level (bounty targets), else its record's level at the
 /// player's, its AI homed at the placed origin. A story proxy's monster ([`StoryProxyChild`]) or a
 /// hooked monster another spawn armed keeps what its spawn gave it.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn arm_story_characters(
     mut profiles: ResMut<Profiles>,
     mut commands: Commands,
@@ -981,7 +1018,7 @@ pub fn arm_story_characters(
     rt: Option<NonSend<StoryRuntime>>,
     data: Res<GameData>,
     rules: Res<gd_game_core::rules::CombatRules>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     levels: Res<gd_game_core::levels::Levels>,
     session: crate::session::Session,
@@ -1000,7 +1037,7 @@ pub fn arm_story_characters(
         };
         // Friendly fighters are allies (`combat::Allied`); other friendlies and `Npc`s stand as NPCs.
         let friendly =
-            crate::monsters::is_friendly(data.db, factions.as_deref(), o.record.as_str());
+            gd_game_core::monsters::is_friendly(data.db, factions.as_deref(), o.record.as_str());
         if crate::monsters::stands_as_npc(data.db, factions.as_deref(), o.record.as_str()) {
             continue;
         }
@@ -1049,11 +1086,14 @@ pub fn arm_story_characters(
             gd_game_core::combat::ACTOR_RADIUS,
         );
         if friendly {
-            debug!("story: ally {} (level {level}) {e:?}", o.record);
-            commands.entity(e).put(crate::combat::Allied);
+            debug!("story: ally ", o.record, " (level ", level, ") ", e);
+            commands.entity(e).put(gd_game_actors::combat::Allied);
         }
-        let mut ai =
-            crate::combat::MonsterAi::from_record(&data, o.record.as_str(), Vec3::from(o.origin));
+        let mut ai = gd_game_actors::combat::MonsterAi::from_record(
+            &data,
+            o.record.as_str(),
+            Vec3::from(o.origin),
+        );
         if story.entities.spawn_animation.contains(&id) {
             ai.enable_spawn_animation();
         }
@@ -1108,7 +1148,6 @@ pub fn game_won(
 /// changes, `tagQuestUpdate` over the objective's line (type 6), at most once per 4 s per
 /// objective. The first sight of an objective and the first 5 s of a session only record.
 /// PORT: sent here, not by the quest window's collect, so the notice shows with the window closed.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn quest_updates(
     mut fresh: gd_game_core::session::NewSession,
     rt: Option<NonSend<StoryRuntime>>,
@@ -1184,21 +1223,23 @@ pub fn quest_updates(
 
 /// `Character:Say(tag)`: the UI draws the localized tag over the entity until `until` (session
 /// seconds).
-#[derive(Component, Debug, Clone)]
+#[derive(Clone)]
 pub struct SayBubble {
     pub tag: String,
     pub until: f32,
 }
+anvil_ecs::components!(SayBubble);
 
 /// `Game.ScreenShake(vec, secs, amplitude)`: [`screen_shake`] sets and decays it; the camera bridge
 /// forwards each new shake (by `seq`) and offsets by `amplitude`.
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ScreenShake {
     pub amplitude: f32,
     pub secs_left: f32,
     /// Bumped on every new shake, so a reader forwards it once.
     pub seq: u32,
 }
+anvil_ecs::resources!(ScreenShake);
 
 /// `LuaCharacter::Say`: a [`SayBubble`] over the entity for ~3 s (no sound, no gameplay).
 pub fn say_bubbles(
@@ -1261,7 +1302,7 @@ pub fn publish_attach_coords(
         Ref<Transform>,
     )>,
     (mut seen, mut fresh): (
-        Local<HashMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
+        Local<DenseMap<u32, (anvil_scene::assets::AssetId<gd_formats::msh::Mesh>, bool)>>,
         gd_game_core::session::NewSession,
     ),
 ) {
@@ -1307,5 +1348,5 @@ pub fn publish_attach_coords(
     let seen = &*seen;
     s.entities
         .attach_coords
-        .retain(|id, _| seen.contains_key(id));
+        .retain(|id, _| seen.contains_key(&id));
 }

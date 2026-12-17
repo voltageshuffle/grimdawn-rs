@@ -14,11 +14,10 @@
 //!
 //! PORT: cursor picks use [`Aabb::ray_entry`] into a mesh or model box, or [`ray_sphere`], as stand-ins for the
 //! engine's mesh hit tests.
-#[cfg(not(test))]
 use crate::prelude::*;
 use gd_formats::msh::{Coords, Mesh};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Aabb {
     pub center: [f32; 3],
     pub half: [f32; 3],

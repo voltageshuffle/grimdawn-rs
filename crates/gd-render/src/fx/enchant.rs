@@ -86,7 +86,6 @@ impl Plugin for EnchantPlugin {
     }
 }
 
-#[derive(Component)]
 pub struct WeaponDress {
     pak: Option<Sym>,
     takes_pak: bool,
@@ -97,14 +96,16 @@ pub struct WeaponDress {
     /// The pak's `weaponTint` when `useWeaponTint` is set (rgb, 0..1).
     tint: Option<Vec3>,
 }
+anvil_ecs::components!(WeaponDress);
 
 /// On a weapon root whose parts wear a tinted copy of their material: the
 /// tint applied and the materials to put back.
-#[derive(Component, Default)]
+#[derive(Default)]
 struct WeaponTinted {
     applied: Option<Vec3>,
     saved: Vec<(Entity, Handle<GdMaterial>)>,
 }
+anvil_ecs::components!(WeaponTinted);
 
 /// `Weapon.kind`: 0 for an off-hand or shield (no pak loads).
 fn takes_pak(class: &str) -> bool {
@@ -115,7 +116,6 @@ fn takes_pak(class: &str) -> bool {
 }
 
 /// Applies each character's shown weapon enchantment and trail to its held weapons (not the paper doll's).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn dress_weapons(
     mut commands: Commands,
     data: Res<GameData>,
@@ -144,7 +144,7 @@ fn dress_weapons(
             {
                 continue;
             }
-            let Some(rec) = data.db.get(&w.item) else {
+            let Some(rec) = data.db.get(w.item) else {
                 continue;
             };
             let takes = takes_pak(rec.class);
@@ -220,9 +220,11 @@ fn dress_weapons(
             }
             if pak != dress.as_ref().and_then(|d| d.pak) {
                 debug!(
-                    "{owner}: weapon {} enchantment {:?}",
+                    owner,
+                    ": weapon ",
                     w.item.rsplit('/').next().unwrap_or(""),
-                    pak.map(|p| p.as_str().rsplit('/').next().unwrap_or(""))
+                    " enchantment ",
+                    pak.map_or("-", |p| p.as_str().rsplit('/').next().unwrap_or(""))
                 );
             }
             let tint = prec
@@ -376,11 +378,11 @@ fn follow_points(
 
 /// A [`BuffFx`]'s attach point resolved on its owner's body mesh; re-resolved when a form swap replaces the mesh.
 /// `None`: the mesh lacks the name.
-#[derive(Component)]
 struct FollowPoint {
     body: AssetHandle<Msh>,
     point: Option<AttachPoint>,
 }
+anvil_ecs::components!(FollowPoint);
 
 /// A character's unarmed weapon trails (`Character::SetUnarmedWeaponTrail`):
 /// the form's `attackTrail` (`Character::form_records`)
@@ -392,13 +394,13 @@ struct FollowPoint {
 /// Setting a new one destroys the old; coming out of the form sets none.
 /// PORT: no trail for a mesh without the first anchor of the set (the
 /// engine's would sit at the origin); an old trail fades out.
-#[derive(Component)]
 pub struct UnarmedTrails {
-    record: String,
+    record: Sym,
     right: Option<Entity>,
     left: Option<Entity>,
     swing: Option<AnimType>,
 }
+anvil_ecs::components!(UnarmedTrails);
 
 fn form_trails(
     mut commands: Commands,
@@ -414,7 +416,7 @@ fn form_trails(
             .form_records()
             .map(|f| f.trail.as_str())
             .filter(|t| !t.is_empty());
-        if cur.map(|u| u.record.as_str()) == want {
+        if cur.map(|u| u.record) == want.map(Sym::new) {
             continue;
         }
         for t in cur.into_iter().flat_map(|u| [u.right, u.left]).flatten() {
@@ -443,12 +445,17 @@ fn form_trails(
         };
         let (right, left) = (make("Anchor3", "Anchor4"), make("Anchor1", "Anchor2"));
         debug!(
-            "{e}: unarmed trail {record} (right {}, left {})",
+            e,
+            ": unarmed trail ",
+            record,
+            " (right ",
             right.is_some(),
-            left.is_some()
+            ", left ",
+            left.is_some(),
+            ")"
         );
         commands.entity(e).try_put(UnarmedTrails {
-            record: record.to_owned(),
+            record: record_sym,
             right,
             left,
             swing: None,
@@ -505,8 +512,8 @@ fn swipe_trails(
             {
                 if let Ok(mut t) = trails.get_mut(t) {
                     if on {
-                        gd_game_core::visuals::notify(&mut commands, &u.record);
-                        debug!("{}: unarmed trail starts ({})", cb.entity, cb.name.name());
+                        gd_game_core::visuals::notify(&mut commands, u.record.as_str());
+                        debug!(cb.entity, ": unarmed trail starts (", cb.name.name(), ")");
                         t.start();
                     } else {
                         t.stop();
@@ -535,9 +542,10 @@ fn swipe_trails(
             if let Ok(mut t) = trails.get_mut(*t) {
                 gd_game_core::visuals::notify(&mut commands, rec);
                 debug!(
-                    "{}: trail {} starts",
                     cb.entity,
-                    w.item.rsplit('/').next().unwrap_or("")
+                    ": trail ",
+                    w.item.rsplit('/').next().unwrap_or(""),
+                    " starts"
                 );
                 t.start();
                 d.swing = Some(cb.anim);

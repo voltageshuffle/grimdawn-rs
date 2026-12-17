@@ -185,37 +185,3 @@ float4 ao_apply(FullscreenOut i) : SV_Target0
     float c = ao_blur(i.uv, float2(0.5 / float(dims2d(g_tex2d[pc.src]).x), 0.0));
     return float4(float3(c), 1.0);
 }
-
-// The sun receiver body's far bound (gfx/receiver_depth.rs): the minimum non-zero depth (reverse Z: the farthest
-// receiver) of each 16×16 block of the scene depth, 0 = nothing drawn there, in two 4×4 steps (one 16×16 loop
-// per fragment left most of the GPU idle): `receiver_depth_4` reduces `pc.depth` into a quarter-size Rg16Float target,
-// `receiver_depth` reduces that (`pc.src`) once more. min over non-zero is associative: the same result.
-float receiver_min_4x4(uint tex, int2 origin)
-{
-    int2 size = int2(dims2d(g_tex2d[tex]));
-    float dmin = 0.0;
-    for (int y = 0; y < 4; y++) {
-        for (int x = 0; x < 4; x++) {
-            int2 p = origin + int2(x, y);
-            if (p.x < size.x && p.y < size.y) {
-                float d = g_tex2d[tex].Load(int3(p, 0)).r;
-                if (d > 0.0 && (dmin == 0.0 || d < dmin)) {
-                    dmin = d;
-                }
-            }
-        }
-    }
-    return dmin;
-}
-
-[shader("fragment")]
-float4 receiver_depth_4(FullscreenOut i) : SV_Target0
-{
-    return float4(receiver_min_4x4(pc.depth, int2(i.pos.xy) * 4), 0.0, 0.0, 1.0);
-}
-
-[shader("fragment")]
-float4 receiver_depth(FullscreenOut i) : SV_Target0
-{
-    return float4(receiver_min_4x4(pc.src, int2(i.pos.xy) * 4), 0.0, 0.0, 1.0);
-}

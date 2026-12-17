@@ -15,11 +15,14 @@
 //! or from what `Evaluate`/`Execute` touch (e.g. `Character::GetCurrentMoney`
 //! offset); for those the behaviour is the engine's but the variant name is the
 //! port's own.
-use alloc::{format, string::String, vec, vec::Vec};
+use anvil_platform::fmt::Hex;
+use anvil_platform::string::StrExt;
+use anvil_platform::{format, string::String, vec, vec::Vec};
 
 use crate::sym::Sym;
 use crate::util::{Reader, md5};
-use anyhow::{Context, Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
 
 pub const MAGIC: u32 = 0x3254_5351; // "QST2"
 
@@ -29,7 +32,7 @@ const MAX_STR: u32 = 0x10_0000;
 fn str_bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
     let n = r.u32()?;
     if n > MAX_STR {
-        bail!("string length {n:#x} at {:#x}", r.pos - 4);
+        bail!("string length ", "0x", Hex(n), " at ", "0x", Hex(r.pos - 4));
     }
     r.bytes(n as usize)
 }
@@ -50,7 +53,7 @@ fn boolean(r: &mut Reader) -> Result<bool> {
 /// `ScriptableCondition::GetComparisonText`: 0 `<`, 1 `<=`,
 /// 2 `=`, 3 `>=`, 4 `>`, 5 `<>`. Numeric conditions compare
 /// `actual <op> wanted` (except Difficulty, which compares `wanted <op> actual`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Comparator {
     Less,
     LessEqual,
@@ -91,7 +94,7 @@ impl Comparator {
 /// the arg→Lua conversion of `ScriptableAction_LuaScript` and condition 12,
 /// `ScriptableLua::ArgumentsToValues`): kind 0/1 push the number 0, 2 pushes `flag` as a boolean,
 /// 3 pushes `int` reinterpreted as `f32`, 4 pushes `text`; any other kind is nil.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LuaArg {
     pub kind: u32,
     pub flag: bool,
@@ -114,29 +117,29 @@ fn lua_args(r: &mut Reader) -> Result<Vec<LuaArg>> {
 }
 
 /// Typed condition payload, by `ScriptableCondition::GetType`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Condition {
     /// 0 `ScriptableCondition_OnQuest`: quest started (in progress or done) == value.
     OnQuest { quest: Sym, value: bool },
     /// 1 `ScriptableCondition_QuestTaskComplete`.
     QuestTaskComplete { quest: Sym, task: u32, value: bool },
-    /// 2 player experience (`Character.experiencePoints`, `GetExperiencePoints`) <op> value. No class name exists.
+    /// 2 player experience (`Character.experiencePoints`, `GetExperiencePoints`) `<op>` value. No class name exists.
     Experience { value: u32 },
-    /// 3 player level (`Character.charLevel`, `SetCharLevel`) <op> value. No class name exists.
+    /// 3 player level (`Character.charLevel`, `SetCharLevel`) `<op>` value. No class name exists.
     Level { value: u32 },
     /// 4 `ScriptableCondition_Difficulty`: `value <op> difficulty` (the difficulty override when set).
     Difficulty { value: u32 },
     /// 5 `Player::IsHardcore() == value`.
     Hardcore { value: bool },
-    /// 6 `ScriptableCondition_HasFaction`: faction standing <op> value (the file's `i32` converted to `f32`).
+    /// 6 `ScriptableCondition_HasFaction`: faction standing `<op>` value (the file's `i32` converted to `f32`).
     /// `Read` resolves the name with `FactionPack::GetFactionFromString`; an unknown name (type -1000) makes
     /// `Evaluate` false whatever the operator.
     HasFaction { faction: Sym, value: i32 },
     /// 7 `Player::HasToken(token) == value`.
     HasToken { token: Sym, value: bool },
-    /// 8 money (`Character::GetCurrentMoney`) <op> value.
+    /// 8 money (`Character::GetCurrentMoney`) `<op>` value.
     Money { value: u32 },
-    /// 9 `ScriptableCondition_HasItem`: item count in the player's inventory <op> count. `complete_only` is
+    /// 9 `ScriptableCondition_HasItem`: item count in the player's inventory `<op>` count. `complete_only` is
     /// read for variant 1 only; its constructor sets it, so every other variant counts complete items only.
     HasItem {
         item: Sym,
@@ -194,14 +197,14 @@ pub enum Condition {
     QuestBlocked { quest: Sym, value: bool },
     /// 20 `Quest2Repository::AnyoneHasToken(token) == value`.
     AnyoneHasToken { token: Sym, value: bool },
-    /// 21 `ScriptableCondition_CheckRandomValue`: named random value <op> value (signed ints; a value never
+    /// 21 `ScriptableCondition_CheckRandomValue`: named random value `<op>` value (signed ints; a value never
     /// generated reads 0).
     CheckRandomValue { name: String, value: u32 },
     /// 22 `Steamworks::OwnsDLC(value)`.
     OwnsDlc { value: u32 },
-    /// 23 tribute (`GetCurrentTribute`) <op> value.
+    /// 23 tribute (`GetCurrentTribute`) `<op>` value.
     Tribute { value: u32 },
-    /// 24 total devotion points <op> value.
+    /// 24 total devotion points `<op>` value.
     TotalDevotion { value: u32 },
     /// 25 player has mastery `value` (SkillManager::GetSkillMasteries) == flag.
     HasMastery { value: u32, flag: bool },
@@ -229,7 +232,7 @@ pub enum Condition {
 }
 
 /// A condition as stored: `u32 type, u8 variant, u32 comparator, payload`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ConditionEntry {
     pub kind: u32,
     /// Second argument of `ScriptableCondition::Create`; selects optional
@@ -370,7 +373,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
             factions: [r.u32()?, r.u32()?],
             count: r.u32()?,
         },
-        k => bail!("unknown condition type {k} at {:#x}", r.pos - 9),
+        k => bail!("unknown condition type ", k, " at ", "0x", Hex(r.pos - 9)),
     };
     Ok(ConditionEntry {
         kind,
@@ -381,7 +384,7 @@ fn read_condition(r: &mut Reader) -> Result<ConditionEntry> {
 }
 
 /// `ScriptableConditionCollection`: `mode` 0 = all must hold, 1 = any.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Conditions {
     pub mode: u32,
     pub list: Vec<ConditionEntry>,
@@ -404,7 +407,7 @@ impl Conditions {
 }
 
 /// Typed action payload, by `ScriptableAction::GetType`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     /// 1 `ScriptableAction_BeginQuestTask`.
     BeginQuestTask { quest: String, task: u32 },
@@ -528,7 +531,7 @@ fn read_action(r: &mut Reader) -> Result<Action> {
             video: string(r)?,
             flag: boolean(r)?,
         },
-        k => bail!("unknown action type {k} at {:#x}", r.pos - 5),
+        k => bail!("unknown action type ", k, " at ", "0x", Hex(r.pos - 5)),
     })
 }
 
@@ -540,7 +543,7 @@ pub fn read_actions(r: &mut Reader) -> Result<Vec<Action>> {
 
 /// `Quest2Event`: an incentive (run when a task starts) or reward (run when it
 /// completes) — conditions gate the actions.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Event {
     /// Index into the quest's text table.
     pub text: u32,
@@ -551,7 +554,7 @@ pub struct Event {
 
 /// `Quest2Objective`: conditions that must hold; actions run when it becomes
 /// satisfied.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Objective {
     pub text: u32,
     /// Objective uid: `Quest2Objective::Read` stores the first u32 at
@@ -570,7 +573,7 @@ impl Objective {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Task {
     pub uid: u32,
     /// `Quest2Task::GetTaskFlag`.
@@ -591,7 +594,7 @@ pub struct Task {
 }
 
 /// Language block of a quest/conversation file.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Texts {
     pub languages: Vec<(String, Vec<String>)>,
 }
@@ -628,7 +631,7 @@ impl Texts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Quest {
     pub version: u32,
     pub header_unknown: u32,
@@ -708,11 +711,11 @@ impl Quest {
         let mut r = Reader::new(data);
         let magic = r.u32()?;
         if magic != MAGIC {
-            bail!("not a QST2 file (magic {magic:#x})");
+            bail!("not a QST2 file (magic ", "0x", Hex(magic), ")");
         }
         let version = r.u32()?;
         if version < 7 {
-            bail!("quest version {version} < 7");
+            bail!("quest version ", version, " < 7");
         }
         let header_unknown = r.u32()?;
         let id = r.u32()?;
@@ -722,11 +725,11 @@ impl Quest {
         let mut idx = 1;
         let mut tasks = Vec::new();
         for i in 0..n {
-            tasks.push(read_task(&mut r, &mut idx, version).with_context(|| format!("task {i}"))?);
+            tasks.push(read_task(&mut r, &mut idx, version).with_context(|| format!("task ", i))?);
         }
         let texts = Texts::read(&mut r).context("text block")?;
         if r.remaining() != 0 {
-            bail!("{} trailing bytes", r.remaining());
+            bail!(r.remaining(), " trailing bytes");
         }
         Ok(Self {
             version,

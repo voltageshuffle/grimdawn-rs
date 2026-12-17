@@ -1,9 +1,10 @@
 //! Shattered Realm host (`gd_game::endless`): exit gates, buff shrines, floor progress, the boss and reloads.
 use gd_game::endless::{EndlessGate, EndlessShrine};
-use gd_game::player_orders::{InteractTarget, Interactable};
+use gd_game::player_orders::Interactable;
 use gd_game::prelude::*;
-use gd_game::riftgates::GateTravel;
 use gd_game::testing::TestGame;
+use gd_game_core::player_orders::InteractTarget;
+use gd_game_core::riftgates::GateTravel;
 use gd_game_core::story::StoryRuntime;
 use gd_story::endless::{Dungeon, Entity as MapEntity, Floor, FloorState};
 
@@ -52,7 +53,7 @@ fn gates(g: &mut TestGame) -> Vec<(Entity, u32, usize)> {
         .collect()
 }
 
-#[test]
+#[test_case]
 fn using_an_exit_gate_travels_to_the_active_entrance() {
     let Some(mut g) = game() else {
         return;
@@ -71,12 +72,12 @@ fn using_an_exit_gate_travels_to_the_active_entrance() {
         .iter_current_update_messages()
         .map(|t| t.0)
         .collect();
-    assert_eq!(to, vec![Vec3::new(500.0, 3.0, 40.0)]);
+    assert!(to == vec![Vec3::new(500.0, 3.0, 40.0)]);
     let p = g.player();
     assert!(g.get::<InteractTarget>(p).0.is_none());
 }
 
-#[test]
+#[test_case]
 fn a_shrine_is_used_once_and_gives_a_timed_buff() {
     use gd_game_core::skill_buffs::ReceivedBuffs;
     let Some(mut g) = game() else {
@@ -87,13 +88,13 @@ fn a_shrine_is_used_once_and_gives_a_timed_buff() {
     setup(&mut g, 1, 0);
     let shrine = use_buff_shrine(&mut g, player, 2);
     let buffs = g.get::<ReceivedBuffs>(player);
-    assert_eq!(buffs.list.len(), 1);
+    assert!(buffs.list.len() == 1);
     assert!(buffs.list[0].buff.as_str().contains("oleronbloodlust_buff"));
-    assert!((buffs.list[0].left - 30.0).abs() < 1.0, "30 s");
+    assert!((buffs.list[0].left - 30.0).abs() < 1.0);
     // A second click does nothing.
     g.interact(shrine);
     g.steps(2);
-    assert_eq!(g.get::<ReceivedBuffs>(player).list.len(), 1);
+    assert!((g.get::<ReceivedBuffs>(player).list.len()) == 1);
 }
 
 /// Uses the buff shrine `n` (1..5) standing on the player.
@@ -107,7 +108,8 @@ fn use_buff_shrine(g: &mut TestGame, player: Entity, n: u32) -> Entity {
             GlobalTransform::from(Transform::from_translation(at)),
             EndlessShrine {
                 record: gd_formats::sym::Sym::new(&format!(
-                    "records/endlessdungeon/shrines/buffshrine_0{n}.dbr"
+                    "records/endlessdungeon/shrines/buffshrine_0",
+                    n, ".dbr"
                 )),
                 radius: 1.25,
                 used: false,
@@ -125,7 +127,7 @@ fn use_buff_shrine(g: &mut TestGame, player: Entity, n: u32) -> Entity {
 
 /// `endless::progress`: a kill of an active-floor monster adds 1 to the floor's progress, counts in the kill chain
 /// and a hero pays its bonus time; a monster outside the floor's proxies counts for nothing.
-#[test]
+#[test_case]
 fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
     const HERO: &str = "records/creatures/enemies/hero/zombie_h01.dbr";
     let Some(mut g) = game() else {
@@ -157,7 +159,7 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
         .game
         .survival
         .timer_ms;
-    assert!(before > 0, "timer running");
+    assert!(before > 0);
     kill(&mut g, hero, HERO);
     g.steps(2);
     let (progress, chain, timer, souls) = {
@@ -172,41 +174,28 @@ fn kills_of_the_active_floor_add_progress_chain_and_bonus_time() {
         )
     };
     // A hero always rolls an essence (heroChance 100): its progress comes on top of the kill's 1.
-    assert!(
-        progress >= 1.0 && souls > 0,
-        "progress {progress}, souls {souls}"
-    );
+    assert!(progress >= 1.0 && souls > 0);
     // The essence buff's `achievementTracking`: one soul, the essence at the charge reached.
     let counts = g.app.world().resource::<gd_game::play_stats::PlayCounts>();
-    assert_eq!(
-        (counts.endless_souls, counts.endless_essence),
-        (1, souls),
-        "souls / essence counted"
-    );
-    assert_eq!(chain, 1, "one kill in the chain");
-    assert!(
-        (before + 4000 - 200..=before + 4000).contains(&timer),
-        "hero bonus time 4 s (less the elapsed steps): {timer}"
-    );
+    assert!((counts.endless_souls, counts.endless_essence) == (1, souls));
+    assert!(chain == 1);
+    assert!((before + 4000 - 200..=before + 4000).contains(&timer));
     // Kill outside the floor's proxies: nothing changes.
     g.with_story(|rt| rt.story.endless.activated.clear());
     kill(&mut g, zombie, crate::common::ZOMBIE);
     g.steps(2);
     let rt = g.app.world().non_send::<StoryRuntime>();
     let story = &rt.story;
-    assert_eq!(story.endless.chain.count, 1, "not the floor's monster");
-    assert_eq!(
-        story.endless.dungeon.as_ref().unwrap().floors[0].progress,
-        progress
-    );
+    assert!(story.endless.chain.count == 1);
+    assert!(story.endless.dungeon.as_ref().unwrap().floors[0].progress == progress);
 }
 
 /// Save, quit and reload in the middle of a run: the save holds nothing of the dungeon, and the next session
 /// starts with no generator, the tier counter at 0, no bonus timer and fresh proxy / shrine state.
-#[test]
+#[test_case]
 fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
-    use gd_game::monsters::ProxyStates;
     use gd_game::session;
+    use gd_game_core::monsters::ProxyStates;
     use gd_game_core::session::Choice;
     let Some(mut g) = game() else {
         return;
@@ -227,13 +216,12 @@ fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
     let shrine = use_buff_shrine(&mut g, player, 2);
 
     let written = g.save_now();
-    let bytes = std::fs::read(&written).expect("player.gdc written");
-    let saved = gd_formats::save::gdc::Gdc::parse(&bytes).unwrap();
+    let bytes = anvil_platform::fs::read(&written)
+        .ok()
+        .expect("player.gdc written");
+    let saved = gd_formats::save::gdc::Gdc::parse(&bytes).ok().unwrap();
     // The endless counters are the new character's: no essence buff landed (shrine buffs do not count).
-    assert_eq!(
-        (saved.stats.endless_souls, saved.stats.endless_essence),
-        (0, 0)
-    );
+    assert!((saved.stats.endless_souls, saved.stats.endless_essence) == (0, 0));
 
     let world = g.app.world_mut();
     world.entity_mut(shrine).despawn();
@@ -270,17 +258,17 @@ fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
     let rt = g.app.world().non_send::<StoryRuntime>();
     let story = &rt.story;
     let e = &story.endless;
-    assert!(e.dungeon.is_none(), "no generator after a reload");
-    assert_eq!(e.generated, 0, "EnableGameEngine zeroes dungeonsGenerated");
-    assert_eq!(e.soul_charges, 0);
+    assert!(e.dungeon.is_none());
+    assert!(e.generated == 0);
+    assert!(e.soul_charges == 0);
     assert!(!e.timer_started && !e.boss_dead && e.activated.is_empty());
-    assert_eq!(story.game.survival.timer_ms, 0, "no bonus timer");
+    assert!(story.game.survival.timer_ms == 0);
 }
 
 /// The boss's death (`EndlessDungeon_Generator::Update`, HUD event 67 type 1): the bonus timer stops
 /// (a reset of a running timer is no failure), and with the player in the dungeon tutorial page 0x42 unlocks (once).
 /// A boss killed after the timer ran out: the reset counts a failure (the HUD's `timerFailedSound`).
-#[test]
+#[test_case]
 fn the_boss_death_stops_the_timer_and_unlocks_the_end_tutorial() {
     use gd_game::endless::BOSS_TUTORIAL_PAGE;
     use gd_game::tutorials::TutorialPages;
@@ -328,18 +316,10 @@ fn the_boss_death_stops_the_timer_and_unlocks_the_end_tutorial() {
         .clear();
     boss_floor(&mut g, 60_000);
     g.steps(2);
-    assert_eq!(
-        state(&g),
-        (true, 0, 0),
-        "boss dead in time: timer stopped, no failure"
-    );
-    assert_eq!(pages(&g), 1, "the end-of-Shard page unlocks");
+    assert!(state(&g) == (true, 0, 0));
+    assert!(pages(&g) == 1);
     boss_floor(&mut g, 0);
     g.steps(2);
-    assert_eq!(
-        state(&g),
-        (true, 0, 1),
-        "boss dead after the timer ran out: a failure"
-    );
-    assert_eq!(pages(&g), 1, "unlocked once");
+    assert!(state(&g) == (true, 0, 1));
+    assert!(pages(&g) == 1);
 }

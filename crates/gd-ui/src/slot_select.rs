@@ -37,7 +37,7 @@ use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_formats::ui::Rect as URect;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Pick {
     pub icon: Option<String>,
     pub name: String,
@@ -45,7 +45,7 @@ pub struct Pick {
     pub look: PickLook,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PickLook {
     #[default]
     Normal,
@@ -53,11 +53,11 @@ pub enum PickLook {
     Selected,
 }
 
-#[derive(Component)]
 pub struct PickHover(pub usize);
+anvil_ecs::components!(PickHover);
 
-#[derive(Component)]
 pub struct ArrowHover(pub bool);
+anvil_ecs::components!(ArrowHover);
 
 #[derive(Clone, Copy)]
 enum LiveTint {
@@ -67,7 +67,7 @@ enum LiveTint {
 
 /// Where the list goes relative to its anchor (the clicked slot), less the
 /// record's `windowLeftPixelOffset` / `windowBottomPixelOffset`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum Place {
     Below(URect),
     /// The HUD list: its bottom at the slot's top (`HotSlotPickList::HandleMouseEvent`: y = slot
@@ -111,12 +111,12 @@ fn display_pick(ui: &mut Ui, path: &str) -> Pick {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Paging {
     pub first: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Paged {
     pub first: usize,
     pub page: usize,

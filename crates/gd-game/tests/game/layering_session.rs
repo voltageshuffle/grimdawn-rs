@@ -12,10 +12,12 @@ fn game() -> Option<TestGame> {
     Some(g)
 }
 
-#[test]
+#[test_case]
 fn fog_reveals_after_a_one_metre_move() {
     let Some(mut g) = game() else { return };
-    let map = gd_formats::map::MapFile::open_resource(g.data().vfs, "levels/world001.map").unwrap();
+    let map = gd_formats::map::MapFile::open_resource(g.data().vfs, "levels/world001.map")
+        .ok()
+        .unwrap();
     let (lo, hi) = gd_game::fog::bounds(&map.regions[0]);
     let at = (lo + hi) * 0.5;
     g.app
@@ -33,11 +35,11 @@ fn fog_reveals_after_a_one_metre_move() {
         )
     };
     let (last, fogged) = put(&mut g, at);
-    assert_eq!(last, Some(Vec2::new(at.x, at.z)));
-    assert!(!fogged, "revealed around the player");
+    assert!(last == Some(Vec2::new(at.x, at.z)));
+    assert!(!fogged);
     let (last, _) = put(&mut g, at + Vec3::new(0.5, 0.0, 0.5));
-    assert_eq!(last, Some(Vec2::new(at.x, at.z)), "under 1 m: no reveal");
+    assert!(last == Some(Vec2::new(at.x, at.z)));
     let moved = at + Vec3::new(1.5, 0.0, 0.0);
     let (last, _) = put(&mut g, moved);
-    assert_eq!(last, Some(Vec2::new(moved.x, moved.z)));
+    assert!(last == Some(Vec2::new(moved.x, moved.z)));
 }

@@ -31,13 +31,14 @@
 //! engine's differences are the ramp pak ([`gd_sim::actor::Rules::with_survival_ramp`]) and the score
 //! column; bonus timer, rewards and defense prices are the scripts'.
 //! PORT: `FullscreenGlow` is forwarded as [`gd_game_core::story::StoryEffect`] and drawn by the UI.
-use crate::combat::MonsterKilled;
-use crate::monsters::ProxyStates;
 use crate::prelude::*;
+use gd_game_actors::combat::MonsterKilled;
 use gd_game_core::combat::Profiles;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::monsters::Monster;
+use gd_game_core::monsters::ProxyStates;
+use gd_game_core::player::RespawnHeld;
 use gd_game_core::story::{StoryEffect, StoryRuntime};
 use gd_story::story::Effect;
 
@@ -79,13 +80,12 @@ pub fn tick_survival(rt: Option<NonSendMut<StoryRuntime>>, time: Res<Time>, mut 
 /// rebuilt, the profile cache cleared, and live monsters and the player marked for a profile rebuild
 /// (`Monster::OnDifficultyRampLevel`). [`gd_game_core::session::GameMode`] carries the ramp: `Some`
 /// throughout a Crucible session.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_rules(
     rt: Option<NonSend<StoryRuntime>>,
     data: Res<GameData>,
     mut rules: ResMut<gd_game_core::rules::CombatRules>,
     mut profiles: ResMut<Profiles>,
-    mut monsters: Query<&mut crate::monster_skills::MonsterSkills>,
+    mut monsters: Query<&mut gd_game_actors::monster_skills::MonsterSkills>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
     mut commands: Commands,
     mut applied: Local<(u32, Vec<String>)>,
@@ -154,8 +154,11 @@ pub fn apply_rules(
         commands.entity(player).add_child(fx);
     }
     info!(
-        "survival: difficulty ramp {}, mutators {:?}",
-        want.0, want.1
+        "survival: difficulty ramp ",
+        want.0,
+        ", ",
+        want.1.len(),
+        " mutators"
     );
     // The ramp is the Crucible's (else it would drop an Ultimate Veteran's challenge pak); the Shattered
     // Realm only has mutators.
@@ -176,10 +179,6 @@ pub fn apply_rules(
             .try_put(gd_game_core::player::ProfileDirty);
     }
 }
-
-/// A player the Crucible keeps dead (`Game.DisableRespawn`).
-#[derive(Component)]
-pub struct RespawnHeld;
 
 /// `Game.EnableRespawn` / `DisableRespawn` (`GameEngine.respawnEnabled`): while disabled a dead player
 /// stays dead ([`RespawnHeld`]), which is how a failed wave ends the event; `EnableRespawn` brings a dead
@@ -227,7 +226,7 @@ pub fn score_kills(
     rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<GameData>,
     mode: Res<gd_game_core::session::GameMode>,
-    credit: crate::combat::KillCredit,
+    credit: gd_game_actors::combat::KillCredit,
     by_script: Query<(), With<ScriptKilled>>,
 ) {
     // `Player::OnCreatureDeath`: `IncrementKills` runs only for a kill by the player or its pets (DoTs
@@ -307,13 +306,12 @@ pub fn autosave(
 }
 
 /// `Game.KillAllMonsters`.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn kill_all_monsters(
     mut commands: Commands,
     mut events: MessageReader<StoryEffect>,
     data: Res<GameData>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mut monsters: Query<
         (
             Entity,
@@ -325,7 +323,7 @@ pub fn kill_all_monsters(
         Without<Dead>,
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: crate::combat::KillWriter,
+    mut killed: gd_game_actors::combat::KillWriter,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
 ) {
     if !events
@@ -335,16 +333,16 @@ pub fn kill_all_monsters(
         return;
     }
     for (e, tf, mut ch, mut cb, m) in &mut monsters {
-        if !crate::monsters::is_foe(data.db, factions.as_deref(), m.record.as_str()) {
+        if !gd_game_core::monsters::is_foe(data.db, factions.as_deref(), m.record.as_str()) {
             continue;
         }
         cb.life = 0.0;
         commands.entity(e).try_put(ScriptKilled);
         #[cfg(feature = "dev")]
         if hooks.gameplay.overkill {
-            commands.entity(e).try_put(crate::combat::Overkill);
+            commands.entity(e).try_put(gd_game_actors::combat::Overkill);
         }
-        crate::combat::kill(
+        gd_game_actors::combat::kill(
             &mut commands,
             e,
             tf.translation,
@@ -386,19 +384,19 @@ pub fn record_score(dir: &str, name: &str, difficulty: u32, score: u32) {
         Ok(b) => match Leaderboard::parse(&b) {
             Ok(board) => board,
             Err(e) => {
-                warn!("survival: {path} is corrupt, not overwritten: {e}");
+                warn!("survival: ", path, " is corrupt, not overwritten: ", e);
                 return;
             }
         },
         Err(e) if e.kind() == anvil_platform::fs::ErrorKind::NotFound => Leaderboard::default(),
         Err(e) => {
-            warn!("survival: could not read {path}: {e}");
+            warn!("survival: could not read ", path, ": ", e);
             return;
         }
     };
     board.add(name, difficulty, score);
     if let Err(e) = crate::save::write(&path, &board.encode()) {
-        warn!("survival: could not write {path}: {e}");
+        warn!("survival: could not write ", path, ": ", e);
     }
 }
 
@@ -452,7 +450,7 @@ fn unlock_message(
                 head: "tagDifficultyUnlocked".into(),
                 sub: "tagDifficultyLevelUnlocked".into(),
                 sub_args: vec![gd_game_core::floating::TextArg::Tag(
-                    format!("tagGameSDifficultySetting0{}", next + 1).into(),
+                    format!("tagGameSDifficultySetting0", next + 1).into(),
                 )],
                 kind: 7,
                 front: false,
@@ -462,8 +460,8 @@ fn unlock_message(
 }
 
 /// A monster `Game.KillAllMonsters` killed: a death without a killer, which scores nothing.
-#[derive(Component)]
 pub struct ScriptKilled;
+anvil_ecs::components!(ScriptKilled);
 
 pub struct SurvivalPlugin;
 
@@ -495,22 +493,25 @@ impl Plugin for SurvivalPlugin {
 
 #[cfg(test)]
 mod tests {
-    #[test]
+    #[test_case]
     fn record_score_appends_to_the_file() {
         let tmp = crate::testing::TempDir::new("gd-survival");
         let dir = tmp.path();
         super::record_score(dir, "A", 0, 100);
         super::record_score(dir, "B", 1, 300);
         let b = anvil_platform::fs::read(&anvil_platform::path::join(dir, super::LEADERBOARD_FILE))
+            .ok()
             .unwrap();
-        let board = gd_formats::save::survival::Leaderboard::parse(&b).unwrap();
-        assert_eq!(
-            board
+        let board = gd_formats::save::survival::Leaderboard::parse(&b)
+            .ok()
+            .unwrap();
+        assert!(
+            (board
                 .entries
                 .iter()
                 .map(|e| e.name.as_str())
-                .collect::<alloc::vec::Vec<_>>(),
-            ["B", "A"]
+                .collect::<anvil_platform::vec::Vec<_>>())
+                == ["B", "A"]
         );
     }
 }

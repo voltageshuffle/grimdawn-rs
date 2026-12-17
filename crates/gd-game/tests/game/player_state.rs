@@ -1,5 +1,10 @@
 //! Headless checks of the player's derived state: one source for each
 //! derived value, kept current when the raw state changes.
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::String;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_game::testing::TestGame;
@@ -43,7 +48,7 @@ fn skill_bonus_item(db: &gd_formats::vfs::Database) -> (Item, String) {
 }
 
 /// The skills every reader sees carry the equipment's `+N` bonuses.
-#[test]
+#[test_case]
 fn effective_skills_include_item_bonuses() {
     let Some((mut g, p)) = game() else { return };
     let db = g.data().db;
@@ -57,19 +62,20 @@ fn effective_skills_include_item_bonuses() {
     g.steps(2);
     let loadout = g.get::<Loadout>(p);
     let eff = g.get::<EffectiveSkills>(p);
-    assert_eq!(eff.0, loadout.effective_skills(db, g.data().skill_trees()));
+    assert!(eff.0 == loadout.effective_skills(db, g.data().skill_trees()));
     let raised: Vec<_> = loadout
         .skills
         .skills
         .iter()
         .filter(|(s, l)| *l > 0 && eff.effective_level(db, *s) > *l)
         .collect();
-    assert!(!raised.is_empty(), "the worn item raises its skill");
+    assert!(!raised.is_empty());
     for (s, _) in &raised {
-        assert_eq!(
-            loadout.skill_level(db, eff, *s),
-            eff.effective_level(db, *s)
-                .max(gd_sim::skills::granted_level(&eff.item_grants, *s))
+        assert!(
+            loadout.skill_level(db, eff, *s)
+                == eff
+                    .effective_level(db, *s)
+                    .max(gd_sim::skills::granted_level(&eff.item_grants, *s))
         );
     }
 }
@@ -77,7 +83,7 @@ fn effective_skills_include_item_bonuses() {
 /// A profile rebuild keeps current life as `CharacterBio::Update` does: a flat change of the maximum (spent
 /// attribute points) leaves it as it is, a change of `characterLifeModifier` (a worn medal's +5 %) keeps its
 /// fraction of the maximum.
-#[test]
+#[test_case]
 fn profile_rebuild_keeps_life_by_the_bio_rule() {
     let Some((mut g, p)) = game() else { return };
     let before = g.profile(p).clone();
@@ -92,10 +98,10 @@ fn profile_rebuild_keeps_life_by_the_bio_rule() {
     };
     assert!(sheet.physique > before.sheet.physique);
     assert!(sheet.life > before.sheet.life);
-    assert_eq!(sheet.life_modifier, before.sheet.life_modifier);
+    assert!(sheet.life_modifier == before.sheet.life_modifier);
     // Within the frame's regeneration: the same life, not the same fraction.
     let tolerance = (sheet.life - before.sheet.life) * 0.25;
-    assert!((life - half).abs() < tolerance, "{life} vs {half}");
+    assert!((life - half).abs() < tolerance);
     assert!(g.app.world().get::<ProfileDirty>(p).is_none());
 
     let db = g.data().db;

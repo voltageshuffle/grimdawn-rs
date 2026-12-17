@@ -47,7 +47,6 @@ impl Plugin for LightningPlugin {
 
 pub use gd_game_core::visuals::PendingBolt;
 
-#[derive(Component)]
 struct Bolt {
     age: f32,
     life: f32,
@@ -56,6 +55,7 @@ struct Bolt {
     points: u32,
     drawn: (u32, u32),
 }
+anvil_ecs::components!(Bolt);
 
 /// `RecursiveGenerate`: `from`..`to` split `depth` more times; `game_ms` is
 /// the game clock in ms (Engine.dll `Engine::GetGameTime`: the
@@ -110,8 +110,8 @@ impl MsvcRand {
 /// Game.dll's 1D gradient noise table (`Game::Noise1Table`: 514 permutation entries, then 514 gradients).
 ///
 /// `Game::InitNoise1` (static initialiser `Game::StaticInitNoise1`, CRT `rand` from its initial state 1): for i in
-/// 0..256, perm[i] = i and grad[i] = (rand % 512 − 256) / 256, normalised to ±1 when its square exceeds 1e-4; then for
-/// i = 255 down to 1 perm[i] swaps with perm[rand as u8]; then entries 256..514 repeat 0..258. ASSUMED: no module
+/// 0..256, `perm[i] = i` and `grad[i] = (rand % 512 − 256) / 256`, normalised to ±1 when its square exceeds 1e-4; then for
+/// i = 255 down to 1 `perm[i]` swaps with `perm[rand as u8]`; then entries 256..514 repeat 0..258. ASSUMED: no module
 /// loaded before Game.dll (CrashReport, StatReport, lua51) calls `rand` on the main thread.
 struct Noise1 {
     perm: [usize; 514],
@@ -143,7 +143,7 @@ static NOISE1: anvil_base::sync::LazyLock<Noise1> = anvil_base::sync::LazyLock::
 });
 
 /// `Game::Noise1` (Perlin's `noise1`): i = floor(t) & 255, f = t −
-/// floor(t), s = (3 − 2f)·f²; lerp(grad[perm[i]]·f, grad[perm[i+1]]·(f − 1), s).
+/// floor(t), s = (3 − 2f)·f²; `lerp(grad[perm[i]]·f, grad[perm[i+1]]·(f − 1), s)`.
 fn noise1(t: f32) -> f32 {
     let n = &*NOISE1;
     let fl = t.floor();
@@ -312,7 +312,6 @@ fn fade_bolts(
     }
 }
 
-#[derive(Component)]
 struct Bolt2 {
     start: Vec3,
     /// End − start (`SetEnd`, `Lightning2.delta`).
@@ -332,6 +331,7 @@ struct Bolt2 {
     mesh: Option<Handle<Mesh>>,
     carry: f32,
 }
+anvil_ecs::components!(Bolt2);
 
 /// Engine.dll `Lightning2::lightningLife` (ms).
 const LIGHTNING2_LIFE_MS: i32 = 200;

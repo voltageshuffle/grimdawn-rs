@@ -15,7 +15,7 @@
 //! Weapon swap (`TransmuteWindow::OnButtonEvent` / `TransmuteWindow::SwapWeapons`):
 //! `equipSwap1LeftButton` is down while set II is worn; a click swaps the
 //! weapon sets like the character window's button
-//! ([`gd_game::weapon_sets::SwapWeapons`] `from_window`). When the active set
+//! ([`gd_game_actors::weapon_sets::SwapWeapons`] `from_window`). When the active set
 //! changes the window drops the pending weapon picks.
 //! PORT: the engine drops picks whose item is a `GAME::Weapon`; the port
 //! drops both hand slots' picks.
@@ -45,7 +45,7 @@ pub fn illusion_clicks(
     fonts: Res<gd_ui_kit::text::FontCache>,
     capture: &mut UiCapture,
     mut apply: MessageWriter<ApplyIllusions>,
-    mut swap: MessageWriter<gd_game::weapon_sets::SwapWeapons>,
+    mut swap: MessageWriter<gd_game_actors::weapon_sets::SwapWeapons>,
     mut alternate: Local<Option<bool>>,
     #[cfg(feature = "dev")] mut tested: Local<bool>,
 ) {
@@ -186,7 +186,7 @@ pub fn illusion_clicks(
             });
         }
         Button::IllusionSwap => {
-            swap.write(gd_game::weapon_sets::SwapWeapons { from_window: true });
+            swap.write(gd_game_actors::weapon_sets::SwapWeapons { from_window: true });
         }
         Button::Close => v.close = true,
         _ => return,

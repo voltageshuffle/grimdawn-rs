@@ -52,7 +52,7 @@
 use super::Story;
 use super::quest::{Csr, LuaConds, PathIndex};
 use crate::prelude::*;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashSet, IdMap};
 use gd_formats::cnv::{Conversation, Step, StepType};
 
 /// The loaded conversations, immutable once built: indexed by position in path order.
@@ -62,13 +62,13 @@ pub struct Convs {
     paths: Vec<String>,
     by_path: PathIndex,
     /// PORT: on an id collision the smallest path wins (the engine's store is not ported).
-    by_id: HashMap<u32, u32>,
+    by_id: IdMap<u32, u32>,
 }
 
 #[derive(Default)]
 pub struct Dialogs {
     convs: Convs,
-    pub used: HashMap<u32, Vec<u16>>,
+    pub used: IdMap<u32, Vec<u16>>,
     /// Non-speech steps (type 8, or a link in speech position) already shown:
     /// `ConversationStep::IsUsed`, which `ConversationStep::Read` restores for
     /// type 1 speeches only. Not saved.
@@ -83,7 +83,7 @@ impl Dialogs {
     pub fn new(mut files: Vec<(String, Conversation)>) -> Self {
         files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut convs = Convs {
-            by_id: HashMap::with_capacity_and_hasher(files.len(), Default::default()),
+            by_id: IdMap::with_capacity(files.len()),
             ..Convs::default()
         };
         for (i, (path, conv)) in files.into_iter().enumerate() {
@@ -146,14 +146,14 @@ impl Dialogs {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Session {
     /// Index into [`Dialogs`].
     pub conv: u32,
     pub npc: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DialogView {
     pub npc: u32,
     pub speaker: String,
@@ -442,10 +442,15 @@ impl Story {
         }
         let view = self.advance(ci, conv, npc, 0);
         if view.is_none() {
-            self.log(format_args!(
-                "No available speech found for conversation '{}'!",
-                convs.paths[ci as usize]
-            ));
+            let path = &convs.paths[ci as usize];
+            self.log(|s| {
+                fmt!(
+                    s,
+                    "No available speech found for conversation '",
+                    path,
+                    "'!"
+                )
+            });
         }
         self.exec_actions(&conv.root.actions, Some(npc));
         view
@@ -582,7 +587,7 @@ impl Story {
 }
 
 /// The mark over an NPC (`Conversation::GetPunctuation`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Punctuation {
     None = 0,
     /// A quest can be started here (or a turn-in step is reachable).

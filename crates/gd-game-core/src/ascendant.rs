@@ -40,7 +40,7 @@ pub fn formula_reagents(db: &gd_formats::vfs::Database) -> Vec<String> {
 }
 
 /// The centre takes an exclusive formula's reagent, the five boxes inclusive ones.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Offering {
     pub center: Option<String>,
     pub boxes: [Option<String>; 5],
@@ -62,7 +62,7 @@ impl Offering {
             *b = Some(reagent.to_owned());
             return true;
         }
-        info!("ascendant: no free box for {reagent}");
+        info!("ascendant: no free box for ", reagent);
         false
     }
 
@@ -99,9 +99,10 @@ pub fn reagent_quantity(db: &gd_formats::vfs::Database, reagent: &str) -> u32 {
         .max(1) as u32
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AltarState {
     pub activated: bool,
     pub reagents: Offering,
     pub formulas: gd_sim::ascendant::Ascendant,
 }
+anvil_ecs::resources!(AltarState);

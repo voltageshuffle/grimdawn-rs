@@ -1,6 +1,6 @@
 //! Items and loot (ECS-free).
 //!
-//! - [`resolve`]: record names + seed → exact attribute values, requirements,
+//! - [`mod@resolve`]: record names + seed → exact attribute values, requirements,
 //!   classification, name tags (`ItemEquipment::InitializeItem`).
 //! - [`naming`]: display names from the tag table.
 //! - [`loot`]: loot tables, affix rolling, monster/container drops.

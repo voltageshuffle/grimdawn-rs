@@ -8,15 +8,16 @@
 //!   constructor (`Attribute.type` = type, `CharAttribute.valueTag` = field name).
 //! - [`CombatType`] = `CombatAttributeType`: damage/defense/debuff
 //!   kinds; names from the debug-name switch `CombatAttribute::GetTypeName`.
-//! - [`FIELDS`](crate::catalog::FIELDS): every DB field name the
+//! - [`FIELDS`]: every DB field name the
 //!   offense/defense/retaliation/character/skill attribute classes load
 //!   (provenance and invariants in [`crate::catalog`]); [`lookup`] finds the
 //!   entry of a field, [`class_def`] the entry of a class.
 use crate::catalog::FIELDS;
 use crate::prelude::*;
-use spin::LazyLock;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::sync::LazyLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum CharAttr {
     /// `characterStrength` (UI: Physique).
@@ -158,17 +159,14 @@ impl CharAttr {
 const _: () = {
     let mut i = 0;
     while i < CharAttr::ALL.len() {
-        assert!(
-            CharAttr::ALL[i] as usize == i + 1,
-            "CharAttr::ALL out of id order"
-        );
+        assert!(CharAttr::ALL[i] as usize == i + 1);
         i += 1;
     }
 };
 
 /// `CombatAttributeType` (`CombatAttribute::GetTypeName` name switch + the
 /// `GetType` virtual of every attribute class).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum CombatType {
     /// Weapon base damage before the physical/pierce split.
@@ -438,16 +436,13 @@ impl CombatType {
 const _: () = {
     let mut i = 0;
     while i < CombatType::ALL.len() {
-        assert!(
-            CombatType::ALL[i] as usize == i + 1,
-            "CombatType::ALL out of id order"
-        );
+        assert!(CombatType::ALL[i] as usize == i + 1);
         i += 1;
     }
 };
 
 /// Which attribute class family a DB field belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttrFamily {
     /// `offensiveXMin/Max` flat hit damage (`DamageAttributeAbs_*`).
     Offense,
@@ -497,7 +492,7 @@ impl AttrFamily {
 }
 
 /// One attribute class and the DB fields it loads.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FieldDef {
     pub family: AttrFamily,
     /// Engine class (`GAME::<class>`).

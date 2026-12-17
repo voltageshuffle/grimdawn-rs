@@ -2,14 +2,14 @@
 // temporaries (`blur_v`, `blur_v_occluded`: scene glow rgb + decoded outline rgb),
 // horizontal into the composite's half-size target (`blur_h`, both gains summed).
 // Scene glow taps `gains.y` texels apart; the outline mask (the glow target's alpha,
-// class 1/2/3) is decoded to its palette colour before blending, taps half a texel
-// apart (the engine's 1 screen px at the half-size scene view).
+// class 1/2/3) is decoded to its palette colour before blending, taps `gains.w` texels
+// apart (1 at the full-size scene view: the engine's 1 screen px).
 import anvil_bindless;
 import gd_post_common;
 
 struct BlurParams {
     // x: scene glow gain (0.75²), y: tap spacing in source texels (2 at the half-size
-    // scene view = 4 screen px), z: outline gain (1.25²), w unused.
+    // scene view = 4 screen px), z: outline gain (1.25²), w: outline tap spacing in source texels.
     float4 gains;
     // Class 1's colour (rgb; w 1 = something is outlined), classes 2 and 3.
     float4 outline;
@@ -71,27 +71,21 @@ float3 shown_glow(int2 p)
     return g;
 }
 
-// The outline's vertical pass: taps half a source texel apart, centred on the output
+// The outline's vertical pass: taps `gains.w` source texels apart, centred on the output
 // texel's centre, source row 2y + ½. Each tap lands between two texel centres: the
-// two classes are decoded then mixed, so they do not blend before decoding. Tap i lies at row 2y − 1.25 + i / 2,
-// between rows 2y − 2 + (i + 1) / 2 and the next: the six rows 2y − 2 .. 2y + 3 are loaded and decoded once.
+// two classes are decoded then mixed, so they do not blend before decoding.
 float3 outline_v(float4 position, int2 size)
 {
     float3 o = float3(0.0);
     if (pc.params.outline.w > 0.5) {
         int x = int(position.x);
-        int row = int(position.y) * 2;
-        float y = float(row) + 0.5;
-        float3 c[6];
-        [unroll]
-        for (int k = 0; k < 6; k++) {
-            c[k] = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(row - 2 + k, 0, size.y - 1), 0)).a);
-        }
-        [unroll]
+        float y = float(int(position.y) * 2) + 0.5;
         for (int i = 0; i < 8; i++) {
-            float t = y + 0.5 * (float(i) - 3.5);
-            int k = (i + 1) >> 1;
-            o += W[i] * lerp(c[k], c[k + 1], t - floor(t));
+            float u = y + pc.params.gains.w * (float(i) - 3.5) - 0.5;
+            int r = int(floor(u));
+            float3 a = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(r, 0, size.y - 1), 0)).a);
+            float3 b = class_colour(g_tex2d[pc.src_a].Load(int3(x, clamp(r + 1, 0, size.y - 1), 0)).a);
+            o += W[i] * lerp(a, b, u - floor(u));
         }
     }
     return o;
@@ -162,13 +156,13 @@ float4 blur_v_occluded_glow(FullscreenOut i) : SV_Target0
     return float4(glow_v_occluded(i, int2(dims2d(g_tex2d[pc.src_a]))), 0.0);
 }
 
-// The outline's horizontal pass over the vertically blurred, already decoded colours (`pc.src_b`): half a texel
-// apart, so the bilinear filter blends the colours.
+// The outline's horizontal pass over the vertically blurred, already decoded colours (`pc.src_b`): `gains.w` source
+// texels apart, so the bilinear filter blends the colours.
 float3 outline_h(float2 uv, float texel)
 {
     float3 o = float3(0.0);
     for (int k = 0; k < 8; k++) {
-        float2 p = uv + float2(0.5 * texel * (float(k) - 3.5), 0.0);
+        float2 p = uv + float2(pc.params.gains.w * texel * (float(k) - 3.5), 0.0);
         o += W[k] * g_tex2d[pc.src_b].SampleLevel(g_samplers[pc.smp], p, 0.0).rgb;
     }
     return o;

@@ -10,8 +10,9 @@ use gd_formats::save::map_dat::MapDat;
 
 /// How many sessions the process has torn down. Version counters cached in a `Local` start at
 /// [`SessionEpoch::version_base`], so a stale `Local` of a finished session never equals a new one's.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct SessionEpoch(pub u64);
+anvil_ecs::resources!(SessionEpoch);
 
 impl SessionEpoch {
     pub fn version_base(&self) -> u64 {
@@ -26,12 +27,13 @@ pub fn remove<T: Resource>(world: &mut World) {
     }
 }
 
+anvil_ecs::system_param! {
 /// `begun()` is true once when a new session started after a teardown: the cue for a system to drop
 /// `Local` caches (signatures, entity ids) of the old session.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct NewSession<'w, 's> {
     epoch: Res<'w, SessionEpoch>,
     seen: Local<'s, u64>,
+}
 }
 
 impl NewSession<'_, '_> {
@@ -49,13 +51,14 @@ pub fn frame_ms(carry: &mut f32, time: &Time) -> i32 {
     whole as i32
 }
 
-#[derive(Resource)]
 pub struct SessionReady;
+anvil_ecs::resources!(SessionReady);
 
 /// The entities alive when the session began; the exit to the main menu despawns every other. Taken in the
 /// same step that inserts [`SessionReady`]: the player can spawn in the frame the session begins.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct SessionBaseline(pub anvil_platform::collections::HashSet<Entity>);
+anvil_ecs::resources!(SessionBaseline);
 
 /// Run condition of everything that shows or reads the playing session: [`SessionReady`] and the player
 /// spawned with its progress and inventory applied. PORT: the engine creates the HUD only on entering
@@ -82,10 +85,11 @@ pub fn session_loading(
     began && !in_game(ready, progress, inventory, players)
 }
 
-#[derive(Resource, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct GameMode(pub gd_rules::mode::Mode);
+anvil_ecs::resources!(GameMode);
 
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Choice {
     pub save: Option<String>,
     pub name: String,
@@ -98,9 +102,10 @@ pub struct Choice {
     /// A custom game (`GameInfo::SetMode(2)`): the user mod and its map.
     pub custom: Option<CustomMap>,
 }
+anvil_ecs::resources!(Choice);
 
 /// A custom game's map (`GameInfo` mode 2, `SetModName` / `SetLevelName`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CustomMap {
     pub module: String,
     /// The map's resource path (`levels/world001.map`).
@@ -112,9 +117,9 @@ impl CustomMap {
         self.level.rsplit('/').next().unwrap_or(&self.level)
     }
 
-    /// The list row, "<mod> ~ <file name>" (`GameModeWindow::FormatCustomMapRow`).
+    /// The list row, "`<mod> ~ <file name>`" (`GameModeWindow::FormatCustomMapRow`).
     pub fn row(&self) -> String {
-        format!("{} ~ {}", self.module, self.file_name())
+        format!(self.module, " ~ ", self.file_name())
     }
 }
 
@@ -149,7 +154,7 @@ pub fn available_arenas(root: &str) -> Vec<usize> {
 }
 
 pub fn arena_map(letter: &str) -> String {
-    format!("maps/survivalworld_{}.map", letter.to_ascii_lowercase())
+    format!("maps/survivalworld_", letter.to_ascii_lowercase(), ".map")
 }
 
 impl Choice {
@@ -205,12 +210,14 @@ pub fn is_ultimate_veteran(g: &Gdc) -> bool {
     (g.info.last_difficulty >> 4) & 3 == 3 && g.info.difficulty() == 2
 }
 
-#[derive(Resource, Clone)]
+#[derive(Clone)]
 pub struct LoadedCharacter(pub Gdc);
+anvil_ecs::resources!(LoadedCharacter);
 
 /// Where the player should appear; absent until known.
-#[derive(Resource, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PlayerStart(pub Vec3);
+anvil_ecs::resources!(PlayerStart);
 
 pub fn mode_for(gdc: &Gdc) -> (usize, bool) {
     (
@@ -236,7 +243,7 @@ pub fn write_user_file(what: &str, file: &str, contents: impl AsRef<[u8]>) {
 /// [`write_user_file`], telling whether the file was written.
 pub fn try_write_user_file(what: &str, file: &str, contents: impl AsRef<[u8]>) -> bool {
     if file.contains(LIVE_SAVES) {
-        error!("{what}: refusing to write {file}");
+        error!(what, ": refusing to write ", file);
         return false;
     }
     match path::parent(file)
@@ -244,11 +251,11 @@ pub fn try_write_user_file(what: &str, file: &str, contents: impl AsRef<[u8]>) -
         .and_then(|_| fs::write(file, contents.as_ref()))
     {
         Ok(()) => {
-            info!("{what}: saved {file}");
+            info!(what, ": saved ", file);
             true
         }
         Err(e) => {
-            error!("{what}: could not write {file}: {e}");
+            error!(what, ": could not write ", file, ": ", e);
             false
         }
     }
@@ -285,8 +292,9 @@ pub fn cache_dir() -> String {
 }
 
 /// The port's save folder; default `<`[`data_dir`]`>/save`, a test gives each game its own.
-#[derive(Resource, Clone, Debug)]
+#[derive(Clone)]
 pub struct SaveDir(pub String);
+anvil_ecs::resources!(SaveDir);
 
 impl Default for SaveDir {
     fn default() -> Self {
@@ -300,8 +308,8 @@ impl SaveDir {
     }
 }
 
-#[derive(Resource)]
 pub struct DifficultyUnlock(pub usize);
+anvil_ecs::resources!(DifficultyUnlock);
 
 /// Highest unlocked difficulty of a character (`greatest_difficulty` 3 means none).
 pub fn unlocked(g: &Gdc) -> usize {
@@ -315,7 +323,7 @@ pub fn is_dead(g: &Gdc) -> bool {
     g.header.hardcore != 0 && g.stats.deaths > 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DifficultyOption {
     Normal,
     Veteran,
@@ -432,7 +440,7 @@ impl Choice {
         } else {
             "user"
         };
-        path::join(&save_dir.join(kind), &format!("_{name}"))
+        path::join(&save_dir.join(kind), &text!("_", name))
     }
 
     /// The folder of the account-wide files (`GameEngine::GetSharedSavePath`): the save folder for the
@@ -461,7 +469,7 @@ impl Choice {
         let path = self.save_file(&path::join(&rel, "map.dat"))?;
         let bytes = fs::read(&path).ok()?;
         MapDat::parse(&bytes)
-            .inspect_err(|e| warn!("{path}: {e:#}"))
+            .inspect_err(|e| warn!(path, ": ", e))
             .ok()
     }
 
@@ -474,10 +482,11 @@ impl Choice {
         let dat = self.read_map_dat(difficulty)?;
         (!dat.mod_name.eq_ignore_ascii_case(self.mod_name())).then(|| {
             format!(
-                "{} was saved in {}; the pick is {}",
                 self.map_path(),
+                " was saved in ",
                 mod_label(&dat.mod_name),
-                mod_label(self.mod_name()),
+                "; the pick is ",
+                mod_label(self.mod_name())
             )
         })
     }

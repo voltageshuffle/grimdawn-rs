@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-render"
 version.workspace = true
@@ -10,8 +13,7 @@ license = "MIT"
 [features]
 # Dev builds: the `GD_*` hook reads and the dev-gated render code (`GD_FPS` effect counters).
 dev = ["gd-game-core/dev", "anvil-gfx/gputime"]
-default = ["receiver-depth-compute"]
-# Compile-time rendering algorithm choices (off unless named in `default`). Each is a `cfg` on the Rust side and, when
+# Compile-time rendering algorithm choices (all off). Each is a `cfg` on the Rust side and, when
 # shaders change, a define in `build.rs` `FEATURE_DEFINES`. Features in one group exclude each other (`lib.rs` refuses
 # the build); pick them with `--features gd-render/<name>`.
 # Sun and point shadow receivers' filter (replaces the 4-tap plus pattern; mutually exclusive): one comparison tap.
@@ -67,15 +69,11 @@ hdr-r11g11b10 = []
 # Point lights: a per-screen-tile light mask of the main view is built each frame and ANDed with each draw's mask in
 # the world, terrain and decal fragment shaders (replaces the per-draw masks alone).
 lights-tiled = []
-# Sun receiver depth: the 16x16-block minimum of the scene depth is one compute dispatch writing the readback buffer
-# (replaces the two raster downsample passes and the texture copy).
-receiver-depth-compute = []
 
 [dependencies]
-anyhow.workspace = true
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true, features = ["bytemuck"] }
+anvil-base = { workspace = true }
 anvil-utils = { workspace = true }
 anvil-tasks = { workspace = true }
 anvil-app = { workspace = true }
@@ -85,9 +83,8 @@ anvil-platform = { workspace = true }
 gd-game-core = { path = "../gd-game-core" }
 gd-sim = { path = "../gd-sim" }
 anvil-scene = { workspace = true }
-log.workspace = true
-bytemuck.workspace = true
 
 [build-dependencies]
-# Compiles the shaders (slangc, LZ4-HC table, layout check).
+# Compiles the shaders (slangc, LZ4 table, layout check).
 anvil-shader-build = { workspace = true }
+anvil-platform = { workspace = true }

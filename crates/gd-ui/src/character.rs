@@ -96,9 +96,9 @@ pub fn rarity_key(index: u32) -> Option<&'static str> {
 /// (the name's, [`name_color`]) both live under it.
 pub(crate) fn color_field(key: &str) -> String {
     if key.starts_with("artifact") {
-        format!("{key}Color")
+        format!(key, "Color")
     } else {
-        format!("{key}ItemColor")
+        format!(key, "ItemColor")
     }
 }
 
@@ -134,10 +134,10 @@ pub(crate) fn item_cell(
         && let Some(key) = rarity_key(info.resolved.display_color_index())
         && let Some(rec) = ui.data.db.get("records/game/gameiteminfo.dbr")
     {
-        let c = |k: &str| rec.f32(&format!("{}.{k}", color_field(key))).unwrap_or(0.0);
+        let c = |k: &str| rec.f32(&text!(color_field(key), ".", k)).unwrap_or(0.0);
         let color = Color::srgba(c("r"), c("g"), c("b"), c("a"));
         let tex = rec
-            .str(&format!("{key}ItemBackground"))
+            .str(&text!(key, "ItemBackground"))
             .unwrap_or("ui/character/itembackground.tex")
             .to_string();
         if c("a") > 0.0
@@ -176,7 +176,7 @@ pub(crate) fn item_cell(
             &tb,
             "records/ui/styles/text/style_textwhite_sizes_bold.dbr",
             Vec2::ZERO,
-            &item.stack_count.to_string(),
+            &text!(item.stack_count),
         );
     }
 }
@@ -198,7 +198,7 @@ pub(crate) fn grid_item(
             .db
             .get("records/ui/character/characterinventory/inventory_grid0.dbr")
     {
-        let c = |k: &str, d: f32| g.f32(&format!("failsRequirementsColor{k}")).unwrap_or(d);
+        let c = |k: &str, d: f32| g.f32(&text!("failsRequirementsColor", k)).unwrap_or(d);
         ui.solid(
             r,
             Color::srgba(
@@ -301,11 +301,11 @@ pub fn build(
     let bag_count = inv.map_or(1, |i| i.bags.len());
     let shown = inv.map(|i| i.bag_tab).filter(|&t| t >= 1 && t < bag_count);
     if let Some(t) = shown {
-        ui.bitmap_field(&field(&format!("inventoryTab{t}Bitmap")), o);
+        ui.bitmap_field(&field(&text!("inventoryTab", t, "Bitmap")), o);
     }
     for i in 1..bag_count.min(6) {
         if let Some(Widget::Button { x, y, .. }) =
-            ui.widget(&field(&format!("inventoryTab{i}Button")))
+            ui.widget(&field(&text!("inventoryTab", i, "Button")))
         {
             let t = if Some(i) == shown {
                 field("inventoryTabActive")
@@ -313,7 +313,7 @@ pub fn build(
                 field("inventoryTabInactive")
             };
             if let Some((_, r)) = ui.bitmap(&t, x, y, o) {
-                ui.record_path_button_sound(r, &field(&format!("inventoryTab{i}Button")));
+                ui.record_path_button_sound(r, &field(&text!("inventoryTab", i, "Button")));
                 layout.bag_tabs.push((i, r));
             }
         }
@@ -397,20 +397,20 @@ pub fn build(
     // open page's `tabNBitmap` (`CharacterWindow::Render`: `pages[selected]`).
     for n in 1..=3u8 {
         if let Some(Widget::Button { x, y, w, h, .. }) =
-            ui.widget(&field(&format!("characterTab{n}Button")))
+            ui.widget(&field(&text!("characterTab", n, "Button")))
         {
             let r = URect::new(o.x + ui.sc(x), o.y + ui.sc(y), ui.sc(w), ui.sc(h));
-            ui.record_path_button_sound(r, &field(&format!("characterTab{n}Button")));
+            ui.record_path_button_sound(r, &field(&text!("characterTab", n, "Button")));
             layout.sheet_tabs.push((n, r));
         }
         if n != tab {
             continue;
         }
-        let Some(t) = ui.record(&field(&format!("characterTab{n}"))) else {
+        let Some(t) = ui.record(&field(&text!("characterTab", n))) else {
             continue;
         };
         let Some(Widget::Bitmap { bitmap, x, y }) =
-            t.str(&format!("tab{n}Bitmap")).and_then(|p| ui.widget(p))
+            t.str(&text!("tab", n, "Bitmap")).and_then(|p| ui.widget(p))
         else {
             continue;
         };
@@ -421,7 +421,7 @@ pub fn build(
         ui.bitmap(&bitmap, x, y, po);
     }
 
-    let tab_rec = field(&format!("characterTab{tab}"));
+    let tab_rec = field(&text!("characterTab", tab));
     if let Some(t) = ui.record(&tab_rec) {
         let po = o + Vec2::new(
             ui.sc(t.f32("vecX").unwrap_or(0.0)),
@@ -429,7 +429,7 @@ pub fn build(
         );
         // The rows live in the page's scroll window (`tabNScrollWindow` positionX/Y).
         let sw = t
-            .str(&format!("tab{tab}ScrollWindow"))
+            .str(&text!("tab", tab, "ScrollWindow"))
             .and_then(|p| ui.record(p));
         let content = po
             + sw.map_or(Vec2::ZERO, |w| {
@@ -712,7 +712,10 @@ fn zero_text(name: &str) -> &'static str {
 /// A canonical sheet value ("+15%", "-22%", "+2") in the engine's tag
 /// format (`tagFormatPlusPercent`, `tagFormatMinusPercent`, `tagFormatPlus`;
 /// the tags add their own spacing).
-fn tag_value<'a>(fonts: &super::text::FontCache, value: &'a str) -> alloc::borrow::Cow<'a, str> {
+fn tag_value<'a>(
+    fonts: &super::text::FontCache,
+    value: &'a str,
+) -> anvil_platform::borrow::Cow<'a, str> {
     use gd_sim::items::tooltip::{Arg, format};
     let num = |v: &str| v.parse::<f32>().ok();
     let with = |tag: &str, n: f32| {
@@ -741,8 +744,8 @@ fn tag_value<'a>(fonts: &super::text::FontCache, value: &'a str) -> alloc::borro
         None
     };
     out.map_or(
-        alloc::borrow::Cow::Borrowed(value),
-        alloc::borrow::Cow::Owned,
+        anvil_platform::borrow::Cow::Borrowed(value),
+        anvil_platform::borrow::Cow::Owned,
     )
 }
 
@@ -774,10 +777,10 @@ fn sheet_rollover(t: &gd_formats::arz::Record, k: &str, r: URect, layout: &mut I
     else {
         return;
     };
-    if let Some(roll) = t.str(&format!("{stem}Rollover")) {
+    if let Some(roll) = t.str(&text!(stem, "Rollover")) {
         layout
             .sheet_rollovers
-            .push((r, roll.to_owned(), format!("{}Number", &stem[4..])));
+            .push((r, roll.to_owned(), format!(&stem[4..], "Number")));
     }
 }
 
@@ -798,7 +801,7 @@ fn stat_list(
     layout: &mut InvLayout,
 ) {
     let items = if tab == 2 { TAB2 } else { TAB3 };
-    let field = |n: &str| format!("tab{tab}{n}");
+    let field = |n: &str| format!("tab", tab, n);
     let (Some(lb), Some(sw)) = (
         t.str(&field("ListBox")).and_then(|r| ui.record(r)),
         t.str(&field("ScrollWindow")).and_then(|r| ui.record(r)),
@@ -960,7 +963,7 @@ fn stat_list(
                         &*ui.fonts,
                         values
                             .stats
-                            .get_named(&format!("list.{key}"))
+                            .get_named(&text!("list.", key))
                             .map_or(zero_text(n), String::as_str),
                     )
                     .into_owned(),
@@ -1031,13 +1034,11 @@ fn stat_list(
                 // The row's rollover (`tab<N><Row>Rollover`, `CharacterSheetPage::HandleMouseEvent`;
                 // PORT: the whole row, clipped to the view).
                 let ry = view.y + ui.sc(*y);
-                if let Some(roll) =
-                    t.str(&field(&format!("{}Rollover", n.trim_end_matches("Text"))))
-                {
+                if let Some(roll) = t.str(&field(&text!(n.trim_end_matches("Text"), "Rollover"))) {
                     rows.push((
                         URect::new(view.x, ry, ui.sc(222.0), ui.sc(line)),
                         roll.to_owned(),
-                        format!("list.{}", n.trim_end_matches("Text")),
+                        format!("list.", n.trim_end_matches("Text")),
                     ));
                 }
                 let (label, value) = row_texts[pi].as_ref().unwrap();
@@ -1058,7 +1059,7 @@ fn stat_list(
                     if let Some(e) = e {
                         ui.commands.entity(e).put(SheetVital {
                             source: VitalSource::TagStats(
-                                Row::parse(&format!("list.{}", n.trim_end_matches("Text"))),
+                                Row::parse(&text!("list.", n.trim_end_matches("Text"))),
                                 zero_text(n).to_string(),
                             ),
                             tb,
@@ -1087,7 +1088,7 @@ fn stat_list(
                     .get("records/game/gameengine.dbr")
                     .and_then(|e| e.str("questMonsterColor").map(str::to_owned))
                     .unwrap_or_default();
-                let name = format!("{code}{}", ui.fonts.tag(&tag));
+                let name = format!(code, ui.fonts.tag(&tag));
                 let mut tb = tbox(17.0, *y, (right - left) / ui.s, line, A::Start);
                 tb.style = Some(label_style.clone());
                 let shown = fit_sheet(ui, &tb, &name);
@@ -1124,7 +1125,7 @@ fn stat_list(
                     rows.push((
                         URect::new(view.x, ry, ui.sc(222.0), ui.sc(line)),
                         roll.to_owned(),
-                        format!("list.Skill{}", i / 2),
+                        format!("list.Skill", i / 2),
                     ));
                 }
                 if *i < 4
@@ -1226,13 +1227,13 @@ fn stat_list(
     layout.sheet_list = Some(list);
 }
 
-#[derive(Component)]
 pub struct SheetContent {
     tab: u8,
     max: f32,
     s: f32,
     inv: f32,
 }
+anvil_ecs::components!(SheetContent);
 
 /// Scrolls the stats lists in place: moves the content up by `round_px(scroll × s)` and the scroll bar
 /// thumb pieces along their track. The hit rectangles ([`SheetList`]) stay at scroll 0 and shift when read.
@@ -1338,9 +1339,9 @@ fn stats_pane(
                 if values.attribute_points > 0
                     && let Some(attr) = ["Strength", "Dexterity", "Intelligence"]
                         .iter()
-                        .find(|a| k.ends_with(&format!("{a}Text")))
+                        .find(|a| k.ends_with(&format!(a, "Text")))
                     && let Some(br) = t
-                        .str(&format!("{}{attr}Button", &k[..4]))
+                        .str(&text!(&k[..4], attr, "Button"))
                         .and_then(|p| ui.record(p))
                 {
                     tb.rect.x = br.f32("bitmapPositionX").unwrap_or(0.0)
@@ -1363,7 +1364,7 @@ fn stats_pane(
                             )],
                         )
                     } else {
-                        format!("{} {f}", values.attribute_points)
+                        format!(values.attribute_points, " ", f)
                     }
                 } else if k.ends_with("LifeNumber") && !k.ends_with("RegenNumber") {
                     // `CharacterWindow::UpdatePage1`: `itow(GetCurrentLifeInt) " / " itow((int)total)`.
@@ -1464,23 +1465,21 @@ fn vital_text(stat: super::hud::Stat, v: &super::HudVitals) -> String {
 
 /// Appends [`vital_text`] to `s`.
 fn write_vital(stat: super::hud::Stat, v: &super::HudVitals, s: &mut String) {
-    use core::fmt::Write;
     // `CharacterWindow::UpdatePage1`: `GetCurrentLifeInt` / `GetCurrentMana` (≥ 0), then the total's `(int)`.
     match stat {
-        super::hud::Stat::Health => write!(
+        super::hud::Stat::Health => fmt!(
             s,
-            "{} / {}",
             super::overhead::life_int(v.health),
+            " / ",
             v.health_max.trunc() as i32
         ),
-        _ => write!(
+        _ => fmt!(
             s,
-            "{} / {}",
             v.energy.max(0.0) as i32,
+            " / ",
             v.energy_max.trunc() as i32
         ),
     }
-    .unwrap();
 }
 
 /// `HudValues::stats` row (as-is or through [`tag_value`]), or the greatest monster's name.
@@ -1495,7 +1494,6 @@ enum VitalSource {
     Monster(&'static str),
 }
 
-#[derive(Component)]
 pub struct SheetVital {
     source: VitalSource,
     tb: gd_formats::ui::TextBox,
@@ -1505,6 +1503,7 @@ pub struct SheetVital {
     s: f32,
     inv: f32,
 }
+anvil_ecs::components!(SheetVital);
 
 pub fn sheet_vitals(
     mut commands: Commands,
@@ -1536,7 +1535,13 @@ pub fn sheet_vitals(
                 }
                 (*buf).clone()
             }
-            VitalSource::Gold => super::overhead::thousands(values.gold as i64),
+            VitalSource::Gold => {
+                let t = super::overhead::thousands(values.gold as i64);
+                if t == v.shown {
+                    continue;
+                }
+                t
+            }
             VitalSource::Stats(row, fallback) => {
                 let t = row.and_then(|r| values.stats.get(r)).unwrap_or(fallback);
                 if *t == v.shown {
@@ -1570,9 +1575,6 @@ pub fn sheet_vitals(
                 (*buf).clone()
             }
         };
-        if text == v.shown {
-            continue;
-        }
         commands.entity(e).try_despawn();
         let mut ui = assets.ui(
             &mut commands,

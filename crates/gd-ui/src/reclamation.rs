@@ -70,7 +70,7 @@ impl Plugin for ReclamationUiPlugin {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ReclaimView {
     /// Refunds made (`SkillReclamation::used`; prices the next one).
     pub used: u32,
@@ -81,7 +81,7 @@ impl ReclaimView {
     pub fn put(
         slot: &mut Option<Self>,
         r: Option<&SkillReclamation>,
-        devotion: Option<&gd_game::devotion::DevotionState>,
+        devotion: Option<&gd_game_core::devotion::DevotionState>,
     ) -> bool {
         let Some(r) = r.filter(|r| r.skills_mode()) else {
             return slot.take().is_some();
@@ -106,7 +106,7 @@ impl ReclaimView {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct DevotionReclaimView {
     pub aether: u32,
 }
@@ -128,7 +128,7 @@ fn spirit_guide_inputs(
         Res<crate::state::hover::Hovered>,
         Query<&gd_render::character::Character, Without<gd_game_core::player::Player>>,
         Query<(), With<gd_game_core::player::Player>>,
-        MessageWriter<gd_game::player_orders::PlayerOrder>,
+        MessageWriter<gd_game_core::player_orders::PlayerOrder>,
     ),
     b: (
         MessageReader<ReclaimAnswer>,
@@ -151,7 +151,7 @@ fn click_spirit_guide(
     hovered: Res<crate::state::hover::Hovered>,
     npcs: Query<&gd_render::character::Character, Without<gd_game_core::player::Player>>,
     players: Query<(), With<gd_game_core::player::Player>>,
-    mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
+    mut orders: MessageWriter<gd_game_core::player_orders::PlayerOrder>,
 ) {
     if players.single().is_none()
         || capture.0
@@ -165,7 +165,7 @@ fn click_spirit_guide(
         .get(e)
         .is_ok_and(|c| data.db.get_sym(c.record).is_some_and(is_spirit_guide))
     {
-        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
+        orders.write(gd_game_core::player_orders::PlayerOrder::Interact(e));
     }
 }
 
@@ -178,7 +178,7 @@ fn use_spirit_guide(
         Without<gd_game_core::player::Player>,
     >,
     players: Query<&Transform, With<gd_game_core::player::Player>>,
-    mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
+    mut orders: MessageWriter<gd_game_core::player_orders::PlayerOrder>,
     mut tested: Local<bool>,
 ) {
     if !*tested && hooks.gameplay.use_spirit_guide {
@@ -231,11 +231,12 @@ fn answers(
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct NoPointsBox {
     open: bool,
     rects: Option<(gd_formats::ui::Rect, Option<gd_formats::ui::Rect>)>,
 }
+anvil_ecs::resources!(NoPointsBox);
 
 impl NoPointsBox {
     pub fn escape(&mut self) -> bool {

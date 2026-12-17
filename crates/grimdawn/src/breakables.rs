@@ -112,7 +112,6 @@ fn debris(mut commands: Commands, mut broke: MessageReader<Broke>, mut a: CharAs
     }
 }
 
-#[derive(Component)]
 struct Debris {
     pieces: Vec<Piece>,
     clock: drop_body::Clock,
@@ -137,6 +136,7 @@ struct Debris {
     /// materials ([`FLAG_BONE_FADE`]), made when the fade starts; `Some([])` when the mesh has none (it stays opaque).
     faded: Option<Vec<Handle<GdMaterial>>>,
 }
+anvil_ecs::components!(Debris);
 
 /// The pak of a piece's first landing on `surface` (`PlayBodyFallSound`: water is `splashSound`).
 fn fall_pak(
@@ -267,13 +267,15 @@ fn fly_debris(
         Entity,
         &GlobalTransform,
         &mut Debris,
-        Option<&gd_render::model::Skeleton>,
+        Option<(
+            &gd_render::model::Skeleton,
+            &mut anvil_scene::skin::JointPoses,
+        )>,
     )>,
-    mut joints: Query<&mut GlobalTransform, Without<Debris>>,
     mut parts: Query<&mut MeshMaterial3d<GdMaterial>>,
     mut materials: ResMut<Assets<GdMaterial>>,
     coll: Res<crate::collision::WorldCollision>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut tris: Local<Vec<drop_body::Tri>>,
 ) {
     let dt = time.delta_secs();
@@ -284,10 +286,12 @@ fn fly_debris(
             commands.entity(e).try_despawn();
             continue;
         }
-        let Some(skel) = skel else { continue };
+        let Some((skel, mut poses)) = skel else {
+            continue;
+        };
         if d.pieces.is_empty() {
             d.pieces = d.launch(gd_game_core::character::mesh_of(&meshes, &skel.msh), root);
-            debug!("debris: {} pieces, mode {}", d.pieces.len(), d.mode);
+            debug!("debris: ", d.pieces.len(), " pieces, mode ", d.mode);
         }
         let steps = d.clock.steps(dt);
         for p in &mut d.pieces {
@@ -370,12 +374,8 @@ fn fly_debris(
                     Vec3::from(body.pos),
                 ) * Affine3A::from_translation(-p.pos0)
             });
-            if let Some(&j) = skel.joints.get(i)
-                && let Ok(mut gt) = joints.get_mut(j)
-            {
-                *gt = GlobalTransform::from(
-                    moved * root_m * gd_render::model::coords_to_affine(&b.abs),
-                );
+            if let Some(slot) = poses.0.get_mut(i) {
+                *slot = moved * root_m * gd_render::model::coords_to_affine(&b.abs);
             }
         }
         // The rubble fade (module doc): one factor for the whole mesh, on per-instance material copies of the
@@ -438,12 +438,12 @@ fn spawn_debris(
 
 /// A broken mesh whose model is still loading in the background (`CharAssets::model_ready`): [`pending_debris`]
 /// spawns it once built.
-#[derive(Component)]
 struct PendingDebris {
     record: &'static str,
     tf: Transform,
     push: (Vec3, f32),
 }
+anvil_ecs::components!(PendingDebris);
 
 fn pending_debris(
     mut commands: Commands,

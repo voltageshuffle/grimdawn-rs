@@ -125,8 +125,8 @@ const LOW_MIN_HEIGHT: f32 = 1.65;
 
 /// The terrain quality is above 0 (`detailLevel` not "low"). Like `textureQuality`, read by what is built from now
 /// on.
-#[derive(Resource)]
 pub struct GrassQuality(pub bool);
+anvil_ecs::resources!(GrassQuality);
 
 impl Default for GrassQuality {
     fn default() -> Self {
@@ -138,7 +138,7 @@ impl Default for GrassQuality {
 const MAX_PER_BLOCK: usize = 350;
 const BLOCK: u32 = 9;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GrassType {
     pub texture: Sym,
     pub width: f32,
@@ -367,10 +367,9 @@ pub fn build(t: &Terrain, data: &GameData, high: bool) -> TerrainGrass {
     out
 }
 
-#[derive(Component)]
 pub struct GrassWind(pub bool);
+anvil_ecs::components!(GrassWind);
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn spawn(
     commands: &mut Commands,
     root: Entity,
@@ -444,7 +443,7 @@ pub fn grass_wind(
 }
 
 /// `Terrain::CreateGrassWind(pos, dir, radius, strength, falloff)` (world space).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct GrassWindPush {
     pub pos: Vec3,
     pub dir: Vec3,
@@ -460,11 +459,11 @@ const MOVE_STRENGTH: f32 = 3.0;
 
 /// A character's grass-disturbance facts: the `GetExtents` radius and a memo of the last cast skill's
 /// leap-class verdict.
-#[derive(Component)]
 pub struct MoveDisturbance {
     radius: f32,
     leap: Option<(gd_formats::sym::Sym, bool)>,
 }
+anvil_ecs::components!(MoveDisturbance);
 
 /// Game.dll `CharacterMovementManager::Update`: every update of a character in
 /// action state Move, Walk, Jump, Evade (or the unnamed 20) disturbs the grass at its coords with its
@@ -555,7 +554,7 @@ pub fn line_disturbances(
 }
 
 /// One point of a block's offset field (`GrassObject`, 36 bytes).
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct FieldPoint {
     /// `GrassPoint.offset`: the disturbance offset ([`PointDisturbance`]).
     off: Vec2,
@@ -567,7 +566,7 @@ struct FieldPoint {
     hold: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct FieldBlock {
     start: usize,
     cols: i32,
@@ -590,7 +589,7 @@ struct FieldMesh {
     index: Vec<u32>,
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct GrassField {
     origin: Vec3,
     spacing: f32,
@@ -608,6 +607,7 @@ pub struct GrassField {
     /// Indices of the blocks being animated (`rect` set), in the order they started.
     active: Vec<u32>,
 }
+anvil_ecs::components!(GrassField);
 
 impl GrassField {
     /// Current field offsets for initializing a renderer that missed earlier sparse writes.
@@ -834,13 +834,13 @@ const FIRST_CAPACITY: u32 = 1 << 16;
 /// layer is `affectedByWind`). Each field holds a range ([`GrassField::base`]); `writes` are the frame's changed
 /// points, which the gfx driver uploads into the GPU buffer. A despawned field's range is
 /// released by [`release_field`].
-#[derive(Resource)]
 pub struct GrassOffsets {
     pub buffer: Handle<ShaderBuffer>,
     capacity: u32,
     free: Vec<(u32, u32)>,
     pub writes: GrassWrites,
 }
+anvil_ecs::resources!(GrassOffsets);
 
 impl GrassOffsets {
     pub fn new(buffers: &mut Assets<ShaderBuffer>) -> Self {
@@ -853,7 +853,9 @@ impl GrassOffsets {
     }
 
     fn gpu(points: u32) -> ShaderBuffer {
-        ShaderBuffer::with_size(points as u64 * POINT_BYTES)
+        let mut buffer = ShaderBuffer::default();
+        buffer.resize_buffer(points as u64 * POINT_BYTES);
+        buffer
     }
 
     fn alloc(&mut self, len: u32) -> Option<u32> {
@@ -930,7 +932,6 @@ pub fn release_field(
 /// The gusts' and the disturbances' grass pushes, then each animated field: its offsets out to the GPU
 /// (`UpdateOffsetField` writes the vertex offsets before it steps the points), then the step. A new field first gets
 /// its range in [`GrassOffsets`] and its meshes the points' indices.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn grass_offsets(
     weather: Option<ResMut<crate::render::weather::WeatherState>>,
     mut disturbances: MessageReader<PointDisturbance>,
@@ -1009,13 +1010,17 @@ pub fn grass_offsets(
         if !pushes.is_empty() || !disturbances.is_empty() {
             let peak = |o: fn(&FieldPoint) -> f32| f.points.iter().map(o).fold(0.0, f32::max);
             debug!(
-                "grass field: {} pushes, {} disturbances, {} blocks animated, peak wind offset {:.3}, \
-                 disturbance offset {:.3}",
+                "grass field: ",
                 pushes.len(),
+                " pushes, ",
                 disturbances.len(),
+                " disturbances, ",
                 f.active.len(),
-                peak(|p| p.woff.length()),
-                peak(|p| p.off.length()),
+                " blocks animated, peak wind offset ",
+                Fixed(peak(|p| p.woff.length()), 3),
+                ", \
+                 disturbance offset ",
+                Fixed(peak(|p| p.off.length()), 3)
             );
         }
         let f = &mut *f;
@@ -1030,7 +1035,6 @@ pub fn grass_offsets(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn block(
     t: &Terrain,
     li: usize,

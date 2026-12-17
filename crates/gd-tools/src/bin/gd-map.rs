@@ -1,108 +1,90 @@
-//! World map tools: validate `.map` files, dump levels, render top-down PNGs.
-//! A map path may be `<archive.arc>:<entry>` to read a map inside an arc without extracting it.
-extern crate alloc;
+//! World map tools: validate `.map` files, dump levels, render top-down JPEGs.
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
 
-use alloc::collections::BTreeMap;
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::math::Float;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{eprintln, fs, println};
+use anvil_platform::{format, vec};
+
+use anvil_platform::bail;
 use anvil_platform::collections::HashMap;
-use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use anvil_platform::collections::SortedMap;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::{Fixed, Hex, Left, Right};
 use gd_formats::arc::Archive;
+use gd_formats::jpeg::{Format, Sampling};
 use gd_formats::map::{Level, MapFile};
 use gd_formats::vfs::Database;
-use std::path::{Path, PathBuf};
+use gd_tools::cli::Args;
+use gd_tools::show::{Dbg, HexWords};
 
-#[derive(Parser)]
-struct Cli {
-    #[command(subcommand)]
-    cmd: Cmd,
+const HELP: &str = "\
+World map tools
+
+Usage: gd-map <command> ...
+
+A <map> is a .map file or `<archive.arc>:<entry>`.
+
+Commands:
+  check <map>... [--game DIR]          Parse the header and every level of each map; print stats
+                                       (--game: game root for record class lookup)
+  info <map> [--regions N]             Header summary: regions, spawn points, sector names (N regions, default 20)
+  groups <map> <filter> [--members]    Instance groups whose name or kind contains the filter
+                                       (--members: print the members' uids and the regions they name)
+  clusters <map> <filter>              Connected clusters of the regions whose level name contains the filter
+  level <map> <level> [--entities N]   Summary of one level (by index or name substring); N entities listed (default 0)
+  area <map> <level> <out.jpg> [--margin N] [--scale F]
+                                       Top-down render of the levels around one level; margin in world
+                                       units (default 256), F pixels per world unit (default 2)
+  uid <map> <uid>...                   Find level entities by uid (16 bytes as in a save dump, comma-separated)
+  find <map> <record>                  Find level entities whose record path contains the substring
+  world <map> <out.jpg> [--width N]    Overview of the whole world; N pixels wide (default 4096)
+  minimap <map> <level> <out.jpg>      Write a region's minimap TGA to a JPEG
+  env <map>                            Lighting sector data: environment modifiers, day/night cycles, bloom
+  sector <map> <x> <z>                 Sector-layer ids at a world point and each layer's painted share
+  challenge <map> <filter>             Where challenge areas (sector layer 13) are painted
+";
+
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
 }
 
-#[derive(Subcommand)]
-enum Cmd {
-    /// Parse the header and every level of each map; print stats
-    Check {
-        maps: Vec<PathBuf>,
-        /// Game root for record class lookup (database layers)
-        #[arg(long)]
-        game: Option<PathBuf>,
-    },
-    /// Header summary: regions, spawn points, sector names
-    Info {
-        map: PathBuf,
-        #[arg(long, default_value_t = 20)]
-        regions: usize,
-    },
-    /// Instance groups whose name or kind contains a substring (members, linked groups)
-    Groups {
-        map: PathBuf,
-        filter: String,
-        /// Print the members' uids and the regions of the level entities they name
-        #[arg(long)]
-        members: bool,
-    },
-    /// Connected clusters of the regions whose level name contains a substring (`map::links`)
-    Clusters { map: PathBuf, filter: String },
-    /// Summary of one level (by index or name substring)
-    Level {
-        map: PathBuf,
-        level: String,
-        #[arg(long, default_value_t = 0)]
-        entities: usize,
-    },
-    /// Top-down render of the levels around one level: shaded heightfield,
-    /// water, entity dots, level outlines, spawn point
-    Area {
-        map: PathBuf,
-        level: String,
-        out: PathBuf,
-        /// Extra world units around the chosen level
-        #[arg(long, default_value_t = 256)]
-        margin: i32,
-        /// Pixels per world unit
-        #[arg(long, default_value_t = 2.0)]
-        scale: f32,
-    },
-    /// Find level entities by uid (16 bytes as in a save dump, comma-separated)
-    Uid { map: PathBuf, uid: Vec<String> },
-    /// Find level entities whose record path contains a substring (world positions)
-    Find { map: PathBuf, record: String },
-    /// Overview of the whole world: every level's heightfield + outlines
-    World {
-        map: PathBuf,
-        out: PathBuf,
-        /// Output width in pixels (height follows aspect)
-        #[arg(long, default_value_t = 4096)]
-        width: u32,
-    },
-    /// Write region i's minimap TGA to a PNG
-    Minimap {
-        map: PathBuf,
-        level: String,
-        out: PathBuf,
-    },
-    /// Lighting sector data: environment (fog layer) modifiers, day/night
-    /// cycles, bloom and adjustment entries
-    Env { map: PathBuf },
-    /// Sector-layer ids at a world point (x, z) and each layer's painted share
-    Sector { map: PathBuf, x: f32, z: f32 },
-    /// Where challenge areas (sector layer 13) are painted: per level and entry whose name or record contains
-    /// `filter`, the cell count and the world centre of its cells
-    Challenge { map: PathBuf, filter: String },
-}
-
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
-        Cmd::Check { maps, game } => {
-            let db = game
-                .map(|g| Database::open(g.to_str().unwrap()))
-                .transpose()?;
+fn tool() -> Result<()> {
+    let mut args = Args::from_env(HELP);
+    let cmd = args.command()?;
+    match cmd.as_str() {
+        "check" => {
+            let game = args.opt_str("--game")?;
+            let maps = args.strings();
+            args.finish()?;
+            let db = game.map(|g| Database::open(&g)).transpose()?;
             for m in maps {
                 check(&m, db.as_ref())?;
             }
             Ok(())
         }
-        Cmd::Info { map, regions } => info(&map, regions),
-        Cmd::Clusters { map, filter } => {
+        "info" => {
+            let regions = args.opt("--regions")?.unwrap_or(20);
+            let map = args.arg("map")?;
+            args.finish()?;
+            info(&map, regions)
+        }
+        "clusters" => {
+            let (map, filter) = (args.arg("map")?, args.arg("filter")?);
+            args.finish()?;
             let m = open_map(&map)?;
             let n = gd_formats::map::links::neighbours(&m.regions);
             let f = filter.to_lowercase();
@@ -122,18 +104,20 @@ fn main() -> Result<()> {
                     .map(|i| m.regions[*i].name.rsplit('/').next().unwrap_or(""))
                     .collect();
                 println!(
-                    "cluster {clusters}: {} regions: {}",
+                    "cluster ",
+                    clusters,
+                    ": ",
                     set.len(),
+                    " regions: ",
                     names.join(" ")
                 );
             }
             Ok(())
         }
-        Cmd::Groups {
-            map,
-            filter,
-            members,
-        } => {
+        "groups" => {
+            let members = args.flag("--members");
+            let (map, filter) = (args.arg("map")?, args.arg("filter")?);
+            args.finish()?;
             let m = open_map(&map)?;
             let f = filter.to_lowercase();
             for g in m.instance_groups.iter() {
@@ -141,61 +125,100 @@ fn main() -> Result<()> {
                     continue;
                 }
                 println!(
-                    "{:?} kind {:?}: {} entries, {} links",
-                    g.name,
-                    g.kind,
+                    Dbg(&g.name),
+                    " kind ",
+                    Dbg(&g.kind),
+                    ": ",
                     g.entries.len(),
-                    g.links.len()
+                    " entries, ",
+                    g.links.len(),
+                    " links"
                 );
                 if members {
                     for e in &g.entries {
-                        println!("    {:08x?} {:?} {:?}", e.uid, e.name, e.ints);
+                        println!(
+                            "    ",
+                            HexWords(&e.uid),
+                            " ",
+                            Dbg(&e.name),
+                            " ",
+                            Dbg(&e.ints)
+                        );
                     }
                 }
             }
             Ok(())
         }
-        Cmd::Level {
-            map,
-            level,
-            entities,
-        } => level_cmd(&map, &level, entities),
-        Cmd::Area {
-            map,
-            level,
-            out,
-            margin,
-            scale,
-        } => area(&map, &level, &out, margin, scale),
-        Cmd::World { map, out, width } => world(&map, &out, width),
-        Cmd::Uid { map, uid } => find_uid(&map, &uid),
-        Cmd::Find { map, record } => find_record(&map, &record),
-        Cmd::Minimap { map, level, out } => minimap(&map, &level, &out),
-        Cmd::Env { map } => env(&map),
-        Cmd::Sector { map, x, z } => sector_at(&map, x, z),
-        Cmd::Challenge { map, filter } => challenge_cells(&map, &filter),
+        "level" => {
+            let entities = args.opt("--entities")?.unwrap_or(0);
+            let (map, level) = (args.arg("map")?, args.arg("level")?);
+            args.finish()?;
+            level_cmd(&map, &level, entities)
+        }
+        "area" => {
+            let margin = args.opt("--margin")?.unwrap_or(256);
+            let scale = args.opt("--scale")?.unwrap_or(2.0);
+            let (map, level, out) = (args.arg("map")?, args.arg("level")?, args.arg("out")?);
+            args.finish()?;
+            area(&map, &level, &out, margin, scale)
+        }
+        "world" => {
+            let width = args.opt("--width")?.unwrap_or(4096);
+            let (map, out) = (args.arg("map")?, args.arg("out")?);
+            args.finish()?;
+            world(&map, &out, width)
+        }
+        "uid" => {
+            let map = args.arg("map")?;
+            let uid = args.strings();
+            args.finish()?;
+            find_uid(&map, &uid)
+        }
+        "find" => {
+            let (map, record) = (args.arg("map")?, args.arg("record")?);
+            args.finish()?;
+            find_record(&map, &record)
+        }
+        "minimap" => {
+            let (map, level, out) = (args.arg("map")?, args.arg("level")?, args.arg("out")?);
+            args.finish()?;
+            minimap(&map, &level, &out)
+        }
+        "env" => {
+            let map = args.arg("map")?;
+            args.finish()?;
+            env(&map)
+        }
+        "sector" => {
+            let (map, x, z) = (args.arg("map")?, args.parse("x")?, args.parse("z")?);
+            args.finish()?;
+            sector_at(&map, x, z)
+        }
+        "challenge" => {
+            let (map, filter) = (args.arg("map")?, args.arg("filter")?);
+            args.finish()?;
+            challenge_cells(&map, &filter)
+        }
+        other => bail!("unknown command ", other, " (see --help)"),
     }
 }
 
 /// A loose `.map` path, or `<archive.arc>:<entry>` (entry separators `/` or `\`).
-fn open_map(path: &Path) -> Result<MapFile> {
-    let s = path.to_string_lossy();
-    if let Some((arc, entry)) = s.split_once(':')
-        && Path::new(arc)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("arc"))
+fn open_map(path: &str) -> Result<MapFile> {
+    if let Some((arc, entry)) = path.split_once(':')
+        && anvil_platform::path::extension(arc).is_some_and(|e| e.eq_ignore_ascii_case("arc"))
     {
-        let a = Archive::open(arc).with_context(|| format!("open {arc}"))?;
+        let a = Archive::open(arc).with_context(|| format!("open ", arc))?;
         let e = a
             .find(entry)
             .or_else(|| a.find(&entry.replace('/', "\\")))
-            .with_context(|| format!("{entry} not found in {arc}"))?;
+            .with_context(|| format!(entry, " not found in ", arc))?;
         return MapFile::from_source(
-            s.into_owned(),
+            path.to_owned(),
             gd_formats::map::Source::Entry(a.open_entry(e)?),
         );
     }
-    MapFile::open(path.to_str().unwrap())
+    MapFile::open(path)
 }
 
 fn pick(m: &MapFile, s: &str) -> Result<usize> {
@@ -206,7 +229,7 @@ fn pick(m: &MapFile, s: &str) -> Result<usize> {
     }
     m.find_region(s)
         .map(|r| r.index)
-        .with_context(|| format!("no level matching {s}"))
+        .with_context(|| format!("no level matching ", s))
 }
 
 /// World-space rectangle of a level: [x0, z0, x1, z1] (terrain extent if known,
@@ -226,34 +249,44 @@ fn level_rect(m: &MapFile, i: usize, lvl: Option<&Level>) -> [f32; 4] {
     [px + mn[0], pz + mn[2], px + mx[0], pz + mx[2]]
 }
 
-fn check(path: &Path, db: Option<&Database>) -> Result<()> {
-    let t0 = std::time::Instant::now();
+fn check(path: &str, db: Option<&Database>) -> Result<()> {
+    let t0 = anvil_platform::time::Instant::now();
     let m = open_map(path)?;
     println!(
-        "{}: MAP v{} {} bytes, {} regions, {} quests, {} spawn points, {} instance groups, {} sector-data layers ({} name sectors), other header chunks {:?}, minimap blob {:?}",
-        path.display(),
+        path,
+        ": MAP v",
         m.version,
+        " ",
         m.file_len,
+        " bytes, ",
         m.regions.len(),
+        " regions, ",
         m.quests.len(),
+        " quests, ",
         m.spawn_points.len(),
+        " spawn points, ",
         m.instance_groups.len(),
+        " instance groups, ",
         m.sector_data.layer_count,
+        " sector-data layers (",
         m.sector_data.names().count(),
-        m.other_chunks
+        " name sectors), other header chunks ",
+        Dbg(&m
+            .other_chunks
             .iter()
             .map(|c| (c.id, c.len))
-            .collect::<Vec<_>>(),
-        m.minimap_blob
+            .collect::<Vec<_>>()),
+        ", minimap blob ",
+        Dbg(&m.minimap_blob)
     );
     let mut errors = 0usize;
     let mut n_ent = 0usize;
     let mut n_uid = 0usize;
     let mut n_extra = 0usize;
     let mut records: HashMap<String, usize> = HashMap::default();
-    let mut terrain_sizes: BTreeMap<(u32, u32), usize> = BTreeMap::new();
-    let mut layer_counts: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut unknown: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut terrain_sizes: SortedMap<(u32, u32), usize> = SortedMap::new();
+    let mut layer_counts: SortedMap<usize, usize> = SortedMap::new();
+    let mut unknown: SortedMap<u32, usize> = SortedMap::new();
     let (mut water, mut water_layers, mut water_paths, mut nav, mut nav_layers, mut sectors) =
         (0, 0, 0, 0, 0, 0);
     let mut rects = vec![];
@@ -263,7 +296,7 @@ fn check(path: &Path, db: Option<&Database>) -> Result<()> {
             Ok(l) => l,
             Err(e) => {
                 errors += 1;
-                eprintln!("ERROR: {e:#}");
+                eprintln!("ERROR: ", e);
                 continue;
             }
         };
@@ -318,8 +351,14 @@ fn check(path: &Path, db: Option<&Database>) -> Result<()> {
                 overlaps += 1;
                 if overlaps <= 5 {
                     println!(
-                        "  overlap: {} {:?} / {} {:?}",
-                        m.regions[ia].name, ra, m.regions[ib].name, rb
+                        "  overlap: ",
+                        m.regions[ia].name,
+                        " ",
+                        Dbg(&ra),
+                        " / ",
+                        m.regions[ib].name,
+                        " ",
+                        Dbg(&rb)
                     );
                 }
             }
@@ -329,23 +368,56 @@ fn check(path: &Path, db: Option<&Database>) -> Result<()> {
     let med = ground_err.get(ground_err.len() / 2).copied().unwrap_or(0.0);
     let p25 = ground_err.get(ground_err.len() / 4).copied().unwrap_or(0.0);
     println!(
-        "  levels parsed: {} errors: {errors}; entities {n_ent} (uid {n_uid}, extra {n_extra}); distinct records {}",
+        "  levels parsed: ",
         m.regions.len(),
+        " errors: ",
+        errors,
+        "; entities ",
+        n_ent,
+        " (uid ",
+        n_uid,
+        ", extra ",
+        n_extra,
+        "); distinct records ",
         records.len()
     );
-    println!("  terrain sizes {terrain_sizes:?}; layer counts {layer_counts:?}");
     println!(
-        "  water: {water} levels, {water_layers} layers, {water_paths} paths; pathing: {nav} levels, {nav_layers} DTLR layers; sector layers: {sectors}; unknown lvl chunks {unknown:?}"
+        "  terrain sizes ",
+        Dbg(&terrain_sizes),
+        "; layer counts ",
+        Dbg(&layer_counts)
     );
     println!(
-        "  |entity.y - terrain(x,z)|: p25 {p25:.3} median {med:.3} (n={}); xz overlaps at same y: {overlaps}",
-        ground_err.len()
+        "  water: ",
+        water,
+        " levels, ",
+        water_layers,
+        " layers, ",
+        water_paths,
+        " paths; pathing: ",
+        nav,
+        " levels, ",
+        nav_layers,
+        " DTLR layers; sector layers: ",
+        sectors,
+        "; unknown lvl chunks ",
+        Dbg(&unknown)
+    );
+    println!(
+        "  |entity.y - terrain(x,z)|: p25 ",
+        Fixed(p25, 3),
+        " median ",
+        Fixed(med, 3),
+        " (n=",
+        ground_err.len(),
+        "); xz overlaps at same y: ",
+        overlaps
     );
     let mut top: Vec<_> = records.iter().collect();
     top.sort_by(|a, b| b.1.cmp(a.1));
     println!("  top records:");
     for (r, n) in top.iter().take(15) {
-        println!("    {n:7} {r}");
+        println!("    ", Right(n, 7), " ", r);
     }
     if let Some(db) = db {
         let mut classes: HashMap<String, usize> = HashMap::default();
@@ -360,46 +432,69 @@ fn check(path: &Path, db: Option<&Database>) -> Result<()> {
         top.sort_by_key(|t| core::cmp::Reverse(t.1));
         println!("  top classes:");
         for (c, n) in top.iter().take(20) {
-            println!("    {n:7} {c}");
+            println!("    ", Right(n, 7), " ", c);
         }
     }
-    println!("  time {:.1}s", t0.elapsed().as_secs_f32());
+    println!("  time ", Fixed(t0.elapsed().as_secs_f32(), 1), "s");
     if errors > 0 {
-        bail!("{errors} level errors");
+        bail!(errors, " level errors");
     }
     Ok(())
 }
 
-fn info(path: &Path, nreg: usize) -> Result<()> {
+fn info(path: &str, nreg: usize) -> Result<()> {
     let m = open_map(path)?;
     println!(
-        "MAP v{} regions {} quests {}",
+        "MAP v",
         m.version,
+        " regions ",
         m.regions.len(),
+        " quests ",
         m.quests.len()
     );
     for s in &m.spawn_points {
         let r = &m.regions[s.region as usize];
         let w = [0, 1, 2].map(|i| r.position[i] as f32 + s.position[i]);
         println!(
-            "spawn: region {} {} local {:?} world {:?} ({})",
-            s.region, r.name, s.position, w, r.location_record
+            "spawn: region ",
+            s.region,
+            " ",
+            r.name,
+            " local ",
+            Dbg(&s.position),
+            " world ",
+            Dbg(&w),
+            " (",
+            r.location_record,
+            ")"
         );
     }
     for r in m.regions.iter().take(nreg) {
         println!(
-            "{:4} {:45} pos {:?} bbox c{:?} h{:?} lvl@{:#x}+{} map@{:#x}+{} {} {} {}",
-            r.index,
-            r.name,
-            r.position,
-            r.bbox.center,
-            r.bbox.half,
-            r.level_offset,
+            Right(r.index, 4),
+            " ",
+            Left(&r.name, 45),
+            " pos ",
+            Dbg(&r.position),
+            " bbox c",
+            Dbg(&r.bbox.center),
+            " h",
+            Dbg(&r.bbox.half),
+            " lvl@",
+            "0x",
+            Hex(r.level_offset),
+            "+",
             r.level_size,
-            r.minimap_offset,
+            " map@",
+            "0x",
+            Hex(r.minimap_offset),
+            "+",
             r.minimap_size,
+            " ",
             r.location_record,
+            " ",
             r.shrine_record,
+            " ",
             r.extra2
         );
     }
@@ -417,18 +512,23 @@ fn info(path: &Path, nreg: usize) -> Result<()> {
         .map(|r| (&r.name, &r.extra2))
         .take(5)
         .collect();
-    println!("non-empty shrine_record: {e1:?}\nnon-empty extra2: {e2:?}");
+    println!(
+        "non-empty shrine_record: ",
+        Dbg(&e1),
+        "\nnon-empty extra2: ",
+        Dbg(&e2)
+    );
     for (n, t) in m.sector_data.names().take(10) {
-        println!("sector name: {n:?} -> {t:?}");
+        println!("sector name: ", Dbg(&n), " -> ", Dbg(&t));
     }
-    let mut kinds: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut kinds: SortedMap<&str, (usize, usize)> = SortedMap::new();
     for g in m.instance_groups.iter() {
         let k = kinds.entry(g.kind.as_str()).or_default();
         k.0 += 1;
         k.1 += (!g.links.is_empty()) as usize;
     }
-    println!("instance group kinds (groups, with links): {kinds:?}");
-    if std::env::var_os("GD_IG_NAMES").is_some() {
+    println!("instance group kinds (groups, with links): ", Dbg(&kinds));
+    if anvil_platform::env::var(c"GD_IG_NAMES").is_some() {
         for g in m
             .instance_groups
             .iter()
@@ -442,19 +542,22 @@ fn info(path: &Path, nreg: usize) -> Result<()> {
                     m.regions.iter().find(|r| r.id == rid).map(|r| {
                         let p = [0, 1, 2].map(|k| r.position[k] as f32 + e.floats[k]);
                         format!(
-                            "{} ({:.0},{:.0},{:.0})",
                             r.name.rsplit('/').next().unwrap_or(""),
-                            p[0],
-                            p[1],
-                            p[2]
+                            " (",
+                            Fixed(p[0], 0),
+                            ",",
+                            Fixed(p[1], 0),
+                            ",",
+                            Fixed(p[2], 0),
+                            ")"
                         )
                     })
                 })
                 .collect();
-            println!("DE {:?} links={} {w:?}", g.name, g.links.len());
+            println!("DE ", Dbg(&g.name), " links=", g.links.len(), " ", Dbg(&w));
         }
     }
-    if let Ok(kind) = std::env::var("GD_IG_KIND") {
+    if let Some(kind) = anvil_platform::env::var(c"GD_IG_KIND") {
         for g in m.instance_groups.iter().filter(|g| g.kind == kind) {
             let w: Vec<_> = g
                 .entries
@@ -463,13 +566,29 @@ fn info(path: &Path, nreg: usize) -> Result<()> {
                     let rid = e.ints.map(|i| i as u32);
                     m.regions.iter().find(|r| r.id == rid).map(|r| {
                         let p = [0, 1, 2].map(|k| r.position[k] as f32 + e.floats[k]);
-                        format!("{:?} ({:.0},{:.0},{:.0})", e.uid, p[0], p[1], p[2])
+                        format!(
+                            HexWords(&e.uid),
+                            " (",
+                            Fixed(p[0], 0),
+                            ",",
+                            Fixed(p[1], 0),
+                            ",",
+                            Fixed(p[2], 0),
+                            ")"
+                        )
                     })
                 })
                 .collect();
             println!(
-                "{kind} {:?} id {:?} links {:?} {w:?}",
-                g.name, g.group_id, g.links
+                kind,
+                " ",
+                Dbg(&g.name),
+                " id ",
+                Dbg(&g.group_id),
+                " links ",
+                Dbg(&g.links),
+                " ",
+                Dbg(&w)
             );
         }
     }
@@ -480,121 +599,170 @@ fn info(path: &Path, nreg: usize) -> Result<()> {
         .take(3)
     {
         println!(
-            "linked group {:?} kind {:?} id {:?} links {:?}",
-            g.name, g.kind, g.group_id, g.links
+            "linked group ",
+            Dbg(&g.name),
+            " kind ",
+            Dbg(&g.kind),
+            " id ",
+            Dbg(&g.group_id),
+            " links ",
+            Dbg(&g.links)
         );
         for e in g.entries.iter().take(3) {
             println!(
-                "  entry {:?} {:?} ints {:?} floats {:?}",
-                e.uid, e.name, e.ints, e.floats
+                "  entry ",
+                HexWords(&e.uid),
+                " ",
+                Dbg(&e.name),
+                " ints ",
+                Dbg(&e.ints),
+                " floats ",
+                Dbg(&e.floats)
             );
         }
     }
     println!(
-        "sector-data tail (layers 4..): {}",
+        "sector-data tail (layers 4..): ",
         match m.sector_data.tail_layers() {
-            Ok(t) => format!("{} day/night entries", t.daynight.len()),
-            Err(e) => format!("undecodable: {e:#}"),
+            Ok(t) => format!(t.daynight.len(), " day/night entries"),
+            Err(e) => format!("undecodable: ", e),
         }
     );
     Ok(())
 }
 
-fn level_cmd(path: &Path, sel: &str, nent: usize) -> Result<()> {
+fn level_cmd(path: &str, sel: &str, nent: usize) -> Result<()> {
     let m = open_map(path)?;
     let i = pick(&m, sel)?;
     let r = &m.regions[i];
     let l = m.level(i)?;
     println!(
-        "{} pos {:?} LVL v{} bbox {:?}",
-        r.name, r.position, l.version, l.bbox
+        r.name,
+        " pos ",
+        Dbg(&r.position),
+        " LVL v",
+        l.version,
+        " bbox ",
+        Dbg(&l.bbox)
     );
-    println!("records {} entities {}", l.records.len(), l.entities.len());
+    println!("records ", l.records.len(), " entities ", l.entities.len());
     if let Some(t) = &l.terrain {
         let (mn, mx) = t
             .heights
             .iter()
             .fold((f32::MAX, f32::MIN), |a, &h| (a.0.min(h), a.1.max(h)));
         println!(
-            "terrain {}x{} h0 {} rest {:?} heights {mn:.2}..{mx:.2} trailer {} layers:",
-            t.width, t.height, t.header0, t.header_rest, t.trailer
+            "terrain ",
+            t.width,
+            "x",
+            t.height,
+            " h0 ",
+            t.header0,
+            " rest ",
+            Dbg(&t.header_rest),
+            " heights ",
+            Fixed(mn, 2),
+            "..",
+            Fixed(mx, 2),
+            " trailer ",
+            t.trailer,
+            " layers:"
         );
         for ly in &t.layers {
             println!(
-                "  {} weights {}",
+                "  ",
                 ly.name,
+                " weights ",
                 ly.weights.as_ref().map_or(0, |w| w.len())
             );
         }
-        let mut hist = BTreeMap::new();
+        let mut hist = SortedMap::new();
         for b in &t.layer_mask {
             *hist.entry(*b).or_insert(0) += 1;
         }
         println!(
-            "  layer_mask byte histogram (top): {:?}",
-            hist.iter().take(12).collect::<Vec<_>>()
+            "  layer_mask byte histogram (top): ",
+            Dbg(&hist.iter().take(12).collect::<Vec<_>>())
         );
     }
     if let Some(w) = &l.water {
         println!(
-            "water v{} types {:?}",
+            "water v",
             w.version,
-            w.types.iter().map(|t| &t.name).collect::<Vec<_>>()
+            " types ",
+            Dbg(&w.types.iter().map(|t| &t.name).collect::<Vec<_>>())
         );
         for ly in &w.layers {
             println!(
-                "  layer {} h {} uv {:?} blocks {}",
+                "  layer ",
                 ly.water_type,
+                " h ",
                 ly.height,
-                ly.uv,
+                " uv ",
+                Dbg(&ly.uv),
+                " blocks ",
                 ly.blocks.len()
             );
             if let Some(b) = ly.blocks.first() {
-                println!("    block0 idx {} {:?}", b.index, b.data);
+                println!("    block0 idx ", b.index, " ", Dbg(&b.data));
             }
         }
         for p in &w.paths {
             println!(
-                "  path {} {} pts {} first {:?}",
+                "  path ",
                 p.water_type,
+                " ",
                 p.value,
+                " pts ",
                 p.points.len(),
-                p.points.first()
+                " first ",
+                Dbg(&p.points.first())
             );
         }
     }
     if let Some(s) = &l.sector_layers {
         println!(
-            "sector layers {}x{} x{} palettes {:?}",
+            "sector layers ",
             s.width,
+            "x",
             s.height,
+            " x",
             s.palettes.len(),
-            s.palettes.iter().map(|p| p.len()).collect::<Vec<_>>()
+            " palettes ",
+            Dbg(&s.palettes.iter().map(|p| p.len()).collect::<Vec<_>>())
         );
     }
     if let Some(p) = &l.pathing {
         println!(
-            "pathing tiles {:?}..{:?} groups {} layers {}",
-            p.tile_min,
-            p.tile_max,
+            "pathing tiles ",
+            Dbg(&p.tile_min),
+            "..",
+            Dbg(&p.tile_max),
+            " groups ",
             p.tiles.len(),
+            " layers ",
             p.layer_count()
         );
         if let Some(t) = p.tiles.first().and_then(|t| t.first()) {
-            println!("  first layer {:?}", t.header);
+            println!("  first layer ", Dbg(&t.header));
         }
     }
     for u in &l.unknown {
-        println!("unknown chunk {} {} bytes", u.id, u.len);
+        println!("unknown chunk ", u.id, " ", u.len, " bytes");
     }
     for e in l.entities.iter().take(nent) {
         println!(
-            "  {} pos {:?} rot {:?} scale {:?} uid {:?} extra {}",
+            "  ",
             l.record_of(e),
-            e.position,
-            e.rotation,
-            e.scale(),
-            e.uid,
+            " pos ",
+            Dbg(&e.position),
+            " rot ",
+            Dbg(&e.rotation),
+            " scale ",
+            Dbg(&e.scale),
+            " uid ",
+            Dbg(&e.uid.as_ref().map(|u| HexWords(u).to_string())),
+            " extra ",
             e.extra.as_ref().map_or(0, |x| x.len())
         );
     }
@@ -679,13 +847,10 @@ impl Canvas {
             }
         }
     }
-    fn save(&self, path: &Path) -> Result<()> {
-        let f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        let mut enc = png::Encoder::new(f, self.w, self.h);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()?.write_image_data(&self.px)?;
-        println!("wrote {} ({}x{})", path.display(), self.w, self.h);
+    fn save(&self, path: &str) -> Result<()> {
+        let jpg = gd_formats::jpeg::encode(self.w, self.h, Format::Rgb, Sampling::Full, &self.px);
+        fs::write(path, &jpg)?;
+        println!("wrote ", path, " (", self.w, "x", self.h, ")");
         Ok(())
     }
 }
@@ -711,7 +876,7 @@ fn entity_color(rec: &str) -> Option<[u8; 3]> {
     })
 }
 
-fn area(path: &Path, sel: &str, out: &Path, margin: i32, scale: f32) -> Result<()> {
+fn area(path: &str, sel: &str, out: &str, margin: i32, scale: f32) -> Result<()> {
     let m = open_map(path)?;
     let i = pick(&m, sel)?;
     let center = m.level(i)?;
@@ -804,15 +969,17 @@ fn area(path: &Path, sel: &str, out: &Path, margin: i32, scale: f32) -> Result<(
         );
     }
     println!(
-        "{} levels drawn around {} ({:?})",
         sel_levels.len(),
+        " levels drawn around ",
         m.regions[i].name,
-        cr
+        " (",
+        Dbg(&cr),
+        ")"
     );
     c.save(out)
 }
 
-fn world(path: &Path, out: &Path, width: u32) -> Result<()> {
+fn world(path: &str, out: &str, width: u32) -> Result<()> {
     let m = open_map(path)?;
     let rects: Vec<[f32; 4]> = (0..m.regions.len())
         .map(|i| level_rect(&m, i, None))
@@ -858,13 +1025,13 @@ fn world(path: &Path, out: &Path, width: u32) -> Result<()> {
         );
     }
     println!(
-        "world bounds x {}..{} z {}..{}, heights {hmin}..{hmax}",
-        b[0], b[2], b[1], b[3]
+        "world bounds x ",
+        b[0], "..", b[2], " z ", b[1], "..", b[3], ", heights ", hmin, "..", hmax
     );
     c.save(out)
 }
 
-fn minimap(path: &Path, sel: &str, out: &Path) -> Result<()> {
+fn minimap(path: &str, sel: &str, out: &str) -> Result<()> {
     let m = open_map(path)?;
     let i = pick(&m, sel)?;
     // Rows in file order, as the engine uploads them.
@@ -883,7 +1050,7 @@ fn minimap(path: &Path, sel: &str, out: &Path) -> Result<()> {
     c.save(out)
 }
 
-fn find_record(path: &Path, needle: &str) -> Result<()> {
+fn find_record(path: &str, needle: &str) -> Result<()> {
     let m = open_map(path)?;
     let needle = needle.to_ascii_lowercase();
     for (i, r) in m.regions.iter().enumerate() {
@@ -896,22 +1063,30 @@ fn find_record(path: &Path, needle: &str) -> Result<()> {
                     r.position[1] as f32 + e.position[1],
                     r.position[2] as f32 + e.position[2],
                 ];
-                println!("{} {rec} local {:?} world {:?}", r.name, e.position, w);
+                println!(
+                    r.name,
+                    " ",
+                    rec,
+                    " local ",
+                    Dbg(&e.position),
+                    " world ",
+                    Dbg(&w)
+                );
             }
         }
     }
     Ok(())
 }
 
-fn find_uid(path: &Path, uids: &[String]) -> Result<()> {
+fn find_uid(path: &str, uids: &[String]) -> Result<()> {
     let m = open_map(path)?;
     let want = uids
         .iter()
         .map(|s| {
             let b: Vec<u8> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            let b: [u8; 16] = b
-                .try_into()
-                .map_err(|b: Vec<u8>| anyhow::anyhow!("uid {s:?}: {} bytes, want 16", b.len()))?;
+            let b: [u8; 16] = <[u8; 16]>::try_from(&b[..]).ok().with_context(|| {
+                anvil_platform::text!("uid ", Dbg(s), ": ", b.len(), " bytes, want 16")
+            })?;
             Ok(gd_formats::map::uid_words(&b))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -919,59 +1094,102 @@ fn find_uid(path: &Path, uids: &[String]) -> Result<()> {
         let Ok(l) = m.level(i) else { continue };
         for e in &l.entities {
             if let Some(u) = e.uid.filter(|u| want.contains(u)) {
-                println!("{u:?} {} {} {:?}", r.name, l.record_of(e), e.position);
+                println!(
+                    HexWords(&u),
+                    " ",
+                    r.name,
+                    " ",
+                    l.record_of(e),
+                    " ",
+                    Dbg(&e.position)
+                );
             }
         }
     }
     Ok(())
 }
 
-fn env(path: &Path) -> Result<()> {
+fn env(path: &str) -> Result<()> {
     use gd_formats::map::sector::{EnvironmentFields, SectorEntry};
     let m = open_map(path)?;
     if let Some((_, entries)) = m.sector_data.layers.first() {
         for e in entries {
-            if let SectorEntry::Fog(b, v) = e
-                && let Some(f) = EnvironmentFields::from_dwords(v)
-            {
-                println!("environment {:?} {:?}: {f:?}", b.name, b.ints);
+            if let SectorEntry::Fog(b, v) = e {
+                let f = EnvironmentFields::from_dwords(v);
+                println!(
+                    "environment ",
+                    Dbg(&b.name),
+                    " ",
+                    Dbg(&b.ints),
+                    ": ",
+                    Dbg(&f)
+                );
             }
         }
     }
     let t = m.sector_data.tail_layers()?;
     for (b, d) in &t.daynight {
         println!(
-            "daynight {:?} {:?}: v{} sunset {} sunrise {} night {:?} sun {} {} keys {:?}",
-            b.name,
-            b.ints,
+            "daynight ",
+            Dbg(&b.name),
+            " ",
+            Dbg(&b.ints),
+            ": v",
             d.version,
+            " sunset ",
             d.sunset,
+            " sunrise ",
             d.sunrise,
-            d.night,
+            " night ",
+            Dbg(&d.night),
+            " sun ",
             d.sun_azimuth,
+            " ",
             d.sun_min_angle,
-            d.keys
+            " keys ",
+            Dbg(&d.keys)
         );
     }
     for c in &t.later.challenge {
         println!(
-            "challenge {:?} {:?}: {}",
-            c.base.name, c.base.ints, c.record
+            "challenge ",
+            Dbg(&c.base.name),
+            " ",
+            Dbg(&c.base.ints),
+            ": ",
+            c.record
         );
     }
     for b in &t.later.bloom {
-        println!("bloom {:?} {:?}: {:?}", b.base.name, b.base.ints, b.params);
+        println!(
+            "bloom ",
+            Dbg(&b.base.name),
+            " ",
+            Dbg(&b.base.ints),
+            ": ",
+            Dbg(&b.params)
+        );
     }
     for a in &t.later.adjustment {
         println!(
-            "adjustment {:?} {:?}: brightness {} contrast {} saturation {} tint {:?}",
-            a.base.name, a.base.ints, a.brightness, a.contrast, a.saturation, a.tint
+            "adjustment ",
+            Dbg(&a.base.name),
+            " ",
+            Dbg(&a.base.ints),
+            ": brightness ",
+            a.brightness,
+            " contrast ",
+            a.contrast,
+            " saturation ",
+            a.saturation,
+            " tint ",
+            Dbg(&a.tint)
         );
     }
     Ok(())
 }
 
-fn sector_at(path: &Path, x: f32, z: f32) -> Result<()> {
+fn sector_at(path: &str, x: f32, z: f32) -> Result<()> {
     use gd_formats::map::sector::SECTOR_LAYER_NAMES;
     let m = open_map(path)?;
     for i in 0..m.regions.len() {
@@ -984,8 +1202,15 @@ fn sector_at(path: &Path, x: f32, z: f32) -> Result<()> {
         let r = &m.regions[i];
         let (lx, lz) = (x - r.position[0] as f32, z - r.position[2] as f32);
         println!(
-            "{} local ({lx:.1}, {lz:.1}) grid {}x{}",
-            r.name, s.width, s.height
+            r.name,
+            " local (",
+            Fixed(lx, 1),
+            ", ",
+            Fixed(lz, 1),
+            ") grid ",
+            s.width,
+            "x",
+            s.height
         );
         for (li, name) in SECTOR_LAYER_NAMES.iter().enumerate().take(s.palettes.len()) {
             let (cx, cz) = (
@@ -1002,15 +1227,24 @@ fn sector_at(path: &Path, x: f32, z: f32) -> Result<()> {
                 .find(|(v, _)| *v == id)
                 .map(|(_, g)| *g);
             println!(
-                "  {li:2} {name:12} id {id:3} guid {guid:?} painted {:.0}%",
-                100.0 * painted as f32 / (s.width * s.height) as f32
+                "  ",
+                Right(li, 2),
+                " ",
+                Left(name, 12),
+                " id ",
+                Right(id, 3),
+                " guid ",
+                Dbg(&guid),
+                " painted ",
+                Fixed(100.0 * painted as f32 / (s.width * s.height) as f32, 0),
+                "%"
             );
         }
     }
     Ok(())
 }
 
-fn challenge_cells(path: &Path, filter: &str) -> Result<()> {
+fn challenge_cells(path: &str, filter: &str) -> Result<()> {
     let m = open_map(path)?;
     let entries = &m.sector_data.tail_layers()?.later.challenge;
     let f = filter.to_lowercase();
@@ -1049,13 +1283,18 @@ fn challenge_cells(path: &Path, filter: &str) -> Result<()> {
                 .copied()
                 .unwrap_or_default();
             println!(
-                "{} {:?}: {} cells, inside at {:.1},{:.1} ({})",
                 r.name,
-                e.base.name,
+                " ",
+                Dbg(&e.base.name),
+                ": ",
                 cells.len(),
-                r.position[0] as f32 + bx as f32 + 0.5,
-                r.position[2] as f32 + bz as f32 + 0.5,
-                e.record
+                " cells, inside at ",
+                Fixed(r.position[0] as f32 + bx as f32 + 0.5, 1),
+                ",",
+                Fixed(r.position[2] as f32 + bz as f32 + 0.5, 1),
+                " (",
+                e.record,
+                ")"
             );
         }
     }

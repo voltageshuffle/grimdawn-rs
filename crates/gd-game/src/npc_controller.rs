@@ -30,7 +30,7 @@ use gd_sim::anim::AnimType;
 pub const DEFAULT_CONTROLLER: &str = "records/controllers/npc/ai_npcdefault02.dbr";
 
 /// Which `ControllerNpc2` state the NPC is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NpcState {
     Idle,
     LongIdle,
@@ -39,7 +39,7 @@ pub enum NpcState {
 }
 
 /// `ControllerNpc2`: the controller record's idle fields and the current state's timer.
-#[derive(Component, Debug, Clone)]
+#[derive(Clone)]
 pub struct NpcController {
     /// `npcIdleTimeMin` / `npcIdleTimeMax` (ms).
     pub idle_ms: (i32, i32),
@@ -48,6 +48,7 @@ pub struct NpcController {
     pub state: NpcState,
     pub left_ms: f32,
 }
+anvil_ecs::components!(NpcController);
 
 impl NpcController {
     /// Missing fields 0, as `ControllerNpc2::Load` reads them.
@@ -118,7 +119,7 @@ pub fn attach_npc_controllers(
             .zip(rt.as_ref())
             .is_some_and(|(a, rt)| rt.story.entities.spawn_animation.contains(&a.0));
         if spawn_anim && c.play_scripted(AnimType::Spawn) {
-            debug!("{}: npc spawn animation", c.record);
+            debug!(c.record, ": npc spawn animation");
         }
         let ctl = rec.str("controller").unwrap_or(DEFAULT_CONTROLLER);
         commands.entity(e).try_put(NpcController::load(&data, ctl));
@@ -143,7 +144,7 @@ pub fn npc_idle(time: Res<Time>, mut npcs: Query<(&mut NpcController, &mut Chara
         match n.state {
             NpcState::Idle if c.anims.has(AnimType::Walk) => n.enter(NpcState::Idle, c),
             NpcState::Idle => {
-                debug!("{}: npc long idle", c.record);
+                debug!(c.record, ": npc long idle");
                 n.enter(NpcState::LongIdle, c);
             }
             NpcState::LongIdle if !n.idle_loop => n.enter(NpcState::Idle, c),

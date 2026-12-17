@@ -96,7 +96,7 @@ enum Kind {
     Cube,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Textures {
     cache: [WeakHandles<Image, u8>; 4],
     /// Ribbon materials by texture, one table for each blend ([`Textures::ribbon_material`]).
@@ -106,6 +106,7 @@ pub struct Textures {
     in_flight: Vec<bool>,
     fresh: gd_game_core::weak_cache::Fresh<Handle<Image>>,
 }
+anvil_ecs::resources!(Textures);
 
 pub struct TexturePlugin;
 
@@ -174,7 +175,7 @@ impl Textures {
             self.loading.push(anvil_tasks::Job::spawn(move || {
                 let name = key.as_str();
                 let img = decode(&data, name)
-                    .inspect_err(|e| warn!("texture {name}: {e:#}"))
+                    .inspect_err(|e| warn!("texture ", name, ": ", e))
                     .ok();
                 (key, img)
             }));
@@ -296,7 +297,7 @@ fn collect_texture_loads(
 }
 
 /// The decoded image and its [`min_alpha`].
-pub fn decode(data: &GameData, key: &str) -> anyhow::Result<(Image, u8)> {
+pub fn decode(data: &GameData, key: &str) -> anvil_platform::error::Result<(Image, u8)> {
     data.vfs
         .read(key)
         .and_then(Tex::parse_owned)
@@ -364,9 +365,9 @@ impl Textures {
         }
         let img = decode(data, key.as_str()).inspect_err(|e| {
             if warn_miss {
-                warn!("texture {key}: {e:#}");
+                warn!("texture ", key, ": ", e);
             } else {
-                debug!("texture {key}: {e:#}");
+                debug!("texture ", key, ": ", e);
             }
         });
         let h = img.ok().map(|(img, a)| (images.add(img), a));
@@ -424,7 +425,7 @@ impl Textures {
                 Some(images.add(img))
             });
         if h.is_none() {
-            warn!("cube texture {key}: not a usable cube map");
+            warn!("cube texture ", key, ": not a usable cube map");
         }
         self.insert(Kind::Cube, key, h.as_ref().map(|h| (h, 0)));
         h
@@ -475,7 +476,7 @@ fn skipped_mips(width: u32, height: u32, mips: u32, reduction: u32, block: bool)
 }
 
 /// The image of `dds`'s first face; a format uploaded as stored keeps `dds`'s buffer (no copy).
-pub fn dds_to_image(dds: Dds) -> anyhow::Result<Image> {
+pub fn dds_to_image(dds: Dds) -> anvil_platform::error::Result<Image> {
     let bc_ok = dds.width % 4 == 0 && dds.height % 4 == 0;
     // Only the formats uploaded as they are skip mips; the CPU-decoded ones keep their top level.
     let is_bc = matches!(

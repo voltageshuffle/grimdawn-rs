@@ -9,8 +9,13 @@
 //! hand states differ in animation set); skill qualification (`QualifyingWeapon`,
 //! `QualifyingHandState`) is the same for all of them, and the left hand never uses its look.
 
+/// The equipment slots, so the most items a character wears at once (`gd_game_core::inventory::SLOTS`, which
+/// asserts it): the bound of the per-worn-item lists ([`crate::actor::Profile::slot_armor`],
+/// [`crate::items::sets::worn_sets`]).
+pub const WORN_SLOTS: usize = 14;
+
 /// `GAME::Weapon_Type` from the item class (`GetWeaponType` overrides).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WeaponType {
     Axe = 2,
     Sword = 3,
@@ -76,7 +81,7 @@ pub fn hand_state_right(
 }
 
 /// `EquipManager_HandState` (`EquipManager::GetHandState`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HandState {
     Unarmed = 0,
     OneHanded = 1,

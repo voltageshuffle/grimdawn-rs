@@ -25,7 +25,7 @@ fn returns(g: &mut TestGame) -> Vec<SlotReturn> {
         .collect()
 }
 
-#[test]
+#[test_case]
 fn craft_request_pays_and_takes_reagents() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -63,16 +63,13 @@ fn craft_request_pays_and_takes_reagents() {
     });
     g.steps(2);
     let w = g.app.world();
-    assert_eq!(w.resource::<PlayerProgress>().gold, 5, "the cost was paid");
+    assert!((w.resource::<PlayerProgress>().gold) == 5);
     let left: u32 = bp
         .reagents
         .iter()
         .map(|(names, _)| gd_game_core::stash::count(names, w.resource(), w.resource()))
         .sum();
-    assert_eq!(left, 0, "reagents taken");
-    assert!(
-        w.resource::<Inventory>().version > version,
-        "the window rebuilds"
-    );
-    assert_eq!(returns(&mut g).len(), 1, "the window is told");
+    assert!(left == 0);
+    assert!(w.resource::<Inventory>().version > version);
+    assert!(returns(&mut g).len() == 1);
 }

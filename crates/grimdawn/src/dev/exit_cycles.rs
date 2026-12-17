@@ -9,8 +9,8 @@ use gd_ui::state::exit::ExitToMenu;
 use gd_ui::state::session::AppState;
 
 /// Set by `exit_cycles`: the session after the menu starts from the hooks.
-#[derive(Resource)]
 struct Restart;
+anvil_ecs::resources!(Restart);
 
 pub(super) fn plugin(app: &mut App) {
     if app.world().resource::<Hooks>().audit.exit_cycles.is_none() {
@@ -49,7 +49,7 @@ fn dump_archetypes(world: &mut World) {
         .collect();
     groups.sort_by_key(|g| core::cmp::Reverse(g.0));
     for (n, names) in groups.iter().take(12) {
-        info!("exit-cycle:   {n:6} {names}");
+        info!("exit-cycle:   ", Right(n, 6), " ", names);
     }
 }
 
@@ -81,8 +81,15 @@ fn exit_cycles(
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<f32>().ok())
             .map_or(0.0, |pages| pages * 4096.0 / 1.0e6);
         info!(
-            "exit-cycle: {what} after {done} exits: rss {rss_mb:.0} MB, {} entities",
-            entities.iter().count()
+            "exit-cycle: ",
+            what,
+            " after ",
+            done,
+            " exits: rss ",
+            Fixed(rss_mb, 0),
+            " MB, ",
+            entities.iter().count(),
+            " entities"
         )
     };
     match state.get() {

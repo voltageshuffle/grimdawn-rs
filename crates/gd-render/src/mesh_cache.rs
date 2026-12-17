@@ -28,8 +28,9 @@
 //! prunes the folder (entries of an updated game or a removed mod stay); deleting it is always safe
 //! (`docs/running.md`).
 
-use alloc::string::String;
 use anvil_base::sync::LazyLock;
+use anvil_platform::fmt::Hex;
+use anvil_platform::string::String;
 use anvil_platform::{fs, path};
 use anvil_scene::mesh::{KeyHasher, Mesh, MeshScratch, Prepare};
 use gd_game_core::session::cache_dir;
@@ -45,7 +46,7 @@ static DIR: LazyLock<String> = LazyLock::new(|| path::join(&cache_dir(), "meshes
 /// Runs `Mesh::prepare` with `passes[i]` on each of `meshes` (one batch: a model's parts), from
 /// the cache when it holds them (module doc).
 pub fn prepare(meshes: &mut [Mesh], passes: &[Prepare], scratch: &mut MeshScratch) {
-    debug_assert_eq!(meshes.len(), passes.len(), "one pass set per mesh");
+    debug_assert!(meshes.len() == passes.len());
     if meshes.is_empty() {
         return;
     }
@@ -60,7 +61,7 @@ pub fn prepare(meshes: &mut [Mesh], passes: &[Prepare], scratch: &mut MeshScratc
     let dir: &str = &DIR;
     let file = entry_path(dir, key);
     // The file's bytes: the header is filled in by `write`, the entries follow it.
-    let mut bytes = alloc::vec![0; HEADER];
+    let mut bytes = anvil_platform::vec![0; HEADER];
     let mut done = 0;
     if let Ok(old) = fs::read(&file) {
         match check(&old, key, meshes.len()) {
@@ -76,10 +77,16 @@ pub fn prepare(meshes: &mut [Mesh], passes: &[Prepare], scratch: &mut MeshScratc
                 if done == meshes.len() && at == body.len() {
                     return;
                 }
-                log::debug!("mesh cache {file}: entry {done} does not fit, rebuilding");
+                anvil_platform::debug!(
+                    "mesh cache ",
+                    file,
+                    ": entry ",
+                    done,
+                    " does not fit, rebuilding"
+                );
                 bytes.extend_from_slice(&body[..at]);
             }
-            None => log::debug!("mesh cache {file}: stale or damaged, rebuilding"),
+            None => anvil_platform::debug!("mesh cache ", file, ": stale or damaged, rebuilding"),
         }
     }
     for (mesh, &p) in meshes[done..].iter_mut().zip(&passes[done..]) {
@@ -137,10 +144,13 @@ fn write(dir: &str, file: &str, key: [u64; 2], count: usize, bytes: &mut [u8]) {
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    let tmp = alloc::format!(
-        "{file}.{:x}-{:x}.tmp",
-        anvil_platform::thread::index(),
-        anvil_platform::time::unix_now().as_nanos()
+    let tmp = anvil_platform::format!(
+        file,
+        ".",
+        Hex(anvil_platform::thread::index()),
+        "-",
+        Hex(anvil_platform::time::unix_now().as_nanos() as u64),
+        ".tmp"
     );
     if fs::write(&tmp, &*bytes)
         .and_then(|()| fs::rename(&tmp, file))

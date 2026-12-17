@@ -31,7 +31,7 @@
 //! Outline (`InGameUI::OutlineHoverTarget`, with the `targetOutline` option, on by default): fixed items get
 //! `objectOutlineColor`; characters `friendOutlineColor` when `FactionManager::IsFriend(player pack,
 //! GetOriginalFaction, pack)`, else `mindControlledOutlineColor` when their current faction is a friend, else
-//! `enemyOutlineColor`; pets are friends of their owner. Here [`gd_game::combat::Side::Player`]'s foes are enemies
+//! `enemyOutlineColor`; pets are friends of their owner. Here [`gd_game_actors::combat::Side::Player`]'s foes are enemies
 //! and every other character a friend (no mind control). An NPC is outlined only while it is of interest
 //! (`Npc::IsOfInterest`: it has a conversation and is available, or it is a boat master; every `Npc` subclass
 //! overrides it to true); a `Destructible` only while `IsTargetable`, in the object colour with the mouse (the
@@ -79,7 +79,7 @@ use anvil_scene::skin::SkinnedMesh;
 use anvil_scene::visibility::{NoFrustumCulling, RenderLayers};
 use gd_formats::options::Opt;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget};
-use gd_game::combat::side_ref_of;
+use gd_game_actors::combat::side_ref_of;
 use gd_game_core::data::GameData;
 use gd_render::hover::HoverGlow;
 use gd_render::render::material::GdMaterial;
@@ -141,7 +141,7 @@ struct HeldInput {
     primary: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum HeldPick {
     Fresh,
     Locked(Entity),
@@ -171,7 +171,7 @@ fn hook_debuff(
     data: Res<GameData>,
     hovered: Res<Hovered>,
     player: Query<Entity, With<gd_game_core::player::Player>>,
-    mut debufs: MessageWriter<gd_game::skill_buffs::DebufTarget>,
+    mut debufs: MessageWriter<gd_game_actors::skill_buffs::DebufTarget>,
     (mut done, mut fresh): (Local<Vec<Entity>>, gd_game_core::session::NewSession),
 ) {
     if fresh.begun() {
@@ -195,7 +195,7 @@ fn hook_debuff(
         return;
     };
     done.push(target);
-    debufs.write(gd_game::skill_buffs::DebufTarget {
+    debufs.write(gd_game_actors::skill_buffs::DebufTarget {
         caster,
         target,
         buff,
@@ -273,7 +273,7 @@ fn nearest<'a>(
     best.map(|b| (b.1, b.2))
 }
 
-/// Characters [`gd_game::combat::Side::Player`] calls foes (`FactionManager::IsFoe`).
+/// Characters [`gd_game_actors::combat::Side::Player`] calls foes (`FactionManager::IsFoe`).
 type Foes<'w, 's> = Query<
     'w,
     's,
@@ -282,7 +282,7 @@ type Foes<'w, 's> = Query<
         &'static GlobalTransform,
         &'static gd_game_core::combat::Combatant,
         &'static gd_render::character::Character,
-        gd_game::combat::SideData,
+        gd_game_actors::combat::SideData,
     ),
     (
         Without<gd_game_core::combat::Dead>,
@@ -298,8 +298,8 @@ type Friends<'w, 's> = Query<
         &'static gd_render::character::Character,
         Option<&'static gd_game_core::story::StoryActor>,
         Option<&'static Visibility>,
-        Option<&'static gd_game::pets::Pet>,
-        gd_game::combat::SideData,
+        Option<&'static gd_game_actors::pets::Pet>,
+        gd_game_actors::combat::SideData,
     ),
     (
         Without<gd_game_core::player::Player>,
@@ -308,17 +308,17 @@ type Friends<'w, 's> = Query<
     ),
 >;
 
-fn player_foe(sd: &gd_game::combat::SideDataItem) -> bool {
-    gd_game::combat::Side::Player.foe(side_ref_of(sd))
+fn player_foe(sd: &gd_game_actors::combat::SideDataItem) -> bool {
+    gd_game_actors::combat::Side::Player.foe(side_ref_of(sd))
 }
 
 /// A described decoration's parts as one world sphere: the ray is tested against its parts only when it passes
 /// within it; 1 m of margin covers a floating part's bob.
-#[derive(Component)]
 struct DecoSphere {
     centre: Vec3,
     radius: f32,
 }
+anvil_ecs::components!(DecoSphere);
 
 fn deco_spheres(
     mut commands: Commands,
@@ -389,7 +389,7 @@ fn pick(
             Query<(&GlobalTransform, &Aabb)>,
         ),
     ),
-    devotion: Option<Res<gd_game::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     (foes, friends, player): (
         Foes,
         Friends,
@@ -397,7 +397,7 @@ fn pick(
             (
                 Entity,
                 &GlobalTransform,
-                &gd_game::movement::MovePath,
+                &gd_game_actors::movement::MovePath,
                 &gd_game_core::combat::Combatant,
             ),
             With<gd_game_core::player::Player>,
@@ -534,7 +534,7 @@ fn pick(
     };
     let probe = if options.int(Opt::MovementType) == 2 {
         match controller.0 {
-            gd_game::controller_target::Pick::Item(_) => None,
+            gd_game_actors::controller_target::Pick::Item(_) => None,
             p => p.entity().map(Probe::Pick),
         }
     } else {
@@ -577,7 +577,7 @@ fn pick(
         // 2. Enemies (targetable breakables among them), before the rest: the combat enemy marks whatever wins.
         let foe = probe
             .and_then(|probe| match probe {
-                Probe::Ray(ray) => gd_game::combat::pick_enemy(
+                Probe::Ray(ray) => gd_game_actors::combat::pick_enemy(
                     ray,
                     foes.iter()
                         .filter(|f| player_foe(&f.4))
@@ -885,8 +885,17 @@ fn pick(
     let next = next.unwrap_or_default();
     if *hovered != next {
         debug!(
-            "hover: {:?} {:?} {:?} outline {:?}",
-            next.entity, next.kind, next.name, next.outline
+            "hover: ",
+            next.entity.map_or(u32::MAX, |e| e.index_u32()),
+            " ",
+            next.kind as u8,
+            " ",
+            match next.name {
+                gd_ui::state::hover::Name::None => "",
+                gd_ui::state::hover::Name::Tag(s) | gd_ui::state::hover::Name::Record(s) => s,
+            },
+            " outline ",
+            next.outline.is_some()
         );
         *hovered = next;
     }
@@ -905,8 +914,8 @@ fn pick(
     }
 }
 
-#[derive(Component)]
 pub struct OutlineMask;
+anvil_ecs::components!(OutlineMask);
 
 /// The ground item outline colours of the label manager (`UIWorldDescManager.itemOutlineColor` /
 /// `selectedOutlineColor`): every item whose label is listed (`UIWorldDescManager::ScanFrustum`) and the selected
@@ -1026,7 +1035,6 @@ fn outline(
 
 /// The health bar's fill: its bar, the full bitmap's size, the widget's rect (screen px), the window's inverse scale
 /// factor and the fill ratio.
-#[derive(Component)]
 struct HoverFill {
     bar: BarGraph,
     full_size: UVec2,
@@ -1034,6 +1042,7 @@ struct HoverFill {
     inv: f32,
     ratio: f32,
 }
+anvil_ecs::components!(HoverFill);
 
 /// What the widget was built for: the target, whether it has a bar, its level and the player's level, the window
 /// size, the debuff strip, the UI scale. Not the bar's fill.
@@ -1060,7 +1069,7 @@ fn describe(
     lives: Query<(
         &gd_game_core::combat::Combatant,
         Has<gd_game_core::monsters::Monster>,
-        Has<gd_game::pets::Pet>,
+        Has<gd_game_actors::pets::Pet>,
     )>,
     player: Query<&gd_game_core::combat::Combatant, With<gd_game_core::player::Player>>,
     mut assets: gd_ui_kit::UiAssets,
@@ -1119,7 +1128,7 @@ fn describe(
         }
     };
     let clear = hovered.entity.is_none() || name.is_empty() || size.x == 0;
-    gd_ui_kit::retire_roots(&mut commands, roots.of(NAME_ROOT), frame.0, !same, clear);
+    gd_ui_kit::retire_roots(&mut commands, || roots.of(NAME_ROOT), frame.0, !same, clear);
     if same {
         if let Some(ratio) = ratio {
             for mut f in &mut fills {
@@ -1212,7 +1221,11 @@ fn describe(
             4 if wide => 4,
             _ => 3,
         };
-        tier_border(&mut ui, sub(&format!("healthBarTier{tier}Bitmap")), anchor);
+        tier_border(
+            &mut ui,
+            sub(&text!("healthBarTier", tier, "Bitmap")),
+            anchor,
+        );
         if !strip.is_empty() {
             debuff_strip(&mut ui, &data, sub("statusIcons"), anchor, strip);
         }
@@ -1230,13 +1243,13 @@ fn describe(
             _ => 1,
         };
         let c = |ch: &str| {
-            desc.f32(&format!("levelDiffTier{tier}.{ch}"))
+            desc.f32(&text!("levelDiffTier", tier, ".", ch))
                 .unwrap_or(1.0)
         };
         text(
             &mut ui,
             &TextBox::from_record(r),
-            &level.to_string(),
+            &text!(level),
             Color::srgb(c("R"), c("G"), c("B")),
         );
     }

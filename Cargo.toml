@@ -7,18 +7,19 @@ exclude = ["engine"]
 
 # One version for every crate; the release tag is `v<version>`.
 [workspace.package]
-version = "1.4.1"
+version = "1.5.0"
 
 # The Grim Dawn version the port targets (release notes, README). Bump both on a game update (docs/updating.md).
 [workspace.metadata.grimdawn]
 game-version = "1.3.1.2"
 
-# Every external crate is declared here once, with its default features off; a crate lists the features it needs.
+# The Anvil engine, the git submodule `engine/` (https://github.com/voltageshuffle/anvil), default features off; a
+# crate lists the features it needs.
 [workspace.dependencies]
-# The Anvil engine, the git submodule `engine/` (https://github.com/voltageshuffle/anvil); every game crate takes it from here.
 anvil-app = { path = "engine/crates/anvil-app", default-features = false }
 anvil-appcore = { path = "engine/crates/anvil-appcore", default-features = false }
 anvil-base = { path = "engine/crates/anvil-base", default-features = false }
+anvil-codec = { path = "engine/crates/anvil-codec", default-features = false }
 anvil-ecs = { path = "engine/crates/anvil-ecs", default-features = false }
 anvil-gfx = { path = "engine/crates/anvil-gfx", default-features = false }
 anvil-platform = { path = "engine/crates/anvil-platform", default-features = false }
@@ -27,36 +28,17 @@ anvil-shader-build = { path = "engine/crates/anvil-shader-build", default-featur
 anvil-sound = { path = "engine/crates/anvil-sound", default-features = false }
 anvil-tasks = { path = "engine/crates/anvil-tasks", default-features = false }
 anvil-utils = { path = "engine/crates/anvil-utils", default-features = false }
-anyhow = { version = "1.0.104", default-features = false }
-bytemuck = { version = "1", default-features = false, features = ["derive"] }
-clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context"] }
-fastrand = { version = "2.5.0", default-features = false }
-foldhash = { version = "0.2", default-features = false }
-# The patched no_std lewton the engine vendors (the same package anvil-sound uses).
-lewton = { path = "engine/vendor/lewton", default-features = false }
-libc = "0.2"
-log = { version = "0.4", default-features = false, features = ["max_level_debug", "release_max_level_off"] }
-# Build-time only: compiles the Lua 5.1 C sources `gd-story`'s `vm` links (`gd-story/build.rs`).
-lua-src = "551"
-lz4_flex = { version = "0.14.0", default-features = false }
-owned_ttf_parser = { version = "0.25", default-features = false, features = ["no-std-float"] }
-png = { version = "0.18.1", default-features = false }
-spin = { version = "0.12", default-features = false }
-texture2ddecoder = { version = "0.1.2", default-features = false, features = ["alloc"] }
-theora_nrp = { version = "0.3", default-features = false }
+
+# Module docs are the in-source reference (AGENTS.md) and link the private helpers they describe. The links resolve
+# (rust-analyzer, `cargo doc --document-private-items`); nothing is published, so dangling public links cannot occur.
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
-std_instead_of_core = "warn"
-std_instead_of_alloc = "warn"
-alloc_instead_of_core = "warn"
-let_underscore_future = "warn"
 let_underscore_must_use = "warn"
 unused_result_ok = "warn"
 map_err_ignore = "warn"
 assertions_on_result_states = "warn"
-await_holding_lock = "warn"
-await_holding_refcell_ref = "warn"
-large_futures = "warn"
 mem_forget = "warn"
 undocumented_unsafe_blocks = "warn"
 multiple_unsafe_ops_per_block = "warn"
@@ -64,11 +46,9 @@ unnecessary_safety_doc = "warn"
 unnecessary_safety_comment = "warn"
 invalid_upcast_comparisons = "warn"
 unchecked_time_subtraction = "warn"
-rc_mutex = "warn"
 debug_assert_with_mut_call = "warn"
 iter_not_returning_iterator = "warn"
 expl_impl_clone_on_copy = "warn"
 infallible_try_from = "warn"
-dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"

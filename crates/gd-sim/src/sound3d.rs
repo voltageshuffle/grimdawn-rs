@@ -25,7 +25,6 @@
 //! PORT: the distance and pan laws below are not in the game's binaries: they are
 //! `DSOUND_Calc3DBuffer` of Wine's dsound (`dlls/dsound/sound3d.c`; speakers at -90 / +90 deg),
 //! what the game runs on under Proton. Native Windows mixing is not reversed. Stereo output only.
-#[cfg(not(test))]
 use crate::prelude::*;
 
 /// Distance gain of a 3D sound: full inside `fallOff`, then min / d

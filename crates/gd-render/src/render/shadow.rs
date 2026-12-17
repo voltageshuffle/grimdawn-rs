@@ -68,12 +68,12 @@
 //!
 //! Feature `shadow-csm` replaces the one map by [`CASCADES`] cascades, each a layer of the sun texture (`gfx::shadow_cast`
 //! draws them, `gd_shadow.slang sun_shadow` picks one by the receiver's view depth). The receiver body (above) is cut
-//! into view-depth slices ([`cascade_ends`]: the practical split, [`SPLIT_LAMBDA`] between the logarithmic and the
-//! uniform one, over the visible scene's depth range); each slice is fitted as its own body ([`build_cascade`]: the
+//! into view-depth slices (`cascade_ends`: the practical split, `SPLIT_LAMBDA` between the logarithmic and the
+//! uniform one, over the visible scene's depth range); each slice is fitted as its own body (`build_cascade`: the
 //! slice ∩ scene box, extruded toward the sun, capped by the casters, as the single map's) by an orthographic map in a
 //! light frame that depends on the light direction alone. The map's extents are rounded up to quarter-octave steps
 //! and its origin is snapped to a whole texel, so a moving or turning camera slides the texel grid instead of
-//! shimmering the edges. Each map carries [`PAD_TEXELS`] texels of margin for the receiver's filter taps. A slice the
+//! shimmering the edges. Each map carries `PAD_TEXELS` texels of margin for the receiver's filter taps. A slice the
 //! scene box does not reach has no map and reads lit.
 //!
 //! PORT: the engine has no cascades (the LiSPSM warp is its answer to the near/far density gap); the cascades trade
@@ -140,11 +140,12 @@ pub fn map_size(quality: u32) -> u32 {
     }
 }
 
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SunShadowSettings {
     pub enabled: bool,
     pub quality: u32,
 }
+anvil_ecs::resources!(SunShadowSettings);
 
 impl Default for SunShadowSettings {
     fn default() -> Self {
@@ -178,11 +179,12 @@ fn apply_options(
 /// A mesh that enters the scene bounds as its blocks inside the view frustum
 /// (local AABBs, min / max): the terrain and water render batches. `union` is the box of all of them, so a
 /// mesh wholly outside or inside the frustum takes one test.
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct SceneBlocks {
     pub blocks: Vec<(Vec3, Vec3)>,
     pub union: (Vec3, Vec3),
 }
+anvil_ecs::components!(SceneBlocks);
 
 impl SceneBlocks {
     pub fn new(blocks: Vec<(Vec3, Vec3)>) -> Self {
@@ -194,7 +196,7 @@ impl SceneBlocks {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Plane {
     pub n: Vec3,
     pub d: f32,

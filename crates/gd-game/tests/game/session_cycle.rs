@@ -1,6 +1,9 @@
 //! Begin, tear down, begin again in one headless app: `session::end_session_state` leaves a world a new
 //! session can start in.
 
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::format;
+use anvil_platform::string::String;
 use gd_formats::save::gdc::Gdc;
 use gd_game::session;
 use gd_game::testing::{TempDir, TestGame};
@@ -11,11 +14,15 @@ use gd_game_core::session::{Choice, SessionReady};
 fn saved_character(tmp: &TempDir) -> Option<String> {
     let mut g = TestGame::new_character("Cycler", false, false)?;
     g.spawn_player();
-    let mut gdc = Gdc::parse(&std::fs::read(g.save_now()).unwrap()).unwrap();
+    let mut gdc = Gdc::parse(&anvil_platform::fs::read(&g.save_now()).ok().unwrap())
+        .ok()
+        .unwrap();
     gdc.bio.level = 7;
     gdc.header.level = 7;
-    let path = format!("{}/player.gdc", tmp.path());
-    std::fs::write(&path, gdc.encode().unwrap()).unwrap();
+    let path = format!(tmp.path(), "/player.gdc");
+    anvil_platform::fs::write(&path, &gdc.encode().ok().unwrap())
+        .ok()
+        .unwrap();
     Some(path)
 }
 
@@ -33,7 +40,9 @@ fn end_session(g: &mut TestGame, entities: &[gd_game::prelude::Entity]) {
 }
 
 fn begin_saved(g: &mut TestGame, path: &str, difficulty: usize) {
-    let gdc = Gdc::parse(&std::fs::read(path).unwrap()).unwrap();
+    let gdc = Gdc::parse(&anvil_platform::fs::read(path).ok().unwrap())
+        .ok()
+        .unwrap();
     let choice = Choice {
         save: Some(path.to_owned()),
         name: gdc.header.name.clone(),
@@ -54,7 +63,7 @@ fn begin_saved(g: &mut TestGame, path: &str, difficulty: usize) {
     g.step();
 }
 
-#[test]
+#[test_case]
 fn begin_end_begin() {
     let tmp = TempDir::new("session_cycle_begin");
     let Some(path) = saved_character(&tmp) else {
@@ -64,7 +73,7 @@ fn begin_end_begin() {
     let p = g.spawn_player();
     g.steps(5);
     let level = g.progress().progress.level;
-    assert_eq!(level, 7);
+    assert!(level == 7);
     assert!(g.app.world().get_resource::<Inventory>().is_some());
 
     let world = g.app.world_mut();
@@ -82,11 +91,11 @@ fn begin_end_begin() {
     g.spawn_player();
     g.steps(5);
     assert!(g.app.world().get_resource::<Inventory>().is_some());
-    assert_eq!(g.progress().progress.level, level);
+    assert!(g.progress().progress.level == level);
 }
 
 /// Exit in the middle of a fight, then Create a new character: nothing of the first session survives.
-#[test]
+#[test_case]
 fn exit_in_a_fight_then_create() {
     let tmp = TempDir::new("session_cycle_fight");
     let Some(path) = saved_character(&tmp) else {
@@ -117,7 +126,7 @@ fn exit_in_a_fight_then_create() {
     g.spawn_player();
     g.steps(5);
     assert!(g.app.world().get_resource::<Inventory>().is_some());
-    assert_eq!(g.progress().progress.level, 1);
+    assert!(g.progress().progress.level == 1);
     assert!(
         g.app
             .world()
@@ -128,7 +137,7 @@ fn exit_in_a_fight_then_create() {
 
 /// The monster profile cache does not outlive the session: a Normal session followed by an Ultimate one spawns
 /// the Ultimate monster.
-#[test]
+#[test_case]
 fn second_session_builds_its_own_monster_profiles() {
     use gd_game_core::combat::Profiles;
     const RECORD: &str = "records/creatures/enemies/hero/zombie_h01.dbr";
@@ -151,7 +160,7 @@ fn second_session_builds_its_own_monster_profiles() {
     let mut g = TestGame::with_save_mode(&path, 0, false).unwrap();
     let p = g.spawn_player();
     let normal = life(&mut g);
-    assert_ne!(normal, want, "the difficulties differ for this monster");
+    assert!(normal != want);
     assert!(!g.app.world().resource::<Profiles>().monsters_empty());
 
     end_session(&mut g, &[p]);
@@ -160,5 +169,5 @@ fn second_session_builds_its_own_monster_profiles() {
     begin_saved(&mut g, &path, 2);
     g.spawn_player();
     g.steps(3);
-    assert_eq!(life(&mut g), want);
+    assert!(life(&mut g) == want);
 }

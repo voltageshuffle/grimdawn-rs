@@ -27,7 +27,7 @@
 use super::Story;
 use super::state::{DIFFICULTIES, Effect, MAX_TRIBUTE};
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, IdMap};
 use gd_formats::arz::Side;
 use gd_formats::qst::{Action, Comparator, Condition, ConditionEntry, Conditions, LuaArg, Quest};
 use gd_formats::sym::{Sym, SymMap};
@@ -52,7 +52,7 @@ pub struct QuestDef {
 pub struct QuestDefs {
     pub list: Vec<QuestDef>,
     by_path: PathIndex,
-    by_id: HashMap<u32, usize>,
+    by_id: IdMap<u32, usize>,
 }
 
 /// The bytes of a resource path as [`normalize_path`] writes them, without building the string.
@@ -67,7 +67,9 @@ fn norm_bytes(p: &str) -> impl Iterator<Item = u8> + '_ {
 }
 
 pub fn normalize_path(p: &str) -> String {
-    String::from_utf8(norm_bytes(p).collect()).expect("ASCII mapping keeps UTF-8")
+    String::from_utf8(norm_bytes(p).collect())
+        .ok()
+        .expect("ASCII mapping keeps UTF-8")
 }
 
 /// Interned resource path → index.
@@ -138,7 +140,7 @@ impl QuestDefs {
 ///   whose classification is one of the two; for 29 its original faction is (not -1000 and) one of the two.
 ///
 /// PORT: type 16 (no shipped quest) counts like 10.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Kill {
     pub record: Sym,
     /// The main player or his pet dealt the killing blow.
@@ -252,7 +254,7 @@ impl Kill {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ObjectiveRt {
     /// `Quest2Objective.satisfied`: 0 unknown, 1 satisfied, 2 unsatisfied.
     pub satisfied: u8,
@@ -260,7 +262,7 @@ pub struct ObjectiveRt {
     pub counters: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TaskRt {
     pub state: u32,
     /// Saved per-difficulty states (`Quest2Task.difficultyStates`); `state` mirrors the current one.
@@ -272,7 +274,7 @@ pub struct TaskRt {
     pub objectives: Vec<ObjectiveRt>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct QuestRt {
     pub tasks: Vec<TaskRt>,
     /// `Quest2.changed`: something changed since load (drives the "quest done" check).
@@ -509,7 +511,7 @@ impl QuestLog {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JournalEntry {
     pub quest: String,
     pub task: String,
@@ -517,7 +519,7 @@ pub struct JournalEntry {
     pub objectives: Vec<(String, bool)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum LuaRet {
     Bool(bool),
     Number(f64),
@@ -527,7 +529,6 @@ pub enum LuaRet {
 
 /// A `LuaScript` condition's call with its arguments already converted ([`lua_arg_value`]), and the key of its
 /// result in `Story::lua_results` ([`lua_key`]).
-#[derive(Debug)]
 pub struct LuaCond {
     pub key: u64,
     pub function: String,
@@ -539,6 +540,7 @@ pub struct LuaCond {
 #[derive(Default)]
 pub struct LuaConds {
     pub list: Vec<LuaCond>,
+    // Keys are 64-bit hashes, not dense ids: a hash table, not `IdMap`.
     by_key: HashMap<u64, u32>,
 }
 
@@ -600,10 +602,17 @@ impl Story {
     /// `Quest2Repository::BeginQuestTask`.
     pub fn begin_task(&mut self, qi: usize, uid: u32, force: bool) {
         let Some(ti) = self.quests.task_index(qi, uid) else {
-            self.log(format_args!(
-                "BeginQuestTask: invalid task {uid:#x} in {}",
-                self.quests.defs_detached().list[qi].path
-            ));
+            let path = &self.quests.defs_detached().list[qi].path;
+            self.log(|s| {
+                fmt!(
+                    s,
+                    "BeginQuestTask: invalid task ",
+                    "0x",
+                    Hex(uid),
+                    " in ",
+                    path
+                )
+            });
             return;
         };
         let state = self.quests.task_state(qi, ti);
@@ -643,17 +652,24 @@ impl Story {
     pub fn begin_task_by_path(&mut self, path: &str, uid: u32, force: bool) {
         match self.quests.defs.by_path(path) {
             Some(qi) => self.begin_task(qi, uid, force),
-            None => self.log(format_args!("BeginQuestTask: unknown quest '{path}'")),
+            None => self.log(|s| fmt!(s, "BeginQuestTask: unknown quest '", path, "'")),
         }
     }
 
     /// `Quest2Repository::CompleteQuestTask` → `Quest2Task::Complete(true)`.
     pub fn complete_task(&mut self, qi: usize, uid: u32) {
         let Some(ti) = self.quests.task_index(qi, uid) else {
-            self.log(format_args!(
-                "CompleteQuestTask: invalid task {uid:#x} in {}",
-                self.quests.defs_detached().list[qi].path
-            ));
+            let path = &self.quests.defs_detached().list[qi].path;
+            self.log(|s| {
+                fmt!(
+                    s,
+                    "CompleteQuestTask: invalid task ",
+                    "0x",
+                    Hex(uid),
+                    " in ",
+                    path
+                )
+            });
             return;
         };
         self.complete_task_index(qi, ti, true);
@@ -663,7 +679,7 @@ impl Story {
     pub fn complete_task_by_path(&mut self, path: &str, uid: u32) {
         match self.quests.defs.by_path(path) {
             Some(qi) => self.complete_task(qi, uid),
-            None => self.log(format_args!("CompleteQuestTask: unknown quest '{path}'")),
+            None => self.log(|s| fmt!(s, "CompleteQuestTask: unknown quest '", path, "'")),
         }
     }
 
@@ -1304,7 +1320,7 @@ impl Story {
                     args: args.iter().map(lua_arg_value).collect(),
                 });
             }
-            Action::Log { text } => self.log(format_args!("{text}")),
+            Action::Log { text } => self.log(|s| s.push_str(text)),
             Action::PlaySound { sound } => self.effects.push(Effect::PlaySound {
                 record: sound.clone(),
                 at: entity,
@@ -1418,13 +1434,13 @@ impl Story {
 }
 
 /// A Lua function call queued by a quest/conversation action.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LuaCall {
     pub function: String,
     pub args: Vec<LuaValue>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum LuaValue {
     Nil,
     Bool(bool),
@@ -1575,35 +1591,31 @@ mod tests {
         s.quests.task_state(0, s.quests.task_index(0, uid).unwrap())
     }
 
-    #[test]
+    #[test_case]
     fn tasks_progress_and_chain() {
         let mut s = story(0);
-        assert_eq!(s.quests.lua_quest_state(77), 2); // Available
+        assert!(s.quests.lua_quest_state(77) == 2); // Available
         s.begin_task(0, 1, false);
-        assert!(s.player.tokens.contains("A_STARTED"), "incentive ran");
-        assert_eq!(state(&s, 1), STATE_IN_PROGRESS);
-        assert_eq!(s.quests.lua_task_state(77, 1), 3);
+        assert!(s.player.tokens.contains("A_STARTED"));
+        assert!(state(&s, 1) == STATE_IN_PROGRESS);
+        assert!(s.quests.lua_task_state(77, 1) == 3);
         s.update_quests(UPDATE_PERIOD_MS);
-        assert_eq!(state(&s, 1), STATE_IN_PROGRESS);
+        assert!(state(&s, 1) == STATE_IN_PROGRESS);
         s.give_token("X");
         s.update_quests(100); // not yet: 500 ms period
-        assert_eq!(state(&s, 1), STATE_IN_PROGRESS);
+        assert!(state(&s, 1) == STATE_IN_PROGRESS);
         s.update_quests(400);
-        assert_eq!(state(&s, 1), STATE_COMPLETE);
-        assert_eq!(s.player.money, 10, "reward ran");
-        assert_eq!(
-            state(&s, 2),
-            STATE_IN_PROGRESS,
-            "reward began the next task"
-        );
+        assert!(state(&s, 1) == STATE_COMPLETE);
+        assert!(s.player.money == 10);
+        assert!(state(&s, 2) == STATE_IN_PROGRESS);
         s.on_kill(&Kill::record_only(Sym::new("Records\\Boss.dbr")));
         s.update_quests(UPDATE_PERIOD_MS);
-        assert_eq!(state(&s, 2), STATE_IN_PROGRESS);
+        assert!(state(&s, 2) == STATE_IN_PROGRESS);
         s.on_kill(&Kill::record_only(Sym::new("records/boss.dbr")));
         s.update_quests(UPDATE_PERIOD_MS);
-        assert_eq!(state(&s, 2), STATE_COMPLETE);
-        assert_eq!(s.player.experience, 5);
+        assert!(state(&s, 2) == STATE_COMPLETE);
+        assert!(s.player.experience == 5);
         s.begin_task(0, 1, false);
-        assert_eq!(state(&s, 1), STATE_COMPLETE);
+        assert!(state(&s, 1) == STATE_COMPLETE);
     }
 }

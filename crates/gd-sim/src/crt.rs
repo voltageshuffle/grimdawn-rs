@@ -2,7 +2,7 @@
 //! The engine calls it, not its own generators, for the water ripple set, the fire lights' flicker and pulse and the
 //! SSAO rotation texture (`GraphicsCanvas::CreateSsaoRotationTexture`).
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CrtRand(pub u32);
 
 impl Default for CrtRand {
@@ -27,15 +27,15 @@ impl CrtRand {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn rand_matches_msvc() {
         let mut r = CrtRand::default();
-        assert_eq!(
-            [(); 10].map(|_| r.rand()),
-            [
-                41, 18467, 6334, 26500, 19169, 15724, 11478, 29358, 26962, 24464
-            ]
+        assert!(
+            [(); 10].map(|_| r.rand())
+                == [
+                    41, 18467, 6334, 26500, 19169, 15724, 11478, 29358, 26962, 24464
+                ]
         );
-        assert_eq!(r.0, 3_750_785_579);
+        assert!(r.0 == 3_750_785_579);
     }
 }

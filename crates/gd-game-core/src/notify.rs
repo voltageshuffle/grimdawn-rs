@@ -8,15 +8,15 @@
 //! - the widget shows one notification at a time, taking the next while idle; the alpha is `t × 0.008` for the
 //!   first 125 ms, 1 up to 2500 ms, then `1 − (t − 2500) × 0.002` down to 0 at 3000 ms, when it goes idle.
 use crate::prelude::*;
-use alloc::collections::VecDeque;
+use anvil_platform::collections::Deque;
 
-pub const SHOW_MS: f32 = 3000.0;
+const SHOW_MS: f32 = 3000.0;
 const FADE_IN_MS: f32 = 125.0;
 const FADE_OUT_FROM_MS: f32 = 2500.0;
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct NotificationQueue {
-    queue: VecDeque<String>,
+    queue: Deque<String>,
     shown: Option<(String, f32)>,
 }
 

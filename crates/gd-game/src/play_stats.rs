@@ -1,7 +1,7 @@
 //! This session's play stats ([`PlayCounts`]), added to the loaded save's `PlayStats` (block 16)
 //! when the game saves, the character window shows them or the `Stat` achievements read them.
 //! - Play time: whole seconds of the game clock (a paused game adds nothing).
-//! - Kills (the player's or his pet's, [`crate::combat::KillCredit`]): every kill; Hero..SuperBoss as champion
+//! - Kills (the player's or his pet's, [`gd_game_actors::combat::KillCredit`]): every kill; Hero..SuperBoss as champion
 //!   kills, Hero also a hero kill; the monster's experience reward at its level (no damage share, no ascendant
 //!   bonus); the dead monster's attacks taken as `hits_inflicted`. With `giveXP`, outside the Crucible: Boss /
 //!   SuperBoss add a boss kill of the difficulty, Boss / Quest / SuperBoss in Ultimate Veteran an
@@ -13,9 +13,9 @@
 //!   attacker's tag and OA; pets record nothing.
 //! - One `max_level` per level gained; potions, crafts, one-shot / hidden chests, shrines restored and
 //!   Shattered Realm souls / essence come as [`PlayStat`] messages. The essence is a maximum.
-use crate::combat::{AttackMade, MonsterKilled};
 use crate::prelude::*;
 use gd_formats::save::gdc::PlayStats;
+use gd_game_actors::combat::{AttackMade, MonsterKilled};
 use gd_game_core::combat::Combatant;
 use gd_game_core::data::GameData;
 use gd_game_core::player::Player;
@@ -44,7 +44,7 @@ fn count_kills_levels_events(
             MessageReader<MonsterKilled>,
             ResMut<PlayCounts>,
             Query<&AttacksTaken>,
-            crate::combat::KillCredit,
+            gd_game_actors::combat::KillCredit,
             Res<GameData>,
             crate::session::Session,
             Res<gd_game_core::session::Choice>,
@@ -67,7 +67,7 @@ fn count_kills_levels_events(
 }
 
 /// A counted event another module reports.
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PlayStat {
     /// The crafting command made items; the first one's record.
     Crafted(gd_formats::name::Name),
@@ -82,17 +82,18 @@ pub enum PlayStat {
         level: u32,
     },
 }
+anvil_ecs::messages!(PlayStat);
 
 /// The greatest monster killed on a difficulty (`Set/GetGreatestMonsterKilled*`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Greatest {
-    pub name: alloc::borrow::Cow<'static, str>,
+    pub name: anvil_platform::borrow::Cow<'static, str>,
     pub level: u32,
     pub life_and_mana: u32,
 }
 
 /// This session's counts, added to the loaded stats by [`PlayCounts::apply`].
-#[derive(Resource, Default, Debug)]
+#[derive(Default)]
 pub struct PlayCounts {
     pub deaths: u32,
     pub kills: u32,
@@ -128,6 +129,7 @@ pub struct PlayCounts {
     /// Per difficulty: this session's greatest monster, when one beat the stored one.
     pub greatest: [Option<Greatest>; 3],
 }
+anvil_ecs::resources!(PlayCounts);
 
 impl PlayCounts {
     /// The character's play stats now: the loaded `stats` plus this session's counts.
@@ -273,7 +275,7 @@ impl PlayCounts {
 
 /// [`PlayCounts::last_foes`]: the last foes' names and values, borrowed (the owned form is
 /// [`gd_sim::sheet::LastFoes`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LastFoesRef<'a> {
     pub hit: (&'a str, f32),
     pub hit_by: (&'a str, f32),
@@ -294,8 +296,9 @@ impl LastFoesRef<'_> {
 }
 
 /// A monster's count of attacks taken (`PlayStats.attacksTaken`), read when it dies.
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct AttacksTaken(u32);
+anvil_ecs::components!(AttacksTaken);
 
 /// The play time, then the attacks made and taken.
 fn count_time_and_attacks(
@@ -303,7 +306,7 @@ fn count_time_and_attacks(
         (Res<Time>, ResMut<PlayCounts>, Query<(), With<Player>>),
         (
             MessageReader<AttackMade>,
-            MessageReader<crate::combat::LifeSubtracted>,
+            MessageReader<gd_game_actors::combat::LifeSubtracted>,
             ResMut<PlayCounts>,
             Commands,
             Query<&mut AttacksTaken>,
@@ -338,10 +341,9 @@ fn count_play_time(
 
 /// The attacks' counters (`CombatManager::TakeAttack`: hits, crits, `RecordHit`'s last foes,
 /// `TallyDamageInflicted`) and `TallyDamageReceived` from the life subtractions.
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn count_attacks(
     mut made: MessageReader<AttackMade>,
-    mut lifes: MessageReader<crate::combat::LifeSubtracted>,
+    mut lifes: MessageReader<gd_game_actors::combat::LifeSubtracted>,
     mut counts: ResMut<PlayCounts>,
     mut commands: Commands,
     mut taken: Query<&mut AttacksTaken>,
@@ -407,13 +409,12 @@ fn count_attacks(
 }
 
 /// `IncrementKills` and the greatest monster.
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn count_kills(
     profiles: Res<Profiles>,
     mut killed: MessageReader<MonsterKilled>,
     mut counts: ResMut<PlayCounts>,
     taken: Query<&AttacksTaken>,
-    credit: crate::combat::KillCredit,
+    credit: gd_game_actors::combat::KillCredit,
     data: Res<GameData>,
     session: crate::session::Session,
     choice: Res<gd_game_core::session::Choice>,

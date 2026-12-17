@@ -14,13 +14,15 @@
 //! bytes, so this re-encrypts exactly regardless of the real field widths.
 use super::cipher::{Decoder, Encoder};
 use super::gdc::Uid;
-use alloc::{string::String, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::fmt::Hex;
+use anvil_platform::{string::String, vec::Vec};
 
 pub const QUEST_MAGIC: u32 = 0x5854_5351; // "QSTX"
 pub const CONVERSATION_MAGIC: u32 = 0x5856_4E43; // "CNVX"
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct QuestTask {
     pub id: u32,
     pub uid: Uid,
@@ -31,7 +33,7 @@ pub struct QuestTask {
     pub complete: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Quest {
     pub id: u32,
     pub uid: Uid,
@@ -39,7 +41,7 @@ pub struct Quest {
     pub tasks: Vec<QuestTask>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Quests {
     pub seed: u32,
     pub version: u32,
@@ -74,11 +76,11 @@ fn write_opaque(e: &mut Encoder, b: &[u8]) {
 fn read_magic(d: &mut Decoder, magic: u32, what: &str) -> Result<(u32, Uid)> {
     let m = d.u32()?;
     if m != magic {
-        bail!("not a {what} file (magic {m:#x})");
+        bail!("not a ", what, " file (magic ", "0x", Hex(m), ")");
     }
     let version = d.u32()?;
     if version != 0 {
-        bail!("{what} version {version} not supported");
+        bail!(what, " version ", version, " not supported");
     }
     Ok((version, d.uid()?))
 }
@@ -91,7 +93,11 @@ impl Quests {
         let (_, end) = d.begin_block(Some(10))?;
         let tokens_version = d.u32()?;
         if tokens_version != 2 {
-            bail!("quest token block version {tokens_version} not supported");
+            bail!(
+                "quest token block version ",
+                tokens_version,
+                " not supported"
+            );
         }
         let n = d.u32()?;
         let tokens = (0..n).map(|_| d.string()).collect::<Result<Vec<_>>>()?;
@@ -100,7 +106,11 @@ impl Quests {
         let (_, end) = d.begin_block(Some(11))?;
         let repository_version = d.u32()?;
         if repository_version != 4 {
-            bail!("quest repository version {repository_version} not supported");
+            bail!(
+                "quest repository version ",
+                repository_version,
+                " not supported"
+            );
         }
         let nq = d.u32()?;
         let mut quests = Vec::new();
@@ -142,7 +152,7 @@ impl Quests {
         }
         d.end_block(11, end)?;
         if !d.at_end() {
-            bail!("{} trailing bytes", d.len() - d.pos);
+            bail!(d.len() - d.pos, " trailing bytes");
         }
         Ok(Self {
             seed: d.seed,
@@ -192,7 +202,7 @@ impl Quests {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Conversation {
     pub id: u32,
     pub uid: Uid,
@@ -203,7 +213,7 @@ pub struct Conversation {
     pub values: Vec<u16>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Conversations {
     pub seed: u32,
     pub version: u32,
@@ -219,7 +229,11 @@ impl Conversations {
         let (_, end) = d.begin_block(Some(9))?;
         let block_version = d.u32()?;
         if block_version != 1 {
-            bail!("conversation block version {block_version} not supported");
+            bail!(
+                "conversation block version ",
+                block_version,
+                " not supported"
+            );
         }
         let n = d.u32()?;
         let mut conversations = Vec::new();
@@ -232,7 +246,7 @@ impl Conversations {
         }
         d.end_block(9, end)?;
         if !d.at_end() {
-            bail!("{} trailing bytes", d.len() - d.pos);
+            bail!(d.len() - d.pos, " trailing bytes");
         }
         Ok(Self {
             seed: d.seed,

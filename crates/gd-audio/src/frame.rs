@@ -192,7 +192,7 @@ pub(crate) fn emitters_and_preload(
         Res<gd_game_core::data::GameData>,
         Query<Entity, Added<gd_game_core::character::Character>>,
         Query<&gd_game_core::character::Character>,
-        gd_game::combat_sounds::Holdings,
+        gd_game_actors::combat_sounds::Holdings,
         MessageReader<gd_game_core::inventory::EquipmentChanged>,
         Query<&gd_game_core::player::Loadout>,
     ),

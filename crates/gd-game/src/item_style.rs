@@ -22,7 +22,7 @@ use gd_game_core::inventory::Inventory;
 use gd_sim::items::item_style::{Name, Rule, Style, StyleRules, StyledItem};
 
 /// The rules and their change count (module doc).
-#[derive(Resource, Default, Debug)]
+#[derive(Default)]
 pub struct ItemStyles {
     pub rules: StyleRules,
     /// Bumped by every change: the label / tooltip / window rebuild signatures hold it.
@@ -32,6 +32,7 @@ pub struct ItemStyles {
     /// The file's load or save problem for the player (module doc); changes only with `generation`.
     pub notice: Option<String>,
 }
+anvil_ecs::resources!(ItemStyles);
 
 /// The rules' file in the port's settings folder (module doc).
 pub fn path() -> String {
@@ -49,13 +50,13 @@ impl ItemStyles {
             Ok(text) => {
                 let (rules, warnings) = StyleRules::parse(&text);
                 for w in &warnings {
-                    warn!("item styles: {}: {w}", file);
+                    warn!("item styles: ", file, ": ", w);
                 }
-                info!("item styles: {} rules from {}", rules.rules.len(), file);
+                info!("item styles: ", rules.rules.len(), " rules from ", file);
                 let notice = match warnings.len() {
                     0 => None,
                     1 => Some("1 line in itemstyles.txt skipped".to_owned()),
-                    n => Some(format!("{n} lines in itemstyles.txt skipped")),
+                    n => Some(format!(n, " lines in itemstyles.txt skipped")),
                 };
                 (rules, notice)
             }
@@ -64,8 +65,8 @@ impl ItemStyles {
             }
             Err(e) => {
                 warn!(
-                    "item styles: cannot read {} ({e}): no rules, and edits are not saved",
-                    file
+                    "item styles: cannot read ",
+                    file, " (", e, "): no rules, and edits are not saved"
                 );
                 return Self {
                     notice: Some(
@@ -106,7 +107,7 @@ impl ItemStyles {
 }
 
 /// The loot filter window's edits of the rules (module doc).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub enum ItemStyleRequest {
     /// A new rule (no conditions, no style) at the end.
     Add,
@@ -119,6 +120,7 @@ pub enum ItemStyleRequest {
     Preset,
     Clear,
 }
+anvil_ecs::messages!(ItemStyleRequest);
 
 /// Applies the window's requests, then bumps the generation and writes the file once.
 pub fn apply_requests(

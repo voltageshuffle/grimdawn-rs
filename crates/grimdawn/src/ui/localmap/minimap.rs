@@ -5,15 +5,15 @@ pub(super) const MINI_ROOT: RootTag = RootTag("minimap");
 
 /// Pool node `n` of the minimap: it draws the frame's `n`-th [`Quad`] (the icons in draw order, then the north
 /// marker) and is `Display::None` while the frame has fewer.
-#[derive(Component)]
 pub(super) struct MiniQuad(usize);
+anvil_ecs::components!(MiniQuad);
 
 /// The holder of the hovered icon's name on the minimap: the name its lines were built for and their width (px).
-#[derive(Component)]
 pub(super) struct MiniLabel {
     name: String,
     width: f32,
 }
+anvil_ecs::components!(MiniLabel);
 
 pub(super) struct Quad {
     image: Handle<Image>,
@@ -47,7 +47,7 @@ impl Quad {
     }
 }
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub(super) struct MiniNodes<'w, 's> {
     roots: Roots<'w, 's>,
     quads: Query<
@@ -62,12 +62,13 @@ pub(super) struct MiniNodes<'w, 's> {
     >,
     labels: Query<'w, 's, (Entity, &'static MiniLabel, &'static mut Node), Without<MiniQuad>>,
 }
+}
 
 /// What the minimap's tree was built for: the window (px), the physical → logical factor's bits, the map image,
 /// the bits of the two alphas ([`map_alphas`]), the compass mode, the HUD style and the UI scale's bits.
 pub(super) type MiniLayout = (UVec2, u32, AssetId<Image>, [u32; 2], u8, bool, u32);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct CompassGeometry {
     rect: URect,
     zoom: f32,

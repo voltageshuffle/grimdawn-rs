@@ -33,7 +33,6 @@ const MUSIC: &str = "sound/music/music_credits.ogg";
 /// The menu music's fade, per ms (`0.0004`: 2.5 s).
 const FADE: f32 = 0.0004;
 
-#[derive(Resource)]
 pub struct Credits {
     pub open: bool,
     offset: f32,
@@ -47,6 +46,7 @@ pub struct Credits {
     back: Option<URect>,
     was_open: bool,
 }
+anvil_ecs::resources!(Credits);
 
 /// The menu music starts at full gain, so after Exit to Main Menu it does not fade in from silence.
 impl Default for Credits {

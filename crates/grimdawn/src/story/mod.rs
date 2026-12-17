@@ -74,8 +74,8 @@ fn dress_story_objects(
     }
 }
 
-#[derive(Component)]
 struct DecorationPending;
+anvil_ecs::components!(DecorationPending);
 
 /// Story NPCs a click talks to, by id: any `Npc` (`Npc::Converse` needs no speech: without one the NPC greets).
 /// The service classes (`NpcMerchant`, ...) open their service through `crate::trade` instead, and talk here only
@@ -99,7 +99,7 @@ fn npc_radius(data: &GameData, story: &Story, id: u32) -> f32 {
     gd_game_core::combat::get_radius(rec, gd_game_core::combat::ACTOR_RADIUS)
 }
 
-/// Talks to the interact order's NPC (`gd_game::player_orders::InteractTarget`) when in talk range or the walk
+/// Talks to the interact order's NPC (`gd_game_core::player_orders::InteractTarget`) when in talk range or the walk
 /// has ended (`ControllerPlayerStateMoveToNpc::EndOfPathReached`). Answers: keys `1`–`9`.
 fn talk_input(
     rt: Option<NonSend<StoryRuntime>>,
@@ -111,7 +111,7 @@ fn talk_input(
             &Transform,
             &mut crate::player::MovePath,
             &gd_game_core::combat::Combatant,
-            &mut gd_game::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<gd_game_core::player::Player>,
     >,
@@ -156,7 +156,7 @@ fn talk_input(
             .position(|k| keys.just_pressed(*k))
             .filter(|&i| i < view.responses.len())
         {
-            info!("story: > {}", view.responses[i].1);
+            info!("story: > ", view.responses[i].1);
             out.write(Req::Choose(view.responses[i].0));
         }
         return;
@@ -192,11 +192,8 @@ fn test_talk(
     mut scratch: Local<gd_sim::nav::PathScratch>,
     (conv, mut autotalked, mut test_talk, time, mut fresh): (
         Res<gd_game::conversation::Conversation>,
-        Local<anvil_platform::collections::HashSet<u32>>,
-        Local<(
-            anvil_platform::collections::HashSet<u32>,
-            Option<(u32, f32)>,
-        )>,
+        Local<anvil_platform::collections::IdSet<u32>>,
+        Local<(anvil_platform::collections::IdSet<u32>, Option<(u32, f32)>)>,
         Res<Time>,
         gd_game_core::session::NewSession,
     ),
@@ -205,11 +202,11 @@ fn test_talk(
             &Transform,
             &mut crate::player::MovePath,
             &gd_game_core::combat::Combatant,
-            &mut gd_game::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<gd_game_core::player::Player>,
     >,
-    (data, nav): (Res<GameData>, Res<gd_game::nav::Nav>),
+    (data, nav): (Res<GameData>, Res<gd_game_actors::nav::Nav>),
     mut out: MessageWriter<gd_game::conversation::ConversationRequest>,
 ) {
     use gd_game::conversation::{ConversationRequest as Req, in_talk_range};
@@ -237,7 +234,7 @@ fn test_talk(
             .position(|r| r.2 == "tagAccept")
             .or((!view.responses.is_empty()).then_some(0));
         if let Some(i) = pick {
-            info!("story: > {}", view.responses[i].1);
+            info!("story: > ", view.responses[i].1);
             out.write(Req::Choose(view.responses[i].0));
         }
         return;
@@ -291,9 +288,11 @@ fn test_talk(
     {
         test_talk.1 = Some((a.0, time.elapsed_secs()));
         info!(
-            "story: test talk to {} at {:.1} m",
+            "story: test talk to ",
             a.0,
-            gt.translation().distance(ptf.translation)
+            " at ",
+            Fixed(gt.translation().distance(ptf.translation), 1),
+            " m"
         );
         if in_range(a.0, gt) {
             out.write(Req::Talk(a.0));

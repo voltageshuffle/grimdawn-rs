@@ -1,7 +1,7 @@
 //! The blacksmith (`NpcCrafter`): its crafting window lists blueprints
 //! (`gd_sim::items::crafting`), sorted into the window's five category tabs
 //! (relics, melee, ranged, armour, other; by the made item's
-//! type, [`GROUPS`]). Reagents are counted and taken from the bags, the material storage
+//! type, [`gd_ui::state::crafting::GROUPS`]). Reagents are counted and taken from the bags, the material storage
 //! (`reagents.gst`), the personal stash and the transfer stash, in that order.
 //! Crafting costs the blueprint's creation cost and puts the items in the bags.
 //! The crafting panel's search box ([`gd_ui::state::trade::TradeSearch`])
@@ -79,12 +79,15 @@ pub fn craft_clicks(
                 .bp
                 .reagents
                 .iter()
-                .map(|(n, q)| format!("{}/{q}", gd_game_core::stash::count(n, &inv, stash)))
+                .map(|(n, q)| format!(gd_game_core::stash::count(n, &inv, stash), "/", q))
                 .collect();
             info!(
-                "craft test: {} cost {} reagents {have:?}",
+                "craft test: ",
                 list.recipes[i].bp.record,
-                list.recipes[i].bp.cost(level)
+                " cost ",
+                list.recipes[i].bp.cost(level),
+                " reagents ",
+                Join(&have, ", ")
             );
         }
         do_craft = true;

@@ -1,6 +1,6 @@
-//! Evade input: Space becomes a `gd_game::evade::EvadeRequest`.
+//! Evade input: Space becomes a `gd_game_actors::evade::EvadeRequest`.
 use crate::prelude::*;
-pub use gd_game::evade::*;
+pub use gd_game_actors::evade::*;
 use gd_game_core::player::Player;
 
 pub struct EvadeInputPlugin;
@@ -31,7 +31,7 @@ type Ready<'w, 's> = Query<
         With<Player>,
         Without<Evading>,
         Without<gd_game_core::combat::Dead>,
-        Without<gd_game::movement::Stunned>,
+        Without<gd_game_actors::movement::Stunned>,
     ),
 >;
 

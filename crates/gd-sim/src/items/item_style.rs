@@ -36,10 +36,9 @@ use super::illusion::item_type;
 use super::loot_filter::{is_accessory, is_armor};
 use super::resolve::{Classification, ResolvedItem};
 use crate::prelude::*;
-use core::fmt::Write as _;
 use gd_formats::text::TagTable;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rarity {
     Common,
     Magic,
@@ -73,7 +72,7 @@ impl Rarity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Melee, ranged and caster weapons (item type 9).
     Weapon,
@@ -162,7 +161,7 @@ pub fn kind_of(r: &ResolvedItem, crafting_material: bool) -> Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Trait {
     Set,
     MonsterInfrequent,
@@ -195,14 +194,14 @@ impl Trait {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum TagPos {
     #[default]
     Prefix,
     Suffix,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Style {
     /// The name colour (sRGB); `None` keeps the stock rarity colour.
     pub color: Option<[u8; 3]>,
@@ -236,7 +235,7 @@ impl Style {
 }
 
 /// One rule: conditions and the style they give (module doc).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Rule {
     /// Bit `Rarity as u8` per allowed rarity; 0 = any.
     pub rarity: u8,
@@ -318,7 +317,7 @@ impl Rule {
             (None, None) => {}
             (a, b) => {
                 let n = |v: Option<u32>| v.map(|v| v.to_string()).unwrap_or_default();
-                write!(out, " level={}-{}", n(a), n(b)).expect("a String takes any text");
+                fmt!(out, " level=", n(a), "-", n(b));
             }
         }
         if !self.name.is_empty() {
@@ -415,7 +414,7 @@ fn contains_ci(hay: &str, needle: &str) -> bool {
 }
 
 /// The ordered rules (module doc).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct StyleRules {
     pub rules: Vec<Rule>,
     /// The file's comment lines and its skipped lines (as `# skipped: <line>`), written back first (module doc).
@@ -452,8 +451,8 @@ impl StyleRules {
             match parse_rule(line) {
                 Ok(r) => rules.push(r),
                 Err(e) => {
-                    warnings.push(format!("line {}: {e}; skipped", n + 1));
-                    comments.push(format!("# skipped: {line}"));
+                    warnings.push(format!("line ", n + 1, ": ", e, "; skipped"));
+                    comments.push(format!("# skipped: ", line));
                 }
             }
         }
@@ -478,7 +477,7 @@ impl StyleRules {
             let mut line = String::new();
             r.write_conditions(&mut line);
             if let Some([a, b, c]) = r.style.color {
-                write!(line, " color=#{a:02x}{b:02x}{c:02x}").expect("a String takes any text");
+                fmt!(line, " color=#", HexW(a, 2), HexW(b, 2), HexW(c, 2));
             }
             if !r.style.tag.is_empty() {
                 line.push_str(match r.style.tag_pos {
@@ -620,8 +619,8 @@ fn parse_rule(line: &str) -> Result<Rule, String> {
         }
         let (k, v) = tok
             .split_once('=')
-            .ok_or_else(|| format!("`{tok}` is not key=value"))?;
-        let bad = || format!("bad value `{v}` for `{k}`");
+            .ok_or_else(|| format!("`", tok, "` is not key=value"))?;
+        let bad = || format!("bad value `", v, "` for `", k, "`");
         match k {
             "rarity" => {
                 for w in v.split(',') {
@@ -656,7 +655,7 @@ fn parse_rule(line: &str) -> Result<Rule, String> {
                 let t = Trait::ALL
                     .into_iter()
                     .find(|t| t.key() == k)
-                    .ok_or_else(|| format!("unknown key `{k}`"))?;
+                    .ok_or_else(|| format!("unknown key `", k, "`"))?;
                 r.traits[t as usize] = Some(match v {
                     "yes" | "true" | "1" => true,
                     "no" | "false" | "0" => false,

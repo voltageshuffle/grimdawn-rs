@@ -7,19 +7,17 @@ edition = "2024"
 description = "Grim Dawn story layer: quests, conversations, area triggers, the Lua 5.1 script host and Shattered Realm generation"
 license = "MIT"
 
+[lib]
+doctest = false
+
 [features]
 # The story's diagnostic log buffer (`Story::log` / `take_log`) and `EndlessMap::forced_floor`; set by gd-game's `dev`.
 dev = []
 
 [dependencies]
-anyhow.workspace = true
 gd-formats = { path = "../gd-formats" }
 anvil-platform = { workspace = true }
 gd-rules = { path = "../gd-rules" }
-log.workspace = true
-
-[build-dependencies]
-lua-src.workspace = true
 
 [dev-dependencies]
 # The story data test resolves item footprints with gd-sim's item rules.

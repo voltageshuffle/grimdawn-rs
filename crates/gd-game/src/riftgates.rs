@@ -22,7 +22,7 @@
 //! `radius` (default 5: [`Waypoint::radius`], not the actor's radius, which is sqrt(3) m with
 //! `Actor::Load`'s default). Its map label is its `description` tag. Travel to a gate within 4 m of
 //! the player is refused (`RiftgateMap::Teleport`); the teleport lands the player on the floor at
-//! the gate ([`crate::nav::teleport_landing`]).
+//! the gate ([`gd_game_actors::nav::teleport_landing`]).
 //!
 //! Travel from the map (`RiftgateMap::HandleMouseEvent`, `RiftgateMap::Travel`):
 //! - (first) away from the gate / portal in use (farther than 8 m, or gone) the player's own portal
@@ -54,21 +54,21 @@
 //!   windows are open the active button is hidden and the other takes no press or key.
 //!   Opening a personal portal (the button or the map's travel from afar) unlocks tutorial page 10
 //!   (`UIPlayerHud::OnToolbarButton`, `RiftgateMap::HandleMouseEvent`).
-use crate::movement::MovePath;
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
 use gd_formats::map::{Uid, uid_words};
+use gd_game_actors::movement::MovePath;
 use gd_game_core::player::Player;
+use gd_game_core::riftgates::GateTravel;
 use gd_game_core::riftgates::player_region;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WaypointKind {
     Riftgate,
     Respawner,
 }
 
 /// A riftgate or respawn point placed in a streamed-in level.
-#[derive(Component)]
 pub struct Waypoint {
     pub kind: WaypointKind,
     pub uid: Uid,
@@ -79,6 +79,7 @@ pub struct Waypoint {
     /// The record's `locked`, then the scripts' `SetLocked`.
     pub locked: bool,
 }
+anvil_ecs::components!(Waypoint);
 
 impl Waypoint {
     /// `StaticTeleporter::IsOfInterest`: not locked.
@@ -88,12 +89,13 @@ impl Waypoint {
 }
 
 /// A script's `riftgate:SetLocked` on the gate of `record` at `at`.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct RiftgateLock {
     pub record: &'static str,
     pub at: Vec3,
     pub locked: bool,
 }
+anvil_ecs::messages!(RiftgateLock);
 
 /// Applies [`RiftgateLock`]s, remembered for gates streamed in later.
 pub fn riftgate_locks(
@@ -125,7 +127,7 @@ pub fn riftgate_locks(
 }
 
 /// The player's discovered riftgates and respawn points (this difficulty).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct TravelState {
     pub difficulty: usize,
     pub teleports: Vec<Uid>,
@@ -137,12 +139,14 @@ pub struct TravelState {
     /// (difficulty, uid), merged into the save's lists.
     pub unlocked: Vec<(usize, Uid)>,
 }
+anvil_ecs::resources!(TravelState);
 
 /// The world map's `Riftgates` instance groups' entries (`GetGroupsOfType("Riftgates")`).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RiftgateGroup(pub Vec<Uid>);
+anvil_ecs::resources!(RiftgateGroup);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct IndexedPoint {
     pub pos: Vec3,
     /// Lower case.
@@ -153,8 +157,9 @@ pub struct IndexedPoint {
 }
 
 /// The map's instance-group members that are riftgates, respawn points or devotion shrines, by uid.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct WaypointIndex(pub HashMap<Uid, IndexedPoint>);
+anvil_ecs::resources!(WaypointIndex);
 
 /// Within this distance of the gate in use the map travels straight from it (`RiftgateMap::Travel`).
 pub const AT_GATE: f32 = 8.0;
@@ -166,22 +171,23 @@ pub const PORTAL_RECORD: &str = "records/level art/riftgates/riftgate_personal.d
 pub const BUTTON_WAIT: f32 = 1.0;
 
 /// What opened the map, or a travel destination; a portal by its object id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rift {
     Gate(Uid),
     Portal(u32),
 }
 
 /// `at_gate`: still within [`AT_GATE`] of the gate / portal that opened it.
-#[derive(Resource, Default, Clone, PartialEq, Debug)]
+#[derive(Default, Clone, PartialEq)]
 pub struct RiftgateMap {
     pub open: bool,
     pub gate: Option<Rift>,
     pub at_gate: bool,
 }
+anvil_ecs::resources!(RiftgateMap);
 
 /// The engine's TeleportInfo entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PortalInfo {
     pub id: u32,
     pub pos: Vec3,
@@ -192,12 +198,13 @@ pub struct PortalInfo {
 }
 
 /// Not saved.
-#[derive(Resource, Default, Debug)]
+#[derive(Default)]
 pub struct PersonalPortal {
     pub portal: Option<PortalInfo>,
     pub button_wait: f32,
     last_id: u32,
 }
+anvil_ecs::resources!(PersonalPortal);
 
 impl PersonalPortal {
     pub fn open(&mut self, pos: Vec3, region: Option<usize>) -> u32 {
@@ -208,7 +215,7 @@ impl PersonalPortal {
             region,
             area_tag: None,
         });
-        info!("travel: personal portal opened at {pos:?}");
+        info!("travel: personal portal opened at ", pos.x, ",", pos.z);
         self.last_id
     }
 
@@ -218,12 +225,12 @@ impl PersonalPortal {
 }
 
 /// A personal portal entity; the game dresses it.
-#[derive(Component, Debug)]
 pub struct Portal {
     pub id: u32,
     /// Milliseconds since it left the list (it goes at 250).
     pub closing: Option<u32>,
 }
+anvil_ecs::components!(Portal);
 
 impl Portal {
     /// `FixedItemTeleport::IsOfInterest` (PORT: read as not closing).
@@ -232,11 +239,12 @@ impl Portal {
     }
 }
 
-#[derive(Message, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct OpenPortal;
+anvil_ecs::messages!(OpenPortal);
 
 /// `active`: `hudActiveTeleportButton` (the player has a portal), else `hudTeleportButton`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PortalButton {
     pub active: bool,
     pub disabled: bool,
@@ -297,7 +305,7 @@ pub fn portal_button(
 
 /// `Player::GetNearSpawnCoords`.
 pub fn near_spawn(
-    nav: &crate::nav::Nav,
+    nav: &gd_game_actors::nav::Nav,
     scratch: &mut gd_sim::nav::PathScratch,
     tf: &Transform,
 ) -> Vec3 {
@@ -314,9 +322,12 @@ pub fn near_spawn(
         .skip(1)
         .map(|s| Vec3::from(*s))
         .find(|s| {
-            nav.0
-                .find_path(scratch, p.to_array(), s.to_array(), crate::nav::PATH_BUDGET)
-                .is_some()
+            nav.0.can_reach(
+                scratch,
+                p.to_array(),
+                s.to_array(),
+                gd_game_actors::nav::PATH_BUDGET,
+            )
         })
         .unwrap_or(p)
 }
@@ -325,15 +336,12 @@ pub fn near_spawn(
 const NEAR_SPAWN_RADIUS: f32 = 2.0;
 const NEAR_SPAWN_DIST: f32 = 16.0;
 
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum RiftgateRequest {
     Travel(Rift),
     Close,
 }
-
-/// The game moves the player to `0`.
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
-pub struct GateTravel(pub Vec3);
+anvil_ecs::messages!(RiftgateRequest);
 
 pub fn waypoint_kind(class: &str) -> Option<WaypointKind> {
     match class {
@@ -361,9 +369,11 @@ pub fn init_travel(
         s.current = Some(uid_words(&c.0.respawns.current[d])).filter(|u| *u != [0; 4]);
     }
     info!(
-        "travel: {} riftgates, {} respawn points known",
+        "travel: ",
         s.teleports.len(),
-        s.respawns.len()
+        " riftgates, ",
+        s.respawns.len(),
+        " respawn points known"
     );
     commands.insert_resource(s);
 }
@@ -390,7 +400,12 @@ pub fn bind_respawners(
         }
         state.current = Some(w.uid);
         commands.insert_resource(gd_game_core::session::PlayerStart(gt.translation()));
-        info!("travel: respawn point {:?} bound", gt.translation());
+        info!(
+            "travel: respawn point bound at ",
+            gt.translation().x,
+            ",",
+            gt.translation().z
+        );
         break;
     }
 }
@@ -415,13 +430,17 @@ pub fn bind_riftgates(
         }
         state.teleports.push(w.uid);
         tutorial.write(crate::tutorials::UnlockTutorial(9));
-        info!("travel: riftgate discovered at {:?}", gt.translation());
+        info!(
+            "travel: riftgate discovered at ",
+            gt.translation().x,
+            ",",
+            gt.translation().z
+        );
     }
 }
 
 /// Within reach of the clicked gate or personal portal: open the map with it in use. Other targets
 /// (Chthonic rifts, Shattered Realm gates and shrines) stay set for their own systems.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_gate(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     gates: Query<(&GlobalTransform, &Waypoint)>,
@@ -430,7 +449,7 @@ pub fn use_gate(
         (
             &Transform,
             &mut MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<Player>,
@@ -495,7 +514,6 @@ fn gate_pos(
 }
 
 /// The map's requests and its "at the gate" flag.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn travel_requests(
     mut reqs: MessageReader<RiftgateRequest>,
@@ -506,7 +524,10 @@ pub fn travel_requests(
     index: Option<Res<WaypointIndex>>,
     gates: Query<(&GlobalTransform, &Waypoint)>,
     players: Query<&Transform, With<Player>>,
-    world: (Res<gd_game_core::levels::Levels>, Res<crate::nav::Nav>),
+    world: (
+        Res<gd_game_core::levels::Levels>,
+        Res<gd_game_actors::nav::Nav>,
+    ),
     unlock: (
         Res<gd_game_core::data::GameData>,
         Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -587,7 +608,7 @@ pub fn travel_requests(
             }
         };
         if pos.distance(p) > 4.0 {
-            info!("travel: to {dest:?} at {pos:?}");
+            info!("travel: to ", pos.x, ",", pos.z);
             out.write(GateTravel(pos));
             map.open = false;
         }
@@ -604,7 +625,7 @@ fn portal_and_rifts(
             Option<Res<TravelState>>,
             Query<&Transform, With<Player>>,
             Res<gd_game_core::levels::Levels>,
-            Res<crate::nav::Nav>,
+            Res<gd_game_actors::nav::Nav>,
             Res<Time>,
             Res<gd_game_core::data::GameData>,
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -624,7 +645,6 @@ fn portal_and_rifts(
 }
 
 /// Opens a portal where the player stands when allowed and the button isn't waiting.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn hud_portal(
     mut reqs: MessageReader<OpenPortal>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -632,7 +652,7 @@ pub fn hud_portal(
     state: Option<Res<TravelState>>,
     players: Query<&Transform, With<Player>>,
     levels: Res<gd_game_core::levels::Levels>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     time: Res<Time>,
     data: Res<gd_game_core::data::GameData>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
@@ -731,12 +751,17 @@ impl Plugin for RiftgatesPlugin {
     }
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RiftgateStage {
     Bind,
     Travel,
     Portals,
 }
+anvil_ecs::system_sets!(RiftgateStage {
+    Bind,
+    Travel,
+    Portals
+});
 
 /// A Chthonic rift (`DynamicTeleporter`, `level art/riftgates/dynrift_*`).
 /// - `DynamicTeleporter::Load`: `activeEffect` / `activeSound` / `dormantEffect` / `dormatSound`
@@ -751,7 +776,7 @@ pub enum RiftgateStage {
 ///   member of it (remembered as an arrival); the player teleports there.
 ///
 /// PORT: the picks use the port's RNG; `activationTime` (0 in stock data) is not modelled.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct DynamicRift {
     pub record: String,
     pub uid: Uid,
@@ -759,6 +784,7 @@ pub struct DynamicRift {
     /// `None` until [`select_rifts`] decided; `Some(true)`: state 4.
     pub active: Option<bool>,
 }
+anvil_ecs::components!(DynamicRift);
 
 /// `DynamicTeleporter::RequestToUse`'s destination for the rift `uid`, remembered as an arrival.
 pub fn rift_destination(unique: &mut crate::unique::UniqueEntities, uid: &Uid) -> Option<Vec3> {
@@ -819,7 +845,7 @@ pub fn select_rifts(
         let grouped = unique.groups.0.containing(&r.uid).next().is_some();
         let selected = !grouped || unique.is_selected(&r.uid, true);
         r.active = Some(on && selected);
-        debug!("dynamic rift {:?}: active {}", r.uid, on && selected);
+        debug!("dynamic rift: active ", on && selected);
     }
 }
 
@@ -829,7 +855,7 @@ pub fn use_dynamic_rift(
         (
             &Transform,
             &mut MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
             Option<&gd_game_core::combat::Combatant>,
         ),
         With<Player>,
@@ -860,7 +886,7 @@ pub fn use_dynamic_rift(
     interact.0 = None;
     path.points.clear();
     if let Some(to) = rift_destination(&mut unique, &rift.uid) {
-        info!("dynamic rift {:?} -> {to}", rift.uid);
+        info!("dynamic rift -> ", to.x, ",", to.z);
         travel.write(GateTravel(to));
     }
 }

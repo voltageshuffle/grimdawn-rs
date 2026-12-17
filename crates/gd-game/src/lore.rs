@@ -30,10 +30,11 @@
 use crate::prelude::*;
 
 /// The collected lore notes (record paths, collection order).
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct LoreCodex {
     pub notes: Vec<String>,
 }
+anvil_ecs::resources!(LoreCodex);
 
 impl LoreCodex {
     /// `Player::GetItemInLoreCodex`, by record name.
@@ -68,19 +69,22 @@ pub fn init_lore(
 }
 
 /// Event 61: `new` when the note entered the codex now (with `xp` experience), else it was already known.
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LoreNoteRead {
     pub record: String,
     pub new: bool,
     pub xp: u32,
 }
+anvil_ecs::messages!(LoreNoteRead);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct UseNote(pub gd_formats::name::Name);
+anvil_ecs::messages!(UseNote);
 
 /// A note placed in a level; taken ones are remembered in `ChestStates::opened` under its key.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct PlacedNote(pub gd_game_core::world::ChestKey);
+anvil_ecs::components!(PlacedNote);
 
 pub fn experience_bonus(rec: &gd_formats::arz::Record, difficulty: usize) -> u32 {
     let v = rec.f32s("experienceBonus");
@@ -105,7 +109,6 @@ pub fn monster_note_drops(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn read_notes(
     mut used: MessageReader<UseNote>,
     mut codex: ResMut<LoreCodex>,
@@ -139,8 +142,11 @@ pub fn read_notes(
             ));
         }
         info!(
-            "lore note collected: {} (+{xp} xp)",
-            record.rsplit('/').next().unwrap_or("")
+            "lore note collected: ",
+            record.rsplit('/').next().unwrap_or(""),
+            " (+",
+            xp,
+            " xp)"
         );
         out.write(LoreNoteRead {
             record: record.as_str().to_owned(),

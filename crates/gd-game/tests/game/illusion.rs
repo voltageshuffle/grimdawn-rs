@@ -8,7 +8,7 @@ use gd_game_core::inventory::Inventory;
 /// A transmute set (`ItemTransmuterSet::Use`): a right click uses it up, unlocks
 /// every look of `transmuteDbrs`, writes `transmutes.gst` at once and sends the type-8 cinematic text; the looks
 /// come back when the saved character is loaded again.
-#[test]
+#[test_case]
 fn transmute_set_unlocks_saves_and_reloads() {
     use anvil_ecs::message::Messages;
     use gd_formats::save::item::Item;
@@ -30,7 +30,7 @@ fn transmute_set_unlocks_saves_and_reloads() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    assert_eq!(looks.len(), 8);
+    assert!(looks.len() == 8);
     let known = |g: &TestGame, r: &str| {
         let ill = g.app.world().resource::<Illusions>();
         ill.file
@@ -84,23 +84,18 @@ fn transmute_set_unlocks_saves_and_reloads() {
         let msgs = g.app.world().resource::<Messages<CinematicText>>();
         texts.extend(cursor.read(msgs).filter(|m| m.kind == 8).cloned());
     }
-    assert_eq!(
-        g.app.world().resource::<Inventory>().count_by_record(SET),
-        0,
-        "used up"
-    );
-    assert!(looks.iter().all(|l| known(&g, l)), "every look unlocked");
-    assert_eq!(texts.len(), 1);
-    assert_eq!(
-        texts[0].head,
-        "You have gained a new Illusion: Black Knight Armor"
-    );
+    assert!((g.app.world().resource::<Inventory>().count_by_record(SET)) == 0);
+    assert!(looks.iter().all(|l| known(&g, l)));
+    assert!(texts.len() == 1);
+    assert!(texts[0].head == "You have gained a new Illusion: Black Knight Armor");
     assert!(texts[0].sub.is_empty() && !texts[0].front);
     // `SaveTransmutes` at once.
     let file = gd_formats::save::gst::Transmutes::parse(
-        &std::fs::read(std::path::Path::new(&g.save_dir()).join("transmutes.gst"))
+        &anvil_platform::fs::read(&anvil_platform::path::join(&g.save_dir(), "transmutes.gst"))
+            .ok()
             .expect("transmutes.gst written"),
     )
+    .ok()
     .unwrap();
     assert!(
         file.entries
@@ -116,8 +111,5 @@ fn transmute_set_unlocks_saves_and_reloads() {
     again.flat_ground(Vec3::ZERO, 24.0);
     again.spawn_player();
     again.steps(3);
-    assert!(
-        looks.iter().all(|l| known(&again, l)),
-        "unlocked after reload"
-    );
+    assert!(looks.iter().all(|l| known(&again, l)));
 }

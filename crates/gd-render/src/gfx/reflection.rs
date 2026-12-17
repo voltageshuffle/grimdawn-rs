@@ -8,7 +8,7 @@
 //! - `Water::AddToScene` gives a layer / path a reflection
 //!   plane only when its `surfaceParams.z` (the lighting blend, `p[7]`) > 0.
 //! - `GraphicsMTRenderer::BuildReflections`: `reflectionQuality`
-//!   (quality[3]) 0 = off. The reflection scene is rendered by a camera mirrored
+//!   (`quality[3]`) 0 = off. The reflection scene is rendered by a camera mirrored
 //!   across the water plane: `GraphicsMTRenderer::ReflectViewMatrix` reflects the view matrix across the
 //!   plane (per column `c' = c − 2n(n·c)`, the translation column `+ d`), then
 //!   negates one basis column (the handedness flip, so the mirrored image samples

@@ -1,48 +1,53 @@
 //! Mesh/animation tools: validate all .msh/.anm, print info, export glTF.
-extern crate alloc;
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
 
-use alloc::collections::BTreeMap;
-use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use anvil_platform::math::Float;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{eprintln, fs, println};
+use anvil_platform::{format, vec};
+
+use anvil_platform::bail;
+use anvil_platform::collections::SortedMap;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::{Left, Right};
 use gd_formats::anm::{self, Animation};
 use gd_formats::msh::{Coords, Mesh, ParamValue};
-use std::path::{Path, PathBuf};
+use gd_tools::cli::Args;
+use gd_tools::show::Dbg;
 
-#[derive(Parser)]
-struct Cli {
-    #[command(subcommand)]
-    cmd: Cmd,
-}
+const HELP: &str = "\
+Mesh/animation tools
 
-#[derive(Subcommand)]
-enum Cmd {
-    /// Parse every .msh/.anm under the given directories and report stats
-    Check { dirs: Vec<PathBuf> },
-    /// Print a summary of one .msh or .anm
-    Info { file: PathBuf },
-    /// Export a mesh (optionally skinned + one animation) to .glb
-    Glb {
-        msh: PathBuf,
-        out: PathBuf,
-        #[arg(long)]
-        anm: Option<PathBuf>,
-        /// Bake the animation pose at this frame into the vertices instead of
-        /// exporting a skin
-        #[arg(long)]
-        bake_frame: Option<f32>,
-    },
-}
+Usage: gd-mesh <command> ...
 
-fn ext(p: &Path) -> String {
-    p.extension()
-        .and_then(|e| e.to_str())
+Commands:
+  check <dir>...                         Parse every .msh/.anm under the directories and report stats
+  info <file>                            Print a summary of one .msh or .anm
+  glb <msh> <out.glb> [--anm FILE] [--bake-frame N]
+                                         Export a mesh (optionally skinned + one animation) to .glb;
+                                         --bake-frame bakes the animation pose at frame N into the
+                                         vertices instead of exporting a skin
+";
+
+fn ext(p: &str) -> String {
+    anvil_platform::path::extension(p)
         .unwrap_or("")
         .to_ascii_lowercase()
 }
 
-fn check(dirs: &[PathBuf]) -> Result<()> {
-    let files: Vec<PathBuf> = dirs.iter().flat_map(|d| gd_tools::walk_files(d)).collect();
-    let mut stats: BTreeMap<String, usize> = BTreeMap::new();
+fn check(dirs: &[String]) -> Result<()> {
+    let files: Vec<String> = dirs.iter().flat_map(|d| gd_tools::walk_files(d)).collect();
+    let mut stats: SortedMap<String, usize> = SortedMap::new();
     let mut errors = 0usize;
     let (mut nm, mut na) = (0, 0);
     let mut bump = |k: String| *stats.entry(k).or_default() += 1;
@@ -51,16 +56,18 @@ fn check(dirs: &[PathBuf]) -> Result<()> {
         if e != "msh" && e != "anm" {
             continue;
         }
-        let data = std::fs::read(f)?;
+        let data = fs::read(f)?;
         if e == "msh" {
             nm += 1;
             match Mesh::parse(&data) {
                 Ok(m) => {
-                    bump(format!("msh version {}", m.version));
+                    bump(format!("msh version ", m.version));
                     let decl: Vec<u32> = m.vertex_attrs.iter().map(|a| a.id()).collect();
                     bump(format!(
-                        "msh vertex decl {:?} stride {}",
-                        decl, m.vertex_stride
+                        "msh vertex decl ",
+                        Dbg(&decl),
+                        " stride ",
+                        m.vertex_stride
                     ));
                     let mut ids: Vec<&str> = Vec::new();
                     if m.physics.is_some() {
@@ -82,10 +89,10 @@ fn check(dirs: &[PathBuf]) -> Result<()> {
                         ids.push("UNKNOWN")
                     }
                     for i in ids {
-                        bump(format!("msh has {i}"));
+                        bump(format!("msh has ", i));
                     }
                     for mat in &m.materials {
-                        bump(format!("shader {}", mat.shader.to_ascii_lowercase()));
+                        bump(format!("shader ", mat.shader.to_ascii_lowercase()));
                         for p in &mat.params {
                             let t = match p.value {
                                 ParamValue::Int(_) => "int",
@@ -99,105 +106,141 @@ fn check(dirs: &[PathBuf]) -> Result<()> {
                                 ParamValue::Float(_) => "float",
                                 ParamValue::Float4(_) => "float4",
                             };
-                            bump(format!("param type {t}"));
+                            bump(format!("param type ", t));
                         }
                     }
                 }
                 Err(err) => {
                     errors += 1;
-                    eprintln!("ERR {}: {err:#}", f.display());
+                    eprintln!("ERR ", f, ": ", err);
                 }
             }
         } else {
             na += 1;
             match Animation::parse(&data) {
                 Ok(a) => {
-                    bump(format!("anm version {}", a.version));
-                    bump(format!("anm fps {}", a.frame_rate));
+                    bump(format!("anm version ", a.version));
+                    bump(format!("anm fps ", a.frame_rate));
                 }
                 Err(err) => {
                     errors += 1;
-                    eprintln!("ERR {}: {err:#}", f.display());
+                    eprintln!("ERR ", f, ": ", err);
                 }
             }
         }
     }
     for (k, v) in &stats {
-        println!("{v:8}  {k}");
+        println!(Right(v, 8), "  ", k);
     }
-    println!("{nm} meshes, {na} animations, {errors} errors");
+    println!(nm, " meshes, ", na, " animations, ", errors, " errors");
     if errors > 0 {
-        anyhow::bail!("{errors} files failed");
+        bail!(errors, " files failed");
     }
     Ok(())
 }
 
-fn info(file: &Path) -> Result<()> {
-    let data = std::fs::read(file)?;
+fn info(file: &str) -> Result<()> {
+    let data = fs::read(file)?;
     if ext(file) == "anm" {
         let a = Animation::parse(&data)?;
         println!(
-            "ANM v{} frames {} fps {} bones {}",
+            "ANM v",
             a.version,
+            " frames ",
             a.num_frames,
+            " fps ",
             a.frame_rate,
+            " bones ",
             a.tracks.len()
         );
         for t in &a.tracks {
             let k = t.keys.first().copied().unwrap_or(anm::IDENTITY_KEY);
             println!(
-                "  {:24} t{:?} r{:?} s{:?}",
-                t.bone, k.translation, k.rotation, k.scale
+                "  ",
+                Left(&t.bone, 24),
+                " t",
+                Dbg(&k.translation),
+                " r",
+                Dbg(&k.rotation),
+                " s",
+                Dbg(&k.scale)
             );
         }
         for e in a.events() {
-            println!("  {e:?}");
+            println!("  ", Dbg(e));
         }
         return Ok(());
     }
     let m = Mesh::parse(&data)?;
-    println!("MSH v{} mif {:?}", m.version, m.mif_path);
+    println!("MSH v", m.version, " mif ", Dbg(&m.mif_path));
     println!(
-        "verts {} stride {} attrs {:?}",
-        m.num_vertices, m.vertex_stride, m.vertex_attrs
+        "verts ",
+        m.num_vertices,
+        " stride ",
+        m.vertex_stride,
+        " attrs ",
+        Dbg(&m.vertex_attrs)
     );
     println!(
-        "tris {} bbox {:?} sections {:?}",
+        "tris ",
         m.indices.len() / 3,
-        m.bounding_box,
-        m.sections
+        " bbox ",
+        Dbg(&m.bounding_box),
+        " sections ",
+        Dbg(&m.sections)
     );
     for (i, fs) in m.face_sets.iter().enumerate() {
         println!(
-            "  set {i}: mat {} faces {}+{} palette {}",
+            "  set ",
+            i,
+            ": mat ",
             fs.material,
+            " faces ",
             fs.start_face,
+            "+",
             fs.num_faces,
+            " palette ",
             fs.bones.len()
         );
     }
     for (i, mat) in m.materials.iter().enumerate() {
-        println!("  material {i}: {}", mat.shader);
+        println!("  material ", i, ": ", mat.shader);
         for p in &mat.params {
-            println!("      {} = {:?}", p.name, p.value);
+            println!("      ", p.name, " = ", Dbg(&p.value));
         }
     }
     for (i, b) in m.bones.iter().enumerate() {
         println!(
-            "  bone {i:3} {:28} parent {:?} abs.origin {:?}",
-            b.name, b.parent, b.abs.origin
+            "  bone ",
+            Right(i, 3),
+            " ",
+            Left(&b.name, 28),
+            " parent ",
+            Dbg(&b.parent),
+            " abs.origin ",
+            Dbg(&b.abs.origin)
         );
     }
     for h in &m.hit_boxes {
         println!(
-            "  hitbox {} bone {} ext {:?} at {:?}",
-            h.name, h.bone, h.extents, h.coords.origin
+            "  hitbox ",
+            h.name,
+            " bone ",
+            h.bone,
+            " ext ",
+            Dbg(&h.extents),
+            " at ",
+            Dbg(&h.coords.origin)
         );
     }
     for a in m.attach_points() {
         println!(
-            "  attach {} parent {:?} at {:?}",
-            a.name, a.parent, a.coords.origin
+            "  attach ",
+            a.name,
+            " parent ",
+            Dbg(&a.parent),
+            " at ",
+            Dbg(&a.coords.origin)
         );
     }
     Ok(())
@@ -220,11 +263,16 @@ impl Gltf {
         let off = self.bin.len();
         self.bin.extend_from_slice(bytes);
         let t = target
-            .map(|t| format!(",\"target\":{t}"))
+            .map(|t| format!(",\"target\":", t))
             .unwrap_or_default();
         self.views.push(format!(
-            "{{\"buffer\":0,\"byteOffset\":{off},\"byteLength\":{}{t}}}",
-            bytes.len()
+            '{',
+            "\"buffer\":0,\"byteOffset\":",
+            off,
+            ",\"byteLength\":",
+            bytes.len(),
+            t,
+            '}'
         ));
         self.views.len() - 1
     }
@@ -248,12 +296,21 @@ impl Gltf {
                     mx[i] = mx[i].max(c[i]);
                 }
             }
-            format!(",\"min\":{mn:?},\"max\":{mx:?}")
+            format!(",\"min\":", Dbg(&mn), ",\"max\":", Dbg(&mx))
         } else {
             String::new()
         };
         self.accessors.push(format!(
-            "{{\"bufferView\":{v},\"componentType\":5126,\"count\":{count},\"type\":\"{ty}\"{mm}}}"
+            '{',
+            "\"bufferView\":",
+            v,
+            ",\"componentType\":5126,\"count\":",
+            count,
+            ",\"type\":\"",
+            ty,
+            "\"",
+            mm,
+            '}'
         ));
         self.accessors.len() - 1
     }
@@ -261,8 +318,15 @@ impl Gltf {
         let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
         let v = self.push(&bytes, target);
         self.accessors.push(format!(
-            "{{\"bufferView\":{v},\"componentType\":5123,\"count\":{},\"type\":\"{ty}\"}}",
-            data.len() / comps
+            '{',
+            "\"bufferView\":",
+            v,
+            ",\"componentType\":5123,\"count\":",
+            data.len() / comps,
+            ",\"type\":\"",
+            ty,
+            "\"",
+            '}'
         ));
         self.accessors.len() - 1
     }
@@ -326,13 +390,9 @@ fn trs(c: &Coords) -> ([f32; 3], [f32; 4], [f32; 3]) {
     (c.origin, q.map(|v| v / l), s)
 }
 
-fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<()> {
-    let m = alloc::sync::Arc::new(
-        Mesh::parse(&std::fs::read(msh)?).with_context(|| msh.display().to_string())?,
-    );
-    let anim = anm
-        .map(|p| Animation::parse(&std::fs::read(p)?))
-        .transpose()?;
+fn glb(msh: &str, out: &str, anm: Option<&str>, bake: Option<f32>) -> Result<()> {
+    let m = Mesh::parse(&fs::read(msh)?).with_context(|| msh.to_string())?;
+    let anim = anm.map(|p| Animation::parse(&fs::read(p)?)).transpose()?;
     let v = &m.vertices;
     let skinned = !v.bone_weights.is_empty() && !m.bones.is_empty();
     let gbones = m.global_bone_indices();
@@ -367,7 +427,7 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
     };
     let flat = |a: &[[f32; 3]]| a.iter().flatten().copied().collect::<Vec<f32>>();
     let pos_acc = g.acc_f32(&flat(&positions), 3, "VEC3", true, Some(34962));
-    let mut attrs = format!("\"POSITION\":{pos_acc}");
+    let mut attrs = format!("\"POSITION\":", pos_acc);
     if !normals.is_empty() {
         let nrm: Vec<[f32; 3]> = normals
             .iter()
@@ -377,12 +437,12 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
             })
             .collect();
         let a = g.acc_f32(&flat(&nrm), 3, "VEC3", false, Some(34962));
-        attrs += &format!(",\"NORMAL\":{a}");
+        attrs += &format!(",\"NORMAL\":", a);
     }
     for (i, uv) in v.uvs.iter().enumerate() {
         let d: Vec<f32> = uv.iter().flatten().copied().collect();
         let a = g.acc_f32(&d, 2, "VEC2", false, Some(34962));
-        attrs += &format!(",\"TEXCOORD_{i}\":{a}");
+        attrs += &format!(",\"TEXCOORD_", i, "\":", a);
     }
     if !v.colors.is_empty() {
         // Stored B,G,R,A -> RGBA floats.
@@ -392,22 +452,33 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
             .flat_map(|c| [c[2], c[1], c[0], c[3]].map(|b| b as f32 / 255.0))
             .collect();
         let a = g.acc_f32(&d, 4, "VEC4", false, Some(34962));
-        attrs += &format!(",\"COLOR_0\":{a}");
+        attrs += &format!(",\"COLOR_0\":", a);
     }
     if export_skin {
         let j: Vec<u16> = gbones.iter().flatten().copied().collect();
         let ja = g.acc_u16(&j, 4, "VEC4", Some(34962));
         let w: Vec<f32> = v.bone_weights.iter().flatten().copied().collect();
         let wa = g.acc_f32(&w, 4, "VEC4", false, Some(34962));
-        attrs += &format!(",\"JOINTS_0\":{ja},\"WEIGHTS_0\":{wa}");
+        attrs += &format!(",\"JOINTS_0\":", ja, ",\"WEIGHTS_0\":", wa);
     }
     let mut prims = Vec::new();
     let mut materials = Vec::new();
     for (i, mat) in m.materials.iter().enumerate() {
         let tex = mat.texture("baseTexture").unwrap_or("");
         materials.push(format!(
-            "{{\"name\":\"{i}: {} {}\",\"pbrMetallicRoughness\":{{\"metallicFactor\":0,\"roughnessFactor\":0.8}},\"doubleSided\":false}}",
-            esc(&mat.shader), esc(tex)
+            '{',
+            "\"name\":\"",
+            i,
+            ": ",
+            esc(&mat.shader),
+            " ",
+            esc(tex),
+            "\",\"pbrMetallicRoughness\":",
+            '{',
+            "\"metallicFactor\":0,\"roughnessFactor\":0.8",
+            '}',
+            ",\"doubleSided\":false",
+            '}'
         ));
     }
     for fs in &m.face_sets {
@@ -418,18 +489,22 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
         }
         let a = g.acc_u16(&idx, 1, "SCALAR", Some(34963));
         let mat = if (fs.material as usize) < materials.len() {
-            format!(",\"material\":{}", fs.material)
+            format!(",\"material\":", fs.material)
         } else {
             String::new()
         };
         prims.push(format!(
-            "{{\"attributes\":{{{attrs}}},\"indices\":{a}{mat}}}"
+            '{',
+            "\"attributes\":", '{', attrs, '}', ",\"indices\":", a, mat, '}'
         ));
     }
     let mut nodes = vec![format!(
-        "{{\"name\":\"{}\",\"mesh\":0{}}}",
-        esc(&msh.file_stem().unwrap_or_default().to_string_lossy()),
-        if export_skin { ",\"skin\":0" } else { "" }
+        '{',
+        "\"name\":\"",
+        esc(anvil_platform::path::file_stem(msh)),
+        "\",\"mesh\":0",
+        if export_skin { ",\"skin\":0" } else { "" },
+        '}'
     )];
     let mut skins = String::new();
     let mut animations = String::new();
@@ -455,11 +530,20 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
             let ch = if kids.is_empty() {
                 String::new()
             } else {
-                format!(",\"children\":{kids:?}")
+                format!(",\"children\":", Dbg(&kids))
             };
             nodes.push(format!(
-                "{{\"name\":\"{}\",\"translation\":{t:?},\"rotation\":{r:?},\"scale\":{s:?}{ch}}}",
-                esc(&b.name)
+                '{',
+                "\"name\":\"",
+                esc(&b.name),
+                "\",\"translation\":",
+                Dbg(&t),
+                ",\"rotation\":",
+                Dbg(&r),
+                ",\"scale\":",
+                Dbg(&s),
+                ch,
+                '}'
             ));
             if b.parent.is_none() {
                 scene_nodes.push(base + i);
@@ -472,7 +556,16 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
             .collect();
         let ia = g.acc_f32(&ibm, 16, "MAT4", false, None);
         let joints: Vec<usize> = (0..m.bones.len()).map(|i| i + base).collect();
-        skins = format!(",\"skins\":[{{\"inverseBindMatrices\":{ia},\"joints\":{joints:?}}}]");
+        skins = format!(
+            ",\"skins\":[",
+            '{',
+            "\"inverseBindMatrices\":",
+            ia,
+            ",\"joints\":",
+            Dbg(&joints),
+            '}',
+            "]"
+        );
         if let Some(a) = &anim {
             let nf = a.num_frames.max(1) as usize;
             let fps = a.frame_rate.max(1) as f32;
@@ -499,24 +592,37 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
                     let comps = if ty == "VEC4" { 4 } else { 3 };
                     let oa = g.acc_f32(&data, comps, ty, false, None);
                     samplers.push(format!(
-                        "{{\"input\":{ta},\"output\":{oa},\"interpolation\":\"LINEAR\"}}"
+                        '{',
+                        "\"input\":", ta, ",\"output\":", oa, ",\"interpolation\":\"LINEAR\"", '}'
                     ));
                     channels.push(format!(
-                        "{{\"sampler\":{},\"target\":{{\"node\":{},\"path\":\"{path}\"}}}}",
+                        '{',
+                        "\"sampler\":",
                         samplers.len() - 1,
-                        base + i
+                        ",\"target\":",
+                        '{',
+                        "\"node\":",
+                        base + i,
+                        ",\"path\":\"",
+                        path,
+                        "\"",
+                        '}',
+                        '}'
                     ));
                 }
             }
             animations = format!(
-                ",\"animations\":[{{\"name\":\"{}\",\"samplers\":[{}],\"channels\":[{}]}}]",
-                esc(&anm
-                    .unwrap()
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()),
+                ",\"animations\":[",
+                '{',
+                "\"name\":\"",
+                esc(anvil_platform::path::file_stem(anm.unwrap())),
+                "\",\"samplers\":[",
                 samplers.join(","),
-                channels.join(",")
+                "],\"channels\":[",
+                channels.join(","),
+                "]",
+                '}',
+                "]"
             );
         }
     }
@@ -526,17 +632,42 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
     let mats = if materials.is_empty() {
         String::new()
     } else {
-        format!(",\"materials\":[{}]", materials.join(","))
+        format!(",\"materials\":[", materials.join(","), "]")
     };
     let json = format!(
-        "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"gd-mesh\"}},\"scene\":0,\"scenes\":[{{\"nodes\":{scene_nodes:?}}}],\
-\"nodes\":[{}],\"meshes\":[{{\"primitives\":[{}]}}]{mats}{skins}{animations},\
-\"buffers\":[{{\"byteLength\":{}}}],\"bufferViews\":[{}],\"accessors\":[{}]}}",
+        '{',
+        "\"asset\":",
+        '{',
+        "\"version\":\"2.0\",\"generator\":\"gd-mesh\"",
+        '}',
+        ",\"scene\":0,\"scenes\":[",
+        '{',
+        "\"nodes\":",
+        Dbg(&scene_nodes),
+        '}',
+        "],\"nodes\":[",
         nodes.join(","),
+        "],\"meshes\":[",
+        '{',
+        "\"primitives\":[",
         prims.join(","),
+        "]",
+        '}',
+        "]",
+        mats,
+        skins,
+        animations,
+        ",\"buffers\":[",
+        '{',
+        "\"byteLength\":",
         g.bin.len(),
+        '}',
+        "],\"bufferViews\":[",
         g.views.join(","),
-        g.accessors.join(",")
+        "],\"accessors\":[",
+        g.accessors.join(","),
+        "]",
+        '}'
     );
     let mut js = json.into_bytes();
     while js.len() % 4 != 0 {
@@ -553,25 +684,47 @@ fn glb(msh: &Path, out: &Path, anm: Option<&Path>, bake: Option<f32>) -> Result<
     o.extend((g.bin.len() as u32).to_le_bytes());
     o.extend(b"BIN\0");
     o.extend(&g.bin);
-    std::fs::write(out, o)?;
+    fs::write(out, &o)?;
     println!(
-        "wrote {} ({} verts, {} tris, skin: {export_skin})",
-        out.display(),
+        "wrote ",
+        out,
+        " (",
         positions.len(),
-        m.indices.len() / 3
+        " verts, ",
+        m.indices.len() / 3,
+        " tris, skin: ",
+        export_skin,
+        ")"
     );
     Ok(())
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
-        Cmd::Check { dirs } => check(&dirs),
-        Cmd::Info { file } => info(&file),
-        Cmd::Glb {
-            msh,
-            out,
-            anm,
-            bake_frame,
-        } => glb(&msh, &out, anm.as_deref(), bake_frame),
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let mut args = Args::from_env(HELP);
+    match args.command()?.as_str() {
+        "check" => {
+            let dirs = args.strings();
+            args.finish()?;
+            check(&dirs)
+        }
+        "info" => {
+            let file = args.arg("file")?;
+            args.finish()?;
+            info(&file)
+        }
+        "glb" => {
+            let anm = args.opt_str("--anm")?;
+            let bake_frame = args.opt("--bake-frame")?;
+            let (msh, out) = (args.arg("msh")?, args.arg("out")?);
+            args.finish()?;
+            glb(&msh, &out, anm.as_deref(), bake_frame)
+        }
+        other => bail!("unknown command ", other, " (see --help)"),
     }
 }

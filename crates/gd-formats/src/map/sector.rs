@@ -2,8 +2,12 @@
 //! layers (level chunk 23, `SectorLayers::Load`) and instance
 //! groups (map chunk 0x11, `InstanceGroupManager::Load`/`InstanceGroup::Load`).
 use crate::util::Reader;
-use alloc::{format, string::String, vec, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::error::{Error, Result};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::{string::String, vec, vec::Vec};
 
 /// The 14 sector-data layers, in file order (SectorDataManager::Load switch).
 pub const SECTOR_LAYER_NAMES: [&str; 14] = [
@@ -23,7 +27,7 @@ pub const SECTOR_LAYER_NAMES: [&str; 14] = [
     "challenge",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SectorData {
     pub skipped: u32,
     pub name: String,
@@ -33,10 +37,10 @@ pub struct SectorData {
     pub values: [u32; 8],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SectorEntry {
     /// 22 dwords of fog parameters.
-    Fog(SectorData, Vec<u32>),
+    Fog(SectorData, [u32; 22]),
     /// Display tag (e.g. `tagMapArea...`), u32 flag, v>1: u32 flag.
     Name {
         base: SectorData,
@@ -44,10 +48,10 @@ pub enum SectorEntry {
         flag_a: u32,
         flag_b: Option<u32>,
     },
-    /// Ambient sound/music paths (2 or 3 strings).
+    /// Ambient sound/music paths (2 strings, 3 from layer version 2).
     Ambient {
         base: SectorData,
-        sounds: Vec<String>,
+        sounds: ArrayVec<String, 3>,
     },
     Boss(SectorData),
 }
@@ -69,7 +73,7 @@ impl SectorEntry {
 /// `groundAmbientMod` (rgba each; multiplied into the day/night colours by `GetLightColor` /
 /// `GetSkyAmbientColor` / `GetGroundAmbientColor`), `depthFogDensity` / `heightFogDensity`, then
 /// depth fog start / end and height fog start / end (int metres; constructor defaults 10, 50, 10, 0).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct EnvironmentFields {
     pub fog_color: [f32; 4],
     pub light_mod: [f32; 4],
@@ -82,32 +86,29 @@ pub struct EnvironmentFields {
 }
 
 impl EnvironmentFields {
-    pub fn from_dwords(v: &[u32]) -> Option<Self> {
-        if v.len() < 22 {
-            return None;
-        }
+    pub fn from_dwords(v: &[u32; 22]) -> Self {
         let f = |i: usize| f32::from_bits(v[i]);
         let c = |i: usize| [f(i), f(i + 1), f(i + 2), f(i + 3)];
-        Some(Self {
+        Self {
             fog_color: c(0),
             light_mod: c(4),
             sky_mod: c(8),
             ground_mod: c(12),
             fog_floats: [f(16), f(17)],
             fog_ints: [v[18] as i32, v[19] as i32, v[20] as i32, v[21] as i32],
-        })
+        }
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SectorDataSet {
     pub version: u32,
     pub layer_count: i32,
     /// Decoded layers 0..=3 (fog, name, ambient, boss): (layer version, entries).
-    pub layers: Vec<(u32, Vec<SectorEntry>)>,
+    pub layers: ArrayVec<(u32, Vec<SectorEntry>), 4>,
     tail: TailLayers,
     /// Why the tail failed to decode (the rest of the map stays usable).
-    tail_error: Option<String>,
+    tail_error: Option<Error>,
 }
 
 fn sector_base(r: &mut Reader) -> Result<SectorData> {
@@ -133,10 +134,10 @@ impl SectorDataSet {
     pub fn read(r: &mut Reader) -> Result<Self> {
         let version = r.u32()?;
         if !(1..=2).contains(&version) {
-            bail!("sector data version {version}");
+            bail!("sector data version ", version);
         }
         let layer_count = r.i32()?;
-        let mut layers = vec![];
+        let mut layers = ArrayVec::new();
         for li in 0..layer_count.min(4) {
             let lv = r.u32()?;
             let n = r.i32()?.max(0);
@@ -145,9 +146,9 @@ impl SectorDataSet {
                 let base = sector_base(r)?;
                 v.push(match li {
                     0 => {
-                        let mut f = vec![];
-                        for _ in 0..22 {
-                            f.push(r.u32()?);
+                        let mut f = [0u32; 22];
+                        for x in &mut f {
+                            *x = r.u32()?;
                         }
                         SectorEntry::Fog(base, f)
                     }
@@ -163,7 +164,9 @@ impl SectorDataSet {
                         }
                     }
                     2 => {
-                        let mut sounds = vec![r.string()?, r.string()?];
+                        let mut sounds = ArrayVec::new();
+                        sounds.push(r.string()?);
+                        sounds.push(r.string()?);
                         if lv > 1 {
                             sounds.push(r.string()?);
                         }
@@ -177,7 +180,7 @@ impl SectorDataSet {
         let mut tail_r = Reader::new(r.bytes(r.remaining())?);
         let (tail, tail_error) = match read_tail(&mut tail_r, layer_count) {
             Ok(t) => (t, None),
-            Err(e) => (TailLayers::default(), Some(format!("{e:#}"))),
+            Err(e) => (TailLayers::default(), Some(e)),
         };
         Ok(Self {
             version,
@@ -201,7 +204,7 @@ impl SectorDataSet {
 
 /// Per-level sector id grid: for each of `layers.len()` sector-data layers a
 /// byte per cell selecting an entry (palette) of that layer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SectorLayers {
     /// Per layer: palette entries (u8, 4 x i32), i32s stored reversed in memory.
     pub palettes: Vec<Vec<(u8, [i32; 4])>>,
@@ -215,7 +218,7 @@ impl SectorLayers {
     pub fn read(r: &mut Reader) -> Result<Self> {
         let v = r.i32()?;
         if v != 1 {
-            bail!("SectorLayers version {v}");
+            bail!("SectorLayers version ", v);
         }
         let nl = r.i32()?.max(0) as usize;
         let mut palettes = Vec::with_capacity(r.capacity(nl, 4));
@@ -232,7 +235,9 @@ impl SectorLayers {
         let ncells = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(nl))
-            .ok_or_else(|| anyhow::anyhow!("sector cells {width}x{height}x{nl} overflow"))?;
+            .ok_or_else(|| {
+                anvil_platform::err!("sector cells ", width, "x", height, "x", nl, " overflow")
+            })?;
         let cells = r.bytes(ncells)?.to_vec();
         Ok(Self {
             palettes,
@@ -254,7 +259,7 @@ impl SectorLayers {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct InstanceGroupEntry {
     pub uid: [u32; 4],
     /// v>=3 only: the member's record.
@@ -266,7 +271,7 @@ pub struct InstanceGroupEntry {
     pub world: Option<[f32; 3]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct InstanceGroup {
     pub version: u32,
     pub name: String,
@@ -284,7 +289,7 @@ impl InstanceGroup {
 
 /// The map's instance groups (`InstanceGroupManager`), in map order, indexed by member uid. Derefs to the
 /// group list.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct InstanceGroups {
     groups: Vec<InstanceGroup>,
     by_uid: anvil_platform::collections::HashMap<[u32; 4], Vec<u32>>,
@@ -408,7 +413,7 @@ pub fn read_instance_groups(r: &mut Reader) -> Result<Vec<InstanceGroup>> {
 /// One `LevelLimitSectorData` entry: per difficulty (normal, elite,
 /// ultimate) the `(min, max, offset)` of the proxies' player level
 /// (`GameEngine::GetLevelLimits`; 0 = no bound).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LevelLimit {
     pub base: SectorData,
     pub limits: [(u32, u32, i32); 3],
@@ -417,7 +422,7 @@ pub struct LevelLimit {
 /// One `BloomSectorData` entry (`ReadBloomData`: 3 floats at +88, then 20 skipped bytes). Blended
 /// by `AmbianceManager` (`GetBloomParameters`): x clamped 0..1, y 0..4, z 0..1, each plus the
 /// weather increment (`IncrementBloomParams`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Bloom {
     pub base: SectorData,
     pub params: [f32; 3],
@@ -426,7 +431,7 @@ pub struct Bloom {
 /// One `AdjustmentSectorData` entry (`ReadAdjustmentData`, 6 floats at
 /// +88..+108; constructor defaults 0, 0, 0, 1, 1, 1): the final-image
 /// enhancement (`GraphicsCanvas::ApplyEnhancement`, postprocessing/enhance.ssh).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Adjustment {
     pub base: SectorData,
     pub brightness: f32,
@@ -435,7 +440,7 @@ pub struct Adjustment {
     pub tint: [f32; 3],
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct LaterLayers {
     pub bloom: Vec<Bloom>,
     pub adjustment: Vec<Adjustment>,
@@ -451,7 +456,7 @@ pub struct LaterLayers {
 /// One `DamageSectorData` entry (`SectorDataManager::ReadDamageData`, Engine.dll: the common
 /// header, then a float at +88, an int at +92 and a u32-length record path at +96): the share of max life a
 /// player standing in the sector loses each tick, its combat type (`CombatType` id) and the effect spawned on it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DamageSector {
     pub base: SectorData,
     pub damage: f32,
@@ -462,7 +467,7 @@ pub struct DamageSector {
 /// One challenge-layer entry (`SectorDataManager::ReadChallengeData`: the common header,
 /// then a u32-length record path at +88, normalised): the `ChallengeArea` record (`records/game/challengeareas/`)
 /// of that sector, read by `Player::UpdateSelf` (`GameEngine::GetChallengeArea`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Challenge {
     pub base: SectorData,
     pub record: String,
@@ -470,7 +475,7 @@ pub struct Challenge {
 
 /// One `ClimateSectorData` entry (`ReadClimateData`): the record path of the climate set
 /// (`records/fx/climate/<set>.dbr`) the weather manager draws from in that sector.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Climate {
     pub base: SectorData,
     pub record: String,
@@ -491,7 +496,7 @@ pub fn read_later_layers(r: &mut Reader, layer_count: i32) -> Result<LaterLayers
             _ => lv == 1,
         };
         if !ok {
-            bail!("sector layer {li} version {lv}");
+            bail!("sector layer ", li, " version ", lv);
         }
         let n = r.u32()?;
         for _ in 0..n {
@@ -566,7 +571,7 @@ pub fn read_later_layers(r: &mut Reader, layer_count: i32) -> Result<LaterLayers
 /// "DNC" + version (2 or 3), sunset, sunrise, v3: night start / end, sun azimuth, sun min angle,
 /// moon azimuth, moon min angle, then the keys (time + light, sky, ground rgb). Zero azimuths and
 /// the v2 night times keep the engine defaults.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DayNightData {
     pub version: u8,
     pub sunset: f32,
@@ -621,7 +626,7 @@ impl DayNightData {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TailLayers {
     pub daynight: Vec<(SectorData, DayNightData)>,
     pub later: LaterLayers,
@@ -630,7 +635,7 @@ pub struct TailLayers {
 fn read_tail(r: &mut Reader, layer_count: i32) -> Result<TailLayers> {
     let lv = r.u32()?;
     if lv != 1 {
-        bail!("daynight layer version {lv}");
+        bail!("daynight layer version ", lv);
     }
     let n = r.i32()?.max(0);
     let mut daynight = Vec::with_capacity(r.capacity(n as usize, 88));
@@ -646,7 +651,7 @@ impl SectorDataSet {
     /// The day/night layer and layers 5..=13 (decoded at load), or why they failed to decode.
     pub fn tail_layers(&self) -> Result<&TailLayers> {
         match &self.tail_error {
-            Some(e) => Err(anyhow::anyhow!("{e}")),
+            Some(e) => Err(e.clone()),
             None => Ok(&self.tail),
         }
     }

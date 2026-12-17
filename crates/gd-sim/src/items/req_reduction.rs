@@ -23,7 +23,7 @@ const LEVEL: u8 = 54;
 const WEAPON: usize = 0;
 const TWO_HANDED: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Reduction(pub [f32; 26]);
 
 impl Reduction {

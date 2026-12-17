@@ -9,10 +9,10 @@
 //!   [`Constitution::enter_combat`]: the timer is set, even when a longer one was running);
 //! - the entry's effect record starts emitting at the player's centre of mass (placed, not attached).
 //!   PORT: the `FxPak` branch of a record that is no `EffectEntity` is not ported (no stock use).
-use crate::afflictions::Afflictions;
-use crate::combat::Invincible;
 use crate::constitution::Constitution;
 use crate::prelude::*;
+use gd_game_actors::afflictions::Afflictions;
+use gd_game_actors::combat::Invincible;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::levels::Levels;
@@ -24,8 +24,8 @@ const DAMAGE_LAYER: usize = 7;
 const SECTOR_COMBAT: f32 = 1.0;
 
 /// `TickManager` +0: ms to the next tick.
-#[derive(Resource)]
 pub struct TickManager(pub i32);
+anvil_ecs::resources!(TickManager);
 
 impl Default for TickManager {
     fn default() -> Self {
@@ -47,7 +47,6 @@ impl Plugin for DamageSectorsPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn damage_tick(
     profiles: Res<Profiles>,
     mut commands: Commands,
@@ -88,7 +87,7 @@ fn damage_tick(
             .ok()
             .and_then(gd_sim::attributes::CombatType::from_id)
         else {
-            warn!("damage sector: combat type {}", sector.kind);
+            warn!("damage sector: combat type ", sector.kind);
             continue;
         };
         let at = tf.translation + tf.rotation * ch.center();

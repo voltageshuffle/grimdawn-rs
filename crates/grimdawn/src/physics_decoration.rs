@@ -1,9 +1,9 @@
-//! The dressing of `gd_game::physics_decoration`: an intact prop's mesh (the
+//! The dressing of `gd_game_actors::physics_decoration`: an intact prop's mesh (the
 //! record's, as `Actor::Load` sets it up, without shadows: the engine ctor's
 //! `SetCastsShadows(false)`), and a tossed prop's mesh, which tumbles from the
 //! hit's impulse (`PropTossed`'s velocity and spin) under the physics
 //! world's gravity (`gd_sim::drop_body::GRAVITY`) onto the ragdolls' floor
-//! (`gd_game::ragdoll::floor`), lies for the engine's 5 s
+//! (`gd_game_actors::ragdoll::floor`), lies for the engine's 5 s
 //! (`PhysicsDecoration::UpdateSelf`'s 5000 ms), then fades over 3 s and goes.
 //!
 //! The fade is the engine's `BeginFade(255, 255, 255, 3 s)` instance opacity. PORT: drawn through the
@@ -14,7 +14,7 @@
 //! falling on the floor, slides with the gibs' friction and stops below
 //! 0.3 m/s.
 use crate::prelude::*;
-pub use gd_game::physics_decoration::*;
+pub use gd_game_actors::physics_decoration::*;
 use gd_render::character::CharAssets;
 use gd_render::render::material::{FLAG_BLENDED_FADE, GdMaterial};
 
@@ -35,7 +35,6 @@ impl Plugin for PhysicsDecorationViewPlugin {
     }
 }
 
-#[derive(Component)]
 struct PropBody {
     vel: Vec3,
     spin: Vec3,
@@ -48,6 +47,7 @@ struct PropBody {
     /// `Some([])` when the mesh has no parts.
     faded: Option<Vec<Handle<GdMaterial>>>,
 }
+anvil_ecs::components!(PropBody);
 
 /// An intact prop's mesh (module doc), once it is loaded in the background (`CharAssets::record_ready`).
 fn dress_props(
@@ -113,7 +113,7 @@ fn toss_props(
 fn move_props(
     mut commands: Commands,
     time: Res<Time>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     coll: Res<crate::collision::WorldCollision>,
     mut q: Query<(Entity, &mut Transform, &mut PropBody)>,
     mut parts: Query<&mut MeshMaterial3d<GdMaterial>>,
@@ -134,7 +134,7 @@ fn move_props(
             pos = hit - (pos - p.pos).normalize_or_zero() * 0.05;
             p.vel.y = 0.0;
         }
-        let (floor, _) = gd_game::ragdoll::floor(&coll, &nav, p.pos, pos);
+        let (floor, _) = gd_game_actors::ragdoll::floor(&coll, &nav, p.pos, pos);
         if pos.y < floor {
             pos.y = floor;
             if p.vel.y < 0.0 {

@@ -54,10 +54,10 @@ fn done(g: &mut TestGame) -> usize {
         .count()
 }
 
-#[test]
+#[test_case]
 fn buy_and_sell_requests() {
     let Some(mut g) = game() else { return };
-    let mut stock: Vec<Sack<Item>> = (0..VENDOR_TABS).map(|_| Sack::new(10, 18, true)).collect();
+    let mut stock: [Sack<Item>; VENDOR_TABS] = core::array::from_fn(|_| Sack::new(10, 18, true));
     stock[0].add(sword(4242), Footprint { w: 2, h: 4 });
     g.app
         .world_mut()
@@ -66,7 +66,7 @@ fn buy_and_sell_requests() {
         .insert(Sym::new("buy"), stock);
     g.app.world_mut().resource_mut::<Markets>().0.insert(
         Sym::new("sell"),
-        (0..VENDOR_TABS).map(|_| Sack::new(10, 18, true)).collect(),
+        core::array::from_fn(|_| Sack::new(10, 18, true)),
     );
     g.app.world_mut().resource_mut::<PlayerProgress>().gold = 1_000_000;
     let (have, version) = {
@@ -81,7 +81,7 @@ fn buy_and_sell_requests() {
     });
     g.step();
     let w = g.app.world();
-    assert_eq!(w.resource::<Inventory>().count_by_record(SWORD), have + 1);
+    assert!((w.resource::<Inventory>().count_by_record(SWORD)) == have + 1);
     assert!(w.resource::<Inventory>().version > version);
     assert!(
         w.resource::<Markets>().0[&Sym::new("buy")][0]
@@ -89,7 +89,7 @@ fn buy_and_sell_requests() {
             .is_empty()
     );
     assert!(w.resource::<PlayerProgress>().gold < 1_000_000);
-    assert_eq!(done(&mut g), 1);
+    assert!(done(&mut g) == 1);
     // Too poor: nothing happens and no answer.
     g.app
         .world_mut()
@@ -105,13 +105,13 @@ fn buy_and_sell_requests() {
         cell: (0, 0),
     });
     g.step();
-    assert_eq!(
-        g.app.world().resource::<Markets>().0[&Sym::new("buy")][0]
+    assert!(
+        (g.app.world().resource::<Markets>().0[&Sym::new("buy")][0]
             .items
-            .len(),
-        1
+            .len())
+            == 1
     );
-    assert_eq!(done(&mut g), 0);
+    assert!(done(&mut g) == 0);
     // Selling the bought sword: out of the bag, gold paid, on the buyback tab.
     let cell = {
         let inv = g.app.world().resource::<Inventory>();
@@ -134,17 +134,17 @@ fn buy_and_sell_requests() {
             .item_at(cell.0, cell.1)
             .is_none()
     );
-    assert!(w.resource::<PlayerProgress>().gold > 0, "paid");
-    assert_eq!(
-        w.resource::<Markets>().0[&Sym::new("sell")][BUYBACK_TAB]
+    assert!(w.resource::<PlayerProgress>().gold > 0);
+    assert!(
+        (w.resource::<Markets>().0[&Sym::new("sell")][BUYBACK_TAB]
             .items
-            .len(),
-        1
+            .len())
+            == 1
     );
-    assert_eq!(done(&mut g), 1);
+    assert!(done(&mut g) == 1);
 }
 
-#[test]
+#[test_case]
 fn stash_requests() {
     let Some(mut g) = game() else { return };
     let size = sword_size(&mut g);
@@ -163,10 +163,7 @@ fn stash_requests() {
     });
     g.step();
     let w = g.app.world();
-    assert_eq!(
-        w.resource::<Inventory>().held.as_ref().map(|h| h.seed),
-        Some(77)
-    );
+    assert!((w.resource::<Inventory>().held.as_ref().map(|h| h.seed)) == Some(77));
     assert!(w.resource::<Stash>().pages[0].items.is_empty());
     g.app.world_mut().write_message(StashRequest::Click {
         transfer: false,
@@ -179,8 +176,8 @@ fn stash_requests() {
     assert!(w.resource::<Inventory>().held.is_none());
     let page = &w.resource::<Stash>().pages[0];
     let want = drop_cell([1.0, 3.0], (page.width, page.height), size);
-    assert_eq!((page.items[0].x, page.items[0].y), want);
-    assert_ne!(want, (0, 0));
+    assert!((page.items[0].x, page.items[0].y) == want);
+    assert!(want != (0, 0));
     // Sorting packs from the top left again.
     g.app.world_mut().write_message(StashRequest::Sort {
         transfer: false,
@@ -188,7 +185,7 @@ fn stash_requests() {
     });
     g.step();
     let page = &g.app.world().resource::<Stash>().pages[0];
-    assert_eq!((page.items[0].x, page.items[0].y), (0, 0));
+    assert!((page.items[0].x, page.items[0].y) == (0, 0));
     // A page costs gold; the answer names the new page.
     let pages = g.app.world().resource::<Stash>().pages.len();
     done(&mut g);
@@ -198,17 +195,17 @@ fn stash_requests() {
         .write_message(StashRequest::BuyPage { transfer: false });
     g.step();
     let w = g.app.world();
-    assert_eq!(w.resource::<Stash>().pages.len(), pages + 1);
+    assert!((w.resource::<Stash>().pages.len()) == pages + 1);
     let answers: Vec<_> = g
         .app
         .world_mut()
         .resource_mut::<Messages<TradeDone>>()
         .drain()
         .collect();
-    assert_eq!(answers.last().and_then(|d| d.page), Some(pages));
+    assert!(answers.last().and_then(|d| d.page) == Some(pages));
 }
 
-#[test]
+#[test_case]
 fn pick_up_drop_and_equip_requests() {
     let Some(mut g) = game() else { return };
     let size = sword_size(&mut g);
@@ -229,7 +226,7 @@ fn pick_up_drop_and_equip_requests() {
     });
     g.step();
     let inv = g.app.world().resource::<Inventory>();
-    assert_eq!(inv.held.as_ref().map(|h| h.seed), Some(9001));
+    assert!(inv.held.as_ref().map(|h| h.seed) == Some(9001));
     assert!(inv.bags[0].items.is_empty());
     // Dropped on the bag with the cursor centring the footprint.
     g.app.world_mut().write_message(InvRequest::Bag {
@@ -243,7 +240,7 @@ fn pick_up_drop_and_equip_requests() {
     let inv = g.app.world().resource::<Inventory>();
     assert!(inv.held.is_none());
     let want = drop_cell([4.0, 5.0], (inv.bags[0].width, inv.bags[0].height), size);
-    assert_eq!((inv.bags[0].items[0].x, inv.bags[0].items[0].y), want);
+    assert!((inv.bags[0].items[0].x, inv.bags[0].items[0].y) == want);
     // Pick it up again and click the main hand: equipped (the old weapon in hand).
     g.app.world_mut().write_message(InvRequest::Bag {
         bag: 0,
@@ -259,11 +256,11 @@ fn pick_up_drop_and_equip_requests() {
     });
     g.step();
     let inv = g.app.world().resource::<Inventory>();
-    assert_eq!(
+    assert!(
         inv.equipped[slot_index(EquipSlot::MainHand)]
             .as_ref()
-            .map(|i| i.seed),
-        Some(9001)
+            .map(|i| i.seed)
+            == Some(9001)
     );
     g.app.world_mut().resource_mut::<Inventory>().held = None;
     // Right click on the slot with nothing held: nothing.
@@ -290,13 +287,13 @@ fn pick_up_drop_and_equip_requests() {
             .map(|i| i.seed)
     };
     slot(&mut g, true);
-    assert_eq!(main_hand(&g), Some(9001), "a right click leaves it worn");
+    assert!(main_hand(&g) == Some(9001));
     // Picked up from the slot, a right click on a bag cancels the move: not a bag source, so it is
     // equipped into the empty slot again.
     slot(&mut g, false);
-    assert_eq!(main_hand(&g), None);
+    assert!(main_hand(&g).is_none());
     bag_click(&mut g, Vec2::new(8.0, 5.0), true);
-    assert_eq!(main_hand(&g), Some(9001), "given back: equip-empty first");
+    assert!(main_hand(&g) == Some(9001));
     assert!(g.app.world().resource::<Inventory>().held.is_none());
     // From a bag cell: a right click elsewhere in the bag puts it back at its cell.
     slot(&mut g, false);
@@ -315,24 +312,23 @@ fn pick_up_drop_and_equip_requests() {
         Vec2::new(at.0 as f32 + 0.5, at.1 as f32 + 0.5),
         false,
     );
-    assert_eq!(
-        g.app
+    assert!(
+        (g.app
             .world()
             .resource::<Inventory>()
             .held
             .as_ref()
-            .map(|h| h.seed),
-        Some(9001)
+            .map(|h| h.seed))
+            == Some(9001)
     );
     bag_click(&mut g, Vec2::new(9.0, 1.0), true);
     let inv = g.app.world().resource::<Inventory>();
     assert!(inv.held.is_none());
-    assert_eq!(
+    assert!(
         inv.bags[0]
             .item_at(at.0, at.1)
-            .map(|q| (q.x, q.y, q.item.seed)),
-        Some((at.0, at.1, 9001)),
-        "back at its own cell"
+            .map(|q| (q.x, q.y, q.item.seed))
+            == Some((at.0, at.1, 9001))
     );
     // With an item held, a right click on a slot is a left one (no merchant).
     bag_click(
@@ -341,7 +337,7 @@ fn pick_up_drop_and_equip_requests() {
         false,
     );
     slot(&mut g, true);
-    assert_eq!(main_hand(&g), Some(9001));
+    assert!(main_hand(&g) == Some(9001));
     slot(&mut g, false);
     bag_click(&mut g, Vec2::new(4.0, 5.0), false);
     // Right click on a bag item equips it (nothing held).
@@ -373,8 +369,5 @@ fn pick_up_drop_and_equip_requests() {
     });
     g.step();
     let inv = g.app.world().resource::<Inventory>();
-    assert!(
-        inv.worn().iter().any(|i| i.seed == 9001),
-        "equipped by right click"
-    );
+    assert!(inv.worn().iter().any(|i| i.seed == 9001));
 }

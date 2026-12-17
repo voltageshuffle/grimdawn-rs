@@ -1,6 +1,6 @@
 //! Buff data of a character: the buffs other characters keep on it
 //! ([`ReceivedBuffs`]) and its own timed self buffs ([`TimedBuffs`]). Their stats
-//! count in the holder's profile rebuild; the systems are `gd_game::skill_buffs`.
+//! count in the holder's profile rebuild; the systems are `gd_game_actors::skill_buffs`.
 //!
 //! The landing rule ([`ReceivedBuffs::land`]; `CreateUpdateSkillBuff`,
 //! a list of transfers per character searched by buff name):
@@ -20,7 +20,7 @@
 //! ([`Contagion`]) and gives its holder a plague immunity to its own record
 //! ([`plague_immunity_secs`]) so a spread never re-infects a recent holder.
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
 use gd_formats::arz::{Record, Side};
 use gd_formats::sym::Sym;
 use gd_formats::sym::SymMap;
@@ -30,7 +30,7 @@ use gd_sim::attributes::CombatType;
 /// `SkillBuff_Debuf.attackTimer`.
 pub const DEBUFF_TICK_SECS: f32 = 1.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ReceivedBuff {
     /// `buffSkillName`: stats, icon, `hideFromUI`.
     pub buff: Sym,
@@ -49,12 +49,12 @@ pub struct ReceivedBuff {
     /// Seconds to the buff's next own bonus (`SkillBuff.bonusTimer`: 0 when created, then 1 s).
     pub heal: f32,
     /// The buff record's `autoCastSkill` and `autoCastController` (both set and the controller record present),
-    /// resolved when the buff is made: the proc the holder gets while it runs (`gd_game::autocast`).
+    /// resolved when the buff is made: the proc the holder gets while it runs (`gd_game_actors::autocast`).
     pub autocast: Option<(Sym, Sym)>,
 }
 
 /// `spreadTimer`, `spreadBudget`, `SkillBuff.spreading`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Contagion {
     pub next: f32,
     /// `contagionMaxSpread` at creation.
@@ -75,7 +75,7 @@ impl Contagion {
 }
 
 /// `SkillProfile::GetContagion*`: the level's entry, the last one past the end, defaults without values.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ContagionProfile {
     /// `contagionInterval` (s, whole ms; default 1).
     pub interval: f32,
@@ -107,7 +107,7 @@ pub type Mods = &'static [(Sym, usize)];
 
 static MODS: anvil_platform::sync::Mutex<anvil_platform::collections::HashSet<Mods>> =
     anvil_platform::sync::Mutex::new(anvil_platform::collections::HashSet::with_hasher(
-        foldhash::fast::FixedState::with_seed(0),
+        anvil_platform::hash::FixedState,
     ));
 
 /// The process-wide copy of `mods` (leaked once per distinct list).
@@ -119,7 +119,7 @@ pub fn intern_mods(mods: &[(Sym, usize)]) -> Mods {
     if let Some(&m) = set.get(mods) {
         return m;
     }
-    let m: Mods = alloc::boxed::Box::leak(mods.into());
+    let m: Mods = mods.to_vec().leak();
     set.insert(m);
     m
 }
@@ -268,7 +268,7 @@ pub fn is_debuff_class(class: &str) -> bool {
 /// with the learned modifiers applied with each buff and each running buff's full duration (a refresh never
 /// takes the time left past it). A shapeshift form is an entry with no end (`f32::INFINITY`): it leaves with
 /// the form, not by expiry, dispel or death.
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct TimedBuffs {
     pub list: Vec<(Sym, usize, f32)>,
     /// Buff → its learned modifiers (record, level index); empty for monsters and pets.
@@ -278,6 +278,7 @@ pub struct TimedBuffs {
     /// Buff → its full duration (s).
     full: SymMap<f32>,
 }
+anvil_ecs::components!(TimedBuffs);
 
 impl TimedBuffs {
     pub fn add(&mut self, skill: Sym, li: usize, secs: f32) {
@@ -401,7 +402,7 @@ impl TimedBuffs {
 }
 
 /// Newest first.
-#[derive(Component, Default, Clone, Debug)]
+#[derive(Default, Clone)]
 pub struct ReceivedBuffs {
     pub list: Vec<ReceivedBuff>,
     /// `Character::SetImmuneToPlagueTime`: contagious buff records not caught by spread for the seconds left.
@@ -410,8 +411,9 @@ pub struct ReceivedBuffs {
     pub suppressed_self_auras: Vec<Sym>,
     pub changed: bool,
 }
+anvil_ecs::components!(ReceivedBuffs);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Landed {
     New,
     Replaced,

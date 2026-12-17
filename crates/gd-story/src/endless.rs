@@ -16,10 +16,13 @@
 //! `std::shuffle`); when exactly the recent queue is filled is not traced (the picked floors are pushed when
 //! they are picked).
 //!
-//! PORT test hook: [`EndlessMap::forced_floor`] names a floor record that takes floor 0's slot in every
+//! PORT test hook: `EndlessMap::forced_floor` names a floor record that takes floor 0's slot in every
 //! generated section, bypassing the recent queue (`dev` only).
 use crate::prelude::*;
-use alloc::collections::VecDeque;
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::string::StrExt;
+use anvil_platform::text;
+use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 use gd_rules::expr::Expr;
@@ -30,7 +33,7 @@ pub const RECENT_FLOORS: usize = 5;
 /// What an essence / classification pays: index 0 common, 1 champion, 2 hero, 3 quest boss.
 pub const CLASSES: usize = 4;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Ruleset {
     pub name: String,
     pub floors: usize,
@@ -87,7 +90,7 @@ impl Ruleset {
                 (3.., "difficultyAdjustment") => "UltimateVeteran",
                 _ => ["Normal", "Elite", "Ultimate", "Ultimate"][slot.min(3)],
             };
-            r.str(&format!("{base}{suffix}"))
+            r.str(&text!(base, suffix))
         };
         let count = |k: &str| r.f32(k).unwrap_or(0.0).max(0.0) as usize;
         let ms = |k: &str| (r.f32(k).unwrap_or(0.0) * 1000.0) as i32;
@@ -125,14 +128,14 @@ impl Ruleset {
             health_gain_pct: r.f32("healthGainOnKillPct").unwrap_or(0.0).max(0.0),
             health_gain_challenge: count("healthGainOnKillDifficulty") as u32,
             essence_chance: class_key.map(|c| {
-                r.f32(&format!(
-                    "{}Chance",
-                    c.to_ascii_lowercase().replace("questboss", "questBoss")
+                r.f32(&text!(
+                    c.to_ascii_lowercase().replace("questboss", "questBoss"),
+                    "Chance"
                 ))
                 .unwrap_or(0.0)
             }),
             essence_item: class_key.map(|c| {
-                r.str(&format!("itemName{c}"))
+                r.str(&text!("itemName", c))
                     .unwrap_or("")
                     .to_ascii_lowercase()
             }),
@@ -212,7 +215,7 @@ impl Ruleset {
 /// chain's kills, or, without a chain, `tagEndlessDungeonHeroBonusTime`. `AddTagToMap` strips the loaded tags'
 /// braces (`%.0f0`), so both forms are substituted.
 pub fn bonus_text(template: &str, kills: Option<u32>, ms: i32) -> String {
-    let secs = format!("{:.0}", ms as f32 * 0.001);
+    let secs = format!(Fixed(ms as f32 * 0.001, 0));
     let mut t = template.to_owned();
     match kills {
         Some(k) => {
@@ -226,7 +229,7 @@ pub fn bonus_text(template: &str, kills: Option<u32>, ms: i32) -> String {
 }
 
 /// A floor of a section: its record, the level files of its regions and whether it is the boss floor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Floor {
     pub record: String,
     /// `levels/endlessdungeon/.../x.lvl` paths (lower case): the floor's clusters of regions.
@@ -261,12 +264,12 @@ pub fn weighted_index(weights: &[u32], rng: &mut Rng) -> usize {
 
 /// `PickFloors`: `floors` normal floors of the shuffled `floorList` that are not in `recent`, then the
 /// first of the shuffled boss list. The picked normal floors join `recent` (capped at [`RECENT_FLOORS`]).
-/// With `dev`, `forced` ([`EndlessMap::forced_floor`]) takes the first slot even when recent; an unknown
+/// With `dev`, `forced` (`EndlessMap::forced_floor`) takes the first slot even when recent; an unknown
 /// record is ignored.
 pub fn pick_floors(
     rs: &Ruleset,
     db: &Database,
-    recent: &mut VecDeque<String>,
+    recent: &mut ArrayVec<Sym, RECENT_FLOORS>,
     rng: &mut Rng,
     #[cfg(feature = "dev")] forced: Option<&str>,
 ) -> Vec<Floor> {
@@ -290,7 +293,9 @@ pub fn pick_floors(
         if out.len() >= rs.floors {
             break;
         }
-        if recent.iter().any(|r| r == name) || out.iter().any(|f| f.record == name) {
+        if Sym::get(name).is_some_and(|s| recent.contains(&s))
+            || out.iter().any(|f| f.record == name)
+        {
             continue;
         }
         if let Some(f) = load(name, false) {
@@ -298,10 +303,10 @@ pub fn pick_floors(
         }
     }
     for f in &out {
-        recent.push_back(f.record.clone());
-        while recent.len() > RECENT_FLOORS {
-            recent.pop_front();
+        if recent.is_full() {
+            recent.remove(0);
         }
+        recent.push(Sym::new(&f.record));
     }
     let mut bosses: Vec<&str> = rs.boss_floor_list.iter().map(String::as_str).collect();
     shuffle(&mut bosses, rng);
@@ -312,14 +317,14 @@ pub fn pick_floors(
 }
 
 /// An entity of an instance group (an entrance, an exit, a proxy): its uid, region index and world position.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Entity {
     pub uid: [u32; 4],
     pub region: usize,
     pub pos: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProxyKind {
     Common,
     Hero,
@@ -357,7 +362,7 @@ impl ProxyKind {
 
 /// What the generator reads of the world map: region names, their neighbour lists, the "Endless Dungeon
 /// Entrances" entities and the proxy groups by kind.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct EndlessMap {
     /// Level file names (lower case, `/` separators), by region index.
     pub region_names: Vec<String>,
@@ -432,7 +437,7 @@ impl EndlessMap {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ProxyInfo {
     pub kind: ProxyKind,
     pub entity: Entity,
@@ -440,7 +445,7 @@ pub struct ProxyInfo {
     pub activated: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FloorState {
     pub floor: Floor,
     /// The floor's connected regions (empty: no entrance matched, the floor is unusable).
@@ -452,7 +457,7 @@ pub struct FloorState {
 }
 
 /// A generated dungeon: a section of floors (normal floors, then the boss floor).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Dungeon {
     pub ruleset: String,
     /// Dungeons generated, this one included (`tierDifficulty`).
@@ -605,7 +610,7 @@ pub fn generate(
     rs: &Ruleset,
     db: &Database,
     map: &EndlessMap,
-    recent: &mut VecDeque<String>,
+    recent: &mut ArrayVec<Sym, RECENT_FLOORS>,
     rng: &mut Rng,
     tier: u32,
     id: u32,
@@ -639,6 +644,7 @@ pub fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anvil_platform::slice::SliceExt;
 
     fn entity(n: u32, region: usize) -> Entity {
         Entity {
@@ -651,7 +657,7 @@ mod tests {
     /// Two clusters (regions 0-1 and 2-3); one entrance each; the floor whose level path is a suffix
     /// of a cluster's region name takes that cluster's regions and entrance; proxies come from the
     /// groups, in the floor's regions only, under the counts.
-    #[test]
+    #[test_case]
     fn exits_and_proxies_follow_the_clusters() {
         let map = EndlessMap {
             region_names: [
@@ -693,10 +699,10 @@ mod tests {
         ];
         let mut rng = Rng(99);
         pick_exits(&mut floors, &map, &mut rng);
-        assert_eq!(floors[0].entrance.as_ref().unwrap().uid[0], 2);
-        assert_eq!(floors[0].regions.len(), 2);
-        assert_eq!(floors[1].entrance.as_ref().unwrap().uid[0], 1);
-        assert!(floors[2].entrance.is_none(), "no cluster has it: unusable");
+        assert!(floors[0].entrance.as_ref().unwrap().uid[0] == 2);
+        assert!(floors[0].regions.len() == 2);
+        assert!(floors[1].entrance.as_ref().unwrap().uid[0] == 1);
+        assert!(floors[2].entrance.is_none());
         let rs = Ruleset {
             name: "r".into(),
             floors: 2,
@@ -732,7 +738,7 @@ mod tests {
                 .iter()
                 .filter(|p| p.kind == ProxyKind::Common)
                 .collect();
-            assert_eq!(common.len(), 2, "the common count");
+            assert!(common.len() == 2);
             assert!(
                 f.proxies
                     .iter()
@@ -743,10 +749,7 @@ mod tests {
                 .iter()
                 .filter(|p| p.kind == ProxyKind::Hero)
                 .count();
-            assert_eq!(
-                heroes, 1,
-                "only one hero lies in the floor, though 5 are asked"
-            );
+            assert!(heroes == 1);
         }
         assert!(floors[2].proxies.is_empty());
     }

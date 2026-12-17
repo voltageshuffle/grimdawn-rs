@@ -12,21 +12,21 @@
 //!
 //! [`Expr::parse_with`] resolves variable names to slots at parse time for [`Expr::eval_slots`] (the hot
 //! combat formulas); the others read their variables by name through [`Expr::eval`].
-use alloc::{boxed::Box, vec::Vec};
-
+use anvil_platform::bail;
+use anvil_platform::error::Result;
 // `^` takes its base from game data (0 or negative are possible): the correctly rounded kernel, not the fast domain-limited `powf`.
 use anvil_platform::math::Precise as _;
-use anyhow::{Result, bail};
+use anvil_platform::{string::String, vec, vec::Vec};
 
 /// A parsed equation: RPN ops and the names of its by-name variables.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Expr {
-    ops: Box<[Op]>,
+    ops: Vec<Op>,
     /// `Op::Var(i)` reads `names[i]`.
-    names: Box<[Box<str>]>,
+    names: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Op {
     Num(f32),
     /// A variable [`Expr::parse_with`] resolved: its slot in the values of [`Expr::eval_slots`].
@@ -92,7 +92,7 @@ impl Out {
     fn leaf(&mut self, op: Op) -> Result<()> {
         self.depth += 1;
         if self.depth > MAX_STACK {
-            bail!("equation needs more than {MAX_STACK} operands at once");
+            bail!("equation needs more than ", MAX_STACK, " operands at once");
         }
         self.ops.push(op);
         Ok(())
@@ -116,8 +116,8 @@ impl Expr {
     /// A constant.
     pub fn num(n: f32) -> Expr {
         Expr {
-            ops: Box::new([Op::Num(n)]),
-            names: Box::new([]),
+            ops: vec![Op::Num(n)],
+            names: Vec::new(),
         }
     }
 
@@ -131,7 +131,7 @@ impl Expr {
             ops: Vec::new(),
             depth: 0,
         };
-        let mut names: Vec<Box<str>> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         let mut ops: Vec<StackOp> = Vec::new();
         let mut expect_operand = true;
         let mut i = 0;
@@ -157,7 +157,7 @@ impl Expr {
                     None => {
                         names.push(name.into());
                         let Ok(k) = u16::try_from(names.len() - 1) else {
-                            bail!("too many variables in \"{src}\"")
+                            bail!("too many variables in \"", src, "\"")
                         };
                         Op::Var(k)
                     }
@@ -176,7 +176,7 @@ impl Expr {
                     match ops.pop() {
                         Some(StackOp::Paren) => break,
                         Some(op) => out.reduce(op)?,
-                        None => bail!("unbalanced ')' in \"{src}\""),
+                        None => bail!("unbalanced ')' in \"", src, "\""),
                     }
                 },
                 b'+' | b'-' | b'*' | b'/' | b'^' => {
@@ -188,7 +188,13 @@ impl Expr {
                             }
                             b'-' => StackOp::Neg,
                             _ => {
-                                bail!("operator '{}' without left operand in \"{src}\"", c as char)
+                                bail!(
+                                    "operator '",
+                                    c as char,
+                                    "' without left operand in \"",
+                                    src,
+                                    "\""
+                                )
                             }
                         }
                     } else {
@@ -213,7 +219,7 @@ impl Expr {
                     ops.push(new);
                     expect_operand = true;
                 }
-                _ => bail!("unexpected '{}' in \"{src}\"", c as char),
+                _ => bail!("unexpected '", c as char, "' in \"", src, "\""),
             }
             i += 1;
         }
@@ -221,11 +227,11 @@ impl Expr {
             out.reduce(op)?;
         }
         if out.depth != 1 {
-            bail!("malformed equation \"{src}\"");
+            bail!("malformed equation \"", src, "\"");
         }
         Ok(Expr {
-            ops: out.ops.into(),
-            names: names.into(),
+            ops: out.ops,
+            names,
         })
     }
 
@@ -260,7 +266,7 @@ impl Expr {
         self.run(|op| match op {
             Op::Var(i) => vars(&self.names[usize::from(i)]).unwrap_or(0.0),
             _ => {
-                debug_assert!(false, "slot read by name");
+                debug_assert!(false);
                 0.0
             }
         })
@@ -280,21 +286,21 @@ impl Expr {
 mod tests {
     use super::*;
     fn ev(s: &str) -> f32 {
-        Expr::parse(s).unwrap().eval(&|v| match v {
+        Expr::parse(s).ok().unwrap().eval(&|v| match v {
             "x" => Some(3.0),
             _ => None,
         })
     }
-    #[test]
+    #[test_case]
     fn precedence() {
-        assert_eq!(ev("1+2*3"), 7.0);
-        assert_eq!(ev("2^3^2"), 64.0);
-        assert_eq!(ev("-2^2"), -4.0);
-        assert_eq!(ev("-x*2"), -6.0);
-        assert_eq!(ev("10-4-3"), 3.0);
-        assert_eq!(ev("8/4/2"), 1.0);
-        assert_eq!(ev("(1+2)*(x - 1)"), 6.0);
-        assert_eq!(ev("unknown+1"), 1.0);
-        assert_eq!(ev("1.5.2"), 1.5);
+        assert!(ev("1+2*3") == 7.0);
+        assert!(ev("2^3^2") == 64.0);
+        assert!(ev("-2^2") == -4.0);
+        assert!(ev("-x*2") == -6.0);
+        assert!(ev("10-4-3") == 3.0);
+        assert!(ev("8/4/2") == 1.0);
+        assert!(ev("(1+2)*(x - 1)") == 6.0);
+        assert!(ev("unknown+1") == 1.0);
+        assert!(ev("1.5.2") == 1.5);
     }
 }

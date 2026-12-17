@@ -12,14 +12,19 @@
 use super::GdDefaults;
 use crate::prelude::*;
 use anvil_gfx::buffer::ShaderBuffer;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::options::Opt;
 use gd_game_core::day_clock::{DayNightCycle, TimeOfDay};
 use gd_game_core::save::MapLayout;
 
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EnvSystems;
+anvil_ecs::system_sets!(EnvSystems);
 
 const MAX_LIGHTS: usize = 64;
+
+/// The vec4 records of [`EnvGpu::to_vec4s`]: the 5-entry header, two per light, one specular flag per light.
+const VEC4S: usize = 5 + 3 * MAX_LIGHTS;
 
 pub struct EnvPlugin;
 
@@ -48,10 +53,27 @@ impl Plugin for EnvPlugin {
 
 /// `DayNightLight` colours: `lerp(day, night, nightLightScale)`
 /// (`DayNightLight::UpdateSelf`).
-#[derive(Component, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DayNightColors {
     pub day: Vec3,
     pub night: Vec3,
+}
+anvil_ecs::components!(DayNightColors);
+
+/// A `Vec3` as "x, y, z" at two decimals (log text).
+struct V3(Vec3);
+
+impl Fmt for V3 {
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+        fmt!(
+            out,
+            Fixed(self.0.x, 2),
+            ", ",
+            Fixed(self.0.y, 2),
+            ", ",
+            Fixed(self.0.z, 2)
+        );
+    }
 }
 
 /// `AmbianceManager` night-light scale (`AmbianceManager::ComputeNightLightScale`):
@@ -82,14 +104,14 @@ pub fn night_light_scale(light: Vec3, sky: Vec3) -> f32 {
 ///
 /// The character `lightRig` (playerlightrig.dbr) is not this light: it lights
 /// only its own character.
-#[derive(Component)]
 struct PlayerLight {
     /// The record's `radius` (`Light::GetRadius`, kept by `Player::Load`).
     base: f32,
 }
+anvil_ecs::components!(PlayerLight);
 
-#[derive(Component)]
 struct HasPlayerLight;
+anvil_ecs::components!(HasPlayerLight);
 
 fn time_and_player_light(
     a: (
@@ -235,7 +257,7 @@ fn advance_time_of_day(
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct EnvGpu {
     pub sun_dir: Vec3,
     pub sun_on: bool,
@@ -243,7 +265,7 @@ pub struct EnvGpu {
     pub shadow_intensity: f32,
     pub sky: Vec3,
     pub ground: Vec3,
-    pub lights: Vec<GpuLight>,
+    pub lights: ArrayVec<GpuLight, MAX_LIGHTS>,
     /// `hdrLighting`: the lights add into the float target, unclamped (the shaders' `env[4].x` limit).
     pub hdr: bool,
     /// The point lights' specular term unless `lightingQuality` is low: `Light::AddToScene`
@@ -255,7 +277,7 @@ pub struct EnvGpu {
     pub point_specular: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct GpuLight {
     pub position: Vec3,
     pub radius: f32,
@@ -267,11 +289,11 @@ pub struct GpuLight {
 /// A light in simple mode (the engine's `Light.simpleMode`): `Light::AddToScene` clears the
 /// scene light's specular flag (`GraphicsLight.specular`) and sets it, and the shadow priority, only when
 /// `simpleMode` is 0, so such a light is drawn with `point` (no specular) and never shadowed. Only effect lights set
-/// it: `Emitter::UpdateLight` copies the emitter's bools[11] (EmitterData +115,
+/// it: `Emitter::UpdateLight` copies the emitter's `bools[11]` (EmitterData +115,
 /// `gd_formats::pfx::Emitter::light_simple`) every update; `Light::SetSimpleMode` has no
 /// other caller. Effect lights never get a point shadow in the port, so only the specular is withheld here.
-#[derive(Component)]
 pub struct SimpleLight;
+anvil_ecs::components!(SimpleLight);
 
 /// `GraphicsEngine::GetHdrLightingFactor` (`GraphicsEngine.hdrLightingFactor`; 1.15 from the constructor,
 /// Engine.dll `GraphicsEngine` ctor; `SetHdrLightingFactor` has no caller in Engine.dll). With
@@ -287,20 +309,10 @@ pub const HDR_LIGHTING_FACTOR: f32 = 1.15;
 const HDR_LIMIT: f32 = 65504.0;
 
 impl EnvGpu {
-    pub fn to_vec4s(&self) -> Vec<[f32; 4]> {
-        let mut v = Vec::new();
-        self.write_vec4s(&mut v);
-        v
-    }
-
-    fn write_vec4s(&self, v: &mut Vec<[f32; 4]>) {
-        // The shaders loop over `lights.len()` unchecked.
-        debug_assert!(
-            self.lights.len() <= MAX_LIGHTS,
-            "more than MAX_LIGHTS point lights"
-        );
-        v.clear();
-        v.extend([
+    /// The buffer's records; a fixed size, so a rewrite updates the GPU buffer in place.
+    pub(crate) fn to_vec4s(&self) -> [[f32; 4]; VEC4S] {
+        let mut v = [[0.0; 4]; VEC4S];
+        v[..5].copy_from_slice(&[
             self.sun_dir
                 .extend(if self.sun_on { 1.0 } else { 0.0 })
                 .to_array(),
@@ -309,22 +321,20 @@ impl EnvGpu {
             self.ground.extend(self.lights.len() as f32).to_array(),
             [if self.hdr { HDR_LIMIT } else { 1.0 }, 0.0, 0.0, 0.0],
         ]);
-        for l in &self.lights {
-            v.push(l.position.extend(l.radius).to_array());
-            v.push(l.color.extend(0.0).to_array());
-        }
-        // After the lights, one entry each: y = 1 for `pointSpecular`.
-        for l in &self.lights {
+        let n = self.lights.len();
+        for (i, l) in self.lights.iter().enumerate() {
+            v[5 + 2 * i] = l.position.extend(l.radius).to_array();
+            v[6 + 2 * i] = l.color.extend(0.0).to_array();
+            // After the lights, one entry each: y = 1 for `pointSpecular`.
             let specular = self.point_specular && l.specular;
-            v.push([0.0, if specular { 1.0 } else { 0.0 }, 0.0, 0.0]);
+            v[5 + 2 * n + i] = [0.0, if specular { 1.0 } else { 0.0 }, 0.0, 0.0];
         }
-        // A fixed size: a rewrite then updates the GPU buffer in place.
-        v.resize(5 + 3 * MAX_LIGHTS, [0.0; 4]);
+        v
     }
 }
 
 /// One layer-0 entry (`FogSectorData`, [`gd_formats::map::sector::EnvironmentFields`]).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 struct EnvModifier {
     light: Vec3,
     sky: Vec3,
@@ -348,7 +358,7 @@ struct Tables {
 }
 
 impl Tables {
-    fn read(set: &gd_formats::map::sector::SectorDataSet) -> anyhow::Result<Self> {
+    fn read(set: &gd_formats::map::sector::SectorDataSet) -> anvil_platform::error::Result<Self> {
         use gd_formats::map::sector::{EnvironmentFields, SectorEntry};
         let tail = set.tail_layers()?;
         let rgb = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
@@ -358,7 +368,8 @@ impl Tables {
             .map(|(_, v)| {
                 v.iter()
                     .filter_map(|e| match e {
-                        SectorEntry::Fog(b, d) => EnvironmentFields::from_dwords(d).map(|f| {
+                        SectorEntry::Fog(b, d) => {
+                            let f = EnvironmentFields::from_dwords(d);
                             let m = EnvModifier {
                                 light: rgb(f.light_mod),
                                 sky: rgb(f.sky_mod),
@@ -369,8 +380,8 @@ impl Tables {
                                 depth: Vec2::new(f.fog_ints[0] as f32, f.fog_ints[1] as f32),
                                 height: Vec2::new(f.fog_ints[2] as f32, f.fog_ints[3] as f32),
                             };
-                            (b.ints, m)
-                        }),
+                            Some((b.ints, m))
+                        }
                         _ => None,
                     })
                     .collect()
@@ -425,17 +436,17 @@ impl Tables {
 ///   max(clamp, start) and the end keeps its distance to the start; the clamp
 ///   is [`depth_fog_clamp`].
 /// - bloom (`AmbianceManager_UpdateBloomSlot`, layer 5, ±5 m): Σ w·params, clamped to
-///   [0,1] × [0,4] × [0,1] (+ weather increments, 0).
+///   `[0,1] × [0,4] × [0,1]` (+ weather increments, 0).
 /// - adjustment (`AmbianceManager::UpdateAdjustmentSlot`, layer 8, ±5 m): Σ w·(brightness,
 ///   contrast, saturation, tint) + rest × (0, 0, 0, 1, 1, 1), clamped to
-///   [-1,1]³ × [0,1]³.
+///   `[-1,1]³ × [0,1]³`.
 ///
 /// The slots are recomputed from the sector data on every update, without
 /// easing: `AmbianceManager::UpdateOutdoorFactor` (from `AmbianceManager::Update`) only eases the
 /// outdoor / underground factor `AmbianceManager.outdoorFactor` (target 1 outdoors, 0.1 × dt per
 /// step), which stays 1 on stock levels (none is underground).
 /// Also the resource of the current frame's values.
-#[derive(Clone, Debug, PartialEq, Resource)]
+#[derive(Clone, PartialEq)]
 pub struct Ambiance {
     pub light: Vec3,
     pub sky: Vec3,
@@ -454,12 +465,13 @@ pub struct Ambiance {
     /// Height fog (`heightFog`): start, end (world height, m), density.
     pub height_fog: Vec3,
 }
+anvil_ecs::resources!(Ambiance);
 
 impl Ambiance {
     /// `weights(layer, radius, out)` = [`gd_game_core::levels::Levels::sector_weights`] into `out`;
     /// `transform_deg` = `gameengine.dbr` `lightingTransformation`;
     /// `fog_clamp` = [`depth_fog_clamp`]; `cell` = the layer-4 (day / night) id of the cell under the target
-    /// ([`Self::is_day`]); `weather` = the weather increments
+    /// (`Self::is_day`); `weather` = the weather increments
     /// (`AmbianceManager::SetWeatherAdjustments`: `weatherDarkness`
     /// ×3, `weatherDensity`, `weatherDistance`, `weatherColor`): the darkness
     /// comes off the sky and ground ambient (`GetSkyAmbientColor` /
@@ -467,7 +479,6 @@ impl Ambiance {
     /// `AmbianceManager::UpdateModifierSlot` adds the density (then clamps to 0..1), the distance to
     /// the depth fog's start before the depth-fog clamp (the end stays) and the
     /// colour (clamped 0..1).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     fn compute<'t>(
         tables: &'t Tables,
         buf: &mut Vec<([i32; 4], f32)>,
@@ -619,12 +630,9 @@ struct Cache {
     fog_clamp_k: f32,
     current: Option<(String, [i32; 9])>,
     lights: Vec<(f32, GpuLight)>,
-    gpu_lights: Vec<GpuLight>,
-    vec4s: Vec<[f32; 4]>,
     weights: Vec<([i32; 4], f32)>,
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_env(
     world: Option<Res<MapLayout>>,
     levels: Res<gd_game_core::levels::Levels>,
@@ -676,7 +684,7 @@ fn update_env(
     if cache.tables.is_none() {
         cache.tables = Some(match sector_data {
             Some(sd) => Tables::read(sd).unwrap_or_else(|e| {
-                warn!("lighting sector data: {e:#}");
+                warn!("lighting sector data: ", e);
                 Tables::default()
             }),
             None => Tables::default(),
@@ -759,8 +767,22 @@ fn update_env(
         .is_none_or(|(name, k)| name != day_name || *k != key)
     {
         info!(
-            "environment: day/night {}: light {light} sky {sky} ground {ground}, night-light scale {night:.2}, bloom {:.2}, adjustment {:.2} tint {:.2}",
-            day_name, amb.bloom, amb.adjust, amb.tint
+            "environment: day/night ",
+            day_name,
+            ": light ",
+            light,
+            " sky ",
+            sky,
+            " ground ",
+            ground,
+            ", night-light scale ",
+            Fixed(night, 2),
+            ", bloom ",
+            V3(amb.bloom),
+            ", adjustment ",
+            V3(amb.adjust),
+            " tint ",
+            V3(amb.tint)
         );
         *logged = Some((day_name.to_owned(), key));
     }
@@ -814,13 +836,12 @@ fn update_env(
         shadow_intensity: amb.shadow_intensity,
         sky,
         ground,
-        lights: core::mem::take(&mut cache.gpu_lights),
+        lights: ArrayVec::new(),
         hdr,
         point_specular: options
             .as_ref()
             .is_none_or(|o| super::light_rig::lighting_quality(o) != 0),
     };
-    env.lights.clear();
     // Kept in a stable (position) order. The shaders' falloff max(1 - (d / radius)², 0) · sat(N·L) ·
     // colour · albedo is deferred.ssh `pointPS` (radius = `lightMaxDistance`,
     // `RenderDeferredPointLight`), times the light's point shadow; every light in the scene is
@@ -876,19 +897,18 @@ fn update_env(
         a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z))
     });
     env.lights.extend(ls.drain(..).map(|(_, l)| l));
-    env.write_vec4s(&mut cache.vec4s);
+    let vec4s = env.to_vec4s();
     let same = buffers
         .get(&defaults.env)
         .and_then(|b| {
             b.cast_slice::<[f32; 4]>()
-                .map(|old| old == cache.vec4s.as_slice())
+                .map(|old| old == vec4s.as_slice())
         })
         .unwrap_or(false);
     if !same && let Some(buf) = buffers.get_mut(&defaults.env) {
         buf.clear();
-        buf.extend(cache.vec4s.iter().copied());
+        buf.extend_from_slice(&vec4s);
     }
-    cache.gpu_lights = env.lights;
     for mut tf in &mut suns {
         if dir != Vec3::ZERO {
             let want = Transform::from_translation(target)

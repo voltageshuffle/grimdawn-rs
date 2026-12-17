@@ -7,8 +7,8 @@ use crate::prelude::*;
 use gd_game_core::data::GameData;
 
 /// At most one.
-#[derive(Component)]
 pub(super) struct DialogVoice;
+anvil_ecs::components!(DialogVoice);
 
 /// `SoundDescriptor::SoundDescriptor`'s default volume (0x3F4CCCCD); `ConversationStep::Read` changes only the
 /// volume set.
@@ -60,14 +60,14 @@ pub(super) fn dialog_voice(
     ) else {
         return;
     };
-    debug!("voice {path}");
+    debug!("voice ", path);
     sounds.listener.voices += 1;
     commands.entity(e).put(DialogVoice);
 }
 
 /// The NPC that says the `dialogPak` line.
-#[derive(Component)]
 pub(super) struct NpcVoicePlaying(Entity);
+anvil_ecs::components!(NpcVoicePlaying);
 
 /// `SoundDescriptor::SoundDescriptor`'s default `fallOff`; the pak's load sets only the volume set.
 const NPC_VOICE_FALLOFF: f32 = 5.5;
@@ -101,7 +101,7 @@ pub(super) fn npc_voices(
             continue;
         }
         if started.contains(&line.npc) || playing.iter().any(|p| p.0 == line.npc) {
-            debug!("npc voice {}: the previous line still plays", line.file);
+            debug!("npc voice ", line.file, ": the previous line still plays");
             continue;
         }
         let l = &sounds.listener;
@@ -124,7 +124,7 @@ pub(super) fn npc_voices(
             falloff: NPC_VOICE_FALLOFF,
         });
         let speed = file.speed(ENGINE_HZ);
-        debug!("npc voice {} at speed {speed:.3}", line.file);
+        debug!("npc voice ", line.file, " at speed ", Fixed(speed, 3));
         sounds.listener.voices += 1;
         let e = start_voice(
             &mut commands,

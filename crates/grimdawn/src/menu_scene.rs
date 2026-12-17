@@ -89,9 +89,9 @@ pub fn menu_view(data: &GameData, option: i32) -> Option<(MenuView, f32)> {
     let name = |k: &str| rec.str(k).filter(|m| !m.is_empty()).map(str::to_owned);
     let v = |p: &str| {
         Vec3::new(
-            rec.f32(&format!("{p}.X")).unwrap_or(0.0),
-            rec.f32(&format!("{p}.Y")).unwrap_or(0.0),
-            rec.f32(&format!("{p}.Z")).unwrap_or(0.0),
+            rec.f32(&text!(p, ".X")).unwrap_or(0.0),
+            rec.f32(&text!(p, ".Y")).unwrap_or(0.0),
+            rec.f32(&text!(p, ".Z")).unwrap_or(0.0),
         )
     };
     let angles = v("mmPlayerRotation");
@@ -120,20 +120,20 @@ pub fn menu_view(data: &GameData, option: i32) -> Option<(MenuView, f32)> {
     ))
 }
 
-type Built = anyhow::Result<(
+type Built = anvil_platform::error::Result<(
     MapFile,
     Vec<(usize, LevelCpu)>,
     gd_render::render::terrain::LayerBag,
 )>;
 
-#[derive(Resource)]
 pub struct MenuScene {
     task: Option<Job<Built>>,
     music: Option<Entity>,
 }
+anvil_ecs::resources!(MenuScene);
 
-#[derive(Component)]
 struct MenuSceneEntity;
+anvil_ecs::components!(MenuSceneEntity);
 
 impl MenuScene {
     pub fn music(&self) -> Option<Entity> {
@@ -179,11 +179,15 @@ fn open_scene(
         }
     }
     info!(
-        "main-menu scene {}: eye {} target {} fov {:.0}°",
+        "main-menu scene ",
         view.map,
+        ": eye ",
         view.eye,
+        " target ",
         view.target,
-        view.fov.to_degrees()
+        " fov ",
+        Fixed(view.fov.to_degrees(), 0),
+        "°"
     );
     let (d, res) = (*data, view.map.clone());
     let high = grass.0;
@@ -248,7 +252,7 @@ fn finish_scene(
     let (map, levels, bag) = match r {
         Ok(v) => v,
         Err(e) => {
-            warn!("main-menu scene: {e:#}");
+            warn!("main-menu scene: ", e);
             return;
         }
     };

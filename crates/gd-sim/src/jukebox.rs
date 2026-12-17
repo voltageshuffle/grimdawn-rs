@@ -16,7 +16,7 @@ pub const DAY_NIGHT_WAIT_MS: f32 = 10_000.0;
 /// Fade per ms (`0.00033333333f`).
 pub const FADE_PER_MS: f32 = 1.0 / 3000.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Slot {
     /// Unique per channel: what the player of the session is keyed by.
     pub id: u32,
@@ -27,7 +27,7 @@ pub struct Slot {
     pub flag: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Channel {
     pub cur: Option<Slot>,
     pub next: Option<Slot>,

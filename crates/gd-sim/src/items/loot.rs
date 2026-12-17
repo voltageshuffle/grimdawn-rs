@@ -35,6 +35,7 @@
 //! are read once into [`Baked`] ([`BAKED`]): a roll reads arrays and interned names, not field keys.
 use super::resolve::{Classification, ResolvedItem};
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::arz::{RawValue, Record, Side};
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
@@ -52,7 +53,7 @@ pub(crate) const RANDOMIZER_ENTRIES: usize = 70;
 /// `GameEngine::GetAscendedItemName`.
 pub(crate) const DYNAMIC_RANDOMIZER_ENTRIES: usize = 150;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LootParams {
     pub parent_level: u32,
     pub player_level: u32,
@@ -103,9 +104,9 @@ impl LootParams {
 
 /// The names are the tables' own text (`'static`); only a plain item rolled by a caller's non-static
 /// name owns its text.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LootRoll {
-    pub base: alloc::borrow::Cow<'static, str>,
+    pub base: anvil_platform::borrow::Cow<'static, str>,
     pub prefix: &'static str,
     pub suffix: &'static str,
     pub seed: u32,
@@ -151,12 +152,12 @@ impl Name {
 /// A loot record's fields read once ([`BAKED`]), the variant its role needs.
 enum Baked {
     /// `LootMasterTable`: `lootName/lootWeight` 1..100 with weight > 0 and a name, with the running weight sums.
-    Master(Box<[(Name, u32)]>),
+    Master(Vec<(Name, u32)>),
     /// `LevelTable`: `levels` truncated, `records`.
-    Level(Box<[i32]>, Box<[Name]>),
+    Level(Vec<i32>, Vec<Name>),
     Dyn(Box<DynBake>),
     /// `LootRandomizerTable_Dynamic`: the entries with weight > 0 and a name.
-    Randomizer(Box<[RzEntry]>),
+    Randomizer(Vec<RzEntry>),
     Monster(Box<MonsterBake>),
     Fixed(Box<FixedBake>),
     /// `LootItemTable_FixedWeight`.
@@ -189,23 +190,23 @@ struct AffixTable {
 
 struct DynBake {
     /// `lootName/lootWeight` 1..100, until the first gap.
-    entries: Box<[(Name, u32)]>,
+    entries: Vec<(Name, u32)>,
     /// Each entry's `itemLevel` (0 for a missing record).
-    levels: Box<[u32]>,
-    /// `min/maxItemLevelEquation`, `targetLevelEquation`: the variables are [`LEVEL_VARS`].
+    levels: Vec<u32>,
+    /// `min/maxItemLevelEquation`, `targetLevelEquation`: the variables are [`level_vars`].
     min_eq: Option<Expr>,
     max_eq: Option<Expr>,
     target_eq: Option<Expr>,
     disable_limits: bool,
     force_highest: bool,
-    bell: Box<[f32]>,
+    bell: Vec<f32>,
     rz: RandomizerBake,
 }
 
 /// `LootItemTableRandomizer_Dyn::LoadFromDatabase`'s lists, before the level filter.
 struct RandomizerBake {
     /// `prefix`, `suffix`, `rarePrefix`, `rareSuffix` ([`PREFIX`]..[`RARE_SUFFIX`]).
-    lists: [Box<[AffixTable]>; 4],
+    lists: [Vec<AffixTable>; 4],
     broken: Option<Name>,
     /// The weights in stored order: both, none, prefixOnly, suffixOnly, broken, rareBoth,
     /// rarePrefixOnly, rareSuffixOnly, rarePrefixNormalSuffix, normalPrefixRareSuffix.
@@ -242,10 +243,9 @@ fn level_vars(p: &LootParams) -> [f32; 6] {
 }
 
 /// The formatted key in the reused `buf`.
-pub(super) fn key<'k>(buf: &'k mut String, args: core::fmt::Arguments) -> &'k str {
-    use core::fmt::Write;
+pub(super) fn key(buf: &mut String, pieces: impl FnOnce(&mut String)) -> &str {
     buf.clear();
-    buf.write_fmt(args).unwrap();
+    pieces(buf);
     buf
 }
 
@@ -259,17 +259,17 @@ fn round_level(x: f32) -> u32 {
 
 fn bake_randomizer(rec: &Record) -> RandomizerBake {
     let mut buf = String::with_capacity(32);
-    let mut list = |kind: &str| -> Box<[AffixTable]> {
+    let mut list = |kind: &str| -> Vec<AffixTable> {
         let mut v = Vec::new();
         for i in 1..=18 {
             let w = rec
-                .i32(key(&mut buf, format_args!("{kind}TableWeight{i}")))
+                .i32(key(&mut buf, |b| fmt!(b, kind, "TableWeight", i)))
                 .unwrap_or(0);
             if w <= 0 {
                 break;
             }
             let name = rec
-                .str(key(&mut buf, format_args!("{kind}TableName{i}")))
+                .str(key(&mut buf, |b| fmt!(b, kind, "TableName", i)))
                 .unwrap_or("");
             if name.is_empty() {
                 break;
@@ -278,14 +278,14 @@ fn bake_randomizer(rec: &Record) -> RandomizerBake {
                 name: Name::new(name),
                 weight: w as u32,
                 lo: rec
-                    .i32(key(&mut buf, format_args!("{kind}TableLevelMin{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, kind, "TableLevelMin", i)))
                     .unwrap_or(0),
                 hi: rec
-                    .i32(key(&mut buf, format_args!("{kind}TableLevelMax{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, kind, "TableLevelMax", i)))
                     .unwrap_or(0),
             });
         }
-        v.into()
+        v
     };
     let lists = [
         list("prefix"),
@@ -324,17 +324,17 @@ fn bake_table(db: &Database, rec: &Record) -> Baked {
             let mut v = Vec::new();
             for i in 1..=100 {
                 let w = rec
-                    .i32(key(&mut buf, format_args!("lootWeight{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, "lootWeight", i)))
                     .unwrap_or(0);
                 let n = rec
-                    .str(key(&mut buf, format_args!("lootName{i}")))
+                    .str(key(&mut buf, |b| fmt!(b, "lootName", i)))
                     .unwrap_or("");
                 if w > 0 && !n.is_empty() {
                     sum = sum.wrapping_add(w as u32);
                     v.push((Name::new(n), sum));
                 }
             }
-            Baked::Master(v.into())
+            Baked::Master(v)
         }
         "LevelTable" => Baked::Level(
             rec.f32s_iter("levels").map(|l| l as i32).collect(),
@@ -344,10 +344,10 @@ fn bake_table(db: &Database, rec: &Record) -> Baked {
             let mut entries = Vec::new();
             for i in 1..=100 {
                 let name = rec
-                    .str(key(&mut buf, format_args!("lootName{i}")))
+                    .str(key(&mut buf, |b| fmt!(b, "lootName", i)))
                     .unwrap_or("");
                 let w = rec
-                    .i32(key(&mut buf, format_args!("lootWeight{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, "lootWeight", i)))
                     .unwrap_or(0);
                 if name.is_empty() || w == 0 {
                     break;
@@ -362,14 +362,14 @@ fn bake_table(db: &Database, rec: &Record) -> Baked {
                 })
                 .collect();
             Baked::Dyn(Box::new(DynBake {
-                entries: entries.into(),
+                entries,
                 levels,
                 min_eq: level_eq(rec, "minItemLevelEquation"),
                 max_eq: level_eq(rec, "maxItemLevelEquation"),
                 target_eq: level_eq(rec, "targetLevelEquation"),
                 disable_limits: rec.bool("disableLevelLimits"),
                 force_highest: rec.bool("forceHighestLevel"),
-                bell: rec.f32s("bellSlope").into(),
+                bell: rec.f32s("bellSlope"),
                 rz: bake_randomizer(rec),
             }))
         }
@@ -379,22 +379,22 @@ fn bake_table(db: &Database, rec: &Record) -> Baked {
 
 /// A `LootRandomizerTable` a fixed-weight record's randomizer can pick: its entries with a weight above 0 and a name.
 struct FxTable {
-    entries: Box<[(&'static str, u32)]>,
+    entries: Vec<(&'static str, u32)>,
     total: u32,
 }
 
 /// One of the `prefix` / `suffix` / `broken` randomizer lists of a fixed-weight record.
 struct FxKind {
     /// (index into `tables`, running weight sum) of the `{kind}RandomizerName{i}` with a weight above 0.
-    cums: Box<[(u32, u32)]>,
-    tables: Box<[FxTable]>,
+    cums: Vec<(u32, u32)>,
+    tables: Vec<FxTable>,
     chance: f32,
 }
 
 /// `LootItemTable_FixedWeight`'s fields ([`fixed_weight`]).
 struct FixedWeightBake {
     /// `lootName/lootWeight` 1..30 with weight > 0 and a name, with the running sums.
-    names: Box<[(&'static str, u32)]>,
+    names: Vec<(&'static str, u32)>,
     /// bothPrefixSuffix, noPrefixNoSuffix, prefixOnly, suffixOnly, brokenOnly.
     w: [u32; 5],
     /// prefix, suffix, broken.
@@ -407,10 +407,10 @@ fn bake_fixed_weight(db: &Database, rec: &Record) -> FixedWeightBake {
     let mut names = Vec::new();
     for i in 1..=30 {
         let w = rec
-            .i32(key(&mut buf, format_args!("lootWeight{i}")))
+            .i32(key(&mut buf, |b| fmt!(b, "lootWeight", i)))
             .unwrap_or(0);
         let n = rec
-            .str(key(&mut buf, format_args!("lootName{i}")))
+            .str(key(&mut buf, |b| fmt!(b, "lootName", i)))
             .unwrap_or("");
         if w > 0 && !n.is_empty() {
             sum = sum.wrapping_add(w as u32);
@@ -423,10 +423,10 @@ fn bake_fixed_weight(db: &Database, rec: &Record) -> FixedWeightBake {
         let mut tables = Vec::new();
         for i in 1..=15 {
             let w = rec
-                .i32(key(&mut buf, format_args!("{kind}RandomizerWeight{i}")))
+                .i32(key(&mut buf, |b| fmt!(b, kind, "RandomizerWeight", i)))
                 .unwrap_or(0);
             let n = rec
-                .str(key(&mut buf, format_args!("{kind}RandomizerName{i}")))
+                .str(key(&mut buf, |b| fmt!(b, kind, "RandomizerName", i)))
                 .unwrap_or("");
             if w > 0 && !n.is_empty() {
                 sum = sum.wrapping_add(w as u32);
@@ -438,28 +438,25 @@ fn bake_fixed_weight(db: &Database, rec: &Record) -> FixedWeightBake {
                 for i in 1..=RANDOMIZER_ENTRIES {
                     let Some(table) = table else { break };
                     let w = table
-                        .i32(key(&mut buf, format_args!("randomizerWeight{i}")))
+                        .i32(key(&mut buf, |b| fmt!(b, "randomizerWeight", i)))
                         .unwrap_or(0);
                     let n = table
-                        .str(key(&mut buf, format_args!("randomizerName{i}")))
+                        .str(key(&mut buf, |b| fmt!(b, "randomizerName", i)))
                         .unwrap_or("");
                     if w > 0 && !n.is_empty() {
                         entries.push((n, w as u32));
                         total = total.wrapping_add(w as u32);
                     }
                 }
-                tables.push(FxTable {
-                    entries: entries.into(),
-                    total,
-                });
+                tables.push(FxTable { entries, total });
             }
         }
         let chance = rec
-            .f32(key(&mut buf, format_args!("{kind}RandomizerChance")))
+            .f32(key(&mut buf, |b| fmt!(b, kind, "RandomizerChance")))
             .unwrap_or(0.0);
         FxKind {
-            cums: cums.into(),
-            tables: tables.into(),
+            cums,
+            tables,
             chance,
         }
     };
@@ -472,11 +469,7 @@ fn bake_fixed_weight(db: &Database, rec: &Record) -> FixedWeightBake {
         "brokenOnly",
     ]
     .map(|k| rec.i32(k).unwrap_or(0).max(0) as u32);
-    FixedWeightBake {
-        names: names.into(),
-        w,
-        kinds,
-    }
+    FixedWeightBake { names, w, kinds }
 }
 
 /// `r % total` (total 0 → 1), first entry with `r < cum`; `list` holds running sums.
@@ -511,13 +504,13 @@ fn randomizer_pick_in(rec: Option<&Record>, level: u32, rng: &mut Rng) -> &'stat
         let mut v = Vec::new();
         for i in 1..=DYNAMIC_RANDOMIZER_ENTRIES {
             let w = rec
-                .i32(key(&mut buf, format_args!("randomizerWeight{i}")))
+                .i32(key(&mut buf, |b| fmt!(b, "randomizerWeight", i)))
                 .unwrap_or(0);
             if w <= 0 {
                 continue;
             }
             let name = rec
-                .str(key(&mut buf, format_args!("randomizerName{i}")))
+                .str(key(&mut buf, |b| fmt!(b, "randomizerName", i)))
                 .unwrap_or("");
             if name.is_empty() {
                 continue;
@@ -526,14 +519,14 @@ fn randomizer_pick_in(rec: Option<&Record>, level: u32, rng: &mut Rng) -> &'stat
                 name,
                 weight: w as u32,
                 lo: rec
-                    .i32(key(&mut buf, format_args!("randomizerLevelMin{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, "randomizerLevelMin", i)))
                     .unwrap_or(0),
                 hi: rec
-                    .i32(key(&mut buf, format_args!("randomizerLevelMax{i}")))
+                    .i32(key(&mut buf, |b| fmt!(b, "randomizerLevelMax", i)))
                     .unwrap_or(0),
             });
         }
-        Baked::Randomizer(v.into())
+        Baked::Randomizer(v)
     }) else {
         rng.next();
         return "";
@@ -915,7 +908,7 @@ pub(crate) fn roll_table_names(
         }
     }
     LootRoll {
-        base: plain.map_or(alloc::borrow::Cow::Borrowed(out.base), Into::into),
+        base: plain.map_or(anvil_platform::borrow::Cow::Borrowed(out.base), Into::into),
         prefix: out.prefix,
         suffix: out.suffix,
         seed: 0,
@@ -976,7 +969,7 @@ pub(crate) const SLOT_NAMES: [&str; 16] = [
 pub(crate) const EQUIP_ORDER: [usize; 13] = [0, 1, 15, 2, 3, 4, 5, 13, 14, 6, 7, 8, 9];
 
 /// A monster loot slot's weight and its item names by difficulty.
-type SlotItem = (u32, Box<[&'static str]>);
+type SlotItem = (u32, Vec<&'static str>);
 
 /// A monster record's loot fields ([`BAKED`]).
 struct MonsterBake {
@@ -984,7 +977,7 @@ struct MonsterBake {
     /// `chanceToEquip<slot>` by [`SLOT_NAMES`] index.
     chance: [f32; SLOT_NAMES.len()],
     /// By slot: the `chanceToEquip<slot>Item<n>` weights above 0 with their `loot<slot>Item<n>` names by difficulty.
-    items: [Box<[SlotItem]>; SLOT_NAMES.len()],
+    items: [Vec<SlotItem>; SLOT_NAMES.len()],
 }
 
 fn monster_bake(rec: &Record) -> &MonsterBake {
@@ -993,18 +986,18 @@ fn monster_bake(rec: &Record) -> &MonsterBake {
         Baked::Monster(Box::new(MonsterBake {
             classification: Class::parse(rec.str("monsterClassification").unwrap_or("")),
             chance: SLOT_NAMES.map(|s| {
-                rec.f32(key(&mut buf, format_args!("chanceToEquip{s}")))
+                rec.f32(key(&mut buf, |b| fmt!(b, "chanceToEquip", s)))
                     .unwrap_or(0.0)
             }),
             items: SLOT_NAMES.map(|slot| {
                 let mut v = Vec::new();
                 for i in 1..=6 {
                     let w = rec
-                        .i32(key(&mut buf, format_args!("chanceToEquip{slot}Item{i}")))
+                        .i32(key(&mut buf, |b| fmt!(b, "chanceToEquip", slot, "Item", i)))
                         .unwrap_or(0);
                     if w > 0 {
                         let names = rec
-                            .get(key(&mut buf, format_args!("loot{slot}Item{i}")))
+                            .get(key(&mut buf, |b| fmt!(b, "loot", slot, "Item", i)))
                             .unwrap_or(&[])
                             .iter()
                             .map(|v| match v {
@@ -1014,11 +1007,11 @@ fn monster_bake(rec: &Record) -> &MonsterBake {
                         v.push((w as u32, names.collect()));
                     }
                 }
-                v.into()
+                v
             }),
         }))
     }) else {
-        unreachable!("only monster records bake loot slots")
+        unreachable!()
     };
     m
 }
@@ -1063,7 +1056,7 @@ const WEIGHT_KINDS: [&str; 10] = [
 ];
 
 /// `ResolveMonsterClassificationEnum` / `ResolveChestClassificationEnum` (unknown = Common).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
     Common,
     Champion,
@@ -1086,7 +1079,7 @@ impl Class {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WeightSource {
     Monster(Class),
     Chest(Class),
@@ -1112,10 +1105,9 @@ fn weight_table(rec: &Record) -> Box<WeightTable> {
                 .enumerate()
             {
                 t[chest][diff][class] = WEIGHT_KINDS.map(|k| {
-                    rec.f32(key(
-                        &mut buf,
-                        format_args!("{k}{diff_key}Modifier{class_key}{chest_key}"),
-                    ))
+                    rec.f32(key(&mut buf, |b| {
+                        fmt!(b, k, diff_key, "Modifier", class_key, chest_key)
+                    }))
                     .unwrap_or(0.0) as i32
                 });
             }
@@ -1245,7 +1237,12 @@ pub fn chance_roll(chance: f32, rng: &mut Rng) -> bool {
     (rng.next() as i32 as f32 * 4.651_956_3e-8) + 0.1 <= chance
 }
 
-pub fn monster_worn(db: &Database, monster: Sym, p: &LootParams, rng: &mut Rng) -> Vec<LootRoll> {
+pub fn monster_worn(
+    db: &Database,
+    monster: Sym,
+    p: &LootParams,
+    rng: &mut Rng,
+) -> ArrayVec<LootRoll, { EQUIP_ORDER.len() }> {
     monster_slots(db, monster, p, rng, &EQUIP_ORDER, None)
 }
 
@@ -1258,20 +1255,22 @@ pub fn monster_misc_in(
     p: &LootParams,
     area: Option<&str>,
     rng: &mut Rng,
-) -> Vec<LootRoll> {
+) -> ArrayVec<LootRoll, 4> {
     monster_slots(db, monster, p, rng, &[10, 11, 12], area)
 }
 
-fn monster_slots(
+/// At most one roll per slot, plus the challenge area's extra drop: the caller's `N` covers both.
+fn monster_slots<const N: usize>(
     db: &Database,
     monster: Sym,
     p: &LootParams,
     rng: &mut Rng,
     slots: &[usize],
     area: Option<&str>,
-) -> Vec<LootRoll> {
+) -> ArrayVec<LootRoll, N> {
+    debug_assert!(slots.len() + usize::from(area.is_some()) <= N);
     let Some(rec) = db.get_sym(monster) else {
-        return Vec::new();
+        return ArrayVec::new();
     };
     let bake = monster_bake(rec);
     let class = bake.classification;
@@ -1282,7 +1281,7 @@ fn monster_slots(
         no_broken: false,
         ..*p
     };
-    let mut out = Vec::new();
+    let mut out = ArrayVec::new();
     if let Some(a) = area
         && let Some(r) = challenge_misc_drop(db, a, class, rng)
     {
@@ -1373,7 +1372,7 @@ pub fn container_drops_in(
 struct ChestBake {
     class: Class,
     /// `lootTable` by difficulty.
-    tables: Box<[&'static str]>,
+    tables: Vec<&'static str>,
 }
 
 static CHESTS: Side<ChestBake> = Side::new();
@@ -1412,7 +1411,7 @@ pub fn container_level(
 }
 
 /// A fixed-loot slot's names with their weights, and the weights' sum.
-type NameList = (Box<[(&'static str, u32)]>, u32);
+type NameList = (Vec<(&'static str, u32)>, u32);
 
 /// A fixed-loot table's fields ([`BAKED`]).
 struct FixedBake {
@@ -1420,9 +1419,9 @@ struct FixedBake {
     /// variables are [`count_slot`].
     count: Option<(Option<Expr>, Option<Expr>)>,
     /// `numberWeights` as unsigned integers.
-    number_weights: Box<[u32]>,
+    number_weights: Vec<u32>,
     /// By slot `n` - 1: its `loot<n>Chance` per item index.
-    chances: [Box<[f32]>; 6],
+    chances: [Vec<f32>; 6],
     /// By slot `n` - 1: the `loot<n>Name<k>` with a `loot<n>Weight<k>` above 0, and the weights' sum.
     names: [NameList; 6],
 }
@@ -1458,7 +1457,7 @@ fn fixed_bake(table: &Record) -> &FixedBake {
             chances: core::array::from_fn(|n| {
                 let n = n + 1;
                 table
-                    .f32s_iter(key(&mut buf, format_args!("loot{n}Chance")))
+                    .f32s_iter(key(&mut buf, |b| fmt!(b, "loot", n, "Chance")))
                     .collect()
             }),
             names: core::array::from_fn(|n| {
@@ -1467,9 +1466,9 @@ fn fixed_bake(table: &Record) -> &FixedBake {
                 let mut v = Vec::new();
                 for k in 1..=6 {
                     let w = table
-                        .i32(key(&mut buf, format_args!("loot{n}Weight{k}")))
+                        .i32(key(&mut buf, |b| fmt!(b, "loot", n, "Weight", k)))
                         .unwrap_or(0);
-                    let Some(name) = table.str(key(&mut buf, format_args!("loot{n}Name{k}")))
+                    let Some(name) = table.str(key(&mut buf, |b| fmt!(b, "loot", n, "Name", k)))
                     else {
                         continue;
                     };
@@ -1478,11 +1477,11 @@ fn fixed_bake(table: &Record) -> &FixedBake {
                         sum = sum.wrapping_add(w as u32);
                     }
                 }
-                (v.into(), sum)
+                (v, sum)
             }),
         }))
     }) else {
-        unreachable!("only fixed-loot records bake fixed tables")
+        unreachable!()
     };
     f
 }
@@ -1580,7 +1579,7 @@ fn fixed_count(table: &Record, p: &LootParams, rng: &mut Rng) -> i32 {
 /// Epic / Legendary items containers dropped this play session (lower-case
 /// records; `GameEngine.droppedEpics`). A new play session starts empty
 /// (`GameEngine::ExitPlayingMode` / `ClearDroppedEpicsAndLegendaries`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DroppedEpics(pub gd_formats::sym::SymSet);
 
 /// One item of a fixed-loot table (`LootContainer::GenerateFixedItem`); `None` when it yields nothing.
@@ -1715,7 +1714,7 @@ pub fn auto_pickup_radius(class: Option<&str>, loot_radius: f32) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn pickers() {
         // r % (total+1) with <= : weight-1 first entry wins r in {0,1}.
         let w = [("a", 1u32), ("b", 3)];
@@ -1727,6 +1726,6 @@ mod tests {
                 _ => hits[1] += 1,
             }
         }
-        assert!((1800..2200).contains(&hits[0]), "{hits:?}");
+        assert!((1800..2200).contains(&hits[0]));
     }
 }

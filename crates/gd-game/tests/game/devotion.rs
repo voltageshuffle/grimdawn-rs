@@ -2,11 +2,11 @@
 //! refunding stars, the shrine window (offerings, accept / cancel).
 use gd_formats::save::item::Item;
 use gd_game::devotion::{
-    DevotionState, RemoveStar, Shrine, ShrineRequest, ShrineWindow, TakeStar, offering_slots,
-    spawn_shrine,
+    RemoveStar, Shrine, ShrineRequest, ShrineWindow, TakeStar, offering_slots, spawn_shrine,
 };
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_core::devotion::DevotionState;
 use gd_game_core::inventory::Inventory;
 use gd_game_core::player::Loadout;
 use gd_game_core::story::StoryEffect;
@@ -44,10 +44,10 @@ fn reclaim_mode(g: &mut TestGame) {
 
 /// A story grant adds a point (capped); the points and the restored shrines (save block 17) come back from
 /// the save.
-#[test]
+#[test_case]
 fn save_state_and_story_grants() {
     let Some((mut g, _)) = game() else { return };
-    assert!(state(&g).restored.is_empty(), "a new character");
+    assert!(state(&g).restored.is_empty());
     let (points, total) = (state(&g).points, state(&g).total);
     g.app
         .world_mut()
@@ -55,10 +55,7 @@ fn save_state_and_story_grants() {
     g.step();
     let s = state(&g);
     let max = g.rules().levels.max_devotion_points.max(0) as u32;
-    assert!(
-        (s.points, s.total) == (points + 1, total + 1) || s.total == max,
-        "capped at {max}"
-    );
+    assert!((s.points, s.total) == (points + 1, total + 1) || s.total == max);
     let uid = [1, 2, 3, 4];
     g.app
         .world_mut()
@@ -69,14 +66,14 @@ fn save_state_and_story_grants() {
     let save = g.save_now();
     let (h, _) = started(TestGame::with_save(&save).expect("the saved character"));
     let s = state(&h);
-    assert_eq!((s.points, s.total), (points, total));
-    assert_eq!(s.restored, vec![uid]);
+    assert!((s.points, s.total) == (points, total));
+    assert!(s.restored == vec![uid]);
 }
 
 /// A free star can be taken with a point (its skill is learned), and
 /// refunded for gold and aether only in the reclaim mode (a spirit guide's),
 /// where nothing is taken.
-#[test]
+#[test_case]
 fn take_and_refund_a_star() {
     let Some((mut g, p)) = game() else { return };
     // Five points earned, none spent.
@@ -100,8 +97,8 @@ fn take_and_refund_a_star() {
         star: st,
     });
     g.step();
-    assert_eq!(g.get::<Loadout>(p).skills.level(skill), 1);
-    assert_eq!(state(&g).points, 4);
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == 1);
+    assert!(state(&g).points == 4);
     // Refund: enough gold and aether crystals in the bags.
     let crystal = g
         .data()
@@ -130,19 +127,19 @@ fn take_and_refund_a_star() {
     // The plain window refunds nothing.
     g.app.world_mut().write_message(remove);
     g.step();
-    assert_eq!(g.get::<Loadout>(p).skills.level(skill), 1);
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == 1);
     reclaim_mode(&mut g);
     g.app.world_mut().write_message(remove);
     g.step();
-    assert_eq!(g.get::<Loadout>(p).skills.level(skill), 0);
-    assert_eq!(state(&g).points, 5);
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == 0);
+    assert!(state(&g).points == 5);
     // In the mode a star is not taken.
     g.app.world_mut().write_message(TakeStar {
         constellation: c,
         star: st,
     });
     g.step();
-    assert_eq!(g.get::<Loadout>(p).skills.level(skill), 0);
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == 0);
     // Hiding the window leaves the mode (and autosaves).
     g.app
         .world_mut()
@@ -158,7 +155,7 @@ fn take_and_refund_a_star() {
 /// Using a shrine only opens its window; "Offer" without the offerings
 /// does nothing, Cancel closes it, and "Offer" with them takes one of each
 /// and restores it (points, the restored list).
-#[test]
+#[test_case]
 fn shrine_window_takes_the_offerings() {
     let Some((mut g, _)) = game() else { return };
     let rec = "records/interactive/devotionshrinec02.dbr";
@@ -204,28 +201,21 @@ fn shrine_window_takes_the_offerings() {
         )
     };
     use_it(&mut g);
-    assert_eq!(open(&g), Some(e), "using the shrine opens its window");
+    assert!(open(&g) == Some(e));
     if slots(&g).iter().flatten().any(|(_, have)| !have) {
         answer(&mut g, ShrineRequest::Accept);
         g.step();
-        assert!(
-            !state(&g).restored.contains(&uid),
-            "restored without offerings"
-        );
-        assert_eq!(
-            open(&g),
-            Some(e),
-            "Offer without offerings keeps the window"
-        );
+        assert!(!state(&g).restored.contains(&uid));
+        assert!(open(&g) == Some(e));
     }
     answer(&mut g, ShrineRequest::Cancel);
-    assert_eq!(open(&g), None);
+    assert!(open(&g).is_none());
     let offerings: Vec<String> = g
         .get::<Shrine>(e)
         .offerings
         .iter()
         .flatten()
-        .cloned()
+        .map(|o| o.as_str().to_owned())
         .collect();
     assert!(!offerings.is_empty());
     for o in &offerings {
@@ -242,15 +232,14 @@ fn shrine_window_takes_the_offerings() {
     let before = count(&g, &offerings[0]);
     let points = state(&g).points;
     use_it(&mut g);
-    assert!(!state(&g).restored.contains(&uid), "opening takes nothing");
+    assert!(!state(&g).restored.contains(&uid));
     answer(&mut g, ShrineRequest::Accept);
     g.step();
     assert!(state(&g).restored.contains(&uid));
     assert!(state(&g).points >= points);
-    assert_eq!(open(&g), None);
-    assert_eq!(
-        count(&g, &offerings[0]),
-        before - offerings.iter().filter(|o| *o == &offerings[0]).count() as u32,
-        "one of each offering taken"
+    assert!(open(&g).is_none());
+    assert!(
+        count(&g, &offerings[0])
+            == (before - offerings.iter().filter(|o| *o == &offerings[0]).count() as u32)
     );
 }

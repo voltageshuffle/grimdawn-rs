@@ -1,5 +1,5 @@
 //! The scene glow on the gfx layer (the engine reference in `crate::render::post`'s glow
-//! section): the glow view (layer 6, half the window size, exposure-marked —
+//! section): the glow view (layer 6, the window size, exposure-marked —
 //! `gd_world`'s emissive-only branch), its separable 8-tap blur into the composite's
 //! half-size target (`sync_glow_blur`'s `GlowComposite::blurred` image), and the composite
 //! fullscreen triangle added One / One over the finished scene (`RenderSceneGlow`, after
@@ -20,17 +20,17 @@
 //! Feature `glow-blur-kawase`: the glow blur is a 5-tap down pass into the composite's half-size target and a 4-tap
 //! pass over it (two passes, the vertical temporary only for an outline), the occlusion tested once per tap.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_gfx::gpu;
 use anvil_gfx::material::MeshMaterial3d;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, SmallMap};
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::camera::RenderTarget;
 use anvil_scene::image::Image;
 use anvil_scene::math::Vec4;
-use anvil_scene::transform::GlobalTransform;
 use anvil_scene::visibility::RenderLayers;
 
 use super::decal::{DecalDraw, DecalFrame, DecalPipelines};
@@ -40,7 +40,6 @@ use super::palette::palette_of;
 use super::state;
 use super::world::{WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
-use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use crate::render::post::{GLOW_LAYER, GlowComposite};
 use anvil_gfx::mesh::GpuMeshes;
@@ -64,14 +63,12 @@ pub struct SceneGlow {
 }
 
 /// Collect the scene glow view (the layer-6 camera spawned by `setup_glow`) into `slot` (buffers reused); `None` when no glow camera is active.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect(
     cams: &CameraQuery,
     meshes: &MeshQuery,
     decal_meshes: &DecalMeshQuery,
     fx_meshes: &FxMeshQuery,
-    joints: &Query<&GlobalTransform>,
-    palettes: &Query<&SkinPalette>,
+    skeletons: &super::palette::Skeletons,
     bindposes: &Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>,
     fx_materials: &Assets<ParticleMaterial>,
     decal_materials: &Assets<crate::decal::DecalMaterial>,
@@ -130,7 +127,7 @@ pub fn collect(
         if !visible(vis, ivis) || !layers.is_some_and(|l| l.intersects(&layer)) {
             continue;
         }
-        let palette = skin.and_then(|s| palette_of(s, palettes, joints, bindposes));
+        let palette = skin.and_then(|s| palette_of(s, skeletons, bindposes));
         if skin.is_some() && palette.is_none() {
             continue;
         }
@@ -225,7 +222,7 @@ pub fn collect_composites(
 /// The blur's parameters (`gd_glow_blur.slang`'s BlurParams; `render::post::GlowParams`
 /// is plain data, not Pod — repacked as four vec4 rows).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct BlurParams {
     pub(super) gains: Vec4,
     pub(super) outline: Vec4,
@@ -233,10 +230,12 @@ pub(super) struct BlurParams {
     pub(super) outline3: Vec4,
 }
 
+anvil_base::unsafe_pod!(BlurParams);
+
 /// The push constants of `gd_glow_blur.slang`: the parameters inline, then the bindless
 /// indices (`src_a` / `src_b` the sources, `glow_depth` / `scene_depth` for the occluded pass).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct BlurPush {
     pub(super) params: BlurParams,
     pub(super) src_a: u32,
@@ -247,14 +246,18 @@ pub(super) struct BlurPush {
     pub(super) _pad: [u32; 3],
 }
 
+anvil_base::unsafe_pod!(BlurPush);
+
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct CompositePush {
     pub(super) glow: u32,
     pub(super) blur: u32,
     pub(super) smp: u32,
     pub(super) _pad: u32,
 }
+
+anvil_base::unsafe_pod!(CompositePush);
 
 impl From<crate::render::post::GlowParams> for BlurParams {
     fn from(p: crate::render::post::GlowParams) -> Self {
@@ -281,7 +284,8 @@ pub struct GlowPass {
     glow_depth: Option<GlowDepth>,
     blurs: HashMap<AssetId<Image>, BlurTargets>,
     blur_pipelines: Option<BlurPipelines>,
-    composites: HashMap<gpu::TextureFormat, gpu::RenderPipeline>,
+    // Small: one pipeline per colour format a composite target uses (two or three).
+    composites: SmallMap<gpu::TextureFormat, gpu::RenderPipeline>,
     /// The composite for the overlay pass (a depth attachment, neither tested nor written).
     scene_composite: Option<gpu::RenderPipeline>,
 }
@@ -323,7 +327,6 @@ struct BlurPipelines {
 impl GlowPass {
     /// Render the scene glow view into its target (before the window passes). The target
     /// starts transparent (the outline mask empty), depth cleared as the view's projection.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render_view(
         &mut self,
         gfx: &gpu::Device,
@@ -495,7 +498,6 @@ impl GlowPass {
 
     /// Blur one composite's glow target into its half-size result. `scene_depth` (the scene glow): it and the
     /// glow view's own depth drop the texels the scene hides; `None` (a portrait) blurs everything.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn blur(
         &mut self,
         gfx: &gpu::Device,
@@ -748,7 +750,10 @@ impl GlowPass {
 }
 
 impl BlurPipelines {
-    fn new(gfx: &gpu::Device, format: gpu::TextureFormat) -> Result<Self, alloc::string::String> {
+    fn new(
+        gfx: &gpu::Device,
+        format: gpu::TextureFormat,
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_glow_blur", &[])?;
         let target = |n: usize| -> Vec<Option<gpu::ColorTargetState>> {
             (0..n).map(|_| state::target(format, None)[0]).collect()
@@ -797,7 +802,7 @@ fn composite_pipeline(
     gfx: &gpu::Device,
     format: gpu::TextureFormat,
     depth: Option<gpu::DepthStencilState>,
-) -> Result<gpu::RenderPipeline, alloc::string::String> {
+) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
     let shader = super::shader::get("gd_glow", &[])?;
     let add = gpu::BlendComponent {
         src_factor: gpu::vk::BlendFactor::ONE,

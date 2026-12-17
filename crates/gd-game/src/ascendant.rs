@@ -11,21 +11,21 @@
 //! Ascendant paks for a monster not flagged `Character.inEndlessDungeon` and, for one that is, the Shattered Realm
 //! dungeon's `difficultyAdjustment*` pak instead. The two sets live apart in the rules
 //! ([`gd_sim::actor::Rules::ascendant_paks`], [`gd_sim::actor::Rules::dungeon_paks`]) and the monster profiles are
-//! built per flag ([`crate::monsters::InEndlessDungeon`]). A pet reads neither
+//! built per flag ([`gd_game_core::monsters::InEndlessDungeon`]). A pet reads neither
 //! (`Pet::ContributeGameBalance*` takes the pet pak alone; `Pet::UpdateSelf` still stamps the flag from its region).
 //! The Dread count skips a victim flagged `inEndlessDungeon` (`GameEngine::OnCreatureDeath` runs the dungeon's kill rules
 //! for it instead of the faction branch that holds the count).
-use crate::combat::{MonsterAi, MonsterKilled};
-use crate::nav::Nav;
 use crate::prelude::*;
+use gd_game_actors::combat::{MonsterAi, MonsterKilled};
+use gd_game_actors::nav::Nav;
 use gd_game_core::ascendant::{AltarState, Offering, formula_levels, reagent_quantity};
 use gd_game_core::combat::Combatant;
 use gd_game_core::player::Player;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DreadCount(pub u32, pub Option<Entity>);
+anvil_ecs::resources!(DreadCount);
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn dread(
     mut profiles: ResMut<Profiles>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
@@ -36,10 +36,10 @@ pub fn dread(
     session: crate::session::Session,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     nav: Res<Nav>,
-    mut assets: crate::creature::Spawner,
+    mut assets: gd_game_actors::creature::Spawner,
     players: Query<(Entity, &Transform, &Combatant), With<Player>>,
-    credit: crate::combat::KillCredit,
-    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
+    credit: gd_game_actors::combat::KillCredit,
+    dungeon: Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
     alive: Query<(), (With<Combatant>, Without<gd_game_core::combat::Dead>)>,
 ) {
     let Some((player, ptf, pcb)) = players.single() else {
@@ -82,7 +82,13 @@ pub fn dread(
         return;
     }
     let roll = gd_game_core::rng::f32() * 100.0;
-    debug!("ascendant: dread roll {roll:.2} vs {chance:.2} %");
+    debug!(
+        "ascendant: dread roll ",
+        Fixed(roll, 2),
+        " vs ",
+        Fixed(chance, 2),
+        " %"
+    );
     if roll > chance && !forced {
         return;
     }
@@ -119,7 +125,8 @@ pub fn dread(
         at - Vec3::new(ptf.translation.x, at.y, ptf.translation.z),
         Vec3::Y,
     );
-    let Some(e) = crate::creature::spawn(&mut commands, &mut assets, tf, &record, 9500) else {
+    let Some(e) = gd_game_actors::creature::spawn(&mut commands, &mut assets, tf, &record, 9500)
+    else {
         return;
     };
     let Some(prof) = gd_sim::actor::monster_full(
@@ -149,13 +156,18 @@ pub fn dread(
         ai,
     ));
     if in_dungeon {
-        commands.entity(e).put(crate::monsters::InEndlessDungeon);
+        commands
+            .entity(e)
+            .put(gd_game_core::monsters::InEndlessDungeon);
     }
     *count = DreadCount(0, Some(e));
     info!(
-        "ascendant: {} ({}) has come, level {level}",
+        "ascendant: ",
         record.rsplit('/').next().unwrap_or(""),
-        rec.str("description").unwrap_or("")
+        " (",
+        rec.str("description").unwrap_or(""),
+        ") has come, level ",
+        level
     );
 }
 
@@ -188,7 +200,7 @@ pub fn activate_altar(
         .iter()
         .find(|(r, q)| gd_game_core::stash::held(r, inv, stash.as_deref()) < *q)
     {
-        return Err(format!("not enough {}", r.rsplit('/').next().unwrap_or("")));
+        return Err(format!("not enough ", r.rsplit('/').next().unwrap_or("")));
     }
     for (r, q) in &need {
         match stash.as_deref_mut() {
@@ -204,18 +216,28 @@ pub fn activate_altar(
         st.install(db, mode, f, *l);
     }
     info!(
-        "ascendant: altar activated: {:?}; gold +{:.0}%, xp +{:.0}%, rep +{:.0}%, trove +{:.0}%, totem +{:.0}%, dread +{:.0}%, {} monster paks",
-        levels
-            .iter()
-            .map(|(f, l)| format!("{} L{l}", f.rsplit('/').next().unwrap_or("")))
-            .collect::<Vec<_>>(),
-        st.gold * 100.0,
-        st.experience * 100.0,
-        st.reputation * 100.0,
-        st.trove * 100.0,
-        st.totem * 100.0,
-        st.super_boss_chance * 100.0,
-        st.monster_paks.len()
+        "ascendant: altar activated: ",
+        Join(
+            levels
+                .iter()
+                .map(|(f, l)| format!(f.rsplit('/').next().unwrap_or(""), " L", l)),
+            ", "
+        ),
+        "; gold +",
+        Fixed(st.gold * 100.0, 0),
+        "%, xp +",
+        Fixed(st.experience * 100.0, 0),
+        "%, rep +",
+        Fixed(st.reputation * 100.0, 0),
+        "%, trove +",
+        Fixed(st.trove * 100.0, 0),
+        "%, totem +",
+        Fixed(st.totem * 100.0, 0),
+        "%, dread +",
+        Fixed(st.super_boss_chance * 100.0, 0),
+        "%, ",
+        st.monster_paks.len(),
+        " monster paks"
     );
     state.activated = true;
     state.reagents = Offering::default();
@@ -262,15 +284,17 @@ impl Plugin for AscendantPlugin {
 }
 
 /// The altar window's activate button (`SendAltarOfferCmd`).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct AltarOffer {
     pub placed: Vec<String>,
     /// `GD_ALTAR_OFFER`: these reagents are added to the bags first.
     pub provide: Vec<String>,
 }
+anvil_ecs::messages!(AltarOffer);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct AltarAnswer(pub Result<Vec<(String, u32)>, String>);
+anvil_ecs::messages!(AltarAnswer);
 
 fn offer_to_altar(
     mut msgs: MessageReader<AltarOffer>,
@@ -306,12 +330,13 @@ fn offer_to_altar(
     }
 }
 
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct Altar {
     pub record: Sym,
     /// `Actor::GetRadius`.
     pub radius: f32,
 }
+anvil_ecs::components!(Altar);
 
 /// Spawns the altar's gameplay component (grimdawn adds its model on `Added<Altar>`).
 pub fn spawn_altar(
@@ -338,8 +363,9 @@ pub fn spawn_altar(
 }
 
 /// A use of the dormant altar: the game opens its window at that altar.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AltarOpen(pub Entity);
+anvil_ecs::messages!(AltarOpen);
 
 /// How far the open altar window stays open (`AltarWindow::CloseIfFar`): the use range at the walk's end.
 pub fn altar_reach(db: &gd_formats::vfs::Database, a: &Altar, player_radius: f32) -> f32 {
@@ -348,7 +374,6 @@ pub fn altar_reach(db: &gd_formats::vfs::Database, a: &Altar, player_radius: f32
 }
 
 /// Within reach of the interacted altar: stop and use it.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_altar(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     #[cfg(feature = "dev")] mut scratch: Local<gd_sim::nav::PathScratch>,
@@ -357,8 +382,8 @@ pub fn use_altar(
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &Combatant,
         ),
         With<Player>,
@@ -437,7 +462,7 @@ pub fn may_use_altar(
         .unwrap_or_default();
     let allowed = token.is_empty() || rt.is_some_and(|rt| rt.story.player.tokens.contains(token));
     if !allowed {
-        info!("ascendant: the altar needs {token}");
+        info!("ascendant: the altar needs ", token);
     }
     allowed
 }
@@ -504,8 +529,9 @@ pub fn apply_altar(
 }
 
 /// `Use` uses the clicked altar, `Altar` applies its offerings.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AscendantStage {
     Use,
     Altar,
 }
+anvil_ecs::system_sets!(AscendantStage { Use, Altar });

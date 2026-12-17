@@ -116,7 +116,7 @@ pub const FRESH_FRAMES: u32 = 120;
 /// Values a background load just finished, held strongly for [`FRESH_FRAMES`] until the polling waiter takes its own
 /// hold: a burst of completions would otherwise push one out of the [`Recent`] set first and restart its load.
 pub struct Fresh<T> {
-    held: alloc::collections::VecDeque<(u32, T)>,
+    held: anvil_platform::collections::Deque<(u32, T)>,
     frame: u32,
 }
 
@@ -169,6 +169,7 @@ impl<T: Asset> Shared for Handle<T> {
 /// used goes first.
 pub struct Recent<T> {
     entries: Vec<(T, u64)>,
+    // Keys are hashes of asset ids, not dense ids: a hash table, not `IdMap`.
     slots: HashMap<usize, usize>,
     clock: u64,
     used: usize,

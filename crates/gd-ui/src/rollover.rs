@@ -1,4 +1,4 @@
-//! HUD button rollovers ("Rift Travel  [L]" and its description): the
+//! HUD button rollovers ("Rift Travel  `[L]`" and its description): the
 //! `RolloverLine2` records the HUD master table names per button
 //! (`hudTeleportButtonRollover`, `hudButtonWeaponSwapRollover`,
 //! `hudCompassButtonRollover`).
@@ -467,20 +467,7 @@ fn rollover_record(ui: &Ui, master: &str, field: &str) -> Option<&'static str> {
 
 pub fn button_rect(ui: &mut Ui, field: &str) -> Option<URect> {
     let to = super::hud::toolbar_origin(ui)?;
-    let rec = ui.record(ui.hud_master())?.str(field)?;
-    let Widget::Button {
-        up: Some(up), x, y, ..
-    } = ui.widget(rec)?
-    else {
-        return None;
-    };
-    let (_, sz) = ui.image(&up)?;
-    Some(URect::new(
-        to.x + ui.sc(x),
-        to.y + ui.sc(y),
-        ui.sc(sz.x as f32),
-        ui.sc(sz.y as f32),
-    ))
+    super::hud::button_rect_at(ui, field, to)
 }
 
 /// `{%s0}` / `{%t1}`-style arguments into a localised format (the loaded tags may have lost their braces).
@@ -489,8 +476,8 @@ pub(super) fn fill(fmt: &str, args: &[&str]) -> String {
     for (i, a) in args.iter().enumerate() {
         for k in ["s", "t", "d"] {
             out = out
-                .replace(&format!("{{%{k}{i}}}"), a)
-                .replace(&format!("%{k}{i}"), a);
+                .replace(&format!('{', "%", k, i, '}'), a)
+                .replace(&format!("%", k, i), a);
         }
     }
     out
@@ -552,7 +539,10 @@ fn sheet_lines(
     // `LineNFormatTag` when the second value is set, else `...Tag2` (the
     // first only); a missing `...Tag2` falls back to the first.
     let line = |n: usize, (v1, v2): (f32, f32), int: bool, own_fmt: Option<&str>| -> String {
-        let (f1, f2) = (format!("Line{n}FormatTag"), format!("Line{n}FormatTag2"));
+        let (f1, f2) = (
+            format!("Line", n, "FormatTag"),
+            format!("Line", n, "FormatTag2"),
+        );
         let fmt = match (own_fmt, v2 != 0.0) {
             (Some(f), true) => Some(f.to_owned()),
             (_, true) => field(&f1),
@@ -562,7 +552,7 @@ fn sheet_lines(
         let label = computed
             .and_then(|r| r.labels[n - 1].as_deref())
             .map(|t| ui.fonts.tag(t).to_owned())
-            .or_else(|| tag(&format!("Line{n}Tag")))
+            .or_else(|| tag(&text!("Line", n, "Tag")))
             .unwrap_or_default();
         let (v1, v2) = if int {
             (v1.trunc(), v2.trunc())
@@ -571,7 +561,7 @@ fn sheet_lines(
         };
         format(&fmt, &[Arg::Str(&label), Arg::Num(v1), Arg::Num(v2)])
     };
-    let style = |n: usize| rec.str(&format!("Line{n}Style")).unwrap_or("").to_owned();
+    let style = |n: usize| rec.str(&text!("Line", n, "Style")).unwrap_or("").to_owned();
     // Page I's rows and the 8-line class pass `(int)`, page II / III's list rows floats
     // (`SheetListRolloverLine2::GetText`).
     let int = multi || !key.starts_with("list.");
@@ -591,11 +581,11 @@ fn sheet_lines(
         let Some(label) = computed
             .and_then(|r| r.labels[n - 1].as_deref())
             .map(|t| ui.fonts.tag(t).to_owned())
-            .or_else(|| tag(&format!("Line{n}Tag")))
+            .or_else(|| tag(&text!("Line", n, "Tag")))
         else {
             continue;
         };
-        let formatted = n <= 4 || (n < 8 && field(&format!("Line{n}FormatTag")).is_some());
+        let formatted = n <= 4 || (n < 8 && field(&text!("Line", n, "FormatTag")).is_some());
         let text = if n == 2
             && let Some(name) = computed.and_then(|r| r.name.as_deref())
         {
@@ -603,8 +593,8 @@ fn sheet_lines(
             // PORT: not in the monster colour; a space after the label (the tag loader loses the trailing one).
             let simple = ui.fonts.tag("SimpleStringFormat").to_owned();
             format!(
-                "{} {}",
                 format(&simple, &[Arg::Str(&label)]).trim_end(),
+                " ",
                 ui.fonts.tag(name)
             )
         } else if formatted {
@@ -638,7 +628,7 @@ fn skill_lines(
     let st = rec.str("defaultTextStyle").unwrap_or("").to_owned();
     let title = ui
         .fonts
-        .tag(values.stats.get_named(&format!("list.SkillTag{n}"))?)
+        .tag(values.stats.get_named(&text!("list.SkillTag", n))?)
         .to_owned();
     let mut out = vec![(st.clone(), title, false)];
     for &(dot, ty, min, max) in values.skill_breakdown.get(n)? {
@@ -661,13 +651,13 @@ fn skill_lines(
         };
         let label = ui
             .fonts
-            .tag(&format!(
-                "{}{name}",
+            .tag(&text!(
                 if dot {
                     "tagCharStatsDur"
                 } else {
                     "tagCharStats"
-                }
+                },
+                name
             ))
             .to_owned();
         let range = if min == max {
@@ -678,7 +668,7 @@ fn skill_lines(
                 &[Arg::Num(min), Arg::Num(max)],
             )
         };
-        out.push((st.clone(), format!("{label} {range}"), false));
+        out.push((st.clone(), format!(label, " ", range), false));
     }
     let desc = if n == 0 {
         "tagCharStatsDPSLeftDescription"

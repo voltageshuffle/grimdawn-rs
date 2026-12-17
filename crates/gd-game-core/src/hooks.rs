@@ -1,4 +1,4 @@
-//! Test hooks: `GD_*` environment variables parsed into [`Hooks`]; systems read the resource, never `std::env`.
+//! Test hooks: `GD_*` environment variables parsed into [`Hooks`]; systems read the resource, never the environment.
 //! Dev builds only (this crate's `dev` feature): without it there is no `Hooks` type, no hook read and no `GD_*`
 //! string, and hook-reading code (systems, registrations, params, branches) is gated the same way. A dev game
 //! inserts `Hooks::from_env()` before its plugins; the dev test harness inserts `from_lookup(|_| None)`.
@@ -10,7 +10,7 @@
 use crate::prelude::*;
 use anvil_scene::math::Vec2;
 
-#[derive(Resource, Clone, Debug)]
+#[derive(Clone)]
 pub struct Hooks {
     pub session: SessionHooks,
     pub ui: UiHooks,
@@ -20,9 +20,10 @@ pub struct Hooks {
     pub items: ItemHooks,
     pub audit: AuditHooks,
 }
+anvil_ecs::resources!(Hooks);
 
 /// `GD_SAVE` / `GD_NAME` / ...: the session's start without the main menu.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct SessionHooks {
     /// The menu is skipped: a character or a test session is given (`GD_SAVE`, `GD_NAME`, `GD_TESTWORLD`,
     /// `GD_SHOT`, `GD_NO_MENU`, `GD_CHARS`, `GD_MOD`) and `GD_MENU` is not set.
@@ -65,7 +66,7 @@ pub struct SessionHooks {
 }
 
 /// Windows, hovers and scripted input.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct UiHooks {
     /// `GD_HOVER`: a fixed pointer position instead of the OS cursor (raw: any value hides the cursor).
     pub hover: Option<String>,
@@ -173,7 +174,7 @@ pub struct UiHooks {
 }
 
 /// Rendering switches, camera, time of day, model / character scenes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RenderHooks {
     /// `GD_RES=WxH`: the window size.
     pub res: Option<(u32, u32)>,
@@ -228,9 +229,9 @@ pub struct RenderHooks {
 }
 
 /// `GD_SHOT*`: the automatic screenshot.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ShotHooks {
-    /// `GD_SHOT=<png>`: take the screenshot and exit. The video options (`screenMode`, `resolution`, `syncToRefresh`)
+    /// `GD_SHOT=<jpg>`: take the screenshot (a JPEG, whatever the extension) and exit. The video options (`screenMode`, `resolution`, `syncToRefresh`)
     /// apply as in a normal run: a hidden or covered window under vsync gets no frames, so unattended runs set
     /// `syncToRefresh = false`.
     pub path: Option<String>,
@@ -243,7 +244,7 @@ pub struct ShotHooks {
 }
 
 /// Scripted combat, world and story actions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct GameplayHooks {
     /// `GD_XP`, `GD_NEMESIS_KILLS`, `GD_DREAD_KILLS`.
     pub xp: Option<u64>,
@@ -326,7 +327,7 @@ pub struct GameplayHooks {
 }
 
 /// Trade, crafting, loot and tooltips.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ItemHooks {
     /// `GD_HOVER_ITEM=<record>[,<relic>[,<prefix>[,<suffix>]]]` (raw), `GD_HOVER_PRICE`, `GD_HOVER_SPOT=ground|equipped`.
     pub hover_item: Option<String>,
@@ -371,7 +372,7 @@ pub struct ItemHooks {
 }
 
 /// [`ItemHooks::stack`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct StackHook {
     pub amount: u32,
     pub secs: f32,
@@ -394,7 +395,7 @@ impl StackHook {
 }
 
 /// `GD_CENSUS` / `GD_EXIT_CYCLES` / `GD_MEM_*`: leak audits.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct AuditHooks {
     /// `GD_CENSUS=<file>` (`GD_CENSUS_SECS`, default 25); only with the `audit` feature.
     pub census: Option<String>,
@@ -402,7 +403,7 @@ pub struct AuditHooks {
     /// `GD_EXIT_CYCLES=<n>` (`GD_EXIT_SECS`, default 12).
     pub exit_cycles: Option<u32>,
     pub exit_secs: f32,
-    /// `GD_MEM_LOG=<secs>`: logs the memory audit every `secs`; `GD_MEM_TRIM`: `malloc_trim` before each log.
+    /// `GD_MEM_LOG=<secs>`: logs the memory audit every `secs`; `GD_MEM_TRIM`: `heap::trim` before each log.
     pub mem_log: Option<f32>,
     pub mem_trim: bool,
     /// `GD_MEM_TOUR=<n>@<secs>`: travels to `n` riftgates of the map, one `secs` after each arrival.
@@ -414,7 +415,9 @@ pub struct AuditHooks {
 
 impl Hooks {
     pub fn from_env() -> Self {
-        Self::from_lookup(|k| anvil_platform::env::var(&alloc::ffi::CString::new(k).ok()?))
+        Self::from_lookup(|k| {
+            anvil_platform::env::var(&anvil_platform::string::CString::new(k).ok()?)
+        })
     }
 
     /// The hooks whose `GD_*` variables `get` finds (dev startup: one lookup per hook, none per frame).
@@ -727,7 +730,7 @@ impl Hooks {
                 if v.contains('/') {
                     v
                 } else {
-                    format!("records/endlessdungeon/floors/{v}.dbr")
+                    format!("records/endlessdungeon/floors/", v, ".dbr")
                 }
             }),
             open_chests: has("GD_OPEN_CHESTS"),
@@ -841,7 +844,7 @@ fn clicks(v: Option<String>) -> Vec<Click> {
 }
 
 /// One scripted click (`GD_INV_CLICKS`, `GD_SKILL_CLICKS`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Click {
     pub secs: f32,
     pub right: bool,

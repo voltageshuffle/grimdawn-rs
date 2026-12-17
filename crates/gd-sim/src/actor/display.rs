@@ -9,6 +9,7 @@
 //! them too); only a damage over time the main hand already has (same type, base duration and source) is dropped
 //! from the off-hand. [`filter_same_source`].
 use super::*;
+use anvil_platform::slice::SliceExt;
 
 /// One damage attribute of the sheet's accumulator: (kind, type, min, max,
 /// base duration, source key); kind 0 hit, 1 weapon, 2 damage over time; the source key
@@ -161,7 +162,7 @@ pub(crate) fn skill_tooltip_damage(
                 && [s.min, s.max, s.chance, s.duration_min, s.duration_max].contains(&Some(k))
         })
     };
-    let flat = |k: &Sym, _: &mut f32| not_flat(*k);
+    let flat = |k: Sym, _: &mut f32| not_flat(k);
     p.totals.retain(flat);
     p.gated.retain(|g| not_flat(g.field));
     p.dot_sources.clear();

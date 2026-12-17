@@ -47,13 +47,13 @@
 //! one.
 //!
 //! Feature `world-gpu-driven` (implies `world-instanced`, whose sort makes the batches): the window frame
-//! ([`WorldFrame::gpu_driven`]) leaves the frustum culling of its opaque static draws to a compute pass. The CPU
-//! still builds every record, light mask and a [`CullRecord`] (the grown local bounds) per record, but
+//! (`WorldFrame::gpu_driven`) leaves the frustum culling of its opaque static draws to a compute pass. The CPU
+//! still builds every record, light mask and a `CullRecord` (the grown local bounds) per record, but
 //! `driver::collect_draws` does not test unskinned draws against the main view and [`WorldFrame::prepare`] only
 //! tests the draws the GPU does not cull (blended, outline and skinned ones: a skinned draw's CPU result decides its
 //! palette upload). Each run of one pipeline, material and mesh in the opaque draws is a batch with one
 //! `DrawIndexedIndirectCommand` (`first_instance` the run's first slot, `instance_count` 0), written into a
-//! buffer of the frame slot. [`WorldFrame::cull`] (before the pass, `gd_world_cull.slang`) tests each record
+//! buffer of the frame slot. `WorldFrame::cull` (before the pass, `gd_world_cull.slang`) tests each record
 //! against the view's frustum and gives each visible one the next instance of its batch (an atomic
 //! `instance_count`), copying its `DrawData` and light mask to that slot of two storage buffers `WorldPush` points
 //! at, so the vertex shader reads `draws[instance]` as ever. The pass issues one `draw_indexed_indirect` per batch
@@ -64,9 +64,9 @@
 //! a batch is the GPU's atomic order and changes from frame to frame; the reflection frame, the glow and the
 //! offscreen views keep the CPU path.
 
-use alloc::vec::Vec;
 use anvil_ecs::entity::Entity;
 use anvil_platform::collections::HashMap;
+use anvil_platform::vec::Vec;
 use anvil_scene::assets::AssetId;
 use anvil_scene::math::Mat4;
 use anvil_tasks::{ComputeTaskPool, TaskPool};
@@ -244,7 +244,7 @@ pub(super) fn bounds_visible(
     )
 }
 
-/// The point lights of the env record (`lights`: [3].w = count, [5 + 2i] = position + radius) whose sphere meets
+/// The point lights of the env record (`lights`: `[3].w` = count, `[5 + 2i]` = position + radius) whose sphere meets
 /// a draw's bounds (local, grown by 1 m like the culling: wind and snow), as `gd_world.slang`'s per-draw mask.
 /// No bounds or no record: every light. A light reaches a point only strictly inside its radius (`a > 0` in
 /// `shade_points`), so a skipped light adds exactly nothing.
@@ -257,10 +257,7 @@ pub(super) fn light_mask(
         return [u32::MAX; 2];
     };
     let n = head[3] as usize;
-    debug_assert!(
-        n <= 64 && lights.len() >= 5 + 2 * n,
-        "env holds at most 64 lights"
-    );
+    debug_assert!(n <= 64 && lights.len() >= 5 + 2 * n);
     // The world AABB of the local box: centre transformed, half extents through |basis|.
     use anvil_scene::math::Vec3A;
     let m = world_from_local;
@@ -318,7 +315,7 @@ fn build_variant(
     format: gpu::TextureFormat,
     depth_format: gpu::TextureFormat,
     v: WorldVariant,
-) -> Result<gpu::RenderPipeline, alloc::string::String> {
+) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
     #[cfg(feature = "world-zprepass")]
     let depth_only = v.depth_only;
     #[cfg(not(feature = "world-zprepass"))]
@@ -377,7 +374,7 @@ fn build_variant(
 #[cfg(feature = "world-gpu-driven")]
 impl WorldPipelines {
     /// The pipelines of a GPU-driven frame: the culling pipeline too, or why its shader is missing.
-    pub fn with_cull(gfx: &gpu::Device) -> Result<Self, alloc::string::String> {
+    pub fn with_cull(gfx: &gpu::Device) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_world_cull", &[])?;
         let cull = gfx.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("gd_world_cull"),
@@ -398,7 +395,7 @@ const CULL_GROUP: u32 = 64;
 /// One record's culling input (`CullRecord` of gd_world_cull.slang).
 #[cfg(feature = "world-gpu-driven")]
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct CullRecord {
     /// The local box's centre.
     pub(super) center: [f32; 3],
@@ -409,6 +406,9 @@ pub(super) struct CullRecord {
     /// The batch's first slot.
     pub(super) first: u32,
 }
+
+#[cfg(feature = "world-gpu-driven")]
+anvil_base::unsafe_pod!(CullRecord);
 
 #[cfg(feature = "world-gpu-driven")]
 const NO_BATCH: u32 = u32::MAX;
@@ -436,7 +436,7 @@ impl CullRecord {
 /// The culling dispatch's push constants (`CullPush` of gd_world_cull.slang).
 #[cfg(feature = "world-gpu-driven")]
 #[repr(C)]
-#[derive(Copy, Clone, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Default)]
 pub(super) struct CullPush {
     pub(super) view: u64,
     pub(super) draws_in: u64,
@@ -448,6 +448,9 @@ pub(super) struct CullPush {
     pub(super) count: u32,
     pub(super) _pad: u32,
 }
+
+#[cfg(feature = "world-gpu-driven")]
+anvil_base::unsafe_pod!(CullPush);
 
 /// The buffers of one frame slot, grown when a frame needs more.
 #[cfg(feature = "world-gpu-driven")]
@@ -523,7 +526,7 @@ pub(super) fn blend_factor(v: u8) -> gpu::vk::BlendFactor {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Default)]
 pub(super) struct WorldPush {
     pub(super) view: u64,
     pub(super) globals: u64,
@@ -540,15 +543,19 @@ pub(super) struct WorldPush {
     pub(super) _pad: u32,
 }
 
+anvil_base::unsafe_pod!(WorldPush);
+
 /// One material's record (`WorldMaterial` of gd_world.slang): its params and the bindless indices of its
 /// textures and samplers, in the order base, bump, glow, detail, snow base, snow normal.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct WorldMaterial {
     pub(super) params: crate::render::material::GdParams,
     pub(super) tex: [u32; 6],
     pub(super) smp: [u32; 6],
 }
+
+anvil_base::unsafe_pod!(WorldMaterial);
 
 #[derive(Default)]
 pub struct WorldFrame {
@@ -685,7 +692,7 @@ impl RecordedDraw {
 const MIN_PALETTE_MATRICES_PER_TASK: usize = 256;
 
 fn push_palette(arena: &mut gpu::FrameArena, matrices: &[Bone]) -> (u64, u32) {
-    debug_assert!(!matrices.is_empty(), "a skinned draw has at least one bone");
+    debug_assert!(!matrices.is_empty());
     (arena.push_slice(matrices).address, matrices.len() as u32)
 }
 
@@ -730,10 +737,7 @@ impl WorldFrame {
         self.skin_starts.clear();
         let mut total = 0u32;
         for (palette, &used) in skins.palettes.iter().zip(&self.used_skins) {
-            debug_assert!(
-                !palette.matrices.is_empty(),
-                "a skinned draw has at least one bone"
-            );
+            debug_assert!(!palette.matrices.is_empty());
             self.skin_starts.push(total);
             total += if used {
                 palette.matrices.len() as u32
@@ -745,7 +749,7 @@ impl WorldFrame {
         if total > 0 {
             let size = total as usize * core::mem::size_of::<Bone>();
             let (bytes, range) = arena.alloc(size);
-            let block: &mut [Bone] = bytemuck::cast_slice_mut(&mut bytes[..size]);
+            let block: &mut [Bone] = anvil_base::pod::cast_slice_mut(&mut bytes[..size]);
             let (starts, palettes) = (&self.skin_starts, &skins.palettes);
             ComputeTaskPool::get_or_init(TaskPool::default).par_chunks_mut(
                 block,
@@ -787,7 +791,6 @@ impl WorldFrame {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare<'a>(
         &mut self,
         gfx: &gpu::Device,
@@ -1157,7 +1160,7 @@ impl WorldFrame {
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::INDIRECT | gpu::BufferUsages::COPY_DST,
             "gd_world_cull_commands",
         );
-        gfx.write_buffer(commands, 0, bytemuck::cast_slice(&cull.commands));
+        gfx.write_buffer(commands, 0, anvil_base::pod::cast_slice(&cull.commands));
         let draws_out = grown(
             gfx,
             &mut buffers.draws,
@@ -1216,7 +1219,6 @@ impl WorldFrame {
 
     /// Begins a pass over `target` and `depth` and records the `part` of the draws ([`Self::record`]). A
     /// [`gpu::Load::Clear`] depth begins the pass even with nothing to draw, so the clear happens.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
@@ -1252,7 +1254,7 @@ impl WorldFrame {
     }
 
     /// Records the `part` of the draws into the open `pass` (whose attachments are the frame's target and depth,
-    /// its `reads` the shadow maps). With `world-zprepass` and [`Self::prepass`], [`WorldPart::Opaque`] starts with
+    /// its `reads` the shadow maps). With `world-zprepass` and `Self::prepass`, [`WorldPart::Opaque`] starts with
     /// the depth-only draws; the frame then records [`WorldPart::Rest`] and never [`WorldPart::All`].
     pub fn record(
         &self,

@@ -18,7 +18,7 @@ pub const EQUIP_BOXES: [(&str, usize); 9] = [
 
 pub const PAGE: usize = 18;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct IllusionView {
     pub slot: Option<usize>,
     /// The looks offered for it (`gd_game::illusion::choices`), rebuilt when

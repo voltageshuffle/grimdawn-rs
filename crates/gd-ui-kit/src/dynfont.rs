@@ -19,11 +19,15 @@
 //! synthetic italic shears by 0.25. Underline / strikeout flags and font linking for characters the face lacks
 //! (the layout shows `?` for them) are not done. Kerning comes from the `kern` table only, as GDI's
 //! `GetKerningPairsW`.
+//!
+//! The face is read by [`crate::truetype`] (what it supports is listed there), which streams each outline,
+//! already transformed to scratch-bitmap pixels, into the rasteriser. A character the face does not map to a
+//! real glyph (including `.notdef`) is missing; the layout then draws `?`. The glyph buffers are reused
+//! between glyphs.
 use crate::prelude::*;
+use crate::truetype::{Font, Sink};
 use anvil_platform::collections::HashSet;
 use gd_formats::fnt::{AtlasFormat, BitmapFont, DynamicFont, Glyph, Style};
-use owned_ttf_parser::{AsFaceRef, Face, GlyphId, OutlineBuilder, OwnedFace};
-use spin::{RwLock, RwLockReadGuard};
 
 const ATLAS_W: u32 = 1024;
 const START_H: u32 = 256;
@@ -46,21 +50,22 @@ pub struct Atlas {
 }
 
 pub struct DynamicFace {
-    face: OwnedFace,
+    face: Box<Font>,
     fx: Effect,
-    atlas: RwLock<Atlas>,
+    atlas: Atlas,
+    scratch: Scratch,
 }
 
+/// A rasterised glyph; its pixels are in [`Scratch::rgba`].
 struct Made {
     glyph: Glyph,
     w: usize,
     h: usize,
-    rgba: Vec<u8>,
 }
 
 impl DynamicFace {
     pub fn new(d: DynamicFont) -> Option<Self> {
-        let face = OwnedFace::from_vec(d.font_file, 0).ok()?;
+        let face = Box::new(Font::parse(d.font_file)?);
         let [on, radius, dx, dy, floor] = d.header;
         let b = floor.to_le_bytes();
         let fx = Effect {
@@ -82,31 +87,26 @@ impl DynamicFace {
         Some(Self {
             face,
             fx,
-            atlas: RwLock::new(Atlas {
+            atlas: Atlas {
                 font,
                 rgba: vec![0; (ATLAS_W * START_H * 4) as usize],
                 shelf: (0, 0, 0),
                 missing: HashSet::default(),
                 pairs: HashSet::default(),
-            }),
+            },
+            scratch: Scratch::default(),
         })
     }
 
     /// The atlas with the `(size, flags)` style holding every character of `text` (and `?`, the layout's
-    /// fallback) and the kerning of its neighbouring pairs. Never call this while holding another guard of the
-    /// same font: a missing glyph takes the write lock.
-    pub fn view(&self, size: u32, flags: u32, text: &str) -> RwLockReadGuard<'_, Atlas> {
-        {
-            let a = self.atlas.read();
-            if a.has_all(size, flags, text) {
-                return a;
-            }
+    /// fallback) and the kerning of its neighbouring pairs. The atlas is only touched through the `&mut` of the
+    /// UI's font cache, so growing it needs no lock and a view cannot outlive the next call.
+    pub fn view(&mut self, size: u32, flags: u32, text: &str) -> &Atlas {
+        if !self.atlas.has_all(size, flags, text) {
+            self.atlas
+                .add(&self.face, &mut self.scratch, &self.fx, size, flags, text);
         }
-        {
-            let mut a = self.atlas.write();
-            a.add(self.face.as_face_ref(), &self.fx, size, flags, text);
-        }
-        self.atlas.read()
+        &self.atlas
     }
 }
 
@@ -130,9 +130,16 @@ impl Atlas {
         has('?') && text.chars().filter(|c| !c.is_control()).all(has)
     }
 
-    fn add(&mut self, face: &Face<'_>, fx: &Effect, size: u32, flags: u32, text: &str) {
-        let upm = face.units_per_em().max(1) as f32;
-        let scale = size as f32 / upm;
+    fn add(
+        &mut self,
+        face: &Font,
+        sc: &mut Scratch,
+        fx: &Effect,
+        size: u32,
+        flags: u32,
+        text: &str,
+    ) {
+        let scale = size as f32 / face.units_per_em() as f32;
         let si = match self
             .font
             .styles
@@ -142,10 +149,7 @@ impl Atlas {
             Some(i) => i,
             None => {
                 // `tmAscent` / `tmHeight`: the Windows metrics when the face has them.
-                let (a, d) = face.tables().os2.as_ref().map_or_else(
-                    || (face.ascender(), -face.descender()),
-                    |t| (t.windows_ascender(), -t.windows_descender()),
-                );
+                let (a, d) = face.win_metrics();
                 let asc = (a as f32 * scale).round() as i32;
                 let desc = (d as f32 * scale).round() as i32;
                 self.font.styles.push(Style {
@@ -169,11 +173,11 @@ impl Atlas {
             }
             let code = c as u16;
             if self.font.styles[si].glyph(code).is_none() && !self.missing.contains(&(si, code)) {
-                match make_glyph(face, fx, size, flags, c, asc) {
+                match make_glyph(face, sc, fx, size, flags, code, asc) {
                     Some(mut m) => {
                         if m.w > 0 && m.h > 0 {
                             if let Some((x, y)) = self.pack(m.w as u32, m.h as u32) {
-                                self.blit(x, y, &m);
+                                self.blit(x, y, &m, &sc.rgba);
                                 let (aw, ah) = (ATLAS_W as f32, self.font.atlas_height as f32);
                                 m.glyph.uv0 = [x as f32 / aw, y as f32 / ah];
                                 m.glyph.uv1 =
@@ -195,7 +199,7 @@ impl Atlas {
             if let Some(p) = prev
                 && self.pairs.insert((si, p as u16, code))
             {
-                let k = kerning(face, p, c, scale);
+                let k = kerning(face, p as u16, code, scale);
                 if k != 0 {
                     let st = &mut self.font.styles[si];
                     let key = (p as u16, code);
@@ -240,50 +244,52 @@ impl Atlas {
         Some((x, y))
     }
 
-    fn blit(&mut self, x: u32, y: u32, m: &Made) {
+    fn blit(&mut self, x: u32, y: u32, m: &Made, rgba: &[u8]) {
         for j in 0..m.h {
             let dst = (((y as usize + j) * ATLAS_W as usize) + x as usize) * 4;
-            self.rgba[dst..dst + m.w * 4].copy_from_slice(&m.rgba[j * m.w * 4..(j + 1) * m.w * 4]);
+            self.rgba[dst..dst + m.w * 4].copy_from_slice(&rgba[j * m.w * 4..(j + 1) * m.w * 4]);
         }
     }
 }
 
-fn kerning(face: &Face<'_>, a: char, b: char, scale: f32) -> i32 {
-    let (Some(kern), Some(ga), Some(gb)) =
-        (face.tables().kern, face.glyph_index(a), face.glyph_index(b))
-    else {
+fn kerning(face: &Font, a: u16, b: u16, scale: f32) -> i32 {
+    let (Some(ga), Some(gb)) = (face.glyph(a), face.glyph(b)) else {
         return 0;
     };
-    let units: i32 = kern
-        .subtables
-        .into_iter()
-        .filter(|s| s.horizontal && !s.has_state_machine)
-        .filter_map(|s| s.glyphs_kerning(ga, gb))
-        .map(i32::from)
-        .sum();
-    (units as f32 * scale).round() as i32
+    (face.kerning(ga, gb) as f32 * scale).round() as i32
+}
+
+/// The buffers one glyph's rasterisation needs, kept between glyphs so a steady state allocates nothing.
+#[derive(Default)]
+struct Scratch {
+    /// The coverage accumulation buffer ([`Raster`]).
+    acc: Vec<f32>,
+    cov: Vec<u8>,
+    /// The ink as 0 / 1 bytes, dilated for the outline effect; `prev` is its copy from before one step.
+    mask: Vec<u8>,
+    prev: Vec<u8>,
+    /// The finished glyph's RGBA pixels (`Made::w` × `Made::h`).
+    rgba: Vec<u8>,
 }
 
 /// The coverage accumulation buffer (signed areas, as in font-rs): each edge adds the area it covers to its
-/// pixel and the one to the right; a running sum along a row is the coverage.
+/// pixel and the one to the right; a running sum along a row is the coverage. The outline arrives in pixel
+/// coordinates of the scratch bitmap (the font's transform is applied while decoding) and is clamped into it.
 struct Raster {
     w: usize,
     h: usize,
     stride: usize,
     a: Vec<f32>,
-    scale: f32,
-    shear: f32,
-    ox: f32,
-    oy: f32,
     start: (f32, f32),
     last: (f32, f32),
 }
 
 impl Raster {
+    #[inline]
     fn pt(&self, x: f32, y: f32) -> (f32, f32) {
         (
-            ((x + self.shear * y) * self.scale - self.ox).clamp(0.0, self.w as f32 - 0.001),
-            (self.oy - y * self.scale).clamp(0.0, self.h as f32),
+            x.clamp(0.0, self.w as f32 - 0.001),
+            y.clamp(0.0, self.h as f32),
         )
     }
 
@@ -344,20 +350,21 @@ impl Raster {
         self.last = p;
     }
 
-    fn coverage(&self) -> Vec<u8> {
-        let mut out = vec![0u8; self.w * self.h];
-        for y in 0..self.h {
-            let mut acc = 0.0f32;
-            for x in 0..self.w {
-                acc += self.a[y * self.stride + x];
-                out[y * self.w + x] = (acc.abs().min(1.0) * 255.0 + 0.5) as u8;
+    /// The running row sums as 0..=255 coverage into `out` (`w` × `h`).
+    fn coverage(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.resize(self.w * self.h, 0);
+        for (row, acc) in out.chunks_exact_mut(self.w).zip(self.a.chunks(self.stride)) {
+            let mut sum = 0.0f32;
+            for (o, a) in row.iter_mut().zip(acc) {
+                sum += a;
+                *o = (sum.abs().min(1.0) * 255.0 + 0.5) as u8;
             }
         }
-        out
     }
 }
 
-impl OutlineBuilder for Raster {
+impl Sink for Raster {
     fn move_to(&mut self, x: f32, y: f32) {
         let p = self.pt(x, y);
         self.start = p;
@@ -411,22 +418,23 @@ fn curve_steps(p: &[(f32, f32)]) -> usize {
     ((len / 2.0).ceil() as usize).clamp(2, 16)
 }
 
+/// Rasterises `c` into `sc.rgba` and returns its glyph record and pixel size (0 × 0 for a blank glyph).
 fn make_glyph(
-    face: &Face<'_>,
+    face: &Font,
+    sc: &mut Scratch,
     fx: &Effect,
     size: u32,
     flags: u32,
-    c: char,
+    c: u16,
     asc: i32,
 ) -> Option<Made> {
-    let gid: GlyphId = face.glyph_index(c)?;
-    let scale = size as f32 / face.units_per_em().max(1) as f32;
+    let gid = face.glyph(c)?;
+    let scale = size as f32 / face.units_per_em() as f32;
     let (bold, shear) = (flags & 1 != 0, if flags & 2 != 0 { 0.25 } else { 0.0 });
-    let adv =
-        (face.glyph_hor_advance(gid).unwrap_or(0) as f32 * scale).round() as i32 + bold as i32;
+    let adv = (face.advance(gid) as f32 * scale).round() as i32 + bold as i32;
     let blank = |adv: i32| Made {
         glyph: Glyph {
-            code: c as u16,
+            code: c,
             a: 0,
             c: adv as i16,
             width: 0,
@@ -437,17 +445,11 @@ fn make_glyph(
         },
         w: 0,
         h: 0,
-        rgba: Vec::new(),
     };
-    let Some(bb) = face.glyph_bounding_box(gid) else {
+    let Some([x_min, y_min, x_max, y_max]) = face.bbox(gid) else {
         return Some(blank(adv));
     };
-    let (x_min, x_max, y_min, y_max) = (
-        bb.x_min as f32,
-        bb.x_max as f32,
-        bb.y_min as f32,
-        bb.y_max as f32,
-    );
+    let (x_min, x_max, y_min, y_max) = (x_min as f32, x_max as f32, y_min as f32, y_max as f32);
     let sx = |x: f32, y: f32| (x + shear * y) * scale;
     let xs = [
         sx(x_min, y_min),
@@ -467,22 +469,36 @@ fn make_glyph(
     if w > size as usize * 4 + 64 || h > size as usize * 4 + 64 {
         return Some(blank(adv));
     }
+    let stride = w + 2;
+    let mut a = core::mem::take(&mut sc.acc);
+    a.clear();
+    a.resize(stride * h + 2, 0.0);
     let mut r = Raster {
         w,
         h,
-        stride: w + 2,
-        a: vec![0.0; (w + 2) * h + 2],
-        scale,
-        shear,
-        ox: tx0 as f32,
-        oy: asc as f32 - ty0 as f32,
+        stride,
+        a,
         start: (0.0, 0.0),
         last: (0.0, 0.0),
     };
-    if face.outline_glyph(gid, &mut r).is_none() {
+    // Font units → scratch-bitmap pixels: scale, shear, flip y, pen at (-tx0, asc - ty0).
+    let xf = [
+        scale,
+        0.0,
+        shear * scale,
+        -scale,
+        -(tx0 as f32),
+        (asc - ty0) as f32,
+    ];
+    let drawn = face.outline(gid, &xf, &mut r);
+    if drawn {
+        r.coverage(&mut sc.cov);
+    }
+    sc.acc = r.a;
+    if !drawn {
         return Some(blank(adv));
     }
-    let mut cov = r.coverage();
+    let cov = &mut sc.cov;
     if bold {
         for row in cov.chunks_mut(w) {
             for x in (1..w).rev() {
@@ -491,31 +507,48 @@ fn make_glyph(
         }
     }
     let (mut il, mut it, mut ir, mut ib) = (usize::MAX, usize::MAX, 0, 0);
-    for y in 0..h {
-        for x in 0..w {
-            if cov[y * w + x] > 0 {
-                (il, it, ir, ib) = (il.min(x), it.min(y), ir.max(x), ib.max(y));
-            }
-        }
+    for (y, row) in cov.chunks_exact(w).enumerate() {
+        let Some(l) = row.iter().position(|&v| v > 0) else {
+            continue;
+        };
+        let rt = row.iter().rposition(|&v| v > 0).unwrap_or(l);
+        (il, it, ir, ib) = (il.min(l), it.min(y), ir.max(rt), y);
     }
     if il == usize::MAX {
         return Some(blank(adv));
     }
-    let mut mask: Vec<bool> = cov.iter().map(|&v| v > 0).collect();
     let (mut left, mut tp, mut right, mut bot) = (il as i32, it as i32, ir as i32, ib as i32);
     if fx.on {
+        // Dilation by whole rows (one pass per neighbour, so each vectorises), only over the rows the ink
+        // can reach.
+        sc.mask.clear();
+        sc.mask.extend(cov.iter().map(|&v| (v > 0) as u8));
+        let (y0, y1) = (
+            it.saturating_sub(fx.radius.max(0) as usize),
+            (ib + fx.radius.max(0) as usize).min(h - 1),
+        );
         for _ in 0..fx.radius.max(0) {
-            let prev = mask.clone();
-            for y in 0..h {
-                for x in 0..w {
-                    if !prev[y * w + x]
-                        && ((x > 0 && prev[y * w + x - 1])
-                            || (y > 0 && prev[(y - 1) * w + x])
-                            || (x + 1 < w && prev[y * w + x + 1])
-                            || (y + 1 < h && prev[(y + 1) * w + x]))
-                    {
-                        mask[y * w + x] = true;
+            sc.prev.clear();
+            sc.prev.extend_from_slice(&sc.mask);
+            let prev = &sc.prev;
+            for y in y0..=y1 {
+                let p = &prev[y * w..(y + 1) * w];
+                let o = &mut sc.mask[y * w..(y + 1) * w];
+                if y > 0 {
+                    for (o, u) in o.iter_mut().zip(&prev[(y - 1) * w..y * w]) {
+                        *o |= *u;
                     }
+                }
+                if y + 1 < h {
+                    for (o, d) in o.iter_mut().zip(&prev[(y + 1) * w..(y + 2) * w]) {
+                        *o |= *d;
+                    }
+                }
+                for (o, r) in o.iter_mut().zip(&p[1..]) {
+                    *o |= *r;
+                }
+                for (o, l) in o[1..].iter_mut().zip(p) {
+                    *o |= *l;
                 }
             }
         }
@@ -530,24 +563,32 @@ fn make_glyph(
         }
     }
     let (bw, bh) = ((right - left + 1) as usize, (bot - tp + 1) as usize);
-    let mut rgba = vec![0u8; bw * bh * 4];
+    sc.rgba.clear();
+    sc.rgba.resize(bw * bh * 4, 0);
     for j in 0..bh {
+        let src = (tp as usize + j) * w + left as usize;
         for i in 0..bw {
-            let at = (tp as usize + j) * w + left as usize + i;
-            if !mask[at] {
+            let v = sc.cov[src + i];
+            if !(if fx.on { sc.mask[src + i] != 0 } else { v > 0 }) {
                 continue;
             }
-            let v = cov[at];
             let o = (j * bw + i) * 4;
-            for k in 0..3 {
-                rgba[o + k] = if fx.on { v.max(fx.floor[k]) } else { v };
-            }
-            rgba[o + 3] = 255;
+            let px = if fx.on {
+                [
+                    v.max(fx.floor[0]),
+                    v.max(fx.floor[1]),
+                    v.max(fx.floor[2]),
+                    255,
+                ]
+            } else {
+                [v, v, v, 255]
+            };
+            sc.rgba[o..o + 4].copy_from_slice(&px);
         }
     }
     Some(Made {
         glyph: Glyph {
-            code: c as u16,
+            code: c,
             a: (tx0 + left) as i16,
             c: (adv - (tx0 + right + 1)) as i16,
             width: bw as i16,
@@ -558,6 +599,5 @@ fn make_glyph(
         },
         w: bw,
         h: bh,
-        rgba,
     })
 }

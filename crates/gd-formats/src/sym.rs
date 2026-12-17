@@ -12,39 +12,61 @@
 //! name never block, normalise into a stack buffer and allocate nothing; only inserting a new name takes a lock.
 
 use crate::vfs::normalized;
-use alloc::alloc::{alloc_zeroed, handle_alloc_error};
-use alloc::boxed::Box;
-use alloc::vec;
+use anvil_platform::fmt::{Fmt, Sink};
+use anvil_platform::hash::FixedState;
+use anvil_platform::heap::alloc_zeroed;
+use anvil_platform::string::String;
 use anvil_platform::sync::Mutex;
+use anvil_platform::vec;
 use core::alloc::Layout;
-use core::fmt;
 use core::hash::{BuildHasher, Hasher};
 use core::mem::MaybeUninit;
 use core::sync::atomic::{
     AtomicPtr, AtomicU32, AtomicU64,
     Ordering::{self, Acquire, Relaxed, Release},
 };
-use foldhash::fast::FixedState;
 
 pub(crate) const CHUNK_SHIFT: u32 = 10;
 pub(crate) const CHUNK_LEN: usize = 1 << CHUNK_SHIFT;
 pub(crate) const MAX_CHUNKS: usize = 4096;
 
 /// An interned lower-case name; compare, hash and copy as a `u32`. See the module doc.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Sym(u32);
 
-/// A map keyed by interned name ([`Sym`]); prefer a `Vec` indexed by `Sym::index` when dense.
-pub type SymMap<V> = anvil_platform::collections::HashMap<Sym, V>;
+/// A map keyed by interned name ([`Sym`]); prefer a `Vec` indexed by `Sym::index` when dense. Ids are small dense
+/// integers, so the table is the integer-key [`IdMap`](anvil_platform::collections::IdMap): lookups cost less than
+/// a hash map's and iteration more; iterate a `Vec` for scans.
+pub type SymMap<V> = anvil_platform::collections::IdMap<Sym, V>;
 
-/// A set of interned names.
-pub type SymSet = anvil_platform::collections::HashSet<Sym>;
+/// A map keyed by interned name that is swept as often as it is probed: packed storage, iteration a slice walk
+/// (see [`anvil_platform::collections::DenseMap`]).
+pub type SymDenseMap<V> = anvil_platform::collections::DenseMap<Sym, V>;
+
+/// A set of interned names ([`SymMap`]'s table without values).
+pub type SymSet = anvil_platform::collections::IdSet<Sym>;
+
+impl anvil_platform::collections::IdKey for Sym {
+    type Raw = u32;
+
+    #[inline(always)]
+    fn to_raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn from_raw(raw: u32) -> Self {
+        Sym(raw)
+    }
+}
+
+anvil_platform::small_key!(Sym => u32);
 
 /// Names longer than this normalise on the heap (a cold path: record and file names are far shorter).
 const STACK_KEY: usize = 256;
 /// First index capacity (`1 << INDEX_LOG2` slots); doubles whenever it is half full.
 const INDEX_LOG2: usize = 12;
-const HASHER: FixedState = FixedState::with_seed(0);
+const HASHER: FixedState = FixedState;
 
 /// A key hash → `u32` id index probed without a lock, shared by [`Sym`] and [`crate::name::Name`]; the key text
 /// stays with the caller, who confirms a hash hit. A leaked 64-aligned array of `1 << log2` [`AtomicU64`] slots,
@@ -102,9 +124,6 @@ impl Index {
         let layout = Layout::from_size_align(8 << log2, 64).unwrap();
         // SAFETY: the layout is non-empty.
         let base = unsafe { alloc_zeroed(layout) }.cast::<AtomicU64>();
-        if base.is_null() {
-            handle_alloc_error(layout);
-        }
         let t = base.map_addr(|a| a | log2);
         if !old.is_null() {
             let new = slots(t);
@@ -275,17 +294,18 @@ impl Sym {
     }
 }
 
-impl fmt::Display for Sym {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+impl Fmt for Sym {
+    #[inline]
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+        out.put(self.as_str())
     }
 }
 
 /// Values keyed by [`Sym`], dense: `ix` maps [`Sym::index`] to a slot in `vals` (0 = none), so a cache over a few
 /// names costs 4 bytes per interned name plus one value per used name, and walking the values is a slice walk.
 pub struct SymTable<V> {
-    ix: alloc::vec::Vec<u32>,
-    vals: alloc::vec::Vec<V>,
+    ix: anvil_platform::vec::Vec<u32>,
+    vals: anvil_platform::vec::Vec<V>,
 }
 
 impl<V> Default for SymTable<V> {
@@ -297,8 +317,8 @@ impl<V> Default for SymTable<V> {
 impl<V> SymTable<V> {
     pub const fn new() -> Self {
         Self {
-            ix: alloc::vec::Vec::new(),
-            vals: alloc::vec::Vec::new(),
+            ix: anvil_platform::vec::Vec::new(),
+            vals: anvil_platform::vec::Vec::new(),
         }
     }
 
@@ -362,10 +382,10 @@ fn insert(key: &[u8], hash: u32) -> Sym {
         return sym;
     }
     // SAFETY: `key` is UTF-8: `with_key` maps whole characters of a `&str` byte for byte on ASCII.
-    let text: &'static str = Box::leak(Box::from(unsafe { core::str::from_utf8_unchecked(key) }));
+    let text: &'static str = String::from(unsafe { core::str::from_utf8_unchecked(key) }).leak();
     let id = TABLE.len.load(Relaxed);
     let chunk = (id >> CHUNK_SHIFT) as usize;
-    assert!(chunk < MAX_CHUNKS, "name table full");
+    assert!(chunk < MAX_CHUNKS);
     let mut base = TABLE.chunks[chunk].load(Relaxed);
     if base.is_null() {
         base = vec![""; CHUNK_LEN].leak().as_mut_ptr();

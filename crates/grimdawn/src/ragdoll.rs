@@ -1,9 +1,9 @@
-//! The presentation side of `gd_game::ragdoll`: the camera's view the death throw's gate reads as the preload
-//! frustum (`Entity::InRenderPreLoadFrustum`, [`gd_game::ragdoll::RagdollView`]), and the decals the thrown bodies
-//! drop ([`gd_game::ragdoll::BodyDecal`], growing in like the gibs': `Actor::CollisionCallback`'s flag 0x40000).
+//! The presentation side of `gd_game_actors::ragdoll`: the camera's view the death throw's gate reads as the preload
+//! frustum (`Entity::InRenderPreLoadFrustum`, [`gd_game_actors::ragdoll::RagdollView`]), and the decals the thrown bodies
+//! drop ([`gd_game_actors::ragdoll::BodyDecal`], growing in like the gibs': `Actor::CollisionCallback`'s flag 0x40000).
 use crate::prelude::*;
 use anvil_scene::primitives::Frustum;
-use gd_game::ragdoll::{BodyDecal, RagdollView};
+use gd_game_actors::ragdoll::{BodyDecal, RagdollView};
 
 pub struct RagdollViewPlugin;
 
@@ -13,7 +13,7 @@ impl Plugin for RagdollViewPlugin {
             Update,
             (
                 write_view.before(gd_game_core::combat::CombatSet),
-                body_decals.after(gd_game::ragdoll::RagdollStage::Throw),
+                body_decals.after(gd_game_actors::ragdoll::RagdollStage::Throw),
             ),
         );
     }

@@ -1,7 +1,7 @@
 //! The quest tracker (HUD widget, `records/ui/quest/questwidget.dbr`) and the
 //! quest journal (the Codex window's quest pages,
 //! `records/ingameui/questwindow/questwindow.dbr`). Both read [`QuestView`],
-//! which [`collect`] assembles from the story's quest state
+//! which `collect` (in the binary) assembles from the story's quest state
 //! (`gd_story::story::quest`); nothing here changes quests.
 //!
 //! Tracker, `Grim Dawn.exe` (loader `QuestTracker::Load`, rebuild
@@ -79,8 +79,9 @@ use tracker::*;
 pub const TRACKER: &str = "records/ui/quest/questwidget.dbr";
 pub const JOURNAL: &str = "records/ingameui/questwindow/questwindow.dbr";
 
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct QuestSet;
+anvil_ecs::system_sets!(QuestSet);
 
 pub struct QuestUiPlugin;
 
@@ -128,7 +129,7 @@ fn open_journal(mut commands: Commands, hooks: Res<gd_game_core::hooks::Hooks>) 
     });
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TaskView {
     pub name: String,
     pub description: String,
@@ -141,7 +142,7 @@ pub struct TaskView {
     pub reward_items: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct QuestEntry {
     pub id: u32,
     pub name: String,
@@ -159,13 +160,14 @@ impl QuestEntry {
     }
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct QuestView {
     pub quests: Vec<QuestEntry>,
 }
+anvil_ecs::resources!(QuestView);
 
 /// The journal window state. Untracked quests are not saved (see the module doc).
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct QuestJournal {
     pub open: bool,
     pub completed: bool,
@@ -180,6 +182,7 @@ pub struct QuestJournal {
     pub scroll: [f32; 2],
     pub hover: Option<String>,
 }
+anvil_ecs::resources!(QuestJournal);
 
 impl QuestJournal {
     pub fn open_help(&mut self, page: &str) {
@@ -209,7 +212,7 @@ impl QuestJournal {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct JournalLayout {
     window: Option<URect>,
     s: f32,
@@ -223,6 +226,7 @@ pub struct JournalLayout {
     panes: [(URect, f32); 2],
     bars: [Option<Bar>; 2],
 }
+anvil_ecs::resources!(JournalLayout);
 
 impl JournalLayout {
     pub fn covers(&self, p: Vec2) -> bool {
@@ -232,7 +236,6 @@ impl JournalLayout {
 
 /// The tracker's toggle button fade (`QuestTracker::Update`'s state:
 /// 0 start, 1 held, 2 falling, 3 rising, 4 at the minimum) and its rects.
-#[derive(Resource)]
 pub struct TrackerFade {
     alpha: f32,
     state: u8,
@@ -246,6 +249,7 @@ pub struct TrackerFade {
     grab: Option<Vec2>,
     size: Vec2,
 }
+anvil_ecs::resources!(TrackerFade);
 
 impl Default for TrackerFade {
     fn default() -> Self {

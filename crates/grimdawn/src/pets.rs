@@ -11,8 +11,8 @@
 //! ground point), clears the selection and does nothing else; Esc clears it. A selected pet would get the
 //! `gameengine.dbr` `petBannerName` banner and play its `petAcknowledgeSound` (no stock record sets either).
 use crate::prelude::*;
-use gd_game::combat::side_ref_of;
-use gd_game::pets::{Pet, PetCommand, portrait_pets};
+use gd_game_actors::combat::side_ref_of;
+use gd_game_actors::pets::{Pet, PetCommand, portrait_pets};
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::player::Player;
 use gd_ui::state::inventory::UiCapture;
@@ -34,7 +34,7 @@ impl Plugin for PetInputPlugin {
                         .in_set(gd_ui_kit::UiInputSet)
                         .before(gd_ui::state::casting::CastInputStage::Cast),
                 )
-                    .before(gd_game::casting::CastingSet),
+                    .before(gd_game_actors::casting::CastingSet),
             );
     }
 }
@@ -44,10 +44,10 @@ fn stance_hook(
     hooks: Res<gd_game_core::hooks::Hooks>,
     players: Query<Entity, With<Player>>,
     pets: Query<(Entity, &Pet)>,
-    mut hook: Local<Option<Option<gd_game::pets::Stance>>>,
-    mut out: MessageWriter<gd_game::pets::SetPetStance>,
+    mut hook: Local<Option<Option<gd_game_actors::pets::Stance>>>,
+    mut out: MessageWriter<gd_game_actors::pets::SetPetStance>,
 ) {
-    use gd_game::pets::{SetPetStance, Stance};
+    use gd_game_actors::pets::{SetPetStance, Stance};
     let hooked = hook.get_or_insert_with(|| {
         hooks.ui.pet_stance.as_deref().and_then(|s| match s {
             "normal" => Some(Stance::Normal),
@@ -69,7 +69,7 @@ fn stance_hook(
         return;
     }
     *hooked = None;
-    info!("pets: stance {stance:?}");
+    info!("pets: stance ", stance as u8);
     for pet in mine {
         out.write(SetPetStance { pet, stance });
     }
@@ -91,7 +91,7 @@ pub fn world_input(
             Entity,
             &GlobalTransform,
             &Combatant,
-            gd_game::combat::SideData,
+            gd_game_actors::combat::SideData,
         ),
         Without<Dead>,
     >,
@@ -110,7 +110,7 @@ pub fn world_input(
     let foes = || {
         monsters
             .iter()
-            .filter(|m| gd_game::combat::Side::Player.foe(side_ref_of(&m.3)))
+            .filter(|m| gd_game_actors::combat::Side::Player.foe(side_ref_of(&m.3)))
             .map(|m| (m.0, m.1, m.2))
     };
     selection
@@ -180,7 +180,16 @@ pub fn world_input(
                 ),
             },
         };
-        info!("GD_PET_ORDER: target {target:?} point {point}");
+        info!(
+            "GD_PET_ORDER: target ",
+            target.map_or(u32::MAX, |e| e.index_u32()),
+            " point ",
+            point.x,
+            ",",
+            point.y,
+            ",",
+            point.z
+        );
         give_order(owner, &mut selection, target, point, &mut out);
         return;
     }
@@ -231,8 +240,10 @@ fn give_order(
     out: &mut MessageWriter<PetCommand>,
 ) {
     info!(
-        "pets: order to {} selected pet(s), target {target:?}",
-        selection.0.len()
+        "pets: order to ",
+        selection.0.len(),
+        " selected pet(s), target ",
+        target.map_or(u32::MAX, |e| e.index_u32())
     );
     for &pet in &selection.0 {
         out.write(PetCommand {

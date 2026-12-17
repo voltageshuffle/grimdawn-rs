@@ -9,18 +9,20 @@
 //! Step: u32 nChildren, u32 type, u32 flags, [type 7: u32 link], [v>=6: str VO
 //! sound], conditions, actions, children. Steps are numbered in read order
 //! (root = 0); that number is the text index and the link target.
-use alloc::{string::String, vec::Vec};
+use anvil_platform::fmt::Hex;
+use anvil_platform::{string::String, vec::Vec};
 
 use crate::qst::{Action, Conditions, Texts, read_actions};
 use crate::util::Reader;
-use anyhow::{Context, Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
 
 pub const MAGIC: u32 = 0x2056_4E43; // "CNV "
 
 /// `ConversationStep::GetType`. Names from `GetTypeTag` (2 Continue, 3 Accept,
 /// 4 Decline, 6 EndConversation, 7 link → tag of the target) and the
 /// conversation logic (1 = NPC speech node, tracked as "used" per player).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StepType {
     Root,
     Speech,
@@ -56,7 +58,7 @@ impl StepType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Step {
     pub index: u32,
     /// Raw type as stored (type 2 with no children is promoted to End).
@@ -76,7 +78,7 @@ pub struct Step {
     pub children: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Conversation {
     pub version: u32,
     pub header_unknown: u32,
@@ -91,7 +93,7 @@ const MAX_DEPTH: u32 = 256;
 
 fn read_step(r: &mut Reader, version: u32, counter: &mut u32, depth: u32) -> Result<Step> {
     if depth > MAX_DEPTH {
-        bail!("conversation steps nested deeper than {MAX_DEPTH}");
+        bail!("conversation steps nested deeper than ", MAX_DEPTH);
     }
     let index = *counter;
     *counter += 1;
@@ -129,11 +131,11 @@ impl Conversation {
         let mut r = Reader::new(data);
         let magic = r.u32()?;
         if magic != MAGIC {
-            bail!("not a CNV file (magic {magic:#x})");
+            bail!("not a CNV file (magic ", "0x", Hex(magic), ")");
         }
         let version = r.u32()?;
         if version < 5 {
-            bail!("conversation version {version} < 5");
+            bail!("conversation version ", version, " < 5");
         }
         let header_unknown = r.u32()?;
         let id = r.u32()?;
@@ -141,7 +143,7 @@ impl Conversation {
         let root = read_step(&mut r, version, &mut counter, 0).context("steps")?;
         let texts = Texts::read(&mut r).context("text block")?;
         if r.remaining() != 0 {
-            bail!("{} trailing bytes", r.remaining());
+            bail!(r.remaining(), " trailing bytes");
         }
         Ok(Self {
             version,

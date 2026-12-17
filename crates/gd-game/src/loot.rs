@@ -23,12 +23,12 @@
 //! list whose record has `preventEasyDrops` (`Item.preventEasyDrops`: the rare crafting materials) while the player
 //! is more than 12 levels above the monster. A container's gold needs a `goldGenerator` and a `goldGeneratorChance`
 //! above 0 ([`container_gold`]).
-use crate::combat::MonsterKilled;
-use crate::movement::MovePath;
-use crate::nav::Nav;
 use crate::prelude::*;
 use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
+use gd_game_actors::combat::MonsterKilled;
+use gd_game_actors::movement::MovePath;
+use gd_game_actors::nav::Nav;
 use gd_game_core::combat::Combatant;
 use gd_game_core::data::GameData;
 use gd_game_core::player::{Loadout, Player};
@@ -38,12 +38,13 @@ use gd_sim::items::Classification;
 use gd_sim::items::loot::{auto_pickup_radius, drop_sound, gold_with_bonus, rarity};
 
 /// Epic / Legendary items containers dropped this play session.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DroppedEpics(pub gd_sim::items::loot::DroppedEpics);
+anvil_ecs::resources!(DroppedEpics);
 
+anvil_ecs::system_param! {
 /// What container drops read beyond the container: session, Epics / Legendaries dropped, known
 /// blueprints and challenge areas.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct ContainerLoot<'w> {
     pub session: crate::session::Session<'w>,
     pub dropped: ResMut<'w, DroppedEpics>,
@@ -52,11 +53,11 @@ pub struct ContainerLoot<'w> {
     /// Option: without loaded levels (tests) no container is in a challenge area.
     pub levels: Option<Res<'w, gd_game_core::levels::Levels>>,
 }
+}
 
 impl ContainerLoot<'_> {
     /// `container`'s drops at `level` for a player of `player_level`, the container standing at `at`
     /// (for its challenge area).
-    #[allow(clippy::too_many_arguments)] // the engine system params
     pub fn drops(
         &mut self,
         idb: &gd_formats::vfs::Database,
@@ -74,7 +75,8 @@ impl ContainerLoot<'_> {
             .unwrap_or_default();
         let area = at.and_then(|p| {
             let levels = self.levels.as_ref()?;
-            crate::challenge_areas::challenge_area_at(levels, None, p).map(|a| a.1.to_owned())
+            gd_game_actors::challenge_areas::challenge_area_at(levels, None, p)
+                .map(|a| a.1.to_owned())
         });
         gd_sim::items::loot::container_drops_in(
             idb,
@@ -131,7 +133,7 @@ impl Plugin for LootPlugin {
                 story_rewards
                     .run_if(resource_exists::<PlayerProgress>)
                     .run_if(resource_exists::<gd_game_core::inventory::Inventory>),
-                refill_energy.after(crate::player::rebuild_profile),
+                refill_energy.after(gd_game_actors::player::rebuild_profile),
                 pick_up.run_if(resource_exists::<PlayerProgress>),
             )
                 .chain()
@@ -143,22 +145,25 @@ impl Plugin for LootPlugin {
 }
 
 /// A ground item was picked up (`Item::OnPickup`, before it is placed).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct ItemPickedUp {
     pub item: Item,
     pub at: Vec3,
 }
+anvil_ecs::messages!(ItemPickedUp);
 
-#[derive(Component, Clone)]
+#[derive(Clone)]
 pub struct GroundItem {
     pub item: Option<Item>,
     pub gold: u32,
 }
+anvil_ecs::components!(GroundItem);
 
 /// The ground items of the levels streamed out this session, by level (`Level::SaveState` /
 /// `Item::ShouldSaveState`); the level's next load puts them back.
-#[derive(Resource, Default)]
-pub struct LevelItems(pub anvil_platform::collections::HashMap<usize, Vec<SavedItem>>);
+#[derive(Default)]
+pub struct LevelItems(pub anvil_platform::collections::IdMap<usize, Vec<SavedItem>>);
+anvil_ecs::resources!(LevelItems);
 
 pub struct SavedItem {
     ground: GroundItem,
@@ -202,7 +207,6 @@ fn ground_items(
 
 /// The ground items of an unloaded level leave the world into [`LevelItems`]. A level's placed note
 /// only leaves: the level's load places it again unless taken.
-#[allow(clippy::type_complexity)] // the engine system params
 pub fn stash_ground_items(
     mut commands: Commands,
     levels: Res<gd_game_core::levels::Levels>,
@@ -238,8 +242,8 @@ pub fn stash_ground_items(
 }
 
 /// A ground item its level's load put back (`Entity::IsRestored`): no `onDrop`.
-#[derive(Component)]
 pub struct Restored;
+anvil_ecs::components!(Restored);
 
 /// A level that loaded again gets its saved ground items back (`Level::RestoreState`). A lore note
 /// already in the codex is dropped (`ItemNote::InitialUpdate` hides it).
@@ -252,7 +256,7 @@ pub fn restore_ground_items(
     if !levels.is_changed() || saved.0.is_empty() {
         return;
     }
-    saved.0.retain(|&level, items| {
+    saved.0.retain(|level, items| {
         if !levels.is_loaded(level) {
             return true;
         }
@@ -282,7 +286,6 @@ pub fn restore_ground_items(
     });
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn on_kill(
     mut commands: Commands,
     mut events: MessageReader<MonsterKilled>,
@@ -291,16 +294,16 @@ pub fn on_kill(
     data: Res<GameData>,
     mut rng: Local<Option<Rng>>,
     mut fresh: gd_game_core::session::NewSession,
-    worn: Query<&crate::monsters::Worn>,
+    worn: Query<&gd_game_core::monsters::Worn>,
     session: crate::session::Session,
     codex: Res<crate::lore::LoreCodex>,
     meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     (mut rt, mut dungeon_rules, challenged, bodies, dungeon_marks): (
         Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
         ResMut<crate::endless::DungeonRules>,
-        Query<&crate::challenge_areas::InChallengeArea>,
+        Query<&gd_game_actors::challenge_areas::InChallengeArea>,
         Query<(&Transform, &gd_game_core::character::Character)>,
-        Query<(), With<crate::monsters::InEndlessDungeon>>,
+        Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
     ),
     mut masteries: Local<Vec<usize>>,
 ) {
@@ -432,8 +435,9 @@ pub fn on_kill(
                 rng,
             ) {
                 debug!(
-                    "ascended drop {} + {}",
+                    "ascended drop ",
                     it.base_name.rsplit('/').next().unwrap_or(""),
+                    " + ",
                     a.rsplit('/').next().unwrap_or("")
                 );
                 it.ascendant_name = a.into();
@@ -447,8 +451,11 @@ pub fn on_kill(
         {
             if gd_sim::ascendant::roll_float(rng, chance) && !prevented(&item) {
                 debug!(
-                    "ascension reagent {} ({chance:.1} %)",
-                    item.rsplit('/').next().unwrap_or("")
+                    "ascension reagent ",
+                    item.rsplit('/').next().unwrap_or(""),
+                    " (",
+                    Fixed(chance, 1),
+                    " %)"
                 );
                 drops.push(Item {
                     base_name: item.into(),
@@ -460,9 +467,10 @@ pub fn on_kill(
         }
         if !drops.is_empty() {
             info!(
-                "{}: {} items",
                 ev.record.as_str().rsplit('/').next().unwrap_or(""),
-                drops.len()
+                ": ",
+                drops.len(),
+                " items"
             );
         }
         // The dying body's drop point, else its feet.
@@ -498,7 +506,8 @@ pub fn monster_drop_point(
             .map_or(tf.translation, |l| tf.transform_point(l));
     }
     tf.translation
-        + tf.rotation * crate::monster_skills::center_of_mass(ch.is_player, 0.0, ch.scale, body)
+        + tf.rotation
+            * gd_game_actors::monster_skills::center_of_mass(ch.is_player, 0.0, ch.scale, body)
 }
 
 /// `FixedItem` / `Destructible` / `StaticShrine::GetLootDropCoords`: the `LootDrop` attach point, else
@@ -519,14 +528,14 @@ pub fn fixed_drop_point(
         .any(|p| p.name == "LootDrop")
         .then(|| gd_game_core::casting::attach_point_bind(body, "LootDrop"))
         .flatten()
-        .unwrap_or_else(|| crate::monster_skills::center_of_mass(false, 0.0, 1.0, body));
+        .unwrap_or_else(|| gd_game_actors::monster_skills::center_of_mass(false, 0.0, 1.0, body));
     let p = pos + rot * local;
     let floor = nav.0.ground(p.to_array()).unwrap_or(pos.y);
     p.with_y(toss::raise_drop(p.y, floor))
 }
 
 /// How a container releases its drops.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Dropper {
     /// `ItemDropper.batchSize`.
     pub batch: usize,
@@ -561,7 +570,7 @@ impl Dropper {
 
 /// A thrown ground item that has not landed yet: it waits `wait` seconds, then flies at velocity `v`
 /// as `body` (`com`: centre of mass in its own frame) until it lands ([`toss_flight`]).
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct Tossed {
     pub wait: f32,
     pub v: Vec3,
@@ -570,6 +579,7 @@ pub struct Tossed {
     pub clock: gd_sim::drop_body::Clock,
     pub updates: u32,
 }
+anvil_ecs::components!(Tossed);
 
 impl Tossed {
     pub fn new(v: [f32; 3], wait: f32) -> Tossed {
@@ -597,8 +607,9 @@ pub const MAX_PHYSICS_UPDATES: u32 = 2000;
 pub const FALL_LIMIT: f32 = 25.0;
 
 /// A ground item that left the simulation without landing ([`toss_flight`]): it never gets a loot beam.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct NoBeam;
+anvil_ecs::components!(NoBeam);
 
 /// An item's collision box (`Actor::GetCollisionBox`): centre of mass in its own frame (mesh
 /// bounding-box centre, unscaled), half extents (× record `scale`, at least 0.1 m) and `physicsFriction`.
@@ -744,7 +755,7 @@ fn toss_and_delay(
             Res<GameData>,
             ResMut<gd_game_core::creature::BodyCache>,
             ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
-            (Res<crate::collision::WorldCollision>, Res<Nav>),
+            (Res<gd_game_actors::collision::WorldCollision>, Res<Nav>),
             MessageWriter<gd_game_core::visuals::PlaySoundOn>,
             Local<Vec<gd_sim::drop_body::Tri>>,
         ),
@@ -771,7 +782,6 @@ fn toss_and_delay(
 /// sits on a water surface (`Item::PlayDropSoundWorld`). Still flying after [`MAX_PHYSICS_UPDATES`] or falling faster
 /// than [`FALL_LIMIT`]: leaves the simulation without sound or beam ([`NoBeam`]; `Item::CreateBeamLoop`
 /// only runs on landing).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn toss_flight(
     mut commands: Commands,
     time: Res<Time>,
@@ -785,7 +795,7 @@ pub fn toss_flight(
     data: Res<GameData>,
     mut bodies: ResMut<gd_game_core::creature::BodyCache>,
     mut meshes: ResMut<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
-    (coll, nav): (Res<crate::collision::WorldCollision>, Res<Nav>),
+    (coll, nav): (Res<gd_game_actors::collision::WorldCollision>, Res<Nav>),
     mut sounds: MessageWriter<gd_game_core::visuals::PlaySoundOn>,
     mut tris: Local<Vec<gd_sim::drop_body::Tri>>,
 ) {
@@ -883,8 +893,8 @@ pub fn toss_flight(
 /// (`autoPickupDelay`) and its `CanAutoPickup` refuses until it reaches 0. A click pickup ignores it.
 pub const PICKUP_DELAY: f32 = 0.75;
 
-#[derive(Component)]
 pub struct PickupDelay(pub f32);
+anvil_ecs::components!(PickupDelay);
 
 /// Gives every new ground item its [`PickupDelay`] and counts it down once released.
 pub fn pickup_delay(
@@ -942,7 +952,6 @@ pub fn refill_energy(
 /// action (`ScriptableAction_GiveItem::GenerateItem`) does so only with its `rollBonus`, which the
 /// constructor clears and `ScriptableAction_GiveItem::Read` never sets (the `.qst` carries record and
 /// count only), so a quest-given component stays incomplete.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn story_rewards(
     mut commands: Commands,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
@@ -987,7 +996,10 @@ pub fn story_rewards(
                         stash,
                     );
                 }
-                info!("story: took {n} x {record} ({removed} from the bags)");
+                info!(
+                    "story: took ",
+                    n, " x ", record, " (", removed, " from the bags)"
+                );
             }
             Effect::GiveItem {
                 record,
@@ -1023,7 +1035,7 @@ pub fn story_rewards(
                 for _ in 0..*count {
                     match gd_sim::items::loot::story_random_item(idb, table, &params, &mut rng) {
                         Some(r) => rolled.push(r.to_item()),
-                        None => warn!("story: loot table {table} gave nothing"),
+                        None => warn!("story: loot table ", table, " gave nothing"),
                     }
                 }
                 rolls.push(table, rolled.clone());
@@ -1044,7 +1056,10 @@ pub fn story_rewards(
                     stash.as_deref_mut(),
                     data.db,
                 );
-                info!("story: took {n} x {record} (relic filter {extra})");
+                info!(
+                    "story: took ",
+                    n, " x ", record, " (relic filter ", extra, ")"
+                );
             }
             // `Player:GiveAffixItem(record, prefix, suffix)` (`LuaPlayer::GiveAffixItem`): the named affixes
             // on a fresh seed, resolved like any loot item.
@@ -1160,7 +1175,7 @@ pub struct Receiver<'a> {
     pub req: &'a gd_game_core::inventory::Requirements,
 }
 
-/// `Player::GiveItemToCharacter`: [`Inventory::give`]; when nothing takes the item, `InventoryFull`
+/// `Player::GiveItemToCharacter`: [`gd_game_core::inventory::Inventory::give`]; when nothing takes the item, `InventoryFull`
 /// vox, tutorial page 33, and the item is destroyed when soulbound or untradeable, else re-thrown from
 /// `center` as dropped by the player (never auto-picked again). True when the inventory took it.
 pub fn give_item(
@@ -1175,8 +1190,8 @@ pub fn give_item(
     let Err(item) = inv.give(item, combine, to.req) else {
         return true;
     };
-    commands.write_message(crate::error_vox::ErrorVox::new(
-        crate::error_vox::VoxKind::InventoryFull,
+    commands.write_message(gd_game_actors::error_vox::ErrorVox::new(
+        gd_game_actors::error_vox::VoxKind::InventoryFull,
         "",
     ));
     commands.write_message(crate::tutorials::UnlockTutorial(33));
@@ -1186,10 +1201,10 @@ pub fn give_item(
         .and_then(|r| crate::item_drop::destroy_tag(r))
         .is_some()
     {
-        info!("inventory full: {} is destroyed", item.base_name);
+        info!("inventory full: ", item.base_name, " is destroyed");
         return false;
     }
-    info!("inventory full: {} is thrown down", item.base_name);
+    info!("inventory full: ", item.base_name, " is thrown down");
     let v = crate::item_drop::drop_velocity(gd_game_core::rng::u32(0..=0x7FFF));
     let e = spawn_thrown(
         commands,
@@ -1207,7 +1222,6 @@ pub fn give_item(
 
 /// Takes a ground item, then despawns it. False when the item is refused or there is no inventory
 /// (it stays).
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn take_ground_item(
     profiles: &Profiles,
     commands: &mut Commands,
@@ -1220,7 +1234,7 @@ fn take_ground_item(
     ch: &gd_game_core::character::Character,
     tf: &Transform,
     player: Entity,
-    texts: &mut MessageWriter<crate::floating::FloatingText>,
+    texts: &mut MessageWriter<gd_game_actors::floating::FloatingText>,
     picked: &mut MessageWriter<ItemPickedUp>,
     taken: &mut gd_game_core::world::ChestStates,
     e: Entity,
@@ -1236,8 +1250,8 @@ fn take_ground_item(
             profiles[cb.profile].sheet.gold_bonus,
         );
         add_gold(&mut progress.gold, gold as i64);
-        info!("picked up {gold} gold ({} total)", progress.gold);
-        texts.write(crate::floating::FloatingText::money(
+        info!("picked up ", gold, " gold (", progress.gold, " total)");
+        texts.write(gd_game_actors::floating::FloatingText::money(
             data.db,
             player,
             tf.translation,
@@ -1249,7 +1263,7 @@ fn take_ground_item(
             return false;
         };
         if inv.refuses_pickup(item) {
-            info!("{} cannot be picked up", item.base_name);
+            info!(item.base_name, " cannot be picked up");
             return false;
         }
         // `Item::OnPickup`: written before placement.
@@ -1257,9 +1271,12 @@ fn take_ground_item(
             item: item.clone(),
             at: gt.translation(),
         });
-        if let Some(t) =
-            crate::floating::FloatingText::pickup(data.db, player, tf.translation, &item.base_name)
-        {
+        if let Some(t) = gd_game_actors::floating::FloatingText::pickup(
+            data.db,
+            player,
+            tf.translation,
+            &item.base_name,
+        ) {
             texts.write(t);
         }
         let center = tf.translation + ch.center();
@@ -1271,7 +1288,7 @@ fn take_ground_item(
             item.clone(),
             true,
         ) {
-            info!("picked up {}", item.base_name);
+            info!("picked up ", item.base_name);
             inv.mark_fresh(item);
         }
     }
@@ -1286,7 +1303,6 @@ fn take_ground_item(
 /// player faces the item (`LookAtNoLean`), plays the Pickup slot and takes the item at its "Pickup"
 /// animation event (`PickUpAction::Execute` / `AnimationCallback`); the action ends at "End". Reach
 /// (`MoveAndPickUpItem`): player radius + item radius + 1.0, 3D.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn pick_up(
     profiles: Res<Profiles>,
@@ -1298,7 +1314,7 @@ pub fn pick_up(
         (
             Entity,
             &Transform,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
             &mut MovePath,
             &Combatant,
             &mut gd_game_core::character::Character,
@@ -1323,7 +1339,7 @@ pub fn pick_up(
     ),
     (data, mut texts, mut picked): (
         Res<GameData>,
-        MessageWriter<crate::floating::FloatingText>,
+        MessageWriter<gd_game_actors::floating::FloatingText>,
         MessageWriter<ItemPickedUp>,
     ),
     (time, options, mut period, session): (
@@ -1357,7 +1373,7 @@ pub fn pick_up(
                 &mut scratch,
                 tf.translation.to_array(),
                 p.to_array(),
-                crate::nav::PATH_BUDGET_LONG,
+                gd_game_actors::nav::PATH_BUDGET_LONG,
             )
         {
             interact.0 = Some(e);

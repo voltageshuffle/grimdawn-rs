@@ -38,7 +38,7 @@
 //! the weapon with its mesh's `Anchor1`/`Anchor2`; it adds segments only
 //! between `Start` and `Stop` ([`Trail::start`]).
 use crate::prelude::*;
-use alloc::collections::VecDeque;
+use anvil_platform::collections::Deque;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::mesh::Indices;
 use gd_formats::msh::Mesh as Msh;
@@ -67,8 +67,6 @@ struct Segment {
     alpha: f32,
 }
 
-#[derive(Component)]
-#[require(Visibility)]
 pub struct Trail {
     pub owner: Entity,
     pub record: Sym,
@@ -79,8 +77,16 @@ pub struct Trail {
     pub points: Option<(&'static str, &'static str)>,
     resolved: Option<ResolvedPoints>,
     active: bool,
-    segments: VecDeque<Segment>,
+    segments: Deque<Segment>,
     state: Option<TrailState>,
+}
+impl anvil_ecs::component::Component for Trail {
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<Visibility>(<Visibility as ::core::default::Default>::default);
+    }
 }
 
 /// A trail's [`Trail::points`] as indices into the attach points of the body mesh they were resolved on;
@@ -176,7 +182,7 @@ impl Trail {
             points: None,
             resolved: None,
             active: true,
-            segments: VecDeque::new(),
+            segments: Deque::new(),
             state: None,
         }
     }
@@ -225,7 +231,6 @@ fn ended(owner_alive: bool, let_go: bool, segments: usize) -> bool {
     if let_go { segments < 2 } else { !owner_alive }
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_trails(
     mut commands: Commands,
     time: Res<Time>,

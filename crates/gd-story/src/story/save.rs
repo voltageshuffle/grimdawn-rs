@@ -17,7 +17,8 @@
 use super::Story;
 use super::quest::{STATE_AVAILABLE, STATE_COMPLETE, STATE_IN_PROGRESS};
 use crate::prelude::*;
-use anvil_platform::collections::HashSet;
+use anvil_platform::collections::IdSet;
+use anvil_platform::slice::SliceExt;
 use gd_formats::save::gdd;
 
 impl Story {
@@ -28,7 +29,7 @@ impl Story {
         let current = difficulty == self.difficulty();
         for sq in &save.quests {
             let Some(qi) = defs.by_id(sq.id) else {
-                self.log(format_args!("quests.gdd: unknown quest {:#x}", sq.id));
+                self.log(|s| fmt!(s, "quests.gdd: unknown quest ", "0x", Hex(sq.id)));
                 continue;
             };
             let quest = &defs.list[qi].quest;
@@ -175,7 +176,7 @@ impl Story {
                         None => sq.clone(),
                     })
                     .collect();
-                let saved: HashSet<u32> = t.quests.iter().map(|sq| sq.id).collect();
+                let saved: IdSet<u32> = t.quests.iter().map(|sq| sq.id).collect();
                 quests.extend(
                     (0..defs.list.len())
                         .filter(|&qi| !saved.contains(&defs.list[qi].quest.id))
@@ -243,13 +244,13 @@ impl Story {
             .dialogs
             .used
             .iter()
-            .filter(|(id, _)| !conversations.iter().any(|c| c.id == **id))
+            .filter(|(id, _)| !conversations.iter().any(|c| c.id == *id))
             .collect();
-        rest.sort_by_key(|(id, _)| **id);
+        rest.sort_by_key(|(id, _)| *id);
         for (id, v) in rest {
             conversations.push(gdd::Conversation {
-                id: *id,
-                uid: hash_of(*id).unwrap_or([0; 16]),
+                id,
+                uid: hash_of(id).unwrap_or([0; 16]),
                 values: v.clone(),
             });
         }

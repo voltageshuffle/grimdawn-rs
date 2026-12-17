@@ -2,12 +2,12 @@
 //! item is walked to and put in the bags, kills drop loot.
 use gd_formats::save::item::Item;
 use gd_game::loot::{GroundItem, drop_loot};
-use gd_game::movement::MovePath;
-use gd_game::nav::Nav;
-use gd_game::player_orders::InteractTarget;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_actors::movement::MovePath;
+use gd_game_actors::nav::Nav;
 use gd_game_core::inventory::Inventory;
+use gd_game_core::player_orders::InteractTarget;
 use gd_game_core::progress::PlayerProgress;
 
 fn game() -> Option<(TestGame, Entity)> {
@@ -38,7 +38,7 @@ fn ground(g: &mut TestGame) -> Vec<(Entity, Vec3)> {
         .collect()
 }
 
-#[test]
+#[test_case]
 fn gold_nearby_is_picked_up() {
     let Some((mut g, _)) = game() else { return };
     let before = g.progress().gold;
@@ -50,37 +50,34 @@ fn gold_nearby_is_picked_up() {
             break;
         }
     }
-    assert_eq!(g.app.world().resource::<PlayerProgress>().gold, before + 25);
+    assert!((g.app.world().resource::<PlayerProgress>().gold) == before + 25);
     assert!(ground(&mut g).is_empty());
     // "+25 Iron" floats up from the player.
     let texts: Vec<_> = g
         .app
         .world()
-        .resource::<Messages<gd_game::floating::FloatingText>>()
+        .resource::<Messages<gd_game_actors::floating::FloatingText>>()
         .iter_current_update_messages()
         .cloned()
         .collect();
-    assert_eq!(texts.len(), 1);
-    assert_eq!(
-        (texts[0].tag, texts[0].args.as_slice(), texts[0].flags),
-        (
-            "GiveMoneyFormat",
-            &[gd_game_core::floating::TextArg::Num(25.0)][..],
-            28
-        )
+    assert!(texts.len() == 1);
+    assert!(
+        (texts[0].tag, texts[0].args.as_slice(), texts[0].flags)
+            == (
+                "GiveMoneyFormat",
+                &[gd_game_core::floating::TextArg::Num(25.0)][..],
+                28
+            )
     );
-    assert_eq!(
-        texts[0].style,
-        "records/ui/styles/text/style_special_moneypickup.dbr"
-    );
+    assert!(texts[0].style == "records/ui/styles/text/style_special_moneypickup.dbr");
     let before = g.progress().gold;
     drop(&mut g, Vec3::new(12.0, 0.0, 0.0), Vec::new(), &[25]);
     g.steps(60);
-    assert_eq!(g.progress().gold, before, "far gold stays");
-    assert_eq!(ground(&mut g).len(), 1);
+    assert!(g.progress().gold == before);
+    assert!(ground(&mut g).len() == 1);
 }
 
-#[test]
+#[test_case]
 fn targeted_item_goes_to_the_bags() {
     let Some((mut g, p)) = game() else { return };
     let rec = "records/items/gearweapons/swords1h/a00_sword001.dbr";
@@ -109,15 +106,12 @@ fn targeted_item_goes_to_the_bags() {
     g.get_mut::<InteractTarget>(p).0 = Some(e);
     g.get_mut::<MovePath>(p).points = path.into_iter().skip(1).map(Vec3::from).collect();
     let done = g.run_until(600, |w| w.get_entity(e).is_err());
-    assert!(done.is_some(), "never picked up");
-    assert_eq!(
-        g.app.world().resource::<Inventory>().count_by_record(rec),
-        have + 1
-    );
+    assert!(done.is_some());
+    assert!((g.app.world().resource::<Inventory>().count_by_record(rec)) == have + 1);
 }
 
 /// Killed monsters drop their loot table's items (over enough kills).
-#[test]
+#[test_case]
 fn kills_drop_loot() {
     let Some((mut g, _)) = game() else { return };
     for i in 0..20 {
@@ -135,5 +129,5 @@ fn kills_drop_loot() {
         );
         g.step();
     }
-    assert!(!ground(&mut g).is_empty(), "20 outlaws dropped nothing");
+    assert!(!ground(&mut g).is_empty());
 }

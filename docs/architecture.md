@@ -16,14 +16,13 @@ Layering, crates and coding rules: `AGENTS.md`. This file holds cross-cutting co
 - **Streaming despawns in `Last`.** Unloaded levels and their contents get `levels::Unload`; `levels::despawn_unloaded` removes them after the frame's commands.
 - **Asset lifetime.** No timer eviction: an asset goes when its last holder drops it. Path-keyed weak caches (`gd_game_core::weak_cache`, `gd_render::textures::WeakHandles`) refind live values; `Recent` rings keep the last used warm. After level unload or session end the binary returns free allocator pages.
 - **Crucible and Shattered Realm.** The Crucible is a mod mounted over the install; `Choice::survival` is the single source of "this is a Crucible session" (systems never inspect the overlay). The Shattered Realm is world-map regions driven by `gd_story::endless` and `gd-game/src/endless.rs`. A save whose `map.dat` names a different mod is refused (`Choice::mod_mismatch`); the Crucible is exempt.
-- **Determinism.** Gameplay draws only from `gd_game_core::rng` (seeded per `TestGame`) or `gd_rules::Rng`, never a `fastrand` global. `anvil_platform::collections` maps iterate in insertion-dependent order: sort where order matters.
+- **Determinism.** Gameplay draws only from `gd_game_core::rng` (seeded per `TestGame`) or `gd_rules::Rng`. `anvil_platform::collections` maps iterate in insertion-dependent order: sort where order matters.
 
-## Data layout and hot paths
+## Data layout
 `AGENTS.md`'s performance rules, applied to the ECS:
-- **Components are data, systems are passes.** A component holds the few fields one pass reads; rare fields go in a separate component or a `u32`-indexed side table. Markers and `Without<..>` filters select entities; no pass branches on a flag a filter could handle.
-- **Ids, not names.** Records, skills, items, sounds resolve to dense ids at mount (`GameData`). A `String`/path in a component is a load-time key.
-- **Scratch memory** is a `Local` + `clear()`; frame-lifetime data goes in a pool owned by its filling system.
-- **Skip, then batch.** `Changed`/`Added`, `run_if`, spatial grids and culling decide what runs; what runs goes over contiguous slices, instanced/batched on the GPU, uploads written straight into mapped staging memory.
+- **Components are data, systems are passes.** A component holds the few fields one pass reads; rare fields go in a separate component or a `u32`-indexed side table. Markers and `Without<..>` filters select entities instead of branches on flags.
+- **Ids, not names.** Records, skills, items, sounds resolve to dense ids at mount (`GameData`); a string or path in a component is only a load-time key.
+- **Scratch memory** is a `Local` + `clear()`; frame-lifetime data lives in a pool owned by the system that fills it.
 
 ## App phases, gating and session lifecycle
 - `gd_ui::state::session::AppState { Menu, Loading, InGame }`; the binary mirrors session resources into it. gd-game has no states. Data loads at startup.

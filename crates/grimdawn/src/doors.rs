@@ -15,16 +15,17 @@
 //!
 //! Landing: the game hands the destination (cast to integers) to
 //! `GameEngine::InstallTeleportActivity`, whose activity puts
-//! the player on the floor under it ([`gd_game::nav::teleport_landing`], all
+//! the player on the floor under it ([`gd_game_actors::nav::teleport_landing`], all
 //! travels: riftgates, portals, the Shattered Realm's doors and gates).
 #[cfg(feature = "dev")]
 use crate::player::MovePath;
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 pub use gd_game::chests::LockedUse;
 pub use gd_game::doors::Door;
 #[cfg(feature = "dev")]
-use gd_game::nav::Nav;
-pub use gd_game::teleport::PendingTravel;
+use gd_game_actors::nav::Nav;
+pub use gd_game_actors::teleport::PendingTravel;
 use gd_game_core::character::mesh_of;
 use gd_render::character::CharAssets;
 use gd_render::model::Animator;
@@ -70,7 +71,7 @@ fn locked_feedback(
         let Some(rec) = data.db.get(&ev.record) else {
             continue;
         };
-        info!("locked: {}", ev.record.rsplit('/').next().unwrap_or(""));
+        info!("locked: ", ev.record.rsplit('/').next().unwrap_or(""));
         if let Some(snd) = rec.str("lockedSound").filter(|s| !s.is_empty()) {
             gd_audio::play_pak(&mut commands, &data, &mut sounds, snd, Some(ev.at));
         }
@@ -84,8 +85,8 @@ fn locked_feedback(
     }
 }
 
-#[derive(Component)]
 struct TravelCover;
+anvil_ecs::components!(TravelCover);
 
 /// Tells the teleport activity that the pending travel's destination has streamed in
 /// ([`gd_game::doors::DestinationReady`]: every level around it is in, [`gd_world::StreamedMap::area_ready`]).
@@ -112,19 +113,19 @@ fn report_destination(
     }
 }
 
-/// What the teleport activity ([`gd_game::teleport::TeleportActivity`]) shows and streams: the loading screen
+/// What the teleport activity ([`gd_game_actors::teleport::TeleportActivity`]) shows and streams: the loading screen
 /// (`ui::loading`) at the activity's opacity, and the destination's levels from the end of the fade-out to the
 /// end ([`gd_world::TravelPreload`]).
 fn travel_screen(
     mut commands: Commands,
     pending: Res<PendingTravel>,
-    activity: Res<gd_game::teleport::TeleportActivity>,
+    activity: Res<gd_game_actors::teleport::TeleportActivity>,
     mut preload: ResMut<gd_world::TravelPreload>,
     mut covers: Query<(Entity, &mut BackgroundColor, Option<&Children>), With<TravelCover>>,
     mut texts: Query<&mut ImageNode>,
     mut seq: ResMut<gd_ui_kit::UiSeqCounter>,
 ) {
-    use gd_game::teleport::TeleportPhase;
+    use gd_game_actors::teleport::TeleportPhase;
     let streaming = matches!(
         activity.phase,
         TeleportPhase::Loading | TeleportPhase::FadeIn
@@ -172,7 +173,7 @@ fn test_use(
         (
             &Transform,
             &mut MovePath,
-            &mut gd_game::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<gd_game_core::player::Player>,
     >,
@@ -219,8 +220,20 @@ fn test_use(
     };
     *done += 1;
     info!(
-        "doors: test use of {e:?} at {at:?} from {:?}",
-        tf.translation
+        "doors: test use of ",
+        e,
+        " at ",
+        at.x,
+        ",",
+        at.y,
+        ",",
+        at.z,
+        " from ",
+        tf.translation.x,
+        ",",
+        tf.translation.y,
+        ",",
+        tf.translation.z
     );
     interact.0 = Some(e);
     if let Some(p) = gd_game::chests::path_near(&nav.0, &mut scratch, tf.translation, at, r) {
@@ -267,27 +280,29 @@ fn dress_doors(
     }
 }
 
-#[derive(Component)]
 struct ShownAnim(u32);
+anvil_ecs::components!(ShownAnim);
 
 /// A door's `openEffect` / `openEffect2` (module doc): the effects running
 /// and the starts still waiting for their delay.
-#[derive(Component, Default)]
+#[derive(Default)]
 struct OpenFx {
     open: bool,
-    live: Vec<Entity>,
-    pending: Vec<(usize, f32)>,
+    live: ArrayVec<Entity, { OPEN_FX.len() }>,
+    pending: ArrayVec<(usize, f32), { OPEN_FX.len() }>,
 }
+anvil_ecs::components!(OpenFx);
 
-#[derive(Component)]
 struct NoOpenFx;
+anvil_ecs::components!(NoOpenFx);
 
-#[derive(Component)]
 struct DoorFx {
     door: Entity,
-    joint: Option<Entity>,
+    /// The bone whose pose (`JointPoses` of the door) the effect follows.
+    joint: Option<usize>,
     local: Transform,
 }
+anvil_ecs::components!(DoorFx);
 
 const OPEN_FX: [(&str, &str, &str); 2] = [
     ("openEffect", "openEffectAttachPoint", "openEffectDelay"),
@@ -305,13 +320,13 @@ fn open_effects(
             Entity,
             &Door,
             Option<&mut OpenFx>,
-            Option<&gd_render::model::Skeleton>,
+            Option<&anvil_scene::skin::JointPoses>,
         ),
         Without<NoOpenFx>,
     >,
     frames: Query<&GlobalTransform>,
 ) {
-    for (e, door, state, skel) in &mut doors {
+    for (e, door, state, poses) in &mut doors {
         let Some(mut state) = state else {
             // First sight: only doors with open effects are tracked; one
             // open at load starts them at once (`InitialUpdate`).
@@ -326,11 +341,11 @@ fn open_effects(
             }
             commands.entity(e).try_put(OpenFx {
                 open: door.open,
-                live: Vec::new(),
+                live: ArrayVec::new(),
                 pending: if door.open {
-                    vec![(0, 0.0), (1, 0.0)]
+                    ArrayVec::from([(0, 0.0), (1, 0.0)].as_slice())
                 } else {
-                    Vec::new()
+                    ArrayVec::new()
                 },
             });
             continue;
@@ -347,19 +362,20 @@ fn open_effects(
                     state.pending.push((slot, ms / 1000.0));
                 }
             } else {
-                for fx in state.live.drain(..) {
+                for &fx in state.live.iter() {
                     commands
                         .entity(fx)
                         .try_put(gd_game_core::visuals::StopEmitting);
                 }
+                state.live.clear();
             }
         }
         if state.pending.is_empty() {
             continue;
         }
         let dt = time.delta_secs();
-        let mut due = Vec::new();
-        state.pending.retain_mut(|(slot, left)| {
+        let mut due = ArrayVec::<usize, { OPEN_FX.len() }>::new();
+        state.pending.retain(|(slot, left)| {
             *left -= dt;
             if *left <= 0.0 {
                 due.push(*slot);
@@ -395,7 +411,7 @@ fn open_effects(
                     ));
                     let joint = ap.parent.as_deref().and_then(|b| {
                         let i = mesh_of(&meshes, &door.msh).bone_index(b)?;
-                        skel?.joints.get(i).copied()
+                        poses?.0.get(i).map(|_| i)
                     });
                     (local, joint)
                 }
@@ -403,10 +419,11 @@ fn open_effects(
             };
             let mut spec = gd_game_core::visuals::EffectSpec::record(Sym::new(record));
             spec.despawn_when_complete = true;
-            let at = joint
-                .or(Some(e))
-                .and_then(|f| frames.get(f).ok())
-                .map_or(local, |g| g.mul_transform(local).compute_transform());
+            let base = match (joint, poses) {
+                (Some(i), Some(p)) => Some(GlobalTransform::from(p.0[i])),
+                _ => frames.get(e).ok().copied(),
+            };
+            let at = base.map_or(local, |g| g.mul_transform(local).compute_transform());
             let fx = commands
                 .spawn((
                     spec,
@@ -430,13 +447,17 @@ fn follow_door_fx(
     mut commands: Commands,
     mut fx: Query<(Entity, &DoorFx, &mut Transform)>,
     frames: Query<&GlobalTransform>,
+    poses: Query<&anvil_scene::skin::JointPoses>,
 ) {
     for (e, f, mut tf) in &mut fx {
         let Ok(door) = frames.get(f.door) else {
             commands.entity(e).try_despawn();
             continue;
         };
-        let base = f.joint.and_then(|j| frames.get(j).ok()).unwrap_or(door);
+        let base = f
+            .joint
+            .and_then(|i| poses.get(f.door).ok()?.0.get(i))
+            .map_or(*door, |&a| GlobalTransform::from(a));
         *tf = base.mul_transform(f.local).compute_transform();
     }
 }

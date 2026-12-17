@@ -13,15 +13,17 @@
 //! face's `PhysicsSurface`), vertices as 3 × f32, then the 40-byte tree nodes (not read).
 //!
 use crate::util::{Reader, byte_list, latin1, latin1_cow};
-use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::error::{Context, Result};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use anyhow::{Context, Result, bail, ensure};
+use anvil_platform::{bail, ensure};
+use anvil_platform::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
 /// A 4x3 affine transform as the engine stores it: three basis vectors and an
 /// origin. It maps local to parent as `p' = x*p.x + y*p.y + z*p.z + origin`
 /// (column-vector convention; `a.mul(&b)` applies `b` first).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Coords {
     pub x: [f32; 3],
     pub y: [f32; 3],
@@ -124,7 +126,7 @@ impl Coords {
 /// Vertex attribute type ids from chunk 4. Semantic names from the
 /// `Direct3DVertexDeclaration` ctor (Direct3D11.dll); byte sizes
 /// from the chunk-4 reader (the size is implied by the type, not stored).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VertexAttr {
     /// 0 POSITION, float3
     Position,
@@ -160,7 +162,7 @@ impl VertexAttr {
             6 => Self::BlendIndices,
             14 => Self::Color,
             15 => Self::PositionT,
-            _ => bail!("unknown vertex attribute type {id}"),
+            _ => bail!("unknown vertex attribute type ", id),
         })
     }
     pub fn id(&self) -> u32 {
@@ -187,14 +189,14 @@ impl VertexAttr {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Vertices {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub tangents: Vec<[f32; 3]>,
     pub bitangents: Vec<[f32; 3]>,
     /// `uvs[n]` = TEXCOORDn (only sets present in the declaration, in order).
-    pub uvs: Vec<Vec<[f32; 2]>>,
+    pub uvs: ArrayVec<Vec<[f32; 2]>, 8>,
     pub bone_weights: Vec<[f32; 4]>,
     /// Raw bytes in file order; byte k pairs with weight k. Values index the
     /// owning face set's `bones` palette.
@@ -203,7 +205,7 @@ pub struct Vertices {
     pub colors: Vec<[u8; 4]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FaceSet {
     pub material: u32,
     /// First triangle (index into `indices` / 3).
@@ -218,7 +220,7 @@ pub struct FaceSet {
     pub bones: Vec<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Bone {
     pub name: String,
     pub first_child: i32,
@@ -273,7 +275,7 @@ impl BoneSet {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum ParamValue {
     /// type 0
     Int(i32),
@@ -297,13 +299,13 @@ pub enum ParamValue {
     Float4([f32; 4]),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MaterialParam {
     pub name: String,
     pub value: ParamValue,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Material {
     /// Shader path as stored (the engine lowercases and turns `\` into `/`).
     pub shader: String,
@@ -325,7 +327,7 @@ impl Material {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HitBox {
     pub name: String,
     /// Half sizes along the box axes (scaled by axis lengths in GetHitBox).
@@ -340,7 +342,7 @@ pub struct HitBox {
     pub bone_index: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ContourPoint {
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -350,7 +352,7 @@ pub struct ContourPoint {
 /// a missing axis is the identity's, a given `xAxis` / `yAxis` / `zAxis` is normalised as read (no
 /// orthonormalisation: a mirrored point such as `hero_00.msh`'s "R Hand", basis (x, -y, z), stays
 /// mirrored), the origin is kept as is.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AttachPoint {
     pub name: String,
     /// [`Self::name`] interned, for comparing against event / record names as `u32`s ([`Mesh::attach_index_sym`]).
@@ -377,7 +379,7 @@ impl AttachPoint {
 /// body laid between the `parentName` and `childName` bones (`Character::PhysicsSetup` builds a
 /// Bullet body per block from the bones' frames × `parentOrigin` / `childOrigin`). Only the fields
 /// the port's ragdoll reads; no stock mesh sets `playFallSound`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RigidBody {
     /// The bodies' bones ([`Mesh::bone_index`] of `parentName` / `childName`).
     pub parent: usize,
@@ -392,7 +394,7 @@ pub struct RigidBody {
     pub play_fall_sound: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum MifValue<'a> {
     /// A quoted string or a bare word.
     Text(&'a str),
@@ -402,7 +404,7 @@ pub enum MifValue<'a> {
 
 /// One top-level `Name { key = value ... }` block of the MIF text format, which is shared with the text trailer
 /// of .anm files. Borrows the text; nested blocks and bare words are skipped (nothing reads them).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MifBlock<'a> {
     pub kind: &'a str,
     pub props: Vec<(&'a str, MifValue<'a>)>,
@@ -428,7 +430,7 @@ impl MifBlock<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PhysicsMesh {
     pub verts: Vec<[f32; 3]>,
     pub tris: Vec<[u32; 3]>,
@@ -489,7 +491,7 @@ impl PhysicsMesh {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Mesh {
     pub version: u8,
     /// Chunk 0: source .mif path.
@@ -563,7 +565,7 @@ impl Mesh {
         }
         let version = data[3];
         if version < 2 {
-            bail!("unsupported MSH version {version}");
+            bail!("unsupported MSH version ", version);
         }
         let mut m = Mesh {
             version,
@@ -577,10 +579,10 @@ impl Mesh {
             let len = r.u32()? as usize;
             let body = r
                 .bytes(len)
-                .with_context(|| format!("chunk {id} length {len}"))?;
+                .with_context(|| format!("chunk ", id, " length ", len))?;
             // Repeated geometry/skeleton chunks would mix two meshes' arrays.
             if (4..=6).contains(&id) && seen & (1 << id) != 0 {
-                bail!("duplicate chunk {id}");
+                bail!("duplicate chunk ", id);
             }
             if id < 64 {
                 seen |= 1 << id;
@@ -590,13 +592,13 @@ impl Mesh {
             }
             let mut c = Reader::new(body);
             m.read_chunk(id, &mut c)
-                .with_context(|| format!("chunk {id}"))?;
+                .with_context(|| format!("chunk ", id))?;
             if id != 2 && id != 3 && c.remaining() != 0 {
-                bail!("chunk {id}: {} trailing bytes", c.remaining());
+                bail!("chunk ", id, ": ", c.remaining(), " trailing bytes");
             }
         }
         if r.remaining() != 0 {
-            bail!("{} trailing bytes after chunks", r.remaining());
+            bail!(r.remaining(), " trailing bytes after chunks");
         }
         m.validate()?;
         m.resolve_hit_boxes();
@@ -616,7 +618,7 @@ impl Mesh {
         let nv = self.num_vertices as usize;
         ensure!(self.vertices.positions.len() == nv, "no positions");
         if let Some(&i) = self.indices.iter().find(|&&i| i as usize >= nv) {
-            bail!("index {i} >= {nv} vertices");
+            bail!("index ", i, " >= ", nv, " vertices");
         }
         let v = &self.vertices;
         ensure!(
@@ -629,12 +631,13 @@ impl Mesh {
             ensure!(end <= self.indices.len(), "face set out of range");
             ensure!(
                 self.materials.is_empty() || (fs.material as usize) < self.materials.len(),
-                "face set material {} of {}",
+                "face set material ",
                 fs.material,
+                " of ",
                 self.materials.len()
             );
             if let Some(&b) = fs.bones.iter().find(|&&b| b as usize >= self.bones.len()) {
-                bail!("palette bone {b} >= {}", self.bones.len());
+                bail!("palette bone ", b, " >= ", self.bones.len());
             }
             if v.bone_indices.is_empty() {
                 continue;
@@ -644,7 +647,9 @@ impl Mesh {
                 for (k, &b) in v.bone_indices[vi as usize].iter().enumerate() {
                     ensure!(
                         w[k] == 0.0 || (b as usize) < fs.bones.len(),
-                        "blend index {b} outside palette of {}",
+                        "blend index ",
+                        b,
+                        " outside palette of ",
                         fs.bones.len()
                     );
                 }
@@ -735,7 +740,7 @@ impl Mesh {
         }
         let stride = self.vertex_stride as usize;
         if off > stride {
-            bail!("attributes need {off} bytes but stride is {stride}");
+            bail!("attributes need ", off, " bytes but stride is ", stride);
         }
         let n = self.num_vertices as usize;
         let data = r.bytes(n * stride)?;
@@ -752,7 +757,13 @@ impl Mesh {
                 VertexAttr::Bitangent => v.bitangents = it.map(f3).collect(),
                 VertexAttr::TexCoord(s) => {
                     uv_sets.push(s);
-                    v.uvs.push(it.map(|vb| [f(vb, o), f(vb, o + 4)]).collect());
+                    // Decl ids give sets 0..=7; a ninth attribute repeats one, so the contiguity check fails.
+                    if v.uvs
+                        .try_push(it.map(|vb| [f(vb, o), f(vb, o + 4)]).collect())
+                        .is_err()
+                    {
+                        bail!("non-contiguous texcoord sets ", byte_list(&uv_sets, false));
+                    }
                 }
                 VertexAttr::BlendWeight => {
                     v.bone_weights = it
@@ -769,10 +780,7 @@ impl Mesh {
             }
         }
         if uv_sets.iter().enumerate().any(|(i, &s)| i != s as usize) {
-            bail!(
-                "non-contiguous texcoord sets {}",
-                byte_list(&uv_sets, false)
-            );
+            bail!("non-contiguous texcoord sets ", byte_list(&uv_sets, false));
         }
         Ok(())
     }
@@ -829,14 +837,14 @@ impl Mesh {
             let (fc, nc) = (self.bones[i].first_child, self.bones[i].num_children);
             let end = fc
                 .checked_add(nc)
-                .with_context(|| format!("bone {i} child range {fc}+{nc} overflows"))?;
+                .with_context(|| format!("bone ", i, " child range ", fc, "+", nc, " overflows"))?;
             for c in fc.max(0)..end {
                 let c = c as usize;
                 if c >= n {
-                    bail!("bone {i} child {c} out of range");
+                    bail!("bone ", i, " child ", c, " out of range");
                 }
                 if self.bones[c].parent.is_some() {
-                    bail!("bone {c} has two parents");
+                    bail!("bone ", c, " has two parents");
                 }
                 self.bones[c].parent = Some(i);
             }
@@ -870,7 +878,8 @@ impl Mesh {
                 };
                 ensure!(
                     depth[k] < MAX_BONE_DEPTH,
-                    "bone hierarchy deeper than {MAX_BONE_DEPTH}"
+                    "bone hierarchy deeper than ",
+                    MAX_BONE_DEPTH
                 );
                 done[k] = true;
             }
@@ -906,7 +915,7 @@ impl Mesh {
                     9 => ParamValue::Float3(r.f32s()?),
                     10 => ParamValue::Float(r.f32()?),
                     11 => ParamValue::Float4(r.f32s()?),
-                    _ => bail!("material param {name}: unknown type {ty}"),
+                    _ => bail!("material param ", name, ": unknown type ", ty),
                 };
                 params.push(MaterialParam { name, value });
             }
@@ -1080,14 +1089,14 @@ impl Mesh {
 }
 
 /// A `CreateEntity` block: the record to create, at an attach point.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CreateEntity {
     /// Index into [`Mesh::attach`].
     pub attach: usize,
     pub entity: crate::sym::Sym,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Tok<'a> {
     Word(&'a str),
     Str(&'a str),
@@ -1119,7 +1128,8 @@ fn tokenize(s: &str) -> Result<Vec<Tok<'_>>> {
                 for t in inner.split(',') {
                     t.trim()
                         .parse::<f32>()
-                        .with_context(|| format!("bad number \"{t}\""))?;
+                        .ok()
+                        .with_context(|| format!("bad number \"", t, "\""))?;
                 }
                 out.push(Tok::Tuple(inner));
                 i = end + 1;
@@ -1169,7 +1179,7 @@ fn parse_block<'a>(
     mut props: Option<&mut Vec<(&'a str, MifValue<'a>)>>,
 ) -> Result<()> {
     if depth > MIF_MAX_DEPTH {
-        bail!("MIF blocks nested deeper than {MIF_MAX_DEPTH}");
+        bail!("MIF blocks nested deeper than ", MIF_MAX_DEPTH);
     }
     loop {
         let Some(t) = toks.get(*pos) else {

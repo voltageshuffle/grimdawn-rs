@@ -1,9 +1,9 @@
 //! The arguments of a floating text's format tag (event 27's text data).
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum TextArg {
     Num(f32),
-    Tag(alloc::borrow::Cow<'static, str>),
+    Tag(anvil_platform::borrow::Cow<'static, str>),
 }
 
 impl Default for TextArg {
@@ -13,7 +13,7 @@ impl Default for TextArg {
 }
 
 /// A floating text's arguments: at most two, kept inline (the damage texts carry two numbers).
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Args {
     len: u8,
     items: [TextArg; 2],

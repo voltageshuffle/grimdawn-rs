@@ -83,11 +83,11 @@ pub fn lighting_quality(options: &gd_game_core::options::GameOptions) -> u32 {
     super::shadow::quality_index(options.quality(Opt::LightingQuality))
 }
 
-#[derive(Component)]
 pub struct CharacterLighting {
     lq_highlight: f32,
     tag: u32,
 }
+anvil_ecs::components!(CharacterLighting);
 
 /// The `MeshTag` of a character's meshes: the base ambient highlight (bits 16-30, × 1000) and the actor's
 /// highlight flag (bit 31: `Actor::AddToScene`'s + 0.25, world view only).
@@ -137,7 +137,6 @@ fn update_tags(
 
 /// Puts each character's [`mesh_tag`] on its meshes: all of them when the tag changes, a new mesh when it
 /// appears under a character (or one of its weapons).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn tag_meshes(
     mut commands: Commands,
     chars: Query<(Entity, Ref<CharacterLighting>, Option<Ref<Body>>)>,

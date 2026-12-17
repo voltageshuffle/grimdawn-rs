@@ -54,8 +54,9 @@ pub fn despawn_all(
 
 /// The `clicks` systems of [`add_window`] windows: they see Escape before the shared dispatcher, so a
 /// modal box answers it instead of the game menu opening.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WindowClicks;
+anvil_ecs::system_sets!(WindowClicks);
 
 pub fn add_window<B, C, L>(
     app: &mut App,
@@ -135,14 +136,14 @@ pub struct Bar {
 /// A held scroll bar part (`UIScrollWindow::HandleArrowInput`, `UIScrollWindow::HandleScrollInput`,
 /// `UIScrollWindow::RepeatScroll`): an arrow's or page's step and pages left (content px), or the
 /// thumb's grab offset; the repeat delay and interval left (ms).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct BarHold {
     what: Held,
     delay: f32,
     interval: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Held {
     Arrow(f32),
     Page(f32, u32),
@@ -268,7 +269,6 @@ pub enum ScrollOwner {
     Craft,
 }
 
-#[derive(Component)]
 pub struct ScrollThumb {
     pub owner: ScrollOwner,
     pub pane: usize,
@@ -278,6 +278,7 @@ pub struct ScrollThumb {
     pub max: f32,
     pub inv: f32,
 }
+anvil_ecs::components!(ScrollThumb);
 
 impl ScrollThumb {
     /// Moves the thumb to `scroll`, touching the node only when its position changes.
@@ -388,7 +389,7 @@ pub fn scrollbar_live(
 
 /// The windows the policy manages. The first nine and the game menu are the UI's own; the rest are
 /// gameplay windows the policy only reads (closing them goes through their requests).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Window {
     Character,
     Skills,
@@ -431,10 +432,10 @@ impl Window {
 
 /// The window manager's single open/close policy (`InGameUI::HandleKeyAction` case 52,
 /// `UIPlayerHud::CloseWindows` / `UIPlayerHud::ClosePanels`): opening a window closes the windows its row names.
-#[derive(Resource)]
 pub struct WindowPolicy {
     closes: [u16; Window::COUNT],
 }
+anvil_ecs::resources!(WindowPolicy);
 
 impl Default for WindowPolicy {
     fn default() -> Self {
@@ -514,9 +515,9 @@ impl WindowPolicy {
     }
 }
 
+anvil_ecs::system_param! {
 /// Every managed window's open state, writable for the UI's own. Closing a gameplay window goes through
 /// its request.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct Windows<'w> {
     pub panels: ResMut<'w, super::UiPanels>,
     pub journal: ResMut<'w, super::quests::QuestJournal>,
@@ -539,6 +540,7 @@ pub struct Windows<'w> {
         MessageWriter<'w, gd_game::conversation::ConversationRequest>,
         MessageWriter<'w, gd_game::riftgates::RiftgateRequest>,
     ),
+}
 }
 
 impl Windows<'_> {
@@ -621,12 +623,12 @@ impl Windows<'_> {
     }
 }
 
-#[derive(Component)]
 pub struct ButtonLook {
     pub up: Handle<Image>,
     pub over: Option<Handle<Image>>,
     pub disabled: Option<Handle<Image>>,
 }
+anvil_ecs::components!(ButtonLook);
 
 pub fn static_button_live(
     ui: &mut super::Ui,
@@ -701,7 +703,7 @@ pub(crate) fn interact_nearest(
         Without<gd_game_core::player::Player>,
     >,
     players: &Query<&Transform, With<gd_game_core::player::Player>>,
-    orders: &mut MessageWriter<gd_game::player_orders::PlayerOrder>,
+    orders: &mut MessageWriter<gd_game_core::player_orders::PlayerOrder>,
     wanted: impl Fn(&gd_render::character::Character) -> bool,
 ) {
     let Some(tf) = players.single() else {
@@ -717,7 +719,7 @@ pub(crate) fn interact_nearest(
         });
     if let Some((e, gt, _)) = near {
         *tested = true;
-        info!("GD_USE_{label}: walking to it at {}", gt.translation());
-        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
+        info!("GD_USE_", label, ": walking to it at ", gt.translation());
+        orders.write(gd_game_core::player_orders::PlayerOrder::Interact(e));
     }
 }

@@ -51,7 +51,7 @@ use super::contains;
 use super::window::Rebuild;
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game::cauldron::{PotionRequest, PotionWindow};
 use gd_game_core::data::GameData;
@@ -94,7 +94,7 @@ impl Plugin for PotionsUiPlugin {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Part {
     Close,
     Tab(usize),
@@ -103,13 +103,14 @@ pub enum Part {
     Pick(Sym),
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PotionsView {
     pub list: Option<usize>,
     pub scroll: f32,
 }
+anvil_ecs::resources!(PotionsView);
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PotionsLayout {
     pub window: Option<URect>,
     pub list: Option<URect>,
@@ -118,10 +119,10 @@ pub struct PotionsLayout {
     pub(super) bar: Option<super::window::Bar>,
     pub slots_enabled: bool,
 }
+anvil_ecs::resources!(PotionsLayout);
 
 const POTIONS_ROOT: RootTag = RootTag("potions");
 
-#[derive(Component)]
 struct FrameLook {
     part: Part,
     up: Handle<Image>,
@@ -129,12 +130,13 @@ struct FrameLook {
     down: bool,
     enabled: bool,
 }
+anvil_ecs::components!(FrameLook);
 
-#[derive(Component)]
 struct DescScrolled {
     clip_y: f32,
     inv: f32,
 }
+anvil_ecs::components!(DescScrolled);
 
 fn hovered<'a>(win: &Window, layout: &'a PotionsLayout) -> Option<Cow<'a, Part>> {
     super::cursor_px(win).and_then(|p| {
@@ -435,7 +437,7 @@ fn build(
         layout.parts.push((br, Part::Tab(i)));
     }
     for (i, c) in tree.containers.iter().enumerate().take(3) {
-        let Some(b) = ui.record(field(&format!("potionsContainer{}", i + 1))) else {
+        let Some(b) = ui.record(field(&text!("potionsContainer", i + 1))) else {
             continue;
         };
         let tier = book.unlock.get(c).copied().unwrap_or(0);
@@ -462,7 +464,7 @@ fn build(
     layout.slots_enabled = enabled;
     let mut slot_rects = [None; 2];
     for (i, slot) in slots.iter().enumerate() {
-        let Some(b) = ui.record(field(&format!("potionsModifier{}", i + 1))) else {
+        let Some(b) = ui.record(field(&text!("potionsModifier", i + 1))) else {
             continue;
         };
         let frame = if view.list == Some(i) {
@@ -952,9 +954,9 @@ fn press_sound(
 ) -> Option<String> {
     match hit? {
         Part::Close => Some("potionsCloseButton".to_owned()),
-        Part::Tab(i) if *i != page => Some(format!("potions{}Button", i + 1)),
+        Part::Tab(i) if *i != page => Some(format!("potions", i + 1, "Button")),
         Part::Container(c) if !chosen(*c) => Some("potionsContainer1".to_owned()),
-        Part::Slot(i) if slots_enabled => Some(format!("potionsModifier{}", i + 1)),
+        Part::Slot(i) if slots_enabled => Some(format!("potionsModifier", i + 1)),
         _ => None,
     }
 }
@@ -971,7 +973,7 @@ fn click_cauldron(
     npcs: Query<&gd_render::character::Character, Without<gd_game_core::player::Player>>,
     players: Query<(), With<gd_game_core::player::Player>>,
     open: Res<PotionWindow>,
-    mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
+    mut orders: MessageWriter<gd_game_core::player_orders::PlayerOrder>,
 ) {
     if players.single().is_none()
         || capture.0
@@ -983,7 +985,7 @@ fn click_cauldron(
     }
     let Some(e) = hovered.entity else { return };
     if npcs.get(e).is_ok_and(|c| is_cauldron(&data, c)) {
-        orders.write(gd_game::player_orders::PlayerOrder::Interact(e));
+        orders.write(gd_game_core::player_orders::PlayerOrder::Interact(e));
     }
 }
 
@@ -1002,7 +1004,7 @@ fn use_cauldron(
         Without<gd_game_core::player::Player>,
     >,
     players: Query<&Transform, With<gd_game_core::player::Player>>,
-    mut orders: MessageWriter<gd_game::player_orders::PlayerOrder>,
+    mut orders: MessageWriter<gd_game_core::player_orders::PlayerOrder>,
     mut tested: Local<bool>,
 ) {
     if !*tested && hooks.gameplay.use_cauldron {

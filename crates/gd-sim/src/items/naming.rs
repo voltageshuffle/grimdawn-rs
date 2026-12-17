@@ -98,7 +98,7 @@ pub fn item_name(tags: &TagTable, item: &ResolvedItem) -> String {
     let base = compose(tags, &item.name);
     let base = strip_markup(&base);
     if item.item.stack_count > 1 && item.max_stack > 1 {
-        format!("{base} ({})", item.item.stack_count)
+        format!(base, " (", item.item.stack_count, ")")
     } else {
         base
     }

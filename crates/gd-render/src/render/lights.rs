@@ -31,7 +31,7 @@ pub struct LightCpu {
 /// process. PORT: the lights draw from their own shared stream, [`LightRand`] (seed 1, the CRT default; the engine's
 /// stream position depends on every other caller), and `Load`'s two draws happen at the light's first update.
 /// `Light::AddToScene` hands colour × intensity (1) and the radius to the renderer every frame.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Flicker {
     base: Vec3,
     /// flickerMin, flickerMax.
@@ -49,9 +49,11 @@ pub struct Flicker {
     pub color: Vec3,
     pub radius: Option<f32>,
 }
+anvil_ecs::components!(Flicker);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct LightRand(pub CrtRand);
+anvil_ecs::resources!(LightRand);
 
 impl Flicker {
     pub fn from_record(rec: &gd_formats::arz::Record, base: Vec3) -> Self {
@@ -127,7 +129,7 @@ impl Flicker {
 ///   `FireLight`'s.
 ///
 /// PORT: the timer's `rand()` is the lights' [`LightRand`], drawn at the first update.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Pulse {
     first: Vec3,
     second: Vec3,
@@ -141,6 +143,7 @@ pub struct Pulse {
     pub radius: f32,
     pub color: Vec3,
 }
+anvil_ecs::components!(Pulse);
 
 pub(super) const COLOR: [&str; 3] = ["color.r", "color.g", "color.b"];
 pub(super) const DAY_COLOR: [&str; 3] = ["dayColor.r", "dayColor.g", "dayColor.b"];

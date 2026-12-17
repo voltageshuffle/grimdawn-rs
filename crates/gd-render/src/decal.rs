@@ -60,7 +60,7 @@ use anvil_scene::mesh::{Indices, MeshTag};
 use gd_formats::options::Opt;
 use gd_formats::sym::Sym;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DecalMaterial {
     pub params: DecalParams,
     pub texture: Handle<Image>,
@@ -69,7 +69,7 @@ pub struct DecalMaterial {
     pub bump: Handle<Image>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DecalParams {
     pub variant_offset: f32,
     pub variant_scale: f32,
@@ -105,16 +105,18 @@ impl Plugin for DecalPlugin {
 
 /// The shared decal materials ([`spawn`]): one per (texture, bump / glow texture, variant strip, unlit, layer),
 /// by weak handle only, so the material goes once no decal uses it.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DecalMatCache(HashMap<DecalMatKey, WeakHandle<DecalMaterial>>);
+anvil_ecs::resources!(DecalMatCache);
 
 /// (texture, bump or glow texture, variant offset / scale bits, unlit, glow layer).
 type DecalMatKey = (AssetId<Image>, Option<AssetId<Image>>, [u32; 2], bool, bool);
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct DecalMats<'w> {
     pub assets: ResMut<'w, Assets<DecalMaterial>>,
     cache: ResMut<'w, DecalMatCache>,
+}
 }
 
 impl DecalMats<'_> {
@@ -133,8 +135,8 @@ impl DecalMats<'_> {
     }
 }
 
-#[derive(Component)]
 pub struct LevelDecal;
+anvil_ecs::components!(LevelDecal);
 
 /// `detailObjects` gates `DecalSet::AddToScene` (Engine.dll): with it off no decal is drawn.
 /// PORT: the decals stay spawned and are hidden, so the option applies live
@@ -167,7 +169,7 @@ fn gate_level_decals(
 }
 
 /// `Decal::Load`'s timing fields (s in the record, ms here).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct DecalTiming {
     pub min: f32,
     pub max: f32,
@@ -219,7 +221,7 @@ impl DecalTiming {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DecalRecord {
     pub texture: Sym,
     /// `decal_bump.ssh`: its `bumpTexture` (normal map + specular).
@@ -373,7 +375,7 @@ struct MeshSlot {
 
 /// The meshes decals project onto, per level: the static `Decoration`s
 /// (`World::GeometryBusStop`, module doc).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DecalReceivers {
     levels: Vec<ReceiverLevel>,
     meshes: Vec<MeshSlot>,
@@ -381,6 +383,7 @@ pub struct DecalReceivers {
     ids: HashMap<(usize, usize), u32>,
     free: Vec<u32>,
 }
+anvil_ecs::resources!(DecalReceivers);
 
 /// Whether a scenery record's actor takes decals: `IsStatic()` (only a
 /// `Decoration` without `allowPathing`) and `OccludesPathing()` (module doc).
@@ -519,7 +522,6 @@ impl Receiver {
     /// vertices pushed out 0.001 along their normal. A dynamic decal leaves
     /// them out of N. The padded `tri_bounds` only pre-reject; the exact tests decide. `map` is scratch (mesh vertex →
     /// patch vertex), cleared here.
-    #[allow(clippy::too_many_arguments)] // the box, the record's cut and the scratch map
     fn gather(
         &self,
         mesh: &ReceiverMesh,
@@ -703,8 +705,9 @@ pub fn ring_alpha(n: usize, k: usize) -> f32 {
 /// body's contact decal; particles and footprints pass 0): `AddDecal` starts
 /// its scale at 0 and `DecalSet::Update` adds 0.00025 per ms up to 1 (4 s).
 /// The quad's layers are scaled about the decal's origin.
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct GrowIn(pub f32);
+anvil_ecs::components!(GrowIn);
 
 impl GrowIn {
     pub fn step(self, dt_ms: f32) -> Self {
@@ -731,7 +734,6 @@ pub fn extent(w: f32, h: f32, dynamic: bool) -> f32 {
 }
 
 /// On a decal layer entity whose opacity changes ([`DecalTiming::animated`]); the opacity goes through [`alpha_tag`].
-#[derive(Component)]
 pub struct DecalFade {
     pub age: f32,
     pub timing: DecalTiming,
@@ -739,6 +741,7 @@ pub struct DecalFade {
     pub owner: Option<Entity>,
     last: f32,
 }
+anvil_ecs::components!(DecalFade);
 
 impl DecalFade {
     pub fn new(timing: DecalTiming, owner: Option<Entity>) -> Self {
@@ -777,7 +780,6 @@ pub fn textures_ready(
 
 /// Spawns the decal's layers (lit / unlit base, the additive glow) on `mesh` and returns them, each on its record's
 /// shared material ([`DecalMats`]) with its opacity in its `MeshTag` ([`alpha_tag`]).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn spawn(
     commands: &mut Commands,
     dec: &DecalRecord,

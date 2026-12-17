@@ -1,136 +1,146 @@
 [alias]
 dev = "run -p grimdawn --features dev"
 dev-build = "build -p grimdawn --features dev"
+# The shipped build, the exact command of the release workflow.
+dist = "build -p grimdawn --profile dist --locked"
+dist-windows = "build -p grimdawn --profile dist-windows --locked"
 
-# The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+),
-# which every GPU with Vulkan 1.3 drivers outlives in practice. One binary, so float results match on every machine.
-# `RUSTFLAGS` replaces these: the release workflow repeats the flag.
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-Ctarget-cpu=x86-64-v3"]
+# Every build cross-compiles to the host triple, so core is rebuilt for `immediate-abort` (`-Zbuild-std` needs a
+# `--target`) and `[target]` flags skip build scripts, which take `[host]` flags instead.
+# Output: `target/<host triple>/<profile>/`.
+[build]
+target = "host-tuple"
 
-# rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
-[target.x86_64-pc-windows-msvc]
-linker = "rust-lld.exe"
-rustflags = ["-Ctarget-cpu=x86-64-v3"]
-
+# Every profile: panics abort at once, no message, no location.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
-panic = "abort"
+panic = "immediate-abort"
 
+# Build scripts (the shader build's slangc driver and layout check) run on every shader change.
+[profile.dev.build-override]
+opt-level = 3
+debug = false
+
+# Dependencies, the engine (not a workspace member), `core` and `compiler_builtins` included, run optimised without
+# debug assertions.
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
 debug-assertions = false
 overflow-checks = false
 
-# The forked ECS crates run optimised without debug assertions in dev builds, as the vendored crates did.
-[profile.dev.package.anvil-ecs]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-ecs-macros]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-macro-utils]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-appcore]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-tasks]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-base]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-utils]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.anvil-ptr]
-opt-level = 3
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.gd-formats]
-opt-level = 3
-
-[profile.dev.package.gd-sim]
-opt-level = 3
-
-[profile.dev.package.gd-rules]
-opt-level = 3
-
-[profile.dev.package.anvil-sound]
-opt-level = 3
-
+# The hot game crates, optimised but with their debug assertions.
 [profile.dev.package.gd-audio]
 opt-level = 3
 
-[profile.dev.package.anvil-gfx]
+[profile.dev.package.gd-formats]
 opt-level = 3
 
 [profile.dev.package.gd-render]
 opt-level = 3
 
-[profile.dev.package.log]
-debug-assertions = true
+[profile.dev.package.gd-rules]
+opt-level = 3
 
+[profile.dev.package.gd-sim]
+opt-level = 3
 
+# `--release`: shipped optimisation without the shipped flags (tools, quick runs).
+# Fat LTO and one codegen unit: identical generic instantiations (ECS systems) from different crates merge, dead code goes.
 [profile.release]
 strip = "symbols"
-# Fat LTO: one module, so identical generic copies from different crates merge and dead code goes (~1.2 MB less than thin, no slower).
 lto = "fat"
-# One unit lets the compiler share the many identical generic instantiations (ECS systems) across the binary.
+panic = "immediate-abort"
 codegen-units = 1
-panic = "abort"
-
-[profile.agents]
-inherits = "release"
-incremental = true
-codegen-units = 256
-lto = "thin"
-
-# `perf record` build: release code and flags (what players run), symbols kept; 16 units keep rebuilds quick.
-[profile.profiling]
-inherits = "release"
-# Thin, not release's fat LTO: much shorter builds for a marginal runtime difference.
-lto = "thin"
-codegen-units = 16
-strip = "none"
-debug = "line-tables-only"
-
-# Logs on in profiling builds: `log`'s `release_max_level_off` keys on its own debug-assertions (the dev
-# profile's trick). GD_FPS / GD_GPU_TIMES only report through the log.
-[profile.profiling.package.log]
-debug-assertions = true
-
-# Build scripts and proc macros (the shader build's slangc driver and layout check) run on every shader or macro change.
-[profile.dev.build-override]
-opt-level = 3
-debug = false
 
 [profile.release.build-override]
 opt-level = 3
 debug = false
+
+# The shipped Linux build (`cargo dist`): no unwind tables (call-frame info for profilers stays in `.debug_frame` when
+# there is debug info). Static code linked by mold, identical functions folded, no PIE / RELRO / build id /
+# `.eh_frame_hdr`.
+[profile.dist]
+inherits = "release"
+rustflags = [
+  "-Cforce-unwind-tables=no",
+  "-Zmerge-functions=aliases",
+  "-Crelocation-model=static",
+  "-Clink-arg=-fuse-ld=mold",
+  "-Clink-arg=-no-pie",
+  "-Clink-arg=-Wl,-z,pack-relative-relocs",
+  "-Clink-arg=-Wl,--no-eh-frame-hdr",
+  "-Clink-arg=-Wl,--icf=all",
+  "-Clink-arg=-Wl,-z,norelro",
+  "-Clink-arg=-Wl,--build-id=none",
+  "-Clink-arg=-Wl,--hash-style=gnu",
+]
+
+# The shipped Windows build (`cargo dist-windows`): the target requires unwind tables, and the linker is lld-link, so
+# the `dist` flags do not apply.
+[profile.dist-windows]
+inherits = "release"
+
+# `perf record` build (Linux; `scripts/bench`): shipped code and flags, symbols kept; thin LTO and 16 units keep
+# rebuilds quick. Logs come from the `dev` feature.
+[profile.profiling]
+inherits = "dist"
+debug = "line-tables-only"
+strip = "none"
+lto = "thin"
+codegen-units = 16
+
+# rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
+# `/NODEFAULTLIB`: no C runtime; binaries and tests enter at `anvil_platform::entry!`'s own `mainCRTStartup`.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=/NODEFAULTLIB"]
+
+# The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+),
+# one binary, so float results match on every machine. Every profile: no panic locations, and `core`'s own Debug
+# impls stay empty (our code has none: `anvil_platform::fmt`).
+# `-nostartfiles`: binaries and tests enter at `anvil_platform::entry`'s own `_start`, not glibc's start files.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=-nostartfiles"]
+
+# Build scripts run only here: the native CPU and the shipped flags. Cargo builds them with `panic = "unwind"`
+# whatever the profile says, so the strategy goes in here. Host units link the prebuilt core (`-Zbuild-std` does not
+# reach them), which refuses `immediate-abort`; build-std's own build scripts use std, so no `-nostartfiles` /
+# `/NODEFAULTLIB`.
+[host.x86_64-unknown-linux-gnu]
+rustflags = [
+  "-Ctarget-cpu=native",
+  "-Cpanic=abort",
+  "-Zlocation-detail=none",
+  "-Zfmt-debug=none",
+  "-Cforce-unwind-tables=no",
+  "-Zmerge-functions=aliases",
+  "-Crelocation-model=static",
+  "-Clink-arg=-fuse-ld=mold",
+  "-Clink-arg=-no-pie",
+  "-Clink-arg=-Wl,-z,pack-relative-relocs",
+  "-Clink-arg=-Wl,--no-eh-frame-hdr",
+  "-Clink-arg=-Wl,--icf=all",
+  "-Clink-arg=-Wl,-z,norelro",
+  "-Clink-arg=-Wl,--build-id=none",
+  "-Clink-arg=-Wl,--hash-style=gnu",
+]
+
+[host.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-Ctarget-cpu=native", "-Cpanic=abort", "-Zlocation-detail=none", "-Zfmt-debug=none"]
+
+# Nightly Cargo features:
+# - `build-std`: core rebuilt with the profile's panic strategy; nothing links `alloc`.
+# - `host-config` (needs `target-applies-to-host`): the `[host]` tables below.
+# - `profile-rustflags`: compiler flags per profile (the shipped flags live in `dist` / `dist-windows` below).
+# - `embed-metadata = false`: libraries write their metadata once, to `.rmeta`, instead of also into the `.rlib`.
+# - `panic-abort-tests`: test binaries keep the profile's panic strategy (Cargo forces `unwind` on them otherwise).
+[unstable]
+build-std = ["core", "compiler_builtins"]
+embed-metadata = false
+host-config = true
+panic-abort-tests = true
+profile-rustflags = true
+target-applies-to-host = true

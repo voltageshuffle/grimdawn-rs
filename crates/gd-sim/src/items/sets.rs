@@ -31,17 +31,23 @@
 //! `itemLevel` (the set's variable table, `ItemSet.variableTable`, is not traced; no stock
 //! set uses one).
 use super::resolve::{Attr, ResolvedItem, Source, record_attrs_at};
+use crate::equip::WORN_SLOTS;
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::{Database, normalized};
 
+/// [`worn_sets`]: set record name and piece count, one per distinct set (at most one per worn item).
+pub type WornSets = ArrayVec<(&'static str, u32), WORN_SLOTS>;
+
 /// The sets of the worn items with their piece counts (distinct members,
 /// `Character::GetNumberOfItemsInSet`): (set record name, count), in record order. A set
 /// without a record is none.
-pub fn worn_sets(db: &Database, items: &[Item]) -> Vec<(&'static str, u32)> {
+pub fn worn_sets(db: &Database, items: &[Item]) -> WornSets {
+    debug_assert!(items.len() <= WORN_SLOTS);
     count_members(
         items
             .iter()
@@ -54,10 +60,20 @@ pub fn worn_sets(db: &Database, items: &[Item]) -> Vec<(&'static str, u32)> {
 }
 
 /// Distinct members per set from (set, member base record) pairs, in set order.
-fn count_members<S: Ord>(mut pairs: Vec<(S, Cow<'_, str>)>) -> Vec<(S, u32)> {
+fn count_members<S: Ord>(
+    mut pairs: ArrayVec<(S, Cow<'_, str>), WORN_SLOTS>,
+) -> ArrayVec<(S, u32), WORN_SLOTS> {
     pairs.sort_unstable();
-    pairs.dedup();
-    let mut out: Vec<(S, u32)> = Vec::new();
+    // Dedup of the sorted pairs: the first of each run moves to the front.
+    let mut kept = 0;
+    for i in 0..pairs.len() {
+        if i == 0 || pairs[i] != pairs[kept - 1] {
+            pairs.swap(kept, i);
+            kept += 1;
+        }
+    }
+    pairs.truncate(kept);
+    let mut out = ArrayVec::new();
     for (set, _) in pairs {
         match out.last_mut() {
             Some((s, n)) if *s == set => *n += 1,
@@ -67,7 +83,7 @@ fn count_members<S: Ord>(mut pairs: Vec<(S, Cow<'_, str>)>) -> Vec<(S, u32)> {
     out
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SetSkill {
     pub set: &'static str,
     pub skill: Sym,
@@ -188,7 +204,7 @@ pub(crate) fn set_size(rec: &Record) -> usize {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ActiveSet {
     pub record: &'static str,
     pub name_tag: &'static str,
@@ -204,7 +220,7 @@ const MEMO_LEVELS: usize = 16;
 struct SetBonuses {
     record: &'static str,
     name_tag: &'static str,
-    levels: [spin::Once<Box<[Attr]>>; MEMO_LEVELS],
+    levels: [anvil_platform::sync::Once<Vec<Attr>>; MEMO_LEVELS],
 }
 
 fn set_bonus(rec: &Record, level: usize) -> Vec<Attr> {
@@ -214,7 +230,11 @@ fn set_bonus(rec: &Record, level: usize) -> Vec<Attr> {
         .collect()
 }
 
-pub(crate) fn active_sets(db: &Database, equipped: &[&ResolvedItem]) -> Vec<ActiveSet> {
+pub(crate) fn active_sets(
+    db: &Database,
+    equipped: &[&ResolvedItem],
+) -> ArrayVec<ActiveSet, WORN_SLOTS> {
+    debug_assert!(equipped.len() <= WORN_SLOTS);
     let pairs = equipped
         .iter()
         .filter_map(|it| {
@@ -223,14 +243,14 @@ pub(crate) fn active_sets(db: &Database, equipped: &[&ResolvedItem]) -> Vec<Acti
         })
         .collect();
     static BONUSES: gd_formats::arz::Side<SetBonuses> = gd_formats::arz::Side::new();
-    let mut out = Vec::new();
+    let mut out = ArrayVec::new();
     for (set, n) in count_members(pairs) {
         let Some(rec) = db.get(&set) else { continue };
         let level = (n as usize).saturating_sub(1);
         let make = || SetBonuses {
             record: Sym::new(&set).as_str(),
             name_tag: rec.str("setName").unwrap_or(""),
-            levels: [const { spin::Once::new() }; MEMO_LEVELS],
+            levels: [const { anvil_platform::sync::Once::new() }; MEMO_LEVELS],
         };
         let Some(memo) = BONUSES.get(rec, make) else {
             out.push(ActiveSet {
@@ -242,9 +262,7 @@ pub(crate) fn active_sets(db: &Database, equipped: &[&ResolvedItem]) -> Vec<Acti
             continue;
         };
         let bonus = match memo.levels.get(level) {
-            Some(cell) => {
-                Cow::Borrowed(&**cell.call_once(|| set_bonus(rec, level).into_boxed_slice()))
-            }
+            Some(cell) => Cow::Borrowed(&**cell.call_once(|| set_bonus(rec, level))),
             None => Cow::Owned(set_bonus(rec, level)),
         };
         out.push(ActiveSet {

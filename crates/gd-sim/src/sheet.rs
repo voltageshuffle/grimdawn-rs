@@ -47,7 +47,7 @@ pub use rows::{Row, Rows};
 
 /// `tagFormatPercent` (`{%.0f}%`): the stat rows pass the float, which `%.0f` rounds.
 fn pct_f(v: f32) -> String {
-    format!("{}%", round0(v))
+    format!(round0(v), "%")
 }
 
 /// `%.0f` of a value (rounded), without a "-0".
@@ -58,12 +58,12 @@ fn round0(v: f32) -> i64 {
 
 /// `tagFormatPlusPercent` (`+ {%.0f}%`).
 fn plus_pct_f(v: f32) -> String {
-    format!("+{}%", round0(v))
+    format!("+", round0(v), "%")
 }
 
 /// `tagFormatMinusPercent` (`- {%.0f}%`).
 fn minus_pct_f(v: f32) -> String {
-    format!("-{}%", round0(v))
+    format!("-", round0(v), "%")
 }
 
 /// A (min, max) damage pair: both `floor(x + 0.5)`; one number when equal (`tagFormatDash`, `IntFormat` of the
@@ -71,9 +71,9 @@ fn minus_pct_f(v: f32) -> String {
 pub fn dash(min: f32, max: f32, unit: &str) -> String {
     let (a, b) = ((min + 0.5).floor() as i64, (max + 0.5).floor() as i64);
     if a == b {
-        format!("{a}{unit}")
+        format!(a, unit)
     } else {
-        format!("{a}{unit} - {b}{unit}")
+        format!(a, unit, " - ", b, unit)
     }
 }
 
@@ -280,7 +280,7 @@ pub(crate) fn retaliation_damage(p: &Profile, rules: &Rules) -> Vec<crate::comba
         .filter(|(_, f)| {
             f.keys()
                 .next()
-                .and_then(|&k| def_of(k))
+                .and_then(def_of)
                 .is_some_and(|d| d.family == AttrFamily::Retaliation)
         })
         .collect();
@@ -434,7 +434,7 @@ fn list_values(
     let rel = |n: usize| ((p.speeds[n] / p.base_speeds[n].max(f32::EPSILON)) * 100.0 + 0.5).floor();
     put(
         Row::ListAttacksPerSecond,
-        format!("{:.2}", attacks_per_second),
+        format!(Fixed(attacks_per_second, 2)),
     );
     put(Row::ListAttackSpeed, pct_f(rel(1)));
     put(Row::ListCastSpeed, pct_f(rel(2)));
@@ -446,9 +446,9 @@ fn list_values(
     // `Float2Format` or `NegativeFloat2Format` ("- 1.25") below 0.
     let net = |v: f32| {
         if v >= 0.0 {
-            format!("{v:.2}")
+            format!(Fixed(v, 2))
         } else {
-            format!("- {:.2}", v.abs())
+            format!("- ", Fixed(v.abs(), 2))
         }
     };
     put(
@@ -604,7 +604,7 @@ pub fn resistance_reduction(debuffs: &actor::Debuffs) -> ReductionInfo {
 /// What the sheet reads off the character's debuffs. `damage`: its own outgoing damage is reduced
 /// (`Character::Get{Physical,Elemental,Total}DamageReductionPercent` + `GetTotalDamageReductionAbsolute` ≠ 0, debuff
 /// types 30, 31, 28, 29): `CharacterWindow::UpdatePage2` puts `^r` in front of the two mouse skills' damage text.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Reductions {
     pub resistance: ReductionInfo,
     pub damage: bool,
@@ -684,7 +684,7 @@ pub(crate) fn resistance_defense(p: &Profile, ty: T, value: f32) -> Defense {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ResistanceRow {
     /// The value shown (after the reduction and the cap, at most 100).
     pub shown: f32,
@@ -861,27 +861,18 @@ fn numbers(
     let s = &p.sheet;
     let mut m = Rows::default();
     let mut put = |k: Row, v: String| m.insert(k, v);
-    put(
-        Row::StrengthNumber,
-        format!("{}", s.physique.trunc() as i32),
-    );
-    put(
-        Row::DexterityNumber,
-        format!("{}", s.cunning.trunc() as i32),
-    );
-    put(
-        Row::IntelligenceNumber,
-        format!("{}", s.spirit.trunc() as i32),
-    );
-    put(Row::LifeNumber, format!("{}", s.life.trunc() as i32));
-    put(Row::ManaNumber, format!("{}", s.energy.trunc() as i32));
+    put(Row::StrengthNumber, format!(s.physique.trunc() as i32));
+    put(Row::DexterityNumber, format!(s.cunning.trunc() as i32));
+    put(Row::IntelligenceNumber, format!(s.spirit.trunc() as i32));
+    put(Row::LifeNumber, format!(s.life.trunc() as i32));
+    put(Row::ManaNumber, format!(s.energy.trunc() as i32));
     put(
         Row::OffensiveAbilityNumber,
-        format!("{}", s.offensive_ability.trunc() as i32),
+        format!(s.offensive_ability.trunc() as i32),
     );
     put(
         Row::DefensiveAbilityNumber,
-        format!("{}", s.defensive_ability.trunc() as i32),
+        format!(s.defensive_ability.trunc() as i32),
     );
     put(
         Row::CombinedArmorNumber,
@@ -890,7 +881,7 @@ fn numbers(
     put(Row::DPSNumber, dps);
     for ((k, _), r) in RESISTANCE_ROWS.iter().zip(&res.page1) {
         let red = if r.reduced { "^r" } else { "" };
-        put(*k, format!("{red}{}%", round0(r.shown)));
+        put(*k, format!(red, round0(r.shown), "%"));
     }
     m.extend(list_values(p, rules, aps, hd, res));
     m
@@ -915,7 +906,7 @@ pub fn augment_rows(all: u32, masteries: [u32; 10]) -> Rows<String> {
         if v == 0 {
             "0".to_string()
         } else {
-            format!("+{v}")
+            format!("+", v)
         }
     };
     let mut m = Rows::default();
@@ -1036,7 +1027,7 @@ pub fn pet_rows(
 
 /// What the page III Stats rows read: the character's play stats (the
 /// save's block 16 plus this session's counts) and the equipped items' levels.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SheetStats {
     pub play_seconds: u32,
     pub kills: u32,
@@ -1068,32 +1059,21 @@ pub fn stat_rows(st: &SheetStats) -> Rows<String> {
     } else {
         (st.item_levels.iter().sum::<f32>() / n).max(0.0) + 0.5
     };
-    put(Row::ListItemLevel, format!("{}", level.floor() as i64));
+    put(Row::ListItemLevel, format!(level.floor() as i64));
     let minutes = st.play_seconds / 60;
     put(
         Row::ListTotalPlaytime,
-        format!(
-            "{}:{}:{}",
-            minutes / 60 / 24,
-            minutes / 60 % 24,
-            minutes % 60
-        ),
+        format!(minutes / 60 / 24, ":", minutes / 60 % 24, ":", minutes % 60),
     );
     put(Row::ListMonstersKilled, st.kills.to_string());
     put(Row::ListChampionsKilled, st.champion_kills.to_string());
     put(
         Row::ListGreatestDamageDealt,
-        format!(
-            "{}",
-            (st.greatest_damage_dealt.max(0.0) + 0.5).floor() as i64
-        ),
+        format!((st.greatest_damage_dealt.max(0.0) + 0.5).floor() as i64),
     );
     put(
         Row::ListGreatestDamageTaken,
-        format!(
-            "{}",
-            (st.greatest_damage_taken.max(0.0) + 0.5).floor() as i64
-        ),
+        format!((st.greatest_damage_taken.max(0.0) + 0.5).floor() as i64),
     );
     put(Row::ListTotalDeaths, st.deaths.to_string());
     put(Row::ListGreatestMonsterName, st.greatest_monster.clone());
@@ -1108,7 +1088,7 @@ pub fn stat_rows(st: &SheetStats) -> Rows<String> {
 /// only. `name`: line 2's text instead of its values (the Offensive /
 /// Defensive Ability rollovers' last foe, `CharacterWindow::SetLastFoeRollover` sets the flag
 /// `StatRollover.hasName` and the string `StatRollover.name`); a tag, or a name when it is not one.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct RollValues {
     pub lines: [(f32, f32); 8],
     pub name: Option<String>,
@@ -1125,7 +1105,7 @@ pub struct RollValues {
 /// difficulty): the monster's description tag (empty: none) and, recorded
 /// with it, its Defensive Ability resp. the attack's Offensive Ability
 /// (`CombatManager::RecordHit`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct LastFoes {
     pub hit: (String, f32),
     pub hit_by: (String, f32),
@@ -1466,7 +1446,7 @@ fn rollovers(
 /// One body region's row of the armour breakdown window
 /// (`CombinedArmorRolloverWindow`): its armour, chance to be hit there and
 /// absorption, all `(int)` as the window shows them.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct ArmorRow {
     pub armor: i32,
     pub chance: i32,
@@ -1495,7 +1475,7 @@ pub struct ArmorRow {
 /// gives every piece the game balance `armorDefensiveAbsorption`
 /// (`GameEngine.armorDefensiveAbsorption`, [`crate::stats::EngineConstants::armor_absorption`]);
 /// no record field changes it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ArmorBreakdown {
     /// Head, chest, hands, legs, feet, shoulders (the record's field order;
     /// the window lists shoulders second).

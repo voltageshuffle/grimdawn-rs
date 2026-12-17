@@ -2,7 +2,7 @@
 use crate::prelude::*;
 use gd_sim::turn::RotationSpeed;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Turn {
     /// `minRotationSpeed` / `maxRotationSpeed`.
     pub speed: RotationSpeed,
@@ -10,7 +10,7 @@ pub struct Turn {
     pub disallow: bool,
     /// `SetRotationSpeedMultiplier`.
     pub mult: f32,
-    /// `CrowdAgentMoved` velocity, cleared by `gd_game::turning::turn_characters`.
+    /// `CrowdAgentMoved` velocity, cleared by `gd_game_actors::turning::turn_characters`.
     pub moved: Option<Vec3>,
     /// `RotateTowardsTarget`.
     pub toward_target: bool,

@@ -3,22 +3,31 @@
 //! [`gd_rules`]; the story / Lua layer and Shattered Realm generator live in
 //! `gd_story`.
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 #![feature(thread_local)]
-extern crate alloc;
+
 #[cfg(test)]
-extern crate std;
+anvil_platform::test_entry!();
 
 /// The alloc names the std prelude would give, plus the float maths `core` lacks.
 pub(crate) mod prelude {
-    pub use alloc::{
+    pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::{
         borrow::ToOwned,
         boxed::Box,
+        fmt,
+        fmt::{Fixed, Fmt, HexW, Sink, Zeros},
         format,
         string::{String, ToString},
         vec,
         vec::Vec,
     };
-    pub use anvil_platform::math::Float as _;
 }
 
 pub mod actor;

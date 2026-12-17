@@ -10,11 +10,13 @@
 //! (`render::env::Ambiance::is_day`).
 use super::Sounds;
 use super::listener::{BaseVolume, SoundClass, sound};
-use super::mixer::{Fade, OnEnd, attach_voice, voice_of};
+use super::mixer::{Fade, OnEnd, attach_voice};
 use super::pak::{ENGINE_HZ, Positioned, numbered, start_voice};
 use crate::prelude::*;
+use anvil_sound::mix::Voice3d;
 use gd_formats::arz::Record;
 use gd_formats::map::sector::SectorEntry;
+use gd_formats::sym::Sym;
 use gd_game_core::camera::CameraFocus;
 use gd_game_core::data::GameData;
 use gd_game_core::save::MapLayout;
@@ -22,10 +24,11 @@ use gd_sim::jukebox::Channel;
 
 /// The area's music and ambient sessions (`gd_sim::jukebox`); a session's players
 /// ([`SessionSound`]) are keyed by slot.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Ambience {
-    music_record: Option<String>,
-    ambient_record: Option<String>,
+    /// The record last loaded into each channel (`Some(None)`: the empty name, which ends the session).
+    music_record: Option<Name>,
+    ambient_record: Option<Name>,
     music: Channel,
     ambient: Channel,
     /// Per music session (slot id): the last track picked, and whether it waits for its file.
@@ -44,21 +47,33 @@ pub struct Ambience {
     probed: Option<(Vec3, Option<usize>, bool)>,
     /// The sector layers' names there; boss music zone = sector type 3.
     sector_mapped: bool,
-    sector_music: String,
-    sector_ambient: String,
-    sector_event: String,
+    sector_music: Name,
+    sector_ambient: Name,
+    sector_event: Name,
     in_boss_zone: bool,
     /// The event music last started, and those already played this session.
-    last_event: String,
-    played_events: Vec<String>,
+    last_event: Name,
+    played_events: Vec<Sym>,
     /// The playing event music: its sound and its `EventMusicSession` record.
-    event: Option<(Entity, String)>,
+    event: Option<(Entity, Sym)>,
     /// The event session a boss session interrupted: `PlayBossMusic` only fades its sound and
     /// `StopBossMusic` replays it.
-    held_event: Option<String>,
+    held_event: Option<Sym>,
     boss: Option<Boss>,
     tracked: Vec<Entity>,
     pending_boss: Option<Entity>,
+}
+anvil_ecs::resources!(Ambience);
+
+/// A record name, `None` for the empty one.
+type Name = Option<Sym>;
+
+fn name_of(s: &str) -> Name {
+    (!s.is_empty()).then(|| Sym::new(s))
+}
+
+fn text(n: Name) -> &'static str {
+    n.map_or("", Sym::as_str)
 }
 
 /// `BossMusicSession::Update`: intro, loop, then the boss death or player death stinger; each state's
@@ -79,12 +94,12 @@ fn boss_track(rec: &Record, key: &str, vkey: &str) -> Option<(&'static str, f32)
 }
 
 /// A monster's `MonsterMusic` facts.
-#[derive(Component)]
 pub(super) struct MonsterMusic {
     name: &'static str,
     radius: f32,
     ignore_layer: bool,
 }
+anvil_ecs::components!(MonsterMusic);
 
 pub(super) fn cache_monster_music(
     mut commands: Commands,
@@ -107,15 +122,15 @@ pub(super) fn cache_monster_music(
 }
 
 /// A music track or an ambient loop of the (music?, slot) session.
-#[derive(Component)]
 pub(super) struct SessionSound(bool, u32);
+anvil_ecs::components!(SessionSound);
 
 const CLASSES: [&str; 3] = ["frequent", "moderate", "unique"];
 
 /// `base` in the day set, `night` + capitalised in the night set.
 fn skey(night: bool, base: &str) -> String {
     if night {
-        format!("night{}", capitalized(base))
+        format!("night", capitalized(base))
     } else {
         base.to_owned()
     }
@@ -155,22 +170,22 @@ struct ShotClass {
 
 impl ShotClass {
     fn read(rec: &Record, night: bool, class: &str) -> Self {
-        let paths = numbered(rec, &skey(night, &format!("{class}Sound")));
+        let paths = numbered(rec, &skey(night, &text!(class, "Sound")));
         let cap = capitalized(class);
         let force2d = (1..=paths.len())
-            .map(|n| rec.bool(&skey(night, &format!("force2d{cap}{n}"))))
+            .map(|n| rec.bool(&skey(night, &text!("force2d", cap, n))))
             .collect();
         ShotClass {
             force2d,
             volume: rec
-                .f32(&skey(night, &format!("{class}Volume")))
+                .f32(&skey(night, &text!(class, "Volume")))
                 .unwrap_or(1.0),
             min: rec
-                .i32(&skey(night, &format!("{class}MinTime")))
+                .i32(&skey(night, &text!(class, "MinTime")))
                 .unwrap_or(15)
                 .max(0),
             max: rec
-                .i32(&skey(night, &format!("{class}MaxTime")))
+                .i32(&skey(night, &text!(class, "MaxTime")))
                 .unwrap_or(30),
             paths,
         }
@@ -226,7 +241,7 @@ pub(super) fn track_area(
         };
         let zone = entry(3).is_some();
         if zone != amb.in_boss_zone {
-            debug!("boss music zone: {zone}");
+            debug!("boss music zone: ", zone);
         }
         amb.in_boss_zone = zone;
         // Outside mapped cells whatever plays keeps playing.
@@ -241,11 +256,7 @@ pub(super) fn track_area(
             .into_iter()
             .enumerate()
             {
-                let name = sounds.get(i).map_or("", String::as_str);
-                if to.as_str() != name {
-                    to.clear();
-                    to.push_str(name);
-                }
+                *to = name_of(sounds.get(i).map_or("", String::as_str));
             }
         }
     }
@@ -254,15 +265,15 @@ pub(super) fn track_area(
     }
     // An empty name ends the session; the same name keeps it. No area music while a boss session exists
     // (`ShouldPlayMusic`).
-    if amb.boss.is_none() && amb.music_record.as_deref() != Some(amb.sector_music.as_str()) {
-        amb.music_record = Some(amb.sector_music.clone());
+    if amb.boss.is_none() && amb.music_record != Some(amb.sector_music) {
+        amb.music_record = Some(amb.sector_music);
         amb.music
-            .load(&amb.sector_music, MUSIC_SWITCH_MS, false, false);
+            .load(text(amb.sector_music), MUSIC_SWITCH_MS, false, false);
     }
-    if amb.ambient_record.as_deref() != Some(amb.sector_ambient.as_str()) {
-        amb.ambient_record = Some(amb.sector_ambient.clone());
+    if amb.ambient_record != Some(amb.sector_ambient) {
+        amb.ambient_record = Some(amb.sector_ambient);
         amb.ambient.load(
-            &amb.sector_ambient,
+            text(amb.sector_ambient),
             AMBIENT_SWITCH_MS,
             false,
             is_day_now(is_day.as_deref(), tod.0),
@@ -343,14 +354,14 @@ pub(super) fn boss_and_event_music(
         && let Ok((_, _, mm)) = monsters.get(pending)
     {
         debug!(
-            "boss music pending: {} (zone {}, ignore {})",
-            mm.name, amb.in_boss_zone, mm.ignore_layer
+            "boss music pending: ",
+            mm.name, " (zone ", amb.in_boss_zone, ", ignore ", mm.ignore_layer, ")"
         );
         if amb.boss.is_none()
             && (amb.in_boss_zone || mm.ignore_layer)
             && let Some(rec) = data.db.get(mm.name)
         {
-            info!("boss music: {}", mm.name);
+            info!("boss music: ", mm.name);
             if let Some((e, name)) = amb.event.take() {
                 fade_out(&mut commands, e, 3000.0);
                 amb.held_event = Some(name);
@@ -406,10 +417,10 @@ pub(super) fn boss_and_event_music(
         }
         if done {
             // `StopBossMusic`: a living event session replays, else the area music reloads.
-            info!("boss music ended: {}", boss.name);
+            info!("boss music ended: ", boss.name);
             amb.tracked.clear();
             let replay = amb.held_event.take().and_then(|name| {
-                let rec = data.db.get(&name)?;
+                let rec = data.db.get_sym(name)?;
                 let e = play_once(
                     &mut commands,
                     &data,
@@ -423,7 +434,7 @@ pub(super) fn boss_and_event_music(
                 // The area's name stays remembered, so it is not reloaded over the event.
                 Some(ev) => {
                     amb.event = Some(ev);
-                    amb.music_record = Some(amb.sector_music.clone());
+                    amb.music_record = Some(amb.sector_music);
                 }
                 None => amb.music_record = None,
             }
@@ -440,9 +451,9 @@ pub(super) fn boss_and_event_music(
         .is_some_and(|(e, _)| !alive_sounds.contains(*e))
         && let Some((_, name)) = amb.event.take()
     {
-        match data.db.get(&name).and_then(|r| r.str("randomMusicPak")) {
+        match data.db.get_sym(name).and_then(|r| r.str("randomMusicPak")) {
             Some(pak) => {
-                amb.music_record = Some(pak.to_owned());
+                amb.music_record = Some(name_of(pak));
                 amb.music.load(pak, MUSIC_SWITCH_MS, false, false);
             }
             None => amb.music_record = None,
@@ -451,14 +462,13 @@ pub(super) fn boss_and_event_music(
     if amb.sector_event == amb.last_event {
         return;
     }
-    amb.last_event.clone_from(&amb.sector_event);
-    let name = &amb.last_event;
-    if !name.is_empty()
-        && !amb.played_events.contains(name)
-        && let Some(rec) = data.db.get(name)
+    amb.last_event = amb.sector_event;
+    if let Some(name) = amb.last_event
+        && !amb.played_events.contains(&name)
+        && let Some(rec) = data.db.get_sym(name)
     {
-        amb.played_events.push(name.clone());
-        info!("event music: {name}");
+        amb.played_events.push(name);
+        info!("event music: ", name);
         // `StopMusic` once the event track plays; a track that fails to play leaves the area music running.
         if let Some(e) = rec.str("eventMusicName").and_then(|p| {
             play_once(
@@ -470,7 +480,7 @@ pub(super) fn boss_and_event_music(
             )
         }) {
             amb.music.stop();
-            amb.event = Some((e, name.clone()));
+            amb.event = Some((e, name));
         }
     }
 }
@@ -539,7 +549,7 @@ pub(super) fn drive_sessions(
             None => amb.last_track.push((slot.id, pick, waiting)),
         }
         if let (Some(track), Some(Ok(f))) = (tracks.get(pick), file) {
-            info!("music: {track}");
+            info!("music: ", track);
             let speed = f.speed(ENGINE_HZ);
             let e = commands
                 .spawn((
@@ -547,7 +557,7 @@ pub(super) fn drive_sessions(
                     SessionSound(true, slot.id),
                 ))
                 .id();
-            attach_voice(&mut commands, e, voice_of(f, false, None));
+            attach_voice(&mut commands, e, Voice3d::new(f.sound, false, None));
         }
     }
     for slot in amb.ambient.audible() {
@@ -578,7 +588,7 @@ pub(super) fn drive_sessions(
         if let Some(path) = l.path
             && let Ok(f) = sounds.file_or_fetch(&data, path)
         {
-            info!("ambience: {path}");
+            info!("ambience: ", path);
             let speed = f.speed(ENGINE_HZ);
             // The loop repeats inside the voice; the session despawns the entity.
             let e = commands
@@ -587,7 +597,7 @@ pub(super) fn drive_sessions(
                     SessionSound(false, slot.id),
                 ))
                 .id();
-            attach_voice(&mut commands, e, voice_of(f, true, None));
+            attach_voice(&mut commands, e, Voice3d::new(f.sound, true, None));
         }
     }
     for (e, s, _) in &players {

@@ -23,19 +23,20 @@
 //!
 //! Resource paths are `<archive name>/<entry name>`, lower-cased, with `/`
 //! separators, e.g. `creatures/pc/hero_00.msh` → `Creatures.arc : pc/hero_00.msh`. The indexes are
-//! `HashMap<&'static str, _>` over leaked key text (an archive's keys in one block, a database's record names
+//! `NameMap<&'static str, _>` over leaked key text (an archive's keys in one block, a database's record names
 //! borrowed from its string table), so mounting allocates per archive, not per entry.
 use crate::arc::Archive;
 use crate::arz::{self, Arz, Record, Slot};
 use crate::sym::{CHUNK_LEN, CHUNK_SHIFT, MAX_CHUNKS, Sym, with_normalized};
-use alloc::borrow::{Cow, ToOwned};
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use anvil_platform::collections::HashMap;
+use anvil_platform::borrow::{Cow, ToOwned};
+use anvil_platform::collections::NameMap;
+use anvil_platform::error::{Context, Result};
 use anvil_platform::path;
-use anvil_platform::sync::Mutex;
-use anyhow::{Context, Result};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::sync::{Mutex, Once};
+use anvil_platform::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use spin::Once;
 
 pub const LAYERS: [&str; 4] = ["", "gdx1", "gdx2", "gdx3"];
 
@@ -56,8 +57,25 @@ pub fn mod_layers(name: &str) -> Vec<String> {
     if name == SURVIVAL_MOD {
         SURVIVAL_LAYERS.iter().map(|l| (*l).to_owned()).collect()
     } else {
-        vec![format!("mods/{name}")]
+        vec![format!("mods/", name)]
     }
+}
+
+/// [`mod_layers`] of a mod name that is a plain folder name whose first layer exists under `root`.
+fn checked_mod_layers(root: &str, name: &str) -> Result<Vec<String>> {
+    anvil_platform::ensure!(
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
+        "bad mod name ",
+        name
+    );
+    let layers = mod_layers(name);
+    let dir = path::join(root, &layers[0]);
+    anvil_platform::ensure!(
+        anvil_platform::fs::is_dir(&dir),
+        "mod folder not found: ",
+        dir
+    );
+    Ok(layers)
 }
 
 /// `path` as the indexes key it: `/` separators, no leading `/`, ASCII lower case. Borrowed
@@ -187,7 +205,8 @@ struct Files {
     archives: Vec<Archive>,
     /// Entry count before each archive: `starts[a] + e` is the entry's slot in `slots`.
     starts: Vec<u32>,
-    index: HashMap<&'static str, (u32, u32)>,
+    // NameMap: resource paths differ within their last 64 bytes, which is all its hash reads.
+    index: NameMap<&'static str, (u32, u32)>,
     /// One per entry, 0 until a consumer stores its value there ([`Vfs::entry_slot`]).
     slots: Vec<AtomicU64>,
 }
@@ -268,16 +287,7 @@ impl Vfs {
     /// install's until [`Vfs::remove_mod`] or the next mod. A missing mod folder is an error;
     /// the Crucible's expansion packs stay optional.
     pub fn initialize_mod(&self, name: &str) -> Result<()> {
-        anyhow::ensure!(
-            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
-            "bad mod name {name}"
-        );
-        let layers = mod_layers(name);
-        let dir = path::join(&self.root, &layers[0]);
-        anyhow::ensure!(
-            anvil_platform::fs::is_dir(&dir),
-            "mod folder not found: {dir}"
-        );
+        let layers = checked_mod_layers(&self.root, name)?;
         self.mods.initialize(name, || {
             let mut files = Files::default();
             for layer in &layers {
@@ -310,7 +320,7 @@ impl Vfs {
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         let (arc, e, _) = self
             .entry_slot(path)
-            .with_context(|| format!("resource not found: {path}"))?;
+            .with_context(|| format!("resource not found: ", path))?;
         arc.read(e)
     }
 
@@ -328,7 +338,7 @@ impl Vfs {
     pub fn open_entry(&self, path: &str) -> Result<crate::arc::EntryReader> {
         let (arc, e, _) = self
             .entry_slot(path)
-            .with_context(|| format!("resource not found: {path}"))?;
+            .with_context(|| format!("resource not found: ", path))?;
         arc.open_entry(e)
     }
 
@@ -339,8 +349,8 @@ impl Vfs {
 
 /// The base layer's keys, then the mod layer's keys the base does not have.
 fn merged_keys<'a, V>(
-    base: &'a HashMap<&'static str, V>,
-    layer: Option<&'a HashMap<&'static str, V>>,
+    base: &'a NameMap<&'static str, V>,
+    layer: Option<&'a NameMap<&'static str, V>>,
 ) -> impl Iterator<Item = &'static str> {
     let extra = layer
         .into_iter()
@@ -351,12 +361,12 @@ fn merged_keys<'a, V>(
 
 /// One slot per record of a database: the decoded record, or `None` when it
 /// does not decode; filled on first use (see [`Database::get`]).
-type RecordSlots = Box<[Once<Option<Box<Record>>>]>;
+type RecordSlots = Vec<Once<Option<Box<Record>>>>;
 
 /// A layer's record of each interned name, resolved on the name's first lookup ([`Database::get_sym`]):
 /// 0 unresolved, 1 not in the layer, else 2 + `database << RECORD_BITS | record`. Chunks of [`CHUNK_LEN`]
 /// are allocated on first use; a racing resolve stores the same value.
-struct SymSlots(Box<[Once<Box<[AtomicU32]>>]>);
+struct SymSlots(Vec<Once<Vec<AtomicU32>>>);
 
 const RECORD_BITS: u32 = 26;
 
@@ -373,7 +383,8 @@ struct Records {
     /// Each database's first dense record slot.
     first: Vec<u32>,
     dbs: Vec<Arz>,
-    index: HashMap<&'static str, (u32, u32)>,
+    // NameMap: record names differ within their last 64 bytes, which is all its hash reads.
+    index: NameMap<&'static str, (u32, u32)>,
     by_sym: SymSlots,
     /// Decoded records, kept: one slot per record of each database, filled on first use
     /// (`None`: the record does not decode). A filled slot is read without a lock.
@@ -386,7 +397,7 @@ impl Records {
             layer: arz::alloc_layer(),
             first: Vec::new(),
             dbs: Vec::new(),
-            index: HashMap::default(),
+            index: NameMap::default(),
             by_sym: SymSlots::default(),
             cache: Vec::new(),
         }
@@ -486,16 +497,7 @@ impl Database {
     /// an error. Returns the other `.arz` files of the mod's database folders (a misnamed mod
     /// database) for the caller to warn about; only on the first mount.
     pub fn initialize_mod(&self, root: &str, name: &str) -> Result<Vec<String>> {
-        anyhow::ensure!(
-            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']),
-            "bad mod name {name}"
-        );
-        let layers = mod_layers(name);
-        let dir = path::join(root, &layers[0]);
-        anyhow::ensure!(
-            anvil_platform::fs::is_dir(&dir),
-            "mod folder not found: {dir}"
-        );
+        let layers = checked_mod_layers(root, name)?;
         let mut skipped = Vec::new();
         self.mods.initialize(name, || {
             let mut records = Records::new();

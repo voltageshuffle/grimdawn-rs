@@ -3,12 +3,13 @@
 //! [`drive_main_window`] runs in `Last` (after `PostUpdate`: transforms propagated, UI laid out), collects through
 //! the `driver::collect_*` functions and renders + presents via [`GfxRenderer`].
 //!
-//! Dev builds only, screenshots: set [`GfxScreenshot::path`]; the next rendered frame reads the swapchain back into
-//! [`GfxScreenshot::taken`] (packed RGBA) and clears the request. The binary encodes and writes the file: this
+//! Dev builds only, screenshots: set `GfxScreenshot::path`; the next rendered frame reads the swapchain back into
+//! `GfxScreenshot::taken` (packed RGBA) and clears the request. The binary encodes and writes the file: this
 //! crate does no file I/O.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use gd_formats::options::Opt;
 
 use anvil_app::time::Time;
@@ -44,7 +45,6 @@ use super::weather_ribbon::{Draw as WeatherRibbonDraw, Ribbon, Weather, WeatherM
 use super::world::WorldDraw;
 use crate::decal::DecalMaterial;
 use crate::fx::render::ParticleMaterial;
-use crate::model::SkinPalette;
 use crate::render::GdDefaults;
 use crate::render::distort::DistortMaterial;
 use crate::render::material::GdMaterial;
@@ -76,22 +76,24 @@ impl Plugin for GfxPlugin {
     }
 }
 
-#[derive(Resource)]
 struct GfxAdapterName(Option<String>);
+anvil_ecs::resources!(GfxAdapterName);
 
 /// Set when device/surface/renderer creation failed: the setup system does not retry (a failed
 /// adapter or surface will not fix itself; the error is logged once).
-#[derive(Resource)]
 struct GfxSetupFailed;
+anvil_ecs::resources!(GfxSetupFailed);
 
 /// A screenshot request on the main window: set `path`, the drive system renders the next frame with readback,
 /// clears `path` and leaves the pixels in `taken` for the caller to save.
 #[cfg(feature = "dev")]
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct GfxScreenshot {
     pub path: Option<String>,
     pub taken: Option<TakenShot>,
 }
+#[cfg(feature = "dev")]
+anvil_ecs::resources!(GfxScreenshot);
 
 #[cfg(feature = "dev")]
 pub struct TakenShot {
@@ -133,7 +135,7 @@ fn setup_main_window(world: &mut World) {
     ) {
         Ok(created) => created,
         Err(e) => {
-            log::error!("gfx device: {e}");
+            anvil_platform::error!("gfx device: ", e);
             world.insert_resource(GfxSetupFailed);
             return;
         }
@@ -153,11 +155,11 @@ fn setup_main_window(world: &mut World) {
             // The port owns the window's surface exclusively: hide the handle from any other
             // consumer only once the renderer exists.
             world.remove_resource::<WindowHandles>();
-            log::info!("gfx: main window renderer ready ({width}x{height})");
+            anvil_platform::info!("gfx: main window renderer ready (", width, "x", height, ")");
             world.insert_resource(renderer);
         }
         Err(e) => {
-            log::error!("gfx renderer: {e}");
+            anvil_platform::error!("gfx renderer: ", e);
             world.insert_resource(GfxSetupFailed);
         }
     }
@@ -193,7 +195,6 @@ struct FrameDraws {
     ui: anvil_gfx::ui::pass::ExtractedUi,
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 fn drive_main_window(
     mut renderer: ResMut<GfxRenderer>,
     #[cfg(feature = "dev")] mut shot: ResMut<GfxScreenshot>,
@@ -274,12 +275,11 @@ fn drive_main_window(
         Res<Assets<ShaderBuffer>>,
         Res<GdDefaults>,
     ),
-    (off_cams, off_meshes, off_fx_meshes, joints, skin_palettes, bindposes): (
+    (off_cams, off_meshes, off_fx_meshes, skeletons, bindposes): (
         CameraQuery,
         MeshQuery,
         FxMeshQuery,
-        Query<&GlobalTransform>,
-        Query<&SkinPalette>,
+        super::palette::Skeletons,
         Res<Assets<SkinnedMeshInverseBindposes>>,
     ),
     (
@@ -578,8 +578,7 @@ fn drive_main_window(
         draws,
         collect,
         &meshes,
-        &joints,
-        &skin_palettes,
+        &skeletons,
         &bindposes,
         &renderer.meshes,
         &pending_mesh_events,
@@ -593,8 +592,7 @@ fn drive_main_window(
         &off_fx_meshes,
         &distort_meshes,
         &composites,
-        &joints,
-        &skin_palettes,
+        &skeletons,
         &bindposes,
         &fx_material_assets,
         &composite_assets,
@@ -606,8 +604,7 @@ fn drive_main_window(
         &off_meshes,
         &glow_decals,
         &glow_fx,
-        &joints,
-        &skin_palettes,
+        &skeletons,
         &bindposes,
         &fx_material_assets,
         &decal_material_assets,
@@ -619,8 +616,7 @@ fn drive_main_window(
         &distort_meshes,
         &distort_fx,
         &fx_material_assets,
-        &skin_palettes,
-        &joints,
+        &skeletons,
         &bindposes,
         distort_draws,
     );
@@ -640,8 +636,7 @@ fn drive_main_window(
         &mut static_cache,
         &cast_blocks,
         &cast_lights,
-        &joints,
-        &skin_palettes,
+        &skeletons,
         &bindposes,
         &mesh_assets,
         &mesh_bounds,

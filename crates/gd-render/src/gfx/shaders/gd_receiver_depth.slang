@@ -1,4 +1,4 @@
-// The sun receiver body's far bound (gfx/receiver_depth.rs, feature `receiver-depth-compute`): the minimum non-zero
+// The sun receiver body's far bound (gfx/receiver_depth.rs): the minimum non-zero
 // depth (reverse Z: the farthest receiver) of each 16x16 block of the scene depth, 0 = nothing drawn there. One
 // workgroup per block: its 256 threads take the minimum of their texel in a groupshared word (positive floats order
 // like their bits), and the first thread stores the half-precision result as the low half of the block's output word

@@ -12,10 +12,10 @@ pub struct RenderAdapter {
     pub name: String,
 }
 
-#[derive(Resource)]
 pub struct RenderAdapters {
     pub entries: Vec<RenderAdapter>,
 }
+anvil_ecs::resources!(RenderAdapters);
 
 impl RenderAdapters {
     pub fn refresh(&mut self) {

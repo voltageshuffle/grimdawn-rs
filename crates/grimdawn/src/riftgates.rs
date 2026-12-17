@@ -24,13 +24,14 @@ use crate::prelude::*;
 use anvil_platform::collections::{HashMap, HashSet};
 use gd_formats::map::{RegionInfo, Uid};
 #[cfg(feature = "dev")]
-use gd_game::nav::Nav;
-#[cfg(feature = "dev")]
 use gd_game::riftgates::use_gate;
 pub use gd_game::riftgates::{
-    DynamicRift, GateTravel, IndexedPoint, PersonalPortal, Portal, TravelState, Waypoint,
-    WaypointIndex, WaypointKind, waypoint_kind,
+    DynamicRift, IndexedPoint, PersonalPortal, Portal, TravelState, Waypoint, WaypointIndex,
+    WaypointKind, waypoint_kind,
 };
+#[cfg(feature = "dev")]
+use gd_game_actors::nav::Nav;
+use gd_game_core::riftgates::GateTravel;
 
 pub struct RiftgatesPlugin;
 
@@ -61,8 +62,8 @@ impl Plugin for RiftgatesPlugin {
 }
 
 /// The gate's locked / active / dormant effect and looping sound entities and which of the three.
-#[derive(Component)]
 struct GateFx(Option<Entity>, Option<Entity>, &'static str);
+anvil_ecs::components!(GateFx);
 
 fn gates_and_rifts(
     a: (
@@ -145,10 +146,13 @@ fn build_index(
     }
     let n = |k: &str| idx.0.values().filter(|p| p.record.contains(k)).count();
     info!(
-        "travel: {} riftgates/respawn points/shrines in the map ({} riftgate records, {} respawn records)",
+        "travel: ",
         idx.0.len(),
+        " riftgates/respawn points/shrines in the map (",
         n("riftgate"),
-        n("respawn")
+        " riftgate records, ",
+        n("respawn"),
+        " respawn records)"
     );
     commands.insert_resource(idx);
     commands.insert_resource(gd_game::riftgates::RiftgateGroup(
@@ -329,8 +333,8 @@ fn dress_portals(
     }
 }
 
-#[derive(Component)]
 struct PortalClosed;
+anvil_ecs::components!(PortalClosed);
 
 /// A Shattered Realm exit gate's record model (its MIF `CreateEntity` puts `riftgate_endless_fx01.dbr` at
 /// `DoorFX`) and the `openSound` loop (`FixedItemTeleport::InitialUpdate` → `SetOperation(0)`).
@@ -371,7 +375,7 @@ fn test_portal(
         (
             &Transform,
             &mut MovePath,
-            &mut gd_game::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<gd_game_core::player::Player>,
     >,
@@ -435,7 +439,7 @@ fn test_riftgate(
         (
             &Transform,
             &mut MovePath,
-            &mut gd_game::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<gd_game_core::player::Player>,
     >,

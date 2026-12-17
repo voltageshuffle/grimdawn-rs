@@ -5,13 +5,15 @@
 //!   file (stock: DXT5, glyph coverage in alpha).
 //! - `FNTD` v1: 28-byte header followed by an embedded TrueType/OpenType file
 //!   that the engine rasterises at runtime into a dynamic texture.
-use alloc::{vec, vec::Vec};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{vec, vec::Vec};
 
 use crate::util::{Reader, byte_list};
-use anyhow::{Result, bail, ensure};
+use anvil_platform::error::Result;
+use anvil_platform::{bail, ensure};
 
 /// FNTX atlas pixel format code → device call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AtlasFormat {
     /// Codes 2, 3: `CreateRawTexture(DXT1)`.
     Dxt1,
@@ -26,7 +28,7 @@ pub enum AtlasFormat {
 
 /// One glyph (28 bytes on disk, copied verbatim into `FNTMetric`).
 /// Pixel fields are interpreted as Windows ABC widths: advance = a + b + c.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Glyph {
     pub code: u16,
     /// Left bearing (ABC "A"), pixels.
@@ -38,7 +40,7 @@ pub struct Glyph {
     pub height: i16,
     /// Top of the bitmap below the line top, pixels.
     pub y_offset: i16,
-    /// Atlas rectangle, normalised [0,1] (top-left origin).
+    /// Atlas rectangle, normalised `[0, 1]` (top-left origin).
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
 }
@@ -49,7 +51,7 @@ impl Glyph {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Style {
     /// Point size this style was rasterised at (lookup key high half).
     pub size: u32,
@@ -80,7 +82,7 @@ impl Style {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BitmapFont {
     pub atlas_width: u32,
     pub atlas_height: u32,
@@ -92,7 +94,7 @@ pub struct BitmapFont {
     pub atlas: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DynamicFont {
     /// The five u32 header fields after the version: the glyph outline effect (`GraphicsFont2::ApplyGlyphOutline`:
     /// on, radius, crop shift x / y, colour bytes); plain fonts 0, `nevis` / `jura` 1, 1, 0, 0, 0, shadow fonts 2, 2, 1, 1, 0.
@@ -100,14 +102,26 @@ pub struct DynamicFont {
     pub font_file: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Font {
     Bitmap(BitmapFont),
     Dynamic(DynamicFont),
 }
 
 impl Font {
-    pub fn parse(b: &[u8]) -> Result<Self> {
+    /// The font in `b`; the atlas (FNTX) or embedded font file (FNTD) keeps `b`'s allocation, its header drained off.
+    pub fn parse(mut b: Vec<u8>) -> Result<Self> {
+        let (mut font, start) = Self::parse_header(&b)?;
+        b.drain(..start);
+        match &mut font {
+            Font::Bitmap(f) => f.atlas = b,
+            Font::Dynamic(d) => d.font_file = b,
+        }
+        Ok(font)
+    }
+
+    /// The font with an empty atlas / font file, and the offset in `b` where that payload starts.
+    fn parse_header(b: &[u8]) -> Result<(Self, usize)> {
         ensure!(b.len() >= 8, "font file too short");
         let mut r = Reader::new(b);
         match r.bytes(4)? {
@@ -169,35 +183,38 @@ impl Font {
                     4 => AtlasFormat::Dxt3,
                     5 => AtlasFormat::Dxt5,
                     1 | 6 => AtlasFormat::Raw(atlas_format_code),
-                    c => bail!("unknown FNTX atlas format {c}"),
+                    c => bail!("unknown FNTX atlas format ", c),
                 };
-                let atlas = b[r.pos..].to_vec();
+                let start = r.pos;
                 if let Some(need) = Self::dxt_size(atlas_format, atlas_width, atlas_height) {
-                    ensure!(
-                        atlas.len() >= need,
-                        "atlas truncated: {} < {need}",
-                        atlas.len()
-                    );
+                    let len = b.len() - start;
+                    ensure!(len >= need, "atlas truncated: ", len, " < ", need);
                 }
-                Ok(Font::Bitmap(BitmapFont {
-                    atlas_width,
-                    atlas_height,
-                    atlas_format_code,
-                    atlas_format,
-                    atlas_size_field,
-                    styles,
-                    atlas,
-                }))
+                Ok((
+                    Font::Bitmap(BitmapFont {
+                        atlas_width,
+                        atlas_height,
+                        atlas_format_code,
+                        atlas_format,
+                        atlas_size_field,
+                        styles,
+                        atlas: Vec::new(),
+                    }),
+                    start,
+                ))
             }
             b"FNTD" => {
                 ensure!(r.u32()? == 1, "FNTD version != 1");
                 let header = [r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?];
-                Ok(Font::Dynamic(DynamicFont {
-                    header,
-                    font_file: b[28..].to_vec(),
-                }))
+                Ok((
+                    Font::Dynamic(DynamicFont {
+                        header,
+                        font_file: Vec::new(),
+                    }),
+                    28,
+                ))
             }
-            m => bail!("bad font magic {}", byte_list(m, false)),
+            m => bail!("bad font magic ", byte_list(m, false)),
         }
     }
 
@@ -227,15 +244,15 @@ impl BitmapFont {
 
     pub fn atlas_rgba8(&self) -> Result<Vec<u8>> {
         let (w, h) = (self.atlas_width as usize, self.atlas_height as usize);
-        let (block_bytes, decode): (_, crate::tex::BlockDecoder) = match self.atlas_format {
-            AtlasFormat::Dxt1 => (8, texture2ddecoder::decode_bc1a_block),
-            AtlasFormat::Dxt3 => (16, texture2ddecoder::decode_bc2_block),
-            AtlasFormat::Dxt5 => (16, texture2ddecoder::decode_bc3_block),
-            AtlasFormat::Raw(c) => bail!("raw atlas format {c} not supported"),
+        let fmt = match self.atlas_format {
+            AtlasFormat::Dxt1 => crate::bcn::Format::Bc1,
+            AtlasFormat::Dxt3 => crate::bcn::Format::Bc2,
+            AtlasFormat::Dxt5 => crate::bcn::Format::Bc3,
+            AtlasFormat::Raw(c) => bail!("raw atlas format ", c, " not supported"),
         };
         let mut out = vec![0u8; w * h * 4];
-        crate::tex::bc_rgba8_into(&self.atlas, w, h, block_bytes, decode, &mut out)
-            .map_err(|e| anyhow::anyhow!("atlas decode: {e}"))?;
+        crate::bcn::decode_rgba8(fmt, &self.atlas, w, h, &mut out)
+            .map_err(|e| anvil_platform::err!("atlas decode: ", e))?;
         Ok(out)
     }
 }

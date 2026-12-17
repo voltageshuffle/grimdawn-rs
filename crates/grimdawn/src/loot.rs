@@ -73,19 +73,22 @@ impl Plugin for LootPlugin {
 
 /// The ground items whose label is listed this frame and the selected one when its outline shows (no button
 /// held on), set by [`place_labels`].
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ListedLabels(pub Vec<Entity>, pub Option<Entity>);
+anvil_ecs::resources!(ListedLabels);
 
-#[derive(Component)]
 pub struct Unpickable;
+anvil_ecs::components!(Unpickable);
 
 /// Which ground labels show (`gd_sim::items::loot_filter::Mode`), from the
 /// held keys.
-#[derive(Resource, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct LabelMode(pub gd_sim::items::loot_filter::Mode);
+anvil_ecs::resources!(LabelMode);
 
-#[derive(Resource, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct PickMode(pub gd_sim::items::loot_filter::Mode);
+anvil_ecs::resources!(PickMode);
 
 fn orphans_and_mode(
     a: (
@@ -159,8 +162,8 @@ fn label_mode(
 }
 
 /// A ground item the loot filter has not checked yet: hidden ([`FilteredOut`]) until [`filter_labels`] does.
-#[derive(Component)]
 struct Unfiltered;
+anvil_ecs::components!(Unfiltered);
 
 const FILTER_BUDGET: core::time::Duration = core::time::Duration::from_millis(2);
 
@@ -287,21 +290,21 @@ fn filter_labels(
     }
 }
 
-#[derive(Component)]
 struct LootBeam(Entity);
+anvil_ecs::components!(LootBeam);
 
-#[derive(Component)]
 struct PendingBeam(&'static str);
+anvil_ecs::components!(PendingBeam);
 
 /// A ground item's centre of mass in its frame (`Actor::GetCenterOfMass`); the origin without a model.
-#[derive(Component)]
 struct CentreOfMass(Vec3);
+anvil_ecs::components!(CentreOfMass);
 
-#[derive(Component)]
 struct ItemDressed;
+anvil_ecs::components!(ItemDressed);
 
-#[derive(Component)]
 struct ModelBounds(gd_sim::bounds::Aabb);
+anvil_ecs::components!(ModelBounds);
 
 /// The pickable ground item (of `drawn`) whose model the cursor ray meets, the nearest along the ray
 /// (`InGameUIActorCapture::PickObjectUnderCursor`; only when no button is held on).
@@ -367,7 +370,7 @@ fn beam_record(
 ) -> Option<&'static str> {
     let key = gd_ui::character::rarity_key(r.display_color_index())?;
     db.get("records/game/gameiteminfo.dbr")?
-        .str(&format!("{key}ItemBeam{which}"))
+        .str(&text!(key, "ItemBeam", which))
         .filter(|s| !s.is_empty())
 }
 
@@ -430,7 +433,6 @@ fn beam_ends(
     }
 }
 
-#[derive(Component)]
 pub struct ItemLabel {
     pub owner: Entity,
     /// The stacked offset from the natural y (physical px), smoothed, and the shown offset moving towards it;
@@ -440,13 +442,14 @@ pub struct ItemLabel {
     backgrounds: [[f32; 4]; 2],
     lit: bool,
 }
+anvil_ecs::components!(ItemLabel);
 
 /// `records/ui/styles/rollover/style_itemsground.dbr` → `uiGroundItemRolloverStyle`
 /// (`InGameUI::LoadWorldDescStyle`).
 const LABEL_STYLE_HOLDER: &str = "records/ui/styles/rollover/style_itemsground.dbr";
 /// `UIWorldDescManager.labelLift` (40.0): the label's centre sits this far above the projected item.
 const LABEL_LIFT: f32 = 40.0;
-/// Text size + 6 (`UIWorldDescManager::FindWorldPosition`).
+/// Text size + 6 (`UIWorldDescManager::FindWorldPosition`), measured around the glyph ink ([`label_box`]).
 const LABEL_PAD: f32 = 3.0;
 /// Gap between stacked labels and the snap distance (`UIWorldDescManager::StackLabel`).
 const LABEL_GAP: f32 = 4.0;
@@ -682,6 +685,7 @@ fn label_box(
             UiSeq(seq.tick()),
             label_background(backgrounds[0]),
             Visibility::Hidden,
+            GlobalZIndex(gd_ui_kit::Z_WORLD_TEXT),
         ))
         .id();
     let style_path = rec
@@ -692,14 +696,35 @@ fn label_box(
     let text_node = match (style, font) {
         (Some(style), Some(font)) => {
             let size = style.scaled_size(s);
-            let v = fonts.loaded(font).bitmap(size, style.flags, text);
+            let v = fonts.loaded_mut(font).bitmap(size, style.flags, text);
+            // The box hugs the visible pixels: the layout extent and the glyph quads both carry empty space (the
+            // line's leading, the atlas cells' margins), which left the text low and right in the padded box.
+            // Vertically the ink is widened to the style's cap-to-descender band (the ink of "Hg", in layout
+            // coordinates), so every label of one style is equally tall whatever its letters.
+            let ink_y = |t: &gd_ui_kit::text::TextImage| {
+                (
+                    t.offset.y + t.ink[0].y as f32,
+                    t.offset.y + t.ink[1].y as f32,
+                )
+            };
+            let band = gd_ui_kit::text::rasterize(v.font(), v.atlas(), &style, size, "Hg")
+                .map_or((f32::MAX, f32::MIN), |t| ink_y(&t));
             let ti = gd_ui_kit::text::rasterize(v.font(), v.atlas(), &style, size, text);
-            let (w, h) = ti.as_ref().map_or((0.0, 0.0), |t| {
-                (t.layout.width as f32, t.layout.height as f32)
+            // (box width, box height, image offset inside the box)
+            let (w, h, at) = ti.as_ref().map_or((0.0, 0.0, Vec2::ZERO), |t| {
+                let (y0, y1) = ink_y(t);
+                let (top, bottom) = (band.0.min(y0), band.1.max(y1));
+                (
+                    (t.ink[1].x - t.ink[0].x) as f32,
+                    (bottom - top).round(),
+                    Vec2::new(-(t.ink[0].x as f32), (t.offset.y - top).round()),
+                )
             });
             let n = commands
                 .spawn((
                     Node {
+                        left: px(0.0),
+                        top: px(0.0),
                         width: px(w),
                         height: px(h),
                         ..default()
@@ -712,8 +737,8 @@ fn label_box(
                 let g = commands
                     .spawn((
                         Node {
-                            left: px(ti.offset.x.round()),
-                            top: px(ti.offset.y.round()),
+                            left: px(at.x),
+                            top: px(at.y),
                             width: px(ti.size.x as f32),
                             height: px(ti.size.y as f32),
                             ..default()
@@ -730,7 +755,10 @@ fn label_box(
             n
         }
         _ => {
-            warn!("loot label: style {style_path} or its font did not load");
+            warn!(
+                "loot label: style ",
+                style_path, " or its font did not load"
+            );
             commands.spawn((Node::default(), UiSeq(seq.tick()))).id()
         }
     };
@@ -1031,7 +1059,9 @@ fn place_labels(
     }
     let cursor = gd_ui_kit::cursor_px(&windows).map(|p| p / windows.scale_factor());
     let ko_item = match controller.0 {
-        gd_game::controller_target::Pick::Item(e) if options.int(Opt::MovementType) == 2 => Some(e),
+        gd_game_actors::controller_target::Pick::Item(e) if options.int(Opt::MovementType) == 2 => {
+            Some(e)
+        }
         _ => None,
     };
     let fresh = !buttons.any_pressed([MouseButton::Left, MouseButton::Right])

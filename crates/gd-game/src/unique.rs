@@ -25,7 +25,6 @@
 //! Other classes in these groups are not filtered by the engine. PORT: the draw uses
 //! [`gd_game_core::rng`].
 use crate::prelude::*;
-use anvil_ecs::system::SystemParam;
 use anvil_platform::collections::HashSet;
 use gd_formats::map::Uid;
 use gd_formats::sym::SymMap;
@@ -34,17 +33,19 @@ pub const UNIQUE: &str = "Unique Entities";
 pub const INVERSE: &str = "Inverse Unique Entities";
 
 /// The open map's instance groups (set by `gd_world` when it opens a map).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct InstanceGroups(pub gd_formats::map::sector::InstanceGroups);
+anvil_ecs::resources!(InstanceGroups);
 
 /// The uid chosen per group name and the rift arrival points.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct UniqueSelection {
     pub chosen: SymMap<Uid>,
     pub arrivals: HashSet<Uid>,
 }
+anvil_ecs::resources!(UniqueSelection);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Loader {
     Proxy,
     ScriptEntity,
@@ -82,10 +83,13 @@ impl UniqueSelection {
         }
         let pick = free[gd_game_core::rng::usize(0..free.len())];
         debug!(
-            "group {:?} ({}): {} members, chose {pick:?}",
+            "group ",
             g.name,
+            " (",
             g.kind,
-            g.entries.len()
+            "): ",
+            g.entries.len(),
+            " members",
         );
         self.chosen.insert(name, pick);
         pick == *uid
@@ -122,10 +126,11 @@ impl UniqueSelection {
     }
 }
 
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
 pub struct UniqueEntities<'w> {
     pub groups: Res<'w, InstanceGroups>,
     pub selection: ResMut<'w, UniqueSelection>,
+}
 }
 
 impl UniqueEntities<'_> {

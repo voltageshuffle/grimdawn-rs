@@ -2,8 +2,7 @@
 //! visible draws in transparent order and provides the scene depth for soft weather (the pass holds it read-only).
 //! Weather's particle buffer is CPU-authoritative: it reaches the shaders through the frame's `ShaderBufferFrame`
 //! address, and each draw is one [`WeatherDraw`] record in the frame arena (draw `i` is `firstInstance` `i`).
-use alloc::vec::Vec;
-use anvil_ecs::component::Component;
+use anvil_platform::vec::Vec;
 use anvil_scene::assets::{AssetId, Assets, Handle};
 use anvil_scene::image::Image;
 use anvil_scene::math::{Mat4, Vec3, Vec4};
@@ -18,7 +17,7 @@ use anvil_gfx::texture::GpuTextures;
 use anvil_gfx::view::{ViewAddrs, ViewUniform};
 
 /// The simulation's material asset, shared with the renderer without reversing crate layering.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WeatherMaterial {
     /// x: directional; y: soft particle.
     pub params: Vec4,
@@ -28,11 +27,11 @@ pub struct WeatherMaterial {
     pub order: u32,
 }
 
-#[derive(Component)]
 pub struct Ribbon;
+anvil_ecs::components!(Ribbon);
 
 /// A ribbon's look: its texture, a tint and whether it blends additively (else alpha).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RibbonMaterial {
     pub texture: Option<Handle<Image>>,
     /// In the renderer's gamma-space convention.
@@ -74,7 +73,7 @@ pub struct Weather {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 pub(super) struct WeatherPush {
     pub(super) view: u64,
     pub(super) draws: u64,
@@ -82,8 +81,10 @@ pub(super) struct WeatherPush {
     pub(super) _pad: u32,
 }
 
+anvil_base::unsafe_pod!(WeatherPush);
+
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 pub(super) struct WeatherDraw {
     pub(super) world_from_local: Mat4,
     /// x: directional weather.
@@ -93,6 +94,8 @@ pub(super) struct WeatherDraw {
     pub(super) image: u32,
     pub(super) smp: u32,
 }
+
+anvil_base::unsafe_pod!(WeatherDraw);
 
 /// All blend, weather/ribbon, soft and depth-convention variants.
 pub struct Pipelines {
@@ -109,7 +112,7 @@ impl Pipelines {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_weather_ribbon", &[])?;
         let pipelines = core::array::from_fn(|i| {
             let weather = i & 1 != 0;
@@ -170,7 +173,6 @@ pub struct Frame {
 }
 impl Frame {
     /// Prepare after mesh/texture upload and after the simulation filled the weather buffers.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,

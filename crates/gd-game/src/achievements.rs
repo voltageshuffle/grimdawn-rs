@@ -23,7 +23,7 @@ use crate::prelude::*;
 pub const ENGINE: &str = "records/game/gameengine.dbr";
 
 /// One achievement record (`achievement.tpl`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Achievement {
     pub id: String,
     /// Text tags.
@@ -53,7 +53,7 @@ pub struct Achievement {
 }
 
 /// A group: its button (`ButtonStaticText2` record) and achievements, in record order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Group {
     pub button: String,
     pub achievements: Vec<Achievement>,
@@ -111,10 +111,11 @@ pub fn groups(db: &gd_formats::vfs::Database) -> Vec<Group> {
 }
 
 /// The ids unlocked in this process.
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Achievements {
     pub unlocked: Vec<String>,
 }
+anvil_ecs::resources!(Achievements);
 
 impl Achievements {
     pub fn is_unlocked(&self, id: &str) -> bool {
@@ -124,20 +125,24 @@ impl Achievements {
 
 /// The `Kill` achievements' kill counters by id (`AchievementKill::OnCreatureKilled`); they live for the process,
 /// across sessions.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct KillCounts(pub gd_formats::sym::SymMap<u32>);
+anvil_ecs::resources!(KillCounts);
 
 /// Unlocks an achievement by id (`GameEngine::UnlockAchievement`).
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UnlockAchievement(pub String);
+anvil_ecs::messages!(UnlockAchievement);
 
 /// Marks an achievement unlocked without the text or event 62 (`Achievement::Sync`).
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SyncAchievement(pub String);
+anvil_ecs::messages!(SyncAchievement);
 
 /// Event 62: the achievement with this id was just unlocked.
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct AchievementUnlocked(pub String);
+anvil_ecs::messages!(AchievementUnlocked);
 
 /// The ids `GameEngine::ScriptEvent` unlocks for event `name`; `level`: the player's.
 pub fn script_event_unlocks(
@@ -211,7 +216,7 @@ pub fn at_least_difficulty(mode: gd_rules::mode::Mode, displayed: u32) -> bool {
 }
 
 /// Kill record -> the `Kill` achievements (group, index) listing it in `killDbrs`.
-pub type KillIndex = anvil_platform::collections::HashMap<Sym, Vec<(u16, u16)>>;
+pub type KillIndex = anvil_platform::collections::IdMap<Sym, Vec<(u16, u16)>>;
 
 pub fn kill_index(groups: &[Group]) -> KillIndex {
     let mut index = KillIndex::default();
@@ -361,7 +366,7 @@ pub fn stat_unlocks<'a>(groups: &'a [Group], ctx: &StatContext<'_>) -> Vec<&'a s
 /// reputation is truncated to an integer first.
 pub fn faction_unlocks<'a>(
     groups: &'a [Group],
-    factions: &crate::factions::PlayerFactions,
+    factions: &gd_game_core::factions::PlayerFactions,
 ) -> Vec<&'a str> {
     let all = gd_rules::faction::FACTION_COUNT;
     groups
@@ -433,14 +438,14 @@ fn achievement_checks(
             MessageWriter<SyncAchievement>,
         ),
         (
-            MessageReader<crate::combat::MonsterKilled>,
+            MessageReader<gd_game_actors::combat::MonsterKilled>,
             Res<gd_game_core::session::GameMode>,
             (
                 Option<Res<gd_game_core::session::LoadedCharacter>>,
                 Res<gd_game_core::session::Choice>,
             ),
-            crate::combat::KillCredit,
-            Query<(), With<crate::monsters::InEndlessDungeon>>,
+            gd_game_actors::combat::KillCredit,
+            Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
             Res<Achievements>,
             ResMut<KillCounts>,
             MessageWriter<UnlockAchievement>,
@@ -456,10 +461,10 @@ fn achievement_checks(
                 Option<Res<gd_game_core::progress::PlayerProgress>>,
             ),
             Res<crate::play_stats::PlayCounts>,
-            Option<Res<crate::factions::PlayerFactions>>,
+            Option<Res<gd_game_core::factions::PlayerFactions>>,
             Option<NonSend<gd_game_core::story::StoryRuntime>>,
             Query<Entity, With<gd_game_core::player::Player>>,
-            Query<&crate::pets::Pet, Without<gd_game_core::combat::Dead>>,
+            Query<&gd_game_actors::pets::Pet, Without<gd_game_core::combat::Dead>>,
             Query<
                 (
                     Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
@@ -521,12 +526,13 @@ fn script_events(
     }
 }
 
+anvil_ecs::system_param! {
 /// The achievement list, rebuilt per session (a session may mount another mod).
-#[derive(anvil_ecs::system::SystemParam)]
 struct GroupList<'w, 's> {
     data: Res<'w, gd_game_core::data::GameData>,
     fresh: gd_game_core::session::NewSession<'w, 's>,
     cached: Local<'s, Option<(Vec<Group>, KillIndex)>>,
+}
 }
 
 impl GroupList<'_, '_> {
@@ -594,17 +600,16 @@ fn token_events(
 }
 
 /// The `Kill` achievements' counting ([`kill_index`]).
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn kill_events(
-    mut killed: MessageReader<crate::combat::MonsterKilled>,
+    mut killed: MessageReader<gd_game_actors::combat::MonsterKilled>,
     list: &mut GroupList,
     mode: Res<gd_game_core::session::GameMode>,
     (loaded, choice): (
         Option<Res<gd_game_core::session::LoadedCharacter>>,
         Res<gd_game_core::session::Choice>,
     ),
-    credit: crate::combat::KillCredit,
-    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
+    credit: gd_game_actors::combat::KillCredit,
+    dungeon: Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
     state: Res<Achievements>,
     mut counts: ResMut<KillCounts>,
     mut out: MessageWriter<UnlockAchievement>,
@@ -643,7 +648,6 @@ fn kill_events(
 
 /// The periodic `Stat` / `Faction` checks (`AchievementManager::Update`, every 3 s); a session's first check is the
 /// sync.
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn periodic_events(
     time: Res<Time>,
     (mut timer, mut synced): (Local<f32>, Local<bool>),
@@ -656,10 +660,10 @@ fn periodic_events(
         Option<Res<gd_game_core::progress::PlayerProgress>>,
     ),
     counts: Res<crate::play_stats::PlayCounts>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
-    pets: Query<&crate::pets::Pet, Without<gd_game_core::combat::Dead>>,
+    pets: Query<&gd_game_actors::pets::Pet, Without<gd_game_core::combat::Dead>>,
     buffed: Query<
         (
             Option<&gd_game_core::skill_buffs::ReceivedBuffs>,
@@ -768,7 +772,7 @@ fn unlock(
         else {
             continue;
         };
-        info!("achievements: {id} unlocked");
+        info!("achievements: ", id, " unlocked");
         state.unlocked.push(id.clone());
         cinematic.write(gd_game_core::story::CinematicText {
             head: "tagAchievementUnlocked".into(),

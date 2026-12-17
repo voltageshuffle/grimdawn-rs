@@ -27,16 +27,18 @@
 //! `Quest2::Load` / `Conversation::Build`); expansion overrides take precedence
 //! foa > fg > aom > root. `text_<code>/language.def` holds the language's
 //! settings ([`LanguageDef`], `LocalizationManager::InitializeLanguage`).
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{borrow::ToOwned, format, string::String, vec::Vec};
 use core::ops::Range;
 
 use crate::vfs::Vfs;
 use anvil_platform::collections::{Entry, HashMap};
+use anvil_platform::text;
 
 /// One language of the engine's list: the `language` option's stored string, the archive
 /// code (`Text_<CODE>.arc` → `text_<code>/` in the VFS) and the dropdown's display name
 /// (`LocalizationManager::Load` / `GetLanguageName`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Language {
     pub option: &'static str,
     pub code: &'static str,
@@ -117,7 +119,7 @@ pub const LANGUAGES: &[Language] = &[
 /// (`LocalizationManager::InitializeLanguage`): keys match case-insensitively, a non-empty
 /// `separators` replaces the default `.?!` (zh ships `。`; ja/ko none), `wordmode=false` clears
 /// [`Self::word_mode`]. PORT: `word_mode` (CJK font word-wrap) is not applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LanguageDef {
     pub separators: String,
     pub word_mode: bool,
@@ -163,7 +165,7 @@ impl LanguageDef {
     /// Read `text_<code>/language.def` from the VFS; the default when absent
     /// (the English archive ships none).
     pub fn load(vfs: &Vfs, code: &str) -> Self {
-        match vfs.read(&format!("text_{code}/language.def")) {
+        match vfs.read(&text!("text_", code, "/language.def")) {
             Ok(data) => Self::parse(&data),
             Err(_) => Self::default(),
         }
@@ -179,12 +181,12 @@ impl LanguageDef {
 pub fn load_text_override(vfs: &Vfs, code: &str, source_path: &str) -> Option<Vec<String>> {
     let base = &source_path[source_path.rfind('/').map_or(0, |i| i + 1)..];
     let stem = &base[..base.rfind('.').unwrap_or(base.len())];
-    let dir = format!("text_{code}");
+    let dir = format!("text_", code);
     for candidate in [
-        format!("{dir}/foa/{stem}.txt"),
-        format!("{dir}/fg/{stem}.txt"),
-        format!("{dir}/aom/{stem}.txt"),
-        format!("{dir}/{stem}.txt"),
+        format!(dir, "/foa/", stem, ".txt"),
+        format!(dir, "/fg/", stem, ".txt"),
+        format!(dir, "/aom/", stem, ".txt"),
+        format!(dir, "/", stem, ".txt"),
     ] {
         if let Ok(data) = vfs.read(&candidate) {
             return Some(
@@ -202,7 +204,7 @@ pub fn load_text_override(vfs: &Vfs, code: &str, source_path: &str) -> Option<Ve
 /// (the `'static` is a lie bounded by `self`: blocks are never mutated or dropped before the table, and
 /// [`TagTable::get`] ties results to `&self`). Tables are rebuilt per mount and language, so the blocks are freed
 /// with the table.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TagTable {
     tags: HashMap<&'static str, &'static str>,
     blocks: Vec<String>,
@@ -214,7 +216,7 @@ pub struct TagTable {
 
 /// No tags: what a cache holds before the session's tags load.
 pub static NO_TAGS: TagTable = TagTable {
-    tags: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(0)),
+    tags: HashMap::with_hasher(anvil_platform::hash::FixedState),
     blocks: Vec::new(),
     duplicates: 0,
     malformed: 0,
@@ -368,16 +370,16 @@ pub fn strip_markup(s: &str) -> String {
 /// The grammatical forms a localised string can carry: `[xx]` markers in front of a variant
 /// (`InternalParam::StringToGender`: `ms`, `mp`, `fs`, `fp`, `ns`, `np` = 0..=5), used two ways:
 /// - a *noun* (item base name) starts with its own marker, `[fs]Hose`: it gives the gender and is
-///   not shown ([`noun`], [`marker`]);
+///   not shown (`noun`, `marker`);
 /// - an *adjective* (prefix / quality / style) lists one variant per form,
 ///   `[ms]Abgenutzter[fs]Abgenutzte[ns]Abgenutztes[mp]…`, and the noun's gender picks one
-///   ([`adjective`], `LocalizationManager::BuildFinalString`'s `%Na<i>`).
+///   (`adjective`, `LocalizationManager::BuildFinalString`'s `%Na<i>`).
 ///
 /// Player-sex strings use only `[ms]` / `[fs]`, as `[ms]Soldat[fs]Soldatin` or the bracketed
-/// `[[ms]Sterblicher[fs]Sterbliche]` ([`genderize`], `LocalizationManager::GenderizeText`).
+/// `[[ms]Sterblicher[fs]Sterbliche]` (`genderize`, `LocalizationManager::GenderizeText`).
 pub mod gender {
-    use alloc::borrow::Cow;
-    use alloc::string::String;
+    use anvil_platform::borrow::Cow;
+    use anvil_platform::string::String;
 
     const MARKERS: [&str; 6] = ["ms", "mp", "fs", "fp", "ns", "np"];
     /// Index of masculine singular, the default gender (a missing dependency reads as 0).

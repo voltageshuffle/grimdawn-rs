@@ -35,6 +35,7 @@
 //! The max power level is the length of `skillExperienceLevels` when it has
 //! more than one entry (`SkillProfile::LoadProfile`).
 use crate::prelude::*;
+use anvil_platform::text;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
@@ -47,7 +48,7 @@ pub(crate) fn affinity_index(name: &str) -> Option<usize> {
         .position(|a| a.eq_ignore_ascii_case(name.trim()))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Star {
     /// The star's skill record.
     pub skill: Sym,
@@ -58,7 +59,7 @@ pub struct Star {
     pub links: Vec<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Constellation {
     pub record: String,
     pub name_tag: String,
@@ -67,7 +68,7 @@ pub struct Constellation {
     pub stars: Vec<Star>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Devotions {
     pub list: Vec<Constellation>,
 }
@@ -75,9 +76,9 @@ pub struct Devotions {
 fn affinities(r: &gd_formats::arz::Record, value: &str, name: &str) -> [u32; 5] {
     let mut out = [0; 5];
     for n in 1..=5 {
-        let v = r.i32(&format!("{value}{n}")).unwrap_or(0);
+        let v = r.i32(&text!(value, n)).unwrap_or(0);
         if v > 0
-            && let Some(i) = r.str(&format!("{name}{n}")).and_then(affinity_index)
+            && let Some(i) = r.str(&text!(name, n)).and_then(affinity_index)
         {
             out[i] += v as u32;
         }
@@ -93,7 +94,7 @@ impl Devotions {
         let mut list = Vec::new();
         for n in 1..=200 {
             let Some(path) = m
-                .str(&format!("devotionConstellation{n}"))
+                .str(&text!("devotionConstellation", n))
                 .filter(|s| !s.is_empty())
             else {
                 continue;
@@ -104,7 +105,7 @@ impl Devotions {
             let buttons: Vec<_> = (1..=40)
                 .filter_map(|k| {
                     let b = c
-                        .str(&format!("devotionButton{k}"))
+                        .str(&text!("devotionButton", k))
                         .filter(|s| !s.is_empty())?;
                     Some((k, b, db.get(b)?))
                 })
@@ -119,7 +120,7 @@ impl Devotions {
                         br.f32("bitmapPositionY").unwrap_or(0.0),
                     ],
                     links: c
-                        .f32s(&format!("devotionLinks{k}"))
+                        .f32s(&text!("devotionLinks", k))
                         .iter()
                         .filter(|v| **v >= 1.0)
                         .filter_map(|v| buttons.iter().position(|x| x.0 == *v as usize))

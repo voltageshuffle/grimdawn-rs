@@ -25,7 +25,7 @@
 //!   `ConversationWindow::AddContinueButton`); a speech without replies gets "End Conversation"
 //!   (`ConversationWindow::AddEndButton`);
 //! - the background is a `bgColor` rect over the window, the border the
-//!   eight `*Texture` bitmaps around it ([`Ui::border`]); the close button
+//!   eight `*Texture` bitmaps around it ([`gd_ui_kit::Ui::border`]); the close button
 //!   (`closeButton`) sits `bitmapPosition` from the top-right corner and plays
 //!   its record's `soundNameDown` on press; the reply rows are drawn rows, not
 //!   button records, and have no click sound.
@@ -125,25 +125,26 @@ impl Plugin for DialogUiPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Row {
     Choose(u32),
     NextPage,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct DialogLayout {
     pub window: Option<URect>,
     pub rows: Vec<(URect, Row)>,
     pub close: Option<URect>,
     pub icon: Option<URect>,
 }
+anvil_ecs::resources!(DialogLayout);
 
 const DIALOG_ROOT: RootTag = RootTag("dialog");
 
 /// Hidden until the camera has rendered the NPC once ([`Portrait::warm`]).
-#[derive(Component)]
 struct PortraitNode;
+anvil_ecs::components!(PortraitNode);
 
 fn rows(view: &DialogView, fonts: &FontCache) -> Vec<(String, &'static str, Row)> {
     if !view.on_last_page() {
@@ -498,7 +499,8 @@ pub fn faction_lines(
     );
     if let Some(req) = tip.quest_req {
         standing = format!(
-            "{standing} {}",
+            standing,
+            " ",
             fmt("tagFactionQuestReq", vec![TextArg::Num(req as f32)])
         );
     }
@@ -589,13 +591,19 @@ pub fn clicks(
         } else if time.elapsed_secs() - since.1 >= secs && since.1 >= 0.0 {
             if let Some((_, r)) = layout.rows.get(row) {
                 since.1 = -1.0;
-                info!("dialog test: clicking row {row}");
+                info!("dialog test: clicking row ", row);
                 out.write(match r {
                     Row::Choose(s) => ConversationRequest::Choose(*s),
                     Row::NextPage => ConversationRequest::NextPage,
                 });
             } else if time.elapsed_secs() - since.1 < secs + 0.1 {
-                warn!("dialog test: no row {row} ({} rows)", layout.rows.len());
+                warn!(
+                    "dialog test: no row ",
+                    row,
+                    " (",
+                    layout.rows.len(),
+                    " rows)"
+                );
             }
         }
     }
@@ -645,7 +653,7 @@ struct PortraitGlow {
     size: UVec2,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Portrait {
     shot: Option<(Entity, u32)>,
     target: Option<(UVec2, Handle<Image>)>,
@@ -661,6 +669,7 @@ pub struct Portrait {
     /// The target point frozen at open (the engine's lock flag + `UISceneView::SetTarget` snapshot).
     locked_target: Option<Vec3>,
 }
+anvil_ecs::resources!(Portrait);
 
 fn portrait_target(
     sv: &SceneView,

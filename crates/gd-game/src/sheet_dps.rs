@@ -38,7 +38,7 @@ use gd_sim::equip::WeaponType;
 use gd_sim::stats::level_value;
 
 /// DPS values plus the display-name tags of the two mouse skills.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SheetDps {
     pub weapon: f32,
     /// The "Weapon Damage" row of the Damage Per Hit block: the weapon attack's two hand accumulators combined by
@@ -64,9 +64,9 @@ impl SheetDps {
     pub fn hit_text((min, max): (f32, f32)) -> String {
         let (a, b) = ((min + 0.5).floor() as i64, (max + 0.5).floor() as i64);
         if a == b || a == 0 {
-            format!("{a}")
+            format!(a)
         } else {
-            format!("{a} - {b}")
+            format!(a, " - ", b)
         }
     }
 
@@ -79,7 +79,7 @@ impl SheetDps {
         } else {
             left
         };
-        format!("{:.0}", (dps + 0.5).floor())
+        format!(Fixed((dps + 0.5).floor(), 0))
     }
 
     /// The DPS rollover's lines (`rolloverline5.tpl`): 2 the weapon attack's DPS, 3 / 4 the left /
@@ -347,11 +347,25 @@ fn skill_dps(i: &Inputs, skill: Sym, with_secondaries: bool) -> Option<SkillValu
             _ => spell_dps(&info),
         }
     };
-    log::debug!(
-        "sheet dps {skill}: damage {min1:.0}-{max1:.0} off {:.0}-{:.0} rate {:.3} cooldown {cooldown} cdr {cdr} -> {dps:.1}",
-        info.min[1],
-        info.max[1],
-        info.rate
+    anvil_platform::debug!(
+        "sheet dps ",
+        skill,
+        ": damage ",
+        Fixed(min1, 0),
+        "-",
+        Fixed(max1, 0),
+        " off ",
+        Fixed(info.min[1], 0),
+        "-",
+        Fixed(info.max[1], 0),
+        " rate ",
+        Fixed(info.rate, 3),
+        " cooldown ",
+        cooldown,
+        " cdr ",
+        cdr,
+        " -> ",
+        Fixed(dps, 1)
     );
     let hands = [(info.min[0], info.max[0]), (info.min[1], info.max[1])];
     // `CharacterWindow::BuildSkillDamageRollover`: the damage per hit is the sum of the rollover's lines
@@ -446,8 +460,9 @@ pub fn calculate(i: &Inputs) -> SheetDps {
 }
 
 /// Refreshed by [`update`] at most twice a second, the engine's character window rate.
-#[derive(crate::prelude::Resource, Default)]
+#[derive(Default)]
 pub struct SheetDpsValues(pub SheetDps);
+anvil_ecs::resources!(SheetDpsValues);
 
 pub struct UpdateState {
     wait: f32,
@@ -471,7 +486,6 @@ impl Default for UpdateState {
 
 /// Recomputes when the profile, hotbar, skills or gear changed, at most twice a second, once the
 /// combat rules are loaded.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn update(
     profiles: crate::prelude::Res<crate::prelude::Profiles>,
     mut fresh: gd_game_core::session::NewSession,
@@ -527,12 +541,7 @@ pub fn update(
         anims: character.anims,
     });
     if v != out.0 {
-        log::info!(
-            "sheet DPS: weapon {:.0} left {:?} right {:?}",
-            v.weapon,
-            v.left,
-            v.right
-        );
+        anvil_platform::info!("sheet DPS: weapon ", Fixed(v.weapon, 0));
         out.0 = v;
     }
 }
@@ -601,7 +610,13 @@ pub fn compare_dps(i: &Inputs, now: &Gear, with: &Gear, with_components: bool) -
                 g.hands.1,
             ),
         );
-        let links = crate::weapon_pool::build_links(data, trees, &loadout, &loadout.items, g.hands);
+        let links = gd_game_actors::weapon_pool::build_links(
+            data,
+            trees,
+            &loadout,
+            &loadout.items,
+            g.hands,
+        );
         let v = primary_dps(&Inputs {
             profile: &profile,
             loadout: &loadout,

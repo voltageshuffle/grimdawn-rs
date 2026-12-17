@@ -41,8 +41,7 @@
 use crate::prelude::*;
 use crate::state::inventory::InvLayout;
 use crate::{HudValues, UiPanels};
-use alloc::borrow::Cow;
-use anvil_ecs::system::SystemParam;
+use anvil_platform::borrow::Cow;
 use anvil_platform::collections::HashMap;
 use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
@@ -71,12 +70,12 @@ impl Plugin for TooltipPlugin {
     }
 }
 
-#[derive(Component)]
 struct TooltipBox {
     dx: f32,
     group: Vec2,
     size: Vec2,
 }
+anvil_ecs::components!(TooltipBox);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spot {
@@ -104,7 +103,7 @@ impl Spot {
     }
 }
 
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
 struct Gfx<'w> {
     data: Res<'w, GameData>,
     tex: ResMut<'w, Textures>,
@@ -124,6 +123,7 @@ struct Gfx<'w> {
     stack: Res<'w, crate::stack::StackWindow>,
     confirm: Res<'w, crate::apply::InvConfirm>,
     markets: Res<'w, gd_game::trade::Markets>,
+}
 }
 
 struct Placed {
@@ -186,7 +186,7 @@ fn layout(
     if let Some(f) = fonts.font(&gfx.data, default_style.font) {
         let sample = wrap_sample(screen_w);
         let size = default_style.scaled_size(s);
-        let v = fonts.loaded(f).bitmap(size, 0, sample);
+        let v = fonts.loaded_mut(f).bitmap(size, 0, sample);
         sample_w = measure_text(v.font(), size, 0, sample).0 as f32;
     }
     let max_total = if sample_w > 0.0 {
@@ -194,7 +194,10 @@ fn layout(
     } else {
         (360.0 * s).round()
     };
-    debug!("tooltip wrap: sample {sample_w} px, line limit {max_total} px (scale {s})");
+    debug!(
+        "tooltip wrap: sample ",
+        sample_w, " px, line limit ", max_total, " px (scale ", s, ")"
+    );
     let mut out = Vec::new();
     let (mut y, mut width) = (0.0f32, 0.0f32);
     // An item style's colour replaces the item's own name line only: the first `Name` line, the one `style_name`
@@ -229,7 +232,7 @@ fn layout(
             Some((h, Vec2::new(px(sz.x), px(sz.y))))
         });
         let line_h = {
-            let v = fonts.loaded(f).bitmap(size, st.flags, "A");
+            let v = fonts.loaded_mut(f).bitmap(size, st.flags, "A");
             measure_text(v.font(), size, st.flags, "A").1 as f32
         };
         if l.text.is_empty() && icon.is_none() {
@@ -251,11 +254,11 @@ fn layout(
         let mut carry = String::new();
         let mut first = true;
         for part in text.split('\n') {
-            let part_c = format!("{carry}{part}");
+            let part_c = format!(carry, part);
             carry = active_color(&part_c);
             let max_w = room(first).trunc();
             let measure = |t: &str| {
-                let v = fonts.loaded(f).bitmap(size, st.flags, t);
+                let v = fonts.loaded_mut(f).bitmap(size, st.flags, t);
                 bitmap_width(v.font(), size, st.flags, t)
             };
             for row in wrap_by(&part_c, max_w, measure) {

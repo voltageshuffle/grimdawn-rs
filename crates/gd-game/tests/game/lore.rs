@@ -7,13 +7,15 @@ use gd_game::testing::{TempDir, TestGame};
 
 const NEW_NOTE: &str = "records/items/loreobjects/loreobject_aetherialcity_02.dbr";
 
-#[test]
+#[test_case]
 fn lore_codex_loads_cleans_and_saves() {
     let Some(mut new) = TestGame::new_character("Lore Keeper", false, false) else {
         return;
     };
     new.spawn_player();
-    let mut src = Gdc::parse(&std::fs::read(new.save_now()).unwrap()).unwrap();
+    let mut src = Gdc::parse(&anvil_platform::fs::read(&new.save_now()).ok().unwrap())
+        .ok()
+        .unwrap();
     // Three collected notes (by record name: the name index is unordered).
     let data = new.data();
     drop(new);
@@ -26,13 +28,15 @@ fn lore_codex_loads_cleans_and_saves() {
         .collect();
     notes.sort_unstable();
     notes.truncate(3);
-    assert_eq!(notes.len(), 3, "the database has lore notes");
+    assert!(notes.len() == 3);
     // A record that is not a note is dropped at load (`CleanLoreCodex`).
     let bogus = "records/items/lootchests/chestloottables/a01_moneygenerator.dbr".to_string();
     src.notes.notes = core::iter::once(bogus.clone()).chain(notes).collect();
     let tmp = TempDir::new("gd-lore-test");
-    let edited = format!("{}/player.gdc", tmp.path());
-    std::fs::write(&edited, src.encode().unwrap()).unwrap();
+    let edited = format!(tmp.path(), "/player.gdc");
+    anvil_platform::fs::write(&edited, &src.encode().ok().unwrap())
+        .ok()
+        .unwrap();
     let mut g = TestGame::with_save(&edited).expect("the game is installed");
     g.flat_ground(Vec3::ZERO, 24.0);
     g.spawn_player();
@@ -45,11 +49,7 @@ fn lore_codex_loads_cleans_and_saves() {
                 .iter()
                 .all(|n| gd_game::lore::is_note(data.db, n))
     );
-    assert_eq!(
-        codex.notes[..],
-        src.notes.notes[1..],
-        "the save's notes in order"
-    );
+    assert!(codex.notes[..] == src.notes.notes[1..]);
     // A collected note goes back into the save.
     g.app
         .world_mut()
@@ -57,7 +57,13 @@ fn lore_codex_loads_cleans_and_saves() {
         .notes
         .push(NEW_NOTE.into());
     let written = g.save_now();
-    let saved = Gdc::parse(&std::fs::read(&written).expect("player.gdc written")).unwrap();
-    assert_eq!(saved.notes.notes.len(), codex.notes.len() + 1);
-    assert_eq!(saved.notes.notes.last().map(String::as_str), Some(NEW_NOTE));
+    let saved = Gdc::parse(
+        &anvil_platform::fs::read(&written)
+            .ok()
+            .expect("player.gdc written"),
+    )
+    .ok()
+    .unwrap();
+    assert!(saved.notes.notes.len() == codex.notes.len() + 1);
+    assert!(saved.notes.notes.last().map(String::as_str) == Some(NEW_NOTE));
 }

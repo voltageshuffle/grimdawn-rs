@@ -1,4 +1,4 @@
-//! The summon skills' pet sizing and counts; nav-dependent spot geometry is in `gd_game::pets::placement`.
+//! The summon skills' pet sizing and counts; nav-dependent spot geometry is in `gd_game_actors::pets::placement`.
 use gd_formats::arz::Record;
 
 /// `NavManager::fillPointSetMaxDistance`.

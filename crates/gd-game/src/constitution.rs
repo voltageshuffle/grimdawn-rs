@@ -5,7 +5,7 @@
 //!   level-up (`Character::ReceiveExperience`) set `CharacterBio::ReloadValues`' flag, and the next
 //!   `CharacterBio::Update` sets life, energy and constitution to their maximum and empties the restore pools.
 //! - A change of `characterConstitutionModifier` keeps the ratio `cur / limit` (1.0 when the old limit is ~0)
-//!   (`CharacterBio::UpdateResources` flags it, as for life and energy: [`crate::player::rebuild_profile`]); a flat
+//!   (`CharacterBio::UpdateResources` flags it, as for life and energy: [`gd_game_actors::player::rebuild_profile`]); a flat
 //!   change of the limit leaves `cur` as it is.
 //! - Food adds `min(limit, limit * bonusConstitutionPercent * 0.01 + cur)` then `min(limit, cur + bonusConstitutionPoints)`.
 //! - Drain, per tick while life > 0, not in combat, no damage taken this tick, `cur > 0` and life < max life:
@@ -38,9 +38,9 @@
 //! - Tutorials (`CharacterBio::Update`, main player): in that out-of-combat, undamaged tick, hurt (life below the
 //!   maximum) unlocks page [`REGEN_TUTORIAL`], and a constitution of 1 or less page [`DEPLETED_TUTORIAL`], whether
 //!   or not anything was drained.
-use crate::combat::{AttackMade, CounterHit, LinkedAttack};
 use crate::points::SpendAttribute;
 use crate::prelude::*;
+use gd_game_actors::combat::{AttackMade, CounterHit, LinkedAttack};
 use gd_game_core::casting::{Caster, PotionOverTime, UsePotion};
 use gd_game_core::combat::{CombatSet, Combatant, Dead};
 use gd_game_core::data::GameData;
@@ -53,7 +53,7 @@ pub const REGEN_TUTORIAL: u32 = 0x2C;
 pub const DEPLETED_TUTORIAL: u32 = 0x2D;
 
 /// The player's constitution (engine `CharacterBio.constitution`).
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Constitution {
     pub current: f32,
     /// The limit `current` was last scaled to.
@@ -67,6 +67,7 @@ pub struct Constitution {
     /// Dead: refill to the limit on revival (the bio's re-init).
     restore: bool,
 }
+anvil_ecs::components!(Constitution);
 
 impl Constitution {
     pub fn full(limit: f32, life: f32) -> Self {
@@ -142,7 +143,6 @@ fn rates(data: &GameData) -> Rates {
     (idle, [percent(false), percent(true)])
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn constitution_tick(
     profiles: Res<Profiles>,
     time: Res<Time>,
@@ -215,7 +215,7 @@ fn constitution_tick(
         // Life lost since the last update (`CharacterBio::SubtractLife`), not a lowered maximum.
         let damaged = cb.life < c.last_life.min(max_life);
         // `CharacterBio::Update` with the bio untainted: life and constitution held at their maxima (the energy:
-        // [`crate::casting`]'s `regen_and_cooldowns`). Taken from it by an attack made or taken, a potion, an
+        // [`gd_game_actors::casting`]'s `regen_and_cooldowns`). Taken from it by an attack made or taken, a potion, an
         // attribute point, a loss of life or spent energy ([`Caster::spend`]).
         let untainted = match caster.as_mut() {
             Some(k) if k.untainted => {

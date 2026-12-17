@@ -22,8 +22,17 @@
 //! i - 1). PORT: files decode in `decode` (PCM WAV and Ogg Vorbis) and the bus plays through an
 //! output stream on the selected `soundDevice`; Apply reopens it without dropping the voice queue.
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 #![allow(clippy::type_complexity)] // engine query tuples
-extern crate alloc;
+
+#[cfg(test)]
+anvil_platform::test_entry!();
 
 /// The ECS-core surface this crate uses (see `gd_game_core::prelude`), plus the small camera/window
 /// crates: no render stack.
@@ -33,10 +42,10 @@ pub mod prelude {
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
+    pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::transform::prelude::*;
-    pub use log::{debug, info, warn};
 }
 
 use crate::prelude::*;
@@ -79,8 +88,8 @@ impl Plugin for GameAudioPlugin {
                     (
                         frame::sessions_and_voices,
                         frame::requests_and_loops
-                            .after(gd_game::combat_sounds::CombatSoundsSet)
-                            .after(gd_game::casting::CastingSet),
+                            .after(gd_game_actors::combat_sounds::CombatSoundsSet)
+                            .after(gd_game_actors::casting::CastingSet),
                         frame::emitters_and_preload,
                     )
                         .chain(),
@@ -99,7 +108,7 @@ impl Plugin for GameAudioPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Sounds {
     /// File ids by interned path (`Sym::index`): a file's id is its index in `files` for good (a mod change only
     /// empties the slots).
@@ -132,3 +141,4 @@ pub struct Sounds {
     /// Owns the mixing state and the voices; moved to the new device on a `soundDevice` change.
     bus_out: Option<mixer::BusSink>,
 }
+anvil_ecs::resources!(Sounds);

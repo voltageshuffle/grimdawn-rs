@@ -1,4 +1,4 @@
-//! Keyboard Only's controller targeting, the game side (rule: `gd_game::controller_target`): every frame in
+//! Keyboard Only's controller targeting, the game side (rule: `gd_game_actors::controller_target`): every frame in
 //! `movementType` 2 the candidates around the player are gathered, [`ControllerPick`] keeps the pick (the hover
 //! target, `hover.rs`; the ground label selection, `loot.rs`) and gd-game gets the controller's cursor record
 //! (`ControllerTarget`: the picked enemy or NPC and its coordinates, else an empty record).
@@ -26,11 +26,11 @@
 //! the mesh top is the record's mesh bounds x its `scale`.
 use crate::prelude::*;
 use crate::record_facts::RecordFacts;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::IdMap;
 use gd_formats::options::Opt;
 use gd_formats::ui::{Rect as URect, Widget};
-use gd_game::combat::{hiding, side_ref_of};
-use gd_game::controller_target::{
+use gd_game_actors::combat::{hiding, side_ref_of};
+use gd_game_actors::controller_target::{
     Candidate, ControllerTarget, FixedKind, Kind, Pick, SCAN_RADIUS, Targeting, pick,
 };
 use gd_game_core::data::GameData;
@@ -57,10 +57,11 @@ impl Plugin for ControllerTargetPlugin {
     }
 }
 
-#[derive(Resource, Default, Clone, PartialEq, Debug)]
+#[derive(Default, Clone, PartialEq)]
 pub struct ControllerPick(pub Pick, pub Option<MarkerFacts>);
+anvil_ecs::resources!(ControllerPick);
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct MarkerFacts {
     pub record: &'static str,
     /// 50 for a character, 70 for a breakable or another object, 0 for a riftgate.
@@ -103,10 +104,10 @@ type Foes<'w, 's> = Query<
         Entity,
         &'static GlobalTransform,
         &'static gd_render::character::Character,
-        Option<&'static gd_game::combat::MonsterAi>,
-        Option<&'static gd_game::pets::Pet>,
-        gd_game::combat::VictimSide,
-        Has<gd_game::combat::Invincible>,
+        Option<&'static gd_game_actors::combat::MonsterAi>,
+        Option<&'static gd_game_actors::pets::Pet>,
+        gd_game_actors::combat::VictimSide,
+        Has<gd_game_actors::combat::Invincible>,
     ),
     (Without<gd_game_core::combat::Dead>, Without<Player>),
 >;
@@ -122,7 +123,7 @@ type Npcs<'w, 's> = Query<
     ),
     (
         Without<gd_game_core::monsters::Monster>,
-        Without<gd_game::pets::Pet>,
+        Without<gd_game_actors::pets::Pet>,
         Without<Player>,
         Without<gd_game_core::combat::Dead>,
         Without<crate::doll::DollBody>,
@@ -229,7 +230,7 @@ fn targeting(
         Npcs,
     ),
     fixed: Fixed,
-    devotion: Option<Res<gd_game::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     (rift_map, dialog, altar): (
         Res<gd_game::riftgates::RiftgateMap>,
         Res<gd_game::conversation::Conversation>,
@@ -387,14 +388,14 @@ fn targeting(
 /// A character's foe candidate (`InGameUI::CollectEnemyCandidates`); `record_invincible` is asked only for one
 /// that is invincible now.
 fn foe_kind(
-    side: gd_game::combat::SideRef,
-    ai: Option<&gd_game::combat::MonsterAi>,
-    pet: Option<&gd_game::pets::Pet>,
+    side: gd_game_actors::combat::SideRef,
+    ai: Option<&gd_game_actors::combat::MonsterAi>,
+    pet: Option<&gd_game_actors::pets::Pet>,
     hiding: bool,
     invincible: bool,
     record_invincible: impl FnOnce() -> bool,
 ) -> Option<Kind> {
-    if !gd_game::combat::Side::Player.foe(side) {
+    if !gd_game_actors::combat::Side::Player.foe(side) {
         return None;
     }
     // `Pet`'s vtable has `Monster::IsTargetable` and `Character::CausesAnger`.
@@ -414,7 +415,7 @@ fn foe_kind(
 /// (`r`: the player's radius), their record and marker lift.
 fn fixed_candidates(
     (chests, doors, shrines, gates, altars, graves, portals, exits, buffs): &Fixed,
-    devotion: Option<&gd_game::devotion::DevotionState>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
     r: f32,
     fact: &mut impl FnMut(&'static str) -> RecFacts,
     out: &mut impl FnMut(Candidate, &'static str, f32),
@@ -526,7 +527,7 @@ fn fixed_candidates(
     }
 }
 
-/// The Interact key (key action 54, `gd_game::controller_target::interact_pick`).
+/// The Interact key (key action 54, `gd_game_actors::controller_target::interact_pick`).
 /// PORT: NPCs the port keeps hidden are left out.
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn interact_key(
@@ -540,9 +541,9 @@ fn interact_key(
     >,
     npcs: Npcs,
     fixed: Fixed,
-    devotion: Option<Res<gd_game::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     (mut facts, fonts): (ResMut<RecordFacts>, Res<FontCache>),
-    mut out: MessageWriter<gd_game::controller_target::UseObject>,
+    mut out: MessageWriter<gd_game_actors::controller_target::UseObject>,
 ) {
     if capture.0 || !bindings.just_pressed(gd_ui_kit::keys::INTERACT, &keys) {
         return;
@@ -569,14 +570,14 @@ fn interact_key(
             });
         }
     }
-    if let Some(e) = gd_game::controller_target::interact_pick(me, &list) {
-        debug!("interact: {e:?}");
-        out.write(gd_game::controller_target::UseObject(e));
+    if let Some(e) = gd_game_actors::controller_target::interact_pick(me, &list) {
+        debug!("interact: ", e);
+        out.write(gd_game_actors::controller_target::UseObject(e));
     }
 }
 
-#[derive(Component)]
 struct MarkerRoot;
+anvil_ecs::components!(MarkerRoot);
 
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn marker(
@@ -588,7 +589,7 @@ fn marker(
     cams: Query<(&Camera, &GlobalTransform, &gd_game_core::camera::GameCamera)>,
     objects: Query<&GlobalTransform>,
     mut roots: Query<(Entity, &mut Node, &mut UiTransform), With<MarkerRoot>>,
-    mut tops: Local<HashMap<usize, (f32, f32, f32)>>,
+    mut tops: Local<IdMap<usize, (f32, f32, f32)>>,
     mut shown: Local<Option<(bool, UVec2, u32)>>,
     real: Res<RealTime>,
     mut assets: gd_ui_kit::UiAssets,

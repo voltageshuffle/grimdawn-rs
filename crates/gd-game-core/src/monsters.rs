@@ -1,19 +1,128 @@
-//! The [`Monster`] component (record, level, proxy slot) and the [`FactionPack`] every creature's record
-//! gives it. Spawning, AI and session state are gd-game's `monsters`.
+//! The [`Monster`] component (record, level, proxy slot), the [`FactionPack`] every creature's record gives it,
+//! the worn gear ([`Worn`]), what each proxy spawned this session ([`ProxyStates`]) and the player's faction
+//! resolvers ([`is_foe`], [`player_pack`]). Spawning and AI are gd-game's `monsters`.
+use crate::factions::PlayerFactions;
 use crate::prelude::*;
+use anvil_platform::collections::HashMap;
 
-#[derive(Component, Clone, Debug)]
+/// Items a monster wears (`Character::LoadLoot`): they count in its combat profile and drop on
+/// death unless Broken.
+pub struct Worn {
+    pub items: Vec<gd_formats::save::item::Item>,
+    pub resolved: Vec<gd_sim::items::ResolvedItem>,
+}
+anvil_ecs::components!(Worn);
+
+#[derive(Clone)]
+pub struct MonsterState {
+    pub record: Sym,
+    /// The record's classification ([`MonsterInfo::class`]), resolved when the state is made.
+    pub class: Class,
+    pub level: i32,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub variant: u32,
+    pub alive: bool,
+    /// Held back by an ambush proxy until it releases it.
+    pub pending: bool,
+    /// A level placement's scale; None: the record's.
+    pub scale: Option<f32>,
+    /// `Character.inEndlessDungeon`: the monster's level (region) is in the Shattered Realm dungeon when its level
+    /// populates (`Monster::InitialUpdate`; a pool's `ProxyPool::CreateEntry` sets it too). Kept with the state like
+    /// `Monster::RestoreState` keeps it.
+    pub in_dungeon: bool,
+}
+
+/// A monster flagged `Character.inEndlessDungeon`: its game balance reads the dungeon's adjustment pak instead of
+/// the altar's Ascendant paks ([`gd_sim::actor::monster_full`]). Spawned from [`MonsterState::in_dungeon`]; a summon
+/// and a death actor inherit it from the monster that made them (the engine tests the region at
+/// `Monster::InitialUpdate`, where they appear). A story-spawned monster (`spawn_story_proxy`) is tested the same
+/// way, by the map region holding its position (gd-game's `monsters::in_dungeon_at`).
+pub struct InEndlessDungeon;
+anvil_ecs::components!(InEndlessDungeon);
+
+/// What each proxy (level, entity index) spawned this session.
+#[derive(Default)]
+pub struct ProxyStates(pub HashMap<(usize, u32), Vec<MonsterState>>);
+anvil_ecs::resources!(ProxyStates);
+
+const PLAYER_PACK: &str = "records/controllers/factions/faction_player.dbr";
+
+/// Whether the player treats `record` as a foe (`FactionManager::IsFoe`): the creature's faction
+/// is its `factions` pack's `myFaction` (no pack: never a foe); the player's own value for that
+/// faction decides when non-zero (foe below 0), else the creature pack's `factionPlayer` does.
+pub fn is_foe(
+    db: &gd_formats::vfs::Database,
+    factions: Option<&PlayerFactions>,
+    record: &str,
+) -> bool {
+    let Some(pack) = db.get(record).and_then(|r| {
+        r.str("factions")
+            .filter(|p| !p.is_empty())
+            .and_then(|p| db.get(p))
+    }) else {
+        return false;
+    };
+    let Some(t) = pack.str("myFaction").and_then(gd_rules::faction::type_of) else {
+        return false;
+    };
+    let mine = player_value(db, factions, t);
+    if mine != 0.0 {
+        return mine < 0.0;
+    }
+    pack.f32("factionPlayer").unwrap_or(0.0) < 0.0
+}
+
+/// The player's value for faction `t`: the session's, else the player record's pack.
+pub fn player_value(
+    db: &gd_formats::vfs::Database,
+    factions: Option<&PlayerFactions>,
+    t: usize,
+) -> f32 {
+    let saved = factions.and_then(|f| f.list.get(t).map(|x| x.value));
+    saved.unwrap_or_else(|| {
+        let key = gd_rules::faction::KEYS.get(t).copied().unwrap_or_default();
+        db.get(PLAYER_PACK).and_then(|p| p.f32(key)).unwrap_or(0.0)
+    })
+}
+
+/// The player's faction pack as `Monster::JoinMe` copies it onto a monster joining him: the
+/// player record pack's `myFaction` and the player's values.
+pub fn player_pack(
+    db: &gd_formats::vfs::Database,
+    factions: Option<&PlayerFactions>,
+) -> FactionPack {
+    FactionPack::new(
+        db.get(PLAYER_PACK)
+            .and_then(|p| p.str("myFaction").and_then(gd_rules::faction::type_of))
+            .unwrap_or(0),
+        |t| player_value(db, factions, t),
+    )
+}
+
+/// Creatures that are not the player's foes: plain NPCs that cannot be attacked, unless they
+/// fight (gd-game's `monsters::is_fighter`).
+pub fn is_friendly(
+    db: &gd_formats::vfs::Database,
+    factions: Option<&PlayerFactions>,
+    record: &str,
+) -> bool {
+    !is_foe(db, factions, record)
+}
+
+#[derive(Clone)]
 pub struct Monster {
     pub record: Sym,
     pub level: i32,
     /// (level, proxy entity, index in its spawn list).
     pub slot: (usize, u32, usize),
 }
+anvil_ecs::components!(Monster);
 
 /// A monster's faction pack (`FactionPack::Load`): its own faction (`myFaction`) and, per faction (keyed like
 /// [`gd_rules::faction::KEYS`]), only what `IsFriend` reads of its value: non-zero and negative. Plain 16 bytes, so
 /// a copy per side lookup costs less than an `Arc` clone and `IsFoe` touches no pointer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FactionPack {
     /// Bit `t` (t < 47): the value for faction `t` is non-zero. Bits 48..: `myFaction + 1` (never 0).
     nz: core::num::NonZeroU64,
@@ -98,7 +207,7 @@ impl FactionPack {
 
 /// A record's `monsterClassification` (`GameEngine::ResolveMonsterClassificationEnum`; an unknown string is
 /// Common).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Class {
     #[default]
     Common,
@@ -168,14 +277,14 @@ pub const RANKS: [&str; 8] = [
 
 /// A reputation reduction past a rank: `factionValue<rank>` (the index into [`RANKS`] + 1 as `rank`, 0: none)
 /// and the fraction cut.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct RankCut {
     pub rank: u8,
     pub reduction: f32,
 }
 
 /// What a kill adjusts in the killer's reputation (`FactionPack::Adjust`), per [`Class::pack_class`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct KillTier {
     pub penalty: f32,
     pub penalty_cut: RankCut,
@@ -185,7 +294,7 @@ pub struct KillTier {
 }
 
 /// A monster's faction pack as a kill reads it ([`MonsterInfo::pack`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct KillPack {
     pub name: &'static str,
     /// The pack record's interned name.
@@ -199,7 +308,7 @@ pub struct KillPack {
 }
 
 /// A monster record's values every kill consumer reads, baked once per record ([`MonsterInfo::of`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct MonsterInfo {
     pub class: Class,
     /// `Monster::GiveExperience`: the record's `giveXP` (missing: true).
@@ -234,20 +343,20 @@ impl MonsterInfo {
                 let lower = class.to_ascii_lowercase();
                 let cut = |start: &str, reduction: &str| RankCut {
                     rank: pack
-                        .str(&alloc::format!("{lower}{start}"))
+                        .str(&anvil_platform::format!(lower, start))
                         .map_or(0, rank_index),
                     reduction: pack
-                        .f32(&alloc::format!("{lower}{reduction}"))
+                        .f32(&anvil_platform::format!(lower, reduction))
                         .unwrap_or(0.0),
                 };
                 tier.penalty = pack
-                    .f32(&alloc::format!("killPenalty{class}"))
+                    .f32(&anvil_platform::format!("killPenalty", class))
                     .unwrap_or(0.0);
                 tier.penalty_cut = cut("KillPenaltyReductionStart", "KillPenaltyReduction");
                 tier.gain_cut = cut("MonsterGainReductionStart", "MonsterGainReduction");
                 for (n, b) in tier.bonus.iter_mut().enumerate() {
                     *b = pack
-                        .f32(&alloc::format!("killBonus{}{class}", n + 1))
+                        .f32(&anvil_platform::format!("killBonus", n + 1, class))
                         .unwrap_or(0.0);
                 }
             }
@@ -255,7 +364,11 @@ impl MonsterInfo {
             let mut bonus_len = 0;
             while bonus_len < 3 {
                 let Some(i) = pack
-                    .str(&alloc::format!("killBonus{}Faction", bonus_len + 1))
+                    .str(&anvil_platform::format!(
+                        "killBonus",
+                        bonus_len + 1,
+                        "Faction"
+                    ))
                     .and_then(gd_rules::faction::type_of)
                 else {
                     break;

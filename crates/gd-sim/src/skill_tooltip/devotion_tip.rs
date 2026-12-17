@@ -3,7 +3,7 @@ use super::*;
 
 /// Why a devotion star is not taken (the lines after the stats,
 /// `GenerateUIDevotionText`'s `SkillReasons` part).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub enum DevStatus {
     /// Taken: `ActiveDevotion`.
     #[default]
@@ -24,7 +24,7 @@ pub enum DevStatus {
 /// first that holds): untaken, the price above
 /// the money, the aether cost above the crystals held, the constellation's affinity needed by
 /// constellations (itself: self locked), a star that a taken star needs, else the price.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum DevReclaim {
     /// `tagReclaimNoPoints` (the star is not taken).
     NoPoints,
@@ -43,7 +43,7 @@ pub enum DevReclaim {
 }
 
 /// What the devotion tooltip reads from the game state.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DevotionTip {
     /// The skill the power is bound to (record path).
     pub bound: Option<Sym>,
@@ -100,7 +100,7 @@ pub fn devotion_lines(ctx: &SkillTipCtx, skill: &str, tip: &DevotionTip) -> Vec<
     if power {
         out.push(line(
             class::EFFECT_NAME,
-            format!("{name}{}", autocast_suffix(ctx, rec)),
+            format!(name, autocast_suffix(ctx, rec)),
         ));
         if !desc.is_empty() {
             out.push(line(class::EFFECT_DESCRIPTION, desc));

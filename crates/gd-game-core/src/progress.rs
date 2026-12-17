@@ -2,25 +2,27 @@ use crate::prelude::*;
 use gd_sim::progress::Progress;
 
 /// The player gained levels (profile rebuilt at `level` with full life; the game refills energy).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct LeveledUp {
     pub player: Entity,
     pub level: i32,
     pub gained: u32,
 }
+anvil_ecs::messages!(LeveledUp);
 
 /// The player was granted unspent points (events 49 / 50); several grants of one frame / level-up are one message.
-#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct PointsGained {
     pub skill: bool,
     pub attribute: bool,
 }
+anvil_ecs::messages!(PointsGained);
 
-#[derive(Resource)]
 pub struct PlayerProgress {
     pub progress: Progress,
     pub gold: u64,
 }
+anvil_ecs::resources!(PlayerProgress);
 
 impl PlayerProgress {
     pub fn from_save(loaded: Option<&crate::session::LoadedCharacter>) -> Self {

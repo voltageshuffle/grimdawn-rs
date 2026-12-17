@@ -32,7 +32,7 @@ use super::state::Coords;
 use crate::prelude::*;
 use gd_formats::sym::Sym;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AreaTrigger {
     pub id: u32,
     pub record: Sym,
@@ -65,7 +65,7 @@ pub struct AreaTrigger {
 /// ([`AreaTrigger::collect`]).
 pub type Candidate = (u32, [f32; 3]);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct TriggerCall {
     pub trigger: u32,
     /// Hook function handle ([`AreaTrigger::on_enter`]).
@@ -75,7 +75,7 @@ pub struct TriggerCall {
 
 /// A trigger whose countdown expired with `inside` collected and a `shouldTrigger` hook (`function`) to ask
 /// for each of them before its step ends (`Story::update_triggers`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Hooked {
     pub trigger: u32,
     pub function: u32,

@@ -10,12 +10,13 @@
 use crate::msh::{Coords, Mesh, MifBlock, parse_mif};
 use crate::sym::Sym;
 use crate::util::{Reader, latin1_cow};
-use alloc::{boxed::Box, string::String, vec::Vec};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use anyhow::{Context, Result, bail};
+use anvil_platform::{boxed::Box, string::String, vec::Vec};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Key {
     pub translation: [f32; 3],
     /// Engine convention (already conjugated relative to the file).
@@ -104,7 +105,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// Shortest-path slerp from `a` to `b`, linear when nearly parallel (engine `Quaternion::Slerp`), with
 /// everything that depends on the two quaternions alone evaluated once: a segment between fixed keys
 /// is sampled many times at different `t`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Slerp {
     a: [f32; 4],
     /// `b`, negated when the dot product is negative (the short way round).
@@ -168,14 +169,14 @@ pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 /// One bone's keys. The columns are the same data as [`Self::keys`], split per component for
 /// sampling (two adjacent frames of a component share a cache line instead of striding 56-byte
 /// keys); the rotation slerps between keys are built once.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Track {
     pub bone: String,
     pub keys: Vec<Key>,
     columns: KeyColumns,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct KeyColumns {
     t: Vec<[f32; 3]>,
     /// `t[last] - t[0]`: the translation a looped clip adds per cycle (zero for one key).
@@ -191,7 +192,7 @@ struct KeyColumns {
     constant: Option<Key>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Stretch {
     s: Vec<[f32; 3]>,
     /// Segments as [`KeyColumns::rot`].
@@ -336,7 +337,7 @@ impl Track {
 
 /// A trailer `CallbackPoint` / `CreateEntity` / `RemoveEntity` block with its frame read once
 /// ([`Animation::events`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct TrailerEvent {
     /// `CallbackPoint`: the block's `frame` (0 when absent); entity events: its `frame` (-1 when absent).
     pub frame: f32,
@@ -347,7 +348,7 @@ pub struct TrailerEvent {
 /// parsed once at load so events carry a `Copy` id; every other name is [`Callback::Other`].
 macro_rules! callbacks {
     ($($v:ident = $n:literal),* $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum Callback {
             $($v,)*
             Other,
@@ -430,7 +431,7 @@ impl Callback {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum TrailerEventKind {
     Callback(Callback),
     Entity {
@@ -441,7 +442,7 @@ pub enum TrailerEventKind {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Animation {
     /// 1 = headerless legacy, 2 = "ANM\x02".
     pub version: u32,
@@ -464,7 +465,7 @@ pub struct Animation {
 pub struct TrackMap {
     /// [`Mesh::skeleton`] of the bones it was built for.
     skeleton: u64,
-    next: spin::Once<Box<TrackMap>>,
+    next: anvil_platform::sync::Once<Box<TrackMap>>,
     /// Each track's bone index in the skeleton (`u16::MAX`: a bone it lacks).
     pub bones: Vec<u16>,
     /// The tracks cover every bone of the skeleton, so a sample overwrites a whole pose.
@@ -474,7 +475,7 @@ pub struct TrackMap {
 }
 
 #[derive(Default)]
-struct TrackMaps(spin::Once<Box<TrackMap>>);
+struct TrackMaps(anvil_platform::sync::Once<Box<TrackMap>>);
 
 impl Clone for TrackMaps {
     fn clone(&self) -> Self {
@@ -482,14 +483,8 @@ impl Clone for TrackMaps {
     }
 }
 
-impl core::fmt::Debug for TrackMaps {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("TrackMaps")
-    }
-}
-
 /// `PhysicsUtil::GetEffectEnum` (Engine.dll).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RagdollEffect {
     /// 0: the bodies keep the character's motion.
     Crumple,
@@ -514,7 +509,7 @@ impl RagdollEffect {
 /// block (`GraphicsAnim::GetRagDollEffectType` & co.). A skill captures its clip's block
 /// (`Skill::CaptureAnimationRagDollInfo`); its `effectType` is the hit's ragdoll effect when the skill names
 /// none. Only the effect is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RagdollData {
     /// `effectType`; `None` when the block lacks it.
     pub effect: Option<RagdollEffect>,
@@ -561,7 +556,7 @@ impl Animation {
     pub fn header(data: &[u8]) -> Result<(u32, u32)> {
         let body = match data {
             [b'A', b'N', b'M', 2, rest @ ..] => rest,
-            [b'A', b'N', b'M', v, ..] => bail!("unsupported ANM version {v}"),
+            [b'A', b'N', b'M', v, ..] => bail!("unsupported ANM version ", v),
             _ => data,
         };
         let mut r = Reader::new(body);
@@ -572,7 +567,7 @@ impl Animation {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let (version, body) = if data.len() >= 4 && &data[..3] == b"ANM" {
             if data[3] != 2 {
-                bail!("unsupported ANM version {}", data[3]);
+                bail!("unsupported ANM version ", data[3]);
             }
             (2, &data[4..])
         } else {
@@ -583,7 +578,7 @@ impl Animation {
         let num_frames = r.u32()?;
         let frame_rate = r.u32()?;
         if !(0..=4096).contains(&nbones) {
-            bail!("bad bone count {nbones}");
+            bail!("bad bone count ", nbones);
         }
         let mut tracks = Vec::with_capacity(nbones as usize);
         for _ in 0..nbones {
@@ -649,7 +644,7 @@ impl Animation {
                     .unwrap_or(u16::MAX)
             })
             .collect();
-        let mut covered = alloc::vec![false; mesh.bones.len()];
+        let mut covered = anvil_platform::vec![false; mesh.bones.len()];
         for &b in &bones {
             if let Some(c) = covered.get_mut(b as usize) {
                 *c = true;
@@ -668,7 +663,7 @@ impl Animation {
             .collect();
         TrackMap {
             skeleton: mesh.skeleton,
-            next: spin::Once::new(),
+            next: anvil_platform::sync::Once::new(),
             full: covered.iter().all(|&c| c),
             bones,
             by_bone,

@@ -47,13 +47,13 @@ pub const GROUPS: [(usize, &str); 26] = [
     (4, "tagCraftingMaterials"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Row {
     Header(usize),
     Recipe(usize),
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct CraftList {
     pub recipes: Vec<Recipe>,
     pub enhancement: Option<String>,
@@ -62,6 +62,7 @@ pub struct CraftList {
     pub bitmap: Option<String>,
     pub search_lines_ready: bool,
 }
+anvil_ecs::resources!(CraftList);
 
 impl CraftList {
     pub fn build(

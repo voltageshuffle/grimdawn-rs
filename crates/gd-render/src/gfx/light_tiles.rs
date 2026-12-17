@@ -25,7 +25,7 @@
 //! The grid covers the main view's target from its top left, row-major with y down like `SV_Position`; the projection
 //! is the world camera's perspective (reverse-Z, infinite far, near plane distance in `clip_from_view.w_axis.z`).
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_gfx::gpu;
 use anvil_gfx::view::ViewUniform;
@@ -53,19 +53,16 @@ impl LightTiles {
         height: u32,
     ) -> u64 {
         // The record always holds the header (`render::env::EnvGpu::to_vec4s`).
-        debug_assert!(env.len() >= 5, "the env record holds its header");
+        debug_assert!(env.len() >= 5);
         let n = env[3][3] as usize;
-        debug_assert!(
-            n <= 64 && env.len() >= 5 + 2 * n,
-            "env holds at most 64 lights"
-        );
+        debug_assert!(n <= 64 && env.len() >= 5 + 2 * n);
         if n == 0 {
-            debug_assert!(env[4][1..] == [0.0; 3], "the header lanes are free");
+            debug_assert!(env[4][1..] == [0.0; 3]);
             return arena.push_slice(env).address;
         }
         let tiles_x = width.div_ceil(1 << TILE_SHIFT);
         let tiles_y = height.div_ceil(1 << TILE_SHIFT);
-        debug_assert!(tiles_x < 1 << 24, "the grid width fits the shape lane");
+        debug_assert!(tiles_x < 1 << 24);
         self.masks.clear();
         self.masks.resize((tiles_x * tiles_y) as usize, 0);
         let proj = &view.clip_from_view;
@@ -123,9 +120,9 @@ impl LightTiles {
         header[3] = f32::from_bits(TILE_SHIFT << 24 | tiles_x);
         let (bytes, range) = arena.alloc(size_of_val(env));
         let (head, tail) = bytes.split_at_mut(4 * 16);
-        head.copy_from_slice(bytemuck::cast_slice(&env[..4]));
-        tail[..16].copy_from_slice(bytemuck::bytes_of(&header));
-        tail[16..size_of_val(env) - 4 * 16].copy_from_slice(bytemuck::cast_slice(&env[5..]));
+        head.copy_from_slice(anvil_base::pod::cast_slice(&env[..4]));
+        tail[..16].copy_from_slice(anvil_base::pod::bytes_of(&header));
+        tail[16..size_of_val(env) - 4 * 16].copy_from_slice(anvil_base::pod::cast_slice(&env[5..]));
         range.address
     }
 }

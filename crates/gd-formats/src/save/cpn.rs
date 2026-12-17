@@ -27,10 +27,10 @@
 //! clamped above (the global maximum is a runtime value).
 use super::cipher::{bytes_to_string, string_to_bytes};
 use crate::util::Reader;
-use alloc::{string::String, vec::Vec};
-use anyhow::Result;
+use anvil_platform::error::Result;
+use anvil_platform::{string::String, vec::Vec};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PlayMenu {
     pub character: String,
     pub game_name: String,

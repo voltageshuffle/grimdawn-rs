@@ -1,5 +1,5 @@
 //! Floating world texts ("+252 Iron"): game event 27
-//! ([`gd_game::floating::FloatingText`]), shown by the game window's
+//! ([`gd_game_actors::floating::FloatingText`]), shown by the game window's
 //! floating-text list.
 //!
 //! Grim Dawn.exe: the game window registers a handler for event 27
@@ -37,7 +37,7 @@
 //! colour with the entry's alpha; the line is font size × scale × 0.009 m
 //! tall and glyph widths are 1.33 × that height / the font's line height
 //! per font pixel. PORT: rasterised at the style's size and scaled; the text is drawn over the
-//! scene (no depth test).
+//! scene (no depth test), under every HUD group and window (`gd_ui_kit::Z_WORLD_TEXT`).
 //!
 //! Combat numbers: flag 0x40 sets the direction to
 //! normalize(3 × `rand` in [−1, 1]) (`FloatingTextList::RandomDirection`); 0x80 keeps a list of
@@ -48,7 +48,7 @@
 //! (update); the text then drops the object (it does not follow it).
 use super::text::FontCache;
 use crate::prelude::*;
-use gd_game::floating::FloatingText;
+use gd_game_actors::floating::FloatingText;
 use gd_game_core::data::GameData;
 use gd_game_core::floating::TextArg;
 use gd_render::model::BodyPoint;
@@ -89,7 +89,6 @@ struct Entry {
     head: BodyPoint,
 }
 
-#[derive(Resource)]
 pub struct FloatingTexts {
     entries: Vec<Entry>,
     /// The 0x10 side toggle (`FloatingTextList.sideToggle`).
@@ -100,6 +99,7 @@ pub struct FloatingTexts {
     /// The 0x40 combat-number scatter: a seeded RNG, separate from gameplay RNG.
     scatter: gd_rules::Rng,
 }
+anvil_ecs::resources!(FloatingTexts);
 
 const SCATTER_SEED: u32 = 0x5CA7_7E21;
 
@@ -125,7 +125,6 @@ const CRIT_OFFSETS: [(f32, f32); 7] = [
 ];
 
 pub fn format_tag(text: &str, args: &[i64]) -> String {
-    use core::fmt::Write;
     let mut out = text.to_owned();
     let (mut pat, mut val) = (String::new(), String::new());
     for (i, a) in args.iter().enumerate() {
@@ -133,13 +132,13 @@ pub fn format_tag(text: &str, args: &[i64]) -> String {
             break;
         }
         val.clear();
-        write!(val, "{a}").unwrap();
+        fmt!(val, a);
         for braced in [true, false] {
             pat.clear();
             if braced {
-                write!(pat, "{{%d{i}}}").unwrap();
+                fmt!(pat, '{', "%d", i, '}');
             } else {
-                write!(pat, "%d{i}").unwrap();
+                fmt!(pat, "%d", i);
             }
             if out.contains(pat.as_str()) {
                 out = out.replace(pat.as_str(), &val);
@@ -304,7 +303,7 @@ fn add_texts(
                         ..default()
                     },
                     UiSeq(seq.tick()),
-                    GlobalZIndex(1),
+                    GlobalZIndex(gd_ui_kit::Z_WORLD_TEXT),
                 ))
                 .id()
         });

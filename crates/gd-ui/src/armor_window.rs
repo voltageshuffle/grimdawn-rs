@@ -38,7 +38,7 @@ pub const ROWS: [(&str, usize); 6] = [
     ("feet", 4),
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Measures {
     pub names: [f32; 6],
     pub armor: f32,
@@ -54,7 +54,7 @@ pub struct Measures {
     pub line_spacing: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Layout {
     pub size: Vec2,
     pub titles: [Vec2; 3],
@@ -149,13 +149,13 @@ pub fn draw(ui: &mut Ui, rec: &gd_formats::arz::Record, armor: &ArmorBreakdown, 
     };
     for (i, (stem, v)) in ROWS.iter().enumerate() {
         let row = armor.rows[*v];
-        let name_tb = text_box(ui, field(&format!("{stem}Text")));
+        let name_tb = text_box(ui, field(&text!(stem, "Text")));
         let name = title_text(ui, name_tb.as_ref());
         let (a, a0) = number_text(ui.fonts, row.armor, false);
         let (c, c0) = number_text(ui.fonts, row.chance, true);
         let (b, b0) = number_text(ui.fonts, row.absorption, true);
         let tbs = ["Number", "HitNumber", "AbsorptionNumber"]
-            .map(|k| text_box(ui, field(&format!("{stem}{k}"))));
+            .map(|k| text_box(ui, field(&text!(stem, k))));
         m.names[i] = width(ui, &name_tb, &name);
         m.armor = m.armor.max(width(ui, &tbs[0], &a));
         m.hit = m.hit.max(width(ui, &tbs[1], &c));

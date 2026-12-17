@@ -46,11 +46,12 @@ impl Plugin for AscendantPlugin {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 struct AltarLooks {
     shown: Option<bool>,
     fx: Option<Entity>,
 }
+anvil_ecs::components!(AltarLooks);
 
 /// A new altar gets its model and its shown state once its model is built (the dressing seam; [`AltarLooks`]
 /// marks a dressed one).

@@ -126,18 +126,19 @@ pub const DEFAULT_KEYS: [(u32, u32, u32); 57] = [
 /// (`alt`, used while `movementType` is 1 or 2). `KeyMap::SetDefaultBindings`: the keyboard map has Move_Forward /
 /// Backward / Left / Right (63 to 66) on W / S / A / D, the skills window (2) on N, action 32 on B, the weapon swap's
 /// primary key (34) and Move (51) unbound.
-#[derive(Resource, Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct KeyBindings {
     pub keys: KeyMap,
     pub alt: KeyMap,
     pub mode: i32,
     mouse: MouseCodes,
 }
+anvil_ecs::resources!(KeyBindings);
 
 /// The mouse's key codes 145 to 152 this frame (Wheel Up, Wheel Down, Middle Mouse, Mouse 4 to 8): bit `code − 145`
 /// of `pressed`, `+ 8` just pressed, `+ 16` just released. Written past change detection ([`mouse_codes`]) and
 /// ignored by equality, so a frame's input does not mark the bindings changed.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default)]
 struct MouseCodes(u32);
 
 impl PartialEq for MouseCodes {

@@ -87,21 +87,21 @@ impl Plugin for OverheadPlugin {
     }
 }
 
-#[derive(Component)]
 struct OverheadRoot;
+anvil_ecs::components!(OverheadRoot);
 
-#[derive(Component)]
 struct MonsterBar {
     owner: Entity,
     frame: u32,
 }
+anvil_ecs::components!(MonsterBar);
 
-#[derive(Component)]
 struct OverheadFill {
     w: f32,
     full: UVec2,
     inv: f32,
 }
+anvil_ecs::components!(OverheadFill);
 
 impl OverheadFill {
     fn set(&self, node: &mut Mut<Node>, img: &mut Mut<ImageNode>, ratio: f32) {
@@ -140,7 +140,7 @@ fn spawn_widget_root(
                 ..default()
             },
             UiSeq(seq.tick()),
-            GlobalZIndex(-1),
+            GlobalZIndex(gd_ui_kit::Z_WORLD_TEXT),
         ))
         .id()
 }
@@ -216,7 +216,7 @@ struct PlayerWidget {
 fn player_text(fonts: &super::text::FontCache, (cur, max): (i64, i64)) -> String {
     let fmt = fonts.tag("tagHUDHealth_Head");
     if fmt == "tagHUDHealth_Head" {
-        format!("({}/{})", thousands(cur), thousands(max))
+        format!("(", thousands(cur), "/", thousands(max), ")")
     } else {
         fmt.replace("{%t0}", "%t0")
             .replace("{%t1}", "%t1")
@@ -304,7 +304,7 @@ fn player_health(
     let same = shown.as_ref().is_some_and(|w| w.key == key);
     super::retire_roots(
         &mut commands,
-        roots.iter().map(|(e, f)| (e, f.0)),
+        || roots.iter().map(|(e, f)| (e, f.0)),
         frame.0,
         !same,
         show == (false, false),
@@ -408,7 +408,7 @@ fn record_facts(
     data: &GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
     meshes: &anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
-    factions: Option<&gd_game::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     record: &str,
 ) -> RecordFacts {
     let rec = data.db.get(record);
@@ -435,7 +435,7 @@ fn record_facts(
         desc_offset: f("worldDescOffset"),
         icon_offset: f("interactIconPosition"),
         classification,
-        foe: gd_game::monsters::is_foe(data.db, factions, record),
+        foe: gd_game_core::monsters::is_foe(data.db, factions, record),
         foe_version: factions.map_or(0, |f| f.version),
     }
 }
@@ -450,8 +450,8 @@ type BarSubjects<'w, 's> = Query<
         &'static GlobalTransform,
         &'static gd_game_core::combat::Combatant,
         Option<&'static gd_game_core::monsters::Monster>,
-        Option<&'static gd_game::pets::Pet>,
-        Option<&'static gd_game::combat::MonsterAi>,
+        Option<&'static gd_game_actors::pets::Pet>,
+        Option<&'static gd_game_actors::combat::MonsterAi>,
         Option<&'static InheritedVisibility>,
     ),
     (
@@ -459,7 +459,7 @@ type BarSubjects<'w, 's> = Query<
         Without<Player>,
         Or<(
             With<gd_game_core::monsters::Monster>,
-            With<gd_game::pets::Pet>,
+            With<gd_game_actors::pets::Pet>,
         )>,
     ),
 >;
@@ -530,8 +530,8 @@ fn monster_bars(
     mut bars: Query<(Entity, &MonsterBar, &mut Node), Without<OverheadFill>>,
     frame: Res<anvil_app::frame::FrameCount>,
     options: Res<gd_game_core::options::GameOptions>,
-    factions: Option<Res<gd_game::factions::PlayerFactions>>,
-    mut facts: Local<anvil_platform::collections::HashMap<usize, RecordFacts>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
+    mut facts: Local<anvil_platform::collections::IdMap<usize, RecordFacts>>,
     (mut shown, mut live, mut text_buf): (
         Local<Vec<(Entity, Drawn)>>,
         Local<Vec<(Entity, Seen)>>,
@@ -599,7 +599,7 @@ fn monster_bars(
             (f.top, f.top_known) = (top, true);
         }
         if f.foe_version != faction_version {
-            f.foe = gd_game::monsters::is_foe(data.db, factions.as_deref(), record);
+            f.foe = gd_game_core::monsters::is_foe(data.db, factions.as_deref(), record);
             f.foe_version = faction_version;
         }
         if is_monster && !f.foe {

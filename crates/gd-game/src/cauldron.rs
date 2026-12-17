@@ -69,7 +69,7 @@ fn cauldron_window(
 }
 
 /// `Open(None)`: without a cauldron (test hook). `Page`: 0 health, 1 energy. `slot`: 0 or 1.
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum PotionRequest {
     Open(Option<Entity>),
     Close,
@@ -77,9 +77,10 @@ pub enum PotionRequest {
     Container(Sym),
     Modifier { skill: Sym, slot: usize },
 }
+anvil_ecs::messages!(PotionRequest);
 
 /// `version` changes with every change.
-#[derive(Resource, Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PotionWindow {
     pub open: bool,
     pub cauldron: Option<Entity>,
@@ -87,6 +88,7 @@ pub struct PotionWindow {
     pub page: usize,
     pub version: u64,
 }
+anvil_ecs::resources!(PotionWindow);
 
 pub fn is_cauldron(rec: &gd_formats::arz::Record) -> bool {
     rec.class == "NpcCauldron"
@@ -134,8 +136,8 @@ pub fn reach_cauldron(
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<Player>,
@@ -165,7 +167,6 @@ pub fn reach_cauldron(
     out.write(PotionRequest::Open(Some(e)));
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn run_window(
     mut commands: Commands,
     data: Res<GameData>,
@@ -210,7 +211,7 @@ pub fn run_window(
                 match gd_sim::potions::choose_container(data.db, &mut loadout.skills, *skill) {
                     Ok(()) => {
                         info!(
-                            "potions window: container {}",
+                            "potions window: container ",
                             skill.as_str().rsplit('/').next().unwrap_or("")
                         );
                         wipe_switched_off(
@@ -222,7 +223,7 @@ pub fn run_window(
                             &mut loadout,
                         );
                     }
-                    Err(e) => info!("potions window: cannot choose {skill}: {e}"),
+                    Err(e) => info!("potions window: cannot choose ", skill, ": ", e),
                 }
             }
             PotionRequest::Modifier { skill, slot } if window.open => {
@@ -232,14 +233,16 @@ pub fn run_window(
                     .find(|t| t.modifiers.iter().any(|m| m == skill))
                     .is_some_and(|t| gd_sim::potions::slots_enabled(&loadout.skills, t));
                 if !enabled {
-                    info!("potions window: no container chosen for {skill}");
+                    info!("potions window: no container chosen for ", skill);
                     continue;
                 }
                 match gd_sim::potions::place_modifier(data.db, &mut loadout.skills, *skill, *slot) {
                     Ok(()) => {
                         info!(
-                            "potions window: modifier {} in slot {slot}",
-                            skill.as_str().rsplit('/').next().unwrap_or("")
+                            "potions window: modifier ",
+                            skill.as_str().rsplit('/').next().unwrap_or(""),
+                            " in slot ",
+                            slot
                         );
                         wipe_switched_off(
                             &mut commands,
@@ -250,7 +253,7 @@ pub fn run_window(
                             &mut loadout,
                         );
                     }
-                    Err(e) => info!("potions window: cannot choose {skill}: {e}"),
+                    Err(e) => info!("potions window: cannot choose ", skill, ": ", e),
                 }
             }
             _ => {}
@@ -284,7 +287,7 @@ fn wipe_switched_off(
         .collect();
     let gone = loadout.buffs.stop_where(|b| off.contains(&b));
     if !gone.is_empty() {
-        crate::skill_buffs::timed_buffs_ended(commands, data, fx, player, at, &gone);
+        gd_game_actors::skill_buffs::timed_buffs_ended(commands, data, fx, player, at, &gone);
         commands.entity(player).try_put(ProfileDirty);
     }
 }

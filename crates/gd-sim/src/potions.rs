@@ -138,7 +138,7 @@ pub fn apply_unlock(db: &Database, book: &mut SkillBook, item: &Record) {
 
 pub const PLAYER: &str = "records/creatures/pc/malepc01.dbr";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct PotionTree {
     pub potion: Option<Sym>,
     pub containers: Vec<Sym>,
@@ -316,7 +316,7 @@ fn set_level(book: &mut SkillBook, skill: Sym, level: u32) {
 
 /// A potion's combo bitmap (`Skill_ChargePotion::GetPotionBitmap` /
 /// `GetPotionMask` / `GetMaskTopOffset` / `GetMaskBottomOffset`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct PotionBitmap {
     pub texture: String,
     pub mask: String,

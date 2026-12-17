@@ -20,10 +20,16 @@
 //! level-local position; entity rotation rows are the object's local axes.
 #![allow(clippy::type_complexity)] // engine query tuples
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
-extern crate alloc;
 #[cfg(test)]
-extern crate std;
+anvil_platform::test_entry!();
 
 /// The ECS-core surface this crate uses (see `gd_game_core::prelude`); meshes/lights come from `anvil-scene`,
 /// not the render stack.
@@ -34,18 +40,18 @@ pub mod prelude {
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;
-    pub use log::{debug, info, warn};
 }
 
 pub mod decoration_anim;
 
 use crate::prelude::*;
-use alloc::collections::VecDeque;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::collections::{DenseMap, HashSet, IdSet};
 use anvil_platform::time::Instant;
 use anvil_scene::assets::AssetId;
 use anvil_scene::math::Affine3A;
@@ -54,9 +60,10 @@ use core::time::Duration;
 use gd_formats::map::{Level, MapFile, RegionInfo};
 use gd_formats::msh::Mesh as Msh;
 use gd_formats::sym::Sym;
+use gd_game_actors::nav::Nav;
 use gd_game_core::character::mesh_of;
 use gd_game_core::data::GameData;
-use gd_game_core::levels::{LOAD_RADIUS, UNLOAD_RADIUS, region_origin};
+use gd_game_core::levels::{LOAD_RADIUS, Levels, StreamFocus, UNLOAD_RADIUS, region_origin};
 use gd_game_core::save::MapLayout;
 use gd_render::character::CharAssets;
 use gd_render::model::{self, ModelCache};
@@ -100,47 +107,47 @@ impl Plugin for WorldPlugin {
 }
 
 /// The streamed world's bookkeeping; the map itself is [`gd_game_core::save::MapLayout`].
-#[derive(Resource)]
 pub struct StreamedMap {
+    // The four job tables are swept every frame (poll, retain, cancel) and hold a few levels: Dense.
     /// Levels being read and parsed in the background.
-    reading: HashMap<usize, Job<anyhow::Result<Parsed>>>,
+    reading: DenseMap<usize, Job<anvil_platform::error::Result<Parsed>>>,
     /// Levels being built in the background (their terrain layers decode meanwhile, [`TerrainLayers::ensure`]).
-    building: HashMap<usize, Job<anyhow::Result<LevelCpu>>>,
+    building: DenseMap<usize, Job<anvil_platform::error::Result<LevelCpu>>>,
     /// Built levels waiting for their terrain layers to decode.
-    composing: HashMap<usize, LevelCpu>,
-    failed: HashSet<usize>,
-    spawning: HashMap<usize, SpawnJob>,
+    composing: DenseMap<usize, LevelCpu>,
+    failed: IdSet<usize>,
+    spawning: DenseMap<usize, SpawnJob>,
 }
+anvil_ecs::resources!(StreamedMap);
 
 /// A level read from the map: what its build needs.
 struct Parsed {
     level: Level,
     region: RegionInfo,
     /// The `TerrainType` records of the level's terrain layers.
-    layers: Vec<Sym>,
+    layers: ArrayVec<Sym, 16>,
 }
 
-use gd_game::nav::Nav;
-use gd_game_core::levels::{Levels, StreamFocus};
-
-/// A teleport's destination, loaded while the player is still at the start (`gd_game::teleport::TeleportActivity`):
+/// A teleport's destination, loaded while the player is still at the start (`gd_game_actors::teleport::TeleportActivity`):
 /// levels stream around it as around [`StreamFocus`] and none near it unloads. Set and cleared by
 /// `doors::travel_screen`. PORT: the levels within [`LOAD_RADIUS`] (the engine's: the regions in the view frustum).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct TravelPreload(pub Option<Vec3>);
+anvil_ecs::resources!(TravelPreload);
 
 const LINGER: Duration = Duration::from_secs(45);
 /// At most this many unloaded levels linger; the oldest goes first.
 const LINGER_LEVELS: usize = 8;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Lingering {
     /// The levels unloaded this frame, taken by [`linger_unloaded`] before their roots despawn (a cancelled
     /// spawn may have no root yet).
     unloaded: Vec<(Option<Entity>, Vec<Handle<model::ModelAsset>>)>,
-    levels: VecDeque<Linger>,
+    levels: ArrayVec<Linger, LINGER_LEVELS>,
     released: u64,
 }
+anvil_ecs::resources!(Lingering);
 
 struct Linger {
     until: Duration,
@@ -180,20 +187,20 @@ fn linger_unloaded(
                 }
             });
         }
-        lingering.levels.push_back(Linger {
+        if lingering.levels.is_full() {
+            // The oldest goes first.
+            lingering.levels.remove(0);
+            lingering.released += 1;
+        }
+        lingering.levels.push(Linger {
             until: now + LINGER,
             _models: models,
         });
     }
     let l = &mut *lingering;
-    while l
-        .levels
-        .front()
-        .is_some_and(|f| f.until <= now || l.levels.len() > LINGER_LEVELS)
-    {
-        l.levels.pop_front();
-        l.released += 1;
-    }
+    let expired = l.levels.iter().take_while(|f| f.until <= now).count();
+    l.levels.remove_range(..expired);
+    l.released += expired as u64;
 }
 
 impl StreamedMap {
@@ -227,7 +234,7 @@ fn open_world_map(
     data: &GameData,
     gd_map: Option<&str>,
     choice: &gd_game_core::session::Choice,
-) -> anyhow::Result<MapFile> {
+) -> anvil_platform::error::Result<MapFile> {
     // A Crucible arena or a custom game's map, else `GD_MAP`, else the campaign's world.
     let res = (choice.game_mode() != 0)
         .then(|| choice.map_path())
@@ -249,28 +256,32 @@ pub fn open_world(world: &mut World) {
     let gd_map: Option<String> = None;
     let choice = world.resource::<gd_game_core::session::Choice>();
     let map = open_world_map(world.resource::<GameData>(), gd_map.as_deref(), choice)
+        .ok()
         .expect("open world map");
     install_world(world, map);
 }
 
 fn install_world(world: &mut World, mut map: MapFile) {
     info!(
-        "world: {} regions, {} spawn points",
+        "world: ",
         map.regions.len(),
-        map.spawn_points.len()
+        " regions, ",
+        map.spawn_points.len(),
+        " spawn points"
     );
     let later = map
         .sector_data
         .tail_layers()
         .map(|t| t.later.clone())
         .unwrap_or_else(|e| {
-            warn!("sector level limits / challenge areas: {e:#}");
+            warn!("sector level limits / challenge areas: ", e);
             Default::default()
         });
     info!(
-        "{} area level limits, {} challenge areas",
         later.level_limits.len(),
-        later.challenge.len()
+        " area level limits, ",
+        later.challenge.len(),
+        " challenge areas"
     );
     world.insert_resource(gd_game::unique::InstanceGroups(core::mem::take(
         &mut map.instance_groups,
@@ -283,20 +294,19 @@ fn install_world(world: &mut World, mut map: MapFile) {
         layers.cancel_all();
     }
     let streamed = StreamedMap {
-        reading: HashMap::default(),
-        building: HashMap::default(),
-        composing: HashMap::default(),
-        failed: HashSet::default(),
-        spawning: HashMap::default(),
+        reading: DenseMap::default(),
+        building: DenseMap::default(),
+        composing: DenseMap::default(),
+        failed: IdSet::default(),
+        spawning: DenseMap::default(),
     };
     world.insert_resource(StreamFocus(focus));
-    world.insert_resource(
-        Levels::new(later.level_limits)
-            .with_challenges(later.challenge)
-            .with_damages(later.damage),
-    );
+    world.insert_resource(Levels::new(later.level_limits));
+    let mut levels = world.resource_mut::<Levels>();
+    levels.challenges = later.challenge;
+    levels.damages = later.damage;
     // `build_patrol_groups` reads the instance groups again from the new map.
-    world.insert_resource(gd_game::patrol::PatrolGroups::default());
+    world.insert_resource(gd_game_actors::patrol::PatrolGroups::default());
     world.insert_resource(streamed);
 }
 
@@ -310,7 +320,7 @@ fn stream_levels(
     layout: Res<MapLayout>,
     mut commands: Commands,
     mut nav: ResMut<Nav>,
-    mut coll: ResMut<gd_game::collision::WorldCollision>,
+    mut coll: ResMut<gd_game_actors::collision::WorldCollision>,
     mut receivers: ResMut<gd_render::decal::DecalReceivers>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut lingering: ResMut<Lingering>,
@@ -358,13 +368,12 @@ fn stream_levels(
         reading.insert(i, Job::spawn(move || read_parsed(&data, &name, region)));
     }
     // Dropping a build still in flight cancels it.
-    reading.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
-    building.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
-    composing.retain(|&i, _| dist(i) <= UNLOAD_RADIUS);
+    reading.retain(|i, _| dist(i) <= UNLOAD_RADIUS);
+    building.retain(|i, _| dist(i) <= UNLOAD_RADIUS);
+    composing.retain(|i, _| dist(i) <= UNLOAD_RADIUS);
     // Cancel an unwanted spawn in flight (its partial root despawns in `Last`).
     let cancel: Vec<usize> = spawning
         .keys()
-        .copied()
         .filter(|&i| dist(i) > UNLOAD_RADIUS)
         .collect();
     for i in cancel {
@@ -493,7 +502,7 @@ fn build_decal(
     // (`Decal::GetOpacity`) and removes it at its `life` (`Decal::UpdateSelf`),
     // level decals too; a timeless one keeps the shared material and static batching.
     // PORT: the entity's scale stretches the decal.
-    let s = Vec3::from(e.scale());
+    let s = Vec3::from(e.scale);
     let (w, h) = (
         dec.width * s.x.abs().max(1e-3),
         dec.height * s.z.abs().max(1e-3),
@@ -686,7 +695,7 @@ fn entity_transform(e: &gd_formats::map::level::Entity, origin: Vec3, scale: Vec
 }
 
 fn placed_scale(e: &gd_formats::map::level::Entity, record: f32) -> Vec3 {
-    let s = Vec3::from(e.scale());
+    let s = Vec3::from(e.scale);
     if s == Vec3::ONE {
         Vec3::splat(record)
     } else {
@@ -695,12 +704,16 @@ fn placed_scale(e: &gd_formats::map::level::Entity, record: f32) -> Vec3 {
 }
 
 /// Reads region `region`'s level of the map resource `name` and finds the terrain layers it needs.
-fn read_parsed(data: &GameData, name: &str, region: RegionInfo) -> anyhow::Result<Parsed> {
+fn read_parsed(
+    data: &GameData,
+    name: &str,
+    region: RegionInfo,
+) -> anvil_platform::error::Result<Parsed> {
     let level = gd_formats::map::read_level(data.vfs, name, &region)?;
     let layers = level
         .terrain
         .as_ref()
-        .map_or_else(Vec::new, gd_render::render::terrain::layer_keys);
+        .map_or_else(ArrayVec::new, gd_render::render::terrain::layer_keys);
     Ok(Parsed {
         level,
         region,
@@ -716,7 +729,7 @@ pub fn build_level(
     data: &GameData,
     layers: Option<&mut LayerBag>,
     high: bool,
-) -> anyhow::Result<LevelCpu> {
+) -> anvil_platform::error::Result<LevelCpu> {
     let index = region.index;
     let origin = region_origin(region);
     let terrain = match &level.terrain {
@@ -767,7 +780,7 @@ pub fn build_level(
                     rec,
                     Transform::from_translation(at)
                         .with_rotation(rot)
-                        .with_scale(Vec3::splat(e.scale()[1])),
+                        .with_scale(Vec3::splat(e.scale[1])),
                 ));
             }
             Placement::Proxy => proxies.push(gd_game::monsters::ProxyCpu {
@@ -941,7 +954,7 @@ fn finish_levels(
     }
     let world = &mut *world;
     let mut parsed = Vec::new();
-    world.reading.retain(|&i, job| match job.poll() {
+    world.reading.retain(|i, job| match job.poll() {
         Some(r) => {
             parsed.push((i, r));
             false
@@ -964,15 +977,15 @@ fn finish_levels(
                 );
             }
             Err(e) => {
-                warn!("level {i}: {e:#}");
+                warn!("level ", i, ": ", e);
                 world.failed.insert(i);
             }
         }
     }
-    let done: Vec<(usize, anyhow::Result<LevelCpu>)> = world
+    let done: Vec<(usize, anvil_platform::error::Result<LevelCpu>)> = world
         .building
         .iter_mut()
-        .filter_map(|(i, t)| t.poll().map(|r| (*i, r)))
+        .filter_map(|(i, t)| t.poll().map(|r| (i, r)))
         .collect();
     for (i, r) in done {
         world.building.remove(&i);
@@ -981,7 +994,7 @@ fn finish_levels(
                 world.composing.insert(i, cpu);
             }
             Err(e) => {
-                warn!("level {i}: {e:#}");
+                warn!("level ", i, ": ", e);
                 world.failed.insert(i);
             }
         }
@@ -995,12 +1008,12 @@ fn finish_levels(
                 .as_ref()
                 .is_none_or(|t| layers.ready(t.layer_keys()))
         })
-        .map(|(&i, _)| i)
+        .map(|(i, _)| i)
         .collect();
     for i in ready {
         let mut cpu = world.composing.remove(&i).unwrap();
         if let Some(t) = &mut cpu.terrain {
-            let keys: Vec<Sym> = t.layer_keys().collect();
+            let keys: ArrayVec<Sym, 16> = t.layer_keys().collect();
             let mut bag = layers.lend(&keys, i as u32);
             t.compose(&data, &mut bag);
             layers.restore(bag);
@@ -1092,7 +1105,7 @@ pub fn spawn_level(
     a: &mut CharAssets,
     terrain_mats: &mut Assets<TerrainMaterial>,
     decal_mats: &mut gd_render::decal::DecalMats,
-    coll: &mut gd_game::collision::WorldCollision,
+    coll: &mut gd_game_actors::collision::WorldCollision,
     receivers: &mut gd_render::decal::DecalReceivers,
     opts: LevelOpts,
 ) -> Entity {
@@ -1198,7 +1211,7 @@ pub(crate) struct SpawnJob {
     /// The decoded textures of the object or decal waiting at the cursor; cleared once it spawns.
     textures: Vec<Handle<Image>>,
     /// The decals still to clip; `None` until the objects are spawned and the receivers registered.
-    decals: Option<alloc::vec::IntoIter<DecalCpu>>,
+    decals: Option<anvil_platform::vec::IntoIter<DecalCpu>>,
 }
 
 /// Hands a level's gameplay content to gd-game (`LevelProxies`, `LevelPhysicsProps`). Only once the level is
@@ -1221,7 +1234,7 @@ fn attach_gameplay(commands: &mut Commands, root: Entity, cpu: &mut LevelCpu) {
     });
     commands
         .entity(root)
-        .put(gd_game::physics_decoration::LevelPhysicsProps {
+        .put(gd_game_actors::physics_decoration::LevelPhysicsProps {
             level: cpu.index,
             props: core::mem::take(&mut cpu.physics_props),
         });
@@ -1572,7 +1585,7 @@ fn spawn_object(
 /// slice; without it they decode on the spot.
 #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn spawn_level_decals(
-    decals: &mut alloc::vec::IntoIter<DecalCpu>,
+    decals: &mut anvil_platform::vec::IntoIter<DecalCpu>,
     deadline: Instant,
     root: Entity,
     commands: &mut Commands,
@@ -1631,17 +1644,20 @@ fn spawn_level_decals(
 fn spawn_level_collision(
     index: usize,
     origin: Vec3,
-    coll: &mut gd_game::collision::WorldCollision,
+    coll: &mut gd_game_actors::collision::WorldCollision,
     meshes: &Assets<Msh>,
     heights: Option<(u32, u32, Vec<f32>)>,
     ground: gd_sim::surface::Ground,
     acc: SpawnAcc,
 ) {
     debug!(
-        "level {}: {nobj} objects, {} with physics",
+        "level ",
         index,
+        ": ",
+        acc.nobj,
+        " objects, ",
         acc.phys.len(),
-        nobj = acc.nobj
+        " with physics"
     );
     coll.add_level(index, origin, heights, meshes, acc.phys.into_iter());
     coll.add_surfaces(index, meshes, acc.floors.into_iter());
@@ -1676,7 +1692,7 @@ fn spawn_levels(
         Option<Res<gd_game_core::options::GameOptions>>,
     ),
     mut textures: ResMut<Textures>,
-    mut coll: ResMut<gd_game::collision::WorldCollision>,
+    mut coll: ResMut<gd_game_actors::collision::WorldCollision>,
     mut receivers: ResMut<gd_render::decal::DecalReceivers>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     fast: Option<Res<gd_render::model::LoadFast>>,
@@ -1691,7 +1707,7 @@ fn spawn_levels(
         return;
     }
     keys.clear();
-    keys.extend(world.spawning.keys().copied());
+    keys.extend(world.spawning.keys());
     keys.sort_unstable();
     let budget = if fast.is_some_and(|f| f.0) {
         Duration::from_millis(12)
@@ -1820,7 +1836,7 @@ fn spawn_levels(
 
 fn build_patrol_groups(
     instance_groups: Res<gd_game::unique::InstanceGroups>,
-    mut groups: ResMut<gd_game::patrol::PatrolGroups>,
+    mut groups: ResMut<gd_game_actors::patrol::PatrolGroups>,
 ) {
     if groups.built {
         return;
@@ -1842,7 +1858,7 @@ fn build_patrol_groups(
             children: g.links.clone(),
         })
         .collect();
-    info!("patrol: {} groups", list.len());
+    info!("patrol: ", list.len(), " groups");
     groups.groups = gd_sim::patrol::PatrolGroups::new(list);
 }
 
@@ -1854,15 +1870,19 @@ fn build_patrol_groups(
 pub fn open_session_map(
     world: &mut World,
     choice: &gd_game_core::session::Choice,
-) -> anyhow::Result<()> {
-    gd_game::session::set_mod_data(world, Some(choice.mod_name()))?;
+) -> Result<(), String> {
+    if let Err(e) = gd_game::session::set_mod_data(world, Some(choice.mod_name())) {
+        anvil_platform::error!("menu: mod ", choice.mod_name(), ": ", e);
+        return Err(format!("mod ", choice.mod_name(), " does not mount"));
+    }
     if !world.resource::<GameData>().vfs.exists(choice.map_path()) {
-        gd_game::session::set_mod_data(world, None)?;
-        anyhow::bail!(
-            "{} is not in the mod {} or the game",
+        gd_game::session::set_mod_data(world, None).unwrap_or_default();
+        return Err(format!(
             choice.map_path(),
-            choice.mod_name()
-        );
+            " is not in the mod ",
+            choice.mod_name(),
+            " or the game"
+        ));
     }
     #[cfg(feature = "dev")]
     let gd_map = world
@@ -1876,8 +1896,9 @@ pub fn open_session_map(
     let map = match map {
         Ok(map) => map,
         Err(e) => {
-            gd_game::session::set_mod_data(world, None)?;
-            return Err(e.context(format!("open {}", choice.map_path())));
+            anvil_platform::error!("menu: open ", choice.map_path(), ": ", e);
+            gd_game::session::set_mod_data(world, None).unwrap_or_default();
+            return Err(format!("could not open ", choice.map_path()));
         }
     };
     world.insert_resource(choice.clone());
@@ -1886,8 +1907,8 @@ pub fn open_session_map(
     Ok(())
 }
 
-/// Despawns the levels streamed so far, with their skeleton joints and the partial roots of the levels
-/// still spawning; their nav, collision and decal receivers go with them.
+/// Despawns the levels streamed so far and the partial roots of the levels still spawning; their nav, collision
+/// and decal receivers go with them.
 fn drop_streamed_levels(world: &mut World) {
     let mut roots: Vec<Entity> = world
         .resource::<gd_game_core::levels::Levels>()
@@ -1904,6 +1925,6 @@ fn drop_streamed_levels(world: &mut World) {
         }
     }
     world.insert_resource(Nav::default());
-    world.insert_resource(gd_game::collision::WorldCollision::default());
+    world.insert_resource(gd_game_actors::collision::WorldCollision::default());
     world.insert_resource(gd_render::decal::DecalReceivers::default());
 }

@@ -8,18 +8,20 @@
 //! [`Archive::open_entry`] gives a positional reader ([`EntryReader`]) that
 //! decodes only the parts a read touches (the engine reads maps region by region as the world streams in).
 use crate::util::{Reader, latin1_static, lz4_max_size};
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
 use anvil_platform::fs::File;
-use anyhow::{Context, Result, bail};
+use anvil_platform::{format, string::String, vec, vec::Vec};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Part {
     pub offset: u32,
     pub compressed: u32,
     pub size: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Entry {
     pub name: &'static str,
     /// 1 = stored, 3 = LZ4 parts.
@@ -39,7 +41,7 @@ pub const MAX_PART: u32 = 256 << 10;
 pub struct Archive {
     pub path: String,
     /// The string table [`Entry::name`] borrows from.
-    _names: Box<[u8]>,
+    _names: Vec<u8>,
     pub entries: Vec<Entry>,
     pub parts: Vec<Part>,
     len: u64,
@@ -55,17 +57,17 @@ pub struct Archive {
 impl Archive {
     pub fn open(path: &str) -> Result<Self> {
         let path = String::from(path);
-        let file = File::open(&path).with_context(|| format!("open {path}"))?;
+        let file = File::open(&path).with_context(|| format!("open ", path))?;
         let len = file.len()?;
         let mut hdr = [0u8; 28];
         file.read_exact_at(&mut hdr, 0)?;
         let mut r = Reader::new(&hdr);
         if r.bytes(4)? != b"ARC\0" {
-            bail!("{}: not an ARC file", path);
+            bail!(path, ": not an ARC file");
         }
         let version = r.u32()?;
         if version != 3 {
-            bail!("unsupported ARC version {version}");
+            bail!("unsupported ARC version ", version);
         }
         let num_files = r.u32()? as usize;
         let num_parts = r.u32()? as usize;
@@ -75,8 +77,13 @@ impl Archive {
         let toc_len = parts_size as u64 + strings_size as u64 + num_files as u64 * 44;
         if toc_offset + toc_len > len {
             bail!(
-                "{}: tables ({toc_len} bytes at {toc_offset:#x}) past end of file",
-                path
+                path,
+                ": tables (",
+                toc_len,
+                " bytes at ",
+                "0x",
+                Hex(toc_offset),
+                ") past end of file"
             );
         }
         let mut toc = vec![0u8; toc_len as usize];
@@ -91,7 +98,7 @@ impl Archive {
             });
         }
         // Entry names are slices of this copy of the string table, owned by the `Archive`.
-        let names: Box<[u8]> = toc[parts_size..parts_size + strings_size].into();
+        let names: Vec<u8> = toc[parts_size..parts_size + strings_size].into();
         // SAFETY: the heap block never moves or changes; `Archive::_names` keeps it alive with the entries.
         let strings: &'static [u8] = unsafe { &*core::ptr::from_ref::<[u8]>(&*names) };
         let mut r = Reader::at(&toc, parts_size + strings_size);
@@ -113,8 +120,13 @@ impl Archive {
                 .map(latin1_static)
             else {
                 bail!(
-                    "{}: entry name ({name_len} bytes at {name_off:#x}) outside the string table",
-                    path
+                    path,
+                    ": entry name (",
+                    name_len,
+                    " bytes at ",
+                    "0x",
+                    Hex(name_off),
+                    ") outside the string table"
                 );
             };
             entries.push(Entry {
@@ -153,7 +165,7 @@ impl Archive {
         let past_end = |offset: u32, len: u32| offset as u64 + len as u64 > self.len;
         if e.kind == 1 || e.num_parts == 0 {
             if past_end(e.offset, e.size) {
-                bail!("{}: stored data past end of archive", e.name);
+                bail!(e.name, ": stored data past end of archive");
             }
             return Ok(None);
         }
@@ -163,10 +175,14 @@ impl Archive {
             .and_then(|end| self.parts.get(first..end))
         else {
             bail!(
-                "{}: parts {first}+{} outside the part table ({})",
                 e.name,
+                ": parts ",
+                first,
+                "+",
                 e.num_parts,
-                self.parts.len()
+                " outside the part table (",
+                self.parts.len(),
+                ")"
             );
         };
         let mut total = 0u64;
@@ -175,7 +191,7 @@ impl Archive {
                 || p.size > MAX_PART
                 || p.size as usize > lz4_max_size(p.compressed as usize)
             {
-                bail!("{}: corrupt part at {:#x}", e.name, p.offset);
+                bail!(e.name, ": corrupt part at ", "0x", Hex(p.offset));
             }
             total += p.size as u64;
         }
@@ -183,8 +199,10 @@ impl Archive {
         // region would otherwise amplify without bound.
         if total != e.size as u64 {
             bail!(
-                "{}: parts decode to {total}, header says {}",
                 e.name,
+                ": parts decode to ",
+                total,
+                ", header says ",
                 e.size
             );
         }
@@ -202,7 +220,7 @@ impl Archive {
             for p in parts {
                 let end = at + p.size as usize;
                 decode_part(file, p, &mut buf, &mut out[at..end])
-                    .with_context(|| format!("part of {}", e.name))?;
+                    .with_context(|| format!("part of ", e.name))?;
                 at = end;
             }
             Ok(())
@@ -235,7 +253,7 @@ impl Archive {
                     decode_part(file, p, &mut buf, &mut whole)
                         .map(|()| out[at..end].copy_from_slice(&whole[..end - at]))
                 };
-                decoded.with_context(|| format!("part of {}", e.name))?;
+                decoded.with_context(|| format!("part of ", e.name))?;
                 at = end;
             }
             Ok(())
@@ -252,7 +270,7 @@ impl Archive {
             let free = self.files.lock().pop();
             let file = match free {
                 Some(f) => f,
-                None => File::open(&self.path).with_context(|| format!("open {}", self.path))?,
+                None => File::open(&self.path).with_context(|| format!("open ", self.path))?,
             };
             let r = read(&file);
             self.files.lock().push(file);
@@ -263,7 +281,7 @@ impl Archive {
     /// A seekable reader of `e` on a file handle of its own (no contention with [`Archive::read`]).
     pub fn open_entry(&self, e: &Entry) -> Result<EntryReader> {
         let parts = self.parts_of(e)?;
-        let file = File::open(&self.path).with_context(|| format!("open {}", self.path))?;
+        let file = File::open(&self.path).with_context(|| format!("open ", self.path))?;
         let layout = match parts {
             None => Layout::Stored {
                 offset: e.offset as u64,
@@ -277,7 +295,7 @@ impl Archive {
                 }
                 Layout::Parts {
                     parts: parts.into(),
-                    starts: starts.into(),
+                    starts,
                     recent: Vec::with_capacity(RECENT_PARTS),
                     compressed: Vec::new(),
                 }
@@ -298,12 +316,17 @@ fn decode_part(file: &File, p: &Part, buf: &mut Vec<u8>, out: &mut [u8]) -> Resu
     }
     buf.resize(p.compressed as usize, 0);
     file.read_exact_at(buf, p.offset as u64)?;
-    let n = lz4_flex::block::decompress_into(buf, out)
-        .map_err(|e| anyhow::anyhow!("part at {:#x}: {e}", p.offset))?;
+    let n = anvil_codec::lz4::decompress_into(buf, out).with_context(|| {
+        anvil_platform::err!("part at ", "0x", Hex(p.offset), ": malformed LZ4 block")
+    })?;
     if n != p.size as usize {
         bail!(
-            "part at {:#x} decompressed to {n}, expected {}",
-            p.offset,
+            "part at ",
+            "0x",
+            Hex(p.offset),
+            " decompressed to ",
+            n,
+            ", expected ",
             p.size
         );
     }
@@ -319,9 +342,9 @@ enum Layout {
         offset: u64,
     },
     Parts {
-        parts: Box<[Part]>,
+        parts: Vec<Part>,
         /// Each part's offset in the decoded entry.
-        starts: Box<[u64]>,
+        starts: Vec<u64>,
         /// The last decoded LZ4 parts, most recent last: (part index, bytes).
         recent: Vec<(usize, Vec<u8>)>,
         compressed: Vec<u8>,

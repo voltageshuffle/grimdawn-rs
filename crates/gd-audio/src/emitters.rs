@@ -2,14 +2,14 @@
 //! state sound) and gameplay's [`SoundLoop`](gd_game_core::visuals::SoundLoop)s, started and stopped by [`loop_rule`].
 use super::Sounds;
 use super::listener::{SoundClass, VOICES};
-use super::mixer::{OnEnd, Voice, VoiceStart, attach_voice, voice_of};
+use super::mixer::{OnEnd, Voice, VoiceStart, attach_voice};
 use super::pak::{audible_gain, could_possibly_hear, volume_set};
 use crate::prelude::*;
+use anvil_sound::mix::Voice3d;
 use gd_game_core::data::GameData;
 
 /// A placed looping sound, started / stopped by [`loop_rule`]; spawned when its level loads, gone with it.
 /// `spawnAtCameraY` is not applied to loops (no stock looping pak has it).
-#[derive(Component)]
 pub struct Emitter {
     pak: &'static str,
     volume: f32,
@@ -25,8 +25,9 @@ pub struct Emitter {
     /// the world origin).
     fresh: bool,
 }
+anvil_ecs::components!(Emitter);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum LoopState {
     Off,
     Playing,
@@ -71,12 +72,12 @@ pub fn spawn_loop(
 }
 
 /// The [`Emitter`] of a gameplay [`SoundLoop`](gd_game_core::visuals::SoundLoop).
-#[derive(Component)]
 pub(super) struct LoopOf {
     source: Entity,
     on: Option<Entity>,
     fade: f32,
 }
+anvil_ecs::components!(LoopOf);
 
 /// Gameplay's looping sounds ([`SoundLoop`](gd_game_core::visuals::SoundLoop)): an [`Emitter`] of its own, so the fade
 /// outlives the source, kept at the entity it tracks (`SoundPak::Track`: where it was once that is gone). When the
@@ -127,7 +128,7 @@ pub(super) fn skill_loops(
 }
 
 /// What a looping 3D sound does this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LoopStep {
     Off,
     Start,
@@ -208,7 +209,7 @@ pub(super) fn emitters(
             LoopState::Fading(left, total) => {
                 let left = left - time.delta_secs().min(0.1);
                 if left <= 0.0 {
-                    debug!("loop {} faded out", em.pak);
+                    debug!("loop ", em.pak, " faded out");
                     stop(&mut commands, e, &mut em);
                 } else {
                     em.state = LoopState::Fading(left, total);
@@ -245,7 +246,14 @@ pub(super) fn emitters(
                     continue;
                 }
                 let speed = file.speed(info.pitch(true, gd_game_core::rng::u32(..)));
-                debug!("loop {} starts {d:.1} m away at speed {speed:.3}", em.pak);
+                debug!(
+                    "loop ",
+                    em.pak,
+                    " starts ",
+                    Fixed(d, 1),
+                    " m away at speed ",
+                    Fixed(speed, 3)
+                );
                 sounds.listener.voices += 1;
                 let ears = file.mono.then(|| sounds.listener.gains(at, em.falloff));
                 em.ears = ears.is_some();
@@ -256,7 +264,7 @@ pub(super) fn emitters(
                         speed,
                     },
                 ));
-                attach_voice(&mut commands, e, voice_of(file, true, ears));
+                attach_voice(&mut commands, e, Voice3d::new(file.sound, true, ears));
                 em.state = LoopState::Playing;
             }
             LoopState::Playing if em.stop.is_some() => {
@@ -265,7 +273,7 @@ pub(super) fn emitters(
             }
             LoopState::Playing => match loop_rule(true, em.ears, em.falloff, d) {
                 LoopStep::Stop => {
-                    debug!("loop {} stopped {d:.1} m away", em.pak);
+                    debug!("loop ", em.pak, " stopped ", Fixed(d, 1), " m away");
                     stop(&mut commands, e, &mut em);
                 }
                 LoopStep::Fade => em.state = LoopState::Fading(LOOP_FADE, LOOP_FADE),

@@ -1,7 +1,7 @@
 //! Grim Dawn's look as data: the game's surface / terrain shading in gamma space, its lighting environment and the
 //! deferred renderer's glow; the gfx layer draws it.
 //! - Textures are sampled as UNORM (no sRGB decode) and every shader computes the D3D11 deferred renderer's result
-//!   directly in gamma space (ambient + sun + point lights + glow, clamped to [0,1] like the game's UNORM targets).
+//!   directly in gamma space (ambient + sun + point lights + glow, clamped to `[0,1]` like the game's UNORM targets).
 //! - The scene renders into an HDR (float) target; blending happens on the raw gamma values as on the game's back
 //!   buffer. The final passes ([`post::GammaOut`] data → `gfx::post`) run the engine's post chain, the UI blends over
 //!   the gamma values, then the frame is converted gamma → linear for the sRGB swapchain.
@@ -74,7 +74,7 @@ impl Plugin for GdRenderPlugin {
 
 /// Shared GPU resources: fallback textures and the environment buffer every
 /// Grim Dawn material reads (sun, ambient, point lights).
-#[derive(Resource, Clone)]
+#[derive(Clone)]
 pub struct GdDefaults {
     pub white: Handle<Image>,
     pub black: Handle<Image>,
@@ -87,6 +87,7 @@ pub struct GdDefaults {
     pub env: Handle<ShaderBuffer>,
     pub grass: Handle<ShaderBuffer>,
 }
+anvil_ecs::resources!(GdDefaults);
 
 fn solid(images: &mut Assets<Image>, c: [u8; 4]) -> Handle<Image> {
     images.add(Image::fill(1, 1, 1, TextureFormat::Rgba8Unorm, &c))
@@ -97,7 +98,9 @@ fn setup_defaults(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let env = buffers.add(ShaderBuffer::from(env::EnvGpu::default().to_vec4s()));
+    let env = buffers.add(ShaderBuffer::new(
+        env::EnvGpu::default().to_vec4s().to_vec(),
+    ));
     let grass = grass::GrassOffsets::new(&mut buffers);
     let d = GdDefaults {
         white: solid(&mut images, [255, 255, 255, 255]),

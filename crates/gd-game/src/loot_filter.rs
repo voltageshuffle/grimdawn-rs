@@ -26,7 +26,7 @@
 //! sphere around the
 //! player, the nearest whose distance is at most the player's radius + the item's radius + 2 m and
 //! which passes the filter in the pick mode; the player controller is ordered to pick it up (walks
-//! over: [`crate::player_orders::InteractTarget`]). The item's radius is `Actor::GetRadius`: the length of
+//! over: [`gd_game_core::player_orders::InteractTarget`]). The item's radius is `Actor::GetRadius`: the length of
 //! its scale vector (`Actor::Load` passes the record's `scale` three times to `SetScale`) x `actorRadius`
 //! ([`item_radius`]). The engine also skips an item that is not of interest (`Item::IsOfInterest`:
 //! the record's `cannotPickUp` is clear and `SetPickupOk` was called with true: PORT: a [`crate::loot::Tossed`]
@@ -41,10 +41,11 @@ use gd_game_core::inventory::Inventory;
 use gd_game_core::player::{Loadout, Player};
 use gd_sim::items::loot_filter::{COUNT, ItemFacts, Masteries, Mode, defaults, passes};
 
-#[derive(Resource, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LootFilter {
     pub options: [bool; COUNT],
 }
+anvil_ecs::resources!(LootFilter);
 
 impl LootFilter {
     /// From a character file's flags (missing ones take the defaults).
@@ -157,8 +158,9 @@ pub fn pick_mode(
 }
 
 /// The Pickup key (module doc), with the [`pick_mode`] of the moment.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct PickUpNearest(pub Mode);
+anvil_ecs::messages!(PickUpNearest);
 
 /// The engine's search sphere around the player (`World::GetEntitiesInSphere`, 10 m).
 const PICKUP_SPHERE: f32 = 10.0;
@@ -170,8 +172,6 @@ pub fn item_radius(rec: &gd_formats::arz::Record) -> f32 {
 }
 
 /// Walks the player over to the nearest item the filter lets it pick (module doc).
-#[allow(clippy::type_complexity)] // the engine system params
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn pick_up_nearest(
     mut requests: MessageReader<PickUpNearest>,
@@ -180,14 +180,14 @@ pub fn pick_up_nearest(
     styles: Res<crate::item_style::ItemStyles>,
     inv: Option<Res<Inventory>>,
     data: Res<gd_game_core::data::GameData>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut players: Query<
         (
             &Transform,
             &mut gd_game_core::combat::Combatant,
             Option<&Loadout>,
-            &mut crate::player_orders::InteractTarget,
-            &mut crate::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
         ),
         With<Player>,
     >,
@@ -243,18 +243,19 @@ pub fn pick_up_nearest(
         &mut scratch,
         tf.translation.to_array(),
         p.to_array(),
-        crate::nav::PATH_BUDGET_LONG,
+        gd_game_actors::nav::PATH_BUDGET_LONG,
     ) {
         path.points = pts.into_iter().skip(1).map(Vec3::from).collect();
     }
 }
 
 /// The window's checkboxes and its Defaults button.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum LootFilterRequest {
     Set(usize, bool),
     Defaults,
 }
+anvil_ecs::messages!(LootFilterRequest);
 
 pub fn init_loot_filter(
     mut commands: Commands,
@@ -272,8 +273,11 @@ pub fn init_loot_filter(
         },
     };
     info!(
-        "loot filter: {} of {COUNT} options on",
-        f.options.iter().filter(|b| **b).count()
+        "loot filter: ",
+        f.options.iter().filter(|b| **b).count(),
+        " of ",
+        COUNT,
+        " options on"
     );
     commands.insert_resource(f);
 }
@@ -326,7 +330,8 @@ impl Plugin for LootFilterPlugin {
 }
 
 /// Loot filter requests applied: what reads the filter orders after `Apply`.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LootFilterStage {
     Apply,
 }
+anvil_ecs::system_sets!(LootFilterStage { Apply });

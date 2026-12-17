@@ -13,7 +13,7 @@
 //! drawn with `rand()` (here `gd_game_core::rng`). The pair is remembered both ways ([`DungeonExits`],
 //! `Player::AddDungeonEntranceUID`): a door with a remembered other end goes there only, and a door without
 //! one never draws a member another door already took (`HasDungeonEntranceUID`). `Player.dungeonExits` is
-//! never saved, so it lasts the session. The use sets [`crate::teleport::PendingTravel`].
+//! never saved, so it lasts the session. The use sets [`gd_game_actors::teleport::PendingTravel`].
 //!
 //! Interest ([`Door::is_of_interest`]): the mouse pick keeps a fixed actor only when `IsOfInterest` holds.
 //! `FixedDoor` / `FixedLever::IsOfInterest`: (not `locked`, or `lockedTag` set) and `FixedDoor::CanInteract`
@@ -29,14 +29,14 @@
 //! `RestoreState` sets it fully open or closed at once. The lock is saved too, but only story doors change
 //! it, and they follow their story object.
 use crate::chests::LockedUse;
-use crate::movement::MovePath;
-use crate::nav::NavObstacle;
 use crate::prelude::*;
-use crate::teleport::{PendingTravel, TeleportActivity, TeleportStep};
 use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{Assets, Handle};
 use gd_formats::anm::{self, Animation};
 use gd_formats::msh::Mesh as Msh;
+use gd_game_actors::movement::MovePath;
+use gd_game_actors::nav::NavObstacle;
+use gd_game_actors::teleport::{PendingTravel, TeleportActivity, TeleportStep};
 use gd_game_core::character::{AnimCache, mesh_of};
 use gd_game_core::creature::BodyCache;
 use gd_game_core::data::GameData;
@@ -72,8 +72,9 @@ impl Plugin for DoorsPlugin {
 }
 
 /// The open state of the level doors whose level streamed out this session, by (level, uid).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DoorStates(pub HashMap<(usize, [u32; 4]), bool>);
+anvil_ecs::resources!(DoorStates);
 
 /// `FixedDoor::SaveState` as a door's level unloads: an `autoClose` door is saved closed.
 pub fn remember_doors(
@@ -120,18 +121,19 @@ pub fn restore_doors(
 }
 
 /// The pending travel's destination has streamed in (sent every frame it holds).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DestinationReady;
+anvil_ecs::messages!(DestinationReady);
 
 /// Runs the teleport activity of a pending travel ([`TeleportActivity`]): the player stays frozen (its walk
 /// cleared every frame) while the screen fades out and the destination loads, then it is put on the floor
-/// there ([`crate::nav::teleport_landing`]; no floor: the point itself, as `TranslateToFloor` leaves it).
+/// there ([`gd_game_actors::nav::teleport_landing`]; no floor: the point itself, as `TranslateToFloor` leaves it).
 pub fn run_teleport(
     time: Res<Time>,
     mut pending: ResMut<PendingTravel>,
     mut activity: ResMut<TeleportActivity>,
     mut ready: MessageReader<DestinationReady>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut players: Query<(&mut Transform, &mut MovePath), With<Player>>,
     mut carry: Local<f32>,
 ) {
@@ -141,23 +143,22 @@ pub fn run_teleport(
         return;
     };
     if !activity.active() {
-        info!("doors: teleport to {dest:?}");
+        info!("doors: teleport to ", dest.x, ",", dest.z);
         activity.start();
     }
     path.points.clear();
     let dt = gd_game_core::session::frame_ms(&mut carry, &time).max(0) as u32;
     match activity.step(dt, ready) {
         TeleportStep::Move => {
-            let p = crate::nav::teleport_landing(&nav.0, dest).unwrap_or(dest);
+            let p = gd_game_actors::nav::teleport_landing(&nav.0, dest).unwrap_or(dest);
             tf.translation = p;
-            info!("doors: arrived at {p:?}");
+            info!("doors: arrived at ", p.x, ",", p.z);
         }
         TeleportStep::Done => pending.0 = None,
         TeleportStep::Load | TeleportStep::Wait => {}
     }
 }
 
-#[derive(Component)]
 pub struct Door {
     pub record: Sym,
     pub uid: Option<[u32; 4]>,
@@ -187,6 +188,7 @@ pub struct Door {
     /// The record's terms of [`Self::is_of_interest`].
     interest: Interest,
 }
+anvil_ecs::components!(Door);
 
 /// What a door's record says about `IsOfInterest`: `openOnly`, a non-empty `lockedTextTag` / `lockedTag`, and
 /// `interaction` ("Open" 1, "Close" 2, else 0).
@@ -231,7 +233,7 @@ fn is_obstacle(e: &anm::TrailerEvent) -> bool {
 fn posed_obstacles(msh: &Msh, tf: &Transform, an: &Animation, frame: f32) -> Vec<Obstacle> {
     let mut abs = Vec::new();
     anm::pose_mesh_abs_into(msh, an, frame, false, &mut abs);
-    crate::obstacles::posed_hit_box_obstacles(msh, tf, &abs)
+    gd_game_actors::obstacles::posed_hit_box_obstacles(msh, tf, &abs)
 }
 
 fn put_obstacles(commands: &mut Commands, e: Entity, obstacles: Vec<Obstacle>) {
@@ -297,7 +299,6 @@ pub fn door_ready(
 }
 
 /// Spawns a door of `record` (its `mesh` is needed), resting at the end of its open or close animation.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_door(
     commands: &mut Commands,
     data: &GameData,
@@ -328,7 +329,7 @@ pub fn spawn_door(
         .map(|h| anims.store.get(h).expect("a held clip is stored"))
     {
         Some(an) => posed_obstacles(mesh_of(meshes, &msh), &tf, an, last_frame(an)),
-        None => crate::obstacles::hit_box_obstacles(mesh_of(meshes, &msh), &tf),
+        None => gd_game_actors::obstacles::hit_box_obstacles(mesh_of(meshes, &msh), &tf),
     };
     let mut door = Door {
         record: Sym::new(rec.name),
@@ -384,7 +385,7 @@ pub fn spawn_door(
     Some(e)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DoorUse {
     Toggle,
     Travel,
@@ -587,10 +588,13 @@ pub fn advance_doors(
         if rebuild {
             let o = posed_obstacles(mesh_of(&meshes, &door.msh), tf, anim, last);
             info!(
-                "doors: {} obstacles rebuilt ({} pose, {} boxes)",
+                "doors: ",
                 door.record.as_str().rsplit('/').next().unwrap_or(""),
+                " obstacles rebuilt (",
                 if open { "open" } else { "closed" },
-                o.len()
+                " pose, ",
+                o.len(),
+                " boxes)"
             );
             put_obstacles(&mut commands, e, o);
         }
@@ -618,8 +622,9 @@ pub fn auto_close(
             && let Some(rec) = data.db.get_sym(door.record)
         {
             info!(
-                "doors: {} closes by itself",
-                door.record.as_str().rsplit('/').next().unwrap_or("")
+                "doors: ",
+                door.record.as_str().rsplit('/').next().unwrap_or(""),
+                " closes by itself"
             );
             set_open(&mut commands, &mut anims, &data, e, &mut door, rec, false);
             sound.write_batch(door_sound(&door, rec, false, gt.translation()));
@@ -655,8 +660,9 @@ pub fn story_doors(
                 && let Some(rec) = data.db.get_sym(d.record)
             {
                 debug!(
-                    "doors: {} spawns {}",
+                    "doors: ",
                     d.record.as_str().rsplit('/').next().unwrap_or(""),
+                    " spawns ",
                     if open { "opening" } else { "closing" }
                 );
                 set_open(&mut commands, &mut anims, &data, e, &mut d, rec, open);
@@ -711,12 +717,12 @@ pub fn story_doors(
 /// The dungeon entrances whose other end the player took this session, both ways (`Player.dungeonExits`).
 /// The engine keys uids by the wrapping sum of their four words; no two stock entrance uids share a sum,
 /// so whole uids key it here.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DungeonExits(pub HashMap<[u32; 4], [u32; 4]>);
+anvil_ecs::resources!(DungeonExits);
 
 /// Uses the player's interact target once in range: the Shattered Realm's portals, dungeon-entrance
 /// travel, `onInteract`, `openOnly`, the locked feedback ([`LockedUse`]), else open / close.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn use_door(
     mut commands: Commands,
@@ -725,7 +731,7 @@ pub fn use_door(
         (
             &Transform,
             &mut MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
             &gd_game_core::character::Character,
         ),
@@ -740,7 +746,7 @@ pub fn use_door(
     mut locked_out: MessageWriter<LockedUse>,
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
     mut rt: Option<NonSendMut<StoryRuntime>>,
-    activity: Res<crate::teleport::TeleportActivity>,
+    activity: Res<gd_game_actors::teleport::TeleportActivity>,
 ) {
     let Some((ptf, mut path, mut interact, pcb, ch)) = players.single_mut() else {
         debug!("doors: no player");
@@ -753,11 +759,11 @@ pub fn use_door(
     }
     let Some(e) = interact.0 else { return };
     let Ok((gt, mut door)) = doors.get_mut(e) else {
-        debug!("doors: target {e:?} not a door");
+        debug!("doors: target ", e, " not a door");
         return;
     };
     let Some(rec) = data.db.get_sym(door.record) else {
-        debug!("doors: no record {}", door.record);
+        debug!("doors: no record ", door.record);
         return;
     };
     let range = gd_game_core::player_orders::usable_range(
@@ -768,7 +774,7 @@ pub fn use_door(
     );
     let dist = ptf.translation.distance(gt.translation());
     if dist > range {
-        debug!("doors: {dist:.1} m > {range:.1} m");
+        debug!("doors: ", Fixed(dist, 1), " m > ", Fixed(range, 1), " m");
         return;
     }
     interact.0 = None;
@@ -791,7 +797,7 @@ pub fn use_door(
             .and_then(|f| f.entrance.as_ref())
             .map(|e| Vec3::from(e.pos));
         if ok && let Some(to) = to {
-            info!("doors: endless entrance -> {to:?}");
+            info!("doors: endless entrance -> ", to.x, ",", to.z);
             story
                 .effects
                 .push(gd_story::story::Effect::RemoveEndlessSoulBuffs);
@@ -806,12 +812,12 @@ pub fn use_door(
         match destination(&groups.0, &layout.0.regions, &mut exits, uid) {
             Some(dest) => {
                 info!(
-                    "doors: {} -> {dest:?}",
+                    "doors: ",
                     door.record.as_str().rsplit('/').next().unwrap_or("")
                 );
                 pending.0.get_or_insert(dest);
             }
-            None => debug!("doors: {} leads nowhere", door.record),
+            None => debug!("doors: ", door.record, " leads nowhere"),
         }
         return;
     }
@@ -821,8 +827,9 @@ pub fn use_door(
         && rec.str("onInteract").is_some_and(|h| !h.is_empty())
     {
         info!(
-            "doors: {} used (onInteract)",
-            door.record.as_str().rsplit('/').next().unwrap_or("")
+            "doors: ",
+            door.record.as_str().rsplit('/').next().unwrap_or(""),
+            " used (onInteract)"
         );
         let rt: &mut StoryRuntime = rt;
         if rt.host.interact_hook(&mut rt.story, id) {
@@ -838,9 +845,11 @@ pub fn use_door(
             at: gt.translation(),
         });
         // `Player::PlayLockedDoorVox`.
-        if let Some(pak) =
-            crate::char_sounds::locked_vox(&data, ch, crate::char_sounds::LockedKind::Door)
-        {
+        if let Some(pak) = gd_game_actors::char_sounds::locked_vox(
+            &data,
+            ch,
+            gd_game_actors::char_sounds::LockedKind::Door,
+        ) {
             sound.write(gd_game_core::visuals::PlaySound {
                 pak,
                 at: Some(ptf.translation),
@@ -850,8 +859,9 @@ pub fn use_door(
     }
     let open = !door.open;
     info!(
-        "doors: {} {}",
+        "doors: ",
         door.record.as_str().rsplit('/').next().unwrap_or(""),
+        " ",
         if open { "opened" } else { "closed" }
     );
     set_open(&mut commands, &mut anims, &data, e, &mut door, rec, open);
@@ -918,8 +928,9 @@ pub fn destination(
 }
 
 /// The game's door pick runs before `Use`, the teleport activity after it.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DoorStage {
     Advance,
     Use,
 }
+anvil_ecs::system_sets!(DoorStage { Advance, Use });

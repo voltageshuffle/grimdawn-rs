@@ -2,7 +2,7 @@
 //! distance/pitch limits from `records/game/gameengine.dbr`, its placement and the shake (Game.dll `GameCamera`):
 //! - Defaults (`GameEngine::LoadFromDatabase`, `GameCamera::ResetToDefaults`, also run by
 //!   `GameEngine::ExitPlayingMode`): distance `CameraDistanceDefault`, yaw 50° (0.8726646 rad), the pitch of that distance.
-//! - The pitch follows the distance (`GameCamera::UpdatePitch`, [`pitch_for`]): linear from
+//! - The pitch follows the distance (`GameCamera::UpdatePitch`, [`pitch_for`](gd_game_core::camera::pitch_for)): linear from
 //!   `CameraPitchMin` at `CameraDistanceMin` to `CameraPitchDefault` at `CameraDistanceDefault`, then to
 //!   `CameraPitchMax` at `CameraDistanceMax` (stock 20 m 38°, 36 m 46°, 48 m 52°).
 //! - Target (`GameCamera::GetTarget`): the player's "Camera" attach point (the hero mesh has none, so
@@ -67,7 +67,7 @@ fn spawn_camera(mut commands: Commands, data: Res<GameData>) {
     commands.spawn((Camera::default(), world_projection(), cam));
 }
 
-/// GD_CAM_YAW=<degrees> overrides the starting yaw, GD_CAM_DIST the starting distance (unclamped).
+/// GD_CAM_YAW=`<degrees>` overrides the starting yaw, GD_CAM_DIST the starting distance (unclamped).
 #[cfg(feature = "dev")]
 fn camera_hooks(hooks: Res<gd_game_core::hooks::Hooks>, mut cams: Query<&mut GameCamera>) {
     for mut cam in &mut cams {
@@ -98,12 +98,13 @@ pub fn apply_camera(mut cams: Query<(&GameCamera, &mut Transform)>) {
 pub use gd_game_core::visuals::CameraShake;
 
 /// The running shake: milliseconds left, the total (1.25 x the duration) and the amplitude.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ShakeState {
     remaining: f32,
     total: f32,
     amp: f32,
 }
+anvil_ecs::resources!(ShakeState);
 
 /// `GameCamera::Update`: with `r` ms left of `total`, `q = total / 4`: the envelope is
 /// `r / q` below `q`, 1 above, and `1 - (r - (total - q)) / q` above `total - q` (a fade in from 0.8); the camera
@@ -132,7 +133,7 @@ fn apply_shake(
                     n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && (0.0..=1.0).contains(&n.z)
                 });
         if on && inside && ev.ms > 0.0 {
-            debug!("camera: shake {} ms, amplitude {}", ev.ms, ev.amp);
+            debug!("camera: shake ", ev.ms, " ms, amplitude ", ev.amp);
             *state = ShakeState {
                 remaining: ev.ms,
                 total: ev.ms * 1.25,
@@ -159,5 +160,6 @@ fn apply_shake(
     state.remaining -= time.delta_secs() * 1000.0;
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CameraSet;
+anvil_ecs::system_sets!(CameraSet);

@@ -9,10 +9,16 @@
 //! the presentation state they share with the input systems is [`state`].
 #![allow(clippy::type_complexity, reason = "Bevy query tuples")]
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
-extern crate alloc;
 #[cfg(test)]
-extern crate std;
+anvil_platform::test_entry!();
 
 pub mod prelude {
     pub use anvil_app::input::{ButtonInput, KeyCode, MouseButton};
@@ -29,6 +35,8 @@ pub mod prelude {
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
         ImageNode, Node, Overflow, UiRect, UiSeq, UiSystems, UiTransform, Val, ZIndex,
     };
+    pub use anvil_platform::collections::ArrayVec;
+    pub use anvil_platform::log::{debug, error, info, trace, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
@@ -39,7 +47,6 @@ pub mod prelude {
     pub use gd_formats::sym::Sym;
     pub use gd_formats::sym::{SymMap, SymSet};
     pub use gd_ui_kit::{RootTag, Roots};
-    pub use log::{debug, error, info, trace, warn};
 }
 
 pub mod achievements;
@@ -94,10 +101,10 @@ use gd_ui_kit::{
 use gd_ui_kit::{additive, confirm, keys, masked, text, tip, widgets};
 use text::FontCache;
 
-/// The player state the HUD and windows show, assembled each frame by [`view::collect`] (empty until the
+/// The player state the HUD and windows show, assembled each frame by `view::collect` (empty until the
 /// player exists), published field by field where it changed. The values that change most frames are in
 /// [`HudVitals`].
-#[derive(Resource, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HudValues {
     pub experience: f32,
     /// The Shattered Realm's floor progress of the player's region, 0..=1 (`Stat::EndlessProgress`).
@@ -125,7 +132,7 @@ pub struct HudValues {
     pub devotion_undo: bool,
     pub skills: gd_sim::skills::SkillBook,
     /// Hotbar icons (bitmap paths) by save slot: 0–9 keys 1–0, 10/11 mouse.
-    pub hotbar: Vec<Option<String>>,
+    pub hotbar: [Option<Sym>; gd_game_core::casting::SLOTS],
     /// Hotbar row shown on the number slots (0, or 1 while Ctrl is held).
     pub hotbar_row: usize,
     /// The skill slots' key labels by [`hud::HudSlot`] index; a rebind is a layout change.
@@ -140,11 +147,12 @@ pub struct HudValues {
     pub mode_tags: [&'static str; 2],
     pub area_tag: String,
     pub challenge_area: Option<challenge::ChallengeHud>,
-    /// Save order.
-    pub factions: Vec<gd_formats::save::gdc::Faction>,
+    /// Save order, the first `FACTION_COUNT` entries (the only ones the window reads).
+    pub factions: ArrayVec<gd_formats::save::gdc::Faction, { gd_rules::faction::FACTION_COUNT }>,
     pub menu_folder: menufolder::FolderView,
     pub options_button: hud::OptionsButton,
 }
+anvil_ecs::resources!(HudValues);
 
 impl Default for HudValues {
     fn default() -> Self {
@@ -168,7 +176,7 @@ impl Default for HudValues {
             devotion_reclaim: None,
             devotion_undo: false,
             skills: Default::default(),
-            hotbar: Vec::new(),
+            hotbar: [None; gd_game_core::casting::SLOTS],
             hotbar_row: 0,
             hotbar_labels: Default::default(),
             pet_buffs: Vec::new(),
@@ -178,16 +186,16 @@ impl Default for HudValues {
             mode_tags: [""; 2],
             area_tag: String::new(),
             challenge_area: None,
-            factions: Vec::new(),
+            factions: ArrayVec::new(),
             menu_folder: menufolder::FolderView::default(),
             options_button: hud::OptionsButton::default(),
         }
     }
 }
 
-/// The player values that change most frames, written in place by [`view::collect`]; their readers
+/// The player values that change most frames, written in place by `view::collect`; their readers
 /// animate in place.
-#[derive(Resource, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct HudVitals {
     pub health: f32,
     pub health_max: f32,
@@ -199,16 +207,17 @@ pub struct HudVitals {
     pub constitution: f32,
     pub constitution_max: f32,
     pub status: Vec<status::StatusIcon>,
-    pub cooldowns: Vec<cooldown::SlotCooldown>,
+    pub cooldowns: ArrayVec<cooldown::SlotCooldown, { hud::SKILL_SLOTS }>,
     /// The player's fixed duration-damage entry of type 61 (`DamageMultiplier`; 0: none); nonzero shows the
     /// "sundered" overlay.
     pub damage_taken_debuff: f32,
     /// `(life + PotionOverTime.life) / life_max` clamped to 0..1 (`Character::GetPotentialLife`).
     pub health_gain: f32,
-    pub hot_slots: Vec<hud::HotSlotState>,
+    pub hot_slots: ArrayVec<hud::HotSlotState, { hud::SKILL_SLOTS }>,
 }
+anvil_ecs::resources!(HudVitals);
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct UiPanels {
     pub character: bool,
     /// Skills window and its tab (1-based).
@@ -225,6 +234,7 @@ pub struct UiPanels {
     /// Header field names.
     pub sheet_collapsed: Vec<String>,
 }
+anvil_ecs::resources!(UiPanels);
 
 impl UiPanels {
     /// Equal apart from the page II / III scroll (the lists scroll in place).
@@ -251,7 +261,7 @@ impl UiPanels {
 
 /// The HUD's separately built root groups, each with its own signature. Stacked in this order
 /// ([`ZIndex`] on the root), under the overlays that carry a `GlobalZIndex`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Hud,
     Character,
@@ -270,12 +280,12 @@ impl Group {
     ];
 }
 
-#[derive(Component)]
 pub struct UiRoot(pub Group);
+anvil_ecs::components!(UiRoot);
 
 /// A rebuilt UI tree waiting one frame (hidden) for layout and glyphs before replacing its group's tree.
-#[derive(Component)]
 pub struct UiFresh;
+anvil_ecs::components!(UiFresh);
 
 /// Swaps the freshly built roots in, then applies the panel toggle keys, one system.
 fn swap_fresh_and_toggle_panels(
@@ -313,7 +323,7 @@ fn swap_fresh(
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Built {
     hud: Option<HudSig>,
     character: Option<CharacterSig>,
@@ -321,6 +331,7 @@ struct Built {
     skills: Option<SkillsSig>,
     devotion: Option<DevotionSig>,
 }
+anvil_ecs::resources!(Built);
 
 struct Live<'a> {
     size: (UVec2, u32),
@@ -364,7 +375,7 @@ struct HudSig {
     labels: ([&'static str; 2], String),
     row: usize,
     skills: gd_sim::skills::SkillBook,
-    hotbar: Vec<Option<String>>,
+    hotbar: [Option<Sym>; gd_game_core::casting::SLOTS],
     hotbar_labels: [String; hud::SKILL_SLOTS],
     loot_button: lootfilter::HudButton,
     menu_down: [bool; 2],
@@ -386,7 +397,7 @@ impl HudSig {
             labels: (v.mode_tags, v.area_tag.clone()),
             row: v.hotbar_row,
             skills: v.skills.clone(),
-            hotbar: v.hotbar.clone(),
+            hotbar: v.hotbar,
             hotbar_labels: v.hotbar_labels.clone(),
             loot_button: l.loot_button,
             menu_down: l.menu_down,
@@ -609,8 +620,9 @@ impl DevotionSig {
 }
 
 /// The HUD rebuild chain, inside [`HudSet`]; the binary's `view::collect` runs before it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HudBuildSet;
+anvil_ecs::system_sets!(HudBuildSet);
 
 pub struct UiPlugin;
 
@@ -847,7 +859,7 @@ fn esc_dispatcher(
     mut potions: ResMut<potions::PotionsView>,
     mut pets: ResMut<pets::PetMenu>,
     (armed, over): (
-        Res<gd_game::hotbar::ArmedSlot>,
+        Res<gd_game_actors::hotbar::ArmedSlot>,
         Res<crate::state::death::GameOverBox>,
     ),
     (
@@ -862,7 +874,7 @@ fn esc_dispatcher(
         MessageWriter<gd_game_core::inventory::ApplyRequest>,
         MessageWriter<gd_game::item_drop::DestroyAnswer>,
         MessageWriter<gd_game::consumables::UseAnswer>,
-        MessageWriter<gd_game::hotbar::DisarmHotSlot>,
+        MessageWriter<gd_game_actors::hotbar::DisarmHotSlot>,
         MessageWriter<crate::state::trade::DismissPrompt>,
         MessageWriter<crate::state::exit::ExitToMenu>,
         MessageWriter<gd_game_core::pause::PauseKey>,
@@ -960,7 +972,7 @@ fn esc_dispatcher(
         }
         // An armed hot slot drops before any window closes (`UIPlayerHud::HandleEscape`).
         if armed.0.is_some() {
-            disarm_out.write(gd_game::hotbar::DisarmHotSlot);
+            disarm_out.write(gd_game_actors::hotbar::DisarmHotSlot);
             break 'close true;
         }
         if pets.0.is_some() {
@@ -1033,7 +1045,7 @@ fn rebuild(
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
     (craft, devotion, mut view, potions_open, loot_view, items_hidden, factions): (
         Option<Res<crate::state::crafting::CraftList>>,
-        Option<Res<gd_game::devotion::DevotionState>>,
+        Option<Res<gd_game_core::devotion::DevotionState>>,
         ResMut<devotion::DevotionView>,
         Res<gd_game::cauldron::PotionWindow>,
         Res<lootfilter::LootFilterView>,
@@ -1203,10 +1215,15 @@ fn rebuild(
     }
     if !rebuilt.is_empty() {
         info!(
-            "ui: built {} for {}x{} (scale {s:.3})",
+            "ui: built ",
             rebuilt.join(", "),
+            " for ",
             size.x,
-            size.y
+            "x",
+            size.y,
+            " (scale ",
+            Fixed(s, 3),
+            ")"
         );
     }
 }

@@ -6,13 +6,15 @@
 //! Loader: `GraphicsTexture::Initialize` (Engine.dll) splits
 //! frames; `Direct3DTexture` ctor (Direct3D11.dll) maps the pixel
 //! format. All formats are created as UNORM/SNORM, never `_SRGB`.
-use alloc::{vec, vec::Vec};
+use anvil_platform::fmt::Hex;
+use anvil_platform::{vec, vec::Vec};
 
 use crate::util::{Reader, byte_list};
-use anyhow::{Result, bail, ensure};
+use anvil_platform::error::Result;
+use anvil_platform::{bail, ensure};
 
 /// Pixel formats the D3D11 renderer accepts (anything else is rejected).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
     /// FourCC DXT1 → DXGI BC1_UNORM (1-bit punch-through alpha honoured).
     Bc1,
@@ -79,7 +81,7 @@ impl PixelFormat {
 /// One DDS frame, normalised for upload: `data` holds every face (1, or 6 for
 /// a cubemap, in D3D order +X -X +Y -Y +Z -Z), each face's mips largest-first
 /// and tightly packed (layer-major).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Dds {
     pub width: u32,
     pub height: u32,
@@ -154,11 +156,11 @@ impl Dds {
     /// The header fields (`data` empty), the kept levels in upload order as
     /// file slices, and the payload bytes they consumed.
     fn gather(b: &[u8]) -> Result<(Self, LevelSlices<'_>, usize)> {
-        ensure!(b.len() >= 128, "DDS too short ({} bytes)", b.len());
+        ensure!(b.len() >= 128, "DDS too short (", b.len(), " bytes)");
         let reversed = match &b[..4] {
             b"DDS " => false,
             b"DDSR" => true,
-            m => bail!("bad DDS magic {}", byte_list(m, false)),
+            m => bail!("bad DDS magic ", byte_list(m, false)),
         };
         let mut r = Reader::at(b, 8);
         let flags = r.u32()?;
@@ -167,11 +169,14 @@ impl Dds {
         r.skip(8)?; // pitch, depth
         let mip_count = r.u32()?;
         // `width >> l` below: a shift of 32 or more panics.
-        ensure!(mip_count <= 32, "DDS mip count {mip_count}");
+        ensure!(mip_count <= 32, "DDS mip count ", mip_count);
         // A crafted header can claim u32::MAX dims; the level-size math would overflow.
         ensure!(
             width <= 16384 && height <= 16384,
-            "DDS dimensions {width}x{height}"
+            "DDS dimensions ",
+            width,
+            "x",
+            height
         );
         ensure!(flags & 0x1000 != 0, "DDSD_PIXELFORMAT not set");
         let format = Self::pixel_format(b)?;
@@ -256,25 +261,25 @@ impl Dds {
             match bits {
                 24 => PixelFormat::Bgrx8,
                 32 => PixelFormat::Bgra8,
-                n => bail!("unsupported RGB bit count {n}"),
+                n => bail!("unsupported RGB bit count ", n),
             }
         } else if pf_flags & 0x4 != 0 {
             match fourcc {
                 b"DXT1" => PixelFormat::Bc1,
                 b"DXT3" => PixelFormat::Bc2,
                 b"DXT5" => PixelFormat::Bc3,
-                f => bail!("unsupported FourCC {}", byte_list(f, false)),
+                f => bail!("unsupported FourCC ", byte_list(f, false)),
             }
         } else if pf_flags & 0x80000 != 0 {
             match bits {
                 32 => PixelFormat::Rgba8Snorm,
                 16 => PixelFormat::Rg8Snorm,
-                n => bail!("unsupported BUMPDUDV bit count {n}"),
+                n => bail!("unsupported BUMPDUDV bit count ", n),
             }
         } else if pf_flags & 0x2 != 0 {
             PixelFormat::A8
         } else {
-            bail!("unsupported pixel format flags {pf_flags:#x}");
+            bail!("unsupported pixel format flags ", "0x", Hex(pf_flags));
         })
     }
 
@@ -323,22 +328,28 @@ impl Dds {
     pub fn decode_level_rgba8_into(&self, face: u32, level: u32, out: &mut [u8]) -> Result<()> {
         ensure!(
             face < self.faces && level < self.mip_levels,
-            "no face {face} / level {level} ({} faces, {} levels)",
+            "no face ",
+            face,
+            " / level ",
+            level,
+            " (",
             self.faces,
-            self.mip_levels
+            " faces, ",
+            self.mip_levels,
+            " levels)"
         );
         let (w, h) = self.level_dims(level);
         let src = self.level(face, level);
-        debug_assert_eq!(out.len(), (w * h) as usize * 4, "one level of RGBA8");
+        debug_assert!(out.len() == ((w * h) as usize * 4));
         match self.format {
             PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3 => {
-                let (block_bytes, decode): (_, BlockDecoder) = match self.format {
-                    PixelFormat::Bc1 => (8, texture2ddecoder::decode_bc1a_block),
-                    PixelFormat::Bc2 => (16, texture2ddecoder::decode_bc2_block),
-                    _ => (16, texture2ddecoder::decode_bc3_block),
+                let fmt = match self.format {
+                    PixelFormat::Bc1 => crate::bcn::Format::Bc1,
+                    PixelFormat::Bc2 => crate::bcn::Format::Bc2,
+                    _ => crate::bcn::Format::Bc3,
                 };
-                bc_rgba8_into(src, w as usize, h as usize, block_bytes, decode, out)
-                    .map_err(|e| anyhow::anyhow!("BC decode: {e}"))?;
+                crate::bcn::decode_rgba8(fmt, src, w as usize, h as usize, out)
+                    .map_err(|e| anvil_platform::err!("BC decode: ", e))?;
             }
             PixelFormat::Bgra8 | PixelFormat::Bgrx8 => {
                 for (o, p) in out
@@ -387,48 +398,7 @@ impl Dds {
     }
 }
 
-pub(crate) type BlockDecoder = fn(&[u8], &mut [u32]);
-
-/// Decode one BC level to straight RGBA8 into `out` (`w * h * 4` bytes, rows top to
-/// bottom), byte-identical to `texture2ddecoder`'s bulk calls.
-pub(crate) fn bc_rgba8_into(
-    src: &[u8],
-    w: usize,
-    h: usize,
-    block_bytes: usize,
-    decode_block: BlockDecoder,
-    out: &mut [u8],
-) -> Result<(), &'static str> {
-    let (bx, by) = (w.div_ceil(4), h.div_ceil(4));
-    if src.len() < bx * by * block_bytes {
-        return Err("Not enough data to decode image!");
-    }
-    if out.len() < w * h * 4 {
-        return Err("Image buffer is too small!");
-    }
-    let mut block = [0u32; 16];
-    let mut at = 0;
-    for y in 0..by {
-        for x in 0..bx {
-            decode_block(&src[at..], &mut block);
-            at += block_bytes;
-            for r in 0..4 {
-                let py = y * 4 + r;
-                if py >= h {
-                    break;
-                }
-                let row = &mut out[(py * w + x * 4) * 4..][..(w - x * 4).min(4) * 4];
-                for (o, p) in row.as_chunks_mut::<4>().0.iter_mut().zip(&block[r * 4..]) {
-                    let [b, g, r, a] = p.to_le_bytes();
-                    o.copy_from_slice(&[r, g, b, a]);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Tex {
     /// Byte 3 of the magic (stock files: 2). The engine only checks `"TEX"`.
     pub version: u8,

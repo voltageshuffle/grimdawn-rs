@@ -34,7 +34,7 @@
 //!   the cursor): over a row's booster mark `tagFactionBonusRep` / `tagFactionBonusInfamy` with the boost's percent;
 //!   over the large bar or one of its tier marks (`positiveTier1..4` / `negativeTier1..3`: never drawn, hit areas
 //!   only; the overlay bitmap shows the ticks) the level ([`gd_rules::faction::tier_target`]): its name, or "Required
-//!   to <level>: n" ([`gd_rules::faction::remaining`]), a blank line and "Unlocked at <level>:", the market discount
+//!   to `<level>`: n" ([`gd_rules::faction::remaining`]), a blank line and "Unlocked at `<level>`:", the market discount
 //!   (for a non-negative value) and the level's `factionRewards` text wrapped at 400 px.
 //! - opening (HUD listener `UIPlayerHud::OnToolbarButton`, key handler `InGameUI::HandleKeyAction`): the classic HUD's
 //!   faction button (`hudFactionButton`, a toggle, drawn with its down bitmap while the window is open:
@@ -89,7 +89,7 @@ impl Plugin for FactionsUiPlugin {
 
 /// UI-only state: the selected row (`FactionWindow.selectedRow`: none = the first), the list's and the info box's
 /// scroll.
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct FactionsView {
     pub open: bool,
     pub selected: Option<usize>,
@@ -97,8 +97,9 @@ pub struct FactionsView {
     #[cfg(feature = "dev")]
     pub hover_hook: Option<String>,
 }
+anvil_ecs::resources!(FactionsView);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Close,
     Row(usize),
@@ -108,7 +109,7 @@ pub enum Part {
     Tier(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Pane {
     pub clip: URect,
     pub max: f32,
@@ -167,7 +168,7 @@ pub(super) fn scroll_input(
     true
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct FactionsLayout {
     pub window: Option<URect>,
     parts: Vec<(URect, Part)>,
@@ -179,6 +180,7 @@ pub struct FactionsLayout {
     numbered: Vec<usize>,
     version: u64,
 }
+anvil_ecs::resources!(FactionsLayout);
 
 impl FactionsLayout {
     pub fn part_at(&self, p: Vec2, scroll: f32) -> Option<Part> {
@@ -243,24 +245,24 @@ const FACTIONS_ROOT: RootTag = RootTag("factions");
 
 const BARS_ROOT: RootTag = RootTag("factions bars");
 
-#[derive(Component)]
 struct Scrolled {
     pane: usize,
     clip_y: f32,
     inv: f32,
 }
+anvil_ecs::components!(Scrolled);
 
-#[derive(Component)]
 struct HoverMark;
+anvil_ecs::components!(HoverMark);
 
-#[derive(Component)]
 struct BarText {
     row: usize,
     numbers: bool,
 }
+anvil_ecs::components!(BarText);
 
-#[derive(Component)]
 struct CloseFocus;
+anvil_ecs::components!(CloseFocus);
 
 /// The shown rows in the engine's order: (faction index, localised name), sorted by UTF-16 code units (later
 /// equal names replace earlier ones).
@@ -277,7 +279,8 @@ fn rows(
             .collect()
     };
     let (starting, hidden) = (names("startingFactions"), names("hiddenFactions"));
-    let mut map: alloc::collections::BTreeMap<Vec<u16>, (usize, String)> = Default::default();
+    let mut map: anvil_platform::collections::SortedMap<Vec<u16>, (usize, String)> =
+        Default::default();
     for i in 1..47 {
         let Some(tag) = gd_rules::faction::tag(i) else {
             continue;
@@ -311,7 +314,7 @@ pub(super) fn fmt(ui: &Ui, tag: &str, args: &[gd_sim::items::tooltip::Arg]) -> S
 
 fn colour_name(text: &str, name: &str, code: &str) -> String {
     match text.find(name).filter(|_| !name.is_empty()) {
-        Some(i) => format!("{}{code}{}", &text[..i], &text[i..]),
+        Some(i) => format!(&text[..i], code, &text[i..]),
         None => text.to_owned(),
     }
 }
@@ -375,7 +378,7 @@ fn bar_text(ui: &mut Ui, bar: &gd_formats::ui::BarGraph, r: URect, text: &str) -
 
 fn numbers(v: &BarValue) -> String {
     let (a, b) = v.numbers();
-    format!("{a}/{b}")
+    format!(a, "/", b)
 }
 
 fn standing_lines(
@@ -530,7 +533,15 @@ fn build(
     roots: Roots,
     mut layout: ResMut<FactionsLayout>,
     mut fresh: gd_game_core::session::NewSession,
-    mut built: Local<Option<(UVec3, bool, Option<usize>, Vec<Faction>, u64)>>,
+    mut built: Local<
+        Option<(
+            UVec3,
+            bool,
+            Option<usize>,
+            ArrayVec<Faction, { gd_rules::faction::FACTION_COUNT }>,
+            u64,
+        )>,
+    >,
     mut built_bars: Local<Rebuild<u64>>,
     mut assets: gd_ui_kit::UiAssets,
 ) {

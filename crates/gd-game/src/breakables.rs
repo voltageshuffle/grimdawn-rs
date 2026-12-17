@@ -13,10 +13,10 @@
 //!   both drop at the container level (`LootContainer::GetItemLevel`), the gold only with a `goldGeneratorChance`
 //!   above 0 ([`crate::loot::container_gold`]). PORT: the roll is made when it breaks. The broken pieces are the
 //!   dressing's ([`Broke`]). A story object's breakable runs its `onBroken` hook.
-use crate::nav::Nav;
 use crate::prelude::*;
 use anvil_scene::assets::Assets;
 use gd_formats::msh::Mesh as Msh;
+use gd_game_actors::nav::Nav;
 use gd_game_core::character::mesh_of;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::creature::BodyCache;
@@ -46,7 +46,7 @@ impl Plugin for BreakablesPlugin {
 /// A breakable broke: `Destructible::BreakApart`'s direction and force. A killing blow passes the direction
 /// from its attacker (else the player) to 0.5 m up the object's centre, straight up without one, and force 1;
 /// a script's `Destructible:Destroy(dir, force, bool)` passes its own.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct Broke {
     pub record: Sym,
     pub transform: Transform,
@@ -54,9 +54,9 @@ pub struct Broke {
     pub force: f32,
     pub story: Option<u32>,
 }
+anvil_ecs::messages!(Broke);
 
 /// Spawns a breakable (intact, or already broken this session).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_breakable(
     profiles: &mut Profiles,
     commands: &mut Commands,
@@ -100,7 +100,7 @@ pub fn spawn_breakable(
     let o = if passable {
         Vec::new()
     } else if rec.bool("useBoundingBoxesForDynamicObstacles") {
-        crate::obstacles::hit_box_obstacles(msh, &tf)
+        gd_game_actors::obstacles::hit_box_obstacles(msh, &tf)
     } else {
         // `NavManager::AddDynamicObstacle(Entity)` / `NavMesh::AddObstacleCylinder`.
         let radius = rec
@@ -116,7 +116,7 @@ pub fn spawn_breakable(
         }]
     };
     if !o.is_empty() {
-        commands.entity(e).put(crate::nav::NavObstacle(o));
+        commands.entity(e).put(gd_game_actors::nav::NavObstacle(o));
     }
     if let Some(mut p) = gd_sim::actor::monster(
         data.db,
@@ -148,7 +148,6 @@ pub fn spawn_breakable(
     Some(e)
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn break_objects(
     mut commands: Commands,
     q: Query<
@@ -156,7 +155,7 @@ pub fn break_objects(
             Entity,
             &Transform,
             &Breakable,
-            Option<&crate::combat::KilledBy>,
+            Option<&gd_game_actors::combat::KilledBy>,
             Option<&gd_game_core::story::StoryActor>,
         ),
         Added<Dead>,
@@ -220,9 +219,18 @@ pub fn break_objects(
             (Vec::new(), Vec::new())
         };
         debug!(
-            "broke {} at {at:?} (level {level}): {} items, gold {gold:?}",
+            "broke ",
             b.record.as_str().rsplit('/').next().unwrap_or(""),
-            drops.len()
+            " at ",
+            at.x,
+            ",",
+            at.z,
+            " (level ",
+            level,
+            "): ",
+            drops.len(),
+            " items, gold ",
+            Join(&gold, "+")
         );
         // `Destructible::GetLootDropCoords` / `GetLootDropRadius`.
         let body = rec
@@ -258,7 +266,7 @@ pub fn test_break(
         (
             &Transform,
             &mut Combatant,
-            &mut crate::player_orders::PrimaryUse,
+            &mut gd_game_core::player_orders::PrimaryUse,
         ),
         (With<gd_game_core::player::Player>, Without<Breakable>),
     >,
@@ -282,7 +290,7 @@ pub fn test_break(
             && let Some(e) = nearest
         {
             *timer = 3.0;
-            crate::combat::kill_me(&mut commands, e);
+            gd_game_actors::combat::kill_me(&mut commands, e);
         }
     } else if cb.target.is_none() {
         cb.target = nearest;
@@ -290,7 +298,8 @@ pub fn test_break(
     }
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BreakableStage {
     Break,
 }
+anvil_ecs::system_sets!(BreakableStage { Break });

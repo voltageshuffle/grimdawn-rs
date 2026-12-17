@@ -68,16 +68,26 @@ pub(super) fn scripted_mouse(
                 Some((x, y)) => {
                     win.set_physical_cursor_position(Some(anvil_scene::math::DVec2::new(x, y)))
                 }
-                None => warn!("GD_MOUSE: unknown event {xy}"),
+                None => warn!("GD_MOUSE: unknown event ", xy),
             },
         }
         info!(
-            "GD_MOUSE: {event} at {:.1}s; cursor {:?}, player at ({:.2}, {:.2}, {:.2})",
-            now - start,
-            win.physical_cursor_position(),
-            tf.translation.x,
-            tf.translation.y,
-            tf.translation.z
+            "GD_MOUSE: ",
+            event,
+            " at ",
+            Fixed(now - start, 1),
+            "s; cursor ",
+            match win.physical_cursor_position() {
+                Some(p) => format!(p.x, ",", p.y),
+                None => "-".into(),
+            },
+            ", player at (",
+            Fixed(tf.translation.x, 2),
+            ", ",
+            Fixed(tf.translation.y, 2),
+            ", ",
+            Fixed(tf.translation.z, 2),
+            ")"
         );
     }
 }

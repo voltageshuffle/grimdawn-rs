@@ -27,7 +27,6 @@ impl Plugin for AuditPlugin {
     }
 }
 
-#[derive(Resource)]
 struct Baseline {
     resources: HashSet<ComponentId>,
     entities: HashSet<Entity>,
@@ -35,6 +34,7 @@ struct Baseline {
     at: anvil_platform::time::Instant,
     reported: bool,
 }
+anvil_ecs::resources!(Baseline);
 
 fn baseline(world: &mut World) {
     let resources = world.iter_resources().map(|(id, ..)| id).collect();
@@ -77,11 +77,15 @@ fn report(world: &mut World) {
     created.sort();
     mutated.sort();
     out += &format!(
-        "== resources created in the session ({})\n{}\n\n== resources that existed before and were mutated ({})\n{}\n\n",
+        "== resources created in the session (",
         created.len(),
+        ")\n",
         created.join("\n"),
+        "\n\n== resources that existed before and were mutated (",
         mutated.len(),
-        mutated.join("\n")
+        ")\n",
+        mutated.join("\n"),
+        "\n\n"
     );
     let mut kinds: Vec<(String, usize)> = Vec::new();
     let mut total = 0;
@@ -111,9 +115,12 @@ fn report(world: &mut World) {
     }
     kinds.sort_by(|a, b| a.0.cmp(&b.0));
     kinds.sort_by_key(|k| core::cmp::Reverse(k.1));
-    out += &format!("== entities spawned in the session ({total}), by component set\n");
+    out += &format!(
+        "== entities spawned in the session (",
+        total, "), by component set\n"
+    );
     for (k, n) in kinds {
-        out += &format!("{n}\t{k}\n");
+        out += &format!(n, "\t", k, "\n");
     }
     if let Some(path) = &world.resource::<gd_game_core::hooks::Hooks>().audit.census {
         anvil_platform::fs::write(path, out.as_bytes()).unwrap_or_default();

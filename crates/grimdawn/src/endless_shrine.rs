@@ -28,11 +28,12 @@ impl Plugin for EndlessShrineViewPlugin {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 struct Look {
     shown: Option<bool>,
     fx: Option<Entity>,
 }
+anvil_ecs::components!(Look);
 
 /// Dresses a new shrine once its model is built: its [`Look`] goes on with the model, so [`looks`] starts its
 /// animation on a dressed shrine.

@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-audio"
 version.workspace = true
@@ -15,15 +18,14 @@ dev = []
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
 anvil-tasks = { workspace = true }
-anvil-utils = { workspace = true }
 anvil-base = { workspace = true }
 anvil-app = { workspace = true }
 anvil-scene = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
+gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
 anvil-sound = { workspace = true, features = ["wav", "vorbis"] }
 anvil-platform = { workspace = true }
-log.workspace = true

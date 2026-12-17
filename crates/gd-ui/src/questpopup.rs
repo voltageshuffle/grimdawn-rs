@@ -180,8 +180,9 @@ fn open(
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct QuestPopup(Popup);
+anvil_ecs::resources!(QuestPopup);
 
 impl QuestPopup {
     pub fn hovered_item(&self) -> Option<(&gd_formats::save::item::Item, Vec2)> {
@@ -423,7 +424,7 @@ fn draw(
     text_in(&mut ui, "questTitleString", &title);
     text_in(&mut ui, "questNameString", &shown.quest);
     if has_xp {
-        let xp = super::rollover::fill(ui.fonts.tag("tagQuestRewardXP"), &[&shown.xp.to_string()]);
+        let xp = super::rollover::fill(ui.fonts.tag("tagQuestRewardXP"), &[&text!(shown.xp)]);
         if let Some(xr) = child("XPValue")
             && let Some((r, style)) = text_box(&ui, "XPValue")
         {
@@ -549,8 +550,8 @@ fn draw(
     }
 }
 
-#[derive(Component)]
 struct RolloverShift;
+anvil_ecs::components!(RolloverShift);
 
 /// A text icon's rollover lines (`QuestRewardTextIcon::GetRolloverText`: `rolloverTag` with the amount when it is 1 or
 /// there is no `rolloverTag2`, else `rolloverTag2`; the faction icon `QuestRewardFactionIcon::GetRolloverText`: a line
@@ -564,7 +565,7 @@ fn rollover_lines(
 ) -> Vec<String> {
     let amount = |n: u32| {
         let t = if n == 1 { tag1 } else { tag2.or(tag1) };
-        t.map(|t| super::rollover::fill(t, &[&n.to_string()]))
+        t.map(|t| super::rollover::fill(t, &[&text!(n)]))
             .into_iter()
             .collect()
     };
@@ -580,7 +581,7 @@ fn rollover_lines(
                 let t = if *d < 0 { tag2 } else { tag1 }?;
                 Some(super::rollover::fill(
                     t,
-                    &[&d.unsigned_abs().to_string(), &faction_name(f)],
+                    &[&text!(d.unsigned_abs()), &faction_name(f)],
                 ))
             })
             .collect(),

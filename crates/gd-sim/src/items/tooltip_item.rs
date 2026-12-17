@@ -48,6 +48,9 @@ use super::tooltip::{
     requirement_lines, requirements_met, stat_lines, stat_lines_ranged_speed, store_rank, tc,
 };
 use crate::prelude::*;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
@@ -109,7 +112,7 @@ fn push_text(out: &mut Vec<Line>, text: &str, class: u8) {
     let mut carry: Option<char> = None;
     for l in text.lines() {
         let full = match carry {
-            Some(c) => format!("^{c}{l}"),
+            Some(c) => format!("^", c, l),
             None => l.to_owned(),
         };
         let mut it = l.chars();
@@ -127,7 +130,7 @@ fn push_text(out: &mut Vec<Line>, text: &str, class: u8) {
 
 /// A tag's text with the `^n` newline code (the engine's colour letter N has
 /// no colour: it breaks the line) expanded.
-fn tag_text<'a>(ctx: &'a TipCtx, key: &'a str) -> alloc::borrow::Cow<'a, str> {
+fn tag_text<'a>(ctx: &'a TipCtx, key: &'a str) -> anvil_platform::borrow::Cow<'a, str> {
     let t = tag(ctx, key);
     if !t.contains("^n") && !t.contains("^N") {
         return t.into();
@@ -191,7 +194,7 @@ fn display_name(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> String {
         raw_record_name(ctx, base)
     };
     if r.item.stack_count > 1 && r.max_stack > 1 {
-        name = format!("{name} ({})", r.item.stack_count);
+        name = format!(name, " (", r.item.stack_count, ")");
     }
     name
 }
@@ -326,7 +329,7 @@ pub(crate) fn racial_text(tags: &TagTable, rec: &Record, li: usize) -> Vec<Strin
             // PORT: `GetMonsterRaceTagPlural`'s map is built at start-up; the
             // stock tags are `tagRace004P` for `Race004`.
             let digits: String = race.chars().filter(|c| c.is_ascii_digit()).collect();
-            let plural_key = format!("tagRace{digits}P");
+            let plural_key = format!("tagRace", digits, "P");
             let plural = tags.get(&plural_key).unwrap_or(&plural_key);
             if let Some(f) = tags.get(key) {
                 out.push(format_rich(f, &[Arg::Num(v), Arg::Str(plural)]));
@@ -359,7 +362,7 @@ fn skill_lines(ctx: &TipCtx, item: Option<&Item>, skills: &[(String, bool)]) -> 
                 "tagItemSkill"
             },
         );
-        body.push(line(format!("{disp}{suffix}"), tc::SKILL_NAME));
+        body.push(line(format!(disp, suffix), tc::SKILL_NAME));
         push_text(
             &mut body,
             &tag_text(ctx, sk.str("skillBaseDescription").unwrap_or("")),
@@ -777,7 +780,7 @@ fn quality_line(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Option<Line> {
         }
     };
     // The pieces carry their own trailing spaces ("Epic ", "Caster ").
-    let text = format!("{enchanted}{ascended}{class_word}{armor_class}{ty}");
+    let text = format!(enchanted, ascended, class_word, armor_class, ty);
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(line(text, tc::ARTIFACT_CLASS))
 }
@@ -836,16 +839,16 @@ fn augment_lines(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
     for r in recs {
         for n in 1..=5 {
             if let (Some(s), Some(l)) = (
-                r.str(&format!("augmentSkillName{n}"))
+                r.str(&text!("augmentSkillName", n))
                     .filter(|s| !s.is_empty()),
-                r.i32(&format!("augmentSkillLevel{n}")),
+                r.i32(&text!("augmentSkillLevel", n)),
             ) {
                 skills.push((s.to_string(), l));
             }
             if let (Some(m), Some(l)) = (
-                r.str(&format!("augmentMasteryName{n}"))
+                r.str(&text!("augmentMasteryName", n))
                     .filter(|s| !s.is_empty()),
-                r.i32(&format!("augmentMasteryLevel{n}")),
+                r.i32(&text!("augmentMasteryLevel", n)),
             ) {
                 masteries.push((m.to_string(), l));
             }
@@ -889,10 +892,8 @@ fn augment_lines(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
 fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
     let mut out = Vec::new();
     for sfx in ["", "2"] {
-        let pct = rec
-            .f32(&format!("conversionPercentage{sfx}"))
-            .unwrap_or(0.0);
-        let in_t = rec.str(&format!("conversionInType{sfx}")).unwrap_or("");
+        let pct = rec.f32(&text!("conversionPercentage", sfx)).unwrap_or(0.0);
+        let in_t = rec.str(&text!("conversionInType", sfx)).unwrap_or("");
         if pct <= 0.0 || in_t.is_empty() {
             continue;
         }
@@ -900,14 +901,16 @@ fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
             store: StoreKind::Conversion,
             class: "ConversionAttribute",
             source: Source::Base,
-            values: vec![(
-                gd_formats::sym::Sym::new(&format!("conversionPercentage{sfx}")),
+            values: [(
+                gd_formats::sym::Sym::new(&text!("conversionPercentage", sfx)),
                 pct,
-            )],
+            )]
+            .into_iter()
+            .collect(),
             global: None,
             conv: Some(super::resolve::ConvTypes {
                 from: in_t,
-                to: rec.str(&format!("conversionOutType{sfx}")).unwrap_or(""),
+                to: rec.str(&text!("conversionOutType", sfx)).unwrap_or(""),
             }),
         });
     }
@@ -916,7 +919,7 @@ fn record_conversions(rec: &Record) -> Vec<super::resolve::Attr> {
 
 /// Skill modifier blocks (`SkillModifierContainer::GetUIDisplayText`):
 /// `modifiedSkillName{n}` → `modifierSkillName{n}` of the base and affix records, grouped by
-/// modified skill in record name order (a `std::map`). Per skill: the skill's name (class 37,
+/// modified skill in record name order (an ordered map). Per skill: the skill's name (class 37,
 /// after its icon, [`modifier_block_icon`]), then each modifier's attribute text at level 1
 /// (`SkillModifierContainer::GetModifierText`, class 26; grey 81 / 82 when [`unlearned`]).
 /// A skill's block is skipped when [`transmuter_hidden`] (`SkillModifierContainer::IsTransmuterExcluded`).
@@ -927,9 +930,9 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
     for r in recs {
         for n in 1..=8 {
             let (Some(target), Some(m)) = (
-                r.str(&format!("modifiedSkillName{n}"))
+                r.str(&text!("modifiedSkillName", n))
                     .filter(|s| !s.is_empty()),
-                r.str(&format!("modifierSkillName{n}"))
+                r.str(&text!("modifierSkillName", n))
                     .filter(|s| !s.is_empty()),
             ) else {
                 continue;
@@ -1070,7 +1073,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
     if let Some(t) = ctx.db.get(&item.transmute_name).filter(|_| !search) {
         // `tagTransmuted` + the illusion's name (class 18).
         out.push(line(
-            format!("{}{}", tag(ctx, "tagTransmuted"), raw_record_name(ctx, t)),
+            format!(tag(ctx, "tagTransmuted"), raw_record_name(ctx, t)),
             tc::BASE_STATS,
         ));
     }
@@ -1134,7 +1137,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
     if r.class.starts_with("Weapon") && !weapon_armor {
         let speed = base.str("characterBaseAttackSpeedTag").unwrap_or("");
         if let Some(word) = speed.strip_prefix("Character")
-            && let Some(t) = ctx.tags.get(&format!("tag{word}"))
+            && let Some(t) = ctx.tags.get(&text!("tag", word))
         {
             base_dmg.push(line(t, tc::BASE_STATS));
         }
@@ -1163,7 +1166,7 @@ fn equipment(ctx: &TipCtx, r: &ResolvedItem, base: &Record, search: bool) -> Vec
                     "+"
                 };
                 let text = format_rich(tag(ctx, key), &[Arg::Num(v)]);
-                line(format!("{sign}{text}"), tc::BASE_STATS)
+                line(format!(sign, text), tc::BASE_STATS)
             };
             out.push(dps_line("DamagePerSecond", d));
             // The off-hand line (`GetUIDisplayText_OffhandDPS`), never for a two-hander.
@@ -1270,7 +1273,7 @@ fn relic_class_line(ctx: &TipCtx, rec: &Record, var1: u32, class: u8) -> Line {
         Classification::parse(rec.str("itemClassification").unwrap_or("")),
     );
     let text = if level >= need {
-        format!("{word}{}", tag(ctx, "tagComponentComplete"))
+        format!(word, tag(ctx, "tagComponentComplete"))
     } else if word.is_empty() {
         format_rich(
             tag(ctx, "tagComponentNumber"),
@@ -1438,8 +1441,8 @@ fn enchant_class_text(ctx: &TipCtx, rec: &Record) -> String {
     );
     let name = gender::noun(tag(ctx, "tagEnchantmentName"));
     match faction_tag(rec.str("factionSource").unwrap_or("")) {
-        None => format!("{word}{name}"),
-        Some(f) => format!("{} {word}{name}", tag(ctx, &f)),
+        None => format!(word, name),
+        Some(f) => format!(tag(ctx, &f), " ", word, name),
     }
 }
 
@@ -1464,10 +1467,10 @@ pub fn faction_tag(name: &str) -> Option<String> {
         return Some("tagFactionUser1".into());
     }
     if let Some(n) = NAMED.iter().find(|n| n.eq_ignore_ascii_case(name)) {
-        return Some(format!("tagFaction{n}"));
+        return Some(format!("tagFaction", n));
     }
     let n: u32 = low.strip_prefix("user")?.parse().ok()?;
-    (n <= 40 && low == format!("user{n}")).then(|| format!("tagFactionUser{n}"))
+    (n <= 40 && low == format!("user", n)).then(|| format!("tagFactionUser", n))
 }
 
 fn enchantment(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
@@ -1526,8 +1529,12 @@ fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
         "reagentBaseBaseName".to_string(),
         "reagentBaseQuantity".to_string(),
     ))
-    .chain((1..=6).map(|i| (format!("reagent{i}BaseName"), format!("reagent{i}Quantity"))))
-    {
+    .chain((1..=6).map(|i| {
+        (
+            format!("reagent", i, "BaseName"),
+            format!("reagent", i, "Quantity"),
+        )
+    })) {
         let rec_name = base
             .strs(&names)
             .first()
@@ -1547,7 +1554,7 @@ fn formula(ctx: &TipCtx, r: &ResolvedItem, base: &Record) -> Vec<Line> {
     for (name, q, _) in reagents {
         // `ItemArtifactFormula::GetUIDisplayText`: the loop pushes class 60 only.
         out.push(line(
-            format!("{} ({q})", gd_formats::text::strip_markup(&name)),
+            format!(gd_formats::text::strip_markup(&name), " (", q, ")"),
             tc::FORMULA_REAGENT_HAVE,
         ));
     }

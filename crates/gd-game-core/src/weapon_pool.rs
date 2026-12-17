@@ -10,7 +10,7 @@ use gd_sim::equip::WeaponType;
 use crate::casting::level_f;
 use crate::skill_buffs::{Mods, intern_mods};
 
-#[derive(Component, Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub struct SkillLinks {
     /// Skill → its learned `Skill_Modifier` family modifiers (record, level index), whose fields add to
     /// the skill (`Skill.modifiers`).
@@ -36,6 +36,7 @@ pub struct SkillLinks {
     /// Skill → what its learned projectile modifiers add ([`crate::casting::ProjMods::learned`]); player only.
     pub proj: SymMap<crate::casting::ProjMods>,
 }
+anvil_ecs::components!(SkillLinks);
 
 impl SkillLinks {
     /// The scale a hit of `skill` multiplies its own damage and weapon % by (`Skill::GetPotionScale` / 100).
@@ -126,10 +127,9 @@ impl SkillLinks {
     }
 
     pub fn secondary_parents(&self) -> impl Iterator<Item = Sym> + '_ {
-        self.secondaries.keys().copied().chain(
+        self.secondaries.keys().chain(
             self.item_secondaries
                 .keys()
-                .copied()
                 .filter(|k| !self.secondaries.contains_key(k)),
         )
     }
@@ -156,10 +156,12 @@ pub fn is_pool_parent(rec: &Record) -> bool {
 }
 
 /// Skill → charge.
-#[derive(Component, Default, Debug)]
-pub struct PoolCharges(pub SymMap<Charge>);
+// Dense: the pool's decay system sweeps every charge each frame.
+#[derive(Default)]
+pub struct PoolCharges(pub gd_formats::sym::SymDenseMap<Charge>);
+anvil_ecs::components!(PoolCharges);
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct Charge {
     pub count: u32,
     /// Seconds before another charge can be gained.
@@ -170,7 +172,7 @@ pub struct Charge {
     pub scaling: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum PoolStep {
     /// Cadence's finale: the skill's own hit, no pool roll.
     Finale,

@@ -8,19 +8,20 @@
 //! (`SaveManager::DirectWrite`, no cipher): `u32 count`, then per entry `u32 len` (UTF-16 code units),
 //! the name as UTF-16 code units, `u32 difficulty`, `u32 score`, highest first.
 use crate::util::Reader;
-use alloc::{borrow::ToOwned, string::String, vec::Vec};
-use anyhow::{Context, Result};
+use anvil_platform::error::{Context, Result};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{borrow::ToOwned, string::String, vec::Vec};
 
 pub const MAX_ENTRIES: usize = 15;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub difficulty: u32,
     pub score: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Leaderboard {
     pub entries: Vec<Entry>,
 }
@@ -103,32 +104,23 @@ impl Leaderboard {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn keeps_the_best_fifteen_and_round_trips() {
         let mut l = Leaderboard::default();
         l.add("", 0, 50);
         l.add("Zero", 0, 0);
-        assert!(l.entries.is_empty(), "no name / no score: not stored");
+        assert!(l.entries.is_empty());
         for i in 1..=15 {
             l.add("Ωmega", 1, i * 10);
         }
-        assert_eq!(l.entries.len(), 15);
+        assert!(l.entries.len() == 15);
         l.add("Low", 0, 5);
-        assert_eq!(l.entries.len(), 15);
-        assert!(
-            l.entries.iter().all(|e| e.name != "Low"),
-            "too low: dropped"
-        );
+        assert!(l.entries.len() == 15);
+        assert!(l.entries.iter().all(|e| e.name != "Low"));
         l.add("High", 2, 1000);
-        assert_eq!(
-            (l.entries[0].name.as_str(), l.entries[0].score),
-            ("High", 1000)
-        );
-        assert!(
-            l.entries.iter().all(|e| e.score != 10),
-            "the lowest was replaced"
-        );
-        assert_eq!(Leaderboard::parse(&l.encode()).unwrap(), l);
-        Leaderboard::parse(&[1, 0, 0, 0]).unwrap_err();
+        assert!((l.entries[0].name.as_str(), l.entries[0].score) == ("High", 1000));
+        assert!(l.entries.iter().all(|e| e.score != 10));
+        assert!(Leaderboard::parse(&l.encode()).ok().unwrap() == l);
+        Leaderboard::parse(&[1, 0, 0, 0]).err().unwrap();
     }
 }

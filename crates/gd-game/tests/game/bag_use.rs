@@ -15,7 +15,7 @@ fn game() -> Option<(TestGame, Entity)> {
     g.flat_ground(Vec3::ZERO, 24.0);
     let p = g.spawn_player();
     g.steps(3);
-    inv(&mut g).bags = vec![Sack::new(8, 8, true)];
+    inv(&mut g).bags = core::iter::once(Sack::new(8, 8, true)).collect();
     g.steps(2);
     Some((g, p))
 }
@@ -31,7 +31,7 @@ fn put(g: &mut TestGame, record: &str, stack: u32) {
         seed: 5,
         ..Default::default()
     };
-    assert!(inv(g).add_to_bags(it), "{record} fits");
+    assert!(inv(g).add_to_bags(it));
 }
 
 /// The stack of `record` in the bag (0: gone).
@@ -60,21 +60,21 @@ fn right_click(g: &mut TestGame) {
     g.steps(2);
 }
 
-#[test]
+#[test_case]
 fn potion_is_drunk_then_cools_down() {
     let Some((mut g, p)) = game() else { return };
     let max = g.profile(p).sheet.life;
     g.get_mut::<Combatant>(p).life = max * 0.1;
     put(&mut g, POTION, 3);
     right_click(&mut g);
-    assert_eq!(count(&mut g, POTION), 2, "one drunk");
-    assert!(g.get::<Combatant>(p).life > max * 0.3, "25 % + 800 at once");
+    assert!(count(&mut g, POTION) == 2);
+    assert!(g.get::<Combatant>(p).life > max * 0.3);
     let key = Sym::new(POTION);
     assert!(g.get::<Caster>(p).cooldowns.contains_key(key));
     // Cooling down: refused, kept.
     let life = g.get::<Combatant>(p).life;
     right_click(&mut g);
-    assert_eq!(count(&mut g, POTION), 2);
+    assert!(count(&mut g, POTION) == 2);
     assert!(g.get::<Combatant>(p).life <= life + max * 0.05);
     assert!(inv(&mut g).held.is_none());
 }

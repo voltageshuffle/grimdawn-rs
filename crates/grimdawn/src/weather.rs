@@ -73,7 +73,6 @@ fn in_game_or_menu_scene(
     *state.get() == AppState::InGame || menu.is_some()
 }
 
-#[derive(Component)]
 struct WeatherDraw {
     system: u32,
     buffer: Handle<ShaderBuffer>,
@@ -81,9 +80,10 @@ struct WeatherDraw {
     mat: Handle<WeatherMaterial>,
     cap: usize,
 }
+anvil_ecs::components!(WeatherDraw);
 
-#[derive(Component)]
 struct WeatherLoop(&'static str, &'static str);
+anvil_ecs::components!(WeatherLoop);
 
 #[derive(Clone, Copy, PartialEq)]
 struct WeatherOptions {
@@ -102,7 +102,7 @@ impl WeatherOptions {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct WeatherRuntime {
     /// The map's climate sector entries (GUID, set record).
     table: Option<Vec<([i32; 4], gd_formats::sym::Sym)>>,
@@ -115,6 +115,7 @@ pub struct WeatherRuntime {
     picks: u32,
     scratch: Vec<[f32; 4]>,
 }
+anvil_ecs::resources!(WeatherRuntime);
 
 /// The program of a system type: (directional, soft-capable), as the constructors' `GetShader` requests.
 fn program(kind: Kind) -> (bool, bool) {
@@ -328,14 +329,14 @@ fn simulate_weather(
         (name, set)
     };
     #[cfg(feature = "dev")]
-    let forced: alloc::borrow::Cow<str>;
+    let forced: anvil_platform::borrow::Cow<str>;
     #[cfg(feature = "dev")]
     let (name, set) = match hooks.render.weather.as_deref() {
         Some(f) => {
             forced = if f.contains('/') {
                 f.into()
             } else {
-                format!("records/fx/climate_weather/{f}.dbr").into()
+                format!("records/fx/climate_weather/", f, ".dbr").into()
             };
             let name = gd_formats::sym::Sym::new(&forced);
             let set = (Some(name) != weather.set_name)
@@ -398,8 +399,14 @@ fn simulate_weather(
     if rt.picks != weather.picks {
         rt.picks = weather.picks;
         debug!(
-            "weather: set {:?} day {day} quality {quality}: {:?}",
-            weather.set_name, weather.used
+            "weather: set ",
+            weather.set_name.map_or("-", |s| s.as_str()),
+            " day ",
+            day,
+            " quality ",
+            quality,
+            ": ",
+            Join(weather.used.iter().map(|u| u.0.as_str()), ", ")
         );
     }
 }

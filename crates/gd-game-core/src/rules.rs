@@ -1,6 +1,5 @@
 //! The combat rules ([`gd_sim::actor::Rules`]) at the session's difficulty, and the
 //! `gameengine.dbr` values gameplay reads ([`GameEngineRules`], held by [`GameData::engine`](crate::data::GameData::engine)).
-use crate::prelude::*;
 use gd_sim::actor::Rules;
 
 /// `records/game/gameengine.dbr` (`GameEngine::LoadFromDatabase`). Defaults are the stock values.
@@ -72,9 +71,9 @@ impl GameEngineRules {
     }
 }
 
-#[derive(Resource)]
 pub struct CombatRules(pub Rules);
+anvil_ecs::resources!(CombatRules);
 
 /// The session's rules failed to load; stops `gd_game::rules::load_rules` retrying every frame.
-#[derive(Resource)]
 pub struct RulesFailed;
+anvil_ecs::resources!(RulesFailed);

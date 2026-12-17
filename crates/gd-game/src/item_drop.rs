@@ -48,19 +48,23 @@ impl Plugin for ItemDropPlugin {
 }
 
 /// A press on the world with an item on the cursor.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DropHeld;
+anvil_ecs::messages!(DropHeld);
 
 /// The drop key (action 32) went down.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DropKey;
+anvil_ecs::messages!(DropKey);
 
 /// The answer to the destroy question (true = Yes: the held item is destroyed).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DestroyAnswer(pub bool);
+anvil_ecs::messages!(DestroyAnswer);
 
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DroppedByPlayer;
+anvil_ecs::components!(DroppedByPlayer);
 
 /// `SendDropItemRandom`'s horizontal speed (m/s).
 pub const DROP_SPEED: f32 = 1.5;
@@ -83,7 +87,6 @@ pub fn destroy_tag(rec: &Record) -> Option<&'static str> {
 }
 
 /// Applies [`DropHeld`], [`DropKey`] and [`DestroyAnswer`].
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn apply_drops(
     mut commands: Commands,
@@ -108,7 +111,7 @@ pub fn apply_drops(
         }
         if *yes {
             if let Some(h) = inv.held.take() {
-                info!("destroyed {}", h.base_name);
+                info!("destroyed ", h.base_name);
             }
         } else if let Err(h) = inv.cancel_held(stash.as_deref_mut(), None) {
             // No caravan page comes with the destroy answer: the origin cell takes it back.
@@ -148,7 +151,7 @@ pub fn apply_drops(
             continue;
         };
         if let Some(tag) = data.db.get(&item.base_name).and_then(destroy_tag) {
-            info!("drop: {} asks {tag}", item.base_name);
+            info!("drop: ", item.base_name, " asks ", tag);
             inv.destroying = Some(tag);
             inv.changed();
             continue;
@@ -159,7 +162,7 @@ pub fn apply_drops(
         inv.changed();
         let drop = tf.translation + ch.center();
         let v = drop_velocity(gd_game_core::rng::u32(0..=0x7FFF));
-        info!("dropped {} x{}", item.base_name, item.stack_count.max(1));
+        info!("dropped ", item.base_name, " x", item.stack_count.max(1));
         let e = crate::loot::spawn_thrown(
             &mut commands,
             drop,

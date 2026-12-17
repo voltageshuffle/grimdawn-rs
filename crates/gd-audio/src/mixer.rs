@@ -4,7 +4,7 @@
 //!
 //! WAVs up to [`BUFFER_BYTES`] are decoded once, in the background, and play from memory (the engine's sound
 //! buffers); `.ogg` files and bigger WAVs are decoded while they play (the engine's streams: Vorbis on the bus's
-//! decode thread, [`VoiceStarter`]). 2D sounds (music, ambient loops, dialog, stereo
+//! decode thread, [`anvil_sound::mix::VoiceStarter`]). 2D sounds (music, ambient loops, dialog, stereo
 //! files: the engine's `Play2D` / `StartStream`) pass through without ear gains.
 use super::Sounds;
 use super::cache::Loaded;
@@ -42,11 +42,6 @@ pub(super) fn attach_voice(commands: &mut Commands, e: Entity, voice: Voice3d) {
     });
 }
 
-/// The mixer's voice of a loaded sound file: a mono one heard in 3D (`ears` Some: its first gains), or a 2D one.
-pub(super) fn voice_of(file: Loaded, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
-    Voice3d::new(file.sound, looped, ears)
-}
-
 /// A 2D file voice (menu / credits / weather music and loops), no pan; `looped` repeats inside the voice; the entity
 /// stays when the file ends ([`OnEnd::Keep`]): the caller manages its lifetime.
 pub fn spawn_2d(
@@ -60,18 +55,19 @@ pub fn spawn_2d(
     let e = commands
         .spawn(sound(class, volume, OnEnd::Keep, speed))
         .id();
-    attach_voice(commands, e, voice_of(file, looped, None));
+    attach_voice(commands, e, Voice3d::new(file.sound, looped, None));
     e
 }
 
 /// A sound fading out to silence, then despawned: `SoundManager::FadeSound` / `SoundManager::Update`
 /// (`timeLeft -= min(dt, 100)`, volume = start × timeLeft / total).
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Fade {
     from: f32,
     total_ms: f32,
     left_ms: f32,
 }
+anvil_ecs::components!(Fade);
 
 impl Fade {
     pub fn out(from: f32, ms: f32) -> Self {
@@ -102,31 +98,32 @@ pub(super) fn fade_sounds(
 
 /// What becomes of a sound entity when its file ends: despawned (one-shots, freeing the voice slot), or kept (loops
 /// and voices whose owner ends them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OnEnd {
     Despawn,
     Keep,
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct VoiceStart {
     pub(super) end: OnEnd,
     pub(super) speed: f32,
 }
+anvil_ecs::components!(VoiceStart);
 
 /// A sound entity's voice in the mixer. Removing it (or despawning the entity) stops the voice.
-#[derive(Component)]
 pub struct Voice {
     id: VoiceId,
     end: OnEnd,
 }
+anvil_ecs::components!(Voice);
 
 /// A sound the game's pause does not hold: an interface sound (a button's, an item moved in a window, a spoken
 /// refusal) or the soundtrack of a video, which sets the pause itself. [`mix`] pauses every other voice while
 /// `GamePause::paused()`, whenever it started; the marker is set where the sound is requested
 /// (`pak::start_named` for an unpositioned pak, [`spawn_live`]), never inferred from the moment it starts.
-#[derive(Component)]
 pub struct PlaysWhilePaused;
+anvil_ecs::components!(PlaysWhilePaused);
 
 impl Voice {
     pub(super) fn set_volume(&self, v: f32) {
@@ -204,7 +201,7 @@ fn open_bus(sounds: &mut Sounds, devices: &AudioDevices, index: i32) {
         return;
     }
     sink.device = opened;
-    info!("sound mixer at {OUT_HZ} Hz");
+    info!("sound mixer at ", OUT_HZ, " Hz");
 }
 
 /// The options window's Apply changing `soundDevice`: reopens the bus's sink on the new device ([`open_bus`]).

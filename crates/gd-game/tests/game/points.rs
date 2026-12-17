@@ -18,7 +18,7 @@ fn points(g: &mut TestGame, attr: i32, skill: i32) {
     pr.progress.skill_points = skill;
 }
 
-#[test]
+#[test_case]
 fn attribute_points_raise_the_profile() {
     let Some((mut g, p)) = game() else { return };
     points(&mut g, 2, 0);
@@ -29,14 +29,14 @@ fn attribute_points_raise_the_profile() {
             .write_message(SpendAttribute(Attribute::Physique));
     }
     g.step();
-    assert_eq!(g.get::<Loadout>(p).allocated.physique, 2);
-    assert_eq!(g.progress().progress.attribute_points, 0);
+    assert!((g.get::<Loadout>(p).allocated.physique) == 2);
+    assert!(g.progress().progress.attribute_points == 0);
     assert!(g.profile(p).sheet.physique > before);
 }
 
 /// A raised skill (here a level-2 new character's first mastery) shows on
 /// the next frame; without points nothing changes.
-#[test]
+#[test_case]
 fn skill_points_raise_a_skill() {
     let Some((mut g, p)) = game() else { return };
     let db = g.data().db;
@@ -63,17 +63,13 @@ fn skill_points_raise_a_skill() {
         skill,
     });
     g.step();
-    assert_eq!(
-        g.get::<Loadout>(p).skills.level(skill),
-        base,
-        "no points, no raise"
-    );
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == base);
     points(&mut g, 0, 1);
     g.app.world_mut().write_message(RaiseSkill { tree, skill });
     g.step();
-    assert_eq!(g.get::<Loadout>(p).skills.level(skill), base + 1);
-    assert_eq!(g.progress().progress.skill_points, 0);
+    assert!((g.get::<Loadout>(p).skills.level(skill)) == base + 1);
+    assert!(g.progress().progress.skill_points == 0);
     let eff = g.get::<EffectiveSkills>(p);
-    assert_eq!(eff.level(skill), base + 1);
+    assert!(eff.level(skill) == base + 1);
     assert!(eff.effective_level(db, skill) > base);
 }

@@ -30,21 +30,18 @@ impl Plugin for NpcMarksViewPlugin {
     }
 }
 
-#[derive(Component)]
-#[relationship(relationship_target = MarkObjects)]
 struct MarkOf(Entity);
 
 /// Where a mark hangs: its NPC's `Head` point and the billboard's lift along that point's Y (3 for an `Npc*`
 /// class, 0 for a monster).
-#[derive(Component)]
 struct MarkPlace {
     head: BodyPoint,
     lift: f32,
 }
+anvil_ecs::components!(MarkPlace);
 
-#[derive(Component)]
-#[relationship_target(relationship = MarkOf, linked_spawn)]
 struct MarkObjects(Vec<Entity>);
+anvil_ecs::relationship!(MarkOf.0 => MarkObjects.0, linked_spawn);
 
 fn dress_marks(
     mut commands: Commands,
@@ -67,7 +64,7 @@ fn dress_marks(
         let Some(rec) = db.get(mark.0) else {
             continue;
         };
-        debug!("npc mark {} on {npc:?}", mark.0);
+        debug!("npc mark ", mark.0, " on ", npc);
         let is_npc = chars
             .get(npc)
             .ok()

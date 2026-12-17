@@ -91,25 +91,26 @@ impl Plugin for ShrineUiPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Accept,
     Cancel,
     Close,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ShrineLayout {
     pub window: Option<URect>,
     pub buttons: Vec<(URect, Part)>,
-    pub boxes: Vec<(URect, String)>,
+    pub boxes: Vec<(URect, Sym)>,
     pub hover_item: Option<Item>,
 }
+anvil_ecs::resources!(ShrineLayout);
 
 const SHRINE_ROOT: RootTag = RootTag("shrine");
 
-#[derive(Component)]
 struct ShrineButton(Part, bool);
+anvil_ecs::components!(ShrineButton);
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
@@ -125,7 +126,7 @@ fn build(
     mut fresh: gd_game_core::session::NewSession,
     mut built: Local<Rebuild<(u64, UVec3, [Option<bool>; 3])>>,
     // The offering slots and the (window, inventory) versions they were read at.
-    mut slots_at: Local<(Option<(u64, u64)>, [Option<(String, bool)>; 3])>,
+    mut slots_at: Local<(Option<(u64, u64)>, [Option<(Sym, bool)>; 3])>,
     mut assets: gd_ui_kit::UiAssets,
 ) {
     if fresh.begun() {
@@ -230,7 +231,7 @@ fn build(
         for (i, slot) in slots.iter().enumerate() {
             let n = i + 1;
             let Some((item, have)) = slot else {
-                if let Some(c) = ui.record(field(&format!("shrineCover{n}"))) {
+                if let Some(c) = ui.record(field(&text!("shrineCover", n))) {
                     let f = |k: &str| c.f32(k).unwrap_or(0.0);
                     if let Some(path) = c.str("bitmapName") {
                         ui.bitmap(path, f("bitmapPositionX"), f("bitmapPositionY"), o);
@@ -238,7 +239,7 @@ fn build(
                 }
                 continue;
             };
-            let Some(b) = ui.record(field(&format!("shrineBox{n}"))) else {
+            let Some(b) = ui.record(field(&text!("shrineBox", n))) else {
                 continue;
             };
             let f = |k: &str| b.f32(k).unwrap_or(0.0);
@@ -277,7 +278,7 @@ fn build(
                 rarity_plate(&mut ui, &inv, &it, br);
             }
             super::character::item_icon(&mut ui, &inv, &it, br);
-            layout.boxes.push((br, item.clone()));
+            layout.boxes.push((br, *item));
         }
     }
     let ready = proxy || slots.iter().flatten().all(|(_, have)| *have);
@@ -390,8 +391,9 @@ fn accept_hook(
             since.1 = -1.0;
             let enabled = layout.buttons.iter().any(|b| b.1 == Part::Accept);
             info!(
-                "shrine test: pressing the shrine button ({})",
-                if enabled { "enabled" } else { "disabled" }
+                "shrine test: pressing the shrine button (",
+                if enabled { "enabled" } else { "disabled" },
+                ")"
             );
             if enabled {
                 out.write(ShrineRequest::Accept);
@@ -456,10 +458,10 @@ pub(crate) fn rarity_plate(ui: &mut super::Ui, inv: &Inventory, item: &Item, r: 
         && let Some(rec) = ui.data.db.get("records/game/gameiteminfo.dbr")
         && let Some((_, icon)) = ui.image(info.resolved.bitmap)
     {
-        let c = |k: &str| rec.f32(&format!("{key}ItemColor.{k}")).unwrap_or(0.0);
+        let c = |k: &str| rec.f32(&text!(key, "ItemColor.", k)).unwrap_or(0.0);
         let color = Color::srgba(c("r"), c("g"), c("b"), c("a"));
         let tex = rec
-            .str(&format!("{key}ItemBackground"))
+            .str(&text!(key, "ItemBackground"))
             .unwrap_or("ui/character/itembackground.tex");
         let (w, h) = (ui.sc(icon.x as f32), ui.sc(icon.y as f32));
         let d = URect::new(

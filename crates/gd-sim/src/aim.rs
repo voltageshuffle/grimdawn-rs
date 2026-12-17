@@ -2,7 +2,6 @@
 //!
 //! Game.dll `ControllerMonster::ComputeIntercept` (called by
 //! `ControllerMonsterStateAttack::AttackEnemyOrReturn`): [`intercept`].
-#[cfg(not(test))]
 use crate::prelude::*;
 
 /// The point where a projectile launched from `from` at `speed` meets a

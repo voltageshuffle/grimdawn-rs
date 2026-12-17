@@ -1,74 +1,59 @@
 //! The world-space bone palettes the drawers upload: `joint_world[j] × inverse_bindpose[j]` maps a
 //! bind-space vertex straight to world.
 //!
-//! The system that poses a skeleton writes its palette beside the joints' transforms
-//! ([`SkinPalette`], on the skeleton's first joint), so a drawer reads one contiguous slice per
-//! skeleton and never visits the joint entities; `character::pose_bodies` also writes it once for a
-//! character's skeleton that has stayed out of view since it spawned. A skeleton no such system
-//! poses (rubble moved by its own system) has no palette there; [`palette_of`] builds it from the
-//! joints' world transforms.
-//!
-//! The parts of one skeleton share a joint list: `spawn_parts` clones the one list it spawned into
-//! each part, and a joint entity belongs to exactly one skeleton. Two skeletons, hence two
-//! characters, never have equal palettes, so palettes are shared per skeleton ([`SkinGroups`])
-//! and never compared by content.
+//! A skeleton's root holds `JointPoses` and [`SkinPalette`]; the system that poses it writes the palette too
+//! (`character::pose_bodies` also once for a skeleton out of view since spawn). An empty palette (rubble) is built
+//! from the poses by [`palette_of`]. Palettes are shared per skeleton root ([`SkinGroups`]), never compared by
+//! content.
 
-use alloc::borrow::Cow;
-use alloc::vec::Vec;
+use anvil_platform::borrow::Cow;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_gfx::view::Bone;
 use anvil_platform::collections::HashMap;
 use anvil_scene::assets::{AssetId, Assets};
-use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use anvil_scene::transform::GlobalTransform;
+use anvil_scene::skin::{JointPoses, SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_tasks::{ComputeTaskPool, TaskPool};
 
 use crate::model::SkinPalette;
 
 pub type Palette<'a> = Cow<'a, [Bone]>;
 
-/// The palette of `skin`; `None` when the bindposes or a joint are missing, so a skinned mesh never
-/// draws with a partial palette.
+/// The skeleton roots the palettes come from: their poses and the palette written with them.
+pub type Skeletons<'w, 's> = Query<'w, 's, (&'static JointPoses, &'static SkinPalette)>;
+
+/// The palette of `skin`; `None` when the bindposes or the skeleton are missing or disagree in length, so a
+/// skinned mesh never draws with a partial palette.
 pub fn palette_of<'a>(
     skin: &SkinnedMesh,
-    palettes: &'a Query<&SkinPalette>,
-    joints: &Query<&GlobalTransform>,
+    skeletons: &'a Skeletons,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
 ) -> Option<Palette<'a>> {
     let ibp = bindposes.get(skin.inverse_bindposes.id())?;
-    if ibp.len() != skin.joints.len() {
+    let (poses, posed) = skeletons.get(skin.skeleton).ok()?;
+    if ibp.len() != poses.0.len() {
         return None;
     }
-    if let Some(&first) = skin.joints.first()
-        && let Ok(posed) = palettes.get(first)
-        && posed.0.len() == ibp.len()
-    {
+    if posed.0.len() == ibp.len() {
         return Some(Cow::Borrowed(posed.0.as_slice()));
     }
     let mut out = Vec::with_capacity(ibp.len());
-    for (joint, ib) in joints.iter_many(&skin.joints).zip(ibp.iter()) {
-        let Ok(g) = joint else {
-            return None;
-        };
-        out.push(SkinPalette::entry(&g.affine(), ib));
-    }
+    out.extend(
+        poses
+            .0
+            .iter()
+            .zip(ibp.iter())
+            .map(|(world, ib)| SkinPalette::entry(world, ib)),
+    );
     Some(Cow::Owned(out))
 }
 
 /// Skeleton groups of one frame's skinned draws, kept across frames: [`clear`](Self::clear) keeps the capacity.
 #[derive(Default)]
 pub struct SkinGroups {
-    /// (bindposes, joint count, first joint, last joint) → group: the key names the joint list.
-    keys: HashMap<
-        (
-            AssetId<SkinnedMeshInverseBindposes>,
-            usize,
-            Option<Entity>,
-            Option<Entity>,
-        ),
-        usize,
-    >,
+    /// (bindposes, skeleton root) → group.
+    keys: HashMap<(AssetId<SkinnedMeshInverseBindposes>, Entity), usize>,
     /// Per group, the first skin that named it: valid from its [`group`](Self::group) to the next
     /// [`clear`](Self::clear) at most, read by [`palettes`](Self::palettes) only.
     skins: Vec<SkinRef>,
@@ -91,12 +76,7 @@ impl SkinGroups {
     }
 
     pub(super) fn group(&mut self, skin: &SkinnedMesh) -> usize {
-        let key = (
-            skin.inverse_bindposes.id(),
-            skin.joints.len(),
-            skin.joints.first().copied(),
-            skin.joints.last().copied(),
-        );
+        let key = (skin.inverse_bindposes.id(), skin.skeleton);
         *self.keys.entry(key).or_insert_with(|| {
             self.skins.push(SkinRef(skin));
             self.skins.len() - 1
@@ -104,7 +84,7 @@ impl SkinGroups {
     }
 
     /// Every group's palette, in group order, into `out` (its contents replaced, capacity kept). The
-    /// skeletons are independent and a palette built from the joints visits every joint entity, so the
+    /// skeletons are independent and a palette built from the poses transforms every joint, so the
     /// groups are built across the task pool.
     ///
     /// # Safety
@@ -112,8 +92,7 @@ impl SkinGroups {
     /// borrowed.
     pub(super) unsafe fn palettes<'a>(
         &self,
-        palettes: &'a Query<&SkinPalette>,
-        joints: &Query<&GlobalTransform>,
+        skeletons: &'a Skeletons,
         bindposes: &Assets<SkinnedMeshInverseBindposes>,
         out: &mut Vec<Option<Palette<'a>>>,
     ) {
@@ -125,7 +104,7 @@ impl SkinGroups {
             |start, slots| {
                 for (skin, slot) in self.skins[start..].iter().zip(slots) {
                     // SAFETY: the caller's contract.
-                    *slot = palette_of(unsafe { &*skin.0 }, palettes, joints, bindposes);
+                    *slot = palette_of(unsafe { &*skin.0 }, skeletons, bindposes);
                 }
             },
         );

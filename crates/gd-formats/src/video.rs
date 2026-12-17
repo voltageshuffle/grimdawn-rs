@@ -1,176 +1,171 @@
 //! Videos: the engine's `TheoraVideoPlayer` (Engine.dll) plays Ogg files of one Theora video stream and one
 //! Vorbis audio stream; the stock ones (`video/intro.ogg`, `gdx1/video/gdx1_intro.ogg`) also carry an Ogg Skeleton
 //! stream and are 1920 x 1080 (frame 1920 x 1088), 24 fps, 4:2:0, with 48 kHz stereo Vorbis. Only that container
-//! and those two codecs are read ([`Video`]): Theora by `theora_nrp` (a port of libtheora's decoder), Vorbis by
-//! lewton. Fail-closed: a frame above [`MAX_PIXELS`], audio of more than
-//! two channels, or a broken header ends the video.
+//! and those two codecs are read ([`Video`]): one `anvil_codec::ogg::Reader` demuxes the file in [`CHUNK`]s, the
+//! first Theora stream goes to [`crate::theora`] and the first Vorbis stream to `anvil_codec::vorbis`; other streams
+//! (Skeleton) are skipped. Fail-closed: a frame above [`MAX_PIXELS`], audio of more than two channels, a broken
+//! header or a broken video packet ends the video; a damaged audio packet is dropped (libvorbis skips it as well).
 //!
 //! Subtitles (`TheoraVideoPlayer::Play`): `<video without extension>.txt`, one `<seconds>=<text>` line each (the
 //! seconds read by `atof`, the text UTF-8); a line without `=` is skipped ([`subtitles`]).
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use crate::theora::{self, FrameKind};
+use anvil_codec::{ogg, vorbis};
+use anvil_platform::error::{Context, Result};
 use anvil_platform::fs::File;
-use anyhow::{Context, Result, bail, ensure};
-use lewton::audio::{PreviousWindowRight, read_audio_packet};
-use lewton::header::{
-    IdentHeader, SetupHeader, read_header_comment, read_header_ident, read_header_setup,
-};
-use theora_nrp::{OgvDecoder, OgvEvent};
+use anvil_platform::{bail, ensure, err};
+use anvil_platform::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
 /// The largest frame accepted (4K UHD; the stock videos are 1920 x 1088).
 pub const MAX_PIXELS: u64 = 3840 * 2160;
 
+/// File bytes read at a time.
 const CHUNK: usize = 64 << 10;
 
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum Event {
     /// A new picture ([`Video::picture_rgba`]) that shows until `time` seconds; `false` for a dropped frame (the
     /// picture is unchanged).
     Frame { time: f64, new: bool },
-    /// Interleaved samples ([`Video::audio`]: channels, rate).
-    Audio(Vec<f32>),
+    /// A packet's interleaved samples ([`Video::samples`]; [`Video::audio`]: channels, rate).
+    Audio,
 }
 
 /// An Ogg Theora + Vorbis file read as it plays (module doc).
 pub struct Video {
     file: File,
     offset: u64,
-    ogv: OgvDecoder,
+    ogg: ogg::Reader,
     eof: bool,
+    /// The Theora stream's serial and decoder.
+    theora: Option<(u32, theora::Decoder)>,
     vorbis: Option<Vorbis>,
 }
 
 struct Vorbis {
-    serial: i32,
-    ident: Option<IdentHeader>,
-    comment: bool,
-    setup: Option<SetupHeader>,
-    window: PreviousWindowRight,
+    serial: u32,
+    dec: vorbis::Decoder,
+    /// The comment and setup headers are read.
+    ready: bool,
+    /// One packet's interleaved samples (`max_frames * channels`), the last `len` of them valid.
+    buf: Vec<f32>,
+    len: usize,
 }
 
 impl Video {
     pub fn open(path: &str) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("open {path}"))?;
+        let file = File::open(path).with_context(|| format!("open ", path))?;
         Ok(Video {
             file,
             offset: 0,
-            ogv: OgvDecoder::with_max_pixels(MAX_PIXELS),
+            ogg: ogg::Reader::new(),
             eof: false,
+            theora: None,
             vorbis: None,
         })
     }
 
+    /// The picture size, once the Theora headers are read.
     pub fn picture_size(&self) -> Option<(u32, u32)> {
-        self.ogv.picture_dimensions()
+        let (_, d) = self.theora.as_ref().filter(|(_, d)| d.is_ready())?;
+        Some(d.picture_size())
     }
 
+    /// Channels and rate, once the Vorbis headers are read.
     pub fn audio(&self) -> Option<(u8, u32)> {
-        let v = self.vorbis.as_ref()?;
-        v.setup.as_ref()?;
-        let id = v.ident.as_ref()?;
-        Some((id.audio_channels, id.audio_sample_rate))
+        let v = self.vorbis.as_ref().filter(|v| v.ready)?;
+        Some((v.dec.channels() as u8, v.dec.rate()))
     }
 
-    pub fn picture_rgba(&self, out: &mut [u8]) -> Result<()> {
-        let (w, _) = self.picture_size().context("no picture yet")?;
-        self.ogv
-            .picture_rgba(out, w as usize * 4)
-            .map_err(|e| anyhow::anyhow!("theora: {e}"))
+    /// The samples of the last [`Event::Audio`], valid until the next [`Video::step`].
+    pub fn samples(&self) -> &[f32] {
+        debug_assert!(self.vorbis.is_some());
+        // SAFETY: an audio event comes only from a Vorbis stream (above).
+        let v = unsafe { self.vorbis.as_ref().unwrap_unchecked() };
+        &v.buf[..v.len]
+    }
+
+    /// The current picture as RGBA rows of `picture_size().0 * 4` bytes; only after an [`Event::Frame`].
+    pub fn picture_rgba(&self, out: &mut [u8]) {
+        debug_assert!(self.picture_size().is_some());
+        // SAFETY: a frame event comes only from a decoder that read its headers (above).
+        let (_, d) = unsafe { self.theora.as_ref().unwrap_unchecked() };
+        d.picture_rgba(out, d.picture_size().0 as usize * 4);
     }
 
     pub fn step(&mut self) -> Result<Option<Event>> {
+        let Self {
+            file,
+            offset,
+            ogg,
+            eof,
+            theora,
+            vorbis,
+        } = self;
         loop {
-            let event = self
-                .ogv
-                .next_event()
-                .map_err(|e| anyhow::anyhow!("theora: {e}"))?;
-            match event {
-                Some(OgvEvent::Headers { .. }) => {}
-                Some(OgvEvent::VideoFrame {
-                    time, duplicate, ..
-                }) => {
-                    return Ok(Some(Event::Frame {
-                        time,
-                        new: !duplicate,
-                    }));
+            let Some(p) = ogg.next_packet() else {
+                if *eof {
+                    return Ok(None);
                 }
-                Some(OgvEvent::Packet { serialno, packet }) => {
-                    let bytes = packet.packet;
-                    if let Some(samples) = vorbis(&mut self.vorbis, serialno, bytes, packet.bos())?
-                    {
-                        return Ok(Some(Event::Audio(samples)));
-                    }
+                let n = file.read_at(ogg.spare(CHUNK), *offset)?;
+                *offset += n as u64;
+                ogg.wrote(n);
+                *eof = n == 0;
+                continue;
+            };
+            if p.bos {
+                if theora.is_none() && p.data.starts_with(b"\x80theora") {
+                    *theora = Some((p.serial, theora::Decoder::new(MAX_PIXELS)));
+                } else if vorbis.is_none() && vorbis::is_ident(p.data) {
+                    let dec = vorbis::Decoder::new(p.data).map_err(|e| err!("vorbis: ", e))?;
+                    let channels = dec.channels();
+                    ensure!(
+                        (1..=2).contains(&channels),
+                        "vorbis: ",
+                        channels,
+                        " channels"
+                    );
+                    *vorbis = Some(Vorbis {
+                        serial: p.serial,
+                        buf: vec![0.0; dec.max_frames() * channels],
+                        len: 0,
+                        dec,
+                        ready: false,
+                    });
+                    continue;
                 }
-                None if self.eof => return Ok(None),
-                None => {
-                    let buf = self.ogv.buffer(CHUNK).context("theora: no buffer room")?;
-                    let n = self.file.read_at(buf, self.offset)?;
-                    self.offset += n as u64;
-                    self.ogv.wrote(n);
-                    if n == 0 {
-                        self.eof = true;
-                        self.ogv.mark_eof();
-                    }
+            }
+            if let Some((serial, d)) = theora
+                && *serial == p.serial
+            {
+                if !d.is_ready() {
+                    d.decode_header(p.data)?;
+                    continue;
+                }
+                let kind = d.decode_frame(p.data)?;
+                if p.granule >= 0 {
+                    d.resync(p.granule);
+                }
+                return Ok(Some(Event::Frame {
+                    time: d.frame_time(),
+                    new: !matches!(kind, FrameKind::Duplicate),
+                }));
+            }
+            if let Some(v) = vorbis
+                && v.serial == p.serial
+            {
+                if !v.ready {
+                    v.ready = v.dec.header(p.data).map_err(|e| err!("vorbis: ", e))?;
+                    continue;
+                }
+                if let Ok(frames) = v.dec.decode(p.data, &mut v.buf)
+                    && frames > 0
+                {
+                    v.len = frames * v.dec.channels();
+                    return Ok(Some(Event::Audio));
                 }
             }
         }
     }
-}
-
-/// Feeds a non-Theora packet to the Vorbis stream (the first `\x01vorbis` one found); its decoded samples, if any.
-fn vorbis(
-    state: &mut Option<Vorbis>,
-    serial: i32,
-    bytes: &[u8],
-    bos: bool,
-) -> Result<Option<Vec<f32>>> {
-    if state.is_none() && bos && bytes.starts_with(b"\x01vorbis") {
-        *state = Some(Vorbis {
-            serial,
-            ident: None,
-            comment: false,
-            setup: None,
-            window: PreviousWindowRight::new(),
-        });
-    }
-    let Some(v) = state.as_mut().filter(|v| v.serial == serial) else {
-        return Ok(None);
-    };
-    let Some(ident) = &v.ident else {
-        let id = read_header_ident(bytes).map_err(|e| anyhow::anyhow!("vorbis: {e}"))?;
-        ensure!(
-            (1..=2).contains(&id.audio_channels),
-            "vorbis: {} channels",
-            id.audio_channels
-        );
-        v.ident = Some(id);
-        return Ok(None);
-    };
-    if !v.comment {
-        read_header_comment(bytes).map_err(|e| anyhow::anyhow!("vorbis: {e}"))?;
-        v.comment = true;
-        return Ok(None);
-    }
-    let Some(setup) = &v.setup else {
-        let s = read_header_setup(
-            bytes,
-            ident.audio_channels,
-            (ident.blocksize_0, ident.blocksize_1),
-        )
-        .map_err(|e| anyhow::anyhow!("vorbis: {e}"))?;
-        v.setup = Some(s);
-        return Ok(None);
-    };
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    let mut samples = Vec::new();
-    // A damaged packet is dropped (libvorbis skips it as well).
-    if read_audio_packet(ident, setup, bytes, &mut v.window, &mut samples).is_err()
-        || samples.is_empty()
-    {
-        return Ok(None);
-    }
-    Ok(Some(samples))
 }
 
 pub fn subtitles(text: &str) -> Vec<(f32, String)> {
@@ -191,13 +186,13 @@ pub fn subtitles(text: &str) -> Vec<(f32, String)> {
 pub fn find(root: &str, path: &str) -> Result<String> {
     let mut at = root.to_owned();
     for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
-        let entries = anvil_platform::fs::read_dir(&at).with_context(|| format!("reading {at}"))?;
+        let entries = anvil_platform::fs::read_dir(&at).with_context(|| format!("reading ", at))?;
         match entries
             .into_iter()
             .find(|e| e.name.eq_ignore_ascii_case(part))
         {
             Some(e) => at = anvil_platform::path::join(&at, &e.name),
-            None => bail!("video not found: {path}"),
+            None => bail!("video not found: ", path),
         }
     }
     Ok(at)

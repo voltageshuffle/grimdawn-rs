@@ -1,5 +1,10 @@
 //! Equipment changes: the worn items are the player's loadout, and an equipment change keeps the player
 //! entity while the stats and skills follow.
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_formats::inventory::EquipSlot;
 use gd_game::testing::TestGame;
 use gd_game_core::combat::Combatant;
@@ -35,7 +40,7 @@ fn game() -> Option<(TestGame, gd_game::prelude::Entity)> {
             }) && inv.usable(it, &req)
         })
         .expect("a usable amulet");
-    inv.give(amulet, false, &req).unwrap();
+    inv.give(amulet, false, &req).ok().unwrap();
     g.step();
     Some((g, p))
 }
@@ -44,7 +49,7 @@ fn game() -> Option<(TestGame, gd_game::prelude::Entity)> {
 /// skill bonuses, profile and the dual-wield mask every equip check uses
 /// follow on the same frame; the player stays the same entity with its life
 /// fraction.
-#[test]
+#[test_case]
 fn unequip_updates_the_same_player() {
     let Some((mut g, p)) = game() else { return };
     let names = |items: &[gd_formats::save::item::Item]| {
@@ -52,9 +57,8 @@ fn unequip_updates_the_same_player() {
         v.sort();
         v
     };
-    assert_eq!(
-        names(&g.app.world().resource::<Inventory>().worn()),
-        names(&g.get::<Loadout>(p).items)
+    assert!(
+        names(&g.app.world().resource::<Inventory>().worn()) == names(&g.get::<Loadout>(p).items)
     );
     let before_profile = g.profiles().key(g.get::<Combatant>(p).profile);
     let removed = {
@@ -71,31 +75,19 @@ fn unequip_updates_the_same_player() {
         .query_filtered::<gd_game::prelude::Entity, gd_game::prelude::With<Player>>()
         .iter(g.app.world())
         .collect();
-    assert_eq!(players, vec![p]);
+    assert!(players == vec![p]);
     let loadout = g.get::<Loadout>(p);
     assert!(!loadout.items.contains(&removed));
-    assert_eq!(
-        loadout.items.len(),
-        g.app.world().resource::<Inventory>().worn().len()
-    );
+    assert!(loadout.items.len() == (g.app.world().resource::<Inventory>().worn().len()));
     let cb = g.get::<Combatant>(p);
-    assert!(
-        g.profiles().key(cb.profile) != before_profile,
-        "profile rebuilt"
-    );
+    assert!(g.profiles().key(cb.profile) != before_profile);
     let eff = g.get::<EffectiveSkills>(p);
-    assert_eq!(
-        eff.0,
-        loadout.effective_skills(g.data().db, g.data().skill_trees())
-    );
+    assert!(eff.0 == loadout.effective_skills(g.data().db, g.data().skill_trees()));
     let msgs = g
         .app
         .world()
         .resource::<anvil_ecs::message::Messages<EquipmentChanged>>();
     assert!(msgs.iter_current_update_messages().any(|m| m.player == p));
     let db = g.data().db;
-    assert_eq!(
-        g.get::<Requirements>(p).dual,
-        g.get::<Loadout>(p).dual_mask(db)
-    );
+    assert!((g.get::<Requirements>(p).dual) == (g.get::<Loadout>(p).dual_mask(db)));
 }

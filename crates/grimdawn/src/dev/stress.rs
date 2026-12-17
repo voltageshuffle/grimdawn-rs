@@ -77,12 +77,12 @@ fn keep_foes(
             Without<gd_game_core::combat::Dead>,
         ),
     >,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut assets: gd_render::character::CharAssets,
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
-    factions: Option<Res<gd_game::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mut profiles: ResMut<gd_game_core::combat::Profiles>,
     mut local: Local<Foes>,
 ) {
@@ -108,7 +108,7 @@ fn keep_foes(
             continue;
         };
         let record = Sym::new(FOES[(i as usize) % FOES.len()]);
-        let m = gd_game::monsters::MonsterState {
+        let m = gd_game_core::monsters::MonsterState {
             record,
             class: gd_game::monsters::class_of(assets.data.db, record),
             level,
@@ -138,8 +138,8 @@ fn keep_foes(
     }
 }
 
-#[derive(Component)]
 struct StressFoe;
+anvil_ecs::components!(StressFoe);
 
 /// Every [`KILL_EVERY`]: kills a third of the stress foes through the real death path (gibs, loot, death
 /// FX, kill messages); `keep_foes` respawns them. Only the stress foes — never the level's own monsters.
@@ -157,8 +157,8 @@ fn kill_batch(
         ),
         (With<StressFoe>, Without<gd_game_core::combat::Dead>),
     >,
-    mut states: ResMut<gd_game::monsters::ProxyStates>,
-    mut killed: gd_game::combat::KillWriter,
+    mut states: ResMut<gd_game_core::monsters::ProxyStates>,
+    mut killed: gd_game_actors::combat::KillWriter,
 ) {
     *since += time.delta_secs();
     if *since < KILL_EVERY {
@@ -171,8 +171,8 @@ fn kill_batch(
         }
         cb.life = 0.0;
         commands.entity(e).put(gd_game::survival::ScriptKilled);
-        commands.entity(e).put(gd_game::combat::Overkill);
-        gd_game::combat::kill(
+        commands.entity(e).put(gd_game_actors::combat::Overkill);
+        gd_game_actors::combat::kill(
             &mut commands,
             e,
             tf.translation,
@@ -191,7 +191,7 @@ fn fx_bursts(
     time: Res<RealTime>,
     mut commands: Commands,
     player: Query<&Transform, With<gd_game_core::player::Player>>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut since: Local<f32>,
     mut serial: Local<u32>,
 ) {
@@ -227,8 +227,8 @@ fn fx_bursts(
 fn travel(
     time: Res<RealTime>,
     index: Option<Res<gd_game::riftgates::WaypointIndex>>,
-    pending: Res<gd_game::teleport::PendingTravel>,
-    mut out: MessageWriter<gd_game::riftgates::GateTravel>,
+    pending: Res<gd_game_actors::teleport::PendingTravel>,
+    mut out: MessageWriter<gd_game_core::riftgates::GateTravel>,
     mut local: Local<(Vec<Vec3>, usize, Option<f32>)>,
 ) {
     let Some(index) = index else { return };
@@ -255,8 +255,8 @@ fn travel(
         return;
     }
     let to = local.0[local.1 % local.0.len()];
-    info!("stress: travel {} to {to}", local.1 + 1);
-    out.write(gd_game::riftgates::GateTravel(to));
+    info!("stress: travel ", local.1 + 1, " to ", to);
+    out.write(gd_game_core::riftgates::GateTravel(to));
     local.1 += 1;
     local.2 = None;
 }

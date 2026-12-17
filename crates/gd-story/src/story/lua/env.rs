@@ -4,7 +4,7 @@ use crate::prelude::*;
 use crate::story::ObjClass;
 use crate::story::Story;
 use crate::story::quest::{LuaCall, LuaValue};
-use core::fmt::Write;
+use anvil_platform::slice::SliceExt;
 use gd_formats::arz::{RawValue, Record, Side};
 use gd_formats::inventory::Footprint;
 use gd_formats::sym::{Sym, SymMap};
@@ -102,8 +102,8 @@ impl DataEnv {
             }
             match v {
                 RawValue::Str(s) => out.push_str(s),
-                RawValue::Int(i) => write!(out, "{i}").expect("a String takes any text"),
-                RawValue::Float(f) => write!(out, "{f}").expect("a String takes any text"),
+                RawValue::Int(i) => fmt!(out, i),
+                RawValue::Float(f) => fmt!(out, f),
                 RawValue::Bool(b) => out.push(if *b { '1' } else { '0' }),
             }
         }

@@ -1,30 +1,25 @@
-//! Returning freed memory to the system. glibc's allocator keeps what the program frees inside its arenas, so
-//! after a level unloads or a session ends the resident set would stay at its peak. After such a free event
-//! (fewer loaded levels, lingering levels let go, a new `SessionEpoch`) and [`SETTLE`] of real time with no level
-//! building or spawning (`StreamedMap::busy`), a background task runs `malloc_trim(0)`. While streaming is busy
-//! the trim waits: the trim takes each arena's lock while the spawns allocate.
-//! PORT: the engine's own allocator is not ported. Other allocators / platforms: nothing to do.
+//! Returning freed memory to the system. The engine allocator (`anvil_platform::heap`) keeps emptied small-block
+//! slabs with their pages and up to 64 MB of freed large blocks (over 64 KB) mapped for reuse, and never gives
+//! pages back on free, so after a level unloads or a session ends the resident set would stay above what is live.
+//! After such a free event (fewer loaded levels, lingering levels let go, a new `SessionEpoch`) and [`SETTLE`] of
+//! real time with no level building or spawning (`StreamedMap::busy`), a background task runs `heap::trim`, which
+//! gives those pages back. While streaming is busy the trim waits, so a travel's load reuses what its unload freed.
 use crate::prelude::*;
 
 /// How long after a free event, with streaming idle, the trim runs.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const SETTLE: core::time::Duration = core::time::Duration::from_secs(10);
 
 pub struct HeapPlugin;
 
 impl Plugin for HeapPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         app.add_systems(
             Last,
             trim_after_free.after(gd_game::levels::despawn_unloaded),
         );
-        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-        let _ = app;
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[derive(Default)]
 struct Trim {
     levels: usize,
@@ -35,7 +30,6 @@ struct Trim {
 
 /// Starts a trim [`SETTLE`] after a level unloaded, lingering levels were let go or a session ended, once streaming
 /// is idle and unless the last one still runs.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_after_free(
     levels: Res<gd_game_core::levels::Levels>,
     lingering: Res<gd_world::Lingering>,
@@ -59,8 +53,5 @@ fn trim_after_free(
         return;
     }
     trim.due = None;
-    trim.running = Some(anvil_tasks::Job::spawn(|| {
-        // SAFETY: `malloc_trim` only releases free pages of glibc's arenas; any thread may call it.
-        unsafe { libc::malloc_trim(0) };
-    }));
+    trim.running = Some(anvil_tasks::Job::spawn(anvil_platform::heap::trim));
 }

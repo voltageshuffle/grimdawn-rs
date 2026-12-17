@@ -31,8 +31,8 @@
 //!
 //! PORT: the link starts when the cast fires; an out-of-range target (feet to aim point at the request,
 //! centre to centre at the fire) is refused unpaid; the range is not measured between emit points (needs
-//! both meshes); the reflected attack is a [`crate::combat::CounterHit`] plus a
-//! [`crate::combat::LinkedAttack`] (autocast triggers); a dead caster's links end; the beam and effects are
+//! both meshes); the reflected attack is a [`gd_game_actors::combat::CounterHit`] plus a
+//! [`gd_game_actors::combat::LinkedAttack`] (autocast triggers); a dead caster's links end; the beam and effects are
 //! not drawn.
 use crate::prelude::*;
 use gd_game_core::combat::Dead;
@@ -47,7 +47,7 @@ impl Plugin for ReflectLinkPlugin {
             Update,
             (start_links, update_links)
                 .chain()
-                .after(crate::casting::CastingSet)
+                .after(gd_game_actors::casting::CastingSet)
                 .before(gd_game_core::combat::CombatSet),
         );
     }
@@ -69,7 +69,7 @@ fn start_links(
             continue;
         };
         let Some(target) = ev.target else {
-            debug!("reflect link {}: no target", ev.skill);
+            debug!("reflect link ", ev.skill, ": no target");
             continue;
         };
         let Ok(tgt) = targets.get(target) else {

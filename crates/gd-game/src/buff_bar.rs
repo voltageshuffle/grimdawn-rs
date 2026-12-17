@@ -38,10 +38,10 @@
 //! in area 1 while `GetComboChargeMultiplier(count)` ≥ 1, icon [`COMBO_ICON`], the count as text and the time left
 //! swept against the most seen (≤ 250 ms: no total); its rollover is `tagHUDComboCharge` /
 //! `tagHUDComboChargeMultiplier`, not a skill tooltip.
-use crate::combo::Combo;
 use crate::prelude::*;
 use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
+use gd_game_actors::combo::Combo;
 use gd_game_core::casting::{ShieldKind, Shields};
 use gd_game_core::player::Loadout;
 use gd_game_core::skill_buffs::ReceivedBuffs;
@@ -49,7 +49,7 @@ use gd_game_core::weapon_pool::PoolCharges;
 use gd_sim::combo::ComboTable;
 
 /// `GetTrackableType`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Track {
     /// Seconds left of a timed buff (its total is what the UI first saw).
     Duration(f32),
@@ -89,7 +89,7 @@ pub struct PlayerState<'a> {
     pub combo: Option<(&'a Combo, &'a ComboTable)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Tracked {
     /// Identity in the bar (the record of the tracked skill or buff).
     pub key: Sym,
@@ -146,7 +146,7 @@ fn flags(rec: &Record, parent_round: bool) -> (bool, bool, bool) {
 }
 
 /// How a skill of the active skill list (step 1) is tracked.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum SkillKind {
     /// A switched-on self / attack-radius buff (`self_trackable`): its running buff's time, or no timer (`plain`).
     SelfBuff { plain: bool },
@@ -163,7 +163,7 @@ enum SkillKind {
 }
 
 /// A skill of the active skill list that can show, with what does not change until the loadout does.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Listed {
     name: Sym,
     kind: SkillKind,
@@ -171,7 +171,7 @@ struct Listed {
 }
 
 /// One of the player's own switched-on auras' buff (step 2).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct OwnAura {
     buff: Sym,
     skill: Sym,
@@ -237,7 +237,7 @@ impl PlayerIcons {
             let kind = if self_trackable(c) && loadout.skill_active(db, s) {
                 SkillKind::SelfBuff { plain: plain(c) }
             } else if (c == "Skill_BuffRadius" || c == "Skill_BuffRadiusToggled")
-                && crate::auras::is_debuf(db, rec)
+                && gd_game_actors::auras::is_debuf(db, rec)
                 && loadout.skill_active(db, s)
             {
                 SkillKind::DebufAura
@@ -287,7 +287,7 @@ impl PlayerIcons {
                 continue;
             };
             if rec.class != "Skill_BuffRadiusToggled"
-                || crate::auras::is_debuf(db, rec)
+                || gd_game_actors::auras::is_debuf(db, rec)
                 || !loadout.skill_active(db, s)
             {
                 continue;
@@ -425,7 +425,7 @@ impl PlayerIcons {
             }
             let parent = db.get_sym(b.skill).is_some_and(round);
             // `SkillBuff::TrackableTotalTime` is 0 for ≤ 1500 ms (an aura pass's buff): no timer.
-            let track = if b.total > crate::auras::BUFF_SECS {
+            let track = if b.total > gd_game_actors::auras::BUFF_SECS {
                 Track::Duration(b.left)
             } else {
                 Track::Plain
@@ -486,7 +486,7 @@ impl PlayerIcons {
 pub fn pet_icons<'a>(
     db: &'a Database,
     damage: Option<&gd_game_core::casting::DamageAuras>,
-    pet: Option<&crate::pets::Pet>,
+    pet: Option<&gd_game_actors::pets::Pet>,
     received: Option<&ReceivedBuffs>,
 ) -> Vec<&'a str> {
     let mut out = Vec::new();

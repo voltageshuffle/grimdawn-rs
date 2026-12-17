@@ -52,7 +52,7 @@ struct Edit {
     state: gd_sim::edit::EditState,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     LevelMin,
     LevelMax,
@@ -81,7 +81,7 @@ impl Field {
             Field::Color => r
                 .style
                 .color
-                .map(|[a, b, c]| format!("#{a:02x}{b:02x}{c:02x}"))
+                .map(|[a, b, c]| format!("#", HexW(a, 2), HexW(b, 2), HexW(c, 2)))
                 .unwrap_or_default(),
         }
     }
@@ -116,7 +116,7 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Rule(usize),
     Add,
@@ -404,11 +404,11 @@ fn summary(i: usize, r: &Rule) -> String {
     } else {
         cond.as_str()
     };
-    let mut s = format!("{}. {cond}", i + 1);
+    let mut s = format!(i + 1, ". ", cond);
     if !r.style.tag.is_empty() {
         s = match r.style.tag_pos {
-            TagPos::Prefix => format!("{}. {} {cond}", i + 1, r.style.tag),
-            TagPos::Suffix => format!("{s} {}", r.style.tag),
+            TagPos::Prefix => format!(i + 1, ". ", r.style.tag, " ", cond),
+            TagPos::Suffix => format!(s, " ", r.style.tag),
         };
     }
     if r.style.hide {
@@ -593,7 +593,7 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
                 Some(true) => "Yes",
                 Some(false) => "No",
             };
-            format!("{}: {v}", trait_word(ui, *t))
+            format!(trait_word(ui, *t), ": ", v)
         })
         .collect();
     let widths: Vec<f32> = texts

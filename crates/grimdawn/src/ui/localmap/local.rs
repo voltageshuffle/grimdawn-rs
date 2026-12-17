@@ -7,21 +7,23 @@ pub(super) const LOCAL_ROOT: RootTag = RootTag("local map");
 
 /// A layer of [`LOCAL_ROOT`], in draw order: the map quad and the icons, the window (frame, title, legend, buttons),
 /// the hovered icon's name.
-#[derive(Component, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum LocalLayer {
     Map,
     Chrome,
     Label,
 }
+anvil_ecs::components!(LocalLayer);
 
-#[derive(Component)]
 pub(super) struct LocalMapQuad;
+anvil_ecs::components!(LocalMapQuad);
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub(super) struct LocalNodes<'w, 's> {
     roots: Roots<'w, 's>,
     layers: Query<'w, 's, (Entity, &'static LocalLayer)>,
     quad: Query<'w, 's, &'static mut ImageNode, With<LocalMapQuad>>,
+}
 }
 
 impl LocalNodes<'_, '_> {
@@ -366,7 +368,7 @@ pub(super) fn local_map(
             Some(r)
         };
         for (n, k) in LEGEND.into_iter().enumerate() {
-            let path = format!("records/ui/mapaerial/iconbutton_{k}.dbr");
+            let path = format!("records/ui/mapaerial/iconbutton_", k, ".dbr");
             if let Some(b) = ui.record(&path) {
                 let key = if win_state.legend_hover == Some(n) {
                     "bitmapNameInFocus"
@@ -385,7 +387,7 @@ pub(super) fn local_map(
                     ui.record_path_button_sound(r, &path);
                 }
             }
-            if let Some(t) = ui.record(&format!("records/ui/mapaerial/iconbutton_{k}text.dbr")) {
+            if let Some(t) = ui.record(&text!("records/ui/mapaerial/iconbutton_", k, "text.dbr")) {
                 let tb = TextBox::from_record(t);
                 let text = ui.fonts.tag(t.str("textTag").unwrap_or("")).to_owned();
                 // PORT: the stock legend text overflows its fixed box on a long

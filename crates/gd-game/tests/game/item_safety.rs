@@ -35,8 +35,13 @@ fn inv(g: &mut TestGame) -> Mut<'_, Inventory> {
 /// Saves the character: where its `player.gdc` is, and what it holds.
 fn save(g: &mut TestGame) -> (String, Gdc) {
     let path = g.save_now();
-    let saved =
-        Gdc::parse(&std::fs::read(&path).expect("player.gdc written")).expect("the save parses");
+    let saved = Gdc::parse(
+        &anvil_platform::fs::read(&path)
+            .ok()
+            .expect("player.gdc written"),
+    )
+    .ok()
+    .expect("the save parses");
     (path, saved)
 }
 
@@ -48,7 +53,7 @@ fn sack_seeds(saved: &Gdc) -> Vec<Vec<u32>> {
         .collect()
 }
 
-#[test]
+#[test_case]
 fn every_save_writes_the_items_outside_the_grids() {
     let Some(mut g) = game("Loose Test") else {
         return;
@@ -56,14 +61,16 @@ fn every_save_writes_the_items_outside_the_grids() {
     // The cursor item, a window box's item and a new empty extra bag.
     {
         let mut inv = inv(&mut g);
-        inv.bags = vec![Sack::new(12, 8, true), Sack::new(8, 8, true)];
+        inv.bags = [Sack::new(12, 8, true), Sack::new(8, 8, true)]
+            .into_iter()
+            .collect();
         inv.held = Some(item(7));
     }
     g.app.world_mut().insert_resource(BoxedItems(vec![item(8)]));
     let (_, saved) = save(&mut g);
-    assert_eq!(sack_seeds(&saved), [vec![7, 8], vec![]]);
+    assert!(sack_seeds(&saved) == [vec![7, 8], vec![]]);
     // The save takes nothing off the cursor and puts nothing into the session's bags.
-    assert_eq!(inv(&mut g).held, Some(item(7)));
+    assert!(inv(&mut g).held == Some(item(7)));
     assert!(inv(&mut g).bags.iter().all(|b| b.items.is_empty()));
     // Full bags: a personal stash page takes them.
     {
@@ -72,7 +79,7 @@ fn every_save_writes_the_items_outside_the_grids() {
         assert!(inv.bags[1].add_at(item(2), 0, 0, Footprint { w: 8, h: 8 }));
     }
     let (_, saved) = save(&mut g);
-    assert_eq!(sack_seeds(&saved), [vec![1], vec![2]]);
+    assert!(sack_seeds(&saved) == [vec![1], vec![2]]);
     let stashed = |saved: &Gdc| -> Vec<u32> {
         saved
             .stash
@@ -81,7 +88,7 @@ fn every_save_writes_the_items_outside_the_grids() {
             .flat_map(|s| s.items.iter().map(|i| i.item.seed))
             .collect()
     };
-    assert_eq!(stashed(&saved), [7, 8]);
+    assert!(stashed(&saved) == [7, 8]);
     // Nothing has room: they are written into the main bag's sack all the same, and the load finds them a
     // cell (the items' real footprints leave room).
     {
@@ -95,7 +102,7 @@ fn every_save_writes_the_items_outside_the_grids() {
         }
     }
     let (path, saved) = save(&mut g);
-    assert_eq!(sack_seeds(&saved), [vec![1, 7, 8], vec![2]]);
+    assert!(sack_seeds(&saved) == [vec![1, 7, 8], vec![2]]);
     assert!(stashed(&saved).iter().all(|s| *s >= 100));
     let Some(mut again) = TestGame::with_save(&path) else {
         return;
@@ -103,18 +110,18 @@ fn every_save_writes_the_items_outside_the_grids() {
     again.spawn_player();
     again.steps(3);
     let loaded = inv(&mut again);
-    assert_eq!(loaded.bags.len(), 2);
+    assert!(loaded.bags.len() == 2);
     let mut seeds: Vec<u32> = loaded
         .bags
         .iter()
         .flat_map(|b| b.items.iter().map(|p| p.item.seed))
         .collect();
     seeds.sort();
-    assert_eq!(seeds, [1, 2, 7, 8]);
+    assert!(seeds == [1, 2, 7, 8]);
     assert!(loaded.unplaced.is_empty());
 }
 
-#[test]
+#[test_case]
 fn load_keeps_items_whose_saved_cell_is_unusable() {
     let Some(mut g) = game("Collide Test") else {
         return;
@@ -127,7 +134,7 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
         seed += 1;
     }
     let tiled = full.items.len();
-    inv(&mut g).bags = vec![Sack::new(12, 8, true)];
+    inv(&mut g).bags = core::iter::once(Sack::new(12, 8, true)).collect();
     inv(&mut g).bags[0].add_at(item(1), 0, 0, size);
     let (path, mut saved) = save(&mut g);
     // A second item on the first one's cell and one far outside the grid (an edited or damaged save).
@@ -142,7 +149,9 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
         x: u32::MAX,
         y: u32::MAX,
     });
-    std::fs::write(&path, saved.encode().unwrap()).unwrap();
+    anvil_platform::fs::write(&path, &saved.encode().ok().unwrap())
+        .ok()
+        .unwrap();
     let Some(mut again) = TestGame::with_save(&path) else {
         return;
     };
@@ -154,8 +163,8 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
             let p = loaded.bags[0].items.iter().find(|p| p.item.seed == seed);
             p.map(|p| (p.x, p.y))
         };
-        assert_eq!(at(1), Some((0, 0)));
-        assert!(at(2).is_some() && at(3).is_some(), "moved to a free cell");
+        assert!(at(1) == Some((0, 0)));
+        assert!(at(2).is_some() && at(3).is_some());
         assert!(loaded.unplaced.is_empty());
     }
     // A full bag with one more item on a taken cell: kept out of the grid, and saved back.
@@ -174,7 +183,9 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
         x: 0,
         y: 0,
     });
-    std::fs::write(&path, saved.encode().unwrap()).unwrap();
+    anvil_platform::fs::write(&path, &saved.encode().ok().unwrap())
+        .ok()
+        .unwrap();
     let Some(mut again) = TestGame::with_save(&path) else {
         return;
     };
@@ -182,17 +193,17 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
     again.steps(3);
     {
         let loaded = inv(&mut again);
-        assert_eq!(loaded.bags[0].items.len(), tiled);
+        assert!(loaded.bags[0].items.len() == tiled);
         let kept: Vec<u32> = loaded.unplaced.iter().map(|u| u.item.seed).collect();
-        assert_eq!(kept, [9000]);
+        assert!(kept == [9000]);
     }
     let (_, resaved) = save(&mut again);
     let seeds = &sack_seeds(&resaved)[0];
-    assert_eq!(seeds.len(), tiled + 1);
+    assert!(seeds.len() == tiled + 1);
     assert!(seeds.contains(&9000));
 }
 
-#[test]
+#[test_case]
 fn unreadable_shared_file_is_not_replaced() {
     const FILES: [&str; 4] = [
         "transfer.gst",
@@ -204,17 +215,18 @@ fn unreadable_shared_file_is_not_replaced() {
     let Some(mut g) = game("Shared Test") else {
         return;
     };
-    let dir = std::path::PathBuf::from(g.save_dir());
-    let bak = |f: &str| dir.join(format!("{f}.bak"));
+    let dir = g.save_dir();
+    let join = |f: &str| anvil_platform::path::join(&dir, f);
+    let bak = |f: &str| join(&format!(f, ".bak"));
     // No file yet: new empty ones are written, nothing is set aside.
     save(&mut g);
     for f in FILES {
-        assert!(dir.join(f).exists(), "{f} written");
-        assert!(!bak(f).exists(), "{f}: nothing to keep");
+        assert!(anvil_platform::fs::exists(&join(f)));
+        assert!(!anvil_platform::fs::exists(&bak(f)));
     }
     // The files are damaged, then the session's shared state loads again.
     for f in FILES {
-        std::fs::write(dir.join(f), DAMAGED).unwrap();
+        anvil_platform::fs::write(&join(f), DAMAGED).ok().unwrap();
     }
     g.app.world_mut().remove_resource::<Stash>();
     g.app
@@ -223,17 +235,14 @@ fn unreadable_shared_file_is_not_replaced() {
     g.steps(2);
     save(&mut g);
     for f in FILES {
-        assert_eq!(
-            std::fs::read(bak(f)).ok().as_deref(),
-            Some(DAMAGED),
-            "{f}: the unreadable file is kept"
-        );
-        assert_ne!(
-            std::fs::read(dir.join(f)).unwrap(),
-            DAMAGED,
-            "{f} saved anew"
-        );
+        assert!(anvil_platform::fs::read(&bak(f)).ok().as_deref() == Some(DAMAGED));
+        assert!(anvil_platform::fs::read(&join(f)).ok().unwrap() != DAMAGED);
     }
-    gd_formats::save::gst::Transfer::parse(&std::fs::read(dir.join("transfer.gst")).unwrap())
-        .expect("the new transfer.gst parses");
+    gd_formats::save::gst::Transfer::parse(
+        &anvil_platform::fs::read(&join("transfer.gst"))
+            .ok()
+            .unwrap(),
+    )
+    .ok()
+    .expect("the new transfer.gst parses");
 }

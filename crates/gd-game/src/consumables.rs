@@ -41,6 +41,7 @@ use crate::constitution::Constitution;
 use crate::prelude::*;
 use gd_game_core::casting::{Caster, Casting, Kind, ProcCast};
 use gd_game_core::consumables::UseAsk;
+use gd_game_core::consumables::scroll_key;
 use gd_game_core::data::GameData;
 use gd_game_core::inventory::Inventory;
 use gd_game_core::player::{Loadout, Player, ProfileDirty};
@@ -78,8 +79,8 @@ fn use_consumables(
         (
             Res<GameData>,
             ResMut<Inventory>,
-            Option<Res<crate::devotion::DevotionState>>,
-            Option<Res<crate::factions::PlayerFactions>>,
+            Option<Res<gd_game_core::devotion::DevotionState>>,
+            Option<Res<gd_game_core::factions::PlayerFactions>>,
             Query<&Loadout, With<Player>>,
             MessageReader<UseAnswer>,
         ),
@@ -89,7 +90,7 @@ fn use_consumables(
             Commands,
             Res<GameData>,
             ResMut<Inventory>,
-            Option<ResMut<crate::devotion::DevotionState>>,
+            Option<ResMut<gd_game_core::devotion::DevotionState>>,
             Query<
                 (
                     Entity,
@@ -127,7 +128,7 @@ fn use_consumables(
             (
                 MessageWriter<crate::points::ResetAttributes>,
                 MessageWriter<crate::factions::BoosterUsed>,
-                Option<Res<crate::factions::PlayerFactions>>,
+                Option<Res<gd_game_core::factions::PlayerFactions>>,
                 MessageWriter<crate::play_stats::PlayStat>,
             ),
         ),
@@ -152,11 +153,12 @@ fn use_consumables(
 }
 
 /// A campaign difficulty unlock item was used (`ItemDifficultyUnlock::Use`): its difficulty and `statQuests`.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct DifficultyUnlockUsed {
     pub unlocked: usize,
     pub quests: Vec<String>,
 }
+anvil_ecs::messages!(DifficultyUnlockUsed);
 
 /// The classes whose secondary cursor handler may ask first.
 pub fn asks(class: &str) -> bool {
@@ -179,15 +181,16 @@ pub fn use_question(inv: &Inventory) -> Option<&'static str> {
 }
 
 /// The answer to the use question (yes: use the item).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct UseAnswer(pub bool);
+anvil_ecs::messages!(UseAnswer);
 
 /// The item's `AllowUse`.
 fn allow_use(
     data: &GameData,
     a: &UseAsk,
-    devotion: Option<&crate::devotion::DevotionState>,
-    factions: Option<&crate::factions::PlayerFactions>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     loadout: Option<&Loadout>,
 ) -> bool {
     match a.class.as_str() {
@@ -195,7 +198,7 @@ fn allow_use(
         "ItemAttributeReset" => loadout.is_some_and(crate::points::attributes_spent),
         _ => booster(data, &a.record)
             .zip(factions)
-            .is_some_and(|(b, f)| f.booster_allowed(data, &b)),
+            .is_some_and(|(b, f)| crate::factions::booster_allowed(f, data, &b)),
     }
 }
 
@@ -210,8 +213,8 @@ fn booster(data: &GameData, record: &str) -> Option<gd_rules::faction::Booster> 
 fn ask_use(
     data: Res<GameData>,
     mut inv: ResMut<Inventory>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     players: Query<&Loadout, With<Player>>,
     mut answers: MessageReader<UseAnswer>,
 ) {
@@ -264,8 +267,8 @@ fn ask_use(
     for (a, ok) in decided {
         if !ok {
             info!(
-                "{} refused (AllowUse)",
-                a.record.rsplit('/').next().unwrap_or("")
+                a.record.rsplit('/').next().unwrap_or(""),
+                " refused (AllowUse)"
             );
             inv.sounds.extend(gd_game_core::stash::error_sound(&data));
             continue;
@@ -297,7 +300,6 @@ const UNLOCK_BAG: &str = "records/items/misc/inventorybag.dbr";
 /// the greatest difficulty, the cinematic text and the greatest becomes it; the skipped difficulties
 /// ([`gd_story::story::Story::skip_difficulties`]) get every riftgate of the world's `Riftgates` groups and the
 /// skill / attribute points of the `statQuests` tasks not done there; then five inventory bags.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_difficulty_unlocks(
     mut used: MessageReader<DifficultyUnlockUsed>,
     mut unlock: Option<ResMut<gd_game_core::session::DifficultyUnlock>>,
@@ -317,7 +319,7 @@ pub fn apply_difficulty_unlocks(
                 head: "tagDifficultyUnlocked".into(),
                 sub: "tagDifficultyLevelUnlocked".into(),
                 sub_args: vec![gd_game_core::floating::TextArg::Tag(
-                    format!("tagGameDifficultySetting0{}", u.unlocked + 1).into(),
+                    format!("tagGameDifficultySetting0", u.unlocked + 1).into(),
                 )],
                 kind: 7,
                 front: false,
@@ -327,7 +329,13 @@ pub fn apply_difficulty_unlocks(
         let quests: Vec<&str> = u.quests.iter().map(String::as_str).collect();
         let (skipped, skill, attrib) = rt.story.skip_difficulties(u.unlocked, &quests);
         info!(
-            "difficulty unlock: skipped {skipped:?}, {skill} skill and {attrib} attribute points"
+            "difficulty unlock: skipped ",
+            skipped.len(),
+            ", ",
+            skill,
+            " skill and ",
+            attrib,
+            " attribute points"
         );
         if let (Some(t), Some(g)) = (travel.as_mut(), &group) {
             for &d in &skipped {
@@ -433,17 +441,6 @@ pub fn consumed(rec: &gd_formats::arz::Record, stack: u32) -> bool {
         && !(rec.class == "ItemUsableSkill" && rec.bool("infiniteUse") && stack <= 1)
 }
 
-/// `OneShot_Scroll::GetCooldownKey`: the three scroll types share one cooldown each; untyped scrolls are keyed by
-/// their own record (item records never double as skill cooldown keys).
-pub(crate) fn scroll_key(rec: &gd_formats::arz::Record, item: Sym) -> Sym {
-    match rec.str("type") {
-        Some("Elixir") => gd_game_core::fixed_sym!("scrolltype:Elixir"),
-        Some("Oil") => gd_game_core::fixed_sym!("scrolltype:Oil"),
-        Some("Tincture") => gd_game_core::fixed_sym!("scrolltype:Tincture"),
-        _ => item,
-    }
-}
-
 /// In the session's shared folder; hardcore: `potionunlocks_hardcore.txt`.
 fn unlocks_file(
     choice: &gd_game_core::session::Choice,
@@ -496,8 +493,8 @@ pub fn potion_select_hook(
 ) {
     for s in &hooks.gameplay.potion_select {
         match gd_sim::potions::select(db, book, Sym::new(s)) {
-            Ok(()) => info!("potion: chose {}", s.rsplit('/').next().unwrap_or(s)),
-            Err(e) => info!("potion: cannot choose {s}: {e}"),
+            Ok(()) => info!("potion: chose ", s.rsplit('/').next().unwrap_or(s)),
+            Err(e) => info!("potion: cannot choose ", s, ": ", e),
         }
     }
 }
@@ -519,7 +516,7 @@ fn add_account_unlock(
     let _created =
         anvil_platform::fs::create_dir_all(anvil_platform::path::parent(&path).unwrap_or("."));
     if let Err(e) = anvil_platform::fs::write(&path, (list.join("\n") + "\n").as_bytes()) {
-        warn!("potion unlocks: {path}: {e}");
+        warn!("potion unlocks: ", path, ": ", e);
     }
 }
 
@@ -557,14 +554,13 @@ fn test_use(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub(crate) fn use_items(
     profiles: Res<Profiles>,
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     data: Res<GameData>,
     mut inv: ResMut<Inventory>,
-    mut devotion: Option<ResMut<crate::devotion::DevotionState>>,
+    mut devotion: Option<ResMut<gd_game_core::devotion::DevotionState>>,
     mut players: Query<
         (
             Entity,
@@ -602,7 +598,7 @@ pub(crate) fn use_items(
     (mut resets, mut boosts, factions, mut stats): (
         MessageWriter<crate::points::ResetAttributes>,
         MessageWriter<crate::factions::BoosterUsed>,
-        Option<Res<crate::factions::PlayerFactions>>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
         MessageWriter<crate::play_stats::PlayStat>,
     ),
 ) {
@@ -642,15 +638,18 @@ pub(crate) fn use_items(
                 if scroll && caster.cooldowns.contains_key(key) {
                     // Refused: back to its source cell.
                     info!(
-                        "{} is cooling down",
-                        item.base_name.rsplit('/').next().unwrap_or("")
+                        item.base_name.rsplit('/').next().unwrap_or(""),
+                        " is cooling down"
                     );
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
                 let kind = gd_game_core::casting::kind_of(srec);
                 if kind == Kind::Unsupported {
-                    warn!("consumable skill {skill} ({}) not supported", srec.class);
+                    warn!(
+                        "consumable skill ",
+                        skill, " (", srec.class, ") not supported"
+                    );
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
@@ -676,8 +675,9 @@ pub(crate) fn use_items(
                     }
                 }
                 info!(
-                    "used {} → {}",
+                    "used ",
                     item.base_name.rsplit('/').next().unwrap_or(""),
+                    " → ",
                     cast.as_str().rsplit('/').next().unwrap_or("")
                 );
                 // `OneShot_Scroll` / `ItemUsableSkill_Use`: the skill on the user at its own position;
@@ -712,7 +712,7 @@ pub(crate) fn use_items(
             "OneShot_SkillUnlock" => {
                 if !gd_sim::potions::can_unlock(data.db, &loadout.skills, rec) {
                     info!(
-                        "nothing to unlock with {}",
+                        "nothing to unlock with ",
                         item.base_name.rsplit('/').next().unwrap_or("")
                     );
                     give_back(&mut commands, &mut inv, &data, at, item, from);
@@ -725,7 +725,7 @@ pub(crate) fn use_items(
                 } else {
                     "potion container upgraded"
                 };
-                info!("{tag}: {}", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!(tag, ": ", item.base_name.rsplit('/').next().unwrap_or(""));
             }
             // `ItemDifficultyUnlock::AllowUse` / `Use`: a Survival (Merit) item in the Crucible when its difficulty is
             // above the greatest survival difficulty (`CompleteSurvivalDifficulty`); a Campaign item outside the
@@ -746,7 +746,7 @@ pub(crate) fn use_items(
                         && unlock.as_ref().is_some_and(|u| unlocked as usize > u.0)
                 };
                 if done {
-                    info!("difficulty {unlocked} unlocked by an item");
+                    info!("difficulty ", unlocked, " unlocked by an item");
                     if rec.str("gameMode") != Some("Survival") {
                         unlocks.write(DifficultyUnlockUsed {
                             unlocked: unlocked as usize,
@@ -768,8 +768,8 @@ pub(crate) fn use_items(
                 let key = scroll_key(rec, Sym::new(&item.base_name));
                 if caster.cooldowns.contains_key(key) {
                     info!(
-                        "{} is cooling down",
-                        item.base_name.rsplit('/').next().unwrap_or("")
+                        item.base_name.rsplit('/').next().unwrap_or(""),
+                        " is cooling down"
                     );
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
@@ -783,7 +783,7 @@ pub(crate) fn use_items(
                     caster.cooldowns.insert(key, cd);
                 }
                 let f = |k: &str| rec.f32(k).unwrap_or(0.0);
-                crate::casting::take_bonus(
+                gd_game_actors::casting::take_bonus(
                     &profiles,
                     &data,
                     &mut commands,
@@ -798,7 +798,7 @@ pub(crate) fn use_items(
                         f("bonusManaPercent"),
                     ),
                 );
-                info!("drank {}", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!("drank ", item.base_name.rsplit('/').next().unwrap_or(""));
                 stats.write(crate::play_stats::PlayStat::PotionUsed(c));
             }
             // `OneShot_Dye::Use`: a player's base texture becomes `maleTexture` or
@@ -808,7 +808,7 @@ pub(crate) fn use_items(
             // load) the character render reads.
             "OneShot_Dye" => {
                 info!(
-                    "dyed with {}",
+                    "dyed with ",
                     item.base_name.rsplit('/').next().unwrap_or("")
                 );
             }
@@ -818,7 +818,7 @@ pub(crate) fn use_items(
                     continue;
                 };
                 let f = |k: &str| rec.f32(k).unwrap_or(0.0);
-                crate::casting::take_bonus(
+                gd_game_actors::casting::take_bonus(
                     &profiles,
                     &data,
                     &mut commands,
@@ -844,7 +844,7 @@ pub(crate) fn use_items(
                         commands.entity(e).try_put(c);
                     }
                 }
-                info!("ate {}", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!("ate ", item.base_name.rsplit('/').next().unwrap_or(""));
             }
             "ItemDevotionReset" => {
                 let Some(d) = devotion.as_mut() else {
@@ -889,7 +889,7 @@ pub(crate) fn use_items(
             "ItemFactionBooster" | "ItemFactionWarrant" => {
                 let ok = gd_rules::faction::Booster::from_record(rec)
                     .zip(factions.as_deref())
-                    .is_some_and(|(b, f)| f.booster_allowed(&data, &b));
+                    .is_some_and(|(b, f)| crate::factions::booster_allowed(f, &data, &b));
                 if !ok {
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
@@ -919,7 +919,7 @@ fn give_back(
 /// `DevotionWindow_ResetAll`: every star skill removed, powers and bindings cleared, the spent points back. The
 /// pending undo steps go too (undoing an earlier step would refund past the total).
 fn reset_devotion(
-    d: &mut crate::devotion::DevotionState,
+    d: &mut gd_game_core::devotion::DevotionState,
     loadout: &mut Loadout,
     undo: Option<&mut crate::devotion::DevotionUndo>,
 ) {
@@ -938,13 +938,14 @@ fn reset_devotion(
     d.bindings.clear();
     d.version += 1;
     info!(
-        "devotion reset: {removed} stars removed, {} points",
-        d.points
+        "devotion reset: ",
+        removed, " stars removed, ", d.points, " points"
     );
 }
 
 /// Items used: what reacts to a used item orders after `Use`.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConsumableStage {
     Use,
 }
+anvil_ecs::system_sets!(ConsumableStage { Use });

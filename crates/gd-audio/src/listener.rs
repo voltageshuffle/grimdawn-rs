@@ -107,13 +107,14 @@ pub(super) fn listen(
     l.voices = playing.iter().count();
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SoundClass {
     Music,
     Effects,
     Ambient,
     Dialog,
 }
+anvil_ecs::components!(SoundClass);
 
 impl SoundClass {
     const ALL: [SoundClass; 4] = [
@@ -134,8 +135,9 @@ impl SoundClass {
 }
 
 /// Before the options' gain.
-#[derive(Component, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct BaseVolume(pub f32);
+anvil_ecs::components!(BaseVolume);
 
 /// The voice starts paused at zero volume; `mixer::mix` (in `Last`) sets its final volume and starts it the same
 /// frame.

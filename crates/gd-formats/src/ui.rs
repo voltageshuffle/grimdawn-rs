@@ -11,7 +11,8 @@
 //! size is multiplied by [`ui_scale_factor`] and rounded with [`round_px`];
 //! bitmap sizes come from the texture (`texture px × scale`).
 //!
-use alloc::{
+use anvil_platform::string::StrExt;
+use anvil_platform::{
     string::{String, ToString},
     vec::Vec,
 };
@@ -48,7 +49,7 @@ pub fn ui_scale_factor(width: u32, height: u32, option: f32) -> f32 {
     (area * 0.7 + 0.1) * t + base
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -70,7 +71,7 @@ impl Rect {
 }
 
 /// Window screen alignment (`windowScreenAlignmentX/Y`, parser `Ui::ParseScreenAlignment`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
     /// Unknown/empty string: position used as-is, unscaled.
     #[default]
@@ -98,7 +99,7 @@ impl Align {
 /// Text-box alignment (`textAlignmentX/Y`, parsers `Ui::ParseTextAlignmentX` / `Ui::ParseTextAlignmentY`):
 /// Left|Top = 0, Right|Bottom = 1, anything else (incl. the data's "Botton"
 /// typo) = Center.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextAlign {
     Start,
     End,
@@ -135,7 +136,7 @@ impl TextAlign {
 
 /// A top-level UI window position (`windowDefault*` fields; generic loader
 /// `UIWindow::LoadBase`, rect transform virtual `Ui::TransformWindowRect`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct WindowDef {
     pub x: f32,
     pub y: f32,
@@ -181,7 +182,7 @@ impl WindowDef {
 
 /// `records/ui/styles/text/*.dbr` (`fontstyle.tpl`, loader
 /// `StyleManager::LoadStyle` Engine).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct FontStyle {
     pub font: crate::sym::Sym,
     /// Point size from the record (default 16).
@@ -227,7 +228,7 @@ impl FontStyle {
 
 /// Bar graph (`bargraph.tpl` / `bargraphanimated.tpl`, loaders `BarGraph::Load` /
 /// `BarGraphAnimated::Load`, draw `BarGraph::Render`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct BarGraph {
     pub empty: Option<String>,
     pub full: Option<String>,
@@ -243,7 +244,7 @@ pub struct BarGraph {
     pub anim: Option<BarAnim>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct BarAnim {
     pub x_frames: u32,
     pub y_frames: u32,
@@ -251,7 +252,6 @@ pub struct BarAnim {
     pub x_spacing: i32,
     pub y_spacing: i32,
     pub fps: f32,
-    pub text_offset_y: f32,
 }
 
 impl BarGraph {
@@ -304,7 +304,7 @@ impl BarGraph {
 }
 
 /// Text box common to `textstring/textstaticstring/textnumber/hotslot` text.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct TextBox {
     pub style: Option<String>,
     pub rect: Rect,
@@ -341,7 +341,7 @@ impl TextBox {
 }
 
 /// One widget record, classified by its template.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Widget {
     /// `bitmapsingle.tpl`: one texture at a position, sized by the texture.
     Bitmap {
@@ -425,7 +425,6 @@ impl Widget {
                     x_spacing: r.i32("xSpacing").unwrap_or(0),
                     y_spacing: r.i32("ySpacing").unwrap_or(0),
                     fps: f("framesPerSecond").max(1.0),
-                    text_offset_y: f("textOffsetY"),
                 });
                 Widget::BarGraph(BarGraph {
                     empty: s("bitmapEmptyName"),
@@ -501,7 +500,7 @@ impl Widget {
 
 /// One glyph quad in pixels relative to the text origin (top-left of the
 /// first line). `c0` colours the top edge, `c1` the bottom edge.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct GlyphQuad {
     pub x0: f32,
     pub y0: f32,
@@ -513,7 +512,7 @@ pub struct GlyphQuad {
     pub c1: [f32; 3],
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct TextLayout {
     pub quads: Vec<GlyphQuad>,
     /// Block size as measured by the engine (`GraphicsFont2::GetTextExtent` / `GraphicsFont2::MeasureText`).

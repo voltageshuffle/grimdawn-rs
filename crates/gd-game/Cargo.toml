@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-game"
 version.workspace = true
@@ -9,11 +12,10 @@ license = "MIT"
 
 [features]
 # Set by grimdawn's `dev`: the `GD_*` hook systems and reads. Tests run without it.
-dev = ["gd-game-core/dev", "gd-story/dev"]
+dev = ["gd-game-actors/dev", "gd-game-core/dev", "gd-story/dev"]
 testing = ["gd-formats/testdata"]
 
 [dependencies]
-anyhow.workspace = true
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
 anvil-base = { workspace = true }
@@ -21,14 +23,13 @@ anvil-utils = { workspace = true }
 anvil-tasks = { workspace = true }
 anvil-app = { workspace = true }
 gd-formats = { path = "../gd-formats" }
+gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
 anvil-platform = { workspace = true }
 gd-rules = { path = "../gd-rules" }
 anvil-scene = { workspace = true }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
-log.workspace = true
-spin = { workspace = true, features = ["once"] }
 
 [dev-dependencies]
 gd-game = { path = ".", features = ["testing"] }

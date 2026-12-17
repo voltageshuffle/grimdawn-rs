@@ -37,6 +37,7 @@
 //! `gd_game_core::rng`; `alwaysBob` is not read (its consumer is not traced); a floater's
 //! region box is its mesh box through its placement (world axes).
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::anm::Animation;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
@@ -54,7 +55,7 @@ impl Plugin for DecorationAnimPlugin {
     }
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DecorationAnims {
     pub base: &'static str,
     /// `animation1..5` with their chance in percent (> 0); the first `choices` are set.
@@ -64,11 +65,12 @@ pub struct DecorationAnims {
     /// `WeatherDecoration`: one random pick, looped.
     pub weather: bool,
 }
+anvil_ecs::components!(DecorationAnims);
 
 /// The parsed animations of a [`DecorationAnims`]: the base, then each choice (`None`: unreadable, the animation
 /// stays).
-#[derive(Component)]
-struct AnimClips(Vec<Option<Handle<Animation>>>);
+struct AnimClips(ArrayVec<Option<Handle<Animation>>, 6>);
+anvil_ecs::components!(AnimClips);
 
 impl DecorationAnims {
     pub fn from_record(rec: &Record) -> Option<Self> {
@@ -81,8 +83,8 @@ impl DecorationAnims {
         let mut paths = [("", 0.0); 5];
         let mut choices = 0;
         for i in 1..=5 {
-            let chance = rec.f32(&format!("animation{i}Chance")).unwrap_or(0.0);
-            if let Some(path) = rec.str(&format!("animation{i}"))
+            let chance = rec.f32(&text!("animation", i, "Chance")).unwrap_or(0.0);
+            if let Some(path) = rec.str(&text!("animation", i))
                 && chance > 0.0
             {
                 paths[choices] = (path, chance);
@@ -165,7 +167,7 @@ fn next_animation(
     }
 }
 
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Floater {
     /// `bobTime` in ms.
     period_ms: i32,
@@ -178,6 +180,7 @@ pub struct Floater {
     base_y: f32,
     pub radius: f32,
 }
+anvil_ecs::components!(Floater);
 
 impl Floater {
     /// `Floater::Load`; its first target is drawn by [`Floater::place`].

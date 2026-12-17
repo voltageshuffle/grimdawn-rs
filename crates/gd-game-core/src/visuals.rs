@@ -3,7 +3,7 @@
 use crate::prelude::*;
 
 /// What to play; the game resolves it into a running particle effect.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct EffectSpec {
     pub source: EffectSource,
     /// Remove the entity once every emitter has finished (`EffectEntity` self-delete).
@@ -12,31 +12,33 @@ pub struct EffectSpec {
     /// `DisableLooping`: looping emitters end after one cycle.
     pub no_loop: bool,
 }
+anvil_ecs::components!(EffectSpec);
 
 /// `EffectEntity::SetAnchored(true)` with `SetAnchor1` / `SetAnchor2`: the effect's two
 /// world anchor points, kept current by gameplay; emitters emit along the band between them.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct EffectAnchors(pub Vec3, pub Vec3);
+anvil_ecs::components!(EffectAnchors);
 
 /// `EffectEntity::StopEmitting`: every emitter stops; live particles finish. One that isn't
 /// simulated (far away / hidden) is removed at once when self-deleting.
-#[derive(Component)]
 pub struct StopEmitting;
+anvil_ecs::components!(StopEmitting);
 
 /// `TrailEffect::StartPulse`: the trail's segments pulse their alpha (`pulseAlphaMin` ↔
 /// `pulseAlphaMax` every `pulseAlphaCycleTime` s).
-#[derive(Component)]
 pub struct StartPulse;
+anvil_ecs::components!(StartPulse);
 
 /// The character is not drawn: `Actor::SetVisibility(false)`. Neither the mesh, its
 /// attachments nor its directional shadow; separate entities (effects, pets, UI) stay.
-#[derive(Component)]
 pub struct Hidden;
+anvil_ecs::components!(Hidden);
 
-#[derive(Component)]
 pub struct Restart(pub EffectSpec);
+anvil_ecs::components!(Restart);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum EffectSource {
     Pfx(Sym),
     /// An `EffectEntity` record, interned when the request is made.
@@ -61,53 +63,54 @@ impl EffectSpec {
 }
 
 /// An `EffectEntity` record whose `decal` the presentation places at this entity's transform.
-#[derive(Component)]
 pub struct PendingDecal(pub &'static str);
+anvil_ecs::components!(PendingDecal);
 
 /// A dying particle's ground decal (a `DecalType` record) to place at this
 /// transform (`sim::EmitterState::dropped`): the blood splatters of the
 /// death / gib blood clouds.
-#[derive(Component)]
 pub struct DropDecal(pub gd_formats::sym::Sym);
+anvil_ecs::components!(DropDecal);
 
-#[derive(Component)]
 pub struct FxMeshRequest(pub Sym);
+anvil_ecs::components!(FxMeshRequest);
 
 /// A plain story object's model: the presentation builds the record's `mesh`, its
 /// `CreateEntity` attachments and lights (`Actor::CreateAttachmentsFromMesh`) and animations.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct DecorationRequest {
     pub record: String,
     pub mesh: String,
 }
+anvil_ecs::components!(DecorationRequest);
 
 /// A lightning bolt: `record` from `from` (ignored with `fromSky`) to `to`.
-#[derive(Component)]
 pub struct PendingBolt {
     pub record: Sym,
     pub from: Vec3,
     pub to: Vec3,
 }
+anvil_ecs::components!(PendingBolt);
 
 /// A ribbon trail to attach to `owner` (a projectile): `record`, fallback
 /// width, and the owner-local anchor points of its edges.
-#[derive(Component, Clone)]
+#[derive(Clone)]
 pub struct TrailRequest {
     pub owner: Entity,
     pub record: Sym,
     pub width: f32,
     pub anchors: Option<(Vec3, Vec3)>,
 }
+anvil_ecs::components!(TrailRequest);
 
-#[derive(Component)]
 pub struct ProjectileMesh(pub Sym, pub f32, pub Option<Sym>);
+anvil_ecs::components!(ProjectileMesh);
 
-#[derive(Component)]
 pub struct ProjectileModelOf(pub Entity);
+anvil_ecs::components!(ProjectileModelOf);
 
 /// A buff's character effect on `owner` (a child of it), removed with the buff
 /// (`Character::AddParticleEffect`); moves with [`BuffFx::point`]'s bone.
-#[derive(Component)]
 pub struct BuffFx {
     pub owner: Entity,
     pub skill: gd_formats::sym::Sym,
@@ -117,52 +120,57 @@ pub struct BuffFx {
     /// The mesh attach point it rides (`Actor::Attach`); `None`: the character's origin.
     pub point: Option<&'static str>,
 }
+anvil_ecs::components!(BuffFx);
 
 /// On a caster, for the length of its cast: the skill's animation-driven effects (`Skill::ParticleEffect1..3`,
 /// [`crate::skill_fx::particle_effect`]); `slots[n]` is the effect record and the attach point (empty:
 /// the origin) of effect n + 1. The clip's `PS{n}Start` starts it on the caster, `PS{n}End` (or the cast's
 /// end) stops it. Each started effect is a [`BuffFx`] child of the caster with a [`SkillPfxSlot`].
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct SkillPfx {
     pub skill: gd_formats::sym::Sym,
     pub slots: [Option<(gd_formats::sym::Sym, gd_formats::sym::Sym)>; 3],
 }
+anvil_ecs::components!(SkillPfx);
 
 /// Marks a [`BuffFx`] started by `PS{n}Start` (0-based `n`); the entity ends with `StopEmitting`.
-#[derive(Component)]
 pub struct SkillPfxSlot(pub u8);
+anvil_ecs::components!(SkillPfxSlot);
 
 /// A looping `SoundPak` for as long as this entity lives: at the [`on`](Self::on) entity
 /// (`SoundPak::Track`), else at [`at`](Self::at); when the entity goes it fades out over
 /// [`fade`](Self::fade) seconds (`SoundPak::FadeLastPlayedSound`).
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct SoundLoop {
     pub pak: &'static str,
     pub on: Option<Entity>,
     pub at: Vec3,
     pub fade: f32,
 }
+anvil_ecs::components!(SoundLoop);
 
 /// `CharFxPak::Stop`'s `stopSound`: played at `on` when the carrying entity goes.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct StopSound {
     pub pak: &'static str,
     pub on: Entity,
 }
+anvil_ecs::components!(StopSound);
 
 /// A camera shake (`FxPak::OnAddToLevel`: `cameraShakeDuration`, `cameraShakeAmplitude`).
 /// `own`: the player's own shake, always applied; else only a position in view shakes.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct CameraShake {
     pub ms: f32,
     pub amp: f32,
     pub at: Vec3,
     pub own: bool,
 }
+anvil_ecs::messages!(CameraShake);
 
 /// `World::CreatePointDisturbance`: pushes the grass aside and ripples the water. `splash`:
 /// the water type's splash effect (0 none, 1 only when the point is under the surface, 2, 3).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct PointDisturbance {
     pub pos: Vec3,
     pub radius: f32,
@@ -170,16 +178,18 @@ pub struct PointDisturbance {
     pub falloff: bool,
     pub splash: u8,
 }
+anvil_ecs::messages!(PointDisturbance);
 
 /// `World::CreateLineDisturbance`: with L = |to − from|, a [`PointDisturbance`] of radius
 /// 1, falloff, at `Lerp(from, to, i / L)` for i in 0..int(L).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LineDisturbance {
     pub from: Vec3,
     pub to: Vec3,
     pub strength: f32,
     pub splash: u8,
 }
+anvil_ecs::messages!(LineDisturbance);
 
 impl LineDisturbance {
     /// The point disturbances it makes (1 m apart from `from`; none under 1 m).
@@ -196,25 +206,29 @@ impl LineDisturbance {
     }
 }
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct PlaySound {
     pub pak: &'static str,
     pub at: Option<Vec3>,
 }
+anvil_ecs::messages!(PlaySound);
 
 /// Play one variant of a `SoundPak` record at an entity, tracking it while it lives
 /// (`SoundPak::Track`).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct PlaySoundOn {
     pub pak: &'static str,
     pub on: Entity,
     pub at: Vec3,
 }
+anvil_ecs::messages!(PlaySoundOn);
 
 /// When the first effect matching `GD_SHOT_ON` played.
 #[cfg(feature = "dev")]
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ShotTrigger(pub Option<anvil_platform::time::Instant>);
+#[cfg(feature = "dev")]
+anvil_ecs::resources!(ShotTrigger);
 
 /// Starts the screenshot timer ([`ShotTrigger`]) for a record matching `GD_SHOT_ON`. Queued.
 #[cfg(feature = "dev")]
@@ -238,7 +252,7 @@ pub fn notify_world(world: &mut World, record: &str) {
             .to_ascii_lowercase()
             .contains(&want.to_ascii_lowercase())
     {
-        info!("GD_SHOT_ON: {record}");
+        info!("GD_SHOT_ON: ", record);
         trigger.0 = Some(anvil_platform::time::Instant::now());
     }
 }
@@ -257,8 +271,8 @@ pub struct FxInfo {
     pub shake: Option<(f32, f32)>,
     /// `disturbanceRadius` when above 0.0001, else 0.
     pub disturbance: f32,
-    pub meshes: Box<[Sym]>,
-    pub particles: Box<[Sym]>,
+    pub meshes: Vec<Sym>,
+    pub particles: Vec<Sym>,
     /// An `EffectEntity` with a `decal`.
     pub decal: bool,
 }

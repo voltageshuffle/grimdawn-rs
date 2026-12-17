@@ -1,7 +1,7 @@
 //! `playmenu.cpn` round trip.
 use gd_formats::save::cpn::PlayMenu;
 
-#[test]
+#[test_case]
 fn fields_round_trip() {
     let m = PlayMenu {
         character: "Tester".into(),
@@ -16,6 +16,6 @@ fn fields_round_trip() {
         survival_index: 3,
         ..Default::default()
     };
-    let b = m.encode().unwrap();
-    assert_eq!(PlayMenu::parse(&b).unwrap(), m);
+    let b = m.encode().ok().unwrap();
+    assert!(PlayMenu::parse(&b).ok().unwrap() == m);
 }

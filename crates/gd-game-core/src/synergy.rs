@@ -5,7 +5,7 @@ use crate::prelude::*;
 use crate::monster_skills::Special;
 
 /// The controller's mode (`ControllerMonsterSynergy.mode`) and team (`team`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Idle,
@@ -13,7 +13,6 @@ pub enum Mode {
     Slave(u32),
 }
 
-#[derive(Component, Debug)]
 pub struct Synergy {
     pub mode: Mode,
     pub radius: f32,
@@ -30,6 +29,7 @@ pub struct Synergy {
     pub started: bool,
     pub comrades: Vec<Entity>,
 }
+anvil_ecs::components!(Synergy);
 
 impl Synergy {
     pub fn charge(&self) -> f32 {

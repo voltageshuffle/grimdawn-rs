@@ -18,9 +18,9 @@ use anvil_scene::image::TextureViewDimension;
 use anvil_scene::mesh::Indices;
 use gd_formats::pfx::Blend;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ParticleMaterial {
-    /// x: `orientVertically` (bools[10]); distortion (`particledistort*`): y `screenTextureScale`, z 1 =
+    /// x: `orientVertically` (`bools[10]`); distortion (`particledistort*`): y `screenTextureScale`, z 1 =
     /// `particledistortadditive`.
     pub params: Vec4,
     /// Flipbook frames as array layers (UNORM: blended in gamma space).
@@ -76,7 +76,7 @@ pub fn quad_mesh(cap: usize) -> Mesh {
 /// count as u32 bits), then per particle (positions relative to `anchor`, the
 /// effect origin in the emitter's frame, which is the draw entity's origin):
 /// [centre, half-size], [dir (up or velocity), stretch], [rotation rad,
-/// speed·[stretch>0.01], frame, 0], [colour]. `velocity_aligned` = bools[2]:
+/// `speed·[stretch>0.01], frame, 0]`, `[colour]`. `velocity_aligned` = `bools[2]`:
 /// D is the velocity and the rotation is dropped (`Emitter::RenderPass`).
 pub fn fill_buffer(
     buffer: &mut ShaderBuffer,
@@ -135,7 +135,7 @@ pub fn half_extents(particles: &[Particle], anchor: Vec3) -> Vec3 {
 
 /// `.tex` → 2D array image, one layer per flipbook frame. From the first frame that does not match frame 0's
 /// size / format / mip count on, the frames are dropped.
-pub fn flipbook_image(tex: gd_formats::tex::Tex) -> anyhow::Result<(Image, u32)> {
+pub fn flipbook_image(tex: gd_formats::tex::Tex) -> anvil_platform::error::Result<(Image, u32)> {
     let mut frames = tex.frames.into_iter();
     let mut first = crate::textures::dds_to_image(frames.next().expect("a TEX has a frame"))?;
     let mut data = first.data.take().unwrap_or_default();

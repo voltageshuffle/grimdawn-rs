@@ -3,12 +3,14 @@
 //! The binary's `loot.rs` writes them; `gd_ui`'s loot filter / tooltip / HUD read them.
 use crate::prelude::*;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct HoveredLabel(pub Option<Entity>);
+anvil_ecs::resources!(HoveredLabel);
 
-#[derive(Component)]
 pub struct FilteredOut;
+anvil_ecs::components!(FilteredOut);
 
 /// "Toggle Hide All Items" is on (the engine's HUD flag `UIPlayerHud.itemsShown` is the opposite).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ItemsHidden(pub bool);
+anvil_ecs::resources!(ItemsHidden);

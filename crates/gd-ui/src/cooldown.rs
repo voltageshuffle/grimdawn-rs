@@ -50,27 +50,22 @@ pub const STEPS: u16 = 512;
 
 const WIPE: [f32; 4] = [0.0, 0.0, 0.0, 0.6];
 
-#[derive(Clone, Debug, PartialEq)]
+/// The slot's key label is `HudValues::hotbar_labels[slot.index()]`.
+#[derive(Clone, PartialEq)]
 pub struct SlotCooldown {
     pub slot: HudSlot,
-    pub label: String,
     pub left: f32,
     pub completion: f32,
     pub skill: Sym,
 }
 
-pub fn slots(
-    caster: &Caster,
-    row: usize,
-    labels: &[String; SKILL_SLOTS],
-    out: &mut Vec<SlotCooldown>,
-) {
+pub fn slots(caster: &Caster, row: usize, out: &mut ArrayVec<SlotCooldown, SKILL_SLOTS>) {
     use gd_game_core::casting::{SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2, energy_potion, health_potion};
     let slot = |n: usize| caster.slots.get(n).and_then(|s| *s);
-    let mut n = 0;
+    out.clear();
     for hud in HudSlot::SKILL {
         let skill = match hud {
-            HudSlot::Evade => Some(gd_game_core::fixed_sym!(gd_game::evade::EVADE)),
+            HudSlot::Evade => Some(gd_game_core::fixed_sym!(gd_game_actors::evade::EVADE)),
             HudSlot::PriPotion => Some(health_potion()),
             HudSlot::SecPotion => Some(energy_potion()),
             HudSlot::PriSkill => slot(SLOT_LEFT),
@@ -82,28 +77,14 @@ pub fn slots(
             continue;
         };
         let completion = caster.cooldowns.completion(skill).unwrap_or(0.0);
-        let label = labels[hud.index()].as_str();
-        match out.get_mut(n) {
-            Some(c) => {
-                c.slot = hud;
-                if c.label != label {
-                    c.label.clear();
-                    c.label.push_str(label);
-                }
-                (c.left, c.completion) = (left, completion);
-                c.skill = skill;
-            }
-            None => out.push(SlotCooldown {
-                slot: hud,
-                label: label.to_owned(),
-                left,
-                completion,
-                skill,
-            }),
-        }
-        n += 1;
+        // One entry per `HudSlot::SKILL` at most.
+        out.push(SlotCooldown {
+            slot: hud,
+            left,
+            completion,
+            skill,
+        });
     }
-    out.truncate(n);
 }
 
 pub fn text(fonts: &FontCache, left: f32) -> Option<String> {
@@ -118,7 +99,7 @@ pub fn text(fonts: &FontCache, left: f32) -> Option<String> {
     } else if secs > 59 {
         // GetTimeFormatA "m':'ss": minutes, seconds % (60 × minutes).
         let m = secs / 60;
-        format!("{m}:{:02}", secs % (60 * m))
+        format!(m, ":", Zeros(secs % (60 * m), 2))
     } else if secs > 8 {
         tag("tagHUD_CooldownSecondsW", secs)
     } else if secs > 4 {
@@ -307,11 +288,11 @@ fn solid_image() -> Image {
 
 const COOLDOWN_ROOT: RootTag = RootTag("cooldowns");
 
-#[derive(Component)]
 pub struct SlotShade {
     slot: HudSlot,
     kind: Shade,
 }
+anvil_ecs::components!(SlotShade);
 
 /// `Wipe`: the slot quad draws its geometry's atlas (bound at build); `rows` is the atlas's steps per column.
 enum Shade {
@@ -319,11 +300,11 @@ enum Shade {
     Mask { r: URect, top: f32, region: f32 },
 }
 
-#[derive(Component)]
 pub struct SlotText {
     slot: HudSlot,
     secs: i64,
 }
+anvil_ecs::components!(SlotText);
 
 pub struct Layout {
     size: UVec2,
@@ -402,15 +383,14 @@ pub fn draw(
             && l.generation == generation
             && l.counter == counter
             && l.slots.len() == cooldowns.len()
-            && l.slots
-                .iter()
-                .zip(cooldowns)
-                .all(|(s, c)| s.0 == c.slot && s.1 == c.skill && s.2 == c.label)
+            && l.slots.iter().zip(cooldowns).all(|(s, c)| {
+                s.0 == c.slot && s.1 == c.skill && s.2 == values.hotbar_labels[c.slot.index()]
+            })
             && (!values.is_changed() || l.skills.same(&values.skills))
     });
     let kept = super::retire_roots(
         &mut commands,
-        roots.of(COOLDOWN_ROOT),
+        || roots.of(COOLDOWN_ROOT),
         frame.0,
         !same,
         cooldowns.is_empty(),
@@ -462,7 +442,13 @@ pub fn draw(
         counter,
         slots: cooldowns
             .iter()
-            .map(|c| (c.slot, c.skill, c.label.clone()))
+            .map(|c| {
+                (
+                    c.slot,
+                    c.skill,
+                    values.hotbar_labels[c.slot.index()].clone(),
+                )
+            })
             .collect(),
         skills: values.skills.clone(),
     });
@@ -540,7 +526,13 @@ pub fn draw(
                 Visibility::Hidden
             },
         ));
-        super::hud::key_label(&mut ui, &rec, to, &c.label, None);
+        super::hud::key_label(
+            &mut ui,
+            &rec,
+            to,
+            &values.hotbar_labels[c.slot.index()],
+            None,
+        );
         let table = match ui.widget(&rec) {
             Some(gd_formats::ui::Widget::HotSlot { cooldown_text, .. }) => cooldown_text,
             _ => None,

@@ -86,7 +86,7 @@ impl Plugin for GameMenuPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Resume,
     Options,
@@ -97,18 +97,19 @@ pub enum Part {
     Close,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
     Exit,
     Quit,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct GameMenu {
     pub open: bool,
     pub confirm: Option<Confirm>,
     leaving: Option<Confirm>,
 }
+anvil_ecs::resources!(GameMenu);
 
 impl GameMenu {
     pub fn alone(&self) -> bool {
@@ -122,11 +123,12 @@ impl GameMenu {
     }
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct GameMenuLayout {
     pub buttons: Vec<(URect, Part)>,
     pub hud_button: Option<URect>,
 }
+anvil_ecs::resources!(GameMenuLayout);
 
 impl GameMenuLayout {
     fn part_at(&self, p: Vec2) -> Option<Part> {
@@ -137,11 +139,11 @@ impl GameMenuLayout {
     }
 }
 
-#[derive(Resource)]
 pub(crate) struct Dim {
     alpha: f32,
     banner: bool,
 }
+anvil_ecs::resources!(Dim);
 
 impl Default for Dim {
     fn default() -> Self {
@@ -152,7 +154,7 @@ impl Default for Dim {
     }
 }
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct OpenWindows<'w> {
     panels: Res<'w, super::UiPanels>,
     map: Res<'w, crate::state::map::MapWindow>,
@@ -167,6 +169,7 @@ pub struct OpenWindows<'w> {
     factions: Res<'w, super::factions::FactionsView>,
     achievements: Res<'w, super::achievements::AchievementsView>,
     loot_filter: Res<'w, super::lootfilter::LootFilterView>,
+}
 }
 
 impl OpenWindows<'_> {
@@ -323,11 +326,11 @@ fn leave(
     }
 }
 
-#[derive(Component)]
 struct DimRoot;
+anvil_ecs::components!(DimRoot);
 
-#[derive(Component)]
 struct BannerPart;
+anvil_ecs::components!(BannerPart);
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn draw_dim(
@@ -449,11 +452,12 @@ fn draw_dim(
 
 const MENU_ROOT: RootTag = RootTag("game menu");
 
-#[derive(Component, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Button(Part),
     Box(super::confirm::Look),
 }
+anvil_ecs::components!(Layer);
 
 const Z: i32 = super::window::Z_MENU;
 
@@ -668,5 +672,6 @@ fn live(
     }
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GameMenuInputSet;
+anvil_ecs::system_sets!(GameMenuInputSet);

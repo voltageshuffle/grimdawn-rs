@@ -7,14 +7,21 @@ edition = "2024"
 description = "Grim Dawn reimplementation on the engine: UI, input, audio and world streaming over gd-game and gd-render"
 license = "MIT"
 
+# The game is the library; the binary (`src/main.rs`) is only the entry point and holds no tests.
+[lib]
+doctest = false
+
+[[bin]]
+name = "grimdawn"
+test = false
+
 [features]
 # Component / resource names for the session audit.
 audit = ["anvil-ecs/debug", "dev"]
 # The `GD_*` hooks, dev tools and scripted test systems.
-dev = ["anvil-app/logger", "anvil-ecs/systime", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
+dev = ["anvil-ecs/systime", "anvil-platform/error-text", "anvil-platform/log", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
 
 [dependencies]
-anyhow.workspace = true
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
 anvil-base = { workspace = true }
@@ -28,6 +35,7 @@ anvil-sound = { workspace = true, features = ["pipewire", "alsa", "wasapi"] }
 anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
 gd-game = { path = "../gd-game" }
+gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
 gd-render = { path = "../gd-render" }
 gd-rules = { path = "../gd-rules" }
@@ -36,5 +44,3 @@ gd-story = { path = "../gd-story" }
 gd-ui = { path = "../gd-ui" }
 gd-ui-kit = { path = "../gd-ui-kit" }
 gd-world = { path = "../gd-world" }
-libc.workspace = true
-log.workspace = true

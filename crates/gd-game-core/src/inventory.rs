@@ -39,6 +39,7 @@
 use crate::item_infos::{ItemInfo, ItemInfos};
 use crate::prelude::*;
 use crate::stash::Stash;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::inventory::{
     EquipSlot, Footprint, Sack, hand_types, is_two_handed_type, shard_target, slots_for_class,
     sort_rank,
@@ -47,10 +48,11 @@ use gd_formats::name::Name;
 use gd_formats::save::item::Item;
 
 /// The inventory's systems: the game's inventory input runs between `init_inventory` and `sync_equipment`.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct InventorySet;
+anvil_ecs::system_sets!(InventorySet);
 
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum ApplyRequest {
     /// Ends the mode: Escape without a question up, the character or the stash window closing.
     Cancel,
@@ -60,6 +62,7 @@ pub enum ApplyRequest {
     /// (`BagWidget_HandleMouseEvent`).
     Click(Option<ItemLoc>),
 }
+anvil_ecs::messages!(ApplyRequest);
 
 /// An item's (item-type rank, display name) for the sort (`gd_formats::inventory::sort_sack`); an unknown
 /// record ranks 0 with no name.
@@ -78,12 +81,13 @@ pub fn sort_key(inv: &Inventory, tags: &gd_formats::text::TagTable, item: &Item)
 
 /// Auto-sort of bag `b` (`InventorySack::Sort`). Each press starts one layout further than the last
 /// ([`Inventory::sort_presses`]), cycling the four layouts.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SortBag(pub usize);
+anvil_ecs::messages!(SortBag);
 
 /// A click in the character window, resolved by the UI to a bag cell / equipment slot. The cursor item is
 /// state ([`Inventory::held`]); the UI only asks for the transitions.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub enum InvRequest {
     Closed,
     BagTab(usize),
@@ -116,22 +120,29 @@ pub enum InvRequest {
     /// `crafting::SlotReturn`.
     Exchange(Option<Item>),
 }
+anvil_ecs::messages!(InvRequest);
 
 /// The slots a held item clicked on the paper doll tries, in order (`CharacterWindowScene::HandleItemClick`,
 /// `ClickWeaponPair`): a ring the first ring slot when empty, else the second; a weapon main hand then off hand
 /// (a shield off hand first); others their class's first slot.
-pub fn doll_slots(inv: &Inventory, item: &Item) -> Vec<EquipSlot> {
+pub fn doll_slots(inv: &Inventory, item: &Item) -> ArrayVec<EquipSlot, 2> {
     let Some(info) = inv.info(item) else {
-        return Vec::new();
+        return ArrayVec::new();
     };
     match info.resolved.class {
-        "ArmorJewelry_Ring" => vec![if inv.equipped[slot_index(EquipSlot::Ring1)].is_none() {
+        "ArmorJewelry_Ring" => [if inv.equipped[slot_index(EquipSlot::Ring1)].is_none() {
             EquipSlot::Ring1
         } else {
             EquipSlot::Ring2
-        }],
-        "WeaponArmor_Shield" => vec![EquipSlot::OffHand, EquipSlot::MainHand],
-        c if c.starts_with("Weapon") => vec![EquipSlot::MainHand, EquipSlot::OffHand],
+        }]
+        .into_iter()
+        .collect(),
+        "WeaponArmor_Shield" => [EquipSlot::OffHand, EquipSlot::MainHand]
+            .into_iter()
+            .collect(),
+        c if c.starts_with("Weapon") => [EquipSlot::MainHand, EquipSlot::OffHand]
+            .into_iter()
+            .collect(),
         c => gd_formats::inventory::slots_for_class(c)
             .first()
             .copied()
@@ -140,7 +151,6 @@ pub fn doll_slots(inv: &Inventory, item: &Item) -> Vec<EquipSlot> {
     }
 }
 
-#[derive(Debug)]
 pub enum SmartInsert {
     Equipped,
     /// Not wearable now ([`Inventory::smart_slot`] None): handed back, nothing changed, no sound.
@@ -149,10 +159,11 @@ pub enum SmartInsert {
     NoRoom(Item),
 }
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct EquipmentChanged {
     pub player: Entity,
 }
+anvil_ecs::messages!(EquipmentChanged);
 
 pub const SLOTS: [EquipSlot; 14] = [
     EquipSlot::Head,
@@ -170,6 +181,8 @@ pub const SLOTS: [EquipSlot; 14] = [
     EquipSlot::MainHand,
     EquipSlot::OffHand,
 ];
+
+const _: () = assert!(SLOTS.len() == gd_sim::equip::WORN_SLOTS);
 
 /// [`SLOTS`] lists [`EquipSlot`] in declaration order, so a slot's index is its discriminant.
 const _: () = {
@@ -203,7 +216,7 @@ pub fn sack_cell<'a>(
 }
 
 /// Where the held item came from ([`Inventory::cancel_held`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HeldFrom {
     At(ItemLoc),
     Reagents,
@@ -211,7 +224,7 @@ pub enum HeldFrom {
 
 /// Where an item sits: a bag cell (its top-left), a stash / transfer page
 /// cell or an equipment slot index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ItemLoc {
     Bag {
         bag: usize,
@@ -229,13 +242,12 @@ pub enum ItemLoc {
 
 /// The component / augment in apply mode (its bag or stash cell) and the
 /// pending confirmation (target, text tag).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Applying {
     pub src: ItemLoc,
     pub confirm: Option<(ItemLoc, &'static str)>,
 }
 
-#[derive(Resource)]
 pub struct Inventory {
     pub equipped: [Option<Item>; 14],
     pub other_weapons: [Option<Item>; 2],
@@ -244,7 +256,8 @@ pub struct Inventory {
     pub requested_alternate: bool,
     /// Set II was chosen once (`Player.alternateConfigEnabled`): the HUD swap button works.
     pub alternate_enabled: bool,
-    pub bags: Vec<Sack<Item>>,
+    /// At most [`MAX_SACKS`]: [`Self::add_to_bags`] stops there and a save's sacks past it are not loaded.
+    pub bags: ArrayVec<Sack<Item>, MAX_SACKS>,
     pub bag_tab: usize,
     /// Auto-sort presses of the main / extra bags this session (`CharacterWindow.sortCountPrimary` /
     /// `sortCountSecondary`, not saved; one count for every extra bag).
@@ -272,11 +285,12 @@ pub struct Inventory {
     /// Resolved data of the items seen, read through `&self`.
     pub infos: ItemInfos,
 }
+anvil_ecs::resources!(Inventory);
 
 pub type BagCell = (usize, u32, u32);
 
 /// A saved item that fits nowhere in its grids ([`Inventory::unplaced`], `Stash::unplaced`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Unplaced {
     pub sack: usize,
     pub x: u32,
@@ -320,14 +334,35 @@ pub fn place_saved(
         }
         match to {
             Some((b, (x, y))) => warn!(
-                "{what}: {} does not fit its saved cell (sack {}, {},{}): moved to sack {b}, {x},{y}",
-                u.item.base_name, u.sack, u.x, u.y
+                what,
+                ": ",
+                u.item.base_name,
+                " does not fit its saved cell (sack ",
+                u.sack,
+                ", ",
+                u.x,
+                ",",
+                u.y,
+                "): moved to sack ",
+                b,
+                ", ",
+                x,
+                ",",
+                y
             ),
             None => {
                 warn!(
-                    "{what}: {} does not fit its saved cell (sack {}, {},{}) and nothing has room: kept out of \
-                     the grid, saved back at that cell",
-                    u.item.base_name, u.sack, u.x, u.y
+                    what,
+                    ": ",
+                    u.item.base_name,
+                    " does not fit its saved cell (sack ",
+                    u.sack,
+                    ", ",
+                    u.x,
+                    ",",
+                    u.y,
+                    ") and nothing has room: kept out of \
+                     the grid, saved back at that cell"
                 );
                 unplaced.push(u);
             }
@@ -339,8 +374,9 @@ pub fn place_saved(
 /// `PlayerInventoryCtrl::AddSack`: at most 6 sacks, the main one included.
 pub const MAX_SACKS: usize = 6;
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct NewItemSeen(pub (Name, u32));
+anvil_ecs::messages!(NewItemSeen);
 
 impl Inventory {
     pub fn new(
@@ -355,7 +391,7 @@ impl Inventory {
             requested_alternate: false,
             alternate_enabled: false,
             // Main bag 12×8, extra bags 8×8 (`UICharWindowInventorySack*Dims` / 32).
-            bags: vec![Sack::new(12, 8, true)],
+            bags: core::iter::once(Sack::new(12, 8, true)).collect(),
             bag_tab: 1,
             sort_presses: [0; 2],
             held: None,
@@ -383,7 +419,7 @@ impl Inventory {
     }
 
     /// The item's resolved data and footprint, memoised in [`Self::infos`].
-    pub fn info(&self, item: &Item) -> Option<alloc::borrow::Cow<'_, ItemInfo>> {
+    pub fn info(&self, item: &Item) -> Option<anvil_platform::borrow::Cow<'_, ItemInfo>> {
         self.infos.get(item)
     }
 
@@ -515,7 +551,7 @@ impl Inventory {
         if sack {
             if self.bags.len() < MAX_SACKS {
                 self.bags.push(gd_formats::inventory::Sack::new(8, 8, true));
-                info!("new bag ({} bags)", self.bags.len());
+                info!("new bag (", self.bags.len(), " bags)");
                 self.changed();
             } else {
                 info!("no room for another bag: the sack is lost");
@@ -605,8 +641,8 @@ impl Inventory {
     #[allow(clippy::result_large_err, reason = "Err hands the item back by value")]
     pub fn give(&mut self, item: Item, combine: bool, req: &Requirements) -> Result<(), Item> {
         let item = match self.auto_insert(item, req) {
-            Ok(slot) => {
-                info!("{slot:?} takes the new item");
+            Ok(_) => {
+                info!("an item takes its slot");
                 return Ok(());
             }
             Err(item) => item,
@@ -649,7 +685,10 @@ impl Inventory {
         } else {
             "relicToRelicSound"
         };
-        debug!("{} joins a partial ({} / {need})", item.base_name, q.var1);
+        debug!(
+            item.base_name,
+            " joins a partial (", q.var1, " / ", need, ")"
+        );
         self.sounds.extend(rec.str(field));
         self.changed();
         true
@@ -808,7 +847,7 @@ impl Inventory {
         {
             return false;
         }
-        debug!("apply mode: {}", item.base_name);
+        debug!("apply mode: ", item.base_name);
         self.applying = Some(Applying { src, confirm: None });
         self.changed();
         let snd = self
@@ -1062,8 +1101,8 @@ impl Inventory {
             None => {}
             Some(Some(tag)) => {
                 debug!(
-                    "apply {} on {}: confirm {tag}",
-                    comp.base_name, target_item.base_name
+                    "apply ",
+                    comp.base_name, " on ", target_item.base_name, ": confirm ", tag
                 );
                 if let Some(a) = self.applying.as_mut() {
                     a.confirm = Some((t, tag));
@@ -1141,7 +1180,7 @@ impl Inventory {
             target.relic_bonus = Name::EMPTY;
             snd = sound(crec, "relicToItemSound");
         }
-        debug!("applied {} to {}", comp.base_name, target.base_name);
+        debug!("applied ", comp.base_name, " to ", target.base_name);
         if let ItemLoc::Equip(i) = t {
             // A detached item stays detached until the next sift re-checks it.
             if self.equipped[i].is_some() && self.detached[i] == self.equipped[i] {
@@ -1189,7 +1228,7 @@ impl Inventory {
         let need = r.level;
         let met = gd_sim::items::req_reduction::met;
         if !met(req.level as f32, need as f32, req.reduction.level()) {
-            return Some(format!("needs level {need}"));
+            return Some(format!("needs level ", need));
         }
         let pct = req.reduction.for_class(i.resolved.class);
         let a = req.attributes;
@@ -1202,7 +1241,7 @@ impl Inventory {
         .enumerate()
         {
             if !met(have, need as f32, pct[n]) {
-                return Some(format!("needs {need} {name}"));
+                return Some(format!("needs ", need, " ", name));
             }
         }
         None
@@ -1387,13 +1426,13 @@ impl Inventory {
             && !self.hand_fits(&item, slot, false, req)
         {
             info!(
-                "cannot equip {}: does not fit next to the other hand",
-                item.base_name
+                "cannot equip ",
+                item.base_name, ": does not fit next to the other hand"
             );
             return Err(item);
         }
         if let Some(why) = self.requirement_failure(&item, req) {
-            info!("cannot equip {}: {why}", item.base_name);
+            info!("cannot equip ", item.base_name, ": ", why);
             return Err(item);
         }
         let main = slot_index(EquipSlot::MainHand);
@@ -1482,17 +1521,23 @@ pub fn detach_rule(inv: &Inventory, i: usize, item: &Item, req: &Requirements) -
 }
 
 /// What the player's equip checks read; derived each frame by `sync_requirements`, before any reader.
-#[derive(Component, Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Requirements {
     pub level: i32,
     pub attributes: [f32; 3],
     pub reduction: gd_sim::items::req_reduction::Reduction,
     pub dual: u32,
 }
+anvil_ecs::components!(Requirements);
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InventoryStage {
     Init,
     Requirements,
     Equipment,
 }
+anvil_ecs::system_sets!(InventoryStage {
+    Init,
+    Requirements,
+    Equipment
+});
