@@ -1,57 +1,78 @@
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
+
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Right;
+use anvil_platform::format;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{fs, println};
 use gd_formats::{
     arc::Archive,
     arz::{Arz, RawValue},
 };
+use gd_tools::cli::Args;
 use gd_tools::safe_join;
-use std::path::PathBuf;
 
-#[derive(Parser)]
-#[command(about = "Grim Dawn data tools")]
-struct Cli {
-    #[command(subcommand)]
-    cmd: Cmd,
-}
+const HELP: &str = "\
+Grim Dawn data tools
 
-#[derive(Subcommand)]
-enum Cmd {
-    /// List entries of an .arc archive
-    ArcList { arc: PathBuf },
-    /// Extract .arc entries (optionally filtered by substring) to a directory
-    ArcExtract {
-        arc: PathBuf,
-        out: PathBuf,
-        #[arg(long)]
-        filter: Option<String>,
-    },
-    /// Verify every entry of every .arc given decompresses
-    ArcCheck { arcs: Vec<PathBuf> },
-    /// Dump an .arz database to a directory of .dbr text files
-    ArzDump { arz: PathBuf, out: PathBuf },
-    /// Print one record
-    ArzGet { arz: PathBuf, record: String },
-}
+Usage: gd-tools <command> ...
+
+Commands:
+  arc-list <arc>                      List entries of an .arc archive
+  arc-extract <arc> <out> [--filter S] Extract .arc entries (optionally those whose name contains S) to a directory
+  arc-check <arc>...                  Verify every entry of every .arc given decompresses
+  arz-dump <arz> <out>                Dump an .arz database to a directory of .dbr text files
+  arz-get <arz> <record>              Print one record
+";
 
 fn fmt_val(v: &RawValue) -> String {
     match v {
         RawValue::Int(i) => i.to_string(),
-        RawValue::Float(f) => format!("{f}"),
+        RawValue::Float(f) => format!(f),
         RawValue::Str(s) => s.to_string(),
         RawValue::Bool(b) => (*b as i32).to_string(),
     }
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
-        Cmd::ArcList { arc } => {
-            let a = Archive::open(arc.to_str().unwrap())?;
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let mut args = Args::from_env(HELP);
+    match args.command()?.as_str() {
+        "arc-list" => {
+            let arc = args.arg("arc")?;
+            args.finish()?;
+            let a = Archive::open(&arc)?;
             for e in &a.entries {
-                println!("{:>10} {:>10} k{} {}", e.size, e.compressed, e.kind, e.name);
+                println!(
+                    Right(e.size, 10),
+                    " ",
+                    Right(e.compressed, 10),
+                    " k",
+                    e.kind,
+                    " ",
+                    e.name
+                );
             }
         }
-        Cmd::ArcExtract { arc, out, filter } => {
-            let a = Archive::open(arc.to_str().unwrap())?;
+        "arc-extract" => {
+            let filter = args.opt_str("--filter")?;
+            let (arc, out) = (args.arg("arc")?, args.arg("out")?);
+            args.finish()?;
+            let a = Archive::open(&arc)?;
             for e in &a.entries {
                 if filter
                     .as_ref()
@@ -59,57 +80,60 @@ fn main() -> Result<()> {
                 {
                     continue;
                 }
-                let p = safe_join(out.to_str().unwrap(), e.name)?;
-                std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap())?;
-                std::fs::write(&p, a.read(e)?)?;
+                let p = safe_join(&out, e.name)?;
+                fs::create_dir_all(anvil_platform::path::parent(&p).unwrap_or("."))?;
+                fs::write(&p, &a.read(e)?)?;
             }
         }
-        Cmd::ArcCheck { arcs } => {
+        "arc-check" => {
+            let arcs = args.strings();
+            args.finish()?;
             for arc in arcs {
-                let a = Archive::open(arc.to_str().unwrap())?;
+                let a = Archive::open(&arc)?;
                 let mut bytes = 0u64;
                 for e in &a.entries {
                     bytes += a.read(e)?.len() as u64;
                 }
-                println!(
-                    "ok {} files {} MB {}",
-                    a.entries.len(),
-                    bytes >> 20,
-                    arc.display()
-                );
+                println!("ok ", a.entries.len(), " files ", bytes >> 20, " MB ", arc);
             }
         }
-        Cmd::ArzDump { arz, out } => {
-            let db = Arz::open(arz.to_str().unwrap())?;
+        "arz-dump" => {
+            let (arz, out) = (args.arg("arz")?, args.arg("out")?);
+            args.finish()?;
+            let db = Arz::open(&arz)?;
             for h in &db.records {
                 let rec = db.decode(h)?;
-                let p = safe_join(out.to_str().unwrap(), rec.name)?;
-                std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap())?;
-                let mut s = format!("Class,{},\n", rec.class);
+                let p = safe_join(&out, rec.name)?;
+                fs::create_dir_all(anvil_platform::path::parent(&p).unwrap_or("."))?;
+                let mut s = format!("Class,", rec.class, ",\n");
                 for (k, vs) in rec.fields().iter() {
                     s += &format!(
-                        "{k},{},\n",
-                        vs.iter().map(fmt_val).collect::<Vec<_>>().join(";")
+                        k,
+                        ",",
+                        vs.iter().map(fmt_val).collect::<Vec<_>>().join(";"),
+                        ",\n"
                     );
                 }
-                std::fs::write(p, s)?;
+                fs::write(&p, s.as_bytes())?;
             }
-            println!("{} records", db.records.len());
+            println!(db.records.len(), " records");
         }
-        Cmd::ArzGet { arz, record } => {
-            let db = Arz::open(arz.to_str().unwrap())?;
-            let h = db
-                .find(&record)
-                .ok_or_else(|| anyhow::anyhow!("no record"))?;
+        "arz-get" => {
+            let (arz, record) = (args.arg("arz")?, args.arg("record")?);
+            args.finish()?;
+            let db = Arz::open(&arz)?;
+            let h = db.find(&record).context("no record")?;
             let rec = db.decode(h)?;
-            println!("Class={}", rec.class);
+            println!("Class=", rec.class);
             for (k, vs) in rec.fields().iter() {
                 println!(
-                    "{k} = {}",
+                    k,
+                    " = ",
                     vs.iter().map(fmt_val).collect::<Vec<_>>().join(";")
                 );
             }
         }
+        other => anvil_platform::bail!("unknown command ", other, " (see --help)"),
     }
     Ok(())
 }

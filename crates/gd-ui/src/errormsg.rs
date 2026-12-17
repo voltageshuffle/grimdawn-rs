@@ -13,10 +13,11 @@ use gd_game_core::data::GameData;
 const STYLE: &str = "records/ui/styles/text/style_skillcooldowntext.dbr";
 const MS: f32 = 2000.0;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ErrorMessage {
     left_ms: f32,
 }
+anvil_ecs::resources!(ErrorMessage);
 
 const ERROR_ROOT: RootTag = RootTag("error");
 
@@ -88,5 +89,14 @@ fn show_error(
         size.y as f32 * 0.5 - 300.0 - h * 0.5,
     );
     let e = ui.text_line_tinted(STYLE, at, &text, Color::srgb(1.0, 0.0, 0.0));
-    debug!("errormsg: {text:?} at {at:?} -> {e:?}");
+    debug!(
+        "errormsg: ",
+        text,
+        " at ",
+        at.x,
+        ",",
+        at.y,
+        " -> ",
+        e.is_some()
+    );
 }

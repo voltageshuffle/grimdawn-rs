@@ -30,17 +30,18 @@ use gd_formats::save::Shared;
 use gd_formats::save::gst::{TransmuteEntry, Transmutes};
 use gd_formats::save::item::Item;
 use gd_formats::vfs::Database;
-use gd_game_core::inventory::{Inventory, SLOTS};
+use gd_game_core::inventory::Inventory;
 use gd_sim::items::illusion::{fits, item_type, same_look, sort_key, takes_illusion};
 
 pub const WINDOW: &str = "records/ui/transmuter/transmuter_mastertable.dbr";
 
-#[derive(Resource, Clone)]
+#[derive(Clone)]
 pub struct Illusions {
     pub file: Transmutes,
     /// Unlocked since loading (the file is written when set).
     pub changed: bool,
 }
+anvil_ecs::resources!(Illusions);
 
 impl Illusions {
     pub fn new_file() -> Transmutes {
@@ -143,9 +144,11 @@ pub fn init_illusions(
     )
     .unwrap_or_else(Illusions::new_file);
     info!(
-        "illusions: {} unlocked ({})",
+        "illusions: ",
         file.entries.iter().map(|e| e.records.len()).sum::<usize>(),
-        path
+        " unlocked (",
+        path,
+        ")"
     );
     commands.insert_resource(Illusions {
         file,
@@ -176,7 +179,7 @@ pub fn unlock_items(
         .chain(inv.equipped.iter().flatten().map(|i| i.base_name.as_str()));
     for r in records {
         if ill.unlock(data.db, r) {
-            debug!("illusions: unlocked {r}");
+            debug!("illusions: unlocked ", r);
         }
     }
 }
@@ -269,8 +272,9 @@ pub fn apply(
             look.as_str().into()
         };
         info!(
-            "illusion: slot {:?} -> {}",
-            SLOTS[*s],
+            "illusion: slot ",
+            *s,
+            " -> ",
             if own { "own look" } else { look.as_str() }
         );
     }
@@ -282,10 +286,11 @@ pub fn apply(
 }
 
 /// The window's Apply Illusion button: the pending picks.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct ApplyIllusions {
     pub picks: Vec<(usize, String)>,
 }
+anvil_ecs::messages!(ApplyIllusions);
 
 pub fn apply_requests(
     mut requests: MessageReader<ApplyIllusions>,
@@ -297,20 +302,20 @@ pub fn apply_requests(
     for r in requests.read() {
         let mut gold = progress.gold;
         match apply(data.db, &mut inv, &mut gold, level, &r.picks) {
-            Ok(c) => info!("illusion: applied {} picks for {c}", r.picks.len()),
-            Err(e) => info!("illusion: {e}"),
+            Ok(c) => info!("illusion: applied ", r.picks.len(), " picks for ", c),
+            Err(e) => info!("illusion: ", e),
         }
         progress.gold = gold;
     }
 }
 
 /// A transmute set (`ItemTransmuterSet` record) was used.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct UseTransmuteSet(pub gd_formats::name::Name);
+anvil_ecs::messages!(UseTransmuteSet);
 
 /// `ItemTransmuterSet::Use`: unlocks the set's looks, saves them when one is new, plays `useSound` and sends the
 /// cinematic text.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn use_sets(
     mut commands: Commands,
@@ -332,7 +337,7 @@ pub fn use_sets(
         for r in rec.strs("transmuteDbrs") {
             let r = r.trim();
             if !r.is_empty() && ill.unlock(data.db, r) {
-                debug!("illusions: unlocked {r}");
+                debug!("illusions: unlocked ", r);
                 new = true;
             }
         }
@@ -341,7 +346,7 @@ pub fn use_sets(
                 crate::save::write_shared(&shared, &choice, &save_dir, Shared::Transmutes, &b)
             });
             if let Err(e) = written {
-                warn!("illusions: writing the transmutes file: {e:#}");
+                warn!("illusions: writing the transmutes file: ", e);
             }
         }
         if let Some(s) = rec.str("useSound").filter(|s| !s.is_empty()) {
@@ -357,7 +362,7 @@ pub fn use_sets(
             tags.get("tagTransmuteNew").unwrap_or("tagTransmuteNew"),
             &[gd_sim::items::tooltip::Arg::Str(name.trim())],
         );
-        info!("illusions: {head} ({record}, new: {new})");
+        info!("illusions: ", head, " (", record, ", new: ", new, ")");
         cinematic.write(gd_game_core::story::CinematicText::plain(
             head.trim().to_owned(),
             8,

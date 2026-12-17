@@ -23,7 +23,8 @@
 //! Feature `fx-instanced-quads`: an emitter draws as an instanced 4-vertex triangle strip (`draw(0..4, 0..live)`,
 //! no vertex or index buffer, as [`gfx::fx`](super::fx)); its record index travels in `DistortPush::material`.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_gfx::material::MeshMaterial3d;
@@ -63,15 +64,14 @@ pub enum DistortKind {
 pub struct DistortFrame {
     pub draws: Vec<DistortDraw>,
     pub bones: Vec<Bone>,
-    /// Skeleton (first joint) → its range in `bones`: the parts of one skeleton share a palette.
-    skeletons: HashMap<Entity, (u32, u32)>,
+    /// Skeleton root → its range in `bones`: the parts of one skeleton share a palette.
+    skeletons: anvil_platform::collections::IdMap<Entity, (u32, u32)>,
 }
 
 /// Collect the scene's distortion draws: the `DistortMaterial` meshes (split by
 /// [`PostObjectStyle`], as `hold_distortion`) and the `Blend::Distort` emitters
 /// (`postRenderStyle`). Meshes keep their query order (the engine's sorted phase);
 /// emitters follow, sorted by shader queue order then emitter index.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub fn collect(
     meshes: &Query<(
         Entity,
@@ -92,8 +92,7 @@ pub fn collect(
         Option<&anvil_scene::visibility::InheritedVisibility>,
     )>,
     fx_materials: &Assets<ParticleMaterial>,
-    palettes: &Query<&crate::model::SkinPalette>,
-    joints: &Query<&GlobalTransform>,
+    skeletons: &super::palette::Skeletons,
     bindposes: &Assets<anvil_scene::skin::SkinnedMeshInverseBindposes>,
     out: &mut DistortFrame,
 ) {
@@ -108,14 +107,11 @@ pub fn collect(
             None => None,
             // A skinned mesh never draws with a partial palette.
             Some(skin) => {
-                let Some(&key) = skin.joints.first() else {
-                    continue;
-                };
+                let key = skin.skeleton;
                 if let Some(&range) = out.skeletons.get(&key) {
                     Some(range)
                 } else {
-                    let Some(p) = super::palette::palette_of(skin, palettes, joints, bindposes)
-                    else {
+                    let Some(p) = super::palette::palette_of(skin, skeletons, bindposes) else {
                         continue;
                     };
                     let range = (out.bones.len() as u32, p.len() as u32);
@@ -196,7 +192,7 @@ struct Target {
 /// frame's `DrawData` (mesh) or `DistortParticleDraw` (particles) array, `material` at the mesh draw's
 /// [`DistortMeshMaterial`] (0 for particles); `frame` is the bindless index of the frame copy.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct DistortPush {
     pub(super) view: u64,
     pub(super) globals: u64,
@@ -206,10 +202,12 @@ pub(super) struct DistortPush {
     pub(super) frame_smp: u32,
 }
 
+anvil_base::unsafe_pod!(DistortPush);
+
 /// `MeshParams` (`gd_distort_mesh.slang`, six vec4 rows — the material's uniform is
 /// plain data, not Pod, so repacked).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct MeshParams {
     pub(super) scroll: Vec4,
     pub(super) values: Vec4,
@@ -219,8 +217,10 @@ pub(super) struct MeshParams {
     pub(super) ripple_amplitude: Vec4,
 }
 
+anvil_base::unsafe_pod!(MeshParams);
+
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct DistortMeshMaterial {
     pub(super) params: MeshParams,
     pub(super) base: u32,
@@ -229,10 +229,12 @@ pub(super) struct DistortMeshMaterial {
     pub(super) bump_smp: u32,
 }
 
+anvil_base::unsafe_pod!(DistortMeshMaterial);
+
 /// One particle draw's record in the frame arena. `params` is the emitter material's FxParams
 /// (x orientVertically, y screenTextureScale, z 1 = additive); `particles` the emitter's data.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct DistortParticleDraw {
     pub(super) world_from_local: Mat4,
     pub(super) params: Vec4,
@@ -240,6 +242,8 @@ pub(super) struct DistortParticleDraw {
     pub(super) tex: u32,
     pub(super) smp: u32,
 }
+
+anvil_base::unsafe_pod!(DistortParticleDraw);
 
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
@@ -256,7 +260,6 @@ impl DistortPass {
     /// Record `RenderPostObjects`: per non-empty style group, copy the frame (`hdr`) and draw the group into
     /// `hdr_view` refracting the copy. Returns whether anything was drawn. `depth` is the scene depth (tested,
     /// never written).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn record(
         &mut self,
         gfx: &gpu::Device,
@@ -554,7 +557,7 @@ impl DistortPass {
         format: gpu::TextureFormat,
         depth_compare: gpu::vk::CompareOp,
         v: MeshVariant,
-    ) -> Result<gpu::RenderPipeline, alloc::string::String> {
+    ) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
         let defs = [
             ("GD_WIND", v.wind),
             ("GD_TANGENTS", v.tangents),
@@ -597,7 +600,7 @@ impl DistortPass {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_compare: gpu::vk::CompareOp,
-    ) -> Result<gpu::RenderPipeline, alloc::string::String> {
+    ) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
         let shader = super::shader::get("gd_distort_particles", &[])?;
         // particledistort*: One / Zero, alpha write off.
         let target = state::target(

@@ -28,7 +28,7 @@ use gd_formats::arz::Record;
 use gd_rules::Rng;
 
 /// `gameengine.dbr`'s combo charge fields (`GameEngine::LoadFromDatabase`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ComboTable {
     /// `skillComboChargeTime` × 1000 (ms).
     pub time_ms: i32,
@@ -96,7 +96,7 @@ pub(crate) fn class_takes_multiplier(class: &str) -> bool {
 }
 
 /// The character's combo charges (`SkillManager.comboChargeCount` .. `SkillManager.comboChargeLockout`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ComboCharges {
     pub count: u32,
     /// Milliseconds before the charges expire.

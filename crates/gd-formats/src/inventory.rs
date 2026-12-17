@@ -31,13 +31,14 @@ use crate::arc::{Archive, Entry};
 use crate::save::item::Item;
 use crate::tex::Tex;
 use crate::vfs::Vfs;
-use alloc::{string::String, vec, vec::Vec};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{string::String, vec, vec::Vec};
 use core::sync::atomic::Ordering;
 
 pub const CELL_PX: u32 = 32;
 pub const MAX_SACKS: usize = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Footprint {
     pub w: u32,
     pub h: u32,
@@ -94,7 +95,7 @@ fn header_footprint(arc: &Archive, e: &Entry) -> Option<Footprint> {
     Some(Footprint::from_pixels(w, h))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Placed<T> {
     pub item: T,
     pub x: u32,
@@ -102,7 +103,7 @@ pub struct Placed<T> {
     pub size: Footprint,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Sack<T> {
     pub width: u32,
     pub height: u32,
@@ -382,7 +383,7 @@ pub fn shard_target(sacks: &[Sack<Item>], item: &Item, need: u32) -> Option<(usi
 
 /// Equipment slots in save order (`EquipmentCtrl`),
 /// plus the two weapon sets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EquipSlot {
     Head,
     Amulet,

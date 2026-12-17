@@ -1,10 +1,9 @@
 //! The options window's state ([`OptionsWindow`], its tab and edited draft) and input set: the binary's
 //! `options` module builds and edits it, the Esc dispatcher closes it.
-use crate::prelude::*;
 use gd_game_core::options::GameOptions;
 use gd_ui_kit::keys::KeyBindings;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Gameplay,
@@ -16,7 +15,7 @@ pub enum Tab {
     Network,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct OptionsWindow {
     pub open: bool,
     pub tab: Tab,
@@ -31,9 +30,11 @@ pub struct OptionsWindow {
     pub rebind: Option<(u32, usize)>,
     pub keys_ver: u64,
 }
+anvil_ecs::resources!(OptionsWindow);
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionsInputSet;
+anvil_ecs::system_sets!(OptionsInputSet);
 
 impl Tab {
     pub const ALL: [Tab; 7] = [

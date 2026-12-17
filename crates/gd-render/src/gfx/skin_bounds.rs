@@ -3,8 +3,8 @@
 //! by every referenced bone, scaled by the observed weight-sum range, bounds the result. Invalid
 //! or unsupported attributes and non-finite transforms fail open rather than culling a shadow.
 
-use alloc::vec::Vec;
 use anvil_gfx::view::{Bone, bone_matrix};
+use anvil_platform::vec::Vec;
 use anvil_scene::math::{Vec3, Vec3A};
 use anvil_scene::mesh::{Indices, Mesh};
 
@@ -63,7 +63,7 @@ impl SkinBounds {
         if !center.is_finite() || !half.is_finite() || !max_weight.is_finite() {
             return None;
         }
-        let mut used = alloc::vec![false; max_joint + 1];
+        let mut used = anvil_platform::vec![false; max_joint + 1];
         for indices in joints {
             for &index in indices {
                 used[usize::from(index)] = true;

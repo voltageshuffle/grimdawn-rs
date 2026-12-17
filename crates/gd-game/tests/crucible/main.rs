@@ -1,6 +1,12 @@
 //! Crucible sessions (`TestGame::crucible`): their own test binary, since a Crucible session turns the data
 //! overlay on for the binary's shared `GameData`.
-extern crate alloc;
+#![no_std]
+#![no_main]
+#![feature(custom_test_frameworks)]
+#![test_runner(anvil_platform::test::runner)]
+#![reexport_test_harness_main = "test_main"]
+
+anvil_platform::test_entry!();
 
 use gd_game::conversation::{Conversation, ConversationRequest};
 use gd_game::prelude::*;
@@ -69,7 +75,10 @@ fn setup() -> Option<(TestGame, Entity, Entity)> {
             target: None,
         });
     g.steps(3);
-    let mut q = g.app.world_mut().query::<(Entity, &gd_game::pets::Pet)>();
+    let mut q = g
+        .app
+        .world_mut()
+        .query::<(Entity, &gd_game_actors::pets::Pet)>();
     let hound = q.iter(g.app.world()).next().expect("the hound").0;
     Some((g, p, hound))
 }
@@ -102,7 +111,7 @@ fn click(g: &mut TestGame, rows: &[&str]) {
             .responses
             .iter()
             .find(|r| r.1.contains(want))
-            .unwrap_or_else(|| panic!("no row {want:?} in {:?}", v.responses))
+            .unwrap_or_else(|| panic!())
             .0;
         g.app
             .world_mut()
@@ -120,7 +129,7 @@ fn has_buff(g: &TestGame, e: Entity, buff: &str) -> bool {
 
 /// Each of the four blessings, bought from Torralia: 12 tributes, the buff record on the player and on the pet
 /// (`Skill_BuffOther`: every friend of the NPC in `skillTargetRadius`), the profile changed, the power-up token.
-#[test]
+#[test_case]
 fn the_four_blessings() {
     let Some((mut g, p, hound)) = setup() else {
         return;
@@ -132,39 +141,21 @@ fn the_four_blessings() {
         ("Ulzuin's Pact", "ulzuinpact"),
     ];
     for (i, (row, name)) in blessings.iter().enumerate() {
-        let buff = format!("records/skills/powerups/{name}_buff.dbr");
+        let buff = format!("records/skills/powerups/", name, "_buff.dbr");
         let before = g.profile(p).clone();
         let t = tribute(&g);
         click(&mut g, &["What are my options?", row]);
         g.steps(3);
-        assert_eq!(tribute(&g), t - 12, "{row}: 12 tributes spent");
-        assert!(has_buff(&g, p, &buff), "{row}: the player is blessed");
-        assert!(has_buff(&g, hound, &buff), "{row}: the pet is blessed too");
+        assert!(tribute(&g) == t - 12);
+        assert!(has_buff(&g, p, &buff));
+        assert!(has_buff(&g, hound, &buff));
         let after = g.profile(p).clone();
         let (b, a) = (&before.sheet, &after.sheet);
         match i {
-            0 => assert!(
-                format!("{:?}", before.resistances) != format!("{:?}", after.resistances),
-                "Ulo raises the resistances"
-            ),
-            1 => assert!(
-                a.life > b.life * 1.5,
-                "Empyrion: +80% life ({} -> {})",
-                b.life,
-                a.life
-            ),
-            2 => assert!(
-                a.offensive_ability > b.offensive_ability + 70.0,
-                "Amatok: +75 OA ({} -> {})",
-                b.offensive_ability,
-                a.offensive_ability
-            ),
-            _ => assert!(
-                a.defensive_ability > b.defensive_ability + 30.0,
-                "Ulzuin: +30 DA +5% ({} -> {})",
-                b.defensive_ability,
-                a.defensive_ability
-            ),
+            0 => assert!(before.resistances != after.resistances),
+            1 => assert!(a.life > b.life * 1.5),
+            2 => assert!(a.offensive_ability > b.offensive_ability + 70.0),
+            _ => assert!(a.defensive_ability > b.defensive_ability + 30.0),
         }
         let token = g
             .app
@@ -174,25 +165,28 @@ fn the_four_blessings() {
             .player
             .tokens
             .contains("SURVIVALMODE_POWERUPACTIVE");
-        assert!(token, "{row}: the power-up token");
+        assert!(token);
     }
 }
 
 /// "I wish to prove my Devotion": one devotion point for the tier's price (3 / 5 / 10 / 18 ... tributes by the
 /// points ever earned, `TotalDevotion`, the character's).
-#[test]
+#[test_case]
 fn the_devotion_purchase() {
     let Some((mut g, _, _)) = setup() else {
         return;
     };
     let devotion = |g: &TestGame| {
-        let d = g.app.world().resource::<gd_game::devotion::DevotionState>();
+        let d = g
+            .app
+            .world()
+            .resource::<gd_game_core::devotion::DevotionState>();
         (d.points, d.total)
     };
     // Pin the price tier: a character past 40 points ever earned would silently skip the asserts.
     g.app
         .world_mut()
-        .resource_mut::<gd_game::devotion::DevotionState>()
+        .resource_mut::<gd_game_core::devotion::DevotionState>()
         .total = 0;
     let (points, total) = devotion(&g);
     let price = match total {
@@ -202,13 +196,13 @@ fn the_devotion_purchase() {
         25..40 => 18,
         _ => 0,
     };
-    assert!(price > 0, "the tier price for {total} points ever earned");
+    assert!(price > 0);
     let t = tribute(&g);
     click(
         &mut g,
-        &["prove my Devotion", &format!("({price} Tributes)")],
+        &["prove my Devotion", &format!("(", price, " Tributes)")],
     );
     g.steps(2);
-    assert_eq!(devotion(&g), (points + 1, total + 1), "one point");
-    assert_eq!(tribute(&g), t - price, "{price} tributes spent");
+    assert!(devotion(&g) == (points + 1, total + 1));
+    assert!(tribute(&g) == t - price);
 }

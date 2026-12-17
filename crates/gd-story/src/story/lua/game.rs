@@ -1,28 +1,29 @@
 //! Registration of the global tables (`Script`, `MpScript`, `Shared`, `Time`, `UI`, `Game`, `QuestState`) and the
 //! class tables with their static functions.
 use super::*;
+#[cfg(feature = "dev")]
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
 
 /// Binds the capture-free closure `f` as the function `name` of table `t`.
-fn def<A: FromLuaMulti, R: IntoLuaMulti, F: Fn(&Lua, A) -> vm::Result<R> + 'static>(
-    lua: &Lua,
+fn def<A: FromLuaMulti, R: IntoLuaMulti, F: Fn(&mut Lua, A) -> vm::Result<R> + Copy + 'static>(
+    lua: &mut Lua,
     t: &Table,
     name: &str,
     f: F,
 ) -> vm::Result<()> {
-    t.set(lua, name, lua.create_function(f)?)
+    let f = lua.create_function(f);
+    t.set(lua, name, f)
 }
 
 impl ScriptHost {
     pub(super) fn register(&self) -> vm::Result<()> {
-        let lua = &self.lua;
+        let lua = self.vm();
         let g = lua.globals();
         lua.load(PRELUDE).set_name("prelude").exec()?;
-        for name in ["dofile", "loadfile", "require"] {
-            g.set(lua, name, Value::Nil)?;
-        }
         g.set(lua, "Server", self.ctx.story().game.server)?;
         // `print` goes to the story's diagnostic log, which exists only in `dev` builds.
-        def(lua, &g, "print", |lua, args: Variadic<Value>| {
+        def(lua, &g, "print", |lua, args: MultiValue| {
             #[cfg(feature = "dev")]
             {
                 let line = args
@@ -30,37 +31,12 @@ impl ScriptHost {
                     .map(|v| v.to_string(lua).unwrap_or_default())
                     .collect::<Vec<_>>()
                     .join("\t");
-                cx(lua).story().log(format_args!("lua: {line}"));
+                cx(lua).story().log(|s| fmt!(s, "lua: ", line));
             }
             #[cfg(not(feature = "dev"))]
             let _ = (lua, args);
             Ok(())
         })?;
-        // PORT: `math.random` draws from the session stream (`Story::rng`) instead of the VM's unseeded CRT
-        // `rand()`, with Lua 5.1's argument rules; `math.randomseed` does nothing.
-        {
-            let math: Table = g.get(lua, "math")?;
-            def(
-                lua,
-                &math,
-                "random",
-                |lua, (m, n): (Option<f64>, Option<f64>)| {
-                    let r = cx(lua).story().rng.next() as f64 / 2_147_483_647.0;
-                    let (lo, hi) = match (m, n) {
-                        (None, _) => return Ok(r),
-                        (Some(m), None) => (1, m as i64),
-                        (Some(m), Some(n)) => (m as i64, n as i64),
-                    };
-                    if lo > hi {
-                        return Err(vm::Error::runtime(
-                            "bad argument to 'random' (interval is empty)",
-                        ));
-                    }
-                    Ok((r * (hi - lo + 1) as f64).floor() + lo as f64)
-                },
-            )?;
-            def(lua, &math, "randomseed", |_, _: MultiValue| Ok(()))?;
-        }
 
         // Script (Engine.dll `LuaScript::BindClass`).
         let script = lua.create_table()?;
@@ -78,24 +54,40 @@ impl ScriptHost {
             "RegisterForUpdate",
             |lua, (id, f, period): (u32, String, Option<f64>)| {
                 let Some(func) = resolve_function(lua, &f) else {
-                    cx(lua).story().log(format_args!(
-                        "Error registering object {id} for updates, function '{f}' does not exist!"
-                    ));
+                    cx(lua).story().log(|s| {
+                        fmt!(
+                            s,
+                            "Error registering object ",
+                            id,
+                            " for updates, function '",
+                            f,
+                            "' does not exist!"
+                        )
+                    });
                     return Ok(());
                 };
                 let c = cx(lua);
                 if with(&c.updates, |u| u.len()) >= MAX_UPDATE_REGS {
-                    c.story().log(format_args!("Error registering object {id} for updates, function '{f}': too many registrations"));
+                    c.story().log(|s| {
+                        fmt!(
+                            s,
+                            "Error registering object ",
+                            id,
+                            " for updates, function '",
+                            f,
+                            "': too many registrations"
+                        )
+                    });
                     return Ok(());
                 }
                 let period = period.unwrap_or(0.0) as i32;
                 let name = with(&c.update_names, |n| {
                     n.iter().position(|x| **x == *f).unwrap_or_else(|| {
-                        n.push(f.into());
+                        n.push(f);
                         n.len() - 1
                     })
                 }) as u32;
-                let func = func.keep(lua)?;
+                let func = func.keep(lua);
                 with(&c.updates, |u| {
                     u.push(UpdateReg {
                         id,
@@ -146,7 +138,8 @@ impl ScriptHost {
         let mp = lua.create_table()?;
         for name in ["QuestEvent", "QuestGlobalEvent", "LuaGlobalEvent"] {
             def(lua, &mp, name, |lua, ev: Value| {
-                let f: Value = lua.globals().get(lua, "QuestEventDispatch")?;
+                let g = lua.globals();
+                let f: Value = g.get(lua, "QuestEventDispatch")?;
                 if let Value::Function(f) = f {
                     f.call::<()>(lua, ev)?;
                 }
@@ -210,7 +203,7 @@ impl ScriptHost {
     }
 
     fn register_game(&self) -> vm::Result<()> {
-        let lua = &self.lua;
+        let lua = self.vm();
         let game = lua.create_table()?;
         // Game.Difficulty (`LuaGame::BindClass`: Normal 0, Epic 1, Legendary 2).
         let diff = lua.create_table()?;
@@ -222,7 +215,7 @@ impl ScriptHost {
         // object, nil without one).
         def(lua, &game, "GetLocalPlayer", |lua, _: MultiValue| {
             let id = cx(lua).story().player.id;
-            obj_value(lua, id)
+            Ok(obj_value(id))
         })?;
         // GetPlayer(uint index) (`LuaGame::GetPlayer`: the index-th
         // player in game, nil past the end — only index 0 in single player).
@@ -231,14 +224,13 @@ impl ScriptHost {
                 return Ok(Value::Nil);
             }
             let id = cx(lua).story().player.id;
-            obj_value(lua, id)
+            Ok(obj_value(id))
         })?;
         // GetNumPlayers / GetMinPlayerLevel / GetMaxPlayerLevel /
         // GetAveragePlayerLevel / GetGameDifficulty (`LuaGame::GetNumPlayers`,
         // `GetMinPlayerLevel`, `GetMaxPlayerLevel`, `GetAveragePlayerLevel`, `GetGameDifficulty`: fields
         // of `GameEngine::GetPlayerInfo` — count, min/max level, the rounded
         // mean level, and `GameInfo::GetDifficulty`; one player here).
-        game.set(lua, "GetNumPlayers", lua.create_function(|_, ()| Ok(1))?)?;
         def(lua, &game, "GetNumPlayers", |_, ()| Ok(1))?;
         for name in [
             "GetMinPlayerLevel",
@@ -284,7 +276,7 @@ impl ScriptHost {
         // teleport; nothing on a client).
         def(lua, &game, "TeleportPlayer", |lua, args: MultiValue| {
             let me = cx(lua).story().player.id;
-            if arg_id(lua, &args, 0) == Some(me)
+            if arg_id(&args, 0) == Some(me)
                 && let Some(co) = args.get(1).and_then(|v| get_coords(lua, v))
             {
                 cx(lua)
@@ -428,7 +420,7 @@ impl ScriptHost {
             0.0
         });
         surv!("NotifyNewMutators", |st, a| {
-            let plural = matches!(a.front(), Some(Value::Boolean(true)));
+            let plural = matches!(a.first(), Some(Value::Boolean(true)));
             st.effects.push(Effect::NotifyNewMutators(plural));
             0.0
         });
@@ -502,7 +494,7 @@ impl ScriptHost {
             &game,
             "GenerateEndlessDungeon",
             |lua, args: MultiValue| {
-                let ruleset = match args.front() {
+                let ruleset = match args.first() {
                     Some(Value::String(s)) => s.to_string_lossy(lua),
                     _ => String::new(),
                 };
@@ -510,7 +502,7 @@ impl ScriptHost {
                     Some(Value::Number(n)) => Some(*n as u32),
                     _ => None,
                 };
-                let door = arg_id(lua, &args, 1);
+                let door = arg_id(&args, 1);
                 // No story reference may span a Lua call (`coords_value`).
                 let at = 'entrance: {
                     let st = cx(lua).story();
@@ -522,7 +514,7 @@ impl ScriptHost {
                         (d, _) => d as usize,
                     };
                     let Some(rs) = crate::endless::Ruleset::load(db, &ruleset, difficulty) else {
-                        st.log(format_args!("GenerateEndlessDungeon: no ruleset {ruleset}"));
+                        st.log(|s| fmt!(s, "GenerateEndlessDungeon: no ruleset ", ruleset));
                         break 'entrance [0.0; 3];
                     };
                     // The host builds the map each frame it is missing (`Endless::map`), ahead of any script.
@@ -612,7 +604,7 @@ impl ScriptHost {
         // camera-shake event, seconds converted to ms.
         def(lua, &game, "ScreenShake", |lua, args: MultiValue| {
             let at = args
-                .front()
+                .first()
                 .and_then(|v| get_coords(lua, v))
                 .unwrap_or(Coords::at([0.0; 3]));
             let ms = (arg_num(&args, 1) * 1000.0).max(0.0) as u32;
@@ -623,27 +615,19 @@ impl ScriptHost {
                 .push(Effect::ScreenShake { at, ms, amplitude });
             Ok(())
         })?;
-        lua.globals().set(lua, "Game", game)
+        let g = lua.globals();
+        g.set(lua, "Game", game)
     }
 
     fn register_classes(&self) -> vm::Result<()> {
-        let lua = &self.lua;
+        let lua = self.vm();
         let g = lua.globals();
-        // Methods reachable through a class table (`Character.IsAlive(obj)`).
-        let names = lua.create_table()?;
-        for n in super::api::CLASS_METHODS.iter().copied().flatten() {
-            names.set(lua, *n, true)?;
-        }
-        let forward: Function = lua
-            .load(
-                r#"local names = ...
-                return { __index = function(_, k)
-                    if names[k] then return function(o, ...) return o[k](o, ...) end end
-                end }"#,
-            )
-            .set_name("class_index")
-            .into_function()?;
-        let class_mt: Table = forward.call(lua, names)?;
+        // The object methods (`obj:IsAlive()`), also reachable through every class table (`Character.IsAlive(obj)`).
+        let methods = lua.create_table()?;
+        super::obj::add_methods(&mut lua.methods(methods))?;
+        lua.set_object_methods(methods);
+        let class_mt = lua.create_table()?;
+        class_mt.set(lua, "__index", methods)?;
         macro_rules! classes {
             ($($cls:ident),*) => {
                 $(register_class::<{ Cls::$cls as u8 }>(lua, &g, &class_mt)?;)*
@@ -671,19 +655,19 @@ impl ScriptHost {
 }
 
 /// The table of class `Cls::ALL[C]` with its static functions.
-fn register_class<const C: u8>(lua: &Lua, g: &Table, class_mt: &Table) -> vm::Result<()> {
+fn register_class<const C: u8>(lua: &mut Lua, g: &Table, class_mt: &Table) -> vm::Result<()> {
     let cls = Cls::ALL[C as usize];
     let t = lua.create_table()?;
     // <Class>.Get(uint id) (e.g. `LuaObject::Get`, `LuaEntity::Get`,
     // `LuaCharacter::Get`, `LuaPlayer::Get`, `LuaProxy::Get`): the object if it exists and is
     // of the class.
     def(lua, &t, "Get", |lua, id: Value| {
-        let Some(id) = value_id(lua, &id) else {
+        let Some(id) = value_id(&id) else {
             return Ok(Value::Nil);
         };
         let ok = has_class(cx(lua).story(), Cls::ALL[C as usize], id);
         if ok {
-            obj_value(lua, id)
+            Ok(obj_value(id))
         } else {
             Ok(Value::Nil)
         }
@@ -691,7 +675,7 @@ fn register_class<const C: u8>(lua: &Lua, g: &Table, class_mt: &Table) -> vm::Re
     // <Class>.IsType(uint id) (`LuaEntity::IsType`, `LuaCharacter::IsType`,
     // `LuaPlayer::IsType`, ...): the same class check.
     def(lua, &t, "IsType", |lua, id: Value| {
-        let id = value_id(lua, &id);
+        let id = value_id(&id);
         Ok(id.is_some_and(|id| has_class(cx(lua).story(), Cls::ALL[C as usize], id)))
     })?;
     // Create: none of the overloads places the object; `SetCoords` does.
@@ -727,7 +711,7 @@ fn register_class<const C: u8>(lua: &Lua, g: &Table, class_mt: &Table) -> vm::Re
                 s.entities.proxy_ignore_boss.insert(id);
             }
         }
-        obj_value(lua, id)
+        Ok(obj_value(id))
     })?;
     if cls == Cls::Player {
         // Player.Teleport(WorldVec3): a static function (`LuaPlayer::Teleport`) →
@@ -752,12 +736,12 @@ fn register_class<const C: u8>(lua: &Lua, g: &Table, class_mt: &Table) -> vm::Re
                 let s = cx(lua).story();
                 (s.player.id, s.player.position)
             };
-            if rec.is_empty() || arg_id(lua, &args, 1).is_some_and(|id| id != me) {
+            if rec.is_empty() || arg_id(&args, 1).is_some_and(|id| id != me) {
                 return Ok(Value::Nil);
             }
             let id = cx(lua).create(&rec, Some(Coords::at([p[0] + 2.0, p[1], p[2] + 2.0])));
             cx(lua).story().entities.spawn_animation.insert(id);
-            obj_value(lua, id)
+            Ok(obj_value(id))
         })?;
         // Character.SoundType (`LuaCharacter::BindClass`: VoxSound 0 ..
         // VoiceSound3 11).
@@ -788,7 +772,7 @@ fn register_class<const C: u8>(lua: &Lua, g: &Table, class_mt: &Table) -> vm::Re
         def(lua, &t, "Cache", |_, _: MultiValue| Ok(()))?;
         def(lua, &t, "Release", |_, _: MultiValue| Ok(()))?;
     }
-    t.set_metatable(lua, Some(*class_mt))?;
+    t.set_metatable(lua, Some(*class_mt));
     g.set(lua, Cls::NAMES[C as usize], t)?;
     Ok(())
 }

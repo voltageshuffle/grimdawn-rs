@@ -1,8 +1,9 @@
 # grimdawn-rs
 
-A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Rust on its own no_std engine ([Anvil](https://github.com/voltageshuffle/anvil), a separate repo): own
-Vulkan 1.3 renderer, window, audio and Lua host, with its own forked ECS only. It runs on the data from your own copy of
-the game; the repo holds no assets.
+A re-implementation of Grim Dawn (base game, all expansions, the Crucible) in Rust on its own engine
+([Anvil](https://github.com/voltageshuffle/anvil), a separate repo): `no_std`, no `alloc`, no third-party crates;
+own Vulkan 1.3 renderer, window, audio, codecs, ECS and Lua VM. It runs on the data from your own copy of the game;
+the repo holds no assets.
 
 Targets Grim Dawn **1.3.1.2**. Other game versions may have different data and rules, and may not work.
 
@@ -88,14 +89,14 @@ holding "Show Items (No Filter)" still shows everything.
 
 ### Building it yourself
 The workspace needs nightly Rust (the root `Cargo.toml` enables `panic-immediate-abort`), and targets
-`x86-64-v3` (AVX2). Release builds also use `-Zbuild-std`; the exact command is in
-[`release.yml`](.github/workflows/release.yml), the profiles in [`.cargo/config.toml`](.cargo/config.toml).
+`x86-64-v3` (AVX2). Profiles, flags and the `cargo dist` / `cargo dist-windows` commands that build the release
+downloads are in [`.cargo/config.toml`](.cargo/config.toml).
 1. Install Rust with [rustup](https://rustup.rs) and the nightly toolchain with `rust-src`
    (`rustup toolchain install nightly --component rust-src`, then `rustup default nightly`).
    - Windows: rustup asks for the Visual Studio C++ Build Tools; install them when it does.
-   - Linux: a C compiler and linker (e.g. `build-essential`, or `base-devel` on Arch); the Lua sources are
-     compiled by the build. No development packages are needed: the window, audio and Vulkan libraries are
-     opened at runtime. The release workflow also uses `mold`.
+   - Linux: a C compiler driver and linker (e.g. `build-essential`, or `base-devel` on Arch). No development
+     packages are needed: the window, audio and Vulkan libraries are opened at runtime. `cargo dist` also
+     needs `mold`.
    - The shaders are Slang: install `slangc` 2026.18 or newer ([releases](https://github.com/shader-slang/slang/releases))
      and put it on `PATH`, or set `SLANGC` to its path (see `local.env.example`).
 2. Build and run:
@@ -104,8 +105,9 @@ The workspace needs nightly Rust (the root `Cargo.toml` enables `panic-immediate
    cd grimdawn-rs
    cargo run -p grimdawn --release -- --game-dir "/path/to/Grim Dawn"
    ```
-   The finished program is `target/release/grimdawn` (`grimdawn.exe` on Windows); copy it like a release
-   download above.
+   The finished program is `target/<host triple>/release/grimdawn` (`grimdawn.exe` on Windows); copy it like a
+   release download above. `cargo dist` (`cargo dist-windows`) builds exactly what the release downloads are, into
+   `target/<host triple>/dist/` (`dist-windows/`).
 
 ## Development
 ```sh

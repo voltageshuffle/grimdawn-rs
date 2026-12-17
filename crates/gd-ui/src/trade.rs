@@ -67,7 +67,7 @@ pub fn build(
         match open {
             TradeOpen::Vendor { key, .. } => vendor(
                 ui,
-                markets.0.get(key).map(Vec::as_slice).unwrap_or_default(),
+                markets.0.get(key).map(|p| p.as_slice()).unwrap_or_default(),
                 trade,
                 inv,
                 &mut layout,
@@ -267,11 +267,11 @@ fn plan_afford(
 
 /// A trade-window text that tracks gold in place: the Illusionist's gold total, or a crafting row's
 /// `[craftable]` count prefix.
-#[derive(Component)]
 pub enum TradeLive {
     Gold,
     CraftCount { recipe: usize, name: String },
 }
+anvil_ecs::components!(TradeLive);
 
 /// Redraws the [`TradeLive`] texts when the gold changes. Runs after the rebuild (`HudSet`) and the window
 /// clicks (`TradeInputSet`).
@@ -306,7 +306,7 @@ pub fn live_gold(
                         &inv,
                         stash,
                     );
-                    format!("[{}]{name}", count_text(n))
+                    format!("[", count_text(n), "]", name)
                 }),
         };
         if let Some(text) = text {
@@ -442,7 +442,7 @@ fn vendor(
     let mut tab_rects = Vec::new();
     for i in 0..gd_sim::items::market::VENDOR_TABS {
         let Some(b) = m
-            .str(&format!("marketTab{}Button", i + 1))
+            .str(&text!("marketTab", i + 1, "Button"))
             .and_then(|b| ui.record(b))
         else {
             continue;
@@ -481,7 +481,7 @@ fn vendor(
         // The tab still opens: a locked tier is browsed, its purchases refused.
         if faction.is_some_and(|f| i < 4 && !f.open[i])
             && let Some(lock) = m
-                .str(&format!("marketTab{}Bitmap", i + 1))
+                .str(&text!("marketTab", i + 1, "Bitmap"))
                 .and_then(|p| ui.record(p))
             && let Some((lh, _)) = lock.str("bitmapName").and_then(|t| ui.image(t))
         {
@@ -528,13 +528,13 @@ fn vendor(
     }
 }
 
-#[derive(Component)]
 pub struct SearchPulse;
+anvil_ecs::components!(SearchPulse);
 
 const PULSE: Color = Color::srgb(0.73, 0.68, 0.43);
 
-#[derive(Component)]
 pub struct SearchCaret;
+anvil_ecs::components!(SearchCaret);
 
 /// `box_field` / `clear_field` name the window record's edit box and clear button.
 fn search_box(
@@ -970,7 +970,7 @@ fn reagent_boxes(
             &tb,
             "records/ui/styles/text/style_textwhite_sizes_bold.dbr",
             Vec2::ZERO,
-            &count.to_string(),
+            &text!(count),
         );
         layout.reagent_boxes.push((record, r));
     }
@@ -1424,7 +1424,7 @@ fn crafter_window(
                             &rec.item_tag
                         })
                         .to_string();
-                    let text = format!("[{}]{name}", count_text(n));
+                    let text = format!("[", count_text(n), "]", name);
                     let e = ui.live_text(
                         super::TextAt::Colored {
                             tb: tb(name_x),
@@ -1497,7 +1497,7 @@ fn crafter_window(
         ];
         for (k, (names, need)) in slots.iter().zip(&bp.reagents) {
             let Some(b) = tab
-                .str(&format!("reagent{k}Box"))
+                .str(&text!("reagent", k, "Box"))
                 .and_then(|b| ui.record(b))
             else {
                 continue;
@@ -1516,7 +1516,7 @@ fn crafter_window(
             }
             layout.boxes.push((item, r));
             if let Some(q) = tab
-                .str(&format!("reagent{k}Quantity"))
+                .str(&text!("reagent", k, "Quantity"))
                 .and_then(|p| ui.record(p))
             {
                 let tb = gd_formats::ui::TextBox::from_record(q);
@@ -1525,7 +1525,7 @@ fn crafter_window(
                         &tb,
                         &style,
                         o,
-                        &format!("{}/{need}", count_text(have)),
+                        &text!(count_text(have), "/", need),
                         (have < *need).then_some(red),
                     );
                 }
@@ -1781,7 +1781,7 @@ fn reagent_boxes_plan(
     );
     for (n, (name, need)) in plan.reagents.iter().enumerate() {
         let Some(b) = tab
-            .str(&format!("reagent{}Box", n + 1))
+            .str(&text!("reagent", n + 1, "Box"))
             .and_then(|b| ui.record(b))
         else {
             continue;
@@ -1801,9 +1801,9 @@ fn reagent_boxes_plan(
         text_field(
             ui,
             tab,
-            &format!("reagent{}Quantity", n + 1),
+            &text!("reagent", n + 1, "Quantity"),
             o,
-            &format!("{have}/{need}"),
+            &text!(have, "/", need),
         );
     }
 }
@@ -1923,7 +1923,7 @@ fn dismantle_panel(
             "dynamiteTotalNumber"
         },
         o,
-        &have.to_string(),
+        &text!(have),
     );
     if let Some(b) = tab.str("dismantleItemButton").and_then(|b| ui.record(b)) {
         let ok = !trade.confirm && afford.1 && have > 0;
@@ -2318,8 +2318,8 @@ fn illusionist_window(
     }
 }
 
-#[derive(Component)]
 pub struct CraftScrolled {
     pub clip_y: f32,
     pub inv: f32,
 }
+anvil_ecs::components!(CraftScrolled);

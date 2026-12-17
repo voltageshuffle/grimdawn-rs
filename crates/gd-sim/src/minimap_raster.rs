@@ -35,7 +35,6 @@
 //! minimap shows it whole. [`RegionFog`] selects the passes.
 //!
 //! PORT: drawn on the CPU, bilinear (the image and the fog cells), rows spread across threads ([`draw_regions`]).
-#[cfg(not(test))]
 use crate::prelude::*;
 use gd_formats::map::minimap::MinimapImage;
 
@@ -109,7 +108,7 @@ impl RegionFog<'_> {
 
 /// Screen → ground mapping of a top-down view: pixel (x, y)'s centre is at
 /// world `origin + (x + 0.5) · dx + (y + 0.5) · dy` (x / z metres).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct View {
     pub origin: [f32; 2],
     pub dx: [f32; 2],

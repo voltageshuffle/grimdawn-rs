@@ -5,7 +5,6 @@ pub mod lua;
 pub mod quest;
 pub mod save;
 pub mod state;
-pub mod syntax;
 pub mod trigger;
 
 pub use dialog::{DialogView, Dialogs, Punctuation};
@@ -49,6 +48,7 @@ pub struct Story {
     /// (`ScriptableCondition_Difficulty.difficultyOverride`, -1 = none).
     pub(crate) condition_difficulty: Option<u32>,
     /// Pre-evaluated Lua condition results, keyed by [`quest::lua_key`].
+    // Keys are 64-bit hashes, not dense ids: a hash table, not `IdMap`.
     pub lua_results: HashMap<u64, LuaRet>,
     /// Every `LuaScript` condition of the quests and conversations, by handle ([`quest::LuaConds`]); baked by
     /// [`Self::new`] and taken by the script host, which evaluates them.
@@ -75,6 +75,7 @@ struct RandomList {
 /// The `GenerateRandomValue` lists by name. Keyed by the hash of the exact name (like `quest::lua_key`: a 64-bit
 /// collision among a few quest names is not a case to handle), so nothing owns a name string.
 #[derive(Default)]
+// Keys are 64-bit hashes, not dense ids: a hash table, not `IdMap`.
 struct RandomValues(HashMap<u64, RandomList>);
 
 impl RandomValues {
@@ -126,11 +127,15 @@ impl Story {
         }
     }
 
-    /// Records a diagnostic line ([`Self::take_log`]); formats nothing without `dev`.
+    /// Records a diagnostic line (`Self::take_log`); formats nothing without `dev`.
     #[inline]
-    pub fn log(&mut self, line: core::fmt::Arguments<'_>) {
+    pub fn log(&mut self, line: impl FnOnce(&mut String)) {
         #[cfg(feature = "dev")]
-        self.log_lines.push(alloc::fmt::format(line));
+        {
+            let mut s = String::new();
+            line(&mut s);
+            self.log_lines.push(s);
+        }
         #[cfg(not(feature = "dev"))]
         let _ = line;
     }

@@ -4,7 +4,9 @@ use super::*;
 /// A map's script-hooked objects: `(id, record, coords)`.
 pub fn arena_objects(g: &TestGame, map: &str) -> Vec<(u32, String, Coords)> {
     let data = g.data();
-    let m = gd_formats::map::MapFile::open_resource(data.vfs, map).expect("the arena map");
+    let m = gd_formats::map::MapFile::open_resource(data.vfs, map)
+        .ok()
+        .expect("the arena map");
     let mut out = Vec::new();
     for (index, r) in m.regions.iter().enumerate() {
         let Ok(level) = m.level(index) else { continue };
@@ -30,12 +32,12 @@ pub fn arena_objects(g: &TestGame, map: &str) -> Vec<(u32, String, Coords)> {
 /// Every arena loads: its object hooks exist in the Crucible's scripts, it has the event's objects
 /// (event NPC, player spawn, merchant, five beacons, six wave spawn points per tier), and the first
 /// wave starts (a proxy at spawn points 1 and 2; point 6 is the bonus spawn, off until `checkBonusStatus`).
-#[test]
+#[test_case]
 fn every_arena_loads_and_starts_an_event() {
     for (_, letter) in gd_game_core::session::ARENAS {
         let map = gd_game_core::session::arena_map(letter);
         let Some((mut g, _, _)) = setup() else { return };
-        assert!(g.data().vfs.exists(&map), "{map}");
+        assert!(g.data().vfs.exists(&map));
         let objs = arena_objects(&g, &map);
         let hook = |g: &TestGame, rec: &str| {
             g.data()
@@ -43,12 +45,12 @@ fn every_arena_loads_and_starts_an_event() {
                 .get(rec)
                 .and_then(|r| r.str("onAddToWorld").map(str::to_owned))
         };
-        let hooks: alloc::collections::BTreeSet<String> =
+        let hooks: anvil_platform::collections::SortedSet<String> =
             objs.iter().filter_map(|o| hook(&g, &o.1)).collect();
         {
             let rt = g.app.world().non_send::<StoryRuntime>();
             for h in &hooks {
-                assert!(rt.host.has_function(h), "{map}: {h} exists");
+                assert!(rt.host.has_function(h));
             }
         }
         let mut want: Vec<String> = [
@@ -57,23 +59,28 @@ fn every_arena_loads_and_starts_an_event() {
             "eventControl.merchantNPCScriptEntityOnAddToWorld",
         ]
         .iter()
-        .map(|h| format!("gd.survival.{h}"))
+        .map(|h| format!("gd.survival.", h))
         .collect();
         want.extend(
-            (1..=5).map(|i| format!("gd.survival.eventControl.spawnBeacon0{i}OnAddToWorld")),
+            (1..=5).map(|i| format!("gd.survival.eventControl.spawnBeacon0", i, "OnAddToWorld")),
         );
-        want.extend(
-            (1..=20).map(|t| format!("gd.survival.tier{t:02}Waves.spawnPoint01OnAddToWorld")),
-        );
-        want.extend((2..=6).map(|i| format!("spawnPoint0{i}OnAddToWorld")));
+        want.extend((1..=20).map(|t| {
+            format!(
+                "gd.survival.tier",
+                Zeros(t, 2),
+                "Waves.spawnPoint01OnAddToWorld"
+            )
+        }));
+        want.extend((2..=6).map(|i| format!("spawnPoint0", i, "OnAddToWorld")));
         for w in &want {
-            assert!(hooks.contains(w), "{map}: a {w} object");
+            assert!(hooks.contains(w));
         }
         let spawns = gd_formats::map::MapFile::open_resource(g.data().vfs, &map)
+            .ok()
             .unwrap()
             .spawn_points
             .len();
-        assert!(spawns > 0, "{map}: a player spawn point");
+        assert!(spawns > 0);
         // Stream the objects in, then start the event as the event NPC's first choice does.
         g.with_story(|rt| {
             for (id, rec, c) in &objs {
@@ -84,6 +91,7 @@ fn every_arena_loads_and_starts_an_event() {
             rt.host.with_lua(&mut rt.story, |lua| {
                 lua.load("gd.survival.eventControl.startSurvivalModeEvent()")
                     .exec()
+                    .ok()
                     .unwrap();
             });
             let s = &mut rt.story;
@@ -99,17 +107,16 @@ fn every_arena_loads_and_starts_an_event() {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(s.game.survival.wave_tier, 1, "{map}: wave 1");
-            assert!(s.game.survival.event_in_progress, "{map}: the event runs");
+            assert!(s.game.survival.wave_tier == 1);
+            assert!(s.game.survival.event_in_progress);
             let mut proxies = proxies;
             proxies.sort();
-            assert_eq!(
-                proxies,
-                [
-                    "records/proxies/tier01waves/proxy_w01_p01a.dbr",
-                    "records/proxies/tier01waves/proxy_w01_p02a.dbr",
-                ],
-                "{map}"
+            assert!(
+                proxies
+                    == [
+                        "records/proxies/tier01waves/proxy_w01_p01a.dbr",
+                        "records/proxies/tier01waves/proxy_w01_p02a.dbr",
+                    ]
             );
         });
     }

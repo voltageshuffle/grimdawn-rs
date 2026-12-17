@@ -86,7 +86,7 @@ fn clicks(
     mut sort: MessageWriter<gd_game_core::inventory::SortBag>,
     (mut spend, mut swap, mut stack, keys, real, mut bar_hold): (
         MessageWriter<gd_game::points::SpendAttribute>,
-        MessageWriter<gd_game::weapon_sets::SwapWeapons>,
+        MessageWriter<gd_game_actors::weapon_sets::SwapWeapons>,
         ResMut<gd_ui::stack::StackWindow>,
         Res<ButtonInput<KeyCode>>,
         Res<RealTime>,
@@ -124,7 +124,12 @@ fn clicks(
     let win = &*window;
     #[cfg(feature = "dev")]
     let scripted = scripted.map(|(r, p)| {
-        info!("scripted {} click at {p}", if r { "right" } else { "left" });
+        info!(
+            "scripted ",
+            if r { "right" } else { "left" },
+            " click at ",
+            p
+        );
         (p, !r, r)
     });
     #[cfg(not(feature = "dev"))]
@@ -182,7 +187,7 @@ fn clicks(
         return;
     }
     if left && layout.swap_button.is_some_and(|r| contains(&r, p)) {
-        swap.write(gd_game::weapon_sets::SwapWeapons { from_window: true });
+        swap.write(gd_game_actors::weapon_sets::SwapWeapons { from_window: true });
         return;
     }
     if left && let Some((n, _)) = layout.sheet_tabs.iter().find(|(_, r)| contains(r, p)) {
@@ -324,7 +329,7 @@ fn clicks(
                         }
                         r => {
                             if let Err(why) = r {
-                                info!("trade: {why}");
+                                info!("trade: ", why);
                             }
                             quick_error
                                 .write(gd_game_core::stash::QuickActionError { notify: true });
@@ -471,7 +476,6 @@ fn rebuild_body(
         &mut character::CharCold,
     )>,
     inv: Option<Res<Inventory>>,
-    skels: Query<&gd_render::model::Skeleton>,
     mut assets: CharAssets,
     mut pending: Local<anvil_platform::collections::HashMap<Entity, character::Waiting>>,
     mut session: gd_game_core::session::NewSession,
@@ -507,7 +511,7 @@ fn rebuild_body(
             ch.weapons.iter().any(|w| w.right && w.hand_hidden),
             ch.weapons.iter().any(|w| !w.right && w.hand_hidden),
         ];
-        character::despawn_body(&mut commands, *player, ch, &skels);
+        character::despawn_body(&mut commands, *player, ch);
         character::rebuild_player_body(
             &mut commands,
             &mut assets,
@@ -518,7 +522,7 @@ fn rebuild_body(
             hands_hidden,
             (&mut c, &mut cold),
         );
-        info!("equipment changed: {} items worn", names.len());
+        info!("equipment changed: ", names.len(), " items worn");
         false
     });
 }
@@ -582,8 +586,8 @@ pub fn drop_cell(p: Vec2, r: &URect, cell: f32, grid: (u32, u32), size: Footprin
     gd_formats::inventory::drop_cell([(p.x - r.x) / cell, (p.y - r.y) / cell], grid, size)
 }
 
-#[derive(Component)]
 struct HeldOverlay;
+anvil_ecs::components!(HeldOverlay);
 
 /// Placement preview of the held item (`CursorHandlerItemMove::GetInventoryHighlights`, `BagWidget::Render`): the
 /// footprint in green (0, 1, 0, 0.5) while it overlaps fewer than two items, the one overlapped item in blue
@@ -718,8 +722,8 @@ fn held_overlay(
     }
 }
 
-#[derive(Component)]
 struct HeldIcon(Item);
+anvil_ecs::components!(HeldIcon);
 
 /// The item on the cursor, drawn at the mouse position; the game cursor stays over it
 /// (`CursorHandler::GetGameCursorType` 1).

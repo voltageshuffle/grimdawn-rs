@@ -28,7 +28,7 @@
 //! ported.
 use crate::prelude::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EditKey {
     Left,
     Right,
@@ -47,7 +47,7 @@ pub enum EditKey {
 pub(crate) const REPEAT_FIRST_MS: f32 = 220.0;
 pub(crate) const REPEAT_NEXT_MS: f32 = 30.0;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct EditState {
     /// Caret position in characters.
     pub caret: usize,
@@ -56,7 +56,7 @@ pub struct EditState {
     repeat: Option<Repeat>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Repeat {
     key: Step,
     /// Text inserted per step (typed text or the pasted clipboard).
@@ -66,7 +66,7 @@ struct Repeat {
 }
 
 /// What one repeat step does (the armed keys; typed text and Ctrl+V insert).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum Step {
     Left,
     Right,

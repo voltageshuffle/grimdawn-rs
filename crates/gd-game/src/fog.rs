@@ -12,7 +12,7 @@ use gd_formats::save::fow::{FogGrid, Fow, FowRegion};
 const NONE: u32 = u32::MAX;
 
 /// Explored areas of the session's difficulty.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct FogOfWar {
     pub difficulty: usize,
     /// Saved grids with their region names, in file order (kept for the save).
@@ -28,6 +28,7 @@ pub struct FogOfWar {
     /// Reveals that changed a cell of the saved grids, counted: the minimap redraws by it.
     pub saved_revision: u64,
 }
+anvil_ecs::resources!(FogOfWar);
 
 impl FogOfWar {
     pub fn dir_name(difficulty: usize) -> &'static str {
@@ -42,7 +43,7 @@ impl FogOfWar {
         for r in &fow.regions {
             match FogGrid::parse(&r.data) {
                 Ok(g) => s.saved.push((r.name.clone(), g)),
-                Err(e) => warn!("fog: region {}: {e:#}", r.name),
+                Err(e) => warn!("fog: region ", r.name, ": ", e),
             }
         }
         s
@@ -80,11 +81,7 @@ impl FogOfWar {
     /// Maps the open map's regions to their saved grids (once; one map per session).
     fn bind(&mut self, map: &gd_formats::map::MapFile) {
         if !self.saved_of.is_empty() {
-            debug_assert_eq!(
-                self.saved_of.len(),
-                map.regions.len(),
-                "fog: one map per session"
-            );
+            debug_assert!(self.saved_of.len() == map.regions.len());
             return;
         }
         self.saved_of = map
@@ -211,7 +208,7 @@ pub fn init_fog(
             }
         }
     }
-    info!("fog: {} regions explored", s.saved.len());
+    info!("fog: ", s.saved.len(), " regions explored");
     commands.insert_resource(s);
 }
 

@@ -105,7 +105,6 @@ enum State {
 
 /// A hover-driven widget's state bitmaps, swapped by [`live`]. Sizes are physical px (the node's are
 /// `size × inv`).
-#[derive(Component)]
 enum HoverLook {
     /// A `menubutton` drawn up: its `bitmapNameInFocus` while hovered (`None`: the up look stays).
     Button {
@@ -123,6 +122,7 @@ enum HoverLook {
         hit: Hit,
     },
 }
+anvil_ecs::components!(HoverLook);
 
 /// `GraphicsAlign` of a record position inside `c`.
 fn align(c: URect, ax: &str, ay: &str, x: f32, y: f32) -> Vec2 {
@@ -140,7 +140,7 @@ fn align(c: URect, ax: &str, ay: &str, x: f32, y: f32) -> Vec2 {
 }
 
 fn place(ui: &Ui, rec: &Record, c: URect, prefix: &str) -> Vec2 {
-    let k = |s: &str| format!("{prefix}{s}");
+    let k = |s: &str| format!(prefix, s);
     let (x, y) = (
         ui.sc(rec.f32(&k("PositionX")).unwrap_or(0.0)),
         ui.sc(rec.f32(&k("PositionY")).unwrap_or(0.0)),
@@ -666,7 +666,7 @@ fn build(
     if let Some(err) = menu.error.clone() {
         let style = "records/ui/styles/text/style_mainmenu_createoptions01.dbr";
         let max_w = screen.w - ui.sc(24.0);
-        let t = ui.truncate_line(style, max_w, &format!("^r{err}"));
+        let t = ui.truncate_line(style, max_w, &text!("^r", err));
         let lh = ui.line_height(style);
         let cx = screen.x + screen.w * 0.5;
         let y = buttons_top - lh - ui.sc(6.0);
@@ -1143,7 +1143,7 @@ fn difficulty_window(
             "ultimateVeteran",
         ),
     };
-    if let Some(img) = child(ui, rec, &format!("{field}Image")) {
+    if let Some(img) = child(ui, rec, &text!(field, "Image")) {
         image_at(ui, &img, c, false);
     }
     let t = localize(ui.fonts, title);
@@ -1171,7 +1171,7 @@ fn difficulty_window(
         let Some(tag) = rec.str(tag).map(str::to_owned) else {
             continue;
         };
-        let text = localize(ui.fonts, &tag).replace("%d0", &v.to_string());
+        let text = localize(ui.fonts, &tag).replace("%d0", &text!(v));
         if let Some(l) = child(ui, rec, k) {
             label(ui, &l, c, Some(&text));
         }
@@ -1191,7 +1191,7 @@ fn difficulty_window(
             .collect()
     };
     for (o, k) in buttons.iter() {
-        let Some(b) = child(ui, rec, &format!("{k}Button")) else {
+        let Some(b) = child(ui, rec, &text!(k, "Button")) else {
             continue;
         };
         let enabled = o.enabled_in(g, crucible);
@@ -1203,7 +1203,7 @@ fn difficulty_window(
             hits.push((r, Hit::Pick(*o)));
         }
         if *o == pick
-            && let Some(sel) = child(ui, rec, &format!("{k}ButtonSelect"))
+            && let Some(sel) = child(ui, rec, &text!(k, "ButtonSelect"))
         {
             image_at(ui, &sel, c, true);
         }
@@ -1329,7 +1329,7 @@ fn mod_text(ui: &mut Ui, window: &Record, c: URect, text: &str) {
 }
 
 /// The custom maps' list (`gamemode_modlist.dbr`, the leaderboard's list kind without a header): one
-/// "<mod> ~ <map file>" row per [`crate::menu::CustomMap`], from the first visible one
+/// "`<mod> ~ <map file>`" row per [`crate::menu::CustomMap`], from the first visible one
 /// (`GameModeWindow::ShowCustomView`'s listbox scroll; the wheel is read in `menu.rs`). PORT: no scroll
 /// bar is drawn; the selected row's look (a `dividerColor` bar) and the hovered one's are not decompiled.
 fn mod_list(
@@ -1359,10 +1359,10 @@ fn mod_list(
     );
     let color = |p: &str, a: f32| {
         Color::srgba(
-            f(&format!("{p}.R"), 0.0),
-            f(&format!("{p}.G"), 0.0),
-            f(&format!("{p}.B"), 0.0),
-            f(&format!("{p}.A"), 1.0) * a,
+            f(&text!(p, ".R"), 0.0),
+            f(&text!(p, ".G"), 0.0),
+            f(&text!(p, ".B"), 0.0),
+            f(&text!(p, ".A"), 1.0) * a,
         )
     };
     ui.solid(r, color("defaultColumnColor", 1.0));
@@ -1423,10 +1423,10 @@ fn leaderboard(
     );
     let color = |p: &str| {
         Color::srgba(
-            f(&format!("{p}.R"), 0.0),
-            f(&format!("{p}.G"), 0.0),
-            f(&format!("{p}.B"), 0.0),
-            f(&format!("{p}.A"), 1.0),
+            f(&text!(p, ".R"), 0.0),
+            f(&text!(p, ".G"), 0.0),
+            f(&text!(p, ".B"), 0.0),
+            f(&text!(p, ".A"), 1.0),
         )
     };
     ui.solid(r, color("defaultColumnColor"));
@@ -1477,9 +1477,10 @@ fn leaderboard(
             false,
             1.0,
         );
-        if let Some((img, sz)) = ui.image(&format!(
-            "ui/mainmenu/multiplayer/survival_icondifficulty{:02}.tex",
-            e.difficulty.min(2) + 1
+        if let Some((img, sz)) = ui.image(&text!(
+            "ui/mainmenu/multiplayer/survival_icondifficulty",
+            Zeros(e.difficulty.min(2) + 1, 2),
+            ".tex"
         )) {
             let (w, h) = (ui.sc(sz.x as f32), ui.sc(sz.y as f32));
             ui.quad(
@@ -1494,7 +1495,7 @@ fn leaderboard(
             &ts,
             r.x + r.w * 0.8,
             y + (item_h - tl) * 0.5,
-            &e.score.to_string(),
+            &text!(e.score),
             true,
             1.0,
         );
@@ -1645,7 +1646,7 @@ fn create_window(ui: &mut Ui, new: &crate::menu::NewCharacter, hits: &mut Vec<(U
     }
     if let (Some(err), Some(b)) = (new.error, name_box) {
         let style = "records/ui/styles/text/style_mainmenu_createoptions01.dbr";
-        let t = format!("^r{}", localize(ui.fonts, err));
+        let t = format!("^r", localize(ui.fonts, err));
         text_at(
             ui,
             style,
@@ -1693,14 +1694,14 @@ fn delete_window(ui: &mut Ui, menu: &MainMenu, typed: &str, hits: &mut Vec<(URec
         let name = menu
             .current()
             .map_or(String::new(), |e| e.gdc.header.name.clone());
-        let text = format!("{name}\n{}", localize(ui.fonts, "tagMenuDelete01"));
+        let text = format!(name, "\n", localize(ui.fonts, "tagMenuDelete01"));
         let box_top = child(ui, rec, "confirmTextBox").map_or(c.y, |b| {
             c.y + ui.sc(b.f32("textPositionY").unwrap_or(175.0))
         });
         section_header(ui, &l, c, Some(&text), box_top);
     }
     if let Some(tb) = child(ui, rec, "confirmTextBox") {
-        text_box(ui, &tb, c, &format!("{typed}_"));
+        text_box(ui, &tb, c, &text!(typed, "_"));
     }
     let word = ui.fonts.tag("tagMenuDeleteConfirm").to_owned();
     accept_cancel(

@@ -2,11 +2,13 @@
 //! `pets.rs` world input writes them, `gd_ui::pets` draws the portraits.
 use crate::prelude::*;
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PetSelection(pub Vec<Entity>);
+anvil_ecs::resources!(PetSelection);
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PetInputSet;
+anvil_ecs::system_sets!(PetInputSet);
 
 impl PetSelection {
     pub fn toggle(&mut self, pet: Entity) {

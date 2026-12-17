@@ -9,12 +9,12 @@ use gd_game::testing::TestGame;
 use gd_game::trade::{Markets, buy_item, sell_item};
 use gd_game_core::inventory::Inventory;
 use gd_game_core::progress::PlayerProgress;
-use gd_sim::items::market::{BUYBACK_TAB, VENDOR_TABS};
+use gd_sim::items::market::BUYBACK_TAB;
 
 const MARKET: &str = "records/creatures/npcs/merchants/merchanttbl_a101.dbr";
 const SWORD: &str = "records/items/gearweapons/swords1h/a00_sword001.dbr";
 
-#[test]
+#[test_case]
 fn merchants() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -32,7 +32,7 @@ fn sell_then_buy_back(g: &mut TestGame) {
     let w = g.app.world_mut();
     w.resource_mut::<Markets>().0.insert(
         Sym::new("npc"),
-        (0..VENDOR_TABS).map(|_| Sack::new(10, 18, true)).collect(),
+        core::array::from_fn(|_| Sack::new(10, 18, true)),
     );
     let gold0 = w.resource::<PlayerProgress>().gold;
     let (sold, bought) = w.resource_scope(|w, mut markets: Mut<Markets>| {
@@ -71,15 +71,15 @@ fn sell_then_buy_back(g: &mut TestGame) {
                 &mut gold,
                 &mut inv,
             );
-            assert_eq!(inv.count_by_record(SWORD), have + 1);
+            assert!(inv.count_by_record(SWORD) == have + 1);
             assert!(markets.0[&Sym::new("npc")][BUYBACK_TAB].items.is_empty());
             w.resource_mut::<PlayerProgress>().gold = gold;
             (sold, bought)
         })
     });
     assert!(sold > 0);
-    assert_eq!(bought, Ok(sold), "bought back for the sale price");
-    assert_eq!(g.progress().gold, gold0);
+    assert!(bought == Ok(sold));
+    assert!(g.progress().gold == gold0);
 }
 
 fn restock_on_refresh(g: &mut TestGame) {
@@ -108,10 +108,7 @@ fn restock_on_refresh(g: &mut TestGame) {
                 &params,
             );
             let first = ids(&markets);
-            assert!(
-                first[..BUYBACK_TAB].iter().map(Vec::len).sum::<usize>() > 0,
-                "stocked"
-            );
+            assert!(first[..BUYBACK_TAB].iter().map(Vec::len).sum::<usize>() > 0);
             assert!(first[BUYBACK_TAB].is_empty());
             // Before the refresh time: the same stock, buyback kept.
             markets.1.insert(Sym::new("restock"), Default::default());
@@ -125,7 +122,7 @@ fn restock_on_refresh(g: &mut TestGame) {
                 &mut inv,
                 &params,
             );
-            assert_eq!(ids(&markets), first);
+            assert!(ids(&markets) == first);
             assert!(markets.1.contains_key(&Sym::new("restock")));
             // After it: new stock, buyback prices gone.
             let due = timers.0[&Sym::new("restock")];
@@ -139,7 +136,7 @@ fn restock_on_refresh(g: &mut TestGame) {
                 &mut inv,
                 &params,
             );
-            assert_ne!(ids(&markets), first, "restocked");
+            assert!(ids(&markets) != first);
             assert!(!markets.1.contains_key(&Sym::new("restock")));
             assert!(timers.0[&Sym::new("restock")] > due);
         })
@@ -184,7 +181,7 @@ fn faction_market_lists_each_tier_item_once(g: &mut TestGame) {
             .map(|q| q.item.base_name.to_string())
             .collect();
         got.sort();
-        assert_eq!(got, want);
+        assert!(got == want);
         assert!(
             markets.0[&Sym::new("f")][0]
                 .items

@@ -2,18 +2,13 @@
 //! faction pack, worn gear, what each proxy spawned this session, and what a
 //! dying monster leaves ([`death_actors`], `Skill_OnDeathSpawnActor`).
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, IdMap};
 use gd_formats::options::Opt;
-use gd_game_core::monsters::{FactionPack, Monster};
+use gd_game_core::monsters::is_friendly;
+use gd_game_core::monsters::{
+    InEndlessDungeon, Monster, MonsterState, ProxyStates, Worn, player_value,
+};
 use gd_rules::Rng;
-
-/// Items a monster wears (`Character::LoadLoot`): they count in its combat profile and drop on
-/// death unless Broken.
-#[derive(Component)]
-pub struct Worn {
-    pub items: Vec<gd_formats::save::item::Item>,
-    pub resolved: Vec<gd_sim::items::ResolvedItem>,
-}
 
 /// The `charLevel` of a character placed straight in a level file (a `Turret`, a town guard):
 /// `ExperienceLevelControl::ApplyLevel` truncates the result to an integer, then clamps its low
@@ -46,36 +41,8 @@ pub fn class_of(db: &gd_formats::vfs::Database, record: Sym) -> gd_game_core::mo
 }
 
 /// A placed NPC of a level (despawned with it; `usize::MAX`: a story monster's, left to the story).
-#[derive(Component)]
 pub struct LevelNpc(pub usize);
-
-#[derive(Clone, Debug)]
-pub struct MonsterState {
-    pub record: Sym,
-    /// The record's classification ([`class_of`]), resolved when the state is made.
-    pub class: gd_game_core::monsters::Class,
-    pub level: i32,
-    pub position: Vec3,
-    pub yaw: f32,
-    pub variant: u32,
-    pub alive: bool,
-    /// Held back by an ambush proxy until it releases it.
-    pub pending: bool,
-    /// A level placement's scale; None: the record's.
-    pub scale: Option<f32>,
-    /// `Character.inEndlessDungeon`: the monster's level (region) is in the Shattered Realm dungeon when its level
-    /// populates (`Monster::InitialUpdate`; a pool's `ProxyPool::CreateEntry` sets it too). Kept with the state like
-    /// `Monster::RestoreState` keeps it.
-    pub in_dungeon: bool,
-}
-
-/// A monster flagged `Character.inEndlessDungeon`: its game balance reads the dungeon's adjustment pak instead of
-/// the altar's Ascendant paks ([`gd_sim::actor::monster_full`]). Spawned from [`MonsterState::in_dungeon`]; a summon
-/// and a death actor inherit it from the monster that made them (the engine tests the region at
-/// `Monster::InitialUpdate`, where they appear). A story-spawned monster (`spawn_story_proxy`) is tested the same
-/// way, by the map region holding its position ([`in_dungeon_at`]).
-#[derive(Component)]
-pub struct InEndlessDungeon;
+anvil_ecs::components!(LevelNpc);
 
 /// `Monster::InitialUpdate`: `IsRegionInDungeon` for the region the monster stands in, whatever made it (a level's
 /// proxy, a script's proxy, a summon). PORT: the region is the first map region holding `p`
@@ -92,94 +59,28 @@ pub fn in_dungeon_at(
 
 /// The pool each "Unified Entities" group chose this session (`GameEngine.unifiedEntityChoices`):
 /// its proxies and set pieces share the choice.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct UnifiedPools(pub gd_formats::sym::SymMap<usize>);
-
-/// What each proxy (level, entity index) spawned this session.
-#[derive(Resource, Default)]
-pub struct ProxyStates(pub HashMap<(usize, u32), Vec<MonsterState>>);
+anvil_ecs::resources!(UnifiedPools);
 
 /// The session's hero-boss registry (`GameEngine::RegisterProxyHeroBoss`): the interned records
 /// of the Hero / Boss / SuperBoss monsters the proxies spawned; a pool entry in it never spawns
 /// again this session. A proxy that ignores the restriction (`ProxyEndless`) does not register.
 /// Nothing unregisters.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct HeroBosses(pub gd_formats::sym::SymSet);
-
-pub const PLAYER_PACK: &str = "records/controllers/factions/faction_player.dbr";
-
-/// Whether the player treats `record` as a foe (`FactionManager::IsFoe`): the creature's faction
-/// is its `factions` pack's `myFaction` (no pack: never a foe); the player's own value for that
-/// faction decides when non-zero (foe below 0), else the creature pack's `factionPlayer` does.
-pub fn is_foe(
-    db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
-    record: &str,
-) -> bool {
-    let Some(pack) = db.get(record).and_then(|r| {
-        r.str("factions")
-            .filter(|p| !p.is_empty())
-            .and_then(|p| db.get(p))
-    }) else {
-        return false;
-    };
-    let Some(t) = pack.str("myFaction").and_then(gd_rules::faction::type_of) else {
-        return false;
-    };
-    let mine = player_value(db, factions, t);
-    if mine != 0.0 {
-        return mine < 0.0;
-    }
-    pack.f32("factionPlayer").unwrap_or(0.0) < 0.0
-}
+anvil_ecs::resources!(HeroBosses);
 
 /// `Proxy::RunProxy`'s faction gate: a proxy with a `factionRequired` runs only when the main player's value in
 /// it compares right with the `factionStanding` rank ([`gd_sim::proxy::FactionGate`]).
 pub fn proxy_faction_allows(
     db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     record: &str,
 ) -> bool {
     gd_sim::proxy::proxy_info(db, record)
         .and_then(|i| i.faction)
         .is_none_or(|g| g.allows(player_value(db, factions, g.faction)))
-}
-
-/// The player's value for faction `t`: the session's, else the player record's pack.
-pub fn player_value(
-    db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
-    t: usize,
-) -> f32 {
-    let saved = factions.and_then(|f| f.list.get(t).map(|x| x.value));
-    saved.unwrap_or_else(|| {
-        let key = gd_rules::faction::KEYS.get(t).copied().unwrap_or_default();
-        db.get(PLAYER_PACK).and_then(|p| p.f32(key)).unwrap_or(0.0)
-    })
-}
-
-/// The player's faction pack as `Monster::JoinMe` copies it onto a monster joining him: the
-/// player record pack's `myFaction` and the player's values.
-pub fn player_pack(
-    db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
-) -> FactionPack {
-    FactionPack::new(
-        db.get(PLAYER_PACK)
-            .and_then(|p| p.str("myFaction").and_then(gd_rules::faction::type_of))
-            .unwrap_or(0),
-        |t| player_value(db, factions, t),
-    )
-}
-
-/// Creatures that are not the player's foes: plain NPCs that cannot be attacked, unless they
-/// fight ([`is_fighter`]).
-pub fn is_friendly(
-    db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
-    record: &str,
-) -> bool {
-    !is_foe(db, factions, record)
 }
 
 /// Whether a creature record is a fighting monster: class `Monster` with a `controller`. A
@@ -201,7 +102,7 @@ pub fn is_npc(db: &gd_formats::vfs::Database, record: &str) -> bool {
 /// or a friendly one that does not fight.
 pub fn stands_as_npc(
     db: &gd_formats::vfs::Database,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     record: &str,
 ) -> bool {
     is_npc(db, record) || (is_friendly(db, factions, record) && !is_fighter(db, record))
@@ -209,14 +110,13 @@ pub fn stands_as_npc(
 
 /// Spawns one proxy monster with its combat profile and AI (friendly fighters are
 /// `combat::Allied`, other friendlies plain NPCs).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_state(
     commands: &mut Commands,
     data: &gd_game_core::data::GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
     meshes: &mut anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
     rules: &gd_game_core::rules::CombatRules,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     profiles: &mut Profiles,
     m: &MonsterState,
     slot: (usize, u32, usize),
@@ -224,7 +124,7 @@ pub fn spawn_state(
 ) -> Option<Entity> {
     let tf = Transform::from_translation(m.position).with_rotation(Quat::from_rotation_y(m.yaw));
     let name = m.record.as_str();
-    let e = crate::creature::spawn_creature(
+    let e = gd_game_actors::creature::spawn_creature(
         commands, data, bodies, meshes, tf, name, m.variant, m.scale,
     )?
     .0;
@@ -235,7 +135,7 @@ pub fn spawn_state(
         return Some(e);
     }
     if friendly {
-        commands.entity(e).put(crate::combat::Allied);
+        commands.entity(e).put(gd_game_actors::combat::Allied);
     }
     commands.entity(e).put(Monster {
         record,
@@ -260,7 +160,7 @@ pub fn spawn_state(
         Some((p, radius))
     });
     if let Some((p, radius)) = prof {
-        let mut ai = crate::combat::MonsterAi::from_record(data, name, m.position);
+        let mut ai = gd_game_actors::combat::MonsterAi::from_record(data, name, m.position);
         ai.patrol.replace(patrol.to_vec());
         commands.entity(e).insert((
             gd_game_core::combat::Combatant::new(profiles, p, radius),
@@ -271,7 +171,7 @@ pub fn spawn_state(
 }
 
 /// A `Proxy` entity of a level (collected by the world streamer).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProxyCpu {
     pub entity: u32,
     pub record: Sym,
@@ -280,7 +180,6 @@ pub struct ProxyCpu {
     pub uid: Option<[u32; 4]>,
 }
 
-#[derive(Component)]
 pub struct LevelProxies {
     pub level: usize,
     pub proxies: Vec<ProxyCpu>,
@@ -307,6 +206,7 @@ pub struct LevelProxies {
     /// transform).
     pub placed: Vec<(u32, Sym, Transform)>,
 }
+anvil_ecs::components!(LevelProxies);
 
 /// Whether a level entity of record class `class` is one of the [`LevelProxies::placed`] objects.
 pub fn placed_class(class: &str) -> bool {
@@ -315,10 +215,10 @@ pub fn placed_class(class: &str) -> bool {
 
 /// An entity of a level outside its root, despawned with the level ([`cull_monsters`]): a set
 /// piece's static object, or a loose world entity.
-#[derive(Component)]
 pub struct LevelProp(pub usize);
+anvil_ecs::components!(LevelProp);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SetObject {
     pub record: Sym,
     /// The record's class (empty until the set piece's objects are classified).
@@ -332,8 +232,9 @@ pub struct SetObject {
     pub block: bool,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct SetPieceStates(pub HashMap<(usize, u32), Vec<SetObject>>);
+anvil_ecs::resources!(SetPieceStates);
 
 /// The engine's "request and block" points while one set piece is placed
 /// (`NavManager::RequestBlockedPoint`): a point is blocked when its xz distance to a kept one is
@@ -431,7 +332,6 @@ impl Blocks<'_> {
 /// maxGroupSize]` of them every `rand[minSpawnTime, maxSpawnTime]`, waiting `minSpawnTime` while
 /// more than `spawnThreshold` of its monsters are alive. Each placed monster plays its Spawn
 /// animation.
-#[derive(Component)]
 pub struct Ambush {
     key: (usize, u32),
     position: Vec3,
@@ -443,10 +343,10 @@ pub struct Ambush {
     alerted: bool,
     timer: i32,
 }
+anvil_ecs::components!(Ambush);
 
 /// A Shattered Realm proxy (`ProxyEndless`): its monsters are held (`pending`) in [`ProxyStates`]
 /// until the generator activates the proxy. `LevelProp` of its level.
-#[derive(Component)]
 pub struct EndlessProxy {
     pub key: (usize, u32),
     pub record: Sym,
@@ -454,6 +354,7 @@ pub struct EndlessProxy {
     /// The patrol points the monsters take on activation.
     pub patrol: Vec<[u32; 4]>,
 }
+anvil_ecs::components!(EndlessProxy);
 
 /// Key of the n-th object of a level's set piece `ei` (level entity indices stay below 2^24).
 pub fn set_key(ei: u32, n: usize) -> u32 {
@@ -549,7 +450,7 @@ pub fn place_set_piece(
                 placed[i] = forced(o, blocks.on_radius(centre, radius, clearance(o, o.scale.0)))
                     .map(|p| (p, o.scale.0));
             }
-            let mut anchors: HashMap<usize, Vec3> = HashMap::default();
+            let mut anchors: IdMap<usize, Vec3> = IdMap::default();
             for &i in &rest {
                 let o = &run.objects[i];
                 let c = clearance(o, o.scale.0);
@@ -700,7 +601,6 @@ pub fn irand(lo: i32, hi: i32) -> i32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn ambushes(
     mut commands: Commands,
     time: Res<Time>,
@@ -710,12 +610,12 @@ pub fn ambushes(
     mut states: ResMut<ProxyStates>,
     mut profiles: ResMut<Profiles>,
     rules: Res<gd_game_core::rules::CombatRules>,
-    mut assets: crate::creature::Spawner,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    mut assets: gd_game_actors::creature::Spawner,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mut carry: Local<f32>,
     (mut anims, mut clips, mut new): (
         ResMut<gd_game_core::character::AnimCache>,
-        Local<crate::creature::ClipLists>,
+        Local<gd_game_actors::creature::ClipLists>,
         gd_game_core::session::NewSession,
     ),
 ) {
@@ -726,7 +626,7 @@ pub fn ambushes(
         return;
     };
     let dt = gd_game_core::session::frame_ms(&mut carry, &time);
-    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let deadline = anvil_platform::time::Instant::now() + gd_game_actors::creature::CLIPS_BUDGET;
     for mut a in &mut q {
         if !a.alerted {
             if ptf.translation.distance(a.position) > a.alert {
@@ -734,10 +634,10 @@ pub fn ambushes(
             }
             a.alerted = true;
             a.timer = irand(a.delay_ms.0, a.delay_ms.1);
-            info!("ambush {:?} alerted at {:?}", a.key, a.position);
+            info!("ambush alerted at ", a.position.x, ",", a.position.z);
             if let Some(list) = states.0.get(&a.key) {
                 for m in list.iter().filter(|m| m.pending) {
-                    crate::creature::ready_to_spawn(
+                    gd_game_actors::creature::ready_to_spawn(
                         &mut assets,
                         &mut anims,
                         &mut clips,
@@ -767,7 +667,7 @@ pub fn ambushes(
         };
         let mut ready = true;
         for m in list.iter().filter(|m| m.pending) {
-            ready &= crate::creature::ready_to_spawn(
+            ready &= gd_game_actors::creature::ready_to_spawn(
                 &mut assets,
                 &mut anims,
                 &mut clips,
@@ -802,7 +702,7 @@ pub fn ambushes(
                 // Hidden state instead).
                 if let Some(e) = placed {
                     commands.entity(e).queue_silenced(|mut w: EntityWorldMut| {
-                        if let Some(mut ai) = w.get_mut::<crate::combat::MonsterAi>() {
+                        if let Some(mut ai) = w.get_mut::<gd_game_actors::combat::MonsterAi>() {
                             ai.enable_spawn_animation();
                         }
                     });
@@ -823,38 +723,37 @@ struct PendingSpawn {
 }
 
 /// On a populated level root: its monsters still to spawn.
-#[derive(Component)]
 pub struct PendingMonsters {
     spawns: Vec<PendingSpawn>,
     /// The spawns' patrol points, by range.
     patrols: Vec<[u32; 4]>,
 }
+anvil_ecs::components!(PendingMonsters);
 
 /// Spawns the monsters [`run_proxies`] queued ([`PendingMonsters`]), each once its mesh and clips
-/// are parsed, at most [`crate::creature::SPAWNS_PER_FRAME`] a frame. The engine's `Proxy::UpdateSelf` runs a proxy
+/// are parsed, at most [`gd_game_actors::creature::SPAWNS_PER_FRAME`] a frame. The engine's `Proxy::UpdateSelf` runs a proxy
 /// (`Proxy::RunProxy`, never on a network client) from its first update once its region's navigation data is
 /// loaded (its spawn chance, difficulty, faction and treasure-trove gates, then `Proxy::SelectPoolLocations`; how the
 /// monsters are then created was not traced further). PORT: the creation is spread over frames
 /// and waits for each monster's mesh and clips (asset parsing is asynchronous here), so a monster may appear
 /// frames later than the engine's. A monster whose state died or turned pending is dropped.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_level_monsters(
     mut commands: Commands,
     mut levels: Query<&mut PendingMonsters>,
     states: Res<ProxyStates>,
     mut profiles: ResMut<Profiles>,
     rules: Res<gd_game_core::rules::CombatRules>,
-    mut assets: crate::creature::Spawner,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    mut assets: gd_game_actors::creature::Spawner,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mut anims: ResMut<gd_game_core::character::AnimCache>,
-    mut clips: Local<crate::creature::ClipLists>,
+    mut clips: Local<gd_game_actors::creature::ClipLists>,
     mut new: gd_game_core::session::NewSession,
 ) {
     if new.begun() {
         clips.clear();
     }
-    let mut budget = crate::creature::SPAWNS_PER_FRAME;
-    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    let mut budget = gd_game_actors::creature::SPAWNS_PER_FRAME;
+    let deadline = anvil_platform::time::Instant::now() + gd_game_actors::creature::CLIPS_BUDGET;
     for mut queue in &mut levels {
         let PendingMonsters { spawns, patrols } = &mut *queue;
         spawns.retain(|s| {
@@ -864,7 +763,7 @@ pub fn spawn_level_monsters(
             if !m.alive || m.pending {
                 return false;
             }
-            let ready = crate::creature::ready_to_spawn(
+            let ready = gd_game_actors::creature::ready_to_spawn(
                 &mut assets,
                 &mut anims,
                 &mut clips,
@@ -972,7 +871,6 @@ pub fn current_player_level(
         .max(1)
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn equip_monsters(
     mut profiles: ResMut<Profiles>,
     mut commands: Commands,
@@ -1017,12 +915,14 @@ pub fn equip_monsters(
             continue;
         }
         debug!(
-            "{} wears {:?}",
             m.record.as_str().rsplit('/').next().unwrap_or(""),
-            items
-                .iter()
-                .map(|i| i.base_name.rsplit('/').next().unwrap_or(""))
-                .collect::<Vec<_>>()
+            " wears ",
+            Join(
+                items
+                    .iter()
+                    .map(|i| i.base_name.rsplit('/').next().unwrap_or("")),
+                ", "
+            )
         );
         if let Some(p) = gd_sim::actor::monster_full(
             data.db,
@@ -1042,8 +942,8 @@ pub fn equip_monsters(
 }
 
 /// On a level root whose gameplay content [`run_proxies`] spawned.
-#[derive(Component)]
 pub struct LevelPopulated;
+anvil_ecs::components!(LevelPopulated);
 
 /// Populates newly loaded levels ([`LevelProxies`]): set pieces roll their objects once a session
 /// ([`SetPieceStates`]; their creatures and proxies join the level's proxies), proxies roll their
@@ -1051,20 +951,19 @@ pub struct LevelPopulated;
 /// the living monsters queue on the root ([`PendingMonsters`]); patrol points, nav blockers and
 /// plain NPCs spawn. Ordinary proxies use the current area's day/night cycle when first rolled;
 /// their session composition is retained when the level reloads.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn run_proxies(
     mut commands: Commands,
     levels: Query<(Entity, &LevelProxies), Without<LevelPopulated>>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     mut states: ResMut<ProxyStates>,
     mut chests: ResMut<gd_game_core::world::ChestStates>,
     mut set_states: ResMut<SetPieceStates>,
-    mut assets: crate::creature::Spawner,
+    mut assets: gd_game_actors::creature::Spawner,
     world: Res<gd_game_core::levels::Levels>,
-    groups: Res<crate::patrol::PatrolGroups>,
+    groups: Res<gd_game_actors::patrol::PatrolGroups>,
     (session, mut unified, mut unique): (
         crate::session::Session,
         ResMut<UnifiedPools>,
@@ -1078,7 +977,7 @@ pub fn run_proxies(
     ),
     (mut bosses, factions): (
         ResMut<HeroBosses>,
-        Option<Res<crate::factions::PlayerFactions>>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
     ),
     rt: Option<NonSend<gd_game_core::story::StoryRuntime>>,
 ) {
@@ -1116,7 +1015,7 @@ pub fn run_proxies(
         for (ei, rec, pos, yaw, uid) in &lp.set_pieces {
             let objs = set_states.0.entry((lp.level, *ei)).or_insert_with(|| {
                 if !unique.loads(*uid, crate::unique::Loader::SetPiece) {
-                    debug!("set piece {rec} {uid:?}: not chosen in its unique group");
+                    debug!("set piece ", rec, ": not chosen in its unique group");
                     return Vec::new();
                 }
                 let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
@@ -1143,10 +1042,14 @@ pub fn run_proxies(
                     o.class = assets.data.db.get_sym(o.record).map_or("", |r| r.class);
                 }
                 debug!(
-                    "set piece {rec}: {:?}",
-                    objs.iter()
-                        .map(|o| (o.record.as_str().rsplit('/').next().unwrap_or(""), o.class))
-                        .collect::<Vec<_>>()
+                    "set piece ",
+                    rec,
+                    ": ",
+                    Join(
+                        objs.iter()
+                            .map(|o| o.record.as_str().rsplit('/').next().unwrap_or("")),
+                        ", "
+                    )
                 );
                 objs
             });
@@ -1196,9 +1099,9 @@ pub fn run_proxies(
                                 .with_scale(Vec3::splat(o.scale));
                             commands.spawn((
                                 tf,
-                                crate::nav::NavObstacle(vec![crate::obstacles::nav_blocker(
-                                    r, o.position,
-                                )]),
+                                gd_game_actors::nav::NavObstacle(vec![
+                                    gd_game_actors::obstacles::nav_blocker(r, o.position),
+                                ]),
                                 LevelProp(lp.level),
                             ));
                         }
@@ -1212,23 +1115,20 @@ pub fn run_proxies(
             let mut gated = false;
             let list = states.0.entry(key).or_insert_with(|| {
                 if !unique.loads(p.uid, crate::unique::Loader::Proxy) {
-                    debug!(
-                        "proxy {} {:?}: not chosen in its unique group",
-                        p.record, p.uid
-                    );
+                    debug!("proxy ", p.record, ": not chosen in its unique group");
                     return Vec::new();
                 }
                 // `Proxy::RunProxy`: the gate is tested each time the proxy runs (every level load), so a gated
                 // proxy leaves no state behind.
                 if !proxy_faction_allows(assets.data.db, factions.as_deref(), p.record.as_str()) {
-                    debug!("proxy {}: faction gate", p.record);
+                    debug!("proxy ", p.record, ": faction gate");
                     gated = true;
                     return Vec::new();
                 }
                 let mut rng = Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
                 let limits = world.level_limits(Some(lp.level), p.position, difficulty);
                 let area = gd_sim::proxy::area_level(player_level, limits);
-                debug!("proxy {} limits {limits:?}: area level {area}", p.record);
+                debug!("proxy ", p.record, ": area level ", area);
                 let endless = assets
                     .data
                     .db
@@ -1350,10 +1250,15 @@ pub fn run_proxies(
             {
                 let ms = |k: &str| (r.f32(k).unwrap_or(0.0) * 1000.0) as i32;
                 debug!(
-                    "ambush {} at {:?}: {} held",
+                    "ambush ",
                     p.record,
-                    p.position,
-                    list.len()
+                    " at ",
+                    p.position.x,
+                    ",",
+                    p.position.z,
+                    ": ",
+                    list.len(),
+                    " held"
                 );
                 commands.spawn((
                     Ambush {
@@ -1395,7 +1300,11 @@ pub fn run_proxies(
             };
             match r.class {
                 "CharonGeyserMarker" => {
-                    commands.spawn((*tf, crate::geysers::GeyserMarker, LevelProp(lp.level)));
+                    commands.spawn((
+                        *tf,
+                        gd_game_actors::geysers::GeyserMarker,
+                        LevelProp(lp.level),
+                    ));
                 }
                 "Turret" => {
                     let key = (lp.level, *ei);
@@ -1431,7 +1340,7 @@ pub fn run_proxies(
             };
             commands.spawn((
                 Transform::from_translation(*pos),
-                crate::patrol::PatrolPoint {
+                gd_game_actors::patrol::PatrolPoint {
                     uid: *uid,
                     radius: r.f32("radius").unwrap_or(0.0),
                     run: r.bool("shouldRun"),
@@ -1443,7 +1352,9 @@ pub fn run_proxies(
             if let Some(r) = assets.data.db.get_sym(*rec) {
                 commands.spawn((
                     Transform::from_translation(*pos),
-                    crate::nav::NavObstacle(vec![crate::obstacles::nav_blocker(r, *pos)]),
+                    gd_game_actors::nav::NavObstacle(vec![gd_game_actors::obstacles::nav_blocker(
+                        r, *pos,
+                    )]),
                     LevelProp(lp.level),
                 ));
             }
@@ -1485,7 +1396,7 @@ pub fn run_proxies(
                 ));
                 continue;
             }
-            if let Some(e) = crate::creature::spawn_placed(
+            if let Some(e) = gd_game_actors::creature::spawn_placed(
                 &mut commands,
                 &mut assets,
                 tf,
@@ -1498,10 +1409,13 @@ pub fn run_proxies(
         }
         if !pending.is_empty() {
             info!(
-                "level {}: {} proxies, {} monsters to spawn",
+                "level ",
                 lp.level,
+                ": ",
                 lp.proxies.len(),
-                pending.len()
+                " proxies, ",
+                pending.len(),
+                " monsters to spawn"
             );
             commands.entity(root).put(PendingMonsters {
                 spawns: pending,
@@ -1514,20 +1428,19 @@ pub fn run_proxies(
 /// Things a dying monster leaves (`Skill_OnDeathSpawnActor::ActivateOnDeathNow`): its
 /// `spawnObjects` actor appears where the monster died, on the floor, at the owner's level —
 /// containers, destructibles, monsters and NPCs alike. The drops are keyed by [`DropSeq`].
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn death_actors(
     mut profiles: ResMut<Profiles>,
     mut commands: Commands,
-    mut spawner: crate::creature::Spawner,
+    mut spawner: gd_game_actors::creature::Spawner,
     mut fresh: gd_game_core::session::NewSession,
     mut seq: Local<DropSeq>,
     rules: Res<gd_game_core::rules::CombatRules>,
     broken: Res<gd_game_core::world::Broken>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     q: Query<
         (
             &Transform,
-            &crate::monster_skills::MonsterSkills,
+            &gd_game_actors::monster_skills::MonsterSkills,
             &Monster,
             Has<InEndlessDungeon>,
         ),
@@ -1558,8 +1471,8 @@ pub fn death_actors(
                 let key = gd_game_core::world::ChestKey::Accessory(usize::MAX, seq.next(), 0);
                 crate::chests::spawn_chest(&mut commands, db, t, obj, key, m.level, false);
                 info!(
-                    "{} dropped {}",
                     m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    " dropped ",
                     obj.rsplit('/').next().unwrap_or("")
                 );
             } else if orec.is_some_and(|r| r.class == "Destructible") {
@@ -1577,8 +1490,8 @@ pub fn death_actors(
                     m.level,
                 );
                 info!(
-                    "{} dropped {}",
                     m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    " dropped ",
                     obj.rsplit('/').next().unwrap_or("")
                 );
             } else if let Some((npc, radius)) = orec
@@ -1590,7 +1503,7 @@ pub fn death_actors(
                     )
                 })
             {
-                let Some(ne) = crate::creature::spawn(
+                let Some(ne) = gd_game_actors::creature::spawn(
                     &mut commands,
                     &mut spawner,
                     t,
@@ -1620,7 +1533,7 @@ pub fn death_actors(
                                 slot: (m.slot.0, u32::MAX, usize::MAX),
                             },
                             profiles.combatant(profile, radius),
-                            crate::combat::MonsterAi::from_record(
+                            gd_game_actors::combat::MonsterAi::from_record(
                                 &spawner.data,
                                 obj,
                                 t.translation,
@@ -1632,12 +1545,12 @@ pub fn death_actors(
                     }
                 }
                 info!(
-                    "{} spawned {}",
                     m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    " spawned ",
                     obj.rsplit('/').next().unwrap_or("")
                 );
             } else {
-                debug!("on-death actor {obj} not spawned");
+                debug!("on-death actor ", obj, " not spawned");
             }
         }
     }
@@ -1684,12 +1597,13 @@ impl Plugin for MonstersPlugin {
                     // rebuild of its first frame, or it wipes the buffs they added.
                     equip_monsters
                         .run_if(resource_exists::<gd_game_core::rules::CombatRules>)
-                        .before(crate::auras::AurasSet)
-                        .before(crate::monster_skills::MonsterSkillStage::Rebuild),
+                        .before(gd_game_actors::combat::sync_speeds)
+                        .before(gd_game_actors::auras::AurasSet)
+                        .before(gd_game_actors::monster_skills::MonsterSkillStage::Rebuild),
                     death_actors
                         .run_if(resource_exists::<gd_game_core::rules::CombatRules>)
-                        .after(crate::monster_skills::MonsterSkillStage::Dying)
-                        .before(crate::monster_skills::MonsterSkillStage::Generators),
+                        .after(gd_game_actors::monster_skills::MonsterSkillStage::Dying)
+                        .before(gd_game_actors::monster_skills::MonsterSkillStage::Generators),
                 ),
             );
     }
@@ -1700,21 +1614,20 @@ impl Plugin for MonstersPlugin {
 /// `limits_at` is `Proxy.Create`'s vec (`Proxy::SetLimitsLocation`): the area limits are read
 /// there, the monsters still place at `position`; `ignore_boss`: the bosses spawn without
 /// registering in [`HeroBosses`]; `dungeon`: the story's dungeon state and the world map ([`in_dungeon_at`]).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_story_proxy(
     profiles: &mut Profiles,
     commands: &mut Commands,
     data: &gd_game_core::data::GameData,
     bodies: &mut gd_game_core::creature::BodyCache,
     meshes: &mut anvil_scene::assets::Assets<gd_formats::msh::Mesh>,
-    nav: &crate::nav::Nav,
+    nav: &gd_game_actors::nav::Nav,
     rules: &gd_game_core::rules::CombatRules,
     world: Option<&gd_game_core::levels::Levels>,
     record: &str,
     position: Vec3,
     player_level: i32,
     session: &crate::session::Session,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     id: u32,
     patrol: &[[u32; 4]],
     limits_at: Option<Vec3>,
@@ -1776,7 +1689,7 @@ pub fn spawn_story_proxy(
         let tf = Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(
             gd_game_core::rng::f32() * core::f32::consts::TAU,
         ));
-        let Some((e, _)) = crate::creature::spawn_creature(
+        let Some((e, _)) = gd_game_actors::creature::spawn_creature(
             commands,
             data,
             bodies,
@@ -1795,7 +1708,7 @@ pub fn spawn_story_proxy(
             continue;
         }
         if friendly {
-            commands.entity(e).put(crate::combat::Allied);
+            commands.entity(e).put(gd_game_actors::combat::Allied);
         }
         commands.entity(e).put(Monster {
             record: m.record,
@@ -1817,7 +1730,7 @@ pub fn spawn_story_proxy(
             &[],
         ) {
             let radius = gd_game_core::combat::get_radius(data.db.get_sym(m.record), 0.5);
-            let mut ai = crate::combat::MonsterAi::from_record(data, name, pos);
+            let mut ai = gd_game_actors::combat::MonsterAi::from_record(data, name, pos);
             ai.patrol.replace(patrol.to_vec());
             commands
                 .entity(e)
@@ -1826,15 +1739,19 @@ pub fn spawn_story_proxy(
         out.push(e);
     }
     info!(
-        "story proxy {id} {}: {} monsters",
+        "story proxy ",
+        id,
+        " ",
         record.rsplit('/').next().unwrap_or(""),
-        out.len()
+        ": ",
+        out.len(),
+        " monsters"
     );
     out
 }
 
-#[derive(Component)]
 pub struct LevelObjectsSpawned;
+anvil_ecs::components!(LevelObjectsSpawned);
 
 /// A newly populated level's gameplay objects, after [`run_proxies`]: set-piece breakables and
 /// chests, the nav obstacles of the other set-piece objects (like
@@ -1844,7 +1761,6 @@ pub struct LevelObjectsSpawned;
 /// Spawns once every mesh and door animation they read is parsed ([`level_objects_ready`]); while
 /// it waits the level holds the meshes already parsed, since `BodyCache` only keeps its last
 /// `RECENT` meshes warm.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn spawn_level_objects(
     mut profiles: ResMut<Profiles>,
@@ -1852,7 +1768,7 @@ pub fn spawn_level_objects(
     levels: Query<(Entity, &LevelProxies), (With<LevelPopulated>, Without<LevelObjectsSpawned>)>,
     progress: Option<Res<gd_game_core::progress::PlayerProgress>>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
-    nav: Res<crate::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     chests: Res<gd_game_core::world::ChestStates>,
     codex: Res<crate::lore::LoreCodex>,
     set_states: Res<SetPieceStates>,
@@ -1932,21 +1848,21 @@ pub fn spawn_level_objects(
                                 if o.block
                                     || (r.class == "Decoration" && !r.bool("allowPathing")) =>
                             {
-                                crate::obstacles::hit_box_obstacles(
+                                gd_game_actors::obstacles::hit_box_obstacles(
                                     gd_game_core::character::mesh_of(&meshes, &msh),
                                     &tf,
                                 )
                             }
                             Some(_) => Vec::new(),
                             None if o.class == "NavBlocker" => {
-                                vec![crate::obstacles::nav_blocker(r, o.position)]
+                                vec![gd_game_actors::obstacles::nav_blocker(r, o.position)]
                             }
                             None => Vec::new(),
                         };
                         if !obstacles.is_empty() {
                             commands.spawn((
                                 tf,
-                                crate::nav::NavObstacle(obstacles),
+                                gd_game_actors::nav::NavObstacle(obstacles),
                                 LevelProp(lp.level),
                             ));
                         }
@@ -2166,8 +2082,12 @@ fn level_objects_ready(
 }
 
 /// Level population: `Proxies` populates a new level, `LevelObjects` spawns its gameplay objects.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MonsterStage {
     Proxies,
     LevelObjects,
 }
+anvil_ecs::system_sets!(MonsterStage {
+    Proxies,
+    LevelObjects
+});

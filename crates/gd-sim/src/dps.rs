@@ -11,7 +11,7 @@
 //! The damage min / max come from [`crate::actor::display_damage`].
 
 /// The `SkillAttackInfo` fields the formulas read.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Info {
     /// Damage min / max of the main (right) hand accumulator and the second
     /// (left hand) one (`SkillAttackInfo.minDamage` / `SkillAttackInfo.maxDamage`, two each).

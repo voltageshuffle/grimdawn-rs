@@ -4,8 +4,9 @@ use gd_game::prelude::*;
 use gd_game::testing::{data, headless_app};
 use gd_game_core::session::{NewSession, SessionEpoch};
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Begun(u32);
+anvil_ecs::resources!(Begun);
 
 fn count_begun(mut fresh: NewSession, mut n: ResMut<Begun>) {
     if fresh.begun() {
@@ -13,7 +14,7 @@ fn count_begun(mut fresh: NewSession, mut n: ResMut<Begun>) {
     }
 }
 
-#[test]
+#[test_case]
 fn new_session_fires_once_per_epoch() {
     let mut app = App::new();
     app.init_default::<SessionEpoch>()
@@ -21,23 +22,19 @@ fn new_session_fires_once_per_epoch() {
         .add_systems(Update, count_begun);
     app.update();
     app.update();
-    assert_eq!(
-        app.world().resource::<Begun>().0,
-        0,
-        "the first session is not a new one"
-    );
+    assert!((app.world().resource::<Begun>().0) == 0);
     app.world_mut().resource_mut::<SessionEpoch>().0 += 1;
     app.update();
     app.update();
-    assert_eq!(app.world().resource::<Begun>().0, 1);
+    assert!((app.world().resource::<Begun>().0) == 1);
     app.world_mut().resource_mut::<SessionEpoch>().0 += 1;
     app.update();
-    assert_eq!(app.world().resource::<Begun>().0, 2);
+    assert!((app.world().resource::<Begun>().0) == 2);
 }
 
 /// Before a session starts the headless systems run without the session's resources: the gated
 /// ones are skipped, none fails parameter validation.
-#[test]
+#[test_case]
 fn systems_run_before_a_session_starts() {
     let Some(data) = data() else { return };
     let mut app = headless_app(data, 7);

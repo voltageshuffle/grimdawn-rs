@@ -39,9 +39,10 @@ use super::resolve::JITTER_CAP;
 use crate::attributes::{DAMAGE_LOAD_ORDER, FieldDef, class_def};
 use crate::prelude::*;
 use crate::stats::nonzero_values;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::sync::LazyLock;
 use gd_formats::arz::{RawValue, Record};
-use spin::LazyLock;
 
 /// Character attributes jittered by `CharAttributeStore_Skill::Load`, in creation order.
 const CHAR_JITTER: [&str; 32] = [

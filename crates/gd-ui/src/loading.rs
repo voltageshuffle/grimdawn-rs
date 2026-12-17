@@ -8,7 +8,7 @@
 //!   `texture height × W / texture width`, floored), centred vertically, the bands above and below black;
 //! - the tip: `GameEngine::GetLoadingTip` (Game.dll) picks one of the `loadingTips` tags of the
 //!   `tipsRecord` (`records/game/gametips.dbr`, from `gameengine.dbr`, `GameEngine::LoadFromDatabase`) with
-//!   `rand() % n`, localised (none: "<Insert Loading Tip Here>"); drawn in `loadingTipStyle`'s font (the unscaled
+//!   `rand() % n`, localised (none: `"<Insert Loading Tip Here>"`); drawn in `loadingTipStyle`'s font (the unscaled
 //!   style, `GetLoadingTipStyle`) at `min(size, size × W / 1920)` px, white (the style's colour is not used), centred
 //!   on `W / 2`, its bottom 90 px above the screen's bottom (`GraphicsAlign(center, bottom)`, `RenderText2d` centre /
 //!   bottom);
@@ -54,11 +54,11 @@ const BACKGROUNDS: [&str; 4] = [
 ];
 const ENGINE: &str = "records/game/gameengine.dbr";
 
-#[derive(Component)]
 pub struct LoadingCover;
+anvil_ecs::components!(LoadingCover);
 
-#[derive(Component)]
 struct Dressed;
+anvil_ecs::components!(Dressed);
 
 /// Spawns the loading cover; the main menu calls it in the frame it starts the session (a new UI root is not drawn
 /// on its first frame, so waiting for `OnEnter(Loading)` shows the world for a few frames).
@@ -192,8 +192,8 @@ fn dress(
     }
 }
 
-#[derive(Component)]
 struct PieNode;
+anvil_ecs::components!(PieNode);
 
 fn spin(
     time: Res<Time>,
@@ -244,7 +244,6 @@ const PIE_SEGMENTS: usize = 30;
 /// - each vertex's alpha (starting at 1) moves toward its target (starting at 1) at 0.001 / 0.5 per ms; every
 ///   ⌊2000 / 30⌋ = 66 ms the next vertex's target flips between 0 and 1 (cycling from 0); the fade moves toward
 ///   its target (`FadeIn` 1, from 0) at 0.001 per ms; the step is the elapsed ms, at most 100.
-#[derive(Component)]
 struct PieOmatic {
     size: UVec2,
     colour: Vec<u8>,
@@ -255,6 +254,7 @@ struct PieOmatic {
     clock: u32,
     next: usize,
 }
+anvil_ecs::components!(PieOmatic);
 
 impl PieOmatic {
     fn load(data: &GameData) -> Option<Self> {

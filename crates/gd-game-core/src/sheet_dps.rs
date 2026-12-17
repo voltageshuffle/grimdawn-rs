@@ -2,7 +2,7 @@
 use crate::prelude::*;
 use gd_sim::equip::WeaponType;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Gear {
     pub items: Vec<gd_formats::save::item::Item>,
     pub hands: (Option<WeaponType>, Option<WeaponType>),

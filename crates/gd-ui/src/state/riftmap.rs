@@ -6,7 +6,7 @@ use gd_formats::ui::Rect as URect;
 use gd_game::riftgates::Rift;
 use gd_ui_kit::contains;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum IconKind {
     Gate(Uid),
     Portal(u32),
@@ -14,7 +14,7 @@ pub enum IconKind {
     Shrine,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Icon {
     pub at: Vec2,
     pub images: [String; 3],
@@ -37,7 +37,7 @@ pub struct RiftLayout {
     pub icons: Vec<(URect, Icon)>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RiftMapView {
     pub pan: Vec2,
     pub drag: Option<Vec2>,
@@ -45,6 +45,7 @@ pub struct RiftMapView {
     pub layout: RiftLayout,
     pub centred: bool,
 }
+anvil_ecs::resources!(RiftMapView);
 
 impl RiftMapView {
     pub fn button_at(&self, p: Vec2) -> Option<usize> {

@@ -58,7 +58,7 @@ pub type V3 = [f32; 3];
 pub type Q = [f32; 4];
 /// A world triangle (terrain or static scenery) and the object it belongs to
 /// (contacts are kept per object, as Bullet keeps a manifold per pair).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Tri {
     pub v: [V3; 3],
     pub owner: u64,
@@ -71,12 +71,13 @@ pub const GRAVITY: f32 = 14.0;
 pub(crate) const LINEAR_DAMPING: f32 = 0.05;
 pub(crate) const ANGULAR_DAMPING: f32 = 0.95;
 /// Per-step (linear, angular) velocity factors: `(1 - damping)^STEP`.
-static STEP_DAMPING: spin::LazyLock<(f32, f32)> = spin::LazyLock::new(|| {
-    (
-        (1.0 - LINEAR_DAMPING).powf(STEP),
-        (1.0 - ANGULAR_DAMPING).powf(STEP),
-    )
-});
+static STEP_DAMPING: anvil_platform::sync::LazyLock<(f32, f32)> =
+    anvil_platform::sync::LazyLock::new(|| {
+        (
+            (1.0 - LINEAR_DAMPING).powf(STEP),
+            (1.0 - ANGULAR_DAMPING).powf(STEP),
+        )
+    });
 /// Spin about the item's Z axis at its release (rad/s).
 pub(crate) const SPIN: f32 = 20.0;
 pub const MIN_HALF_EXTENT: f32 = 0.1;
@@ -173,7 +174,7 @@ pub fn half_extents(mesh_half: V3, scale: f32) -> V3 {
 
 /// A contact: the point on the box `a`, on the world `b`, the world's normal
 /// (towards the box) and the signed distance (negative: penetration).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Contact {
     a: V3,
     b: V3,
@@ -183,7 +184,7 @@ struct Contact {
 
 /// A kept contact point: on the box (its frame), on the world, the normal, the
 /// distance and the impulses the solver gave it (normal, friction).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct ManifoldPoint {
     local: V3,
     world: V3,
@@ -209,7 +210,6 @@ fn segment_params(p0: V3, p1: V3, q0: V3, q1: V3) -> Option<(f32, f32)> {
 }
 
 /// One solver row: impulse direction `d` at arm `r`.
-#[derive(Debug)]
 struct Row {
     r: V3,
     d: V3,
@@ -221,7 +221,7 @@ struct Row {
 }
 
 /// [`DropBody::step`] buffers: the frame's contacts and solver rows.
-#[derive(Default, Debug)]
+#[derive(Default)]
 struct Scratch {
     contacts: Vec<(u64, Contact)>,
     normals: Vec<Row>,
@@ -241,7 +241,7 @@ impl PartialEq for Scratch {
 }
 
 /// A flying item: its centre of mass, rotation, velocities, box and friction.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DropBody {
     pub pos: V3,
     pub rot: Q,
@@ -644,7 +644,7 @@ fn replaced_point(points: &[ManifoldPoint; MANIFOLD_POINTS], new: V3) -> usize {
 /// Bullet's fixed stepping (`stepSimulation` with a fixed step): the frame's
 /// time is added to what is left over, and the whole steps in it run, at most
 /// [`MAX_SUBSTEPS`] (the rest of them is lost).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Clock(pub f32);
 
 impl Clock {

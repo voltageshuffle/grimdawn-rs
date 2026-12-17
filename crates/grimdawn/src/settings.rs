@@ -36,7 +36,7 @@ fn load(
 
     match anvil_platform::fs::read_to_string(&file) {
         Ok(text) => {
-            info!("options: {}", file);
+            info!("options: ", file);
             #[cfg_attr(not(feature = "dev"), allow(unused_mut))]
             let mut options = GameOptions::parse(&text);
             #[cfg(feature = "dev")]
@@ -47,7 +47,7 @@ fn load(
             data.set_language(language_code(&options));
             commands.insert_resource(options);
         }
-        Err(_) => info!("options: {} not found, engine defaults", file),
+        Err(_) => info!("options: ", file, " not found, engine defaults"),
     }
 }
 

@@ -1,5 +1,4 @@
 //! The first-entry marker.
-use crate::prelude::*;
 
-#[derive(Resource)]
 pub struct EnteredGame;
+anvil_ecs::resources!(EnteredGame);

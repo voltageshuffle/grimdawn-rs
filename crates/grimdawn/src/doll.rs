@@ -49,7 +49,6 @@ use anvil_scene::light::NotShadowCaster;
 use anvil_scene::visibility::RenderLayers;
 use gd_game_core::player::WornLook;
 use gd_render::character::{self, Body, CharAssets};
-use gd_render::model::Skeleton;
 use gd_ui::doll::Dolls;
 use gd_ui_kit::contains;
 
@@ -102,7 +101,6 @@ fn doll_step(
         Option<Res<gd_game_core::inventory::Inventory>>,
         Query<&gd_game_core::player::Loadout, With<gd_game_core::player::Player>>,
         Query<&Body>,
-        Query<&Skeleton>,
         Query<(
             &mut Camera,
             &mut Transform,
@@ -124,7 +122,7 @@ fn doll_step(
     #[cfg(not(feature = "dev"))]
     rotate_looks(c.0, &mut dolls, c.1, c.2);
     sync_dolls(
-        d.0, &mut dolls, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8, d.9, d.10, d.11,
+        d.0, &mut dolls, d.1, d.2, d.3, d.4, d.5, d.6, d.7, d.8, d.9, d.10,
     );
 }
 
@@ -333,7 +331,6 @@ fn sync_dolls(
     inv: Option<Res<gd_game_core::inventory::Inventory>>,
     players: Query<&gd_game_core::player::Loadout, With<gd_game_core::player::Player>>,
     bodies: Query<&Body>,
-    skels: Query<&Skeleton>,
     mut cams: Query<(
         &mut Camera,
         &mut Transform,
@@ -381,7 +378,7 @@ fn sync_dolls(
             if want != d.look {
                 if let Some(b) = d.body.take() {
                     if let Ok(body) = bodies.get(b) {
-                        character::despawn_body(&mut commands, b, body, &skels);
+                        character::despawn_body(&mut commands, b, body);
                     }
                     commands.entity(b).try_despawn();
                 }

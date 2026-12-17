@@ -12,6 +12,8 @@
 //!
 //! A map is read lazily: [`MapFile`] keeps its source (a file on disk, or the archive entry through
 //! [`crate::vfs::Vfs::open_entry`] as the game reads it) and reads a level or minimap when asked.
+use anvil_platform::fmt::Hex;
+use anvil_platform::string::StrExt;
 pub mod level;
 pub mod links;
 pub mod minimap;
@@ -22,10 +24,12 @@ pub mod water;
 
 use crate::arc::EntryReader;
 use crate::util::Reader;
-use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
 use anvil_platform::fs::File;
 use anvil_platform::sync::Mutex;
-use anyhow::{Context, Result, bail};
+use anvil_platform::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use level::Level;
@@ -45,7 +49,7 @@ pub mod chunk {
     pub const QUESTS: u32 = 0x1B;
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct ABBox {
     pub center: [f32; 3],
     pub half: [f32; 3],
@@ -84,7 +88,7 @@ pub fn uid_bytes(u: &Uid) -> [u8; 16] {
     b
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegionInfo {
     pub index: usize,
     pub name: String,
@@ -113,13 +117,13 @@ pub struct RegionInfo {
     pub minimap_size: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SpawnPoint {
     pub region: i32,
     pub position: [f32; 3],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RawChunk {
     pub id: u32,
     pub offset: u64,
@@ -171,7 +175,7 @@ pub struct MapFile {
 
 impl MapFile {
     pub fn open(path: &str) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("open {path}"))?;
+        let file = File::open(path).with_context(|| format!("open ", path))?;
         Self::from_source(path.to_owned(), Source::File(file))
     }
 
@@ -187,15 +191,26 @@ impl MapFile {
         let mut hdr = [0u8; 8];
         file.read_exact_at(0, &mut hdr)?;
         if &hdr[..3] != b"MAP" {
-            bail!("{name}: not a MAP file");
+            bail!(name, ": not a MAP file");
         }
         let version = hdr[3];
         if version < 4 {
-            bail!("MAP version {version} < 4 unsupported (engine rejects too)");
+            bail!(
+                "MAP version ",
+                version,
+                " < 4 unsupported (engine rejects too)"
+            );
         }
         let hsize = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
         if 8 + hsize as u64 > file_len {
-            bail!("{name}: header size {hsize} past end of file ({file_len})");
+            bail!(
+                name,
+                ": header size ",
+                hsize,
+                " past end of file (",
+                file_len,
+                ")"
+            );
         }
         let mut header = vec![0u8; hsize];
         file.read_exact_at(8, &mut header)?;
@@ -223,7 +238,7 @@ impl MapFile {
             let start = r.pos;
             let data = r.bytes(len)?;
             let mut c = Reader::new(data);
-            let ctx = || format!("map chunk {id:#x} at {:#x}", start + 8);
+            let ctx = || format!("map chunk ", "0x", Hex(id), " at ", "0x", Hex(start + 8));
             match id {
                 chunk::QUESTS => {
                     let n = c.u32()?;
@@ -267,7 +282,7 @@ impl MapFile {
                 }
             }
             if c.remaining() != 0 {
-                bail!("{}: {} bytes left over", ctx(), c.remaining());
+                bail!(ctx(), ": ", c.remaining(), " bytes left over");
             }
         }
         let origins: anvil_platform::collections::HashMap<[u32; 4], [i32; 3]> =
@@ -285,8 +300,9 @@ impl MapFile {
             }
         } else if !minimaps.is_empty() {
             bail!(
-                "minimap count {} != region count {}",
+                "minimap count ",
                 minimaps.len(),
+                " != region count ",
                 m.regions.len()
             );
         }
@@ -310,19 +326,21 @@ impl MapFile {
         for r in &self.regions {
             if r.level_size > 0 && r.level_offset as u64 + r.level_size as u64 > self.file_len {
                 bail!(
-                    "region {} ({}) level blob past end of file",
+                    "region ",
                     r.index,
-                    r.name
+                    " (",
+                    r.name,
+                    ") level blob past end of file"
                 );
             }
             if r.minimap_size > 0 && r.minimap_offset as u64 + r.minimap_size as u64 > self.file_len
             {
-                bail!("region {} minimap past end of file", r.index);
+                bail!("region ", r.index, " minimap past end of file");
             }
         }
         for s in &self.spawn_points {
             if s.region < 0 || s.region as usize >= self.regions.len() {
-                bail!("spawn point region {} out of range", s.region);
+                bail!("spawn point region ", s.region, " out of range");
             }
         }
         Ok(())
@@ -338,20 +356,20 @@ impl MapFile {
     fn region(&self, i: usize) -> Result<&RegionInfo> {
         self.regions
             .get(i)
-            .with_context(|| format!("region {i} of {}", self.regions.len()))
+            .with_context(|| format!("region ", i, " of ", self.regions.len()))
     }
 
     fn level_bytes(&self, i: usize) -> Result<Vec<u8>> {
         let r = self.region(i)?;
         if r.level_size == 0 {
-            bail!("region {} ({}) has no embedded level", i, r.name);
+            bail!("region ", i, " (", r.name, ") has no embedded level");
         }
         self.read_at(r.level_offset as u64, r.level_size as usize)
     }
 
     pub fn level(&self, i: usize) -> Result<Level> {
         let b = self.level_bytes(i)?;
-        Level::parse(&b).with_context(|| format!("level {} ({})", i, self.regions[i].name))
+        Level::parse(&b).with_context(|| format!("level ", i, " (", self.regions[i].name, ")"))
     }
 
     /// Minimap image of region `i` (a 32-bit TGA, run-length encoded or not: `minimap::MinimapImage`).
@@ -378,12 +396,12 @@ impl MapFile {
 /// no hold on the opened [`MapFile`].
 pub fn read_level(vfs: &crate::vfs::Vfs, res: &str, r: &RegionInfo) -> Result<Level> {
     if r.level_size == 0 {
-        bail!("region {} ({}) has no embedded level", r.index, r.name);
+        bail!("region ", r.index, " (", r.name, ") has no embedded level");
     }
     let mut b = vec![0u8; r.level_size as usize];
     vfs.open_entry(res)?
         .read_exact_at(r.level_offset as u64, &mut b)?;
-    Level::parse(&b).with_context(|| format!("level {} ({})", r.index, r.name))
+    Level::parse(&b).with_context(|| format!("level ", r.index, " (", r.name, ")"))
 }
 
 /// Region `r`'s minimap TGA bytes of the map resource `res` ([`read_level`]'s reader), `None` without one.
@@ -454,7 +472,7 @@ pub(crate) fn chunks(data: &[u8]) -> Result<Vec<(u32, usize, &[u8])>> {
         let id = r.u32()?;
         let len = r.i32()?;
         if len < 0 {
-            bail!("chunk {id} negative length at {:#x}", r.pos - 8);
+            bail!("chunk ", id, " negative length at ", "0x", Hex(r.pos - 8));
         }
         let pos = r.pos;
         out.push((id, pos, r.bytes(len as usize)?));

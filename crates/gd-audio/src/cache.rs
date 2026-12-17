@@ -14,10 +14,11 @@
 //! credits read their music on the spot ([`Sounds::file`]).
 use super::Sounds;
 use super::listener::{SoundClass, sound};
-use super::mixer::{BUFFER_BYTES, OnEnd, VoiceStart, attach_voice, voice_of};
+use super::mixer::{BUFFER_BYTES, OnEnd, VoiceStart, attach_voice};
 use super::pak::ENGINE_HZ;
 use crate::prelude::*;
 use anvil_sound::bank::{self, Pcm};
+use anvil_sound::mix::Voice3d;
 use gd_formats::sym::Sym;
 use gd_game_core::data::GameData;
 
@@ -28,7 +29,7 @@ const RECENT_BUDGET: usize = 96 << 20;
 pub(super) const NO_FILE: u32 = u32::MAX;
 
 /// A loaded sound file and how the engine plays it (`pak::playback_speed`). `sound` is its bank slot: valid until the
-/// cache frees it, so a caller turns it into a voice ([`voice_of`], which takes its hold) before the cache next changes.
+/// cache frees it, so a caller turns it into a voice (`Voice3d::new`, which takes its hold) before the cache next changes.
 #[derive(Clone, Copy)]
 pub struct Loaded {
     pub(super) sound: u32,
@@ -86,8 +87,8 @@ pub(super) struct Recent {
 }
 
 /// On a creature: marks that [`Sounds::held`] holds the files preloaded for it ([`preload_sounds`]).
-#[derive(Component)]
 pub(crate) struct HeldSounds;
+anvil_ecs::components!(HeldSounds);
 
 /// A preload for `owner`: the files it has (each counted in its slot's `holds`), and the ids still read in the
 /// background.
@@ -179,13 +180,13 @@ impl Sounds {
         let stored = fetched.and_then(|f| {
             let cost = f.bytes.len() + f.pcm.as_ref().map_or(0, |p| p.0.len() * 4);
             let pcm = f.pcm.map(|(samples, channels, rate)| Pcm {
-                samples: samples.into_boxed_slice(),
+                samples,
                 channels,
                 rate,
             });
-            let sound = bank::insert(f.bytes.into_boxed_slice(), pcm);
+            let sound = bank::insert(f.bytes, pcm);
             if sound.is_none() {
-                warn!("sound {}: the sound bank is full", slot.key);
+                warn!("sound ", slot.key, ": the sound bank is full");
             }
             sound.map(|sound| {
                 slot.cost = cost;
@@ -269,7 +270,7 @@ impl Sounds {
                 let fetched = match data.vfs.read(key.as_str()) {
                     Ok(bytes) => Some(fetch_of(key.as_str(), bytes, false)),
                     Err(e) => {
-                        warn!("sound {key}: {e:#}");
+                        warn!("sound ", key, ": ", e);
                         None
                     }
                 };
@@ -307,7 +308,7 @@ impl Sounds {
                         let fetched = data
                             .vfs
                             .read(key.as_str())
-                            .inspect_err(|e| warn!("sound {key}: {e:#}"))
+                            .inspect_err(|e| warn!("sound ", key, ": ", e))
                             .ok()
                             .map(|b| fetch_of(key.as_str(), b, true));
                         vec![(id, fetched)]
@@ -375,11 +376,11 @@ impl Sounds {
 
 /// A 2D sound entity whose file was still being read when it started ([`start_2d`]): it exists, and counts as
 /// playing, from that frame, and [`start_awaited`] gives it its voice when the file lands (PORT: a few frames late).
-#[derive(Component)]
 pub(super) struct AwaitedFile {
     id: u32,
     hz: f32,
 }
+anvil_ecs::components!(AwaitedFile);
 
 /// Spawns a 2D sound of `class` playing the file at `path` once (`end` when it ends) at the engine frequency `hz`:
 /// at once when the file is loaded, else when its background read lands ([`AwaitedFile`]). `None` for a file that
@@ -405,7 +406,7 @@ pub(super) fn start_2d(
     let speed = file.as_ref().map_or(1.0, |f| f.speed(hz));
     let e = commands.spawn(sound(class, volume, end, speed)).id();
     match file {
-        Some(f) => attach_voice(commands, e, voice_of(f, false, None)),
+        Some(f) => attach_voice(commands, e, Voice3d::new(f.sound, false, None)),
         None => {
             commands.entity(e).put(AwaitedFile { id, hz });
         }
@@ -425,7 +426,7 @@ pub(super) fn start_awaited(
             Ok(f) => {
                 start.speed = f.speed(w.hz);
                 commands.entity(e).try_strip::<AwaitedFile>();
-                attach_voice(&mut commands, e, voice_of(f, false, None));
+                attach_voice(&mut commands, e, Voice3d::new(f.sound, false, None));
             }
             Err(true) => {}
             Err(false) => commands.entity(e).try_despawn(),
@@ -595,7 +596,7 @@ pub(super) fn preload_sounds(
     sounds: &mut Sounds,
     new_chars: Query<Entity, Added<gd_game_core::character::Character>>,
     chars: Query<&gd_game_core::character::Character>,
-    mut holdings: gd_game::combat_sounds::Holdings,
+    mut holdings: gd_game_actors::combat_sounds::Holdings,
     mut equip: MessageReader<gd_game_core::inventory::EquipmentChanged>,
     loadouts: Query<&gd_game_core::player::Loadout>,
 ) {
@@ -612,7 +613,7 @@ pub(super) fn preload_sounds(
         paks.clear();
         if let Ok(c) = chars.get(e) {
             for slot in CHARACTER_PAKS {
-                paks.extend(gd_game::char_sounds::sound(&data, c, slot));
+                paks.extend(gd_game_actors::char_sounds::sound(&data, c, slot));
             }
             if let Some(rec) = data.db.get_sym(c.record) {
                 paks.extend(CALLBACK_PAKS.iter().filter_map(|k| rec.str(k)));
@@ -620,13 +621,13 @@ pub(super) fn preload_sounds(
         }
         // `Holdings::of` includes the shown weapon enchantment's swipe / hit paks
         // (`WeaponEnchantmentPak::Load`).
-        paks.extend(gd_game::combat_sounds::weapon_sound_paks(
+        paks.extend(gd_game_actors::combat_sounds::weapon_sound_paks(
             &data,
             &holdings.of(e),
         ));
         if let Ok(loadout) = loadouts.get(e) {
             for (skill, _) in &loadout.effective_skills(data.db, data.skill_trees()).skills {
-                gd_game::combat_sounds::skill_sound_paks(&data, *skill, &mut paks);
+                gd_game_actors::combat_sounds::skill_sound_paks(&data, *skill, &mut paks);
             }
         }
         ids.clear();

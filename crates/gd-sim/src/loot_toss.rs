@@ -23,7 +23,6 @@
 //! - Pose: identity, or tossed a pure yaw; no lay-flat turn (ground meshes
 //!   are modelled lying). The body spins at 20 × its Z axis and rests in the
 //!   pose it first touched the world in.
-#[cfg(not(test))]
 use crate::prelude::*;
 
 /// Toss speed (m/s), `ItemDropper::Update`.

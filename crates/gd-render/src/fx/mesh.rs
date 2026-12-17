@@ -41,8 +41,8 @@ impl Plugin for FxMeshPlugin {
 }
 
 /// `stationaryAttachment`: attached to a character, the mesh follows its position, not its turn.
-#[derive(Component)]
 pub struct Stationary;
+anvil_ecs::components!(Stationary);
 
 /// The `AnimationSet_Type` slots `FxMesh::Load` fills from the record: AttackIdle, Run, Attack, Fidget, MenuIdle,
 /// MenuFidget, each with its melee and ranged (path, speed) field names.
@@ -79,34 +79,35 @@ const SYNC_SLOTS: [(AnimType, [&str; 2], [&str; 2]); 6] = [
     ),
 ];
 
-type SyncClip = (AnimType, Sym, f32);
+/// A clip's (path, speed) per [`SYNC_SLOTS`] entry; `None` where the record has no path.
+type SyncClips = [Option<(Sym, f32)>; SYNC_SLOTS.len()];
 
 /// A worn item's mesh effect's weapon-set animations (`meleeAttackAnim`, `rangedRunAnim`, ...: path, speed per slot)
 /// and the wearer's animation start last seen (the clip's address, its time).
-#[derive(Component)]
 struct Synced {
-    melee: Vec<SyncClip>,
-    ranged: Vec<SyncClip>,
+    melee: SyncClips,
+    ranged: SyncClips,
     last: Option<(AssetId<Animation>, f32)>,
 }
+anvil_ecs::components!(Synced);
 
 impl Synced {
     fn of(rec: &gd_formats::arz::Record) -> Option<Self> {
-        let slots = |ranged: bool| -> Vec<SyncClip> {
-            SYNC_SLOTS
-                .iter()
-                .filter_map(|(t, melee, rng)| {
-                    let [path, speed] = if ranged { rng } else { melee };
-                    Some((*t, Sym::new(rec.str(path)?), rec.f32(speed).unwrap_or(1.0)))
-                })
-                .collect()
+        let slots = |ranged: bool| -> SyncClips {
+            core::array::from_fn(|i| {
+                let (_, melee, rng) = &SYNC_SLOTS[i];
+                let [path, speed] = if ranged { rng } else { melee };
+                Some((Sym::new(rec.str(path)?), rec.f32(speed).unwrap_or(1.0)))
+            })
         };
         let (melee, ranged) = (slots(false), slots(true));
-        (!melee.is_empty() || !ranged.is_empty()).then_some(Synced {
-            melee,
-            ranged,
-            last: None,
-        })
+        (melee.iter().any(Option::is_some) || ranged.iter().any(Option::is_some)).then_some(
+            Synced {
+                melee,
+                ranged,
+                last: None,
+            },
+        )
     }
 }
 
@@ -141,30 +142,34 @@ fn sync_meshes(
             H::Ranged1h | H::Ranged2h | H::DualRanged | H::Ranged1hShield | H::Ranged1hOffhand
         );
         let set = if ranged { &s.ranged } else { &s.melee };
-        let Some((_, path, speed)) = set.iter().find(|(t, ..)| *t == c.playing) else {
+        let Some(&(path, speed)) = SYNC_SLOTS
+            .iter()
+            .position(|(t, ..)| *t == c.playing)
+            .and_then(|i| set[i].as_ref())
+        else {
             continue;
         };
-        if let Some(anim) = assets.anims.anim(&assets.data, *path) {
+        if let Some(anim) = assets.anims.anim(&assets.data, path) {
             commands.entity(e).put(crate::model::Animator {
                 anim,
                 time: 0.0,
-                speed: *speed,
+                speed,
                 looped: cur.looped,
             });
         }
     }
 }
 
-#[derive(Component)]
 struct FxMeshLife(f32);
+anvil_ecs::components!(FxMeshLife);
 
 /// A mesh effect's grey fade: the record's times (s), the seconds since it started, and the parts' own material copies.
-#[derive(Component)]
 struct FxMeshFade {
     times: [f32; 3],
     t: f32,
     owned: Vec<Entity>,
 }
+anvil_ecs::components!(FxMeshFade);
 
 /// `FxMesh::UpdateSelf`'s grey `t` seconds after `Start` for `[fadeInTime, sustainTime, fadeOutTime]`.
 fn grey(t: f32, [fade_in, sustain, fade_out]: [f32; 3]) -> f32 {
@@ -321,9 +326,12 @@ fn start_meshes(
             });
         }
         debug!(
-            "fx mesh {} life {life:.2}s anim {:?}",
+            "fx mesh ",
             req.0,
-            pick.as_ref().map(|p| p.0)
+            " life ",
+            Fixed(life, 2),
+            "s anim ",
+            pick.is_some()
         );
         let scale = rec.f32("scale").unwrap_or(1.0);
         commands.entity(e).insert((

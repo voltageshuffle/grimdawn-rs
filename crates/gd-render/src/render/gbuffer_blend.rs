@@ -19,11 +19,11 @@
 //! PORT: the port lights each patch / decal / fringe pixel itself
 //! and blends the lit colour (linear, equivalent to blending the albedo for the same light; a patch's own normals
 //! are lit before the blend instead of blended).
-use crate::prelude::*;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GBufferBlend {
     TerrainPatch,
     Decal,
     GrassFringe,
 }
+anvil_ecs::components!(GBufferBlend);

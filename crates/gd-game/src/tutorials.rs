@@ -11,18 +11,21 @@ use crate::prelude::*;
 /// The engine's tutorial page count.
 pub const PAGE_COUNT: u32 = 75;
 
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct TutorialPages {
     pub pages: Vec<u32>,
 }
+anvil_ecs::resources!(TutorialPages);
 
 /// Unlocks a tutorial page (`GameEngine::UnlockTutorialPage`).
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UnlockTutorial(pub u32);
+anvil_ecs::messages!(UnlockTutorial);
 
 /// The engine's event 54: a page was just unlocked.
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct TutorialTip(pub u32);
+anvil_ecs::messages!(TutorialTip);
 
 /// The pages from the loaded character once the player exists.
 pub fn init_tutorials(

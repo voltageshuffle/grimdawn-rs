@@ -14,7 +14,7 @@
 //!   tab 2 the exclusive ones, in record order (`AltarWindow::RebuildReagentList`);
 //! - a list row (`AltarWindow::AddReagentRow`, `reagentListItem` / `reagentListIcon` / `reagentListNameText`,
 //!   class `AltarReagentListItem`): the background at its position, the reagent's bitmap scaled to the icon texture's
-//!   width and centred on the row vertically, the text "[n] name" (n = the reagent count held minus the count already
+//!   width and centred on the row vertically, the text "`[n] name`" (n = the reagent count held minus the count already
 //!   in the boxes, "99+" over 99; `AltarReagentListItem::SetCount`) drawn in `altarListDisabledFont` when n is 0; the
 //!   next row starts 2 px below the background. A hovered row gets `ui/inventor/crafting_recipeselectionhighlight.tex`
 //!   over it, 1 px larger each way (`AltarReagentListItem::RenderHighlight`). Rows are not grouped under headers
@@ -104,7 +104,7 @@ impl Plugin for AltarUiPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Activate,
     Cancel,
@@ -112,14 +112,14 @@ pub enum Part {
     Tab(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Button(Part),
     Row(usize),
     Box(usize),
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct AltarLayout {
     pub window: Option<URect>,
     pub buttons: Vec<(URect, Part)>,
@@ -129,6 +129,7 @@ pub struct AltarLayout {
     pub panes: [Option<(URect, f32)>; 3],
     pub s: f32,
 }
+anvil_ecs::resources!(AltarLayout);
 
 impl AltarLayout {
     fn hit(&self, p: Vec2, scroll: &[f32; 3]) -> Option<Hit> {
@@ -153,22 +154,22 @@ impl AltarLayout {
     }
 }
 
-#[derive(Component)]
 struct TabFocus(u8);
+anvil_ecs::components!(TabFocus);
 
-#[derive(Component)]
 struct RowHover(usize);
+anvil_ecs::components!(RowHover);
 
-#[derive(Component)]
 struct AltarButton(Part, bool);
+anvil_ecs::components!(AltarButton);
 
-#[derive(Component)]
 struct AltarPane {
     pane: usize,
     clip_y: f32,
     s: f32,
     inv: f32,
 }
+anvil_ecs::components!(AltarPane);
 
 pub fn list_reagents(db: &Database, tab: u8) -> Vec<String> {
     let Some(g) = db.get(gd_sim::ascendant::GAME_ASCENDANT) else {
@@ -342,13 +343,13 @@ fn reagent_item(rec: &str) -> Item {
 
 const ALTAR_ROOT: RootTag = RootTag("altar");
 
-#[derive(Component)]
 struct Glow {
     frame: Vec2,
     cols: u32,
     total: u32,
     fps: f32,
 }
+anvil_ecs::components!(Glow);
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn build(
@@ -578,7 +579,7 @@ fn build(
             } else {
                 n.to_string()
             };
-            let text = format!("[{count}] {}", reagent_name(db, tags, r));
+            let text = format!("[", count, "] ", reagent_name(db, tags, r));
             let style = if n == 0 && !disabled.is_empty() {
                 disabled.clone()
             } else {
@@ -865,7 +866,7 @@ pub fn clicks(
     for a in answers.read() {
         match &a.0 {
             Ok(_) => menu.open = false,
-            Err(why) => info!("ascendant: {why}"),
+            Err(why) => info!("ascendant: ", why),
         }
     }
     if !menu.open {

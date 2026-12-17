@@ -31,7 +31,7 @@
 //!
 //! Energy cost, cooldown, duration, radius, targets... are the `SkillProfile_Modifiers` lines of
 //! `SkillProfile_Modifiers::CreateUIText` (current level, every non-zero value) and `CreateUINextText` (next level,
-//! what changed), reached through `CreateUI[Next]ModifierText` before the attribute stores ([`PARAMS`]). The base
+//! what changed), reached through `CreateUI[Next]ModifierText` before the attribute stores (`PARAMS`). The base
 //! `CreateUINextSpecializedText1/2` hold other lines (activation chance, retaliation / weapon damage %, absorption,
 //! potion potency...).
 //!
@@ -80,6 +80,9 @@ use crate::prelude::*;
 use crate::skills::{
     PENALTY_FIELDS, SkillBook, display_record_ref, is_tooltip_modifier_class, profile_record_ref,
 };
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 use gd_formats::text::TagTable;
@@ -163,7 +166,7 @@ pub fn style_path(db: &Database, class: u8) -> Option<String> {
 }
 
 /// One text line: its `GameTextClass` and text (markup kept; empty = blank).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TextLine {
     pub class: u8,
     pub text: String,
@@ -181,7 +184,7 @@ fn line(class: u8, text: impl Into<String>) -> TextLine {
 }
 
 /// Why a skill cannot take a point, for the warning lines (`SkillReasons`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Reasons {
     /// `[0]` no skill points left.
     pub no_points: bool,
@@ -236,7 +239,7 @@ pub fn format(fmt: &str, args: &[Arg]) -> String {
                 let s = match args.get(digits(&mut b)) {
                     Some(Arg::Str(s)) => *s,
                     Some(Arg::Num(v)) => {
-                        out.push_str(&crate::items::tooltip::number(conv, plus, prec, *v));
+                        crate::items::tooltip::number(&mut out, conv, plus, prec, *v);
                         continue;
                     }
                     None => "",
@@ -381,8 +384,8 @@ fn conversion_lines(ctx: &SkillTipCtx, rec: &Record, li: usize) -> Vec<String> {
             continue;
         }
         let (i, o) = (
-            ctx.tag(&format!("tagConversion{i}")),
-            ctx.tag(&format!("tagConversion{o}")),
+            ctx.tag(&text!("tagConversion", i)),
+            ctx.tag(&text!("tagConversion", o)),
         );
         out.push(ctx.fmt(
             "tagDamageConversion",
@@ -402,7 +405,7 @@ fn fix_reflex(text: String) -> String {
                 .chars()
                 .all(|c| c.is_ascii_digit() || c == '^' || c.is_ascii_alphabetic()) =>
         {
-            format!("{}{}", &text[..p], &text[p + 2..])
+            format!(&text[..p], &text[p + 2..])
         }
         _ => text,
     };
@@ -418,7 +421,7 @@ fn fix_reflex(text: String) -> String {
             } else {
                 "Seconds"
             };
-            format!("{} {unit}{}", head, &text[p..])
+            format!(head, " ", unit, &text[p..])
         }
         _ => text,
     }
@@ -815,16 +818,16 @@ fn special_lines(
             "SkillIntFormat",
             &[
                 Arg::Num(charges),
-                Arg::Str(&ctx.tag(&format!("SkillChargeMax{suffix}"))),
+                Arg::Str(&ctx.tag(&text!("SkillChargeMax", suffix))),
             ],
         );
         let mults = prof.f32s("skillChargeMultipliers");
         if mults.is_empty() {
-            text.push_str(&ctx.fmt(&format!("SkillChargeLevel{suffix}"), &[Arg::Num(100.0)]));
+            text.push_str(&ctx.fmt(&text!("SkillChargeLevel", suffix), &[Arg::Num(100.0)]));
         }
         for (i, m) in mults.iter().take(charges as usize).enumerate() {
             let tag = if i == 0 {
-                format!("SkillChargeLevel{suffix}")
+                format!("SkillChargeLevel", suffix)
             } else if prev.is_some() {
                 "SkillChargeLevelMod2".to_string()
             } else {
@@ -1659,9 +1662,7 @@ fn stat_lines_of(
                     ctx.fmt("tagIndent", &[]),
                 );
                 group.0 = global.chance;
-                group
-                    .1
-                    .extend(t.split('\n').map(|l| format!("{indent}{l}")));
+                group.1.extend(t.split('\n').map(|l| format!(indent, l)));
                 continue;
             }
             groups.push((
@@ -1685,10 +1686,10 @@ fn stat_lines_of(
         }
         let which = if i == 0 { "All" } else { "One" };
         let title = if chance >= 100.0 {
-            ctx.fmt(&format!("GlobalChanceOf{which}Tag"), &[])
+            ctx.fmt(&text!("GlobalChanceOf", which, "Tag"), &[])
         } else {
             ctx.fmt(
-                &format!("GlobalPercentChanceOf{which}Tag"),
+                &text!("GlobalPercentChanceOf", which, "Tag"),
                 &[Arg::Num(chance)],
             )
         };

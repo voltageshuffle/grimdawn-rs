@@ -35,18 +35,18 @@ fn fight(seed: u64, frames: usize) -> Option<Vec<Vec<i64>>> {
     Some(trace)
 }
 
-#[test]
+#[test_case]
 fn same_seed_same_fight() {
     let Some(a) = fight(7, 150) else { return };
     let b = fight(7, 150).unwrap();
-    if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
-        panic!("frame {i} differs: {:?} vs {:?}", a[i], b[i]);
+    if a.iter().zip(&b).any(|(x, y)| x != y) {
+        panic!();
     }
-    assert_ne!(a.first(), a.last(), "nothing moved or got hurt");
+    assert!(a.first() != a.last());
     // No frame is pinned (unordered systems shift the first hit), and one seed may roll the
     // same outcome on the window's only swing, so some seed of a handful must differ.
     let differs = (1..=8)
         .filter(|&s| s != 7)
         .any(|s| fight(s, 150).unwrap() != a);
-    assert!(differs, "the seed changes nothing");
+    assert!(differs);
 }

@@ -48,6 +48,8 @@
 use super::loot::{LootParams, LootRoll, roll_table_names};
 use crate::prelude::*;
 use anvil_platform::collections::HashMap;
+use anvil_platform::string::StrExt;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::inventory::Sack;
 use gd_formats::save::item::Item;
@@ -141,7 +143,7 @@ fn refresh(
 ) -> Vec<LootRoll> {
     let count = |k: &str| {
         num.map_or(0, |c| {
-            record.i32(&format!("marketNum{c}{k}")).unwrap_or(0).max(0)
+            record.i32(&text!("marketNum", c, k)).unwrap_or(0).max(0)
         })
     };
     let lo = count("Min");
@@ -305,7 +307,7 @@ pub const VENDOR_TABS: usize = 5;
 pub const BUYBACK_TAB: usize = 4;
 
 pub fn market_key(npc_record: &str, x: f32, z: f32) -> String {
-    format!("{npc_record}@{x:.0},{z:.0}")
+    format!(npc_record, "@", Fixed(x, 0), ",", Fixed(z, 0))
 }
 
 /// The refresh delay (minutes) of a market record: `marketRefreshTimeMin..Max` at `roll` (0..1).

@@ -82,7 +82,7 @@ pub(crate) fn depenetrated_by(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Body {
     pub pos: V2,
     pub y: f32,
@@ -225,7 +225,7 @@ pub fn clamp_len(v: V2, max: f32) -> V2 {
 /// `CrowdAgent.stuckSpeed` / `stuckTime`, the count in `CrowdAgent.stuckCount`): a moving agent whose
 /// top speed is above [`STUCK_SPEED`] and that moved slower than it (its displacement over the update, pushes
 /// included) for more than [`STUCK_MS`] fails its path (reason 3), and the count starts again.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Stuck {
     ms: f32,
 }
@@ -267,7 +267,7 @@ pub fn occupied_target(
     neighbours.any(|(p, rn)| flat(new, p) <= r + rn && (on(p, rn) || on(new, r)))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Obstacle {
     pub pos: V2,
     pub radius: f32,

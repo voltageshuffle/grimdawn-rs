@@ -23,8 +23,8 @@
 //! is drawn as plain text (no CPU glyphs to blur).
 use super::UiAssets;
 use crate::prelude::*;
-use alloc::borrow::Cow;
-use alloc::collections::VecDeque;
+use anvil_platform::borrow::Cow;
+use anvil_platform::collections::Deque;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
 
@@ -51,19 +51,20 @@ fn colour(kind: u32) -> Color {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct CinematicQueue {
-    queue: VecDeque<gd_game_core::story::CinematicText>,
+    queue: Deque<gd_game_core::story::CinematicText>,
     age: f32,
     shaken: bool,
 }
+anvil_ecs::resources!(CinematicQueue);
 
 const CINEMATIC_ROOT: RootTag = RootTag("cinematic");
 
+anvil_ecs::system_param! {
 /// The big windows that drop a type-0 text (`UIPlayerHud::IsBigWindowOpen` / `UIPlayerHud::IsBigWindowOpenEx`).
 /// The port's windows: the character / skills / devotion panels, any NPC trade window, the journal, the map, the
 /// loot filter, the devotion shrine and the potions window.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct BigWindows<'w> {
     panels: Res<'w, gd_ui::UiPanels>,
     trade: Res<'w, gd_ui::state::trade::Trade>,
@@ -72,6 +73,7 @@ pub struct BigWindows<'w> {
     filter: Res<'w, gd_ui::lootfilter::LootFilterView>,
     shrine: Res<'w, gd_game::devotion::ShrineWindow>,
     potions: Res<'w, gd_game::cauldron::PotionWindow>,
+}
 }
 
 impl BigWindows<'_> {
@@ -149,7 +151,7 @@ fn area_names(
         new = true;
     }
     if new && *flag_a != 0 {
-        info!("area name: {tag}");
+        info!("area name: ", tag);
         out.write(gd_game_core::story::CinematicText {
             head: tag.clone().into(),
             sub: "".into(),
@@ -160,22 +162,22 @@ fn area_names(
     }
 }
 
-#[derive(Component)]
 struct CinematicGrow {
     base: URect,
     centre: Vec2,
 }
+anvil_ecs::components!(CinematicGrow);
 
-#[derive(Component)]
 struct CinematicGlow {
     rgb: LinearRgba,
     base_alpha: f32,
     base: URect,
     centre: Vec2,
 }
+anvil_ecs::components!(CinematicGlow);
 
-#[derive(Component)]
 struct CinematicSub;
+anvil_ecs::components!(CinematicSub);
 
 /// `base` scaled by `grow` about `centre`. PORT: the engine steps the strips by the unscaled line height.
 fn grow_rect(base: URect, centre: Vec2, grow: f32) -> URect {
@@ -284,7 +286,7 @@ fn show(
         state.age = 0.0;
         return;
     };
-    debug!("cinematic: {:?} age {}", head.head, state.age);
+    debug!("cinematic: ", &*head.head, " age ", state.age);
     let (scale, hold, shakes) = timing(head.kind);
     let age = state.age;
     if age >= FADE_IN && shakes && !state.shaken {
@@ -513,7 +515,7 @@ fn headline_surface(
     );
     let mut px = vec![[0f32; 3]; bw * bh];
     for (i, (l, lw)) in lines.iter().zip(widths).enumerate() {
-        let v = ui.fonts.loaded(font).bitmap(size, style.flags, l);
+        let v = ui.fonts.loaded_mut(font).bitmap(size, style.flags, l);
         let Some(ti) = super::text::rasterize(v.font(), v.atlas(), &style, size, l) else {
             continue;
         };

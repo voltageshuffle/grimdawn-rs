@@ -46,22 +46,29 @@
 //!
 //! [`SkillTrees`] holds the class trees and what is derived from them (bases,
 //! modifier parents, potion parents, enumerations, tier levels); every rule that needs a
-//! tree takes it. A skill class's constructor facts are one table ([`class_info`]).
+//! tree takes it. A skill class's constructor facts are one table ([`skill_class`]).
 use crate::anim::AnimType;
 use crate::equip::WeaponType;
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
+use anvil_platform::sync::LazyLock;
+use anvil_platform::text;
 use gd_formats::arz::{Derived, Record, Side};
 use gd_formats::sym::Sym;
 use gd_formats::sym::{SymMap, SymSet};
 use gd_formats::vfs::Database;
-use spin::LazyLock;
 
 /// The class tree record paths of classes 1..=10, in class order.
 pub(crate) static CLASS_TREE_PATHS: LazyLock<[String; 10]> = LazyLock::new(|| {
     core::array::from_fn(|i| {
         let n = i + 1;
-        format!("records/skills/playerclass{n:02}/_classtree_class{n:02}.dbr")
+        format!(
+            "records/skills/playerclass",
+            Zeros(n, 2),
+            "/_classtree_class",
+            Zeros(n, 2),
+            ".dbr"
+        )
     })
 });
 
@@ -75,7 +82,7 @@ pub fn class_trees(db: &Database) -> Vec<(u32, String)> {
 }
 
 static SKILL_NAME_KEYS: LazyLock<[String; 64]> =
-    LazyLock::new(|| core::array::from_fn(|i| format!("skillName{}", i + 1)));
+    LazyLock::new(|| core::array::from_fn(|i| format!("skillName", i + 1)));
 
 /// The first of [`tree_skills`] (the mastery bar), without listing the rest.
 pub(crate) fn tree_mastery(db: &Database, tree: &str) -> Option<Sym> {
@@ -408,7 +415,7 @@ pub(crate) fn skill_level_eq(rec: &Record, slot: usize, char_level: f32) -> f32 
         return 0.0;
     };
     if i >= SKILL_LEVEL_KEYS.len() {
-        return read(&format!("skillLevel{slot}"));
+        return read(&text!("skillLevel", slot));
     }
     match LEVELS.get(rec, || skill_levels(rec)) {
         Some(cache) => match &cache[i] {
@@ -434,7 +441,7 @@ enum SkillLevel {
 }
 
 static SKILL_LEVEL_KEYS: LazyLock<[String; 64]> =
-    LazyLock::new(|| core::array::from_fn(|i| format!("skillLevel{}", i + 1)));
+    LazyLock::new(|| core::array::from_fn(|i| format!("skillLevel", i + 1)));
 
 fn skill_levels(rec: &Record) -> Box<[SkillLevel; 64]> {
     Box::new(core::array::from_fn(|i| {
@@ -683,7 +690,7 @@ pub fn hot_slot_flags(rec: &Record) -> (bool, bool, bool) {
 /// What a skill targets (`SkillTargetType`, `SkillActivated.targetType` read by
 /// `Skill::GetTargetType`), set by each class's constructor, a
 /// subclass keeping its base's. Game.dll constructors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TargetType {
     /// 0: `Skill_MonsterGenerator`, and classes that set none (passive
     /// modifiers, `Skill_Kick`, ...).
@@ -720,7 +727,7 @@ pub fn disruptable(rec: &Record) -> bool {
 /// How a skill gets to its target (`Skill_MoveType`, `Skill::GetMoveType` = `Skill.moveType`), set by the
 /// constructors of these final classes, 1 for every other (Game.dll constructors, names from
 /// `Skill::GetMoveTypeStateString`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MoveType {
     /// 1 `MoveToUseSkill`.
     MoveTo,
@@ -784,7 +791,7 @@ pub fn gamepad_range_profile(class: &str) -> Option<&'static str> {
 
 /// A skill's `targetingMode` (`SkillProfile.targetingMode`, `SkillProfile::GetTargetingMode`),
 /// read from its profile record (a wrapper's `buffSkillName`
-/// record, [`profile_record`]).
+/// record, [`profile_record_ref`]).
 ///
 /// Game.dll `SkillProfile::LoadProfile` (`SkillProfile::LoadTargetingMode`) and
 /// `ResolveEnum_TargetingMode`: the exact strings `Default` 0, `Point` 1,
@@ -809,7 +816,7 @@ pub fn gamepad_range_profile(class: &str) -> Option<&'static str> {
 /// - `Skill_AttackProjectileBurst::ActivateNow` and
 ///   `Skill_WPAttack_ProjectileBurst::ExecuteRangedAttack`:
 ///   `Target` aims at the target's `Target` attach point, else its feet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TargetingMode {
     Default,
     Point,
@@ -828,7 +835,7 @@ pub fn targeting_mode(profile: &Record) -> TargetingMode {
 
 /// How the player's request aims a skill (the foe under the cursor or the
 /// ground point).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RequestAim {
     /// The class has its own `GetValidTarget`: the target as aimed by the
     /// [`TargetType`].
@@ -934,7 +941,7 @@ pub fn chains_at_end(rec: &Record) -> bool {
 
 /// What the rules read of a skill record's class, set by its constructor (a subclass keeping its base's),
 /// baked once per record ([`skill_class`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SkillClassInfo {
     pub primary: bool,
     pub secondary: bool,
@@ -1438,7 +1445,7 @@ pub(crate) fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
 }
 
 /// A class tree with what the raise / refund rules read of it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClassTree {
     pub path: String,
     pub class: u32,
@@ -1468,7 +1475,7 @@ impl ClassTree {
 }
 
 /// Every class tree ([`class_trees`] order) and what is derived from them.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SkillTrees {
     pub trees: Vec<ClassTree>,
     pub tiers: Vec<u32>,
@@ -1601,7 +1608,7 @@ impl SkillTrees {
 /// `Skill_Mastery.masteryEnumeration`), then the augmented level `Skill.augmentedLevel`
 /// (`SetAugmentedSkillLevel`: the item bonus levels; `GetCurrentLevel` is
 /// the two summed, capped).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExclusiveRank {
     pub level: u32,
     pub mastery: Option<u32>,
@@ -1640,7 +1647,7 @@ pub fn is_weapon_charge(class: &str) -> bool {
 /// Learned skills: (record, level). [`Self::stamp`] is the content stamp the UI
 /// rebuild gates compare; `PartialEq` compares the content fields only (not
 /// the stamp), as the fallback on a stamp mismatch.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SkillBook {
     pub skills: Vec<(Sym, u32)>,
     /// Toggled skills that are off (save: `skill_active` 0):
@@ -1754,10 +1761,10 @@ static AUGMENT_KEYS: LazyLock<[[String; 4]; 6]> = LazyLock::new(|| {
     core::array::from_fn(|i| {
         let n = i + 1;
         [
-            format!("augmentSkillName{n}"),
-            format!("augmentSkillLevel{n}"),
-            format!("augmentMasteryName{n}"),
-            format!("augmentMasteryLevel{n}"),
+            format!("augmentSkillName", n),
+            format!("augmentSkillLevel", n),
+            format!("augmentMasteryName", n),
+            format!("augmentMasteryLevel", n),
         ]
     })
 });
@@ -1831,7 +1838,7 @@ pub fn sheet_augments(
     (all, out)
 }
 
-#[derive(Debug, Clone, PartialEq, core::hash::Hash)]
+#[derive(Clone, PartialEq, core::hash::Hash)]
 pub struct ItemSkillGrant {
     pub skill: Sym,
     /// `itemSkillAutoController` (none: a hot slot / toggle skill).
@@ -2009,7 +2016,7 @@ impl SkillBook {
         let mut stamp = h.finish();
         for s in [&self.inactive, &self.dispelled, &self.locked] {
             for k in s {
-                fold(&mut stamp, k);
+                fold(&mut stamp, &k);
             }
         }
         for (k, v) in self.bonus.iter().chain(&self.unlock) {
@@ -2061,7 +2068,7 @@ impl SkillBook {
             }
         }
         // `Skill_Mastery` ignores `IncrementAugmentedSkillLevel` (empty vtable slot).
-        bonus.retain(|s, _| db.get_sym(*s).is_none_or(|r| r.class != "Skill_Mastery"));
+        bonus.retain(|s, _| db.get_sym(s).is_none_or(|r| r.class != "Skill_Mastery"));
         SkillBook {
             skills: self.skills.clone(),
             inactive: self.inactive.clone(),
@@ -2427,10 +2434,10 @@ pub fn charged_scaling_passive(
 /// contribution and level caches keyed by slot hit on them.
 #[derive(Default)]
 struct Variants {
-    penalty: spin::Once<Record>,
-    no_offense: spin::Once<Record>,
+    penalty: anvil_platform::sync::Once<Record>,
+    no_offense: anvil_platform::sync::Once<Record>,
     /// [`charged_scaling_passive`]'s own record and modifier copies.
-    charged: [spin::Once<(Record, Vec<Sym>)>; 2],
+    charged: [anvil_platform::sync::Once<(Record, Vec<Sym>)>; 2],
 }
 
 static VARIANTS: Side<Box<Variants>> = Side::new();
@@ -2438,7 +2445,7 @@ static VARIANTS: Side<Box<Variants>> = Side::new();
 /// The memoised variant `pick`ed of `r`; a record without a slot has its filtered copy made for the call.
 fn variant(
     r: &Record,
-    pick: fn(&Variants) -> &spin::Once<Record>,
+    pick: fn(&Variants) -> &anvil_platform::sync::Once<Record>,
     make: fn(&Record) -> Record,
 ) -> Cow<'static, Record> {
     match VARIANTS.get(r, Default::default) {

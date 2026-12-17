@@ -44,7 +44,6 @@ impl Plugin for IcyPlugin {
 }
 
 /// The iced parts of a character: (part, its material, the icy copy), the look drawn and its fade timer (ms).
-#[derive(Component)]
 struct IcyParts {
     petrify: bool,
     parts: Vec<(Entity, Handle<GdMaterial>, Handle<GdMaterial>)>,
@@ -52,6 +51,7 @@ struct IcyParts {
     /// `End` ran: thawing (base texture back, the factor fading out).
     thawing: bool,
 }
+anvil_ecs::components!(IcyParts);
 
 /// `iceyFactor` (`GMIEffectIcey::SetShaderParameters`): fading in, `1 − max(timer · 0.002, 0)`; fading out, its
 /// complement.
@@ -60,7 +60,6 @@ fn icey_factor(timer_ms: f32, thawing: bool) -> f32 {
     if thawing { 1.0 - t } else { t }
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_icy(
     mut commands: Commands,
     time: Res<Time>,
@@ -161,7 +160,7 @@ fn draw_icy(
         if list.is_empty() {
             continue;
         }
-        debug!("{e}: icy look ({} parts)", list.len());
+        debug!(e, ": icy look (", list.len(), " parts)");
         commands.entity(e).try_put(IcyParts {
             petrify: req.petrify,
             parts: list,

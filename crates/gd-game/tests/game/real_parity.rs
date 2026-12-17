@@ -7,7 +7,14 @@
 //! (attributes, life, energy, OA, DA, from the game's own getters) must match within float noise. Rows that depend
 //! on attack animation timing (DPS, attacks per second) are not covered here. `real_saves::expected` rewrites the
 //! file from new real-game readings.
-use alloc::collections::BTreeMap;
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::collections::SortedMap;
+use anvil_platform::format;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::string::ToString;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_formats::save::gdc::EQUIP_SLOT_NAMES;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
@@ -102,7 +109,7 @@ pub(crate) fn sheet_rows(
     profile: &Profile,
     dps: &SheetDps,
     items: &[Item],
-) -> BTreeMap<String, String> {
+) -> SortedMap<String, String> {
     let db = &data.db;
     let (mut rows, _) = gd_sim::sheet::numbers_and_rollovers(
         profile,
@@ -143,7 +150,7 @@ pub(crate) fn sheet_rows(
 pub(crate) fn compute(
     data: &GameData,
     c: &Case,
-) -> Option<(BTreeMap<String, String>, BTreeMap<String, f32>)> {
+) -> Option<(SortedMap<String, String>, SortedMap<String, f32>)> {
     let db = &data.db;
     let rules = Rules::load(db).ok()?.with_difficulty(c.difficulty);
     let (bio, allocated) = split_bio(db, &rules.levels, false, c.attrs);
@@ -205,7 +212,7 @@ pub(crate) fn compute(
     let profile = lo.profile_with(data, &rules, c.level, None, None, &[], None)?;
     let effective = lo.effective_skills(db, trees);
     let links =
-        gd_game::weapon_pool::build_links(data, trees, &lo, &lo.items, (wtype(0), wtype(1)));
+        gd_game_actors::weapon_pool::build_links(data, trees, &lo, &lo.items, (wtype(0), wtype(1)));
     let mut slots: [Option<Sym>; SLOTS] = [None; SLOTS];
     slots[SLOT_LEFT] = Some(default_attack());
     let caster = Caster {
@@ -235,7 +242,7 @@ pub(crate) fn compute(
     });
     let rows = sheet_rows(data, &rules, &profile, &dps, &lo.items);
     let s = &profile.sheet;
-    let exact = BTreeMap::from([
+    let exact = SortedMap::from([
         ("physique".into(), s.physique),
         ("cunning".into(), s.cunning),
         ("spirit".into(), s.spirit),
@@ -256,32 +263,29 @@ pub(crate) fn mismatches(data: &GameData, c: &Case) -> Vec<String> {
     for (k, game) in &c.expect {
         let ours = rows.get(k).map(|s| norm(s)).unwrap_or_default();
         if ours != *game {
-            bad.push(format!("{k}: ours `{ours}`, game `{game}`"));
+            bad.push(format!(k, ": ours `", ours, "`, game `", game, "`"));
         }
     }
     for (k, game) in &c.exact {
         let ours = exact.get(k).copied().unwrap_or(f32::NAN);
         // Float noise only (operation order, FMA): the game's value to about 6 significant digits.
         if ours.is_nan() || (ours - game).abs() > game.abs() * 1e-5 + 1e-3 {
-            bad.push(format!("{k}: ours {ours}, game {game}"));
+            bad.push(format!(k, ": ours ", ours, ", game ", game));
         }
     }
     bad
 }
 
-#[test]
+#[test_case]
 fn sheet_matches_the_real_game() {
     let Some(data) = data() else { return };
     let cases = parse(EXPECTED);
-    assert!(!cases.is_empty(), "no cases in real_parity.tsv");
+    assert!(!cases.is_empty());
     let mut report = String::new();
     for c in &cases {
         for m in mismatches(&data, c) {
-            report += &format!("{}: {m}\n", c.id);
+            report += &format!(c.id, ": ", m, "\n");
         }
     }
-    assert!(
-        report.is_empty(),
-        "sheet differs from the real game:\n{report}"
-    );
+    assert!(report.is_empty());
 }

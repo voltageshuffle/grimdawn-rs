@@ -7,12 +7,12 @@
 //!
 //! `Skill::Install`: when the player knows the named skill (`SkillManager::FindSkillId`), it registers a
 //! `RefreshSkillCooldownController` / `RefreshSkillDurationController` with the chance and amount of the installing
-//! skill's level. Both are `SkillAutoCastController`s with the procs' triggers ([`crate::autocast::Triggered`]) and
+//! skill's level. Both are `SkillAutoCastController`s with the procs' triggers ([`gd_game_actors::autocast::Triggered`]) and
 //! `AppraiseAndExecute`: a chance ≤ 0 always passes, else `RandomUniform(0, 100) ≤ chance`; no cooldown of their own.
 //!
 //! Whose events count: the controller's skill list is the installing modifier's parents (`Skill.parentSkills`),
 //! else the skill itself. `AttackingEnemy` / `EnemyDeath` take the attacking / killing skill when it is one of them,
-//! or granted by one ([`crate::autocast::attack_counts`]: `SkillAutoCastController::IsGrantingSkill`, which also
+//! or granted by one ([`gd_game_actors::autocast::attack_counts`]: `SkillAutoCastController::IsGrantingSkill`, which also
 //! counts any attack while one of them is active, an aura's modifier fires on any attack while the aura runs).
 //! `HitByEnemy` (hits taken, blocks) needs one of them active. A refresh may fire from attacks of the skill it
 //! refreshes.
@@ -30,8 +30,8 @@
 //! PORT: `LowHealth` / `LowMana` refreshes are not raised (no stock record uses them); the hits taken by a
 //! `Monster` the controller may ignore are not told apart; the budget's buff instance is told by its time left
 //! jumping up (a recast).
-use crate::autocast::{Trigger, Triggered};
 use crate::prelude::*;
+use gd_game_actors::autocast::{Trigger, Triggered};
 use gd_game_core::casting::Caster;
 use gd_game_core::casting::level_f;
 use gd_game_core::player::{EffectiveSkills, Loadout, Player};
@@ -46,12 +46,12 @@ impl Plugin for RefreshPlugin {
             Update,
             (collect_refreshers, apply_refreshes)
                 .chain()
-                .after(crate::autocast::AutocastStage::Trigger),
+                .after(gd_game_actors::autocast::AutocastStage::Trigger),
         );
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Refresher {
     /// Duration (else cooldown).
     duration: bool,
@@ -68,7 +68,7 @@ struct Refresher {
 
 /// A running buff's `refreshDurationMax` budget: what is left per key (a skill; `None` the pool shared by the
 /// modifiers of self buffs).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Budget {
     buff: Sym,
     /// Its time left after the last extension (a recast makes it jump up).
@@ -135,11 +135,12 @@ fn budget_entries(
 }
 
 /// The player's refresh controllers and the budgets of the buffs they lengthened.
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct Refreshers {
     list: Vec<Refresher>,
     budgets: Vec<Budget>,
 }
+anvil_ecs::components!(Refreshers);
 
 fn names(db: &gd_formats::vfs::Database, skill: Sym) -> Vec<Sym> {
     let mut v = vec![skill];
@@ -165,8 +166,25 @@ fn controllers(
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (duration, p) in [(false, "refreshCooldown"), (true, "refreshDuration")] {
-        let Some(target) = r.str(&format!("{p}Skill")).filter(|s| !s.is_empty()) else {
+    // (duration, skill, trigger, chance, amount) record keys.
+    const KEYS: [(bool, &str, &str, &str, &str); 2] = [
+        (
+            false,
+            "refreshCooldownSkill",
+            "refreshCooldownTrigger",
+            "refreshCooldownChance",
+            "refreshCooldownAmount",
+        ),
+        (
+            true,
+            "refreshDurationSkill",
+            "refreshDurationTrigger",
+            "refreshDurationChance",
+            "refreshDurationAmount",
+        ),
+    ];
+    for (duration, skill_key, trigger_key, chance_key, amount_key) in KEYS {
+        let Some(target) = r.str(skill_key).filter(|s| !s.is_empty()) else {
             continue;
         };
         // `FindSkillId`: the character must have the skill.
@@ -177,9 +195,9 @@ fn controllers(
         out.push(Refresher {
             duration,
             target: names(db, target),
-            trigger: Trigger::parse(r.str(&format!("{p}Trigger")).unwrap_or("")),
-            chance: level_f(r, &format!("{p}Chance"), li).trunc(),
-            amount: level_f(r, &format!("{p}Amount"), li),
+            trigger: Trigger::parse(r.str(trigger_key).unwrap_or("")),
+            chance: level_f(r, chance_key, li).trunc(),
+            amount: level_f(r, amount_key, li),
             max: if duration {
                 level_f(r, "refreshDurationMax", li)
             } else {
@@ -191,7 +209,6 @@ fn controllers(
     out
 }
 
-#[allow(clippy::type_complexity)] // the engine system params
 fn collect_refreshers(
     mut commands: Commands,
     data: Res<gd_game_core::data::GameData>,
@@ -221,7 +238,7 @@ fn collect_refreshers(
     };
     // Modifiers (learned and gear) with the skills they modify.
     let mut mods: Vec<(Sym, usize, Vec<Sym>)> = Vec::new();
-    for (&parent, list) in &links.mods {
+    for (parent, list) in &links.mods {
         for &(m, li) in list.iter() {
             match mods.iter_mut().find(|x| x.0 == m) {
                 Some(x) => {
@@ -254,15 +271,15 @@ fn collect_refreshers(
         }
     }
     debug!(
-        "refresh: {} controllers ({:?})",
+        "refresh: ",
         list.len(),
-        list.iter()
-            .map(|r| (
-                r.target[0].as_str().rsplit('/').next().unwrap_or(""),
-                r.trigger,
-                r.duration
-            ))
-            .collect::<Vec<_>>()
+        " controllers (",
+        Join(
+            list.iter()
+                .map(|r| r.target[0].as_str().rsplit('/').next().unwrap_or("")),
+            ", "
+        ),
+        ")"
     );
     match refreshers {
         Some(mut r) => r.list = list,
@@ -285,7 +302,7 @@ fn apply_refreshes(
             &mut Loadout,
             &SkillLinks,
             Option<&EffectiveSkills>,
-            Option<&mut crate::autocast::Autocasts>,
+            Option<&mut gd_game_actors::autocast::Autocasts>,
         ),
         With<Player>,
     >,
@@ -317,7 +334,7 @@ fn apply_refreshes(
                 let used = ev
                     .used
                     .unwrap_or_else(gd_game_core::casting::default_attack);
-                crate::autocast::attack_counts(
+                gd_game_actors::autocast::attack_counts(
                     data.db,
                     Some(links),
                     &r.skills,
@@ -356,9 +373,11 @@ fn apply_refreshes(
                 if r.amount > 0.0 {
                     caster.cooldowns.shorten(&r.target, r.amount);
                     debug!(
-                        "refresh: {} cooldown -{} s",
+                        "refresh: ",
                         r.target[0].as_str().rsplit('/').next().unwrap_or(""),
-                        r.amount
+                        " cooldown -",
+                        r.amount,
+                        " s"
                     );
                 }
                 continue;
@@ -419,8 +438,11 @@ fn apply_refreshes(
                 a.extend_block(name, add);
             }
             debug!(
-                "refresh: {} +{add} s",
-                name.as_str().rsplit('/').next().unwrap_or("")
+                "refresh: ",
+                name.as_str().rsplit('/').next().unwrap_or(""),
+                " +",
+                add,
+                " s"
             );
         }
     }

@@ -2,13 +2,14 @@ use super::*;
 use gd_formats::options::Opt;
 use gd_ui::state::options::{OptionsWindow, Tab};
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub(crate) struct InputReads<'w> {
     scale: Res<'w, gd_ui_kit::state::settings::UiScaleOption>,
     layout: Res<'w, OptionsLayout>,
     state: Res<'w, State<gd_ui::state::session::AppState>>,
     data: Res<'w, GameData>,
     fonts: Res<'w, FontCache>,
+}
 }
 
 /// Clicks, drags, the bindings' wheel; a rebind wait takes keys, mouse buttons (not Left / Right) and the
@@ -338,8 +339,13 @@ pub(super) fn option_hook(
         };
         let done = opt.zip(value).is_some_and(|(o, v)| options.set(o, v));
         info!(
-            "hook: option {name} = {raw} ({})",
-            if done { "set" } else { "rejected" }
+            "hook: option ",
+            name,
+            " = ",
+            raw,
+            " (",
+            if done { "set" } else { "rejected" },
+            ")"
         );
     }
 }

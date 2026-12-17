@@ -4,7 +4,7 @@ use crate::constitution::Constitution;
 use crate::prelude::*;
 use anvil_scene::assets::{AssetApp, Assets};
 use anvil_scene::transform::TransformSystems;
-use gd_formats::anm::{Animation, Callback};
+use gd_formats::anm::Callback;
 use gd_formats::msh::Mesh as Msh;
 use gd_game_core::character::{
     AnimCache, AnimCallback, CharCold, CharPose, CharState, Character, CharacterStage, IdleMode,
@@ -12,8 +12,6 @@ use gd_game_core::character::{
 };
 use gd_game_core::data::GameData;
 use gd_sim::anim::{self, AnimType, SpeedKind};
-
-const COLD: &str = "a character has its cold part";
 
 pub struct CharacterPlugin;
 
@@ -27,11 +25,14 @@ impl Plugin for CharacterPlugin {
             // this frame (the engine's inline dispatch).
             .add_systems(
                 Update,
-                (advance_animations, finish_actions)
+                (
+                    advance_animations.before(gd_game_actors::combat::posed_bounds),
+                    finish_actions,
+                )
                     .chain()
                     .in_set(CharacterStage::Animate)
                     .before(gd_game_core::player::PlayerSet)
-                    .before(crate::movement::crowd_begin)
+                    .before(gd_game_actors::movement::crowd_begin)
                     .before(crate::story::story_scene_effects)
                     .before(crate::story_world::record_hooks),
             )
@@ -42,7 +43,7 @@ impl Plugin for CharacterPlugin {
                     npc_chat.run_if(resource_exists::<crate::conversation::Conversation>),
                     crate::npc_controller::attach_npc_controllers,
                     crate::npc_controller::npc_idle,
-                    drive_characters,
+                    drive_characters.after(gd_game_actors::weapon_pool::pool_swing_specials),
                     preload_anims,
                 )
                     .chain()
@@ -51,7 +52,7 @@ impl Plugin for CharacterPlugin {
             )
             .add_systems(
                 PostUpdate,
-                crate::turning::turn_characters.before(TransformSystems::Propagate),
+                gd_game_actors::turning::turn_characters.before(TransformSystems::Propagate),
             )
             // `Animate`'s PostUpdate readers (audio's `character_callbacks`) must read propagated transforms.
             .configure_sets(
@@ -91,9 +92,8 @@ fn collect_anim_loads(mut cache: ResMut<AnimCache>) {
     }
 }
 
-/// Parses a new character's clips that are not parsed yet in the background and hands it every clip
-/// ([`CharCold::clips`]) as it lands (PORT: the analogue of the engine's background `ResourceLoader`). A clip
-/// played before its set lands is parsed on the spot.
+/// Hands a new character every clip of its set ([`CharCold::clips`]): the parsed ones at once, the others as their
+/// background parses land. A clip played before it lands is parsed on the spot.
 fn preload_anims(
     data: Res<GameData>,
     mut cache: ResMut<AnimCache>,
@@ -102,62 +102,45 @@ fn preload_anims(
         Query<(&Character, &mut CharCold)>,
     )>,
 ) {
-    use anvil_tasks::Job;
     let cache = &mut *cache;
     for (e, c, mut k) in &mut chars.p0() {
-        let mut missing: Vec<(u16, &'static str)> = Vec::new();
+        let mut missing: Vec<u16> = Vec::new();
         for (i, p) in c.anims.paths.iter().enumerate() {
             match cache.clips.get_kept(*p) {
                 Some(hit) => k.clips[i] = hit,
-                None => missing.push((i as u16, p.as_str())),
+                None => {
+                    cache.start_parse(&data, *p);
+                    missing.push(i as u16);
+                }
             }
         }
-        if missing.is_empty() {
-            continue;
+        if !missing.is_empty() {
+            cache.preloads.push((e, c.anims, missing));
         }
-        let data = *data;
-        let task = Job::spawn(move || {
-            missing
-                .into_iter()
-                .map(|(i, k)| {
-                    let a = data
-                        .vfs
-                        .read(k)
-                        .and_then(|b| Animation::parse(&b))
-                        .inspect_err(|err| warn!("animation {k}: {err:#}"))
-                        .ok();
-                    (i, a)
-                })
-                .collect()
-        });
-        cache.preloads.push((e, c.anims, task));
     }
-    let mut i = 0;
-    while i < cache.preloads.len() {
-        let Some(parsed) = cache.preloads[i].2.poll() else {
-            i += 1;
-            continue;
+    let mut q = chars.p1();
+    let AnimCache {
+        clips, preloads, ..
+    } = cache;
+    preloads.retain_mut(|(e, set, missing)| {
+        // A character gone or now of another set waits no more.
+        let Ok((c, mut k)) = q.get_mut(*e) else {
+            return false;
         };
-        let (e, set, _) = cache.preloads.swap_remove(i);
-        let mut q = chars.p1();
-        let mut own = q
-            .get_mut(e)
-            .ok()
-            .filter(|(c, _)| core::ptr::eq(c.anims, set));
-        for (i, a) in parsed {
-            let clip = match cache.clips.get_kept(set.paths[usize::from(i)]) {
-                Some(hit) => hit,
-                None => cache
-                    .clips
-                    .put(&mut cache.store, set.paths[usize::from(i)], a),
-            };
-            if let Some((_, k)) = &mut own
-                && k.clips[usize::from(i)].is_none()
-            {
-                k.clips[usize::from(i)] = clip;
-            }
+        if !core::ptr::eq(c.anims, *set) {
+            return false;
         }
-    }
+        missing.retain(|&i| {
+            let Some(hit) = clips.get_kept(set.paths[usize::from(i)]) else {
+                return true;
+            };
+            if k.clips[usize::from(i)].is_none() {
+                k.clips[usize::from(i)] = hit;
+            }
+            false
+        });
+        !missing.is_empty()
+    });
 }
 
 /// The `GD_CHAR_STATE` / `GD_CHAR_HOLD` start state, applied the frame a character appears, before it is driven.
@@ -245,10 +228,11 @@ pub fn advance_animations(
                 match name {
                     Callback::RightHandHit | Callback::LeftHandHit => {
                         debug!(
-                            "{}: {} at frame {:.1}",
                             c.record,
+                            ": ",
                             name.name(),
-                            c.channel.frame()
+                            " at frame ",
+                            Fixed(c.channel.frame(), 1)
                         );
                     }
                     // `AttackAction::AnimationCallback`.
@@ -330,7 +314,7 @@ pub fn npc_chat(
             continue;
         }
         c.idle = IdleMode::Chat;
-        debug!("{}: chat idle", c.record);
+        debug!(c.record, ": chat idle");
         let turns = data
             .db
             .get_sym(c.record)
@@ -347,7 +331,6 @@ pub fn npc_chat(
 
 /// Finishes the actions whose "End" callback came, before the frame's requesters run (the engine's
 /// `CharacterHandlerUpdate` order), so a swing that ends this frame chains into the next with no idle frame.
-#[allow(clippy::too_many_arguments)] // ECS system params, one per input
 pub fn finish_actions(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     time: Res<Time>,
@@ -363,7 +346,8 @@ pub fn finish_actions(
         let c = &mut *c;
         let scale = tf.map_or(1.0, |t| t.scale.x);
         if !c.motion_ready(scale) {
-            let mut k = cold.get_mut(e).expect(COLD);
+            // SAFETY: every `Character` is spawned with its `CharCold`.
+            let mut k = unsafe { cold.get_mut(e).unwrap_unchecked() };
             c.derive_motion(&mut k, &data, &mut cache, &meshes);
         }
         c.move_rate = None;
@@ -372,7 +356,8 @@ pub fn finish_actions(
         }
         c.idle_timer.0 += dt;
         if c.state == CharState::Death {
-            cold.get_mut(e).expect(COLD).queued = None;
+            // SAFETY: as above.
+            unsafe { cold.get_mut(e).unwrap_unchecked() }.queued = None;
             c.attack_delay = 0.0;
         }
         ends.clear();
@@ -380,7 +365,8 @@ pub fn finish_actions(
         if ends.is_empty() {
             continue;
         }
-        let mut k = cold.get_mut(e).expect(COLD);
+        // SAFETY: as above.
+        let mut k = unsafe { cold.get_mut(e).unwrap_unchecked() };
         for &t in ends.iter() {
             match (c.state, t) {
                 (CharState::Idle, t) if c.idle == c.idle_playing => {
@@ -555,5 +541,7 @@ fn enter(
     data: &GameData,
     cache: &mut AnimCache,
 ) {
-    c.enter_state(&mut cold.get_mut(e).expect(COLD), data, cache);
+    // SAFETY: every `Character` is spawned with its `CharCold`.
+    let mut k = unsafe { cold.get_mut(e).unwrap_unchecked() };
+    c.enter_state(&mut k, data, cache);
 }

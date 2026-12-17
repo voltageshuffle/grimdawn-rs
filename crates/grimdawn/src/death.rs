@@ -80,8 +80,8 @@ fn dress_graves(
     }
 }
 
-#[derive(Component)]
 struct GraveDressed;
+anvil_ecs::components!(GraveDressed);
 
 fn game_over(
     died: Query<(), (With<Player>, Added<Dead>)>,

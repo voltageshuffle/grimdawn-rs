@@ -1,14 +1,14 @@
 //! Skill casting, presentation side: player input becomes requests
 //! (`CastRequest`, `UsePotion`, a channel's held key and aim), and
 //! projectile models and effect decals get their meshes. The casting rules
-//! are `gd_game::casting`.
+//! are `gd_game_actors::casting`.
 use crate::prelude::*;
 use gd_formats::options::Opt;
 use gd_formats::sym::Sym;
-pub use gd_game::casting::*;
-use gd_game::combat::MonsterAi;
-use gd_game::combat::side_ref_of;
-use gd_game::hotbar::{ArmedSlot, CursorOverWorld, UseArmedSlot};
+pub use gd_game_actors::casting::*;
+use gd_game_actors::combat::MonsterAi;
+use gd_game_actors::combat::side_ref_of;
+use gd_game_actors::hotbar::{ArmedSlot, CursorOverWorld, UseArmedSlot};
 pub use gd_game_core::casting::*;
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::player::Player;
@@ -39,7 +39,7 @@ impl Plugin for CastingViewPlugin {
         #[cfg(feature = "dev")]
         app.add_systems(
             Update,
-            move_key_hook.before(gd_game::player_orders::PlayerInputSet),
+            move_key_hook.before(gd_game_core::player_orders::PlayerInputSet),
         );
         app.add_systems(
             Update,
@@ -48,15 +48,15 @@ impl Plugin for CastingViewPlugin {
                 // After `click_to_move`, which updates the world command gate it reads.
                 cast_input
                     .in_set(CastInputStage::Cast)
-                    .after(gd_game::player_orders::PlayerInputSet),
+                    .after(gd_game_core::player_orders::PlayerInputSet),
                 channel_input,
             )
                 .chain()
                 .after(gd_game_core::inventory::InventorySet)
                 // The cursor record is taken before the requests that read it.
-                .after(gd_game::hotbar::HotbarCursorSet)
+                .after(gd_game_actors::hotbar::HotbarCursorSet)
                 // Before the gd-game hotbar chain, which reads the `HotSlotKey`s and `CastRequest`s these write.
-                .before(gd_game::hotbar::HotbarSet)
+                .before(gd_game_actors::hotbar::HotbarSet)
                 .before(cast_requests)
                 .before(channels),
         )
@@ -78,7 +78,10 @@ impl Plugin for CastingViewPlugin {
                 .after(gd_game_core::inventory::InventorySet)
                 .before(armed_click),
         )
-        .configure_sets(Update, gd_game::hotbar::HotbarCursorSet.after(world_cursor))
+        .configure_sets(
+            Update,
+            gd_game_actors::hotbar::HotbarCursorSet.after(world_cursor),
+        )
         .init_default::<DropDecals>()
         .init_default::<DecalTextureLoads>()
         .init_default::<MoveKeyHeld>()
@@ -141,12 +144,12 @@ type Pickable<'w, 's> = (
             &'static GlobalTransform,
             &'static Combatant,
             Option<&'static gd_game_core::world::Breakable>,
-            gd_game::combat::SideData,
+            gd_game_actors::combat::SideData,
         ),
         (
             Without<Dead>,
             Without<Player>,
-            Without<gd_game::combat::Invincible>,
+            Without<gd_game_actors::combat::Invincible>,
         ),
     >,
     Query<
@@ -156,8 +159,8 @@ type Pickable<'w, 's> = (
             Entity,
             &'static GlobalTransform,
             &'static Combatant,
-            &'static gd_game::pets::Pet,
-            gd_game::combat::SideData,
+            &'static gd_game_actors::pets::Pet,
+            gd_game_actors::combat::SideData,
         ),
         (Without<Dead>, Without<Player>, Without<MonsterAi>),
     >,
@@ -177,15 +180,16 @@ fn under_cursor(
         .entity
         .filter(|_| matches!(hovered.kind, Kind::Character | Kind::Breakable))
         .and_then(|e| monsters.get(e).ok())
-        .filter(|m| gd_game::combat::player_target(m.3, &m.4))
+        .filter(|m| gd_game_actors::combat::player_target(m.3, &m.4))
         .map(|m| (m.0, m.1.translation()));
     if foe.is_some() {
         return foe;
     }
     // One's own pets, unless a monster's convert made one a foe (then it is a foe above).
     let mine = || {
-        pets.iter()
-            .filter(|p| p.3.owner == owner && !gd_game::combat::Side::Player.foe(side_ref_of(&p.4)))
+        pets.iter().filter(|p| {
+            p.3.owner == owner && !gd_game_actors::combat::Side::Player.foe(side_ref_of(&p.4))
+        })
     };
     let e = hovered
         .entity
@@ -195,7 +199,7 @@ fn under_cursor(
 }
 
 /// The world mouse handler's per-frame part: with the cursor over the world, a `WorldMouse` per left / right
-/// press and one for the frame, and the cursor record (`gd_game::hotbar::WorldCursor`): [`CursorOverWorld`] with
+/// press and one for the frame, and the cursor record (`gd_game_actors::hotbar::WorldCursor`): [`CursorOverWorld`] with
 /// the character under the cursor, else the ground point (the record stays when the ray hits no ground).
 /// Keyboard Only leaves the record to the controller targeting (`InGameUI::HandleMouseEvent`).
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
@@ -211,7 +215,7 @@ pub fn world_cursor(
     pickable: Pickable,
     (mut out, mut mouse): (
         MessageWriter<CursorOverWorld>,
-        MessageWriter<gd_game::hotbar::WorldMouse>,
+        MessageWriter<gd_game_actors::hotbar::WorldMouse>,
     ),
     options: Res<gd_game_core::options::GameOptions>,
     (hovered, label, controller, armed): (
@@ -228,7 +232,10 @@ pub fn world_cursor(
     let held = buttons.any_pressed([MouseButton::Left, MouseButton::Right]);
     let on_object = label.0.is_some()
         || if options.int(Opt::MovementType) == 2 {
-            matches!(controller.0, gd_game::controller_target::Pick::Npc(_))
+            matches!(
+                controller.0,
+                gd_game_actors::controller_target::Pick::Npc(_)
+            )
         } else {
             hovered.entity.is_some()
                 && matches!(
@@ -244,13 +251,13 @@ pub fn world_cursor(
         })
         .map(|e| e.button);
     for b in presses {
-        mouse.write(gd_game::hotbar::WorldMouse {
+        mouse.write(gd_game_actors::hotbar::WorldMouse {
             press: true,
             held: true,
             object: b == MouseButton::Left && armed.0.is_none() && on_object,
         });
     }
-    mouse.write(gd_game::hotbar::WorldMouse {
+    mouse.write(gd_game_actors::hotbar::WorldMouse {
         press: false,
         held,
         object: false,
@@ -283,7 +290,7 @@ pub fn world_cursor(
     }
 }
 
-/// With a hot slot armed (`gd_game::hotbar::ArmedSlot`), the next world press, left or right, uses it at the
+/// With a hot slot armed (`gd_game_actors::hotbar::ArmedSlot`), the next world press, left or right, uses it at the
 /// character under the cursor or the ground point ([`UseArmedSlot`], `InGameUI::HandleMouseEvent`); the press
 /// is the armed slot's until the button is let go, except that the held Move key ([`MoveKeyHeld`], Classic
 /// movement) walks meanwhile. PORT: the engine's one event without the walk is not kept.
@@ -301,7 +308,7 @@ pub fn armed_click(
     mut swallow: Local<bool>,
     (options, record, move_held, hovered): (
         Res<gd_game_core::options::GameOptions>,
-        Res<gd_game::hotbar::WorldCursor>,
+        Res<gd_game_actors::hotbar::WorldCursor>,
         Res<MoveKeyHeld>,
         Res<gd_ui::state::hover::Hovered>,
     ),
@@ -326,12 +333,12 @@ pub fn armed_click(
     let Some((me, tf, caster)) = players.single() else {
         return;
     };
-    // An armed Move slot's request fails (`gd_game::hotbar::MOVE_TO`) and `ActivateSuperSkill` does not take
+    // An armed Move slot's request fails (`gd_game_actors::hotbar::MOVE_TO`) and `ActivateSuperSkill` does not take
     // the press, so it goes on as a press with the Move rule.
     let moving = armed
         .0
         .and_then(|s| caster.slots[s])
-        .is_some_and(gd_game::hotbar::is_move_to);
+        .is_some_and(gd_game_actors::hotbar::is_move_to);
     let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
         return;
     };
@@ -355,7 +362,7 @@ pub fn armed_click(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum ArmedHold {
     Capture,
     Walk,
@@ -374,8 +381,9 @@ fn armed_hold(held: bool, move_key: bool) -> ArmedHold {
 /// (`InGameUI::HandleKeyEvent` sets `InGameUI.moveKeyHeld`). Every non-press mouse event is then a held Move
 /// command, and in Classic movement `SelectPrimaryAction` skips every object and requests a plain move.
 /// PORT: the held state is recomputed every frame (not while the UI takes the keys).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MoveKeyHeld(pub bool);
+anvil_ecs::resources!(MoveKeyHeld);
 
 /// `GD_MOVE_KEY=<secs>`: holds the Move key ([`MoveKeyHeld`]) for that many seconds of play; `GD_HOVER=x,y`
 /// aims it.
@@ -397,7 +405,7 @@ fn move_key_hook(
     }
 }
 
-/// Hotbar keys 1–0 (of the row shown) become `gd_game::hotbar::HotSlotKey` presses and releases; a release goes
+/// Hotbar keys 1–0 (of the row shown) become `gd_game_actors::hotbar::HotSlotKey` presses and releases; a release goes
 /// to the slot its press used. Not while the UI has the input or `gd_ui::hud::HotSlotsGate` disables the slots.
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn hot_slot_keys(
@@ -408,7 +416,7 @@ fn hot_slot_keys(
     altar: Res<gd_ui::state::ascendant::AltarMenu>,
     dialog: Res<gd_game::conversation::Conversation>,
     mut pressed: Local<[Option<usize>; 10]>,
-    mut out: MessageWriter<gd_game::hotbar::HotSlotKey>,
+    mut out: MessageWriter<gd_game_actors::hotbar::HotSlotKey>,
     (mut move_held, casters, row, mut fresh, gate): (
         ResMut<MoveKeyHeld>,
         Query<&Caster, With<Player>>,
@@ -425,7 +433,7 @@ fn hot_slot_keys(
             && !bindings.pressed(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys)
         {
             *p = None;
-            out.write(gd_game::hotbar::HotSlotKey { slot, down: false });
+            out.write(gd_game_actors::hotbar::HotSlotKey { slot, down: false });
         }
     }
     let blocked = capture.0 || rift_map.open || dialog.view.is_some() || altar.open;
@@ -435,7 +443,7 @@ fn hot_slot_keys(
                 pressed
                     .iter()
                     .flatten()
-                    .any(|&s| c.slots[s].is_some_and(gd_game::hotbar::is_move_to))
+                    .any(|&s| c.slots[s].is_some_and(gd_game_actors::hotbar::is_move_to))
             }));
     if move_held.0 != held {
         move_held.0 = held;
@@ -448,12 +456,12 @@ fn hot_slot_keys(
         if bindings.just_pressed(gd_ui_kit::keys::HOT_SLOT_FIRST + i as u32, &keys) {
             let slot = if row2 { SLOT_ROW2 + i } else { i };
             if let Some(old) = pressed[i].replace(slot) {
-                out.write(gd_game::hotbar::HotSlotKey {
+                out.write(gd_game_actors::hotbar::HotSlotKey {
                     slot: old,
                     down: false,
                 });
             }
-            out.write(gd_game::hotbar::HotSlotKey { slot, down: true });
+            out.write(gd_game_actors::hotbar::HotSlotKey { slot, down: true });
         }
     }
 }
@@ -475,7 +483,7 @@ pub fn cast_input(
         (
             With<Player>,
             Without<Dead>,
-            Without<gd_game::movement::Stunned>,
+            Without<gd_game_actors::movement::Stunned>,
         ),
     >,
     pickable: Pickable,
@@ -489,9 +497,9 @@ pub fn cast_input(
     >,
     (options, record, move_held, gate, hovered): (
         Res<gd_game_core::options::GameOptions>,
-        Res<gd_game::hotbar::WorldCursor>,
+        Res<gd_game_actors::hotbar::WorldCursor>,
         Res<MoveKeyHeld>,
-        Res<gd_game::movement::MouseCommand>,
+        Res<gd_game_actors::movement::MouseCommand>,
         Res<gd_ui::state::hover::Hovered>,
     ),
 ) {
@@ -525,8 +533,10 @@ pub fn cast_input(
     let Some(slot) = slot else {
         return;
     };
-    // The Move skill on the right button only walks (`gd_game::hotbar::move_slot_keeps_target`).
-    if caster.slots[slot].is_none_or(|s| slot == SLOT_RIGHT && gd_game::hotbar::is_move_to(s)) {
+    // The Move skill on the right button only walks (`gd_game_actors::hotbar::move_slot_keeps_target`).
+    if caster.slots[slot]
+        .is_none_or(|s| slot == SLOT_RIGHT && gd_game_actors::hotbar::is_move_to(s))
+    {
         return;
     }
     let (win, Some((cam, cam_gt))) = (&*window, cams.single()) else {
@@ -560,11 +570,11 @@ pub fn cast_input(
             .unwrap_or(tf.translation + gd_game_core::character::facing(tf) * 5.0),
     };
     // The Move skill on the left button: only a breakable stays the target, with `breakingMoveTo`
-    // (`gd_game::hotbar::move_slot_keeps_target`).
+    // (`gd_game_actors::hotbar::move_slot_keeps_target`).
     if !tested
         && slot == SLOT_LEFT
-        && caster.slots[slot].is_some_and(gd_game::hotbar::is_move_to)
-        && !gd_game::hotbar::move_slot_keeps(
+        && caster.slots[slot].is_some_and(gd_game_actors::hotbar::is_move_to)
+        && !gd_game_actors::hotbar::move_slot_keeps(
             false,
             target.is_some_and(|t| matches!(pickable.0.get(t), Ok((_, _, _, Some(_), _)))),
             options.flag(Opt::BreakingMoveTo),
@@ -719,7 +729,7 @@ fn decals_step(
     ),
     b: (
         Commands,
-        Res<gd_game::nav::Nav>,
+        Res<gd_game_actors::nav::Nav>,
         Res<crate::collision::WorldCollision>,
         Query<(
             Entity,
@@ -730,7 +740,7 @@ fn decals_step(
         )>,
         Res<gd_game_core::options::GameOptions>,
         ResMut<DropDecals>,
-        Local<anvil_platform::collections::HashMap<usize, Option<gd_render::decal::DecalRecord>>>,
+        Local<anvil_platform::collections::IdMap<usize, Option<gd_render::decal::DecalRecord>>>,
         MessageReader<gd_game_core::data::ModChanged>,
         (
             Res<gd_game_core::levels::Levels>,
@@ -884,8 +894,17 @@ fn fx_decals(
         };
         let c = tf.translation;
         debug!(
-            "fx decal {pick} at {c} (terrain {:?})",
-            coll.terrain_ground(c)
+            "fx decal ",
+            pick,
+            " at ",
+            c.x,
+            ",",
+            c.y,
+            ",",
+            c.z,
+            " (terrain ",
+            coll.terrain_ground(c).unwrap_or(f32::NAN),
+            ")"
         );
         if !decal_textures_ready(dec, assets, &mut loads) {
             commands.spawn(ColdDecal {
@@ -910,16 +929,17 @@ fn fx_decals(
     }
 }
 
-#[derive(Component)]
 struct ColdDecal {
     dec: gd_render::decal::DecalRecord,
     at: Vec3,
     rot: Quat,
     owner: Option<Entity>,
 }
+anvil_ecs::components!(ColdDecal);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct DecalTextureLoads(Vec<(Sym, anvil_tasks::Job<Option<(Image, u8)>>)>);
+anvil_ecs::resources!(DecalTextureLoads);
 
 /// Whether the textures `decal::spawn` takes for `dec` (texture, bump, glow; UNORM) are loaded (or failed); the
 /// ones that are not start decoding in the background.
@@ -945,7 +965,7 @@ fn decal_textures_ready(
         let task = anvil_tasks::Job::spawn(move || {
             let name = key.as_str();
             gd_render::textures::decode(&data, name)
-                .inspect_err(|e| warn!("texture {name}: {e:#}"))
+                .inspect_err(|e| warn!("texture ", name, ": ", e))
                 .ok()
         });
         loads.0.push((key, task));
@@ -1011,12 +1031,13 @@ fn ground_patch(
 
 /// The placed particle decals, oldest first (layers, the record's opacity), whether a decal came in since the
 /// ring's alphas were set, and the shared quad mesh per decal size (`f32::to_bits` of width, height).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub(crate) struct DropDecals(
-    alloc::collections::VecDeque<(Vec<Entity>, f32)>,
+    anvil_platform::collections::Deque<(Vec<Entity>, f32)>,
     bool,
     anvil_platform::collections::HashMap<(u32, u32), Handle<Mesh>>,
 );
+anvil_ecs::resources!(DropDecals);
 
 /// `World::PlaceDecalOnGround` → `PutOnFloor` → `World::PlaceDecal` (only with `detailObjects`) →
 /// `DecalSet::AddDecal`: 256 decals in a ring (the next one replaces the oldest), no life. The decal is a flat
@@ -1029,7 +1050,7 @@ pub(crate) struct DropDecals(
 fn drop_decals(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     coll: Res<crate::collision::WorldCollision>,
     new: Query<(
         Entity,
@@ -1043,7 +1064,7 @@ fn drop_decals(
     assets: &mut gd_render::character::CharAssets,
     decal_mats: &mut gd_render::decal::DecalMats,
     mut records: Local<
-        anvil_platform::collections::HashMap<usize, Option<gd_render::decal::DecalRecord>>,
+        anvil_platform::collections::IdMap<usize, Option<gd_render::decal::DecalRecord>>,
     >,
     mut mod_changed: MessageReader<gd_game_core::data::ModChanged>,
     (levels, layout, live): (
@@ -1139,11 +1160,17 @@ fn drop_decals(
             }
         }
         debug!(
-            "particle decal {} at {c} ({} x {}, grow {})",
+            "particle decal ",
             d.0,
+            " at ",
+            c,
+            " (",
             dec.width,
+            " x ",
             dec.height,
-            grow.is_some()
+            ", grow ",
+            grow.is_some(),
+            ")"
         );
         placed.0.push_back((layers, dec.timing.opacity(0)));
         placed.1 = true;

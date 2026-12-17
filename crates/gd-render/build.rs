@@ -5,9 +5,17 @@
 //! `anvil_mesh`, which are imported from the directory anvil-gfx publishes as `DEP_ANVIL_GFX_SHADERS`) are only imported.
 //! [`LAYOUTS`] maps the shader-visible structs (push constants, arena records) to their Rust mirrors.
 
+#![no_std]
+#![no_main]
+
+use anvil_platform::format;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
+use anvil_platform::{env, println};
 use anvil_shader_build::{Entry, entry};
-use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use core::ffi::CStr;
+
+anvil_platform::entry!(run);
 
 /// The Rust mirror of every shader-visible struct: `(Slang struct name, Rust path)`. Each listed struct must
 /// appear in some module's reflection, and its size and field offsets must match (see `shader_layouts.rs`).
@@ -61,6 +69,10 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("EnvmapMaterial", "crate::gfx::envmap::EnvmapGpuMaterial"),
     ("WorldMaterial", "crate::gfx::world::WorldMaterial"),
     ("WorldPush", "crate::gfx::world::WorldPush"),
+    (
+        "ReceiverDepthPush",
+        "crate::gfx::receiver_depth::ReceiverDepthPush",
+    ),
     // LAYOUTS-END
 ];
 
@@ -76,6 +88,7 @@ const ENTRY_MODULES: &[Entry] = &[
     entry("gd_post_bloom", &[]),
     entry("gd_post_finish", &[]),
     entry("gd_post_fxaa", &[]),
+    entry("gd_receiver_depth", &[]),
     entry("gd_ripple", &[]),
     Entry {
         name: "gd_shadow_cast",
@@ -110,7 +123,7 @@ const ENTRY_MODULES: &[Entry] = &[
                 || (on[4] && !on[2])
                 || ((on[2] || on[3] || on[4]) && !on[7])
                 || (on[8]
-                    && (std::env::var_os("CARGO_FEATURE_WORLD_ZPREPASS").is_none()
+                    && (env::var(c"CARGO_FEATURE_WORLD_ZPREPASS").is_none()
                         || !on[7]
                         || on[1]
                         || on[2]
@@ -121,94 +134,60 @@ const ENTRY_MODULES: &[Entry] = &[
     },
 ];
 
-/// The modules a Cargo feature adds, as `(feature env var, entry)`, and their shader-visible structs' mirrors. Without
-/// the feature neither the module nor the Rust structs exist.
-const FEATURE_ENTRIES: &[(&str, Entry)] = &[
-    (
-        "CARGO_FEATURE_WORLD_GPU_DRIVEN",
-        entry("gd_world_cull", &[]),
-    ),
-    (
-        "CARGO_FEATURE_RECEIVER_DEPTH_COMPUTE",
-        entry("gd_receiver_depth", &[]),
-    ),
-];
-const FEATURE_LAYOUTS: &[(&str, &str, &str)] = &[
-    (
-        "CARGO_FEATURE_WORLD_GPU_DRIVEN",
-        "CullRecord",
-        "crate::gfx::world::CullRecord",
-    ),
-    (
-        "CARGO_FEATURE_WORLD_GPU_DRIVEN",
-        "CullPush",
-        "crate::gfx::world::CullPush",
-    ),
-    (
-        "CARGO_FEATURE_RECEIVER_DEPTH_COMPUTE",
-        "ReceiverDepthPush",
-        "crate::gfx::receiver_depth::ReceiverDepthPush",
-    ),
+/// Feature `world-gpu-driven` adds the `gd_world_cull` module and the Rust mirrors of its structs.
+const CULL_LAYOUTS: &[(&str, &str)] = &[
+    ("CullRecord", "crate::gfx::world::CullRecord"),
+    ("CullPush", "crate::gfx::world::CullPush"),
 ];
 
 /// Compile-time algorithm choices: `(Cargo feature env var, shader define)`. Each enabled feature sets its define to
 /// 1 in every variant; the Rust side switches on the same feature with `cfg`. The features and which ones exclude
 /// each other are listed in `Cargo.toml`.
-const FEATURE_DEFINES: &[(&str, &str)] = &[
-    ("CARGO_FEATURE_SHADOW_PCF1", "GD_SHADOW_PCF1"),
-    ("CARGO_FEATURE_SHADOW_PCF3X3", "GD_SHADOW_PCF3X3"),
-    ("CARGO_FEATURE_SHADOW_PCF_VOGEL", "GD_SHADOW_PCF_VOGEL"),
-    ("CARGO_FEATURE_SHADOW_SLOPE_BIAS", "GD_SHADOW_SLOPE_BIAS"),
-    ("CARGO_FEATURE_SHADOW_CSM", "GD_SHADOW_CSM"),
-    ("CARGO_FEATURE_AA_FXAA_FAST", "GD_AA_FXAA_FAST"),
-    ("CARGO_FEATURE_POST_MERGED", "GD_POST_MERGED"),
-    ("CARGO_FEATURE_FX_INSTANCED_QUADS", "GD_FX_INSTANCED"),
-    ("CARGO_FEATURE_GLOW_BLUR_KAWASE", "GD_GLOW_KAWASE"),
-    ("CARGO_FEATURE_LIGHTS_TILED", "GD_LIGHTS_TILED"),
+const FEATURE_DEFINES: &[(&CStr, &str)] = &[
+    (c"CARGO_FEATURE_SHADOW_PCF1", "GD_SHADOW_PCF1"),
+    (c"CARGO_FEATURE_SHADOW_PCF3X3", "GD_SHADOW_PCF3X3"),
+    (c"CARGO_FEATURE_SHADOW_PCF_VOGEL", "GD_SHADOW_PCF_VOGEL"),
+    (c"CARGO_FEATURE_SHADOW_SLOPE_BIAS", "GD_SHADOW_SLOPE_BIAS"),
+    (c"CARGO_FEATURE_SHADOW_CSM", "GD_SHADOW_CSM"),
+    (c"CARGO_FEATURE_AA_FXAA_FAST", "GD_AA_FXAA_FAST"),
+    (c"CARGO_FEATURE_POST_MERGED", "GD_POST_MERGED"),
+    (c"CARGO_FEATURE_FX_INSTANCED_QUADS", "GD_FX_INSTANCED"),
+    (c"CARGO_FEATURE_GLOW_BLUR_KAWASE", "GD_GLOW_KAWASE"),
+    (c"CARGO_FEATURE_LIGHTS_TILED", "GD_LIGHTS_TILED"),
 ];
 
-fn on(feature: &str) -> bool {
-    std::env::var_os(feature).is_some()
+fn on(feature: &CStr) -> bool {
+    env::var(feature).is_some()
 }
 
-/// [`ENTRY_MODULES`] and the modules of the enabled features (`build` wants one `'static` slice).
-static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+fn run() -> i32 {
+    let manifest = env::var(c"CARGO_MANIFEST_DIR").expect("manifest dir");
+    let shaders = format!(manifest, "/src/gfx/shaders");
+    let gfx = env::var(c"DEP_ANVIL_GFX_SHADERS").expect("anvil-gfx shader directory");
+    println!("cargo:rerun-if-changed=build.rs");
     let copy = |e: &Entry| Entry {
         name: e.name,
         flags: e.flags,
         impossible: e.impossible,
     };
     let mut entries: Vec<Entry> = ENTRY_MODULES.iter().map(copy).collect();
-    entries.extend(
-        FEATURE_ENTRIES
-            .iter()
-            .filter(|(feature, _)| on(feature))
-            .map(|(_, e)| copy(e)),
-    );
-    entries
-});
-
-fn main() {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
-    let shaders = Path::new(&manifest).join("src/gfx/shaders");
-    let gfx =
-        PathBuf::from(std::env::var("DEP_ANVIL_GFX_SHADERS").expect("anvil-gfx shader directory"));
-    println!("cargo:rerun-if-changed=build.rs");
+    let cull = on(c"CARGO_FEATURE_WORLD_GPU_DRIVEN");
+    if cull {
+        entries.push(entry("gd_world_cull", &[]));
+    }
     let mut defines: Vec<&str> = FEATURE_DEFINES
         .iter()
         .filter(|(feature, _)| on(feature))
         .map(|&(_, define)| define)
         .collect();
     // anvil-gfx's `skin-affine` feature: the shared `anvil_mesh` module reads 3x4 bones, as the palettes written here.
-    if on("DEP_ANVIL_GFX_SKIN_AFFINE") {
+    if on(c"DEP_ANVIL_GFX_SKIN_AFFINE") {
         defines.push("ANVIL_SKIN_AFFINE");
     }
     let mut layouts: Vec<(&str, &str)> = LAYOUTS.to_vec();
-    layouts.extend(
-        FEATURE_LAYOUTS
-            .iter()
-            .filter(|(f, ..)| on(f))
-            .map(|&(_, s, r)| (s, r)),
-    );
-    anvil_shader_build::build(&shaders, &[gfx], &ENTRIES, &layouts, &defines);
+    if cull {
+        layouts.extend_from_slice(CULL_LAYOUTS);
+    }
+    anvil_shader_build::build(&shaders, &[gfx], &entries, &layouts, &defines);
+    0
 }

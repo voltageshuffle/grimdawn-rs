@@ -3,7 +3,7 @@ use super::*;
 
 /// What a hot-bar skill is waiting for (`Skill.availability`, read by `GameEngine::GenerateUISkillInfo`): 1 its
 /// cooldown, 2 energy, 4 its weapon configuration; anything else is ready ([`hot_state`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HotState {
     Ready,
     Cooldown,

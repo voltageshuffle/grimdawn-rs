@@ -29,12 +29,12 @@
 //!   skill use tolerance, against `World::GetDistance` (3-D) of the two coords.
 //! - "End" sets "RepositionForAttack" whose state data carries skill 0 (the "SuperAttack" state is entered with
 //!   `{target, 0, 0}`), so its `CloseEnoughToUseSkill` is false (an "invalid skill" error): it never goes to
-//!   "Attack", only to "Pursue" ([`crate::melee::MeleeAi::reposition`]).
+//!   "Attack", only to "Pursue" ([`gd_game_actors::melee::MeleeAi::reposition`]).
 //!
 //! PORT: draws use the port's RNG.
-use crate::combat::MonsterAi;
-use crate::monster_skills::MonsterSkills;
 use crate::prelude::*;
+use gd_game_actors::combat::MonsterAi;
+use gd_game_actors::monster_skills::MonsterSkills;
 use gd_game_core::casting::Casting;
 use gd_game_core::character::{CharState, Character};
 use gd_game_core::combat::{Combatant, ControllerClass, Dead};
@@ -51,15 +51,16 @@ impl Plugin for SynergyPlugin {
             Update,
             (init, update)
                 .chain()
-                .after(crate::monster_skills::MonsterSkillStage::Init)
-                .before(crate::monster_skills::MonsterSkillStage::Choose),
+                .after(gd_game_actors::monster_skills::MonsterSkillStage::Init)
+                .before(gd_game_actors::monster_skills::MonsterSkillStage::Choose),
         );
     }
 }
 
 /// `ControllerMonsterSynergy::m_sTeamPool`.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct TeamPool(pub u32);
+anvil_ecs::resources!(TeamPool);
 
 fn init(
     mut commands: Commands,
@@ -89,9 +90,13 @@ fn init(
         let attack = ms.attack;
         ms.set_kit(attack, specials);
         debug!(
-            "synergy {e}: {} (super {:?})",
+            "synergy ",
+            e,
+            ": ",
             m.record,
-            super_skill.as_ref().map(|s| &s.skill)
+            " (super ",
+            super_skill.as_ref().map_or("-", |s| s.skill.as_str()),
+            ")"
         );
         commands.entity(e).try_put(Synergy {
             mode: Mode::Idle,
@@ -138,11 +143,9 @@ fn disband(q: &mut Query<Row>, leader: Entity) {
             ms.mode = Mode::Idle;
         }
     }
-    debug!("synergy {leader}: disbanded");
+    debug!("synergy ", leader, ": disbanded");
 }
 
-#[allow(clippy::type_complexity)] // the engine system params
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn update(
     profiles: Res<Profiles>,
     mut commands: Commands,
@@ -234,7 +237,7 @@ fn update(
                     > my_radius
                         + tcb.radius
                         + sup.range
-                        + crate::monster_skills::SKILL_USE_TOLERANCE
+                        + gd_game_actors::monster_skills::SKILL_USE_TOLERANCE
                 {
                     continue;
                 }
@@ -250,9 +253,16 @@ fn update(
                 pool.0 += 1;
                 let id = pool.0;
                 debug!(
-                    "synergy {e}: team {id} of {} led by {} on {target}",
+                    "synergy ",
+                    e,
+                    ": team ",
+                    id,
+                    " of ",
                     members.len(),
-                    leader.0
+                    " led by ",
+                    leader.0,
+                    " on ",
+                    target
                 );
                 for (m, _) in &members {
                     let Ok((_, mut ms, mut ai, ..)) = q.get_mut(*m) else {
@@ -288,9 +298,9 @@ fn update(
                             disband(&mut q, e);
                             continue;
                         };
-                        debug!("synergy {e}: super attack {}", sup.skill);
+                        debug!("synergy ", e, ": super attack ", sup.skill);
                         ms.used(&profiles, &data, &cb, sup.skill, sup.level_index);
-                        crate::monster_skills::start(
+                        gd_game_actors::monster_skills::start(
                             &mut commands,
                             &data,
                             e,

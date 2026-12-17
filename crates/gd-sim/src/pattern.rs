@@ -41,7 +41,7 @@
 //!   many that is.
 use crate::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pattern {
     Grid,
     Lines,
@@ -60,7 +60,7 @@ impl Pattern {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Params {
     pub pattern: Pattern,
     pub placement_radius: f32,
@@ -93,7 +93,7 @@ impl Params {
 
 /// A nav request (`NavManager`, Engine.dll): offsets from the centre; the
 /// answer is the blocked spot, if any.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Request {
     /// `RequestAndBlockNearPoint(at, spacing)`.
     Near { x: f32, z: f32, spacing: f32 },
@@ -280,7 +280,7 @@ fn len(o: (f32, f32)) -> f32 {
 /// `NavManager::RequestAndBlockRandomPointOnRadius`. The on-radius request has a `needPath`
 /// reachability test (`NavManager::HasPathTo`) and a sector layer test, but
 /// `Skill_AttackPattern::PickRingPoints` passes `false, -1`, which skips both, as here.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct NavBlock {
     circles: Vec<(f32, f32, f32)>,
 }

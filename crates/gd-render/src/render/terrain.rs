@@ -67,6 +67,7 @@
 use super::GdDefaults;
 use super::shadow::SceneBlocks;
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 use anvil_scene::image::ImageSampler;
 use anvil_scene::image::{TextureFormat, TextureViewDimension};
 use anvil_scene::mesh::Indices;
@@ -80,7 +81,7 @@ use gd_game_core::data::GameData;
 const LAYER_SIZE: u32 = 512;
 pub const MAX_LAYERS: usize = 16;
 
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct TerrainParams {
     /// xyz level origin, w layer count.
@@ -91,7 +92,9 @@ pub struct TerrainParams {
     pub layers: [Vec4; MAX_LAYERS],
 }
 
-#[derive(Debug, Clone)]
+anvil_base::unsafe_pod!(TerrainParams);
+
+#[derive(Clone)]
 pub struct GdTerrainMaterial {
     pub params: TerrainParams,
     pub colors: Handle<Image>,
@@ -297,7 +300,7 @@ impl TerrainCpu {
         images: &mut Assets<Image>,
         defaults: &GdDefaults,
     ) -> (Vec<TerrainChunk>, GdTerrainMaterial) {
-        debug_assert_eq!(self.colors.len(), self.layers.len() * layer_bytes());
+        debug_assert!(self.colors.len() == self.layers.len() * layer_bytes());
         let mut params = self.params;
         params.origin = origin.extend(params.origin.w);
         params.grid.z = if ultra { 1.0 } else { 0.0 };
@@ -376,7 +379,11 @@ const fn layer_bytes() -> usize {
 // `i` indexes the layer list, the layer table and the mask bit together. `high`: the terrain quality
 // ([`super::grass::GrassQuality`]), for the grass blades.
 #[allow(clippy::needless_range_loop)] // indexes several parallel grids
-pub fn build(t: &Terrain, data: &GameData, high: bool) -> anyhow::Result<TerrainCpu> {
+pub fn build(
+    t: &Terrain,
+    data: &GameData,
+    high: bool,
+) -> anvil_platform::error::Result<TerrainCpu> {
     let (w, h) = (t.width as usize, t.height as usize);
     let hgt = |x: usize, z: usize| t.heights[z.min(h - 1) * w + x.min(w - 1)];
     // TerrainRT normal (`TerrainRT::ComputeNormal`): (h[x−1]−h[x+1], 2, h[z−1]−h[z+1]), doubled at edges. From the
@@ -540,7 +547,7 @@ impl LayerTex {
 }
 
 /// The `TerrainType` records of a terrain's layers, as [`TerrainLayers::lend`] keys them.
-pub fn layer_keys(t: &Terrain) -> Vec<Sym> {
+pub fn layer_keys(t: &Terrain) -> ArrayVec<Sym, MAX_LAYERS> {
     t.layers
         .iter()
         .take(MAX_LAYERS)
@@ -556,7 +563,7 @@ pub fn layer_keys(t: &Terrain) -> Vec<Sym> {
 /// [`LAYERS_WARM`] layers used stay decoded.
 ///
 /// PORT: the engine frees a released resource 5 s after its last use; this keeps a count-bounded recent set instead.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct TerrainLayers {
     slots: Vec<LayerSlot>,
     /// Layers being decoded ([`TerrainLayers::ensure`]).
@@ -565,6 +572,7 @@ pub struct TerrainLayers {
     /// Bumped by [`TerrainLayers::clear`]: a bag lent before it is dropped on its return.
     epoch: u32,
 }
+anvil_ecs::resources!(TerrainLayers);
 
 struct LayerSlot {
     key: Sym,
@@ -699,7 +707,7 @@ impl TerrainLayers {
     }
 }
 
-fn load_tex(data: &GameData, path: &str) -> anyhow::Result<Vec<u8>> {
+fn load_tex(data: &GameData, path: &str) -> anvil_platform::error::Result<Vec<u8>> {
     let tex = Tex::parse_owned(data.vfs.read(path)?)?;
     let dds = &tex.frames[0];
     let rgba = dds.decode_rgba8(0)?;
@@ -722,12 +730,12 @@ fn decode_layer(data: &GameData, key: Sym) -> LayerTex {
     let rec = data.db.get(key.as_str());
     let s = |k: &str| rec.and_then(|r| r.str(k));
     let color = s("TextureFileName1")
-        .ok_or_else(|| anyhow::anyhow!("no TextureFileName1"))
+        .ok_or_else(|| anvil_platform::err!("no TextureFileName1"))
         .and_then(|p| load_tex(data, p));
     let normal = s("BumpMapFileName1").map(|p| load_tex(data, p));
     LayerTex {
         color: color.unwrap_or_else(|e| {
-            warn!("terrain layer {key}: {e:#}");
+            warn!("terrain layer ", key, ": ", e);
             solid([255, 0, 255, 255])
         }),
         normal: match normal {

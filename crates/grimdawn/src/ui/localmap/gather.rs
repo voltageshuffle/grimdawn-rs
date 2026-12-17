@@ -1,7 +1,7 @@
 use super::*;
+use anvil_platform::collections::ArrayVec;
 
 /// One map icon. `offset`: a Custom quad's quest `areaOffsetX` / `Y` (px along / across its facing).
-#[derive(Debug)]
 pub struct MapIcon {
     pub at: Vec3,
     pub kind: u8,
@@ -15,7 +15,6 @@ pub struct MapIcon {
 /// An icon's name, resolved only for the hovered icon ([`MapSources::label`]): record tags stay unresolved (`Tag`,
 /// `Npc`: description and profession tags); `Item` and `Quest` are read from the ground item / the quest log;
 /// `Grave` is the grave's tag with the player's name.
-#[derive(Debug)]
 pub enum Label {
     None,
     Tag(&'static str),
@@ -104,7 +103,7 @@ pub(super) struct RecIcon {
     /// `markerRange`; 0 is unbounded.
     range: f32,
     /// The marker's (`questFileN`, `taskUidN`), up to the first empty file.
-    quests: Box<[(&'static str, u32)]>,
+    quests: ArrayVec<(&'static str, u32), QUESTS>,
     area: Option<Area>,
 }
 
@@ -112,7 +111,9 @@ pub(super) struct RecIcon {
 static ICONS: gd_formats::arz::Side<RecIcon> = gd_formats::arz::Side::new();
 static NEXT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-const QUEST_FILES: [&str; 10] = [
+/// The `questFileN` / `taskUidN` fields a marker record has.
+const QUESTS: usize = 10;
+const QUEST_FILES: [&str; QUESTS] = [
     "questFile1",
     "questFile2",
     "questFile3",
@@ -124,7 +125,7 @@ const QUEST_FILES: [&str; 10] = [
     "questFile9",
     "questFile10",
 ];
-const TASK_UIDS: [&str; 10] = [
+const TASK_UIDS: [&str; QUESTS] = [
     "taskUid1",
     "taskUid2",
     "taskUid3",
@@ -149,7 +150,7 @@ impl RecIcon {
             .str("mapNuggetType")
             .and_then(nugget_type)
             .filter(|&k| k != 14 || custom.is_some());
-        let mut quests = Vec::new();
+        let mut quests = ArrayVec::new();
         for (file_key, uid_key) in QUEST_FILES.iter().zip(&TASK_UIDS) {
             let Some(file) = rec.str(file_key).filter(|f| !f.is_empty()) else {
                 break;
@@ -191,7 +192,7 @@ impl RecIcon {
             area_desc: rec.str("AreaDescription").unwrap_or(""),
             text_tag: rec.str("textTag").unwrap_or(""),
             range: rec.f32("markerRange").unwrap_or(0.0),
-            quests: quests.into_boxed_slice(),
+            quests,
             area,
         }
     }
@@ -233,10 +234,10 @@ impl RecIcon {
 
 /// What the map keeps between frames: the quest tasks of each record resolved against the story's quest log, and
 /// the ground items' icons under the loot filter.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct IconMemo {
     /// Per [`RecIcon::id`]: the (quest, task) indices its marker's `questFileN` / `taskUidN` resolve to.
-    quests: Vec<Option<Box<[(u32, u32)]>>>,
+    quests: Vec<Option<ArrayVec<(u32, u32), QUESTS>>>,
     /// The quest count `quests` was resolved against.
     quests_of: usize,
     /// Per ground item: its bitmap (`None`: hidden by the filter or no nugget for its rarity); outer `None`:
@@ -250,6 +251,7 @@ pub struct IconMemo {
     masteries: Vec<(Sym, bool)>,
     masteries_built: bool,
 }
+anvil_ecs::resources!(IconMemo);
 
 impl IconMemo {
     fn pairs(&mut self, ri: &RecIcon, log: &gd_story::story::quest::QuestLog) -> &[(u32, u32)] {
@@ -296,7 +298,7 @@ impl IconMemo {
             core::array::from_fn(|i| {
                 let key = gd_ui::character::rarity_key(i as u32)?;
                 rec.as_ref()?
-                    .str(&format!("{key}ItemMapNugget"))
+                    .str(&text!(key, "ItemMapNugget"))
                     .filter(|b| !b.is_empty())
             })
         })
@@ -357,7 +359,7 @@ pub(super) type Friends<'w, 's> = Query<
     ),
 >;
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct MapSources<'w, 's> {
     pub(super) friends: Friends<'w, 's>,
     pub(super) gates: Query<
@@ -418,7 +420,7 @@ pub struct MapSources<'w, 's> {
             &'static gd_game_core::world::MapPoint,
         ),
     >,
-    pub(super) devotion: Option<Res<'w, gd_game::devotion::DevotionState>>,
+    pub(super) devotion: Option<Res<'w, gd_game_core::devotion::DevotionState>>,
     pub(super) inv: Option<Res<'w, gd_game_core::inventory::Inventory>>,
     pub(super) filter: Option<Res<'w, gd_game::loot_filter::LootFilter>>,
     pub(super) styles: Res<'w, gd_game::item_style::ItemStyles>,
@@ -431,6 +433,7 @@ pub struct MapSources<'w, 's> {
     pub(super) values: Res<'w, gd_ui::HudValues>,
     pub(super) memo: ResMut<'w, IconMemo>,
 }
+}
 
 impl MapSources<'_, '_> {
     /// The hovered icon's name.
@@ -439,13 +442,13 @@ impl MapSources<'_, '_> {
         label: &'a Label,
         fonts: &'a FontCache,
         story: Option<&gd_story::story::Story>,
-    ) -> alloc::borrow::Cow<'a, str> {
-        use alloc::borrow::Cow;
+    ) -> anvil_platform::borrow::Cow<'a, str> {
+        use anvil_platform::borrow::Cow;
         match label {
             Label::None => Cow::Borrowed(""),
             Label::Tag(t) => Cow::Borrowed(fonts.tag(t)),
             Label::Npc(d, None) => Cow::Borrowed(fonts.tag(d)),
-            Label::Npc(d, Some(p)) => Cow::Owned(format!("{} - {}", fonts.tag(d), fonts.tag(p))),
+            Label::Npc(d, Some(p)) => Cow::Owned(format!(fonts.tag(d), " - ", fonts.tag(p))),
             Label::Grave => Cow::Owned(
                 fonts
                     .tag("tagGrave01")

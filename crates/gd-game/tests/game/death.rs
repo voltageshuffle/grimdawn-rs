@@ -2,10 +2,10 @@
 //! gives part of it back, and the respawn.
 use gd_game::death::Gravestone;
 use gd_game::play_stats::PlayCounts;
-use gd_game::player_orders::InteractTarget;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
 use gd_game_core::combat::{Combatant, Dead};
+use gd_game_core::player_orders::InteractTarget;
 use gd_game_core::progress::PlayerProgress;
 use gd_game_core::session::PlayerStart;
 
@@ -31,7 +31,7 @@ fn graves(g: &mut TestGame) -> Vec<(Entity, u64)> {
 
 /// Death costs experience (never below the level's start), leaves a stone
 /// worth part of it; using the stone gives that back.
-#[test]
+#[test_case]
 fn death_penalty_and_gravestone() {
     let Some((mut g, p)) = game() else { return };
     let rules = g.rules();
@@ -46,15 +46,15 @@ fn death_penalty_and_gravestone() {
     g.app.world_mut().entity_mut(p).insert(Dead { timer: 4.0 });
     g.step();
     let after = g.progress().progress.experience;
-    assert!(after < before && after >= start, "{before} -> {after}");
-    assert_eq!(g.app.world().resource::<PlayCounts>().deaths, 1);
+    assert!(after < before && after >= start);
+    assert!((g.app.world().resource::<PlayCounts>().deaths) == 1);
     let stones = graves(&mut g);
-    assert_eq!(stones.len(), 1);
+    assert!(stones.len() == 1);
     let (stone, redeem) = stones[0];
     assert!(redeem > 0 && redeem <= before - after);
     // Respawned after the dead timer, at the start point, alive.
     let back = g.run_until(600, |w| w.get::<Dead>(p).is_none());
-    assert!(back.is_some(), "no respawn");
+    assert!(back.is_some());
     assert!(
         g.get::<Transform>(p)
             .translation
@@ -67,6 +67,6 @@ fn death_penalty_and_gravestone() {
     g.get_mut::<Transform>(p).translation = at;
     g.get_mut::<InteractTarget>(p).0 = Some(stone);
     g.step();
-    assert_eq!(g.progress().progress.experience, after + redeem);
+    assert!(g.progress().progress.experience == after + redeem);
     assert!(graves(&mut g).is_empty());
 }

@@ -20,7 +20,7 @@
 //! `FxPush::record` (a ribbon still uses `firstInstance`). The emitter's mesh is then one placeholder quad
 //! (`crate::fx::FxAssets::emitter_quads`) that only gives the draw entity its transform and sort centre.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
 use anvil_gfx::gpu;
@@ -82,7 +82,7 @@ impl FxDraw {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct FxPush {
     pub(super) view: u64,
     pub(super) globals: u64,
@@ -92,8 +92,10 @@ pub(super) struct FxPush {
     pub(super) record: u32,
 }
 
+anvil_base::unsafe_pod!(FxPush);
+
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct FxRecord {
     pub(super) world_from_local: Mat4,
     /// x = orientVertically, y/z = uv scroll per second, w = soft-edge fade distance (view metres).
@@ -104,6 +106,8 @@ pub(super) struct FxRecord {
     pub(super) tex: u32,
     pub(super) smp: u32,
 }
+
+anvil_base::unsafe_pod!(FxRecord);
 
 /// The pipeline variant: blend × entry pair × soft × depth test.
 #[derive(Clone, Copy)]
@@ -137,7 +141,7 @@ impl FxPipelines {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let mut s = Self {
             variants: [None; 16],
         };
@@ -162,7 +166,7 @@ impl FxPipelines {
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
         v: FxVariant,
-    ) -> Result<(), alloc::string::String> {
+    ) -> Result<(), anvil_platform::string::String> {
         if self.variants[usize::from(v.index())].is_some() {
             return Ok(());
         }
@@ -239,7 +243,6 @@ struct RecordedDraw {
 impl FxFrame {
     /// Prepare the frame's records + draw list. `scene_depth` is the scene depth after
     /// the opaque passes (the soft draws fade against it); `None` draws soft items hard-edged.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,

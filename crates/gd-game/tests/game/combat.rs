@@ -1,8 +1,8 @@
 //! Headless fights on flat ground: a monster attacks the player, the
 //! player kills a monster, casts land.
-use gd_game::combat::MonsterKilled;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_actors::combat::MonsterKilled;
 use gd_game_core::casting::CastRequest;
 use gd_game_core::casting::Caster;
 use gd_game_core::combat::{Combatant, Dead};
@@ -27,37 +27,33 @@ fn killed(w: &World, e: Entity) -> bool {
 }
 
 /// A level-54 zombie next to the player notices it and hits it.
-#[test]
+#[test_case]
 fn monster_attacks_player() {
     let Some((mut g, p)) = game() else { return };
     let z = g.spawn_monster(ZOMBIE, 54, Vec3::new(2.0, 0.0, 0.0));
     let full = g.get::<Combatant>(p).life;
     let hit = g.run_until(900, |w| w.get::<Combatant>(p).unwrap().life < full);
-    assert!(hit.is_some(), "the zombie never hit");
-    assert_eq!(
-        g.get::<Combatant>(z).target,
-        Some(p),
-        "the zombie targets the player"
-    );
+    assert!(hit.is_some());
+    assert!((g.get::<Combatant>(z).target) == Some(p));
 }
 
 /// The player holds the attack on a weak zombie (every frame asks for the next use) until it dies.
-#[test]
+#[test_case]
 fn player_kills_monster() {
     let Some((mut g, _)) = game() else { return };
     let z = g.spawn_monster(ZOMBIE, 1, Vec3::new(2.0, 0.0, 0.0));
     let mut died = false;
     let frames = g.run_until(900, |w| {
         died |= killed(w, z);
-        w.write_message(gd_game::player_orders::PlayerOrder::Attack(z));
+        w.write_message(gd_game_core::player_orders::PlayerOrder::Attack(z));
         w.get::<Dead>(z).is_some()
     });
-    assert!(frames.is_some(), "the zombie survived");
-    assert!(died, "MonsterKilled was sent");
+    assert!(frames.is_some());
+    assert!(died);
 }
 
 /// A hotbar cast at a monster spends energy and kills it.
-#[test]
+#[test_case]
 fn cast_request_kills_monster() {
     let Some((mut g, p)) = game() else { return };
     g.get_mut::<Loadout>(p)
@@ -76,7 +72,7 @@ fn cast_request_kills_monster() {
         scripted: false,
     });
     let spent = g.run_until(120, |w| w.get::<Caster>(p).unwrap().energy < energy);
-    assert!(spent.is_some(), "no energy spent");
+    assert!(spent.is_some());
     let frames = g.run_until(600, |w| w.get::<Dead>(z).is_some());
-    assert!(frames.is_some(), "the missile never killed the zombie");
+    assert!(frames.is_some());
 }

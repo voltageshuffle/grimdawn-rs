@@ -19,9 +19,9 @@
 //!
 //! ## Camera shake (`Game.ScreenShake`, LUA-15)
 //! The engine's `Game.ScreenShake(vec, secs, amplitude)` is a game event type 7 → the same
-//! `GameCamera::Update` shake as a skill's (`gd_render::camera::apply_shake`, the [`CameraShake`]
+//! `GameCamera::Update` shake as a skill's (`gd_render::camera::apply_shake`, the [`gd_game_core::visuals::CameraShake`]
 //! message). The story host sets and decays [`ScreenShake`] (amplitude + seconds left); this bridge only
-//! reads it, forwarding each new shake (`seq`) to the camera as a [`CameraShake`].
+//! reads it, forwarding each new shake (`seq`) to the camera as a [`gd_game_core::visuals::CameraShake`].
 //! PORT: the resource carries no position, so the shake is the player's own (`own`, always applied).
 use crate::prelude::*;
 use anvil_platform::collections::{HashMap, HashSet};
@@ -61,8 +61,8 @@ impl Plugin for StoryViewPlugin {
 
 const SAY_ROOT: RootTag = RootTag("say");
 
-#[derive(Component)]
 struct SayView;
+anvil_ecs::components!(SayView);
 
 struct Entry {
     container: Entity,
@@ -159,9 +159,14 @@ fn say_bubbles(
             if text.is_empty() {
                 continue;
             }
-            let root = *state
-                .root
-                .get_or_insert_with(|| spawn_root(&mut commands, SAY_ROOT, 1, &mut assets.seq));
+            let root = *state.root.get_or_insert_with(|| {
+                spawn_root(
+                    &mut commands,
+                    SAY_ROOT,
+                    gd_ui_kit::Z_WORLD_TEXT,
+                    &mut assets.seq,
+                )
+            });
             let mut ui = assets.ui(
                 &mut commands,
                 &data,
@@ -266,7 +271,7 @@ fn say_bubbles(
     });
 }
 
-/// Forwards a new [`ScreenShake`] (by `seq`) to the render camera; [`gd_render::camera::apply_shake`]
+/// Forwards a new [`ScreenShake`] (by `seq`) to the render camera; `gd_render::camera::apply_shake`
 /// runs the offset.
 fn screen_shake(
     shake: Res<ScreenShake>,

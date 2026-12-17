@@ -1,11 +1,11 @@
 //! The HDR finish pass: the float scene target ([`HDR_FORMAT`]) copied onto the UNORM
-//! swapchain. The drawers light in gamma space with values above 1 (env[4].x clamps at 65504,
+//! swapchain. The drawers light in gamma space with values above 1 (`env[4].x` clamps at 65504,
 //! the float16 max). With `hdrLighting` on, the engine's tonemapPS curve is applied; otherwise
 //! the copy clamps to the UNORM range. Bloom / enhancement run after it, in [`post`](super::post).
 //!
 //! One fullscreen triangle, no vertex buffers; the HDR texture is read through its bindless index (`TonemapPush`).
 //!
-//! Feature `aa-fxaa-fast`: [`TonemapPass::record_luma`] writes the frame's luma to alpha too, for the frame the fast
+//! Feature `aa-fxaa-fast`: `TonemapPass::record_luma` writes the frame's luma to alpha too, for the frame the fast
 //! FXAA reads when no grade pass runs before it ([`post`](super::post)).
 
 use anvil_gfx::gpu;
@@ -21,12 +21,14 @@ pub const HDR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 pub const HDR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg11b10Float;
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct TonemapPush {
     pub(super) hdr: u32,
     pub(super) smp: u32,
     pub(super) enabled: u32,
 }
+
+anvil_base::unsafe_pod!(TonemapPush);
 
 pub struct TonemapPass {
     pipeline: gpu::RenderPipeline,
@@ -38,7 +40,7 @@ impl TonemapPass {
     pub fn new(
         gfx: &gpu::Device,
         swapchain_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_tonemap", &[])?;
         let target = [Some(gpu::ColorTargetState {
             format: swapchain_format,

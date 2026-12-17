@@ -2,7 +2,7 @@
 //! slots and material; this drawer reaches the live slots through the frame's `ShaderBufferFrame` address and
 //! draws instanced quads after water, with the opaque depth loaded and no depth writes.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::math::Vec4;
 
@@ -17,7 +17,7 @@ use anvil_gfx::view::ViewAddrs;
 const VERTICES_PER_RIPPLE: u32 = 6;
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct RipplePush {
     pub(super) view: u64,
     /// The slot buffer: a header vec4 (x = count as u32 bits), then two vec4s per ripple.
@@ -28,6 +28,8 @@ pub(super) struct RipplePush {
     pub(super) _pad: [u32; 2],
 }
 
+anvil_base::unsafe_pod!(RipplePush);
+
 pub struct RipplePipelines {
     pipeline: gpu::RenderPipeline,
 }
@@ -37,7 +39,7 @@ impl RipplePipelines {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_ripple", &[])?;
         let targets = state::target(format, Some(gpu::BlendState::ALPHA_BLENDING));
         let depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
@@ -67,7 +69,6 @@ pub struct RippleFrame {
 }
 
 impl RippleFrame {
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         addrs: ViewAddrs,
@@ -95,7 +96,7 @@ impl RippleFrame {
             let Some(header) = data.first() else { continue };
             // The shader reads `count` ripples without bounds checks: the header and its data are written together.
             let count = header[0].to_bits().min(((data.len() - 1) / 2) as u32);
-            debug_assert_eq!(count, header[0].to_bits(), "ripple count exceeds its data");
+            debug_assert!(count == header[0].to_bits());
             if count == 0 {
                 continue;
             }

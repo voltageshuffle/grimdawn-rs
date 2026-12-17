@@ -31,6 +31,7 @@
 //!   the new item given (`Player::GiveSetItemToCharacter`: into the shown
 //!   convert tab's slot).
 use crate::prelude::*;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
@@ -40,7 +41,7 @@ pub const TABLE: &str = "records/ui/inventor/convertpanel/convert_table.dbr";
 /// How far (levels) a random target set's `itemLevel` may be from the item's.
 pub(crate) const LEVEL_RANGE: i32 = 12;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SetFormula {
     pub record: String,
     cost: Option<gd_rules::expr::Expr>,
@@ -54,9 +55,9 @@ impl SetFormula {
         let reagents = (1..=6)
             .filter_map(|n| {
                 let name = rec
-                    .str(&format!("reagent{n}BaseName"))
+                    .str(&text!("reagent", n, "BaseName"))
                     .filter(|s| !s.is_empty())?;
-                let q = rec.i32(&format!("reagent{n}Quantity")).unwrap_or(0);
+                let q = rec.i32(&text!("reagent", n, "Quantity")).unwrap_or(0);
                 (q > 0).then(|| (name.to_owned(), q as u32))
             })
             .collect();

@@ -1,6 +1,7 @@
 //! The click-modifier keyboard ([`ClickKeys`]) and the world-click input stages ([`CastInputStage`]).
 use crate::prelude::*;
 
+anvil_ecs::system_param! {
 /// The keyboard with the held click modifiers: Stationary Attack (action 39, default Shift) and Force Move (action
 /// 50, default F). `Grim Dawn.exe` key handler `InGameUI::HandleKeyEvent`: each sets its byte of the input
 /// controller while a bound key is down (39 → `InGameUI.stationaryHeld`, 50 → `InGameUI.forceMoveHeld`;
@@ -8,19 +9,24 @@ use crate::prelude::*;
 /// to `ControllerPlayer::HandleActionFromMouse` (the press attacks in
 /// place, also on empty ground) and, with the force-move byte, skips the pick of the object under the cursor (the
 /// press acts on the ground point). Derefs to the keyboard, so a system's `keys` can be this.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct ClickKeys<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     bindings: Res<'w, gd_ui_kit::keys::KeyBindings>,
 }
+}
 
 /// The world-click input of casting, in order: `Cursor` records the world point, `Armed` handles an armed slot's click, `Cast` the key / button casts. The UI systems that must see the mouse first order before these.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CastInputStage {
     Cursor,
     Armed,
     Cast,
 }
+anvil_ecs::system_sets!(CastInputStage {
+    Cursor,
+    Armed,
+    Cast
+});
 
 impl ClickKeys<'_> {
     pub fn stationary(&self) -> bool {

@@ -10,11 +10,12 @@ use gd_game_core::stack::count;
 use gd_game_core::stash::Stash;
 
 /// `amount` of the stack at `from` (a bag or stash cell of it) goes on the cursor.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SplitRequest {
     pub from: ItemLoc,
     pub amount: u32,
 }
+anvil_ecs::messages!(SplitRequest);
 
 fn stack_mut<'a>(
     inv: &'a mut Inventory,
@@ -59,9 +60,13 @@ fn apply_splits(
         let mut part = src.clone();
         part.stack_count = n;
         info!(
-            "stack: split {n} of {} off (left {})",
+            "stack: split ",
+            n,
+            " of ",
             part.base_name.rsplit('/').next().unwrap_or(""),
-            src.stack_count
+            " off (left ",
+            src.stack_count,
+            ")"
         );
         inv.held = Some(part);
         inv.changed();

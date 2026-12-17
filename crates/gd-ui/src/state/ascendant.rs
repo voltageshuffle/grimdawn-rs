@@ -1,7 +1,7 @@
 //! The altar window's state ([`AltarMenu`]): the binary's `ascendant.rs` opens it, `gd_ui::altar` draws it.
 use crate::prelude::*;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AltarMenu {
     pub open: bool,
     /// The altar it was opened at (`AltarWindow.altarId`); `None` (opened by the Altar Window key): a view of the
@@ -13,6 +13,7 @@ pub struct AltarMenu {
     pub tab: u8,
     pub scroll: [f32; 3],
 }
+anvil_ecs::resources!(AltarMenu);
 
 impl AltarMenu {
     /// Opens the window at `altar` (`None`: the view) with the boxes `offering`; the tab stays as last shown

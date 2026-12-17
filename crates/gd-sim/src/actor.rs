@@ -72,16 +72,19 @@ use crate::attributes::{CharAttr, CombatType};
 use crate::combat::{
     self, AttackKind, AttackerScaling, DamageScale, Defender, Defense, ReductionInfo, WeaponDamage,
 };
+use crate::equip::WORN_SLOTS;
 use crate::prelude::*;
 use crate::stat;
 use crate::stat_map::{Gated, Stats, StatsExt, add_gated, def_of, sort_gated, syms};
 use crate::stats::*;
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::sync::{LazyLock, Once};
 use core::cell::Cell;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
-use spin::{LazyLock, Once};
 
 mod bake;
 mod display;
@@ -90,13 +93,14 @@ mod retaliation;
 mod rules;
 
 pub use crate::combat::is_dot_damage;
+use anvil_platform::text;
 use bake::bake_of;
 pub use display::*;
 pub use monster::*;
 pub use retaliation::*;
 pub use rules::*;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Profile {
     pub level: i32,
     pub sheet: CharacterSheet,
@@ -111,9 +115,10 @@ pub struct Profile {
     /// The part of [`Self::protection`] the sheet's armor window counts in an armor piece's region: the armor of its
     /// component, augment and completion bonus (`CharacterWindow::UpdatePage1` totals each worn slot's own
     /// accumulator; hits see those entries as regionless).
-    pub slot_armor: Vec<(Region, f32)>,
+    /// At most one entry per worn item ([`crate::equip::WORN_SLOTS`]).
+    pub slot_armor: ArrayVec<(Region, f32), WORN_SLOTS>,
     pub absorption: f32,
-    pub resistances: Vec<(CombatType, f32)>,
+    pub resistances: Resistances,
     pub attack_speed: f32,
     /// Capped run, attack and cast speed ([`speed_caps`] unslowed; 1 = record speed 1.0).
     pub speeds: [f32; 3],
@@ -183,7 +188,7 @@ impl Profile {
 /// ([`Profile::off_hand`]), a charged skill's own attack reads `totals` without that skill's
 /// passive offensive modifiers ([`Attacker::without_skill`]). [`Attacker::total`] is the attack's
 /// one reading of `totals`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Attacker<'a> {
     pub profile: &'a Profile,
     hands: Option<&'a HandFlats>,
@@ -285,7 +290,7 @@ pub fn active_cost(prof: &Record, li: usize, mods: &[(&Record, usize)]) -> [f32;
 /// attribute is its own entry (an item store never merges global attributes, `DamageAttributeDur::MergeDamage`; each
 /// takes its own `GetAttributeId` slot), so two global DoTs of one type in a store roll apart and stack in the
 /// defender's DotManager ([`CachedGroup::owners`]).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct GlobalGroup {
     pub chance: f32,
     pub all: Vec<Stats>,
@@ -297,7 +302,7 @@ pub struct GlobalGroup {
 
 /// The two weapons' own flat damage of a dual wielder (base damage, flat
 /// typed damage, DoTs): `totals` holds the main weapon's.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct HandFlats {
     pub main: Stats,
     pub off: Stats,
@@ -323,7 +328,7 @@ pub struct HandFlats {
 /// them, so one slot per instance gives the same numbers. A source also holds its retaliation DoT fields
 /// (`ItemEquipment::GetRetaliationAttributes`, same owner) and its `retaliationDamageMultModifier`, one multiplier
 /// per attribute record ([`is_dot_field`]; `retaliation_damage` rolls and applies them per source).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DotSource {
     /// The owner's stable id ([`item_dot_owner`] for an item instance,
     /// the port's hash of the record path for a skill / passive / pak record).
@@ -338,7 +343,7 @@ pub struct DotSource {
 /// `Monster::ContributeGameBalanceOffensiveDamageAttributes`), a skill's (`SkillBuff::CollectPassiveOffensiveDamageAttributes`
 /// and its siblings: each character has skill objects of its own) or an item's, so two monsters of one record never
 /// share a slot. The key is built here from the record, and the hit mixes the attacker into it
-/// (`gd_game::afflictions::Afflictions::receive`: bit 0 clear). The one exception is a pet bonus, whose attributes carry the main player's id whichever
+/// (`gd_game_actors::afflictions::Afflictions::receive`: bit 0 clear). The one exception is a pet bonus, whose attributes carry the main player's id whichever
 /// pet attacks (`GameEngine::ContributePetBonusOffensiveDamageAttributes`): such a record's owner is its attribute id
 /// ([`DOT_SLOT_FIELD`], below [`SHARED_OWNERS`]) and its key's bit 0 is set, which tells the hit to leave it alone.
 pub fn dot_source_key(owner: u64, field: Sym) -> u64 {
@@ -350,7 +355,7 @@ pub fn dot_source_key(owner: u64, field: Sym) -> u64 {
 pub(crate) const SHARED_OWNERS: u64 = 64;
 
 /// The field a pet bonus's damage-over-time record carries: its attribute id in the bonus's damage store, the shared
-/// owner of its slot (`gd_game::pets::bonuses`).
+/// owner of its slot (`gd_game_actors::pets::bonuses`).
 pub const DOT_SLOT_FIELD: &str = "petBonusDotSlot";
 
 /// An item instance's owner id: its base, affixes and seeds hashed (two rolls of the same base are distinct
@@ -395,14 +400,14 @@ fn is_dot_def(d: &crate::attributes::FieldDef) -> bool {
 /// never join an attack ([`ItemSums::of`]).
 fn shield_dots(dots: &mut Vec<DotSource>) {
     dots.retain_mut(|d| {
-        d.fields.retain(|k, _| is_retaliation_field(*k));
+        d.fields.retain(|k, _| is_retaliation_field(k));
         !d.fields.is_empty()
     });
 }
 
 fn push_dot_source(sources: &mut Vec<DotSource>, owner: u64, fields: &Stats) {
     let mut dot = Stats::default();
-    for (&k, &v) in fields {
+    for (k, &v) in fields {
         if is_dot_field(k) {
             dot.add(k, v);
         }
@@ -493,7 +498,7 @@ fn is_hand_flat(key: Sym) -> bool {
 
 /// Summed `offensive*` / `defensive*` / `retaliation*` / skill fields under construction: the unconditional sums and
 /// the chance-gated instances ([`Gated`]; a profile sorts them into roll order, [`finish`]).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Totals {
     pub plain: Stats,
     pub gated: Vec<Gated>,
@@ -506,7 +511,7 @@ pub struct Totals {
 /// the sheet's damage accumulator weighs each by its own chance
 /// (`CombatDisplayAccumulator::GetChanceMultiplier`), so a gated 15 fire next to an ungated 4 - 7 fire shows
 /// 4 + 4.5 - 7 + 4.5, not (19 - 22) × 30 %), their DoT sources, global-chance groups and conversions.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AttrSums {
     totals: Totals,
     dots: Vec<DotSource>,
@@ -557,7 +562,7 @@ impl AttrSums {
 
 /// What a worn item adds to a profile ([`AttrSums`] of its attributes plus the hand and armor rules), summed once
 /// per resolved item ([`crate::items::resolve::ResolvedItem::sums`]).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ItemSums {
     /// The fields no hand reads as its own flat damage ([`is_hand_flat`]). The armor is the item's own entry
     /// ([`item_armor`]); a shield's flat fields are in neither part, as they never join an attack.
@@ -599,15 +604,15 @@ impl ItemSums {
         let (own, extra_armor) = item_armor(i);
         set_own_armor(&mut plain, own);
         if shield {
-            plain.retain(|k, _| !is_hand_flat(*k));
+            plain.retain(|k, _| !is_hand_flat(k));
             gated.retain(|g| !is_hand_flat(g.field));
             shield_dots(&mut dots);
             for g in &mut groups {
                 for fields in &mut g.all {
-                    fields.retain(|k, _| !is_hand_flat(*k));
+                    fields.retain(|k, _| !is_hand_flat(k));
                 }
                 for (_, fields) in &mut g.one_of {
-                    fields.retain(|k, _| !is_hand_flat(*k));
+                    fields.retain(|k, _| !is_hand_flat(k));
                 }
             }
         }
@@ -666,7 +671,7 @@ impl Profile {
 /// ([`global_parts`]), the chance-gated modifiers and instances of `gated` ([`gate_of`]), the defender's
 /// profile-derived defenses ([`defender`]) and the dense per-source offense values ([`SLOTS`], [`SlotVals`]), all
 /// derived from `totals`. A profile must be complete before the first attack reads it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CombatCache {
     groups: Vec<CachedGroup>,
     /// Chance-gated % modifiers (`OffenseModifier` / `OffenseDurationModifier`
@@ -713,7 +718,7 @@ impl CombatCache {
 /// plain names and its DoT owner key (attribute class + chance: the engine
 /// rolls one instance per attribute per source; the port groups same-class
 /// same-chance fields of the totals).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ChanceInstance {
     chance: f32,
     fields: Stats,
@@ -722,7 +727,7 @@ struct ChanceInstance {
 }
 
 /// One [`GlobalGroup`]'s deterministic attribute split ([`cache_attrs`]), one entry per attribute.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedGroup {
     all: Vec<CachedAttrs>,
     one_of: Vec<CachedAttrs>,
@@ -741,7 +746,7 @@ struct CachedGroup {
 }
 
 /// One global store's offense attributes, split by kind.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct CachedAttrs {
     mods: Vec<(Sym, f32)>,
     dmg: Vec<(Sym, f32)>,
@@ -779,7 +784,7 @@ fn cache_attrs(fields: &Stats) -> CachedAttrs {
 }
 
 /// The cache slot of a [`Profile`]: a clone starts empty, as it may change `totals`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct CombatMemo(Once<CombatCache>);
 
 impl Clone for CombatMemo {
@@ -1096,7 +1101,7 @@ fn offense_defs() -> impl Iterator<Item = &'static crate::attributes::FieldDef> 
     DEFS.iter().copied()
 }
 
-/// One offense attribute slot of [`SLOTS`]: a catalog definition [`collect_source`] reads, in the per-attack roll
+/// One offense attribute slot of [`SLOTS`]: a catalog definition [`dense_from`] reads, in the per-attack roll
 /// order (OffenseBase, Offense, OffenseDuration, OffenseCrowdControl). [`SlotVals`] is indexed by these slots.
 #[derive(Clone, Copy)]
 struct SlotDef {
@@ -1129,8 +1134,8 @@ enum DotKind {
 }
 
 /// One slot's raw field values from a source (0 when absent): min, max, chance, duration min/max.
-/// The clamps / chance filter [`collect_source`] applies are the engine's, done per attack on these.
-#[derive(Clone, Copy, Default, Debug)]
+/// The clamps / chance filter [`dense_from`] applies are the engine's, done per attack on these.
+#[derive(Clone, Copy, Default)]
 struct SlotVals([f32; 5]);
 
 const SV_MIN: usize = 0;
@@ -1219,7 +1224,7 @@ static SLOTS: LazyLock<Vec<SlotDef>> = LazyLock::new(|| {
             });
         }
     }
-    assert_eq!(v.len(), OFFENSE_SLOTS, "offense slot count mismatch");
+    assert!(v.len() == OFFENSE_SLOTS);
     v
 });
 
@@ -1250,8 +1255,8 @@ static GLOBAL_DEFS: LazyLock<Vec<GlobalDef>> = LazyLock::new(|| {
             let stem = def.global_stem()?;
             Some(GlobalDef {
                 def,
-                global: Sym::new(&format!("{stem}Global")),
-                xor: Sym::new(&format!("{stem}XOR")),
+                global: Sym::new(&text!(stem, "Global")),
+                xor: Sym::new(&text!(stem, "XOR")),
                 load_index: def.load_index(),
             })
         })
@@ -1497,7 +1502,7 @@ fn finish(
         // The bonus protection of sets, passives and devotions (items' is folded in beforehand, `item_armor`).
         protection: t(stat!("defensiveProtection")) + t(stat!("defensiveBonusProtection")),
         armor_regions: Vec::new(),
-        slot_armor: Vec::new(),
+        slot_armor: ArrayVec::new(),
         absorption: if t(stat!("defensiveAbsorption")) > 0.0 {
             t(stat!("defensiveAbsorption"))
         } else {
@@ -1688,7 +1693,7 @@ fn player_inner(
 }
 
 /// A character skill attribute summed over gear and passives (`SkillManager::GetTotalSkillAttribute`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SkillAttr {
     CooldownReduction,
     ManaCostReduction,
@@ -1736,7 +1741,7 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Hit {
     pub missed: bool,
     pub critical: bool,
@@ -1776,7 +1781,7 @@ pub struct Hit {
 }
 
 /// A hit's scalar outcome, for messages that outlive the hit's lists ([`Hit::summary`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct HitSummary {
     pub missed: bool,
     pub critical: bool,
@@ -1865,7 +1870,7 @@ pub fn debuffed_defensive_ability(p: &Profile, debuffs: &Debuffs) -> f32 {
 
 /// Debuffs active on a character (`DurationDamageManager` fixed damage:
 /// the largest active value per type, `GetFixedDamage`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Debuffs(pub Vec<(CombatType, f32)>);
 
 impl Debuffs {
@@ -2259,9 +2264,9 @@ struct TypeFields {
     /// [`dot_mod`]: the `OffenseDurationModifier` (modifier, duration
     /// modifier) fields of the type.
     dot: Vec<(Option<Sym>, Option<Sym>)>,
-    /// [`retaliation_modifier_of`]: `RetaliationModifier` modifier fields.
+    /// `retaliation_modifier_of`: `RetaliationModifier` modifier fields.
     ret_hit: Vec<Sym>,
-    /// [`retaliation_modifier_of`] (DoT): `RetaliationDurationModifier`
+    /// `retaliation_modifier_of` (DoT): `RetaliationDurationModifier`
     /// modifier fields.
     ret_dot: Vec<Sym>,
     /// [`modify_retaliation`]: `RetaliationDurationModifier` duration
@@ -3390,7 +3395,8 @@ pub fn player_from_items(
         .position(|(n, i)| Some(n) != main && i.sums(db).main_hand);
     let mut hands = HandFlats::default();
     let mut extra_armor = 0.0;
-    let mut slot_armor: Vec<(Region, f32)> = Vec::new();
+    let mut slot_armor = ArrayVec::new();
+    debug_assert!(items.len() <= WORN_SLOTS);
     // Each entry's DoT sources ([`ItemSums::dots`]): a shield deals none, and a dual wielder's weapons keep
     // theirs for their own hand.
     let mut item_dots: Vec<DotSource> = Vec::new();
@@ -3419,13 +3425,13 @@ pub fn player_from_items(
             item_dots.extend(sums.dots.iter().cloned());
         }
         for (k, v) in &sums.rest.plain {
-            add_item_field(&mut totals.plain, &mut regions, sums.region, *k, *v);
+            add_item_field(&mut totals.plain, &mut regions, sums.region, k, *v);
         }
         for &g in &sums.rest.gated {
             add_gated(&mut totals.gated, g);
         }
         if Some(n) != left {
-            for (&k, &v) in &sums.flat.plain {
+            for (k, &v) in &sums.flat.plain {
                 // A non-weapon's flat physical (`DamageAttribute_Physical`) is a base physical that merges into the
                 // main weapon's (`Character::GetEquipArmorDamageAttributes`); only a weapon's stays in its hand.
                 if Some(n) != main
@@ -3452,7 +3458,7 @@ pub fn player_from_items(
         })
         .collect();
     for (_, sums) in &set_sums {
-        for (&k, &v) in &sums.totals.plain {
+        for (k, &v) in &sums.totals.plain {
             add_item_field(&mut totals.plain, &mut regions, None, k, v);
         }
         for &g in &sums.totals.gated {

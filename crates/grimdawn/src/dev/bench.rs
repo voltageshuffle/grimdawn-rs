@@ -5,12 +5,15 @@
 //! - `geometry`: a large field of level meshes, most of it outside the view (culling, draw submission).
 //! - `chars`: idle animated monsters (animation, skinning, character draws).
 //! - `world`: a new character's start in the real world (terrain, water, grass, decals, level lights).
+//! - `horde[-<n>]`: `n` monsters fighting, ordered around, killed and respawned in waves ([`super::horde`]).
 //!
-//! Vsync is forced off. Once the scene is in (`world`: the streamed area around the player is loaded) and
-//! [`SETTLE_SECS`] passed, [`WARMUP`] frames run, then [`RECORD`] frames are measured: the wall time between
-//! frame starts, its CPU part (wall minus the time blocked on the GPU fence, acquire and present) and the GPU
+//! Vsync is forced off. Once the scene is in (`world`: the streamed area around the player is loaded; `horde`: its
+//! first fill) and [`SETTLE_SECS`] passed, [`WARMUP`] frames run, then [`RECORD`] frames are measured: the wall time
+//! between frame starts, its CPU part (wall minus the time blocked on the GPU fence, acquire and present) and the GPU
 //! time (timestamps, first to last pass). p50 / p99 / mean / max of each go to `<out.json>` (default
-//! `target/bench/<scene>.json`), then the game exits. `scripts/bench` runs the scenes on the profiling build.
+//! `target/bench/<scene>.json`), then the game exits. Also there: hitches, and entities, heap and resident set at the
+//! first and last measured frame; `horde` adds its counts and kill / respawn / other frame times. `scripts/bench`
+//! runs the scenes on the profiling build.
 use crate::prelude::*;
 use anvil_platform::time::Instant;
 use anvil_scene::window::PresentMode;
@@ -84,10 +87,14 @@ pub(super) fn plugin(app: &mut App) {
     if app.world().resource::<Hooks>().render.bench.is_none() {
         return;
     }
+    if let Some(n) = super::horde::size(scene_of(app.world().resource::<Hooks>()).0) {
+        super::horde::plugin(app, n);
+    }
     app.init_resource::<Bench>()
         .add_systems(First, measure)
         .add_systems(Update, spawn_scene)
-        .add_systems(PostUpdate, no_vsync);
+        .add_systems(PostUpdate, no_vsync)
+        .add_systems(Last, census.run_if(|b: Res<Bench>| b.done));
 }
 
 fn scene_of(hooks: &Hooks) -> (&str, Option<&str>) {
@@ -96,11 +103,39 @@ fn scene_of(hooks: &Hooks) -> (&str, Option<&str>) {
         .map_or((spec, None), |(scene, out)| (scene, Some(out)))
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Bench {
     /// When the scene was complete (`None`: not yet).
     ready: Option<Instant>,
     spawned: bool,
+    /// The results are written; the game exits after this frame.
+    done: bool,
+}
+anvil_ecs::resources!(Bench);
+
+/// Logs what the entities are at the end: the archetype count and the largest archetypes with their components.
+fn census(world: &mut World) {
+    use anvil_ecs::archetype::ArchetypeId;
+    let archetypes = world.archetypes();
+    let mut top: Vec<(u32, usize)> = (0..archetypes.len())
+        .filter_map(|i| archetypes.get(ArchetypeId::new(i)).map(|a| (a.len(), i)))
+        .filter(|&(n, _)| n > 0)
+        .collect();
+    top.sort_unstable_by_key(|a| core::cmp::Reverse(a.0));
+    info!("bench: census: ", top.len(), " archetypes in use");
+    let mut line = String::new();
+    for &(n, i) in top.iter().take(10) {
+        let Some(a) = archetypes.get(ArchetypeId::new(i)) else {
+            continue;
+        };
+        line.clear();
+        for &c in a.components() {
+            if let Some(info) = world.components().get_info(c) {
+                fmt!(line, ' ', info.name());
+            }
+        }
+        info!("bench: census: ", n, line);
+    }
 }
 
 fn no_vsync(mut window: ResMut<Window>) {
@@ -126,9 +161,10 @@ fn spawn_scene(
         Option<Res<gd_game_core::rules::CombatRules>>,
         Option<Res<gd_game_core::progress::PlayerProgress>>,
         Option<Res<gd_game_core::session::LoadedCharacter>>,
-        Option<Res<gd_game::factions::PlayerFactions>>,
+        Option<Res<gd_game_core::factions::PlayerFactions>>,
         ResMut<gd_game_core::combat::Profiles>,
     ),
+    horde: Option<Res<super::horde::Horde>>,
 ) {
     if bench.ready.is_some() {
         return;
@@ -140,7 +176,7 @@ fn spawn_scene(
         bench.spawned = true;
         let mut model = |commands: &mut Commands, path: &str, tf: Transform| {
             let Some(m) = assets.model(path) else {
-                error!("bench: no model {path}");
+                error!("bench: no model ", path);
                 return;
             };
             let placed = GlobalTransform::from(tf);
@@ -194,7 +230,7 @@ fn spawn_scene(
                             Some(l) => {
                                 gd_render::render::lights::spawn_light(&mut commands, &l);
                             }
-                            None => error!("bench: no light {rec}"),
+                            None => error!("bench: no light ", rec),
                         }
                     }
                 }
@@ -227,7 +263,7 @@ fn spawn_scene(
                     let a = (i % 24) as f32 * 2.399_963 + (i / 24) as f32 * 0.7;
                     let r = 4.0 + (i / 24) as f32 * 2.5;
                     let record = Sym::new(FOES[i as usize % FOES.len()]);
-                    let m = gd_game::monsters::MonsterState {
+                    let m = gd_game_core::monsters::MonsterState {
                         record,
                         class: gd_game::monsters::class_of(data.db, record),
                         level,
@@ -256,8 +292,9 @@ fn spawn_scene(
                 }
             }
             "world" => {}
+            s if super::horde::size(s).is_some() => {}
             other => {
-                error!("bench: unknown scene {other}");
+                error!("bench: unknown scene ", other);
             }
         }
         // The default view, or the one `GD_CAM_YAW` / `GD_CAM_DIST` name (a spot of the real world).
@@ -279,7 +316,10 @@ fn spawn_scene(
     {
         return;
     }
-    info!("bench: scene {scene} in");
+    if horde.is_some_and(|h| !h.ready) {
+        return;
+    }
+    info!("bench: scene ", scene, " in");
     bench.ready = Some(Instant::now());
 }
 
@@ -290,6 +330,14 @@ struct Samples {
     wall: Vec<f32>,
     cpu: Vec<f32>,
     gpu: Vec<f32>,
+    /// Per measured frame (`horde`): bit 0 a kill wave ran in it, bit 1 a respawn wave.
+    tags: Vec<u8>,
+    /// `horde` totals over the measured frames; `alive` summed per frame.
+    alive: u64,
+    kills: u32,
+    spawns: u32,
+    orders: u32,
+    start: Option<Snapshot>,
 }
 
 impl Default for Samples {
@@ -301,23 +349,60 @@ impl Default for Samples {
             wall: frames(),
             cpu: frames(),
             gpu: frames(),
+            tags: Vec::with_capacity(RECORD as usize),
+            alive: 0,
+            kills: 0,
+            spawns: 0,
+            orders: 0,
+            start: None,
         }
     }
 }
 
-/// Times every frame from the start of the previous one: settle, warm up, record, write, exit.
+/// What the scene holds at the first and the last measured frame.
+#[derive(Clone, Copy)]
+struct Snapshot {
+    entities: usize,
+    /// Engine heap: live (small blocks out + large blocks' pages) and allocator-kept free, MiB.
+    heap_mb: f32,
+    free_mb: f32,
+    rss_mb: f64,
+}
+
+impl Snapshot {
+    fn take(entities: usize) -> Self {
+        let h = anvil_platform::heap::stats();
+        let mb = |b: usize| b as f32 / (1024.0 * 1024.0);
+        Self {
+            entities,
+            heap_mb: mb(h.small + h.large),
+            free_mb: mb(h.free),
+            rss_mb: super::memory::rss_mb(),
+        }
+    }
+}
+
+/// Times every frame from the start of the previous one: settle, warm up, record, write, exit. Runs in `First`, so
+/// the horde counts it takes are the previous frame's, the one `wall` spans.
+#[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 fn measure(
     hooks: Res<Hooks>,
-    bench: Res<Bench>,
+    mut bench: ResMut<Bench>,
     renderer: Option<ResMut<GfxRenderer>>,
     all: Query<()>,
     window: Res<Window>,
+    horde: Option<ResMut<super::horde::Horde>>,
     mut s: Local<Samples>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = Instant::now();
     let wall = s.last.map(|l| now.duration_since(l));
     s.last = Some(now);
+    let waves = horde.map(|mut h| {
+        let w = (h.killed, h.spawned, h.ordered, h.alive);
+        (h.killed, h.spawned, h.ordered) = (0, 0, 0);
+        w
+    });
     let Some(mut renderer) = renderer else { return };
     let (gpu, blocked) = renderer.frame_timing();
     let Some(ready) = bench.ready else { return };
@@ -329,35 +414,108 @@ fn measure(
         return;
     }
     let Some(wall) = wall else { return };
+    if s.start.is_none() {
+        s.start = Some(Snapshot::take(all.iter().len()));
+    }
     let ms = |d: core::time::Duration| d.as_secs_f32() * 1000.0;
     s.wall.push(ms(wall));
     s.cpu.push(ms(wall.saturating_sub(blocked)));
     if let Some(g) = gpu {
         s.gpu.push(g);
     }
+    if let Some((k, sp, o, alive)) = waves {
+        s.tags.push(u8::from(k > 0) | u8::from(sp > 0) << 1);
+        s.kills += k;
+        s.spawns += sp;
+        s.orders += o;
+        s.alive += u64::from(alive);
+    }
     if s.wall.len() < RECORD as usize {
         return;
     }
+    let (start, end) = (
+        s.start.unwrap_or(Snapshot::take(0)),
+        Snapshot::take(all.iter().len()),
+    );
     let (scene, out) = scene_of(&hooks);
-    let path = out.map_or_else(|| format!("target/bench/{scene}.json"), str::to_owned);
+    let path = out.map_or_else(|| format!("target/bench/", scene, ".json"), str::to_owned);
+    let horde = (!s.tags.is_empty()).then(|| {
+        let (mut kill, mut spawn, mut quiet) = (Vec::new(), Vec::new(), Vec::new());
+        for (&w, &t) in s.wall.iter().zip(&s.tags) {
+            match t {
+                0 => quiet.push(w),
+                t if t & 1 != 0 => kill.push(w),
+                _ => spawn.push(w),
+            }
+        }
+        format!(
+            ",\"horde\":",
+            '{',
+            "\"alive_mean\":",
+            Fixed(s.alive as f64 / s.tags.len() as f64, 1),
+            ",\"kills\":",
+            s.kills,
+            ",\"spawns\":",
+            s.spawns,
+            ",\"orders\":",
+            s.orders,
+            ",\"kill_frame_ms\":",
+            stats(&mut kill),
+            ",\"spawn_frame_ms\":",
+            stats(&mut spawn),
+            ",\"quiet_frame_ms\":",
+            stats(&mut quiet),
+            '}'
+        )
+    });
+    let over_33 = s.wall.iter().filter(|&&w| w > 1000.0 / 30.0).count();
+    let frame = stats(&mut s.wall);
+    let p50 = s.wall[s.wall.len().div_ceil(2) - 1];
+    let over_2x = s.wall.iter().filter(|&&w| w > 2.0 * p50).count();
+    let pair = |a: f32, b: f32| format!('[', Fixed(a, 1), ',', Fixed(b, 1), ']');
     let json = format!(
-        "{{\"scene\":\"{scene}\",\"width\":{},\"height\":{},\"frames\":{},\"entities\":{},\"frame_ms\":{},\"cpu_ms\":{},\"gpu_ms\":{}}}\n",
+        '{',
+        "\"scene\":\"",
+        scene,
+        "\",\"width\":",
         window.physical_size().x,
+        ",\"height\":",
         window.physical_size().y,
+        ",\"frames\":",
         s.wall.len(),
-        all.iter().len(),
-        stats(&mut s.wall),
+        ",\"entities\":",
+        end.entities,
+        ",\"entities_start\":",
+        start.entities,
+        ",\"heap_mb\":",
+        pair(start.heap_mb, end.heap_mb),
+        ",\"heap_free_mb\":",
+        pair(start.free_mb, end.free_mb),
+        ",\"rss_mb\":",
+        pair(start.rss_mb as f32, end.rss_mb as f32),
+        ",\"hitches_33ms\":",
+        over_33,
+        ",\"hitches_2x\":",
+        over_2x,
+        ",\"frame_ms\":",
+        frame,
+        ",\"cpu_ms\":",
         stats(&mut s.cpu),
+        ",\"gpu_ms\":",
         stats(&mut s.gpu),
+        horde.as_deref().unwrap_or(""),
+        '}',
+        "\n"
     );
     if let Some((dir, _)) = path.rsplit_once('/')
         && let Err(e) = anvil_platform::fs::create_dir_all(dir)
     {
-        error!("bench: creating {dir}: {e}");
+        error!("bench: creating ", dir, ": ", e);
     }
+    bench.done = true;
     match anvil_platform::fs::write(&path, json.as_bytes()) {
-        Ok(()) => info!("bench: {path}: {json}"),
-        Err(e) => error!("bench: writing {path}: {e}"),
+        Ok(()) => info!("bench: ", path, ": ", json),
+        Err(e) => error!("bench: writing ", path, ": ", e),
     }
     exit.write(AppExit::Success);
 }
@@ -371,10 +529,15 @@ fn stats(v: &mut [f32]) -> String {
     let rank = |q: f32| v[((q * v.len() as f32).ceil() as usize).clamp(1, v.len()) - 1];
     let mean = v.iter().sum::<f32>() / v.len() as f32;
     format!(
-        "{{\"p50\":{:.3},\"p99\":{:.3},\"mean\":{:.3},\"max\":{:.3}}}",
-        rank(0.5),
-        rank(0.99),
-        mean,
-        v[v.len() - 1]
+        '{',
+        "\"p50\":",
+        Fixed(rank(0.5), 3),
+        ",\"p99\":",
+        Fixed(rank(0.99), 3),
+        ",\"mean\":",
+        Fixed(mean, 3),
+        ",\"max\":",
+        Fixed(v[v.len() - 1], 3),
+        '}'
     )
 }

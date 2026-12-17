@@ -39,7 +39,6 @@ impl Plugin for GibsPlugin {
 /// physics floor below, and a rising gib stops under what it meets; the water material 7 exclusion is not applied).
 /// The fade is `GraphicsMeshInstance::BeginFade(255, 255, 255, 3 s)`: `blendedGlobalFadeFactor` 1→0, read only by
 /// the `standardblended*` shaders; other gibs stay opaque until removed.
-#[derive(Component)]
 struct GibBody {
     vel: Vec3,
     spin: Vec3,
@@ -51,9 +50,10 @@ struct GibBody {
     /// Made when the 3 s fade starts; `Some([])` when the mesh has no `standardblended*` material.
     faded: Option<Vec<Handle<gd_render::render::material::GdMaterial>>>,
 }
+anvil_ecs::components!(GibBody);
 
-#[derive(Component)]
 struct GibMesh(&'static str);
+anvil_ecs::components!(GibMesh);
 
 fn dress_gibs(
     mut commands: Commands,
@@ -177,7 +177,7 @@ fn decal_spot(p: Vec3, floor: f32) -> Vec3 {
 fn move_gibs(
     mut commands: Commands,
     time: Res<Time>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     coll: Res<crate::collision::WorldCollision>,
     mut q: Query<(Entity, &mut Transform, &mut GibBody)>,
     children: Query<&Children>,
@@ -202,7 +202,7 @@ fn move_gibs(
             p = hit - (p - pos).normalize_or_zero() * 0.05;
             g.vel.y = -g.vel.y * 0.3;
         }
-        let (floor, normal) = gd_game::ragdoll::floor(&coll, &nav, pos, p);
+        let (floor, normal) = gd_game_actors::ragdoll::floor(&coll, &nav, pos, p);
         g.cooldown = (g.cooldown - dt).max(0.0);
         if p.y < floor + 0.1 {
             p.y = floor + 0.1;

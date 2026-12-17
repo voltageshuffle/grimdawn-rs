@@ -12,7 +12,6 @@
 //!   the eye is `distance` from it along yaw / pitch ([`GameCamera::eye`]).
 use crate::prelude::*;
 
-#[derive(Component)]
 pub struct GameCamera {
     /// The followed point (the player's origin); the camera looks [`TARGET_RAISE`] above it.
     pub target: Vec3,
@@ -29,6 +28,7 @@ pub struct GameCamera {
     /// A held rotate key (`GameCamera.rotation`): 1 left (the wanted yaw grows), -1 right, 0 none.
     pub rotation: i8,
 }
+anvil_ecs::components!(GameCamera);
 
 /// `GameCamera::GetTarget`: the look-at point is the target raised 1 m.
 pub const TARGET_RAISE: f32 = 1.0;
@@ -51,8 +51,8 @@ pub fn pitch_for(d: f32, dist: [f32; 3], pitch: [f32; 3]) -> f32 {
     }
 }
 
-#[derive(Component)]
 pub struct CameraFocus;
+anvil_ecs::components!(CameraFocus);
 
 impl GameCamera {
     pub fn reset_to_defaults(&mut self) {

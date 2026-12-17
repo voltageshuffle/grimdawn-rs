@@ -51,14 +51,14 @@ fn ground(g: &mut TestGame) -> usize {
 }
 
 /// A locked chest stays shut; an open one drops its loot once.
-#[test]
+#[test_case]
 fn open_chest_drops_loot_once() {
     let Some(mut g) = game() else { return };
     let locked = chest(&mut g, ChestKey::Level(2, 98), true);
     g.interact(locked);
     g.step();
-    assert!(!g.get::<Chest>(locked).opened, "the locked chest opened");
-    assert_eq!(ground(&mut g), 0);
+    assert!(!g.get::<Chest>(locked).opened);
+    assert!(ground(&mut g) == 0);
     let key = ChestKey::Level(2, 99);
     let c = chest(&mut g, key, false);
     g.interact(c);
@@ -72,7 +72,7 @@ fn open_chest_drops_loot_once() {
             .contains(&key)
     );
     let dropped = ground(&mut g);
-    assert!(dropped > 0, "a metal chest dropped nothing");
+    assert!(dropped > 0);
     // `FixedItemContainer::Open`: `openSound` at the chest, `openFxPakName` there.
     let sounds: Vec<_> = g
         .app
@@ -81,14 +81,11 @@ fn open_chest_drops_loot_once() {
         .iter_current_update_messages()
         .cloned()
         .collect();
-    assert!(
-        sounds
-            .iter()
-            .any(|s| s.pak.ends_with("spak_lootchestwood_a01.dbr")
-                && s.at
-                    .is_some_and(|a| a.distance(Vec3::new(1.5, 0.0, 0.0)) < 0.01)),
-        "{sounds:?}"
-    );
+    assert!(sounds.iter().any(|s| {
+        s.pak.ends_with("spak_lootchestwood_a01.dbr")
+            && s.at
+                .is_some_and(|a| a.distance(Vec3::new(1.5, 0.0, 0.0)) < 0.01)
+    }));
     let fx: Vec<_> = g
         .app
         .world_mut()
@@ -96,14 +93,11 @@ fn open_chest_drops_loot_once() {
         .iter(g.app.world())
         .map(|(s, t)| (s.source.clone(), t.translation))
         .collect();
-    assert!(
-        fx.iter().any(
-            |(s, t)| matches!(s, EffectSource::Record(r) if r.as_str().ends_with("chestopen01_fx.dbr"))
-                && t.distance(Vec3::new(1.5, 0.0, 0.0)) < 0.01
-        ),
-        "{fx:?}"
-    );
+    assert!(fx.iter().any(
+        |(s, t)| matches!(s, EffectSource::Record(r) if r.as_str().ends_with("chestopen01_fx.dbr"))
+            && t.distance(Vec3::new(1.5, 0.0, 0.0)) < 0.01
+    ));
     g.interact(c);
     g.step();
-    assert!(ground(&mut g) <= dropped, "opened twice");
+    assert!(ground(&mut g) <= dropped);
 }

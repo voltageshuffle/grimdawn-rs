@@ -1,11 +1,10 @@
-//! Dev tools, compiled only with the `dev` feature (`cargo dev`, docs/running.md): the `GD_*` hooks
-//! ([`gd_game_core::hooks`], which exists only with `dev`) are read from the environment and these exist:
-//! screenshots ([`autoshot`]), the session census (`audit`, with the `audit` feature), exit cycles ([`exit_cycles`]), the memory audit
-//! ([`memory`]), the test arena ([`testworld`]), the character scene ([`chars`]), the effect checks ([`fx`],
-//! registered here unless `GD_NO_FX`), the frame-time benchmark ([`bench`]), the model viewer (`GD_MODELS`),
-//! the frame-time log (`GD_FPS`), the path test (`GD_PATH_TEST`), the scripted mouse ([`mouse`], `GD_MOUSE`) and the
-//! fixed pointer (`GD_HOVER`, [`hover_pointer`]). A build without `dev` has none of them, no hooks and no hook
-//! read: the scripted test systems next to the systems they drive are gated the same way.
+//! Dev tools, compiled only with the `dev` feature (`cargo dev`, docs/running.md); the `GD_*` hooks
+//! ([`gd_game_core::hooks`]) are read from the environment. Screenshots ([`autoshot`]), the session census
+//! (`audit`, with the `audit` feature), exit cycles ([`exit_cycles`]), the memory audit ([`memory`]), the test
+//! arena ([`testworld`]), the character scene ([`chars`]), the effect checks ([`fx`], unless `GD_NO_FX`), the
+//! frame-time benchmark ([`mod@bench`]), the model viewer (`GD_MODELS`), the frame-time log (`GD_FPS`), the path
+//! test (`GD_PATH_TEST`), the scripted mouse ([`mouse`], `GD_MOUSE`) and the fixed pointer (`GD_HOVER`,
+//! [`hover_pointer`]). A build without `dev` has none of them and reads no hook.
 #[cfg(feature = "audit")]
 pub mod audit;
 pub mod autoshot;
@@ -13,6 +12,7 @@ pub mod bench;
 pub mod chars;
 pub mod exit_cycles;
 pub mod fx;
+pub mod horde;
 pub mod memory;
 pub mod mouse;
 pub mod stress;
@@ -44,7 +44,7 @@ impl Plugin for DevPlugin {
         memory::plugin(app);
         mouse::plugin(app);
         stress::plugin(app);
-        // The effect checks (`GD_FX` / `GD_FPS`): only with effects on (`GD_NO_FX` leaves them out).
+        // The effect checks (`GD_FX` / `GD_FPS`) need effects on.
         if !app.world().resource::<Hooks>().render.no_fx {
             fx::plugin(app);
         }
@@ -66,8 +66,8 @@ fn hover_pointer(hooks: Res<Hooks>, mut win: ResMut<Window>) {
 }
 
 /// A dev scene (`GD_MODELS`, `GD_CHARS`) placed the camera: `main`'s `place_camera` leaves it.
-#[derive(Resource)]
 pub struct SceneCamera;
+anvil_ecs::resources!(SceneCamera);
 
 fn models(
     mut commands: Commands,
@@ -131,12 +131,16 @@ fn pos_log(
     }
     *state = (0.0, now);
     info!(
-        "GD_START={:.1},{:.1},{:.1} GD_CAM_YAW={:.1} GD_CAM_DIST={:.1}",
-        p.x,
-        p.y,
-        p.z,
-        cam.yaw.to_degrees(),
-        cam.distance
+        "GD_START=",
+        Fixed(p.x, 1),
+        ",",
+        Fixed(p.y, 1),
+        ",",
+        Fixed(p.z, 1),
+        " GD_CAM_YAW=",
+        Fixed(cam.yaw.to_degrees(), 1),
+        " GD_CAM_DIST=",
+        Fixed(cam.distance, 1)
     );
 }
 
@@ -157,15 +161,22 @@ fn fps_log(
     if acc.0 >= 1.0 {
         let p = player.single().map_or(Vec3::NAN, |t| t.translation);
         info!(
-            "frames {} avg {:.1} ms worst {:.1} ms; {} entities, {} characters; {} levels, player {:.0},{:.0}",
+            "frames ",
             acc.2,
-            acc.0 * 1000.0 / acc.2 as f32,
-            acc.1 * 1000.0,
+            " avg ",
+            Fixed(acc.0 * 1000.0 / acc.2 as f32, 1),
+            " ms worst ",
+            Fixed(acc.1 * 1000.0, 1),
+            " ms; ",
             all.iter().len(),
+            " entities, ",
             chars.iter().len(),
+            " characters; ",
             levels.loaded.len(),
-            p.x,
-            p.z
+            " levels, player ",
+            Fixed(p.x, 0),
+            ",",
+            Fixed(p.z, 0)
         );
         *acc = (0.0, 0.0, 0);
     }
@@ -174,11 +185,11 @@ fn fps_log(
 /// `GD_PATH_TEST`: every 5 s logs the nav obstacle count and whether the player can path to (x, z).
 fn path_test(
     hooks: Res<Hooks>,
-    nav: Res<gd_game::nav::Nav>,
+    nav: Res<gd_game_actors::nav::Nav>,
     time: Res<Time>,
     mut t: Local<f32>,
     players: Query<&Transform, With<gd_game_core::player::Player>>,
-    q: Query<&gd_game::nav::NavObstacle>,
+    q: Query<&gd_game_actors::nav::NavObstacle>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
 ) {
     let Some(Vec2 { x, y: z }) = hooks.gameplay.path_test else {
@@ -196,15 +207,27 @@ fn path_test(
         &mut scratch,
         p.translation.to_array(),
         goal.to_array(),
-        gd_game::nav::PATH_BUDGET_LONG,
+        gd_game_actors::nav::PATH_BUDGET_LONG,
     );
     let took = t0.elapsed();
     info!(
-        "path test ({took:?}): {} obstacles; {:?} -> ({x}, {z}): {}",
+        "path test (",
+        Fixed(took.as_secs_f64() * 1e3, 2),
+        " ms): ",
         q.iter().map(|o| o.0.len()).sum::<usize>(),
-        p.translation,
+        " obstacles; ",
+        p.translation.x,
+        ",",
+        p.translation.y,
+        ",",
+        p.translation.z,
+        " -> (",
+        x,
+        ", ",
+        z,
+        "): ",
         match &path {
-            Some(v) => format!("{} points, ends {:?}", v.len(), v.last()),
+            Some(v) => format!(v.len(), " points"),
             None => "no path".into(),
         }
     );

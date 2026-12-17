@@ -23,7 +23,7 @@ use gd_game_core::inventory::Inventory;
 use gd_game_core::stash::Stash;
 use gd_sim::items::resolve::Classification;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Seed,
     Prefix,
@@ -144,10 +144,10 @@ pub fn plan(
     let reagents = (1..=6)
         .filter_map(|n| {
             let name = recipe
-                .str(&format!("reagent{n}BaseName"))
+                .str(&text!("reagent", n, "BaseName"))
                 .filter(|s| !s.is_empty())?
                 .to_owned();
-            let q = recipe.f32s(&format!("reagent{n}Quantity"));
+            let q = recipe.f32s(&text!("reagent", n, "Quantity"));
             let q = q.get(index(count, q.len())).copied().unwrap_or(1.0) as u32;
             Some((name, q))
         })
@@ -163,7 +163,7 @@ pub fn shortfall(
     stash: &gd_game_core::stash::Stash,
 ) -> Option<String> {
     if gold < plan.cost {
-        return Some(format!("Rerolling costs {} iron bits", plan.cost));
+        return Some(format!("Rerolling costs ", plan.cost, " iron bits"));
     }
     // A reagent listed twice needs both amounts.
     crate::crafting::summed_reagents(plan.reagents.iter().map(|(r, q)| (r, *q)))
@@ -171,7 +171,9 @@ pub fn shortfall(
         .find(|(r, q)| gd_game_core::stash::count(core::slice::from_ref(*r), inv, stash) < *q)
         .map(|(r, q)| {
             format!(
-                "Rerolling needs {q} x {}",
+                "Rerolling needs ",
+                q,
+                " x ",
                 r.rsplit('/').next().unwrap_or("")
             )
         })
@@ -179,7 +181,6 @@ pub fn shortfall(
 
 /// Rerolls `item` (`kind`) when the rules allow it: pays the plan's gold and reagents; `Ok` / `Err` is the notice.
 /// `unlocked`: the reroll token is known; `test`: a test hook that also gets the costs.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn reroll_item(
     data: &gd_game_core::data::GameData,
     idb: &gd_formats::vfs::Database,
@@ -292,9 +293,11 @@ pub fn reroll_item(
         Kind::Ascended | Kind::Ascend => item.ascendant_name,
     };
     Ok(format!(
-        "Rerolled ({}) for {} iron bits: {}",
+        "Rerolled (",
         kind.name(),
+        ") for ",
         plan.cost,
+        " iron bits: ",
         affix.rsplit('/').next().unwrap_or("")
     ))
 }
@@ -319,14 +322,14 @@ impl Plugin for RerollPlugin {
 }
 
 /// `test`: the `GD_REROLL` hook (the token is not needed and the costs are provided).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct RerollRequest {
     pub item: Item,
     pub kind: Kind,
     pub test: bool,
 }
+anvil_ecs::messages!(RerollRequest);
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_reroll(
     mut msgs: MessageReader<RerollRequest>,
@@ -367,7 +370,7 @@ fn apply_reroll(
             &mut stash,
         );
         let text = result.unwrap_or_else(|e| e);
-        info!("reroll: {text}");
+        info!("reroll: ", text);
         notify.write(gd_game_core::story::Notify(text));
         inv.changed();
         back.write(crate::crafting::SlotReturn {

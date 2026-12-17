@@ -1,8 +1,8 @@
 //! Headless checks of player movement along a nav path.
-use gd_game::movement::MovePath;
-use gd_game::nav::Nav;
 use gd_game::prelude::*;
 use gd_game::testing::{FRAME, TestGame};
+use gd_game_actors::movement::MovePath;
+use gd_game_actors::nav::Nav;
 use gd_game_core::character::{CharState, Character};
 
 fn game() -> Option<(TestGame, Entity)> {
@@ -14,7 +14,7 @@ fn game() -> Option<(TestGame, Entity)> {
 
 /// The player runs a nav path to its end at the run animation's speed,
 /// facing the way it goes, then idles.
-#[test]
+#[test_case]
 fn walks_a_path() {
     let Some((mut g, p)) = game() else { return };
     let mut scratch = gd_sim::nav::PathScratch::default();
@@ -30,10 +30,10 @@ fn walks_a_path() {
         .run_until(1000, |w| w.get::<MovePath>(p).unwrap().points.is_empty())
         .expect("arrives");
     let at = g.get::<Transform>(p).translation;
-    assert!(at.distance(Vec3::new(10.0, 0.0, 6.0)) < 0.6, "at {at}");
+    assert!(at.distance(Vec3::new(10.0, 0.0, 6.0)) < 0.6);
     let secs = frames as f32 * FRAME.as_secs_f32();
     let speed = 11.66 / secs;
-    assert!((3.0..12.0).contains(&speed), "{speed} m/s");
+    assert!((3.0..12.0).contains(&speed));
     g.step();
-    assert_eq!(g.get::<Character>(p).state, CharState::Idle);
+    assert!((g.get::<Character>(p).state) == CharState::Idle);
 }

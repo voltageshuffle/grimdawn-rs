@@ -66,7 +66,7 @@ fn record(g: &mut TestGame, class: &str) -> String {
             }) && inv.info(&item(n, 1)).is_some()
                 && inv.usable(&item(n, 1), &req)
         })
-        .unwrap_or_else(|| panic!("a usable {class}"))
+        .unwrap_or_else(|| panic!())
 }
 
 fn worn(g: &mut TestGame, s: EquipSlot) -> Option<String> {
@@ -83,30 +83,27 @@ fn in_bags(g: &mut TestGame, record: &str) -> Vec<usize> {
 }
 
 /// An empty slot takes the item; a second one does not replace it (bags). Rings: ring 1, then ring 2.
-#[test]
+#[test_case]
 fn auto_equips_into_an_empty_slot_never_swaps() {
     let Some((mut g, _)) = game() else { return };
     let head = record(&mut g, "ArmorProtective_Head");
-    give(&mut g, item(&head, 1)).unwrap();
-    assert_eq!(
-        worn(&mut g, EquipSlot::Head).as_deref(),
-        Some(head.as_str())
-    );
-    give(&mut g, item(&head, 2)).unwrap();
-    assert_eq!(
+    give(&mut g, item(&head, 1)).ok().unwrap();
+    assert!(worn(&mut g, EquipSlot::Head).as_deref() == Some(head.as_str()));
+    give(&mut g, item(&head, 2)).ok().unwrap();
+    assert!(
         inv(&mut g).equipped[slot_index(EquipSlot::Head)]
             .as_ref()
             .unwrap()
-            .seed,
-        1
+            .seed
+            == 1
     );
-    assert_eq!(in_bags(&mut g, &head), vec![0]);
+    assert!(in_bags(&mut g, &head) == vec![0]);
     let ring = record(&mut g, "ArmorJewelry_Ring");
     for seed in 1..=3 {
-        give(&mut g, item(&ring, seed)).unwrap();
+        give(&mut g, item(&ring, seed)).ok().unwrap();
     }
     let seed = |g: &mut TestGame, s| inv(g).equipped[slot_index(s)].as_ref().map(|i| i.seed);
-    assert_eq!(seed(&mut g, EquipSlot::Ring1), Some(1));
-    assert_eq!(seed(&mut g, EquipSlot::Ring2), Some(2));
-    assert_eq!(in_bags(&mut g, &ring), vec![0]);
+    assert!(seed(&mut g, EquipSlot::Ring1) == Some(1));
+    assert!(seed(&mut g, EquipSlot::Ring2) == Some(2));
+    assert!(in_bags(&mut g, &ring) == vec![0]);
 }

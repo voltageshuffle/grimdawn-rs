@@ -111,7 +111,7 @@ pub fn experience_reward(
     (v.max(0.0) + 0.5) as u32
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Progress {
     pub level: i32,
     pub experience: u64,
@@ -300,8 +300,12 @@ pub fn class_tag(db: &Database, book: &crate::skills::SkillBook) -> String {
 pub(crate) fn class_tag_of(masteries: &[u32]) -> String {
     match *masteries {
         [] => String::new(),
-        [a] => format!("tagSkillClassName{:02}", a + 1),
-        [a, b, ..] if a == b => format!("tagSkillClassName{:02}", a + 1),
-        [a, b, ..] => format!("tagSkillClassName{:02}{:02}", a.min(b) + 1, a.max(b) + 1),
+        [a] => format!("tagSkillClassName", Zeros(a + 1, 2)),
+        [a, b, ..] if a == b => format!("tagSkillClassName", Zeros(a + 1, 2)),
+        [a, b, ..] => format!(
+            "tagSkillClassName",
+            Zeros(a.min(b) + 1, 2),
+            Zeros(a.max(b) + 1, 2)
+        ),
     }
 }

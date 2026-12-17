@@ -4,13 +4,15 @@
 //! `NavManager::AddTileLayer` which checks magic 'DTLR' + version 1 and keys tiles by
 //! (tx, ty, tlayer); data after the 56-byte header is the compressed payload.
 use crate::util::Reader;
-use alloc::{vec, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{vec, vec::Vec};
 
 pub const PTHD: u32 = u32::from_le_bytes(*b"PTHD");
 pub const DTLR: u32 = u32::from_le_bytes(*b"RLTD");
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LayerHeader {
     pub version: i32,
     pub tx: i32,
@@ -24,11 +26,9 @@ pub struct LayerHeader {
     pub height: u8,
     pub minx: u8,
     pub maxx: u8,
-    pub miny: u8,
-    pub maxy: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TileLayer {
     pub header: LayerHeader,
     /// Offset of the layer blob within the chunk, and its total size
@@ -42,7 +42,7 @@ pub struct TileLayer {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pathing {
     pub version: u32,
     pub tile_min: [i32; 2],
@@ -58,7 +58,7 @@ impl Pathing {
         }
         let version = r.u32()?;
         if version != 1 {
-            bail!("pathing version {version}");
+            bail!("pathing version ", version);
         }
         let tile_min = [r.i32()?, r.i32()?];
         let tile_max = [r.i32()?, r.i32()?];
@@ -116,7 +116,5 @@ fn read_layer_header(b: &[u8]) -> Result<LayerHeader> {
         height: r.u8()?,
         minx: r.u8()?,
         maxx: r.u8()?,
-        miny: r.u8()?,
-        maxy: r.u8()?,
     })
 }

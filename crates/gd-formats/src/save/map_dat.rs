@@ -32,10 +32,12 @@
 //! starts at `World::GetPlayerSpawnPoint`. A missing `map.dat` fails the load.
 use super::cipher::{bytes_to_string, string_to_bytes};
 use crate::util::Reader;
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
-use anyhow::{Context, Result, ensure};
+use anvil_platform::ensure;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
+use anvil_platform::{borrow::ToOwned, format, string::String, vec::Vec};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct WorldCoords {
     /// The three rows of the engine's Mat3, as in level entities
     /// ([`crate::map::level::Entity::rotation`]).
@@ -45,7 +47,7 @@ pub struct WorldCoords {
     pub region: [u32; 4],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct MapDat {
     pub version: u32,
     pub map_path: String,
@@ -88,8 +90,9 @@ impl MapDat {
         };
         ensure!(
             r.remaining() == 0,
-            "map.dat: {} trailing bytes",
-            r.remaining()
+            "map.dat: ",
+            r.remaining(),
+            " trailing bytes"
         );
         Ok(Self {
             version,
@@ -141,14 +144,17 @@ fn u32_le(b: &[u8], p: usize) -> u32 {
 /// The next key must be `key` (`IOStreamRead::HandlePropertyTag`).
 fn key(r: &mut Reader, key: &str) -> Result<()> {
     let at = r.pos;
-    let n = r.u32().with_context(|| format!("map.dat: missing {key}"))? as usize;
+    let n = r.u32().with_context(|| format!("map.dat: missing ", key))? as usize;
     let k = r
         .bytes(n)
-        .with_context(|| format!("map.dat: truncated key at {at:#x}"))?;
+        .with_context(|| format!("map.dat: truncated key at ", "0x", Hex(at)))?;
     ensure!(
         k == key.as_bytes(),
-        "map.dat: expected {key}, found \"{}\"",
-        bytes_to_string(k)
+        "map.dat: expected ",
+        key,
+        ", found \"",
+        bytes_to_string(k),
+        "\""
     );
     Ok(())
 }
@@ -157,7 +163,7 @@ fn prop<'a>(r: &mut Reader<'a>, k: &str, n: usize) -> Result<&'a [u8]> {
     key(r, k)?;
     let at = r.pos;
     r.bytes(n)
-        .with_context(|| format!("map.dat: truncated value at {at:#x}"))
+        .with_context(|| format!("map.dat: truncated value at ", "0x", Hex(at)))
 }
 
 fn string(r: &mut Reader, k: &str) -> Result<String> {
@@ -165,7 +171,7 @@ fn string(r: &mut Reader, k: &str) -> Result<String> {
     let at = r.pos;
     let b = r
         .bytes(n)
-        .with_context(|| format!("map.dat: truncated value at {at:#x}"))?;
+        .with_context(|| format!("map.dat: truncated value at ", "0x", Hex(at)))?;
     Ok(bytes_to_string(b))
 }
 
@@ -173,19 +179,19 @@ fn string(r: &mut Reader, k: &str) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn round_trip() {
         let m = MapDat::new("maps/survivalworld_a.map", "survivalmode", None);
-        let b = m.encode().unwrap();
-        assert_eq!(MapDat::parse(&b).unwrap(), m);
+        let b = m.encode().ok().unwrap();
+        assert!(MapDat::parse(&b).ok().unwrap() == m);
         let s = WorldCoords {
             rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             position: [1.0, 2.0, 3.0],
             region: [1, 2, 3, 4],
         };
         let m = MapDat::new("levels/world001.map", "", Some(s));
-        let b = m.encode().unwrap();
-        assert_eq!(MapDat::parse(&b).unwrap(), m);
-        MapDat::parse(&b[..b.len() - 1]).unwrap_err();
+        let b = m.encode().ok().unwrap();
+        assert!(MapDat::parse(&b).ok().unwrap() == m);
+        MapDat::parse(&b[..b.len() - 1]).err().unwrap();
     }
 }

@@ -7,16 +7,18 @@
 //! ([`ControlPoint`]); a path of n points has n - 1 segments, each the cubic Bézier between two neighbours. A path
 //! whose water type is not loaded logs "Failed to load water type '%s' for water path." and is not used.
 use crate::util::Reader;
-use alloc::{
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::fmt::Hex;
+use anvil_platform::{
     string::{String, ToString},
     vec,
     vec::Vec,
 };
-use anyhow::{Result, bail};
 
 pub const WATER_MAGIC: u32 = 0xFEED_CBA9;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterType {
     pub version: u32,
     /// 14 floats (colors / fog / wave parameters; unnamed).
@@ -33,7 +35,7 @@ pub struct WaterType {
     pub surface: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterBlock {
     /// Block index in the layer grid (x = idx % grid_w, z = idx / grid_w).
     pub index: u32,
@@ -42,7 +44,7 @@ pub struct WaterBlock {
     pub data: [u8; 100],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterLayer {
     pub water_type: String,
     pub height: f32,
@@ -50,7 +52,7 @@ pub struct WaterLayer {
     pub blocks: Vec<WaterBlock>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterPath {
     pub water_type: String,
     pub value: f32,
@@ -65,7 +67,7 @@ impl WaterPath {
 }
 
 /// A water path's control point (`GAME::ControlPoint`, 28 bytes), all in the region's x / z plane.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ControlPoint {
     pub pos: [f32; 2],
     /// The Bézier handle: the segment from here has `pos + tangent` as its second point, the one ending here
@@ -87,7 +89,7 @@ impl ControlPoint {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterWaveSet {
     pub value: f32,
     /// 56 bytes; first 4 floats used.
@@ -95,7 +97,7 @@ pub struct WaterWaveSet {
     pub points: Vec<[f32; 16]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Water {
     pub version: u32,
     pub types: Vec<WaterType>,
@@ -108,7 +110,7 @@ impl Water {
     pub fn read(r: &mut Reader) -> Result<Self> {
         let magic = r.u32()?;
         if magic != WATER_MAGIC {
-            bail!("bad water magic {magic:#x}");
+            bail!("bad water magic ", "0x", Hex(magic));
         }
         let version = r.u32()?;
         let ntypes = r.u32()?;

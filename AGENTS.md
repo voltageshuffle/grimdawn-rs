@@ -11,7 +11,7 @@ Engine: **Anvil**, the git submodule `engine/` (https://github.com/voltageshuffl
 
 ## Performance and data-oriented design
 Speed is the tiebreaker, ahead of safety, idiom, generality and API polish. Player-visible rules (and the pinned combat order in `docs/architecture.md`) decide *what* is computed; this decides *how*. Same behavior: take the faster; equally fast: the simpler.
-- **Data first.** Flat `Vec`/arrays/slices, SoA where passes touch few fields, `u32` indices/handles instead of pointers, `Box`, `Rc`, `Arc`, `RefCell`, `HashMap<String, _>`. Split hot/cold fields; small components; systems walk dense storage in one job.
+- **Data first.** Flat `Vec`/arrays/slices, SoA where passes touch few fields, `u32` indices/handles instead of pointers, `Box`, `Rc`, `Arc`, `RefCell` or `HashMap<String, _>`. Split hot/cold fields; small components; systems walk dense storage in one job.
 - **Specialise.** No generic frameworks, trait hierarchies, `dyn`, builders, config knobs or layers "for later". Dispatch with enums, tables, `match`. Duplicating a short hot loop is fine.
 - **Work once, early.** Resolve names/paths/ids to indices, parse, sort, bake at load or on change, never per frame/entity. No string keys, compares or formatting on runtime paths. Skip work: change detection, dirty flags, `run_if`, early-outs, grids, culling.
 - **No allocation on hot paths** (per-frame, per-entity, per-vertex, per-asset-load): no clone, `collect`, `format!`, `String`. Borrow; reuse buffers (`Local<Vec>` + `clear()`, arenas, pools); `with_capacity`; fixed arrays for small sets.
@@ -21,13 +21,13 @@ Speed is the tiebreaker, ahead of safety, idiom, generality and API polish. Play
 - **Clippy and style yield to speed:** `#[allow(...)]` with a one-line reason. No safety-only error types/wrappers/newtypes on hot paths.
 
 ## Rules
-- **Layering:** Anvil (`anvil-*`, submodule `engine/`, excluded workspace dir; path deps declared once in root `[workspace.dependencies]`) names no game crate. Game chain: `gd-formats` → `gd-rules` → {`gd-sim` ‖ `gd-story`} → `gd-game-core` → {`gd-game` ‖ `gd-render` → `gd-ui-kit`} → {`gd-ui` ‖ `gd-world` ‖ `gd-audio`} → `grimdawn`; `gd-tools` is a std CLI. A crate uses only crates before it.
+- **Layering:** Anvil (`anvil-*`, submodule `engine/`, excluded workspace dir; path deps declared once in root `[workspace.dependencies]`) names no game crate. Game chain: `gd-formats` → `gd-rules` → {`gd-sim` ‖ `gd-story`} → `gd-game-core` → {`gd-game-actors` → `gd-game` ‖ `gd-render` → `gd-ui-kit`} → {`gd-ui` ‖ `gd-world` ‖ `gd-audio`} → `grimdawn`; `gd-tools` holds the CLIs. A crate uses only crates before it.
 - **One source per value.** Raw state lives once; each derived value comes from one function or system. Never cache a copy; a second writer is the bug.
 - **The UI only reads** (`ui::view::collect` → `HudValues`, gameplay components). UI/input send messages; gd-game applies the rules. UI never mutates `Inventory`, `Stash` or `PlayerProgress`.
 - **Session state is resources**, never process globals. Sessions end in process (`crates/grimdawn/src/exit/mod.rs`): new session state needs its reset there; a `Local` caching session data takes `NewSession`. Test hooks come from `Res<Hooks>`, never `std::env`, exist only with the `dev` feature, and every hook read is `#[cfg(feature = "dev")]`.
-- **Logging and `{:?}`.** Log macros compile out of release: nothing the player needs goes only to the log. `{:?}`/`{:#?}` only in log, panic and assert text; elsewhere use Display or `name()` (must work under `-Zfmt-debug=none`).
-- **No std.** All crates except `gd-tools` and build scripts are `#![no_std]` (`grimdawn` is `no_main` with its own entry, panic handler, allocator). OS access goes through `anvil-platform`, scalar float math through `anvil_platform::math::Float`. `#[cfg(test)] extern crate std;` is fine.
-- **Baseline.** x86-64-v3 (AVX2, FMA, BMI1/2). Release uses `panic = immediate-abort`: panics abort silently, nothing may rely on a panic message.
+- **Text and logging.** No `core::fmt` anywhere (no `Display`, `Debug`, `{:?}`, `format_args!`, `write!`, `assert_eq!`; `clippy.toml` bans them): text goes through `anvil_platform::fmt` (`Fmt` into a `Sink`; `format!`/`fmt!`/log/`err!` macros take pieces, `format!("hp ", hp, "/", max)`). Text that is only read (a lookup key, a label) is `&text!(..)` on the stack, never `&format!(..)`; numbers write straight into the sink, never through `to_string()`. Enums print through `name()`, ids through their index. Log macros compile out of release: nothing the player needs goes only to the log. Panic and assert messages are never printed (immediate-abort): write none.
+- **No std, no alloc, no third-party crates.** Only `core` and `compiler_builtins`; containers come from `anvil-platform`. Every crate, binary, build script and test is `#![no_std]`; binaries and build scripts are `no_main` on `anvil_platform::entry!`, tests run on `anvil_platform::test` (`#[test_case]`, crate boilerplate in its module doc). No `extern crate std`, not even in tests (it breaks the link); libraries set `[lib] doctest = false`. OS access (files, env, processes, threads, time, printing) goes through `anvil-platform`, scalar float math through `anvil_platform::math::Float`.
+- **Baseline.** x86-64-v3 (AVX2, FMA, BMI1/2). Every profile, tests included, uses `panic = immediate-abort`: panics abort silently, nothing may rely on a panic message.
 - **Build/run** with `cargo dev-build` / `cargo dev` (enable `dev`); no plain `cargo build -p grimdawn` while developing (release: `docs/running.md`).
 - **`cargo clippy --workspace --all-targets` stays clean.**
 - **No machine-specific paths in tracked files**: they live in gitignored `local.env` (template `local.env.example`).
@@ -39,9 +39,10 @@ Speed is the tiebreaker, ahead of safety, idiom, generality and API polish. Play
 |`gd-formats`|ARC, ARZ, maps, meshes, textures, saves; `vfs` merges base + expansions + mods; inventory grid types|
 |`gd-rules`|ECS-free primitives for gd-sim/gd-story: `expr`, `mode`, `faction`, `Rng`|
 |`gd-sim`|ECS-free rules: stats, combat, actor profiles, skills, items, nav, equip, proxy/setpiece|
-|`gd-story`|Lua host (quests, dialogs, own Lua 5.1 binding `vm` over `lua-src`), Shattered Realm generation (`endless`)|
+|`gd-story`|Lua host (quests, dialogs, own Lua 5.1 VM `vm`), Shattered Realm generation (`endless`)|
 |`gd-game-core`|Components, resources, messages, pure resolvers, SystemSets (no systems)|
-|`gd-game`|Headless gameplay systems (`GameLogicPlugin`); `testing::TestGame`|
+|`gd-game-actors`|Headless actor systems: movement, nav, combat, monster AI, skills/casting, afflictions, pets, player profile|
+|`gd-game`|Headless gameplay systems over gd-game-actors: world objects, loot, items, story, saves; `GameLogicPlugin`; `testing::TestGame`|
 |`gd-render`|Drawers and frame graph (`gfx`, Slang shaders via `build.rs`), models, characters, FX, decals, water, camera|
 |`gd-ui-kit`|Record-driven widget builder, fonts, chrome, confirm boxes, key bindings, UI materials|
 |`gd-ui`|In-game windows and HUD, rebuild hub, Esc dispatcher, paper-doll builders, shared presentation `state`|

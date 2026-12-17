@@ -27,10 +27,10 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Marks the `GD_CHARS` scene: the camera stays on it.
-#[derive(Resource)]
 pub struct TestScene {
     pub distance: f32,
 }
+anvil_ecs::resources!(TestScene);
 
 fn scene(
     hooks: Res<Hooks>,
@@ -91,7 +91,7 @@ fn scene(
                 spawn_player(&mut commands, &mut a, tf, female, &worn);
             }
             (Some("creature"), Some(rec), v) => {
-                gd_game::creature::spawn_creature(
+                gd_game_actors::creature::spawn_creature(
                     &mut commands,
                     &a.data,
                     &mut a.bodies,
@@ -102,7 +102,7 @@ fn scene(
                     None,
                 );
             }
-            _ => warn!("bad GD_CHARS entry {spec}"),
+            _ => warn!("bad GD_CHARS entry ", spec),
         }
     }
     let dist = hooks.render.char_cam.unwrap_or(6.0 + n * 2.5);

@@ -69,7 +69,7 @@ impl Plugin for StackUiPlugin {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StackOpen {
     pub from: ItemLoc,
     pub at: Vec2,
@@ -88,7 +88,7 @@ impl PartialEq for StackOpen {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct StackRects {
     pub window: URect,
     pub decrease: Option<URect>,
@@ -97,11 +97,12 @@ pub struct StackRects {
     pub cancel: Option<URect>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct StackWindow {
     pub open: Option<StackOpen>,
     rects: Option<StackRects>,
 }
+anvil_ecs::resources!(StackWindow);
 
 impl StackWindow {
     pub fn open(&mut self, from: ItemLoc, at: Vec2, stack: u32, data: &GameData) {
@@ -160,7 +161,7 @@ fn stack_at(
 
 const STACK_ROOT: RootTag = RootTag("stack");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Decrease,
     Increase,
@@ -447,6 +448,7 @@ fn keys(
     mut clipboard: ResMut<crate::state::trade::Clipboard>,
     time: Res<RealTime>,
     mut mods: Local<(bool, bool)>,
+    mut before: Local<String>,
     pause: Res<gd_game_core::pause::GamePause>,
 ) {
     use anvil_app::input::KeyCode as K;
@@ -459,7 +461,8 @@ fn keys(
     }
     let mut ok = false;
     if let Some(open) = stack.open.as_mut() {
-        let before = open.text.clone();
+        before.clear();
+        before.push_str(&open.text);
         // `NumericOnly`, 4 characters.
         let mut fits = |t: &str| t.chars().count() <= 4;
         let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
@@ -512,7 +515,7 @@ fn keys(
                 clipboard.0 = c;
             }
         }
-        if open.text != before {
+        if open.text != *before {
             open.validate();
         }
     } else {
@@ -615,7 +618,7 @@ fn hook(
         o.text = h.amount.to_string();
         o.edit.to_end(&o.text);
         o.validate();
-        info!("GD_STACK: {from:?} of {n}, amount {}", o.amount);
+        info!("GD_STACK: stack of ", n, ", amount ", o.amount);
     }
     if h.ok {
         state.1 = Some(now + 1.0);

@@ -77,7 +77,7 @@
 //! the caster boxes union per model root for the sun-side cap. A skinned caster uses the world's
 //! palette of its entity, else the main view's palette of its skeleton or one built here per
 //! skeleton, laid out once in the frame arena; the parts of a skeleton share it. A skinned caster's map mask comes
-//! from its posed box ([`SkinBounds`](super::skin_bounds::SkinBounds)), which takes its palette: one whose model box
+//! from its posed box ([`SkinBounds`]), which takes its palette: one whose model box
 //! (the box the main view culls it by) grown by [`SKIN_REACH`] reaches no map is dropped before that, so the
 //! skeletons far from the view resolve no palette (deviation: the engine has no such second box).
 //!
@@ -101,12 +101,11 @@
 //! boxes grow by 1 m for the culling, as the visible draws'.
 //! The dissolve cut applies to the point maps only, as the engine's `lightShadowPS`.
 
-use alloc::vec::Vec;
-#[cfg(not(test))]
 use anvil_platform::math::Float as _;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::{HashSet, InsertMap};
 use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};
 use anvil_scene::light::{NotShadowCaster, PointLight};
 use anvil_scene::math::{Affine3A, Mat4, ObbClass, Vec3, Vec4};
@@ -116,14 +115,12 @@ use anvil_scene::skin::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use anvil_scene::transform::{GlobalTransform, StaticTransform};
 use anvil_scene::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use anvil_tasks::{ComputeTaskPool, TaskPool};
-use bytemuck::Zeroable as _;
 
 use super::palette::{Palette, SkinGroups};
 use super::shadow::{ShadowInputs, ShadowPoint, ShadowViews};
 use super::skin_bounds::SkinBounds;
 use super::world::{SkinDraw, SkinFrame, SkinPose};
 use crate::camera::world_projection;
-use crate::model::SkinPalette;
 use crate::render::material::{FLAG_DISSOLVE, GdMaterial, GdParams, KIND_LIT};
 use crate::render::point_shadow::{
     ShadowPriority, assign, in_view, lights_cast, pools, priority_casts, scissor_area,
@@ -240,7 +237,7 @@ pub type DynamicRows = Or<(Without<StaticTransform>, With<SkinnedMesh>)>;
 /// The rows [`StaticCasters`] caches.
 pub type StaticRows = (With<StaticTransform>, Without<SkinnedMesh>);
 /// A cached row whose caster or box may have changed (a despawn shows in the row count).
-/// Every component in the `Or` has the engine's summary tick (`#[component(summary_tick)]`), so a table
+/// Every component in the `Or` has the engine's summary tick (`HAS_SUMMARY_TICK`), so a table
 /// without a change is skipped whole; one without it would have every static row tested every frame.
 pub type StaticChanges = (
     With<StaticTransform>,
@@ -358,8 +355,10 @@ pub struct StaticCasters {
     live: Vec<(u32, u32)>,
     scans: anvil_platform::sync::PerThread<StaticScan>,
     /// Rebuild scratch: per model root its casters' box union; per material its slot.
-    actor_boxes: HashMap<Entity, (Vec3, Vec3)>,
-    slot_of: HashMap<AssetId<GdMaterial>, u32>,
+    // Dense: filled per frame, probed per mesh, then every box is walked once for the cull list.
+    actor_boxes: anvil_platform::collections::DenseMap<Entity, (Vec3, Vec3)>,
+    // Cleared per rebuild, one entry per alpha-tested caster, a few hundred materials: window-probed.
+    slot_of: InsertMap<AssetId<GdMaterial>, u32>,
 }
 
 /// The cell key of a box centre (`i64::MAX` for a non-finite one).
@@ -565,11 +564,14 @@ impl StaticCasters {
         self.sorted_light = Vec3::NAN;
         self.masks.clear();
         self.masks.resize(self.casters.len(), 0);
-        log::debug!(
-            "shadow statics rebuilt: {} rows, {} casters, {} cells",
+        anvil_platform::debug!(
+            "shadow statics rebuilt: ",
             self.rows,
+            " rows, ",
             self.casters.len(),
-            self.cells.len()
+            " casters, ",
+            self.cells.len(),
+            " cells"
         );
     }
 
@@ -692,7 +694,6 @@ impl StaticCasters {
 
 /// One visible layer-0 row with a loaded material: its world box for the scene bounds (finite ones only) and its
 /// caster, if it casts. The mesh's local box comes from the entity's Aabb or the mesh's ([`MeshAabbs`]).
-#[allow(clippy::too_many_arguments)] // one ECS row, split
 fn scan_row(
     e: Entity,
     mesh: AssetId<Mesh>,
@@ -1082,7 +1083,6 @@ fn frustum_corners(world_from_view: Mat4, fov: f32, aspect: f32, far: f32) -> [V
 
 /// Collect the frame's shadow scene from the main world (`Last`, after `PostUpdate`): casters + scene bounds, the
 /// sun's LiSPSM matrix and the point maps' assignment. `env` is the env buffer's vec4 rows.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect<'a>(
     meshes: &Query<CastRow, DynamicRows>,
     static_rows: &Query<CastRow, StaticRows>,
@@ -1099,8 +1099,7 @@ pub fn collect<'a>(
         &ShadowPriority,
         Option<&RenderLayers>,
     )>,
-    joints: &Query<&GlobalTransform>,
-    palettes: &'a Query<&SkinPalette>,
+    skeletons: &'a super::palette::Skeletons,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     mesh_assets: &Assets<Mesh>,
     mesh_bounds: &MeshAabbs,
@@ -1427,11 +1426,7 @@ pub fn collect<'a>(
         }
     }
     // SAFETY: the skins grouped above are rows of `meshes`.
-    unsafe {
-        scratch
-            .groups
-            .palettes(palettes, joints, bindposes, &mut out.own)
-    };
+    unsafe { scratch.groups.palettes(skeletons, bindposes, &mut out.own) };
     let skin_boxes = &scratch.skin_boxes;
     let (main, own) = (out.main, &out.own);
     pool.par_chunks_mut(&mut scratch.skinned, MIN_SKINS_PER_TASK, |_, part| {
@@ -1722,7 +1717,7 @@ fn create_targets(
 /// The push constants of `gd_shadow_cast.slang`: the map's view, the frame's caster records, the current
 /// material record (re-pushed when the material changes) and the frame globals (the wind's time).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct CastPush {
     pub(super) view: u64,
     pub(super) draws: u64,
@@ -1734,10 +1729,12 @@ pub(super) struct CastPush {
     pub(super) indices: u64,
 }
 
+anvil_base::unsafe_pod!(CastPush);
+
 /// One caster's record (in the frame arena, or the static casters' persistent buffer), read by the vertex shader
 /// through the frame's caster index list. `bones` is the palette's address (unused by an unskinned caster).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct CastDraw {
     pub(super) world_from_local: Mat4,
     pub(super) bones: u64,
@@ -1745,10 +1742,12 @@ pub(super) struct CastDraw {
     pub(super) _pad: u32,
 }
 
+anvil_base::unsafe_pod!(CastDraw);
+
 /// A material's persistent record: its params, the base texture (alpha test) and the detail texture (dissolve cut),
 /// each with its bindless texture and sampler index.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct CastMaterial {
     pub(super) params: GdParams,
     pub(super) base: u32,
@@ -1756,6 +1755,8 @@ pub(super) struct CastMaterial {
     pub(super) base_smp: u32,
     pub(super) detail_smp: u32,
 }
+
+anvil_base::unsafe_pod!(CastMaterial);
 
 #[derive(Clone, Copy)]
 struct CastItem {
@@ -1820,7 +1821,7 @@ enum PassKind {
     Dynamic,
 }
 
-/// A map's depth pass: clears its own target to 0 (far); with `shadow-point-cache` a [`PassKind::Dynamic`] pass
+/// A map's depth pass: clears its own target to 0 (far); with `shadow-point-cache` a `PassKind::Dynamic` pass
 /// keeps the copied static layer.
 fn map_rendering(targets: &ShadowTargets, map: &MapPass) -> gpu::Rendering<'static> {
     let view = match map.target {
@@ -1993,7 +1994,6 @@ impl ShadowCaster {
     /// Put the maps' views, the casters' records and the palettes the world did not upload (`palettes` is its
     /// upload per [`SkinFrame`] palette) in the frame arena, update the material records, build the pipelines, and return the
     /// receiver inputs. `globals` is the frame's globals address (the wind's time).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,
@@ -2053,7 +2053,8 @@ impl ShadowCaster {
         self.own_palettes.clear();
         self.own_palettes.resize(scene.own.len(), (0, 0));
         self.records.clear();
-        self.records.resize(scene.casters.len(), CastDraw::zeroed());
+        self.records
+            .resize(scene.casters.len(), anvil_base::pod::zeroed());
         let mut last_material: Option<(AssetId<GdMaterial>, Option<u64>)> = None;
         for (index, c) in scene.casters.iter().enumerate() {
             if meshes.get(c.mesh).is_none() {
@@ -2497,7 +2498,7 @@ impl ShadowCaster {
             }));
         let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_shadow_statics"),
-            contents: bytemuck::cast_slice(&self.static_staging),
+            contents: anvil_base::pod::cast_slice(&self.static_staging),
             usage: gpu::BufferUsages::COPY_DST,
         });
         self.static_records = Some((buffer, st.generation));
@@ -2719,7 +2720,7 @@ fn copy_statics(encoder: &mut gpu::CommandEncoder, targets: &ShadowTargets, laye
 fn build_pipeline(
     gfx: &gpu::Device,
     v: CastVariant,
-) -> Result<gpu::RenderPipeline, alloc::string::String> {
+) -> Result<gpu::RenderPipeline, anvil_platform::string::String> {
     let defs = [
         ("SKINNED", v.skinned()),
         ("POINT", v.point()),

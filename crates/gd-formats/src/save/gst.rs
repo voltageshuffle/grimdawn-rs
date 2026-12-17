@@ -8,8 +8,9 @@
 //! `u32 file_version; block <id> { u32 version; raw u32 == key; string mod_name; ... }`.
 use super::cipher::{Decoder, Encoder};
 use super::item::StashSack;
-use alloc::{string::String, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::{string::String, vec::Vec};
 
 struct Head {
     file_version: u32,
@@ -49,13 +50,13 @@ fn write_head(
 fn finish_read(d: &mut Decoder, id: u32, end: usize) -> Result<()> {
     d.end_block(id, end)?;
     if !d.at_end() {
-        bail!("{} trailing bytes", d.len() - d.pos);
+        bail!(d.len() - d.pos, " trailing bytes");
     }
     Ok(())
 }
 
 /// `transfer.gst`: block 18.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Transfer {
     pub seed: u32,
     pub file_version: u32,
@@ -72,9 +73,11 @@ impl Transfer {
         let h = read_head(&mut d, 18)?;
         if h.file_version > 2 || h.version != 11 {
             bail!(
-                "transfer.gst version {}/{} not supported",
+                "transfer.gst version ",
                 h.file_version,
-                h.version
+                "/",
+                h.version,
+                " not supported"
             );
         }
         let expansion_status = d.u8()?;
@@ -106,7 +109,7 @@ impl Transfer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TransmuteEntry {
     pub block_id: u32,
     /// Map key: the `GAME::Item_Type` of the records (per
@@ -116,7 +119,7 @@ pub struct TransmuteEntry {
 }
 
 /// `transmutes.gst`: block 19 (v2), unlocked illusions/transmutes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Transmutes {
     pub seed: u32,
     pub file_version: u32,
@@ -133,7 +136,7 @@ impl Transmutes {
         let mut d = Decoder::new(data)?;
         let h = read_head(&mut d, 19)?;
         if h.version != 2 {
-            bail!("transmutes.gst version {} not supported", h.version);
+            bail!("transmutes.gst version ", h.version, " not supported");
         }
         let expansion_status = d.u8()?;
         let count = d.u32()?;
@@ -181,7 +184,7 @@ impl Transmutes {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Reagent {
     pub block_id: u32,
     pub record: String,
@@ -190,7 +193,7 @@ pub struct Reagent {
 }
 
 /// `reagents.gst`: block 20 (v1), crafting materials stored at the blacksmith.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Reagents {
     pub seed: u32,
     pub file_version: u32,
@@ -205,7 +208,7 @@ impl Reagents {
         let mut d = Decoder::new(data)?;
         let h = read_head(&mut d, 20)?;
         if h.version != 1 {
-            bail!("reagents.gst version {} not supported", h.version);
+            bail!("reagents.gst version ", h.version, " not supported");
         }
         let count = d.u32()?;
         let mut entries = Vec::new();

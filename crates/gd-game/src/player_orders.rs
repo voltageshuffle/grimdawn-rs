@@ -2,7 +2,7 @@
 //!
 //! The input side ([`PlayerInputSet`]) writes [`PlayerOrder`]s; [`apply_orders`] applies them in order the same
 //! frame, before the walk advances. An order is one of the engine's controller requests:
-//! - the held button's repeat timer (`InGameUI.commandWait`, [`command_wait`]);
+//! - the held button's repeat timer (`InGameUI.commandWait`, [`gd_game_core::player_orders::command_wait`]);
 //! - a walk to an object the player interacts with (`MoveToNpc` / `MoveToFixedItem` / `MoveAndPickUpItem`), an
 //!   attack on a foe (`SelectPrimaryAction`): one use of the primary attack ([`PrimaryUse`]);
 //! - a plain move: to the object's coordinates when there is one, else the ground point under the cursor.
@@ -20,68 +20,15 @@
 //! A move requested mid-swing / mid-cast / mid-evade waits in the character's pending-action slot
 //! ([`gd_game_core::character::QueuedAction`], last wins) until the clip's `AllowInterrupt` point or its "End"
 //! (the engine's one-slot action queue, `CharacterHandlerUpdate`).
-use crate::movement::{MovePath, MovementStage, apply_move_order};
-use crate::nav::Nav;
 use crate::prelude::*;
 use anvil_ecs::entity::Entities;
+use gd_game_actors::movement::{MovePath, MovementStage, apply_move_order};
+use gd_game_actors::nav::Nav;
 use gd_game_core::character::{CharCold, Character};
 use gd_game_core::combat::{Combatant, Dead};
 use gd_game_core::data::GameData;
 use gd_game_core::player::{ControllerDirection, Player, PlayerSet};
-
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PlayerInputSet;
-
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
-pub enum PlayerOrder {
-    /// The held button's repeat timer runs for this many seconds.
-    Elapse(f32),
-    Clear,
-    /// Walks beside the object `0` and interacts with it once in reach, dropping the attack target and the
-    /// pending interaction. A non-interactable object is only walked to.
-    Interact(Entity),
-    /// One use of the primary attack on `0` ([`PrimaryUse`]): walks into reach and swings / casts once. A new
-    /// target stops the walk; the held button's repeat on the same one keeps it.
-    Attack(Entity),
-    /// A plain move to `to`, else to `ground`; `camera` is for the retry of a point above the player. Sets the
-    /// repeat timer.
-    Move {
-        to: Option<Vec3>,
-        ground: Option<Vec3>,
-        camera: Vec3,
-    },
-    /// The keyboard's controller direction and length; `aim` in Keyboard Only.
-    Controller {
-        dir: Vec3,
-        length: f32,
-        aim: Option<Vec3>,
-    },
-    /// Turns toward a look-at point (`RequestRotateAction`).
-    Turn(Vec3),
-    /// The keyboard's hop to a point ahead (its height from the nav ground there).
-    Hop(Vec3),
-}
-
-/// The wait before a held button (or the held Move key) issues its next command, in seconds
-/// (`InGameUI::HandleMouseEvent`): 10 ms when the command was taken or the player is moving, else 50 ms.
-pub fn command_wait(taken: bool, moving: bool) -> f32 {
-    if taken || moving { 0.010 } else { 0.050 }
-}
-
-/// The player controller's pending interaction; the use systems route by the entity's component and clear it
-/// on use.
-#[derive(Component, Default)]
-pub struct InteractTarget(pub Option<Entity>);
-
-/// One use of the primary attack: `SelectPrimaryAction`'s UseSkill controller state ends once its skill was
-/// used, so a click attacks once and only the held button's repeat attacks again. [`PlayerOrder::Attack`] arms
-/// it; the swing / cast that starts on [`Combatant::target`] spends it, and so does any skill request that runs,
-/// as a new controller state replaces the UseSkill one. A repeat while the same skill's clip runs spends it
-/// too without starting another (`AttackAction::QueryActionPermission` drops the running skill's own request);
-/// only a repeat past the clip's `AllowInterrupt` chains the next use. The target stays the running swing's and
-/// is dropped when the action ends unarmed. A skill queued meanwhile goes before the next primary use.
-#[derive(Component, Default)]
-pub struct PrimaryUse(pub bool);
+use gd_game_core::player_orders::{InteractTarget, PlayerInputSet, PlayerOrder, PrimaryUse};
 
 pub struct PlayerOrdersPlugin;
 
@@ -105,11 +52,12 @@ impl Plugin for PlayerOrdersPlugin {
 /// What an interact order walks to and uses: the walk goal's ring radius and its kind. Every interactable
 /// object inserts it at spawn (ground items and characters by the observers below). An entity without it is
 /// only walked to.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Interactable {
     pub radius: f32,
     pub kind: InteractKind,
 }
+anvil_ecs::components!(Interactable);
 
 impl Interactable {
     pub const fn fixed(radius: f32) -> Self {
@@ -121,7 +69,7 @@ impl Interactable {
 }
 
 /// How an interact walk is planned: an NPC's failed path falls back to a straight move to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InteractKind {
     Fixed,
     Npc,
@@ -173,7 +121,6 @@ fn character_interactable(
 }
 
 /// Routes an interact request (a click or the Interact key).
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_interact(
     e: Entity,
     from: Vec3,
@@ -205,11 +152,9 @@ fn apply_interact(
     }
 }
 
-#[allow(clippy::type_complexity)] // the engine system params
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn apply_orders(
     mut orders: MessageReader<PlayerOrder>,
-    mut used: MessageReader<crate::controller_target::UseObject>,
+    mut used: MessageReader<gd_game_actors::controller_target::UseObject>,
     nav: Res<Nav>,
     mut scratch: Local<gd_sim::nav::PathScratch>,
     data: Res<GameData>,
@@ -335,7 +280,7 @@ pub fn apply_orders(
                     &mut scratch,
                     from.to_array(),
                     [dest.x, y, dest.z],
-                    crate::nav::PATH_BUDGET_LONG,
+                    gd_game_actors::nav::PATH_BUDGET_LONG,
                 ) {
                     path.points = p.into_iter().skip(1).map(Vec3::from).collect();
                 }

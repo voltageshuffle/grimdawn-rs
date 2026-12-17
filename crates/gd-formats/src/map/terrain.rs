@@ -1,12 +1,13 @@
-//! Level terrain (chunk 6, kind 2 = TerrainRT, loader virtual
-//! `TerrainRT::Load`) and ImpassableData (chunk 3, `ImpassableData::Load`).
+//! Level terrain (chunk 6, kind 2 = TerrainRT, loader virtual `TerrainRT::Load`).
 use crate::util::Reader;
-use alloc::{string::String, vec::Vec};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use anyhow::{Context, Result, bail};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{string::String, vec::Vec};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TerrainLayer {
     pub name: String,
     /// Per-cell blend weights, (width-1)*(height-1) bytes, row-major (z rows of
@@ -14,7 +15,7 @@ pub struct TerrainLayer {
     pub weights: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Terrain {
     /// First header u32 (1 in all stock levels; meaning unknown).
     pub header0: u32,
@@ -46,7 +47,7 @@ impl Terrain {
             || !(width - 1).is_power_of_two()
             || !(height - 1).is_power_of_two()
         {
-            bail!("terrain size {width}x{height} not 2^n+1");
+            bail!("terrain size ", width, "x", height, " not 2^n+1");
         }
         let n = width as usize * height as usize;
         let heights: Vec<f32> = r
@@ -101,52 +102,5 @@ impl Terrain {
         let a = h(x0, z0) * (1.0 - fx) + h(x1, z0) * fx;
         let b = h(x0, z1) * (1.0 - fx) + h(x1, z1) * fx;
         a * (1.0 - fz) + b * fz
-    }
-}
-
-/// `GAME::ImpassableData` (level chunk 3). Not present in stock levels; kept
-/// mostly raw.
-#[derive(Debug, Clone)]
-pub struct Impassable {
-    pub width: i32,
-    pub unk: i32,
-    pub height: i32,
-    pub grid: Vec<u8>,
-    pub skipped: [u8; 8],
-    pub blob: Vec<u8>,
-    pub arrays_a: [Vec<u8>; 3],
-    pub arrays_b: [Vec<u8>; 3],
-}
-
-impl Impassable {
-    pub fn read(r: &mut Reader) -> Result<Self> {
-        let v = r.i32()?;
-        if v != 116 {
-            bail!("ImpassableData version {v} != 116");
-        }
-        let width = r.i32()?;
-        let unk = r.i32()?;
-        let height = r.i32()?;
-        let n = r.i32()?.max(0) as usize;
-        let grid = r.bytes(n)?.to_vec();
-        let skipped = r.bytes(8)?.try_into().unwrap();
-        let n = r.u32()? as usize;
-        let blob = r.bytes(n)?.to_vec();
-        let rd = |r: &mut Reader| -> Result<Vec<u8>> {
-            let n = r.u32()? as usize;
-            Ok(r.bytes(n)?.to_vec())
-        };
-        let arrays_a = [rd(r)?, rd(r)?, rd(r)?];
-        let arrays_b = [rd(r)?, rd(r)?, rd(r)?];
-        Ok(Self {
-            width,
-            unk,
-            height,
-            grid,
-            skipped,
-            blob,
-            arrays_a,
-            arrays_b,
-        })
     }
 }

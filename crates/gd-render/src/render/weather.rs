@@ -4,15 +4,17 @@ use crate::prelude::*;
 use gd_sim::weather::{Adjust, Weather};
 
 /// The weather driver's system set: `water::update_ripples` runs after it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WeatherSet;
+anvil_ecs::system_sets!(WeatherSet);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct WeatherState {
     pub weather: Option<Weather>,
     pub ripples: crate::water::RippleSet,
     pub grass_winds: Vec<crate::render::grass::GrassWindPush>,
 }
+anvil_ecs::resources!(WeatherState);
 
 impl WeatherState {
     pub fn adjust(&self) -> Adjust {

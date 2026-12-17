@@ -182,7 +182,7 @@ fn service_answers(
                     gd_ui::state::crafting::CraftList::build(&data, rec, &learned, |t: &str| {
                         fonts.tag(t).to_string()
                     });
-                info!("crafting: {} recipes", list.recipes.len());
+                info!("crafting: ", list.recipes.len(), " recipes");
                 commands.insert_resource(list);
                 trade.recipe = None;
                 trade.scroll = 0;
@@ -306,7 +306,7 @@ pub(super) fn trade_inputs(
             Res<gd_game_core::data::GameData>,
             Res<gd_ui_kit::text::FontCache>,
             MessageWriter<gd_game::illusion::ApplyIllusions>,
-            MessageWriter<gd_game::weapon_sets::SwapWeapons>,
+            MessageWriter<gd_game_actors::weapon_sets::SwapWeapons>,
             Local<Option<bool>>,
         ),
     ),

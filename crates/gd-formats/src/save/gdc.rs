@@ -11,19 +11,28 @@
 //! current game) is decoded; older versions are rejected with an error.
 use super::cipher::{Decoder, Encoder};
 use super::item::{Item, StashSack};
-use alloc::{format, string::String, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
+use anvil_platform::{string::String, vec::Vec};
 
 pub const MAGIC: u32 = 0x5843_4447; // "GDCX"
 
 fn expect_version(what: &str, got: u32, want: u32) -> Result<()> {
     if got != want {
-        bail!("{what}: version {got} not supported (expected {want})");
+        bail!(
+            what,
+            ": version ",
+            got,
+            " not supported (expected ",
+            want,
+            ")"
+        );
     }
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Header {
     pub version: u32,
     pub name: String,
@@ -48,7 +57,7 @@ impl CharacterInfo {
 }
 
 /// Block 1 (v5).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CharacterInfo {
     pub version: u32,
     pub is_in_main_quest: u8,
@@ -70,7 +79,7 @@ pub struct CharacterInfo {
 }
 
 /// Block 2 (v8): `Player` counters + `CharacterBio::WriteProperties`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Bio {
     pub version: u32,
     pub level: u32,
@@ -87,27 +96,27 @@ pub struct Bio {
     pub energy: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SackItem {
     pub item: Item,
     pub x: u32,
     pub y: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct InventorySack {
     pub block_id: u32,
     pub temp_bool: u8,
     pub items: Vec<SackItem>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct EquipSlot {
     pub item: Item,
     pub attached: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct WeaponSet {
     pub flag: u8,
     pub slots: [EquipSlot; 2],
@@ -130,14 +139,14 @@ pub const EQUIP_SLOT_NAMES: [&str; 12] = [
     "relic",
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Inventory {
     pub version: u32,
     /// `None` when the writer had no ControllerPlayer (flag byte 0).
     pub data: Option<InventoryData>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct InventoryData {
     pub focused: u32,
     pub selected: u32,
@@ -148,7 +157,7 @@ pub struct InventoryData {
 }
 
 /// Block 4: private stash pages.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Stash {
     pub version: u32,
     pub sacks: Vec<StashSack>,
@@ -157,7 +166,7 @@ pub struct Stash {
 pub type Uid = [u8; 16];
 
 /// Block 5 (v1): per-difficulty list of unlocked respawn points + current one.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Respawns {
     pub version: u32,
     pub lists: [Vec<Uid>; 3],
@@ -165,7 +174,7 @@ pub struct Respawns {
 }
 
 /// Blocks 6 (teleports) and 7 (markers) (v1): per-difficulty UID lists.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UidLists {
     pub version: u32,
     pub lists: [Vec<Uid>; 3],
@@ -174,13 +183,13 @@ pub struct UidLists {
 /// Block 17 (v2): per difficulty two lists: restored then discovered.
 /// `Player::SaveNewFormatData` writes the vectors `Player::GetShrineUIDs`
 /// (`AddShrineUID`) and `GetDiscoveredShrineUIDs` return, in that order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Shrines {
     pub version: u32,
     pub lists: [[Vec<Uid>; 2]; 3],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Skill {
     pub name: String,
     pub level: u32,
@@ -195,7 +204,7 @@ pub struct Skill {
     pub autocast_controller: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ItemSkill {
     pub skill_name: String,
     pub autocast_skill: String,
@@ -206,7 +215,7 @@ pub struct ItemSkill {
     pub item_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ExtraSkill {
     pub skill_name: String,
     pub autocast_skill: String,
@@ -217,7 +226,7 @@ pub struct ExtraSkill {
 }
 
 /// Block 8 (v8): `SkillManager::WriteProperties`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Skills {
     pub version: u32,
     pub skills: Vec<Skill>,
@@ -229,13 +238,13 @@ pub struct Skills {
 }
 
 /// Block 12 (v1): collected lore note records.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Notes {
     pub version: u32,
     pub notes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Faction {
     pub modified: u8,
     pub unlocked: u8,
@@ -245,21 +254,21 @@ pub struct Faction {
 }
 
 /// Block 13 (v5): `FactionPack::WriteProperties`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Factions {
     pub version: u32,
     pub current: u32,
     pub factions: Vec<Faction>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UiSlot {
     pub a: String,
     pub b: String,
     pub flag: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum HotSlot {
     /// Type 0xFFFFFFFF.
     Empty,
@@ -282,7 +291,7 @@ pub enum HotSlot {
     Plain(u32),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HotSlotBar {
     pub id: u32,
     pub slots: Vec<HotSlot>,
@@ -292,7 +301,7 @@ pub struct HotSlotBar {
 /// The UI record (`unk1` byte, `unk2` u32, the slots, `unk3` byte) carries no game state:
 /// `SaveNewFormatData` always writes a fresh one (zero/empty, first slot flag 1) and
 /// `LoadNewFormatData` only hands it to a UI listener.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UiSettings {
     pub version: u32,
     pub unk1: u8,
@@ -305,13 +314,13 @@ pub struct UiSettings {
 }
 
 /// Block 15 (v1): unlocked tutorial pages.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Tutorials {
     pub version: u32,
     pub pages: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PerDifficultyStats {
     pub greatest_monster_killed_name: String,
     pub greatest_monster_killed_level: u32,
@@ -330,7 +339,7 @@ pub struct PerDifficultyStats {
 /// transcendent, class 2 mythical), `UnlockedDevotionShrine`, `OpenedOneShotChest`,
 /// `CollectedLoreNote`, `OpenedHiddenChest`, the survival getters (greatest of stored and current
 /// wave/score), `SetSkillStat` (`skill_stats`), the endless getters and `DifficultySkipUsed`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PlayStats {
     pub version: u32,
     pub play_time: u32,
@@ -379,13 +388,13 @@ pub struct PlayStats {
 }
 
 /// Block 10 (v2): per-difficulty trigger tokens (strings).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Tokens {
     pub version: u32,
     pub lists: [Vec<String>; 3],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Gdc {
     pub seed: u32,
     pub header: Header,
@@ -437,7 +446,8 @@ fn write_strings(e: &mut Encoder, v: &[String]) -> Result<()> {
 fn block<T>(d: &mut Decoder, id: u32, f: impl FnOnce(&mut Decoder, u32) -> Result<T>) -> Result<T> {
     let (_, end) = d.begin_block(Some(id))?;
     let version = d.u32()?;
-    let v = f(d, version).map_err(|e| e.context(format!("block {id} (v{version})")))?;
+    let v =
+        f(d, version).with_context(|| anvil_platform::err!("block ", id, " (v", version, ")"))?;
     d.end_block(id, end)?;
     Ok(v)
 }
@@ -458,11 +468,11 @@ impl Header {
     fn read(d: &mut Decoder) -> Result<Self> {
         let magic = d.u32()?;
         if magic != MAGIC {
-            bail!("not a GDC file (magic {magic:#x})");
+            bail!("not a GDC file (magic ", "0x", Hex(magic), ")");
         }
         let version = d.u32()?;
         if !(1..=2).contains(&version) {
-            bail!("GDC header version {version} not supported");
+            bail!("GDC header version ", version, " not supported");
         }
         let name = d.wstring()?;
         let sex = d.u8()?;
@@ -936,7 +946,7 @@ impl Gdc {
         })?;
 
         if !d.at_end() {
-            bail!("{} trailing bytes after the last block", d.len() - d.pos);
+            bail!(d.len() - d.pos, " trailing bytes after the last block");
         }
         Ok(Self {
             seed,
@@ -1147,7 +1157,13 @@ impl Gdc {
             e.u32(u.slots_per_bar);
             for b in &u.bars {
                 if b.slots.len() != u.slots_per_bar as usize {
-                    bail!("hot slot bar {} must have {} slots", b.id, u.slots_per_bar);
+                    bail!(
+                        "hot slot bar ",
+                        b.id,
+                        " must have ",
+                        u.slots_per_bar,
+                        " slots"
+                    );
                 }
                 e.u32(b.id);
                 for s in &b.slots {

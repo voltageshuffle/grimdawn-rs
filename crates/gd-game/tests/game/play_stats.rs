@@ -15,10 +15,12 @@ const ONE_SHOT_CHEST: &str = "records/items/lootchests/oneshotchests/d01_oneshot
 const POTION: &str = "records/items/misc/potions/_oldpotion_healtha01.dbr";
 
 fn game(tmp: &TempDir) -> Option<(TestGame, Entity)> {
-    let path = format!("{}/player.gdc", tmp.path());
+    let path = format!(tmp.path(), "/player.gdc");
     let mut new = TestGame::new_character("Counter", false, false)?;
     new.spawn_player();
-    std::fs::copy(new.save_now(), &path).unwrap();
+    anvil_platform::fs::copy(&new.save_now(), &path)
+        .ok()
+        .unwrap();
     drop(new);
     let mut g = TestGame::with_save(&path)?;
     g.flat_ground(Vec3::ZERO, 24.0);
@@ -57,7 +59,7 @@ fn counts(g: &TestGame) -> &PlayCounts {
     g.app.world().resource::<PlayCounts>()
 }
 
-#[test]
+#[test_case]
 fn boss_chest_and_potion_count_and_survive_save_and_load() {
     let tmp = TempDir::new("gd-play-stats");
     let Some((mut g, player)) = game(&tmp) else {
@@ -76,12 +78,12 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
     // Another's kill counts nothing.
     g.kill(&record, 100, Vec3::ZERO, Entity::PLACEHOLDER, None);
     g.step();
-    assert_eq!(counts(&g).boss_kills[difficulty], 1);
+    assert!(counts(&g).boss_kills[difficulty] == 1);
     assert!(counts(&g).experience_from_kills > 0);
     let greatest = counts(&g).greatest[difficulty]
         .clone()
         .expect("a level 100 boss beats the stored greatest monster");
-    assert_eq!(greatest.level, 100);
+    assert!(greatest.level == 100);
 
     // A one-shot chest.
     let data = g.data();
@@ -104,13 +106,13 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
     };
     g.interact(chest);
     g.step();
-    assert_eq!(counts(&g).one_shot_chests_opened, 1);
-    assert_eq!(counts(&g).hidden_chests_opened, 0);
+    assert!(counts(&g).one_shot_chests_opened == 1);
+    assert!(counts(&g).hidden_chests_opened == 0);
 
     // A health potion drunk from the bag.
     {
         let mut inv = g.app.world_mut().resource_mut::<Inventory>();
-        inv.bags = vec![Sack::new(8, 8, true)];
+        inv.bags = core::iter::once(Sack::new(8, 8, true)).collect();
         assert!(inv.add_to_bags(Item {
             base_name: POTION.into(),
             stack_count: 1,
@@ -132,33 +134,27 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
         stash_page: None,
     });
     g.steps(2);
-    assert_eq!(counts(&g).health_potions_used, 1);
-    assert_eq!(counts(&g).mana_potions_used, 0);
+    assert!(counts(&g).health_potions_used == 1);
+    assert!(counts(&g).mana_potions_used == 0);
 
     // Saved, then loaded by the next session.
     let written = g.save_now();
-    let saved = Gdc::parse(&std::fs::read(&written).unwrap()).unwrap().stats;
-    assert_eq!(
-        saved.boss_kills[difficulty],
-        before.boss_kills[difficulty] + 1
-    );
-    assert_eq!(
-        saved.one_shot_chests_opened,
-        before.one_shot_chests_opened + 1
-    );
-    assert_eq!(saved.health_potions_used, before.health_potions_used + 1);
+    let saved = Gdc::parse(&anvil_platform::fs::read(&written).ok().unwrap())
+        .ok()
+        .unwrap()
+        .stats;
+    assert!(saved.boss_kills[difficulty] == before.boss_kills[difficulty] + 1);
+    assert!(saved.one_shot_chests_opened == before.one_shot_chests_opened + 1);
+    assert!(saved.health_potions_used == before.health_potions_used + 1);
     assert!(saved.experience_from_kills > before.experience_from_kills);
-    assert_eq!(
-        saved.per_difficulty[difficulty].greatest_monster_killed_name,
-        greatest.name
-    );
+    assert!(saved.per_difficulty[difficulty].greatest_monster_killed_name == greatest.name);
     let Some(mut again) = TestGame::with_save(&written) else {
         return;
     };
     again.spawn_player();
     again.steps(2);
     let loaded = &again.app.world().resource::<LoadedCharacter>().0.stats;
-    assert_eq!(loaded.boss_kills, saved.boss_kills);
-    assert_eq!(loaded.one_shot_chests_opened, saved.one_shot_chests_opened);
-    assert_eq!(loaded.health_potions_used, saved.health_potions_used);
+    assert!(loaded.boss_kills == saved.boss_kills);
+    assert!(loaded.one_shot_chests_opened == saved.one_shot_chests_opened);
+    assert!(loaded.health_potions_used == saved.health_potions_used);
 }

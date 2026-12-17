@@ -8,7 +8,8 @@
 //! filter options, equipment (both weapon sets and the active one), bags, the personal stash, skills, the
 //! mastery slot count (never lowered), the skill refund count, riftgates and respawn points, the lore codex,
 //! the tutorial pages, devotions, factions, play stats, the class name tag and the story state; the rest of the
-//! template is written back unchanged. The account-wide files (`transfer.gst`, `reagents.gst`, `formulas.gst`,
+//! template is written back unchanged (the camera distance, the wheel zoom, is the exception: block 14 holds the
+//! wanted distance, restored when the character is loaded). The account-wide files (`transfer.gst`, `reagents.gst`, `formulas.gst`,
 //! `transmutes.gst`) go to the session's shared folder (`Choice::shared_file`; `.gsh` twins for hardcore).
 //! When: F5, the menu's Exit / Quit, closing the window, a hardcore death, the shrine / potion / reclamation
 //! windows, and the engine's autosave ([`AutoSave`]).
@@ -36,7 +37,7 @@
 //! `quests.gdd` (rewarded flags set by a completion on a higher difficulty); a difficulty with no file gets one
 //! only when the story holds quest state of it.
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
 use anvil_platform::path::join as pj;
 use gd_formats::inventory::{Placed, Sack};
 use gd_formats::save::Shared;
@@ -49,6 +50,7 @@ use gd_game_core::player::{Loadout, Player};
 use gd_game_core::progress::PlayerProgress;
 use gd_game_core::save::DIFFICULTY_DIRS;
 use gd_game_core::save::MapLayout;
+use gd_game_core::save::new_hotbar;
 use gd_game_core::session::LoadedCharacter;
 use gd_game_core::session::{LIVE_SAVES, SaveDir};
 
@@ -80,8 +82,9 @@ impl Plugin for SavePlugin {
 }
 
 /// The player's items that sit in a window's item boxes; empty without such a window.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct BoxedItems(pub Vec<Item>);
+anvil_ecs::resources!(BoxedItems);
 
 /// The first free cell for `size` in `sacks`, tried in `order`.
 fn free_cell(
@@ -94,7 +97,6 @@ fn free_cell(
         .find_map(|b| sacks[b].find_position(size).map(|c| (b, c)))
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn build_gdc(
     template: &Gdc,
     progress: &PlayerProgress,
@@ -103,8 +105,8 @@ fn build_gdc(
     rules: &gd_sim::actor::Rules,
     travel: Option<&crate::riftgates::TravelState>,
     stash: Option<&gd_game_core::stash::Stash>,
-    factions: Option<&crate::factions::PlayerFactions>,
-    devotion: Option<&crate::devotion::DevotionState>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
+    devotion: Option<&gd_game_core::devotion::DevotionState>,
     unlock: Option<usize>,
     db: &gd_formats::vfs::Database,
     boxed: &[Item],
@@ -135,8 +137,8 @@ fn build_gdc(
             pages.to_mut()[p].items.push(placed(x, y));
         } else {
             error!(
-                "save: no bag or stash page has room for {}: written on top of the main bag's first cell",
-                item.base_name
+                "save: no bag or stash page has room for ",
+                item.base_name, ": written on top of the main bag's first cell"
             );
             homeless.push(item);
         }
@@ -320,7 +322,7 @@ fn build_gdc(
 
 /// Devotion points, shrine lists, stars (removed ones dropped), celestial
 /// power levels and bindings.
-fn write_devotion(g: &mut Gdc, d: &crate::devotion::DevotionState, loadout: &Loadout) {
+fn write_devotion(g: &mut Gdc, d: &gd_game_core::devotion::DevotionState, loadout: &Loadout) {
     g.bio.devotion_points = d.points;
     g.bio.total_devotion = d.total;
     g.skills.devotion_reclamation_points_used = d.reclaimed;
@@ -396,11 +398,11 @@ fn write_hotbar(g: &mut Gdc, db: &gd_formats::vfs::Database, set: i32, slots: &[
             continue;
         };
         let w = w.as_str();
-        let new = match crate::hotbar::option_kind(db, w) {
-            crate::hotbar::OptionKind::HealthPotion => HotSlot::Plain(2),
-            crate::hotbar::OptionKind::EnergyPotion => HotSlot::Plain(3),
-            crate::hotbar::OptionKind::Evade => HotSlot::Plain(5),
-            crate::hotbar::OptionKind::Scroll => {
+        let new = match gd_game_actors::hotbar::option_kind(db, w) {
+            gd_game_actors::hotbar::OptionKind::HealthPotion => HotSlot::Plain(2),
+            gd_game_actors::hotbar::OptionKind::EnergyPotion => HotSlot::Plain(3),
+            gd_game_actors::hotbar::OptionKind::Evade => HotSlot::Plain(5),
+            gd_game_actors::hotbar::OptionKind::Scroll => {
                 if matches!(&*cur, HotSlot::Scroll { a, .. } if a.eq_ignore_ascii_case(w)) {
                     continue;
                 }
@@ -413,7 +415,7 @@ fn write_hotbar(g: &mut Gdc, db: &gd_formats::vfs::Database, set: i32, slots: &[
                     label: String::new(),
                 }
             }
-            crate::hotbar::OptionKind::Skill => {
+            gd_game_actors::hotbar::OptionKind::Skill => {
                 if matches!(&*cur, HotSlot::Skill { skill, .. } if skill.eq_ignore_ascii_case(w)) {
                     continue;
                 }
@@ -481,7 +483,7 @@ pub fn player_start(
         let p = spawn_position(map, &dat)
             .or(map_spawn)
             .unwrap_or(Vec3::ZERO);
-        info!("player start {p:?} (map.dat)");
+        info!("player start ", p.x, ",", p.z, " (map.dat)");
         return Some(p);
     }
     // PORT: a save without `map.dat` (the engine fails such a load) starts at its current respawn point
@@ -493,12 +495,17 @@ pub fn player_start(
         .map(Vec3::from);
     let p = found.or(map_spawn).unwrap_or(Vec3::ZERO);
     info!(
-        "player start {p:?} (respawn point {})",
+        "player start ",
+        p.x,
+        ",",
+        p.z,
+        " (respawn point ",
         if found.is_some() {
             "found"
         } else {
             "missing, using map spawn"
-        }
+        },
+        ")"
     );
     Some(p)
 }
@@ -517,18 +524,19 @@ pub fn write_map_dat(
     MapDat::new(choice.map_path(), choice.mod_name(), spawn)
 }
 
-pub(crate) fn write(path: &str, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write(path: &str, bytes: &[u8]) -> anvil_platform::error::Result<()> {
     // Write then rename: a crash never leaves half a save.
     let tmp = stage(path, bytes)?;
     anvil_platform::fs::rename(&tmp, path)?;
     Ok(())
 }
 
-/// [`write`]'s first half: `bytes` in the temp file beside `path`, which the caller renames over `path`.
-fn stage(path: &str, bytes: &[u8]) -> anyhow::Result<String> {
-    anyhow::ensure!(
+/// [`fn@write`]'s first half: `bytes` in the temp file beside `path`, which the caller renames over `path`.
+fn stage(path: &str, bytes: &[u8]) -> anvil_platform::error::Result<String> {
+    anvil_platform::ensure!(
         !path.contains(LIVE_SAVES),
-        "refusing to write into the game's save folder: {path}"
+        "refusing to write into the game's save folder: ",
+        path
     );
     if let Some(d) = anvil_platform::path::parent(path) {
         anvil_platform::fs::create_dir_all(d)?;
@@ -546,7 +554,7 @@ pub(crate) fn write_shared(
     save_dir: &SaveDir,
     file: Shared,
     bytes: &[u8],
-) -> anyhow::Result<()> {
+) -> anvil_platform::error::Result<()> {
     match shared_target(shared, choice, save_dir, file) {
         Some(path) => write(&path, bytes),
         None => Ok(()),
@@ -561,7 +569,7 @@ fn reagents_save(
     choice: &gd_game_core::session::Choice,
     save_dir: &SaveDir,
     materials: &gd_formats::save::gst::Reagents,
-) -> Option<(String, anyhow::Result<Vec<u8>>)> {
+) -> Option<(String, anvil_platform::error::Result<Vec<u8>>)> {
     let path = shared_target(shared, choice, save_dir, Shared::Reagents)?;
     let mut m = materials.clone();
     m.count = m.entries.len() as u32;
@@ -581,7 +589,7 @@ pub(crate) fn write_reagents(
         return;
     };
     if let Err(e) = bytes.and_then(|b| write(&path, &b)) {
-        error!("save: reagents: {e:#}");
+        error!("save: reagents: ", e);
     }
 }
 
@@ -612,21 +620,22 @@ fn shared_target(
 ) -> Option<String> {
     let path = choice.shared_file(save_dir, file);
     if !shared.writable(&path) {
-        error!("save: {path} was unreadable at load and is not written");
+        error!("save: ", path, " was unreadable at load and is not written");
         return None;
     }
     Some(path)
 }
 
 /// Save now (F5, and when the window closes).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SaveRequest;
+anvil_ecs::messages!(SaveRequest);
 
 /// A new character's file before anything of the session is in it, rolled once by `session::begin`: every save
 /// of the session builds on it, so the character keeps one identity (the engine creates the player object once,
 /// `Game::CreatePlayer`).
-#[derive(Resource)]
 pub struct NewCharacter(pub Gdc);
+anvil_ecs::resources!(NewCharacter);
 
 impl NewCharacter {
     pub fn roll(choice: &gd_game_core::session::Choice) -> Self {
@@ -653,7 +662,7 @@ pub fn create_character(
     choice: &gd_game_core::session::Choice,
     difficulty: usize,
     veteran: bool,
-) -> anyhow::Result<(String, Gdc)> {
+) -> anvil_platform::error::Result<(String, Gdc)> {
     let mut g = NewCharacter::roll(choice).0;
     // No challenge in the Crucible.
     let mode = gd_rules::mode::Mode::new(difficulty, veteran && choice.survival.is_none());
@@ -662,7 +671,7 @@ pub fn create_character(
     // page 7; the session's saves set the flag.
     g.info.has_been_in_game = 0;
     let dir = choice.player_folder(save_dir, &g.header.name, g.info.is_in_main_quest != 0);
-    anyhow::ensure!(!anvil_platform::fs::exists(&dir), "{dir} already exists");
+    anvil_platform::ensure!(!anvil_platform::fs::exists(&dir), dir, " already exists");
     let path = pj(&dir, "player.gdc");
     g.encode().and_then(|b| write(&path, &b))?;
     Ok((path, g))
@@ -685,7 +694,6 @@ pub const AUTOSAVE_PERIOD: f32 = 60.0;
 ///
 /// PORT: a hook-started session (`GD_NAME` / `GD_SAVE`) writes a new character on its first frame with a player
 /// (`Player::ForceSave`: flag set, countdown 1 ms, [`AutoSave::created`]); the menu writes it at creation.
-#[derive(Resource)]
 pub struct AutoSave {
     pub dirty: bool,
     /// Seconds left while dirty.
@@ -698,6 +706,7 @@ pub struct AutoSave {
     /// The story's token count last frame (None: no story yet; one appearing is no change).
     tokens: Option<usize>,
 }
+anvil_ecs::resources!(AutoSave);
 
 impl Default for AutoSave {
     fn default() -> Self {
@@ -738,13 +747,12 @@ fn contents_hash(inv: &Inventory) -> u64 {
 }
 
 /// [`AutoSave`]'s per-frame part of `Player::UpdateSelf`.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn autosave(
     time: Res<Time>,
     mut auto: ResMut<AutoSave>,
     inv: Res<Inventory>,
     travel: Option<Res<crate::riftgates::TravelState>>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     shrine: Res<crate::devotion::ShrineWindow>,
     potions: Res<crate::cauldron::PotionWindow>,
     mut save: MessageWriter<SaveRequest>,
@@ -806,7 +814,6 @@ pub fn autosave(
     auto.dirty = false;
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn save_game(
     mut requests: MessageReader<SaveRequest>,
@@ -823,6 +830,7 @@ pub fn save_game(
     progress: Option<Res<PlayerProgress>>,
     inv: Option<Res<Inventory>>,
     rules: Option<Res<gd_game_core::rules::CombatRules>>,
+    cams: Query<&gd_game_core::camera::GameCamera>,
     players: Query<
         (
             &Loadout,
@@ -834,8 +842,8 @@ pub fn save_game(
     mut story: Option<NonSendMut<gd_game_core::story::StoryRuntime>>,
     travel: Option<Res<crate::riftgates::TravelState>>,
     stash: Option<Res<gd_game_core::stash::Stash>>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
-    devotion: Option<Res<crate::devotion::DevotionState>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
+    devotion: Option<Res<gd_game_core::devotion::DevotionState>>,
     unlock: Option<Res<gd_game_core::session::DifficultyUnlock>>,
     (
         counts,
@@ -930,13 +938,16 @@ pub fn save_game(
     g.info.last_difficulty = gd_game_core::session::last_difficulty(game_mode.0, &choice);
     // `Player::SetHasBeenInGame`.
     g.info.has_been_in_game = 1;
+    if let Some(c) = cams.single() {
+        g.ui.camera_distance = c.zoom.unwrap_or(c.distance);
+    }
     if let Some(c) = caster {
         for (set, page) in c.pages() {
             write_hotbar(
                 &mut g,
                 data.db,
                 set,
-                &crate::weapon_sets::save_order(page, inv.alternate),
+                &gd_game_actors::weapon_sets::save_order(page, inv.alternate),
             );
         }
     }
@@ -977,10 +988,10 @@ pub fn save_game(
     }
     let dir = choice.player_folder(&save_dir, &g.header.name, g.info.is_in_main_quest != 0);
     let mut failed: Vec<String> = Vec::new();
-    let mut attempt = |what: &str, r: anyhow::Result<()>| match r {
+    let mut attempt = |what: &str, r: anvil_platform::error::Result<()>| match r {
         Ok(()) => true,
         Err(e) => {
-            error!("save: {what}: {e:#}");
+            error!("save: ", what, ": ", e);
             failed.push(what.to_owned());
             false
         }
@@ -994,7 +1005,7 @@ pub fn save_game(
         );
     }
     // The files an item moves between: the stores, then the character, all staged before any is renamed in.
-    let mut items: Vec<(&str, String, anyhow::Result<Vec<u8>>)> = Vec::new();
+    let mut items: Vec<(&str, String, anvil_platform::error::Result<Vec<u8>>)> = Vec::new();
     if let Some(s) = &stash {
         let mut t = s.transfer_file.clone();
         t.sacks = gd_game_core::stash::to_sacks(
@@ -1034,7 +1045,7 @@ pub fn save_game(
     if !all_staged {
         for (_, tmp, _) in &staged {
             if let Err(e) = anvil_platform::fs::remove_file(tmp) {
-                warn!("save: {tmp}: {e}");
+                warn!("save: ", tmp, ": ", e);
             }
         }
         error!(
@@ -1077,7 +1088,7 @@ pub fn save_game(
                 f.to_fow().encode().and_then(|b| write(&path, &b)),
             );
         } else {
-            error!("save: {path} was unreadable at load and is not written");
+            error!("save: ", path, " was unreadable at load and is not written");
         }
     }
     if let Some(rt) = &story {
@@ -1105,7 +1116,7 @@ pub fn save_game(
             let path = pj(&out, "quests.gdd");
             if shared.writable(&path) {
                 attempt(
-                    &format!("{name}/quests.gdd"),
+                    &text!(name, "/quests.gdd"),
                     quests.encode().and_then(|b| {
                         if d != current && anvil_platform::fs::read(&path).is_ok_and(|old| old == b)
                         {
@@ -1115,7 +1126,7 @@ pub fn save_game(
                     }),
                 );
             } else {
-                error!("save: {path} was unreadable at load and is not written");
+                error!("save: ", path, " was unreadable at load and is not written");
             }
             if d == current {
                 let c_tpl = read("conversations.gdd")
@@ -1123,51 +1134,29 @@ pub fn save_game(
                 let path = pj(&out, "conversations.gdd");
                 if shared.writable(&path) {
                     attempt(
-                        &format!("{name}/conversations.gdd"),
+                        &text!(name, "/conversations.gdd"),
                         s.save_conversations(c_tpl.as_ref())
                             .encode()
                             .and_then(|b| write(&path, &b)),
                     );
                 } else {
-                    error!("save: {path} was unreadable at load and is not written");
+                    error!("save: ", path, " was unreadable at load and is not written");
                 }
             }
         }
     }
     if failed.is_empty() {
-        info!("saved {}", pj(&dir, "player.gdc"));
+        info!("saved ", pj(&dir, "player.gdc"));
     } else {
-        error!("save failed: {} not written", failed.join(", "));
+        error!("save failed: ", failed.join(", "), " not written");
     }
 }
 
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveStage {
     Save,
 }
-
-/// Hotbar 0 of a new character: `(slot, type)` with type 0 = default weapon attack,
-/// otherwise a `HotSlot::Plain` type (2/3 health/mana potion, 5 evade).
-const NEW_HOTBAR: [(usize, u32); 6] = [(10, 0), (11, 0), (24, 2), (25, 3), (26, 0), (46, 5)];
-
-/// Hotbar 0 of a new character ([`NEW_HOTBAR`]).
-pub fn new_hotbar() -> Vec<gd_formats::save::gdc::HotSlot> {
-    use gd_formats::save::gdc::HotSlot;
-    let mut hotbar = vec![HotSlot::Empty; 47];
-    for (i, ty) in NEW_HOTBAR {
-        hotbar[i] = if ty == 0 {
-            HotSlot::Skill {
-                skill: "records/skills/default/defaultweaponattack.dbr".into(),
-                is_item_skill: 0,
-                item: String::new(),
-                equip_location: 0,
-            }
-        } else {
-            HotSlot::Plain(ty)
-        };
-    }
-    hotbar
-}
+anvil_ecs::system_sets!(SaveStage { Save });
 
 /// A level-1 character as the game writes it after creating it and loading it once. Differences:
 /// - The starting armour/weapon are rolled on first load; the port's inventory replaces them when saving. Item
@@ -1338,7 +1327,7 @@ pub fn new_character(
             skills: NEW_SKILLS
                 .iter()
                 .map(|&(name, level, enabled, unk_205)| Skill {
-                    name: format!("{SKILL_DIR}{name}"),
+                    name: format!(SKILL_DIR, name),
                     level,
                     enabled,
                     unk_205,

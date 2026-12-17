@@ -17,7 +17,9 @@
 use super::dialog::Dialogs;
 use super::quest::{QuestDef, QuestDefs, normalize_path};
 use crate::prelude::*;
-use anyhow::Context;
+use anvil_platform::error::Context;
+use anvil_platform::slice::SliceExt;
+
 use gd_formats::cnv::Conversation;
 use gd_formats::qst::{Quest, Texts};
 use gd_formats::text::load_text_override;
@@ -40,7 +42,7 @@ pub fn quest_defs(vfs: &Vfs, language: &str) -> QuestDefs {
                 path: normalize_path(p),
                 quest,
             }),
-            Err(e) => log::warn!("story: skipping quest file {p}: {e:#}"),
+            Err(e) => anvil_platform::warn!("story: skipping quest file ", p, ": ", e),
         }
     }
     if language != "en" {
@@ -68,7 +70,7 @@ pub fn dialogs(vfs: &Vfs, language: &str) -> Dialogs {
         let mut conv = match conv {
             Ok(conv) => conv,
             Err(e) => {
-                log::warn!("story: skipping conversation file {path}: {e:#}");
+                anvil_platform::warn!("story: skipping conversation file ", path, ": ", e);
                 continue;
             }
         };

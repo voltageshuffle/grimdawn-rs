@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-rules"
 version.workspace = true
@@ -8,6 +11,5 @@ description = "Grim Dawn's pure rules leaf: equations, game mode, factions and t
 license = "MIT"
 
 [dependencies]
-anyhow.workspace = true
 gd-formats = { path = "../gd-formats" }
 anvil-platform = { workspace = true }

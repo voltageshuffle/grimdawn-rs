@@ -47,16 +47,17 @@ use gd_sim::items::market::{
 /// buyback tab, by grid cell (`MarketManager::Sell` stores the gold paid out with the item,
 /// `Market::StoreBuybackItem`, and `Market::GetBuyPrice` returns it as is, without discount or markup); and the
 /// items bought from the stock that a sale refunds ([`Bought`]).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Markets(
-    pub SymMap<Vec<Sack<Item>>>,
+    pub SymMap<[Sack<Item>; VENDOR_TABS]>,
     pub SymMap<HashMap<(u32, u32), u64>>,
     pub SymMap<Vec<Bought>>,
 );
+anvil_ecs::resources!(Markets);
 
 /// An item bought from a merchant's stock since the stock last rolled, which sold back whole is refunded what it
 /// cost ([`sell_item`]).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Bought {
     pub item: Item,
     /// The stock's stored price (`MarketMiniMart::GetBuyPrice`: the cost and the market's markup), before the
@@ -71,8 +72,9 @@ pub struct Bought {
 /// `ServerMarket::Update` re-rolls the countdown while the merchant chats, so it runs from when the window
 /// closes; a refresh also empties the buyback tab (`ClientMarket::ClearBuyback`). PORT: the new stock is
 /// rolled when the window next opens.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MarketTimers(pub SymMap<f64>);
+anvil_ecs::resources!(MarketTimers);
 
 pub const VENDOR_W: u32 = 10;
 pub const VENDOR_H: u32 = 18;
@@ -84,7 +86,6 @@ pub const FACTION_VENDOR_H: u32 = 15;
 /// (`friendlyNormalTable`): one tab per reputation tier ([`gd_sim::items::market::TIER_CATEGORIES`]),
 /// stocked once. Others: rolled ([`gd_sim::items::market::roll_market`]) when there is no stock or the
 /// refresh time has passed; a refresh empties the buyback tab and restarts the countdown.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn stock_market(
     markets: &mut Markets,
     timers: &mut MarketTimers,
@@ -99,9 +100,8 @@ pub fn stock_market(
         if markets.0.contains_key(&key) {
             return;
         }
-        let mut pages: Vec<Sack<Item>> = (0..VENDOR_TABS)
-            .map(|_| Sack::new(VENDOR_W, FACTION_VENDOR_H, false))
-            .collect();
+        let mut pages: [Sack<Item>; VENDOR_TABS] =
+            core::array::from_fn(|_| Sack::new(VENDOR_W, FACTION_VENDOR_H, false));
         let idb = data.db;
         let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
         use gd_sim::items::market::{FACTION_STATIC, TIER_CATEGORIES, roll_categories};
@@ -144,9 +144,8 @@ pub fn stock_market(
     markets.1.remove(&key);
     let idb = data.db;
     let mut rng = gd_rules::Rng(gd_game_core::rng::u32(1..0x7FFF_FFFF));
-    let mut pages: Vec<Sack<Item>> = (0..VENDOR_TABS)
-        .map(|_| Sack::new(VENDOR_W, VENDOR_H, false))
-        .collect();
+    let mut pages: [Sack<Item>; VENDOR_TABS] =
+        core::array::from_fn(|_| Sack::new(VENDOR_W, VENDOR_H, false));
     let stock = gd_sim::items::market::roll_market(idb, mrec, params, &mut rng);
     let n = stock.len();
     for r in stock {
@@ -159,8 +158,8 @@ pub fn stock_market(
     }
     let kept: usize = pages.iter().map(|p| p.items.len()).sum();
     info!(
-        "trade: {key} stocks {kept} of {n} items (level {})",
-        params.parent_level
+        "trade: ",
+        key, " stocks ", kept, " of ", n, " items (level ", params.parent_level, ")"
     );
     markets.0.insert(key, pages);
 }
@@ -221,7 +220,6 @@ pub fn sell_value(
 /// (`MarketManager::Sell`). A refunded purchase goes back to its stock cell; anything else is put on the buyback
 /// tab at the gold it paid (`Market::StoreBuybackItem`: while the sack has no room for it the oldest sale goes).
 /// The caller takes the item from where it was.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn sell_item(
     markets: &mut Markets,
     idb: &gd_formats::vfs::Database,
@@ -268,8 +266,10 @@ pub fn sell_item(
         }
     }
     info!(
-        "trade: sold {} for {sell}",
-        item.base_name.rsplit('/').next().unwrap_or("")
+        "trade: sold ",
+        item.base_name.rsplit('/').next().unwrap_or(""),
+        " for ",
+        sell
     );
     Some(sell)
 }
@@ -281,7 +281,6 @@ pub const NOTHING_THERE: &str = "nothing there";
 /// Buys the item at `cell` of tab `tab` into the bags. `endless`: a faction tier tab, whose stock never runs
 /// out (`MarketManager::PurchaseTierItem` hands out a copy). A purchase from the stock is remembered
 /// ([`Bought`]). `Ok`: the price paid.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn buy_item(
     markets: &mut Markets,
     idb: &gd_formats::vfs::Database,
@@ -296,7 +295,7 @@ pub fn buy_item(
     inv: &mut Inventory,
 ) -> Result<u64, &'static str> {
     let (item, buy) = stock_price(
-        markets.0.get(&key).map_or(&[][..], Vec::as_slice),
+        markets.0.get(&key).map_or(&[][..], |p| p.as_slice()),
         markets.1.get(&key),
         idb,
         market.as_str(),
@@ -308,8 +307,11 @@ pub fn buy_item(
     .ok_or(NOTHING_THERE)?;
     if *gold < buy {
         info!(
-            "trade: cannot afford {} ({buy})",
-            item.base_name.rsplit('/').next().unwrap_or("")
+            "trade: cannot afford ",
+            item.base_name.rsplit('/').next().unwrap_or(""),
+            " (",
+            buy,
+            ")"
         );
         return Err(CANNOT_AFFORD);
     }
@@ -345,15 +347,17 @@ pub fn buy_item(
         }
     }
     info!(
-        "trade: bought {} for {buy}",
-        item.base_name.rsplit('/').next().unwrap_or("")
+        "trade: bought ",
+        item.base_name.rsplit('/').next().unwrap_or(""),
+        " for ",
+        buy
     );
     Ok(buy)
 }
 
 /// The open merchant a request is for. The faction discount is the open service's
 /// ([`ServiceVisit::discount`]).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Shop {
     pub key: Sym,
     pub market: Sym,
@@ -363,46 +367,52 @@ pub struct Shop {
 /// Buys the item at `cell` of tab `tab` ([`buy_item`]). A faction tier the player's rank has not unlocked is
 /// refused with `tagMarketError05` ([`TradeRefused`]; `MarketFaction::Purchase` → `Market::CanPurchase`),
 /// before the price and bag-room checks.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct BuyRequest {
     pub shop: Shop,
     pub tab: usize,
     pub cell: (u32, u32),
 }
+anvil_ecs::messages!(BuyRequest);
 
 /// A refused trade's Ok box: its text tag and the `{%d0}` argument.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TradeRefused {
     pub tag: &'static str,
     pub arg: Option<u64>,
 }
+anvil_ecs::messages!(TradeRefused);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SellRequest {
     pub shop: Shop,
     pub bag: usize,
     pub cell: (u32, u32),
 }
+anvil_ecs::messages!(SellRequest);
 
 /// The held item clicked on the merchant window: sold whole (`CursorHandlerItemMove::PrimaryMarketActivate`).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SellHeld {
     pub shop: Shop,
 }
+anvil_ecs::messages!(SellHeld);
 
 /// Sells the item worn in equipment slot `slot` (index into `gd_game_core::inventory::SLOTS`): a right press
 /// while a merchant is open with `quickBuy` (`EquipSlotWidget::HandleMouseEvent`).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SellEquipped {
     pub shop: Shop,
     pub slot: usize,
 }
+anvil_ecs::messages!(SellEquipped);
 
 /// A request changed the merchant's or the stash's state; `page`: the stash page to show.
-#[derive(Message, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct TradeDone {
     pub page: Option<usize>,
 }
+anvil_ecs::messages!(TradeDone);
 
 /// `MarketManager::Sell` of a price of 0: the merchant takes nothing.
 const SELL_REFUSED: TradeRefused = TradeRefused {
@@ -410,7 +420,6 @@ const SELL_REFUSED: TradeRefused = TradeRefused {
     arg: None,
 };
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_trade(
     mut buys: MessageReader<BuyRequest>,
@@ -419,7 +428,7 @@ fn apply_trade(
     mut worn: MessageReader<SellEquipped>,
     mut done: MessageWriter<TradeDone>,
     (mut vox, mut refused): (
-        MessageWriter<crate::error_vox::ErrorVox>,
+        MessageWriter<gd_game_actors::error_vox::ErrorVox>,
         MessageWriter<TradeRefused>,
     ),
     mut sound: MessageWriter<gd_game_core::visuals::PlaySound>,
@@ -535,8 +544,9 @@ fn apply_trade(
             .is_some_and(|f| r.tab < f.open.len() && !f.open[r.tab])
         {
             info!(
-                "trade: tier {} is locked: faction standing too low",
-                r.tab + 1
+                "trade: tier ",
+                r.tab + 1,
+                " is locked: faction standing too low"
             );
             refused.write(TradeRefused {
                 tag: "tagMarketError05",
@@ -568,8 +578,8 @@ fn apply_trade(
             }
             // `MarketMiniMart::Purchase`, `MarketFaction::Purchase`: the inventory-full sound before its box.
             Err(NO_ROOM) => {
-                vox.write(crate::error_vox::ErrorVox::new(
-                    crate::error_vox::VoxKind::InventoryFull,
+                vox.write(gd_game_actors::error_vox::ErrorVox::new(
+                    gd_game_actors::error_vox::VoxKind::InventoryFull,
                     "",
                 ));
                 "tagMarketError02"
@@ -654,7 +664,7 @@ fn service_of_class(class: &str) -> Option<&'static str> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum TradeOpen {
     /// Market key ([`gd_sim::items::market::market_key`]) and market record.
     Vendor { key: Sym, market: Sym, npc: Entity },
@@ -684,7 +694,7 @@ impl TradeOpen {
 }
 
 /// A faction merchant's faction and the player's standing with it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FactionView {
     pub name_tag: String,
     pub value: f32,
@@ -692,7 +702,7 @@ pub struct FactionView {
     pub open: [bool; 4],
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ServiceVisit {
     pub open: Option<TradeOpen>,
     pub faction: Option<FactionView>,
@@ -700,14 +710,20 @@ pub struct ServiceVisit {
     /// faction, whether it is a faction market or not; 0 for another service.
     pub discount: i32,
 }
+anvil_ecs::resources!(ServiceVisit);
 
 /// The player's requests to a service NPC (opening goes through `player_orders::InteractTarget`).
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ServiceRequest {
     Close,
 }
+anvil_ecs::messages!(ServiceRequest);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one message per service open; the inline level table beats a Box"
+)]
 pub enum ServiceAnswer {
     /// The window to show, the NPC's record, a faction merchant's standing and a merchant's price discount.
     Opened {
@@ -719,6 +735,7 @@ pub enum ServiceAnswer {
     /// The player walked away (or the NPC is gone).
     Closed,
 }
+anvil_ecs::messages!(ServiceAnswer);
 
 /// `Actor::GetUICloseDistance` stand-in.
 const CLOSE_DISTANCE: f32 = 6.0;
@@ -742,7 +759,7 @@ impl Standing {
 fn standing(
     db: &gd_formats::vfs::Database,
     npc: &gd_formats::arz::Record,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     loaded: Option<&gd_game_core::session::LoadedCharacter>,
 ) -> Option<Standing> {
     let gf = db.get(gd_rules::faction::GAME_FACTIONS)?;
@@ -764,7 +781,7 @@ fn faction_view(
     db: &gd_formats::vfs::Database,
     npc: &gd_formats::arz::Record,
     mrec: &gd_formats::arz::Record,
-    factions: Option<&crate::factions::PlayerFactions>,
+    factions: Option<&gd_game_core::factions::PlayerFactions>,
     loaded: Option<&gd_game_core::session::LoadedCharacter>,
 ) -> Option<FactionView> {
     mrec.str("friendlyNormalTable")?;
@@ -772,10 +789,13 @@ fn faction_view(
     let level = s.levels.level_of(s.value).map_or(0, |i| i as u32 + 1);
     let open = gd_rules::faction::TIERS.map(|(_, need)| level >= need);
     info!(
-        "trade: faction {} = {} ({})",
+        "trade: faction ",
         s.key,
+        " = ",
         s.value,
-        s.levels.tag(s.value)
+        " (",
+        s.levels.tag(s.value),
+        ")"
     );
     Some(FactionView {
         name_tag: gd_rules::faction::tag(s.idx).unwrap_or_default().to_owned(),
@@ -807,7 +827,6 @@ fn close_service(
 }
 
 /// Applies the [`ServiceRequest`]s, opens the service in reach and closes it when the player walks away.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn run_services(
     mut requests: MessageReader<ServiceRequest>,
@@ -826,7 +845,7 @@ pub fn run_services(
     mut inv: ResMut<Inventory>,
     progress: Res<gd_game_core::progress::PlayerProgress>,
     loaded: Option<Res<gd_game_core::session::LoadedCharacter>>,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     // Plain NPCs have no `Combatant`: their radius is the record's.
     npcs: Query<(
         Entity,
@@ -836,15 +855,15 @@ pub fn run_services(
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<gd_game_core::player::Player>,
     >,
     mut says: MessageWriter<NpcSay>,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
-    #[cfg(feature = "dev")] nav: Res<crate::nav::Nav>,
+    #[cfg(feature = "dev")] nav: Res<gd_game_actors::nav::Nav>,
     // (opened, seconds the player has been in the world).
     #[cfg(feature = "dev")] (mut hook, mut fresh): (
         Local<(bool, f32)>,
@@ -899,7 +918,10 @@ pub fn run_services(
                     path.points = p;
                 }
             }
-            Some((_, at)) => info!("trade test: nearest {kind} is at {at:?}, too far"),
+            Some((_, at)) => info!(
+                "trade test: nearest ",
+                kind, " is at ", at.x, ",", at.z, ", too far"
+            ),
             None => {}
         }
     }
@@ -995,7 +1017,7 @@ pub fn run_services(
             }
         }
     };
-    info!("trade: open {:?}", open);
+    info!("trade: open");
     says.write(NpcSay::Hello(e));
     visit.open = Some(open.clone());
     visit.faction.clone_from(&faction);
@@ -1009,7 +1031,7 @@ pub fn run_services(
 }
 
 /// An NPC's spoken line request: `Npc::SayHello` / `Npc::SayGoodbye`, or `Npc::Converse`'s greeting.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NpcSay {
     /// `SayHello` (only an NPC without a `conversation`).
     Hello(Entity),
@@ -1018,22 +1040,25 @@ pub enum NpcSay {
     /// `Npc::Converse`'s greeting, whatever the NPC's `conversation`.
     Greet(Entity),
 }
+anvil_ecs::messages!(NpcSay);
 
 /// One `dialogPak` line: a `.wav` path played once in 3D at `at` (volume 0.8, fall-off 5.5, 44 100 Hz) in
 /// the Dialog volume set.
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct NpcVoice {
     pub npc: Entity,
     pub file: String,
     pub at: Vec3,
 }
+anvil_ecs::messages!(NpcVoice);
 
 /// `DialogPak.longGreetingCountdown` (app seconds), reset to `longGreetingPeriod` by each greeting that found
 /// it run out.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LongGreeting(pub f64);
+anvil_ecs::components!(LongGreeting);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DialogPak {
     pub short: Vec<String>,
     pub long: Vec<String>,
@@ -1049,7 +1074,7 @@ impl DialogPak {
     pub fn load(rec: &gd_formats::arz::Record) -> Self {
         let list = |key: &str| {
             (1..=5)
-                .filter_map(|i| rec.str(&format!("{key}{i}")).map(str::to_owned))
+                .filter_map(|i| rec.str(&text!(key, i)).map(str::to_owned))
                 .collect()
         };
         let ms = (rec.f32("longGreetingPeriod").unwrap_or(0.0) * 1000.0) as i32;
@@ -1137,7 +1162,7 @@ fn say_lines(
             }
         }
         if let Some(file) = line {
-            debug!("trade: {} says {file}", ch.record);
+            debug!("trade: ", ch.record, " says ", file);
             voices.write(NpcVoice {
                 npc,
                 file,

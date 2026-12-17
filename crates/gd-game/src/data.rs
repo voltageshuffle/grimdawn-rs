@@ -12,7 +12,7 @@ impl Plugin for DataPlugin {
         let root = &self.root;
         #[cfg(feature = "dev")]
         let t = anvil_platform::time::Instant::now();
-        let data = GameData::open(root).expect("open game data");
+        let data = GameData::open(root).ok().expect("open game data");
         #[cfg(feature = "dev")]
         if app
             .world()
@@ -20,15 +20,19 @@ impl Plugin for DataPlugin {
             .is_some_and(|h| h.session.survival.is_some())
             && let Err(e) = data.set_mod(Some(gd_formats::vfs::SURVIVAL_MOD))
         {
-            error!("GD_SURVIVAL: the Crucible does not mount: {e:#}");
+            error!("GD_SURVIVAL: the Crucible does not mount: ", e);
         }
         #[cfg(feature = "dev")]
         info!(
-            "mounted {} files, {} records from {} in {:?}",
+            "mounted ",
             data.vfs.paths().count(),
+            " files, ",
             data.db.len(),
+            " records from ",
             root,
-            t.elapsed()
+            " in ",
+            Fixed(t.elapsed().as_secs_f64() * 1e3, 1),
+            " ms"
         );
         app.insert_resource(data);
     }

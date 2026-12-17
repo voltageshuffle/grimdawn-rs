@@ -7,7 +7,7 @@ use super::Ui;
 use crate::prelude::*;
 use gd_formats::ui::Rect as URect;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct FlowRow {
     pub label_w: f32,
     pub ctrl_w: f32,
@@ -32,11 +32,14 @@ impl FlowRow {
     }
 }
 
-#[derive(Clone, Debug)]
+/// The most columns [`flow_columns`] lays out (the loot filter's four); unused entries of a [`FlowLayout`] are 0.
+pub const MAX_COLS: usize = 4;
+
+#[derive(Clone)]
 pub struct FlowLayout {
-    pub col_x: Vec<f32>,
-    pub col_w: Vec<f32>,
-    pub label_w: Vec<f32>,
+    pub col_x: [f32; MAX_COLS],
+    pub col_w: [f32; MAX_COLS],
+    pub label_w: [f32; MAX_COLS],
     pub label_gap: f32,
     pub shrink: f32,
 }
@@ -57,7 +60,7 @@ pub fn shrink_w(natural: f32, min: f32, f: f32) -> f32 {
 
 /// Lay out `cols` inside `content`, inset by `pad`: size each column to its widest row, find the
 /// largest shrink factor whose columns fit, then spread them with a gap clamped to
-/// `[col_gap_min, col_gap_max]`. Row y/height stay the caller's.
+/// `[col_gap_min, col_gap_max]`. Row y/height stay the caller's. At most [`MAX_COLS`] columns.
 pub fn flow_columns(
     content: URect,
     pad: f32,
@@ -67,25 +70,26 @@ pub fn flow_columns(
     col_gap_max: f32,
 ) -> FlowLayout {
     let n = cols.len();
+    debug_assert!(n <= MAX_COLS);
     let usable = content.w - 2.0 * pad;
-    let label_w: Vec<f32> = cols
-        .iter()
-        .map(|col| col.iter().map(|r| r.label_w).fold(0.0, f32::max))
-        .collect();
+    let mut label_w = [0.0; MAX_COLS];
+    for (w, col) in label_w.iter_mut().zip(cols) {
+        *w = col.iter().map(|r| r.label_w).fold(0.0, f32::max);
+    }
     // A left-label row aligns to the column's widest label; a control-only row does not.
     let row_w = |r: &FlowRow, lm: f32, f: f32| -> f32 {
         let left = if r.label_w > 0.0 { lm } else { 0.0 };
         left + label_gap + shrink_w(r.ctrl_w, r.ctrl_min, f)
     };
-    let widths_at = |f: f32| -> Vec<f32> {
-        (0..n)
-            .map(|i| {
-                cols[i]
-                    .iter()
-                    .map(|r| row_w(r, label_w[i], f))
-                    .fold(0.0, f32::max)
-            })
-            .collect()
+    let widths_at = |f: f32| -> [f32; MAX_COLS] {
+        let mut w = [0.0; MAX_COLS];
+        for (i, w) in w.iter_mut().enumerate().take(n) {
+            *w = cols[i]
+                .iter()
+                .map(|r| row_w(r, label_w[i], f))
+                .fold(0.0, f32::max);
+        }
+        w
     };
     let fits = |w: &[f32]| -> bool {
         w.iter().sum::<f32>() + col_gap_min * n.saturating_sub(1) as f32 <= usable
@@ -103,7 +107,7 @@ pub fn flow_columns(
         }
         f = lo;
     }
-    let col_w = widths_at(f);
+    let mut col_w = widths_at(f);
     let total: f32 = col_w.iter().sum();
     let gap = if n > 1 {
         ((usable - total) / (n - 1) as f32).clamp(col_gap_min, col_gap_max)
@@ -111,17 +115,13 @@ pub fn flow_columns(
         0.0
     };
     let right = content.x + content.w - pad;
-    let mut col_x = Vec::with_capacity(n);
+    let mut col_x = [0.0; MAX_COLS];
     let mut x = content.x + pad;
-    for w in &col_w {
-        col_x.push(x);
-        x += w + gap;
+    for (cx, w) in col_x.iter_mut().zip(&mut col_w).take(n) {
+        *cx = x;
+        x += *w + gap;
+        *w = w.min(right - *cx).max(0.0);
     }
-    let col_w: Vec<f32> = col_x
-        .iter()
-        .zip(col_w)
-        .map(|(cx, w)| w.min(right - cx).max(0.0))
-        .collect();
     FlowLayout {
         col_x,
         col_w,

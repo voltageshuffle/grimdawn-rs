@@ -1,7 +1,7 @@
 //! Radius buffs reaching allies: the player's Elemental Infusion buffs the pet.
-use gd_game::pets::Pet;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_actors::pets::Pet;
 use gd_game_core::casting::SpawnPet;
 use gd_game_core::player::Loadout;
 use gd_game_core::skill_buffs::ReceivedBuffs;
@@ -44,7 +44,7 @@ fn has_buff(w: &World, e: Entity, buff: &str) -> bool {
 /// The player's Elemental Infusion aura buffs the pet: the buff with its
 /// modifier's records counts in their profile; out of range it runs out
 /// 1.5 s later.
-#[test]
+#[test_case]
 fn player_aura_buffs_the_pet() {
     let Some((mut g, p)) = game() else { return };
     let data = g.data();
@@ -55,12 +55,11 @@ fn player_aura_buffs_the_pet() {
     g.steps(3);
     assert!(
         g.get::<Loadout>(p)
-            .skill_active(data.db, Sym::new(INFUSION)),
-        "Elemental Infusion is on"
+            .skill_active(data.db, Sym::new(INFUSION))
     );
     let hound = summon(&mut g, p, HOUND);
     let got = g.run_until(90, |w| has_buff(w, hound, INFUSION_BUFF));
-    assert!(got.is_some(), "the infusion buff reaches the hound");
+    assert!(got.is_some());
     let b = g
         .get::<ReceivedBuffs>(hound)
         .list
@@ -68,26 +67,18 @@ fn player_aura_buffs_the_pet() {
         .find(|b| b.buff == Sym::new(INFUSION_BUFF))
         .cloned()
         .unwrap();
-    assert_eq!(b.from, p);
+    assert!(b.from == p);
     assert!(
         b.mods
             .iter()
-            .any(|m| m.0.as_str().ends_with("elementalinfusion2.dbr")),
-        "the aura's modifiers travel with it: {:?}",
-        b.mods
+            .any(|m| m.0.as_str().ends_with("elementalinfusion2.dbr"))
     );
-    assert!(
-        !has_buff(g.app.world(), p, INFUSION_BUFF),
-        "the player's own aura is not its own aura buff"
-    );
+    assert!(!has_buff(g.app.world(), p, INFUSION_BUFF));
     // The aura gone (points refunded, else the auto toggle switches it on again): the buff runs out.
     g.get_mut::<Loadout>(p)
         .skills
         .skills
         .retain(|s| s.0 != Sym::new(INFUSION));
     let gone = g.run_until(150, |w| !has_buff(w, hound, INFUSION_BUFF));
-    assert!(
-        gone.is_some_and(|f| f >= 60),
-        "it lasts 1.5 s after the last pass ({gone:?})"
-    );
+    assert!(gone.is_some_and(|f| f >= 60));
 }

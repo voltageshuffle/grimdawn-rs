@@ -1,434 +1,435 @@
-//! A small safe binding over Lua 5.1.5 (built from the `lua-src` crate, see `build.rs`), shaped like the part of
-//! `mlua` the script host uses: [`Lua`], [`Table`], [`Function`], [`LuaString`], [`AnyUserData`], [`Value`],
-//! conversion traits and one-trait userdata ([`UserData`] / [`Methods`]).
+//! Our Lua 5.1 VM: what the game's scripts need, in Rust. Source only (no precompiled chunks); the base library
+//! subset, `table` and `math` (`stdlib`); no string library, coroutines, `loadstring`, `io`, `os`, `package` or
+//! `debug`. Semantics follow the Lua 5.1 reference manual and, for edge cases, the Lua 5.1.5 sources
+//! (MIT licence, `LUA-LICENSE` next to this file); the design is ours:
 //!
-//! Deliberate differences from mlua:
-//! - Lua 5.1 numbers are all doubles: there is no integer `Value`; thread / light-userdata values read as `nil`.
-//! - Errors are three plain kinds ([`Error`]); a Rust callback's `Err` becomes a Lua error carrying its text
-//!   (prefixed with the calling Lua position).
-//! - Callbacks and methods are closures that capture nothing (checked at compile time); the host's data is
-//!   one context value ([`Lua::set_context`] / [`Lua::context`]). The instruction hook is a plain function.
-//! - The state is single-threaded (`!Send`) and has one owner, the [`Lua`] (boxed: its address is the allocator's
-//!   `ud`); dropping it closes the VM (running every userdata finalizer). Handles ([`Table`], ...) are plain
-//!   `u32` registry refs plus the VM's generation: every use takes the [`Lua`] explicitly and a handle of another
-//!   VM is refused. A handle is a temporary of the open scope: the host's entry points and every callback release
-//!   the refs they created when they end ([`Lua::mark`] / [`Lua::release_to`]); [`Function::keep`] makes one that
-//!   outlives scopes until [`Function::free`]. [`Lua::call_global`] looks up and calls a global function through kept
-//!   keys without making a handle.
+//! - **Compile once** (`compile`): a lexer (which also reads Grim Dawn's `!`, `!=`, `&&`, `||`, `//` and `/* */`)
+//!   and a parser that builds a small expression tree per statement and emits register bytecode (`op`) for it;
+//!   statements compile directly, so no tree outlives its statement.
+//! - **Values** are 8-byte NaN-boxed [`Val`]s (`value`); tables, closures, upvalues and strings live in flat arenas
+//!   addressed by `u32` handles (`heap`); strings are interned, so equality is a handle compare. Tables: an array
+//!   part plus an open-addressing hash part keyed by value bits (`table`).
+//! - **Execution** (`exec`): one interpreter loop over a fixed, non-moving value stack; Lua-to-Lua calls push a
+//!   frame, they do not recurse in Rust. Errors are `Result`s ([`Error`]); unwinding pops frames to the Rust entry.
+//!   Native functions ([`NativeFn`]) are plain Rust function pointers that read their arguments from the stack
+//!   ([`Args`]) and push their results.
+//! - **Instruction budget**: every Lua call and loop back edge spends one tick of [`Lua::set_budget`]'s budget; at
+//!   zero the running code raises "Lua instruction budget exceeded". **Memory cap**: every allocation is charged to
+//!   [`Lua::set_memory_limit`]'s limit and fails with [`Error::Memory`] past it.
+//! - **GC**: mark and sweep, non-incremental. The host collects between frames ([`Lua::gc_step`]); a call from the
+//!   host also collects at loop back edges once the heap has doubled since the last collection, but never while a
+//!   native function is running (its Rust caller may hold handles the collector cannot see). Handles Rust holds are
+//!   valid until the next call into Lua unless they are reachable from the globals, kept ([`Lua::keep`],
+//!   [`Function::keep`]) or permanent strings ([`LuaString::keep`]).
+//! - **Host objects** are a value type (`Val::obj`, scripts see `userdata`): an object id, compared by id, whose
+//!   methods are one table ([`Lua::set_object_methods`]); no allocation per object handle.
 //!
-//! Memory: Lua allocates through [`lua_alloc`], which counts bytes and refuses growth past
-//! [`Lua::set_memory_limit`] (Lua then raises its memory error). Rust code that runs between Lua calls (callbacks,
-//! the host) may exceed the limit by [`SLACK`] bytes, so the binding's own pushes and registry refs cannot fail
-//! halfway through a Rust frame.
-//!
-//! Errors never unwind through Rust: every Lua call from Rust is a `lua_pcall` (or a `lua_pcall`-wrapped C function
-//! when a metamethod may run), and a callback reports its `Err` with `lua_error` from a frame that holds nothing
-//! to drop (`callback::trampoline`). The process is `panic = "abort"`, and an error outside any protected call
-//! (`lua_atpanic`) prints and aborts.
-#![allow(
-    clippy::multiple_unsafe_ops_per_block,
-    reason = "FFI calls are grouped per Lua operation"
-)]
-
-mod callback;
-mod ffi;
+//! Differences from the C VM: `pairs`/`next` order; `tostring` of tables and functions prints no address
+//! (`table: 0x..` becomes `table: #<handle>`); `math.random` draws from a [`gd_rules::Rng`] seeded by
+//! `math.randomseed` (the C VM used the CRT's `rand()`, so sequences differ); `__gc`, `__mode` (weak tables) and
+//! `setfenv`/`getfenv` are not supported; an error value is always text.
+mod api;
+mod compile;
+mod exec;
+mod heap;
+mod num;
+mod op;
+mod stdlib;
+mod table;
 mod value;
 
-pub use callback::{MetaMethod, Methods, UserData};
-pub use value::{
-    AnyUserData, FromLua, FromLuaMulti, Function, IntoLua, IntoLuaMulti, LuaString, MultiValue,
-    Table, Value, Variadic,
+pub use api::{
+    FromLua, FromLuaMulti, Function, IntoLua, IntoLuaMulti, LuaString, Methods, MultiValue, Obj,
+    Table, Value,
 };
+pub use value::Val;
 
 use crate::prelude::*;
-use alloc::alloc::{alloc, dealloc, realloc};
-use core::alloc::Layout;
-use core::any::TypeId;
-use core::cell::Cell;
-use core::ffi::{c_int, c_void};
-use core::fmt;
-use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use ffi::{
-    LUA_ERRMEM, LUA_ERRSYNTAX, LUA_GCCOLLECT, LUA_GLOBALSINDEX, LUA_REGISTRYINDEX, LUA_TSTRING,
-    lua_CFunction, lua_State,
-};
-
-pub(crate) const SLACK: usize = 1 << 20;
-const ALIGN: usize = 16;
+use heap::Heap;
 
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Error {
+    /// Raised by Rust code (a native function); the VM prefixes the calling Lua position.
     Runtime(String),
     Memory,
     Syntax(String),
+    /// A Lua error with its final text (positioned where it was raised).
+    Lua(String),
 }
 
 impl Error {
-    pub fn runtime(msg: impl fmt::Display) -> Self {
+    pub fn runtime(msg: impl Fmt) -> Self {
         Self::Runtime(msg.to_string())
     }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Fmt for Error {
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
         match self {
-            Self::Runtime(m) | Self::Syntax(m) => f.write_str(m),
-            Self::Memory => f.write_str("not enough memory"),
+            Self::Runtime(m) | Self::Syntax(m) | Self::Lua(m) => out.put(m),
+            Self::Memory => out.put("not enough memory"),
         }
     }
 }
 
-impl core::error::Error for Error {}
+impl anvil_platform::error::Cause for Error {}
 
-/// The instruction hook: a plain function; the host reaches its data through [`Lua::context`].
-pub type HookFn = fn(&Lua) -> Result<()>;
+/// A native function: its arguments are `args` on the stack ([`Lua::arg`]); it pushes its results ([`Lua::push`])
+/// and returns how many.
+pub type NativeFn = fn(&mut Lua, Args) -> Result<usize>;
 
-/// The Lua VM. Owns the state and everything the allocator and the callbacks reach through it; see the module docs.
+/// The arguments of a native call: stack slots `base .. base + len`.
+#[derive(Clone, Copy)]
+pub struct Args {
+    pub base: u32,
+    pub len: u32,
+}
+
+/// Stack slots (8 bytes each). A Lua frame needs its registers plus [`EXTRA`] free.
+const STACK_SIZE: usize = 1 << 18;
+const EXTRA: usize = 40;
+/// Lua frames, and nested Rust → Lua entries.
+const MAX_FRAMES: usize = 20_000;
+const MAX_DEPTH: u32 = 200;
+/// The least size at which the VM collects on its own.
+const GC_MIN: usize = 16 << 20;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub cl: u32,
+    /// The slot of the called function: results go here.
+    pub func: u32,
+    pub base: u32,
+    /// The next instruction while another frame runs, or where an error was raised.
+    pub pc: u32,
+    /// Results the caller wants; -1 = all (the top is set).
+    pub nres: i32,
+    /// Varargs, stored just below `base`.
+    pub nvar: u32,
+    /// Returns to Rust.
+    pub entry: bool,
+    /// The closure's code, constants and upvalue handles, resolved once at the call: a return resumes the caller
+    /// without looking its prototype up again. Stable: prototypes never change, and a running closure is live.
+    pub code: *const u32,
+    pub k: *const Val,
+    pub upv: *const u32,
+    pub nregs: u32,
+}
+
+/// Metamethod events, in the bit order of `Table::nomm`.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Event {
+    Index,
+    NewIndex,
+    Call,
+    Eq,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Unm,
+    Len,
+    Lt,
+    Le,
+    Concat,
+    ToString,
+    Metatable,
+}
+
+const EVENT_NAMES: [&str; 17] = [
+    "__index",
+    "__newindex",
+    "__call",
+    "__eq",
+    "__add",
+    "__sub",
+    "__mul",
+    "__div",
+    "__mod",
+    "__pow",
+    "__unm",
+    "__len",
+    "__lt",
+    "__le",
+    "__concat",
+    "__tostring",
+    "__metatable",
+];
+
 pub struct Lua {
-    state: Cell<*mut lua_State>,
-    used: Cell<usize>,
-    limit: Cell<usize>,
-    /// The allowance past `limit`: [`SLACK`] while Rust code runs, 0 while Lua code runs.
-    slack: Cell<usize>,
-    hook: Cell<Option<HookFn>>,
-    /// Registry refs of the userdata metatables, by type (taken and put back, never borrowed across a call).
-    metatables: Cell<Vec<(TypeId, c_int)>>,
-    /// The host's context ([`Lua::set_context`]), what callbacks reach through [`Lua::context`].
-    context: Cell<*const ()>,
-    /// Registry ref of the base library's `tostring`.
-    tostring: Cell<c_int>,
-    /// The registry refs of the handles made since the outermost open scope began, in creation order.
-    temps: Cell<Vec<c_int>>,
-    /// Identifies this VM among all that ever lived in the process; a handle carries its VM's.
-    vm_id: u32,
-}
-
-static VM_IDS: AtomicU32 = AtomicU32::new(1);
-
-impl Drop for Lua {
-    fn drop(&mut self) {
-        let l = self.state.get();
-        if !l.is_null() {
-            // SAFETY: `l` is the live state this value created; finalizers only drop Rust values.
-            unsafe { ffi::lua_close(l) };
-        }
-    }
-}
-
-/// The allocator behind every Lua allocation: counts bytes and enforces the limit.
-unsafe extern "C" fn lua_alloc(
-    ud: *mut c_void,
-    p: *mut c_void,
-    osize: usize,
-    nsize: usize,
-) -> *mut c_void {
-    // SAFETY: `ud` is the `Lua` passed to `lua_newstate`, alive for the whole life of the state.
-    let inner = unsafe { &*(ud as *const Lua) };
-    // Lua 5.1 passes garbage sizes with a null block.
-    let osize = if p.is_null() { 0 } else { osize };
-    if nsize == 0 {
-        if !p.is_null() {
-            // SAFETY: `p` was allocated here with `osize` bytes at `ALIGN`.
-            unsafe { dealloc(p.cast(), Layout::from_size_align_unchecked(osize, ALIGN)) };
-            inner.used.set(inner.used.get() - osize);
-        }
-        return ptr::null_mut();
-    }
-    if nsize > osize
-        && inner.used.get() - osize + nsize > inner.limit.get().saturating_add(inner.slack.get())
-    {
-        return ptr::null_mut();
-    }
-    let Ok(new) = Layout::from_size_align(nsize, ALIGN) else {
-        return ptr::null_mut();
-    };
-    let q = if p.is_null() {
-        // SAFETY: `new` has a non-zero size.
-        unsafe { alloc(new) }
-    } else {
-        // SAFETY: `p` was allocated here with `osize` bytes at `ALIGN`; `nsize` is non-zero.
-        unsafe {
-            realloc(
-                p.cast(),
-                Layout::from_size_align_unchecked(osize, ALIGN),
-                nsize,
-            )
-        }
-    };
-    if !q.is_null() {
-        inner.used.set(inner.used.get() - osize + nsize);
-    }
-    q.cast()
-}
-
-/// Lua's unprotected-error handler: nothing can recover, so report and abort.
-unsafe extern "C" fn at_panic(l: *mut lua_State) -> c_int {
-    use core::fmt::Write as _;
-    // SAFETY: `l` is the panicking state; a string error object is read in place.
-    let msg = unsafe { value::string_at(l, -1) }.map(String::from_utf8_lossy);
-    let _written = writeln!(
-        anvil_platform::io::Stderr,
-        "lua: unprotected error: {}",
-        msg.as_deref().unwrap_or("(error object is not a string)")
-    );
-    anvil_platform::process::abort()
+    pub(crate) heap: Heap,
+    pub(crate) stack: Vec<Val>,
+    /// The first free slot above the running native's arguments / pushed results, or a multi-result's end.
+    pub(crate) top: usize,
+    pub(crate) frames: Vec<Frame>,
+    /// Open upvalues, by ascending stack slot.
+    pub(crate) open: Vec<u32>,
+    pub(crate) globals: u32,
+    /// The method table of host objects; `u32::MAX` until the host sets one.
+    pub(crate) obj_methods: u32,
+    pub(crate) budget: u64,
+    /// Nested Rust → Lua calls running.
+    pub(crate) depth: u32,
+    /// Collect once the heap holds this many bytes ([`Lua::gc_step`], and loop back edges of a call from the host).
+    pub(crate) gc_at: usize,
+    ctx: *const (),
+    roots: Vec<Val>,
+    /// Scratch of `concat`.
+    concat_buf: Vec<u8>,
+    /// Fixed strings of the metamethod event names, by [`Event`].
+    pub(crate) events: [u32; 17],
+    /// Fixed strings of the type names, by [`Val::type_index`].
+    pub(crate) type_names: [u32; 7],
+    /// `next` (what `pairs` returns) and `ipairs`' iterator: the generic `for` runs them inline.
+    pub(crate) next_fn: Val,
+    pub(crate) inext_fn: Val,
+    pub(crate) rng: gd_rules::Rng,
 }
 
 impl Lua {
-    /// A VM with the base, table, string and math libraries (no `os`, `io`, `package` or `debug`). Boxed: the
-    /// allocator's `ud` is the address of the value.
     pub fn new() -> Result<Box<Self>> {
-        let lua = Box::new(Self {
-            state: Cell::new(ptr::null_mut()),
-            used: Cell::new(0),
-            limit: Cell::new(usize::MAX),
-            slack: Cell::new(SLACK),
-            hook: Cell::new(None),
-            metatables: Cell::new(Vec::new()),
-            context: Cell::new(ptr::null()),
-            tostring: Cell::new(0),
-            temps: Cell::new(Vec::new()),
-            vm_id: VM_IDS.fetch_add(1, Relaxed),
+        let mut heap = Heap::new(usize::MAX);
+        let globals = heap.new_table(0, 64)?;
+        let mut events = [0; 17];
+        for (e, n) in events.iter_mut().zip(EVENT_NAMES) {
+            *e = heap.intern_fixed(n.as_bytes())?;
+        }
+        let mut type_names = [0; 7];
+        for (t, n) in type_names.iter_mut().zip(value::TYPE_NAMES) {
+            *t = heap.intern_fixed(n.as_bytes())?;
+        }
+        let mut lua = Box::new(Self {
+            heap,
+            stack: vec![Val::NIL; STACK_SIZE],
+            top: 0,
+            frames: Vec::with_capacity(64),
+            open: Vec::new(),
+            globals,
+            obj_methods: u32::MAX,
+            budget: u64::MAX,
+            depth: 0,
+            gc_at: GC_MIN,
+            ctx: core::ptr::null(),
+            roots: Vec::new(),
+            concat_buf: Vec::new(),
+            events,
+            type_names,
+            next_fn: Val::NIL,
+            inext_fn: Val::NIL,
+            rng: gd_rules::Rng(1),
         });
-        // SAFETY: `ud` points at the boxed `Lua`, which outlives the state (it closes the state when dropped).
-        let l = unsafe {
-            ffi::lua_newstate(lua_alloc, ptr::from_ref(&*lua).cast::<c_void>().cast_mut())
-        };
-        if l.is_null() {
-            return Err(Error::Memory);
-        }
-        lua.state.set(l);
-        let opens: [lua_CFunction; 4] = [
-            ffi::luaopen_base,
-            ffi::luaopen_table,
-            ffi::luaopen_string,
-            ffi::luaopen_math,
-        ];
-        // SAFETY: `l` is a fresh live state; each opener runs under `lua_pcall`.
-        unsafe {
-            ffi::lua_atpanic(l, at_panic);
-            for open in opens {
-                ffi::lua_pushcclosure(l, open, 0);
-                if ffi::lua_pcall(l, 0, 0, 0) != 0 {
-                    return Err(take_error(l, LUA_ERRMEM));
-                }
-            }
-            ffi::lua_pushlstring(l, c"tostring".as_ptr(), 8);
-            ffi::lua_rawget(l, LUA_GLOBALSINDEX);
-            lua.tostring.set(ffi::luaL_ref(l, LUA_REGISTRYINDEX));
-        }
+        stdlib::open(&mut lua)?;
         Ok(lua)
     }
 
-    pub(crate) fn state(&self) -> *mut lua_State {
-        self.state.get()
+    /// Caps the bytes the VM may hold; growth past it raises [`Error::Memory`].
+    pub fn set_memory_limit(&mut self, bytes: usize) {
+        self.heap.mem.limit = bytes;
     }
 
-    /// The `Lua` of a running thread.
+    /// Sets the remaining instruction budget (calls and loop back edges); `u64::MAX` is unbounded.
+    pub fn set_budget(&mut self, ticks: u64) {
+        self.budget = ticks;
+    }
+
+    /// Makes `ctx` what native functions reach through [`Lua::context`]. It must outlive every call into the VM.
+    pub fn set_context<T>(&mut self, ctx: &T) {
+        self.ctx = (ctx as *const T).cast();
+    }
+
+    /// The context set by [`Lua::set_context`].
     ///
     /// # Safety
-    /// `l` must belong to a live VM created by [`Lua::new`], whose `Lua` outlives `'a`.
-    pub(crate) unsafe fn view<'a>(l: *mut lua_State) -> &'a Lua {
-        let mut ud = ptr::null_mut();
-        // SAFETY: `l` is live; `ud` is the `Lua` pointer given to `lua_newstate`.
-        unsafe {
-            ffi::lua_getallocf(l, &mut ud);
-            &*(ud as *const Lua)
-        }
-    }
-
-    /// Records `r` (a registry ref just made for a handle) in the open scope.
-    pub(crate) fn track(&self, r: c_int) {
-        let mut temps = self.temps.take();
-        temps.push(r);
-        self.temps.set(temps);
-    }
-
-    /// Refuses a handle of another VM.
-    pub(crate) fn check(&self, vm_id: u32) -> Result<()> {
-        if vm_id == self.vm_id {
-            Ok(())
-        } else {
-            Err(Error::runtime("the handle belongs to another Lua state"))
-        }
-    }
-
-    /// Opens a scope: the handles made from now on are temporaries until [`Self::release_to`] with the result.
-    pub fn mark(&self) -> usize {
-        let temps = self.temps.take();
-        let n = temps.len();
-        self.temps.set(temps);
-        n
-    }
-
-    /// Ends the scope opened at `mark`: frees the registry refs of every handle made since. Those handles (and
-    /// borrows from them) must not be used afterwards.
-    pub fn release_to(&self, mark: usize) {
-        let mut temps = self.temps.take();
-        let l = self.state();
-        for r in temps.drain(mark..) {
-            // SAFETY: the state is live; `r` is a ref this VM made and not yet freed.
-            unsafe { ffi::luaL_unref(l, LUA_REGISTRYINDEX, r) };
-        }
-        self.temps.set(temps);
-    }
-
-    /// Runs `f` (a call into Lua code) with the memory limit exact instead of slack.
-    pub(crate) fn in_lua<R>(&self, f: impl FnOnce() -> R) -> R {
-        let prev = self.slack.replace(0);
-        let r = f();
-        self.slack.set(prev);
-        r
-    }
-
-    /// Caps what Lua may allocate; past it Lua raises [`Error::Memory`].
-    pub fn set_memory_limit(&self, bytes: usize) {
-        self.limit.set(bytes);
-    }
-
-    /// Stores the host's context: callbacks and the hook reach it through [`Lua::context`] instead of capturing
-    /// shared handles. The pointee must outlive the VM's last call.
-    pub fn set_context<T>(&self, ctx: &T) {
-        self.context.set(ptr::from_ref(ctx).cast());
-    }
-
-    /// The value given to [`Lua::set_context`].
-    ///
-    /// # Safety
-    /// `T` must be the type stored, and it must still be alive.
-    pub unsafe fn context<T>(&self) -> &T {
-        debug_assert!(!self.context.get().is_null());
+    /// `T` must be the type passed to `set_context`, and the value still alive; the caller picks the lifetime.
+    pub unsafe fn context<'a, T>(&self) -> &'a T {
+        debug_assert!(!self.ctx.is_null());
         // SAFETY: per the contract.
-        unsafe { &*self.context.get().cast() }
+        unsafe { &*self.ctx.cast::<T>() }
     }
 
-    /// Runs `f` every `every_nth` VM instructions (on every coroutine). An `Err` is raised as a Lua error at that
-    /// point, which is how a script gets stopped.
-    pub fn set_global_hook(&self, every_nth: u32, f: HookFn) {
-        self.hook.set(Some(f));
-        // SAFETY: the hook only reads `Lua::hook` through the state's allocator `ud`.
-        unsafe {
-            ffi::lua_sethook(
-                self.state(),
-                Some(callback::hook_trampoline),
-                ffi::LUA_MASKCOUNT,
-                every_nth as c_int,
-            );
+    /// Collects garbage now; does nothing while Lua code is active (a native's caller may hold unrooted handles).
+    pub fn gc_collect(&mut self) {
+        if self.frames.is_empty() {
+            self.collect();
         }
     }
 
-    pub fn gc_collect(&self) {
-        // SAFETY: the state is live; finalizers only drop Rust values.
-        unsafe { ffi::lua_gc(self.state(), LUA_GCCOLLECT, 0) };
+    /// Collects garbage when the VM has doubled since the last collection; between calls only.
+    pub fn gc_step(&mut self) {
+        if self.heap.mem.used >= self.gc_at {
+            self.gc_collect();
+        }
+    }
+
+    /// Marks from the roots (globals, kept values, the object methods, the stack below `top`, the running frames'
+    /// closures, the open upvalues) and frees the rest.
+    pub(crate) fn collect(&mut self) {
+        let mut roots = Vec::with_capacity(self.roots.len() + self.top + self.frames.len() + 2);
+        roots.push(Val::table(self.globals));
+        if self.obj_methods != u32::MAX {
+            roots.push(Val::table(self.obj_methods));
+        }
+        roots.extend_from_slice(&self.roots);
+        roots.extend_from_slice(&self.stack[..self.top]);
+        roots.extend(self.frames.iter().map(|f| Val::func(f.cl)));
+        self.heap.collect(roots.into_iter(), &self.open);
+        self.gc_at = (self.heap.mem.used * 2).max(GC_MIN);
+    }
+
+    /// Keeps `v` alive across collections until [`Lua::unkeep`].
+    pub fn keep(&mut self, v: Val) {
+        self.roots.push(v);
+    }
+
+    /// Drops one [`Lua::keep`] of `v`.
+    pub fn unkeep(&mut self, v: Val) {
+        if let Some(i) = self.roots.iter().position(|r| *r == v) {
+            self.roots.swap_remove(i);
+        }
     }
 
     pub fn globals(&self) -> Table {
-        let l = self.state();
-        // SAFETY: the state is live; the globals table is pushed and moved into a registry ref.
-        unsafe {
-            ffi::lua_pushvalue(l, LUA_GLOBALSINDEX);
-            Table::pop(self, l)
+        Table(self.globals)
+    }
+
+    /// Sets the method table of host objects (`obj:Method()`, `obj.Method`).
+    pub fn set_object_methods(&mut self, t: Table) {
+        self.obj_methods = t.0;
+    }
+
+    /// Argument `i` of a native call (`nil` past the end).
+    #[inline(always)]
+    pub fn arg(&self, args: Args, i: usize) -> Val {
+        if i < args.len as usize {
+            // SAFETY: the arguments are stack slots below the top.
+            unsafe { *self.stack.get_unchecked(args.base as usize + i) }
+        } else {
+            Val::NIL
         }
     }
 
-    pub fn create_table(&self) -> Result<Table> {
-        let l = self.state();
-        // SAFETY: the state is live; the new table is moved into a registry ref.
-        unsafe {
-            value::ensure(l, 2)?;
-            ffi::lua_createtable(l, 0, 0);
-            Ok(Table::pop(self, l))
+    /// Pushes one result of a native call.
+    #[inline(always)]
+    pub fn push(&mut self, v: Val) -> Result<()> {
+        if self.top >= STACK_SIZE {
+            return Err(Error::runtime("stack overflow"));
         }
+        // SAFETY: bounds checked above.
+        unsafe { *self.stack.get_unchecked_mut(self.top) = v };
+        self.top += 1;
+        Ok(())
     }
 
-    pub fn create_string(&self, s: impl AsRef<[u8]>) -> Result<LuaString> {
-        let l = self.state();
-        let s = s.as_ref();
-        // SAFETY: the state is live; the new string is moved into a registry ref.
-        unsafe {
-            value::ensure(l, 2)?;
-            ffi::lua_pushlstring(l, s.as_ptr().cast(), s.len());
-            Ok(LuaString::pop(self, l))
-        }
+    pub fn create_table(&mut self) -> Result<Table> {
+        Ok(Table(self.heap.new_table(0, 0)?))
     }
 
-    pub fn load<'a, S: AsRef<[u8]> + ?Sized>(&'a self, src: &'a S) -> Chunk<'a> {
+    pub fn create_table_with(&mut self, narr: usize, nhash: usize) -> Result<Table> {
+        Ok(Table(self.heap.new_table(narr, nhash)?))
+    }
+
+    pub fn create_string(&mut self, s: impl AsRef<[u8]>) -> Result<LuaString> {
+        Ok(LuaString(self.heap.intern(s.as_ref())?))
+    }
+
+    /// Compiles `src`; run it with [`Chunk::exec`] / [`Chunk::eval`].
+    pub fn load<'a, S: AsRef<[u8]> + ?Sized>(&'a mut self, src: &'a S) -> Chunk<'a> {
         Chunk {
             lua: self,
             src: src.as_ref(),
-            name: b"=chunk\0".to_vec(),
+            name: None,
+        }
+    }
+
+    /// The metamethod `e` of metatable `mt` (`nil` if absent), caching absence in the table.
+    #[inline]
+    pub(crate) fn metamethod(&mut self, mt: u32, e: Event) -> Val {
+        let bit = 1u32 << e as u8;
+        let t = self.heap.table(mt);
+        if t.nomm & bit != 0 {
+            return Val::NIL;
+        }
+        let v = t.get_bits(Val::str(self.events[e as usize]));
+        if v.is_nil() {
+            self.heap.table_mut(mt).nomm |= bit;
+        }
+        v
+    }
+
+    /// The metatable of `v`: tables only (host objects index their method table directly).
+    #[inline]
+    pub(crate) fn metatable_of(&self, v: Val) -> Option<u32> {
+        if v.is_tag(value::T_TABLE) && !v.is_num() {
+            let m = self.heap.table(v.handle()).meta;
+            (m != 0).then(|| m - 1)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn mm_of(&mut self, v: Val, e: Event) -> Val {
+        match self.metatable_of(v) {
+            Some(mt) => self.metamethod(mt, e),
+            None => Val::NIL,
+        }
+    }
+
+    /// `tostring(v)` without `__tostring`, appended to `out`.
+    pub(crate) fn write_plain(&self, v: Val, out: &mut String) {
+        if let Some(n) = v.get_num() {
+            num::fmt_num(n, out);
+            return;
+        }
+        match v.tag() {
+            value::T_NIL => out.push_str("nil"),
+            value::T_BOOL => out.push_str(if v.truthy() { "true" } else { "false" }),
+            value::T_STR => out.push_str(&String::from_utf8_lossy(self.heap.str(v.handle()))),
+            value::T_TABLE => fmt!(out, "table: #", v.handle()),
+            value::T_FUNC => fmt!(out, "function: #", v.handle()),
+            value::T_NATIVE => {
+                fmt!(
+                    out,
+                    "function: builtin: ",
+                    "0x",
+                    Hex(v.0 & 0xFFFF_FFFF_FFFF)
+                )
+            }
+            _ => fmt!(out, "Object(", v.handle(), ")"),
         }
     }
 }
 
-/// Reads the error object on top of the stack (popping it) as an [`Error`] for pcall status `status`.
-///
-/// # Safety
-/// `l` must be live with an error object on top.
-pub(crate) unsafe fn take_error(l: *mut lua_State, status: c_int) -> Error {
-    // SAFETY: `l` is live with a value on top; a string is read in place before it is popped.
-    let msg = unsafe {
-        let m = if ffi::lua_type(l, -1) == LUA_TSTRING {
-            value::string_at(l, -1).map(|b| String::from_utf8_lossy(b).into_owned())
-        } else {
-            None
-        };
-        ffi::lua_settop(l, -2);
-        m.unwrap_or_else(|| "(error object is not a string)".into())
-    };
-    match status {
-        LUA_ERRMEM => Error::Memory,
-        LUA_ERRSYNTAX => Error::Syntax(msg),
-        _ => Error::Runtime(msg),
-    }
-}
-
+/// A chunk to compile and run ([`Lua::load`]).
 pub struct Chunk<'a> {
-    lua: &'a Lua,
+    lua: &'a mut Lua,
     src: &'a [u8],
-    name: Vec<u8>,
+    name: Option<String>,
 }
 
 impl Chunk<'_> {
-    /// The name errors report (`@file` shows as `file`, `=name` as `name`).
+    /// The chunk name in error messages: `@path` prints as `path`, `=text` as `text`; the default is the source.
     pub fn set_name(mut self, name: impl AsRef<str>) -> Self {
-        self.name.clear();
-        self.name.extend_from_slice(name.as_ref().as_bytes());
-        self.name.push(0);
+        self.name = Some(name.as_ref().to_owned());
         self
     }
 
     pub fn into_function(self) -> Result<Function> {
-        let lua = self.lua;
-        let l = lua.state();
-        // SAFETY: the state is live; the loaded function is moved into a registry ref (or the error popped).
-        unsafe {
-            value::ensure(l, 2)?;
-            let status = lua.in_lua(|| {
-                ffi::luaL_loadbuffer(
-                    l,
-                    self.src.as_ptr().cast(),
-                    self.src.len(),
-                    self.name.as_ptr().cast(),
-                )
-            });
-            if status != 0 {
-                return Err(take_error(l, status));
-            }
-            Ok(Function::pop(lua, l))
-        }
+        let name = self.name.as_deref().map_or(self.src, str::as_bytes);
+        Ok(Function(compile::compile(self.lua, self.src, name)?))
     }
 
     pub fn exec(self) -> Result<()> {
-        let lua = self.lua;
-        self.into_function()?.call(lua, ())
+        self.eval::<()>()
     }
 
     pub fn eval<R: FromLuaMulti>(self) -> Result<R> {
-        let lua = self.lua;
-        self.into_function()?.call(lua, ())
+        let name = self.name.as_deref().map_or(self.src, str::as_bytes);
+        let f = Function(compile::compile(self.lua, self.src, name)?);
+        f.call(self.lua, ())
     }
 }

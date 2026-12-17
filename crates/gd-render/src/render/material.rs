@@ -20,7 +20,6 @@ use super::distort::{DistortMaterial, DistortParams};
 use super::envmap::EnvmapMaterial;
 use crate::prelude::*;
 use crate::textures::Textures;
-use anvil_ecs::system::SystemParam;
 use anvil_gfx::buffer::ShaderBuffer;
 use anvil_gfx::material::MeshMaterial3d;
 use anvil_platform::collections::HashMap;
@@ -106,7 +105,7 @@ pub const FLAG_BONE_FADE: u32 = 8192;
 /// The "…T.ssh" variants test 0.5 instead and are excluded.
 pub const FLAG_BLENDED_FADE: u32 = 16384;
 
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct GdParams {
     /// Engine `diffuseColor`: 0.5 · instance colour (white), w = ambient add.
@@ -145,6 +144,8 @@ pub struct GdParams {
     pub dissolve: Vec4,
 }
 
+anvil_base::unsafe_pod!(GdParams);
+
 impl Default for GdParams {
     /// A lit opaque material with no textured extras: diffuse 0.5, specular power 1, opacity 1, test reference 0.5.
     fn default() -> Self {
@@ -168,7 +169,7 @@ impl Default for GdParams {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GdMaterial {
     pub params: GdParams,
     pub base: Handle<Image>,
@@ -182,7 +183,7 @@ pub struct GdMaterial {
 }
 
 /// Fixed-function state of the technique pass the engine would use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PassStates {
     /// Game blend factors; `None` = blending off.
     pub blend: Option<(u8, u8)>,
@@ -199,9 +200,11 @@ pub struct PassStates {
     pub fade: Option<FadePass>,
 }
 
+impl anvil_platform::collections::SmallKey for PassStates {}
+
 /// The "…T.ssh" passes the engine's transparency list draws a faded section
 /// with, after the lit scene, far to near.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FadePass {
     /// `depthStyle`: depth only, texels with base alpha ≥ 0.5.
     Depth,
@@ -248,7 +251,7 @@ impl GdMaterial {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ShaderInfo {
     pub kind: u32,
     pub states: PassStates,
@@ -282,7 +285,7 @@ pub struct ShaderInfo {
 /// `objectToWorldMatrix` translation (additive / multiply / distort "wiggle"),
 /// none in every "wiggly" one. Skinned: "wiggle" programs move the skinned
 /// position (object space), "wiggly" ones the bind-pose one before skinning.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Wind {
     pub defaults: [f32; 8],
     pub offset: bool,
@@ -305,7 +308,7 @@ impl Wind {
 
 /// A material's wind uniforms (the same in [`GdParams`] and
 /// [`DistortParams`]; all zero = no wind).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct WindParams {
     /// foliageSpeed, foliageAmplitude, 1 = add the object offset, [`Wind::mode`].
     pub wind: Vec4,
@@ -346,7 +349,7 @@ fn wind_of(p: &Profile, path: &str) -> Option<Wind> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Special {
     #[default]
     None,
@@ -549,7 +552,7 @@ fn analyse_passes(ssh: &Ssh, path: &str) -> Option<ShaderInfo> {
 /// The material caches: the `.ssh` analyses and grass materials by data path (emptied on a mod change), and the
 /// variants of each model material ([`MaterialAssets::reshade`], [`MaterialAssets::retexture`],
 /// [`MaterialAssets::reglow`]), dropped with it ([`evict_variants`]).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MaterialCache {
     shaders: SymTable<Option<ShaderInfo>>,
     /// [`MaterialAssets::grass`] by (texture, `bladeHeight` bits, fringe pass): one per pass for every level.
@@ -558,6 +561,7 @@ pub struct MaterialCache {
     /// Shaders analysed in the background ([`MaterialCache::shader_ready`]), by path.
     shader_loads: Vec<(Sym, anvil_tasks::Job<Option<ShaderInfo>>)>,
 }
+anvil_ecs::resources!(MaterialCache);
 
 /// A variant's key: the shader / glow overrides, the replacement textures or the glow texture (a material has a few
 /// variants, so the lookup is a scan of `u32`s).
@@ -634,7 +638,7 @@ pub fn analyse_shader(data: &GameData, shader: Sym, skinned: bool) -> Option<Sha
             .and_then(|s| analyse(&s, path))
     });
     if info.is_none() {
-        warn!("shader {path}: no usable technique");
+        warn!("shader ", path, ": no usable technique");
     }
     info
 }
@@ -709,7 +713,7 @@ fn f4(m: &MshMaterial, n: &str) -> Vec4 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum PartMaterial {
     Gd(Handle<GdMaterial>),
     /// The handle; `true` = drawn by `postObjectRenderStyle` ([`super::distort::PostObjectStyle`]).
@@ -747,7 +751,7 @@ impl PartMaterial {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct MeshFacts {
     pub skinned: bool,
     pub tangents: bool,
@@ -763,7 +767,7 @@ pub struct MeshFacts {
 /// `glowTextures[i]` per material, the global one first (`GetTexture`). Shader
 /// parameters are bound by name (`SetShaderParameters`), so the glow shows only
 /// when the shader has a `glowTexture`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Reshade {
     pub shader: Option<Sym>,
     pub glow: Option<Sym>,
@@ -802,13 +806,14 @@ fn blank(d: &GdDefaults) -> GdMaterial {
     }
 }
 
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
 pub struct MaterialAssets<'w> {
     pub gd: ResMut<'w, Assets<GdMaterial>>,
     pub distort: ResMut<'w, Assets<DistortMaterial>>,
     pub envmap: ResMut<'w, Assets<EnvmapMaterial>>,
     pub cache: ResMut<'w, MaterialCache>,
     pub defaults: Res<'w, GdDefaults>,
+}
 }
 
 impl MaterialAssets<'_> {
@@ -1050,7 +1055,6 @@ impl MaterialAssets<'_> {
 
     /// `def`, the material of msh material `m`, drawn with [`Reshade`]'s overrides (apply before
     /// [`MaterialAssets::retexture`]).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn reshade(
         &mut self,
         data: &GameData,
@@ -1097,7 +1101,6 @@ impl MaterialAssets<'_> {
     /// starts loading in the background; the decoded textures go into `held`, so a caller waiting on several keeps
     /// the ones already in. Not covered: an override to a cube-map portal shader (its `envmapTexture` decodes on the
     /// spot).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn variant_ready(
         &mut self,
         data: &GameData,

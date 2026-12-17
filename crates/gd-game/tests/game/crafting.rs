@@ -13,7 +13,7 @@ use gd_sim::items::LootParams;
 
 const SWORD: &str = "records/items/gearweapons/swords1h/a00_sword001.dbr";
 
-#[test]
+#[test_case]
 fn inventor_and_blacksmith_transactions() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -61,9 +61,9 @@ fn deposit_moves_crafting_materials(g: &mut TestGame) {
             .iter()
             .find(|e| e.record.eq_ignore_ascii_case(MAT))
             .map_or(0, |e| e.count);
-        assert_eq!(stored, before + 3);
-        assert_eq!(inv.count_by_record(MAT), 0);
-        assert!(inv.count_by_record(SWORD) > 0, "non-materials stay");
+        assert!(stored == before + 3);
+        assert!(inv.count_by_record(MAT) == 0);
+        assert!(inv.count_by_record(SWORD) > 0);
         let left = inv
             .bags
             .iter()
@@ -74,7 +74,7 @@ fn deposit_moves_crafting_materials(g: &mut TestGame) {
                     .is_some_and(|r| r.i32("craftingMaterial").unwrap_or(0) != 0)
             })
             .count();
-        assert_eq!(left, 0);
+        assert!(left == 0);
     });
 }
 
@@ -125,7 +125,7 @@ fn crafting_pays_and_takes_reagents(g: &mut TestGame) {
             &req,
         )
     });
-    refused.unwrap_err();
+    refused.err().unwrap();
     let made = with(g, |data, inv, stash, gold| {
         *gold += bp.cost(54) + 1;
         for (names, n) in &bp.reagents {
@@ -154,9 +154,9 @@ fn crafting_pays_and_takes_reagents(g: &mut TestGame) {
         )
     });
     let (r, paid, left) = made;
-    assert!(r.is_ok_and(|items| !items.is_empty()), "crafting failed");
-    assert_eq!(paid, bp.cost(54));
-    assert_eq!(left, 0, "reagents taken");
+    assert!(r.is_ok_and(|items| !items.is_empty()));
+    assert!(paid == bp.cost(54));
+    assert!(left == 0);
 }
 
 fn dismantle_needs_dynamite_and_gold(g: &mut TestGame) {
@@ -199,8 +199,8 @@ fn dismantle_needs_dynamite_and_gold(g: &mut TestGame) {
                 && gd_game_core::stash::count(core::slice::from_ref(&dynamite), inv, stash) == 0,
         )
     });
-    assert_eq!(first, Err(Refusal::Missing(dynamite.clone(), 1)));
-    assert!(second, "dismantled, Dynamite used");
+    assert!(first == Err(Refusal::Missing(dynamite.clone(), 1)));
+    assert!(second);
 }
 
 #[allow(clippy::result_large_err)] // `salvage_item` hands the item back
@@ -216,7 +216,7 @@ fn salvage_keeps_the_component(g: &mut TestGame) {
         salvage_item(data, it, SalvageKind::KeepAddon, gold, inv, &req)
             .map(|_| inv.count_by_record(comp) - before)
     });
-    assert_eq!(r.ok(), Some(1));
+    assert!(r.ok() == Some(1));
 }
 
 fn seed_reroll_changes_the_seed(g: &mut TestGame) {
@@ -238,9 +238,9 @@ fn seed_reroll_changes_the_seed(g: &mut TestGame) {
         );
         (res, it.seed, it.seed_rerolls)
     });
-    assert!(r.0.is_ok(), "{:?}", r.0);
-    assert_ne!(r.1, item(SWORD).seed, "the seed changed");
-    assert_eq!(r.2, 1);
+    assert!(r.0.is_ok());
+    assert!(r.1 != item(SWORD).seed);
+    assert!(r.2 == 1);
 }
 
 #[allow(clippy::result_large_err)] // `convert_item` hands the item back
@@ -304,13 +304,10 @@ fn convert_makes_another_set_piece(g: &mut TestGame) {
             .map_err(|(w, _)| w);
         (none, same, random, sword)
     });
-    assert_eq!(none, Err(Refusal::Cost(120_000)));
-    let ((paid, fitted), made) = same.expect("same-set convert");
-    assert_eq!(paid, 120_000);
-    assert!(
-        fitted && made.is_some_and(|m| m != head),
-        "the new piece is the slot's"
-    );
-    assert!(random.is_ok(), "random-set convert");
-    assert_eq!(sword, Err(Refusal::NotSet));
+    assert!(none == Err(Refusal::Cost(120_000)));
+    let ((paid, fitted), made) = same.ok().expect("same-set convert");
+    assert!(paid == 120_000);
+    assert!(fitted && made.is_some_and(|m| m != head));
+    assert!(random.is_ok());
+    assert!(sword == Err(Refusal::NotSet));
 }

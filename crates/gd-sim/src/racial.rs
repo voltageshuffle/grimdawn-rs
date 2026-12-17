@@ -60,13 +60,14 @@
 //! bonuses.
 use crate::prelude::*;
 use crate::stats::level_value;
+use anvil_platform::slice::SliceExt;
 use gd_formats::arz::{Record, Side};
 use gd_formats::name::Name;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct RacialBonus {
     pub races: Vec<Sym>,
     /// `racialBonusPercentDamage` (%).

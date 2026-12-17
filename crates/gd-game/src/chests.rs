@@ -30,16 +30,15 @@
 //! PORT: [`Chest::phase`] counts the timers down by the frame delta (the engine's whole-ms
 //! countdown); the friendly sample takes live characters' centres (the radius test of
 //! `radius_locks`); no loot (the stock crates have no loot table).
-use crate::combat::{character, hiding, side_ref_of};
-use crate::movement::MovePath;
-use crate::nav::Nav;
 use crate::prelude::*;
+use gd_game_actors::combat::{character, hiding, side_ref_of};
+use gd_game_actors::movement::MovePath;
+use gd_game_actors::nav::Nav;
 use gd_game_core::player::Player;
 use gd_game_core::visuals::PlaySound;
 use gd_game_core::world::{ChestKey, ChestStates};
 use gd_rules::Rng;
 
-#[derive(Component)]
 pub struct Chest {
     pub record: Sym,
     pub key: ChestKey,
@@ -59,10 +58,11 @@ pub struct Chest {
     /// `FixedItemShrineController`'s state (module docs): idle, active, dormant or spent.
     pub phase: ShrinePhase,
 }
+anvil_ecs::components!(Chest);
 
 /// `FixedItemShrineController`'s state; the timers are seconds left. A one-time crate ends
 /// `Spent` (the port's opened chest); without `oneTimeUse` the dormant crate returns to idle.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum ShrinePhase {
     #[default]
     Idle,
@@ -81,8 +81,9 @@ impl Chest {
 }
 
 /// A story chest was opened (the story runs its `onOpen` hooks).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct ChestOpened(pub u32);
+anvil_ecs::messages!(ChestOpened);
 
 /// A path to beside a chest: chests usually stand on cells the nav data blocks, so the goal is
 /// the chest, else the first reachable point on a ring around it.
@@ -104,7 +105,7 @@ pub fn path_near(
                 scratch,
                 from.to_array(),
                 g.to_array(),
-                crate::nav::PATH_BUDGET_LONG,
+                gd_game_actors::nav::PATH_BUDGET_LONG,
             )
         })
         .map(|p| p.into_iter().skip(1).map(Vec3::from).collect())
@@ -123,7 +124,6 @@ fn chest_fx(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 pub fn open_chests(
     mut commands: Commands,
@@ -133,7 +133,7 @@ pub fn open_chests(
         (
             &Transform,
             &mut MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
             Option<&gd_game_core::combat::Combatant>,
             &gd_game_core::character::Character,
         ),
@@ -183,9 +183,11 @@ pub fn open_chests(
             at,
         });
         // `Player::PlayLockedChestVox`.
-        if let Some(pak) =
-            crate::char_sounds::locked_vox(&data, ch, crate::char_sounds::LockedKind::Chest)
-        {
+        if let Some(pak) = gd_game_actors::char_sounds::locked_vox(
+            &data,
+            ch,
+            gd_game_actors::char_sounds::LockedKind::Chest,
+        ) {
             sound.write(PlaySound {
                 pak,
                 at: Some(ptf.translation),
@@ -223,7 +225,14 @@ pub fn open_chests(
     }
     chest.opened = true;
     states.opened.insert(chest.key);
-    info!("chest {} opened at {at:.1}", chest.record);
+    info!(
+        "chest ",
+        chest.record,
+        " opened at ",
+        Fixed(at.x, 1),
+        ",",
+        Fixed(at.z, 1)
+    );
     stats.write(crate::play_stats::PlayStat::ChestOpened(chest.record));
     if let Some(pak) = rec.str("openSound").filter(|s| !s.is_empty()) {
         sound.write(PlaySound { pak, at: Some(at) });
@@ -266,9 +275,14 @@ pub fn open_chests(
     );
     let gold = crate::loot::container_gold(data.db, rec, level, &mut rng);
     info!(
-        "opened {} (level {level}): {} items, gold {gold:?}",
+        "opened ",
         chest.record.as_str().rsplit('/').next().unwrap_or(""),
-        drops.len()
+        " (level ",
+        level,
+        "): ",
+        drops.len(),
+        " items, gold ",
+        Join(&gold, "+")
     );
     // The chest's lore note; one already read is seeded but not dropped.
     let note = rec
@@ -319,7 +333,7 @@ pub fn test_open(
         (
             &Transform,
             &mut MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         With<Player>,
     >,
@@ -360,7 +374,7 @@ pub fn story_locks(
     mut fresh: gd_game_core::session::NewSession,
     mut events: MessageReader<gd_game_core::story::StoryEffect>,
     mut chests: Query<&mut Chest>,
-    mut locks: Local<anvil_platform::collections::HashMap<u32, bool>>,
+    mut locks: Local<anvil_platform::collections::IdMap<u32, bool>>,
 ) {
     if fresh.begun() {
         *locks = Default::default();
@@ -420,7 +434,6 @@ pub fn radius_locks(
 /// crate's bonus (`FixedItem::GiveBonusToTargets` → `Character::TakeBonus`), the player's pets
 /// and allied characters included. Active time out: dormant for `shrineDormantTime`, then back
 /// to idle unless `oneTimeUse`. A one-time crate with no active time is spent at its use.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn shrine_timers(
     profiles: Res<Profiles>,
     mut commands: Commands,
@@ -434,7 +447,7 @@ pub fn shrine_timers(
             Entity,
             &GlobalTransform,
             &gd_game_core::combat::Combatant,
-            crate::combat::VictimSide,
+            gd_game_actors::combat::VictimSide,
         ),
         Without<gd_game_core::combat::Dead>,
     >,
@@ -509,7 +522,7 @@ pub fn shrine_timers(
 
 /// One sample: the toucher's friends whose centre is within `shrineRadius`
 /// (`GameEngine::GetTargetsInRadius(…, IsFriend)`, hiding characters left out), each taking the
-/// crate's `bonus*` fields: life / mana like a skill's bonus ([`crate::casting::Bonus`]) and
+/// crate's `bonus*` fields: life / mana like a skill's bonus ([`gd_game_actors::casting::Bonus`]) and
 /// constitution into the player's pool ([`crate::constitution::Constitution`]).
 fn shrine_sample(
     profiles: &Profiles,
@@ -522,7 +535,7 @@ fn shrine_sample(
             Entity,
             &GlobalTransform,
             &gd_game_core::combat::Combatant,
-            crate::combat::VictimSide,
+            gd_game_actors::combat::VictimSide,
         ),
         Without<gd_game_core::combat::Dead>,
     >,
@@ -530,7 +543,7 @@ fn shrine_sample(
 ) {
     let radius = rec.f32("shrineRadius").unwrap_or(0.0);
     let f = |k: &str| rec.f32(k).unwrap_or(0.0);
-    let bonus = crate::casting::Bonus {
+    let bonus = gd_game_actors::casting::Bonus {
         life: f("bonusLifePoints"),
         life_pct: f("bonusLifePercent"),
         mana: f("bonusManaPoints"),
@@ -541,7 +554,7 @@ fn shrine_sample(
     for (e, tf, cb, side) in friends {
         if hiding(&side)
             || !character(&side)
-            || crate::combat::Side::Player.foe(side_ref_of(&side.0))
+            || gd_game_actors::combat::Side::Player.foe(side_ref_of(&side.0))
             || tf.translation().distance(at) > radius
         {
             continue;
@@ -552,9 +565,10 @@ fn shrine_sample(
         {
             c.take_bonus(profiles[cb.profile].sheet.constitution, pct, pts);
             info!(
-                "food crate {}: constitution {:.0}",
+                "food crate ",
                 rec.name.rsplit('/').next().unwrap_or(""),
-                c.current
+                ": constitution ",
+                Fixed(c.current, 0)
             );
         }
     }
@@ -562,11 +576,12 @@ fn shrine_sample(
 
 /// Something locked was used (`FixedItem` / `FixedDoor` `locked`): its `lockedSound` plays and
 /// its `lockedTag` (else `lockedTextTag`) is shown.
-#[derive(Message, Clone)]
+#[derive(Clone)]
 pub struct LockedUse {
     pub record: String,
     pub at: Vec3,
 }
+anvil_ecs::messages!(LockedUse);
 
 pub struct ChestsPlugin;
 
@@ -617,7 +632,7 @@ fn chest_timers(
                     Entity,
                     &GlobalTransform,
                     &gd_game_core::combat::Combatant,
-                    crate::combat::VictimSide,
+                    gd_game_actors::combat::VictimSide,
                 ),
                 Without<gd_game_core::combat::Dead>,
             >,
@@ -643,7 +658,10 @@ pub fn spawn_chest(
 ) -> Option<Entity> {
     let rec = db.get(record)?;
     rec.str("mesh")?;
-    debug!("chest {key:?} {record} at {:?}", tf.translation);
+    debug!(
+        "chest ",
+        record, " at ", tf.translation.x, ",", tf.translation.z
+    );
     let chest = Chest {
         record: Sym::new(rec.name),
         key,

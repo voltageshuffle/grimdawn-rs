@@ -17,6 +17,7 @@ use crate::prelude::*;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 
+use anvil_platform::text;
 use gd_rules::Rng;
 
 /// The weather generator seeded from `seed` (`seed % (2^31-1)`, 0 → 1: a valid Park–Miller state).
@@ -68,7 +69,7 @@ pub fn quality_factor(quality: u8) -> i32 {
 /// `WeatherManager::maxParticles`, per system.
 pub const MAX_PARTICLES: usize = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Rain,
     Snow,
@@ -114,7 +115,7 @@ impl Kind {
 }
 
 /// A `weathersystem*.dbr` (loader `WeatherSystem::Load`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Template {
     pub name: &'static str,
     /// [`Self::name`] interned: what a climate's systems name.
@@ -152,7 +153,7 @@ impl Template {
 }
 
 /// The manager's templates in record order; two sharing a name: the first wins (`WeatherManager::Initialize`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Templates {
     pub list: Vec<Template>,
     /// `windSound` SoundPak record.
@@ -181,7 +182,7 @@ impl Templates {
 }
 
 /// An entry's time filter (`ClimateSet::Load`): "" / "Always" always, "Day", anything else night.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum When {
     Always,
     Day,
@@ -200,7 +201,7 @@ impl When {
 
 /// A `climate_weather` record (loader `ClimateWeather::Load`): up to three systems with their intensity range (0..1)
 /// and the ambience adjustments.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Climate {
     /// (system name, min, max intensity).
     pub systems: Vec<(Sym, f32, f32)>,
@@ -216,13 +217,13 @@ impl Climate {
         let mut systems = vec![];
         for n in 1..=3 {
             // The loader stops at the first empty system.
-            let Some(name) = r.str(&format!("system{n}")) else {
+            let Some(name) = r.str(&text!("system", n)) else {
                 break;
             };
-            let pct = |k: &str| r.f32(&format!("{k}Intensity{n}")).unwrap_or(0.0) * 0.01;
+            let pct = |k: &str| r.f32(&text!(k, "Intensity", n)).unwrap_or(0.0) * 0.01;
             systems.push((Sym::new(name), pct("min"), pct("max")));
         }
-        let c = |ch: &str| r.f32(&format!("fogColorAdjustment.{ch}")).unwrap_or(0.0) * 0.01;
+        let c = |ch: &str| r.f32(&text!("fogColorAdjustment.", ch)).unwrap_or(0.0) * 0.01;
         Self {
             systems,
             darkness: r.f32("darknessAdjustment").unwrap_or(0.0),
@@ -235,7 +236,7 @@ impl Climate {
 }
 
 /// One entry of a climate set with its climate.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Entry {
     pub chance: i32,
     pub when: When,
@@ -244,7 +245,7 @@ pub struct Entry {
 
 /// A `records/fx/climate/<set>.dbr`: up to 5 entries, loading stops at the first one with chance <= 0 or no record
 /// (`ClimateSet::Load`), so a set can hold none.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ClimateSet {
     pub entries: Vec<Entry>,
 }
@@ -254,8 +255,8 @@ impl ClimateSet {
         let r = db.get(record)?;
         let mut entries = vec![];
         for n in 1..=5 {
-            let chance = r.i32(&format!("climate{n}chance")).unwrap_or(0);
-            let Some(path) = r.str(&format!("climate{n}dbr")) else {
+            let chance = r.i32(&text!("climate", n, "chance")).unwrap_or(0);
+            let Some(path) = r.str(&text!("climate", n, "dbr")) else {
                 break;
             };
             if chance <= 0 {
@@ -264,7 +265,7 @@ impl ClimateSet {
             let climate = db.get(path).map(Climate::from_record).unwrap_or_default();
             entries.push(Entry {
                 chance,
-                when: When::parse(r.str(&format!("climate{n}time")).unwrap_or("")),
+                when: When::parse(r.str(&text!("climate", n, "time")).unwrap_or("")),
                 climate,
             });
         }
@@ -320,7 +321,7 @@ pub(crate) fn reroll_ms(rng: &mut Rng) -> i32 {
 }
 
 /// The ambience adjustments (`SetWeatherAdjustments`): darkness, fog density, fog distance, fog colour offsets.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Adjust {
     pub darkness: f32,
     pub fog_density: f32,
@@ -349,7 +350,7 @@ impl Adjust {
 /// on its own timer, every `10000 + rnd % 50001`
 /// ms, to `1 + 2 * strength` (`strength` = the mean of the chosen climate's intensities that are > 0 times its
 /// `windIntensity`, 0 without a choice); the direction turns towards the target direction `RandomizeWind` picks.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Wind {
     pub factor: f32,
     target: f32,
@@ -436,7 +437,7 @@ impl Wind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Particle {
     pub pos: [f32; 3],
     pub vel: [f32; 3],
@@ -488,7 +489,7 @@ pub trait Ground {
     fn ray(&self, origin: [f32; 3], dir: [f32; 3], len: f32) -> Option<f32>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ParticleSystem {
     /// Unique per [`Weather`]: what the renderer keys its draw state by.
     pub id: u32,
@@ -764,7 +765,7 @@ impl ParticleSystem {
 /// Strikes come after `100 + rnd % (14901 - 13000 * i)` ms, the first one too (counted from the frame lightning
 /// becomes active); a strike is 2 or 3 flashes, each on `(1 + u) * 40` ms and off `(1 + u) * 35` ms. There is no
 /// thunder and no bolt in the weather path.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Lightning {
     timer_ms: f32,
     flashes_left: u32,
@@ -819,7 +820,7 @@ impl Lightning {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Ripple {
     /// Centre on the water surface (+0.01 m).
     pub pos: [f32; 3],
@@ -834,7 +835,7 @@ pub struct Ripple {
 
 /// A water's ripple set (`Water.ripples`; ctor `WaterRipples::Construct`, add `WaterRipples::Add`, update
 /// `WaterRipples::Update`): [`Ripples::SLOTS`] slots, a new ripple takes the first free one (none free: dropped).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ripples {
     pub slots: [Ripple; Ripples::SLOTS],
     rand: CrtRand,
@@ -927,7 +928,7 @@ impl Ripples {
 
 /// A directional wind push (`World::CreateDirectionalWind`): bends the grass around `pos`
 /// (`Terrain::CreateGrassWind`) and calls `Water::CreateRipple(pos, radius, strength, 0)` on the water there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DirectionalWind {
     pub pos: [f32; 3],
     /// Unit direction (x, z).
@@ -938,7 +939,7 @@ pub struct DirectionalWind {
 
 /// One `advancedWind` gust (`WeatherManager.gusts` list, `WeatherManager::Update`): it moves downwind from 20 m
 /// upwind of the camera and pushes the ground every 50 ms with an envelope over its life.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Gust {
     pub pos: [f32; 3],
     pub dir: [f32; 2],
@@ -975,7 +976,7 @@ impl Gust {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Weather {
     pub rng: Rng,
     pub templates: Templates,

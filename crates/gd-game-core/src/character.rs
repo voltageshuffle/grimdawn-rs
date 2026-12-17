@@ -68,25 +68,20 @@ pub fn facing_flat(tf: &Transform) -> Vec3 {
 /// A clip's path and its parse (`None`: it failed).
 pub type ParsedAnim = (Sym, Option<Animation>);
 
-/// A new character's clip set being parsed in the background: the character, its set (the clip indices of the
-/// result), and the task parsing the clips not parsed yet (by [`AnimSet::paths`] index).
-pub type Preload = (
-    Entity,
-    &'static AnimSet,
-    anvil_tasks::Job<Vec<(u16, Option<Animation>)>>,
-);
+/// A new character waiting for background clip parses: the character, its set, the [`AnimSet::paths`] indices it lacks.
+pub type Preload = (Entity, &'static AnimSet, Vec<u16>);
 
 /// The parsed `.anm` animations by path: the clips live in its [`Assets<Animation>`] (`store`, flushed by
 /// [`AnimCache::flush`]), referenced by [`Handle`]. A clip lives while a holder does ([`crate::weak_cache`]); the
-/// last [`RECENT_ANIMS`] clips used stay parsed.
-#[derive(Resource)]
+/// last [`RECENT_ANIMS`] clips used stay parsed. A clip parses in the background once ([`AnimCache::start_parse`]).
 pub struct AnimCache {
     pub store: Assets<Animation>,
     pub clips: crate::weak_cache::WeakCache<Animation>,
     pub preloads: Vec<Preload>,
     pub loading: Vec<anvil_tasks::Job<ParsedAnim>>,
-    pub in_flight: anvil_platform::collections::HashSet<Sym>,
+    pub in_flight: anvil_platform::collections::IdSet<Sym>,
 }
+anvil_ecs::resources!(AnimCache);
 
 const RECENT_ANIMS: usize = 1024;
 
@@ -126,7 +121,7 @@ impl AnimCache {
             data.vfs
                 .read(path.as_str())
                 .and_then(|b| Animation::parse(&b))
-                .inspect_err(|e| warn!("animation {path}: {e:#}"))
+                .inspect_err(|e| warn!("animation ", path, ": ", e))
                 .ok()
         })
     }
@@ -137,6 +132,13 @@ impl AnimCache {
         if self.clips.get_kept(path).is_some() {
             return true;
         }
+        self.start_parse(data, path);
+        false
+    }
+
+    /// Starts the background parse of the clip at `path` unless it is already parsing; the result is filed by the
+    /// `loading` poll.
+    pub fn start_parse(&mut self, data: &GameData, path: Sym) {
         if self.in_flight.insert(path) {
             let data = *data;
             self.loading.push(anvil_tasks::Job::spawn(move || {
@@ -144,12 +146,11 @@ impl AnimCache {
                     .vfs
                     .read(path.as_str())
                     .and_then(|b| Animation::parse(&b))
-                    .inspect_err(|e| warn!("animation {path}: {e:#}"))
+                    .inspect_err(|e| warn!("animation ", path, ": ", e))
                     .ok();
                 (path, a)
             }));
         }
-        false
     }
 }
 
@@ -169,16 +170,17 @@ pub fn creature_clips(data: &GameData, record: &str, variant: u32) -> Vec<gd_for
 /// An animation callback point crossed this frame (e.g. "RightHandHit", "End").
 /// `cast`: the character was casting when the point crossed (the same step's "End" may already have
 /// left [`CharState::Cast`]).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct AnimCallback {
     pub entity: Entity,
     pub anim: AnimType,
     pub name: gd_formats::anm::Callback,
     pub cast: bool,
 }
+anvil_ecs::messages!(AnimCallback);
 
 /// A plain move request queued while busy ([`CharCold::queued`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct MoveOrder {
     pub to: Option<Vec3>,
     pub ground: Option<Vec3>,
@@ -188,13 +190,13 @@ pub struct MoveOrder {
 /// The single pending-action slot (`ControllerBaseCharacter.queuedAction`): the last request while busy
 /// runs at the current action's `AllowInterrupt` point or "End" (`AttackAction::QueryActionPermission`).
 /// PORT: the player's requests only.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum QueuedAction {
     Cast(crate::casting::CastRequest),
     Move(MoveOrder),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CharState {
     Idle,
     Run,
@@ -242,7 +244,7 @@ pub enum CharState {
 }
 
 /// The controller's idle action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum IdleMode {
     /// `IdleAction`.
     #[default]
@@ -266,7 +268,6 @@ const FIDGET_WAIT_MS: (f32, f32) = (3000.0, 20000.0);
 /// timers, speeds and the pending "End"s, the playback channel and the once-per-cast state follow.
 /// [`CharPose`] holds the pose and its derived bone frames, [`CharCold`] the clip table, the random stream
 /// and the rarely touched requests.
-#[derive(Component)]
 #[repr(C)]
 pub struct Character {
     pub state: CharState,
@@ -354,10 +355,10 @@ pub struct Character {
     form: Option<Box<FormLook>>,
     pub turn: crate::turning::Turn,
 }
+anvil_ecs::components!(Character);
 
 /// A character's pose and what the pose derives: written by `advance_animations` for every playing clip,
 /// read by the bodies, hit bounds, attach points and effects.
-#[derive(Component)]
 #[repr(C)]
 pub struct CharPose {
     /// This frame's advance: the callback points crossed (until sent), the entity events (until gd-render
@@ -369,26 +370,28 @@ pub struct CharPose {
     /// invalidates it ([`Self::mark_stale`]) and the first reader of the frame rebuilds it
     /// ([`Self::posed`]); a character nothing reads (off-screen in a crowd) never pays the absolute-pose
     /// walk. The lock keeps every reader immutable (parallel queries included).
-    posed: spin::Once<Vec<Coords>>,
+    posed: anvil_platform::sync::Once<Vec<Coords>>,
     posed_spare: anvil_platform::sync::Mutex<Vec<Coords>>,
     /// The body's `BN_LToe` / `BN_RToe` bone indices (`GetFootCoords`), refreshed with the body.
     toes: [Option<u16>; 2],
 }
+anvil_ecs::components!(CharPose);
 
 /// The parts of a character touched on a play, a request or a record change only.
-#[derive(Component)]
 pub struct CharCold {
     /// The set's clips by [`AnimSet::paths`] index, resolved on first play or when the background load lands;
     /// holding them keeps the weak anim cache from dropping them. Reset with the set ([`Character::set_anims`]).
     pub clips: Vec<Option<Handle<Animation>>>,
-    pub rng: fastrand::Rng,
+    pub rng: crate::rng::Rng,
     pub queued: Option<QueuedAction>,
 }
+anvil_ecs::components!(CharCold);
 
 /// Freezes attacks at this fraction of their length (test hook, `GD_CHAR_HOLD`).
 #[cfg(feature = "dev")]
-#[derive(Component)]
 pub struct AttackHold(pub f32);
+#[cfg(feature = "dev")]
+anvil_ecs::components!(AttackHold);
 
 /// A new character's components.
 pub type CharacterParts = (Character, CharPose, CharCold);
@@ -396,7 +399,7 @@ pub type CharacterParts = (Character, CharPose, CharCold);
 /// The ground speed (m/s at caller speed 1, world scale included) the root motion of the Run, Walk and
 /// Charge slots carries: the mean over the slot's variants of root displacement over length × record speed.
 /// Lets a mover have the clip's speed before the clip played a frame.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct MoveMotion {
     pub set: usize,
     pub body: AssetId<Msh>,
@@ -488,15 +491,15 @@ impl Character {
             sent_play: 0,
         };
         let pose = CharPose {
-            posed: spin::Once::initialized(anim::pose_abs(mesh, &Pose::default())),
+            posed: anvil_platform::sync::Once::initialized(anim::pose_abs(mesh, &Pose::default())),
             pose: Pose::default(),
             events: anim::ChannelEvents::default(),
             posed_spare: anvil_platform::sync::Mutex::new(Vec::new()),
             toes: toe_bones(mesh),
         };
         let cold = CharCold {
-            clips: alloc::vec![None; anims.paths.len()],
-            rng: fastrand::Rng::with_seed(seed),
+            clips: anvil_platform::vec![None; anims.paths.len()],
+            rng: crate::rng::Rng::with_seed(seed),
             queued: None,
         };
         (character, pose, cold)
@@ -515,7 +518,7 @@ struct FormLook {
 /// The rest of a form's look (`Skill_Shapeshift::SetShapeshifted`): `replacementSounds`
 /// (`Character::SetOverrideSounds`), `replacementFootsteps` (`SetOverrideFootsteps`) and `attackTrail`
 /// (`SetUnarmedWeaponTrail`). Empty: none (the own entries apply).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FormRecords {
     pub sounds: Option<gd_formats::sym::Sym>,
     pub footsteps: Option<gd_formats::sym::Sym>,
@@ -535,7 +538,7 @@ impl Character {
         anims: Option<&'static AnimSet>,
         records: FormRecords,
     ) {
-        let (own_body, own_anims) = match self.form.take() {
+        let (own_body, own_anims) = match self.form.take().map(Box::into_inner) {
             Some(f) => (f.own_body, f.own_anims),
             None => (self.body.clone(), self.anims),
         };
@@ -581,7 +584,9 @@ impl Character {
         (cold, pose): (&mut CharCold, &mut CharPose),
         meshes: &Assets<Msh>,
     ) {
-        let Some(f) = self.form.take() else { return };
+        let Some(f) = self.form.take().map(Box::into_inner) else {
+            return;
+        };
         self.body = f.own_body;
         self.repose(pose, meshes);
         self.set_anims(cold, f.own_anims);
@@ -660,18 +665,21 @@ impl CharPose {
 
     /// Marks the bone frames behind the pose: the next [`Self::posed`] / [`Self::posed_point`] rebuilds them.
     pub fn mark_stale(&mut self) {
-        if let Some(abs) = core::mem::take(&mut self.posed).try_into_inner() {
-            *self.posed_spare.get_mut() = abs;
+        if let Some(abs) = self.posed.get_mut() {
+            *self.posed_spare.get_mut() = core::mem::take(abs);
+            self.posed = Default::default();
         }
     }
 
     /// The body mesh changed to `body`: the frames are rebuilt at once.
     fn repose(&mut self, body: &Msh) {
-        let mut abs = core::mem::take(&mut self.posed)
-            .try_into_inner()
+        let mut abs = self
+            .posed
+            .get_mut()
+            .map(core::mem::take)
             .unwrap_or_default();
         anim::pose_abs_into(body, &self.pose, &mut abs);
-        self.posed = spin::Once::initialized(abs);
+        self.posed = anvil_platform::sync::Once::initialized(abs);
         self.toes = toe_bones(body);
     }
 
@@ -1340,16 +1348,13 @@ impl Character {
             }
         };
         if ok && self.state == CharState::Attack && self.playing != AnimType::Attack {
-            debug!("{}: swing turns: {:?}", self.record, self.playing);
+            debug!(self.record, ": swing turns: ", self.playing.name());
         }
         if ok && self.state == CharState::Cast {
-            debug!(
-                "{}: cast {:?} special {:?} -> {:?}",
-                self.record, self.cast_type, self.cast_anim, self.playing
-            );
+            debug!(self.record, ": cast -> ", self.playing.name());
         }
         if !ok && self.state == CharState::Evade {
-            warn!("{}: no evade animation", self.record);
+            warn!(self.record, ": no evade animation");
             self.state = CharState::Idle;
             return;
         }
@@ -1381,7 +1386,7 @@ impl Character {
             // animation: `SkillActivatedSpell::StartAction` gets false from the action
             // state's start, `SkillManager::StartSkill` logs "Animation failed to start" and returns false, so the
             // skill does not begin and the character stays as it was.
-            warn!("{}: no animation for {:?}", self.record, self.state);
+            warn!(self.record, ": no animation for state ", self.state as u8);
             self.state = CharState::Idle;
             self.cast_anim = None;
             return;
@@ -1389,9 +1394,9 @@ impl Character {
         if !ok {
             // A record with no idle clip at all (e.g. the Crucible turrets) stands still in its pose.
             if self.state == CharState::Idle {
-                debug!("{}: no idle animation", self.record);
+                debug!(self.record, ": no idle animation");
             } else {
-                warn!("{}: no animation for {:?}", self.record, self.state);
+                warn!(self.record, ": no animation for state ", self.state as u8);
             }
             // Mark the state as entered so it is not retried every frame.
             self.playing = wanted_type(self.state, self.anims)[0];
@@ -1529,13 +1534,14 @@ fn wanted_type(s: CharState, anims: &AnimSet) -> &'static [AnimType] {
 
 /// `Animate` advances the animations and dispatches their callbacks before the gameplay readers (hit point
 /// → damage in one tick); `Drive` runs after the frame's requesters.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CharacterStage {
     Drive,
     Animate,
 }
+anvil_ecs::system_sets!(CharacterStage { Drive, Animate });
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DollView {
     Character,
     Illusionist,
@@ -1570,5 +1576,5 @@ impl DollView {
     }
 }
 
-#[derive(Component)]
 pub struct DollBody(pub DollView);
+anvil_ecs::components!(DollBody);

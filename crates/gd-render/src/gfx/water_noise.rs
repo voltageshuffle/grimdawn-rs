@@ -13,25 +13,29 @@ use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTexture;
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct NoiseState {
     pub(super) rows: [[f32; 4]; 5],
 }
 
+anvil_base::unsafe_pod!(NoiseState);
+
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct NoisePush {
     pub(super) state: u64,
     pub(super) bank: u32,
     pub(super) smp: u32,
 }
 
+anvil_base::unsafe_pod!(NoisePush);
+
 pub struct WaterNoisePass {
     pipeline: gpu::RenderPipeline,
 }
 
 impl WaterNoisePass {
-    pub fn new(gfx: &gpu::Device) -> Result<Self, alloc::string::String> {
+    pub fn new(gfx: &gpu::Device) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_water_noise", &[])?;
         let targets = [Some(gpu::ColorTargetState {
             format: gpu::TextureFormat::Rg16Float,

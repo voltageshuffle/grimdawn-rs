@@ -3,7 +3,7 @@ use gd_game::prelude::*;
 use gd_game::testing::TestGame;
 
 /// A Merit item (`ItemDifficultyUnlock`, game mode Survival) unlocks its Crucible difficulty once.
-#[test]
+#[test_case]
 fn a_merit_unlocks_the_crucible_difficulty() {
     use gd_game_core::inventory::Inventory;
     use gd_game_core::session::Choice;
@@ -35,7 +35,7 @@ fn a_merit_unlocks_the_crucible_difficulty() {
         .used
         .push((item(), None));
     g.steps(2);
-    assert_eq!(greatest(&g), 0);
+    assert!(greatest(&g) == 0);
     // In it, the difficulty unlocks.
     g.app.world_mut().resource_mut::<Choice>().survival = Some("a".into());
     g.app
@@ -44,12 +44,12 @@ fn a_merit_unlocks_the_crucible_difficulty() {
         .used
         .push((item(), None));
     g.steps(2);
-    assert_eq!(greatest(&g), 1, "Elite unlocked");
+    assert!(greatest(&g) == 1);
 }
 
 /// A Crucible session saves its story state into the arena's own folder
 /// (`maps_survivalworld_a.map/<Difficulty>/`, `GetDifficultyFolder`), never the campaign's.
-#[test]
+#[test_case]
 fn crucible_story_state_saves_into_the_arena_folder() {
     use gd_formats::save::gdd::Quests;
     use gd_game_core::session::Choice;
@@ -71,14 +71,18 @@ fn crucible_story_state_saves_into_the_arena_folder() {
         rt.story.player.tokens.insert("CRUCIBLE_TEST_TOKEN");
     });
     let player = g.save_now();
-    let char_dir = std::path::Path::new(&player).parent().unwrap();
-    let q = std::fs::read(char_dir.join("maps_survivalworld_a.map/Normal/quests.gdd"))
-        .expect("quests.gdd in the arena folder");
-    let q = Quests::parse(&q).unwrap();
+    let char_dir = anvil_platform::path::parent(&player).unwrap();
+    let q = anvil_platform::fs::read(&anvil_platform::path::join(
+        char_dir,
+        "maps_survivalworld_a.map/Normal/quests.gdd",
+    ))
+    .ok()
+    .expect("quests.gdd in the arena folder");
+    let q = Quests::parse(&q).ok().unwrap();
     // The tokens are the character's (`player.gdc` survival vector), not the arena file's.
     assert!(q.tokens.is_empty());
-    let gdc = std::fs::read(&player).unwrap();
-    let gdc = gd_formats::save::gdc::Gdc::parse(&gdc).unwrap();
+    let gdc = anvil_platform::fs::read(&player).ok().unwrap();
+    let gdc = gd_formats::save::gdc::Gdc::parse(&gdc).ok().unwrap();
     assert!(
         gdc.tokens
             .lists
@@ -86,10 +90,8 @@ fn crucible_story_state_saves_into_the_arena_folder() {
             .flatten()
             .any(|t| t == "CRUCIBLE_TEST_TOKEN")
     );
-    assert!(
-        !char_dir
-            .join("levels_world001.map/Normal/quests.gdd")
-            .exists(),
-        "the campaign folder is untouched"
-    );
+    assert!(!anvil_platform::fs::exists(&anvil_platform::path::join(
+        char_dir,
+        "levels_world001.map/Normal/quests.gdd"
+    )));
 }

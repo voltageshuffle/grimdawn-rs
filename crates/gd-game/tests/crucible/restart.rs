@@ -4,8 +4,9 @@ use super::*;
 use gd_story::story::Effect;
 use gd_story::story::state::Survival;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Seen(Vec<Effect>);
+anvil_ecs::resources!(Seen);
 
 fn collect(mut seen: ResMut<Seen>, mut ev: MessageReader<gd_game_core::story::StoryEffect>) {
     seen.0.extend(ev.read().map(|e| e.0.clone()));
@@ -13,8 +14,9 @@ fn collect(mut seen: ResMut<Seen>, mut ev: MessageReader<gd_game_core::story::St
 
 fn lua(g: &mut TestGame, code: &str) {
     g.with_story(|rt| {
-        rt.host
-            .with_lua(&mut rt.story, |lua| lua.load(code).exec().expect("lua"));
+        rt.host.with_lua(&mut rt.story, |lua| {
+            lua.load(code).exec().ok().expect("lua")
+        });
     });
 }
 
@@ -52,11 +54,11 @@ fn event_npc(g: &mut TestGame) -> (u32, String) {
             return (id, rec);
         }
         if i >= 2 {
-            std::thread::sleep(core::time::Duration::from_millis(5));
+            anvil_platform::time::sleep(core::time::Duration::from_millis(5));
         }
         g.step();
     }
-    panic!("the event NPC {rec} has no body");
+    panic!();
 }
 
 fn talk(g: &mut TestGame, rows: &[&str]) {
@@ -74,7 +76,7 @@ fn talk(g: &mut TestGame, rows: &[&str]) {
             .responses
             .iter()
             .find(|r| r.1.contains(want))
-            .unwrap_or_else(|| panic!("no row {want:?} in {:?}", v.responses))
+            .unwrap_or_else(|| panic!())
             .0;
         g.app
             .world_mut()
@@ -87,7 +89,7 @@ fn talk(g: &mut TestGame, rows: &[&str]) {
 /// failure sound, compensation chests, end NPC, score saved, timer reset, respawn with
 /// `KillAllMonstersOnNextRespawn`. "Restart at Checkpoint" restarts at `floor(wave / 10) * 10 - 20` (wave 30),
 /// counts one restart, brings back the start NPC and teleports the player; the next start runs tier 4 from wave 31.
-#[test]
+#[test_case]
 fn a_failed_event_restarts_at_the_checkpoint() {
     let Some((mut g, p, _)) = setup() else {
         return;
@@ -104,15 +106,9 @@ fn a_failed_event_restarts_at_the_checkpoint() {
     lua(&mut g, "gd.survival.eventControl.startTier05Event()");
     g.steps(2);
     let s = survival(&g);
-    assert_eq!((s.wave_tier, s.difficulty_ramp), (51, 51));
-    assert!(
-        s.event_in_progress && !s.respawn,
-        "the wave runs, respawn disabled"
-    );
-    assert_eq!(
-        event_npc(&mut g).1,
-        "records/creatures/npcs/npc_event_02.dbr"
-    );
+    assert!((s.wave_tier, s.difficulty_ramp) == (51, 51));
+    assert!(s.event_in_progress && !s.respawn);
+    assert!(event_npc(&mut g).1 == "records/creatures/npcs/npc_event_02.dbr");
     g.app
         .world_mut()
         .entity_mut(p)
@@ -125,42 +121,26 @@ fn a_failed_event_restarts_at_the_checkpoint() {
         if !s.game.survival.event_in_progress {
             break;
         }
-        assert!(
-            g.app.world().get::<gd_game_core::combat::Dead>(p).is_some(),
-            "held dead"
-        );
+        assert!(g.app.world().get::<gd_game_core::combat::Dead>(p).is_some());
     }
     g.steps(3);
     let s = survival(&g);
-    assert!(!s.event_in_progress, "the event failed");
-    assert!(
-        s.respawn && s.score_locked,
-        "respawn back on, the score saved"
-    );
-    assert_eq!(s.timer_ms, 0);
-    assert!(
-        g.app.world().get::<gd_game_core::combat::Dead>(p).is_none(),
-        "the player is back"
-    );
-    assert_eq!(
-        event_npc(&mut g).1,
-        "records/creatures/npcs/npc_event_03.dbr"
-    );
+    assert!(!s.event_in_progress);
+    assert!(s.respawn && s.score_locked);
+    assert!(s.timer_ms == 0);
+    assert!(g.app.world().get::<gd_game_core::combat::Dead>(p).is_none());
+    assert!(event_npc(&mut g).1 == "records/creatures/npcs/npc_event_03.dbr");
     let seen = core::mem::take(&mut g.app.world_mut().resource_mut::<Seen>().0);
     let sound = |e: &Effect, r: &str| matches!(e, Effect::PlaySound { record, .. } if record == r);
     assert!(
         seen.iter()
-            .any(|e| sound(e, "records/sounds/spak_eventfail.dbr")),
-        "{seen:?}"
+            .any(|e| sound(e, "records/sounds/spak_eventfail.dbr"))
     );
     assert!(
         seen.iter()
             .any(|e| matches!(e, Effect::SaveSurvivalScore(_)))
     );
-    assert!(
-        seen.iter().any(|e| matches!(e, Effect::KillAllMonsters)),
-        "killed on the respawn"
-    );
+    assert!(seen.iter().any(|e| matches!(e, Effect::KillAllMonsters)));
 
     let tribute_before = tribute(&g);
     talk(
@@ -174,27 +154,16 @@ fn a_failed_event_restarts_at_the_checkpoint() {
     let seen = core::mem::take(&mut g.app.world_mut().resource_mut::<Seen>().0);
     assert!(
         seen.iter()
-            .any(|e| matches!(e, Effect::TeleportPlayer { .. })),
-        "to the spawn point"
+            .any(|e| matches!(e, Effect::TeleportPlayer { .. }))
     );
-    assert!(
-        seen.iter().any(|e| matches!(e, Effect::SurvivalAutosave)),
-        "`ResetSurvivalEvent` saves"
-    );
+    assert!(seen.iter().any(|e| matches!(e, Effect::SurvivalAutosave)));
     let s = survival(&g);
-    assert_eq!(s.restarts, 1);
-    assert_eq!(
-        (s.wave_tier, s.difficulty_ramp),
-        (30, 30),
-        "restart at wave 30"
-    );
-    assert_eq!(tribute(&g), tribute_before - 5);
-    assert_eq!(
-        event_npc(&mut g).1,
-        "records/creatures/npcs/npc_event_01.dbr"
-    );
+    assert!(s.restarts == 1);
+    assert!((s.wave_tier, s.difficulty_ramp) == (30, 30));
+    assert!(tribute(&g) == tribute_before - 5);
+    assert!(event_npc(&mut g).1 == "records/creatures/npcs/npc_event_01.dbr");
     lua(&mut g, "gd.survival.eventControl.startSurvivalModeEvent()");
     g.steps(2);
     let s = survival(&g);
-    assert_eq!(s.wave_tier, 31, "tier 4's first wave");
+    assert!(s.wave_tier == 31);
 }

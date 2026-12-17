@@ -1,17 +1,48 @@
-//! Path-finding probe on real levels: renders walkable cells (by height) and
-//! a path from the map spawn point to a target as a PNG.
-//! Usage: gd-nav <world001.map> <out.png> <target_x> <target_z> [radius]
+//! Path-finding probe on real levels: renders walkable cells (by height) and a path from the map spawn point to a
+//! target as a JPEG.
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
+
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
+use anvil_platform::{fs, println};
+
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Fixed;
+use gd_formats::jpeg::{self, Format, Sampling};
 use gd_formats::map::MapFile;
 use gd_sim::nav::{NavLayer, NavWorld};
+use gd_tools::cli::Args;
+use gd_tools::show::Dbg;
 
-fn main() -> anyhow::Result<()> {
-    use anyhow::Context;
-    let a: Vec<String> = std::env::args().collect();
-    anyhow::ensure!(
-        a.len() >= 5,
-        "usage: gd-nav <world001.map> <out.png> <target_x> <target_z> [radius]"
-    );
-    let map = MapFile::open(&a[1])?;
+const HELP: &str = "\
+Path-finding probe: renders a level's walkable cells and a path from the map spawn point to a target as a JPEG.
+
+Usage: gd-nav <world001.map> <out.jpg> <target_x> <target_z> [radius]
+";
+
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let mut args = Args::from_env(HELP);
+    let map = MapFile::open(&args.arg("map")?)?;
+    let out = args.arg("out.jpg")?;
+    let (tx, tz): (f32, f32) = (args.parse("target_x")?, args.parse("target_z")?);
+    let radius: f32 = match args.optional() {
+        Some(s) => s.parse().ok().context("radius: not a number")?,
+        None => 150.0,
+    };
+    args.finish()?;
     let sp = *map.spawn_points.first().context("map has no spawn point")?;
     let r0 = &map.regions[sp.region as usize];
     let start = [
@@ -19,15 +50,7 @@ fn main() -> anyhow::Result<()> {
         r0.position[1] as f32 + sp.position[1],
         r0.position[2] as f32 + sp.position[2],
     ];
-    let target = [
-        a[3].parse::<f32>().context("target_x")?,
-        start[1],
-        a[4].parse::<f32>().context("target_z")?,
-    ];
-    let radius: f32 = match a.get(5) {
-        Some(s) => s.parse().context("radius")?,
-        None => 150.0,
-    };
+    let target = [tx, start[1], tz];
     let mut nav = NavWorld::default();
     for (i, r) in map.regions.iter().enumerate() {
         let c = [
@@ -49,13 +72,19 @@ fn main() -> anyhow::Result<()> {
                 .collect(),
         );
     }
-    let t = std::time::Instant::now();
+    let t = anvil_platform::time::Instant::now();
     let mut scratch = gd_sim::nav::PathScratch::default();
     let path = nav.find_path(&mut scratch, start, target, 2_000_000);
     println!(
-        "start {start:?} target {target:?} path {:?} in {:?}",
-        path.as_ref().map(|p| p.len()),
-        t.elapsed()
+        "start ",
+        Dbg(&start),
+        " target ",
+        Dbg(&target),
+        " path ",
+        Dbg(&path.as_ref().map(|p| p.len())),
+        " in ",
+        Fixed(t.elapsed().as_secs_f64() * 1e3, 2),
+        " ms"
     );
     // Render a window around start..target at 4 px/m.
     let (minx, minz) = (
@@ -112,9 +141,6 @@ fn main() -> anyhow::Result<()> {
     }
     plot(start, [40, 120, 255]);
     plot(target, [255, 255, 0]);
-    let f = std::fs::File::create(&a[2])?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
-    enc.set_color(png::ColorType::Rgb);
-    enc.write_header()?.write_image_data(&img)?;
+    fs::write(&out, &jpeg::encode(w, h, Format::Rgb, Sampling::Half, &img))?;
     Ok(())
 }

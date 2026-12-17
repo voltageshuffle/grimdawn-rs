@@ -1,4 +1,4 @@
-//! The casting data (the cast systems are gd-game's `casting`).
+//! The casting data (the cast systems are gd-game-actors's `casting`).
 use crate::prelude::*;
 
 pub fn attach_point_bind(
@@ -15,8 +15,9 @@ pub fn attach_point_bind(
 /// A character's damage-absorbing combat filters, in the order they were added (`CombatManager::AddCombatFilter`);
 /// `CombatManager::ApplyDamage` runs each in turn on each damage application. Each skill is its own filter, so a
 /// recast keeps its place.
-#[derive(Component, Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub struct Shields(pub Vec<Shield>);
+anvil_ecs::components!(Shields);
 
 /// One filter of [`Shields`]: its skill (or buff) record, absorb and seconds left.
 ///
@@ -26,7 +27,7 @@ pub struct Shields(pub Vec<Shield>);
 /// - [`ShieldKind::Potion`]: a charge potion's absorb (`absorbShieldPercentHealth`), trackable while the pool
 ///   lasts (`Skill_ChargePotion::IsTrackable`: absorb left / the last potion's amount).
 /// - [`ShieldKind::Shrine`]: a Shattered Realm shrine buff's.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Shield {
     pub skill: Sym,
     pub absorb: gd_sim::combat::Absorb,
@@ -34,7 +35,7 @@ pub struct Shield {
     pub kind: ShieldKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ShieldKind {
     Buff,
     Potion(f32),
@@ -107,7 +108,7 @@ pub fn energy_potion() -> Sym {
 }
 
 /// The player's main hand holds a ranged weapon: weapon attacks fire its `basicProjectileName`.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct RangedWeapon {
     pub projectile: Sym,
     /// The off-hand pistol's projectile, when a second ranged weapon is equipped.
@@ -116,6 +117,7 @@ pub struct RangedWeapon {
     /// radii on top (`Character::GetTargetDistance`).
     pub reach: f32,
 }
+anvil_ecs::components!(RangedWeapon);
 
 impl RangedWeapon {
     pub fn projectile_for(&self, left_hand: bool) -> Sym {
@@ -127,7 +129,7 @@ impl RangedWeapon {
     }
 }
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SkillHit {
     pub attacker: Entity,
     pub target: Entity,
@@ -141,8 +143,9 @@ pub struct SkillHit {
     /// `ProjectileBase.fumbled`: the projectile left the shooter's impaired aim (`TakeAttack` misses it).
     pub fumbled: bool,
 }
+anvil_ecs::messages!(SkillHit);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SpawnPet {
     pub owner: Entity,
     pub skill: Sym,
@@ -151,8 +154,9 @@ pub struct SpawnPet {
     /// `ActivateNow`'s target id: a `Skill_TargetedSpawnPet` packs its summons around it.
     pub target: Option<Entity>,
 }
+anvil_ecs::messages!(SpawnPet);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Weapon,
     SelfRadius,
@@ -271,10 +275,11 @@ pub fn kind_of(rec: &Record) -> Kind {
 /// and starts the cooldown only while none runs; each finished cooldown gives a charge back and starts the next
 /// while charges are still spent (`SetChargeCooldown`). A skill is usable while it has an unspent charge and no
 /// disruption's cooldown runs on it ([`Self::replace`]). `StartCooldown` treats 0.1 s or less as none.
-#[derive(Clone, Debug, Default)]
-pub struct Cooldowns(SymMap<Cooldown>);
+// Dense: `tick` sweeps every running cooldown each frame, a handful per caster.
+#[derive(Clone, Default)]
+pub struct Cooldowns(gd_formats::sym::SymDenseMap<Cooldown>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Cooldown {
     left: f32,
     total: f32,
@@ -384,7 +389,7 @@ impl Cooldowns {
         }
         c.used > 0
     }
-    fn end(map: &mut SymMap<Cooldown>, k: Sym) {
+    fn end(map: &mut gd_formats::sym::SymDenseMap<Cooldown>, k: Sym) {
         let Some(c) = map.get_mut(&k) else { return };
         if c.left > 0.0 {
             return;
@@ -397,7 +402,7 @@ impl Cooldowns {
     /// keys skipped (the caster's own skill; the item list's potions).
     pub fn refresh_all(&mut self, secs: f32, except: &[Sym]) {
         self.0.retain(|k, c| {
-            if except.contains(k) {
+            if except.contains(&k) {
                 return true;
             }
             c.left -= secs;
@@ -455,13 +460,13 @@ pub fn replace_cooldown(list: &mut Vec<(Sym, f32)>, skill: Sym, secs: f32) {
 ///   none of them.
 /// - [`Caster::spend`] is `SkillManager::SubtractMana`: every skill cost (`Skill::SubtractManaCost` and the
 ///   callers that pay `Skill::GetManaCost` directly), a toggle's upkeep and an enemy's mana burn queue their energy
-///   in the drain pool (`CharacterBio.manaDrain`), which `CharacterBio::Update` empties into the energy (gd-game's
+///   in the drain pool (`CharacterBio.manaDrain`), which `CharacterBio::Update` empties into the energy (gd-game-actors's
 ///   `casting::caster`).
 /// - [`Caster::untainted`] is the inverse of `CharacterBio.tainted` (`CharacterBio::GetTaintedBio`): set until the
 ///   character first takes an attack, starts a skill, takes a bonus, loses life or spends energy; while set,
 ///   `CharacterBio::Update` holds life, energy and constitution at their maxima. Never saved: a loaded or new
 ///   character starts untainted, and the flag lives on the player entity so a new session starts it afresh.
-#[derive(Component, Clone)]
+#[derive(Clone)]
 pub struct Caster {
     pub slots: [Option<Sym>; SLOTS],
     pub energy: f32,
@@ -475,13 +480,14 @@ pub struct Caster {
     pub stored_cooldowns: Vec<(Sym, f32, f32)>,
     /// The hotbar pages of the skill sets that are not displayed (`PlayerHotSlotCtrl`'s per-set `SkillSet` map,
     /// key = set id); `slots` is the displayed page, of set [`Caster::shown`].
-    pub sets: alloc::collections::BTreeMap<i32, [Option<Sym>; SLOTS]>,
+    pub sets: anvil_platform::collections::SortedMap<i32, [Option<Sym>; SLOTS]>,
     /// `PlayerHotSlotCtrl.activeSkillSet` (0 = `kDefaultSkillSet`).
     pub set: i32,
     /// `PlayerHotSlotCtrl.displayedSkillSet`: [`Caster::set`] unless Show Alternate Hot Slot Set shows another
     /// page. Every slot read, use and bind goes to the displayed page.
     pub shown: i32,
 }
+anvil_ecs::components!(Caster);
 
 impl Caster {
     /// `SkillManager::SubtractMana`: `cost` joins the drain pool and the bio is tainted. Called for every payment,
@@ -543,14 +549,15 @@ impl Caster {
     }
 }
 
-#[derive(Message, Clone)]
+#[derive(Clone)]
 pub struct ProcCast {
     pub caster: Entity,
     pub cast: Casting,
     pub left_hand: bool,
 }
+anvil_ecs::messages!(ProcCast);
 
-#[derive(Component, Clone)]
+#[derive(Clone, Copy)]
 pub struct Casting {
     pub skill: Sym,
     pub level_index: usize,
@@ -561,29 +568,31 @@ pub struct Casting {
     /// Weapon-pool parent, or for a secondary buff cast its applying wrapper; the latter is consumed at fire.
     pub parent: Option<(Sym, usize)>,
 }
+anvil_ecs::components!(Casting);
 
 /// A weapon charge's warm-up paid its cost and started its cooldown; the cast it arrives at
 /// (`Use::ArrivedWarm`, naming [`Casting::skill`]) fires without paying again
 /// (`Skill_AttackWeaponCharge::ActivateNow`: only the first hit iteration pays). Whatever replaces or cancels
 /// its move drops the marker.
-#[derive(Component)]
 pub struct WarmPaid(pub Sym);
+anvil_ecs::components!(WarmPaid);
 
 /// The cast whose animation may still be playing after its hit fired it: a later swipe callback of that
 /// animation still belongs to the skill.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct LastCast {
     pub skill: Sym,
     pub weapon: bool,
     pub anim: gd_sim::anim::AnimType,
 }
+anvil_ecs::components!(LastCast);
 
-#[derive(Component)]
 pub struct SpellAttacker;
+anvil_ecs::components!(SpellAttacker);
 
 /// What learned modifiers add to a projectile skill: `projectilePiercing`, further fragment sets
 /// (`Skill_ProjectileModifier` `projectileFragmentsName`) and visual overrides.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default)]
 pub struct ProjMods {
     pub pierce: f32,
     pub fragments: Vec<(Sym, u32, u32)>,
@@ -652,7 +661,7 @@ pub fn spell_left(data: &GameData, caster: &Caster) -> bool {
 ///   or ground-only spell drops the foe, any other is refused without a foe.
 ///
 /// PORT: the friend is one's own living pet.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct CastRequest {
     pub slot: usize,
     pub target: Option<Entity>,
@@ -660,6 +669,7 @@ pub struct CastRequest {
     pub force: bool,
     pub scripted: bool,
 }
+anvil_ecs::messages!(CastRequest);
 
 /// A press on a pet portrait with a hot slot armed: the armed slot's skill is requested on the pet.
 ///
@@ -667,26 +677,30 @@ pub struct CastRequest {
 /// sets the pet as the controller's combat ally, clears its combat enemy and runs
 /// `ControllerPlayer::HandleActionFromMouse` at the pet; `ActivateSuperSkill` takes (and clears) the armed slot
 /// and requests its skill, aimed like any request. PORT: the friend is the player's own pet (no party frames).
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CastOnAlly {
     pub ally: Entity,
 }
+anvil_ecs::messages!(CastOnAlly);
 
 /// The wrapper skill a hot slot cast ran as its `buffSkillName` record (`Casting::skill` is `buff`): what the
 /// `CastBuff` / `CastDebuf` triggers classify. The last use's, instant ones included.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct CastWrapper {
     pub buff: Sym,
     pub wrapper: Sym,
 }
+anvil_ecs::components!(CastWrapper);
 
 /// The wrapper a pending animated hot slot cast runs under: its cooldown's key and its item-skill check at the
 /// fire. Set with the [`Casting`] only, so an instant cast during the animation does not change it.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct CastCooldownKey(pub CastWrapper);
+anvil_ecs::components!(CastCooldownKey);
 
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SkillNotReady;
+anvil_ecs::messages!(SkillNotReady);
 
 /// A channelled skill (`SkillChanneled` subclasses): it ticks every `timeBetweenAttacks` ms (default 100) ÷ cast
 /// speed (Spin: ÷ attack speed); each tick pays the full `skillManaCost` and the channel stops when the energy
@@ -695,7 +709,6 @@ pub struct SkillNotReady;
 /// tick per update at most, so the rate follows the frame time; don't "fix" it. PORT: the period is not cut to
 /// whole ms; the beam turns to the cursor at once. Death and a stun end the channel. A cone's strikes, energy
 /// and target are its cone entry's; each re-request retargets it (`Skill_AttackSpellCone::GetValidTarget`).
-#[derive(Component)]
 pub struct Channel {
     pub skill: Sym,
     pub kind: ChannelKind,
@@ -713,9 +726,10 @@ pub struct Channel {
     pub held: f32,
     pub target: Option<Entity>,
 }
+anvil_ecs::components!(Channel);
 
 /// The channelled classes that differ in how a tick acts, resolved from the record's class once at the start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChannelKind {
     Beam,
     Cone,
@@ -740,7 +754,7 @@ impl ChannelKind {
 
 /// `Skill_AttackRadiusGrow::Update`: `skillTargetRadius` plus `radiusIncrement` per `timeBetweenGrow` ms
 /// (default 100) ÷ cast speed, up to `explosionRadius`. The record values are read once at the channel's start.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct GrowRadius {
     /// `skillTargetRadius` (at least 1).
     pub base: f32,
@@ -829,7 +843,7 @@ pub fn test_cast(
 fn with_suffix<R>(k: &str, suffix: &str, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = [0u8; 64];
     let n = k.len() + suffix.len();
-    debug_assert!(n <= buf.len(), "stat key {k}{suffix} too long");
+    debug_assert!(n <= buf.len());
     buf[..k.len()].copy_from_slice(k.as_bytes());
     buf[k.len()..n].copy_from_slice(suffix.as_bytes());
     f(core::str::from_utf8(&buf[..n]).unwrap_or_default())
@@ -861,8 +875,9 @@ pub fn own_skill_attribute<'a>(
 }
 
 /// `Skill_AttackSpellBeam.beamNodes`: the held cast's last.
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct SpellBeams(pub Vec<BeamNode>);
+anvil_ecs::components!(SpellBeams);
 
 pub struct BeamNode {
     pub id: u64,
@@ -909,7 +924,7 @@ pub fn fan(data: &GameData, rec: &Record, li: usize, mods: &[(Sym, usize)]) -> (
     ((sum("beamNumber") as usize).max(1), sum("beamAngle"))
 }
 
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct ChaosBeam {
     pub caster: Entity,
     pub target: Entity,
@@ -931,6 +946,7 @@ pub struct ChaosBeam {
     pub bottom: f32,
     pub tailing: bool,
 }
+anvil_ecs::components!(ChaosBeam);
 
 impl ChaosBeam {
     pub fn new(
@@ -1003,7 +1019,7 @@ impl ChaosBeam {
 /// `Skill_DispelMagic::TargetResult`: foes in the radius take the skill and lose their self buffs except
 /// `notDispelable` ones; the caster's side in the radius loses its skill debuffs and, with `dots`, its damage
 /// over time. `skillActiveDuration` is unused.
-#[derive(Message, Clone)]
+#[derive(Clone)]
 pub struct Dispel {
     pub caster: Entity,
     pub at: Vec3,
@@ -1011,6 +1027,7 @@ pub struct Dispel {
     pub foes: Vec<Entity>,
     pub dots: bool,
 }
+anvil_ecs::messages!(Dispel);
 
 /// `Skill_AttackPathCharge` in flight (Vire's Might): runs straight to the point (`waveDistance` at most) and hits
 /// every foe within `skillTargetRadius` × `endRadiusMultiplier` there; on the way, every `timeBetweenAttacks` ms
@@ -1018,7 +1035,6 @@ pub struct Dispel {
 /// that path is longer than `maxMoveRatio` × the straight distance (`CharacterMovementManager::FindPath`). The
 /// run is the controller's ChargeToUseSkill move: the Charge clip at speed factor 1 (a set without it does not
 /// move), warmed-up with `skillAllowsWarmUp`. PORT: the run follows the cast.
-#[derive(Component)]
 pub struct PathCharge {
     pub to: Vec<Vec3>,
     pub speed: Option<f32>,
@@ -1040,6 +1056,7 @@ pub struct PathCharge {
     /// Resolved at the cast (`fxChanges` over the level's `radiusEffectName`).
     pub radius_fx: Option<Sym>,
 }
+anvil_ecs::components!(PathCharge);
 
 pub fn is_leap(class: &str) -> bool {
     matches!(
@@ -1054,12 +1071,12 @@ pub fn is_leap(class: &str) -> bool {
 /// target, `StopJump` stops it; while moving the speed is the frame's root-motion velocity times the modifier
 /// (`Character::CrowdAgentUpdate`), so the jump covers `d` over the animation's curve. The hit is the
 /// animation's hit callback.
-#[derive(Component)]
 pub struct Leap {
     pub to: Vec<Vec3>,
     pub dist: f32,
     pub scale: Option<f32>,
 }
+anvil_ecs::components!(Leap);
 
 impl Leap {
     pub fn new(to: Vec<Vec3>, dist: f32) -> Self {
@@ -1072,7 +1089,7 @@ impl Leap {
 }
 
 /// One effect of a character pak: a particle effect record, or a mesh effect (`PFxManager::AddMeshEffect`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PakFx {
     Particle(Sym),
     Mesh(Sym),
@@ -1089,7 +1106,7 @@ impl PakFx {
 /// A character effect pak record, read once ([`CharPak::of`]): its effects with their attach points (the record
 /// itself when it is an effect, not a pak) and its `startSound`, `activeSound`, `stopSound`.
 pub struct CharPak {
-    pub effects: Box<[(PakFx, Option<&'static str>)]>,
+    pub effects: Vec<(PakFx, Option<&'static str>)>,
     pub sounds: [Option<&'static str>; 3],
 }
 
@@ -1105,7 +1122,7 @@ impl CharPak {
             ];
             if rec.get("particleEffectNames").is_none() {
                 return CharPak {
-                    effects: Box::new([(PakFx::Particle(Sym::new(rec.name)), None)]),
+                    effects: vec![(PakFx::Particle(Sym::new(rec.name)), None)],
                     sounds,
                 };
             }
@@ -1125,10 +1142,7 @@ impl CharPak {
                     .unwrap_or_default();
                 (PakFx::Mesh(Sym::new(m)), Some(point))
             }));
-            CharPak {
-                effects: effects.into(),
-                sounds,
-            }
+            CharPak { effects, sounds }
         })
     }
 }
@@ -1173,11 +1187,11 @@ pub fn start_char_pak_sounds(
 /// `holdTimer` (0 from the constructor, never reset by an activation); at ≤ 0 it re-arms with `holdPeriod` and the
 /// holder gets `AddFixedDamage(immobilize, 1.0, min(holdCap, time left))`, so the hold ends within 0.25 s of the
 /// buff's stop, whatever stops it. Inserted at the first cast.
-#[derive(Component, Debug)]
 pub struct ImmobilizeRefresh {
     pub skill: Sym,
     pub timer: f32,
 }
+anvil_ecs::components!(ImmobilizeRefresh);
 
 /// `Skill_BuffSelfImmobilize.holdPeriod`.
 pub const IMMOBILIZE_PERIOD_SECS: f32 = 0.1;
@@ -1241,8 +1255,8 @@ impl DamageAura {
     }
 }
 
-#[derive(Component)]
 pub struct DamageAuras(pub Vec<DamageAura>);
+anvil_ecs::components!(DamageAuras);
 
 impl DamageAuras {
     /// `Skill_BuffAttackRadiusToggled::StopSkill`: all but those `keep` names (`notDispelable`) stop; returns
@@ -1281,16 +1295,20 @@ pub fn is_self_buff_class(class: &str) -> bool {
     )
 }
 
-#[derive(Component, Default, Debug)]
+#[derive(Default)]
 pub struct SelfBuffHeals(pub Vec<(Sym, f32)>);
+anvil_ecs::components!(SelfBuffHeals);
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct SelfBuffToggles(pub Vec<(Sym, usize)>);
+anvil_ecs::components!(SelfBuffToggles);
 
 /// `SkillProfile::LoadProfile`: elemental = fire, cold, lightning.
-pub fn qualifying_types(rec: &Record) -> Vec<gd_sim::attributes::CombatType> {
+///
+/// The types as bits `1 << CombatType` (the [`gd_sim::combat::HitResult::types`] idiom); 0 = none listed.
+pub fn qualifying_types(rec: &Record) -> u64 {
     use gd_sim::attributes::CombatType as T;
-    let mut v = Vec::new();
+    let mut v = 0u64;
     for (f, tys) in [
         ("physicalDamageQualifier", &[T::Physical][..]),
         ("pierceDamageQualifier", &[T::Pierce]),
@@ -1309,9 +1327,7 @@ pub fn qualifying_types(rec: &Record) -> Vec<gd_sim::attributes::CombatType> {
     ] {
         if rec.bool(f) {
             for t in tys {
-                if !v.contains(t) {
-                    v.push(*t);
-                }
+                v |= 1 << *t as u8;
             }
         }
     }
@@ -1333,11 +1349,12 @@ pub fn qualifying_types(rec: &Record) -> Vec<gd_sim::attributes::CombatType> {
 pub const HEALTH_POTION: &str = "records/skills/default/defaulthealthpotion.dbr";
 pub const ENERGY_POTION: &str = "records/skills/default/defaultmanapotion.dbr";
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct PotionOverTime {
     pub life: f32,
     pub energy: f32,
 }
+anvil_ecs::components!(PotionOverTime);
 
 /// `playerresourcebehavior.dbr`: (`healthFeedRate`, `healthOverStorageLimit`,
 /// `manaFeedRate`, `manaOverStorageLimit`).
@@ -1361,11 +1378,12 @@ pub fn resource_behavior(data: &GameData) -> (f32, f32, f32, f32) {
     }
 }
 
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UsePotion {
     Health,
     Energy,
 }
+anvil_ecs::messages!(UsePotion);
 
 /// `ControllerPlayerState::DefaultRequestSkillAction` ("MoveToUseSkill"): a skill walks within its usable
 /// distance before casting when its range profile is Melee, it has `forceMovement`, or `classicCasting` is on;
@@ -1394,7 +1412,7 @@ pub fn walks_into_range(rec: &Record, kind: Kind, walk: Walk) -> bool {
 }
 
 /// `gate`: `(InputMode != 0 || movementType != 1 || targetId != 0) && movementType != 2` (no gamepad input mode).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Walk {
     pub classic: bool,
     pub gate: bool,
@@ -1415,7 +1433,7 @@ pub fn charges_to_range(rec: &Record) -> bool {
     rec.class == "Skill_AttackPathCharge" || gd_sim::skills::is_weapon_charge(rec.class)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Use {
     Request,
     Arrived,
@@ -1451,11 +1469,11 @@ pub fn warms_up(rec: &Record) -> bool {
 /// charge, or a [`Charge`] / [`PathCharge`] run after the cast. PORT: the run after the cast stands for the move
 /// before it (a use within range out of weapon reach, an AI hit whose target stepped out of reach, every path
 /// charge); a fresh effect entity per warm-up (the engine restarts the kept one).
-#[derive(Component)]
 pub struct WarmUp {
     pub skill: Sym,
     pub fx: Vec<Entity>,
 }
+anvil_ecs::components!(WarmUp);
 
 /// `Skill_AttackWeaponCharge` / `Skill_AttackWeaponBlink` warmed up: the caster pushes through characters
 /// (`Character::SetPathingPushThru`) and runs at its warmed-up run speed. Two forms:
@@ -1469,7 +1487,6 @@ pub struct WarmUp {
 /// the target dies (`WarmUpEnd` cancels, [`warms_up`]) or the caster dies or is stunned. The arrival hit takes
 /// the same `skillTargetAngle` / `skillTargetNumber` cone as any weapon attack
 /// (`SkillActivated::ExecuteMeleeAttack`); there is no sweep along the way.
-#[derive(Component)]
 pub struct Charge {
     pub target: Entity,
     pub bonus: f32,
@@ -1485,6 +1502,7 @@ pub struct Charge {
     pub number: usize,
     pub hostile: bool,
 }
+anvil_ecs::components!(Charge);
 
 impl Charge {
     /// `bonus`: its `characterRunSpeedModifier` %; `angle` / `number`: the arrival cone; `hostile`: the
@@ -1523,15 +1541,15 @@ impl Charge {
 /// Where each charge skill of a character last started (`Skill_AttackWeaponCharge.chargeStart`, set by
 /// `WarmUpStart`), which `MaxSkillDistance` measures from. PORT: a dash's when it starts to move, not at the
 /// warm-up start; a monster's Pursue warm-up's at its start.
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct ChargeStarts(pub SymMap<Vec3>);
+anvil_ecs::components!(ChargeStarts);
 
 /// A Devastation-like rain of drops (`Skill_BuffAttackRadiusDrop::Update`): every `skillTargetInterval` around
 /// the cast point (`targetingMode` `Point`) or else around the caster where it stands then. Each tick drops
 /// `projectileLaunchNumber` (0 → 1) projectiles at [`storm_landing`] spots, launched from `dropHeight ±
 /// dropVariation` plus a `dropRadius` disc offset (`DropLaunchPoint`), each flying straight to its spot at its own
 /// `projectileVelocity`.
-#[derive(Component)]
 pub struct Storm {
     pub cast: Casting,
     pub around_caster: bool,
@@ -1547,6 +1565,7 @@ pub struct Storm {
     pub explosion: f32,
     pub attacker: Entity,
 }
+anvil_ecs::components!(Storm);
 
 /// `Skill_BuffAttackRadiusDrop::Update`: the radius is `1 + u·(radius − 1)` (an annulus, no drop within 1 m) at
 /// the angle `a` (radians).
@@ -1564,7 +1583,6 @@ pub fn storm_landing(radius: f32, u: f32, a: f32) -> Vec3 {
 /// `Update`, per frame: an entry past its time goes; else the radius is `full × elapsed / time` and the foes in
 /// it not hit yet form one attack. No other class grows its hits (the others pass `expansionTime` only to the
 /// ring fx or pace a debug sphere).
-#[derive(Component)]
 pub struct ExpandingRadius {
     pub cast: Casting,
     pub caster: Entity,
@@ -1575,13 +1593,13 @@ pub struct ExpandingRadius {
     pub hit: Vec<Entity>,
     pub special: bool,
 }
+anvil_ecs::components!(ExpandingRadius);
 
 /// `Skill_AttackSpellCone.frustumHeight` (set by the constructor, never changed).
 pub const CONE_HEIGHT: f32 = 5.0;
 
 /// A `Skill_AttackSpellCone` cone list entry, its own entity: it starts its effect after the delay, grows, strikes
 /// and retracts. The one source of the cone's length.
-#[derive(Component, Debug)]
 pub struct ConeFx {
     pub owner: Entity,
     pub skill: Sym,
@@ -1607,6 +1625,7 @@ pub struct ConeFx {
     pub caster_rot: Quat,
     pub max: f32,
 }
+anvil_ecs::components!(ConeFx);
 
 impl ConeFx {
     pub fn retract(&mut self, dt: f32) -> bool {
@@ -1661,16 +1680,17 @@ pub fn cone_rotation(caster: Quat, slope: f32) -> Quat {
     caster * Quat::from_rotation_x(-slope.atan())
 }
 
-#[derive(Component, Debug)]
 pub struct ChannelFx {
     pub skill: Sym,
     pub fx: Option<Entity>,
     pub step: Option<usize>,
     pub point: &'static str,
 }
+anvil_ecs::components!(ChannelFx);
 
-#[derive(Component, Default, Debug)]
+#[derive(Default)]
 pub struct ChargeFx(pub Vec<(Sym, u32, Entity)>);
+anvil_ecs::components!(ChargeFx);
 
 pub fn spawn_on(
     commands: &mut Commands,

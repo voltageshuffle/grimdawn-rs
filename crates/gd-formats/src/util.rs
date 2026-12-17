@@ -1,9 +1,12 @@
-use alloc::{
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::{Hex, HexW};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{
     format,
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Result, bail};
 
 #[derive(Clone)]
 pub struct Reader<'a> {
@@ -27,42 +30,58 @@ impl<'a> Reader<'a> {
     pub fn capacity(&self, count: usize, min_size: usize) -> usize {
         count.min(self.remaining() / min_size.max(1))
     }
+    #[inline]
     pub fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        if n > self.remaining() {
+        // `pos + n` wraps only for an `n` no slice has; the range is then reversed and `get` refuses it.
+        let Some(s) = self.data.get(self.pos..self.pos.wrapping_add(n)) else {
             bail!(
-                "read of {n} bytes at {:#x} past end ({:#x})",
-                self.pos,
-                self.data.len()
+                "read of ",
+                n,
+                " bytes at ",
+                "0x",
+                Hex(self.pos),
+                " past end (",
+                "0x",
+                Hex(self.data.len()),
+                ")"
             );
-        }
-        let s = &self.data[self.pos..self.pos + n];
+        };
         self.pos += n;
         Ok(s)
     }
+    #[inline]
     pub fn skip(&mut self, n: usize) -> Result<()> {
         self.bytes(n).map(|_| ())
     }
+    #[inline]
     pub fn u8(&mut self) -> Result<u8> {
         Ok(self.bytes(1)?[0])
     }
+    #[inline]
     pub fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.bytes(2)?.try_into().unwrap()))
     }
+    #[inline]
     pub fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
+    #[inline]
     pub fn i32(&mut self) -> Result<i32> {
         Ok(i32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
+    #[inline]
     pub fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
     }
+    #[inline]
     pub fn f32(&mut self) -> Result<f32> {
         Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
+    #[inline]
     pub fn vec3(&mut self) -> Result<[f32; 3]> {
         Ok([self.f32()?, self.f32()?, self.f32()?])
     }
+    #[inline]
     pub fn f32s<const N: usize>(&mut self) -> Result<[f32; N]> {
         let mut a = [0f32; N];
         for x in &mut a {
@@ -83,10 +102,10 @@ pub fn latin1(b: &[u8]) -> String {
 }
 
 /// [`latin1`], borrowing UTF-8 bytes.
-pub fn latin1_cow(b: &[u8]) -> alloc::borrow::Cow<'_, str> {
+pub fn latin1_cow(b: &[u8]) -> anvil_platform::borrow::Cow<'_, str> {
     match core::str::from_utf8(b) {
-        Ok(s) => alloc::borrow::Cow::Borrowed(s),
-        Err(_) => alloc::borrow::Cow::Owned(b.iter().map(|&c| c as char).collect()),
+        Ok(s) => anvil_platform::borrow::Cow::Borrowed(s),
+        Err(_) => anvil_platform::borrow::Cow::Owned(b.iter().map(|&c| c as char).collect()),
     }
 }
 
@@ -135,13 +154,19 @@ pub fn lz4_max_size(compressed: usize) -> usize {
     compressed.saturating_mul(255)
 }
 
-/// Decompresses an LZ4 block whose header claims `size` bytes. `lz4_flex` allocates `size` up
+/// Decompresses an LZ4 block whose header claims `size` bytes. The output is allocated at `size` up
 /// front, so a size the block cannot reach (a corrupt header) is refused instead of allocated.
 pub fn lz4_block(src: &[u8], size: usize) -> Result<Vec<u8>> {
     if size > lz4_max_size(src.len()) {
-        bail!("LZ4 block of {} bytes cannot hold {size} bytes", src.len());
+        bail!(
+            "LZ4 block of ",
+            src.len(),
+            " bytes cannot hold ",
+            size,
+            " bytes"
+        );
     }
-    Ok(lz4_flex::block::decompress(src, size)?)
+    anvil_codec::lz4::decompress(src, size).context("malformed LZ4 block")
 }
 
 pub fn byte_list(b: &[u8], hex: bool) -> String {
@@ -149,13 +174,13 @@ pub fn byte_list(b: &[u8], hex: bool) -> String {
         .iter()
         .map(|v| {
             if hex {
-                format!("{v:02x}")
+                format!(HexW(*v, 2))
             } else {
                 v.to_string()
             }
         })
         .collect();
-    format!("[{}]", items.join(", "))
+    format!("[", items.join(", "), "]")
 }
 
 /// MD5 (RFC 1321); the engine's `MD5Digest` (Game.dll `MD5Digest::Update` / `MD5Digest::Transform`).

@@ -8,10 +8,9 @@
 //! Random draws are the CRT's `rand()` (MSVC, [`CrtRand`]) as in the engine. PORT: the engine's emitters share
 //! the process's one stream; here each emitter draws from its own (seeded by [`EmitterState::new`]'s `stream`), so
 //! an emitter's update touches nothing but its own state and the effects simulate in parallel.
-use alloc::vec::Vec;
-#[cfg(not(test))]
 use anvil_platform::math::Float as _;
 use anvil_platform::math::Precise as _;
+use anvil_platform::vec::Vec;
 
 use anvil_scene::math::{Mat3, Vec3, Vec4};
 use gd_formats::pfx::{Curve, Emitter as Data, Shape, curve as c};
@@ -58,7 +57,7 @@ pub fn set_fx_quality(quality: &str) {
 const MAX_PARTICLES: usize = 10_000;
 
 /// `world = rot * local + pos` (GAME::Coords).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Coords {
     pub rot: Mat3,
     pub pos: Vec3,
@@ -74,7 +73,7 @@ impl Coords {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Particle {
     /// Seconds.
     pub life: f32,
@@ -93,7 +92,7 @@ pub struct Particle {
     pub color: Vec4,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EmitterState {
     pub particles: Vec<Particle>,
     capacity: usize,
@@ -131,7 +130,7 @@ pub struct EmitterState {
     rng: CrtRand,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LightState {
     pub position: Vec3,
     pub color: Vec3,
@@ -159,7 +158,7 @@ impl EmitterState {
         let want = (d.curve(c::RATE).max_y() * density * d.life * 1.25) as usize;
         let capacity = want.clamp(10, MAX_PARTICLES) + 100;
         EmitterState {
-            particles: Vec::new(),
+            particles: Vec::with_capacity(capacity),
             capacity,
             time: 0.0,
             accum: 0.0,

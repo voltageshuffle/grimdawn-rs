@@ -1,7 +1,8 @@
 //! The shape-change system set.
 
 /// The body swap of a shape change; what draws the character orders after it.
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShapeshiftSet {
     Wear,
 }
+anvil_ecs::system_sets!(ShapeshiftSet { Wear });

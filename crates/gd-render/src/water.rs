@@ -113,7 +113,7 @@ impl Plugin for WaterPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct WaterUniform {
     pub surface: Vec4,
     pub water_color: Vec4,
@@ -122,7 +122,7 @@ pub struct WaterUniform {
     pub scroll_time: Vec4,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WaterMaterial {
     pub params: WaterUniform,
     /// The type's NoiseTexture target ([`noise_target`]; shared by the type's materials).
@@ -143,7 +143,6 @@ pub struct WaterMaterial {
 
 /// CPU result for one water layer, spawned as a component by the world
 /// streamer and turned into GPU assets by [`finish_water`].
-#[derive(Component)]
 pub struct WaterSurface {
     pub mesh: Option<Mesh>,
     pub blocks: crate::render::shadow::SceneBlocks,
@@ -151,10 +150,11 @@ pub struct WaterSurface {
     pub path: bool,
     pub points: WaterPoints,
 }
+anvil_ecs::components!(WaterSurface);
 
 /// On a water layer's or path's entity: what `WaterLayer::IsPointInLayer` / `WaterPath::RayIntersection` read
 /// (world space).
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct WaterPoints {
     origin: Vec2,
     height: f32,
@@ -164,6 +164,7 @@ pub struct WaterPoints {
     /// `surfaceParams.z` (the lighting blend): > 0 = this surface reflects (`Water::AddReflectionPlanes`).
     reflection_blend: f32,
 }
+anvil_ecs::components!(WaterPoints);
 
 /// `WaterType::kDefaultSplashEffect`: a water type file before version 3 splashes with it.
 const DEFAULT_SPLASH: &str = "records/level art/water/watersplash.dbr";
@@ -242,7 +243,7 @@ fn water_hit<'a>(
 
 /// The water material cache (keyed by type + params + path) with its NoiseTexture animation state; kept across
 /// sessions.
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct WaterMaterials {
     mats: HashMap<(Sym, [u32; 14], bool), Handle<WaterMaterial>>,
     bank: Option<Handle<Image>>,
@@ -252,10 +253,11 @@ struct WaterMaterials {
     skies: SymTable<Option<Handle<Image>>>,
     sky_loads: Vec<(Sym, anvil_tasks::Job<Option<Image>>)>,
 }
+anvil_ecs::resources!(WaterMaterials);
 
 /// A water type's NoiseTexture: the record's octave weights / speeds and the live crossfade
 /// (`NoiseTexture::Load` / `UpdateLayers`; the ctor zeroes everything, texture 0).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct NoiseState {
     levels: [f32; 4],
     rates: [f32; 4],
@@ -450,8 +452,8 @@ pub fn build(water: &Water, terrain: Option<&Terrain>, origin: Vec3) -> Vec<Wate
             .find(|t| t.name.eq_ignore_ascii_case(&path.water_type))
         else {
             warn!(
-                "Failed to load water type '{}' for water path.",
-                path.water_type
+                "Failed to load water type '",
+                path.water_type, "' for water path."
             );
             continue;
         };
@@ -748,7 +750,6 @@ fn load_cube(data: &GameData, path: &str) -> Option<Image> {
     Some(image)
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn finish_water(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut commands: Commands,
@@ -801,11 +802,7 @@ fn finish_water(
             }
         }
         let Some(mesh) = ws.mesh.take() else { continue };
-        debug!(
-            "water {} verts, e.g. {:?}",
-            mesh.positions.len(),
-            mesh.positions.first()
-        );
+        debug!("water ", mesh.positions.len(), " verts");
         let wt = &ws.water_type;
         let WaterMaterials {
             mats: mat_cache,
@@ -929,7 +926,7 @@ fn update_water_noise(
 const RIPPLE_TEXTURE: &str = "fx/textures/waterwalkripple_01.tex";
 
 /// `WaterRipple.ssh` (`gfx/shaders/gd_ripple.slang`), drawn by the gfx ripple drawer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RippleMaterial {
     /// x = `dot(lightDirection, (-1, -1, -1))` (the VS's light term).
     pub params: Vec4,
@@ -980,7 +977,6 @@ fn ripple_bytes() -> u64 {
 }
 
 /// The frame's ripple requests onto the water (`CreateRipple`), then `Water::Update` (growth) and the quads.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 pub(crate) fn update_ripples(
     mut rt: ResMut<crate::render::weather::WeatherState>,
     mut disturbances: MessageReader<gd_game_core::visuals::PointDisturbance>,

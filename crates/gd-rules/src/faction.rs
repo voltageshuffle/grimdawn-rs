@@ -16,7 +16,9 @@
 //! ([`row_bar`], [`large_bar`], [`tier_target`], [`remaining`], [`standing_colour`]). The engine's level lookup
 //! rounds a negative value towards 0 ([`Levels::level_of`]); the market discount ([`Levels::discount`]) takes
 //! the highest level at or below the value.
-use alloc::vec::Vec;
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
@@ -203,7 +205,7 @@ pub fn info_tag(i: usize) -> Option<&'static str> {
 /// One reputation level of the engine's table (Game.dll `GameEngine::LoadFromDatabase`):
 /// `factionTagN`, `factionValueN`, the price multiplier `1 − factionMarketDiscountN × 0.01`, and for the level
 /// whose value is 0 `factionAlternateNeutralTag` (the name of a negative value in that level).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Level {
     pub tag: &'static str,
     pub alt_tag: Option<&'static str>,
@@ -212,8 +214,8 @@ pub struct Level {
 }
 
 /// The level table, sorted by value (`gamefactions.dbr`, n = 1..8 with a non-empty tag).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Levels(pub Vec<Level>);
+#[derive(Clone, PartialEq, Default)]
+pub struct Levels(pub ArrayVec<Level, 8>);
 
 impl Levels {
     pub fn from_record(gf: &Record) -> Self {
@@ -247,7 +249,7 @@ impl Levels {
             "factionMarketDiscount7",
             "factionMarketDiscount8",
         ];
-        let mut v: Vec<Level> = (0..8)
+        let mut v: ArrayVec<Level, 8> = (0..8)
             .filter_map(|n| {
                 let tag = gf.str(TAG[n])?;
                 let value = gf.i32(VALUE[n]).unwrap_or(0) as f32;
@@ -337,7 +339,7 @@ impl Levels {
 
 /// A faction pack's window data (`factionpack.tpl` Game.dll `FactionPack::Load`): the icons, the
 /// reward tags per level (`factionRewards`), whether quests / bounties give reputation and the kill-bonus factions.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Pack {
     pub my_faction: Option<usize>,
     pub icon: &'static str,
@@ -345,7 +347,8 @@ pub struct Pack {
     pub rewards: Vec<&'static str>,
     pub quest: bool,
     pub bounty: bool,
-    pub kill_bonus: Vec<usize>,
+    /// Faction types ([`type_of`], below 64) of `killBonus1..3Faction`.
+    pub kill_bonus: ArrayVec<u8, 3>,
 }
 
 impl Pack {
@@ -368,7 +371,7 @@ impl Pack {
                 "killBonus3Faction",
             ]
             .into_iter()
-            .filter_map(|k| r.str(k).and_then(type_of))
+            .filter_map(|k| r.str(k).and_then(type_of).map(|t| t as u8))
             .collect(),
         }
     }
@@ -382,11 +385,11 @@ impl Pack {
 }
 
 /// `GetEnemies` (Game.dll): the tags of the factions whose packs give `faction` a kill bonus
-/// (their own `myFaction`), sorted as the window does (`std::sort` of the narrow tags).
+/// (their own `myFaction`), sorted as the window does (a plain sort of the narrow tags).
 pub fn enemies(packs: &[Pack], faction: usize) -> Vec<&'static str> {
     let mut v: Vec<&str> = packs
         .iter()
-        .filter(|p| p.kill_bonus.contains(&faction))
+        .filter(|p| p.kill_bonus.contains(&(faction as u8)))
         .filter_map(|p| p.my_faction.and_then(tag))
         .collect();
     v.sort();
@@ -394,7 +397,7 @@ pub fn enemies(packs: &[Pack], faction: usize) -> Vec<&'static str> {
 }
 
 /// Which of the window's bars shows a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BarKind {
     Positive,
     Neutral,
@@ -403,7 +406,7 @@ pub enum BarKind {
 
 /// A bar's `SetValue(value, min, max)` (Grim Dawn.exe `UIBar::SetValue`: the fill is
 /// `(value − min) / (max − min)`, unclamped).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BarValue {
     pub kind: BarKind,
     pub value: i32,
@@ -522,7 +525,7 @@ pub fn standing_colour(levels: &Levels, v: i32) -> &'static str {
 
 /// A faction writ / bounty (`ItemFactionBooster`, `ItemFactionWarrant`). `ItemFactionBooster::Load`:
 /// `boostedMultiplier` and `boostedFaction` ([`from_string`]); the warrant shares the load.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Booster {
     pub faction: usize,
     pub multiplier: f32,

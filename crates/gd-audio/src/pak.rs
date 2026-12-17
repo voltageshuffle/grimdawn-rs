@@ -10,8 +10,9 @@
 use super::Sounds;
 use super::cache::Loaded;
 use super::listener::{Listener, SoundClass, VOICES, sound};
-use super::mixer::{OnEnd, PlaysWhilePaused, Voice, attach_voice, voice_of};
+use super::mixer::{OnEnd, PlaysWhilePaused, Voice, attach_voice};
 use crate::prelude::*;
+use anvil_sound::mix::Voice3d;
 use gd_formats::arz::Record;
 use gd_game_core::data::GameData;
 
@@ -66,7 +67,7 @@ impl Sounds {
             let id = self.file_id(n);
             self.pak_files.push(id);
             self.pak_weights
-                .push(rec.i32(&format!("weight{}", i + 1)).unwrap_or(25).max(0) as u32);
+                .push(rec.i32(&text!("weight", i + 1)).unwrap_or(25).max(0) as u32);
         }
         PakInfo {
             class: volume_set(rec.str("volumeSet")),
@@ -212,7 +213,7 @@ fn start_named(
             falloff: falloff.max(0.1),
         });
     let speed = loaded.speed(info.pitch(positional, gd_game_core::rng::u32(..)));
-    debug!("start {pak} at speed {speed:.3}");
+    debug!("start ", pak, " at speed ", Fixed(speed, 3));
     sounds.listener.voices += 1;
     let e = start_voice(
         commands,
@@ -276,10 +277,14 @@ pub(super) fn start_voice(
 ) -> Entity {
     let Some(place) = place else {
         let e = commands.spawn(sound(class, volume, end, speed)).id();
-        attach_voice(commands, e, voice_of(file, false, None));
+        attach_voice(commands, e, Voice3d::new(file.sound, false, None));
         return e;
     };
-    let voice = voice_of(file, false, Some(listener.gains(place.at, place.falloff)));
+    let voice = Voice3d::new(
+        file.sound,
+        false,
+        Some(listener.gains(place.at, place.falloff)),
+    );
     let e = commands
         .spawn((place, sound(class, volume, end, speed)))
         .id();
@@ -347,7 +352,7 @@ fn in_widened_view(f: &anvil_scene::primitives::Frustum, p: Vec3) -> bool {
 pub(super) fn numbered(rec: &Record, key: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
     for i in 1..=64 {
-        match rec.str(&format!("{key}{i}")) {
+        match rec.str(&text!(key, i)) {
             Some(s) => out.push(s),
             None if i > 1 && out.len() < i - 1 => break,
             None => {}
@@ -358,12 +363,12 @@ pub(super) fn numbered(rec: &Record, key: &str) -> Vec<&'static str> {
 
 /// A mono sound heard in 3D, at a fixed position unless tracked (`SoundManager::RegisterMovingObject`): then it
 /// follows its object every frame and plays on where it was once the object is gone.
-#[derive(Component)]
 pub struct Positioned {
     pub(super) target: Option<Entity>,
     pub(super) at: Vec3,
     pub(super) falloff: f32,
 }
+anvil_ecs::components!(Positioned);
 
 pub(super) fn positioned_sounds(
     mut q: Query<(&mut Positioned, Option<&Voice>)>,
@@ -393,11 +398,11 @@ pub(super) fn play_requests(
     sounds: &mut Sounds,
 ) {
     for ev in events.read() {
-        debug!("play {}", ev.pak);
+        debug!("play ", ev.pak);
         start_pak(&mut commands, &data, sounds, ev.pak, ev.at, None);
     }
     for ev in tracked.read() {
-        debug!("play {} on {}", ev.pak, ev.on);
+        debug!("play ", ev.pak, " on ", ev.on);
         start_pak(
             &mut commands,
             &data,
@@ -480,12 +485,12 @@ pub(super) fn character_callbacks(
         Without<gd_game_core::character::DollBody>,
     >,
     players: Query<&GlobalTransform, With<gd_game_core::player::Player>>,
-    coll: Res<gd_game::collision::WorldCollision>,
+    coll: Res<gd_game_actors::collision::WorldCollision>,
     meshes: Res<anvil_scene::assets::Assets<gd_formats::msh::Mesh>>,
     mut out: MessageWriter<gd_game_core::visuals::PlaySound>,
     mut tracked: MessageWriter<gd_game_core::visuals::PlaySoundOn>,
 ) {
-    use gd_game::char_sounds::{self, Surface};
+    use gd_game_actors::char_sounds::{self, Surface};
     let player = players.iter().next().map(|g| g.translation());
     for cb in callbacks.read() {
         let Ok((c, pose, g)) = chars.get(cb.entity) else {
@@ -498,9 +503,17 @@ pub(super) fn character_callbacks(
                 let s = Surface::footstep(code);
                 if s.is_none() {
                     debug!(
-                        "{}: {} on surface {code}: silent at {at}",
                         cb.entity,
-                        cb.name.name()
+                        ": ",
+                        cb.name.name(),
+                        " on surface ",
+                        code,
+                        ": silent at ",
+                        at.x,
+                        ",",
+                        at.y,
+                        ",",
+                        at.z
                     );
                 }
                 s
@@ -509,9 +522,19 @@ pub(super) fn character_callbacks(
         let heard = char_sounds::callback(&data, c, cb.name, surface, char_sounds::roll);
         if let Some(pak) = heard.sound {
             debug!(
-                "{}: {} on {surface:?} at {at} -> {pak}",
                 cb.entity,
-                cb.name.name()
+                ": ",
+                cb.name.name(),
+                " on ",
+                surface.map_or(0, |s| s as u8),
+                " at ",
+                at.x,
+                ",",
+                at.y,
+                ",",
+                at.z,
+                " -> ",
+                pak
             );
             if heard.tracked {
                 tracked.write(gd_game_core::visuals::PlaySoundOn {
@@ -536,7 +559,7 @@ pub(super) fn character_callbacks(
                 .map(|m| g.transform_point(Vec3::from(m.origin)))
         });
         let (_, rot, _) = g.to_scale_rotation_translation();
-        debug!("{}: footprint {decal}", cb.entity);
+        debug!(cb.entity, ": footprint ", decal);
         commands.spawn((
             gd_game_core::visuals::DropDecal(gd_formats::sym::Sym::new(decal)),
             Transform::from_translation(foot.unwrap_or(at)).with_rotation(rot),

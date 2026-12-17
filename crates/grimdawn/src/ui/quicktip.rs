@@ -21,7 +21,7 @@
 //! game, not decompiled. The page tips' point (20, 100) / (20, 150) is the box's left edge and vertical centre.
 use super::UiAssets;
 use crate::prelude::*;
-use alloc::collections::VecDeque;
+use anvil_platform::collections::Deque;
 use gd_formats::options::Opt;
 use gd_formats::ui::Rect as URect;
 use gd_game_core::data::GameData;
@@ -40,14 +40,15 @@ const TIP_TEXT: f32 = 340.0;
 const PARAGRAPH_GAP: f32 = 0.4;
 
 /// The tip on screen (page record, text, age ms; `out` = ms since it was dismissed) and the tips waiting.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct QuickTip {
     shown: Option<Shown>,
-    queue: VecDeque<u32>,
+    queue: Deque<u32>,
     /// The main menu's tip was made (once per process, `MainMenu.quickTipShown`; not reset with a session).
     menu_tip_done: bool,
     pointers: Vec<Pointer>,
 }
+anvil_ecs::resources!(QuickTip);
 
 impl QuickTip {
     pub fn end_session(&mut self) {

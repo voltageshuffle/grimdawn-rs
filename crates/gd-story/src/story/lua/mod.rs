@@ -10,13 +10,15 @@
 //! * Each class table is the metatable of its objects (`__index` = itself,
 //!   `__base` = parent class), so methods are also reachable as
 //!   `Character.IsAlive(obj)` / `Player.HasMastery(player, id)`, which the
-//!   stock scripts use; the port forwards such calls to the object method.
+//!   stock scripts use. PORT: every class table's `__index` is the one object method table (`obj`), so any class
+//!   reaches every object method.
 //! * Argument shapes: each binding's overload matcher (`LuaGlueFunction::MatchArgs`, e.g.
 //!   `LuaPlayer::MatchHasItemArgs`) requires the exact argument count and Lua types; a call
 //!   that matches no overload is a Lua error. PORT: the port accepts the same shapes and is
 //!   lenient beyond them (missing counts default to 1).
 //! * Objects are `{0, objectId}` userdata; `Class.Get(id)` returns nil unless
-//!   the object exists and derives from that class (classInfo walk).
+//!   the object exists and derives from that class (classInfo walk). PORT: an object is the VM's host-object value
+//!   (`vm::Obj`, an id; equal ids are equal values, also as table keys).
 //!
 //! The comment on each binding names the exe thunk and the Game.dll function it forwards
 //! to. `Debug.AddStatisticText` is a no-op (no statistics display). Engine quirks are
@@ -27,11 +29,12 @@
 //! `Entity.GetAttachedCoords` reads host-published attach points
 //! (`Entities::attach_coords`), else the entity coords.
 //!
-//! PORT: the VM is sandboxed (`ScriptHost::new`): no `os` / `io` / `package`
-//! and no `dofile` / `loadfile` / `require`, a memory limit, and an instruction
-//! budget per top-level call, script load or frame (`update` / `run_queued`). Precompiled chunks load like in
-//! the real game (stock Lua 5.1 `luaL_loadbuffer`, `loadstring` and `string.dump` kept), so the sandbox does
-//! not protect against crafted bytecode in a user mod.
+//! PORT: the scripts run on our own VM ([`crate::vm`]; the real game runs LuaJIT 2.0.4 with a modified lexer, whose
+//! extra tokens the VM's lexer reads). It is sandboxed by construction: no `os` / `io` / `package`, no `dofile` /
+//! `loadfile` / `require` / `loadstring`, source only (no precompiled chunks), a memory limit, and an instruction
+//! budget (Lua calls and loop iterations) per top-level call, script load or frame (`update` / `run_queued`).
+//! Garbage is collected between frames ([`ScriptHost::update`]) once the VM has grown past twice what the last
+//! collection kept (the VM also collects in long loops, see [`crate::vm`]), and after a memory error.
 //!
 //! Coords are plain tables `{origin = Vec, xAxis, yAxis, zAxis}` and `Vec` is a small
 //! Lua class (the scripts' `libs/vector.lua` adds methods to it).
@@ -46,18 +49,16 @@
 //! baked `Story::lua_conds` (conditions are evaluated by handle) and keeps the area triggers' hook names
 //! (handles in `AreaTrigger::on_enter` ...).
 //!
-//! Condition calls: [`ScriptHost::new`] bakes each condition's path keys and string arguments into kept Lua strings
-//! (`host::CondCalls`). They are immutable VM values, valid as long as the VM: one VM per host, never reset in place,
-//! closed with every ref when the host drops (a session end removes it). The function itself is not cached: every
-//! evaluation looks it up through the keys (`Lua::call_global`, the same steps as [`resolve_function`]), since a
-//! script may reassign any table or function on the path at any time and Lua 5.1 offers no cheaper change check
-//! than that lookup. Every evaluation calls the function once (no result is reused): a condition function may read
-//! or change any script state.
+//! Condition calls: [`ScriptHost::new`] bakes each condition's path keys and string arguments into permanent Lua
+//! strings (`host::CondCalls`), valid as long as the VM (one VM per host, dropped with it). The function itself is
+//! not cached: every evaluation looks it up through the keys (`Lua::lookup`, the same steps as
+//! [`resolve_function`]), since a script may reassign any table or function on the path at any time and Lua 5.1
+//! offers no cheaper change check than that lookup. Every evaluation calls the function once (no result is
+//! reused): a condition function may read or change any script state.
 //!
-//! Layout: `api` (the object methods the class tables forward), `obj` (object methods), `game` (global and
-//! class tables), `host` (the host's entry points: frame update, world objects, hooks, conversations; the baked
-//! condition calls).
-mod api;
+//! Layout: `obj` (object methods), `game` (global and class tables), `host` (the host's entry points: frame
+//! update, world objects, hooks, conversations; the baked condition calls).
+use anvil_platform::string::StrExt;
 mod env;
 mod game;
 mod host;
@@ -66,14 +67,13 @@ mod obj;
 use super::Story;
 use super::quest::{LuaRet, LuaValue};
 use super::state::{Coords, Effect, ObjClass, WorldObject};
-use super::syntax::to_lua51;
 use super::trigger::{AreaTrigger, TriggerCall};
 use crate::prelude::*;
 use crate::vm::{
-    self, FromLuaMulti, Function, IntoLua, IntoLuaMulti, Lua, MetaMethod, Methods, MultiValue,
-    Table, UserData, Value, Variadic,
+    self, FromLuaMulti, Function, IntoLuaMulti, Lua, LuaString, Methods, MultiValue, Obj, Table,
+    Value,
 };
-use core::cell::Cell;
+use core::cell::{Cell, UnsafeCell};
 use core::mem::take;
 use gd_formats::sym::Sym;
 
@@ -84,22 +84,22 @@ pub use env::{DataEnv, ScriptEnv};
 struct Ctx {
     /// The story of the running entry point ([`ScriptHost::bind`]); null between entry points.
     story: Cell<*mut Story>,
+    /// The VM (owned by the [`ScriptHost`]), for the budget scope's end.
+    lua: *mut Lua,
     env: ScriptEnv,
     /// Every `LuaScript` condition by handle ([`Story::lua_conds`], baked at construction).
     conds: host::CondCalls,
-    /// The kept key `__gd_vec`: [`vec_value`] looks the constructor up through it (the lookup makes no handle).
-    vec_ctor: vm::LuaString,
+    /// Permanent keys: `__gd_vec` ([`vec_value`] looks the constructor up through it) and the coords fields.
+    keys: Keys,
     updates: Cell<Vec<UpdateReg>>,
     /// The functions of unregistered updates, freed by the next [`ScriptHost::update`] (a frame in flight may
     /// still hold a [`Due`] copy).
     retired: Cell<Vec<Function>>,
     /// The distinct function names of `updates`.
-    update_names: Cell<Vec<Box<str>>>,
+    update_names: Cell<Vec<String>>,
     loaded: Cell<gd_formats::sym::SymSet>,
     /// Area-trigger hook function names by handle ([`AreaTrigger::on_enter`] ...).
-    hook_names: Cell<Vec<Box<str>>>,
-    /// Remaining instruction-budget hook ticks of the open budget scope.
-    budget: Cell<u32>,
+    hook_names: Cell<Vec<String>>,
     depth: Cell<u32>,
     /// [`ScriptHost::update`]'s due registrations (reused).
     due: Cell<Vec<Due>>,
@@ -109,10 +109,18 @@ struct Ctx {
     pending: Cell<Vec<u32>>,
 }
 
+struct Keys {
+    vec_ctor: [LuaString; 1],
+    x: LuaString,
+    y: LuaString,
+    z: LuaString,
+    origin: LuaString,
+    axes: [LuaString; 3],
+}
+
 /// PORT: the engine has no instruction limit. The outermost budget scope ([`Ctx::enter_scope`])
-/// gets this many instructions, shared by everything inside it.
-const INSTRUCTION_BUDGET: u32 = 10_000_000;
-const HOOK_INTERVAL: u32 = 10_000;
+/// gets this many ticks (Lua calls and loop iterations), shared by everything inside it.
+const INSTRUCTION_BUDGET: u64 = 10_000_000;
 /// PORT: the engine's Lua state has no memory limit.
 const MEMORY_LIMIT: usize = 64 << 20;
 /// PORT: `LuaManager::RegisterForUpdates` appends without a limit.
@@ -127,7 +135,12 @@ struct ScopeGuard<'a>(&'a Ctx);
 
 impl Drop for ScopeGuard<'_> {
     fn drop(&mut self) {
-        self.0.depth.set(self.0.depth.get() - 1);
+        let d = self.0.depth.get() - 1;
+        self.0.depth.set(d);
+        if d == 0 {
+            // SAFETY: the VM outlives its context; nothing else holds it across this store.
+            unsafe { (*self.0.lua).set_budget(u64::MAX) };
+        }
     }
 }
 
@@ -140,8 +153,9 @@ fn with<T: Default, R>(cell: &Cell<T>, f: impl FnOnce(&mut T) -> R) -> R {
 }
 
 /// The host context of the VM that runs `lua`'s callback.
-fn cx(lua: &Lua) -> &Ctx {
-    // SAFETY: `ScriptHost::new` stores the boxed `Ctx` as the context of the only VM these callbacks serve.
+fn cx<'a>(lua: &Lua) -> &'a Ctx {
+    // SAFETY: `ScriptHost::new` stores the boxed `Ctx` as the context of the only VM these callbacks serve; it lives
+    // as long as the VM.
     unsafe { lua.context::<Ctx>() }
 }
 
@@ -154,10 +168,7 @@ impl Ctx {
     )]
     fn story(&self) -> &mut Story {
         let story = self.story.get();
-        debug_assert!(
-            !story.is_null(),
-            "a Lua callback outside a host entry point"
-        );
+        debug_assert!(!story.is_null());
         // SAFETY: `ScriptHost::bind` set it from the entry point's `&mut Story`, used only through this until the guard drops.
         unsafe { &mut *story }
     }
@@ -166,7 +177,8 @@ impl Ctx {
     /// nested ones share it.
     fn enter_scope(&self) -> ScopeGuard<'_> {
         if self.depth.get() == 0 {
-            self.budget.set(INSTRUCTION_BUDGET / HOOK_INTERVAL);
+            // SAFETY: as in `ScopeGuard::drop`.
+            unsafe { (*self.lua).set_budget(INSTRUCTION_BUDGET) };
         }
         self.depth.set(self.depth.get() + 1);
         ScopeGuard(self)
@@ -192,12 +204,6 @@ struct Due {
     func: Function,
 }
 
-/// A script's handle on an object: its id.
-#[derive(Clone, Copy)]
-struct Obj {
-    id: u32,
-}
-
 const PRELUDE: &str = r#"
 Vec = {}
 Vec.__index = Vec
@@ -215,25 +221,22 @@ WorldVec = Vec
 __gd_vec = function(x, y, z) return Vec(x, y, z) end
 "#;
 
-fn get_vec(lua: &Lua, v: &Value) -> Option<[f32; 3]> {
+fn get_vec(lua: &mut Lua, v: &Value) -> Option<[f32; 3]> {
     let t = v.as_table()?;
-    let n = |k: &str| t.get::<f64>(lua, k).ok().map(|x| x as f32);
-    Some([n("x")?, n("y")?, n("z")?])
+    let k = &cx(lua).keys;
+    let mut n = |k: LuaString| t.get::<f64>(lua, k).ok().map(|x| x as f32);
+    Some([n(k.x)?, n(k.y)?, n(k.z)?])
 }
 
-fn get_coords(lua: &Lua, v: &Value) -> Option<Coords> {
+fn get_coords(lua: &mut Lua, v: &Value) -> Option<Coords> {
     let t = v.as_table()?;
-    if let Ok(o) = t.get::<Value>(lua, "origin")
+    let k = &cx(lua).keys;
+    if let Ok(o) = t.get::<Value>(lua, k.origin)
         && let Some(origin) = get_vec(lua, &o)
     {
         let mut c = Coords::at(origin);
-        for (i, k) in ["xAxis", "yAxis", "zAxis"].iter().enumerate() {
-            if let Some(a) = t
-                .get::<Value>(lua, *k)
-                .ok()
-                .as_ref()
-                .and_then(|a| get_vec(lua, a))
-            {
+        for (i, &key) in k.axes.iter().enumerate() {
+            if let Some(a) = t.get::<Value>(lua, key).ok().and_then(|a| get_vec(lua, &a)) {
                 c.axes[i] = a;
             }
         }
@@ -242,21 +245,22 @@ fn get_coords(lua: &Lua, v: &Value) -> Option<Coords> {
     get_vec(lua, v).map(Coords::at)
 }
 
-fn vec_value(lua: &Lua, v: [f32; 3]) -> vm::Result<Value> {
-    lua.call_global(
-        core::slice::from_ref(&cx(lua).vec_ctor),
-        (v[0], v[1], v[2]),
-        || (),
-    )
-    .unwrap_or_else(|| Err(vm::Error::runtime("function expected, got nil")))
+fn vec_value(lua: &mut Lua, v: [f32; 3]) -> vm::Result<Value> {
+    match lua.lookup(&cx(lua).keys.vec_ctor)? {
+        Some(f) => f.call(lua, (v[0], v[1], v[2])),
+        None => Err(vm::Error::runtime("function expected, got nil")),
+    }
 }
 
-fn coords_value(lua: &Lua, c: &Coords) -> vm::Result<Table> {
-    let t = lua.create_table()?;
-    t.set(lua, "origin", vec_value(lua, c.origin)?)?;
-    t.set(lua, "xAxis", vec_value(lua, c.axes[0])?)?;
-    t.set(lua, "yAxis", vec_value(lua, c.axes[1])?)?;
-    t.set(lua, "zAxis", vec_value(lua, c.axes[2])?)?;
+fn coords_value(lua: &mut Lua, c: &Coords) -> vm::Result<Table> {
+    let t = lua.create_table_with(0, 4)?;
+    let k = &cx(lua).keys;
+    let o = vec_value(lua, c.origin)?;
+    t.set(lua, k.origin, o)?;
+    for (i, &key) in k.axes.iter().enumerate() {
+        let a = vec_value(lua, c.axes[i])?;
+        t.set(lua, key, a)?;
+    }
     Ok(t)
 }
 
@@ -285,7 +289,7 @@ impl core::ops::Deref for ArgStr<'_> {
     }
 }
 
-fn arg_str<'a>(lua: &'a Lua, args: &'a MultiValue, i: usize) -> ArgStr<'a> {
+fn arg_str<'a>(lua: &'a Lua, args: &MultiValue, i: usize) -> ArgStr<'a> {
     match args.get(i) {
         Some(Value::String(s)) => match s.to_str(lua) {
             Ok(s) => ArgStr::Lua(s),
@@ -304,14 +308,14 @@ fn arg_num(args: &MultiValue, i: usize) -> f64 {
     }
 }
 
-fn arg_id(lua: &Lua, args: &MultiValue, i: usize) -> Option<u32> {
-    args.get(i).and_then(|v| value_id(lua, v))
+fn arg_id(args: &MultiValue, i: usize) -> Option<u32> {
+    args.get(i).and_then(value_id)
 }
 
-fn value_id(lua: &Lua, v: &Value) -> Option<u32> {
+fn value_id(v: &Value) -> Option<u32> {
     match v {
         Value::Number(n) => Some(*n as u32),
-        Value::UserData(u) => u.borrow::<Obj>(lua).ok().map(|o| o.id),
+        Value::Object(o) => Some(o.id),
         _ => None,
     }
 }
@@ -406,7 +410,7 @@ fn has_class(s: &Story, cls: Cls, id: u32) -> bool {
 }
 
 /// Resolves `a.b.c` from the globals (the engine strips anything from `(`).
-fn resolve_function(lua: &Lua, path: &str) -> Option<Function> {
+fn resolve_function(lua: &mut Lua, path: &str) -> Option<Function> {
     let path = path.split('(').next().unwrap_or("").trim();
     let mut cur = Value::Table(lua.globals());
     for part in path.split('.') {
@@ -421,8 +425,8 @@ fn resolve_function(lua: &Lua, path: &str) -> Option<Function> {
     }
 }
 
-fn obj_value(lua: &Lua, id: u32) -> vm::Result<Value> {
-    Obj { id }.into_lua(lua)
+fn obj_value(id: u32) -> Value {
+    Value::Object(Obj { id })
 }
 
 impl Ctx {
@@ -451,77 +455,81 @@ impl Ctx {
     }
 }
 
-/// Owns the Lua VM (the only owner: handles are registry refs checked against it) and the host context its
-/// callbacks reach ([`Lua::context`]). Every entry point takes the [`Story`] it works on and binds it for the call.
+/// Owns the Lua VM and the host context its callbacks reach ([`Lua::context`]). Every entry point takes the
+/// [`Story`] it works on and binds it for the call.
 pub struct ScriptHost {
-    lua: Box<Lua>,
+    /// Entry points take `&self`; the VM is used through [`ScriptHost::vm`] by one entry point at a time (callbacks
+    /// get it from the running VM).
+    lua: Box<UnsafeCell<Lua>>,
     ctx: Box<Ctx>,
 }
 
-/// The scope of one entry point: clears the story the callbacks work on and frees the handles made meanwhile
-/// when it ends.
+/// The scope of one entry point: clears the story the callbacks work on when it ends.
 struct Bound<'a> {
     ctx: &'a Ctx,
-    lua: &'a Lua,
-    mark: usize,
 }
 
 impl Drop for Bound<'_> {
     fn drop(&mut self) {
         self.ctx.story.set(core::ptr::null_mut());
-        self.lua.release_to(self.mark);
     }
-}
-
-/// The instruction-budget hook: errors out of a call that exceeds [`INSTRUCTION_BUDGET`].
-fn budget_hook(lua: &Lua) -> vm::Result<()> {
-    let c = cx(lua);
-    // A direct chunk outside a scope runs unbounded.
-    if c.depth.get() == 0 {
-        return Ok(());
-    }
-    let left = c.budget.get();
-    if left == 0 {
-        return Err(vm::Error::runtime("Lua instruction budget exceeded"));
-    }
-    c.budget.set(left - 1);
-    Ok(())
 }
 
 impl ScriptHost {
     /// Takes the story's [`Story::lua_conds`] and runs `scripts/main.lua` on `story`.
     pub fn new(story: &mut Story, env: ScriptEnv) -> vm::Result<Self> {
         let lua = Lua::new()?;
-        lua.set_memory_limit(MEMORY_LIMIT);
-        let mark = lua.mark();
-        let vec_ctor = lua.create_string("__gd_vec")?.keep(&lua)?;
-        lua.release_to(mark);
+        // SAFETY: `UnsafeCell<Lua>` has `Lua`'s layout.
+        let lua: Box<UnsafeCell<Lua>> =
+            unsafe { Box::from_raw(Box::into_raw(lua).cast::<UnsafeCell<Lua>>()) };
+        let vm = lua.get();
+        // SAFETY: nothing else uses the VM yet.
+        let l = unsafe { &mut *vm };
+        l.set_memory_limit(MEMORY_LIMIT);
+        let mut key = |s: &str| -> vm::Result<LuaString> { Ok(l.create_string(s)?.keep(l)) };
+        let keys = Keys {
+            vec_ctor: [key("__gd_vec")?],
+            x: key("x")?,
+            y: key("y")?,
+            z: key("z")?,
+            origin: key("origin")?,
+            axes: [key("xAxis")?, key("yAxis")?, key("zAxis")?],
+        };
         let ctx = Box::new(Ctx {
             story: Cell::new(core::ptr::null_mut()),
+            lua: vm,
             env,
-            conds: host::CondCalls::bake(&lua, take(&mut story.lua_conds))?,
-            vec_ctor,
+            conds: host::CondCalls::bake(l, take(&mut story.lua_conds))?,
+            keys,
             updates: Cell::default(),
             retired: Cell::default(),
             update_names: Cell::default(),
             loaded: Cell::default(),
             hook_names: Cell::default(),
-            budget: Cell::new(0),
             depth: Cell::new(0),
             due: Cell::default(),
             calls: Cell::default(),
             seen: Cell::default(),
             pending: Cell::default(),
         });
-        lua.set_context(&*ctx);
+        l.set_context(&*ctx);
         let host = Self { lua, ctx };
         {
             let _bound = host.bind(story);
             host.register()?;
-            host.lua.set_global_hook(HOOK_INTERVAL, budget_hook);
             host.load_in("scripts/main.lua");
         }
         Ok(host)
+    }
+
+    /// The VM. One entry point uses it at a time; no two of these borrows are used interleaved.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "single-threaded interior access; see the doc above"
+    )]
+    fn vm(&self) -> &mut Lua {
+        // SAFETY: see the doc above.
+        unsafe { &mut *self.lua.get() }
     }
 
     /// Makes `story` the one the callbacks work on until the guard drops. No reference into it is used while the
@@ -529,40 +537,27 @@ impl ScriptHost {
     fn bind(&self, story: &mut Story) -> Bound<'_> {
         debug_assert!(self.ctx.story.get().is_null());
         self.ctx.story.set(story);
-        Bound {
-            ctx: &self.ctx,
-            lua: &self.lua,
-            mark: self.lua.mark(),
-        }
+        Bound { ctx: &self.ctx }
     }
 
-    /// `f` with the handles it makes freed afterwards.
-    fn scoped<R>(&self, f: impl FnOnce() -> R) -> R {
-        let mark = self.lua.mark();
-        let r = f();
-        self.lua.release_to(mark);
-        r
-    }
-
-    /// `f` over the VM with `story` bound: for direct chunks (a console's code, tests). The handles `f` makes
-    /// are freed when it returns, so its result must not hold one.
-    pub fn with_lua<R>(&self, story: &mut Story, f: impl FnOnce(&Lua) -> R) -> R {
+    /// `f` over the VM with `story` bound: for direct chunks (a console's code, tests).
+    pub fn with_lua<R>(&self, story: &mut Story, f: impl FnOnce(&mut Lua) -> R) -> R {
         let _bound = self.bind(story);
-        f(&self.lua)
+        f(self.vm())
     }
 
-    fn log(&self, line: core::fmt::Arguments<'_>) {
+    fn log(&self, line: impl FnOnce(&mut String)) {
         self.ctx.story().log(line);
     }
 
     /// `Script.Load` for `scripts/main.lua`: errors are logged, like the engine's "Failed to load Lua script".
     fn load_in(&self, path: &str) -> bool {
-        load_script(&self.lua, &self.ctx, path)
+        load_script(self.vm(), &self.ctx, path)
     }
 
     /// Whether the global function `path` (`a.b.c`) exists.
     pub fn has_function(&self, path: &str) -> bool {
-        self.scoped(|| resolve_function(&self.lua, path).is_some())
+        resolve_function(self.vm(), path).is_some()
     }
 
     /// Calls the global function `path`; its first result, `None` when the call did not run (logged).
@@ -572,51 +567,47 @@ impl ScriptHost {
     }
 
     fn call_in(&self, path: &str, args: impl IntoLuaMulti) -> Option<LuaRet> {
-        self.scoped(|| {
-            let Some(f) = resolve_function(&self.lua, path) else {
-                self.log(format_args!("Lua function '{path}' does not exist!"));
-                return None;
-            };
-            match self.call_function(&f, args) {
-                Ok(v) => Some(match v.front() {
-                    Some(Value::Boolean(b)) => LuaRet::Bool(*b),
-                    Some(Value::Number(n)) => LuaRet::Number(*n),
-                    Some(Value::String(s)) => LuaRet::Str(s.to_string_lossy(&self.lua)),
-                    _ => LuaRet::Nil,
-                }),
-                Err(e) => {
-                    self.log(format_args!("Lua error in {path}: {e}"));
-                    None
-                }
+        let Some(f) = resolve_function(self.vm(), path) else {
+            self.log(|s| fmt!(s, "Lua function '", path, "' does not exist!"));
+            return None;
+        };
+        match self.call_function(f, args) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                self.log(|s| fmt!(s, "Lua error in ", path, ": ", e));
+                None
             }
-        })
+        }
     }
 
     /// Calls a resolved function in a budget scope.
-    fn call_function(&self, f: &Function, args: impl IntoLuaMulti) -> vm::Result<MultiValue> {
+    fn call_function<R: FromLuaMulti>(
+        &self,
+        f: Function,
+        args: impl IntoLuaMulti,
+    ) -> vm::Result<R> {
         let _scope = self.ctx.enter_scope();
-        let r = f.call::<MultiValue>(&self.lua, args);
+        let lua = self.vm();
+        let r = f.call::<R>(lua, args);
         if let Err(e) = &r {
-            after_memory_error(&self.lua, e);
+            after_memory_error(lua, e);
         }
         r
     }
 
     fn lua_values(&self, args: &[LuaValue]) -> MultiValue {
-        MultiValue::from_vec(
-            args.iter()
-                .map(|a| match a {
-                    LuaValue::Nil => Value::Nil,
-                    LuaValue::Bool(b) => Value::Boolean(*b),
-                    LuaValue::Number(n) => Value::Number(*n),
-                    LuaValue::Str(s) => self
-                        .lua
-                        .create_string(s)
-                        .map(Value::String)
-                        .unwrap_or(Value::Nil),
-                })
-                .collect(),
-        )
+        let lua = self.vm();
+        args.iter()
+            .map(|a| match a {
+                LuaValue::Nil => Value::Nil,
+                LuaValue::Bool(b) => Value::Boolean(*b),
+                LuaValue::Number(n) => Value::Number(*n),
+                LuaValue::Str(s) => lua
+                    .create_string(s)
+                    .map(Value::String)
+                    .unwrap_or(Value::Nil),
+            })
+            .collect()
     }
 
     /// Runs Lua functions queued by quest/conversation actions until the queue settles: one budget
@@ -639,52 +630,53 @@ impl ScriptHost {
             for c in calls {
                 if ran == MAX_QUEUED_CALLS {
                     self.ctx.story().lua_calls.clear();
-                    self.log(format_args!(
-                        "Lua action queue overflow: queued calls dropped"
-                    ));
+                    self.log(|s| s.push_str("Lua action queue overflow: queued calls dropped"));
                     return;
                 }
                 ran += 1;
-                self.scoped(|| {
-                    let args = self.lua_values(&c.args);
-                    self.call_in(&c.function, args)
-                });
+                let args = self.lua_values(&c.args);
+                self.call_in(&c.function, args);
             }
         }
-        self.log(format_args!("Lua action queue did not settle"));
+        self.log(|s| s.push_str("Lua action queue did not settle"));
     }
 }
 
 /// `Script.Load` / `LuaManager::Load` (Engine.dll): the path is normalised (`\\` → `/`, lower
 /// case); a loaded path returns true without running again; a missing file logs and returns false
 /// (not listed); otherwise the path is listed before the chunk runs, so a failed script is not retried.
-fn load_script(lua: &Lua, ctx: &Ctx, path: &str) -> bool {
+fn load_script(lua: &mut Lua, ctx: &Ctx, path: &str) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
-    let id = gd_formats::sym::Sym::new(&norm);
+    let id = Sym::new(&norm);
     if with(&ctx.loaded, |l| l.contains(&id)) {
         return true;
     }
     let Some(bytes) = ctx.env.read(&norm) else {
-        ctx.story().log(format_args!(
-            "Failed to load Lua script '{path}', file doesn't exist!"
-        ));
+        ctx.story().log(|s| {
+            fmt!(
+                s,
+                "Failed to load Lua script '",
+                path,
+                "', file doesn't exist!"
+            )
+        });
         return false;
     };
     with(&ctx.loaded, |l| l.insert(id));
-    let src = to_lua51(&String::from_utf8_lossy(&bytes));
     let _scope = ctx.enter_scope();
-    match lua.load(&src).set_name(format!("@{norm}")).exec() {
+    match lua.load(&bytes).set_name(format!("@", norm)).exec() {
         Ok(()) => true,
         Err(e) => {
             after_memory_error(lua, &e);
             ctx.story()
-                .log(format_args!("Failed to load Lua script '{path}': {e}"));
+                .log(|s| fmt!(s, "Failed to load Lua script '", path, "': ", e));
             false
         }
     }
 }
 
-fn after_memory_error(lua: &Lua, e: &vm::Error) {
+/// After a memory error, collect (a no-op while Lua code is still running further out).
+fn after_memory_error(lua: &mut Lua, e: &vm::Error) {
     if matches!(e, vm::Error::Memory) {
         lua.gc_collect();
     }

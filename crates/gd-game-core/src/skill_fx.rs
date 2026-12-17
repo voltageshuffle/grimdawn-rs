@@ -15,11 +15,12 @@ use gd_formats::vfs::Database;
 
 /// The weapon enchantments of the buffs on a character: (skill or buff record, `WeaponEnchantmentPak` record),
 /// oldest first.
-#[derive(Component, Default, Debug)]
+#[derive(Default)]
 pub struct WeaponEnchantments {
     pub list: Vec<(Sym, Sym)>,
     pub sig: u64,
 }
+anvil_ecs::components!(WeaponEnchantments);
 
 impl WeaponEnchantments {
     /// The pak its weapons wear: the newest (`RemoveWeaponEnchantment` hands over the list's last).
@@ -70,8 +71,8 @@ impl EnchPak {
 }
 
 /// On a [`BuffFx`] spawned for a toggle's character effects: the paks it was started from.
-#[derive(Component)]
 pub struct ToggleFx(pub Vec<&'static str>);
+anvil_ecs::components!(ToggleFx);
 
 /// A skill's target effect pak (`Skill::GetTargetFX`): the modifiers' `targetFxPakOverride` (per level, module-doc
 /// order), else the skill's own `targetFxPakName` (per level, clamped). `mods`: the enabled gear modifiers, then the
@@ -227,15 +228,15 @@ const LVL_KEYS: [&str; 10] = [
 pub struct Baked {
     one: [Option<Sym>; ONE_KEYS.len()],
     /// Per level (`level_str`: a non-string or empty entry is `None`).
-    lvl: [Box<[Option<Sym>]>; LVL_KEYS.len()],
+    lvl: [Vec<Option<Sym>>; LVL_KEYS.len()],
     /// The non-empty `fxChanges`.
-    changes: Box<[Sym]>,
+    changes: Vec<Sym>,
     /// The non-empty `projectileNames` (`Skill_AttackProjectileDebuf`).
-    debuf: Box<[Sym]>,
+    debuf: Vec<Sym>,
     /// The non-empty `skillProjectileName`s.
-    projectiles: Box<[Sym]>,
+    projectiles: Vec<Sym>,
     /// The non-empty `radiusEffectName`s.
-    radius_names: Box<[Sym]>,
+    radius_names: Vec<Sym>,
     /// The first non-empty `charFxPakSelfNames`.
     self_fx: Option<Sym>,
     /// The first `charFxPakOtherNames`.

@@ -2,7 +2,7 @@
 use crate::prelude::*;
 use gd_formats::sym::Sym;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Tether {
     pub target: Entity,
     pub skill: Sym,
@@ -19,5 +19,6 @@ pub struct Tether {
     pub hurts_target: bool,
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct Tethers(pub Vec<Tether>);
+anvil_ecs::components!(Tethers);

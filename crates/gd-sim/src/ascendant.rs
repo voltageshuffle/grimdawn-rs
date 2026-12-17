@@ -54,6 +54,7 @@
 //! (`SetAscendantPrefixOverride` ... `SetAscendantLootTableOverride`) have no callers in
 //! Game.dll: not ported. `luaToken` (Voidmarked / roguelike chests) is kept for Lua.
 use crate::prelude::*;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
@@ -63,14 +64,14 @@ use gd_rules::mode::Mode;
 
 pub const GAME_ASCENDANT: &str = "records/game/gameascendant.dbr";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     All,
     NonBoss,
     Boss,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Ascendant {
     pub active: bool,
     pub gold: f32,
@@ -97,21 +98,19 @@ pub struct Ascendant {
 }
 
 /// The lazily parsed [`Tables`]; a clone carries the parsed tables over.
-#[derive(Debug, Default)]
-struct TablesCell(spin::Once<Tables>);
+#[derive(Default)]
+struct TablesCell(anvil_platform::sync::Once<Tables>);
 
 impl Clone for TablesCell {
     fn clone(&self) -> Self {
-        Self(
-            self.0
-                .get()
-                .cloned()
-                .map_or_else(spin::Once::new, spin::Once::initialized),
-        )
+        Self(self.0.get().cloned().map_or_else(
+            anvil_platform::sync::Once::new,
+            anvil_platform::sync::Once::initialized,
+        ))
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Tables {
     /// The chance equations (field, parsed): only evaluated with a modifier installed.
     equations: Vec<(&'static str, Expr)>,
@@ -419,14 +418,14 @@ pub fn ascend_drop(
     if a.item_ascension > 0.0 {
         chance = a.tables.0.call_once(|| Tables::parse(Some(g))).equation(
             mode,
-            &format!("itemAscensionAltar{key}Equation"),
+            &text!("itemAscensionAltar", key, "Equation"),
             "itemAscensionMod",
             a.item_ascension,
         );
     }
     if chance <= 0.0 && mode.ultimate_veteran() {
         chance = g
-            .f32(&format!("ultimateChallengeItemAscension{key}Chance"))
+            .f32(&text!("ultimateChallengeItemAscension", key, "Chance"))
             .unwrap_or(0.0);
     }
     if chance <= 0.0 || (rng.next() % 101) as f32 > chance {
@@ -434,7 +433,7 @@ pub fn ascend_drop(
     }
     ascended_affix(
         db,
-        g.str(&format!("itemAscension{key}Recipe")).unwrap_or(""),
+        g.str(&text!("itemAscension", key, "Recipe")).unwrap_or(""),
         group,
         masteries,
         100,
@@ -458,7 +457,7 @@ pub fn reroll_ascended(
     let group = item_group(item_class)?;
     let key = rarity_key(classification)?;
     let panel = db.get(REROLL_PANEL)?;
-    let recipe = panel.str(&format!("ascended{key}Recipe")).unwrap_or("");
+    let recipe = panel.str(&text!("ascended", key, "Recipe")).unwrap_or("");
     for _ in 0..100 {
         let a = ascended_affix(db, recipe, group, masteries, char_level, rng)?;
         if !a.eq_ignore_ascii_case(current) {
@@ -477,7 +476,7 @@ pub fn reroll_recipe(db: &Database, kind: &str, classification: &str) -> Option<
     let field = if kind == "seed" {
         "seedRecipe".to_owned()
     } else {
-        format!("ascended{}Recipe", rarity_key(classification)?)
+        format!("ascended", rarity_key(classification)?, "Recipe")
     };
     Some(panel.str(&field).unwrap_or("").to_owned()).filter(|s| !s.is_empty())
 }
@@ -566,7 +565,7 @@ pub fn ascension_recipe(db: &Database, classification: &str) -> Option<String> {
     };
     Some(
         db.get(ASCENSION_WINDOW)?
-            .str(&format!("{key}Recipe"))
+            .str(&text!(key, "Recipe"))
             .unwrap_or("")
             .to_owned(),
     )
@@ -657,8 +656,8 @@ fn ascended_affix(
     rng: &mut Rng,
 ) -> Option<String> {
     let f = db.get(recipe)?;
-    let mastery_tables = f.strs(&format!("{group}TablesMastery"));
-    let affix_tables = f.strs(&format!("{group}TablesAffix"));
+    let mastery_tables = f.strs(&text!(group, "TablesMastery"));
+    let affix_tables = f.strs(&text!(group, "TablesAffix"));
     let mw = f.i32("masteryWeight").unwrap_or(0);
     let mw = if masteries.len() == 1 {
         (mw as f32 * 0.375) as i32

@@ -6,7 +6,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A skill's racial bonus: its races and `[percent, absolute]` damage.
-pub type Racial = (Box<[Sym]>, [f32; 2]);
+pub type Racial = (Vec<Sym>, [f32; 2]);
 
 /// Size of the per-type modifier tables, indexed by `CombatType as usize`.
 pub(super) const MOD_TYPES: usize = CombatType::ALL.len() + 1;
@@ -63,7 +63,7 @@ impl SkillBake {
         }
         let mut conversions = Vec::new();
         conversions_of_into(rec, li, &mut conversions);
-        let races: Box<[Sym]> = rec.strs_iter("racialBonusRace").map(Sym::new).collect();
+        let races: Vec<Sym> = rec.strs_iter("racialBonusRace").map(Sym::new).collect();
         Self {
             dense: dense_from(get),
             hit,
@@ -132,7 +132,7 @@ impl SkillBake {
 /// A record's baked levels ([`BAKES`]), clamped to its longest per-level array like
 /// [`level_value`], and its level-free values.
 pub(super) struct RecordBakes {
-    levels: Box<[Once<Box<SkillBake>>]>,
+    levels: Vec<Once<Box<SkillBake>>>,
     /// [`range_scale`]'s bands: min, max, scale % of `projectileDamageRange<n>`.
     pub bands: Option<[[f32; 3]; 3]>,
 }

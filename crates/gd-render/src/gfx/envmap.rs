@@ -3,7 +3,8 @@
 //! The base texture modulates a reflected cube map. Colour blends SrcAlpha / OneMinusSrcAlpha,
 //! with back-face culling and reverse-Z depth testing, but no depth writes.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::Query;
 use anvil_scene::assets::{AssetId, Assets};
@@ -26,7 +27,6 @@ pub struct EnvmapDraw {
 }
 
 /// Collect visible layer-zero portals and sort them back-to-front by entity origin.
-#[allow(clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect(
     meshes: &Query<(
         &anvil_scene::mesh::Mesh3d,
@@ -68,21 +68,25 @@ pub fn collect(
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct EnvmapPush {
     pub(super) view: u64,
     pub(super) draws: u64,
     pub(super) material: u64,
 }
 
+anvil_base::unsafe_pod!(EnvmapPush);
+
 #[repr(C)]
-#[derive(Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, PartialEq)]
 pub(super) struct EnvmapGpuMaterial {
     pub(super) base: u32,
     pub(super) env: u32,
     pub(super) base_smp: u32,
     pub(super) env_smp: u32,
 }
+
+anvil_base::unsafe_pod!(EnvmapGpuMaterial);
 
 pub struct EnvmapPipelines {
     pipeline: gpu::RenderPipeline,
@@ -93,7 +97,7 @@ impl EnvmapPipelines {
         gfx: &gpu::Device,
         format: gpu::TextureFormat,
         depth_format: gpu::TextureFormat,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         let shader = super::shader::get("gd_envmap", &[])?;
         let targets = state::target(format, Some(state::src_alpha(state::KEEP_ALPHA)));
         let depth = state::depth(depth_format, gpu::vk::CompareOp::GREATER_OR_EQUAL, false);
@@ -126,7 +130,6 @@ pub struct EnvmapFrame {
 }
 
 impl EnvmapFrame {
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn prepare(
         &mut self,
         gfx: &gpu::Device,

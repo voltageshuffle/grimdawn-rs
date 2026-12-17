@@ -6,24 +6,25 @@
 //! ([`GameData::tags`]); the UI follows it live, the story snapshots its text once per session.
 //! PORT: the `wordmode` flag is not honoured; CJK break-at-character wrapping is always on.
 use crate::prelude::*;
-use alloc::boxed::Box;
+use anvil_platform::boxed::Box;
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::Once;
 use gd_formats::text::{LANGUAGES, Language, TagTable};
 use gd_formats::vfs::{Database, Vfs};
 use gd_sim::skills::SkillTrees;
-use spin::Once;
 
 /// `First`: the mounted-mod change is applied and the data-derived caches dropped. Readers of
 /// [`ModChanged`] run after this set so they see the new mod in the same frame.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DataReloadSet;
+anvil_ecs::system_sets!(DataReloadSet);
 
 /// The mounted mod changed and the data-derived caches were dropped (gd-render's `drop_on_mod_change`).
-#[derive(Message)]
 pub struct ModChanged;
+anvil_ecs::messages!(ModChanged);
 /// The data of the process: the archives and database are opened once and kept (`&'static`), so a copy
 /// of this handle is what jobs capture.
-#[derive(Resource, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct GameData {
     pub vfs: &'static Vfs,
     pub db: &'static Database,
@@ -36,6 +37,7 @@ pub struct GameData {
     /// Frame count and frame rate of the `.anm` files asked for ([`Self::clip_len`]); dropped on a mod change.
     clip_lens: &'static Mutex<gd_formats::sym::SymMap<Option<(u32, u32)>>>,
 }
+anvil_ecs::resources!(GameData);
 
 pub(crate) type AnimSets = anvil_platform::collections::HashMap<
     (&'static str, gd_sim::equip::HandState),
@@ -115,13 +117,13 @@ impl GameData {
             .vfs
             .read(key.as_str())
             .and_then(|b| gd_formats::anm::Animation::header(&b))
-            .inspect_err(|e| log::warn!("animation {key}: {e:#}"))
+            .inspect_err(|e| anvil_platform::warn!("animation ", key, ": ", e))
             .ok();
         self.clip_lens.lock().insert(key, len);
         len
     }
 
-    pub fn open(root: &str) -> anyhow::Result<Self> {
+    pub fn open(root: &str) -> anvil_platform::error::Result<Self> {
         Ok(Self {
             vfs: Box::leak(Box::new(Vfs::open(root)?)),
             db: Box::leak(Box::new(Database::open(root)?)),
@@ -137,7 +139,7 @@ impl GameData {
     /// Mounts the mod `name` over the install (`Engine::InitializeMod`), or with `None` goes back to
     /// the install (`Engine::RemoveModDirectory`). A mod that fails to mount leaves the install. Only
     /// `<name>.arz` of the mod's database folder is loaded, as in the engine.
-    pub fn set_mod(&self, name: Option<&str>) -> anyhow::Result<()> {
+    pub fn set_mod(&self, name: Option<&str>) -> anvil_platform::error::Result<()> {
         let mounted = match name {
             None => {
                 self.vfs.remove_mod();
@@ -150,7 +152,15 @@ impl GameData {
                 .and_then(|()| self.db.initialize_mod(&self.vfs.root, name))
                 .map(|skipped| {
                     for p in skipped {
-                        log::warn!("mod {name}: {p} is not loaded (only {name}.arz is)");
+                        anvil_platform::warn!(
+                            "mod ",
+                            name,
+                            ": ",
+                            p,
+                            " is not loaded (only ",
+                            name,
+                            ".arz is)"
+                        );
                     }
                 })
                 .inspect_err(|_| {
@@ -186,7 +196,7 @@ impl GameData {
     }
 
     fn text_mounted(&self, code: &str) -> bool {
-        let prefix = format!("text_{code}/");
+        let prefix = format!("text_", code, "/");
         self.vfs
             .paths()
             .any(|p| p.starts_with(&prefix) && TagTable::is_tag_file(p))
@@ -220,7 +230,7 @@ impl GameData {
     }
 
     fn load_tags(&self) -> TagTable {
-        let prefix = format!("text_{}/", self.language);
+        let prefix = format!("text_", self.language, "/");
         let mut paths: Vec<&str> = self
             .vfs
             .paths()
@@ -246,8 +256,8 @@ impl GameData {
 
 /// The render caches' synchronous drop on a mod swap: gd-render registers its function here and
 /// `gd_game::session::set_mod_data` calls it in the same call (gd-game cannot depend on gd-render).
-#[derive(Resource)]
 pub struct ModCacheDrop(pub fn(&mut World));
+anvil_ecs::resources!(ModCacheDrop);
 
 pub const INSTALL_MARKER: &str = "database/database.arz";
 

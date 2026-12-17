@@ -1,6 +1,10 @@
 //! Conversation window flow (`ConversationWindow::UpdateStep`): the first speech
 //! whose conditions hold is shown, later ones with flag bit 1 are merged in
 //! (actions run, responses appended, not recorded as used).
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_formats::cnv::{Conversation, Step, StepType};
 use gd_formats::qst::{Action, Texts};
 use gd_story::story::{Coords, Dialogs, ObjClass, Player, QuestDefs, Story, WorldObject};
@@ -105,33 +109,32 @@ fn story() -> Story {
     s
 }
 
-#[test]
+#[test_case]
 fn merged_speeches_run_actions_and_add_responses() {
     let mut s = story();
     let m0 = s.player.money;
     let v = s.talk(NPC).expect("speech");
-    assert_eq!(v.text, "A");
+    assert!(v.text == "A");
     // A, then B and D (bit 1); C (no bit) is skipped.
-    assert_eq!(s.player.money - m0, 1 + 10 + 10000);
+    assert!(s.player.money - m0 == 1 + 10 + 10000);
     let r: Vec<_> = v.responses.iter().map(|r| (r.0, r.2)).collect();
-    assert_eq!(
-        r,
-        [
+    assert!(
+        r == [
             (2, "tagContinue"),
             (5, "tagAccept"),
             (9, "tagEndConversation")
         ]
     );
     // Only the shown speech is recorded.
-    assert_eq!(s.dialogs.used[&77], [1]);
+    assert!(s.dialogs.used[&77] == [1]);
 
     // A link in speech position: its target's text, actions and responses,
     // recorded under the link's own index.
     let v = s.choose(2).expect("linked speech");
-    assert_eq!(v.text, "C");
-    assert_eq!(s.player.money - m0, 1 + 10 + 10000 + 1000);
-    assert_eq!(v.responses.iter().map(|r| r.0).collect::<Vec<_>>(), [7]);
-    assert_eq!(s.dialogs.used[&77], [1, 3]);
+    assert!(v.text == "C");
+    assert!(s.player.money - m0 == 1 + 10 + 10000 + 1000);
+    assert!((v.responses.iter().map(|r| r.0).collect::<Vec<_>>()) == [7]);
+    assert!(s.dialogs.used[&77] == [1, 3]);
 
     // Accept/Decline/End close the window.
     assert!(s.choose(7).is_none());

@@ -1,33 +1,51 @@
-//! Decode / dump / round-trip Grim Dawn save files.
-//!
-//! gd-save [--dump] [--game <install dir>] [--out <dir>] <file or dir>...
-//!
-//! Every recognised file is decoded, re-encoded and compared with the input.
-//! `--dump` prints the full decoded structure; `--game` resolves character
-//! record names (equipment, class) against the merged database + Text_EN tags;
-//! `--out` writes the re-encoded files there (mirroring the input file names).
-use anyhow::{Context, Result, bail};
-use clap::Parser;
+//! Decode / dump / round-trip Grim Dawn save files: every recognised file is decoded, re-encoded and compared
+//! with the input; `--game` resolves character record names against the merged database + Text_EN tags; `--out`
+//! mirrors the input file names.
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
+
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::format;
+use anvil_platform::path::join;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{fs, println};
+
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Left;
 use gd_formats::arc::Archive;
 use gd_formats::save::gdc::{EQUIP_SLOT_NAMES, Gdc};
 use gd_formats::save::item::Item;
+use gd_formats::save::item::StashSack;
 use gd_formats::save::{Kind, SaveFile};
 use gd_formats::text::TagTable;
 use gd_formats::vfs::{Database, LAYERS};
-use std::path::{Path, PathBuf};
+use gd_tools::cli;
+use gd_tools::show::Dbg;
 
-#[derive(Parser)]
+const HELP: &str = "\
+Decode / dump / round-trip Grim Dawn save files.
+
+Usage: gd-save [--dump] [--game DIR] [--out DIR] <file or dir>...
+
+  --dump       print every item (character, stash and transfer files)
+  --game DIR   game install directory, used to resolve records and tags
+  --out DIR    write the re-encoded files into this directory
+";
+
 struct Args {
-    /// Print the whole decoded structure.
-    #[arg(long)]
     dump: bool,
-    /// Game install directory, used to resolve records and tags.
-    #[arg(long)]
-    game: Option<PathBuf>,
-    /// Write re-encoded files into this directory.
-    #[arg(long)]
-    out: Option<PathBuf>,
-    paths: Vec<PathBuf>,
+    game: Option<String>,
+    out: Option<String>,
+    paths: Vec<String>,
 }
 
 struct Names {
@@ -36,15 +54,15 @@ struct Names {
 }
 
 impl Names {
-    fn open(root: &Path) -> Result<Self> {
-        let db = Database::open(root.to_str().unwrap())?;
+    fn open(root: &str) -> Result<Self> {
+        let db = Database::open(root)?;
         let mut tags = TagTable::default();
         // Engine order: later files don't override, so add the newest layer first.
         for layer in LAYERS.iter().rev() {
-            let dir = root.join(layer).join("resources");
+            let dir = join(&join(root, layer), "resources");
             // gdx3 (GOG) names its archives in lower case.
-            let Ok(arc) = Archive::open(dir.join("Text_EN.arc").to_str().unwrap())
-                .or_else(|_| Archive::open(dir.join("text_en.arc").to_str().unwrap()))
+            let Ok(arc) = Archive::open(&join(&dir, "Text_EN.arc"))
+                .or_else(|_| Archive::open(&join(&dir, "text_en.arc")))
             else {
                 continue;
             };
@@ -91,24 +109,24 @@ impl Names {
         if missing.is_empty() {
             s
         } else {
-            format!("{s}  [MISSING RECORDS: {}]", missing.join(", "))
+            format!(s, "  [MISSING RECORDS: ", missing.join(", "), "]")
         }
     }
 }
 
 /// Recursively collects recognised files as (path, path relative to the argument).
-fn collect(base: &Path, p: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
-    if p.is_dir() {
-        let mut v: Vec<_> = std::fs::read_dir(p)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
+fn collect(base: &str, p: &str, out: &mut Vec<(String, String)>) -> Result<()> {
+    if fs::is_dir(p) {
+        let mut v: Vec<String> = fs::read_dir(p)?.into_iter().map(|e| e.name).collect();
         v.sort();
         for c in v {
-            collect(base, &c, out)?;
+            collect(base, &join(p, &c), out)?;
         }
-    } else if Kind::from_path(p.to_str().unwrap()).is_some() {
-        let rel = p.strip_prefix(base).unwrap_or(p).to_path_buf();
-        out.push((p.to_path_buf(), rel));
+    } else if Kind::from_path(p).is_some() {
+        let rel = p
+            .strip_prefix(base)
+            .map_or(p, |r| r.trim_start_matches('/'));
+        out.push((p.to_owned(), rel.to_owned()));
     }
     Ok(())
 }
@@ -116,35 +134,76 @@ fn collect(base: &Path, p: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(
 fn summary(f: &SaveFile) -> String {
     match f {
         SaveFile::Character(g) => format!(
-            "character {:?} level {} ({}), {} skills, {} stash pages",
-            g.header.name,
+            "character ",
+            Dbg(&g.header.name),
+            " level ",
             g.header.level,
+            " (",
             g.header.class_tag,
+            "), ",
             g.skills.skills.len(),
-            g.stash.sacks.len()
+            " skills, ",
+            g.stash.sacks.len(),
+            " stash pages"
         ),
-        SaveFile::Quests(q) => format!("{} quests, {} tokens", q.quests.len(), q.tokens.len()),
-        SaveFile::Conversations(c) => format!("{} conversations", c.conversations.len()),
-        SaveFile::FogOfWar(f) => format!("{} regions", f.regions.len()),
+        SaveFile::Quests(q) => format!(q.quests.len(), " quests, ", q.tokens.len(), " tokens"),
+        SaveFile::Conversations(c) => format!(c.conversations.len(), " conversations"),
+        SaveFile::FogOfWar(f) => format!(f.regions.len(), " regions"),
         SaveFile::Map(m) => format!(
-            "map {:?}, mod {:?}, spawn {:?}",
-            m.map_path,
-            m.mod_name,
-            m.spawn.map(|s| s.position)
+            "map ",
+            Dbg(&m.map_path),
+            ", mod ",
+            Dbg(&m.mod_name),
+            ", spawn ",
+            Dbg(&m.spawn.map(|s| s.position))
         ),
-        SaveFile::Tagged(t) => format!("{} properties", t.entries.len()),
+        SaveFile::Tagged(t) => format!(t.entries.len(), " properties"),
         SaveFile::Transfer(t) => {
             format!(
-                "{} pages, {} items",
                 t.sacks.len(),
-                t.sacks.iter().map(|s| s.items.len()).sum::<usize>()
+                " pages, ",
+                t.sacks.iter().map(|s| s.items.len()).sum::<usize>(),
+                " items"
             )
         }
-        SaveFile::Transmutes(t) => format!("{} groups", t.entries.len()),
-        SaveFile::Reagents(r) => format!("{} reagents", r.entries.len()),
+        SaveFile::Transmutes(t) => format!(t.entries.len(), " groups"),
+        SaveFile::Reagents(r) => format!(r.entries.len(), " reagents"),
         SaveFile::PlayMenu(p) => {
-            format!("last character {:?}, map {:?}", p.character, p.level_name)
+            format!(
+                "last character ",
+                Dbg(&p.character),
+                ", map ",
+                Dbg(&p.level_name)
+            )
         }
+    }
+}
+
+fn stash_items(sacks: &[StashSack], f: &mut impl FnMut(&Item)) {
+    for s in sacks {
+        for i in &s.items {
+            f(&i.item);
+        }
+    }
+}
+
+/// Calls `f` with every item of a character, stash or transfer file.
+fn for_each_item(file: &SaveFile, mut f: impl FnMut(&Item)) {
+    match file {
+        SaveFile::Character(g) => {
+            if let Some(inv) = &g.inventory.data {
+                for s in &inv.sacks {
+                    s.items.iter().for_each(|i| f(&i.item));
+                }
+                inv.equipment.iter().for_each(|s| f(&s.item));
+                for w in &inv.weapons {
+                    w.slots.iter().for_each(|s| f(&s.item));
+                }
+            }
+            stash_items(&g.stash.sacks, &mut f);
+        }
+        SaveFile::Transfer(t) => stash_items(&t.sacks, &mut f),
+        _ => {}
     }
 }
 
@@ -153,20 +212,33 @@ fn character_report(g: &Gdc, names: Option<&Names>) {
         .map(|n| n.tag(&g.header.class_tag))
         .unwrap_or_else(|| g.header.class_tag.clone());
     println!(
-        "    name {:?}, class {class}, level {} (xp {}), money {}",
-        g.header.name, g.bio.level, g.bio.experience, g.info.money
+        "    name ",
+        Dbg(&g.header.name),
+        ", class ",
+        class,
+        ", level ",
+        g.bio.level,
+        " (xp ",
+        g.bio.experience,
+        "), money ",
+        g.info.money
     );
     println!(
-        "    attributes: physique {} cunning {} spirit {}; unspent: attr {} skill {} devotion {}",
+        "    attributes: physique ",
         g.bio.physique,
+        " cunning ",
         g.bio.cunning,
+        " spirit ",
         g.bio.spirit,
+        "; unspent: attr ",
         g.bio.attribute_points,
+        " skill ",
         g.bio.skill_points,
+        " devotion ",
         g.bio.devotion_points
     );
     for m in g.masteries() {
-        println!("    mastery {} (level {})", m.name, m.level);
+        println!("    mastery ", m.name, " (level ", m.level, ")");
     }
     let Some(inv) = &g.inventory.data else { return };
     let show = |slot: &str, it: &Item| {
@@ -174,8 +246,16 @@ fn character_report(g: &Gdc, names: Option<&Names>) {
             return;
         }
         match names {
-            Some(n) => println!("    {slot:10} {}  <{}>", n.item(it), it.base_name),
-            None => println!("    {slot:10} {}", it.base_name),
+            Some(n) => println!(
+                "    ",
+                Left(slot, 10),
+                " ",
+                n.item(it),
+                "  <",
+                it.base_name.as_str(),
+                ">"
+            ),
+            None => println!("    ", Left(slot, 10), " ", it.base_name.as_str()),
         }
     };
     for (i, s) in inv.equipment.iter().enumerate() {
@@ -183,21 +263,21 @@ fn character_report(g: &Gdc, names: Option<&Names>) {
     }
     for (w, set) in inv.weapons.iter().enumerate() {
         for (i, s) in set.slots.iter().enumerate() {
-            show(&format!("weapon{}{}", w + 1, ["a", "b"][i]), &s.item);
+            show(&format!("weapon", w + 1, ["a", "b"][i]), &s.item);
         }
     }
 }
 
 fn check(
-    p: &Path,
-    rel: &Path,
+    p: &str,
+    rel: &str,
     kind: Kind,
     data: &[u8],
     args: &Args,
     names: Option<&Names>,
 ) -> Result<()> {
     let f = SaveFile::parse(kind, data)?;
-    println!("{}: {}", p.display(), summary(&f));
+    println!(p, ": ", summary(&f));
     let enc = f.encode()?;
     let again = SaveFile::parse(kind, &enc).context("re-decoding the encoded file")?;
     if again != f {
@@ -216,8 +296,9 @@ fn check(
     }
     if enc == data {
         println!(
-            "    round trip: byte-identical ({} bytes); re-seeded encode decodes equal",
-            data.len()
+            "    round trip: byte-identical (",
+            data.len(),
+            " bytes); re-seeded encode decodes equal"
         );
     } else if let SaveFile::FogOfWar(fw) = &f {
         let (payload, missing) = gd_formats::save::fow::Fow::decompress_lossy(data)?;
@@ -225,10 +306,14 @@ fn check(
             bail!("FOW payload mismatch");
         }
         println!(
-            "    round trip: LZ4 stream differs ({} -> {} bytes; input was missing {missing} trailing stream bytes); \
-             decompressed payload identical, decode(encode(x)) == x",
+            "    round trip: LZ4 stream differs (",
             data.len(),
-            enc.len()
+            " -> ",
+            enc.len(),
+            " bytes; input was missing ",
+            missing,
+            " trailing stream bytes); \
+             decompressed payload identical, decode(encode(x)) == x"
         );
     } else {
         bail!("re-encoded bytes differ");
@@ -238,36 +323,84 @@ fn check(
     }
     if let Some(n) = names {
         // Every database reference anywhere in the decoded structure.
-        let text = format!("{f:?}");
-        let mut refs: Vec<&str> = text
-            .match_indices("records/")
-            .filter_map(|(i, _)| text[i..].find(".dbr").map(|j| &text[i..i + j + 4]))
-            .collect();
+        let mut refs: Vec<&str> = Vec::new();
+        for_each_item(&f, |it| {
+            for name in [
+                it.base_name,
+                it.prefix_name,
+                it.suffix_name,
+                it.modifier_name,
+                it.transmute_name,
+                it.relic_name,
+                it.relic_bonus,
+                it.augment_name,
+                it.ascendant_name,
+            ] {
+                if name.as_str().starts_with("records/") {
+                    refs.push(name.as_str());
+                }
+            }
+        });
+        if let SaveFile::Character(g) = &f {
+            refs.extend(
+                g.skills
+                    .skills
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .filter(|s| s.starts_with("records/")),
+            );
+        }
         refs.sort();
         refs.dedup();
         let missing: Vec<&&str> = refs.iter().filter(|r| n.db.get(r).is_none()).collect();
         println!(
-            "    database references: {} distinct, {} missing {:?}",
+            "    database references: ",
             refs.len(),
+            " distinct, ",
             missing.len(),
-            missing
+            " missing ",
+            Dbg(&missing)
         );
     }
     if args.dump {
-        println!("{f:#?}");
+        for_each_item(&f, |it| {
+            println!(
+                "    item ",
+                it.base_name.as_str(),
+                " ",
+                it.prefix_name.as_str(),
+                " ",
+                it.suffix_name.as_str(),
+                " x",
+                it.stack_count
+            );
+        });
     }
     if let Some(out) = &args.out {
-        let dst = out.join(rel);
-        if let Some(dir) = dst.parent() {
-            std::fs::create_dir_all(dir)?;
+        let dst = join(out, rel);
+        if let Some(dir) = anvil_platform::path::parent(&dst) {
+            fs::create_dir_all(dir)?;
         }
-        std::fs::write(&dst, &enc)?;
+        fs::write(&dst, &enc)?;
     }
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let args = Args::parse();
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let mut cli = cli::Args::from_env(HELP);
+    let args = Args {
+        dump: cli.flag("--dump"),
+        game: cli.opt_str("--game")?,
+        out: cli.opt_str("--out")?,
+        paths: cli.strings(),
+    };
+    cli.finish()?;
     if args.paths.is_empty() {
         bail!("no input files");
     }
@@ -277,28 +410,28 @@ fn main() -> Result<()> {
     };
     let mut files = Vec::new();
     for p in &args.paths {
-        let base = if p.is_dir() {
-            p.as_path()
+        let base = if fs::is_dir(p) {
+            p
         } else {
-            p.parent().unwrap_or(Path::new(""))
+            anvil_platform::path::parent(p).unwrap_or("")
         };
         collect(base, p, &mut files)?;
     }
     let (mut ok, mut failed) = (0, 0);
     for (p, rel) in &files {
-        let kind = Kind::from_path(p.to_str().unwrap()).unwrap();
-        let data = std::fs::read(p)?;
+        let kind = Kind::from_path(p).unwrap();
+        let data = fs::read(p)?;
         match check(p, rel, kind, &data, &args, names.as_ref()) {
             Ok(()) => ok += 1,
             Err(e) => {
                 failed += 1;
-                println!("{}: ERROR {e:#}", p.display());
+                println!(p, ": ERROR ", e);
             }
         }
     }
-    println!("{ok} ok, {failed} failed");
+    println!(ok, " ok, ", failed, " failed");
     if failed > 0 {
-        bail!("{failed} file(s) failed");
+        bail!(failed, " file(s) failed");
     }
     Ok(())
 }

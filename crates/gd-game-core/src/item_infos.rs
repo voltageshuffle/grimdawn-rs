@@ -1,10 +1,11 @@
 //! The resolved data of items ([`ItemInfo`]: `gd_sim::items::resolve` and the bag footprint), memoised per exact
 //! item by [`ItemInfos`], which [`crate::inventory::Inventory`] owns.
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
+use anvil_platform::borrow::Cow;
+use anvil_platform::boxed::Box;
+use anvil_platform::hash::FixedState;
+use anvil_platform::vec::Vec;
 use core::hash::BuildHasher;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use foldhash::fast::FixedState;
 use gd_formats::inventory::{Footprint, bitmap_footprint};
 use gd_formats::save::item::Item;
 use gd_formats::vfs::{Database, Vfs};
@@ -34,7 +35,7 @@ struct Entry {
 /// atomic loads, and resolves of different items run in parallel without a lock. Only `&mut` access frees entries
 /// ([`Self::trim`]), so a borrowed [`ItemInfo`] never dangles.
 pub struct ItemInfos {
-    slots: Box<[spin::Once<Box<Entry>>]>,
+    slots: Vec<anvil_platform::sync::Once<Box<Entry>>>,
     used: AtomicU32,
     db: &'static Database,
     vfs: &'static Vfs,
@@ -43,7 +44,9 @@ pub struct ItemInfos {
 impl ItemInfos {
     pub fn new(db: &'static Database, vfs: &'static Vfs) -> Self {
         Self {
-            slots: (0..SLOTS).map(|_| spin::Once::new()).collect(),
+            slots: (0..SLOTS)
+                .map(|_| anvil_platform::sync::Once::new())
+                .collect(),
             used: AtomicU32::new(0),
             db,
             vfs,
@@ -53,7 +56,7 @@ impl ItemInfos {
     /// The item's resolved data and footprint, `None` for an unknown record. Owned only when the table is
     /// saturated.
     pub fn get(&self, item: &Item) -> Option<Cow<'_, ItemInfo>> {
-        let mut i = FixedState::with_seed(0).hash_one(item) as usize & (SLOTS - 1);
+        let mut i = FixedState.hash_one(item) as usize & (SLOTS - 1);
         loop {
             match self.slots[i].get() {
                 Some(e) if e.item == *item => return e.info.as_ref().map(Cow::Borrowed),
@@ -94,7 +97,7 @@ impl ItemInfos {
     /// Clears a table past [`MAX_ENTRIES`] (`&mut`: no borrowed entry is alive).
     pub fn trim(&mut self) {
         if self.over() {
-            self.slots.fill_with(spin::Once::new);
+            self.slots.fill_with(anvil_platform::sync::Once::new);
             *self.used.get_mut() = 0;
         }
     }

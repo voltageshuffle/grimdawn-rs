@@ -34,7 +34,7 @@ use gd_game_core::story::{StoryEffect, StoryRuntime};
 use gd_story::story::Effect;
 use gd_story::story::Story;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum RewardIcon {
     Money(u32),
     /// (faction record, change) lines.
@@ -50,7 +50,7 @@ pub enum RewardIcon {
 }
 
 /// The window's content for one quest's tasks of a frame.
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct QuestRewardShown {
     pub quest: String,
     /// `Quest2::IsComplete(true)`: picks the title.
@@ -58,11 +58,13 @@ pub struct QuestRewardShown {
     pub xp: u32,
     pub icons: Vec<RewardIcon>,
 }
+anvil_ecs::messages!(QuestRewardShown);
 
 /// The frame's `GiveRandomItem` rolls: `crate::loot::story_rewards` pushes each effect's batch, [`show_rewards`]
 /// matches them to the reward actions, a table's oldest batch first.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RandomRewardRolls(Vec<(String, Vec<Item>)>);
+anvil_ecs::resources!(RandomRewardRolls);
 
 impl RandomRewardRolls {
     pub fn push(&mut self, table: &str, items: Vec<Item>) {
@@ -201,8 +203,11 @@ pub fn rewards(
     icons.extend(items);
     if icons.len() > CAPACITY {
         warn!(
-            "QuestReward window, too many rewards to display.  Rewards: {}, capacity {CAPACITY}.",
-            icons.len()
+            "QuestReward window, too many rewards to display.  Rewards: ",
+            icons.len(),
+            ", capacity ",
+            CAPACITY,
+            "."
         );
         icons.truncate(CAPACITY);
     }

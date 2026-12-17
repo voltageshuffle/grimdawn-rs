@@ -44,7 +44,7 @@ use crate::prelude::*;
 /// `screenTextureScale` (`SetShaderParamsForScene`: 0x3B000000 twice).
 pub const SCREEN_TEXTURE_SCALE: f32 = 1.0 / 512.0;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DistortParams {
     /// xy `scrollRate`, zw `bumpScrollRate`.
     pub scroll: Vec4,
@@ -58,7 +58,7 @@ pub struct DistortParams {
     pub ripple_amplitude: Vec4,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DistortMaterial {
     pub params: DistortParams,
     pub base: Handle<Image>,
@@ -69,5 +69,5 @@ pub struct DistortMaterial {
 
 /// A distortion part drawn by `postObjectRenderStyle`, before the
 /// `postRenderStyle` ones and their frame copy.
-#[derive(Component)]
 pub struct PostObjectStyle;
+anvil_ecs::components!(PostObjectStyle);

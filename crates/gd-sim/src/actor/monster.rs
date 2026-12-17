@@ -37,7 +37,7 @@ pub fn monster(
     monster_with(db, rules, record, level, side, &[])
 }
 
-/// [`monster`] plus active buff records (a cast buff, a toggled aura's
+/// [`fn@monster`] plus active buff records (a cast buff, a toggled aura's
 /// `buffSkillName`) at their level index, added like its passive skills.
 pub fn monster_with(
     db: &Database,
@@ -283,7 +283,7 @@ pub fn monster_full(
             .add(stat!("defensiveProtection"), sums.extra_armor);
         let gated = i.is_weapon;
         for part in [&sums.rest, &sums.flat] {
-            for (&k, &v) in &part.plain {
+            for (k, &v) in &part.plain {
                 if Some(n) != main
                     && (k == stat!("offensivePierceRatioMin")
                         || (gated

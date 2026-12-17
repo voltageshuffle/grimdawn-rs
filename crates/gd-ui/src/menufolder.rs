@@ -45,12 +45,13 @@ impl Plugin for MenuFolderPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MenuFolder {
     pub open: bool,
 }
+anvil_ecs::resources!(MenuFolder);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct FolderView {
     pub open: bool,
     pub buttons: bool,

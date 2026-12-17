@@ -4,8 +4,15 @@
 //! - `expected`: rewrites `real_parity.tsv`, the real game's values the `real_parity` test checks.
 //!
 //! They read the install (`GD_ROOT`).
-use alloc::collections::BTreeMap;
-use core::fmt::Write as _;
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::collections::SortedMap;
+use anvil_platform::fmt::{HexW, Join};
+use anvil_platform::format;
+use anvil_platform::math::Float;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::{String, ToString};
+use anvil_platform::vec::Vec;
+use anvil_platform::{env, fmt, fmtln, fs, path, println};
 use gd_formats::save::gdc::{EQUIP_SLOT_NAMES, Gdc, Skill as GSkill};
 use gd_formats::save::item::Item;
 use gd_game::sheet_dps::SheetDpsValues;
@@ -83,7 +90,7 @@ fn gskill(name: &str, level: u32) -> GSkill {
 
 /// Our sheet for the game's current state (`real_parity::sheet_rows`) and the equipment slots holding a detached
 /// item.
-fn sheet(game: &mut TestGame, steps: usize) -> (BTreeMap<String, String>, Vec<String>) {
+fn sheet(game: &mut TestGame, steps: usize) -> (SortedMap<String, String>, Vec<String>) {
     let player = game.spawn_player();
     game.steps(steps);
     let inv = game.app.world().resource::<Inventory>();
@@ -92,12 +99,15 @@ fn sheet(game: &mut TestGame, steps: usize) -> (BTreeMap<String, String>, Vec<St
         .iter()
         .enumerate()
         .filter(|(i, it)| it.is_some() && inv.detached[*i].is_some())
-        .map(|(i, _)| format!("slot{i}"))
+        .map(|(i, _)| format!("slot", i))
         .collect();
-    if std::env::var("GD_GEN_DEBUG").is_ok() {
+    if env::var(c"GD_GEN_DEBUG").is_some() {
         let rq = game.get::<Requirements>(player);
         let [p, c, s] = rq.attributes;
-        println!("  player req level {} attributes {p} {c} {s}", rq.level);
+        println!(
+            "  player req level ",
+            rq.level, " attributes ", p, " ", c, " ", s
+        );
         for (i, it) in inv.equipped.iter().enumerate() {
             if let Some(it) = it {
                 let r = inv
@@ -105,12 +115,19 @@ fn sheet(game: &mut TestGame, steps: usize) -> (BTreeMap<String, String>, Vec<St
                     .map(|x| x.resolved.requirements)
                     .unwrap_or_default();
                 println!(
-                    "  eq[{i}] {} detached {} req level {} attributes {} {} {}",
+                    "  eq[",
+                    i,
+                    "] ",
                     it.base_name,
+                    " detached ",
                     inv.detached[i].is_some(),
+                    " req level ",
                     r.level,
+                    " attributes ",
                     r.physique,
+                    " ",
                     r.cunning,
+                    " ",
                     r.spirit
                 );
             }
@@ -133,22 +150,21 @@ fn json_str(out: &mut String, v: &str) {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => write!(out, "\\u{:04x}", c as u32).unwrap(),
+            c if (c as u32) < 0x20 => fmt!(out, "\\u", HexW(c as u32, 4)),
             c => out.push(c),
         }
     }
     out.push('"');
 }
 
-/// `GD_GEN=<spec.txt> GD_GEN_OUT=<dir> [GD_GEN_ONLY=<id prefix>]`: each SAVE of the spec as `<dir>/_<id>/player.gdc`
-/// (weapon set I active) and our sheet for it as `<dir>/<id>.json`.
-#[test]
-#[ignore = "tool: builds the real-game check saves (docs/parity.md)"]
+anvil_platform::ignored_test! {
+/// Tool (docs/parity.md). `GD_GEN=<spec.txt> GD_GEN_OUT=<dir> [GD_GEN_ONLY=<id prefix>]`: each SAVE of the spec as
+/// `<dir>/_<id>/player.gdc` (weapon set I active) and our sheet for it as `<dir>/<id>.json`.
 fn generate() {
-    let path = std::env::var("GD_GEN").expect("GD_GEN=<spec.txt>");
-    let out = std::path::PathBuf::from(std::env::var("GD_GEN_OUT").expect("GD_GEN_OUT=<dir>"));
-    let only = std::env::var("GD_GEN_ONLY").ok();
-    let specs = parse(&std::fs::read_to_string(path).unwrap());
+    let spec_path = env::var(c"GD_GEN").expect("GD_GEN=<spec.txt>");
+    let out = env::var(c"GD_GEN_OUT").expect("GD_GEN_OUT=<dir>");
+    let only = env::var(c"GD_GEN_ONLY");
+    let specs = parse(&fs::read_to_string(&spec_path).ok().unwrap());
     let Some(data) = data() else { return };
     let db = &data.db;
     let trees = gd_sim::skills::class_trees(db);
@@ -164,7 +180,7 @@ fn generate() {
         return;
     };
     new.spawn_player();
-    let template = Gdc::parse(&std::fs::read(new.save_now()).unwrap()).unwrap();
+    let template = Gdc::parse(&fs::read(&new.save_now()).ok().unwrap()).ok().unwrap();
     let levels = new.rules().levels.clone();
     drop(new);
     let tmp = TempDir::new("gd-gen");
@@ -191,14 +207,14 @@ fn generate() {
         g.skills.skills.clear();
         let mut masteries = 0;
         for (name, lv) in &sp.sk {
-            assert!(db.get(name).is_some(), "{}: no skill record {name}", sp.id);
+            assert!(db.get(name).is_some());
             if mastery_recs.contains(name) {
                 masteries += 1;
             }
             g.skills.skills.push(gskill(name, *lv));
         }
         for rec in &sp.dev {
-            assert!(db.get(rec).is_some(), "{}: no devotion record {rec}", sp.id);
+            assert!(db.get(rec).is_some());
             g.skills.skills.push(gskill(rec, 1));
         }
         g.bio.devotion_points = 0;
@@ -220,7 +236,7 @@ fn generate() {
         }
         for (slot, [base, pre, suf, comp, aug, bonus, seed]) in &sp.eq {
             for r in [base, pre, suf, comp, aug, bonus] {
-                assert!(r == "-" || db.get(r).is_some(), "{}: no record {r}", sp.id);
+                assert!(r == "-" || db.get(r).is_some());
             }
             let it = Item {
                 base_name: base.as_str().into(),
@@ -247,7 +263,7 @@ fn generate() {
                     let i = EQUIP_SLOT_NAMES
                         .iter()
                         .position(|n| *n == slot)
-                        .unwrap_or_else(|| panic!("{}: bad slot {slot}", sp.id));
+                        .unwrap_or_else(|| panic!());
                     &mut d.equipment[i]
                 }
             };
@@ -258,8 +274,8 @@ fn generate() {
         g
     };
     let load = |g: &Gdc, name: &str, diff: usize| -> TestGame {
-        let p = format!("{}/{name}.gdc", tmp.path());
-        std::fs::write(&p, g.encode().unwrap()).unwrap();
+        let p = format!(tmp.path(), "/", name, ".gdc");
+        fs::write(&p, &g.encode().ok().unwrap()).ok().unwrap();
         TestGame::with_save_mode(&p, diff, false).expect("game")
     };
     for sp in &specs {
@@ -275,7 +291,7 @@ fn generate() {
             let probe = build(sp, [5000.0; 3]);
             let mut need = [0u32; 3];
             let mut need_level = 0;
-            let mut game = load(&probe, &format!("{}_probe", sp.id), sp.diff);
+            let mut game = load(&probe, &format!(sp.id, "_probe"), sp.diff);
             game.spawn_player();
             game.steps(5);
             let inv = game.app.world().resource::<Inventory>();
@@ -299,46 +315,33 @@ fn generate() {
                 }
             }
             let [p, c, s] = attrs;
-            println!(
-                "   {} auto attributes {p} {c} {s} (level need {need_level})",
-                sp.id
-            );
+            println!("   ", sp.id, " auto attributes ", p, " ", c, " ", s, " (level need ", need_level, ")");
         }
         // The generated file loaded once; the port's own writer then re-emits it (item skills, class tag, ...).
         let mut game = load(&build(sp, attrs), &sp.id, sp.diff);
         game.spawn_player();
         game.steps(40);
-        let player_dir = out.join(format!("_{}", sp.id));
-        if player_dir.exists() {
-            std::fs::remove_dir_all(&player_dir).unwrap();
+        let player_dir = path::join(&out, &format!("_", sp.id));
+        if fs::exists(&player_dir) {
+            fs::remove_dir_all(&player_dir).ok().unwrap();
         }
         // Only player.gdc: the port's world files are not meant for the real game.
-        std::fs::create_dir_all(&player_dir).unwrap();
-        let final_path = player_dir.join("player.gdc");
-        std::fs::copy(game.save_now(), &final_path).unwrap();
+        fs::create_dir_all(&player_dir).ok().unwrap();
+        let final_path = path::join(&player_dir, "player.gdc");
+        fs::copy(&game.save_now(), &final_path).ok().unwrap();
         drop(game);
         // The delivered file: weapon swap enabled, set I active.
-        let mut fin = Gdc::parse(&std::fs::read(&final_path).unwrap()).unwrap();
+        let mut fin = Gdc::parse(&fs::read(&final_path).ok().unwrap()).ok().unwrap();
         fin.info.alternate_config_enabled = 1;
         fin.info.alternate_config = 0;
         fin.inventory.data.as_mut().unwrap().use_alternate = 0;
-        std::fs::write(&final_path, fin.encode().unwrap()).unwrap();
-        let (rows, detached) = sheet(&mut load(&fin, &format!("{}_fin", sp.id), sp.diff), 40);
-        println!(
-            "SAVE {} level {} detached [{}]",
-            sp.id,
-            sp.level,
-            detached.join(" ")
-        );
+        fs::write(&final_path, &fin.encode().ok().unwrap()).ok().unwrap();
+        let (rows, detached) = sheet(&mut load(&fin, &format!(sp.id, "_fin"), sp.diff), 40);
+        println!("SAVE ", sp.id, " level ", sp.level, " detached [", detached.join(" "), "]");
         let mut s = String::from("{\"id\":");
         json_str(&mut s, &sp.id);
         let [p, c, sk] = attrs;
-        write!(
-            s,
-            ",\"level\":{},\"attrs\":[{p},{c},{sk}],\"A\":{{",
-            sp.level
-        )
-        .unwrap();
+        fmt!(s, ",\"level\":", sp.level, ",\"attrs\":[", p, ",", c, ",", sk, "],\"A\":", '{');
         for (i, (k, v)) in rows.iter().enumerate() {
             if i > 0 {
                 s.push(',');
@@ -348,18 +351,18 @@ fn generate() {
             json_str(&mut s, v);
         }
         s.push_str("}}");
-        std::fs::write(out.join(format!("{}.json", sp.id)), s).unwrap();
+        fs::write(&path::join(&out, &format!(sp.id, ".json")), s.as_bytes()).ok().unwrap();
     }
-}
+}}
 
-/// `GD_GEN_EXPORT=<dir>`: item / affix / skill / devotion / sheet label tables for the spec author (`re/harness/mk.py`).
-#[test]
-#[ignore = "tool: exports the tables the save spec is written from (docs/parity.md)"]
+anvil_platform::ignored_test! {
+/// Tool (docs/parity.md). `GD_GEN_EXPORT=<dir>`: item / affix / skill / devotion / sheet label tables for the spec
+/// author (`re/harness/mk.py`).
 fn export_tables() {
-    let dir = std::env::var("GD_GEN_EXPORT").expect("GD_GEN_EXPORT=<dir>");
+    let dir = env::var(c"GD_GEN_EXPORT").expect("GD_GEN_EXPORT=<dir>");
     let Some(data) = data() else { return };
     let db = &data.db;
-    std::fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).ok().unwrap();
     let tags = data.tags();
     // Items / affixes / components / augments: name, class, non-zero numeric fields + strings.
     let mut names: Vec<&str> = db
@@ -382,55 +385,37 @@ fn export_tables() {
             let vals: Vec<String> = v
                 .iter()
                 .filter_map(|x| match x {
-                    gd_formats::arz::RawValue::Float(x) if *x != 0.0 => Some(format!("{x}")),
-                    gd_formats::arz::RawValue::Int(x) if *x != 0 => Some(format!("{x}")),
+                    gd_formats::arz::RawValue::Float(x) if *x != 0.0 => Some(format!(x)),
+                    gd_formats::arz::RawValue::Int(x) if *x != 0 => Some(format!(x)),
                     gd_formats::arz::RawValue::Bool(true) => Some("true".into()),
                     gd_formats::arz::RawValue::Str(x) if !x.is_empty() => Some(x.to_string()),
                     _ => None,
                 })
                 .collect();
             if !vals.is_empty() {
-                write!(f, "{k}={};", vals.join(",")).unwrap();
+                fmt!(f, k, "=", vals.join(","), ";");
             }
         }
         let name_tag = r
             .str("itemNameTag")
             .or(r.str("lootRandomizerName"))
             .unwrap_or("");
-        writeln!(
-            s,
-            "{n}\t{}\t{}\t{}",
-            r.class,
-            tags.get(name_tag).unwrap_or(""),
-            f
-        )
-        .unwrap();
+        fmtln!(s, n, "\t", r.class, "\t", tags.get(name_tag).unwrap_or(""), "\t", f);
     }
-    std::fs::write(format!("{dir}/items.tsv"), s).unwrap();
+    fs::write(&format!(dir, "/items.tsv"), s.as_bytes()).ok().unwrap();
     // Class trees.
     let mut s = String::new();
     for (pane, tree) in gd_sim::skills::class_trees(db) {
         for (i, sk) in gd_sim::skills::tree_skills(db, &tree).iter().enumerate() {
             let rec = db.get(sk.as_str());
             let disp = gd_sim::skills::display_record_ref(db, sk.as_str());
-            writeln!(
-                s,
-                "{pane}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                i + 1,
-                sk.as_str(),
-                rec.map_or("?", |r| r.class),
-                disp.and_then(|r| r.str("skillDisplayName"))
+            fmtln!(s, pane, "\t", i + 1, "\t", sk.as_str(), "\t", rec.map_or("?", |r| r.class), "\t", disp.and_then(|r| r.str("skillDisplayName"))
                     .and_then(|t| tags.get(t))
-                    .unwrap_or(""),
-                disp.and_then(|r| r.f32("skillMaxLevel")).unwrap_or(0.0),
-                disp.and_then(|r| r.f32("skillUltimateLevel"))
-                    .unwrap_or(0.0),
-                disp.and_then(|r| r.f32("skillTier")).unwrap_or(0.0),
-            )
-            .unwrap();
+                    .unwrap_or(""), "\t", disp.and_then(|r| r.f32("skillMaxLevel")).unwrap_or(0.0), "\t", disp.and_then(|r| r.f32("skillUltimateLevel"))
+                    .unwrap_or(0.0), "\t", disp.and_then(|r| r.f32("skillTier")).unwrap_or(0.0));
         }
     }
-    std::fs::write(format!("{dir}/skills.tsv"), s).unwrap();
+    fs::write(&format!(dir, "/skills.tsv"), s.as_bytes()).ok().unwrap();
     // Skills that qualify a dual-wield pairing (and every learnable skill's class / flags of interest).
     let mut s = String::new();
     let mut names: Vec<&str> = db
@@ -450,78 +435,73 @@ fn export_tables() {
         .into_iter()
         .filter(|k| r.bool(k))
         .collect();
-        writeln!(
-            s,
-            "{n}\t{}\t{}\t{}",
-            r.class,
-            fl.join(","),
-            r.f32("skillMaxLevel").unwrap_or(0.0)
-        )
-        .unwrap();
+        fmtln!(s, n, "\t", r.class, "\t", fl.join(","), "\t", r.f32("skillMaxLevel").unwrap_or(0.0));
     }
-    std::fs::write(format!("{dir}/skillflags.tsv"), s).unwrap();
+    fs::write(&format!(dir, "/skillflags.tsv"), s.as_bytes()).ok().unwrap();
     // Sheet labels.
     let mut s = String::new();
     for t in [2, 3] {
         let m = db
-            .get(&format!(
-                "records/ui/character/characterinfotab{t}/charinfo_mastertable_tab{t}.dbr"
-            ))
+            .get(&format!("records/ui/character/characterinfotab", t, "/charinfo_mastertable_tab", t, ".dbr"))
             .unwrap();
         for (k, v) in m.fields().iter() {
             if let Some(gd_formats::arz::RawValue::Str(tg)) = v.first()
                 && tg.starts_with("tag")
             {
-                writeln!(s, "{k}\t{tg}\t{}", tags.get(tg).unwrap_or("")).unwrap();
+                fmtln!(s, k, "\t", tg, "\t", tags.get(tg).unwrap_or(""));
             }
         }
     }
-    std::fs::write(format!("{dir}/labels.tsv"), s).unwrap();
+    fs::write(&format!(dir, "/labels.tsv"), s.as_bytes()).ok().unwrap();
     // Devotions.
     let dev = gd_sim::devotion::Devotions::load(db);
     let mut s = String::new();
     for (i, c) in dev.list.iter().enumerate() {
         for st in &c.stars {
-            writeln!(
+            fmtln!(
                 s,
-                "{i}\t{}\t{:?}\t{:?}\t{}\t{}",
+                i,
+                "\t",
                 tags.get(&c.name_tag).unwrap_or(""),
-                c.required,
-                c.given,
+                "\t",
+                Join(&c.required, ","),
+                "\t",
+                Join(&c.given, ","),
+                "\t",
                 st.skill.as_str(),
-                db.get(st.skill.as_str()).map_or("-", |r| r.class),
-            )
-            .unwrap();
+                "\t",
+                db.get(st.skill.as_str()).map_or("-", |r| r.class)
+            );
         }
     }
-    std::fs::write(format!("{dir}/devotions.tsv"), s).unwrap();
-}
+    fs::write(&format!(dir, "/devotions.tsv"), s.as_bytes()).ok().unwrap();
+}}
 
-/// `GD_PARITY_CASES=<cases.tsv>` (the `CASE`..`EXACT` lines `re/harness/expected.py` writes from real-game readings):
-/// rewrites `real_parity.tsv`, the real game's values `real_parity` checks. Cases that our computation does not yet
-/// reproduce over the install are listed (the test then fails on them until the rules are fixed).
-#[test]
-#[ignore = "tool: rewrites the real-game parity values (docs/parity.md)"]
+anvil_platform::ignored_test! {
+/// Tool (docs/parity.md). `GD_PARITY_CASES=<cases.tsv>` (the `CASE`..`EXACT` lines `re/harness/expected.py` writes
+/// from real-game readings): rewrites `real_parity.tsv`, the real game's values `real_parity` checks. Cases that our
+/// computation does not yet reproduce over the install are listed (the test then fails on them until the rules are
+/// fixed).
 fn expected() {
     use super::real_parity::{mismatches, parse};
-    let cases_path = std::env::var("GD_PARITY_CASES").expect("GD_PARITY_CASES=<cases.tsv>");
-    let cases_text = std::fs::read_to_string(cases_path).unwrap();
+    let cases_path = env::var(c"GD_PARITY_CASES").expect("GD_PARITY_CASES=<cases.tsv>");
+    let cases_text = fs::read_to_string(&cases_path).ok().unwrap();
     let cases = parse(&cases_text);
-    assert!(!cases.is_empty(), "no CASE lines in GD_PARITY_CASES");
+    assert!(!cases.is_empty());
     let mut s = String::from(
         "# Real-game parity values (docs/parity.md): written by `real_saves::expected`, do not edit by hand.\n",
     );
     for l in cases_text.lines().filter(|l| !l.starts_with('#')) {
-        writeln!(s, "{l}").unwrap();
+        fmtln!(s, l);
     }
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/game/real_parity.tsv");
-    std::fs::write(out, s).unwrap();
-    println!("wrote {out}: {} cases", cases.len());
+    fs::write(out, s.as_bytes()).ok().unwrap();
+    println!("wrote ", out, ": ", cases.len(), " cases");
     if let Some(data) = data() {
         for c in &cases {
             for m in mismatches(&data, c) {
-                println!("not reproduced yet: {}: {m}", c.id);
+                println!("not reproduced yet: ", c.id, ": ", m);
             }
         }
     }
-}
+}}

@@ -12,6 +12,7 @@
 //! | `playmenu.cpn` | [`cpn`] | plain |
 //!
 //! The account-wide files have a hardcore twin ending `.gsh` ([`Shared::file_name`]).
+use anvil_platform::string::StrExt;
 pub mod cipher;
 pub mod cpn;
 pub mod fow;
@@ -23,14 +24,15 @@ pub mod map_dat;
 pub mod survival;
 pub mod tagged;
 
-use alloc::{boxed::Box, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::{boxed::Box, vec::Vec};
 
 /// The account-wide save files (`GameEngine::GetSharedSavePath` kinds 0, 1, 4, 5, 6):
 /// `save\[<mod>\]<name>`, the extension `.gst`, or `.gsh` when the main player is hardcore
 /// (`Player::IsHardcore`). `.bst` / `.cst` / `.dst` variants are backup / cloud copies; case 2
 /// `playmenu.cpn` and case 3 `leaderboard.brd` have no hardcore twin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Shared {
     Transfer,
     Formulas,
@@ -57,7 +59,7 @@ impl Shared {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum SaveFile {
     Character(Box<gdc::Gdc>),
     Quests(gdd::Quests),
@@ -71,7 +73,7 @@ pub enum SaveFile {
     PlayMenu(cpn::PlayMenu),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Character,
     Quests,
@@ -128,7 +130,7 @@ impl SaveFile {
 
     pub fn open(path: &str) -> Result<Self> {
         let Some(kind) = Kind::from_path(path) else {
-            bail!("unknown save file type: {path}")
+            bail!("unknown save file type: ", path)
         };
         Self::parse(kind, &anvil_platform::fs::read(path)?)
     }

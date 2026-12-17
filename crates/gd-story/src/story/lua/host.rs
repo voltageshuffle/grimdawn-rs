@@ -2,7 +2,6 @@
 //! `LuaScript` condition calls baked at construction ([`CondCalls`]).
 use super::*;
 use crate::story::quest::LuaCond;
-use crate::vm::LuaString;
 
 /// The `LuaScript` conditions by handle ([`Story::lua_conds`]), baked once by [`ScriptHost::new`]: each call's dotted
 /// path (cut at `(`, as [`resolve_function`] does) split into kept Lua string keys, and its arguments as kept Lua
@@ -24,11 +23,10 @@ struct CondCall {
 }
 
 impl CondCalls {
-    /// Bakes `conds`. The keys and string arguments are [`LuaString::keep`] handles, never freed: they live as long
+    /// Bakes `conds`. The keys and string arguments are permanent strings ([`LuaString::keep`]): they live as long
     /// as the VM, which closes with the host.
-    pub(super) fn bake(lua: &Lua, conds: Vec<LuaCond>) -> vm::Result<Self> {
-        let mark = lua.mark();
-        let kept = |s: &str| -> vm::Result<LuaString> { lua.create_string(s)?.keep(lua) };
+    pub(super) fn bake(lua: &mut Lua, conds: Vec<LuaCond>) -> vm::Result<Self> {
+        let mut kept = |s: &str| -> vm::Result<LuaString> { Ok(lua.create_string(s)?.keep(lua)) };
         let mut out = Self {
             calls: Vec::with_capacity(conds.len()),
             path: Vec::new(),
@@ -55,7 +53,6 @@ impl CondCalls {
                 function: c.function,
             });
         }
-        lua.release_to(mark);
         Ok(out)
     }
 }
@@ -68,20 +65,20 @@ impl ScriptHost {
         let c = &conds.calls[h as usize];
         let path = &conds.path[c.path.0 as usize..c.path.1 as usize];
         let args = &conds.args[c.args.0 as usize..c.args.1 as usize];
-        let r: Option<vm::Result<LuaRet>> =
-            self.lua.call_global(path, args, || self.ctx.enter_scope());
+        let r: Option<vm::Result<LuaRet>> = match self.vm().lookup(path) {
+            Ok(Some(f)) => Some(self.call_function(f, args)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        };
         match r {
             Some(Ok(r)) => Some(r),
             Some(Err(e)) => {
-                after_memory_error(&self.lua, &e);
-                self.log(format_args!("Lua error in {}: {e}", c.function));
+                after_memory_error(self.vm(), &e);
+                self.log(|s| fmt!(s, "Lua error in ", c.function, ": ", e));
                 None
             }
             None => {
-                self.log(format_args!(
-                    "Lua function '{}' does not exist!",
-                    c.function
-                ));
+                self.log(|s| fmt!(s, "Lua function '", c.function, "' does not exist!"));
                 None
             }
         }
@@ -121,7 +118,7 @@ impl ScriptHost {
     }
 
     /// One frame: quests (with Lua conditions), update registrations, area triggers against the player,
-    /// queued Lua actions; all in one budget scope.
+    /// queued Lua actions; all in one budget scope. Then garbage collection when due.
     pub fn update(&self, story: &mut Story, dt_ms: i32) {
         let _bound = self.bind(story);
         let ctx = &*self.ctx;
@@ -129,7 +126,7 @@ impl ScriptHost {
         // No frame is in flight: nothing holds a copy of a retired registration's function.
         with(&ctx.retired, |r| {
             for f in r.drain(..) {
-                f.free(&self.lua);
+                f.free(self.vm());
             }
         });
         let story = ctx.story();
@@ -163,12 +160,10 @@ impl ScriptHost {
             self.eval_event_lua_conditions();
         }
         for d in due.drain(..) {
-            self.scoped(|| {
-                if let Err(e) = self.call_function(&d.func, d.id) {
-                    let name = with(&ctx.update_names, |n| n[d.name as usize].clone());
-                    self.log(format_args!("Lua error in {name}: {e}"));
-                }
-            });
+            if let Err(e) = self.call_function::<()>(d.func, d.id) {
+                let name = with(&ctx.update_names, |n| n[d.name as usize].clone());
+                self.log(|s| fmt!(s, "Lua error in ", name, ": ", e));
+            }
         }
         ctx.due.set(due);
 
@@ -196,6 +191,7 @@ impl ScriptHost {
         ctx.hook_names.set(names);
         ctx.calls.set(calls);
         self.run_queued_in();
+        self.vm().gc_step();
     }
 
     /// A world object came into existence: registers it (class/conversation from its record, triggers for

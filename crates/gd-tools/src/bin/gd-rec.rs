@@ -1,36 +1,57 @@
-//! Print merged database records: `cargo run -p gd-tools --bin gd-rec -- <game dir> <record>...`
-//! (`<game dir>` defaults to `GD_ROOT` when no argument is given).
-//! `--mod <name>` mounts `mods/<name>` over the install (the Crucible packs for `survivalmode`);
-//! `--classes <prefix>` counts the classes of records under a path prefix;
-//! `--with <field> <prefix>` lists records there with a non-empty `field`;
-//! `--diff <old game dir> [prefix]` lists the records added, removed and changed (field by field, old → new)
-//! from the old install to this one: the record side of a game update. With `--mod` and no old dir,
-//! `--diff [prefix]` compares the install against the mod.
-extern crate alloc;
+//! Print merged database records, count classes, list records with a field, diff two installs (see `HELP`).
+#![no_std]
+#![no_main]
+#![cfg_attr(
+    test,
+    feature(custom_test_frameworks),
+    test_runner(anvil_platform::test::runner),
+    reexport_test_harness_main = "test_main"
+)]
 
-use anyhow::Context;
+use anvil_platform::borrow::ToOwned;
+use anvil_platform::format;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
+use anvil_platform::{eprintln, fs, println};
+
+use anvil_platform::ensure;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::{Left, Right};
 use gd_formats::arz::RawValue;
 use gd_formats::vfs::Database;
-use std::path::Path;
+use gd_tools::cli::Args;
+use gd_tools::show::Dbg;
 
-fn main() -> anyhow::Result<()> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut mod_name = None;
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--mod" {
-            anyhow::ensure!(i + 1 < args.len(), "--mod needs a mod name");
-            mod_name = Some(args.remove(i + 1));
-            args.remove(i);
-        } else {
-            i += 1;
-        }
-    }
+const HELP: &str = "\
+Print merged database records.
+
+Usage: gd-rec [--mod NAME] [GAME_DIR] <record>...
+       gd-rec [--mod NAME] [GAME_DIR] --classes [PREFIX]
+       gd-rec [--mod NAME] [GAME_DIR] --with <field> [PREFIX]
+       gd-rec [--mod NAME] [GAME_DIR] --diff [OLD_GAME_DIR] [PREFIX]
+
+GAME_DIR defaults to GD_ROOT.
+  --mod NAME     mount mods/NAME over the install (the Crucible packs for `survivalmode`)
+  --classes      count the classes of records under a path prefix
+  --with         list records under the prefix with a non-empty field
+  --diff         list the records added, removed and changed (field by field, old -> new) from the old
+                 install to this one; with --mod and no old dir, compare the install against the mod
+";
+
+anvil_platform::entry!(run);
+
+fn run() -> i32 {
+    gd_tools::exit_code(tool())
+}
+
+fn tool() -> Result<()> {
+    let mut cli = Args::from_env(HELP);
+    let mod_name = cli.opt_str("--mod")?;
+    let mut args = cli.into_rest();
     let root = match args.first() {
         Some(a) if !a.starts_with("--") => args.remove(0),
-        _ => std::env::var("GD_ROOT")
-            .ok()
-            .context("pass the game root or set GD_ROOT")?,
+        _ => anvil_platform::env::var(c"GD_ROOT").context("pass the game root or set GD_ROOT")?,
     };
     let db = Database::open(&root)?;
     if let Some(m) = &mod_name {
@@ -41,7 +62,7 @@ fn main() -> anyhow::Result<()> {
             .get(1)
             .map(|p| p.to_ascii_lowercase())
             .unwrap_or_default();
-        let mut counts = alloc::collections::BTreeMap::<&str, (usize, String)>::new();
+        let mut counts = anvil_platform::collections::SortedMap::<&str, (usize, String)>::new();
         for n in db
             .names()
             .filter(|n| n.to_ascii_lowercase().starts_with(&prefix))
@@ -52,7 +73,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         for (c, (n, example)) in counts {
-            println!("{n:6} {c:32} {example}");
+            println!(Right(n, 6), " ", Left(c, 32), " ", example);
         }
         return Ok(());
     }
@@ -60,11 +81,11 @@ fn main() -> anyhow::Result<()> {
         // With --mod, `--diff [prefix]` needs no old dir: only an existing directory is one.
         let old_dir = args
             .get(1)
-            .filter(|a| !a.starts_with("--") && (mod_name.is_none() || Path::new(a).is_dir()));
+            .filter(|a| !a.starts_with("--") && (mod_name.is_none() || fs::is_dir(a)));
         let old = match old_dir {
             Some(d) => Database::open(d)?,
             None => {
-                anyhow::ensure!(
+                ensure!(
                     mod_name.is_some(),
                     "--diff needs the old game dir, or --mod to diff the mod against the install"
                 );
@@ -81,28 +102,30 @@ fn main() -> anyhow::Result<()> {
         names.sort_unstable_by_key(|n| n.to_ascii_lowercase());
         for n in names {
             match (old.get(n), db.get(n)) {
-                (None, Some(r)) => println!("+ {n} ({})", r.class),
-                (Some(r), None) => println!("- {n} ({})", r.class),
+                (None, Some(r)) => println!("+ ", n, " (", r.class, ")"),
+                (Some(r), None) => println!("- ", n, " (", r.class, ")"),
                 (Some(o), Some(r)) => {
                     let mut changes = Vec::new();
                     if o.class != r.class {
-                        changes.push(format!("  class: {} -> {}", o.class, r.class));
+                        changes.push(format!("  class: ", o.class, " -> ", r.class));
                     }
                     for (k, v) in r.fields().iter() {
                         match o.get(k) {
                             Some(ov) if ov == &v[..] => {}
-                            ov => changes.push(format!("  {k}: {ov:?} -> {v:?}")),
+                            ov => {
+                                changes.push(format!("  ", k, ": ", Dbg(&ov), " -> ", Dbg(&&v[..])))
+                            }
                         }
                     }
                     for (k, v) in o.fields().iter() {
                         if r.get(k).is_none() {
-                            changes.push(format!("  {k}: {v:?} -> None"));
+                            changes.push(format!("  ", k, ": ", Dbg(&&v[..]), " -> None"));
                         }
                     }
                     if !changes.is_empty() {
-                        println!("~ {n}");
+                        println!("~ ", n);
                         for c in changes {
-                            println!("{c}");
+                            println!(c);
                         }
                     }
                 }
@@ -127,19 +150,19 @@ fn main() -> anyhow::Result<()> {
                     .iter()
                     .any(|x| matches!(x, RawValue::Str(s) if s.is_empty()))
             {
-                println!("{n} = {v:?}");
+                println!(n, " = ", Dbg(&v));
             }
         }
         return Ok(());
     }
     for name in args {
         let Some(rec) = db.get(&name) else {
-            eprintln!("{name}: not found");
+            eprintln!(name, ": not found");
             continue;
         };
-        println!("== {} ({})", rec.name, rec.class);
+        println!("== ", rec.name, " (", rec.class, ")");
         for (k, v) in rec.fields().iter() {
-            println!("{k} = {v:?}");
+            println!(k, " = ", Dbg(&&v[..]));
         }
     }
     Ok(())

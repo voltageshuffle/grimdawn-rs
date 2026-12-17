@@ -17,7 +17,7 @@ pub const PROXY_PATROLLERS: &str = "ProxyPatrollers";
 /// Proxies of one such group share their pool choice (`GameEngine::GetEntityUnificationIndex`).
 pub const UNIFIED_ENTITIES: &str = "Unified Entities";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Group {
     pub name: String,
     pub kind: String,
@@ -27,7 +27,7 @@ pub struct Group {
 }
 
 /// The patrol-related `InstanceGroup`s of a map.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PatrolGroups {
     pub groups: Vec<Group>,
     /// The `LinkedProxyPatrolGroup %d` counter (`Proxy::linkedPatrolGroupCount`).
@@ -112,7 +112,7 @@ impl PatrolGroups {
             let n = self.linked;
             self.linked += 1;
             self.groups.push(Group {
-                name: format!("LinkedProxyPatrolGroup {n}"),
+                name: format!("LinkedProxyPatrolGroup ", n),
                 kind: PROXY_PATROLLERS.into(),
                 id: Some([u32::MAX, n, 0x4B4E_494C, 0]),
                 entities: vec![proxy],

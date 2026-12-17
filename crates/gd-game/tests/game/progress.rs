@@ -31,9 +31,9 @@ fn kill(g: &mut TestGame, record: &str, level: i32) {
 
 /// Experience = reward × the player's share of the damage (`HandleBonus` × `GetExperienceMultiplier`):
 /// his and his pets' hits count for him, an ally's dilute it; a suicide is its last attacker's kill.
-#[test]
+#[test_case]
 fn experience_is_the_damage_share() {
-    use gd_game::combat::Suicide;
+    use gd_game_actors::combat::Suicide;
     use gd_game_core::combat::Attackers;
     let Some(mut g) = new_game() else {
         return;
@@ -62,26 +62,20 @@ fn experience_is_the_damage_share() {
     let full = die(&mut g, &[(p, 100.0)]);
     let quarter = die(&mut g, &[(other, 300.0), (p, 100.0)]);
     let none = die(&mut g, &[(p, 100.0), (other, 1.0)]);
-    assert!(full > 0, "the player's own kill pays");
+    assert!(full > 0);
     let want = (full as f32 * 0.25) as i64 as u64;
-    assert!(
-        quarter.abs_diff(want) <= 1,
-        "a quarter of the damage, a quarter of the reward ({quarter} / {full})"
-    );
-    assert_eq!(none, 0, "its last attacker (a monster) killed it: nothing");
+    assert!(quarter.abs_diff(want) <= 1);
+    assert!(none == 0);
 }
 
 /// Crossing the threshold levels up: new level, full life, energy refilled.
-#[test]
+#[test_case]
 fn level_up_refills_life() {
     let Some((mut g, p)) = game() else { return };
     let before = g.progress().progress.experience;
     kill(&mut g, ZOMBIE, 1);
     g.step();
-    assert!(
-        g.progress().progress.experience > before,
-        "a kill gives experience"
-    );
+    assert!(g.progress().progress.experience > before);
     let rules = g.rules();
     let next = {
         let mut pr = g.app.world_mut().resource_mut::<PlayerProgress>();
@@ -94,10 +88,10 @@ fn level_up_refills_life() {
     }
     kill(&mut g, ZOMBIE, 1);
     g.step();
-    assert_eq!(g.progress().progress.level, next);
+    assert!(g.progress().progress.level == next);
     let cb = g.get::<Combatant>(p);
-    assert_eq!(g.profile(p).level, next);
-    assert_eq!(cb.life, g.profile(p).sheet.life);
+    assert!(g.profile(p).level == next);
+    assert!(cb.life == g.profile(p).sheet.life);
     let msgs = g.app.world().resource::<Messages<LeveledUp>>();
     assert!(
         msgs.iter_current_update_messages()
@@ -105,7 +99,7 @@ fn level_up_refills_life() {
     );
 }
 
-#[test]
+#[test_case]
 fn story_rewards_change_progress() {
     let Some((mut g, _)) = game() else { return };
     let gold = g.progress().gold;
@@ -122,12 +116,11 @@ fn story_rewards_change_progress() {
     }
     g.step();
     let pr = g.progress();
-    assert_eq!(
+    assert!(
         (
             pr.progress.skill_points,
             pr.progress.attribute_points,
             pr.gold
-        ),
-        (sp + 2, ap + 1, 0)
+        ) == (sp + 2, ap + 1, 0)
     );
 }

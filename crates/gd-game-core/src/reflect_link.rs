@@ -3,15 +3,16 @@ use crate::prelude::*;
 use gd_formats::sym::Sym;
 
 /// A reflect-link cast fired at `target` (`casting::fire_casts`).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct StartLink {
     pub caster: Entity,
     pub target: Option<Entity>,
     pub skill: Sym,
     pub level_index: usize,
 }
+anvil_ecs::messages!(StartLink);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Link {
     pub target: Entity,
     pub skill: Sym,
@@ -24,8 +25,9 @@ pub struct Link {
     pub reflect: f32,
 }
 
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ReflectLinks(pub Vec<Link>);
+anvil_ecs::components!(ReflectLinks);
 
 impl Link {
     /// The `linkDelay` is over: the beam is in the world (`Update` state 2 on).
@@ -58,10 +60,10 @@ pub fn new_link(
 ) -> Option<Link> {
     let max_range = rec.f32("maxRange").unwrap_or(0.0);
     if from.distance(to) > max_range {
-        debug!("reflect link {skill}: target out of range");
+        debug!("reflect link ", skill, ": target out of range");
         return None;
     }
-    debug!("reflect link {skill} on {target} for {secs} s");
+    debug!("reflect link ", skill, " on ", target, " for ", secs, " s");
     Some(Link {
         target,
         skill,

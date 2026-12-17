@@ -17,14 +17,14 @@ use crate::prelude::*;
 use gd_formats::options::Opt;
 use gd_formats::ui::Rect as URect;
 
-#[derive(Component)]
 pub struct NewItemGlow {
     pub key: (gd_formats::name::Name, u32),
     pub rect: URect,
 }
+anvil_ecs::components!(NewItemGlow);
 
-#[derive(Component)]
 struct GlowColor(LinearRgba);
+anvil_ecs::components!(GlowColor);
 
 pub struct NewItemsPlugin;
 
@@ -63,7 +63,7 @@ fn highlight_color(
     } else {
         "ItemHighlightColor"
     };
-    let c = |k: &str| rec.f32(&format!("{class}{field}.{k}")).unwrap_or(0.0);
+    let c = |k: &str| rec.f32(&text!(class, field, ".", k)).unwrap_or(0.0);
     Color::srgba(c("r"), c("g"), c("b"), c("a")).to_linear()
 }
 

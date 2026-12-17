@@ -75,14 +75,14 @@ pub fn split_max(stack: u32, engine: u32) -> u32 {
 
 /// `StackWindow::ValidateAmount`: `atoi`; empty or 0 is 0 (disables OK); above `max` it is `max`.
 pub fn typed_amount(text: &str, max: u32) -> u32 {
-    let digits: String = text
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits
-        .parse::<u64>()
-        .map_or(0, |v| v.min(max as u64) as u32)
+    let mut v = 0u32;
+    for d in text.trim_start().bytes().take_while(u8::is_ascii_digit) {
+        v = v
+            .saturating_mul(10)
+            .saturating_add(u32::from(d - b'0'))
+            .min(max);
+    }
+    v
 }
 
 /// `StackWindow::OnIncrease`.

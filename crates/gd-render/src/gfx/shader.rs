@@ -1,8 +1,8 @@
 //! The Grim Dawn shaders, compiled from Slang by `build.rs` into this crate's table; [`anvil_gfx::shader`] holds the
 //! `Shader` type and the lookup.
 
-use alloc::string::String;
 use anvil_gfx::shader::Shader;
+use anvil_platform::string::String;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 

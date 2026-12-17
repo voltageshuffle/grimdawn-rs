@@ -1,6 +1,6 @@
 //! The challenge-area window (`hudChallengeAreaWindow`, `records/ui/challengearea/challengehud_table.dbr`): the
 //! area's name on a banner at the top right while the player stands in a challenge area that shows the HUD
-//! (`gd_game::challenge_areas`, [`super::HudValues::challenge_area`]).
+//! (`gd_game_actors::challenge_areas`, [`super::HudValues::challenge_area`]).
 //!
 //! Grim Dawn.exe: the HUD update `UIPlayerHud::Update` makes the
 //! window visible exactly when the area under the player has `ChallengeArea::GetDisplayUI` and hands it the area
@@ -18,7 +18,7 @@ use crate::state::survival::{PaneRollovers, Zone, compass_mode, hud_shift};
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
 use gd_game_core::data::GameData;
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct ChallengeHud {
     pub id: [i32; 4],
     pub name_tag: String,
@@ -30,8 +30,8 @@ impl ChallengeHud {
     pub fn refresh(
         cur: &mut Option<Self>,
         data: &GameData,
-        area: Option<&gd_game::challenge_areas::InChallengeArea>,
-        areas: &gd_game::challenge_areas::ChallengeAreas,
+        area: Option<&gd_game_actors::challenge_areas::InChallengeArea>,
+        areas: &gd_game_actors::challenge_areas::ChallengeAreas,
     ) -> bool {
         let mutators = |id: &[i32; 4]| areas.areas.get(id).map_or(&[][..], |a| &a.mutators[..]);
         if let (Some(c), Some(a)) = (cur.as_mut(), area)
@@ -45,7 +45,7 @@ impl ChallengeHud {
             return true;
         }
         let next = area
-            .filter(|a| gd_game::challenge_areas::displays_ui(data, a.record.as_str()))
+            .filter(|a| gd_game_actors::challenge_areas::displays_ui(data, a.record.as_str()))
             .map(|area| {
                 let rec = data.db.get_sym(area.record);
                 let tag = |k: &str| rec.and_then(|r| r.str(k)).unwrap_or("").to_owned();

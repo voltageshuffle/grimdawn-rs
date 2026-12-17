@@ -1,12 +1,13 @@
 //! Headless checks of level population: a loaded level's proxies roll and
 //! spawn their monsters once per session.
-use gd_game::combat::MonsterAi;
-use gd_game::monsters::{LevelPopulated, LevelProxies, ProxyCpu, ProxyStates};
+use gd_game::monsters::{LevelPopulated, LevelProxies, ProxyCpu};
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_actors::combat::MonsterAi;
 use gd_game_core::combat::Combatant;
 use gd_game_core::levels::Levels;
 use gd_game_core::monsters::Monster;
+use gd_game_core::monsters::ProxyStates;
 
 const PROXY: &str = "records/proxies/area001/beastsburrwitchoutskirts_n.dbr";
 
@@ -49,10 +50,10 @@ fn monsters(g: &mut TestGame) -> Vec<(Entity, Monster)> {
         .collect()
 }
 
-#[test]
+#[test_case]
 fn proxies_spawn_their_monsters_once() {
-    // Seed 4 rolls a pack from the proxy's pool (seeds 1-3 roll nothing).
-    let Some(mut g) = TestGame::new_character_seeded(4) else {
+    // Seed 1 rolls a pack from the proxy's pool (seeds 2 and 4 roll nothing).
+    let Some(mut g) = TestGame::new_character_seeded(1) else {
         return;
     };
     g.flat_ground(Vec3::ZERO, 24.0);
@@ -62,7 +63,7 @@ fn proxies_spawn_their_monsters_once() {
     assert!(g.app.world().get::<LevelPopulated>(root).is_some());
     // The monsters come once their meshes and clips are parsed in the background.
     let rolled_alive = g.app.world().resource::<ProxyStates>().0[&(3, 7)].len();
-    assert!(rolled_alive > 0, "the proxy rolled nothing");
+    assert!(rolled_alive > 0);
     let spawned = |w: &mut World| {
         let mut q = w.query_filtered::<(), (With<Monster>, With<Combatant>, With<MonsterAi>)>();
         q.iter(w).count()
@@ -70,13 +71,13 @@ fn proxies_spawn_their_monsters_once() {
     g.run_until(600, |w| spawned(w) == rolled_alive)
         .expect("the proxy's monsters spawned");
     let first = monsters(&mut g);
-    assert_eq!(first.len(), rolled_alive);
+    assert!(first.len() == rolled_alive);
     assert!(first.iter().all(|(_, m)| m.slot.0 == 3 && m.slot.1 == 7));
     // Unloading culls them; loading again restores the same roll.
     g.app.world_mut().resource_mut::<Levels>().remove(3);
     g.app.world_mut().despawn(root);
     g.step();
-    assert!(monsters(&mut g).is_empty(), "culled with the level");
+    assert!(monsters(&mut g).is_empty());
     level_with_proxy(&mut g, 3);
     g.run_until(600, |w| spawned(w) == rolled_alive)
         .expect("the restored monsters spawned");
@@ -86,5 +87,5 @@ fn proxies_spawn_their_monsters_once() {
         r.sort();
         r
     };
-    assert_eq!(recs(&again), recs(&first), "the session's roll is kept");
+    assert!(recs(&again) == recs(&first));
 }

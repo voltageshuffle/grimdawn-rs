@@ -19,7 +19,6 @@ use gd_formats::sym::{Sym, SymTable};
 use gd_formats::text::TagTable;
 use gd_formats::ui::{FontStyle, TextLayout, layout_text, measure_text};
 use gd_game_core::data::GameData;
-use spin::RwLockReadGuard;
 
 pub enum LoadedFont {
     Bitmap { font: BitmapFont, atlas: Vec<u8> },
@@ -28,7 +27,7 @@ pub enum LoadedFont {
 
 pub enum BitmapView<'a> {
     Fixed(&'a BitmapFont, &'a [u8]),
-    Grown(RwLockReadGuard<'a, Atlas>),
+    Grown(&'a Atlas),
 }
 
 impl BitmapView<'_> {
@@ -49,8 +48,8 @@ impl BitmapView<'_> {
 
 impl LoadedFont {
     /// The glyph table and atlas to lay out and draw `text` at `(size, flags)`. An FNTD font rasterises the
-    /// missing glyphs first ([`DynamicFace::view`]: do not hold two views of one font at once).
-    pub fn bitmap(&self, size: u32, flags: u32, text: &str) -> BitmapView<'_> {
+    /// missing glyphs first ([`DynamicFace::view`]).
+    pub fn bitmap(&mut self, size: u32, flags: u32, text: &str) -> BitmapView<'_> {
         match self {
             Self::Bitmap { font, atlas } => BitmapView::Fixed(font, atlas),
             Self::Dynamic(d) => BitmapView::Grown(d.view(size, flags, text)),
@@ -81,6 +80,7 @@ struct Slot {
 #[derive(Default)]
 struct Lane {
     slots: Vec<Slot>,
+    // Keys are 64-bit hashes, not dense ids: a hash table, not `IdMap`.
     index: HashMap<u64, u32>,
     hand: usize,
 }
@@ -135,7 +135,6 @@ const TRANSIENT_CAP: usize = 256;
 #[derive(Default)]
 struct ClassStyles(Vec<Option<(Option<&'static str>, f32)>>);
 
-#[derive(Resource)]
 pub struct FontCache {
     /// Font path → its slot in `loaded` (`None`: failed to load).
     fonts: SymTable<Option<u32>>,
@@ -149,6 +148,7 @@ pub struct FontCache {
     pub male: bool,
     raster: RasterCache,
 }
+anvil_ecs::resources!(FontCache);
 
 impl Default for FontCache {
     fn default() -> Self {
@@ -176,12 +176,12 @@ impl FontCache {
         self.tags = data.tags();
         self.language = data.language();
         self.generation += 1;
-        info!("ui: {} text tags ({})", self.tags.len(), self.language);
+        info!("ui: ", self.tags.len(), " text tags (", self.language, ")");
     }
 
     /// `text` with its player-sex forms resolved (`[[ms]Sterblicher[fs]Sterbliche]`; the engine's
     /// `LocalizationManager::GenderizeText` on the main player's gender). Borrowed when it has none.
-    pub fn resolve<'a>(&self, text: &'a str) -> alloc::borrow::Cow<'a, str> {
+    pub fn resolve<'a>(&self, text: &'a str) -> anvil_platform::borrow::Cow<'a, str> {
         gd_formats::text::gender::genderize(text, self.male)
     }
 
@@ -194,7 +194,7 @@ impl FontCache {
             let engine = data.db.get("records/game/gameengine.dbr");
             let key = gd_sim::items::tooltip::CLASS_KEYS.get(class as usize);
             match (engine, key) {
-                (Some(r), Some(key)) => (r.str(key), r.f32(&format!("{key}Indent")).unwrap_or(0.0)),
+                (Some(r), Some(key)) => (r.str(key), r.f32(&text!(key, "Indent")).unwrap_or(0.0)),
                 _ => (None, 0.0),
             }
         })
@@ -304,6 +304,10 @@ impl FontCache {
         &self.loaded[font as usize]
     }
 
+    pub fn loaded_mut(&mut self, font: u32) -> &mut LoadedFont {
+        &mut self.loaded[font as usize]
+    }
+
     /// The slot of the font file at `path` ([`Self::loaded`]).
     pub fn font(&mut self, data: &GameData, sym: Sym) -> Option<u32> {
         if let Some(f) = self.fonts.get(sym) {
@@ -317,12 +321,12 @@ impl FontCache {
             && !self.language.is_empty()
             && self.language != "en"
         {
-            let lang_path = format!("fonts/{}/{base}", self.language);
+            let lang_path = format!("fonts/", self.language, "/", base);
             data.vfs.read(&lang_path).or_else(|_| data.vfs.read(key))
         } else {
             data.vfs.read(key)
         };
-        let loaded = bytes.and_then(|b| GdFont::parse(&b)).and_then(|f| match f {
+        let loaded = bytes.and_then(GdFont::parse).and_then(|f| match f {
             GdFont::Bitmap(font) => {
                 let atlas = font.atlas_rgba8()?;
                 Ok(Some(LoadedFont::Bitmap { font, atlas }))
@@ -335,11 +339,11 @@ impl FontCache {
                 Some(self.loaded.len() as u32 - 1)
             }
             Ok(None) => {
-                warn!("ui font {key}: not a TrueType face");
+                warn!("ui font ", key, ": not a TrueType face");
                 None
             }
             Err(e) => {
-                warn!("ui font {key}: {e:#}");
+                warn!("ui font ", key, ": ", e);
                 None
             }
         };
@@ -352,8 +356,14 @@ pub struct TextImage {
     pub image: Image,
     pub offset: Vec2,
     pub size: UVec2,
+    /// Visible pixels (alpha above [`INK_ALPHA`]) in image pixels, `[min, max)`. The quads are atlas cells with
+    /// transparent margins, so `size` overstates the drawn text.
+    pub ink: [UVec2; 2],
     pub layout: TextLayout,
 }
+
+/// Alpha (0-255) above which a pixel counts as ink: drops the faint bilinear fringe of the cell margins.
+const INK_ALPHA: u8 = 24;
 
 pub fn rasterize(
     font: &BitmapFont,
@@ -438,11 +448,26 @@ pub fn rasterize(
         .iter()
         .map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
         .collect();
+    let (mut ix0, mut iy0, mut ix1, mut iy1) = (w, h, 0, 0);
+    for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        if p[3] > INK_ALPHA {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            ix0 = ix0.min(x);
+            iy0 = iy0.min(y);
+            ix1 = ix1.max(x + 1);
+            iy1 = iy1.max(y + 1);
+        }
+    }
+    if ix1 == 0 {
+        (ix0, iy0) = (0, 0);
+    }
+    let (ink0, ink1) = (UVec2::new(ix0, iy0), UVec2::new(ix1, iy1));
     let image = Image::new(w, h, TextureFormat::Rgba8Unorm, bytes);
     Some(TextImage {
         image,
         offset: Vec2::new(x0, y0),
         size: UVec2::new(w, h),
+        ink: [ink0, ink1],
         layout,
     })
 }
@@ -474,7 +499,7 @@ pub fn bitmap_width(font: &gd_formats::fnt::BitmapFont, size: u32, flags: u32, t
 /// Greedy word wrap of a markup string to `max` px wide by `measure`: words split on spaces, the
 /// active colour code carried to each continuation line; CJK text also breaks between CJK
 /// characters (PORT, see module doc). Markup escapes (`^X`, `&b`, `^^`, `&&`) never split.
-pub fn wrap_by(text: &str, max: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+pub fn wrap_by(text: &str, max: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut cand = String::new();

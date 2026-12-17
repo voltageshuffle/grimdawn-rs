@@ -3,10 +3,11 @@
 # RUNS times (default 3) with scripts/bench.options, and prints the median p50 / p99 per metric. Under Hyprland the
 # window is forced fullscreen with `hyprctl` (a tiling compositor otherwise sizes it to a tile); the scene's settle
 # time covers the resize.
-# Usage: scripts/bench [scene...]   (default: fx shadows geometry chars world)
+# Usage: scripts/bench [scene...]   (default: fx shadows geometry chars world; also horde[-<n>])
 #   FEATURES=gd-render/<name>,...  extra cargo features (the compile-time rendering alternatives).
 #   SAVE=<character>  `world` loads a copy of this character of yours (main/<character>) and measures where it
 #          spawns, instead of a new character's start.
+#   TIMEOUT=<secs>  per run (default 300).
 #   SYS=1  per-system CPU times instead (`GD_SYS_TIMES`): one run per scene, the last one-second window of each
 #          schedule in target/bench/<scene>-systime.txt. The clock reads cost time: no medians from these runs.
 # Results: target/bench/<scene>-<run>.json, medians in target/bench/summary.txt.
@@ -52,7 +53,7 @@ for scene in "${scenes[@]}"; do
     fi
     env "${sys[@]}" "${save[@]}" GD_BENCH="$scene@$out" GD_OPTIONS="$root/scripts/bench.options" GD_GOD=1 \
       GD_SAVE_DIR="$root/target/bench/save" RUST_LOG="$log" \
-      timeout 300 scripts/with-env target/profiling/grimdawn > "target/bench/$scene-$run.log" 2>&1 &
+      timeout "${TIMEOUT:-300}" scripts/with-env "target/$(rustc --print host-tuple)/profiling/grimdawn" > "target/bench/$scene-$run.log" 2>&1 &
     game=$!
     fullscreen || { kill "$game"; exit 1; }
     wait "$game" || true
@@ -91,4 +92,17 @@ for scene in sys.argv[1:]:
         p99 = [r[k]["p99"] for r in rs]
         print(f"{scene:10} {m:6} {statistics.median(p50):8.3f} {statistics.median(p99):8.3f}   "
               + " ".join(f"{v:.2f}" for v in p50) + " / " + " ".join(f"{v:.2f}" for v in p99))
+    med = lambda f: statistics.median(f(r) for r in rs)
+    print(f"{'':10} hitches >33ms {med(lambda r: r['hitches_33ms']):.0f}, >2x p50 {med(lambda r: r['hitches_2x']):.0f}; "
+          f"entities {med(lambda r: r['entities_start']):.0f} -> {med(lambda r: r['entities']):.0f}; "
+          f"heap MiB {med(lambda r: r['heap_mb'][0]):.0f} -> {med(lambda r: r['heap_mb'][1]):.0f}; "
+          f"rss MB {med(lambda r: r['rss_mb'][0]):.0f} -> {med(lambda r: r['rss_mb'][1]):.0f}")
+    if all("horde" in r for r in rs):
+        h = lambda f: med(lambda r: f(r["horde"]))
+        print(f"{'':10} horde alive {h(lambda x: x['alive_mean']):.0f}, kills {h(lambda x: x['kills']):.0f}, "
+              f"spawns {h(lambda x: x['spawns']):.0f}, orders {h(lambda x: x['orders']):.0f}")
+        for k in ("quiet", "kill", "spawn"):
+            if all(r["horde"][k + "_frame_ms"] != None for r in rs):
+                print(f"{'':10} {k:6} frames p50 {h(lambda x: x[k + '_frame_ms']['p50']):8.3f}  "
+                      f"max {h(lambda x: x[k + '_frame_ms']['max']):8.3f}")
 EOF

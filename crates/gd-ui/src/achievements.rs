@@ -74,15 +74,16 @@ impl Plugin for AchievementsUiPlugin {
 
 /// UI-only state: open, the selected group (`UIAchievementWindow.selectedGroup`), the groups' (0) and the list's (1)
 /// scroll, and the list scroll each group was left at (`group_scroll`, restored on select).
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct AchievementsView {
     pub open: bool,
     pub group: usize,
     pub scroll: [f32; 2],
     pub group_scroll: Vec<(usize, f32)>,
 }
+anvil_ecs::resources!(AchievementsView);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AchievementsLayout {
     pub window: Option<URect>,
     close: Option<URect>,
@@ -91,6 +92,7 @@ pub struct AchievementsLayout {
     bars: [Option<super::window::Bar>; 2],
     version: u64,
 }
+anvil_ecs::resources!(AchievementsLayout);
 
 impl AchievementsLayout {
     fn group_at(&self, p: Vec2, scroll: f32) -> Option<usize> {
@@ -110,18 +112,18 @@ const ACHIEVEMENTS_ROOT: RootTag = RootTag("achievements");
 
 const BARS_ROOT: RootTag = RootTag("achievements bars");
 
-#[derive(Component)]
 struct Scrolled {
     pane: usize,
     clip_y: f32,
     inv: f32,
 }
+anvil_ecs::components!(Scrolled);
 
-#[derive(Component)]
 struct GroupFocus(usize);
+anvil_ecs::components!(GroupFocus);
 
-#[derive(Component)]
 struct CloseFocus;
+anvil_ecs::components!(CloseFocus);
 
 fn shown<'a>(
     g: &'a Group,
@@ -487,12 +489,7 @@ fn draw(
         });
         ui.root = inner;
         let parts = |unlocked: bool| {
-            let k = |s: &str| {
-                field(&format!(
-                    "{}{s}",
-                    if unlocked { "unlocked" } else { "locked" }
-                ))
-            };
+            let k = |s: &str| field(&text!(if unlocked { "unlocked" } else { "locked" }, s));
             (k("Background"), k("Icon"), k("Title"), k("Description"))
         };
         let mut y = 0.0;

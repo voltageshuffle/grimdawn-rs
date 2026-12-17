@@ -26,7 +26,7 @@
 //!   racial %. The racial absolute pool is a separate path: `TakeAttack` zeroes `CombatManager.racialBonusAbsoluteDefense` and
 //!   refills it from the attacker's races at its start (a miss too); `CombatManager::ApplyDamage` soaks it from every
 //!   damage, DoT ticks included, so ticks after the attack drain what is left of the last attack's pool
-//!   ([`HitResult::racial_left`], carried by the defender's `gd_game::afflictions::Afflictions`).
+//!   ([`HitResult::racial_left`], carried by the defender's `gd_game_actors::afflictions::Afflictions`).
 //! - `CombatAttributeAbsDamage_ManaBurn::ReduceDamage`: the energy leech resistance cuts the burn, and
 //!   `defensiveManaBurnRatio` the damage ratio.
 //! - `CombatAttributeDur_DamageMultiplier` (type 61) ignores the hit multiplier, the shield block and resistances;
@@ -55,7 +55,7 @@ pub fn probability_to_hit(f: &CombatFormulas, oa: f32, da: f32) -> f32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct HitRoll {
     /// 0 = miss; <1 glancing (normalPTHEquation); 1 = normal; >1 critical.
     pub multiplier: f32,
@@ -129,7 +129,7 @@ pub(crate) fn pick_region(f: &CombatFormulas, rng: &mut Rng) -> Region {
 /// damage-reduction debuffs on the attacker (types 29, 28, -, 30, -, 31).
 /// Defender side (`TakeAttack`): resistance reduction on the defender
 /// (types 33, 32, 35, 34, 37, 36).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct ReductionInfo {
     pub total_abs: f32,
     pub total_pct: f32,
@@ -140,7 +140,7 @@ pub struct ReductionInfo {
 }
 
 /// `GAME::DamageScaleInfo`: two percentage multipliers (0 = unused).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct DamageScale(pub f32, pub f32);
 
 pub struct AttackerScaling<'a> {
@@ -205,7 +205,7 @@ fn reduce(x: f32, pct01: f32, abs: f32) -> f32 {
 
 /// Instant damage of one type (`CombatAttributeAbsDamage`, or the
 /// `...Elemental` subclass for Spirit-scaled types).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HitDamage {
     pub ty: CombatType,
     /// Rolled value; `min`/`max` are kept for display like the engine.
@@ -306,7 +306,7 @@ impl HitDamage {
 
 /// Weapon base damage (`CombatAttributeDamage_BasePhysical`, from
 /// `offensivePhysicalMin/Max` + `offensivePierceRatioMin` of a weapon).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct WeaponDamage {
     /// Rolled, min, max — physical part after [`WeaponDamage::process`].
     pub physical: [f32; 3],
@@ -354,8 +354,10 @@ impl WeaponDamage {
     }
 
     /// `CombatAttributeDamage_BasePhysical::Process`.
-    // `max().min()`, not `clamp`: a NaN ratio becomes 0.
-    #[allow(clippy::manual_clamp)]
+    #[allow(
+        clippy::manual_clamp,
+        reason = "`max().min()` turns a NaN ratio into 0"
+    )]
     pub fn process(
         &mut self,
         atk: &AttackerScaling,
@@ -468,7 +470,7 @@ pub(crate) fn merge_physical(damage: &mut Vec<Damage>) {
 
 /// A damage-over-time or debuff (`CombatAttributeDurDamage` /
 /// `...DurDamageElemental`): `offensiveSlowX{Min,Max,Duration*}`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DotDamage {
     pub ty: CombatType,
     /// Damage per second (rolled), min, max.
@@ -540,7 +542,7 @@ impl DotDamage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Damage {
     Hit(HitDamage),
     Weapon(WeaponDamage),
@@ -872,7 +874,7 @@ pub fn is_dot_damage(ty: CombatType) -> bool {
 }
 
 /// Defender-side combat attributes (`GetAllDefenseAttributes` result).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Defense {
     /// `CombatAttributeAbsDefense`: `defensiveX` resistance; `restricted`:
     /// [`restricted_resistance`].
@@ -1020,7 +1022,7 @@ impl Defense {
 }
 
 /// `TakeAttack` combat styles (`ParametersCombat.combatStyle`).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub enum AttackKind {
     /// 1: fumble, dodge, to-hit.
     #[default]
@@ -1038,7 +1040,7 @@ pub enum AttackKind {
 }
 
 /// Attacker-side parameters of one attack (`GAME::ParametersCombat`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Attack {
     pub kind: AttackKind,
     /// `ParametersCombat.offensiveAbility`: attacker OA.
@@ -1069,19 +1071,19 @@ pub struct Attack {
 /// `Skill_BuffSelfShield::ModifyDamage`: only for the qualifying types (none
 /// listed = all), the damage is cut by `pct` %, then `flat` soaks what is
 /// left — per application, or as a pool that runs down (`pool`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Absorb {
     pub pct: f32,
     pub flat: f32,
     pub pool: bool,
-    /// Qualifying types (`<type>DamageQualifier`); empty = all.
-    pub types: Vec<CombatType>,
+    /// Qualifying types (`<type>DamageQualifier`) as bits `1 << CombatType`; 0 = all.
+    pub types: u64,
 }
 
 impl Absorb {
     /// The damage left after this filter.
     pub fn filter(&mut self, ty: CombatType, v: f32) -> f32 {
-        if v <= 0.0 || (!self.types.is_empty() && !self.types.contains(&ty)) {
+        if v <= 0.0 || (self.types != 0 && self.types >> ty as u8 & 1 == 0) {
             return v;
         }
         let mut d = v;
@@ -1105,7 +1107,7 @@ impl Absorb {
 }
 
 /// Defender state (`CombatManager`/`Character` fields read by `TakeAttack`).
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Defender<'a> {
     /// Final DA (`DesignerCalculateDefensiveAbility(0)`, debuffs included).
     pub defensive_ability: f32,
@@ -1153,7 +1155,7 @@ pub struct Defender<'a> {
     pub life: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Shield {
     /// `defensiveBlockChance` (%).
     pub chance: f32,
@@ -1178,7 +1180,7 @@ impl Shield {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MissReason {
     Fumble,
     Dodge,
@@ -1203,7 +1205,7 @@ pub enum MissReason {
 ///   `Character::CombatAddCooldownDamage` with `(int)(value × 1000)` ms → `SkillManager::ApplyCooldownDamage`,
 ///   which puts each of the defender's skills on that cooldown unless it already
 ///   runs longer (`Skill::ReplaceCooldownTime`), so the longest instance counts.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Influence {
     /// Anger for the attacker (sum of the taunt instances).
     pub taunt: f32,
@@ -1213,7 +1215,7 @@ pub struct Influence {
     pub disruption: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HitResult {
     pub miss: Option<MissReason>,
     pub pth: f32,
@@ -1613,7 +1615,7 @@ fn apply(def: &mut Defender, res: &mut HitResult, ty: CombatType, v: f32) {
 
 /// One DoT application in a [`DotEntry`]: `per` damage in each 100 ms slot from the entry's head at the time it was
 /// added up to `end` (absolute slot numbers).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct DotApp {
     /// The slot key: the owning object + attribute ([`DotDamage::source`]).
     source: u64,
@@ -1627,7 +1629,7 @@ struct DotApp {
 /// One source's entry in one slot, as the engine's slot holds it: the largest `per` of the source's applications
 /// covering the slot, with the multiplier and skill of the first application reaching it
 /// (`DurationDamageManager::ApplyDamageMagnitude` raises only the damage of an existing entry).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct SlotEntry {
     source: u64,
     damage: f32,
@@ -1637,7 +1639,7 @@ struct SlotEntry {
 
 /// A `DurationDamageManager` entry: one damage type of one attacker (`AddDamage` looks up the type and the attack's
 /// attacker id), with its own tick clock.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct DotEntry {
     ty: CombatType,
     /// The attacker's entity bits (the hit's `ParametersCombat` +8): the kill credit and the experience share.
@@ -1697,7 +1699,7 @@ const MAX_DOT_SLOTS: usize = 6_000;
 
 /// What one entry dealt in one update (`DurationDamageManager::ExecuteDamage`: one `CombatManager::ApplyDamage` per
 /// entry, with the entry's attacker as the defender's last attacker, the killer `Character::CharacterIsDying` sends).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DotTick {
     pub ty: CombatType,
     pub attacker: u64,
@@ -1711,7 +1713,7 @@ pub struct DotTick {
 /// One [`DotManager::update_from`]: the entries that dealt damage, in list order, the damage of the entries whose
 /// attacker is the main player and the largest multiplier among the ticked slot entries (any attacker): the DoT
 /// combat numbers.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct DotUpdate {
     pub ticks: Vec<DotTick>,
     pub from_source: f32,
@@ -1730,7 +1732,7 @@ pub struct DotUpdate {
 ///
 /// PORT: the manager stores one entry per application ([`DotApp`]) instead of writing it into every slot, and
 /// derives a slot's entries when it ticks (same max / stack rules).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DotManager {
     entries: Vec<DotEntry>,
     scratch: Vec<SlotEntry>,
@@ -2103,57 +2105,57 @@ mod tests {
         CombatFormulas::stock()
     }
 
-    #[test]
+    #[test_case]
     fn pth_formula() {
         // OA == DA: (3.5/4.5*300*0.3) + (100*0.7) - 50 = 90.
         let p = probability_to_hit(&f(), 1000.0, 1000.0);
-        assert!((p - 90.0).abs() < 1e-3, "{p}");
+        assert!((p - 90.0).abs() < 1e-3);
         // Large DA clamps to pthMinimum.
-        assert_eq!(probability_to_hit(&f(), 100.0, 3000.0), 55.0);
+        assert!(probability_to_hit(&f(), 100.0, 3000.0) == 55.0);
         // Level-1 vs level-1 (155/155).
         assert!((probability_to_hit(&f(), 155.0, 155.0) - 90.0).abs() < 1e-3);
     }
 
-    #[test]
+    #[test_case]
     fn crit_tiers() {
         let f = f();
         // pth 90: roll = 100*rand; miss above 90.
-        assert_eq!(damage_modifier(&f, 90.0, 0.95).multiplier, 0.0);
-        assert_eq!(
-            damage_modifier(&f, 90.0, 0.85),
-            HitRoll {
-                multiplier: 1.0,
-                tier: 0
-            }
+        assert!(damage_modifier(&f, 90.0, 0.95).multiplier == 0.0);
+        assert!(
+            damage_modifier(&f, 90.0, 0.85)
+                == HitRoll {
+                    multiplier: 1.0,
+                    tier: 0
+                }
         );
         // pth 140 (never misses): roll = 140*rand.
-        assert_eq!(
-            damage_modifier(&f, 140.0, 0.99),
-            HitRoll {
-                multiplier: 1.5,
-                tier: 5
-            }
+        assert!(
+            damage_modifier(&f, 140.0, 0.99)
+                == HitRoll {
+                    multiplier: 1.5,
+                    tier: 5
+                }
         ); // 138.6 > 135
-        assert_eq!(
-            damage_modifier(&f, 140.0, 0.9),
-            HitRoll {
-                multiplier: 1.3,
-                tier: 3
-            }
+        assert!(
+            damage_modifier(&f, 140.0, 0.9)
+                == HitRoll {
+                    multiplier: 1.3,
+                    tier: 3
+                }
         ); // 126 > 120
-        assert_eq!(
-            damage_modifier(&f, 140.0, 0.5),
-            HitRoll {
-                multiplier: 1.0,
-                tier: 0
-            }
+        assert!(
+            damage_modifier(&f, 140.0, 0.5)
+                == HitRoll {
+                    multiplier: 1.0,
+                    tier: 0
+                }
         ); // 70 <= 90
         // pth <= 70: scaled by pth/70.
-        assert_eq!(damage_modifier(&f, 60.0, 0.1).multiplier, 60.0 / 70.0);
-        assert_eq!(critical_chance(&f, 100.0), 0.1);
+        assert!(damage_modifier(&f, 60.0, 0.1).multiplier == 60.0 / 70.0);
+        assert!(critical_chance(&f, 100.0) == 0.1);
     }
 
-    #[test]
+    #[test_case]
     fn resistance_reduction_and_cap() {
         let mut d = Defense::Resistance {
             ty: CombatType::Fire,
@@ -2163,9 +2165,8 @@ mod tests {
             restricted: false,
         };
         d.process(80.0, &ReductionInfo::default(), DamageScale::default(), 0.0);
-        assert_eq!(
-            d,
-            Defense::Resistance {
+        assert!(
+            d == Defense::Resistance {
                 ty: CombatType::Fire,
                 value: 80.0,
                 modifier: 0.0,
@@ -2191,7 +2192,7 @@ mod tests {
         let Defense::Resistance { value, .. } = d else {
             unreachable!()
         };
-        assert_eq!(value, 0.0); // 40 - (20 + 20)
+        assert!(value == 0.0); // 40 - (20 + 20)
         // A restricted resistance (stun) ignores the reduction debuffs.
         let mut d = Defense::Resistance {
             ty: CombatType::Stun,
@@ -2204,7 +2205,7 @@ mod tests {
         let Defense::Resistance { value, .. } = d else {
             unreachable!()
         };
-        assert_eq!(value, 40.0);
+        assert!(value == 40.0);
         // Negative resistance amplifies damage.
         let mut dm = Damage::Hit(HitDamage {
             ty: CombatType::Fire,
@@ -2216,10 +2217,10 @@ mod tests {
         });
         dm.reduce_damage(CombatType::Fire, -25.0);
         let Damage::Hit(h) = dm else { unreachable!() };
-        assert_eq!(h.value, 125.0);
+        assert!(h.value == 125.0);
     }
 
-    #[test]
+    #[test_case]
     fn armor_formula() {
         let fm = f();
         // 100 armor at 70% absorption: protection >= damage: 50 * 0.3.
@@ -2227,24 +2228,24 @@ mod tests {
         assert!((physical_damage_defense(&fm, 50.0, 100.0, pa, 0.0) - 15.0).abs() < 1e-4);
         // damage 300 > 100 protection: 100*0.3 + 200.
         assert!((physical_damage_defense(&fm, 300.0, 100.0, pa, 0.0) - 230.0).abs() < 1e-3);
-        assert_eq!(physical_damage_defense(&fm, 300.0, 0.0, 0.0, 0.0), 300.0);
+        assert!(physical_damage_defense(&fm, 300.0, 0.0, 0.0, 0.0) == 300.0);
     }
 
-    #[test]
+    #[test_case]
     fn dot_timeline() {
         let mut m = DotManager::default();
         m.add(CombatType::Fire, 100.0, 1.0, 1, 1);
         m.add(CombatType::Fire, 50.0, 1.0, 1, 1); // same source: max per slot
         m.add(CombatType::Fire, 20.0, 0.5, 2, 2); // other source stacks
-        assert_eq!(m.update(100), vec![]); // exactly 100 ms is not yet a tick
+        assert!(m.update(100) == vec![]); // exactly 100 ms is not yet a tick
         let d = m.update(150); // 250 ms -> 2 ticks, 50 carried
-        assert_eq!(d, vec![(CombatType::Fire, 2.0 * (10.0 + 2.0))]);
+        assert!(d == vec![(CombatType::Fire, 2.0 * (10.0 + 2.0))]);
         let d = m.update(1000);
-        assert!((d[0].1 - (8.0 * 10.0 + 3.0 * 2.0)).abs() < 1e-3, "{d:?}");
+        assert!((d[0].1 - (8.0 * 10.0 + 3.0 * 2.0)).abs() < 1e-3);
         assert!(!m.is_active(CombatType::Fire));
     }
 
-    #[test]
+    #[test_case]
     fn full_hit() {
         let fm = f();
         let mut atk = Attack {
@@ -2306,11 +2307,11 @@ mod tests {
         };
         let mut r = HitResult::default();
         take_attack(&fm, &mut atk, &mut def, &mut Rng(12345), &mut r);
-        assert_eq!(r.miss, None);
+        assert!(r.miss.is_none());
         assert!(r.pth >= 135.0);
         let m = r.roll.multiplier;
         let expect = (m * 100.0) * 0.75;
-        assert!((r.applied[0].1 - expect).abs() < 1e-3, "{r:?}");
+        assert!((r.applied[0].1 - expect).abs() < 1e-3);
         assert!((def.life - (1000.0 - expect)).abs() < 1e-3);
         assert!((r.leeched - expect * 0.1).abs() < 1e-3);
     }

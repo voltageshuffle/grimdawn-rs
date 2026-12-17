@@ -20,7 +20,7 @@ fn kill_condition(g: &TestGame, quest: &str, kind: u32) -> (usize, usize, usize,
             }
         }
     }
-    panic!("{quest}: no condition {kind}");
+    panic!();
 }
 
 fn begin(g: &mut TestGame, (qi, ti, ..): (usize, usize, usize, usize)) {
@@ -57,7 +57,7 @@ fn kill(g: &mut TestGame, record: &str, killer: Option<Entity>) {
 }
 
 /// A `bq_av07` (type 29) counter is written to `quests.gdd` and read back by the next session.
-#[test]
+#[test_case]
 fn faction_kill_counter_survives_save_and_reload() {
     let Some(mut g) = TestGame::new_character("Bounty Hunter", false, false) else {
         return;
@@ -72,12 +72,12 @@ fn faction_kill_counter_survives_save_and_reload() {
         kill(&mut g, &aetherial, Some(player));
     }
     kill(&mut g, &outlaw, Some(player));
-    assert_eq!(counter(&g, c), 3);
+    assert!(counter(&g, c) == 3);
     let written = g.save_now();
     let Some(mut again) = TestGame::with_save(&written) else {
         return;
     };
     again.spawn_player();
     again.steps(2);
-    assert_eq!(counter(&again, c), 3, "the counter after reload");
+    assert!(counter(&again, c) == 3);
 }

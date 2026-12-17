@@ -1,13 +1,14 @@
 //! Player/world facts the story layer reads and the [`Effect`]s it asks the host to apply.
 use crate::prelude::*;
-use alloc::collections::{BTreeMap, BTreeSet};
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_platform::collections::{DenseSet, HashSet, IdMap, IdSet, InsertMap};
+use anvil_platform::collections::{SortedMap, SortedSet};
+use anvil_platform::string::StrExt;
 use gd_formats::sym::Sym;
 
 /// Game difficulty (`Game.Difficulty` in Lua: Normal 0, Epic 1, Legendary 2).
 pub const DIFFICULTIES: usize = 3;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Player {
     /// Object id of the player entity (what `Game.GetLocalPlayer()` wraps).
     pub id: u32,
@@ -33,16 +34,22 @@ pub struct Player {
     /// Faction standings by [`gd_rules::faction::from_string`].
     pub factions: Factions,
     /// [`item_key`] → count in the inventory (bags and the held item, not the equipment).
-    pub items: HashMap<u64, u32>,
+    // Item counts: hashed keys (not dense ids), cleared and refilled from the inventory, tens to hundreds.
+    pub items: InsertMap<u64, u32>,
     /// [`item_key`] → count in the personal and transfer stashes
     /// and the blacksmith's materials (what `Player::GetItemCountInStashes`
     /// adds to the inventory count).
-    pub stored_items: HashMap<u64, u32>,
+    // As `items`.
+    pub stored_items: InsertMap<u64, u32>,
     /// [`item_key`] → count of incomplete relics and charms (`ItemRelic::IsComplete` false) among
     /// `items` and the stash sacks of `stored_items`: what the complete-only filter leaves out.
-    pub incomplete_items: HashMap<u64, u32>,
+    // As `items`.
+    pub incomplete_items: InsertMap<u64, u32>,
     /// The bags (main bag first) as the host has them: what `Player.IsSpaceAvailable` searches.
-    pub bags: Vec<gd_formats::inventory::Sack<BagItem>>,
+    pub bags: anvil_platform::collections::ArrayVec<
+        gd_formats::inventory::Sack<BagItem>,
+        { gd_formats::inventory::MAX_SACKS },
+    >,
     /// Trigger tokens of the current difficulty (`Player::HasToken`).
     pub tokens: Tokens,
     pub toggled_skills: gd_formats::sym::SymSet,
@@ -52,7 +59,7 @@ pub struct Player {
 
 /// An item in the player's bags as `Player.IsSpaceAvailable` sees it: its record and whether its stack has
 /// room for one more (`InventorySack::GetNotFullItem`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BagItem {
     pub record: String,
     pub stack_room: bool,
@@ -87,7 +94,7 @@ impl Player {
     /// incomplete relics and charms in the inventory and sacks.
     pub fn item_count_in_stashes(&self, record: &str, complete_only: bool) -> u32 {
         let key = item_key(record);
-        let get = |m: &HashMap<u64, u32>| m.get(&key).copied().unwrap_or(0);
+        let get = |m: &InsertMap<u64, u32>| m.get(&key).copied().unwrap_or(0);
         let n = get(&self.items) + get(&self.stored_items);
         if complete_only {
             n.saturating_sub(get(&self.incomplete_items))
@@ -106,7 +113,7 @@ impl Player {
 }
 
 /// The standings with the factions, by their index in [`gd_rules::faction::KEYS`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Factions(pub [f32; gd_rules::faction::FACTION_COUNT]);
 
 impl Default for Factions {
@@ -116,7 +123,7 @@ impl Default for Factions {
 }
 
 /// The trigger tokens held: matched by interned name, kept as written (sorted, as the save lists them).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Tokens {
     text: Vec<String>,
     set: gd_formats::sym::SymSet,
@@ -163,7 +170,7 @@ impl FromIterator<String> for Tokens {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GameInfo {
     pub difficulty: u32,
     pub challenge: u32,
@@ -183,11 +190,11 @@ pub struct GameInfo {
 }
 
 /// Shattered Realm state behind the `Game.*Endless*` bindings.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Endless {
     /// `GameEngine::dungeonsGenerated`: the `tierDifficulty` of the equations.
     pub generated: u32,
-    pub recent: alloc::collections::VecDeque<String>,
+    pub recent: anvil_platform::collections::ArrayVec<Sym, { crate::endless::RECENT_FLOORS }>,
     pub dungeon: Option<crate::endless::Dungeon>,
     /// What the generator reads of the world map (pre-built by the host at session load).
     pub map: Option<Box<crate::endless::EndlessMap>>,
@@ -218,7 +225,7 @@ pub struct Endless {
 }
 
 /// The kill chain (`GameEngine::OnCreatureDeath`): kills in a row and the ms left before the chain pays out.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct KillChain {
     pub count: u32,
     pub timer_ms: i32,
@@ -304,7 +311,7 @@ impl Endless {
 
 /// Crucible session state behind the `Game.*Survival*` bindings (Game.dll `PlayStats` and `GameEngine`).
 /// Only the greatest-difficulty / greatest-wave / greatest-score fields are saved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Survival {
     pub wave_tier: u32,
     /// `SetDifficultyRamp` (`Monster::OnDifficultyRampLevel`).
@@ -555,7 +562,7 @@ impl Default for GameInfo {
 }
 
 /// Engine object classes the Lua API distinguishes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjClass {
     Player,
     Character,
@@ -615,7 +622,7 @@ impl ObjClass {
 }
 
 /// Position + orientation (rows = local X/Y/Z axes, like the `.map` Mat3).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Coords {
     pub origin: [f32; 3],
     pub axes: [[f32; 3]; 3],
@@ -631,7 +638,7 @@ impl Coords {
 }
 
 /// The fields of an object nothing scans every frame; the rest is in [`Entities`]' dense rows.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorldObject {
     pub record: Sym,
     pub locked: bool,
@@ -648,7 +655,7 @@ pub struct WorldObject {
 }
 
 /// What the per-frame scans read of an object, one row per object in [`Entities::hot`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Hot {
     pub id: u32,
     pub origin: [f32; 3],
@@ -698,26 +705,26 @@ impl core::ops::Deref for ObjRef<'_> {
 /// The story's objects, struct-of-arrays in ascending id order (`hot` / `axes` / `cold` run in parallel; the ids
 /// are the sort key of `hot`). The trigger scan and the host's per-frame passes walk `hot` linearly; only
 /// the setters below write the placement and flags, so the rows never disagree.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Entities {
     hot: Vec<Hot>,
     axes: Vec<[[f32; 3]; 3]>,
     cold: Vec<WorldObject>,
     /// Level a script gave `Character.Create(record, level, ...)` (absent:
     /// the host picks it).
-    pub levels: BTreeMap<u32, u32>,
+    pub levels: SortedMap<u32, u32>,
     /// `Character.Create(record, level, origin)`'s third arg: the host clamps the level to the
     /// region's limits around it (engine `GetLevelLimits`); absent = no origin given.
-    pub origins: BTreeMap<u32, [f32; 3]>,
+    pub origins: SortedMap<u32, [f32; 3]>,
     /// `Proxy.Create(record, vec, bool)`'s vec: `Proxy::SetLimitsLocation` before load.
-    pub proxy_limits: BTreeMap<u32, [f32; 3]>,
+    pub proxy_limits: SortedMap<u32, [f32; 3]>,
     /// `Proxy.Create(record, vec, true)`: `CreateAtIgnoreBoss` (byte +1612).
-    pub proxy_ignore_boss: HashSet<u32>,
+    pub proxy_ignore_boss: IdSet<u32>,
     /// World coords of the story characters' mesh attach points, for `Entity:GetAttachedCoords(name)`.
-    pub attach_coords: HashMap<u32, Vec<(String, Coords)>>,
+    pub attach_coords: IdMap<u32, Vec<(String, Coords)>>,
     /// Characters created with `Character.Create` / `CreateNearPlayer`: they start with their Spawn
     /// animation (`Character::EnableSpawnAnimation`).
-    pub spawn_animation: BTreeSet<u32>,
+    pub spawn_animation: SortedSet<u32>,
     next_id: u32,
 }
 
@@ -840,29 +847,30 @@ impl Entities {
 
 /// Facts only the host knows, published into the story so the Lua bindings
 /// that query them (`Proxy:AllKilled`, `Shrine:IsRestored`) can answer.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HostFacts {
     /// Proxies that were run (placed in the world, not held back by
     /// `delayedRun`) and whose spawn is still pending or has a Monster
     /// alive. `LuaProxy::AllKilled` is false for exactly these (the story adds
     /// a proxy when it runs it; the host removes it once its monsters died).
-    pub proxies_active: HashSet<u32>,
+    // Dense: pruned by a sweep every frame.
+    pub proxies_active: DenseSet<u32>,
     /// Proxies placed in the world whose record has `delayedRun`: they run
     /// when the script calls `Run` (`Proxy::DelayedRun`); until then the host
     /// spawns no pool for them (`Story::is_present`).
-    pub proxies_delayed: HashSet<u32>,
+    pub proxies_delayed: IdSet<u32>,
     /// Entity uids of level objects by object id (shrines).
-    pub object_uids: HashMap<u32, [u32; 4]>,
+    pub object_uids: IdMap<u32, [u32; 4]>,
     /// Uids of the devotion shrines restored on this difficulty
     /// (`StaticShrine::IsCleansed`).
     pub restored_shrines: HashSet<[u32; 4]>,
     /// Objects re-created from their level's saved state (`Entity::IsRestored`, Lua `IsReloaded`): the host
     /// adds a placed object here when its level comes back after being streamed out this session.
-    pub restored_objects: HashSet<u32>,
+    pub restored_objects: IdSet<u32>,
 }
 
 /// Something the host must do (or may show). Drained with `Story::take_effects`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Effect {
     /// HUD notification text tag (`UI.Notify`).
     Notify(String),

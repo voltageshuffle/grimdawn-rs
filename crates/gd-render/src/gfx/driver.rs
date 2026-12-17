@@ -2,7 +2,8 @@
 //!
 //! Runs as a main-world system in `Last` (after `PostUpdate`); pass order is in the [`super`] module doc.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_scene::assets::{AssetId, Assets};
@@ -22,7 +23,6 @@ use super::world::{
     SkinDraw, SkinFrame, SkinPose, VIS_MAIN, VIS_REFLECTED, VIS_TESTED, WorldDraw, WorldFrame,
     WorldPipelines,
 };
-use crate::model::SkinPalette;
 use crate::render::material::GdMaterial;
 use anvil_gfx::buffer::ShaderBufferFrame;
 use anvil_gfx::gpu;
@@ -59,7 +59,6 @@ pub fn gpu_mark(
     }
 }
 
-#[derive(Resource)]
 pub struct GfxRenderer {
     pub gfx: gpu::Device,
     pub surface: gpu::Surface,
@@ -123,6 +122,7 @@ pub struct GfxRenderer {
     pub width: u32,
     pub height: u32,
 }
+anvil_ecs::resources!(GfxRenderer);
 
 impl GfxRenderer {
     pub fn new(
@@ -130,7 +130,7 @@ impl GfxRenderer {
         surface: gpu::Surface,
         width: u32,
         height: u32,
-    ) -> Result<Self, alloc::string::String> {
+    ) -> Result<Self, anvil_platform::string::String> {
         #[cfg(feature = "world-gpu-driven")]
         let world_pipelines = WorldPipelines::with_cull(&gfx)?;
         #[cfg(not(feature = "world-gpu-driven"))]
@@ -204,7 +204,7 @@ impl GfxRenderer {
         let null_shadow_views = super::shadow::ShadowViews::null(&gfx);
         let default_bones = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_default_bones"),
-            contents: bytemuck::bytes_of(&anvil_gfx::view::bone_of(Mat4::IDENTITY)),
+            contents: anvil_base::pod::bytes_of(&anvil_gfx::view::bone_of(Mat4::IDENTITY)),
             usage: gpu::BufferUsages::COPY_DST,
         });
         let (depth, depth_view) = depth_target(&gfx, width, height);
@@ -368,7 +368,7 @@ impl GfxRenderer {
                         self.gfx.write_buffer(
                             self.grass_buffer,
                             u64::from(base) * 16,
-                            bytemuck::cast_slice(&values),
+                            anvil_base::pod::cast_slice(&values),
                         );
                     }
                 }
@@ -380,7 +380,7 @@ impl GfxRenderer {
             self.gfx.write_buffer(
                 self.grass_buffer,
                 u64::from(point) * 16,
-                bytemuck::cast_slice(&offsets.writes.values[start..end]),
+                anvil_base::pod::cast_slice(&offsets.writes.values[start..end]),
             );
             start = end;
         }
@@ -418,7 +418,6 @@ impl GfxRenderer {
     /// Render a frame. `None` when no surface texture was acquired. In dev builds `readback` also
     /// reads the frame back as tightly-packed rows (a GPU wait: screenshot frames only): the result
     /// is the swapchain image's width, height and pixels, or `None` without a readback.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render(
         &mut self,
         draws: &mut [WorldDraw],
@@ -1089,7 +1088,9 @@ impl GfxRenderer {
                 .texture_usage(frame.texture)
                 .contains(gpu::TextureUsages::COPY_SRC)
             {
-                log::error!("gfx screenshot: the swapchain image cannot be copied (no COPY_SRC)");
+                anvil_platform::error!(
+                    "gfx screenshot: the swapchain image cannot be copied (no COPY_SRC)"
+                );
                 None
             } else {
                 let buf = self.gfx.create_buffer(&gpu::BufferDescriptor {
@@ -1180,7 +1181,7 @@ type StaticRowItem<'a> = (
 /// A cached static row whose draw may have changed: every [`StaticWorldRow`] component. A spawn shows here (an
 /// inserted component is a changed one), a despawn in the row count. Invariant: the optional components are never
 /// removed from a static row (a removal is no change).
-/// Every component in the `Or` has the engine's summary tick (`#[component(summary_tick)]`), so a table
+/// Every component in the `Or` has the engine's summary tick (`HAS_SUMMARY_TICK`), so a table
 /// without a change is skipped whole; one without it would have every static row tested every frame.
 pub type StaticDrawChanges = (
     StaticRows,
@@ -1197,8 +1198,8 @@ pub type StaticDrawChanges = (
     )>,
 );
 
-/// Collect the scene's mesh draws + bone palettes. Runs after `PostUpdate`: palette[j] = joint_world ×
-/// inverse_bindpose[j] maps a bind-space vertex straight to world; a skinned mesh without a complete palette is skipped.
+/// Collect the scene's mesh draws + bone palettes. Runs after `PostUpdate`: `palette[j] = joint_world ×
+/// inverse_bindpose[j]` maps a bind-space vertex straight to world; a skinned mesh without a complete palette is skipped.
 ///
 /// The draws, and the `SkinFrame` skin draws with them, are in ascending entity order
 /// (`shadow_cast::collect` binary-searches them). Skinned meshes of one skeleton (the parts of a
@@ -1207,14 +1208,12 @@ pub type StaticDrawChanges = (
 /// Only the [`DynamicRows`] are scanned (`meshes`). The static draws come from `scratch`'s cache, brought up to date
 /// by [`WorldCollect::sync_statics`] this frame: their records are tested across the pool without ECS access and
 /// merged with the dynamic draws by entity index.
-#[allow(clippy::too_many_arguments)] // engine system params
 #[cfg_attr(feature = "world-gpu-driven", allow(unused_variables))] // the static draws' tests are the GPU's
 pub fn collect_draws<'a>(
     out: &mut Vec<WorldDraw>,
     scratch: &mut WorldCollect,
     meshes: &Query<WorldRow, DynamicRows>,
-    joints: &Query<&GlobalTransform>,
-    palettes: &'a Query<&SkinPalette>,
+    skeletons: &'a super::palette::Skeletons,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     gpu_meshes: &GpuMeshes,
     mesh_events: &[anvil_scene::assets::AssetEvent<Mesh>],
@@ -1356,7 +1355,7 @@ pub fn collect_draws<'a>(
     order.sort_unstable();
     let mut built = Vec::new();
     // SAFETY: the skins grouped above are rows of `meshes`.
-    unsafe { groups.palettes(palettes, joints, bindposes, &mut built) };
+    unsafe { groups.palettes(skeletons, bindposes, &mut built) };
     resolved.clear();
     resolved.resize(groups.len(), None);
     let mut skins = SkinFrame::default();
@@ -1629,7 +1628,7 @@ impl StaticDraws {
         self.unresolved.extend(0..self.entities.len() as u32);
         self.vis.clear();
         self.vis.resize(self.entities.len(), 0);
-        log::debug!("world statics rebuilt: {} rows", self.entities.len());
+        anvil_platform::debug!("world statics rebuilt: ", self.entities.len(), " rows");
     }
 
     /// Rewrites the cached row of `row` in place; false when the cache holds no such row.

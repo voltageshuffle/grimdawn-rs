@@ -129,7 +129,6 @@ pub(super) fn rollover(
     }
 }
 
-#[derive(Component)]
 pub(super) enum Look {
     /// A tab quad: the open tab keeps its down bitmap (the tab is in the signature).
     Tab {
@@ -159,28 +158,28 @@ pub(super) enum Look {
     },
     Label(Hit),
 }
+anvil_ecs::components!(Look);
 
-/// A dropdown's value text ([`Ui::live_text`]): [`live`] sets it from the draft, ellipsised
+/// A dropdown's value text ([`Ui::live_text`]): [`mod@live`] sets it from the draft, ellipsised
 /// to `max_w` (the box's inner width, physical px) in `style`.
-#[derive(Component)]
 pub(super) struct DropText {
     pub(super) shown: Shown,
     pub(super) style: &'static str,
     pub(super) max_w: f32,
 }
+anvil_ecs::components!(DropText);
 
 /// A dropdown row's highlight (the select fill and its two border lines):
-/// [`live`] shows the hovered row's, else the current choice's.
-#[derive(Component)]
+/// [`mod@live`] shows the hovered row's, else the current choice's.
 pub(super) struct DropRowHl(pub(super) usize);
+anvil_ecs::components!(DropRowHl);
 
-/// Apply's button-sound gate: [`live`] shows it while Apply is enabled
+/// Apply's button-sound gate: [`mod@live`] shows it while Apply is enabled
 /// (`play_button_sounds` ignores hidden nodes). It carries the window's z so
 /// the sounds registered under it rank with the window's own buttons.
-#[derive(Component)]
 pub(super) struct ApplyGate;
+anvil_ecs::components!(ApplyGate);
 
-#[derive(Component)]
 pub(super) enum Scroll {
     /// The dropdown list's pane ([`gd_ui::window::pane`]): `max` its last first row.
     DropPane {
@@ -209,6 +208,7 @@ pub(super) enum Scroll {
         inv: f32,
     },
 }
+anvil_ecs::components!(Scroll);
 
 /// A 3 × 3 border set (`borderthin_*.tex`: lt ct rt / lm rm / lb cb rb)
 /// around `r` (inside it), with a fill.
@@ -240,12 +240,12 @@ pub(super) fn thin_box(ui: &mut Ui, pattern: &str, r: URect, fill: Color) {
 }
 
 pub(super) fn color4(rec: &Record, k: &str) -> Color {
-    let f = |c: &str| rec.f32(&format!("{k}{c}")).unwrap_or(1.0);
+    let f = |c: &str| rec.f32(&format!(k, c)).unwrap_or(1.0);
     Color::srgba(f("R"), f("G"), f("B"), f("A"))
 }
 
 /// A thin button (Default / Apply / Close): bitmap and centred label, drawn in
-/// its enabled / disabled up look; [`live`] swaps the bitmap on hover and dims
+/// its enabled / disabled up look; [`mod@live`] swaps the bitmap on hover and dims
 /// the label (a child of the quad, so it hides with it). PORT: the stock button
 /// is fixed at its bitmap's pixel width; here it grows to fit the label
 /// (`widgets::button_width`'s rule), staying centred on its anchor.
@@ -358,7 +358,7 @@ pub(super) fn build(
     }
     let w = &*window;
     let size = w.physical_size();
-    // Only layout state plus the tags generation; hover, drags, scrolls and the draft's values are [`live`].
+    // Only layout state plus the tags generation; hover, drags, scrolls and the draft's values are [`mod@live`].
     let movement = win
         .draft
         .as_ref()
@@ -683,7 +683,7 @@ pub(super) fn build(
                 thin_box(&mut ui, &drop_border, r, drop_back);
                 let text = shown_text(shown, &draft, &ctx);
                 // PORT: the value is ellipsised to the box's inner width (`UITextBox::TruncateLine`);
-                // [`live`] re-truncates it on a pick. The full string drives the pick matching.
+                // [`mod@live`] re-truncates it on a pick. The full string drives the pick matching.
                 let max_w = r.w - 2.0 * ui.sc(4.0);
                 let text = ui.truncate_line(value_style, max_w, &text);
                 let lh = ui.line_height(value_style);
@@ -885,7 +885,7 @@ pub(super) fn build(
 }
 
 /// The key bindings list: header row, all rows in a clipped pane at scroll 0
-/// ([`live`] scrolls it), scroll bar.
+/// ([`mod@live`] scrolls it), scroll bar.
 #[allow(clippy::too_many_arguments)] // borrowed game state passed flat; a params struct would cost a copy
 pub(super) fn key_list(
     ui: &mut Ui,

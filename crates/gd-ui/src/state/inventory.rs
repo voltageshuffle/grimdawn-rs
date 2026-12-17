@@ -16,7 +16,7 @@ pub struct SheetList {
     pub rows: Vec<(URect, String, String)>,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct InvLayout {
     pub window: Option<URect>,
     pub grids: Vec<(usize, URect, f32)>,
@@ -33,9 +33,11 @@ pub struct InvLayout {
     pub close_button: Option<URect>,
     pub sheet_rollovers: Vec<(URect, String, String)>,
 }
+anvil_ecs::resources!(InvLayout);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct UiCapture(pub bool);
+anvil_ecs::resources!(UiCapture);
 
 impl SheetList {
     /// How far the content is scrolled up (physical px) at `scroll` (UI units): the list scrolls in place

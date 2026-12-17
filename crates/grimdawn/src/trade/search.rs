@@ -258,7 +258,7 @@ pub(super) fn search_hits(
     }
     let pages = match &trade.open {
         Some(TradeOpen::Vendor { key, .. }) => {
-            markets.0.get(key).map(Vec::as_slice).unwrap_or_default()
+            markets.0.get(key).map(|p| p.as_slice()).unwrap_or_default()
         }
         Some(TradeOpen::Stash { .. }) => stash
             .as_ref()

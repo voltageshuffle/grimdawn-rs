@@ -32,14 +32,16 @@
 //! The key binding files map an action to two key codes: lines `action: primary secondary` (0 = none), read into a
 //! [`KeyMap`] (dense over the engine's [`KEY_ACTIONS`] actions; a file's line for any other action number is kept and
 //! written back) and written in action order.
-use alloc::{
+use anvil_platform::fmt::Left;
+use anvil_platform::fmtln;
+use anvil_platform::{
     borrow::ToOwned,
     format,
     string::{String, ToString},
     vec::Vec,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Value {
     Bool(bool),
     Int(i32),
@@ -74,10 +76,10 @@ impl Value {
         match self {
             Value::Bool(b) => b.to_string(),
             Value::Int(i) => i.to_string(),
-            Value::Float(f) => format!("{f}"),
+            Value::Float(f) => format!(f),
             Value::Quality(q) => q.clone(),
-            Value::Vec2(a, b) => format!("{a} {b}"),
-            Value::Str(s) => format!("\"{s}\""),
+            Value::Vec2(a, b) => format!(a, " ", b),
+            Value::Str(s) => format!("\"", s, "\""),
         }
     }
 }
@@ -93,7 +95,7 @@ fn q(s: &str) -> Value {
 /// indices (`Options::GetBool(n)` in the exe) in the comments where code cites them.
 macro_rules! options {
     ($($v:ident $name:literal $def:expr,)*) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum Opt {
             $($v,)*
         }
@@ -243,7 +245,7 @@ options! {
 }
 
 /// An `options.txt`: the [`Opt`] options' values and the lines the port does not know.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Options {
     /// Indexed by [`Opt`].
     values: Vec<Value>,
@@ -284,10 +286,9 @@ impl Options {
     }
 
     pub fn write(&self) -> String {
-        use core::fmt::Write;
         let mut s = String::new();
         for (opt, v) in Opt::ALL.iter().zip(&self.values) {
-            writeln!(s, "{:<26}= {}", opt.name(), v.write()).unwrap();
+            fmtln!(s, Left(opt.name(), 26), "= ", v.write());
         }
         for line in &self.unknown {
             s.push_str(line);
@@ -341,11 +342,11 @@ impl Options {
 
 /// The engine's key actions are 0 to 67 (`KeyBindings::GetActionTag`'s table).
 pub const KEY_ACTIONS: usize = 68;
-const _: () = assert!(KEY_ACTIONS <= 128, "KeyMap::present is a u128");
+const _: () = assert!(KEY_ACTIONS <= 128);
 
 /// Action → [primary, secondary] key code (0 = none), and which actions have a line in the file (written back even
 /// when both codes are 0). An action without a line holds `[0, 0]`.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct KeyMap {
     codes: [[u32; 2]; KEY_ACTIONS],
     /// Bit `a`: action `a` has a line.
@@ -450,7 +451,6 @@ pub fn parse_keybindings(text: &str, map: &mut KeyMap) {
 }
 
 pub fn write_keybindings(map: &KeyMap) -> String {
-    use core::fmt::Write;
     let mut s = String::new();
     let dense = map
         .codes
@@ -459,7 +459,7 @@ pub fn write_keybindings(map: &KeyMap) -> String {
         .filter(|&(a, _)| (map.present >> a) & 1 != 0)
         .map(|(a, v)| (a as u32, v));
     for (a, [p, c]) in dense.chain(map.extra.iter().map(|(a, v)| (*a, v))) {
-        writeln!(s, "{a}: {p} {c}").unwrap();
+        fmtln!(s, a, ": ", p, " ", c);
     }
     s
 }
@@ -468,7 +468,7 @@ pub fn write_keybindings(map: &KeyMap) -> String {
 mod tests {
     use super::*;
 
-    #[test]
+    #[test_case]
     fn unknown_lines_survive_a_round_trip() {
         let text = "gamma                     = 0.37\nmasterVolume              = 0.5\ntripleBuffer              = true\ndeferredrendering         = false\nresolution                = 1280 720\nrefreshRate               = 144 1\nbrightness                = 0.61\nantiAliasing              = 4\nfutureOption              = \"x y\"\n";
         let mut o = Options::parse(text);
@@ -478,7 +478,7 @@ mod tests {
             .lines()
             .filter(|l| !l.starts_with("masterVolume") && !l.starts_with("resolution"))
         {
-            assert!(out.lines().any(|x| x == l), "lost {l}");
+            assert!(out.lines().any(|x| x == l));
         }
         assert!(out.contains("masterVolume              = 0.25\n"));
         let back = Options::parse(&out);
@@ -486,18 +486,15 @@ mod tests {
         assert!(!Options::default().write().contains("tripleBuffer"));
     }
 
-    #[test]
+    #[test_case]
     fn keybindings_round_trip() {
         let mut map = KeyMap::from([(1, [46, 0]), (2, [31, 0])]);
         parse_keybindings("2: 49 7\n9:2\nnot a line\nx: 4 5\n63: 17 junk\n", &mut map);
-        assert_eq!(
-            map,
-            KeyMap::from([(1, [46, 0]), (2, [49, 7]), (9, [2, 0]), (63, [17, 0])])
-        );
+        assert!(map == KeyMap::from([(1, [46, 0]), (2, [49, 7]), (9, [2, 0]), (63, [17, 0])]));
         let text = write_keybindings(&map);
-        assert_eq!(text, "1: 46 0\n2: 49 7\n9: 2 0\n63: 17 0\n");
+        assert!(text == "1: 46 0\n2: 49 7\n9: 2 0\n63: 17 0\n");
         let mut back = KeyMap::new();
         parse_keybindings(&text, &mut back);
-        assert_eq!(back, map);
+        assert!(back == map);
     }
 }

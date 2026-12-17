@@ -2,6 +2,7 @@
 //! the story bridge (`shrine:SetLocked` on a story object → `gd_game::devotion::ShrineLock`).
 use crate::prelude::*;
 pub use gd_game::devotion::*;
+use gd_game_core::devotion::DevotionState;
 use gd_render::character::CharAssets;
 use gd_render::model::{Animator, Ready};
 
@@ -20,11 +21,12 @@ impl Plugin for DevotionViewPlugin {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Default)]
 pub struct ShrineLook {
     shown: Option<bool>,
     fx: Option<Entity>,
 }
+anvil_ecs::components!(ShrineLook);
 
 /// A new shrine's model and its mesh attachments (`Actor::CreateAttachmentsFromMesh`). A shrine is dressed (and
 /// given its [`ShrineLook`]) once its model is built.

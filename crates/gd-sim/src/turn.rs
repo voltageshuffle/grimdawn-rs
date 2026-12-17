@@ -13,11 +13,10 @@
 //! `Character::SetRotationSpeedMultiplier` (1 by default, [`speed_multiplier`]). The game engine record's
 //! `min/maxRotationSpeed` and `min/maxPlayerRotationSpeed` are read (`GameEngine::LoadFromDatabase`) but their
 //! getters have no caller: dead data.
-#[cfg(not(test))]
 use crate::prelude::*;
 
 /// A character's turn rates (rad/s), `minRotationSpeed` / `maxRotationSpeed`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct RotationSpeed {
     pub min: f32,
     pub max: f32,
@@ -47,7 +46,7 @@ impl RotationSpeed {
 /// `RotateTowards` does nothing for a direction shorter than this.
 pub(crate) const MIN_DIRECTION: f32 = 0.2;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Turned {
     /// The direction is too short: nothing happened (`false`).
     Ignored,

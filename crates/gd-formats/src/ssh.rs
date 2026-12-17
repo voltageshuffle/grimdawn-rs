@@ -11,10 +11,13 @@
 //! DirectX11 bytecode is DXBC (vs_5_0/ps_5_0) with RDEF reflection intact;
 //! the GeForce*/Radeon*/R200 profiles carry D3D9 SM1–3 bytecode.
 use crate::util::{Reader, latin1};
-use alloc::{format, string::String, vec::Vec};
-use anyhow::{Context, Result, bail, ensure};
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{bail, ensure};
+use anvil_platform::{format, string::String, vec::Vec};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Value {
     Int(i32),
     Bool(bool),
@@ -32,7 +35,7 @@ pub enum Value {
 }
 
 /// Constant binding of one parameter into a shader's constant storage.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ConstBinding {
     /// DX11: constant buffer slot (cb0..cb3). D3D9: -1 (float registers).
     pub slot: i32,
@@ -44,14 +47,14 @@ pub struct ConstBinding {
     pub param: i32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ShaderObject {
     pub bindings: Vec<ConstBinding>,
     pub bytecode: Vec<u8>,
 }
 
 /// Parameter types (file codes; 12→9 and 13→11 are folded by the engine).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParamType {
     Int,
     Bool,
@@ -95,7 +98,7 @@ impl ParamType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Param {
     pub name: String,
     pub type_code: u32,
@@ -110,7 +113,7 @@ pub struct Param {
 }
 
 /// One render-state assignment inside a pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct StateAssign {
     pub state: u32,
     /// Sampler/texture stage index for sampler & texture states.
@@ -120,20 +123,20 @@ pub struct StateAssign {
     pub value: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pass {
     pub states: Vec<StateAssign>,
 }
 
 /// A technique ("style", e.g. `ambientLightStyle`, `dLightDiffuseStyle`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Technique {
     pub name: String,
     pub sort_order: i32,
     pub passes: Vec<Pass>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Profile {
     pub name: String,
     pub values: Vec<Value>,
@@ -143,7 +146,7 @@ pub struct Profile {
     pub unknown_chunks: Vec<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Ssh {
     pub profiles: Vec<Profile>,
 }
@@ -175,7 +178,7 @@ fn shader_object(r: &mut Reader) -> Result<ShaderObject> {
 
 fn values(r: &mut Reader) -> Result<Vec<Value>> {
     let n = r.u32()?;
-    ensure!(n <= 1000, "too many values ({n})");
+    ensure!(n <= 1000, "too many values (", n, ")");
     let mut out = Vec::new();
     for _ in 0..n {
         let t = r.u32()?;
@@ -190,7 +193,7 @@ fn values(r: &mut Reader) -> Result<Vec<Value>> {
             9 | 12 => Value::Float3([r.f32()?, r.f32()?, r.f32()?]),
             10 => Value::Float(r.f32()?),
             11 | 13 => Value::Float4([r.f32()?, r.f32()?, r.f32()?, r.f32()?]),
-            t => bail!("unknown value type {t} at {:#x}", r.pos),
+            t => bail!("unknown value type ", t, " at ", "0x", Hex(r.pos)),
         });
     }
     Ok(out)
@@ -198,7 +201,7 @@ fn values(r: &mut Reader) -> Result<Vec<Value>> {
 
 fn params(r: &mut Reader) -> Result<Vec<Param>> {
     let n = r.u32()?;
-    ensure!(n <= 1000, "too many params ({n})");
+    ensure!(n <= 1000, "too many params (", n, ")");
     let mut out = Vec::new();
     for _ in 0..n {
         let name = string(r)?;
@@ -223,7 +226,7 @@ fn params(r: &mut Reader) -> Result<Vec<Param>> {
 
 fn techniques(r: &mut Reader) -> Result<Vec<Technique>> {
     let n = r.u32()?;
-    ensure!(n <= 1000, "too many techniques ({n})");
+    ensure!(n <= 1000, "too many techniques (", n, ")");
     let mut out = Vec::new();
     for _ in 0..n {
         let name = string(r)?;
@@ -263,7 +266,7 @@ impl Ssh {
         while r.remaining() > 0 {
             let name = string(&mut r)?;
             let size = r.u32()? as usize;
-            let body = r.bytes(size).with_context(|| format!("profile {name}"))?;
+            let body = r.bytes(size).with_context(|| format!("profile ", name))?;
             let mut p = Profile {
                 name: name.clone(),
                 ..Default::default()
@@ -283,8 +286,12 @@ impl Ssh {
                 if id <= 2 {
                     ensure!(
                         d.remaining() == 0,
-                        "{name}: chunk {id} has {} trailing bytes",
-                        d.remaining()
+                        name,
+                        ": chunk ",
+                        id,
+                        " has ",
+                        d.remaining(),
+                        " trailing bytes"
                     );
                 }
             }
@@ -317,19 +324,18 @@ impl Profile {
     }
 }
 
-/// Minimal DXBC reflection (RDEF + ISGN/OSGN) for the DirectX11 profile.
-#[derive(Debug, Clone, Default)]
+/// Minimal DXBC reflection (RDEF resource bindings + ISGN/OSGN) for the DirectX11 profile.
+#[derive(Clone, Default)]
 pub struct Dxbc {
     /// e.g. "vs_5_0".
     pub target: String,
     pub resources: Vec<BoundResource>,
-    pub cbuffers: Vec<CBuffer>,
     pub inputs: Vec<SigElement>,
     pub outputs: Vec<SigElement>,
     pub chunks: Vec<[u8; 4]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BoundResource {
     pub name: String,
     /// 0 cbuffer, 1 tbuffer, 2 texture, 3 sampler, ...
@@ -339,27 +345,7 @@ pub struct BoundResource {
     pub bind_count: u32,
 }
 
-#[derive(Debug, Clone)]
-pub struct CBuffer {
-    pub name: String,
-    pub size: u32,
-    pub vars: Vec<CBVar>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CBVar {
-    pub name: String,
-    pub offset: u32,
-    pub size: u32,
-    /// D3D_SHADER_VARIABLE_CLASS (0 scalar, 1 vector, 2/3 matrix) and dims.
-    pub class: u16,
-    pub rows: u16,
-    pub cols: u16,
-    /// D3D_SVF_USED.
-    pub used: bool,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SigElement {
     pub semantic: String,
     pub index: u32,
@@ -398,21 +384,20 @@ impl Dxbc {
 
     fn rdef(&mut self, d: &[u8]) -> Result<()> {
         let mut r = Reader::new(d);
-        let (cb_count, cb_off, bind_count, bind_off) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        let (_cb_count, _cb_off, bind_count, bind_off) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let minor = r.u8()?;
         let major = r.u8()?;
         let prog = r.u16()?;
         self.target = format!(
-            "{}_{major}_{minor}",
             match prog {
                 0xFFFE => "vs",
                 0xFFFF => "ps",
                 0xFFFD => "gs",
                 0xFFFC => "cs",
                 _ => "xs",
-            }
+            },
+            "_", major, "_", minor
         );
-        let var_size = if major >= 5 { 40 } else { 24 };
         for i in 0..bind_count as usize {
             let mut b = Reader::at(d, bind_off as usize + 32 * i);
             let name = cstr(d, b.u32()? as usize);
@@ -429,36 +414,6 @@ impl Dxbc {
                 bind_point,
                 bind_count,
             });
-        }
-        for i in 0..cb_count as usize {
-            let mut c = Reader::at(d, cb_off as usize + 24 * i);
-            let name = cstr(d, c.u32()? as usize);
-            let nvars = c.u32()? as usize;
-            let var_off = c.u32()? as usize;
-            let size = c.u32()?;
-            let mut vars = Vec::new();
-            for v in 0..nvars {
-                let mut vr = Reader::at(d, var_off + var_size * v);
-                let name = cstr(d, vr.u32()? as usize);
-                let offset = vr.u32()?;
-                let size = vr.u32()?;
-                let flags = vr.u32()?;
-                let mut t = Reader::at(d, vr.u32()? as usize);
-                let class = t.u16()?;
-                let _ty = t.u16()?;
-                let rows = t.u16()?;
-                let cols = t.u16()?;
-                vars.push(CBVar {
-                    name,
-                    offset,
-                    size,
-                    class,
-                    rows,
-                    cols,
-                    used: flags & 2 != 0,
-                });
-            }
-            self.cbuffers.push(CBuffer { name, size, vars });
         }
         Ok(())
     }

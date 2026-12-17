@@ -16,8 +16,8 @@
 //! Kills by the player's pets count. The counters are not saved: `FactionPack::WriteProperties` (save block 13)
 //! writes per faction only the modified / unlocked flags, the value and the two boosts, so the kill counter and
 //! threshold start over on every game load.
-use crate::combat::{MonsterAi, MonsterKilled};
 use crate::prelude::*;
+use gd_game_actors::combat::{MonsterAi, MonsterKilled};
 use gd_game_core::combat::Combatant;
 use gd_game_core::monsters::{Class, Monster, MonsterInfo};
 use gd_game_core::player::Player;
@@ -32,7 +32,7 @@ impl Plugin for NemesisPlugin {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 struct NemesisState {
     counter: u32,
     threshold: u32,
@@ -40,18 +40,19 @@ struct NemesisState {
     alive: Option<Entity>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Nemeses(SymMap<NemesisState>);
+anvil_ecs::resources!(Nemeses);
 
 /// A faction pack's kill threshold roll.
 fn roll(pack: &gd_formats::arz::Record, difficulty: usize) -> u32 {
     let sfx = ["", "Elite", "Ultimate"][difficulty.min(2)];
     let lo = pack
-        .i32(&format!("nemesisSpawnKillsMin{sfx}"))
+        .i32(&text!("nemesisSpawnKillsMin", sfx))
         .unwrap_or(0)
         .max(0) as u32;
     let hi = (pack
-        .i32(&format!("nemesisSpawnKillsMax{sfx}"))
+        .i32(&text!("nemesisSpawnKillsMax", sfx))
         .unwrap_or(0)
         .max(0) as u32)
         .max(lo);
@@ -68,33 +69,32 @@ fn ascendant_cut(t: u32, nemesis_spawn: f32) -> u32 {
 }
 
 fn has_nemesis_inputs(
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     rules: Option<Res<CombatRules>>,
 ) -> bool {
     factions.is_some() && rules.is_some()
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn nemesis_kills(
     mut profiles: ResMut<Profiles>,
     mut commands: Commands,
     mut killed: MessageReader<MonsterKilled>,
     mut state: ResMut<Nemeses>,
-    factions: Res<crate::factions::PlayerFactions>,
+    factions: Res<gd_game_core::factions::PlayerFactions>,
     rules: Res<CombatRules>,
-    nav: Res<crate::nav::Nav>,
-    mut assets: crate::creature::Spawner,
+    nav: Res<gd_game_actors::nav::Nav>,
+    mut assets: gd_game_actors::creature::Spawner,
     players: Query<
         (
             Entity,
             &Transform,
             &Combatant,
-            Has<crate::challenge_areas::InChallengeArea>,
+            Has<gd_game_actors::challenge_areas::InChallengeArea>,
         ),
         With<Player>,
     >,
-    credit: crate::combat::KillCredit,
-    dungeon: Query<(), With<crate::monsters::InEndlessDungeon>>,
+    credit: gd_game_actors::combat::KillCredit,
+    dungeon: Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
     session: crate::session::Session,
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
@@ -186,9 +186,11 @@ fn nemesis_kills(
             };
         }
         debug!(
-            "nemesis {}: {}/{}",
+            "nemesis ",
             kp.name.rsplit('/').next().unwrap_or(""),
+            ": ",
             s.counter,
+            "/",
             s.threshold
         );
         if s.threshold == 0 || s.counter < s.threshold {
@@ -217,9 +219,13 @@ fn nemesis_kills(
             at - Vec3::new(ptf.translation.x, at.y, ptf.translation.z),
             Vec3::Y,
         );
-        let Some(e) =
-            crate::creature::spawn(&mut commands, &mut assets, tf, record, 9000 + i as u32)
-        else {
+        let Some(e) = gd_game_actors::creature::spawn(
+            &mut commands,
+            &mut assets,
+            tf,
+            record,
+            9000 + i as u32,
+        ) else {
             continue;
         };
         let Some(prof) = gd_sim::actor::monster(
@@ -247,10 +253,15 @@ fn nemesis_kills(
             ai,
         ));
         info!(
-            "nemesis {} ({}) spawned at level {level} after {} kills",
+            "nemesis ",
             record.rsplit('/').next().unwrap_or(""),
+            " (",
             nrec.str("description").unwrap_or(""),
-            s.counter
+            ") spawned at level ",
+            level,
+            " after ",
+            s.counter,
+            " kills"
         );
         // `GameEngine::SuperBossNotificationInbound`: type 10, pushed to the front.
         cinematic.write(gd_game_core::story::CinematicText {

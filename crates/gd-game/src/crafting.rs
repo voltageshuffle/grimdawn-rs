@@ -52,7 +52,6 @@ pub fn can_craft(bp: &Blueprint, gold: u64, level: u32, inv: &Inventory, stash: 
 }
 
 /// Crafts `bp` at `params.player_level`: pays, takes the reagents and puts the made items in the bags.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn craft(
     data: &gd_game_core::data::GameData,
     enhancement: Option<&str>,
@@ -121,7 +120,7 @@ pub fn craft(
             if inv.held.is_none() {
                 inv.held = Some(it);
             } else {
-                error!("craft: no room for {} after the room check", it.base_name);
+                error!("craft: no room for ", it.base_name, " after the room check");
             }
         }
     }
@@ -157,7 +156,7 @@ pub fn salvage_cost(
 
 /// Why the Inventor's dismantle or convert did nothing (logged only): the engine sends no UI notification either, a
 /// refused action's button is not enabled there.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Refusal {
     Locked,
     NotEquipment,
@@ -179,7 +178,6 @@ pub enum Refusal {
 /// else a bonus roll of its `ascendantItemBonus` (an ascendant item) or of its rarity's entry
 /// (`EnchanterDismantleConfigCmd::Execute` hands the items out). `Ok`: the cost and the results; `Err`: why not and
 /// the item back.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 pub fn dismantle_item(
     data: &gd_game_core::data::GameData,
@@ -273,11 +271,11 @@ pub fn dismantle_item(
             }
         };
         let chance = key
-            .and_then(|key| table.f32(&format!("{key}ItemBonusWeight")))
+            .and_then(|key| table.f32(&text!(key, "ItemBonusWeight")))
             .unwrap_or(0.0);
         if chance > 0.0
             && rng.unit() * 100.0 <= chance
-            && let Some(t) = key.and_then(|key| table.str(&format!("{key}ItemBonus")))
+            && let Some(t) = key.and_then(|key| table.str(&text!(key, "ItemBonus")))
         {
             out.bonus =
                 gd_sim::items::loot::roll_table(idb, t, params, &mut rng).map(|r| r.to_item());
@@ -285,8 +283,9 @@ pub fn dismantle_item(
     }
     for o in out.scrap.iter().chain(&out.bonus) {
         info!(
-            "dismantle: got {} x{}",
+            "dismantle: got ",
             o.base_name.rsplit('/').next().unwrap_or(""),
+            " x",
             o.stack_count
         );
     }
@@ -294,7 +293,7 @@ pub fn dismantle_item(
 }
 
 /// What a dismantle gives: the scrap (result box 1) and the bonus roll or the returned component (box 2).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Dismantled {
     pub scrap: Option<Item>,
     pub bonus: Option<Item>,
@@ -302,8 +301,9 @@ pub struct Dismantled {
 
 /// A dismantle's results for the dismantle tab's take-only result boxes (`GameUIInterface::SetDismantleResult1` /
 /// `2`); the window keeps them and, when the tab is not shown, gives them back with `InvRequest::Stow`.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct DismantleResult(pub Dismantled);
+anvil_ecs::messages!(DismantleResult);
 
 /// Puts a dismantle's results into the tab's result boxes `[dismantleBox1, dismantleBox2]`, returning what has to go
 /// back to the player. `DismantleTab_SetResult1`: box 1 empty takes the scrap, else its item grows by it (scrap
@@ -325,7 +325,7 @@ pub fn receive_dismantled(boxes: &mut [Option<Item>; 2], d: Dismantled) -> Vec<I
     back
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SalvageKind {
     /// Keep the item, destroy its component.
     KeepItem,
@@ -386,7 +386,7 @@ pub fn salvage_item(
     let mut left = Vec::new();
     for o in out {
         info!(
-            "salvage: gave back {}",
+            "salvage: gave back ",
             o.base_name.rsplit('/').next().unwrap_or("")
         );
         if inv.give(o.clone(), false, req).is_err() {
@@ -445,7 +445,7 @@ pub fn convert_accepts(idb: &gd_formats::vfs::Database, item: &Item) -> Result<(
 }
 
 /// The item slot of the Inventor's tabs and the Runekeeper's window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SlotBox {
     Ascension,
     Recover,
@@ -464,7 +464,7 @@ pub fn slot_accepts(
 ) -> Result<(), String> {
     let equipment = |what: &str| match gd_sim::items::resolve(idb, item) {
         Some(r) if gd_sim::items::resolve::is_equipment_class(r.class) => Ok(()),
-        _ => Err(format!("Only equipment can be {what}")),
+        _ => Err(format!("Only equipment can be ", what)),
     };
     match slot {
         SlotBox::Ascension => crate::reroll::accepts(idb, item, true),
@@ -522,7 +522,6 @@ pub fn convert_plan(
 /// Converts `item` into another set piece: `unlocked` (the story's token), not a `blacklistedSets` set, the
 /// formula's money and reagents. `Ok`: the cost and the new item, which goes into the tab's slot
 /// (`UIEnchanterConvertTab::SetResultItem`), so full bags never matter. `Err`: why not and the item back.
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
 pub fn convert_item(
     data: &gd_game_core::data::GameData,
@@ -582,8 +581,9 @@ pub fn convert_item(
         ..Default::default()
     };
     info!(
-        "convert: {} -> {}",
+        "convert: ",
         item.base_name.rsplit('/').next().unwrap_or(""),
+        " -> ",
         made.base_name.rsplit('/').next().unwrap_or("")
     );
     inv.changed();
@@ -632,33 +632,37 @@ impl Plugin for CraftingPlugin {
 }
 
 /// Craft `bp` (`enhancement`: the crafter's).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct CraftRequest {
     pub bp: Blueprint,
     pub enhancement: Option<String>,
 }
+anvil_ecs::messages!(CraftRequest);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct DismantleRequest(pub Item);
+anvil_ecs::messages!(DismantleRequest);
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct SalvageRequest {
     pub item: Item,
     pub kind: SalvageKind,
 }
+anvil_ecs::messages!(SalvageRequest);
 
 /// `random`: another set (else the same); `test`: the `GD_CONVERT` hook (the token is not needed).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct ConvertRequest {
     pub item: Item,
     pub random: bool,
     #[cfg(feature = "dev")]
     pub test: bool,
 }
+anvil_ecs::messages!(ConvertRequest);
 
 /// Which bag item a test hook wants in the window's slot.
 #[cfg(feature = "dev")]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Stage {
     /// The first bag item whose record name contains this (empty: the first).
     Contains(String),
@@ -668,20 +672,22 @@ pub enum Stage {
 
 /// Test hooks: takes a bag item out for the window's slot; the answer is a [`SlotReturn`] with `go` as given.
 #[cfg(feature = "dev")]
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct StageItem {
     pub which: Stage,
     pub go: bool,
 }
+#[cfg(feature = "dev")]
+anvil_ecs::messages!(StageItem);
 
 /// The item that goes back into the slot (None: the slot stays empty) and `go` for a staged item.
-#[derive(Message, Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct SlotReturn {
     pub item: Option<Item>,
     pub go: bool,
 }
+anvil_ecs::messages!(SlotReturn);
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 #[inline(never)]
 fn apply_inventor(
     mut craft_msgs: MessageReader<CraftRequest>,
@@ -754,21 +760,26 @@ fn apply_inventor(
             Ok(items) => {
                 progress.gold = gold;
                 stats.write(crate::play_stats::PlayStat::Crafted(items[0].base_name));
-                let names: Vec<String> = items
-                    .iter()
-                    .map(|i| {
-                        format!(
-                            "{} [{}]",
+                info!(
+                    "crafting: made ",
+                    Join(
+                        items.iter().map(|i| format!(
                             i.base_name.rsplit('/').next().unwrap_or(""),
-                            i.modifier_name.rsplit('/').next().unwrap_or("")
-                        )
-                    })
-                    .collect();
-                info!("crafting: made {names:?} for {}", r.cost(level));
+                            " [",
+                            i.modifier_name.rsplit('/').next().unwrap_or(""),
+                            "]"
+                        )),
+                        ", "
+                    ),
+                    " for ",
+                    r.cost(level)
+                );
             }
             Err(e) => info!(
-                "crafting: cannot craft {}: {e}",
-                r.record.rsplit('/').next().unwrap_or("")
+                "crafting: cannot craft ",
+                r.record.rsplit('/').next().unwrap_or(""),
+                ": ",
+                e
             ),
         }
         back.write(SlotReturn::default());
@@ -786,11 +797,11 @@ fn apply_inventor(
             &mut stash,
         ) {
             Ok((cost, out)) => {
-                info!("dismantle: for {cost} iron bits");
+                info!("dismantle: for ", cost, " iron bits");
                 results.write(DismantleResult(out));
             }
-            Err((why, item)) => {
-                info!("dismantle: refused, {why:?}");
+            Err((_, item)) => {
+                info!("dismantle: refused");
                 ret.item = Some(item);
             }
         }
@@ -807,7 +818,7 @@ fn apply_inventor(
             req,
         ) {
             Ok((cost, left)) => {
-                info!("salvage: for {cost} iron bits");
+                info!("salvage: for ", cost, " iron bits");
                 ret.item = left.into_iter().next();
             }
             Err(item) => ret.item = Some(item),
@@ -830,11 +841,11 @@ fn apply_inventor(
             &mut stash,
         ) {
             Ok((cost, made)) => {
-                info!("convert: for {cost} iron bits");
+                info!("convert: for ", cost, " iron bits");
                 ret.item = Some(made);
             }
-            Err((why, item)) => {
-                info!("convert: refused, {why:?}");
+            Err((_, item)) => {
+                info!("convert: refused");
                 ret.item = Some(item);
             }
         }

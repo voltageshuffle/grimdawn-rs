@@ -24,7 +24,7 @@
 //! pays the energy.
 use crate::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Delay,
     Active,
@@ -32,7 +32,7 @@ pub enum State {
     Done,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SpellBeam {
     pub state: State,
     delay: f32,

@@ -69,7 +69,7 @@ const UNLOADED_ICON: f32 = 32.0;
 
 const SWEEP_STEPS: u8 = 64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DotIcon {
     pub icon: Sym,
     pub left: f32,
@@ -79,20 +79,20 @@ pub struct DotIcon {
 
 /// One icon of the target info widget's debuff strip (`monsterBarsDebuffs`): `secs` is the red countdown text of
 /// `PlayerStatusIcons::RefreshIcon` type 0 (1..=3 s).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct TargetDebuff {
     pub icon: Sym,
     pub secs: Option<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StatusIcon {
     pub icon: Sym,
     pub tip: Option<Sym>,
     pub debuff: bool,
     pub round: bool,
-    /// (text, charge colour rather than the red duration).
-    pub text: Option<(String, bool)>,
+    /// (the number drawn on the icon, charge colour rather than the red duration).
+    pub text: Option<(u32, bool)>,
     /// Elapsed part in [`SWEEP_STEPS`] steps (0: none) and whether it is a
     /// cooldown (`cooldownColor`) rather than a duration.
     pub sweep: (u8, bool),
@@ -103,13 +103,13 @@ pub struct StatusIcon {
     pub absorb: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Phase {
     Shown,
     Cooldown,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Entry {
     /// `None` for a damage-over-time icon, matched by its icon.
     key: Option<Sym>,
@@ -125,7 +125,7 @@ struct Entry {
     grace: u8,
     left: f32,
     total: f32,
-    text: Option<(String, bool)>,
+    text: Option<(u32, bool)>,
     combo: Option<i64>,
     dot: Option<(gd_sim::attributes::CombatType, i32)>,
     absorb: Option<f32>,
@@ -187,7 +187,8 @@ impl BuffBar {
                     // `PlayerStatusIcons::RefreshIcon` type 0: under 3000 ms, ms / 1000 + 1.
                     let ms = (left * 1000.0) as i32;
                     if ms < 3000 && e.total > 0.0 {
-                        set_count(&mut e.text, ms / 1000 + 1, false);
+                        // `left` is a timed buff's remaining seconds: not negative.
+                        e.text = Some(((ms.max(0) / 1000 + 1) as u32, false));
                     } else {
                         e.text = None;
                     }
@@ -196,7 +197,7 @@ impl BuffBar {
                 Track::Charges(n, max) => {
                     (e.left, e.total) = (n as f32, max as f32);
                     if n > 0 {
-                        set_count(&mut e.text, n, true);
+                        e.text = Some((n, true));
                     } else {
                         e.text = None;
                     }
@@ -222,7 +223,7 @@ impl BuffBar {
                         e.total = if left <= 0.25 { 0.0 } else { left };
                     }
                     e.left = left;
-                    set_count(&mut e.text, count, true);
+                    e.text = Some((count, true));
                 }
             }
         }
@@ -303,7 +304,7 @@ impl BuffBar {
                 _ => (0, false),
             };
             let text = if e.phase == Phase::Shown {
-                e.text.as_ref()
+                e.text
             } else {
                 None
             };
@@ -315,7 +316,7 @@ impl BuffBar {
                     tip: e.tip,
                     debuff: e.debuff,
                     round: e.round,
-                    text: text.cloned(),
+                    text,
                     sweep,
                     combo,
                     dot,
@@ -324,9 +325,7 @@ impl BuffBar {
                 continue;
             };
             (o.icon, o.tip) = (e.icon, e.tip);
-            if o.text.as_ref() != text {
-                o.text = text.cloned();
-            }
+            o.text = text;
             (o.debuff, o.round, o.sweep, o.combo, o.dot, o.absorb) =
                 (e.debuff, e.round, sweep, combo, dot, e.absorb);
         }
@@ -340,14 +339,6 @@ impl BuffBar {
         e.left = left;
         left > 0.0 && left <= e.total
     }
-}
-
-fn set_count(text: &mut Option<(String, bool)>, n: impl core::fmt::Display, charge: bool) {
-    use core::fmt::Write;
-    let (s, c) = text.get_or_insert_with(Default::default);
-    s.clear();
-    write!(s, "{n}").unwrap();
-    *c = charge;
 }
 
 /// `PlayerStatusIcons::GetRolloverText` kind 1: the type's name (class 46); with a magnitude, its description
@@ -488,8 +479,9 @@ fn debuff_icon(ty: gd_sim::attributes::CombatType) -> Option<&'static str> {
 const STATUS_ROOT: RootTag = RootTag("status");
 
 /// The drawn icons' screen rects, in `HudVitals::status` order, written by [`draw`] on rebuild.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct StatusLayout(Vec<URect>);
+anvil_ecs::resources!(StatusLayout);
 
 fn layout(ui: &mut Ui, icons: &[StatusIcon]) -> Vec<URect> {
     let mut out = vec![URect::new(0.0, 0.0, 0.0, 0.0); icons.len()];
@@ -513,12 +505,12 @@ fn layout(ui: &mut Ui, icons: &[StatusIcon]) -> Vec<URect> {
     for debuff in [false, true] {
         let p = if debuff { "2" } else { "" };
         let (ax, ay) = (
-            origin.x + ui.sc(f(&format!("activeHudArea{p}X"))),
-            origin.y + ui.sc(f(&format!("activeHudArea{p}Y"))),
+            origin.x + ui.sc(f(&text!("activeHudArea", p, "X"))),
+            origin.y + ui.sc(f(&text!("activeHudArea", p, "Y"))),
         );
-        let aw = ui.sc(f(&format!("activeHudAreaSize{p}X")));
-        let ltr = rec.bool(&format!("activeHudArea{p}GrowLeftToRight"));
-        let up = rec.bool(&format!("activeHudArea{p}GrowUp"));
+        let aw = ui.sc(f(&text!("activeHudAreaSize", p, "X")));
+        let ltr = rec.bool(&text!("activeHudArea", p, "GrowLeftToRight"));
+        let up = rec.bool(&text!("activeHudArea", p, "GrowUp"));
         let (mut x, mut y, mut sum) = (ax, ay, 0.0f32);
         let idx: Vec<usize> = (0..icons.len())
             .filter(|&i| icons[i].debuff == debuff)
@@ -594,7 +586,7 @@ fn sweep_colors(rec: &gd_formats::arz::Record) -> [[u8; 4]; 2] {
     let c = |p: &str, d: [f32; 4]| -> [u8; 4] {
         let k = ["r", "g", "b", "a"];
         core::array::from_fn(|i| {
-            rec.f32(&format!("{p}.{}", k[i]))
+            rec.f32(&text!(p, ".", k[i]))
                 .unwrap_or(d[i])
                 .clamp(0.0, 255.0) as u8
         })
@@ -607,7 +599,6 @@ fn sweep_colors(rec: &gd_formats::arz::Record) -> [[u8; 4]; 2] {
 
 /// The icon's index in the bar, its size, shape, the record's two sweep colours and the (step, cooldown) its image
 /// shows.
-#[derive(Component)]
 pub struct IconSweep {
     index: usize,
     size: (u32, u32),
@@ -615,9 +606,10 @@ pub struct IconSweep {
     colors: [[u8; 4]; 2],
     shown: (u8, bool),
 }
+anvil_ecs::components!(IconSweep);
 
-#[derive(Component)]
 pub struct IconText(usize);
+anvil_ecs::components!(IconText);
 
 pub struct BarLayout {
     size: UVec2,
@@ -627,12 +619,7 @@ pub struct BarLayout {
 
 impl BarLayout {
     fn key(i: &StatusIcon) -> (Sym, bool, bool, bool) {
-        (
-            i.icon,
-            i.debuff,
-            i.round,
-            i.text.as_ref().is_some_and(|t| t.1),
-        )
+        (i.icon, i.debuff, i.round, i.text.is_some_and(|t| t.1))
     }
 
     fn same(&self, size: UVec2, scale: u32, icons: &[StatusIcon]) -> bool {
@@ -669,8 +656,20 @@ fn sweep_handle(
         .clone()
 }
 
-fn icon_text(i: &StatusIcon) -> &str {
-    i.text.as_ref().map_or("", |t| t.0.as_str())
+/// The icon's number as decimal text in `buf` (`""` without one).
+fn icon_text<'a>(i: &StatusIcon, buf: &'a mut [u8; 10]) -> &'a str {
+    let Some((mut n, _)) = i.text else { return "" };
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // SAFETY: only ASCII digits were written to `buf[at..]`.
+    unsafe { core::str::from_utf8_unchecked(&buf[at..]) }
 }
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
@@ -715,7 +714,7 @@ pub fn draw(
     let same = last.as_ref().is_some_and(|l| l.same(size, scale, icons));
     let kept = super::retire_roots(
         &mut commands,
-        roots.of(STATUS_ROOT),
+        || roots.of(STATUS_ROOT),
         frame.0,
         !same,
         icons.is_empty(),
@@ -750,7 +749,13 @@ pub fn draw(
             if let Some(icon) = icons.get(t.0)
                 && parents.get(e).is_ok_and(|p| kept == Some(p.parent()))
             {
-                live.set(e, icon_text(icon), &mut commands, &data, &mut assets);
+                live.set(
+                    e,
+                    icon_text(icon, &mut [0; 10]),
+                    &mut commands,
+                    &data,
+                    &mut assets,
+                );
             }
         }
         return;
@@ -811,7 +816,7 @@ pub fn draw(
         };
         ui.commands.entity(e).insert((sweep, vis));
         // RenderText2d at the location: the line's bottom there.
-        let tint = if icon.text.as_ref().is_some_and(|t| t.1) {
+        let tint = if icon.text.is_some_and(|t| t.1) {
             Color::WHITE
         } else {
             Color::srgb(1.0, 0.0, 0.0)
@@ -822,7 +827,7 @@ pub fn draw(
             centre: false,
             tint,
         };
-        let e = ui.live_text(at, icon_text(icon));
+        let e = ui.live_text(at, icon_text(icon, &mut [0; 10]));
         ui.commands.entity(e).put(IconText(index));
     }
 }
@@ -1105,7 +1110,7 @@ pub fn hotbar_tooltip(
     let in_front = |r: &URect| front.is_none_or(|f| f.rect == *r);
 
     let row = values.hotbar_row * SLOT_ROW2;
-    let evade_sym = gd_game_core::fixed_sym!(gd_game::evade::EVADE);
+    let evade_sym = gd_game_core::fixed_sym!(gd_game_actors::evade::EVADE);
     let hover = cursor.and_then(|p| {
         let over = |s: HudSlot| {
             hud_layout

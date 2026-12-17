@@ -30,7 +30,7 @@
 //!
 //! PORT: bloom / enhancement / DoF / FXAA run after the HDR finish, as in the engine: they read the finished frame
 //! (values in [0, 1]) from an owned temporary of the swapchain's format (the engine's format-2 frame copy, which
-//! the tonemap writes directly: [`PostChain::tonemap_target`]), and work on gamma bytes there. The engine's 512²
+//! the tonemap writes directly: [`PostChain::record_tonemap`]), and work on gamma bytes there. The engine's 512²
 //! bloom frame copy is skipped (the extract taps sample the frame copy at the same points with the same bilinear
 //! filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
 //! exclusive fullscreen only) stays in the render layer's final `ui_to_linear` pass, after the UI.
@@ -44,7 +44,7 @@
 //! [`PostChain::record`]. Fog and SSAO sample the scene depth (read-only from the first transparent pass on, so the
 //! opaque depth stands: the passes after the opaques never write it).
 
-use alloc::string::String;
+use anvil_platform::string::String;
 
 use super::state;
 use anvil_gfx::gpu;
@@ -54,7 +54,7 @@ use anvil_gfx::shader::Shader;
 /// The chain's per-frame [`GammaOut`](crate::render::post::GammaOut) fields packed as eight vec4 rows (scalar
 /// layout, matches `gd_post_common.slang`'s `PostSettings`).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Default)]
 pub struct PostSettings {
     /// 1 − a, ½ / a, saturation, 1 = bloom on (`GammaOut::bloom`).
     pub bloom: [f32; 4],
@@ -71,6 +71,8 @@ pub struct PostSettings {
     pub remap_g: [f32; 4],
     pub remap_b: [f32; 4],
 }
+
+anvil_base::unsafe_pod!(PostSettings);
 
 impl PostSettings {
     /// Pack from the option-gated [`GammaOut`](crate::render::post::GammaOut) and the view's `clip_from_view`
@@ -93,7 +95,7 @@ impl PostSettings {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Default)]
 pub struct SceneEffects {
     pub world_from_clip: [[f32; 4]; 4],
     pub fog_color: [f32; 4],
@@ -102,6 +104,8 @@ pub struct SceneEffects {
     pub ao: [f32; 4],
     pub depth_scale: [f32; 4],
 }
+
+anvil_base::unsafe_pod!(SceneEffects);
 
 impl SceneEffects {
     pub fn ao_on(&self) -> bool {
@@ -165,7 +169,7 @@ impl PostFrame<'_> {
 
 /// The push constants of the `gd_post_*.slang` passes. Unused texture indices are 0, unused pointers 0.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct PostPush {
     pub(super) settings: u64,
     pub(super) scene: u64,
@@ -177,6 +181,8 @@ pub(super) struct PostPush {
     /// 1 = a pass reading the HDR frame applies the tonemap curve (`post-merged`).
     pub(super) tonemap: u32,
 }
+
+anvil_base::unsafe_pod!(PostPush);
 
 impl PostPush {
     fn new() -> Self {
@@ -419,7 +425,6 @@ impl PostChain {
     /// Apply SSAO to the opaque HDR scene, using its sampled reverse-Z depth.
     /// Call after the opaque passes and before transparent draws. `scene` is
     /// [`push_scene`](Self::push_scene)'s address.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn record_ao(
         &mut self,
         gfx: &gpu::Device,

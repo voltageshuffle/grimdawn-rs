@@ -12,8 +12,8 @@
 //!
 //! Reaching level 10 (`ExperienceLevelControl::AddExperience`, only for the main player) unlocks tutorial page 20
 //! with its tip (`GameEngine::UnlockTutorialPage`): [`LEVEL_TEN_TUTORIAL`].
-use crate::combat::MonsterKilled;
 use crate::prelude::*;
+use gd_game_actors::combat::MonsterKilled;
 use gd_game_core::combat::Combatant;
 use gd_game_core::player::{Player, PlayerSet, ProfileDirty};
 use gd_game_core::progress::{LeveledUp, PlayerProgress, PointsGained};
@@ -41,7 +41,7 @@ impl Plugin for ProgressPlugin {
                 )
                     .chain()
                     .after(PlayerSet)
-                    .before(crate::player::rebuild_profile),
+                    .before(gd_game_actors::player::rebuild_profile),
             );
     }
 }
@@ -85,7 +85,6 @@ pub fn init_progress(
 /// bonus reaches `Character::TakeBonus` with source 0, which receives the experience only while
 /// `Character::IsAlive`: a kill after the player's death (a pet's, a damage over time) gives none, though the
 /// notification texts still show (`PlayerManagerServer::SendExperienceNotification`).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn kill_experience(
     profiles: Res<Profiles>,
     mut events: MessageReader<MonsterKilled>,
@@ -97,13 +96,13 @@ pub fn kill_experience(
     mut leveled: LevelUpOut,
     (spots, mut texts, mut cinematic): (
         Query<(Entity, &Transform), With<gd_game_core::player::Player>>,
-        MessageWriter<crate::floating::FloatingText>,
+        MessageWriter<gd_game_actors::floating::FloatingText>,
         MessageWriter<gd_game_core::story::CinematicText>,
     ),
     (credit, attackers, dungeon_monsters, dead): (
-        crate::combat::KillCredit,
+        gd_game_actors::combat::KillCredit,
         Query<&gd_game_core::combat::Attackers>,
-        Query<(), With<crate::monsters::InEndlessDungeon>>,
+        Query<(), With<gd_game_core::monsters::InEndlessDungeon>>,
         Query<
             (),
             (
@@ -114,7 +113,7 @@ pub fn kill_experience(
     ),
 ) {
     for ev in events.read() {
-        // Only the player's or his pets' kills, DoTs included ([`crate::combat::KillCredit`]).
+        // Only the player's or his pets' kills, DoTs included ([`gd_game_actors::combat::KillCredit`]).
         let share = spots
             .single()
             .and_then(|(p, _)| attackers.get(ev.entity).ok().map(|a| a.share(p)))
@@ -129,13 +128,17 @@ pub fn kill_experience(
         let xp = gd_sim::ascendant::apply_bonus(xp as u64, session.ascendant().experience) as _;
         if xp > 0 {
             info!(
-                "{}: {xp} xp",
-                ev.record.as_str().rsplit('/').next().unwrap_or("")
+                ev.record.as_str().rsplit('/').next().unwrap_or(""),
+                ": ", xp, " xp"
             );
         }
         if let Some((p, tf)) = spots.single()
-            && let Some(t) =
-                crate::floating::FloatingText::experience(p, tf.translation, ev.class, xp as u64)
+            && let Some(t) = gd_game_actors::floating::FloatingText::experience(
+                p,
+                tf.translation,
+                ev.class,
+                xp as u64,
+            )
         {
             texts.write(t);
             // Cinematic text (type 5).
@@ -250,7 +253,7 @@ pub fn story_progress(
 /// After `gained` levels: marks the player [`ProfileDirty`] and sends event 49 when one of the levels gave skill
 /// points (the `skillModifierPoints` entry min(level − 2, last) > 0). `Character::ReceiveExperience` sets the bio's
 /// reload flag, so the next `CharacterBio::Update` refills life, energy and constitution: life in
-/// [`crate::player::rebuild_profile`] (it sets the new maximum on [`LeveledUp`]), energy in
+/// [`gd_game_actors::player::rebuild_profile`] (it sets the new maximum on [`LeveledUp`]), energy in
 /// [`crate::loot::refill_energy`], constitution in [`crate::constitution`].
 pub(crate) fn level_up(
     gained: i32,
@@ -266,8 +269,13 @@ pub(crate) fn level_up(
             .write(crate::tutorials::UnlockTutorial(LEVEL_TEN_TUTORIAL));
     }
     info!(
-        "level up: {level} ({} attribute, {} skill points unspent)",
-        progress.progress.attribute_points, progress.progress.skill_points
+        "level up: ",
+        level,
+        " (",
+        progress.progress.attribute_points,
+        " attribute, ",
+        progress.progress.skill_points,
+        " skill points unspent)"
     );
     let table = &rules.0.levels.skill_points;
     let skill = !table.is_empty()

@@ -83,18 +83,20 @@ impl Plugin for ApplyUiPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ApplyView {
     yes_no: Option<super::confirm::ConfirmRects>,
 }
+anvil_ecs::resources!(ApplyView);
 
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum InvConfirm {
     #[default]
     None,
     Reagents,
     Sort(usize),
 }
+anvil_ecs::resources!(InvConfirm);
 
 impl InvConfirm {
     fn tag(self) -> Option<&'static str> {
@@ -108,8 +110,8 @@ impl InvConfirm {
 
 const APPLY_ROOT: RootTag = RootTag("apply");
 
-#[derive(Component)]
 struct ApplyHighlight;
+anvil_ecs::components!(ApplyHighlight);
 
 /// The component's own cell (blue), a valid target (green, bright border), the invalid hovered item (red).
 #[derive(Clone, Copy, PartialEq)]
@@ -387,7 +389,7 @@ fn clicks(
             .apply_yes
             .is_some_and(|s| time.elapsed_secs() - since >= s)
         {
-            info!("apply: scripted Yes to {:?}", pending(&inv));
+            info!("apply: scripted Yes to ", pending(&inv).unwrap_or("-"));
             *asked = None;
             requests.write(ApplyRequest::Answer(true));
             return;

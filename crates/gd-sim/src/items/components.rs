@@ -79,10 +79,10 @@ pub fn roll_bonus(db: &Database, component: &Record, rng: &mut Rng) -> String {
     let mut list: Vec<(&'static str, u32)> = Vec::new();
     for i in 1..=RANDOMIZER_ENTRIES {
         let name = table
-            .str(key(&mut buf, format_args!("randomizerName{i}")))
+            .str(key(&mut buf, |b| fmt!(b, "randomizerName", i)))
             .unwrap_or("");
         let w = table
-            .i32(key(&mut buf, format_args!("randomizerWeight{i}")))
+            .i32(key(&mut buf, |b| fmt!(b, "randomizerWeight", i)))
             .unwrap_or(0);
         if !name.is_empty() && w > 0 {
             list.push((name, w as u32));

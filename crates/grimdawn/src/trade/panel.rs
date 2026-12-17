@@ -181,7 +181,7 @@ pub(super) fn panel_clicks(
     if layout.slot.is_some_and(|r| contains(&r, p)) && !trade.confirm {
         if let Some(h) = &inv.held {
             if let Err(why) = trade.accepts(h, &data) {
-                info!("trade: {why}");
+                info!("trade: ", why);
                 notify.write(gd_game_core::story::Notify(why));
                 return;
             }

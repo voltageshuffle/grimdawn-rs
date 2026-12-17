@@ -5,7 +5,7 @@ use crate::levels::Levels;
 use crate::prelude::*;
 use gd_formats::map::MapFile;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MenuView {
     pub index: usize,
     pub map: String,
@@ -23,7 +23,6 @@ pub struct MenuView {
     pub logo: Option<String>,
 }
 
-#[derive(Resource)]
 pub struct MenuBackdrop {
     pub view: MenuView,
     pub map: Option<MapFile>,
@@ -31,6 +30,7 @@ pub struct MenuBackdrop {
     /// `mmTime` (`GD_TIME` overrides): the scene's fixed clock.
     pub time: f32,
 }
+anvil_ecs::resources!(MenuBackdrop);
 
 impl MenuBackdrop {
     pub fn sector_entry(

@@ -52,41 +52,38 @@ fn max_life(g: &TestGame, e: Entity) -> f32 {
 }
 
 /// New, refreshed, replaced, expired: the entry and the holder's profile.
-#[test]
+#[test_case]
 fn curse_lands_refreshes_replaces_and_expires() {
     let Some((mut g, p, z)) = game() else { return };
     let unbuffed = max_life(&g, p);
     curse(&mut g, z, p, 0);
     g.steps(3);
     let b = entry(&g, p).expect("the curse lands on the player");
-    assert_eq!(
-        (b.skill.as_str(), b.level_index, b.from, b.total),
-        (CURSE, 0, z, 5.0)
-    );
-    assert!(b.left > 4.8 && b.left < 5.0, "{}", b.left);
-    assert!(entry(&g, z).is_none(), "foes only");
+    assert!((b.skill.as_str(), b.level_index, b.from, b.total) == (CURSE, 0, z, 5.0));
+    assert!(b.left > 4.8 && b.left < 5.0);
+    assert!(entry(&g, z).is_none());
     let level1 = max_life(&g, p);
-    assert!(level1 < unbuffed, "-12 % life: {unbuffed} -> {level1}");
+    assert!(level1 < unbuffed);
     // Refresh: the same caster's equal curse resets its time.
     g.steps(60);
     assert!(entry(&g, p).unwrap().left < 4.1);
     curse(&mut g, z, p, 0);
     g.steps(2);
-    assert!(entry(&g, p).unwrap().left > 4.9, "refreshed");
-    assert_eq!(max_life(&g, p), level1);
+    assert!(entry(&g, p).unwrap().left > 4.9);
+    assert!(max_life(&g, p) == level1);
     // Replace: another level from the same caster is a new buff.
     curse(&mut g, z, p, 20);
     g.steps(3);
-    assert_eq!(entry(&g, p).unwrap().level_index, 20);
-    assert_eq!(
-        g.get::<ReceivedBuffs>(p)
+    assert!(entry(&g, p).unwrap().level_index == 20);
+    assert!(
+        (g.get::<ReceivedBuffs>(p)
             .list
             .iter()
             .filter(|b| b.buff == Sym::new(CURSE_BUFF))
-            .count(),
-        1
+            .count())
+            == 1
     );
-    assert!(max_life(&g, p) < level1, "-25 % life at level 21");
+    assert!(max_life(&g, p) < level1);
     // Expiry: 5 s later it is gone and the profile is back.
     g.run_until(400, |w| {
         w.get::<ReceivedBuffs>(p)
@@ -94,5 +91,5 @@ fn curse_lands_refreshes_replaces_and_expires() {
     })
     .expect("the curse runs out");
     g.steps(3);
-    assert_eq!(max_life(&g, p), unbuffed);
+    assert!(max_life(&g, p) == unbuffed);
 }

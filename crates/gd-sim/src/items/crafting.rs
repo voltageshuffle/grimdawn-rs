@@ -29,12 +29,13 @@
 //!   `CraftList::LoadCrafter`). Only sandbox / test records fail in stock data.
 use super::loot::{LootParams, randomizer_pick, roll_table};
 use crate::prelude::*;
+use anvil_platform::text;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
 use gd_formats::vfs::Database;
 use gd_rules::Rng;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Blueprint {
     pub record: String,
     /// Loot table or item record that is made.
@@ -57,12 +58,12 @@ impl Blueprint {
         let mut reagents = Vec::new();
         for k in ["Base", "1", "2", "3", "4", "5", "6"] {
             let names: Vec<String> = rec
-                .strs(&format!("reagent{k}BaseName"))
+                .strs(&text!("reagent", k, "BaseName"))
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            let n = rec.i32(&format!("reagent{k}Quantity")).unwrap_or(0);
+            let n = rec.i32(&text!("reagent", k, "Quantity")).unwrap_or(0);
             if !names.is_empty() && n > 0 {
                 reagents.push((names, n as u32));
             }
@@ -163,7 +164,7 @@ pub fn made_item(rec: &Record) -> Option<&str> {
 /// `ItemSetFormula::IsBluePrintValid`. PORT: "an item" is [`is_item_class`].
 pub fn formula_valid(db: &Database, rec: &Record) -> bool {
     let listed = |k: &str| {
-        rec.get(&format!("reagent{k}Quantity"))
+        rec.get(&text!("reagent", k, "Quantity"))
             .is_some_and(|v| !v.is_empty())
     };
     let reagents = ["1", "2", "3", "4", "5", "6"].into_iter().any(listed);

@@ -1,5 +1,8 @@
 //! Stats and combat against the installed game database
 //! ([`gd_sim::testdata`]).
+use anvil_platform::eprintln;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_rules::Rng;
 use gd_sim::attributes::{AttrFamily, lookup};
 use gd_sim::combat::{self, AttackerScaling, DamageScale, ReductionInfo, WeaponDamage};
@@ -7,33 +10,34 @@ use gd_sim::stats::*;
 
 use gd_sim::testdata::db;
 
-#[test]
+#[test_case]
 fn level1_player() {
     let Some(db) = db() else { return };
-    let formulas =
-        CombatFormulas::from_record(db.get("records/game/combatformulas.dbr").unwrap()).unwrap();
+    let formulas = CombatFormulas::from_record(db.get("records/game/combatformulas.dbr").unwrap())
+        .ok()
+        .unwrap();
     let pc = db.get("records/creatures/pc/malepc01.dbr").unwrap();
-    let levels =
-        LevelTable::from_record(db.get(pc.str("levelFileName").unwrap()).unwrap()).unwrap();
+    let levels = LevelTable::from_record(db.get(pc.str("levelFileName").unwrap()).unwrap())
+        .ok()
+        .unwrap();
     let rates = levels.rates();
-    assert_eq!(
+    assert!(
         (
             rates.life_per_physique,
             rates.life_per_cunning,
             rates.life_per_spirit,
             rates.energy_per_spirit
-        ),
-        (2.5, 1.0, 1.5, 2.0)
+        ) == (2.5, 1.0, 1.5, 2.0)
     );
 
     let bio = BioStore::from_record(pc);
     let acc = accumulate(&bio, &rates, &Contributions::default());
     let s = CharacterSheet::compute(&acc, 1, &formulas);
-    eprintln!("{s:?}");
-    assert_eq!((s.physique, s.cunning, s.spirit), (50.0, 50.0, 50.0));
-    assert_eq!((s.life, s.energy), (250.0, 250.0));
+    eprintln!("sheet: ", s.physique, " ", s.cunning, " ", s.spirit);
+    assert!((s.physique, s.cunning, s.spirit) == (50.0, 50.0, 50.0));
+    assert!((s.life, s.energy) == (250.0, 250.0));
     // (65 + 12 + 50*0.5) + 53
-    assert_eq!((s.offensive_ability, s.defensive_ability), (155.0, 155.0));
+    assert!((s.offensive_ability, s.defensive_ability) == (155.0, 155.0));
 
     // Level 2 with one point in Physique: +8 Physique, +20 life.
     let mut bio2 = bio.clone();
@@ -58,27 +62,28 @@ fn level1_player() {
         2,
         &formulas,
     );
-    assert_eq!((s2.physique, s2.life), (58.0, 270.0));
-    assert_eq!(s2.defensive_ability, 65.0 + 24.0 + 29.0 + 53.0);
+    assert!((s2.physique, s2.life) == (58.0, 270.0));
+    assert!(s2.defensive_ability == 65.0 + 24.0 + 29.0 + 53.0);
 
     // Starting gear: equipping a +Physique source converts to life (none in the
     // default gear, so just check the armor record is readable as Armor).
     let torso = db.get("records/items/geartorso/a00_torso001.dbr").unwrap();
     let prot = lookup("defensiveProtection").unwrap();
-    assert_eq!(prot.family, AttrFamily::Armor);
-    assert_eq!(torso.f32("defensiveProtection"), Some(12.0));
+    assert!(prot.family == AttrFamily::Armor);
+    assert!(torso.f32("defensiveProtection") == Some(12.0));
 
     // XP table: the equation at playerLevel 0 is 36.
-    assert_eq!(levels.experience_for_level(1), 36);
+    assert!(levels.experience_for_level(1) == 36);
     assert!(levels.experience_for_level(2) > 36);
-    assert_eq!(levels.max_level, 100);
+    assert!(levels.max_level == 100);
 }
 
-#[test]
+#[test_case]
 fn player_hits_boar_with_starting_sword() {
     let Some(db) = db() else { return };
-    let formulas =
-        CombatFormulas::from_record(db.get("records/game/combatformulas.dbr").unwrap()).unwrap();
+    let formulas = CombatFormulas::from_record(db.get("records/game/combatformulas.dbr").unwrap())
+        .ok()
+        .unwrap();
     let sword = db
         .get("records/items/gearweapons/swords1h/a00_sword001.dbr")
         .unwrap();
@@ -105,10 +110,7 @@ fn player_hits_boar_with_starting_sword() {
     );
     let total = w.physical[0] + w.pierce[0];
     // Cunning 50 -> x(1 + 50/245) on both parts.
-    assert!(
-        total > min && total <= max * (50.0 / 245.0 + 1.0) + 1e-3,
-        "{w:?}"
-    );
+    assert!(total > min && total <= max * (50.0 / 245.0 + 1.0) + 1e-3);
 
     let boar = db.get("records/creatures/enemies/boar_a01.dbr").unwrap();
     let mut atk = combat::Attack {
@@ -161,10 +163,7 @@ fn player_hits_boar_with_starting_sword() {
     // Seed 42's next draws land the hit (OA 155 vs DA 100).
     let mut r = combat::HitResult::default();
     combat::take_attack(&formulas, &mut atk, &mut def, &mut rng, &mut r);
-    assert!(r.miss.is_none(), "seed 42 should hit: {r:?}");
+    assert!(r.miss.is_none());
     let dealt: f32 = r.applied.iter().map(|a| a.1).sum();
-    assert!(
-        dealt > 0.0 && (100.0 - def.life - dealt).abs() < 1e-3,
-        "{r:?}"
-    );
+    assert!(dealt > 0.0 && (100.0 - def.life - dealt).abs() < 1e-3);
 }

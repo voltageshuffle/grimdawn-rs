@@ -8,15 +8,17 @@ use gd_game::trade::{FactionView, TradeOpen};
 
 /// The edit boxes' clipboard (vendor search, stack window, devotion search). PORT: process-local; the engine uses
 /// the OS one.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Clipboard(pub String);
+anvil_ecs::resources!(Clipboard);
 
 /// The NPC windows' input (merchant, stash, crafting panels): the systems that
 /// take only the clicks no window took order after it (`ui/apply.rs` `world_click`).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TradeInputSet;
+anvil_ecs::system_sets!(TradeInputSet);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
     Craft,
@@ -28,7 +30,7 @@ pub enum Panel {
     Reroll,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Button {
     Tab(Panel),
     Kind(gd_game::reroll::Kind),
@@ -44,7 +46,7 @@ pub enum Button {
     Close,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Trade {
     pub open: Option<TradeOpen>,
     pub version: u64,
@@ -88,9 +90,10 @@ pub struct Trade {
     pub illusion: crate::state::illusion::IllusionView,
     pub search: TradeSearch,
 }
+anvil_ecs::resources!(Trade);
 
 /// Whose stock a search ran over.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SearchSource {
     Vendor(gd_formats::sym::Sym),
     Stash { transfer: bool },
@@ -114,14 +117,14 @@ impl TradeSearch {
     }
 }
 
-#[derive(Message)]
 pub struct DismissPrompt;
+anvil_ecs::messages!(DismissPrompt);
 
 /// The dialog manager's box over the vendor / caravan window (`ui/confirm.rs`); it takes every click while up,
 /// Esc and its close button answer No (the binary's `trade_clicks`). `BuyPage`: the caravan's buy tab question
 /// `tagTransferPurchase01` with the cost (`gd_game_core::stash::StashRequest::BuyPage`, sent on Yes); `Message`: an
 /// Ok box, a refusal of gd-game ([`gd_game::trade::TradeRefused`]) or the buy tab's short-of-gold box.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
     BuyPage { transfer: bool, cost: u64 },
     Message(gd_game::trade::TradeRefused),
@@ -196,7 +199,7 @@ impl Trade {
     }
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct TradeLayout {
     pub window: Option<URect>,
     pub grid: Option<(URect, f32)>,
@@ -224,3 +227,4 @@ pub struct TradeLayout {
     pub search: Option<URect>,
     pub clear_search: Option<URect>,
 }
+anvil_ecs::resources!(TradeLayout);

@@ -18,7 +18,7 @@ const BITMAP_POINTS: usize = 64 * 256;
 /// At most this many candidates are sorted rather than ordered through the bitmap.
 const SORT_CANDIDATES: usize = 32;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Grid {
     cell: f32,
     /// Buckets − 1 (a power of two minus one).
@@ -44,7 +44,7 @@ impl Grid {
 
     /// [`Self::new`] over the same input, in place, reusing the allocations.
     pub fn rebuild(&mut self, cell: f32, points: impl IntoIterator<Item = V2>) {
-        debug_assert!(cell > 0.0, "grid cell {cell}");
+        debug_assert!(cell > 0.0);
         self.cell = cell;
         let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
         self.cells.clear();

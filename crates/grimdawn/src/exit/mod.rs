@@ -79,13 +79,13 @@ fn end_session(world: &mut World) {
     world.remove_non_send::<gd_game_core::story::StoryRuntime>();
     reset::<gd_ui::state::trade::Trade>(world);
     reset::<crate::casting::MoveKeyHeld>(world);
-    reset::<gd_game::movement::MouseCommand>(world);
+    reset::<gd_game_actors::movement::MouseCommand>(world);
     reset::<crate::player::GroundMemo>(world);
     reset::<gd_render::decal::DecalReceivers>(world);
     reset::<gd_ui::state::pets::PetSelection>(world);
     reset::<gd_ui::state::ascendant::AltarMenu>(world);
     reset::<crate::doors::PendingTravel>(world);
-    reset::<gd_game::teleport::TeleportActivity>(world);
+    reset::<gd_game_actors::teleport::TeleportActivity>(world);
     reset::<gd_world::TravelPreload>(world);
     reset::<gd_world::Lingering>(world);
     reset::<gd_game_core::day_clock::TimeOfDay>(world);
@@ -107,7 +107,7 @@ fn end_session(world: &mut World) {
     remove::<crate::video::Playing>(world);
     remove::<gd_game_core::backdrop::MenuBackdrop>(world);
     reset::<crate::casting::DropDecals>(world);
-    reset::<gd_game::weapon_pool::PoolRng>(world);
+    reset::<gd_game_actors::weapon_pool::PoolRng>(world);
     world.resource_mut::<gd_audio::Sounds>().listener = Default::default();
     crate::ui::reset_session(world);
     gd_world::open_world(world);
@@ -173,6 +173,7 @@ const KEEP: &[&str] = &[
     "grimdawn::dev::autoshot::Shot",
     // One benchmark run per process (`GD_BENCH` exits when it is done).
     "grimdawn::dev::bench::Bench",
+    "grimdawn::dev::horde::Horde",
     "gd_game_core::visuals::ShotTrigger",
     "gd_audio::Sounds",
     // The host's; the options window refreshes it.
@@ -194,11 +195,11 @@ const KEEP: &[&str] = &[
     "gd_render::water::WaterMaterials",
     "gd_ui::window::WindowPolicy",
     // A cursor into a process-lifetime message queue (a proc left unread names a despawned caster and is skipped).
-    "gd_game::casting::ProcCursor",
+    "gd_game_actors::casting::ProcCursor",
     // The pipeline cache they warm lives for the process.
     "gd_render::see_through::FadeWarm",
     "grimdawn::record_facts::RecordFacts",
-    "gd_game::ragdoll::RagdollView",
+    "gd_game_actors::ragdoll::RagdollView",
     // Rewritten every PreUpdate from the app state (`session::sync_state`).
     "gd_render::model::LoadFast",
 ];

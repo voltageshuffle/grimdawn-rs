@@ -2,23 +2,25 @@
 //! runtime resource and pure story reads. The systems are `gd_game::story`.
 use crate::data::GameData;
 use crate::prelude::*;
-use alloc::borrow::Cow;
+use anvil_platform::borrow::Cow;
 use gd_formats::text::TagTable;
 use gd_story::story::lua::ScriptHost;
 use gd_story::story::{Effect, Story};
 
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct StoryEffect(pub Effect);
+anvil_ecs::messages!(StoryEffect);
 
 /// A notice for the player (a text tag or text): the one way into the HUD's notification queue.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct Notify(pub String);
+anvil_ecs::messages!(Notify);
 
 /// `Engine::ShowCinematicText(headline, subline, type, colour, pushFront)`. Types:
 /// 1 achievement, 2 new mutators / formula learned, 3 reputation, 4 devotion, 5 level up / hero killed / lore bonus,
 /// 6 quest update, 7 difficulty unlocked, 8 transmute, 9 Crucible / Shattered Realm bonus and script texts,
 /// 10 super boss / nemesis spawned (pushed to the front).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct CinematicText {
     pub head: Cow<'static, str>,
     pub sub: Cow<'static, str>,
@@ -26,6 +28,7 @@ pub struct CinematicText {
     pub kind: u32,
     pub front: bool,
 }
+anvil_ecs::messages!(CinematicText);
 
 impl CinematicText {
     pub fn plain(head: impl Into<Cow<'static, str>>, kind: u32) -> Self {
@@ -41,16 +44,17 @@ impl CinematicText {
 
 /// The main player casts a skill record at once on himself (`ActivateSkillConfigCmd`: the Shattered
 /// Realm's buff shrines).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct PlayerSkillCast(pub String);
+anvil_ecs::messages!(PlayerSkillCast);
 
 /// A monster spawned by a script-placed proxy (despawned with the proxy). One whose record has hooks is a
 /// [`StoryActor`] too, armed by its proxy's spawn.
-#[derive(Component)]
 pub struct StoryProxyChild(pub u32);
+anvil_ecs::components!(StoryProxyChild);
 
-#[derive(Component)]
 pub struct StoryActor(pub u32);
+anvil_ecs::components!(StoryActor);
 
 pub const PLAYER_ID: u32 = 0x3fff_ffff;
 
@@ -74,15 +78,16 @@ impl StoryRuntime {
     }
 }
 
-#[derive(Resource)]
 pub struct StorySetUp;
+anvil_ecs::resources!(StorySetUp);
 
 /// A story NPC's own `Skill_AttackRadius` cast in progress.
-#[derive(Component, Clone, Debug)]
+#[derive(Clone)]
 pub struct NpcCast {
     pub skill: gd_formats::sym::Sym,
     pub level_index: usize,
 }
+anvil_ecs::components!(NpcCast);
 
 impl NpcCast {
     pub fn effect(&self, data: &GameData) -> Option<Sym> {
@@ -97,22 +102,23 @@ pub fn owner_skill_level(data: &GameData, record: &str, skill: &str) -> Option<u
     let rec = data.db.get(record)?;
     let slots = if rec.class == "Npc" { 17 } else { 34 };
     (1..=slots)
-        .map_while(|i| rec.str(&format!("skillName{i}")).map(|n| (i, n)))
+        .map_while(|i| rec.str(&text!("skillName", i)).map(|n| (i, n)))
         .find(|(_, n)| n.eq_ignore_ascii_case(skill))
         .and_then(|(i, _)| {
-            let v = rec.get(&format!("skillLevel{i}"))?.first()?;
+            let v = rec.get(&text!("skillLevel", i))?.first()?;
             Some(v.as_f32().map_or(1, |l| l.max(1.0) as u32))
         })
 }
 
 /// `Sync` (the inventory's items into the scripts' state), `Tick` (the scripts run), `Arm` (the story
 /// characters get their fighting state).
-#[derive(crate::prelude::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoryStage {
     Sync,
     Tick,
     Arm,
 }
+anvil_ecs::system_sets!(StoryStage { Sync, Tick, Arm });
 
 /// An objective's shown text (`{^n}` / `^n` become line breaks) with the first condition's count through that
 /// condition's tag (`tagConditionHasKilled` / `tagConditionHasItem`: "{%t0} ({%d1}/{%d2})").

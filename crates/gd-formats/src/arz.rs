@@ -22,8 +22,11 @@
 //!
 //! A record that claims more than [`MAX_RECORD`] decoded bytes is refused.
 use crate::util::{Reader, latin1_static, lz4_block};
-use alloc::{boxed::Box, format, vec::Vec};
-use anyhow::{Context, Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
+use anvil_platform::{format, vec::Vec};
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Most database layers (the install's and each mod's) one process mounts; every [`Side`] has a table
@@ -37,7 +40,7 @@ static LAYER_LEN: [AtomicU32; MAX_LAYERS] = [const { AtomicU32::new(0) }; MAX_LA
 /// A new layer id; its records are counted by [`set_layer_len`].
 pub(crate) fn alloc_layer() -> u32 {
     let l = LAYERS.fetch_add(1, Ordering::Relaxed);
-    assert!((l as usize) < MAX_LAYERS, "too many database layers");
+    assert!((l as usize) < MAX_LAYERS);
     l
 }
 
@@ -47,22 +50,22 @@ pub(crate) fn set_layer_len(layer: u32, len: u32) {
 
 /// Records [`Record::derive`] gives a slot, in one shared layer; later ones have none.
 const DERIVED_MAX: u32 = 8192;
-static DERIVED_LAYER: spin::Once<u32> = spin::Once::new();
+static DERIVED_LAYER: anvil_platform::sync::Once<u32> = anvil_platform::sync::Once::new();
 static DERIVED_NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// A record's place in its database layer: `layer` is [`alloc_layer`]'s id, `index` the dense record index.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Slot {
     pub layer: u32,
     pub index: u32,
 }
 
 /// A consumer's values derived from records, one `Once<T>` per record of each layer (see the module doc).
-pub struct Side<T>([spin::Once<Box<[spin::Once<T>]>>; MAX_LAYERS]);
+pub struct Side<T>([anvil_platform::sync::Once<Vec<anvil_platform::sync::Once<T>>>; MAX_LAYERS]);
 
 impl<T> Side<T> {
     pub const fn new() -> Self {
-        Self([const { spin::Once::new() }; MAX_LAYERS])
+        Self([const { anvil_platform::sync::Once::new() }; MAX_LAYERS])
     }
 }
 
@@ -73,11 +76,11 @@ impl<T> Default for Side<T> {
 }
 
 impl<T: Send + Sync> Side<T> {
-    fn cell(&self, rec: &Record) -> Option<&spin::Once<T>> {
+    fn cell(&self, rec: &Record) -> Option<&anvil_platform::sync::Once<T>> {
         let Slot { layer, index } = rec.slot?;
         let table = self.0[layer as usize].call_once(|| {
             (0..LAYER_LEN[layer as usize].load(Ordering::Relaxed))
-                .map(|_| spin::Once::new())
+                .map(|_| anvil_platform::sync::Once::new())
                 .collect()
         });
         Some(&table[index as usize])
@@ -118,7 +121,7 @@ impl<T> core::ops::Deref for Derived<'_, T> {
 /// The most decoded bytes of one record (a hundredfold the largest known one).
 pub const MAX_RECORD: u32 = 4 << 20;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct RecordHeader {
     pub name: u32,
     pub class: &'static str,
@@ -204,12 +207,6 @@ impl FromIterator<RawValue> for Values {
     }
 }
 
-impl core::fmt::Debug for Values {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
 /// FNV-1a of the ASCII-lowercased key (keys compare with `eq_ignore_ascii_case`).
 #[inline]
 fn key_hash(key: &str) -> u32 {
@@ -218,7 +215,7 @@ fn key_hash(key: &str) -> u32 {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum RawValue {
     Int(i32),
     Float(f32),
@@ -228,7 +225,7 @@ pub enum RawValue {
 
 impl Arz {
     pub fn open(path: &str) -> Result<Self> {
-        let data = anvil_platform::fs::read(path).with_context(|| format!("read {path}"))?;
+        let data = anvil_platform::fs::read(path).with_context(|| format!("read ", path))?;
         Self::parse(data)
     }
 
@@ -238,7 +235,7 @@ impl Arz {
         let magic = r.u16()?;
         let version = r.u16()?;
         if magic != 2 || version != 3 {
-            bail!("unsupported ARZ header {magic}/{version}");
+            bail!("unsupported ARZ header ", magic, "/", version);
         }
         let rec_start = r.u32()? as usize;
         let _rec_size = r.u32()?;
@@ -262,8 +259,11 @@ impl Arz {
             let name = r.u32()?;
             if name as usize >= strings.len() {
                 bail!(
-                    "record name {name} outside the string table ({})",
-                    strings.len()
+                    "record name ",
+                    name,
+                    " outside the string table (",
+                    strings.len(),
+                    ")"
                 );
             }
             let len = r.u32()? as usize;
@@ -299,8 +299,11 @@ impl Arz {
     fn string(&self, i: u32) -> Result<&'static str> {
         self.strings.get(i as usize).copied().with_context(|| {
             format!(
-                "string {i} outside the string table ({})",
-                self.strings.len()
+                "string ",
+                i,
+                " outside the string table (",
+                self.strings.len(),
+                ")"
             )
         })
     }
@@ -312,12 +315,16 @@ impl Arz {
             .and_then(|end| self.data.get(start..end))
             .with_context(|| {
                 format!(
-                    "record data ({} bytes at {start:#x}) past end of file",
-                    h.compressed
+                    "record data (",
+                    h.compressed,
+                    " bytes at ",
+                    "0x",
+                    Hex(start),
+                    ") past end of file"
                 )
             })?;
         if h.size > MAX_RECORD {
-            bail!("record of {} bytes exceeds {MAX_RECORD}", h.size);
+            bail!("record of ", h.size, " bytes exceeds ", MAX_RECORD);
         }
         let buf = lz4_block(src, h.size as usize)?;
         let mut r = Reader::new(&buf);
@@ -330,7 +337,7 @@ impl Arz {
                 1 => RawValue::Float(f32::from_bits(raw)),
                 2 => RawValue::Str(self.string(raw)?),
                 3 => RawValue::Bool(raw != 0),
-                _ => bail!("unknown value type {ty}"),
+                _ => bail!("unknown value type ", ty),
             })
         };
         while r.remaining() >= 8 {
@@ -385,16 +392,6 @@ impl Clone for Record {
             self.fields.clone(),
             self.keys.clone(),
         )
-    }
-}
-
-impl core::fmt::Debug for Record {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Record")
-            .field("name", &self.name)
-            .field("class", &self.class)
-            .field("fields", &self.fields)
-            .finish()
     }
 }
 
@@ -537,7 +534,8 @@ impl RawValue {
 #[cfg(test)]
 mod index_tests {
     use super::*;
-    use alloc::string::ToString;
+    use anvil_platform::string::StrExt;
+    use anvil_platform::string::ToString;
 
     /// The lookup without the index: the first case-insensitive match in field order.
     fn linear<'a>(r: &'a Record, key: &str) -> Option<&'a [RawValue]> {
@@ -555,21 +553,23 @@ mod index_tests {
                 k.to_ascii_uppercase(),
                 k.to_ascii_lowercase(),
             ] {
-                assert_eq!(r.get(&q), linear(r, &q), "{} {q}", r.name);
+                assert!(r.get(&q) == linear(r, &q));
             }
-            let missing = format!("{k}#");
-            assert_eq!(r.get(&missing), None);
+            let missing = format!(k, "#");
+            assert!(r.get(&missing).is_none());
         }
     }
 
-    #[test]
+    #[test_case]
     fn indexed_get_equals_the_linear_scan_on_game_records() {
         let Some(root) = crate::testdata::game() else {
             return;
         };
-        let db = Arz::open(&anvil_platform::path::join(&root, "database/database.arz")).unwrap();
+        let db = Arz::open(&anvil_platform::path::join(&root, "database/database.arz"))
+            .ok()
+            .unwrap();
         for h in db.records.iter().step_by(97) {
-            agrees(&db.decode(h).unwrap());
+            agrees(&db.decode(h).ok().unwrap());
         }
     }
 }

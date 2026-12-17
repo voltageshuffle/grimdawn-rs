@@ -49,9 +49,9 @@
 //! stores them: "Show FPS" (`showFPS`) on the Interface tab, "FPS Limit" (`maxFPS`; Off = 0, uncapped) on the
 //! Video tab.
 //!
-//! Hover, slider drags, list scrolls and the draft's values never rebuild: [`live`] updates them in place, so the
+//! Hover, slider drags, list scrolls and the draft's values never rebuild: [`mod@live`] updates them in place, so the
 //! hits of what moves (knobs, list rows, the key list's thumb) are stored at value / scroll 0 and [`hit_at`]
-//! places them where [`live`] draws them. The controls' rollovers are the menu manager's shared box with its
+//! places them where [`mod@live`] draws them. The controls' rollovers are the menu manager's shared box with its
 //! 500 ms one-shot delay. PORT: the dropdown value and the open list's rows are ellipsised to their box's inner
 //! width (`UITextBox::TruncateLine`); a hovered row shows its full label in the rollover box.
 mod bindings;
@@ -148,7 +148,7 @@ fn open_window(mut commands: Commands, hooks: Res<gd_game_core::hooks::Hooks>) {
     });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Tab(Tab),
     Check(Opt),
@@ -172,7 +172,7 @@ enum Hit {
     KeyTrack,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct OptionsLayout {
     hits: Vec<(URect, Hit)>,
     tips: Vec<(URect, String)>,
@@ -187,6 +187,7 @@ pub struct OptionsLayout {
     drop_clip: URect,
     drop_rows: Vec<String>,
 }
+anvil_ecs::resources!(OptionsLayout);
 
 fn scrolled(scroll: usize, lines: f32, max: usize) -> usize {
     ((scroll as f32 - lines.signum() * lines.abs().ceil()).max(0.0) as usize).min(max)

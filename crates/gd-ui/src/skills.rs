@@ -53,7 +53,7 @@
 //! on key 16 and otherwise forwards to it; the pane's and the buttons' (`UIWidget::HandleKeyEvent`) only forward keys
 //! 21 / 22 to their parent. The window never binds a hot slot: `PlayerHotSlotCtrl::SetHotSlot` / `SetPrimarySlot` /
 //! `SetSecondarySlot` are called from `HotSlotButton::SetOption` alone, whose callers are the HUD's slot pick list
-//! (`ui::hotbar_pick`, `gd_game::hotbar`). Reclamation mode (at a spirit guide, `ui::reclamation`, rules
+//! (`ui::hotbar_pick`, `gd_game_actors::hotbar`). Reclamation mode (at a spirit guide, `ui::reclamation`, rules
 //! `gd_sim::reclamation`): the reallocation background without the class image, red / green frames, the money and price
 //! texts, a click refunds a point and the tooltip ends in the reclaim line.
 //!
@@ -75,7 +75,7 @@ use gd_sim::skills::{class_trees, masteries_allowed, tree_skills};
 pub const MASTER: &str = "records/ui/skills/skills_mastertable.dbr";
 const BASE_PANE: &str = "records/ui/skills/classcommon/skills_classpanelconfiguration.dbr";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum SkillHit {
     Tab(u8),
     Devotion,
@@ -94,12 +94,13 @@ pub enum SkillHit {
     Close,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct SkillLayout {
     pub window: Option<URect>,
     pub hits: Vec<(SkillHit, URect)>,
     pub masteries: Vec<(u8, URect)>,
 }
+anvil_ecs::resources!(SkillLayout);
 
 fn button_sound(ui: &mut Ui, r: URect, rec: &str) {
     if let Some(b) = ui.record(rec) {
@@ -166,7 +167,7 @@ pub fn build(
     let tab_style = "records/ui/styles/text/style_special_classtabs.dbr";
     let mut segs = Vec::new();
     for i in 1..=ntabs {
-        let key = format!("skillsTab{i}Button");
+        let key = format!("skillsTab", i, "Button");
         let Some(Widget::Button { up, down, x, y, .. }) = ui.widget(field(&key)) else {
             continue;
         };
@@ -175,7 +176,7 @@ pub fn build(
         };
         let title = match &panes[i - 1] {
             Some((n, _)) => ui
-                .record(field(&format!("skillCtrlPane{n}")))
+                .record(field(&text!("skillCtrlPane", n)))
                 .and_then(|t| t.str("skillTabTitle"))
                 .map(|t| ui.fonts.tag(t).to_string())
                 .unwrap_or_default(),
@@ -246,7 +247,7 @@ pub fn build(
         Some((n, tree)) => mastery_pane(
             ui,
             values,
-            field(&format!("skillCtrlPane{n}")),
+            field(&text!("skillCtrlPane", n)),
             tree,
             pane_o,
             level,
@@ -319,7 +320,7 @@ pub fn build(
             let tb = TextBox::from_record(r);
             let n = values.skill_points;
             let text = if n == 0 {
-                format!("^r{}", ui.fonts.tag("NoSkillPointsAvailable"))
+                format!("^r", ui.fonts.tag("NoSkillPointsAvailable"))
             } else {
                 let tag = if n == 1 {
                     "SkillPointsAvailableSingular"
@@ -352,7 +353,7 @@ fn reclaim_texts(
     let field = |k: &str| base.and_then(|b| b.str(k));
     let money = super::overhead::thousands(values.gold as i64);
     let gold = if values.gold == 0 {
-        format!("^r{money}")
+        format!("^r", money)
     } else {
         money
     };
@@ -544,13 +545,12 @@ fn mastery_pane(
     // widgets take the pane's `peekThroughColor` as their colour override (`UISkillPane::Load` sets
     // `TextWidget.color` / `overrideColor`; `UITextStaticString::Draw` renders with it), so each mastery has its own.
     for (i, lv) in tiers.iter().enumerate() {
-        let Some(r) = bs(&format!("masteryMilestoneNumber{}", i + 1)).and_then(|p| ui.record(p))
-        else {
+        let Some(r) = bs(&text!("masteryMilestoneNumber", i + 1)).and_then(|p| ui.record(p)) else {
             continue;
         };
         let tb = TextBox::from_record(r);
         if let Some(style) = tb.style.clone() {
-            ui.text_colored(&tb, &style, po, &lv.to_string(), Some(pt_rgb));
+            ui.text_colored(&tb, &style, po, &text!(lv), Some(pt_rgb));
         }
     }
     let level_fmt = ui.fonts.tag("SkillLevelFormat").to_string();
@@ -638,8 +638,9 @@ fn mastery_pane(
         let mut owner: Vec<Option<usize>> = vec![None; entries.len()];
         let width = |ui: &mut Ui, t: &str| ui.image(t).map_or(0.0, |(_, s)| s.x as f32);
         for (ei, e) in entries.iter().enumerate() {
-            let mut on: alloc::collections::VecDeque<&'static str> = e.on.iter().copied().collect();
-            let mut off: alloc::collections::VecDeque<&'static str> =
+            let mut on: anvil_platform::collections::Deque<&'static str> =
+                e.on.iter().copied().collect();
+            let mut off: anvil_platform::collections::Deque<&'static str> =
                 e.off.iter().copied().collect();
             let mut budget = on.len() as i32;
             let mut chain = vec![ei];
@@ -817,12 +818,13 @@ fn mastery_pane(
             };
             if let Some(c) = frame {
                 let key = format!(
-                    "{c}{}Bitmap",
+                    c,
                     if br.f32("isCircular").unwrap_or(0.0) > 0.0 {
                         "Round"
                     } else {
                         ""
-                    }
+                    },
+                    "Bitmap"
                 );
                 if let Some(Widget::Bitmap {
                     bitmap,
@@ -866,11 +868,10 @@ fn mastery_pane(
                 None
             };
             let text = format!(
-                "{}{}",
                 if excess { "^r" } else { "" },
                 level_fmt
-                    .replace("%d0", &shown.to_string())
-                    .replace("%d1", &max.to_string())
+                    .replace("%d0", &text!(shown))
+                    .replace("%d1", &text!(max))
             );
             let at = Vec2::new(po.x + ui.sc(x), po.y + ui.sc(y));
             match font {
@@ -971,13 +972,14 @@ fn select_pane(
     }
 }
 
+anvil_ecs::system_param! {
 /// The windows drawn above this one that its policy row leaves open: the local map and the quest journal.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct Above<'w> {
     map: Res<'w, crate::state::map::MapWindow>,
     rift: Res<'w, gd_game::riftgates::RiftgateMap>,
     journal: Res<'w, super::quests::QuestJournal>,
     journal_layout: Res<'w, super::quests::JournalLayout>,
+}
 }
 
 impl Above<'_> {
@@ -1181,7 +1183,7 @@ pub fn tooltip(
         let pet_bonuses = player
             .iter()
             .next()
-            .map(|(_, l)| gd_game::pets::pet_bonuses(data, l))
+            .map(|(_, l)| gd_game_actors::pets::pet_bonuses(data, l))
             .unwrap_or_default();
         let pet_bonuses: Vec<_> = pet_bonuses.iter().map(|(r, li)| (&**r, *li)).collect();
         let trees = data.skill_trees();
@@ -1222,7 +1224,7 @@ pub fn tooltip(
         return;
     }
     for l in &lines {
-        debug!("skill tip: {}", l.text);
+        debug!("skill tip: ", l.text);
     }
     canvas.show(
         super::tip::TipOwner::Skills,

@@ -1,17 +1,14 @@
 //! Memory audit (`GD_MEM_*`): what holds the process' memory, and a scripted session that moves it.
-//! - `GD_MEM_LOG=<secs>` logs `mem:` every `secs`: the resident set, glibc's heap (bytes in use, free bytes the
-//!   allocator keeps, mmapped blocks), the engine asset counts (images with their CPU bytes and an estimate of their GPU
-//!   bytes), the loaded levels and the caches' live entries (textures, models, meshes, animations, sounds, effects,
-//!   terrain layers). `GD_MEM_TRIM`
-//!   returns the allocator's free memory first (`malloc_trim`), which separates retention from live data. With
-//!   jemalloc preloaded and its profiler on (`LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true,...`), each
-//!   log also dumps a heap profile (`prof.dump`, read with `jeprof`).
+//! - `GD_MEM_LOG=<secs>` logs `mem:` every `secs`: the resident set, the engine heap (`anvil_platform::heap::stats`:
+//!   small blocks out, free bytes the allocator keeps committed, large blocks' pages), the engine asset counts
+//!   (images with their CPU bytes and an estimate of their GPU bytes), the loaded levels and the caches' live entries
+//!   (textures, models, meshes, animations, sounds, effects, terrain layers). `GD_MEM_TRIM` returns the
+//!   allocator's free memory first (`heap::trim`), which separates retention from live data.
 //! - `GD_MEM_TOUR=<n>@<secs>` travels to `n` riftgates spread over the map's index, `secs` after each arrival.
 //! - `GD_MEM_EXIT=<secs>`: the first session exits to the main menu `secs` after it began (after the tour), and the
 //!   same character starts again from the menu 5 s later.
 //!
-//! The resident set reads `/proc`, the heap figures and the trim are glibc's and the profile dump needs `dlsym`:
-//! elsewhere (Windows) they log 0 / are skipped.
+//! The resident set reads `/proc`: elsewhere (Windows) it logs 0.
 use crate::prelude::*;
 use gd_game_core::hooks::Hooks;
 use gd_ui::state::session::AppState;
@@ -27,73 +24,11 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-fn rss_mb() -> f64 {
+pub(super) fn rss_mb() -> f64 {
     anvil_platform::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
         .map_or(0.0, |pages| pages * 4096.0 / 1.0e6)
-}
-
-/// jemalloc's `mallctl` when it is the process' allocator (preloaded).
-#[cfg(unix)]
-fn jemalloc_dump() -> bool {
-    type Mallctl = unsafe extern "C" fn(
-        *const libc::c_char,
-        *mut libc::c_void,
-        *mut usize,
-        *mut libc::c_void,
-        usize,
-    ) -> libc::c_int;
-    // SAFETY: `dlsym` only reads the symbol table (`RTLD_DEFAULT` searches the loaded images);
-    // a null result is checked below.
-    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallctl".as_ptr()) };
-    if sym.is_null() {
-        return false;
-    }
-    // SAFETY: `sym` is non-null (checked above) and is jemalloc's `mallctl`, whose C ABI matches
-    // the `Mallctl` fn type.
-    let mallctl: Mallctl = unsafe { core::mem::transmute(sym) };
-    // SAFETY: `mallctl` is the resolved symbol; the name is a static NUL-terminated string and the
-    // out pointers/sizes follow the jemalloc API (null where the value is unused).
-    unsafe {
-        mallctl(
-            c"prof.dump".as_ptr(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            0,
-        ) == 0
-    }
-}
-
-#[cfg(not(unix))]
-fn jemalloc_dump() -> bool {
-    false
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn heap_bytes() -> (usize, usize, usize) {
-    // SAFETY: plain libc allocator-statistics call with no memory-safety invariants.
-    let heap = unsafe { libc::mallinfo2() };
-    (heap.uordblks, heap.fordblks, heap.hblkhd)
-}
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn heap_bytes() -> (usize, usize, usize) {
-    (0, 0, 0)
-}
-
-/// Returns glibc's free heap pages to the system (`malloc_trim`); false where there is no such call.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim() -> bool {
-    // SAFETY: plain libc call with no memory-safety invariants (releases free heap pages).
-    unsafe { libc::malloc_trim(0) };
-    true
-}
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn trim() -> bool {
-    false
 }
 
 fn gpu_bytes(img: &Image) -> u64 {
@@ -141,15 +76,18 @@ fn log(
     *last = now;
     if hooks.audit.mem_trim {
         let (before, t) = (rss_mb(), anvil_platform::time::Instant::now());
-        if trim() {
-            info!(
-                "mem: malloc_trim {:.1} ms, rss {before:.0} -> {:.0} MB",
-                t.elapsed().as_secs_f64() * 1e3,
-                rss_mb()
-            );
-        }
+        anvil_platform::heap::trim();
+        info!(
+            "mem: heap trim ",
+            Fixed(t.elapsed().as_secs_f64() * 1e3, 1),
+            " ms, rss ",
+            Fixed(before, 0),
+            " -> ",
+            Fixed(rss_mb(), 0),
+            " MB"
+        );
     }
-    let (heap_used, heap_free, heap_mmap) = heap_bytes();
+    let heap = anvil_platform::heap::stats();
     let mb = |b: usize| b as f64 / 1.0e6;
     let (meshes, images, terrain_mats) = assets;
     let (img_cpu, img_gpu) = images.iter().fold((0usize, 0u64), |(c, g), (_, i)| {
@@ -158,33 +96,51 @@ fn log(
     let (textures, models, bodies, anims, sounds, fx, layers) = caches;
     let (sound_n, sound_bytes) = sounds.footprint();
     let (pfx, fx_tex) = fx.map_or((0, 0), |f| f.count());
-    let dumped = jemalloc_dump();
     info!(
-        "mem: {:?} t {now:.0}s rss {:.0} MB; heap used {:.0} free {:.0} mmap {:.0} MB{}; {} entities, {} levels; \
-         meshes {}, images {} (cpu {:.0} MB, gpu {:.0} MB), terrain mats {}; caches: textures {}, \
-         models {}, bodies {}, anims {}, sounds {} ({:.0} MB), pfx {}, fx textures {}, terrain layers {}",
-        state.get(),
-        rss_mb(),
-        mb(heap_used),
-        mb(heap_free),
-        mb(heap_mmap),
-        if dumped { ", profile dumped" } else { "" },
+        "mem: ",
+        state.get().name(),
+        " t ",
+        Fixed(now, 0),
+        "s rss ",
+        Fixed(rss_mb(), 0),
+        " MB; heap small ",
+        Fixed(mb(heap.small), 0),
+        " free ",
+        Fixed(mb(heap.free), 0),
+        " large ",
+        Fixed(mb(heap.large), 0),
+        " MB; ",
         entities.iter().len(),
+        " entities, ",
         levels.loaded.len(),
+        " levels; meshes ",
         meshes.len(),
+        ", images ",
         images.len(),
-        mb(img_cpu),
-        img_gpu as f64 / 1.0e6,
+        " (cpu ",
+        Fixed(mb(img_cpu), 0),
+        " MB, gpu ",
+        Fixed(img_gpu as f64 / 1.0e6, 0),
+        " MB), terrain mats ",
         terrain_mats.len(),
+        "; caches: textures ",
         textures.count(),
+        ", models ",
         models.count(),
+        ", bodies ",
         bodies.count(),
+        ", anims ",
         anims.count(),
+        ", sounds ",
         sound_n,
-        mb(sound_bytes),
+        " (",
+        Fixed(mb(sound_bytes), 0),
+        " MB), pfx ",
         pfx,
+        ", fx textures ",
         fx_tex,
-        layers.count(),
+        ", terrain layers ",
+        layers.count()
     );
 }
 
@@ -202,7 +158,7 @@ fn tour(
     state: Res<State<AppState>>,
     index: Option<Res<gd_game::riftgates::WaypointIndex>>,
     pending: Res<crate::doors::PendingTravel>,
-    mut out: MessageWriter<gd_game::riftgates::GateTravel>,
+    mut out: MessageWriter<gd_game_core::riftgates::GateTravel>,
     mut local: Local<Tour>,
 ) {
     let Some((n, secs)) = hooks.audit.mem_tour else {
@@ -223,7 +179,7 @@ fn tour(
         local.gates = (0..n)
             .filter_map(|i| gates.get(i * gates.len() / n.max(1)).map(|g| g.1))
             .collect();
-        info!("mem tour: {} riftgates", local.gates.len());
+        info!("mem tour: ", local.gates.len(), " riftgates");
     }
     let now = time.elapsed_secs();
     if pending.0.is_some() {
@@ -235,8 +191,8 @@ fn tour(
         return;
     }
     if let Some(&to) = local.gates.get(local.next) {
-        info!("mem tour: travel {} to {to}", local.next + 1);
-        out.write(gd_game::riftgates::GateTravel(to));
+        info!("mem tour: travel ", local.next + 1, " to ", to);
+        out.write(gd_game_core::riftgates::GateTravel(to));
     }
     local.next += 1;
     local.since = None;

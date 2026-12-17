@@ -16,11 +16,12 @@ use gd_game_core::session::{Choice, GameMode, LoadedCharacter, SessionReady, las
 #[cfg(feature = "dev")]
 use gd_game_core::session::{CustomMap, SessionEpoch, arena_map, mode_for};
 
+anvil_ecs::system_param! {
 /// The session state the rules read beyond the database.
-#[derive(anvil_ecs::system::SystemParam)]
 pub struct Session<'w> {
     pub mode: Res<'w, GameMode>,
     pub altar: Res<'w, gd_game_core::ascendant::AltarState>,
+}
 }
 
 impl Session<'_> {
@@ -43,7 +44,7 @@ impl Session<'_> {
 /// Mounts the session's mod (`Engine::InitializeMod`, or `None`: `RemoveModDirectory`) and drops the caches
 /// built from the other data, render caches included ([`gd_game_core::data::ModCacheDrop`]). No-op when that
 /// mod is already mounted.
-pub fn set_mod_data(world: &mut World, name: Option<&str>) -> anyhow::Result<()> {
+pub fn set_mod_data(world: &mut World, name: Option<&str>) -> anvil_platform::error::Result<()> {
     let data = *world.resource::<gd_game_core::data::GameData>();
     if data.active_mod() == name {
         return Ok(());
@@ -84,7 +85,7 @@ pub fn begin(
     commands.queue(move |world: &mut World| {
         // The menu's save/mod refusal (`Choice::mod_mismatch`), for starts that bypass it.
         if let Some(msg) = choice.mod_mismatch(difficulty) {
-            error!("session: {} does not start: {msg}", choice.name);
+            error!("session: ", choice.name, " does not start: ", msg);
             #[cfg(feature = "dev")]
             if world
                 .resource::<gd_game_core::hooks::Hooks>()
@@ -96,7 +97,12 @@ pub fn begin(
             return;
         }
         if let Err(e) = set_mod_data(world, mod_name.as_deref()) {
-            error!("session: mod {mod_name:?} does not mount, start aborted: {e:#}");
+            error!(
+                "session: mod ",
+                mod_name.as_deref().unwrap_or("-"),
+                " does not mount, start aborted: ",
+                e
+            );
             #[cfg(feature = "dev")]
             if world
                 .resource::<gd_game_core::hooks::Hooks>()
@@ -114,10 +120,13 @@ pub fn begin(
             g.info.last_difficulty = last_difficulty(mode, &choice);
             choice.hardcore = g.header.hardcore != 0;
             info!(
-                "session: {:?} level {} ({}), difficulty {}{}",
+                "session: ",
                 g.header.name,
+                " level ",
                 g.bio.level,
+                " (",
                 g.header.class_tag,
+                "), difficulty ",
                 g.info.difficulty(),
                 if veteran {
                     " (Veteran)"
@@ -131,7 +140,7 @@ pub fn begin(
             world.insert_resource(crate::save::AutoSave::default());
         } else {
             info!(
-                "session: new character {:?}{}",
+                "session: new character ",
                 choice.name,
                 if choice.female { " (female)" } else { "" }
             );
@@ -153,7 +162,7 @@ pub fn begin(
 pub fn end_session_state(world: &mut World) {
     use gd_game_core::session::remove;
     if let Err(e) = set_mod_data(world, None) {
-        error!("session: {e:#}");
+        error!("session: ", e);
     }
     world
         .resource_mut::<gd_game_core::combat::Profiles>()
@@ -164,9 +173,9 @@ pub fn end_session_state(world: &mut World) {
     remove::<crate::save::AutoSave>(world);
     remove::<gd_game_core::session::PlayerStart>(world);
     remove::<gd_game_core::session::DifficultyUnlock>(world);
-    remove::<crate::combo::ComboRules>(world);
-    remove::<crate::devotion::DevotionState>(world);
-    remove::<crate::factions::PlayerFactions>(world);
+    remove::<gd_game_actors::combo::ComboRules>(world);
+    remove::<gd_game_core::devotion::DevotionState>(world);
+    remove::<gd_game_core::factions::PlayerFactions>(world);
     remove::<crate::fog::FogOfWar>(world);
     remove::<crate::illusion::Illusions>(world);
     remove::<gd_game_core::inventory::Inventory>(world);
@@ -188,13 +197,13 @@ pub fn end_session_state(world: &mut World) {
     world.insert_resource(gd_game_core::day_clock::DayClock::default());
     world.insert_resource(gd_game_core::session::Choice::default());
     world.insert_resource(gd_game_core::session::GameMode::default());
-    world.insert_resource(crate::nav::Nav::default());
-    world.insert_resource(crate::collision::WorldCollision::default());
+    world.insert_resource(gd_game_actors::nav::Nav::default());
+    world.insert_resource(gd_game_actors::collision::WorldCollision::default());
     world.insert_resource(gd_game_core::world::ChestStates::default());
     world.insert_resource(crate::doors::DoorStates::default());
     world.insert_resource(crate::save::BoxedItems::default());
-    world.insert_resource(crate::patrol::PatrolGroups::default());
-    world.insert_resource(crate::monsters::ProxyStates::default());
+    world.insert_resource(gd_game_actors::patrol::PatrolGroups::default());
+    world.insert_resource(gd_game_core::monsters::ProxyStates::default());
     world.insert_resource(crate::endless::ShrineMemory::default());
     world.insert_resource(crate::monsters::UnifiedPools::default());
     world.insert_resource(crate::monsters::SetPieceStates::default());
@@ -204,10 +213,10 @@ pub fn end_session_state(world: &mut World) {
     world.insert_resource(crate::loot::DroppedEpics::default());
     world.insert_resource(crate::loot::LevelItems::default());
     world.insert_resource(gd_game_core::ascendant::AltarState::default());
-    world.insert_resource(crate::hotbar::HeldHotSlots::default());
-    world.insert_resource(crate::hotbar::ArmedSlot::default());
-    world.insert_resource(crate::hotbar::WorldCursor::default());
-    world.insert_resource(crate::hotbar::NewMouseCommand::default());
+    world.insert_resource(gd_game_actors::hotbar::HeldHotSlots::default());
+    world.insert_resource(gd_game_actors::hotbar::ArmedSlot::default());
+    world.insert_resource(gd_game_actors::hotbar::WorldCursor::default());
+    world.insert_resource(gd_game_actors::hotbar::NewMouseCommand::default());
     world.insert_resource(crate::sheet_dps::SheetDpsValues::default());
     world.insert_resource(crate::riftgates::RiftgateMap::default());
     world.insert_resource(crate::devotion::DevotionUndo::default());
@@ -216,11 +225,11 @@ pub fn end_session_state(world: &mut World) {
     world.insert_resource(crate::ascendant::DreadCount::default());
     world.insert_resource(crate::nemesis::Nemeses::default());
     // `GameEngine::ClearAllChallengeAreas` (`ExitPlayingMode`).
-    world.insert_resource(crate::challenge_areas::ChallengeAreas::default());
+    world.insert_resource(gd_game_actors::challenge_areas::ChallengeAreas::default());
     // `TickManager::Reset`.
     world.insert_resource(crate::damage_sectors::TickManager::default());
     world.insert_resource(crate::synergy::TeamPool::default());
-    world.insert_resource(crate::graeae::FirstFire::default());
+    world.insert_resource(gd_game_actors::graeae::FirstFire::default());
     world.insert_resource(crate::conversation::Conversation::default());
     world.insert_resource(crate::cauldron::PotionWindow::default());
     world.insert_resource(gd_game_core::world::Broken::default());
@@ -265,11 +274,11 @@ pub fn load_save(
         return;
     };
     match anvil_platform::fs::read(&path)
-        .map_err(anyhow::Error::from)
+        .map_err(anvil_platform::error::Error::from)
         .and_then(|b| Gdc::parse(&b))
     {
         Ok(gdc) => {
-            info!("loaded character {:?} from {path}", gdc.header.name);
+            info!("loaded character ", gdc.header.name, " from ", path);
             // `GD_DIFFICULTY` / `GD_VETERAN` override the save's.
             let (d, vet) = mode_for(&gdc);
             let (d, vet) = (hooks.difficulty.unwrap_or(d), hooks.veteran.unwrap_or(vet));
@@ -285,7 +294,7 @@ pub fn load_save(
             );
         }
         Err(e) => {
-            error!("GD_SAVE {path}: {e:#}");
+            error!("GD_SAVE ", path, ": ", e);
             begin(&mut commands, new, None, 0, false);
         }
     }

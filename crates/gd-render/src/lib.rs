@@ -5,8 +5,18 @@
 //! presentation state (`render::weather::WeatherState`) the app's weather driver writes; the menu backdrop lights
 //! itself through [`gd_game_core::backdrop::MenuBackdrop`].
 #![no_std]
-#![allow(clippy::type_complexity)] // engine query tuples
-extern crate alloc;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
+// Engine system params and query tuples are wide by construction.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
+#[cfg(test)]
+anvil_platform::test_entry!();
 
 #[cfg(all(feature = "aa-none", feature = "aa-fxaa-fast"))]
 compile_error!("features `aa-none` and `aa-fxaa-fast` are alternatives for the same anti-aliasing");
@@ -34,6 +44,7 @@ pub mod prelude {
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
+    pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::Color;
     pub use anvil_scene::math::prelude::*;
@@ -41,7 +52,6 @@ pub mod prelude {
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_scene::window::Window;
     pub use anvil_utils::prelude::*;
-    pub use log::{debug, info, warn};
 }
 
 pub mod beams;

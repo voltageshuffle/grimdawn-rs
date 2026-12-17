@@ -1,5 +1,5 @@
 //! The HUD's hot slot pick list (`hudSlotSelectWindow`): a right click on a hotbar slot (keys 1–0 of the
-//! shown row, left / right mouse) lists what may be bound to it (`gd_game::hotbar::choices`); a pick sends
+//! shown row, left / right mouse) lists what may be bound to it (`gd_game_actors::hotbar::choices`); a pick sends
 //! [`BindSlot`], plays `skillSelectSound` and closes the list; a left click outside it or Esc closes it.
 //! The hovered pick's skill tooltip is shown beside the list. `HotSlotButton::HandleMouseEvent` /
 //! `HotSlotPickList::HandleMouseEvent` / `HotSlotPickList::Fill`.
@@ -20,7 +20,7 @@ use super::slot_select::{Pick, Place};
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
 use gd_formats::ui::Rect as URect;
-use gd_game::hotbar::{
+use gd_game_actors::hotbar::{
     ActivateHotSlot, ArmedSlot, BindSlot, DisarmHotSlot, OptionKind, option_kind,
 };
 use gd_game_core::casting::{Caster, SLOT_LEFT, SLOT_RIGHT, SLOT_ROW2};
@@ -49,24 +49,27 @@ impl Plugin for HotbarPickPlugin {
     }
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PickView {
     pub slot: Option<usize>,
     pub options: Vec<Option<Sym>>,
     pub first: usize,
 }
+anvil_ecs::resources!(PickView);
 
 /// The cursor is over a hot slot button this frame (the HUD takes the mouse events there).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct OverHotSlot(pub bool);
+anvil_ecs::resources!(OverHotSlot);
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct PickLayout {
     pub list: Option<URect>,
     pub picks: Vec<URect>,
     pub paged: super::slot_select::Paged,
     pub scroll: Option<Sym>,
 }
+anvil_ecs::resources!(PickLayout);
 
 pub(super) const PICK_ROOT: RootTag = RootTag("hotbar pick");
 
@@ -176,7 +179,7 @@ fn clicks(
     };
     let open = |view: &mut PickView, slot: usize| {
         view.options =
-            gd_game::hotbar::choices(data.db, loadout, effective, caster, Some(&*inv), slot);
+            gd_game_actors::hotbar::choices(data.db, loadout, effective, caster, Some(&*inv), slot);
         view.slot = Some(slot);
         view.first = 0;
     };
@@ -302,6 +305,7 @@ fn clicks(
     }
 }
 
+anvil_ecs::system_param! {
 /// The HUD windows whose showing drops the armed slot (`UIPlayerHud::OnWindowEvent`, event 1 = shown →
 /// `PlayerHotSlotCtrl::DeactivateActiveSlot`): character, quests, vendor, faction vendor, blacksmith
 /// crafting and Inventor, skills, map (the riftgate map is its world-map mode: one entry), party,
@@ -309,7 +313,6 @@ fn clicks(
 /// menu and options. Not: chat, achievements, and windows outside the listener (conversation, trade,
 /// stack, hot slot pick list, pet menu). Each window's own showing counts (`UIWindow::SetVisible` tells
 /// the listener only when the shown state changes).
-#[derive(anvil_ecs::system::SystemParam)]
 struct DisarmingWindows<'w> {
     panels: Res<'w, super::UiPanels>,
     map: Res<'w, crate::state::map::MapWindow>,
@@ -322,6 +325,7 @@ struct DisarmingWindows<'w> {
     loot: Res<'w, super::lootfilter::LootFilterView>,
     menu: Res<'w, super::gamemenu::GameMenu>,
     options: Res<'w, crate::state::options::OptionsWindow>,
+}
 }
 
 impl DisarmingWindows<'_> {

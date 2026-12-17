@@ -28,7 +28,7 @@ pub const NO_SURFACE: u32 = 100;
 
 /// `PhysicsSurface` values with a foot sound (the `AnimationCallback`
 /// switch; others play and place nothing).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     Grass = 1,
     Dirt = 2,

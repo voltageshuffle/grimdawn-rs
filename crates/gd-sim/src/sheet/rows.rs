@@ -4,7 +4,7 @@
 macro_rules! rows {
     ($($variant:ident = $name:literal,)*) => {
         /// One row of the character window; the page II / III list rows are the `List*` ones (`list.<name>`).
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Row {
             $($variant,)*
         }
@@ -200,12 +200,12 @@ rows! {
 }
 
 /// Row values in row order: the rows a page fills are a few dozen of the [`Row`]s.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Rows<V>(alloc::vec::Vec<(Row, V)>);
+#[derive(Clone, PartialEq)]
+pub struct Rows<V>(anvil_platform::vec::Vec<(Row, V)>);
 
 impl<V> Default for Rows<V> {
     fn default() -> Self {
-        Self(alloc::vec::Vec::new())
+        Self(anvil_platform::vec::Vec::new())
     }
 }
 
@@ -262,7 +262,7 @@ impl<V> Extend<(Row, V)> for Rows<V> {
 
 impl<V> IntoIterator for Rows<V> {
     type Item = (Row, V);
-    type IntoIter = alloc::vec::IntoIter<(Row, V)>;
+    type IntoIter = anvil_platform::vec::IntoIter<(Row, V)>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()

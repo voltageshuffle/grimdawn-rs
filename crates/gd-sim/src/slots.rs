@@ -27,6 +27,7 @@
 //! default `WorldVec3`, which has no region).
 //! `ReleaseSlot` frees the id's slots in every ring.
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 
 pub trait SlotEnv {
     /// The character `id` if it is alive: its position and radius
@@ -38,7 +39,7 @@ pub trait SlotEnv {
     fn can_move_to(&mut self, p: [f32; 3]) -> bool;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SlotMode {
     /// Attack slots: the rings are those of `SetNumSlots` only.
     Attack,
@@ -46,14 +47,14 @@ pub enum SlotMode {
     Defense,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Slot {
     /// The character holding it (0: free).
     id: u64,
     pos: [f32; 3],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Ring {
     slots: Vec<Slot>,
     /// The owner's spot the positions were calculated for.
@@ -62,14 +63,15 @@ struct Ring {
     spacing: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SlotManager {
     mode: SlotMode,
-    rings: Vec<Ring>,
+    /// At most 3: one for [`SlotMode::Attack`], `AddNewRing` stops at 3 for [`SlotMode::Defense`].
+    rings: ArrayVec<Ring, 3>,
 }
 
 /// A request's result: the spot and the character that lost its slot to it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Granted {
     pub pos: [f32; 3],
     pub lost: Option<u64>,
@@ -83,13 +85,14 @@ impl SlotManager {
     pub fn new(mode: SlotMode) -> Self {
         Self {
             mode,
-            rings: Vec::new(),
+            rings: ArrayVec::new(),
         }
     }
 
     /// `SetNumSlots`: a single ring of `n` free slots.
     pub fn set_num_slots(&mut self, n: usize) {
-        self.rings = vec![Ring {
+        self.rings.clear();
+        self.rings.push(Ring {
             slots: vec![
                 Slot {
                     id: 0,
@@ -99,7 +102,7 @@ impl SlotManager {
             ],
             center: [0.0; 3],
             spacing: 0.0,
-        }];
+        });
     }
 
     /// `ReleaseSlot`.

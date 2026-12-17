@@ -15,20 +15,23 @@
 //! complete stream (which the game's reader handles fine).
 use super::cipher::{bytes_to_string, string_to_bytes};
 use crate::util::Reader;
-use alloc::{format, string::String, vec, vec::Vec};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use anyhow::{Context, Result, bail};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{format, string::String, vec, vec::Vec};
 
 pub const MAGIC: u32 = 0x5857_4F46; // "FOWX"
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct FowRegion {
     pub name: String,
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Fow {
     pub version: u32,
     pub regions: Vec<FowRegion>,
@@ -50,11 +53,14 @@ impl Fow {
         // compressed bytes (plus the padding attempts) can actually decode to.
         if size > crate::util::lz4_max_size(file.len() - 4 + 8) {
             bail!(
-                "map.fow: claimed size {size} too large for {} bytes",
-                file.len() - 4
+                "map.fow: claimed size ",
+                size,
+                " too large for ",
+                file.len() - 4,
+                " bytes"
             );
         }
-        if let Ok(v) = lz4_flex::block::decompress(&file[4..], size) {
+        if let Some(v) = anvil_codec::lz4::decompress(&file[4..], size) {
             return Ok((v, 0));
         }
         // Game-written files miss exactly 4 bytes; try that first.
@@ -63,7 +69,7 @@ impl Fow {
             padded.clear();
             padded.extend_from_slice(&file[4..]);
             padded.resize(padded.len() + missing, 0);
-            if let Ok(v) = lz4_flex::block::decompress(&padded, size) {
+            if let Some(v) = anvil_codec::lz4::decompress(&padded, size) {
                 return Ok((v, missing));
             }
         }
@@ -78,11 +84,11 @@ impl Fow {
         let mut r = Reader::new(raw);
         let magic = r.u32()?;
         if magic != MAGIC {
-            bail!("not a FOW file (magic {magic:#x})");
+            bail!("not a FOW file (magic ", "0x", Hex(magic), ")");
         }
         let version = r.u32()?;
         if version != 1 {
-            bail!("FOW version {version} not supported");
+            bail!("FOW version ", version, " not supported");
         }
         let n = r.u32()?;
         let mut regions = Vec::new();
@@ -94,7 +100,7 @@ impl Fow {
             regions.push(FowRegion { name, data });
         }
         if r.remaining() != 0 {
-            bail!("{} trailing bytes in FOW payload", r.remaining());
+            bail!(r.remaining(), " trailing bytes in FOW payload");
         }
         Ok(Self { version, regions })
     }
@@ -114,12 +120,12 @@ impl Fow {
         Ok(o)
     }
 
-    /// Re-compresses with lz4_flex and writes the complete stream (see module docs).
+    /// Re-compresses with `anvil_codec::lz4` and writes the complete stream (see module docs).
     /// The payload is identical, the compressed bytes differ from the game's.
     pub fn encode(&self) -> Result<Vec<u8>> {
         let p = self.payload()?;
         let mut o = (p.len() as u32).to_le_bytes().to_vec();
-        o.extend_from_slice(&lz4_flex::block::compress(&p));
+        o.extend_from_slice(&anvil_codec::lz4::compress(&p));
         Ok(o)
     }
 }
@@ -140,7 +146,7 @@ pub const FOG_THRESHOLD: u8 = 0x96;
 /// 255 = fogged, 0 = revealed. `FogOfWar::Initialize`: width = `2 + floor(region_width_m / 8)`
 /// (height likewise from the depth), all 255. Row 0 is the region's far (high z) edge: local
 /// `(x, z)` is `col = trunc(x/8 + 1)`, `row = h - trunc(z/8 + 1) - 1` (`FogOfWar::IsInFog`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct FogGrid {
     pub w: u32,
     pub h: u32,
@@ -172,7 +178,7 @@ impl FogGrid {
         let count = (w as usize)
             .checked_mul(h as usize)
             .filter(|&c| c <= MAX_CELLS)
-            .with_context(|| format!("fog grid {w}x{h} out of range"))?;
+            .with_context(|| format!("fog grid ", w, "x", h, " out of range"))?;
         if n == 0 {
             return Ok(Self {
                 w,
@@ -182,7 +188,7 @@ impl FogGrid {
         }
         let format = r.u32()?;
         if n != count {
-            bail!("fog grid {w}x{h} with {n} cells");
+            bail!("fog grid ", w, "x", h, " with ", n, " cells");
         }
         Ok(match format {
             0 if r.remaining() == n => Self {
@@ -295,7 +301,7 @@ mod tests {
 
     /// A revealed grid survives a whole `map.fow` encode / parse (grid, region, LZ4 file), and the
     /// game-written stream missing its last 4 bytes still decodes (module docs).
-    #[test]
+    #[test_case]
     fn revealed_grid_round_trips() {
         // Reveal rule: full clearing inside 15 m, fading to fog at 30 m.
         let mut g = FogGrid::new(100.0, 100.0);
@@ -310,11 +316,11 @@ mod tests {
                 data: g.encode(),
             }],
         };
-        let file = fow.encode().unwrap();
-        let back = Fow::parse(&file).unwrap();
-        assert_eq!(back, fow);
-        assert_eq!(FogGrid::parse(&back.regions[0].data).unwrap(), g);
-        let (payload, _) = Fow::decompress_lossy(&file[..file.len() - 4]).unwrap();
-        assert_eq!(payload.len(), fow.payload().unwrap().len());
+        let file = fow.encode().ok().unwrap();
+        let back = Fow::parse(&file).ok().unwrap();
+        assert!(back == fow);
+        assert!(FogGrid::parse(&back.regions[0].data).ok().unwrap() == g);
+        let (payload, _) = Fow::decompress_lossy(&file[..file.len() - 4]).ok().unwrap();
+        assert!(payload.len() == fow.payload().ok().unwrap().len());
     }
 }

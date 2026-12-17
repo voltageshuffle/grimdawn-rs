@@ -13,7 +13,7 @@
 //! PORT: the level is the loaded region nearest the entity's position when it appears
 //! ([`Levels::level_at`]; the engine keeps each entity's region pointer).
 use crate::prelude::*;
-use alloc::collections::BTreeMap;
+use anvil_platform::collections::SortedMap;
 use gd_formats::map::sector::{Challenge, DamageSector, LevelLimit, SectorEntry, SectorLayers};
 use gd_formats::map::{MapFile, RegionInfo};
 
@@ -22,25 +22,28 @@ pub const LOAD_RADIUS: f32 = 160.0;
 /// Loaded levels farther than this are unloaded; the gap to [`LOAD_RADIUS`] is hysteresis.
 pub const UNLOAD_RADIUS: f32 = 220.0;
 
-#[derive(Component)]
 pub struct Unload;
+anvil_ecs::components!(Unload);
 
 /// A level's placed chest, breakable, door or physics prop (not a story object's): it goes with level `.0`.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LevelMember(pub usize);
+anvil_ecs::components!(LevelMember);
 
-#[derive(Resource, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct StreamFocus(pub Vec3);
+anvil_ecs::resources!(StreamFocus);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Levels {
     /// Loaded level (region index) → root. Ordered so overlap lookups pick the lowest region.
-    pub loaded: BTreeMap<usize, Entity>,
-    sectors: BTreeMap<usize, (Vec3, Vec3, SectorLayers)>,
+    pub loaded: SortedMap<usize, Entity>,
+    sectors: SortedMap<usize, (Vec3, Vec3, SectorLayers)>,
     pub level_limits: Vec<LevelLimit>,
     pub challenges: Vec<Challenge>,
     pub damages: Vec<DamageSector>,
 }
+anvil_ecs::resources!(Levels);
 
 impl Levels {
     pub fn new(level_limits: Vec<LevelLimit>) -> Self {
@@ -48,16 +51,6 @@ impl Levels {
             level_limits,
             ..Default::default()
         }
-    }
-
-    pub fn with_challenges(mut self, challenges: Vec<Challenge>) -> Self {
-        self.challenges = challenges;
-        self
-    }
-
-    pub fn with_damages(mut self, damages: Vec<DamageSector>) -> Self {
-        self.damages = damages;
-        self
     }
 
     pub fn add(

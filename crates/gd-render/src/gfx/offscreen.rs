@@ -21,12 +21,13 @@
 //!   (a `GlowComposite` triangle on layer 26) is held out of the draw list — the host
 //!   blurs the target and draws the composite through `gfx::glow` after this view.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
 use anvil_gfx::buffer::{ShaderBuffer, ShaderBufferFrame};
 use anvil_gfx::material::MeshMaterial3d;
-use anvil_platform::collections::HashMap;
+use anvil_platform::collections::{HashMap, SmallMap};
 use anvil_scene::assets::{AssetId, Assets};
 use anvil_scene::camera::{Camera, Projection, RenderTarget};
 use anvil_scene::image::Image;
@@ -41,7 +42,6 @@ use super::fx::{FxDraw, FxFrame, FxPipelines};
 use super::palette::{Palette, palette_of};
 use super::world::{WorldDraw, WorldFrame, WorldPipelines};
 use crate::fx::render::ParticleMaterial;
-use crate::model::SkinPalette;
 use crate::prelude::Visibility;
 use crate::render::distort::{DistortMaterial, PostObjectStyle};
 use crate::render::material::GdMaterial;
@@ -169,15 +169,13 @@ pub(super) type CompositeQuery<'w, 's> = Query<
 >;
 
 /// Collect the offscreen views + their draws into `views` (buffers reused); runs after `PostUpdate` (`pose_bodies` has written the palettes).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // engine system params / bundled query tuples
 pub fn collect(
     cams: &CameraQuery,
     meshes: &MeshQuery,
     fx_meshes: &FxMeshQuery,
     distort_meshes: &DistortMeshQuery,
     composites: &CompositeQuery,
-    joints: &Query<&GlobalTransform>,
-    palettes: &Query<&SkinPalette>,
+    skeletons: &super::palette::Skeletons,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     fx_materials: &Assets<ParticleMaterial>,
     composite_materials: &Assets<crate::render::post::GlowComposite>,
@@ -273,9 +271,8 @@ pub fn collect(
             if !v.layers.intersects(&layers) {
                 continue;
             }
-            let pal = palette.get_or_insert_with(|| {
-                skin.and_then(|s| palette_of(s, palettes, joints, bindposes))
-            });
+            let pal = palette
+                .get_or_insert_with(|| skin.and_then(|s| palette_of(s, skeletons, bindposes)));
             if skin.is_some() && pal.is_none() {
                 continue;
             }
@@ -334,7 +331,7 @@ pub fn collect(
             continue;
         }
         let world_from_local = gt.to_matrix();
-        let palette = skin.map(|s| palette_of(s, palettes, joints, bindposes));
+        let palette = skin.map(|s| palette_of(s, skeletons, bindposes));
         // A skinned mesh never draws with a partial palette.
         if matches!(palette, Some(None)) {
             continue;
@@ -396,7 +393,8 @@ pub(super) fn visible(vis: Option<&Visibility>, ivis: Option<&InheritedVisibilit
 
 #[derive(Default)]
 pub struct OffscreenViews {
-    drawers: HashMap<gpu::TextureFormat, Drawer>,
+    // Small: one drawer per colour format an offscreen target uses (two or three).
+    drawers: SmallMap<gpu::TextureFormat, Drawer>,
     depths: HashMap<AssetId<Image>, DepthTarget>,
 }
 
@@ -424,7 +422,6 @@ struct DepthTarget {
 
 impl OffscreenViews {
     /// Draw each view's distortion over its finished target (after the portrait's glow composite).
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn distort(
         &mut self,
         gfx: &gpu::Device,
@@ -479,7 +476,6 @@ impl OffscreenViews {
     /// Upload the bone palettes and record every view into the frame's encoder (before the
     /// window passes). `views` comes from [`collect`] this frame (sorted by camera order); the texture cache must
     /// have run (`GpuTextures::update`) so the targets exist.
-    #[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
     pub fn render(
         &mut self,
         gfx: &gpu::Device,

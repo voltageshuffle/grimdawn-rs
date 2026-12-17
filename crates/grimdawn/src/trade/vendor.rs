@@ -105,7 +105,7 @@ pub(super) fn trade_clicks(
                 sound.write(gd_game_core::visuals::PlaySound { pak, at: None });
             }
             if let (Hit::Yes, Prompt::BuyPage { transfer, cost }) = (hit, prompt) {
-                info!("stash: buying a page for {cost}");
+                info!("stash: buying a page for ", cost);
                 stash_req.write(gd_game_core::stash::StashRequest::BuyPage { transfer });
             }
             trade.prompt = None;
@@ -147,7 +147,10 @@ pub(super) fn trade_clicks(
                 cell: (p.x, p.y),
             });
         }
-        info!("trade test: buying for {buy} (gold {})", progress.gold);
+        info!(
+            "trade test: buying for ",
+            buy, " (gold ", progress.gold, ")"
+        );
         trade.version += 1;
         return;
     }
@@ -197,8 +200,9 @@ pub(super) fn trade_clicks(
         let (left, right) = match scripted {
             Some(c) => {
                 info!(
-                    "scripted stash {} click at {}",
+                    "scripted stash ",
                     if c.right { "right" } else { "left" },
+                    " click at ",
                     c.at
                 );
                 (!c.right, c.right)
@@ -365,7 +369,7 @@ pub(super) fn trade_clicks(
                     break 'hover None;
                 }
                 let Some((item, buy)) = gd_sim::items::market::stock_price(
-                    markets.0.get(&key).map_or(&[][..], Vec::as_slice),
+                    markets.0.get(&key).map_or(&[][..], |p| p.as_slice()),
                     markets.1.get(&key),
                     idb,
                     market.as_str(),
@@ -473,7 +477,7 @@ pub(super) fn trade_done(
     }
     for r in refused.read() {
         if trade.open.is_some() {
-            info!("trade: refused: {}", r.tag);
+            info!("trade: refused: ", r.tag);
             trade.prompt = Some(Prompt::Message(*r));
             trade.confirm_look = Default::default();
             trade.version += 1;

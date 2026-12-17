@@ -164,19 +164,19 @@ fn start_shrine_idle(commands: &mut Commands, rec: &gd_formats::arz::Record, che
     }
 }
 
-#[derive(Component)]
 struct ShownOpen;
+anvil_ecs::components!(ShownOpen);
 
-#[derive(Component)]
 struct ShrineIdleFx(Entity);
+anvil_ecs::components!(ShrineIdleFx);
 
 /// A container's effect state: the running `LockedEffect`, and the seconds an open one still waits before its
 /// attached effects stop.
-#[derive(Component)]
 struct ChestFx {
     locked: Option<Entity>,
     stop: Option<f32>,
 }
+anvil_ecs::components!(ChestFx);
 
 /// An `EffectEntity` of `record` attached at `chest`'s origin; it goes once stopped and finished.
 fn attach_effect(commands: &mut Commands, chest: Entity, record: &'static str) -> Entity {

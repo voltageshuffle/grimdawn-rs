@@ -114,7 +114,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum MenuWindow {
     None,
     Difficulty(DifficultyOption),
@@ -127,7 +127,7 @@ pub enum MenuWindow {
 
 /// The game-mode window's edit (`gamemode_mastertable.dbr`, `GameModeWindow::HandleEvent`):
 /// `arena` is the drop-down item (0 = Random, then offered [`gd_game_core::session::ARENAS`] order).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct GameType {
     pub crucible: bool,
     pub arena: usize,
@@ -239,7 +239,8 @@ fn mod_maps(base: &str, dir: &str, out: &mut Vec<String>) {
                 let head = arc.read_prefix(e, 4).ok();
                 if is_map(head.as_deref()) {
                     out.push(format!(
-                        "{stem}/{}",
+                        stem,
+                        "/",
                         e.name.replace('\\', "/").to_ascii_lowercase()
                     ));
                 }
@@ -248,7 +249,7 @@ fn mod_maps(base: &str, dir: &str, out: &mut Vec<String>) {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct NewCharacter {
     pub name: String,
     pub female: bool,
@@ -256,7 +257,6 @@ pub struct NewCharacter {
     pub error: Option<&'static str>,
 }
 
-#[derive(Resource)]
 pub struct MainMenu {
     pub entries: Vec<Entry>,
     pub selected: usize,
@@ -271,6 +271,7 @@ pub struct MainMenu {
     pub error: Option<String>,
     pub revision: u32,
 }
+anvil_ecs::resources!(MainMenu);
 
 impl MainMenu {
     pub fn current(&self) -> Option<&Entry> {
@@ -308,7 +309,7 @@ impl MainMenu {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Row(usize),
     ScrollUp,
@@ -335,12 +336,13 @@ pub enum Hit {
     Hardcore,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct MenuLayout {
     pub hits: Vec<(URect, Hit)>,
     pub rows: usize,
     pub mod_rows: usize,
 }
+anvil_ecs::resources!(MenuLayout);
 
 impl MenuLayout {
     pub fn at(&self, p: Vec2) -> Option<Hit> {
@@ -370,7 +372,7 @@ pub fn scan_characters(save_dir: &gd_game_core::session::SaveDir) -> (Vec<Entry>
         })
         .collect();
     entries.sort_by_key(|(e, _)| e.gdc.header.name.to_lowercase());
-    info!("menu: {} characters in {}", entries.len(), save_dir.0);
+    info!("menu: ", entries.len(), " characters in ", save_dir.0);
     let latest = entries
         .iter()
         .enumerate()
@@ -474,7 +476,7 @@ fn read_playmenu(
 ) -> Option<gd_formats::save::cpn::PlayMenu> {
     let b = fs::read(&playmenu_path(save_dir)).ok()?;
     gd_formats::save::cpn::PlayMenu::parse(&b)
-        .map_err(|e| warn!("menu: playmenu.cpn: {e:#}"))
+        .map_err(|e| warn!("menu: playmenu.cpn: ", e))
         .ok()
 }
 
@@ -483,7 +485,7 @@ fn write_playmenu(m: &MainMenu, root: &str, save_dir: &gd_game_core::session::Sa
     let pm = m.to_playmenu(read_playmenu(save_dir).unwrap_or_default(), &offered);
     match pm.encode() {
         Ok(b) => gd_game_core::session::write_user_file("menu", &playmenu_path(save_dir), b),
-        Err(e) => error!("menu: playmenu.cpn: {e:#}"),
+        Err(e) => error!("menu: playmenu.cpn: ", e),
     }
 }
 
@@ -721,7 +723,7 @@ fn run_menu(
                         m.select(i, rows);
                         m.window = MenuWindow::None;
                     }
-                    Err(e) => error!("menu: could not create {:?}: {e:#}", choice.name),
+                    Err(e) => error!("menu: could not create ", choice.name, ": ", e),
                 }
             }
         }
@@ -791,10 +793,10 @@ fn run_menu(
                 let path = m.entries[m.selected].path.clone();
                 match delete_character(&save_dir, &path) {
                     Ok(()) => {
-                        info!("menu: deleted {}", path);
+                        info!("menu: deleted ", path);
                         m.entries.remove(m.selected);
                     }
-                    Err(err) => error!("menu: could not delete {}: {err:#}", path),
+                    Err(err) => error!("menu: could not delete ", path, ": ", err),
                 }
                 m.window = if m.entries.is_empty() {
                     MenuWindow::Create(NewCharacter::default())
@@ -923,7 +925,7 @@ pub(crate) fn start(
     veteran: bool,
 ) {
     if let Some(msg) = choice.mod_mismatch(difficulty) {
-        error!("menu: {} does not start: {msg}", choice.name);
+        error!("menu: ", choice.name, " does not start: ", msg);
         commands.queue(move |world: &mut World| {
             let mut m = world.resource_mut::<MainMenu>();
             m.error = Some(msg);
@@ -938,9 +940,8 @@ pub(crate) fn start(
         return;
     }
     commands.queue(move |world: &mut World| {
-        if let Err(e) = gd_world::open_session_map(world, &choice) {
-            let msg = format!("{e:#}");
-            error!("menu: {} does not start: {msg}", choice.map_path());
+        if let Err(msg) = gd_world::open_session_map(world, &choice) {
+            error!("menu: ", choice.map_path(), " does not start: ", msg);
             let mut m = world.resource_mut::<MainMenu>();
             m.error = Some(msg);
             m.revision += 1;
@@ -969,17 +970,21 @@ pub fn arena_map(root: &str, arena: usize) -> String {
 }
 
 /// Removes a character folder, only inside the port's own save folder.
-fn delete_character(save_dir: &gd_game_core::session::SaveDir, gdc: &str) -> anyhow::Result<()> {
-    let dir = path::parent(gdc).ok_or_else(|| anyhow::anyhow!("no folder"))?;
-    anyhow::ensure!(
+fn delete_character(
+    save_dir: &gd_game_core::session::SaveDir,
+    gdc: &str,
+) -> anvil_platform::error::Result<()> {
+    let dir = path::parent(gdc).ok_or_else(|| anvil_platform::err!("no folder"))?;
+    anvil_platform::ensure!(
         CHARACTER_FOLDERS
             .iter()
             .map(|f| save_dir.join(f))
             .any(|root| dir.starts_with(&root) && dir != root),
-        "{dir} is outside {}",
+        dir,
+        " is outside ",
         save_dir.0
     );
-    anyhow::ensure!(
+    anvil_platform::ensure!(
         !dir.contains(gd_game_core::session::LIVE_SAVES),
         "refusing to touch the game's saves"
     );

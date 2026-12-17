@@ -35,11 +35,12 @@
 //! A run leaves only the scripts' quests and tokens and the `PlayStats` endless souls / essence. Here the run
 //! is session state (`gd_story::story::Endless`, [`ProxyStates`], [`ShrineMemory`]); the stamp rule is
 //! [`drop_stale_proxies`].
-use crate::combat::MonsterKilled;
-use crate::monsters::{EndlessProxy, ProxyStates, spawn_state};
+use crate::monsters::{EndlessProxy, spawn_state};
+use gd_game_actors::combat::MonsterKilled;
 use gd_game_core::combat::Dead;
 use gd_game_core::combat::Profiles;
 use gd_game_core::monsters::Monster;
+use gd_game_core::monsters::ProxyStates;
 use gd_game_core::skill_buffs::{ReceivedBuff, ReceivedBuffs};
 use gd_game_core::story::StoryRuntime;
 
@@ -48,7 +49,6 @@ use crate::prelude::*;
 /// The tutorial page the Shattered Realm HUD unlocks when a Shard's boss dies (`tagQuickTip67`).
 pub const BOSS_TUTORIAL_PAGE: u32 = 0x42;
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn activate_proxies(
     mut commands: Commands,
     rt: Option<NonSendMut<StoryRuntime>>,
@@ -56,11 +56,11 @@ pub fn activate_proxies(
     mut states: ResMut<ProxyStates>,
     mut profiles: ResMut<Profiles>,
     rules: Res<gd_game_core::rules::CombatRules>,
-    mut assets: crate::creature::Spawner,
-    factions: Option<Res<crate::factions::PlayerFactions>>,
+    mut assets: gd_game_actors::creature::Spawner,
+    factions: Option<Res<gd_game_core::factions::PlayerFactions>>,
     mode: Res<gd_game_core::session::GameMode>,
     mut anims: ResMut<gd_game_core::character::AnimCache>,
-    mut clips: Local<crate::creature::ClipLists>,
+    mut clips: Local<gd_game_actors::creature::ClipLists>,
     mut new: gd_game_core::session::NewSession,
 ) {
     if new.begun() {
@@ -100,10 +100,10 @@ pub fn activate_proxies(
     // uid → proxy entity, built only while a proxy of the floor is not activated.
     let mut by_uid: Option<anvil_platform::collections::HashMap<_, &EndlessProxy>> = None;
     // PORT: the engine activates the floor's proxies in one frame; here a proxy waits until its monsters'
-    // meshes and clips are parsed ([`crate::creature::ready_to_spawn`]), at most
-    // [`crate::creature::SPAWNS_PER_FRAME`] spawns a frame.
-    let mut budget = crate::creature::SPAWNS_PER_FRAME;
-    let deadline = anvil_platform::time::Instant::now() + crate::creature::CLIPS_BUDGET;
+    // meshes and clips are parsed ([`gd_game_actors::creature::ready_to_spawn`]), at most
+    // [`gd_game_actors::creature::SPAWNS_PER_FRAME`] spawns a frame.
+    let mut budget = gd_game_actors::creature::SPAWNS_PER_FRAME;
+    let deadline = anvil_platform::time::Instant::now() + gd_game_actors::creature::CLIPS_BUDGET;
     for p in floor.proxies.iter_mut().filter(|p| !p.activated) {
         let by_uid = by_uid.get_or_insert_with(|| {
             proxies
@@ -119,7 +119,7 @@ pub fn activate_proxies(
         };
         let mut ready = true;
         for m in list.iter().filter(|m| m.alive && m.pending) {
-            ready &= crate::creature::ready_to_spawn(
+            ready &= gd_game_actors::creature::ready_to_spawn(
                 &mut assets,
                 &mut anims,
                 &mut clips,
@@ -132,10 +132,7 @@ pub fn activate_proxies(
             continue;
         }
         p.activated = true;
-        debug!(
-            "endless: floor {} activates a {:?} proxy {:?}",
-            d.active, p.kind, ep.key
-        );
+        debug!("endless: floor ", d.active, " activates a proxy");
         e.activated.push((d.active, ep.key));
         // `SetActive` restamps it: no longer stale.
         e.stale.retain(|k| *k != ep.key);
@@ -162,7 +159,7 @@ pub fn activate_proxies(
 
 /// The running dungeon's ruleset, loaded once per ruleset record and mode slot and shared by the systems that read
 /// it (`progress`, the dungeon monsters' loot). `progress` drops it with each new session.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct DungeonRules {
     name: String,
     slot: usize,
@@ -170,6 +167,7 @@ pub struct DungeonRules {
     /// `allowedItems` as record ids.
     allowed: gd_formats::sym::SymSet,
 }
+anvil_ecs::resources!(DungeonRules);
 
 impl DungeonRules {
     /// The ruleset record `name` for `slot`.
@@ -200,7 +198,6 @@ impl DungeonRules {
 }
 
 /// Kills, the kill chain's bonus time, floor progress and the boss floor.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn progress(
     mut commands: Commands,
     mut players: Query<(Entity, Option<&mut ReceivedBuffs>), With<gd_game_core::player::Player>>,
@@ -269,7 +266,7 @@ pub fn progress(
             let bonus = rs.bonus_for_class(k.class.name());
             if bonus > 0 && st.game.survival.timer_ms > 0 {
                 st.game.survival.timer_add(bonus);
-                info!("endless: +{bonus} ms bonus time ({})", m.record);
+                info!("endless: +", bonus, " ms bonus time (", m.record, ")");
                 if let Some(t) = rt.tags.get("tagEndlessDungeonHeroBonusTime") {
                     e.texts.push(gd_story::endless::bonus_text(t, None, bonus));
                 }
@@ -313,7 +310,7 @@ pub fn progress(
             .max(0.0) as u32;
         let inc = rec.f32("skillIncrement").unwrap_or(1.0).max(0.0) as u32;
         e.soul_charges = e.soul_charges.saturating_add(inc).min(max);
-        debug!("endless: essence {item}: soul charges {}", e.soul_charges);
+        debug!("endless: essence ", item, ": soul charges ", e.soul_charges);
         if e.soul_charges == 0 {
             continue;
         }
@@ -364,7 +361,10 @@ pub fn progress(
         && st.game.survival.timer_ms > 0
     {
         st.game.survival.timer_add(ms);
-        info!("endless: kill chain of {kills}: +{ms} ms bonus time");
+        info!(
+            "endless: kill chain of ",
+            kills, ": +", ms, " ms bonus time"
+        );
         if let Some(t) = rt.tags.get("tagEndlessDungeonBonusTime") {
             e.texts
                 .push(gd_story::endless::bonus_text(t, Some(kills), ms));
@@ -372,7 +372,10 @@ pub fn progress(
     }
     // The maps start marking the floor's last monsters.
     if !revealed && d.reveal_monsters() {
-        info!("endless: floor {active} at 80 %: its monsters are revealed");
+        info!(
+            "endless: floor ",
+            active, " at 80 %: its monsters are revealed"
+        );
         gd_game_core::visuals::notify(&mut commands, "endlessreveal");
     }
     // Living monsters come from the level state, not the loaded entities (`IsReallyDead` reads the proxy's
@@ -417,7 +420,7 @@ pub fn progress(
             if st.game.survival.timer_ms > 0 {
                 e.bonus_complete = true;
             }
-            info!("endless: the boss is dead (bonus {})", e.bonus_complete);
+            info!("endless: the boss is dead (bonus ", e.bonus_complete, ")");
             finish(d, &mut e.kill_keys, keys, &mut states);
             // `SetEndlessTimer(0, 0, reset 1)` (event 64), then event 67 type 1: the HUD, while shown,
             // unlocks the end-of-Shard tutorial page.
@@ -432,7 +435,10 @@ pub fn progress(
     if d.normal_floor_done(alive(&states, keys, false)) {
         finish(d, &mut e.kill_keys, keys, &mut states);
         d.active += 1;
-        info!("endless: floor {active} done, floor {} is active", d.active);
+        info!(
+            "endless: floor ",
+            active, " done, floor ", d.active, " is active"
+        );
     }
 }
 
@@ -463,7 +469,7 @@ pub fn kill_finished_floor(
         Without<Dead>,
     >,
     mut states: ResMut<ProxyStates>,
-    mut killed: crate::combat::KillWriter,
+    mut killed: gd_game_actors::combat::KillWriter,
 ) {
     let Some(mut rt) = rt else { return };
     let keys = core::mem::take(&mut rt.story.endless.kill_keys);
@@ -475,7 +481,7 @@ pub fn kill_finished_floor(
             continue;
         }
         cb.life = 0.0;
-        crate::combat::kill(
+        gd_game_actors::combat::kill(
             &mut commands,
             e,
             tf.translation,
@@ -528,7 +534,11 @@ pub fn dispel_endless_buffs(
     rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
     players: Query<Entity, With<gd_game_core::player::Player>>,
-    mut buffs: Query<(Entity, &mut ReceivedBuffs, Option<&crate::pets::Pet>)>,
+    mut buffs: Query<(
+        Entity,
+        &mut ReceivedBuffs,
+        Option<&gd_game_actors::pets::Pet>,
+    )>,
 ) {
     use gd_story::story::Effect;
     let (mut souls, mut shrines) = (false, false);
@@ -611,12 +621,12 @@ pub fn dying_penalty(
     mut monsters: Query<
         (
             &mut gd_game_core::combat::Combatant,
-            &crate::combat::MonsterAi,
+            &gd_game_actors::combat::MonsterAi,
         ),
         (
             Without<Dead>,
-            Without<crate::combat::Allied>,
-            With<crate::monsters::InEndlessDungeon>,
+            Without<gd_game_actors::combat::Allied>,
+            With<gd_game_core::monsters::InEndlessDungeon>,
         ),
     >,
 ) {
@@ -643,7 +653,7 @@ pub fn dying_penalty(
     ) else {
         return;
     };
-    info!("endless: died, bonus timer -{} ms", rs.dying_penalty_ms);
+    info!("endless: died, bonus timer -", rs.dying_penalty_ms, " ms");
     st.game.survival.timer_subtract(rs.dying_penalty_ms);
     // `Monster::OnKilledPlayer`: every monster that was after the player heals `healthGainOnKillPct` % of
     // its max life (from `healthGainOnKillDifficulty`; only a monster flagged `inEndlessDungeon` and not of the
@@ -665,12 +675,12 @@ pub fn dying_penalty(
 
 /// An exit gate (`FixedItemDungeonTeleport`): stands where the player was in a finished floor, travels to
 /// the active floor's entrance when used, and goes when its dungeon is over.
-#[derive(Component, Debug)]
 pub struct EndlessGate {
     /// The dungeon stamp (`Dungeon::id`): a gate of an older dungeon is stale.
     pub stamp: u32,
     pub floor: usize,
 }
+anvil_ecs::components!(EndlessGate);
 
 pub const EXIT_GATE_RECORD: &str =
     "records/endlessdungeon/doors/endlessdungeon_riftgate_personal.dbr";
@@ -699,7 +709,7 @@ pub fn exit_gates(
         return;
     };
     if k < d.active && !gates.iter().any(|(_, g)| g.stamp == d.id && g.floor == k) {
-        info!("endless: exit gate for floor {k}");
+        info!("endless: exit gate for floor ", k);
         gd_game_core::visuals::notify(&mut commands, EXIT_GATE_RECORD);
         commands.spawn((
             EndlessGate {
@@ -714,23 +724,22 @@ pub fn exit_gates(
 
 /// `FixedItemDungeonTeleport::RequestToUse`: in reach, the player travels to the active floor's entrance
 /// and the soul buffs are dispelled (the gate is reusable).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_exit_gate(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     gates: Query<(Entity, &GlobalTransform), With<EndlessGate>>,
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<gd_game_core::player::Player>,
     >,
     rt: Option<NonSendMut<StoryRuntime>>,
     data: Res<gd_game_core::data::GameData>,
-    mut travel: MessageWriter<crate::riftgates::GateTravel>,
-    activity: Res<crate::teleport::TeleportActivity>,
+    mut travel: MessageWriter<gd_game_core::riftgates::GateTravel>,
+    activity: Res<gd_game_actors::teleport::TeleportActivity>,
     #[cfg(feature = "dev")] mut fresh: gd_game_core::session::NewSession,
     #[cfg(feature = "dev")] mut tried: Local<Vec<Entity>>,
 ) {
@@ -784,16 +793,15 @@ pub fn use_exit_gate(
         .and_then(|f| f.entrance.as_ref())
         .map(|e| Vec3::from(e.pos));
     if let Some(to) = to {
-        info!("endless: exit gate -> {to:?}");
+        info!("endless: exit gate -> ", to.x, ",", to.z);
         story
             .effects
             .push(gd_story::story::Effect::RemoveEndlessSoulBuffs);
-        travel.write(crate::riftgates::GateTravel(to));
+        travel.write(gd_game_core::riftgates::GateTravel(to));
     }
 }
 
 /// A buff shrine (`EndlessBuffShrine`) placed by a shrine proxy's accessory pool.
-#[derive(Component, Debug)]
 pub struct EndlessShrine {
     pub record: Sym,
     /// `Actor::GetRadius`.
@@ -802,6 +810,7 @@ pub struct EndlessShrine {
     /// The proxy (level, entity index) that placed it.
     pub key: (usize, u32),
 }
+anvil_ecs::components!(EndlessShrine);
 
 impl EndlessShrine {
     /// `EndlessBuffShrine::IsOfInterest`: state 1 (unused), or 4 without the `used` flag (PORT: not traced).
@@ -819,7 +828,10 @@ pub fn spawn_shrine(
     used: bool,
 ) {
     let Some(rec) = db.get(record) else { return };
-    debug!("endless: shrine {record} at {:?}", tf.translation);
+    debug!(
+        "endless: shrine ",
+        record, " at ", tf.translation.x, ",", tf.translation.z
+    );
     let radius = gd_game_core::combat::get_radius(Some(rec), gd_game_core::combat::ACTOR_RADIUS);
     commands.spawn((
         tf,
@@ -840,7 +852,7 @@ pub fn spawn_shrine(
 /// once the stamp is stale (`EndlessBuffShrine::UpdateSelf`), so all of it resets with the next dungeon.
 /// `EndlessBuffShrine::SaveState` keeps its state in the level state, so a used shrine stays used when its
 /// level streams back in.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ShrineMemory {
     dungeon: Option<u32>,
     /// The accessory pools picked (`InitializeAccessoryPool` excludes them).
@@ -848,13 +860,15 @@ pub struct ShrineMemory {
     chosen: anvil_platform::collections::HashSet<(usize, u32)>,
     used: anvil_platform::collections::HashSet<(usize, u32)>,
 }
+anvil_ecs::resources!(ShrineMemory);
 
 /// A shrine proxy ran: the shrine appears at its spot (`proxyActivateSound` plays there).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub struct ShrineProxyRan {
     pub record: String,
     pub at: Vec3,
 }
+anvil_ecs::messages!(ShrineProxyRan);
 
 /// A new dungeon (another stamp) ends the shrines of the old one and clears [`ShrineMemory`]; the proxies the
 /// old dungeon activated become stale ([`drop_stale_proxies`]).
@@ -926,7 +940,6 @@ pub fn drop_stale_proxies(
 /// `ProxyEndless::InitializeAccessoryPool`: at activation the proxy picks an accessory pool the dungeon has
 /// not used yet; the shrine rolled at level load keeps only its spot. With every pool used there is no
 /// candidate and the proxy places no shrine ([`gd_sim::proxy::pick_endless_accessory`]).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn spawn_activated_shrines(
     mut commands: Commands,
     rt: Option<NonSend<StoryRuntime>>,
@@ -976,7 +989,7 @@ pub fn spawn_activated_shrines(
                     return true;
                 }
                 let Some(new) = item.take() else {
-                    debug!("endless: proxy {key:?} places no shrine");
+                    debug!("endless: proxy places no shrine");
                     return false;
                 };
                 *rec = new;
@@ -1053,15 +1066,14 @@ pub fn shrine_shield(
 /// the main player, who casts the record's `skillName` (a `Skill_BuffOther`) on itself;
 /// `Skill_BuffOther::ActivateNow` buffs every friend within `skillTargetRadius`, the pets too. Here the cast
 /// is a [`gd_game_core::story::PlayerSkillCast`]. PORT: only while a dungeon runs.
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_shrine(
     #[cfg(feature = "dev")] hooks: Res<gd_game_core::hooks::Hooks>,
     mut shrines: Query<(Entity, &GlobalTransform, &mut EndlessShrine)>,
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
             &gd_game_core::combat::Combatant,
         ),
         With<gd_game_core::player::Player>,
@@ -1118,7 +1130,7 @@ pub fn use_shrine(
     };
     shrine.used = true;
     memory.used.insert(shrine.key);
-    info!("endless: shrine {} used", shrine.record);
+    info!("endless: shrine ", shrine.record, " used");
     cast.write(gd_game_core::story::PlayerSkillCast(skill.to_owned()));
 }
 
@@ -1140,8 +1152,8 @@ pub fn force_floor(
         // Story monsters carry the story's slot marker (`arm_story_characters`).
         if m.slot.0 == usize::MAX {
             info!(
-                "endless: forced floor's story monster {} (id {}) level {}",
-                m.record, actor.0, m.level
+                "endless: forced floor's story monster ",
+                m.record, " (id ", actor.0, ") level ", m.level
             );
         }
     }
@@ -1172,7 +1184,7 @@ pub struct DungeonOverrides {
     roam: bool,
 }
 
-/// `Monster::InitialUpdate` for a monster flagged `inEndlessDungeon` ([`crate::monsters::InEndlessDungeon`], set
+/// `Monster::InitialUpdate` for a monster flagged `inEndlessDungeon` ([`gd_game_core::monsters::InEndlessDungeon`], set
 /// wherever it spawned): unless it is of the player's faction its faction pack becomes the ruleset's
 /// `factionOverride`, so the dungeon's monsters of every stock faction are friends and no longer fight each other;
 /// one standing in the boss floor also takes `viewDistanceOverride` (the controller's `ViewDistance`),
@@ -1189,8 +1201,8 @@ pub fn dungeon_monsters(
     mut fresh: gd_game_core::session::NewSession,
     mut cached: Local<Option<(u32, DungeonOverrides)>>,
     mut monsters: Query<
-        (&Transform, &mut crate::combat::MonsterAi),
-        Added<crate::monsters::InEndlessDungeon>,
+        (&Transform, &mut gd_game_actors::combat::MonsterAi),
+        Added<gd_game_core::monsters::InEndlessDungeon>,
     >,
 ) {
     if fresh.begun() {
@@ -1249,7 +1261,6 @@ pub fn dungeon_monsters(
 /// The story's generator reads the world map ([`gd_game_core::save::MapLayout`]), pre-built here; while a
 /// dungeon exists the player's map region is kept in `Player::region` (the first region whose box holds the
 /// player on the ground plane).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn sync_endless(
     mut commands: Commands,
     rt: Option<NonSendMut<StoryRuntime>>,
@@ -1368,7 +1379,7 @@ fn floor_upkeep(
                 Without<Dead>,
             >,
             ResMut<ProxyStates>,
-            crate::combat::KillWriter,
+            gd_game_actors::combat::KillWriter,
         ),
         (Option<NonSendMut<StoryRuntime>>,),
     )>,
@@ -1390,7 +1401,11 @@ fn buff_upkeep(
             Option<NonSendMut<StoryRuntime>>,
             Res<gd_game_core::data::GameData>,
             Query<Entity, With<gd_game_core::player::Player>>,
-            Query<(Entity, &mut ReceivedBuffs, Option<&crate::pets::Pet>)>,
+            Query<(
+                Entity,
+                &mut ReceivedBuffs,
+                Option<&gd_game_actors::pets::Pet>,
+            )>,
         ),
         (
             Commands,
@@ -1440,12 +1455,12 @@ fn shrine_upkeep(
             Query<
                 (
                     &mut gd_game_core::combat::Combatant,
-                    &crate::combat::MonsterAi,
+                    &gd_game_actors::combat::MonsterAi,
                 ),
                 (
                     Without<Dead>,
-                    Without<crate::combat::Allied>,
-                    With<crate::monsters::InEndlessDungeon>,
+                    Without<gd_game_actors::combat::Allied>,
+                    With<gd_game_core::monsters::InEndlessDungeon>,
                 ),
             >,
         ),

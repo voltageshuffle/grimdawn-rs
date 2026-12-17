@@ -134,13 +134,13 @@ pub fn collect(
 /// `GetBonusFormattedTime`: "mm:ss", "00:00" at zero.
 pub fn timer_text(secs: i32) -> String {
     let s = secs.max(0);
-    format!("{:02}:{:02}", s / 60 % 60, s % 60)
+    format!(Zeros(s / 60 % 60, 2), ":", Zeros(s % 60, 2))
 }
 
 const PANE_ROOT: RootTag = RootTag("crucible pane");
 const OBJECTIVE_ROOT: RootTag = RootTag("objective");
-#[derive(Component)]
 struct TimerText;
+anvil_ecs::components!(TimerText);
 
 /// Glow kinds, in the order of [`SurvivalView::counters`] events: multiplier (up), subtractor (reset),
 /// tribute, timer.
@@ -151,21 +151,22 @@ const GLOWS: [(&str, [f32; 2]); 4] = [
     ("survivalTimerGlow", [140.0, 22.0]),
 ];
 
-#[derive(Component)]
 struct Glow {
     kind: usize,
     image: Handle<Image>,
 }
+anvil_ecs::components!(Glow);
 
 /// When each glow's pulse started (seconds of the app clock), the counters last seen, and each pane's
 /// warning-sound voice.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct GlowState {
     started: [Option<f64>; 4],
     seen: [u32; 4],
     warn_voice: Option<Entity>,
     endless_voice: Option<Entity>,
 }
+anvil_ecs::resources!(GlowState);
 
 /// `ColorPulse` of `multiplierpulse` (A = alpha 0, B = alpha 1, 350 ms, one cycle): alpha 1 -> 0 -> 1 -> 0.
 fn pulse_alpha(ms: f32) -> f32 {
@@ -560,10 +561,7 @@ fn build_pane(
         }
     };
     bitmap(&mut ui, &field("survivalBackground"));
-    let multiplier = field(&format!(
-        "survivalMultiplier{}",
-        view.multiplier.clamp(1, 10)
-    ));
+    let multiplier = field(&text!("survivalMultiplier", view.multiplier.clamp(1, 10)));
     bitmap(&mut ui, &multiplier);
     // The rollover areas, in the engine's test order: multiplier icon, score, timer, tribute, wave tier.
     if let Some(Widget::Bitmap { bitmap, x, y }) = ui.widget(&multiplier)
@@ -750,7 +748,7 @@ fn build_objectives(
 /// timer -> `endlessTimerRollover` (`^n^n` paragraph breaks show as blank spacer lines).
 /// PORT: the timer's style record (`style_survivalpane_s`) exists only in the Crucible's mod, so
 /// `style_endlessdungeon_s` stands in outside it.
-#[derive(Resource, Default, Clone, PartialEq, Debug)]
+#[derive(Default, Clone, PartialEq)]
 pub struct EndlessView {
     pub active: bool,
     /// Floor index + 1 and the dungeons generated.
@@ -766,6 +764,7 @@ pub struct EndlessView {
     pub active_floor: u32,
     pub boss_dead: bool,
 }
+anvil_ecs::resources!(EndlessView);
 
 const ENDLESS_ROOT: RootTag = RootTag("shattered realm pane");
 
@@ -1043,10 +1042,11 @@ struct MutatorIcon {
     attributes: Vec<String>,
 }
 
-#[derive(Resource, Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct MutatorView {
     icons: Vec<MutatorIcon>,
 }
+anvil_ecs::resources!(MutatorView);
 
 const MUTATOR_ROOT: RootTag = RootTag("mutator pane");
 
@@ -1231,11 +1231,12 @@ fn build_mutators(
 }
 
 /// `Game.PlayFullscreenGlow` (`GameEngine::ShowGlowEffect`): a trigger sets the target to 1 when it is 0.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct GlowOverlay {
     level: f32,
     target: f32,
 }
+anvil_ecs::resources!(GlowOverlay);
 
 /// The `InGameUI` overlay ramp (`InGameUI::Update`): the level follows its target at 1 per second; on
 /// reaching 1 the target falls back to 0, so a trigger makes a 2 s triangle 0 -> 1 -> 0.
@@ -1252,8 +1253,8 @@ fn ramp(level: &mut f32, target: &mut f32, dt: f32) {
 
 const GLOW_OVERLAY_ROOT: RootTag = RootTag("glow overlay");
 
-#[derive(Component)]
 struct GlowOverlayNode;
+anvil_ecs::components!(GlowOverlayNode);
 
 fn overlay_pulse(clock: &RealTime) -> f32 {
     let ms = clock.elapsed().as_millis() as f64;
@@ -1310,7 +1311,7 @@ fn fullscreen_glow(
             1.0 / win.scale_factor(),
             Vec2::new(size.x as f32, size.y as f32),
         );
-        debug!("ui: fullscreen glow overlay built for {size}");
+        debug!("ui: fullscreen glow overlay built for ", size);
         if let Some((image, _)) = ui.image("ui/hud/wavecompleted_glowoverlay01.tex") {
             let e = ui.quad_stretch(
                 image,
@@ -1329,16 +1330,17 @@ fn fullscreen_glow(
 }
 
 /// The "sundered" overlay's ramp state (`InGameUI.sunderedLevel`, `InGameUI.sunderedTarget`).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct SunderedOverlay {
     level: f32,
     target: f32,
 }
+anvil_ecs::resources!(SunderedOverlay);
 
 const SUNDERED_ROOT: RootTag = RootTag("sundered");
 
-#[derive(Component)]
 struct SunderedNode;
+anvil_ecs::components!(SunderedNode);
 
 /// The "sundered" overlay (`InGameUI::Update` / `InGameUI::Render`): while the player's damage multiplier
 /// accumulator (`Character::GetDamageMultiplier` = `DurationDamageManager::GetFixedDamage(61)`, from enemy skills'
@@ -1409,8 +1411,8 @@ fn sundered_overlay(
 
 const LOW_HEALTH_ROOT: RootTag = RootTag("low health");
 
-#[derive(Component)]
 struct LowHealthNode;
+anvil_ecs::components!(LowHealthNode);
 
 /// The low-health screen overlay (`InGameUI::Update` / `InGameUI::Render`): `system/textures/lowhealth.tex` over
 /// the whole screen under the HUD, its level a pure function of the life fraction `p`: 0 above

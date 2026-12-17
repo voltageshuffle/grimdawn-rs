@@ -6,6 +6,7 @@
 //! `prompt_buttonwindowclose.dbr`; a click answers No (the engine's close handling was not decompiled).
 use super::Ui;
 use crate::prelude::*;
+use anvil_platform::collections::ArrayVec;
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox};
 use gd_game_core::data::GameData;
 
@@ -13,7 +14,7 @@ const PROMPT: &str = "records/ui/generic/promptbox/prompt_manager.dbr";
 const PROMPT_TEXT: &str = "records/ui/generic/promptbox/prompt_text.dbr";
 const CLOSE: &str = "records/ui/generic/promptbox/prompt_buttonwindowclose.dbr";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Yes,
     No,
@@ -48,7 +49,6 @@ impl ConfirmRects {
     }
 }
 
-#[derive(Component)]
 pub struct ConfirmLook {
     pub root: Entity,
     pub hit: Hit,
@@ -56,6 +56,7 @@ pub struct ConfirmLook {
     over: Option<Handle<Image>>,
     down: Option<Handle<Image>>,
 }
+anvil_ecs::components!(ConfirmLook);
 
 pub fn apply_look(root: Entity, look: Look, looks: &mut Query<(&ConfirmLook, &mut ImageNode)>) {
     for (l, mut img) in looks.iter_mut() {
@@ -123,14 +124,15 @@ pub fn close_sound(data: &GameData) -> Option<&'static str> {
 }
 
 /// The box's frame, question, close slot and buttons; returns the button rects (in order) and the
-/// close rect. PORT: the stock box is fixed at its texture's size; here it grows to fit the
-/// question and the button labels, and the button row is centred (the stock Ok sits 2 px left).
+/// close rect (at most two buttons: Ok, or Yes and No). PORT: the stock box is fixed at its texture's
+/// size; here it grows to fit the question and the button labels, and the button row is centred (the
+/// stock Ok sits 2 px left).
 fn frame<'a>(
     ui: &mut Ui<'a, '_, '_>,
     text: &str,
     look: Look,
     buttons: &[(&str, Hit)],
-) -> Option<(Vec<URect>, Option<URect>)> {
+) -> Option<(ArrayVec<URect, 2>, Option<URect>)> {
     let rec = ui.record(PROMPT)?;
     let (bg, sz) = rec.str("Background").and_then(|p| ui.image(p))?;
     let (w0, h0) = (ui.sc(sz.x as f32), ui.sc(sz.y as f32));
@@ -141,7 +143,7 @@ fn frame<'a>(
         h: f32,
         y: f32,
     }
-    let mut btns = Vec::new();
+    let mut btns: ArrayVec<Btn, 2> = ArrayVec::new();
     for (field, hit) in buttons {
         let b = rec.str(field).and_then(|p| ui.record(p))?;
         let (_, bsz) = b.str("bitmapNameUp").and_then(|p| ui.image(p))?;
@@ -216,7 +218,7 @@ fn frame<'a>(
     let bottom = btns.first().map(|b| h0 - b.y - b.h).unwrap_or(0.0);
     let by = o.y + h - bottom - btn_h;
     let mut x = o.x + (w - row_w) * 0.5;
-    let mut rects = Vec::with_capacity(btns.len());
+    let mut rects = ArrayVec::new();
     for b in &btns {
         rects.push(box_button(ui, b.rec, Vec2::new(x, by), b.hit, look)?);
         x += b.w + gap;

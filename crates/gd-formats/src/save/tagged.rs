@@ -16,13 +16,16 @@
 //! then 4/1/2/16/12/48/64 bytes) after which the next key (or EOF) parses. Encoding writes the same
 //! bytes back, so the round trip is exact independent of the guess.
 use super::cipher::{bytes_to_string, string_to_bytes};
-use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::fmt::Hex;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{borrow::ToOwned, string::String, vec, vec::Vec};
 
 pub const BEGIN_BLOCK: u32 = 0xB01D_FACE;
 pub const END_BLOCK: u32 = 0xDEAD_C0DE;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum TagValue {
     U32(u32),
     Str(String),
@@ -46,13 +49,13 @@ impl TagValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TagEntry {
     pub key: String,
     pub value: TagValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct Tagged {
     pub entries: Vec<TagEntry>,
 }
@@ -111,11 +114,15 @@ fn expect_key(d: &[u8], p: &mut usize, expect: &str) -> Result<()> {
             Ok(())
         }
         Some((key, _)) => bail!(
-            "formulas.gst: expected \"{expect}\", found \"{}\" at {:#x}",
+            "formulas.gst: expected \"",
+            expect,
+            "\", found \"",
             bytes_to_string(key),
-            *p
+            "\" at ",
+            "0x",
+            Hex(*p)
         ),
-        None => bail!("formulas.gst: expected \"{expect}\" at {:#x}", *p),
+        None => bail!("formulas.gst: expected \"", expect, "\" at ", "0x", Hex(*p)),
     }
 }
 
@@ -128,14 +135,14 @@ impl Tagged {
         let mut entries = Vec::new();
         while p < d.len() {
             if !is_key_at(d, p) {
-                bail!("expected a property key at {p:#x}");
+                bail!("expected a property key at ", "0x", Hex(p));
             }
             let n = u32_at(d, p).unwrap() as usize;
             let key = bytes_to_string(&d[p + 4..p + 4 + n]);
             p += 4 + n;
             if key == "begin_block" || key == "end_block" {
                 let Some(v) = u32_at(d, p) else {
-                    bail!("truncated {key}")
+                    bail!("truncated ", key)
                 };
                 entries.push(TagEntry {
                     key,
@@ -166,7 +173,13 @@ impl Tagged {
                 }
             }
             let Some((value, sz)) = chosen else {
-                bail!("cannot determine the value width of \"{key}\" at {p:#x}")
+                bail!(
+                    "cannot determine the value width of \"",
+                    key,
+                    "\" at ",
+                    "0x",
+                    Hex(p)
+                )
             };
             entries.push(TagEntry { key, value });
             p += sz;
@@ -183,7 +196,7 @@ impl Tagged {
         let mut entries = Vec::new();
         let word = |p: &mut usize| -> Result<u32> {
             let Some(v) = u32_at(d, *p) else {
-                bail!("formulas.gst: truncated value at {p:#x}");
+                bail!("formulas.gst: truncated value at ", "0x", Hex(*p));
             };
             *p += 4;
             Ok(v)
@@ -197,7 +210,7 @@ impl Tagged {
         expect_key(d, &mut p, "begin_block")?;
         let marker = word(&mut p)?;
         if marker != BEGIN_BLOCK {
-            bail!("formulas.gst: bad begin_block marker {marker:#x}");
+            bail!("formulas.gst: bad begin_block marker ", "0x", Hex(marker));
         }
         push("begin_block", TagValue::U32(marker));
         expect_key(d, &mut p, "formulasVersion")?;
@@ -209,7 +222,7 @@ impl Tagged {
         if version >= 3 {
             expect_key(d, &mut p, "expansionStatus")?;
             let Some(&status) = d.get(p) else {
-                bail!("formulas.gst: truncated expansionStatus at {p:#x}");
+                bail!("formulas.gst: truncated expansionStatus at ", "0x", Hex(p));
             };
             p += 1;
             push("expansionStatus", TagValue::Bytes(vec![status]));
@@ -217,11 +230,17 @@ impl Tagged {
         for _ in 0..num {
             expect_key(d, &mut p, "itemName")?;
             let Some(l) = u32_at(d, p) else {
-                bail!("formulas.gst: truncated itemName length at {p:#x}");
+                bail!("formulas.gst: truncated itemName length at ", "0x", Hex(p));
             };
             let l = l as usize;
             let Some(s) = d.get(p + 4..).and_then(|s| s.get(..l)) else {
-                bail!("formulas.gst: itemName of {l} bytes past end at {p:#x}");
+                bail!(
+                    "formulas.gst: itemName of ",
+                    l,
+                    " bytes past end at ",
+                    "0x",
+                    Hex(p)
+                );
             };
             let name = bytes_to_string(s);
             p += 4 + l;
@@ -235,11 +254,11 @@ impl Tagged {
         expect_key(d, &mut p, "end_block")?;
         let marker = word(&mut p)?;
         if marker != END_BLOCK {
-            bail!("formulas.gst: bad end_block marker {marker:#x}");
+            bail!("formulas.gst: bad end_block marker ", "0x", Hex(marker));
         }
         push("end_block", TagValue::U32(marker));
         if p != d.len() {
-            bail!("formulas.gst: {} trailing bytes", d.len() - p);
+            bail!("formulas.gst: ", d.len() - p, " trailing bytes");
         }
         Ok(Self { entries })
     }
@@ -366,29 +385,31 @@ impl Tagged {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anvil_platform::fmt::Zeros;
+    use anvil_platform::format;
 
     /// `formulas.gst`: learned and forgotten blueprints survive an encode / parse with their count.
-    #[test]
+    #[test_case]
     fn formulas_round_trip() {
-        let name = |i: usize| format!("records/items/crafting/blueprints/{i:040}.dbr");
+        let name = |i: usize| format!("records/items/crafting/blueprints/", Zeros(i, 40), ".dbr");
         let mut f = Tagged::new_formulas();
         for i in 0..20 {
             assert!(f.learn_formula(&name(i)));
         }
-        assert!(!f.learn_formula(&name(0)), "learned once");
-        let mut back = Tagged::parse(&f.encode().unwrap()).unwrap();
-        assert_eq!(back.get("numEntries"), Some(&TagValue::U32(20)));
-        assert_eq!(back.formula_records().len(), 20);
-        assert_eq!(back.get("expansionStatus"), Some(&TagValue::Bytes(vec![0])));
-        assert_eq!(back.retain_formulas(|r| r != name(3)), 1);
-        let back = Tagged::parse(&back.encode().unwrap()).unwrap();
-        assert_eq!(back.get("numEntries"), Some(&TagValue::U32(19)));
-        assert_eq!(
+        assert!(!f.learn_formula(&name(0)));
+        let mut back = Tagged::parse(&f.encode().ok().unwrap()).ok().unwrap();
+        assert!(back.get("numEntries") == Some(&TagValue::U32(20)));
+        assert!(back.formula_records().len() == 20);
+        assert!(back.get("expansionStatus") == Some(&TagValue::Bytes(vec![0])));
+        assert!(back.retain_formulas(|r| r != name(3)) == 1);
+        let back = Tagged::parse(&back.encode().ok().unwrap()).ok().unwrap();
+        assert!(back.get("numEntries") == Some(&TagValue::U32(19)));
+        assert!(
             back.entries
                 .iter()
                 .filter(|e| e.key == "formulaRead")
-                .count(),
-            19
+                .count()
+                == 19
         );
         assert!(!back.formula_records().contains(&name(3).as_str()));
     }

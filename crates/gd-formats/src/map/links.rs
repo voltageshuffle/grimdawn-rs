@@ -9,7 +9,7 @@
 //! `EndlessDungeon_Generator::PickExits`). PORT: the box is the map file's (the engine's `UpdateBoundingBox` may
 //! replace it from a loaded level).
 use super::RegionInfo;
-use alloc::{vec, vec::Vec};
+use anvil_platform::{vec, vec::Vec};
 
 pub const SLACK: f32 = 2.0;
 

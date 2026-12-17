@@ -15,8 +15,9 @@ use core::f32::consts::PI;
 
 pub const RESET_HOUR: f32 = 9.0;
 
-#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DayClock(pub f32);
+anvil_ecs::resources!(DayClock);
 
 impl Default for DayClock {
     fn default() -> Self {
@@ -37,11 +38,11 @@ pub fn new_character_time(db: &gd_formats::vfs::Database) -> f32 {
         .unwrap_or(RESET_HOUR)
 }
 /// Hour of the day (0..24) shown: `AmbianceManager::GetTime`: with the game's
-/// `dayNightCycle` option on, the running clock (gd-game's [`gd_game_core::day_clock::DayClock`]: from 9:00, a new
+/// `dayNightCycle` option on, the running clock (gd-game's [`DayClock`]: from 9:00, a new
 /// character from 2:00, at 30 times real time); off, the fixed 12.0 (`AmbianceManager` ctor). `GD_TIME`
 /// overrides both.
-#[derive(Resource)]
 pub struct TimeOfDay(pub f32);
+anvil_ecs::resources!(TimeOfDay);
 
 impl Default for TimeOfDay {
     fn default() -> Self {
@@ -50,7 +51,7 @@ impl Default for TimeOfDay {
 }
 
 /// One key of a day/night cycle (52 bytes in the engine; alpha dropped).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct LightSetup {
     pub time: f32,
     pub light: Vec3,
@@ -61,7 +62,7 @@ pub struct LightSetup {
 /// `DayNightCycle` (`sunset`, `sunrise`, `dayTime` (`GetDayTime`: the day begins), `nightTime` (`GetNightTime`: the
 /// night begins), v2 files: sunrise / sunset, `DayNightCycle::Read`), `sunAzimuth`, `sunMinAngle`, `moonAzimuth`,
 /// `moonMinAngle`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DayNightCycle {
     pub sunset: f32,
     pub sunrise: f32,
@@ -162,10 +163,7 @@ impl DayNightCycle {
         if n == 0 {
             return (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
         }
-        let mut i = s.iter().position(|k| time < k.time).unwrap_or(0);
-        if i >= n {
-            i = 0;
-        }
+        let i = s.iter().position(|k| time < k.time).unwrap_or(0);
         let p = |k: usize| &s[k % n];
         let (i2, i1, i3) = ((i + 2 * (n - 1)) % n, (i + n - 1) % n, (i + 1) % n);
         let mut span = s[i].time - s[i1].time;
@@ -267,8 +265,9 @@ impl DayNightCycle {
 /// `AmbianceManager::GetIsDay`. Gameplay reads it (the climate filter, the ambient sound's day/night
 /// set); gd-render's env system computes it each frame from the sector's layer-4 cycle. Before the
 /// first compute, readers fall back to the default cycle at the clock.
-#[derive(Resource, Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct IsDay {
     pub day: bool,
     pub name: String,
 }
+anvil_ecs::resources!(IsDay);

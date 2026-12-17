@@ -1,9 +1,15 @@
 //! Proxy spawning against the installed game database ([`gd_sim::testdata`]).
+use anvil_platform::eprintln;
+use anvil_platform::fmt::Join;
+use anvil_platform::math::Float as _;
+use anvil_platform::string::ToString;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use gd_rules::Rng;
 use gd_rules::mode::Mode;
 use gd_sim::proxy::{run_pool, run_proxy};
 
-#[test]
+#[test_case]
 fn raptor_pool() {
     let Some(db) = gd_sim::testdata::db() else {
         return;
@@ -23,29 +29,32 @@ fn raptor_pool() {
         // spawnMin 4, spawnMax 6 (+1 `challengeAdjustment` on Normal / Elite); champions count
         // toward the roll, so they only raise the ceiling when they alone outnumber it.
         let champions = s.iter().filter(|x| x.champion).count();
-        assert!((4..=7.max(champions)).contains(&s.len()), "{s:?}");
+        assert!((4..=7.max(champions)).contains(&s.len()));
         for x in &s {
             // lv2_normal: [L-1, L]; weak+: L-1; normal+ etc. — all ≥ 1 and close to 5.
-            assert!((1..=8).contains(&x.level), "{x:?}");
+            assert!((1..=8).contains(&x.level));
         }
         counts.push(s.len());
     }
     assert!(counts.iter().any(|&c| c >= 5));
 }
 
-#[test]
+#[test_case]
 fn experience_thresholds() {
     let Some(db) = gd_sim::testdata::db() else {
         return;
     };
-    let rules = gd_sim::actor::Rules::load(db).unwrap();
+    let rules = gd_sim::actor::Rules::load(db).ok().unwrap();
     use gd_sim::progress::Progress;
     let t = |l| Progress::threshold(&rules.levels, l);
     eprintln!(
-        "eq(0)={} eq(1)={} eq(53)={} eq(54)={}",
+        "eq(0)=",
         t(0),
+        " eq(1)=",
         t(1),
+        " eq(53)=",
         t(53),
+        " eq(54)=",
         t(54)
     );
     // A real level-54 save has 3_475_085 total experience: it is past the
@@ -56,9 +65,9 @@ fn experience_thresholds() {
         ..Default::default()
     };
     let gained = p.add_experience(&rules.levels, t(1) as u32, 0.0);
-    assert_eq!((gained, p.level), (1, 2));
-    assert_eq!(p.give_levels(&rules.levels, 3, 0.0), 3);
-    assert_eq!((p.level, p.experience), (5, t(4)));
+    assert!((gained, p.level) == (1, 2));
+    assert!(p.give_levels(&rules.levels, 3, 0.0) == 3);
+    assert!((p.level, p.experience) == (5, t(4)));
     let zombie = db.get("records/creatures/enemies/zombie_a01.dbr").unwrap();
     let xp = gd_sim::progress::experience_reward(
         db,
@@ -68,7 +77,7 @@ fn experience_thresholds() {
         1,
         Mode::default(),
     );
-    eprintln!("zombie lvl1 xp {xp}");
+    eprintln!("zombie lvl1 xp ", xp);
     assert!(xp > 0);
     let mut rng = Rng(5);
     let g: Vec<u32> = (0..50)
@@ -82,11 +91,11 @@ fn experience_thresholds() {
             )
         })
         .collect();
-    eprintln!("gold piles {:?}", &g[..6]);
+    eprintln!("gold piles ", Join(&g[..6], ", "));
     assert!(g.iter().all(|&x| (1..=1500).contains(&x)));
 }
 
-#[test]
+#[test_case]
 fn chest_proxies_and_container_loot() {
     let Some(db) = gd_sim::testdata::db() else {
         return;
@@ -112,13 +121,11 @@ fn chest_proxies_and_container_loot() {
         .collect();
     let n = runs.iter().filter(|r| !r.accessories.is_empty()).count();
     assert!(runs.iter().all(|r| r.monsters.is_empty()));
-    assert!((30..100).contains(&n), "{n} of 400 ran");
+    assert!((30..100).contains(&n));
     assert!(
         runs.iter()
             .flat_map(|r| &r.accessories)
-            .all(|a| a.contains("lootchests/")),
-        "{:?}",
-        runs.iter().find(|r| !r.accessories.is_empty())
+            .all(|a| a.contains("lootchests/"))
     );
     // A hero proxy's accessory1 names a chest *proxy*: no fixed items.
     let hero = run_proxy(
@@ -140,14 +147,8 @@ fn chest_proxies_and_container_loot() {
     let chest = idb
         .get("records/items/lootchests/b01_chestcorpse02.dbr")
         .unwrap();
-    assert_eq!(
-        gd_sim::items::loot::container_level(chest, 10, 1, None, 0),
-        11
-    );
-    assert_eq!(
-        gd_sim::items::loot::container_level(chest, 10, 0, Some((12, 20, 1)), 0),
-        12
-    );
+    assert!(gd_sim::items::loot::container_level(chest, 10, 1, None, 0) == 11);
+    assert!(gd_sim::items::loot::container_level(chest, 10, 0, Some((12, 20, 1)), 0) == 12);
     let p = LootParams::at_level(10);
     // `numberOfPlayers*1+1` items, each from loot1..3 by the chances of its index.
     for _ in 0..20 {
@@ -160,7 +161,7 @@ fn chest_proxies_and_container_loot() {
             &mut Default::default(),
             &mut rng,
         );
-        assert!(d.len() <= 2, "{d:?}");
+        assert!(d.len() <= 2);
     }
     let potions = gd_sim::items::loot::container_drops_in(
         idb,
@@ -171,11 +172,11 @@ fn chest_proxies_and_container_loot() {
         &mut Default::default(),
         &mut rng,
     );
-    eprintln!("intro chest: {potions:?}");
-    assert_eq!(potions.len(), 1);
+    eprintln!("intro chest: ", potions.len(), " items");
+    assert!(potions.len() == 1);
 }
 
-#[test]
+#[test_case]
 fn market_stock_and_prices() {
     use gd_sim::items::market;
     let Some(db) = gd_sim::testdata::db() else {
@@ -187,24 +188,20 @@ fn market_stock_and_prices() {
         .unwrap();
     let mut rng = Rng(3);
     let stock = market::roll_market(idb, m, &gd_sim::items::LootParams::at_level(10), &mut rng);
-    eprintln!("{} items", stock.len());
-    assert!(stock.len() > 60, "{}", stock.len());
+    eprintln!(stock.len(), " items");
+    assert!(stock.len() > 60);
     let costs: Vec<u32> = stock
         .iter()
         .map(|r| gd_sim::items::resolve::item_cost(idb, &r.to_item()))
         .collect();
-    eprintln!("costs {:?}", &costs[..10]);
+    eprintln!("costs ", Join(&costs[..10], ", "));
     // Markets roll with `SetNoBrokenItems` (`MarketMiniMart::Refresh`):
     // no Broken affixes, so every item has a price.
     let broken = |r: &gd_sim::items::loot::LootRoll| {
         r.prefix.contains("/broken/") || r.suffix.contains("/broken/")
     };
     assert!(!stock.iter().any(broken));
-    assert!(
-        costs.iter().all(|c| *c > 0),
-        "{:?}",
-        stock.iter().zip(&costs).find(|(_, c)| **c == 0)
-    );
+    assert!(costs.iter().all(|c| *c > 0));
     let c = *costs.iter().find(|c| **c > 0).unwrap();
     assert!(market::sell_price(m, c, 1, 0) < market::buy_price(m, c));
     let high = market::roll_market(idb, m, &gd_sim::items::LootParams::at_level(54), &mut rng);
@@ -224,7 +221,7 @@ fn market_stock_and_prices() {
             .iter()
             .map(|r| (&r.base, &r.prefix, &r.suffix))
             .collect();
-        assert_eq!(names.len(), roll.len(), "{roll:?}");
+        assert!(names.len() == roll.len());
     }
     let zero: Vec<_> = high
         .iter()
@@ -232,15 +229,17 @@ fn market_stock_and_prices() {
         .map(|r| r.base.clone())
         .collect();
     eprintln!(
-        "level 54: {} items, {} free: {:?}",
+        "level 54: ",
         high.len(),
+        " items, ",
         zero.len(),
-        &zero[..zero.len().min(5)]
+        " free: ",
+        Join(&zero[..zero.len().min(5)], ", ")
     );
     assert!(zero.len() * 20 < high.len());
 }
 
-#[test]
+#[test_case]
 fn crafting_blueprints() {
     use gd_sim::items::crafting::{self, Blueprint};
     let Some(db) = gd_sim::testdata::db() else {
@@ -254,50 +253,43 @@ fn crafting_blueprints() {
         .get("records/ui/inventor/craftingpanel/crafting_table.dbr")
         .unwrap();
     let list = crafting::recipes(smith, &window.strs("craftingDefaultRecipes"), &[]);
-    assert!(list.len() > 80, "{}", list.len());
+    assert!(list.len() > 80);
     let mut rng = Rng(7);
     let axe = "records/items/crafting/blueprints/random/craft_randomaxe.dbr";
     let bp = Blueprint::load(axe, idb.get(axe).unwrap()).unwrap();
-    assert_eq!(
-        bp.reagents,
-        vec![(
-            vec!["records/items/questitems/scrapmetal.dbr".to_string()],
-            2
-        )]
+    assert!(
+        bp.reagents
+            == vec![(
+                vec!["records/items/questitems/scrapmetal.dbr".to_string()],
+                2
+            )]
     );
     // (54*16)^1.16 + 6
-    assert_eq!(
-        bp.cost(54),
-        ((54.0f32 * 16.0).powf(1.16) + 6.0 + 0.5) as u64
-    );
+    assert!(bp.cost(54) == (((54.0f32 * 16.0).powf(1.16) + 6.0 + 0.5) as u64));
     let items = bp.craft(
         idb,
         &gd_sim::items::LootParams::at_level(54),
         smith.str("enhancementTable"),
         &mut rng,
     );
-    eprintln!("{items:?}");
-    assert_eq!(items.len(), 1);
-    assert!(items[0].base_name.contains("axe"), "{}", items[0].base_name);
-    assert!(
-        items[0].modifier_name.contains("lootaffixes/crafting"),
-        "{}",
-        items[0].modifier_name
-    );
+    eprintln!("crafted ", items.len(), " items");
+    assert!(items.len() == 1);
+    assert!(items[0].base_name.contains("axe"));
+    assert!(items[0].modifier_name.contains("lootaffixes/crafting"));
     let r = gd_sim::items::resolve(idb, &items[0]).unwrap();
     assert!(r.is_weapon);
     let pot = "records/items/crafting/blueprints/other/craft_potion_fireresist.dbr";
     let bp = Blueprint::load(pot, idb.get(pot).unwrap()).unwrap();
-    assert_eq!(bp.cost(54), 200);
-    assert_eq!(bp.reagents.len(), 2);
-    assert_eq!(
+    assert!(bp.cost(54) == 200);
+    assert!(bp.reagents.len() == 2);
+    assert!(
         bp.craft(
             idb,
             &gd_sim::items::LootParams::at_level(54),
             None,
             &mut rng
         )[0]
-        .base_name,
-        "records/items/crafting/consumables/potion_fireresist01.dbr"
+        .base_name
+            == "records/items/crafting/consumables/potion_fireresist01.dbr"
     );
 }

@@ -3,6 +3,9 @@
 //! ("Waking to Misery") the way the game wires it: spawn trigger → jailor
 //! conversation → Bourbon (spawned by a ScriptEntity's Lua) → Burial Cave
 //! token → Reanimator kill. Needs the install ([`gd_sim::testdata`]).
+use anvil_platform::format;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use gd_formats::sym::Sym;
 use gd_formats::vfs::{Database, Vfs};
 use gd_story::story::lua::{DataEnv, ScriptEnv, ScriptHost};
@@ -61,15 +64,16 @@ fn converse(host: &ScriptHost, story: &mut Story, npc: u32) -> Vec<String> {
     seen
 }
 
-#[test]
+#[test_case]
 fn opening_of_the_main_quest() {
     let Some(env) = env() else { return };
     let defs = env.quest_defs();
     let dialogs = env.dialogs();
-    println!(
-        "{} quests, {} conversations",
+    anvil_platform::eprintln!(
         defs.list.len(),
-        dialogs.len()
+        " quests, ",
+        dialogs.len(),
+        " conversations"
     );
     assert!(defs.list.len() >= 400 && dialogs.len() >= 550);
 
@@ -77,13 +81,15 @@ fn opening_of_the_main_quest() {
     // Devil's Crossing spawn point (world001.map chunk 0x10).
     player.position = [59.175232, 7.7474318, 97.206215];
     let mut story = Story::new(defs, dialogs, player);
-    let host = ScriptHost::new(&mut story, ScriptEnv::Data(env)).unwrap();
+    let host = ScriptHost::new(&mut story, ScriptEnv::Data(env))
+        .ok()
+        .unwrap();
     let log = story.take_log();
     let failures: Vec<_> = log
         .iter()
         .filter(|l| l.contains("Failed to load") || l.contains("Lua error"))
         .collect();
-    assert!(failures.is_empty(), "script load failures: {failures:#?}");
+    assert!(failures.is_empty());
     // main.lua defines the quest tables.
     assert!(host.has_function("gd.quests.devilsCrossing.johnBourbon.introOnAddToWorld"));
     assert!(host.has_function("QuestEventDispatch"));
@@ -131,20 +137,20 @@ fn opening_of_the_main_quest() {
         host.update(&mut story, 100);
     }
     assert!(story.player.tokens.contains("SALT_NECKLACE"));
-    assert_eq!(
+    assert!(
         story
             .player
-            .item_count("records/items/gearaccessories/necklaces/a00_necklace.dbr"),
-        1
+            .item_count("records/items/gearaccessories/necklaces/a00_necklace.dbr")
+            == 1
     );
 
     // Jailor: "Still drawing breath..." → accept → Intro task.
     let seen = converse(&host, &mut story, 100);
-    println!("jailor: {seen:#?}");
+    anvil_platform::eprintln!("jailor: ", anvil_platform::fmt::Join(&seen, " | "));
     assert!(seen[0].starts_with("Still drawing breath"));
-    assert_eq!(task_state(&story, T_INTRO), 2);
+    assert!(task_state(&story, T_INTRO) == 2);
     let journal = story.quests.journal();
-    println!("journal: {journal:#?}");
+    anvil_platform::eprintln!("journal: ", journal.len(), " quests");
     assert!(journal.iter().any(|j| {
         j.quest == "Waking to Misery"
             && j.objectives
@@ -154,15 +160,15 @@ fn opening_of_the_main_quest() {
 
     // Bourbon: completes Intro, starts "Find The Burial Cave".
     let seen = converse(&host, &mut story, bourbon);
-    println!("bourbon: {seen:#?}");
-    assert_eq!(task_state(&story, T_INTRO), STATE_COMPLETE);
-    assert_eq!(task_state(&story, T_CAVE), 2);
+    anvil_platform::eprintln!("bourbon: ", anvil_platform::fmt::Join(&seen, " | "));
+    assert!(task_state(&story, T_INTRO) == STATE_COMPLETE);
+    assert!(task_state(&story, T_CAVE) == 2);
 
     // Entering the cave grants the token; the 500 ms quest update completes the task.
     story.give_token("WM_BURIAL_CAVE_FOUND");
     host.update(&mut story, 600);
-    assert_eq!(task_state(&story, T_CAVE), STATE_COMPLETE);
-    assert_eq!(task_state(&story, T_REANIMATOR), 2);
+    assert!(task_state(&story, T_CAVE) == STATE_COMPLETE);
+    assert!(task_state(&story, T_REANIMATOR) == 2);
     let effects = story.take_effects();
     assert!(effects.contains(&Effect::CinematicText(
         "tagNotification_WightmireBurialCaveFound".into()
@@ -177,19 +183,19 @@ fn opening_of_the_main_quest() {
     );
     host.on_kill(&mut story, 200);
     host.update(&mut story, 600);
-    assert_eq!(task_state(&story, T_REANIMATOR), STATE_COMPLETE);
-    assert_eq!(task_state(&story, T_RETURN), 2);
+    assert!(task_state(&story, T_REANIMATOR) == STATE_COMPLETE);
+    assert!(task_state(&story, T_RETURN) == 2);
 
     let log = story.take_log();
     let errors: Vec<_> = log
         .iter()
         .filter(|l| l.contains("Lua error") || l.contains("does not exist"))
         .collect();
-    assert!(errors.is_empty(), "{errors:#?}");
-    println!("log: {log:#?}");
+    assert!(errors.is_empty());
+    anvil_platform::eprintln!("log: ", anvil_platform::fmt::Join(&log, "\n"));
 }
 
-#[test]
+#[test_case]
 fn quest_save_round_trip() {
     let Some(env) = env() else { return };
     let defs = env.quest_defs();
@@ -207,9 +213,9 @@ fn quest_save_round_trip() {
         "records/creatures/enemies/boss&quest/reanimator.dbr",
     )));
     let saved = a.save_quests(0, None);
-    let bytes = saved.encode().unwrap();
-    let parsed = gd_formats::save::gdd::Quests::parse(&bytes).unwrap();
-    assert_eq!(parsed, saved);
+    let bytes = saved.encode().ok().unwrap();
+    let parsed = gd_formats::save::gdd::Quests::parse(&bytes).ok().unwrap();
+    assert!(parsed == saved);
     let mut b = Story::new(
         env.quest_defs(),
         env.dialogs(),
@@ -237,15 +243,15 @@ fn quest_save_round_trip() {
             })
             .collect()
     };
-    assert_eq!(view(&a), view(&b));
-    assert_eq!(a.player.tokens, b.player.tokens);
-    assert_eq!(b.quests.active.len(), 1);
+    assert!(view(&a) == view(&b));
+    assert!(a.player.tokens == b.player.tokens);
+    assert!(b.quests.active.len() == 1);
 
     // Saving with the loaded file as template is byte-identical.
-    assert_eq!(b.save_quests(0, Some(&parsed)).encode().unwrap(), bytes);
+    assert!(b.save_quests(0, Some(&parsed)).encode().ok().unwrap() == bytes);
 }
 
-#[test]
+#[test_case]
 fn every_script_compiles() {
     let Some(dir) = gd_sim::testdata::game() else {
         return;
@@ -255,25 +261,24 @@ fn every_script_compiles() {
     for layer in gd_formats::vfs::LAYERS {
         let p = anvil_platform::path::join(&anvil_platform::path::join(&dir, layer), "resources/");
         // gdx3 (GOG) names its archives in lower case.
-        let Ok(arc) = gd_formats::arc::Archive::open(&format!("{p}Scripts.arc"))
-            .or_else(|_| gd_formats::arc::Archive::open(&format!("{p}scripts.arc")))
+        let Ok(arc) = gd_formats::arc::Archive::open(&format!(p, "Scripts.arc"))
+            .or_else(|_| gd_formats::arc::Archive::open(&format!(p, "scripts.arc")))
         else {
             continue;
         };
-        let lua = gd_story::vm::Lua::new().unwrap();
+        let mut lua = gd_story::vm::Lua::new().ok().unwrap();
         for e in &arc.entries {
             if !e.name.ends_with(".lua") {
                 continue;
             }
             total += 1;
-            let src =
-                gd_story::story::syntax::to_lua51(&String::from_utf8_lossy(&arc.read(e).unwrap()));
+            let src = arc.read(e).ok().unwrap();
             if let Err(err) = lua.load(&src).set_name(e.name).into_function() {
-                bad.push(format!("{layer}/{}: {err}", e.name));
+                bad.push(format!(layer, "/", e.name, ": ", err));
             }
         }
     }
-    println!("{total} scripts");
+    anvil_platform::eprintln!(total, " scripts");
     assert!(total >= 280);
-    assert!(bad.is_empty(), "{bad:#?}");
+    assert!(bad.is_empty());
 }

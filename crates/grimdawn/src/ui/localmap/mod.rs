@@ -242,24 +242,26 @@ fn persist_zoom(
 /// Decoded region minimap images and the two render targets. A region's image decodes in the background the first
 /// time a map needs it; the maps draw it once it lands. The last [`TILES_KEPT`] images drawn stay decoded; the
 /// session's end drops them all.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MapTiles {
     /// The map the tiles are of ([`gd_formats::map::MapFile::id`]): another map starts over.
     map: u32,
     /// Per map region: `None` never decoded (or evicted), `Some(None)` no image (or unreadable), else its slot in
     /// `images`.
     regions: Vec<Option<Option<u32>>>,
-    loading: anvil_platform::collections::HashMap<usize, anvil_tasks::Job<Option<MinimapImage>>>,
+    // Dense: every frame polls each loading region.
+    loading: anvil_platform::collections::DenseMap<usize, anvil_tasks::Job<Option<MinimapImage>>>,
     /// The decoded images with their region and last use; at most [`TILES_KEPT`], the least recently used replaced.
     images: Vec<(MinimapImage, usize, u64)>,
     clock: u64,
     /// The regions whose image landed, the last [`LANDED_LOG`] in order: the `landed - log.len()`th landing onward.
-    landed_log: alloc::collections::VecDeque<usize>,
+    landed_log: anvil_platform::collections::Deque<usize>,
     /// Landings so far: a map drawn before redraws the landed regions' boxes.
     landed: u64,
     mini: Option<(Handle<Image>, UVec2)>,
     local: Option<(Handle<Image>, UVec2)>,
 }
+anvil_ecs::resources!(MapTiles);
 
 const TILES_KEPT: usize = 256;
 /// Landings [`MapTiles`] remembers by region; a map further behind redraws whole.
@@ -273,7 +275,7 @@ impl MapTiles {
         let done: Vec<(usize, Option<MinimapImage>)> = self
             .loading
             .iter_mut()
-            .filter_map(|(i, t)| Some((*i, t.poll()?)))
+            .filter_map(|(i, t)| Some((i, t.poll()?)))
             .collect();
         for (i, img) in done {
             self.loading.remove(&i);
@@ -346,7 +348,7 @@ impl MapTiles {
             anvil_tasks::Job::spawn(move || {
                 gd_formats::map::read_minimap(vfs, &name, &region)
                     .and_then(|tga| tga.map(|t| MinimapImage::from_tga(&t)).transpose())
-                    .inspect_err(|e| warn!("minimap {}: {e:#}", region.name))
+                    .inspect_err(|e| warn!("minimap ", region.name, ": ", e))
                     .ok()
                     .flatten()
             })

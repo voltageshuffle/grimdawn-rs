@@ -8,7 +8,7 @@ use gd_game_core::pause::GamePause;
 
 use crate::common::ZOMBIE;
 
-#[test]
+#[test_case]
 fn paused_game_does_not_advance() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -27,25 +27,10 @@ fn paused_game_does_not_advance() {
     );
     let zpos = g.get::<Transform>(z).translation;
     g.steps(60);
-    assert_eq!(
-        g.get::<Combatant>(p).life,
-        life,
-        "life changed while paused (regeneration or a hit)"
-    );
-    assert_eq!(
-        g.app.world().resource::<Time>().elapsed_secs(),
-        clock,
-        "the game clock ran while paused"
-    );
-    assert_eq!(
-        g.get::<Transform>(z).translation,
-        zpos,
-        "the monster moved while paused"
-    );
+    assert!((g.get::<Combatant>(p).life) == life);
+    assert!((g.app.world().resource::<Time>().elapsed_secs()) == clock);
+    assert!((g.get::<Transform>(z).translation) == zpos);
     g.app.world_mut().resource_mut::<GamePause>().key = false;
     let resumed = g.run_until(10, |w| w.resource::<Time>().elapsed_secs() > clock);
-    assert!(
-        resumed.is_some(),
-        "the game clock did not resume after unpausing"
-    );
+    assert!(resumed.is_some());
 }

@@ -64,9 +64,9 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
 /// The installed game's archives and database, opened once per test binary. Panics when the game is missing
 /// unless `GD_SKIP_DATA_TESTS=1` (then None).
 pub fn data() -> Option<GameData> {
-    static DATA: spin::Once<GameData> = spin::Once::new();
+    static DATA: anvil_platform::sync::Once<GameData> = anvil_platform::sync::Once::new();
     let root = gd_formats::testdata::game()?;
-    Some(*DATA.call_once(|| GameData::open(&root).expect("open the game data")))
+    Some(*DATA.call_once(|| GameData::open(&root).ok().expect("open the game data")))
 }
 
 /// The first inventor blueprint by record name with reagents, each naming at least one item. Sorted: the
@@ -92,8 +92,8 @@ pub fn first_blueprint(db: &gd_formats::vfs::Database) -> gd_sim::items::craftin
 }
 
 /// Keeps a [`TestGame`]'s save folder alive.
-#[derive(Resource)]
 struct SaveDirGuard(#[allow(dead_code)] TempDir);
+anvil_ecs::resources!(SaveDirGuard);
 
 pub struct TestGame {
     pub app: App,
@@ -168,8 +168,8 @@ impl TestGame {
     fn start(save: Option<&str>, start: Start) -> Option<Self> {
         let data = data()?;
         let gdc = save.map(|path| {
-            Gdc::parse(&anvil_platform::fs::read(path).expect("read the save"))
-                .unwrap_or_else(|e| panic!("parse {path}: {e}"))
+            Gdc::parse(&anvil_platform::fs::read(path).ok().expect("read the save"))
+                .unwrap_or_else(|_| panic!())
         });
         let Start {
             seed,
@@ -225,16 +225,16 @@ impl TestGame {
         self.step();
         let name = self.app.world().resource::<Choice>().name.clone();
         let folder = anvil_platform::path::join(&self.save_dir(), "main");
-        let folder = anvil_platform::path::join(&folder, &format!("_{name}"));
+        let folder = anvil_platform::path::join(&folder, &text!("_", name));
         anvil_platform::path::join(&folder, "player.gdc")
     }
 
     /// Flat walkable ground around `center` (± `half` m).
     pub fn flat_ground(&mut self, center: Vec3, half: f32) {
-        let layers = crate::nav::flat_layers(center, half);
+        let layers = gd_game_actors::nav::flat_layers(center, half);
         self.app
             .world_mut()
-            .resource_mut::<crate::nav::Nav>()
+            .resource_mut::<gd_game_actors::nav::Nav>()
             .0
             .add(u64::MAX, layers);
     }
@@ -257,7 +257,7 @@ impl TestGame {
         let rules = world.resource::<CombatRules>().0.clone();
         let gdc = world.get_resource::<LoadedCharacter>().map(|c| c.0.clone());
         let female = world.resource::<Choice>().female;
-        let spawn = crate::player::spawn_data(
+        let spawn = gd_game_actors::player::spawn_data(
             &mut world.resource_mut::<Profiles>(),
             &data,
             &rules,
@@ -274,7 +274,7 @@ impl TestGame {
             .spawn((
                 spawn.bundle,
                 character,
-                crate::movement::MovePath::default(),
+                gd_game_actors::movement::MovePath::default(),
                 Transform::default(),
             ))
             .id();
@@ -302,9 +302,9 @@ impl TestGame {
         let world = self.app.world_mut();
         let data = *world.resource::<GameData>();
         let factions = world
-            .get_resource::<crate::factions::PlayerFactions>()
+            .get_resource::<gd_game_core::factions::PlayerFactions>()
             .cloned();
-        let m = crate::monsters::MonsterState {
+        let m = gd_game_core::monsters::MonsterState {
             record: Sym::new(record),
             class: crate::monsters::class_of(data.db, Sym::new(record)),
             level,
@@ -363,7 +363,7 @@ impl TestGame {
     pub fn interact(&mut self, target: Entity) {
         self.app
             .world_mut()
-            .write_message(crate::player_orders::PlayerOrder::Interact(target));
+            .write_message(gd_game_core::player_orders::PlayerOrder::Interact(target));
     }
 
     pub fn profiles(&self) -> &gd_game_core::combat::Profiles {
@@ -376,10 +376,7 @@ impl TestGame {
     }
 
     pub fn get<C: Component>(&self, e: Entity) -> &C {
-        self.app
-            .world()
-            .get::<C>(e)
-            .unwrap_or_else(|| panic!("{e} has no {}", core::any::type_name::<C>()))
+        self.app.world().get::<C>(e).unwrap_or_else(|| panic!())
     }
 
     pub fn get_mut<C: Component<Mutability = anvil_ecs::component::Mutable>>(
@@ -389,7 +386,7 @@ impl TestGame {
         self.app
             .world_mut()
             .get_mut::<C>(e)
-            .unwrap_or_else(|| panic!("{e} has no {}", core::any::type_name::<C>()))
+            .unwrap_or_else(|| panic!())
     }
 
     /// `f` over the story runtime, taken out of the world meanwhile (the world has no mutable non-send access).
@@ -414,7 +411,7 @@ impl TestGame {
         *self.app.world().resource::<GameData>()
     }
 
-    /// Writes the [`crate::combat::MonsterKilled`] of a level `level` monster of `record`, with its baked class
+    /// Writes the [`gd_game_actors::combat::MonsterKilled`] of a level `level` monster of `record`, with its baked class
     /// and the experience for the player's current level.
     pub fn kill(
         &mut self,
@@ -428,7 +425,7 @@ impl TestGame {
         let level_now = w
             .get_resource::<PlayerProgress>()
             .map_or(1, |p| p.progress.level);
-        let k = crate::combat::MonsterKilled::new(
+        let k = gd_game_actors::combat::MonsterKilled::new(
             w.resource::<GameData>().db,
             w.resource::<gd_game_core::session::GameMode>().0,
             level_now,
@@ -485,8 +482,10 @@ fn player_character(
             &data
                 .vfs
                 .read(&gd_formats::vfs::normalize(mesh))
+                .ok()
                 .expect("player mesh file"),
         )
+        .ok()
         .expect("player mesh parses"),
     );
     let weapon = |k: usize| {

@@ -3,7 +3,7 @@
 //!
 //! `standardHUD` (an `Options` bool, the classic bar HUD): `UIPlayerHud::Load`: the loader reads the
 //! bool and loads `hud_mastertable.dbr` (true) or `hud_orbmastertable.dbr` (false, the default) as the
-//! HUD's table; both name the same fields, so every layout read goes through [`master`] and the same
+//! HUD's table; both name the same fields, so every layout read goes through [`gd_ui_kit::master`] and the same
 //! widgets draw either. The tables differ in the records behind the fields (the classic bar HUD's
 //! `records/ui/hud/*`, the orb's `records/ui/hud/orbhud/*`; the status icons' record, `hudPlayerStatusIcons`),
 //! in `hudStatusArea*` / `hudRegionArea*` / `hudFacadeArea*`, and in the fields only one has: the orb's
@@ -28,7 +28,6 @@
 use super::window::Rebuild;
 use super::{HudValues, Ui};
 use crate::prelude::*;
-use anvil_ecs::system::SystemParam;
 use gd_formats::options::Opt;
 use gd_formats::ui::{BarGraph, Rect as URect, TextBox, Widget, WindowDef};
 use gd_game_core::data::GameData;
@@ -36,7 +35,7 @@ use gd_ui_kit::MASTER;
 
 const AREA_NAME: &str = "records/ui/mapaerial/map_regionnamedisplaycompass.dbr";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stat {
     Health,
     HealthGain,
@@ -69,7 +68,6 @@ impl Stat {
     }
 }
 
-#[derive(Component)]
 pub struct BarFill {
     pub bar: BarGraph,
     pub stat: Stat,
@@ -79,11 +77,12 @@ pub struct BarFill {
     pub inv: f32,
     pub scale: f32,
 }
+anvil_ecs::components!(BarFill);
 
 /// A HUD hit area ([`HudLayout`]): the skill slots first (evade, the potions, the ten hot slots, the two mouse
 /// skills: [`SKILL_SLOTS`], the order the hotbar draws and cools them in), then the buttons, bars and background
 /// strips. The slot names are fields of the HUD master table (for the strips, keys of [`HudLayout`] only).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum HudSlot {
     Evade,
@@ -295,8 +294,8 @@ impl HudSlot {
 /// strips (`UIPlayerHud::HandleMouseEvent`: the toolbar window and the status / facade / region strips, so a click on
 /// the HUD art does not reach the world). [`build`] writes it; it changes with the HUD (window size, classic / orb
 /// table), and a slot the table lacks has no rect.
-#[derive(Resource)]
 pub struct HudLayout([Option<URect>; HudSlot::COUNT]);
+anvil_ecs::resources!(HudLayout);
 
 impl Default for HudLayout {
     fn default() -> Self {
@@ -515,7 +514,7 @@ pub fn build(
         slot_icon(
             ui,
             &ev,
-            gd_game_core::fixed_sym!(gd_game::evade::EVADE),
+            gd_game_core::fixed_sym!(gd_game_actors::evade::EVADE),
             &values.skills,
         ),
     );
@@ -534,24 +533,24 @@ pub fn build(
         let icon = values
             .hotbar
             .get(i + values.hotbar_row * gd_game_core::casting::SLOT_ROW2)
-            .cloned()
+            .copied()
             .flatten();
-        hot_slot(ui, &field(s.field()), to, label(s), icon.as_deref());
+        hot_slot(ui, &field(s.field()), to, label(s), icon.map(Sym::as_str));
     }
-    let icon = |n: usize| values.hotbar.get(n).cloned().flatten();
+    let icon = |n: usize| values.hotbar.get(n).copied().flatten().map(Sym::as_str);
     hot_slot(
         ui,
         &field("hudPriSkillButton"),
         to,
         label(HudSlot::PriSkill),
-        icon(gd_game_core::casting::SLOT_LEFT).as_deref(),
+        icon(gd_game_core::casting::SLOT_LEFT),
     );
     hot_slot(
         ui,
         &field("hudSecSkillButton"),
         to,
         label(HudSlot::SecSkill),
-        icon(gd_game_core::casting::SLOT_RIGHT).as_deref(),
+        icon(gd_game_core::casting::SLOT_RIGHT),
     );
     ui.bitmap_field(&field("hudOverlayBitmap"), to);
     state_button(
@@ -572,7 +571,7 @@ pub fn build(
         .record("records/ui/hud/hud_hotslotbarnumber.dbr")
         .map(gd_formats::ui::TextBox::from_record)
     {
-        let num = format!("{}", values.hotbar_row % 2 + 1);
+        let num = format!(values.hotbar_row % 2 + 1);
         if let (Some((path, px, py)), Some(style)) = (tb.glow.clone(), tb.style.clone())
             && let Some((img, _)) = ui.image(&path)
         {
@@ -619,7 +618,7 @@ pub fn build(
             false,
         );
     }
-    // Disabled until weapon set II was chosen once (`gd_game::weapon_sets`).
+    // Disabled until weapon set II was chosen once (`gd_game_actors::weapon_sets`).
     state_button(
         ui,
         HudSlot::WeaponSwap,
@@ -676,7 +675,7 @@ pub fn build(
 /// down flag (`ButtonStatic.down`) when the game menu or the options window shows and clears it when they hide, so it
 /// shows the down bitmap while the game menu is up (hover / press otherwise, as every HUD button: [`button_states`]).
 /// The orb toolbar art has the button's socket with a plain grey gear; the button is drawn over it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct OptionsButton {
     pub shown: bool,
     pub down: bool,
@@ -737,7 +736,7 @@ fn menu_button_bitmaps(ui: &mut Ui, slots: &[HudSlot], origin: Vec2, menu_down: 
 /// red -1: no such leg, the count steps once more and the A to B legs go on). `IsPulsing`: cycles 0 → false,
 /// negative → true, else done cycles ≤ the count. The colour is kept between updates (zero before the first).
 /// The start delay (`ColorPulse.startDelay`) is never set for the HUD's pulses and is not modelled.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ColorPulse {
     pulse: f32,
     left: f32,
@@ -754,7 +753,7 @@ impl ColorPulse {
     pub fn from_record(r: &gd_formats::arz::Record) -> Self {
         let num = |k: &str, d: f32| r.f32(k).or_else(|| r.i32(k).map(|v| v as f32)).unwrap_or(d);
         let rgba =
-            |p: &str, d: f32| ["Red", "Green", "Blue", "Alpha"].map(|c| num(&format!("{p}{c}"), d));
+            |p: &str, d: f32| ["Red", "Green", "Blue", "Alpha"].map(|c| num(&text!(p, c), d));
         let pulse = num("pulseTime", 0.0);
         Self {
             pulse,
@@ -826,7 +825,7 @@ impl ColorPulse {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Glow {
     /// The classic HUD's `playerPortraitLevelUpIndicatorBitmap` (indicator flag, level-up pulse).
     Indicator,
@@ -841,14 +840,14 @@ pub enum Glow {
 }
 
 /// A [`Glow`]'s additive quad.
-#[derive(Component)]
 pub struct GlowNode {
     glow: Glow,
 }
+anvil_ecs::components!(GlowNode);
 
 /// The plain bitmap a [`Glow`] replaces while it pulses (the classic menu buttons).
-#[derive(Component)]
 pub struct PlainOfGlow(Glow);
+anvil_ecs::components!(PlainOfGlow);
 
 fn pulse_glow(ui: &mut Ui, bitmap: &str, x: f32, y: f32, origin: Vec2, glow: Glow) {
     let Some((image, size)) = ui.image(bitmap) else {
@@ -880,27 +879,21 @@ pub struct HudPulses {
 
 /// The classic HUD's level-up indicator flag (`UIPlayerHud.levelUpIndicatorOn`): set by the points-gained events,
 /// cleared when the character or skills window opens ([`pulse_hud`]); while it is set the indicator pulses and a click
-/// on it opens the skills window ([`menu_buttons`]).
-#[derive(Resource, Default)]
+/// on it opens the skills window ([`buttons`]).
+#[derive(Default)]
 pub struct LevelUpIndicator(pub bool);
+anvil_ecs::resources!(LevelUpIndicator);
 
-/// Starts, advances and shows the HUD pulses (`Grim Dawn.exe`):
-/// - `UIPlayerHud::Load` loads `playerPortraitLevelUpIndicatorColorPulse` and four `hudWindowButtonColorPulse` copies
-///   once (kept over a `standardHUD` reload); `UIPlayerHud::Update` advances the level-up pulse every frame (it never
-///   resets, so it runs from the HUD's load and its `numberOfCycles` 10 only costs a frame: it keeps pulsing) and a
-///   button pulse while its flag is on (off again once it stops pulsing: never, the record has no count).
-/// - Game events (registered in `UIPlayerHud::UIPlayerHud`; senders in Game.dll, listed in the `gd_game::progress`
-///   module doc): 48 (`Character::ReceiveExperience` after a level-up) starts the character pulse
-///   (`UIPlayerHud::OnExperienceLevelUp`); 49 (skill points gained) the skills pulse and the indicator
-///   (`UIPlayerHud::OnSkillPointsGained`); 50 (attribute points gained) the character pulse and
-///   the indicator (`UIPlayerHud::OnAttributePointsGained`). A pulse that starts is reset and then synced to the first
-///   running one (journal, group, character, skills order; `UIPlayerHud::SyncPulse`).
-/// - Opening the character window (`UIPlayerHud::ShowCharacterWindow`) clears the character pulse and the indicator;
-///   the skills window (`UIPlayerHud::ShowSkillsWindow`) the skills pulse and the indicator.
-/// - `UIPlayerHud::Render` draws the glows with the "additive" style (`RenderStyledRect`) in the pulse's colour.
-///
-/// The events are [`gd_game_core::progress::LeveledUp`] (48) and [`gd_game_core::progress::PointsGained`] (49 / 50); a frame's
-/// starts all reset their pulse, so their order does not change the phase.
+/// Starts, advances and shows the HUD pulses (`UIPlayerHud`):
+/// - `Load` loads `playerPortraitLevelUpIndicatorColorPulse` and four `hudWindowButtonColorPulse` copies once (kept
+///   over a `standardHUD` reload). `Update` advances the level-up pulse every frame (never reset, so its
+///   `numberOfCycles` 10 is moot) and a button pulse while its flag is on (never off: the record has no count).
+/// - Events ([`gd_game_core::progress::LeveledUp`] = 48, [`gd_game_core::progress::PointsGained`] = 49 / 50; senders in
+///   the `gd_game::progress` module doc): 48 starts the character pulse; 49 the skills pulse and the indicator; 50 the
+///   character pulse and the indicator. A started pulse is reset, then synced to the first running one (journal, group,
+///   character, skills; `SyncPulse`), so the order of a frame's starts does not change the phase.
+/// - Opening the character / skills window clears its pulse and the indicator.
+/// - `Render` draws the glows additively (`RenderStyledRect`) in the pulse's colour.
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 #[inline(never)]
 pub fn pulse_hud(
@@ -1026,7 +1019,7 @@ pub fn pulse_hud(
 /// A low health / energy bar's flash (`UIPlayerHud.lifePulse` with its ratio `UIPlayerHud.lifeFlashRatio` and flag
 /// `UIPlayerHud.lifeFlashOn`, the energy pulse `UIPlayerHud.energyPulse` with `UIPlayerHud.energyFlashRatio` /
 /// `UIPlayerHud.energyFlashOn`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BarFlash {
     pulse: ColorPulse,
     at: f32,
@@ -1137,31 +1130,18 @@ fn mode_label(ui: &mut Ui, rec: &str, tags: &[&str]) {
 
 /// The local time as `GetTimeFormatA` writes it for the default (en-US)
 /// locale: "h:mm:ss AM".
-fn local_time() -> Option<String> {
-    // SAFETY: `libc::tm` is a plain C struct of integers; all-zero bytes are a valid value, and
-    // `localtime_r` / `localtime_s` below overwrite every field before any is read.
-    let mut tm: libc::tm = unsafe { core::mem::zeroed() };
-    // SAFETY: `time` accepts a null pointer, in which case it only returns the calendar time
-    // without storing through it.
-    let now = unsafe { libc::time(core::ptr::null_mut()) };
-    // SAFETY: `localtime_r` fills `tm` from `now`; both are valid locals.
-    #[cfg(unix)]
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-        return None;
-    }
-    // SAFETY: `localtime_s` (the CRT's form, arguments swapped) fills `tm` from `now`; both are valid locals.
-    #[cfg(windows)]
-    if unsafe { libc::localtime_s(&mut tm, &now) } != 0 {
-        return None;
-    }
-    let h = tm.tm_hour % 12;
-    Some(format!(
-        "{}:{:02}:{:02} {}",
+fn local_time() -> String {
+    let t = anvil_platform::time::local_now();
+    let h = t.hour % 12;
+    format!(
         if h == 0 { 12 } else { h },
-        tm.tm_min,
-        tm.tm_sec,
-        if tm.tm_hour < 12 { "AM" } else { "PM" }
-    ))
+        ":",
+        Zeros(t.minute, 2),
+        ":",
+        Zeros(t.second, 2),
+        " ",
+        if t.hour < 12 { "AM" } else { "PM" }
+    )
 }
 
 const CLOCK_ROOT: RootTag = RootTag("clock");
@@ -1179,7 +1159,7 @@ pub fn clock_and_fps(
         Roots,
         Res<RealTime>,
         Local<Rebuild<(UVec2, Option<i64>, bool, bool)>>,
-        Local<(i64, Option<String>)>,
+        Local<(i64, String)>,
     ),
     b: (
         gd_game_core::session::NewSession,
@@ -1244,12 +1224,12 @@ pub fn clock(
     // (size, the shown second or None when off, labelled, classic HUD).
     mut built: Local<Rebuild<(UVec2, Option<i64>, bool, bool)>>,
     // (the last second read, its text).
-    mut tick: Local<(i64, Option<String>)>,
+    mut tick: Local<(i64, String)>,
     assets: &mut gd_ui_kit::UiAssets,
 ) {
     if fresh.begun() {
         built.reset();
-        *tick = (-1, None);
+        *tick = (-1, String::new());
     }
     let win = &*window;
     let size = win.physical_size();
@@ -1270,9 +1250,10 @@ pub fn clock(
         return;
     }
     roots.despawn(&mut commands, CLOCK_ROOT);
-    let Some(text) = tick.1.as_deref().filter(|_| shown) else {
+    if !shown {
         return;
-    };
+    }
+    let text = tick.1.as_str();
     let root = super::spawn_hud_overlay(&mut commands, CLOCK_ROOT, &mut assets.seq);
     let mut ui = assets.ui(
         &mut commands,
@@ -1302,8 +1283,8 @@ pub fn clock(
 
 const FPS_ROOT: RootTag = RootTag("fps");
 
-#[derive(Component)]
 pub struct FpsText;
+anvil_ecs::components!(FpsText);
 
 /// PORT: "Show FPS" (`showFPS`, a port-only option): a live FPS counter in the top-left corner, in the
 /// clock's mono style. The rate is an exponential moving average of `RealTime` deltas (0.5 s time
@@ -1365,7 +1346,7 @@ pub fn fps_overlay(
             let Some(style) = ui.record(&clock).and_then(|r| r.str("style")) else {
                 return;
             };
-            let text = format!("{:.0} FPS", *ema);
+            let text = text!(Fixed(*ema, 0), " FPS");
             let e = ui.live_text(
                 gd_ui_kit::TextAt::Line {
                     style,
@@ -1385,7 +1366,13 @@ pub fn fps_overlay(
     }
     *tick = bucket;
     if let Some((e, mut t)) = texts.single_mut() {
-        t.set(e, &format!("{:.0} FPS", *ema), &mut commands, &data, assets);
+        t.set(
+            e,
+            &text!(Fixed(*ema, 0), " FPS"),
+            &mut commands,
+            &data,
+            assets,
+        );
     }
 }
 
@@ -1399,23 +1386,7 @@ pub fn teleport_slot(t: gd_game::riftgates::PortalButton) -> HudSlot {
 
 pub fn teleport_rect(ui: &mut Ui, t: gd_game::riftgates::PortalButton) -> Option<URect> {
     let to = toolbar_origin(ui)?;
-    let rec = ui
-        .record(ui.hud_master())?
-        .str(teleport_slot(t).field())?
-        .to_string();
-    let Widget::Button {
-        up: Some(up), x, y, ..
-    } = ui.widget(&rec)?
-    else {
-        return None;
-    };
-    let (_, sz) = ui.image(&up)?;
-    Some(URect::new(
-        to.x + ui.sc(x),
-        to.y + ui.sc(y),
-        ui.sc(sz.x as f32),
-        ui.sc(sz.y as f32),
-    ))
+    button_rect_at(ui, teleport_slot(t).field(), to)
 }
 
 #[inline(never)]
@@ -1441,9 +1412,9 @@ pub fn hud_input(
         Res<LevelUpIndicator>,
         ResMut<super::menufolder::MenuFolder>,
         (
-            MessageWriter<gd_game::weapon_sets::SwapWeapons>,
+            MessageWriter<gd_game_actors::weapon_sets::SwapWeapons>,
             MessageWriter<gd_game::compass::ToggleCompass>,
-            MessageWriter<gd_game::hotbar::ShowSkillSet>,
+            MessageWriter<gd_game_actors::hotbar::ShowSkillSet>,
         ),
         (
             Query<(&super::widgets::ButtonSound, &ChildOf, &InheritedVisibility)>,
@@ -1509,9 +1480,9 @@ pub fn buttons(
         Local<Option<Vec<f32>>>,
     ),
     (mut swap, mut compass, mut show_set): (
-        MessageWriter<gd_game::weapon_sets::SwapWeapons>,
+        MessageWriter<gd_game_actors::weapon_sets::SwapWeapons>,
         MessageWriter<gd_game::compass::ToggleCompass>,
-        MessageWriter<gd_game::hotbar::ShowSkillSet>,
+        MessageWriter<gd_game_actors::hotbar::ShowSkillSet>,
     ),
     (button_sounds, gz): (
         Query<(&super::widgets::ButtonSound, &ChildOf, &InheritedVisibility)>,
@@ -1519,8 +1490,8 @@ pub fn buttons(
     ),
 ) {
     use super::window::Window;
-    use gd_game::hotbar::ShowSkillSet;
-    use gd_game::weapon_sets::SwapWeapons;
+    use gd_game_actors::hotbar::ShowSkillSet;
+    use gd_game_actors::weapon_sets::SwapWeapons;
     let keys_free = dialog.view.is_none() && !rift_map.open;
     #[cfg(feature = "dev")]
     {
@@ -1609,7 +1580,7 @@ pub fn buttons(
     while let Some((at, field)) = hooks.ui.hud_click.get(*fired)
         && time.elapsed_secs() >= *at
     {
-        info!("hook: click {field}");
+        info!("hook: click ", field);
         if let Some(slot) = HudSlot::of_field(field) {
             press(slot);
         }
@@ -1661,17 +1632,18 @@ pub fn buttons(
 /// The hotbar row shown (`UIPlayerHud.hotbarRow`: 0 or 1; 2 / 3 are the gamepad's), which the hot slot keys and the
 /// hotbar use. `Grim Dawn.exe`: the key handler `InGameUI::HandleKeyEvent` reads the hot slot keys' row from it
 /// (`InGameUI.shownHotbarRow`); it starts at 0 with the HUD and is not saved.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct HotbarRow(pub usize);
+anvil_ecs::resources!(HotbarRow);
 
 /// A root node that Toggle UI leaves shown ([`toggle_ui`]): the game menu, the options window, the cursor, the
 /// cinematic text, the credits and the dialog manager's prompt boxes (each in a root of its own).
-#[derive(Component)]
 pub struct KeepsShown;
+anvil_ecs::components!(KeepsShown);
 
 /// A root node [`toggle_ui`] hid, with its display before.
-#[derive(Component)]
 pub struct ToggledOff(Display);
+anvil_ecs::components!(ToggledOff);
 
 /// Toggle UI (action 60, default `]`) hides the HUD and the windows, and shows them again. `Grim Dawn.exe`:
 /// the HUD key action `UIPlayerHud::HandleKeyAction` case 60 flips `UIPlayerHud.uiVisible` (1 from the constructor
@@ -1745,10 +1717,10 @@ pub fn level_up_button_rect(ui: &Ui) -> Option<URect> {
 }
 
 pub fn button_rect_at(ui: &mut Ui, field: &str, origin: Vec2) -> Option<URect> {
-    let rec = ui.record(ui.hud_master())?.str(field)?.to_string();
+    let rec = ui.record(ui.hud_master())?.str(field)?;
     let Widget::Button {
         up: Some(up), x, y, ..
-    } = ui.widget(&rec)?
+    } = ui.widget(rec)?
     else {
         return None;
     };
@@ -1773,8 +1745,8 @@ pub fn toolbar_origin(ui: &Ui) -> Option<Vec2> {
 
 pub fn slot_rect(ui: &Ui, field: &str) -> Option<URect> {
     let to = toolbar_origin(ui)?;
-    let rec = ui.record(ui.hud_master())?.str(field)?.to_string();
-    let Widget::HotSlot { x, y, w, h, .. } = ui.widget(&rec)? else {
+    let rec = ui.record(ui.hud_master())?.str(field)?;
+    let Widget::HotSlot { x, y, w, h, .. } = ui.widget(rec)? else {
         return None;
     };
     let (w, h) = if w <= 0.0 || h <= 0.0 {
@@ -1809,7 +1781,6 @@ pub fn portrait_origin(ui: &Ui) -> Option<Vec2> {
 }
 
 /// A HUD button's state bitmaps ([`state_button`]); [`button_states`] shows one per cursor + press.
-#[derive(Component)]
 pub struct HudButton {
     slot: HudSlot,
     pub rect: URect,
@@ -1820,6 +1791,7 @@ pub struct HudButton {
     enabled: bool,
     toggled: bool,
 }
+anvil_ecs::components!(HudButton);
 
 /// Draws a HUD button with its four state bitmaps ([`HudButton`]) and registers its sounds + modal
 /// blocking ([`super::widgets::ButtonSound`]). `ButtonStatic::Render`: the down
@@ -1921,7 +1893,7 @@ pub fn button_states(
 /// The hot slots' key labels by HUD master field: the bound key's name (`HotSlotButton::Update` reads
 /// the action's primary, else secondary, key code and asks the input device for its name), the mouse
 /// slots the `tagHUD_LeftMouse` / `tagHUD_RightMouse` tags. A rebind changes them (a layout change,
-/// [`super::HudSig`]); [`view::collect`] publishes them.
+/// [`super::HudSig`]); `view::collect` publishes them.
 pub fn slot_labels(
     bindings: &super::keys::KeyBindings,
     tags: &gd_formats::text::TagTable,
@@ -1949,7 +1921,7 @@ pub fn slot_labels(
 /// A hot slot's persistent state highlight (`HotSlotButton::Update` / `HotSlotOptionSkill::GetStatus`:
 /// low energy → `highlightBlue`, wrong weapons → `highlightRed`, outside its form /
 /// not learned → the dark rect). A running buff, toggle or aura shows no highlight of its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum SlotLook {
     #[default]
     None,
@@ -1958,8 +1930,8 @@ pub enum SlotLook {
     Dark,
 }
 
-/// A shown hot slot's state overlay ([`view::collect`] fills it, [`hot_slot_states`] draws it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A shown hot slot's state overlay (`view::collect` fills it, [`hot_slot_states`] draws it).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HotSlotState {
     pub slot: HudSlot,
     pub look: SlotLook,
@@ -1970,42 +1942,38 @@ pub struct HotSlotState {
 
 const SLOT_STATE_ROOT: RootTag = RootTag("slot states");
 
-#[derive(Component)]
 pub struct SlotHighlight {
     slot: HudSlot,
     rect: URect,
     blue: Option<Handle<Image>>,
     red: Option<Handle<Image>>,
 }
+anvil_ecs::components!(SlotHighlight);
 
-#[derive(Component)]
 pub struct SlotRect {
     slot: HudSlot,
     rect: URect,
 }
+anvil_ecs::components!(SlotRect);
 
-#[derive(Component)]
 pub struct SlotCharge {
     slot: HudSlot,
     shown: Option<u32>,
 }
+anvil_ecs::components!(SlotCharge);
 
 /// A hot slot's icon quad, tinted by [`hot_slot_dim`].
-#[derive(Component)]
 pub struct SlotIcon;
+anvil_ecs::components!(SlotIcon);
 
-/// The hot slots' disabled state. `UIPlayerHud::Update` disables every hot slot button
-/// (`UIPlayerHud::SetHotSlotsDisabled`: the 40 skill slots, the potions, evade and the two mouse slots; also
-/// `PlayerHotSlotCtrl`'s disable-hot-slots override) while any of the skills, devotion, trade (`hudMarketWindow`,
-/// `hudFactionMarketWindow`, both enchanter windows, `hudCaravanWindow`, `hudTransmuterWindow`,
-/// `hudItemAscensionWindow`), stack, potions, options or exit window is visible (or the `HandleKey` modifier flag
-/// `UIPlayerHud.hotSlotKeyModifier`, set by one key action only: not ported); the character window does not. A
-/// disabled button takes no key press (`HotSlotButton::Update` drops its pressed state while
-/// `HotSlotButton.disabled` is set), so the hot slot, potion and evade keys do nothing then; it draws its up bitmap,
-/// the slot's icon, tinted 0.6 (`ButtonStatic::Render`, `ButtonStatic::disabledTint`, [`hot_slot_dim`]). The mouse
-/// buttons are not gated here: a click on one of those windows is the UI's already, and the world around them stays
-/// clickable.
-#[derive(SystemParam)]
+anvil_ecs::system_param! {
+/// The hot slots' disabled state. `UIPlayerHud::SetHotSlotsDisabled` disables every hot slot button (the 40 skill
+/// slots, potions, evade, the two mouse slots; also `PlayerHotSlotCtrl`'s override) while the skills, devotion, trade
+/// (market, faction market, both enchanters, caravan, transmuter, ascension), stack, potions, options or exit window is
+/// visible (the character window does not; the `hotSlotKeyModifier` flag is not ported). A disabled button takes no key
+/// press (`HotSlotButton::Update`), so the hot slot, potion and evade keys do nothing; it draws its up bitmap and the
+/// icon tinted 0.6 (`ButtonStatic::disabledTint`, [`hot_slot_dim`]). The mouse buttons are not gated: a click on those
+/// windows is the UI's already and the world around them stays clickable.
 pub struct HotSlotsGate<'w> {
     panels: Res<'w, super::UiPanels>,
     trade: Res<'w, crate::state::trade::Trade>,
@@ -2013,6 +1981,7 @@ pub struct HotSlotsGate<'w> {
     potions: Res<'w, gd_game::cauldron::PotionWindow>,
     menu: Res<'w, super::gamemenu::GameMenu>,
     options: Res<'w, crate::state::options::OptionsWindow>,
+}
 }
 
 impl HotSlotsGate<'_> {
@@ -2085,7 +2054,7 @@ pub fn hot_slot_states(
     let same = *last == Some((size, classic, scale));
     let kept = super::retire_roots(
         &mut commands,
-        roots.of(SLOT_STATE_ROOT),
+        || roots.of(SLOT_STATE_ROOT),
         frame.0,
         !same,
         false,
@@ -2297,7 +2266,7 @@ pub fn key_label(ui: &mut Ui, rec: &str, origin: Vec2, label: &str, key_text: Op
 }
 
 fn level_box(ui: &mut Ui, tb: &TextBox, origin: Vec2, level: u32) {
-    ui.text(tb, origin, &level.to_string());
+    ui.text(tb, origin, &text!(level));
 }
 
 pub fn bar_field(ui: &mut Ui, rec: &str, origin: Vec2, stat: Stat) {
@@ -2386,8 +2355,8 @@ pub fn bar_rect(ui: &mut Ui, field: &str) -> Option<URect> {
     } else {
         portrait_origin(ui)?
     };
-    let rec = ui.record(ui.hud_master())?.str(field)?.to_string();
-    let Widget::BarGraph(bar) = ui.widget(&rec)? else {
+    let rec = ui.record(ui.hud_master())?.str(field)?;
+    let Widget::BarGraph(bar) = ui.widget(rec)? else {
         return None;
     };
     let empty = bar.empty.as_deref().and_then(|p| ui.image(p)).map(|e| e.1);
@@ -2395,16 +2364,10 @@ pub fn bar_rect(ui: &mut Ui, field: &str) -> Option<URect> {
     Some(bar_widget_rect(ui, &bar, origin, empty, full))
 }
 
-/// The floating minimap's area name (`UIPlayerHud::ToggleCompass`
-/// mode 3; the map, its frame and icons are `localmap.rs`).
-///
-/// The label is the minimap's `TextString` (record
-/// `map_regionnamedisplaycompass.dbr` loaded by `DetailMapWidget::Load`; text =
-/// `Engine::GetAreaNameTag` localised, `DetailMapWidget::Update`): in mode 3 it is
-/// moved to x = W − (width + 20), y = the HUD master's `floatingAreaNameY`
-/// (unscaled), and its alignment set to right / top (`TextString.alignH` = 1, `TextString.alignV` = 0), so
-/// the name ends 20 px from the right edge, above the map. Width =
-/// round(`textBoxXSize` × scale) (`TextString::Load`).
+/// The floating minimap's area name (`UIPlayerHud::ToggleCompass` mode 3; the map itself is `localmap.rs`): the
+/// `TextString` of `map_regionnamedisplaycompass.dbr` (`DetailMapWidget::Load`; text = localised
+/// `Engine::GetAreaNameTag`), right / top aligned at x = W − (width + 20), y = the HUD master's `floatingAreaNameY`
+/// (unscaled), width = round(`textBoxXSize` × scale).
 fn minimap(ui: &mut Ui, area_tag: &str, name_y: f32) {
     if area_tag.is_empty() {
         return;
@@ -2473,7 +2436,6 @@ pub fn animate_bars(
     }
 }
 
-#[derive(Component)]
 pub struct OrbText {
     stat: Stat,
     style: String,
@@ -2482,6 +2444,7 @@ pub struct OrbText {
     scale: f32,
     inv: f32,
 }
+anvil_ecs::components!(OrbText);
 
 pub fn orb_texts(
     values: Res<super::HudVitals>,
@@ -2509,7 +2472,7 @@ pub fn orb_texts(
             continue;
         }
         o.shown = Some(numbers);
-        let text = format!("{}/{}", numbers.0, numbers.1);
+        let text = format!(numbers.0, "/", numbers.1);
         let Some(mut style) = fonts.style(&data, &o.style) else {
             continue;
         };

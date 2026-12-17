@@ -130,7 +130,6 @@ fn sort_bags(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn apply_inv_requests(
     mut commands: Commands,
     mut msgs: MessageReader<InvRequest>,
@@ -144,7 +143,7 @@ fn apply_inv_requests(
         ),
         With<Player>,
     >,
-    nav: Option<Res<crate::nav::Nav>>,
+    nav: Option<Res<gd_game_actors::nav::Nav>>,
     mut back: MessageWriter<crate::crafting::SlotReturn>,
     data: Res<gd_game_core::data::GameData>,
     mut cinematic: MessageWriter<gd_game_core::story::CinematicText>,
@@ -359,7 +358,7 @@ fn stow(
         With<Player>,
     >,
     data: &gd_game_core::data::GameData,
-    nav: Option<&crate::nav::Nav>,
+    nav: Option<&gd_game_actors::nav::Nav>,
     item: Item,
 ) {
     let Some((t, ch, req)) = players.single() else {
@@ -378,8 +377,8 @@ fn stow(
         None => {
             if let Err(it) = inv.give(item, false, req) {
                 warn!(
-                    "no room and no ground: {} stays on the cursor",
-                    it.base_name
+                    "no room and no ground: ",
+                    it.base_name, " stays on the cursor"
                 );
                 inv.held.get_or_insert(it);
             }
@@ -422,7 +421,7 @@ fn right_click_bag(
     if crate::consumables::use_gated(class)
         && let Some(why) = inv.requirement_failure(&placed.item, req)
     {
-        info!("cannot use {}: {why}", placed.item.base_name);
+        info!("cannot use ", placed.item.base_name, ": ", why);
         return None;
     }
     // Blueprints are learned and used up; a known or invalid one is kept (`ItemArtifactFormula::AllowUse`:
@@ -436,7 +435,7 @@ fn right_click_bag(
             && let Some(st) = stash.as_mut()
             && st.learn(&placed.item.base_name)
         {
-            info!("learned blueprint {}", placed.item.base_name);
+            info!("learned blueprint ", placed.item.base_name);
             inv.bags[bag]
                 .items
                 .retain(|q| !(q.x == placed.x && q.y == placed.y));
@@ -463,7 +462,7 @@ fn right_click_bag(
             return Some(name);
         } else {
             info!(
-                "blueprint refused (known or invalid): {}",
+                "blueprint refused (known or invalid): ",
                 placed.item.base_name
             );
             inv.sounds.extend(gd_game_core::stash::error_sound(data));
@@ -528,9 +527,9 @@ fn right_click_bag(
 }
 
 /// Passes changed equipment to the living player's loadout and rebuilds its profile (life and energy follow
-/// [`crate::player::rebuild_profile`]'s `CharacterBio::Update` rule: the same fraction of the new maximum when the
+/// [`gd_game_actors::player::rebuild_profile`]'s `CharacterBio::Update` rule: the same fraction of the new maximum when the
 /// percent modifier changed, else as they are).
-/// Also takes the skill bonuses that came off released pets ([`crate::pets::AugmentsRemoved`]).
+/// Also takes the skill bonuses that came off released pets ([`gd_game_actors::pets::AugmentsRemoved`]).
 #[inline(never)]
 pub fn sync_equipment(
     mut commands: Commands,
@@ -538,7 +537,7 @@ pub fn sync_equipment(
     data: Res<gd_game_core::data::GameData>,
     mut players: Query<(Entity, &mut Loadout), (With<Player>, Without<Dead>)>,
     mut changed: MessageWriter<EquipmentChanged>,
-    mut removed: MessageWriter<crate::pets::AugmentsRemoved>,
+    mut removed: MessageWriter<gd_game_actors::pets::AugmentsRemoved>,
 ) {
     if !inv.equipment_dirty {
         return;
@@ -548,7 +547,7 @@ pub fn sync_equipment(
     };
     inv.equipment_dirty = false;
     let worn = inv.worn();
-    let lost = crate::pets::removed_augments(data.db, player, &loadout.items, &worn);
+    let lost = gd_game_actors::pets::removed_augments(data.db, player, &loadout.items, &worn);
     if !lost.is_empty() {
         removed.write(lost);
     }
@@ -575,7 +574,7 @@ fn inventory_requests(
                 ),
                 With<Player>,
             >,
-            Option<Res<crate::nav::Nav>>,
+            Option<Res<gd_game_actors::nav::Nav>>,
             MessageWriter<crate::crafting::SlotReturn>,
             Res<gd_game_core::data::GameData>,
             MessageWriter<gd_game_core::story::CinematicText>,
@@ -661,7 +660,7 @@ pub fn init_inventory(
             inv.alternate = alt;
             inv.requested_alternate = info.map_or(alt, |i| i.alternate_config != 0);
             inv.alternate_enabled = info.is_some_and(|i| i.alternate_config_enabled != 0);
-            while inv.bags.len() < d.sacks.len() {
+            while inv.bags.len() < d.sacks.len().min(gd_game_core::inventory::MAX_SACKS) {
                 inv.bags.push(Sack::new(8, 8, true));
             }
             let saved = d.sacks.iter().enumerate().flat_map(|(sack, s)| {
@@ -773,13 +772,12 @@ pub fn sift_equipment(
         let (detach, undual) = detach_rule(ro, i, item, req);
         if detach != (ro.detached[i].as_ref() == Some(item)) {
             info!(
-                "{} {}",
                 match (detach, undual) {
                     (false, _) => "attached:",
                     (true, true) => "detached (no dual wielding):",
                     (true, false) => "detached (requirements not met):",
                 },
-                item.base_name
+                " ", item.base_name
             );
             flips[i] = true;
         }

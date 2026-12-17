@@ -1,11 +1,12 @@
-//! Both weapon sets survive a save and a load (`gd_game::weapon_sets`): the
+//! Both weapon sets survive a save and a load (`gd_game_actors::weapon_sets`): the
 //! active set, the inactive one flagged and detached, the mouse slots in set
 //! order.
+use anvil_platform::string::String;
 use gd_formats::save::gdc::{Gdc, HotSlot};
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
 use gd_game::testing::{TempDir, TestGame};
-use gd_game::weapon_sets::SwapWeapons;
+use gd_game_actors::weapon_sets::SwapWeapons;
 use gd_game_core::casting::{Caster, DEFAULT_ATTACK, SLOT_LEFT};
 use gd_game_core::inventory::Inventory;
 
@@ -21,7 +22,7 @@ fn slot_skill(g: &Gdc, i: usize) -> Option<String> {
     }
 }
 
-#[test]
+#[test_case]
 fn both_sets_save_and_load() {
     let Some(mut new) = TestGame::new_character("Two Sets", false, false) else {
         return;
@@ -29,7 +30,9 @@ fn both_sets_save_and_load() {
     new.spawn_player();
     let tmp = TempDir::new("gd-weapon-sets-save");
     let dir = tmp.path();
-    let mut src = Gdc::parse(&std::fs::read(new.save_now()).unwrap()).unwrap();
+    let mut src = Gdc::parse(&anvil_platform::fs::read(&new.save_now()).ok().unwrap())
+        .ok()
+        .unwrap();
     drop(new);
     let item = |base: &str, seed| Item {
         base_name: base.into(),
@@ -47,11 +50,13 @@ fn both_sets_save_and_load() {
     d.weapons[0].slots[1].attached = 0;
     d.weapons[1].slots[0].item = sword.clone();
     d.weapons[1].slots[1].item = item(SHIELD, 1);
-    let path = std::path::Path::new(dir).join("player.gdc");
-    std::fs::write(&path, src.encode().unwrap()).unwrap();
+    let path = anvil_platform::path::join(dir, "player.gdc");
+    anvil_platform::fs::write(&path, &src.encode().ok().unwrap())
+        .ok()
+        .unwrap();
     let left = slot_skill(&src, SLOT_LEFT);
 
-    let mut g = TestGame::with_save(path.to_str().unwrap()).expect("the game is installed");
+    let mut g = TestGame::with_save(&path).expect("the game is installed");
     g.spawn_player();
     g.steps(2);
     g.app
@@ -60,31 +65,30 @@ fn both_sets_save_and_load() {
     g.steps(3);
     assert!(g.app.world().resource::<Inventory>().alternate);
     let written = g.save_now();
-    let saved = Gdc::parse(&std::fs::read(&written).expect("player.gdc written")).unwrap();
+    let saved = Gdc::parse(
+        &anvil_platform::fs::read(&written)
+            .ok()
+            .expect("player.gdc written"),
+    )
+    .ok()
+    .unwrap();
     let d = saved.inventory.data.as_ref().unwrap();
-    assert_eq!(d.use_alternate, 1);
-    assert_eq!(
+    assert!(d.use_alternate == 1);
+    assert!(
         (
             saved.info.alternate_config,
             saved.info.alternate_config_enabled
-        ),
-        (1, 1)
+        ) == (1, 1)
     );
-    assert_eq!((d.weapons[0].flag, d.weapons[1].flag), (1, 0));
-    assert_eq!(d.weapons[0].slots[0].item.base_name, DAGGER);
-    assert_eq!(
-        d.weapons[0].slots[0].attached, 0,
-        "the inactive set is detached"
-    );
-    assert_eq!(d.weapons[1].slots[0].item, sword);
-    assert_eq!(d.weapons[1].slots[1].item.base_name, SHIELD);
-    assert_eq!(d.weapons[1].slots[0].attached, 1);
+    assert!((d.weapons[0].flag, d.weapons[1].flag) == (1, 0));
+    assert!(d.weapons[0].slots[0].item.base_name == DAGGER);
+    assert!(d.weapons[0].slots[0].attached == 0);
+    assert!(d.weapons[1].slots[0].item == sword);
+    assert!(d.weapons[1].slots[1].item.base_name == SHIELD);
+    assert!(d.weapons[1].slots[0].attached == 1);
     // The mouse slots stay in set order: 10 = set I's left skill.
-    assert_eq!(slot_skill(&saved, SLOT_LEFT), left);
-    assert_eq!(
-        slot_skill(&saved, SLOT_LEFT + 1).as_deref(),
-        Some(DEFAULT_ATTACK)
-    );
+    assert!(slot_skill(&saved, SLOT_LEFT) == left);
+    assert!(slot_skill(&saved, SLOT_LEFT + 1).as_deref() == Some(DEFAULT_ATTACK));
 
     // Loading it back: set II worn, set I kept aside, set II's mouse slots shown.
     let mut g2 = TestGame::with_save(&written).expect("loads");
@@ -92,17 +96,8 @@ fn both_sets_save_and_load() {
     g2.steps(2);
     let inv = g2.app.world().resource::<Inventory>();
     assert!(inv.alternate && inv.alternate_enabled);
-    assert_eq!(inv.equipped[12].as_ref(), Some(&sword));
-    assert_eq!(
-        inv.other_weapons[0].as_ref().map(|i| i.base_name.as_str()),
-        Some(DAGGER)
-    );
-    assert_eq!(
-        g2.get::<Caster>(p2).slots[SLOT_LEFT].map(Sym::as_str),
-        Some(DEFAULT_ATTACK)
-    );
-    assert_eq!(
-        g2.get::<Caster>(p2).slots[SLOT_LEFT + 1].map(Sym::as_str),
-        left.as_deref()
-    );
+    assert!(inv.equipped[12].as_ref() == Some(&sword));
+    assert!(inv.other_weapons[0].as_ref().map(|i| i.base_name.as_str()) == Some(DAGGER));
+    assert!((g2.get::<Caster>(p2).slots[SLOT_LEFT].map(Sym::as_str)) == Some(DEFAULT_ATTACK));
+    assert!((g2.get::<Caster>(p2).slots[SLOT_LEFT + 1].map(Sym::as_str)) == left.as_deref());
 }

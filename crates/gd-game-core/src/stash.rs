@@ -17,7 +17,6 @@ use gd_formats::inventory::{Footprint, Sack};
 use gd_formats::save::Shared;
 use gd_formats::save::item::Item;
 
-#[derive(Resource)]
 pub struct Stash {
     pub pages: Vec<Sack<Item>>,
     pub transfer: Vec<Sack<Item>>,
@@ -32,6 +31,7 @@ pub struct Stash {
     /// Never saved.
     pub sort_layouts: [Vec<u32>; 2],
 }
+anvil_ecs::resources!(Stash);
 
 impl Stash {
     pub fn learn(&mut self, record: &str) -> bool {
@@ -176,10 +176,11 @@ pub fn shared_path(
 /// Save files this process must not write: a shared store or per-character map file that could not
 /// be read and could not be moved aside either. Keyed by the write target and refreshed by every
 /// read, so it needs no session reset.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct SharedFiles {
     blocked: Vec<String>,
 }
+anvil_ecs::resources!(SharedFiles);
 
 impl SharedFiles {
     pub fn writable(&self, target: &str) -> bool {
@@ -202,7 +203,7 @@ pub fn read_shared<T>(
     choice: &crate::session::Choice,
     save_dir: &crate::session::SaveDir,
     file: Shared,
-    parse: impl FnOnce(&[u8]) -> anyhow::Result<T>,
+    parse: impl FnOnce(&[u8]) -> anvil_platform::error::Result<T>,
 ) -> Option<T> {
     let path = shared_path(choice, save_dir, file);
     let target = choice.shared_file(save_dir, file);
@@ -218,7 +219,7 @@ pub fn read_guarded<T>(
     files: &mut SharedFiles,
     path: &str,
     target: &str,
-    parse: impl FnOnce(&[u8]) -> anyhow::Result<T>,
+    parse: impl FnOnce(&[u8]) -> anvil_platform::error::Result<T>,
 ) -> Option<T> {
     files.blocked.retain(|p| p != target);
     let error = match anvil_platform::fs::read(path) {
@@ -229,12 +230,18 @@ pub fn read_guarded<T>(
         Err(e) if e.kind() == anvil_platform::fs::ErrorKind::NotFound => return None,
         Err(e) => e.into(),
     };
-    error!("{path}: unreadable ({error:#})");
+    error!(path, ": unreadable (", error, ")");
     match set_aside(target) {
-        Ok(Some(bak)) => error!("{target} kept as {bak}; this session starts a new empty file"),
+        Ok(Some(bak)) => error!(
+            target,
+            " kept as ", bak, "; this session starts a new empty file"
+        ),
         Ok(None) => {}
         Err(e) => {
-            error!("{target} could not be set aside ({e}): it will not be written this session");
+            error!(
+                target,
+                " could not be set aside (", e, "): it will not be written this session"
+            );
             files.blocked.push(target.to_owned());
         }
     }
@@ -246,11 +253,11 @@ fn set_aside(target: &str) -> anvil_platform::fs::Result<Option<String>> {
     if !anvil_platform::fs::exists(target) {
         return Ok(None);
     }
-    let mut bak = format!("{target}.bak");
+    let mut bak = format!(target, ".bak");
     let mut n = 0u32;
     while anvil_platform::fs::exists(&bak) {
         n += 1;
-        bak = format!("{target}.bak{n}");
+        bak = format!(target, ".bak", n);
     }
     anvil_platform::fs::rename(target, &bak)?;
     Ok(Some(bak))
@@ -299,8 +306,9 @@ fn page_size(width: u32, height: u32, transfer: bool) -> (u32, u32) {
 }
 
 /// Move every crafting material from the bags into the material storage.
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DepositReagents;
+anvil_ecs::messages!(DepositReagents);
 
 pub fn deposit_reagents_now(
     db: &gd_formats::vfs::Database,
@@ -408,7 +416,7 @@ pub fn next_page_cost(
 
 /// The caravan window's clicks, resolved by the UI; answered with a `gd_game::trade::TradeDone`.
 /// `page` is the shown page (clamped).
-#[derive(Message, Clone, Debug)]
+#[derive(Clone)]
 pub enum StashRequest {
     /// Left click on cell `cell` of the page: pick up / place / swap with the held item (`cursor`: in
     /// cells from the grid's top-left).
@@ -447,15 +455,17 @@ pub enum StashRequest {
         slot: usize,
     },
 }
+anvil_ecs::messages!(StashRequest);
 
 /// A refused bag quick action: `GameEngine::PlayErrorSound`, with `notify` first the
 /// `tagTransferStashError` notification (`BagWidget_HandleMouseEvent`).
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct QuickActionError {
     pub notify: bool,
 }
+anvil_ecs::messages!(QuickActionError);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum QuickMove {
     Moved,
     Full,

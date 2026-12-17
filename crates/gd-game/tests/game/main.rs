@@ -1,5 +1,11 @@
 //! gd-game integration tests, one binary: `cargo test -p gd-game --test game -- <module>::<test>`.
-extern crate alloc;
+#![no_std]
+#![no_main]
+#![feature(custom_test_frameworks)]
+#![test_runner(anvil_platform::test::runner)]
+#![reexport_test_harness_main = "test_main"]
+
+anvil_platform::test_entry!();
 
 mod achievements;
 mod ascendant;

@@ -1,7 +1,7 @@
 //! Headless checks of faction reputation (save values, kills, story).
-use gd_game::factions::PlayerFactions;
 use gd_game::prelude::*;
 use gd_game::testing::TestGame;
+use gd_game_core::factions::PlayerFactions;
 use gd_game_core::story::StoryEffect;
 use gd_rules::faction::type_of;
 use gd_story::story::Effect;
@@ -15,7 +15,7 @@ fn value(g: &TestGame, name: &str) -> f32 {
 
 /// Story effects set and adjust a reputation; killing an outlaw costs
 /// Outlaws reputation.
-#[test]
+#[test_case]
 fn story_and_kills_change_reputation() {
     let Some(mut g) = TestGame::new_character("Tester", false, false) else {
         return;
@@ -30,7 +30,7 @@ fn story_and_kills_change_reputation() {
             set: true,
         }));
     g.step();
-    assert_eq!(value(&g, "Survivors"), 1000.0);
+    assert!(value(&g, "Survivors") == 1000.0);
     g.app
         .world_mut()
         .write_message(StoryEffect(Effect::Faction {
@@ -49,12 +49,7 @@ fn story_and_kills_change_reputation() {
         Some(p),
     );
     g.step();
-    assert!(
-        value(&g, "Outlaws") < before,
-        "{} -> {}",
-        before,
-        value(&g, "Outlaws")
-    );
+    assert!(value(&g, "Outlaws") < before);
     // A death without the player's (or a pet's) kill leaves the player's reputation (`HandleFaction`).
     let before = value(&g, "Outlaws");
     g.kill(
@@ -65,5 +60,5 @@ fn story_and_kills_change_reputation() {
         None,
     );
     g.step();
-    assert_eq!(value(&g, "Outlaws"), before);
+    assert!(value(&g, "Outlaws") == before);
 }

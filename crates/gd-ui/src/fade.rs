@@ -5,11 +5,11 @@ use gd_ui_kit::Ui;
 /// A full-screen container node whose children (image, solid and text nodes) fade together: the alpha applied to
 /// them, on top of the alpha each was built with ([`BaseAlpha`]). Built with [`fade_group`], then
 /// [`seal_fade_group`]; changed with [`Fader::set`].
-#[derive(Component)]
 pub struct FadeGroup(f32);
+anvil_ecs::components!(FadeGroup);
 
-#[derive(Component)]
 struct BaseAlpha(f32);
+anvil_ecs::components!(BaseAlpha);
 
 pub fn fade_group(ui: &mut Ui, parent: Entity, alpha: f32) -> Entity {
     let e = ui
@@ -61,7 +61,7 @@ pub fn seal_fade_group(commands: &mut Commands, group: Entity) {
     });
 }
 
-#[derive(anvil_ecs::system::SystemParam)]
+anvil_ecs::system_param! {
 pub struct Fader<'w, 's> {
     groups: Query<'w, 's, (&'static mut FadeGroup, &'static Children)>,
     colors: Query<
@@ -73,6 +73,7 @@ pub struct Fader<'w, 's> {
             Option<&'static mut BackgroundColor>,
         ),
     >,
+}
 }
 
 impl Fader<'_, '_> {

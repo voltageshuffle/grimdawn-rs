@@ -139,12 +139,12 @@ struct Scratch {
 }
 
 /// A synergy beam and its two end points on the member's and the leader's bodies.
-#[derive(Component)]
 struct SynergyBeam {
     beam: Beam,
     member: BodyPoint,
     leader: BodyPoint,
 }
+anvil_ecs::components!(SynergyBeam);
 
 /// A monster record's synergy beam (its controller's `synergyChaosBeam`) and `synergyNumBeams`, read once.
 struct SynergyInfo {
@@ -173,7 +173,6 @@ impl SynergyInfo {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_synergy(
     mut commands: Commands,
     time: Res<Time>,
@@ -419,7 +418,6 @@ fn point_alpha(i: usize, n: usize, end_alpha: f32) -> f32 {
 
 /// Moves one beam's tendrils between `a` and `b` (the formulas of the module doc), drawn from `bottom` to `top`
 /// (0..1) of the way (`SetTopBottomPercent`).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_beam(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
@@ -612,7 +610,6 @@ fn write_strip(
 /// extra ones (`FindNewTargets`' `beamNumber`, 1 in every stock drain, so the port's one target is the primary);
 /// tendrils: the beam record's `BeamCount`. `TargetResult` / `Update`: an `fxChanges` list of four or more replaces
 /// them by entries 0 / 1 (and the caster / target effects by 2 / 3, which the port does not draw).
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_drain(
     mut commands: Commands,
     time: Res<Time>,
@@ -796,7 +793,6 @@ fn draw_drain(
 
 /// One drain's beams (`Skill_AttackSpellDrain`'s group list) on its own root entity, so a group whose drain stopped
 /// runs out after its caster is gone: the running one, or one running out.
-#[derive(Component)]
 struct DrainGroup {
     caster: Entity,
     skill: gd_formats::sym::Sym,
@@ -813,6 +809,7 @@ struct DrainGroup {
     running: bool,
     beams: Vec<DrainBeam>,
 }
+anvil_ecs::components!(DrainGroup);
 
 /// `TargetResult` / `Update`: an `fxChanges` list of four or more replaces the skill's `chaosBeamName` by its first entry.
 fn drain_beam(
@@ -827,7 +824,7 @@ fn drain_beam(
         .or_else(|| gd_game_core::skill_fx::chaos_beam(rec, &[]))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum DrainState {
     Pending,
     Shown,
@@ -905,10 +902,9 @@ impl DrainBeam {
 
 /// A [`gd_game_core::casting::ChaosBeam`]'s drawing (`Skill_AttackSpellChaos::Update`, Reap Spirit): from its caster's
 /// `R Hand` to its far end between its `bottom` and `top` fractions (`SetTopBottomPercent`), all of which gd-game moves.
-#[derive(Component)]
 struct ChaosDrawn(Beam);
+anvil_ecs::components!(ChaosDrawn);
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_chaos(
     mut commands: Commands,
     time: Res<Time>,

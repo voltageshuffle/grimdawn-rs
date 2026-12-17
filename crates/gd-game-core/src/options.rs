@@ -6,18 +6,18 @@
 //! `speakerType` (Engine.dll `SoundManager::Update` → `IDirectSound8::SetSpeakerConfig`; the engine mixes to stereo),
 //! `toggledAurasOther`, `critFeedback`, `extraRollovers`, `reportStats` (engine no-ops) and the one-hit low-health
 //! flash. `inactiveUpdateRate` <= 0 (the default) pauses game time and every sound while the window is unfocused.
-use crate::prelude::*;
 use gd_formats::options::{Opt, Options, Value};
 
 /// The session's options; the options window edits a draft and replaces this on Apply. Change through
 /// [`Self::set`], which bumps [`Self::version`].
-#[derive(Resource, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct GameOptions {
     options: Options,
     pub version: u64,
     /// Loaded from an override file (dev `GD_OPTIONS`): never stored over the player's `options.txt`.
     pub transient: bool,
 }
+anvil_ecs::resources!(GameOptions);
 
 impl core::ops::Deref for GameOptions {
     type Target = Options;

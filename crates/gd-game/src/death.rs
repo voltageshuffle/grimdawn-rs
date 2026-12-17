@@ -45,7 +45,7 @@ impl Plugin for DeathPlugin {
                 use_grave
                     .run_if(resource_exists::<PlayerProgress>)
                     .run_if(resource_exists::<CombatRules>)
-                    .before(crate::player::rebuild_profile),
+                    .before(gd_game_actors::player::rebuild_profile),
                 respawn_tutorial,
             )
                 .chain()
@@ -68,11 +68,11 @@ pub const RESPAWN_TUTORIAL: u32 = 0x17;
 pub const GRAVE: &str = "records/ui/inworld/gravemarker.dbr";
 const FORMULAS: &str = "records/game/experienceformulas.dbr";
 
-#[derive(Component)]
 pub struct Gravestone {
     /// Experience given back when used.
     pub redeem: u64,
 }
+anvil_ecs::components!(Gravestone);
 
 /// The experience a death at `level` costs (before the level-start floor).
 pub fn death_penalty(db: &gd_formats::vfs::Database, level: i32) -> u64 {
@@ -98,7 +98,6 @@ pub fn death_penalty(db: &gd_formats::vfs::Database, level: i32) -> u64 {
 }
 /// The player died: the death penalty, and a gravestone where it fell holding the redeemable part (replacing an
 /// earlier one).
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn on_death(
     mut commands: Commands,
     died: Query<&Transform, (With<Player>, Added<Dead>)>,
@@ -127,7 +126,10 @@ pub fn on_death(
         .and_then(|r| r.f32("RedemptionMultiplier"))
         .unwrap_or(0.5);
     let redeem = (loss as f32 * mult) as u64;
-    info!("death: lost {loss} experience ({redeem} recoverable at the gravestone)");
+    info!(
+        "death: lost ",
+        loss, " experience (", redeem, " recoverable at the gravestone)"
+    );
     for g in &graves {
         commands.entity(g).try_despawn();
     }
@@ -158,7 +160,6 @@ pub fn respawn_tutorial(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 pub fn use_grave(
     profiles: Res<Profiles>,
     mut commands: Commands,
@@ -167,8 +168,8 @@ pub fn use_grave(
     mut players: Query<
         (
             &Transform,
-            &mut crate::movement::MovePath,
-            &mut crate::player_orders::InteractTarget,
+            &mut gd_game_actors::movement::MovePath,
+            &mut gd_game_core::player_orders::InteractTarget,
         ),
         (With<Player>, Without<Dead>),
     >,
@@ -216,8 +217,9 @@ pub fn use_grave(
         );
     }
     info!(
-        "death: recovered {} experience{}",
+        "death: recovered ",
         g.redeem,
+        " experience",
         if gained > 0 { " (level up)" } else { "" }
     );
     static GRAVE_FX: gd_formats::arz::Side<Option<Sym>> = gd_formats::arz::Side::new();
@@ -280,6 +282,6 @@ pub fn test_die(
     }
     *left -= time.delta_secs();
     if *left < 0.0 {
-        crate::combat::kill_me(&mut commands, e);
+        gd_game_actors::combat::kill_me(&mut commands, e);
     }
 }

@@ -17,7 +17,7 @@ impl Plugin for DollUiPlugin {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SceneView {
     pub fov: f32,
     pub near: f32,
@@ -93,8 +93,9 @@ pub struct Doll {
     pub camera: Option<Entity>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Dolls(pub HashMap<DollView, Doll>);
+anvil_ecs::resources!(Dolls);
 
 impl Dolls {
     /// Despawned by `exit.rs` before the resource is reset: they may predate the session.

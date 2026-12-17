@@ -116,7 +116,7 @@ pub fn defaults() -> [bool; COUNT] {
 }
 
 /// The pick filter mode (`InGameUI::GetPickFilterMode`, passed to `Item::PassLootFilter`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
     Filter,

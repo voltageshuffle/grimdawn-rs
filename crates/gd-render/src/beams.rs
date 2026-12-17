@@ -37,13 +37,10 @@ impl Plugin for BeamsPlugin {
 
 /// A beam visual's gameplay owner. The relationship is removed when the owner despawns, so a visual without it is
 /// an orphan and its system drops it (stopping its effects first, which `linked_spawn` would not).
-#[derive(Component)]
-#[relationship(relationship_target = Visuals)]
 pub(crate) struct VisualOf(pub(crate) Entity);
 
-#[derive(Component)]
-#[relationship_target(relationship = VisualOf)]
 pub(crate) struct Visuals(Vec<Entity>);
+anvil_ecs::relationship!(VisualOf.0 => Visuals.0);
 
 struct Ray {
     entity: Entity,
@@ -54,7 +51,6 @@ struct Ray {
 
 /// The drawing of one beam node ([`gd_game_core::casting::BeamNode`]) on its own root entity: its rays (children) and
 /// start effect.
-#[derive(Component)]
 struct Drawn {
     id: u64,
     rays: Vec<Ray>,
@@ -66,6 +62,7 @@ struct Drawn {
     ground: Option<Sym>,
     end: Option<Sym>,
 }
+anvil_ecs::components!(Drawn);
 
 #[derive(Clone, Copy)]
 struct Ribbon {
@@ -183,7 +180,6 @@ fn spawn_ribbon(commands: &mut Commands, mat: Handle<RibbonMaterial>) -> Entity 
 }
 
 /// Sets a ribbon entity's mesh: a persistent 8-vertex mesh made on first use, then rewritten in place.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn set_ribbon(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,
@@ -223,7 +219,6 @@ fn set_ribbon(
 
 /// `ActivateNow` .. `DestroyBeams`: every node of every caster's [`SpellBeams`] drawn; a node gone (retracted, or
 /// its caster gone) stops its effects and its drawing goes.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_beams(
     mut commands: Commands,
     time: Res<Time>,
@@ -435,7 +430,6 @@ fn ribbon_data(
     (pos, uv, colors)
 }
 
-#[derive(Component)]
 struct LinkRibbon {
     target: Entity,
     tether: bool,
@@ -448,6 +442,7 @@ struct LinkRibbon {
     start_fx: Option<Entity>,
     end_fx: Option<Entity>,
 }
+anvil_ecs::components!(LinkRibbon);
 
 /// Reflect-link and tether ribbons (`Skill_AttackSpellReflectLink::Update`, `SkillSecondary_Tether::Update`):
 /// a `LineEffect2` (`linkName` / `tetherName`) from the caster's `emitPointName` (default `FXCentered`) to the same
@@ -455,7 +450,6 @@ struct LinkRibbon {
 /// the caster's point from the link's start; the ribbon shows after the delay (`linkDelay` for the main player,
 /// `tetherDelay`) with the end effect (`endEffect`) at the target's point; when the link ends both effects stop and
 /// the ribbon goes.
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn draw_links(
     mut commands: Commands,
     time: Res<Time>,
@@ -655,7 +649,6 @@ impl LinkInfo {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // engine system params / bundled query tuples
 fn update_link(
     commands: &mut Commands,
     assets: &mut crate::character::CharAssets,

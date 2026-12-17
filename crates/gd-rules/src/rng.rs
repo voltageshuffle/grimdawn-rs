@@ -4,7 +4,7 @@
 
 /// `GAME::RandomUniform`: Park–Miller minimal standard generator
 /// (a = 16807, m = 2^31 - 1, Schrage with q = 127773, r = 2836).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Rng(pub u32);
 
 impl Rng {

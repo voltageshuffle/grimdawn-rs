@@ -3,7 +3,7 @@
 use crate::prelude::*;
 use gd_formats::ui::Rect as URect;
 
-#[derive(Resource, Default, Clone, PartialEq, Debug)]
+#[derive(Default, Clone, PartialEq)]
 pub struct SurvivalView {
     pub active: bool,
     /// The objective window shows and the quest tracker hides: a Crucible session, or the player is in the
@@ -19,6 +19,7 @@ pub struct SurvivalView {
     pub objectives: Vec<String>,
     pub counters: [u32; 4],
 }
+anvil_ecs::resources!(SurvivalView);
 
 /// A rollover area of a pane (hover tests `UISurvivalHud::HitTestRollover` / `UIEndlessHud::HitTestRollover`): the
 /// first area under the cursor shows its `RolloverLine2` record.
@@ -30,13 +31,14 @@ pub struct Zone {
     pub lines: Option<Vec<(String, String, bool)>>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct PaneRollovers {
     pub crucible: Vec<Zone>,
     pub endless: Vec<Zone>,
     pub mutators: Vec<Zone>,
     pub challenge: Vec<Zone>,
 }
+anvil_ecs::resources!(PaneRollovers);
 
 pub fn compass_mode(c: Option<&gd_game::compass::CompassMode>) -> u8 {
     c.map_or(gd_game::compass::NEW_CHARACTER_MODE, |c| c.0)

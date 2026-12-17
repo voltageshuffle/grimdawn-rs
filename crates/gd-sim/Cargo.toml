@@ -1,5 +1,8 @@
 lints.workspace = true
 
+[lib]
+doctest = false
+
 [package]
 name = "gd-sim"
 version.workspace = true
@@ -12,12 +15,10 @@ license = "MIT"
 testdata = ["gd-formats/testdata"]
 
 [dependencies]
-anyhow.workspace = true
 gd-formats = { path = "../gd-formats" }
 gd-rules = { path = "../gd-rules" }
 anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
-spin = { workspace = true, features = ["once", "lazylock"] }
 
 [dev-dependencies]
 gd-sim = { path = ".", features = ["testdata"] }

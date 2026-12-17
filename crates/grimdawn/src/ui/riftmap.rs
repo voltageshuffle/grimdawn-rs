@@ -42,7 +42,7 @@
 //!   `RiftgateMap::AddPersonalPortal`) is an icon of its region's zone, after the zone's gates
 //!   (the zone counts as discovered): `personalPortal`,
 //!   `personalPortalCurrent` (the portal opened the map), `personalPortalHover`,
-//!   named "<player name> - <area name>"; it travels back to the portal;
+//!   named "`<player name> - <area name>`"; it travels back to the portal;
 //! - on open the map centres on the zone of the discovered gate nearest to
 //!   the player, else the last used gate (`RiftgateMap::CenterOnStart`);
 //! - the map lives in the map window ([`WINDOW`], `UIWorldMap::Load` / `Draw` / `Open` / `OnButtonClick`),
@@ -69,9 +69,9 @@ use crate::prelude::*;
 use anvil_app::input::{MouseScrollUnit, MouseWheel};
 use gd_formats::map::Uid;
 use gd_formats::ui::{Rect as URect, TextAlign, TextBox, WindowDef};
-use gd_game::devotion::DevotionState;
 use gd_game::riftgates::{Rift, RiftgateMap, RiftgateRequest, TravelState, WaypointIndex};
 use gd_game_core::data::GameData;
+use gd_game_core::devotion::DevotionState;
 use gd_ui::state::inventory::UiCapture;
 use gd_ui::state::riftmap::{Icon, IconKind, RiftLayout, RiftMapView};
 use gd_ui::window::Rebuild;
@@ -110,8 +110,8 @@ pub struct PortalIcon {
 
 const RIFT_ROOT: RootTag = RootTag("riftmap");
 
-#[derive(Component)]
 struct RiftContent;
+anvil_ecs::components!(RiftContent);
 
 fn at(r: &gd_formats::arz::Record) -> Vec2 {
     Vec2::new(
@@ -271,7 +271,7 @@ fn label_lines(text: &str) -> Vec<String> {
     text.replace("^N", "^n")
         .split("^n")
         .map(|l| {
-            let line = format!("{carry}{}", l.replace(['{', '}'], ""));
+            let line = format!(carry, l.replace(['{', '}'], ""));
             carry = super::text::active_color(&line);
             line
         })
@@ -436,7 +436,7 @@ fn build(
         Some(PortalIcon {
             id: p.id,
             zone,
-            name: format!("{} - {area}", portal.2.name),
+            name: format!(portal.2.name, " - ", area),
         })
     });
     let icons = icons(
@@ -504,15 +504,15 @@ fn build(
     }
     let (primary, secondary) = (field("labelPrimaryStyle"), field("labelSecondaryStyle"));
     for i in 0..150 {
-        let Some(tag) = rec.str(&format!("labelTag{i}")).filter(|t| !t.is_empty()) else {
+        let Some(tag) = rec.str(&text!("labelTag", i)).filter(|t| !t.is_empty()) else {
             break;
         };
-        let style = if rec.str(&format!("labelStyle{i}")) == Some("Primary") {
+        let style = if rec.str(&text!("labelStyle", i)) == Some("Primary") {
             &primary
         } else {
             &secondary
         };
-        let p = Vec2::new(num(&format!("labelX{i}")), num(&format!("labelY{i}"))) * s - min;
+        let p = Vec2::new(num(&text!("labelX", i)), num(&text!("labelY", i))) * s - min;
         let step = (ui.line_height(style) * 0.75).trunc();
         let text = ui.fonts.tag(tag).to_owned();
         for (k, line) in label_lines(&text).iter().enumerate() {
@@ -626,11 +626,11 @@ enum Hover {
 }
 
 /// A bitmap shown while its [`Hover`] is under the mouse (`true`) or while it is not (`false`).
-#[derive(Component)]
 struct Swap(Hover, bool);
+anvil_ecs::components!(Swap);
 
-#[derive(Component)]
 struct RiftTitle;
+anvil_ecs::components!(RiftTitle);
 
 fn swap(ui: &mut Ui, base: Entity, over: Entity, h: Hover) {
     ui.commands.entity(base).put(Swap(h, false));
@@ -761,7 +761,7 @@ pub fn clicks(
             .filter(|u| map.gate != Some(*u))
             .collect();
         if let Some(u) = n.checked_sub(1).and_then(|i| gates.get(i)) {
-            info!("riftmap test: travelling to gate {n}");
+            info!("riftmap test: travelling to gate ", n);
             out.write(RiftgateRequest::Travel(*u));
             *picked = true;
         }

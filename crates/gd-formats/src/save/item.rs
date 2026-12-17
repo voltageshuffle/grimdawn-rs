@@ -6,10 +6,10 @@
 //! Field names follow their use in game code (see each field).
 use super::cipher::{Decoder, Encoder};
 use crate::name::Name;
-use alloc::{string::String, vec::Vec};
-use anyhow::Result;
+use anvil_platform::error::Result;
+use anvil_platform::{string::String, vec::Vec};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Item {
     pub base_name: Name,
     pub prefix_name: Name,
@@ -118,7 +118,7 @@ impl Item {
 
 /// An item placed in a stash page; position is stored as float cells
 /// (the game writes `pixel_pos * 1/32`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StashItem {
     pub item: Item,
     pub x: f32,
@@ -127,7 +127,7 @@ pub struct StashItem {
 
 /// One stash page (`u32 0` block). Used by `player.gdc` block 4 and `transfer.gst`.
 /// Game.dll `Player::SaveNewFormatData` / `GameEngine::WritePlayerTransfer`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StashSack {
     pub block_id: u32,
     pub width: u32,

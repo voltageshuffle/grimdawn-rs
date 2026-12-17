@@ -4,21 +4,22 @@
 //! "LVL" u8 version (stock 15; loader needs >= 10)
 //! v>=15: ABBox (f32 center[3], f32 half[3])   level-local bounds
 //! chunks { u32 id, i32 len, data } :
-//!   3  ImpassableData          5  entities          6  terrain
-//!   9  water                  20  per-entity extra  23  sector layers
-//!   28 pathing (PTHD)          other ids skipped by the loader
+//!   5  entities  6  terrain  9  water  20  per-entity extra  23  sector layers  28  pathing (PTHD)
+//!   other ids (3 ImpassableData: absent from stock levels) are skipped
 //! ```
 use super::pathing::Pathing;
 use super::sector::SectorLayers;
-use super::terrain::{Impassable, Terrain};
+use super::terrain::Terrain;
 use super::water::Water;
 use super::{ABBox, chunks};
 use crate::util::{Reader, latin1_cow};
-use alloc::{format, vec::Vec};
-use anyhow::{Context, Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::{Context, Result};
+use anvil_platform::fmt::Hex;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{format, vec::Vec};
 
 pub mod chunk {
-    pub const IMPASSABLE: u32 = 3;
     pub const ENTITIES: u32 = 5;
     pub const TERRAIN: u32 = 6;
     pub const WATER: u32 = 9;
@@ -30,7 +31,7 @@ pub mod chunk {
 /// A placed object. Transform is region-local (`GAME::WorldCoords` = region
 /// pointer + Vec3 + 3x3 matrix). `rotation` is stored exactly as in the file
 /// (9 floats, rows of the engine's Mat3).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Entity {
     pub record: u32,
     pub rotation: [f32; 9],
@@ -44,10 +45,6 @@ pub struct Entity {
 }
 
 impl Entity {
-    pub fn scale(&self) -> [f32; 3] {
-        self.scale
-    }
-
     /// A `TerrainDecoration`'s painted terrain layers (its extra data after the scale), if it has some.
     ///
     /// Game.dll `TerrainDecoration::Read` (after `Actor::Read`, the scale): u32 has-patch;
@@ -88,7 +85,7 @@ impl Entity {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TerrainPatch {
     /// Opacity texels along x / z, one world unit each, centred on the entity.
     pub width: u32,
@@ -97,25 +94,22 @@ pub struct TerrainPatch {
     pub layers: Vec<Option<Vec<u8>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UnknownChunk {
     pub id: u32,
     pub len: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Level {
     pub version: u8,
     pub bbox: Option<ABBox>,
     /// The entities' record names, interned.
     pub records: Vec<crate::sym::Sym>,
     pub entities: Vec<Entity>,
-    /// Terrain kind (u32 at the start of chunk 6): 0 Terrain, 1 GridRegion,
-    /// 2 TerrainRT (heightfield, all stock levels), 3 GridRegionRandom.
-    pub terrain_kind: Option<u32>,
+    /// Chunk 6 kind 2 (TerrainRT heightfield, all stock levels); other kinds are skipped.
     pub terrain: Option<Terrain>,
     pub water: Option<Water>,
-    pub impassable: Option<Impassable>,
     pub sector_layers: Option<SectorLayers>,
     pub pathing: Option<Pathing>,
     pub unknown: Vec<UnknownChunk>,
@@ -128,7 +122,7 @@ impl Level {
         }
         let version = data[3];
         if version < 10 {
-            bail!("LVL version {version} < 10 unsupported");
+            bail!("LVL version ", version, " < 10 unsupported");
         }
         let mut r = Reader::at(data, 4);
         let mut lvl = Level {
@@ -140,7 +134,7 @@ impl Level {
         }
         let mut extra_chunk: Option<&[u8]> = None;
         for (id, pos, body) in chunks(&data[r.pos..])? {
-            let ctx = || format!("lvl chunk {id} at {:#x}", pos + r.pos);
+            let ctx = || format!("lvl chunk ", id, " at ", "0x", Hex(pos + r.pos));
             let mut c = Reader::new(body);
             match id {
                 chunk::ENTITIES => read_entities(&mut c, &mut lvl).with_context(ctx)?,
@@ -150,7 +144,6 @@ impl Level {
                 }
                 chunk::TERRAIN => {
                     let kind = if version >= 11 { c.u32()? } else { 0 };
-                    lvl.terrain_kind = Some(kind);
                     if kind == 2 {
                         lvl.terrain = Some(Terrain::read(&mut c).with_context(ctx)?);
                     } else {
@@ -158,9 +151,6 @@ impl Level {
                     }
                 }
                 chunk::WATER => lvl.water = Some(Water::read(&mut c).with_context(ctx)?),
-                chunk::IMPASSABLE => {
-                    lvl.impassable = Some(Impassable::read(&mut c).with_context(ctx)?)
-                }
                 chunk::SECTOR_LAYERS => {
                     lvl.sector_layers = Some(SectorLayers::read(&mut c).with_context(ctx)?)
                 }
@@ -175,10 +165,12 @@ impl Level {
             }
             if id != chunk::PATHING && c.remaining() != 0 {
                 bail!(
-                    "{}: {} of {} bytes not consumed",
                     ctx(),
+                    ": ",
                     c.remaining(),
-                    body.len()
+                    " of ",
+                    body.len(),
+                    " bytes not consumed"
                 );
             }
         }
@@ -190,7 +182,7 @@ impl Level {
                 let n = c.u32()? as usize;
                 let d = c.bytes(n)?;
                 let Some(e) = lvl.entities.get_mut(i) else {
-                    bail!("entity extra for index {i} >= {}", lvl.entities.len());
+                    bail!("entity extra for index ", i, " >= ", lvl.entities.len());
                 };
                 if let Some((s, rest)) = d.split_first_chunk::<12>() {
                     let (s, _) = s.as_chunks::<4>();
@@ -237,7 +229,7 @@ fn read_entities(c: &mut Reader, lvl: &mut Level) -> Result<()> {
             None
         };
         if record as usize >= lvl.records.len() {
-            bail!("entity record index {record} >= {}", lvl.records.len());
+            bail!("entity record index ", record, " >= ", lvl.records.len());
         }
         lvl.entities.push(Entity {
             record,

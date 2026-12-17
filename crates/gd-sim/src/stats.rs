@@ -30,9 +30,12 @@ use crate::attributes::{AttrFamily, CHAR_ATTR_SLOTS, CharAttr, CombatType, famil
 use crate::items::resolve::Attr;
 use crate::paged::Paged;
 use crate::prelude::*;
-use anvil_platform::collections::HashMap;
+use anvil_platform::bail;
+use anvil_platform::collections::{ArrayVec, HashMap};
+use anvil_platform::error::{Context, Result};
 use anvil_platform::sync::Mutex;
-use anyhow::{Context, Result, bail};
+
+use anvil_platform::text;
 use gd_formats::arz::{Derived, RawValue, Record, Side};
 use gd_rules::expr::Expr;
 
@@ -40,7 +43,7 @@ pub const PCT: f32 = 0.01;
 
 /// `GAME::CharAttributeAccumulator`: per [`CharAttr`] a flat value, a
 /// percentage modifier and a multiplier (3 x 58 f32).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CharAttrAccumulator {
     pub value: [f32; CHAR_ATTR_SLOTS],
     pub modifier: [f32; CHAR_ATTR_SLOTS],
@@ -236,16 +239,16 @@ pub fn level_str(rec: &Record, field: &str, level_index: usize) -> Option<&'stat
 /// Per-record parsed field equations ([`EXPRS`], [`SLOT_EXPRS`]): an append-only list, one node
 /// per field asked for (a parse failure is cached as `None`).
 #[derive(Default)]
-pub(crate) struct RecordExprs(spin::Once<Box<ExprNode>>);
+pub(crate) struct RecordExprs(anvil_platform::sync::Once<Box<ExprNode>>);
 
 static EXPRS: Side<RecordExprs> = Side::new();
 /// [`record_expr_slots`]' table, apart from [`EXPRS`] so a field is never read both ways.
 static SLOT_EXPRS: Side<RecordExprs> = Side::new();
 
 struct ExprNode {
-    field: Box<str>,
+    field: String,
     expr: Option<Expr>,
-    next: spin::Once<Box<ExprNode>>,
+    next: anvil_platform::sync::Once<Box<ExprNode>>,
 }
 
 /// [`Expr::parse`] of `src` cached on `rec` under `field`; `None` on a parse error. The
@@ -282,7 +285,7 @@ fn cached_expr<'r>(
             Box::new(ExprNode {
                 field: field.into(),
                 expr: parse.take().and_then(|p| p()),
-                next: spin::Once::new(),
+                next: anvil_platform::sync::Once::new(),
             })
         });
         if *n.field == *field {
@@ -303,7 +306,7 @@ pub(crate) fn record_eq<'r>(rec: &'r Record, field: &str) -> Option<Derived<'r, 
 /// `lifeIncrementDexterity/dexterityIncrement`,
 /// `lifeIncrementIntelligence * (1/intelligenceIncrement)`,
 /// `manaIncrement * (1/intelligenceIncrement)`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct AttributeRates {
     pub life_per_physique: f32,
     pub life_per_cunning: f32,
@@ -334,7 +337,7 @@ impl CharAttrAccumulator {
 
 /// `records/creatures/pc/playerlevels.dbr` (the engine's experience level
 /// control, loaded by `ExperienceLevelControl::Load` from `levelFileName`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LevelTable {
     pub strength_increment: i32,
     pub dexterity_increment: i32,
@@ -374,7 +377,7 @@ impl LevelTable {
             "intelligenceIncrement",
         ] {
             if i(k) <= 0 {
-                bail!("{}: {k} must be positive", rec.name);
+                bail!(rec.name, ": ", k, " must be positive");
             }
         }
         let experience_equation = Expr::parse_with(
@@ -442,7 +445,7 @@ impl LevelTable {
 
 /// Combat formula record (`records/game/combatformulas.dbr`), loaded by
 /// `CombatManager::LoadRecord`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CombatFormulas {
     pub offensive_ability: Option<Expr>,
     pub defensive_ability: Option<Expr>,
@@ -481,7 +484,7 @@ pub struct CombatFormulas {
 }
 
 /// `GAME::CombatAttributeRegion` (ids from `CombatManager::LoadRecord`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Region {
     FullyProtected = 0,
@@ -509,8 +512,8 @@ impl CombatFormulas {
         let mut tiers = [(0.0, 0.0); 6];
         for (n, t) in tiers.iter_mut().enumerate() {
             *t = (
-                f(&format!("pthThreshold{}", n + 1)),
-                f(&format!("pthDamageModifier{}", n + 1)),
+                f(&text!("pthThreshold", n + 1)),
+                f(&text!("pthDamageModifier", n + 1)),
             );
         }
         let regions = [
@@ -564,7 +567,7 @@ impl CombatFormulas {
     /// that run without game data.
     #[cfg(test)]
     pub(crate) fn stock() -> Self {
-        let p = |s: &str| Some(Expr::parse_with(s, &CombatVars::slot).unwrap());
+        let p = |s: &str| Some(Expr::parse_with(s, &CombatVars::slot).ok().unwrap());
         Self {
             offensive_ability: p(
                 "(offensiveAbilityDV + (characterLevelDV * 12) + ((dexterityDV + bonusDV) *0.5)) * (1 + (offensiveAbilityModifierDV / 100))+53",
@@ -619,7 +622,7 @@ impl CombatFormulas {
 
 /// Values the `CombatManager` equations can see (`ResolveEquationVariable`).
 /// Unset variables read 0 like the engine.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct CombatVars {
     pub physical_damage: f32,
     pub pierce_damage: f32,
@@ -763,7 +766,7 @@ impl CombatFormulas {
 }
 
 /// Engine constants from `records/game/gameengine.dbr` that combat reads.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EngineConstants {
     /// Resistance cap per difficulty (`playerDefenseCap`, Normal/Elite/Ultimate);
     /// returned by `Player::GetDefenseAttributeCap`.
@@ -807,7 +810,7 @@ impl EngineConstants {
 /// `characterLifeRegen` / `characterManaRegen` never count. The regen equations themselves are the
 /// bio equation record's, or without one `playerresourcebehavior.dbr`'s
 /// ([`PlayerRegen`]); a creature's own flat field is not an equation.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct BioStore {
     pub base: CharAttrAccumulator,
     /// The record's flat regen values, restored when a bio record leaves a regen equation unset
@@ -886,7 +889,7 @@ impl BioStore {
         self.base.value[CharAttr::LifeRegen as usize] = self.flat_regen[0];
         self.base.value[CharAttr::EnergyRegen as usize] = self.flat_regen[1];
         if let Some(field) = bio.bad {
-            bail!("{field}");
+            bail!(field);
         }
         for ((attr, _), v) in BIO_EQUATION_SLOTS.iter().zip(bio.base_at(char_level)) {
             if let Some(v) = v {
@@ -994,7 +997,7 @@ impl BioBake {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct AllocatedPoints {
     pub physique: u32,
     pub cunning: u32,
@@ -1038,7 +1041,7 @@ impl BioStore {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct CharacterSheet {
     pub level: i32,
     pub physique: f32,
@@ -1057,7 +1060,7 @@ pub struct CharacterSheet {
     /// each update (`CharacterBio::GetLifeRegenValue` / `GetManaRegenValue`
     /// at elapsedTime 1): the player's `playerresourcebehavior.dbr` equations
     /// ([`CharacterSheet::apply_player_regen`]) or a creature's bio equations
-    /// ([`BioStore::apply_regen`]); the raw attribute until those equations run.
+    /// ([`BioBake::apply_regen`]); the raw attribute until those equations run.
     pub life_regen_per_sec: f32,
     pub energy_regen_per_sec: f32,
     pub offensive_ability: f32,
@@ -1111,7 +1114,7 @@ pub struct CharacterSheet {
 /// spent, `IncrementBase*`); `CharacterBio::GetOriginalCharAttribute`
 /// the store `CharacterBio.originalAttributes`, loaded from the same pc record
 /// (`CharacterBio::Load`) and never incremented.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct BioBase {
     /// Base Physique, Cunning, Spirit, Life, Energy (`GetValue` 1, 2, 3, 4, 5).
     pub attributes: [f32; 5],
@@ -1187,7 +1190,7 @@ pub fn accumulate(
 /// variables: `lifeRegen`/`manaRegen` = total regen attribute,
 /// `physique`, `intelligence` = total Physique / Spirit, `elapsedTime` in
 /// seconds. `CharacterBio::Update` adds the result every tick.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PlayerRegen {
     pub life: Option<Expr>,
     pub mana: Option<Expr>,
@@ -1292,19 +1295,26 @@ pub fn light_radius(base: f32, total_pct: f32) -> f32 {
     (total_pct * 0.01 + 1.0) * base
 }
 
-pub fn record_resistances(rec: &Record) -> Vec<(CombatType, f32)> {
+pub fn record_resistances(rec: &Record) -> Resistances {
     expand_resistances(|f| rec.f32(f.as_str()).unwrap_or(0.0))
 }
+
+/// The entries of [`expand_resistances`]: at most one per `Defense` definition, three of which (all, elemental,
+/// total speed) expand to 10, 3 and 4 entries.
+pub type Resistances = ArrayVec<(CombatType, f32), 48>;
+
+const _: () = {
+    let (start, end) = crate::catalog::FAMILY_RANGES[AttrFamily::Defense as usize];
+    assert!(end - start + 14 <= 48);
+};
 
 /// The `defensiveX` resistances of a field reading `get` as `(type, value)`,
 /// expanding the all / elemental / total speed groups like the engine (
 /// `DefenseAttributeAbs_AllResistance::AddToAccumulator`,
 /// `DefenseAttributeAbs_TotalSpeed::AddToAccumulator`); zero fields are
 /// left out.
-pub(crate) fn expand_resistances(
-    get: impl Fn(gd_formats::sym::Sym) -> f32,
-) -> Vec<(CombatType, f32)> {
-    let mut out = Vec::new();
+pub(crate) fn expand_resistances(get: impl Fn(gd_formats::sym::Sym) -> f32) -> Resistances {
+    let mut out = ArrayVec::new();
     for d in family(AttrFamily::Defense) {
         let (Some(field), Some(ty)) = (crate::stat_map::syms(d).value, d.combat_type()) else {
             continue;
@@ -1337,33 +1347,24 @@ pub(crate) fn expand_resistances(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[test_case]
     fn get_value_exact() {
         let mut a = CharAttrAccumulator::default();
         a.add_value(CharAttr::Life, 250.0);
         a.add_modifier(CharAttr::Life, 10.0);
         // ((10*0.01+1)*250*100)*0.01
-        assert_eq!(
-            a.get(CharAttr::Life),
-            ((10.0f32 * 0.01 + 1.0) * 250.0 * 100.0) * 0.01
-        );
+        assert!(a.get(CharAttr::Life) == ((10.0f32 * 0.01 + 1.0) * 250.0 * 100.0) * 0.01);
         a.add_multiplier(CharAttr::Life, 50.0);
-        assert_eq!(
-            a.get(CharAttr::Life),
-            ((10.0f32 * 0.01 + 1.0) * 250.0 * 150.0) * 0.01
-        );
+        assert!(a.get(CharAttr::Life) == ((10.0f32 * 0.01 + 1.0) * 250.0 * 150.0) * 0.01);
         a.add_multiplier(CharAttr::Life, -200.0); // multiplier floors at 0
-        assert_eq!(a.get(CharAttr::Life), 0.0);
+        assert!(a.get(CharAttr::Life) == 0.0);
         let mut b = CharAttrAccumulator::default();
         b.add_value(CharAttr::RunSpeed, -20.0);
         b.add_modifier(CharAttr::RunSpeed, 50.0); // negative values move toward 0... by + |v|*mod
-        assert_eq!(
-            b.get(CharAttr::RunSpeed),
-            (((20.0f32 * 50.0) * 0.01) + -20.0) * 100.0 * 0.01
-        );
+        assert!(b.get(CharAttr::RunSpeed) == (((20.0f32 * 50.0) * 0.01) + -20.0) * 100.0 * 0.01);
     }
 
-    #[test]
+    #[test_case]
     fn attribute_gains_give_life() {
         let rates = AttributeRates {
             life_per_physique: 2.5,
@@ -1380,11 +1381,11 @@ mod tests {
             a.add_modifier(CharAttr::Physique, 10.0); // 10% of all 60 Physique
         });
         // Physique 50 -> 66: +16 * 2.5 = 40 life; Spirit +4: +6 life, +8 energy.
-        assert_eq!(a.value[CharAttr::Life as usize], 296.0);
-        assert_eq!(a.value[CharAttr::Energy as usize], 8.0);
+        assert!(a.value[CharAttr::Life as usize] == 296.0);
+        assert!(a.value[CharAttr::Energy as usize] == 8.0);
     }
 
-    #[test]
+    #[test_case]
     fn oa_da_level1() {
         let f = CombatFormulas::stock();
         let mut a = CharAttrAccumulator::default();
@@ -1397,10 +1398,10 @@ mod tests {
             a.add_value(k, v);
         }
         // (65 + 1*12 + (50 + 0)*0.5) * (1 + 0/100) + 53
-        assert_eq!(f.offensive_ability(&a, 1, 0.0, 0.0), 155.0);
-        assert_eq!(f.defensive_ability(&a, 1, 0.0, 0.0), 155.0);
-        assert_eq!(f.offensive_ability(&a, 1, 0.0, 200.0), 0.0);
+        assert!(f.offensive_ability(&a, 1, 0.0, 0.0) == 155.0);
+        assert!(f.defensive_ability(&a, 1, 0.0, 0.0) == 155.0);
+        assert!(f.offensive_ability(&a, 1, 0.0, 200.0) == 0.0);
         a.add_value(CharAttr::OffensiveAbilityModifier, 10.0);
-        assert_eq!(f.offensive_ability(&a, 1, 0.0, 0.0), 102.0 * 1.1 + 53.0);
+        assert!(f.offensive_ability(&a, 1, 0.0, 0.0) == 102.0 * 1.1 + 53.0);
     }
 }

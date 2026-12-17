@@ -14,8 +14,11 @@
 //!   stored without touching `key`;
 //! * blocks: `u32 id` (encrypted), `u32 len ^ key` (raw), payload, then `u32 key` (raw)
 //!   where `len` counts the payload bytes only.
-use alloc::{format, string::String, vec::Vec};
-use anyhow::{Result, bail};
+use anvil_platform::bail;
+use anvil_platform::error::Result;
+use anvil_platform::fmt::{Hex, HexW};
+use anvil_platform::text;
+use anvil_platform::{string::String, vec::Vec};
 
 pub const SEED_XOR: u32 = 0x5555_5555;
 
@@ -39,7 +42,7 @@ pub fn string_to_bytes(s: &str) -> Result<Vec<u8>> {
         .map(|c| {
             let v = c as u32;
             if v > 0xff {
-                bail!("character '{c}' does not fit a byte string");
+                bail!("character '", c, "' does not fit a byte string");
             }
             Ok(v as u8)
         })
@@ -84,9 +87,15 @@ impl<'a> Decoder<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.pos + n > self.data.len() {
             bail!(
-                "read of {n} bytes at {:#x} past end ({:#x})",
-                self.pos,
-                self.data.len()
+                "read of ",
+                n,
+                " bytes at ",
+                "0x",
+                Hex(self.pos),
+                " past end (",
+                "0x",
+                Hex(self.data.len()),
+                ")"
             );
         }
         let s = &self.data[self.pos..self.pos + n];
@@ -138,7 +147,7 @@ impl<'a> Decoder<'a> {
     pub fn string(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         if n > self.data.len() {
-            bail!("implausible string length {n} at {:#x}", self.pos);
+            bail!("implausible string length ", n, " at ", "0x", Hex(self.pos));
         }
         // Bytes map 1:1 to chars, as `bytes_to_string`.
         let mut s = String::with_capacity(n);
@@ -155,7 +164,13 @@ impl<'a> Decoder<'a> {
     pub fn wstring(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         if n * 2 > self.data.len() {
-            bail!("implausible wide string length {n} at {:#x}", self.pos);
+            bail!(
+                "implausible wide string length ",
+                n,
+                " at ",
+                "0x",
+                Hex(self.pos)
+            );
         }
         let mut u = Vec::with_capacity(n);
         for _ in 0..n {
@@ -176,8 +191,16 @@ impl<'a> Decoder<'a> {
         let v = self.raw_u32()?;
         if v != self.key {
             bail!(
-                "{what}: check word at {at:#x} is {v:#010x}, key is {:#010x}",
-                self.key
+                what,
+                ": check word at ",
+                "0x",
+                Hex(at),
+                " is ",
+                "0x",
+                HexW(v, 8),
+                ", key is ",
+                "0x",
+                HexW(self.key, 8)
             );
         }
         Ok(())
@@ -190,12 +213,21 @@ impl<'a> Decoder<'a> {
         if let Some(e) = expected
             && id != e
         {
-            bail!("expected block {e} at {at:#x}, found {id}");
+            bail!("expected block ", e, " at ", "0x", Hex(at), ", found ", id);
         }
         let len = self.raw_u32()? ^ self.key;
         let end = self.pos + len as usize;
         if end > self.data.len() {
-            bail!("block {id} at {at:#x}: length {len} runs past end of file");
+            bail!(
+                "block ",
+                id,
+                " at ",
+                "0x",
+                Hex(at),
+                ": length ",
+                len,
+                " runs past end of file"
+            );
         }
         Ok((id, end))
     }
@@ -205,11 +237,17 @@ impl<'a> Decoder<'a> {
     pub fn end_block(&mut self, id: u32, end: usize) -> Result<()> {
         if self.pos != end {
             bail!(
-                "block {id}: parsed to {:#x} but block ends at {end:#x}",
-                self.pos
+                "block ",
+                id,
+                ": parsed to ",
+                "0x",
+                Hex(self.pos),
+                " but block ends at ",
+                "0x",
+                Hex(end)
             );
         }
-        self.check_key(&format!("end of block {id}"))
+        self.check_key(&text!("end of block ", id))
     }
 }
 
@@ -234,7 +272,7 @@ impl Encoder {
 
     pub fn finish(self) -> Result<Vec<u8>> {
         if !self.stack.is_empty() {
-            bail!("{} unterminated block(s)", self.stack.len());
+            bail!(self.stack.len(), " unterminated block(s)");
         }
         Ok(self.buf)
     }
@@ -278,7 +316,7 @@ impl Encoder {
     /// `s` as [`string_to_bytes`] maps it; nothing is written when a char does not fit a byte.
     pub fn string(&mut self, s: &str) -> Result<()> {
         if let Some(c) = s.chars().find(|&c| c as u32 > 0xff) {
-            bail!("character '{c}' does not fit a byte string");
+            bail!("character '", c, "' does not fit a byte string");
         }
         self.u32(s.chars().count() as u32);
         for c in s.chars() {

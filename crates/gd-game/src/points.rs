@@ -97,56 +97,63 @@ fn point_requests(
 }
 
 /// Where the player's point-spending requests are applied; their senders run before it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PlayerRequests;
+anvil_ecs::system_sets!(PlayerRequests);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Attribute {
     Physique,
     Cunning,
     Spirit,
 }
 
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SpendAttribute(pub Attribute);
+anvil_ecs::messages!(SpendAttribute);
 
 /// Refund every spent attribute point.
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ResetAttributes;
+anvil_ecs::messages!(ResetAttributes);
 
 /// `CharacterBio::HasModifierPointsInUse`.
 pub fn attributes_spent(loadout: &Loadout) -> bool {
     loadout.allocated != Default::default()
 }
 
-#[derive(Message, Debug, Clone)]
+#[derive(Clone)]
 pub struct RaiseSkill {
     pub tree: String,
     pub skill: Sym,
 }
+anvil_ecs::messages!(RaiseSkill);
 
 /// Undo the skill points spent in the pane of `tree` since the window opened.
-#[derive(Message, Debug, Clone)]
+#[derive(Clone)]
 pub struct UndoSkillPoints {
     pub tree: String,
 }
+anvil_ecs::messages!(UndoSkillPoints);
 
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CommitSkillUndo;
+anvil_ecs::messages!(CommitSkillUndo);
 
 /// One pane's changes: (skill, levels: spent > 0, refunded < 0) in order of first change, and the refunds
 /// made (`UISkillPane.refundCount`).
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub struct PaneUndo {
     pub tree: String,
     pub levels: Vec<(Sym, i32)>,
     pub refunds: u32,
 }
 
-#[derive(Resource, Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub struct SkillUndo {
     pub panes: Vec<PaneUndo>,
 }
+anvil_ecs::resources!(SkillUndo);
 
 impl SkillUndo {
     fn pane(&mut self, tree: &str) -> &mut PaneUndo {
@@ -210,8 +217,8 @@ fn spend_attributes(
             Attribute::Spirit => loadout.allocated.spirit += 1,
         }
         info!(
-            "attribute point spent: {:?} ({} left)",
-            loadout.allocated, pr.progress.attribute_points
+            "attribute point spent (",
+            pr.progress.attribute_points, " left)"
         );
         commands.entity(player).put(ProfileDirty);
     }
@@ -236,8 +243,8 @@ fn reset_attributes(
         }
         pr.progress.attribute_points += n as i32;
         info!(
-            "attributes reset: {n} points back ({} unspent)",
-            pr.progress.attribute_points
+            "attributes reset: ",
+            n, " points back (", pr.progress.attribute_points, " unspent)"
         );
         commands.entity(player).put(ProfileDirty);
     }
@@ -262,12 +269,12 @@ fn raise_skills(
         let level = progress.progress.level;
         let trees = data.skill_trees();
         let Some(t) = trees.tree(tree) else {
-            info!("cannot raise {skill}: {tree} is no class tree");
+            info!("cannot raise ", skill, ": ", tree, " is no class tree");
             continue;
         };
         let new = loadout.skills.level(*skill) == 0;
         if let Err(why) = loadout.skills.try_raise(data.db, trees, t, *skill, level) {
-            info!("cannot raise {skill}: {why}");
+            info!("cannot raise ", skill, ": ", why);
             continue;
         }
         // A newly learned toggle starts switched off (`Skill_BuffSelfToggled` constructor; only
@@ -284,15 +291,18 @@ fn raise_skills(
         progress.progress.skill_points -= 1;
         undo.record(tree, *skill, 1);
         info!(
-            "skill point spent: {skill} -> {} ({} left)",
+            "skill point spent: ",
+            skill,
+            " -> ",
             loadout.skills.level(*skill),
-            progress.progress.skill_points
+            " (",
+            progress.progress.skill_points,
+            " left)"
         );
         commands.entity(player).put(ProfileDirty);
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the engine system params
 fn undo_skill_points(
     mut commands: Commands,
     data: Res<GameData>,
@@ -329,7 +339,10 @@ fn undo_skill_points(
                 let back = gd_sim::reclamation::payback(data.db, r.used, n);
                 r.used -= n;
                 crate::loot::add_gold(&mut progress.gold, back as i64);
-                info!("reclamation: undo {n} refund(s), {back} iron bits back");
+                info!(
+                    "reclamation: undo ",
+                    n, " refund(s), ", back, " iron bits back"
+                );
             }
             commands.entity(player).put(ProfileDirty);
         }

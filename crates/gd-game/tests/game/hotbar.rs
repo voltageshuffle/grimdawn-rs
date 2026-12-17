@@ -1,12 +1,13 @@
-//! Hotbar slot binding (`gd_game::hotbar`): the pick list's contents and
+//! Hotbar slot binding (`gd_game_actors::hotbar`): the pick list's contents and
 //! order, binding a potion and a scroll, using the scroll slot, and the
 //! save / load of both options.
 use crate::common::BLITZ;
+use anvil_platform::vec::Vec;
 use gd_formats::save::gdc::{Gdc, HotSlot};
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
-use gd_game::hotbar::{BindSlot, DEFAULT_SKILLS, choices};
 use gd_game::testing::TestGame;
+use gd_game_actors::hotbar::{BindSlot, DEFAULT_SKILLS, choices};
 use gd_game_core::casting::{CastRequest, HEALTH_POTION};
 use gd_game_core::casting::{Caster, DEFAULT_ATTACK, SLOT_LEFT};
 use gd_game_core::inventory::Inventory;
@@ -14,7 +15,7 @@ use gd_game_core::player::{EffectiveSkills, Loadout};
 
 const OIL: &str = "records/items/crafting/consumables/oil_stoneheart.dbr";
 
-#[test]
+#[test_case]
 fn pick_list_bind_use_and_save() {
     let Some(mut g) = TestGame::new_character("Hot Bar", false, false) else {
         return;
@@ -48,8 +49,8 @@ fn pick_list_bind_use_and_save() {
     };
     // The default skills first, in order; the scroll; the empty pick last.
     let names: Vec<&str> = list.iter().map(|o| o.map_or("", Sym::as_str)).collect();
-    assert_eq!(&names[..6], &DEFAULT_SKILLS[..]);
-    assert_eq!(list.last(), Some(&None));
+    assert!(names[..6] == DEFAULT_SKILLS[..]);
+    assert!(list.last() == Some(&None));
     assert!(names.contains(&OIL));
     for sk in list
         .iter()
@@ -58,12 +59,9 @@ fn pick_list_bind_use_and_save() {
     {
         let rec = db.get_sym(*sk).unwrap();
         let (pri, sec, auto) = gd_sim::skills::hot_slot_flags(rec);
-        assert!((pri || sec) && !auto, "{sk} ({}) listed", rec.class);
+        assert!((pri || sec) && !auto);
     }
-    assert!(
-        names.contains(&BLITZ),
-        "the learned skill is listed: {names:?}"
-    );
+    assert!(names.contains(&BLITZ));
     // The left mouse slot: primary skills only, no scroll, no empty pick.
     let left = choices(
         db,
@@ -97,8 +95,8 @@ fn pick_list_bind_use_and_save() {
         option: None,
     });
     g.steps(2);
-    assert_eq!(g.get::<Caster>(p).slots[4].map(Sym::as_str), Some(OIL));
-    assert_eq!(g.get::<Caster>(p).slots[5], None);
+    assert!((g.get::<Caster>(p).slots[4].map(Sym::as_str)) == Some(OIL));
+    assert!(g.get::<Caster>(p).slots[5].is_none());
     let before = g.app.world().resource::<Inventory>().count_by_record(OIL);
     g.app.world_mut().write_message(CastRequest {
         slot: 4,
@@ -108,25 +106,24 @@ fn pick_list_bind_use_and_save() {
         scripted: true,
     });
     g.steps(3);
-    assert_eq!(
-        g.app.world().resource::<Inventory>().count_by_record(OIL),
-        before - 1,
-        "the scroll slot uses one oil"
-    );
+    assert!((g.app.world().resource::<Inventory>().count_by_record(OIL)) == before - 1);
 
     let written = g.save_now();
-    let saved = Gdc::parse(&std::fs::read(&written).expect("player.gdc written")).unwrap();
+    let saved = Gdc::parse(
+        &anvil_platform::fs::read(&written)
+            .ok()
+            .expect("player.gdc written"),
+    )
+    .ok()
+    .unwrap();
     let bar = &saved.ui.bars[0].slots;
-    assert_eq!(bar[3], HotSlot::Plain(2));
+    assert!(bar[3] == HotSlot::Plain(2));
     assert!(matches!(&bar[4], HotSlot::Scroll { a, .. } if a == OIL));
-    assert_eq!(bar[5], HotSlot::Empty);
+    assert!(bar[5] == HotSlot::Empty);
 
     let mut g2 = TestGame::with_save(&written).expect("loads");
     let p2 = g2.spawn_player();
     g2.steps(2);
-    assert_eq!(
-        g2.get::<Caster>(p2).slots[3].map(Sym::as_str),
-        Some(HEALTH_POTION)
-    );
-    assert_eq!(g2.get::<Caster>(p2).slots[4].map(Sym::as_str), Some(OIL));
+    assert!((g2.get::<Caster>(p2).slots[3].map(Sym::as_str)) == Some(HEALTH_POTION));
+    assert!((g2.get::<Caster>(p2).slots[4].map(Sym::as_str)) == Some(OIL));
 }

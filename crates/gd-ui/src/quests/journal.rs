@@ -1,14 +1,14 @@
 use super::*;
 
-#[derive(Component)]
 pub(super) struct JournalScrolled {
     pub(super) pane: usize,
     pub(super) clip_y: f32,
     pub(super) inv: f32,
 }
+anvil_ecs::components!(JournalScrolled);
 
-#[derive(Component)]
 pub(super) struct RowHover(pub(super) String);
+anvil_ecs::components!(RowHover);
 
 pub(super) fn journal_live(
     journal: Res<QuestJournal>,
@@ -179,7 +179,7 @@ pub(super) fn build_journal(
     ),
     lore: Option<Res<gd_game::lore::LoreCodex>>,
     (devotion, index, rules): (
-        Option<Res<gd_game::devotion::DevotionState>>,
+        Option<Res<gd_game_core::devotion::DevotionState>>,
         Option<Res<gd_game::riftgates::WaypointIndex>>,
         Option<Res<gd_game_core::rules::CombatRules>>,
     ),
@@ -726,7 +726,7 @@ pub(super) fn build_journal(
     };
     for g in groups {
         let open = !journal.collapsed.iter().any(|c| c == g);
-        hover_node(&mut ui, &mut layout, format!("g{g}"), y, gmajor);
+        hover_node(&mut ui, &mut layout, format!("g", g), y, gmajor);
         let mut x = tx;
         if let Some(r) = centred(
             &mut ui,
@@ -760,7 +760,7 @@ pub(super) fn build_journal(
                     sel_color,
                 );
             }
-            hover_node(&mut ui, &mut layout, format!("q{}", q.id), y, minor);
+            hover_node(&mut ui, &mut layout, format!("q", q.id), y, minor);
             let mut x = tx + indent;
             let tracked = !journal.untracked.contains(&q.id);
             if !journal.completed

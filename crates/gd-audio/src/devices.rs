@@ -14,11 +14,12 @@ pub struct AudioDeviceEntry {
 }
 
 /// The output / input device lists for the options Audio tab (index 0 = system default, i >= 1 = vec[i - 1]).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AudioDevices {
     pub output: Vec<AudioDeviceEntry>,
     pub input: Vec<AudioDeviceEntry>,
 }
+anvil_ecs::resources!(AudioDevices);
 
 impl AudioDevices {
     pub fn refresh(&mut self) {

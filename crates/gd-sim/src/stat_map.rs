@@ -7,12 +7,12 @@
 
 use crate::attributes::FieldDef;
 use crate::prelude::*;
+use anvil_platform::sync::LazyLock;
 pub use gd_formats::sym::Sym;
 use gd_formats::sym::SymMap;
-use spin::LazyLock;
 
 #[doc(hidden)]
-pub use spin::Once as __Once;
+pub use anvil_platform::sync::Once as __Once;
 
 /// Summed attribute values by field name; a missing field is 0.
 pub type Stats = SymMap<f32>;
@@ -46,7 +46,7 @@ macro_rules! stat {
 }
 
 /// A [`FieldDef`]'s field names, interned, in [`FieldDef::fields`] order.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct DefSyms {
     pub value: Option<Sym>,
     pub min: Option<Sym>,
@@ -125,7 +125,7 @@ pub(crate) fn syms(d: &FieldDef) -> &'static DefSyms {
 /// control or retaliation value with its own chance in (0, 100) is its own attribute instance in the engine, rolled
 /// per attack (`DamageAttributeAbs::AddDamageToAccumulator`, `DamageAttributeAbsMod::AddModifierToAccumulator`), so
 /// it is kept apart from the unconditional sums of [`Stats`]. Values of the same field and chance add up.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Gated {
     pub field: Sym,
     /// The roll order: the catalog index of the entry loading `field` (the pierce ratio of a gated

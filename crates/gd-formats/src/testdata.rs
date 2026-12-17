@@ -5,8 +5,9 @@
 //! through [`require`] (or [`game`]): a missing file, or an unset `GD_ROOT`, **panics** with what
 //! is missing; with `GD_SKIP_DATA_TESTS=1` it returns None and the test skips. Files a test writes
 //! go in a [`TempDir`].
-use alloc::{format, string::String};
+use anvil_platform::fmt::Hex;
 use anvil_platform::{env, fs, path, time};
+use anvil_platform::{format, string::String};
 
 pub fn game_dir() -> Option<String> {
     env::var(c"GD_ROOT")
@@ -27,7 +28,7 @@ pub fn require(path: &str) -> Option<String> {
     if skip_data_tests() {
         return None;
     }
-    panic!("game data not found at {path}; set GD_SKIP_DATA_TESTS=1 to skip")
+    panic!()
 }
 
 /// The game install ([`game_dir`]) when its database is there (see [`require`]). An unset `GD_ROOT`
@@ -37,7 +38,7 @@ pub fn game() -> Option<String> {
         if skip_data_tests() {
             return None;
         }
-        panic!("GD_ROOT is not set: set GD_ROOT to the Grim Dawn install or GD_SKIP_DATA_TESTS=1");
+        panic!();
     };
     require(&path::join(&dir, "database"))?;
     Some(dir)
@@ -54,7 +55,8 @@ impl TempDir {
     pub fn new(prefix: &str) -> Self {
         use core::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
-        static RUN: spin::LazyLock<u128> = spin::LazyLock::new(|| time::unix_now().as_nanos());
+        static RUN: anvil_platform::sync::LazyLock<u64> =
+            anvil_platform::sync::LazyLock::new(|| time::unix_now().as_nanos() as u64);
         // `TEMP` on Windows, `TMPDIR` or `/tmp` elsewhere.
         let tmp = env::var(c"TEMP")
             .or_else(|| env::var(c"TMPDIR"))
@@ -62,12 +64,18 @@ impl TempDir {
         loop {
             let path = path::join(
                 &tmp,
-                &format!("{prefix}-{:x}-{}", *RUN, N.fetch_add(1, Ordering::Relaxed)),
+                &format!(
+                    prefix,
+                    "-",
+                    Hex(*RUN),
+                    "-",
+                    N.fetch_add(1, Ordering::Relaxed)
+                ),
             );
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(e) if e.kind() == fs::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create {path}: {e}"),
+                Err(_) => panic!(),
             }
         }
     }
