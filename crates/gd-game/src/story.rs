@@ -689,7 +689,7 @@ pub fn tick_story(
         let (after, code) = hook
             .strip_prefix('@')
             .and_then(|h| h.split_once(':'))
-            .and_then(|(s, code)| Some((s.parse::<f32>().ok()?, code)))
+            .and_then(|(s, code)| Some((s.parse_as::<f32>()?, code)))
             .unwrap_or((0.0, hook));
         if time.elapsed_secs() >= after {
             *lua_ran = true;

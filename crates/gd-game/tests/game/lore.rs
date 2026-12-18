@@ -26,7 +26,7 @@ fn lore_codex_loads_cleans_and_saves() {
         .filter(|n| gd_game::lore::is_note(data.db, n))
         .map(str::to_owned)
         .collect();
-    notes.sort_unstable();
+    notes.unstable_sort();
     notes.truncate(3);
     assert!(notes.len() == 3);
     // A record that is not a note is dropped at load (`CleanLoreCodex`).
@@ -37,7 +37,7 @@ fn lore_codex_loads_cleans_and_saves() {
     anvil_platform::fs::write(&edited, &src.encode().ok().unwrap())
         .ok()
         .unwrap();
-    let mut g = TestGame::with_save(&edited).expect("the game is installed");
+    let mut g = TestGame::with_save(&edited).unwrap();
     g.flat_ground(Vec3::ZERO, 24.0);
     g.spawn_player();
     g.step();
@@ -57,13 +57,9 @@ fn lore_codex_loads_cleans_and_saves() {
         .notes
         .push(NEW_NOTE.into());
     let written = g.save_now();
-    let saved = Gdc::parse(
-        &anvil_platform::fs::read(&written)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .unwrap();
+    let saved = Gdc::parse(&anvil_platform::fs::read(&written).ok().unwrap())
+        .ok()
+        .unwrap();
     assert!(saved.notes.notes.len() == codex.notes.len() + 1);
     assert!(saved.notes.notes.last().map(String::as_str) == Some(NEW_NOTE));
 }

@@ -346,7 +346,7 @@ pub(super) fn disrupt_skills(
             names.extend(loadout.item_granted.iter().map(|g| g.skill));
             names.extend(loadout.granted.iter().map(|g| g.0));
             names.retain(|n| !n.as_str().starts_with("records/skills/default/"));
-            names.sort_unstable();
+            names.unstable_sort();
             names.dedup();
             for n in names {
                 if data.db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {

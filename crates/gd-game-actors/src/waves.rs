@@ -518,7 +518,7 @@ fn travel(
             if !struck.is_empty() {
                 debug!(
                     "wave ",
-                    crate::leaf(w.skill.as_str()),
+                    gd_game_core::leaf(w.skill.as_str()),
                     " hits ",
                     struck.len(),
                     " at ",

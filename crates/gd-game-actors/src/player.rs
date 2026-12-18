@@ -156,7 +156,7 @@ pub fn unequipped_toggles(
             .map(|g| g.skill)
             .filter(|s| loadout.skills.level(*s) == 0)
             .collect();
-        skills.sort_unstable();
+        skills.unstable_sort();
         let Some(mut current) = current else {
             commands.entity(e).try_put(ItemToggles(now, sets, skills));
             continue;

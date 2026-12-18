@@ -1,35 +1,38 @@
-lints.workspace = true
+[package]
+name = "gd-game"
+version.workspace = true
+edition.workspace = true
+description = "Headless gameplay state and systems (ECS without rendering, windows or input)"
+license.workspace = true
 
 [lib]
 doctest = false
 
-[package]
-name = "gd-game"
-version.workspace = true
-edition = "2024"
-description = "Headless gameplay state and systems (ECS without rendering, windows or input)"
-license = "MIT"
-
 [features]
 # Set by grimdawn's `dev`: the `GD_*` hook systems and reads. Tests run without it.
 dev = ["gd-game-actors/dev", "gd-game-core/dev", "gd-story/dev"]
+# `testing::TestGame` and data-test support, for this crate's tests.
 testing = ["gd-formats/testdata"]
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true }
-anvil-utils = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
 anvil-tasks = { workspace = true }
-anvil-app = { workspace = true }
+anvil-utils = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
-anvil-platform = { workspace = true }
 gd-rules = { path = "../gd-rules" }
-anvil-scene = { workspace = true }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
 
 [dev-dependencies]
 gd-game = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

@@ -24,7 +24,7 @@
 //! Rendering states (render `DevotionWindow::RenderMap`, constellation `DevotionConstellation::Render`, star
 //! `DevotionStar::Render`, state flags `DevotionWindow::UpdateLocks` / `DevotionWindow::HandleStarClick` /
 //! `DevotionConstellation::UpdateState`): tiles normal blend; nebulae (every `nebulaSections` record), constellation
-//! art, stars and glows additive (`ui/additive.rs`). Art colour: Unavailable, Available when the affinities are met,
+//! art, stars and glows additive (`gd_ui_kit::additive`). Art colour: Unavailable, Available when the affinities are met,
 //! Active when any star is taken, plus a second white pass while partly taken. Stars: taken =
 //! Down; else Disabled (alpha 0.5 when the affinities are unmet, 1 when the star has links and
 //! none is taken), else Up; the hovered star also gets InFocus; celestial powers get the
@@ -2319,8 +2319,8 @@ const HELP_INDEX: u32 = 59;
 
 /// The keyboard goes to the search box while it is active (`EditBox::HandleKey`): Enter leaves the box; the window
 /// closing clears the text and deactivates the box. Runs in `PreUpdate` ahead of every hotkey reader and resets the
-/// `ButtonInput` (Escape stays for the dispatcher). PORT: the clipboard is the process's own (the engine uses
-/// the system clipboard); the text clearing on open matches (`DevotionWindow::SetVisible`).
+/// `ButtonInput` (Escape stays for the dispatcher). PORT: the clipboard is the process's own
+/// (`crate::state::trade::Clipboard`); the text clearing on open matches (`DevotionWindow::SetVisible`).
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn search_typing(
     mut view: ResMut<DevotionView>,

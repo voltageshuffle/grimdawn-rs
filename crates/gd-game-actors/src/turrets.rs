@@ -118,7 +118,7 @@ fn command(
         let (aim_target, anim) = (rec.bool("targetCharacter"), rec.bool("useSpecialAnim"));
         debug!(
             "turret control ",
-            crate::leaf(m.skill.as_str()),
+            gd_game_core::leaf(m.skill.as_str()),
             ": ",
             picked.len(),
             " of ",

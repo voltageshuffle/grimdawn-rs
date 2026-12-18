@@ -281,13 +281,11 @@ anvil_ecs::messages!(AnimGibs);
 
 /// The systems firing the animation entity events ([`anim_entities`], [`character_anim_entities`];
 /// PostUpdate, after transform propagation), which write [`AnimGibs`].
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AnimEntitySet;
 anvil_ecs::system_sets!(AnimEntitySet);
 
 /// The PostUpdate systems that spawn models; a part has its material from the spawn, so what reads its material or
 /// render layers orders after them. Every other spawner runs in `Update`.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ModelSpawnSet;
 anvil_ecs::system_sets!(ModelSpawnSet);
 
@@ -684,7 +682,7 @@ fn follow_anim_fx(
         }
         (depth, e)
     }));
-    order.sort_unstable_by_key(|&(d, _)| d);
+    order.unstable_sort_by_key(|&(d, _)| d);
     // Effects moved this pass: their old frame and the move (old → new).
     moved.clear();
     for &(_, e) in order.iter() {
@@ -835,7 +833,8 @@ pub enum Ready<T> {
 /// Main-thread time a frame spends finishing background model loads (`finish_model`, GPU uploads) before leaving
 /// the rest for the next frame. Outside gameplay ([`LoadFast`]) the cap widens: no gameplay needs the frame
 /// time, and draining the queue fast is the whole job.
-pub const FINISH_BUDGET: core::time::Duration = core::time::Duration::from_millis(2);
+pub const FINISH_BUDGET: anvil_platform::time::Duration =
+    anvil_platform::time::Duration::from_millis(2);
 
 /// Not in gameplay (`AppState` other than `InGame` — the loading cover, the menu and its backdrop build,
 /// set by the binary): background-load finishers and level spawning may spend most of a frame instead of
@@ -844,9 +843,9 @@ pub const FINISH_BUDGET: core::time::Duration = core::time::Duration::from_milli
 pub struct LoadFast(pub bool);
 anvil_ecs::resources!(LoadFast);
 
-pub fn finish_budget(fast: Option<Res<LoadFast>>) -> core::time::Duration {
+pub fn finish_budget(fast: Option<Res<LoadFast>>) -> anvil_platform::time::Duration {
     if fast.is_some_and(|f| f.0) {
-        core::time::Duration::from_millis(12)
+        anvil_platform::time::Duration::from_millis(12)
     } else {
         FINISH_BUDGET
     }
@@ -902,7 +901,7 @@ pub fn collect_model_loads(
         };
         let msh = match &spare {
             Some(m) => m,
-            None => msh_assets.get(&handle).expect("just added"),
+            None => msh_assets.get(&handle).unwrap(),
         };
         let model = finish_model(
             cpu,
@@ -1071,7 +1070,7 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
         .iter()
         .map(|m| gd_formats::sym::Sym::new(&m.shader))
         .collect();
-    shaders.sort_unstable();
+    shaders.unstable_sort();
     shaders.dedup();
     let analysed: Vec<_> = shaders
         .into_iter()
@@ -1084,7 +1083,7 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
         msh.materials.get(material).is_some_and(|m| {
             let s = gd_formats::sym::Sym::new(&m.shader);
             analysed
-                .binary_search_by_key(&s, |(k, _)| *k)
+                .search_by_key(&s, |(k, _)| *k)
                 .ok()
                 .and_then(|i| analysed[i].1.as_ref())
                 .is_some_and(|i| i.states.blend.is_none() && i.states.depth_write)
@@ -1182,7 +1181,7 @@ fn model_cpu(data: &GameData, msh: &Msh, decode_textures: bool) -> ModelCpu {
                 _ => None,
             })
             .collect();
-        keys.sort_unstable();
+        keys.unstable_sort();
         keys.dedup();
         textures = keys
             .into_iter()
@@ -1379,7 +1378,7 @@ fn spawn_parts(
     mut material: impl FnMut(u32, &PartMaterial) -> PartMaterial,
     at: Option<&GlobalTransform>,
 ) -> Vec<Entity> {
-    let model = models.get(handle).expect("a held model is stored");
+    let model = models.get(handle).unwrap();
     let mut out = Vec::new();
     // The skeleton's joint poses live on the root (`JointPoses`), at the spawn frame when `at` is known.
     let poses: Vec<Affine3A> = model

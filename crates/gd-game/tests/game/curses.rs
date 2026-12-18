@@ -58,7 +58,7 @@ fn curse_lands_refreshes_replaces_and_expires() {
     let unbuffed = max_life(&g, p);
     curse(&mut g, z, p, 0);
     g.steps(3);
-    let b = entry(&g, p).expect("the curse lands on the player");
+    let b = entry(&g, p).unwrap();
     assert!((b.skill.as_str(), b.level_index, b.from, b.total) == (CURSE, 0, z, 5.0));
     assert!(b.left > 4.8 && b.left < 5.0);
     assert!(entry(&g, z).is_none());
@@ -89,7 +89,7 @@ fn curse_lands_refreshes_replaces_and_expires() {
         w.get::<ReceivedBuffs>(p)
             .is_none_or(|r| !r.has(Sym::new(CURSE_BUFF)))
     })
-    .expect("the curse runs out");
+    .unwrap();
     g.steps(3);
     assert!(max_life(&g, p) == unbuffed);
 }

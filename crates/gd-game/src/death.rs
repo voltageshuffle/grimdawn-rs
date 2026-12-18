@@ -1,9 +1,10 @@
 //! The death penalty: dying costs experience (`experienceformulas.dbr` `deathPenaltyEquation` at the player's
-//! level, rounded `(int)(v + 0.5)` then clamped to the integers `deathPenaltyMin/Max`, `GameEngine::GetPlayerDeathExperiencePenalty`), registered for redemption (`GameEngine::RegisterExperienceLoss`). A
-//! gravestone (`records/ui/inworld/gravemarker.dbr`) marks the spot; using it gives back loss ×
+//! level, rounded `(int)(v + 0.5)` then clamped to the integers `deathPenaltyMin/Max`,
+//! `GameEngine::GetPlayerDeathExperiencePenalty`), registered for redemption (`GameEngine::RegisterExperienceLoss`).
+//! A gravestone (`records/ui/inworld/gravemarker.dbr`) marks the spot; using it gives back loss ×
 //! `RedemptionMultiplier` (`GameEngine::PlayerExperienceRedemption`, received as source 1: the experience bonus
-//! applies, the celestial powers gain nothing, [`gd_sim::progress::Progress::redeem_experience`]) and removes it; levels
-//! gained go through `progress::level_up`. Dying again replaces the stone and the registered loss.
+//! applies, the celestial powers gain nothing, [`gd_sim::progress::Progress::redeem_experience`]) and removes it;
+//! levels gained go through `progress::level_up`. Dying again replaces the stone and the registered loss.
 //!
 //! `Player::CharacterIsDying`: experience never drops below the start of the current level
 //! ([`gd_sim::progress::Progress::level_start`]), and the registered loss is what was actually taken: nothing at

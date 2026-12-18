@@ -143,7 +143,7 @@ pub fn read_notes(
         }
         info!(
             "lore note collected: ",
-            record.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(record),
             " (+",
             xp,
             " xp)"

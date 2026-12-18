@@ -1,5 +1,5 @@
 //! Floating world texts: game event 27 (`EventManager::Send(.., 0x1B)`), a rising text at a world position
-//! (drawn by `grimdawn::ui::floating`).
+//! (drawn by `gd_ui::floating`).
 //!
 //! The event: object id, world position, font style record, text, flags, scale
 //! (`FloatingTextEvent::FloatingTextEvent`: flags 6, scale 1). Senders (only for the main player or its pets):

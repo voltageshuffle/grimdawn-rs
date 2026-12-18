@@ -659,9 +659,9 @@ pub(super) fn apply_hits(
             "/",
             Fixed(tprof.sheet.life, 1),
             " ",
-            monster.map_or("-", |m| crate::leaf(m.record.as_str())),
+            monster.map_or("-", |m| gd_game_core::leaf(m.record.as_str())),
             " by ",
-            skill.map_or("-", |s| crate::leaf(s.0.as_str()))
+            skill.map_or("-", |s| gd_game_core::leaf(s.0.as_str()))
         );
         if tcb.life <= 0.0 {
             if let Some(m) = monster

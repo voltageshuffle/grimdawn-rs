@@ -915,14 +915,9 @@ pub fn equip_monsters(
             continue;
         }
         debug!(
-            m.record.as_str().rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(m.record.as_str()),
             " wears ",
-            Join(
-                items
-                    .iter()
-                    .map(|i| i.base_name.rsplit('/').next().unwrap_or("")),
-                ", "
-            )
+            Join(items.iter().map(|i| gd_game_core::leaf(&i.base_name)), ", ")
         );
         if let Some(p) = gd_sim::actor::monster_full(
             data.db,
@@ -1046,8 +1041,7 @@ pub fn run_proxies(
                     rec,
                     ": ",
                     Join(
-                        objs.iter()
-                            .map(|o| o.record.as_str().rsplit('/').next().unwrap_or("")),
+                        objs.iter().map(|o| gd_game_core::leaf(o.record.as_str())),
                         ", "
                     )
                 );
@@ -1471,9 +1465,9 @@ pub fn death_actors(
                 let key = gd_game_core::world::ChestKey::Accessory(usize::MAX, seq.next(), 0);
                 crate::chests::spawn_chest(&mut commands, db, t, obj, key, m.level, false);
                 info!(
-                    m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(m.record.as_str()),
                     " dropped ",
-                    obj.rsplit('/').next().unwrap_or("")
+                    gd_game_core::leaf(obj)
                 );
             } else if orec.is_some_and(|r| r.class == "Destructible") {
                 crate::breakables::spawn_breakable(
@@ -1490,9 +1484,9 @@ pub fn death_actors(
                     m.level,
                 );
                 info!(
-                    m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(m.record.as_str()),
                     " dropped ",
-                    obj.rsplit('/').next().unwrap_or("")
+                    gd_game_core::leaf(obj)
                 );
             } else if let Some((npc, radius)) = orec
                 .filter(|r| r.class == "Monster" || r.class == "Npc")
@@ -1545,9 +1539,9 @@ pub fn death_actors(
                     }
                 }
                 info!(
-                    m.record.as_str().rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(m.record.as_str()),
                     " spawned ",
-                    obj.rsplit('/').next().unwrap_or("")
+                    gd_game_core::leaf(obj)
                 );
             } else {
                 debug!("on-death actor ", obj, " not spawned");
@@ -1742,7 +1736,7 @@ pub fn spawn_story_proxy(
         "story proxy ",
         id,
         " ",
-        record.rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(record),
         ": ",
         out.len(),
         " monsters"
@@ -2082,7 +2076,6 @@ fn level_objects_ready(
 }
 
 /// Level population: `Proxies` populates a new level, `LevelObjects` spawns its gameplay objects.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MonsterStage {
     Proxies,
     LevelObjects,

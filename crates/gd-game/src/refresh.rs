@@ -276,7 +276,7 @@ fn collect_refreshers(
         " controllers (",
         Join(
             list.iter()
-                .map(|r| r.target[0].as_str().rsplit('/').next().unwrap_or("")),
+                .map(|r| gd_game_core::leaf(r.target[0].as_str())),
             ", "
         ),
         ")"
@@ -374,7 +374,7 @@ fn apply_refreshes(
                     caster.cooldowns.shorten(&r.target, r.amount);
                     debug!(
                         "refresh: ",
-                        r.target[0].as_str().rsplit('/').next().unwrap_or(""),
+                        gd_game_core::leaf(r.target[0].as_str()),
                         " cooldown -",
                         r.amount,
                         " s"
@@ -382,7 +382,7 @@ fn apply_refreshes(
                 }
                 continue;
             }
-            let i = buff.expect("ready");
+            let i = buff.unwrap();
             let name = loadout.buffs.list[i].0;
             let amount = r.amount.max(0.0);
             // Only when the whole amount fits under the buff's full duration.
@@ -439,7 +439,7 @@ fn apply_refreshes(
             }
             debug!(
                 "refresh: ",
-                name.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(name.as_str()),
                 " +",
                 add,
                 " s"

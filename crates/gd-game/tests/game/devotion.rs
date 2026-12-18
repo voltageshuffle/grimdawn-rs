@@ -64,7 +64,7 @@ fn save_state_and_story_grants() {
         .push(uid);
     let (points, total) = (state(&g).points, state(&g).total);
     let save = g.save_now();
-    let (h, _) = started(TestGame::with_save(&save).expect("the saved character"));
+    let (h, _) = started(TestGame::with_save(&save).unwrap());
     let s = state(&h);
     assert!((s.points, s.total) == (points, total));
     assert!(s.restored == vec![uid]);
@@ -90,7 +90,7 @@ fn take_and_refund_a_star() {
             .flat_map(|c| (0..s.data.list[c].stars.len()).map(move |st| (c, st)))
             .find(|&(c, st)| s.data.cannot_take(c, st, &taken, s.points).is_none())
     };
-    let (c, st) = found.expect("some star is takeable");
+    let (c, st) = found.unwrap();
     let skill = state(&g).data.list[c].stars[st].skill;
     g.app.world_mut().write_message(TakeStar {
         constellation: c,
@@ -171,7 +171,7 @@ fn shrine_window_takes_the_offerings() {
             uid,
             gd_rules::mode::Mode::default(),
         )
-        .expect("shrine");
+        .unwrap();
         w.flush();
         e
     };

@@ -61,7 +61,7 @@ fn challenger_and_gladiator() {
             .db
             .get("records/game/survivalinfo.dbr")
             .and_then(|r| r.str(key).map(str::to_owned))
-            .expect("the survival paks");
+            .unwrap();
         let rules = g
             .app
             .world()

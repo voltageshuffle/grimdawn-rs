@@ -17,6 +17,7 @@ use anvil_platform::collections::ArrayVec;
 use anvil_platform::error::{Context, Result};
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::{bail, ensure};
 use anvil_platform::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
@@ -421,12 +422,14 @@ impl MifBlock<'_> {
         let MifValue::Tuple(t) = self.props.iter().find(|(k, _)| *k == key)?.1 else {
             return None;
         };
-        let mut it = t.split(',').map(|n| n.trim().parse::<f32>().unwrap_or(0.0));
+        let mut it = t
+            .split(',')
+            .map(|n| n.trim().parse_as::<f32>().unwrap_or(0.0));
         let v = [it.next()?, it.next()?, it.next()?];
         it.next().is_none().then_some(v)
     }
     pub fn int(&self, key: &str) -> Option<i32> {
-        self.str(key)?.trim().parse().ok()
+        self.str(key)?.trim().parse_as()
     }
 }
 
@@ -1017,7 +1020,7 @@ impl Mesh {
             .filter_map(|b| {
                 let num = |k: &str| {
                     b.str(k)
-                        .and_then(|s| s.trim().parse::<f32>().ok())
+                        .and_then(|s| s.trim().parse_as::<f32>())
                         .unwrap_or(1.0)
                 };
                 Some(RigidBody {
@@ -1127,8 +1130,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok<'_>>> {
                 let inner = &s[i + 1..end];
                 for t in inner.split(',') {
                     t.trim()
-                        .parse::<f32>()
-                        .ok()
+                        .parse_as::<f32>()
                         .with_context(|| format!("bad number \"", t, "\""))?;
                 }
                 out.push(Tok::Tuple(inner));

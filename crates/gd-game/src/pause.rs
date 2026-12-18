@@ -1,5 +1,6 @@
 //! Pause: [`PauseKey`] requests set [`GamePause`] and the game clock ([`Time`]) follows.
-//! The binary schedules [`apply_pause_key`] after its UI input and before `PlayerSet`, so a request holds the game the same frame.
+//! The binary schedules [`apply_pause_key`] after its UI input and before `PlayerSet`, so a request holds the game
+//! the same frame.
 use crate::prelude::*;
 use gd_game_core::pause::{GamePause, PauseKey};
 

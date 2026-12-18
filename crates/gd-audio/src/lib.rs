@@ -19,7 +19,7 @@
 //! window is not focused every sound is paused.
 //!
 //! Devices: the options Audio tab lists output / input devices by name (index 0 = system default, i >= 1 = entry
-//! i - 1). PORT: files decode in `decode` (PCM WAV and Ogg Vorbis) and the bus plays through an
+//! i - 1). PORT: files decode in `anvil_sound::decode` (PCM WAV and Ogg Vorbis) and the bus plays through an
 //! output stream on the selected `soundDevice`; Apply reopens it without dropping the voice queue.
 #![no_std]
 #![cfg_attr(
@@ -40,10 +40,10 @@ pub mod prelude {
     pub use anvil_app::time::Time;
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::transform::prelude::*;
 }

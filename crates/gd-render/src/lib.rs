@@ -41,11 +41,11 @@ pub mod prelude {
     pub use anvil_app::time::Time;
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::color::Color;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;

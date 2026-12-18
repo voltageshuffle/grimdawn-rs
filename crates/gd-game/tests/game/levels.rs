@@ -68,8 +68,7 @@ fn proxies_spawn_their_monsters_once() {
         let mut q = w.query_filtered::<(), (With<Monster>, With<Combatant>, With<MonsterAi>)>();
         q.iter(w).count()
     };
-    g.run_until(600, |w| spawned(w) == rolled_alive)
-        .expect("the proxy's monsters spawned");
+    g.run_until(600, |w| spawned(w) == rolled_alive).unwrap();
     let first = monsters(&mut g);
     assert!(first.len() == rolled_alive);
     assert!(first.iter().all(|(_, m)| m.slot.0 == 3 && m.slot.1 == 7));
@@ -79,8 +78,7 @@ fn proxies_spawn_their_monsters_once() {
     g.step();
     assert!(monsters(&mut g).is_empty());
     level_with_proxy(&mut g, 3);
-    g.run_until(600, |w| spawned(w) == rolled_alive)
-        .expect("the restored monsters spawned");
+    g.run_until(600, |w| spawned(w) == rolled_alive).unwrap();
     let again = monsters(&mut g);
     let recs = |v: &[(Entity, Monster)]| {
         let mut r: Vec<_> = v.iter().map(|(_, m)| (m.record, m.level)).collect();

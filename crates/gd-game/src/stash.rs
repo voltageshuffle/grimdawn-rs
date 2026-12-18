@@ -470,7 +470,7 @@ fn apply_stash_requests(
                     }
                     info!(
                         "transfer test: moved ",
-                        p.item.base_name.rsplit('/').next().unwrap_or(""),
+                        gd_game_core::leaf(&p.item.base_name),
                         " (",
                         ok.is_some(),
                         ")"

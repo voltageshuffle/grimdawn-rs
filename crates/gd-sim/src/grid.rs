@@ -10,6 +10,7 @@
 //! range, clamped to the occupied cells. A bucket shared by two cells only adds candidates the caller's test drops.
 //! The candidates come out in index order through a bitmap of the points (or a sort, when they are few).
 use crate::prelude::*;
+use anvil_platform::slice::SliceSort as _;
 
 pub type V2 = [f32; 2];
 
@@ -125,7 +126,7 @@ impl Grid {
             }
         }
         if out.len() <= SORT_CANDIDATES || n > BITMAP_POINTS {
-            out.sort_unstable();
+            out.unstable_sort();
             out.dedup();
             return;
         }

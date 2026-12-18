@@ -767,7 +767,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     debug!(
                         entity,
                         ": activate ",
-                        crate::leaf(cast.skill.as_str()),
+                        gd_game_core::leaf(cast.skill.as_str()),
                         " -> ",
                         pak
                     );
@@ -971,7 +971,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     if c.energy < cost {
                         debug!(
                             "cast ",
-                            crate::leaf(cast.skill.as_str()),
+                            gd_game_core::leaf(cast.skill.as_str()),
                             " fizzes: energy ",
                             Fixed(c.energy, 0),
                             " < ",
@@ -1108,7 +1108,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     }
                     debug!(
                         "ranged weapon skill ",
-                        crate::leaf(c.skill.as_str()),
+                        gd_game_core::leaf(c.skill.as_str()),
                         " at ",
                         c.point.x,
                         ",",
@@ -1970,7 +1970,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                         let mods = l.0.mods_of(cast.skill);
                         debug!(
                             "buff ",
-                            crate::leaf(cast.skill.as_str()),
+                            gd_game_core::leaf(cast.skill.as_str()),
                             " with ",
                             mods.len(),
                             " modifiers"
@@ -2151,7 +2151,7 @@ impl<'w, 's> FireCtx<'w, 's> {
                     loadout.skills.touched();
                     info!(
                         "toggle ",
-                        crate::leaf(cast.skill.as_str()),
+                        gd_game_core::leaf(cast.skill.as_str()),
                         " ",
                         if on { "on" } else { "off" }
                     );

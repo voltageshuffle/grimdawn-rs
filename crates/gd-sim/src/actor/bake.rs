@@ -2,8 +2,8 @@
 //! looking record fields up by name ([`SkillBake`], cached per record by [`bake_of`]), and the sums a [`SkillUse`]
 //! makes of them ([`Local`]).
 use super::*;
+use anvil_platform::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use core::ops::Deref;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A skill's racial bonus: its races and `[percent, absolute]` damage.
 pub type Racial = (Vec<Sym>, [f32; 2]);

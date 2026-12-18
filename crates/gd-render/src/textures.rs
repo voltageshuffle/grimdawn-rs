@@ -434,19 +434,21 @@ impl Textures {
 
 /// The `anisotropicFiltering` option (`GraphicsEngine::UpdateFromOptions`: the literal level, 1 to 16). PORT: read at
 /// load, so textures already loaded keep theirs.
-static ANISOTROPY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(8);
+static ANISOTROPY: anvil_platform::sync::atomic::AtomicU32 =
+    anvil_platform::sync::atomic::AtomicU32::new(8);
 
 pub fn set_anisotropy(level: i32) {
     ANISOTROPY.store(
         level.clamp(1, 16) as u32,
-        core::sync::atomic::Ordering::Relaxed,
+        anvil_platform::sync::atomic::Ordering::Relaxed,
     );
 }
 
 /// The `textureQuality` option (`GraphicsEngine::UpdateFromOptions`: `GraphicsEngine.textureReduction`): the number of
 /// top mips a mipmapped texture skips. PORT: read at load, so textures already loaded keep theirs (the engine unloads
 /// all resources on a change); the per-directory reduction (`SetDirectoryTextureReduction`) is not ported.
-static TEXTURE_REDUCTION: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static TEXTURE_REDUCTION: anvil_platform::sync::atomic::AtomicU32 =
+    anvil_platform::sync::atomic::AtomicU32::new(0);
 
 /// Mips dropped for a `textureQuality` text (UpdateFromOptions: low 2, medium 1, high and above 0; the option
 /// parser's "anything else is medium" applies).
@@ -461,7 +463,7 @@ pub fn texture_reduction(quality: &str) -> u32 {
 pub fn set_texture_quality(quality: &str) {
     TEXTURE_REDUCTION.store(
         texture_reduction(quality),
-        core::sync::atomic::Ordering::Relaxed,
+        anvil_platform::sync::atomic::Ordering::Relaxed,
     );
 }
 
@@ -489,7 +491,7 @@ pub fn dds_to_image(dds: Dds) -> anvil_platform::error::Result<Image> {
             dds.width,
             dds.height,
             dds.mip_levels,
-            TEXTURE_REDUCTION.load(core::sync::atomic::Ordering::Relaxed),
+            TEXTURE_REDUCTION.load(anvil_platform::sync::atomic::Ordering::Relaxed),
             is_bc,
         )
     } else {
@@ -506,9 +508,8 @@ pub fn dds_to_image(dds: Dds) -> anvil_platform::error::Result<Image> {
             (TextureFormat::Bgra8Unorm, face0(dds, skip), left)
         }
         _ => {
-            // Odd-sized BC, SNORM bump maps, A8: decoded on the CPU, every stored level (one allocation). The
-            // top level alone left the bump maps without mips: minified normal taps thrashed the texture cache
-            // (0.8 ms of a 2 ms world pass in a tree field) and shimmered.
+            // Odd-sized BC, SNORM bump maps, A8: decoded on the CPU, every stored level (one allocation): the bump
+            // maps need their mips, or minified normal taps thrash the texture cache and shimmer.
             let total: usize = (0..dds.mip_levels)
                 .map(|l| {
                     let (w, h) = dds.level_dims(l);
@@ -529,7 +530,7 @@ pub fn dds_to_image(dds: Dds) -> anvil_platform::error::Result<Image> {
     let mut img = Image::layered(width, height, 1, mips, format, bytes);
     img.sampler = ImageSampler {
         anisotropy: if mips > 1 {
-            ANISOTROPY.load(core::sync::atomic::Ordering::Relaxed) as u16
+            ANISOTROPY.load(anvil_platform::sync::atomic::Ordering::Relaxed) as u16
         } else {
             1
         },

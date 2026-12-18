@@ -53,10 +53,10 @@ impl TempDir {
     /// Creates `<tmp>/<prefix>-<run>-<n>` (a new, empty folder); `<run>` is the start time of this test binary,
     /// which tells concurrent runs apart (a taken name is skipped anyway).
     pub fn new(prefix: &str) -> Self {
-        use core::sync::atomic::{AtomicU32, Ordering};
+        use anvil_platform::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         static RUN: anvil_platform::sync::LazyLock<u64> =
-            anvil_platform::sync::LazyLock::new(|| time::unix_now().as_nanos() as u64);
+            anvil_platform::sync::LazyLock::new(|| time::unix_now().as_nanos());
         // `TEMP` on Windows, `TMPDIR` or `/tmp` elsewhere.
         let tmp = env::var(c"TEMP")
             .or_else(|| env::var(c"TMPDIR"))

@@ -276,7 +276,7 @@ pub fn open_chests(
     let gold = crate::loot::container_gold(data.db, rec, level, &mut rng);
     info!(
         "opened ",
-        chest.record.as_str().rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(chest.record.as_str()),
         " (level ",
         level,
         "): ",
@@ -566,7 +566,7 @@ fn shrine_sample(
             c.take_bonus(profiles[cb.profile].sheet.constitution, pct, pts);
             info!(
                 "food crate ",
-                rec.name.rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(rec.name),
                 ": constitution ",
                 Fixed(c.current, 0)
             );

@@ -1,6 +1,7 @@
 //! Headless checks of the player's derived state: one source for each
 //! derived value, kept current when the raw state changes.
 use anvil_platform::borrow::ToOwned;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::StrExt;
 use anvil_platform::string::String;
 use anvil_platform::vec;
@@ -24,7 +25,7 @@ fn skill_bonus_item(db: &gd_formats::vfs::Database) -> (Item, String) {
         .names()
         .filter(|n| n.starts_with("records/items/"))
         .collect();
-    names.sort_unstable();
+    names.unstable_sort();
     names
         .into_iter()
         .find_map(|n| {
@@ -44,7 +45,7 @@ fn skill_bonus_item(db: &gd_formats::vfs::Database) -> (Item, String) {
                 (item, skill.to_owned())
             })
         })
-        .expect("some item raises a class skill")
+        .unwrap()
 }
 
 /// The skills every reader sees carry the equipment's `+N` bonuses.

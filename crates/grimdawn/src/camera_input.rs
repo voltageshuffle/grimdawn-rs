@@ -6,7 +6,7 @@
 //!   frame (never past it, still within 0.0001); a held rotate key turns the wanted yaw at 1 rad/s
 //!   (`YawLeft` / `YawRight(true)`, `StopRotation` on release), a wheel-bound one steps it by 0.1 rad
 //!   (`YawLeft` / `YawRight(false)`); `SetCameraYaw` sets both ([`yaw_step`]).
-//!   Keep the eased yaw within one turn for fast trig, applying the same offset to its target.
+//!   The eased yaw is kept within one turn (fast trig), its target shifted by the same offset.
 //! - Keys (`InGameUI::HandleKeyEvent`), key actions: 21 zoom in
 //!   (`Zoom(-1)`, wheel up by default), 22 zoom out (`Zoom(+1)`, wheel down), 23 / 24 all the way in / out
 //!   (`Zoom(-/+10000)`, numpad 1 / 3), 25 back to the defaults (`LerpToDefaults`: the default

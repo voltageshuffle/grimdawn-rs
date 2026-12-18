@@ -160,6 +160,5 @@ fn apply_shake(
     state.remaining -= time.delta_secs() * 1000.0;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CameraSet;
 anvil_ecs::system_sets!(CameraSet);

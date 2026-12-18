@@ -170,7 +170,7 @@ static BAKED: Side<Baked> = Side::new();
 
 /// Loot records are database records, which have a slot.
 fn baked(rec: &Record, make: impl FnOnce() -> Baked) -> &Baked {
-    BAKED.get(rec, make).expect("a loot record has a slot")
+    BAKED.get(rec, make).unwrap()
 }
 
 struct RzEntry {
@@ -980,7 +980,8 @@ struct MonsterBake {
     items: [Vec<SlotItem>; SLOT_NAMES.len()],
 }
 
-fn monster_bake(rec: &Record) -> &MonsterBake {
+/// `None` when `rec` was baked in another role first (a loot table naming a monster record, from mod data).
+fn monster_bake(rec: &Record) -> Option<&MonsterBake> {
     let Baked::Monster(m) = baked(rec, || {
         let mut buf = String::with_capacity(48);
         Baked::Monster(Box::new(MonsterBake {
@@ -1011,9 +1012,9 @@ fn monster_bake(rec: &Record) -> &MonsterBake {
             }),
         }))
     }) else {
-        unreachable!()
+        return None;
     };
-    m
+    Some(m)
 }
 
 /// `LootLoader::Load(table, location, 6, difficulty)` + `GetLootName`.
@@ -1024,7 +1025,7 @@ pub fn loot_loader(
     p: &LootParams,
     rng: &mut Rng,
 ) -> Option<LootRoll> {
-    let items = &monster_bake(rec).items[location];
+    let items = &monster_bake(rec)?.items[location];
     let name = |names: &[&'static str]| {
         names
             .get((p.difficulty as usize).min(names.len().wrapping_sub(1)))
@@ -1162,13 +1163,11 @@ pub(crate) fn weight_mods(db: &Database, difficulty: u32, source: WeightSource) 
         .get(engine, || {
             Sym::new(engine.str("randomizerWeightsRecord").unwrap_or(""))
         })
-        .expect("a game record has a slot");
+        .unwrap();
     let Some(rec) = db.get_sym(name) else {
         return [0; 10];
     };
-    let table = WEIGHTS
-        .get(rec, || weight_table(rec))
-        .expect("a game record has a slot");
+    let table = WEIGHTS.get(rec, || weight_table(rec)).unwrap();
     table[chest][difficulty as usize][class]
 }
 
@@ -1187,9 +1186,7 @@ pub(crate) fn challenge_weight_mods(
     }
     let rec = db.get(area)?;
     let (chest, class) = source.index(true)?;
-    let table = WEIGHTS
-        .get(rec, || weight_table(rec))
-        .expect("a game record has a slot");
+    let table = WEIGHTS.get(rec, || weight_table(rec)).unwrap();
     Some(table[chest][difficulty as usize][class])
 }
 
@@ -1272,7 +1269,9 @@ fn monster_slots<const N: usize>(
     let Some(rec) = db.get_sym(monster) else {
         return ArrayVec::new();
     };
-    let bake = monster_bake(rec);
+    let Some(bake) = monster_bake(rec) else {
+        return ArrayVec::new();
+    };
     let class = bake.classification;
     // The classification's weight modifiers, Broken allowed. Only the misc slots
     // take the challenge area's (`Monster::Load` runs before `InitialUpdate` finds the area).
@@ -1345,7 +1344,7 @@ pub fn container_drops_in(
             class: Class::parse(rec.str("lootClassification").unwrap_or("")),
             tables: rec.strs_iter("lootTable").collect(),
         })
-        .expect("a game record has a slot");
+        .unwrap();
     let p = &LootParams {
         weight_mods: weight_mods_in(db, p.difficulty, WeightSource::Chest(chest.class), area),
         no_broken: true,
@@ -1437,7 +1436,9 @@ fn count_slot(n: &str) -> Option<u8> {
     })
 }
 
-fn fixed_bake(table: &Record) -> &FixedBake {
+/// `None` when `table` was baked in another role first (a chest's `lootTable` naming a non-fixed table, from mod
+/// data).
+fn fixed_bake(table: &Record) -> Option<&FixedBake> {
     let Baked::Fixed(f) = baked(table, || {
         let mut buf = String::with_capacity(32);
         let eq = |k: &str| Expr::parse_with(table.str(k)?, &count_slot).ok();
@@ -1481,9 +1482,9 @@ fn fixed_bake(table: &Record) -> &FixedBake {
             }),
         }))
     }) else {
-        unreachable!()
+        return None;
     };
-    f
+    Some(f)
 }
 
 /// `fixeditemloot.tpl` tables (`LootContainer::GenerateFixedLoot`): the item count is
@@ -1536,7 +1537,9 @@ pub(crate) fn fixed_item_loot_known(
 /// How many items a fixed table drops (`LootContainer::GetFixedItemCount`): uniform in
 /// the `numSpawn{Min,Max}Equation` range, else an index into `numberWeights`.
 fn fixed_count(table: &Record, p: &LootParams, rng: &mut Rng) -> i32 {
-    let f = fixed_bake(table);
+    let Some(f) = fixed_bake(table) else {
+        return 0;
+    };
     match &f.count {
         Some((a, b)) => {
             let vars = [
@@ -1590,7 +1593,7 @@ fn fixed_item_once(
     i: usize,
     rng: &mut Rng,
 ) -> Option<LootRoll> {
-    let f = fixed_bake(table);
+    let f = fixed_bake(table)?;
     let chance = |n: usize| f.chances[n].get(i).copied().filter(|c| *c > 0.0);
     let total: f32 = (0..6).filter_map(chance).sum();
     if (0..6).all(|n| chance(n).is_none()) {

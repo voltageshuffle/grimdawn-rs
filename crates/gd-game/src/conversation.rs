@@ -194,7 +194,6 @@ pub fn run_conversations(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConversationStage {
     Run,
 }

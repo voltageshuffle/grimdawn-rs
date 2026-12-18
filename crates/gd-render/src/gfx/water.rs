@@ -74,7 +74,7 @@ pub(super) struct WaterParams {
     pub(super) scroll_time: [f32; 4],
 }
 
-anvil_base::unsafe_pod!(WaterParams);
+anvil_platform::unsafe_pod!(WaterParams);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -88,7 +88,7 @@ pub(super) struct WaterPush {
     pub(super) reflection_smp: u32,
 }
 
-anvil_base::unsafe_pod!(WaterPush);
+anvil_platform::unsafe_pod!(WaterPush);
 
 /// The shader's `WaterMaterial`: params plus the noise (2D) and sky (cube) bindless indices and their samplers.
 #[repr(C)]
@@ -101,7 +101,7 @@ pub(super) struct WaterMaterialRecord {
     pub(super) sky_smp: u32,
 }
 
-anvil_base::unsafe_pod!(WaterMaterialRecord);
+anvil_platform::unsafe_pod!(WaterMaterialRecord);
 
 #[derive(Default)]
 pub struct WaterFrame {

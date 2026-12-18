@@ -51,6 +51,8 @@ use crate::anim::AnimType;
 use crate::equip::WeaponType;
 use crate::prelude::*;
 use anvil_platform::borrow::Cow;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::sync::LazyLock;
 use anvil_platform::text;
 use gd_formats::arz::{Derived, Record, Side};
@@ -481,7 +483,7 @@ pub fn is_modifier_class(class: &str) -> bool {
 
 /// `SkillManager::IsGlobalSkillTypeAndAllowed`'s class list: only these skill classes (the weapon pool, item and
 /// potion skills are not among them) can pass a shapeshift form's `allowedSkillTypes` gate, whether it lists
-/// types or not. Sorted for `binary_search`.
+/// types or not. Sorted for `search`.
 const GLOBAL_CLASSES: [&str; 107] = [
     "SkillBuff_BuffImmobilize",
     "SkillBuff_Contageous",
@@ -595,7 +597,7 @@ const GLOBAL_CLASSES: [&str; 107] = [
 /// `IsGlobalSkillTypeAndAllowed`: the class is a global one and the form's `allowed` list is empty or names it
 /// (case-insensitive).
 pub fn global_skill_allowed(class: &str, allowed: &[String]) -> bool {
-    GLOBAL_CLASSES.binary_search(&class).is_ok()
+    GLOBAL_CLASSES.search(&class).is_ok()
         && (allowed.is_empty() || allowed.iter().any(|a| a.eq_ignore_ascii_case(class)))
 }
 
@@ -1439,8 +1441,7 @@ pub(crate) fn tree_enumeration(db: &Database, skills: &[Sym]) -> Option<u32> {
     let n = r
         .str("MasteryEnumeration")?
         .strip_prefix("SkillClass")?
-        .parse::<u32>()
-        .ok()?;
+        .parse_as::<u32>()?;
     Some(n.saturating_sub(1))
 }
 
@@ -1674,21 +1675,15 @@ pub struct SkillBook {
     /// The weapons in the right and left hand, set by [`Self::with_item_bonuses`] from the worn items: what
     /// [`Self::stat_sources`] tests a passive's weapon requirements against.
     pub hands: (Option<WeaponType>, Option<WeaponType>),
-    /// Content stamp: the port's fast hash ([`anvil_platform::collections::hash_one`])
-    /// of every content field, computed once when a book is built
-    /// ([`Self::finish`], the mutating methods) and refreshed after an in-place
-    /// mutation batch ([`Self::touched`]). UI rebuild gates short-circuit
-    /// equality on it (`a.stamp == b.stamp || a == b`): equal stamps mean equal
-    /// content — the standard version-stamp tradeoff, accepting the negligible
-    /// 64-bit collision risk — while different stamps fall back to the deep
-    /// content compare (`PartialEq` ignores this field), so a stale stamp can
-    /// only cost time, never an update.
+    /// Content stamp: a hash of every content field ([`anvil_platform::collections::hasher`]), computed when a
+    /// book is built ([`Self::finish`], the mutating methods) and refreshed after an in-place mutation batch
+    /// ([`Self::touched`]). [`Self::same`] takes equal stamps as equal content (a 64-bit collision is accepted)
+    /// and otherwise falls back to the content compare (`PartialEq` ignores this field), so a stale stamp only
+    /// costs time, never an update.
     pub stamp: u64,
 }
 
-/// Content equality: every field but [`SkillBook::stamp`] — a stamp mismatch
-/// (different mutation histories, stale stamp) must not defeat the fallback
-/// the gates' [`SkillBook::same`] takes.
+/// Content equality: every field but [`SkillBook::stamp`] ([`SkillBook::same`]'s fallback).
 impl PartialEq for SkillBook {
     fn eq(&self, other: &Self) -> bool {
         self.skills == other.skills

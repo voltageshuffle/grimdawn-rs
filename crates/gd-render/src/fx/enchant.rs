@@ -35,7 +35,7 @@
 //! enchantment; it gets no trails either.
 //!
 //! PORT: `weaponActiveEffect` is not loaded; the swipe / hit sounds are loaded and played by
-//! `gd_game::combat_sounds` (`enchant_sounds`, the same per-kind fields; the pak's sound in
+//! `gd_game_actors::combat_sounds` (`enchant_sounds`, the same per-kind fields; the pak's sound in
 //! addition to the weapon's own, `Weapon::PlaySwipeSound` / `PlayHitSound`); the trail stops when
 //! the animation the swipe started in stops playing (the attack action's end); swipes count in
 //! the Attack slot and in a weapon skill's cast.

@@ -167,7 +167,7 @@ anvil_ecs::resources!(LootFilterView);
 
 impl LootFilterView {
     /// The shared Esc dispatcher's cancel of a confirmation or of the Item Styles page's text field
-    /// (`ui::esc_dispatcher`); the window itself closes through the focus stack. Whether one was up.
+    /// (`crate::esc_dispatcher`); the window itself closes through the focus stack. Whether one was up.
     pub fn escape(&mut self) -> bool {
         self.confirm.take().is_some() || self.styles.escape()
     }
@@ -385,7 +385,7 @@ fn toggle(
         press(windows, &mut tutorial, &data, &mut sound);
     }
     // Esc cancels the confirmation or the text field, else closes the window, through the shared dispatcher
-    // (`ui::esc_dispatcher`).
+    // (`crate::esc_dispatcher`).
     if !windows.loot.open {
         windows.loot.confirm = None;
         windows.loot.styles.close();

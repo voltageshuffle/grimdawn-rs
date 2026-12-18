@@ -12,7 +12,8 @@ impl Plugin for DataPlugin {
         let root = &self.root;
         #[cfg(feature = "dev")]
         let t = anvil_platform::time::Instant::now();
-        let data = GameData::open(root).ok().expect("open game data");
+        // A missing or corrupt install ends the process.
+        let data = GameData::open(root).or_abort();
         #[cfg(feature = "dev")]
         if app
             .world()

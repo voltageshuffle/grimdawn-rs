@@ -510,7 +510,7 @@ pub struct MeleeAi {
     walking: bool,
     dest: Option<Vec3>,
     swing_reset: bool,
-    /// Another controller's `SetState("RepositionForAttack")` (synergy.rs), run at the next update.
+    /// Another controller's `SetState("RepositionForAttack")` (`gd_game::synergy`), run at the next update.
     reposition_on: Option<Entity>,
     /// That state carries no skill (`CloseEnoughToUseSkill` of skill 0 is false): it only ends by pursuing.
     skill_less: bool,

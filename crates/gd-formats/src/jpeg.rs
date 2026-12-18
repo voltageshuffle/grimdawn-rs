@@ -16,17 +16,16 @@
 //!
 //! Data assumptions: smooth or textured 8-bit images where most high-frequency coefficients quantise to zero
 //! (photographic textures, renders, screenshots). Single-pixel-wide high-contrast detail (text) is smeared at
-//! this quality, more in 4:2:0 than in 4:4:4. The bit writer assumes a block fits in 4 KiB of output.
-//!
-//! Every function needs AVX2 and FMA (the workspace baseline, x86-64-v3).
+//! this quality, more in 4:2:0 than in 4:4:4. The bit writer assumes an MCU (at most six blocks) fits in 4 KiB of
+//! output.
 #![allow(
     clippy::multiple_unsafe_ops_per_block,
     clippy::undocumented_unsafe_blocks,
     reason = "register-level kernels over raw row pointers; the invariants are on the entry points"
 )]
 
+use anvil_platform::arch::*;
 use anvil_platform::vec::Vec;
-use core::arch::x86_64::*;
 
 /// Pixel layout of the input.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,7 +67,7 @@ pub fn encode(w: u32, h: u32, format: Format, sampling: Sampling, pixels: &[u8])
         w >= 1 && h >= 1 && w < 65536 && h < 65536 && pixels.len() >= w as usize * h as usize * bpp
     );
     let (w, h) = (w as usize, h as usize);
-    // SAFETY: the assert above is the contract of `run`; AVX2 and FMA are the build baseline.
+    // SAFETY: the assert above is the contract of `run`.
     unsafe {
         match (format, sampling) {
             (Format::Alpha, _) => run::<ALPHA, 0>(w, h, pixels),
@@ -344,7 +343,7 @@ fn header(w: usize, h: usize, mode: u8) -> Vec<u8> {
 /// Bit sink: MSB-first. Every `put` stores the accumulator left-aligned as one unaligned big-endian 64-bit
 /// word at `pos` and advances by the whole bytes; the partial byte is rewritten by the next store. No `0xFF`
 /// stuffing happens here: [`stuff`] inserts the zero bytes in one vector pass over the finished scan. Writes go
-/// into the vector's spare capacity ([`Bits::ensure`] keeps 4 KiB free).
+/// into the vector's spare capacity ([`Bits::ensure`], once per MCU, keeps 4 KiB free).
 struct Bits {
     buf: Vec<u8>,
     pos: usize,
@@ -373,7 +372,7 @@ impl Bits {
         debug_assert!((2..=26).contains(&len) && self.n < 8);
         self.acc = (self.acc << len) | u64::from(code);
         let n = self.n + len;
-        // SAFETY: `ensure` left room for the block's output plus this 8-byte store.
+        // SAFETY: `ensure` left room for the MCU's output plus this 8-byte store.
         unsafe {
             let p = self.buf.as_mut_ptr().add(self.pos);
             p.cast::<u64>()
@@ -398,15 +397,13 @@ impl Bits {
         }
         // SAFETY: `buf[..pos]` is initialised.
         unsafe { self.buf.set_len(self.pos) };
-        // SAFETY: AVX2 is the build baseline.
-        let mut out = unsafe { stuff(self.buf, start) };
+        let mut out = stuff(self.buf, start);
         out.extend_from_slice(&[0xFF, 0xD9]);
         out
     }
 }
 
 /// `buf` with a zero byte inserted after every `0xFF` at or after `start`.
-#[target_feature(enable = "avx2")]
 fn stuff(buf: Vec<u8>, start: usize) -> Vec<u8> {
     let n = buf.len();
     let p = buf.as_ptr();
@@ -504,7 +501,6 @@ impl Enc {
 
 /// The AAN 1-D DCT across the eight vectors (eight transforms at once).
 #[inline]
-#[target_feature(enable = "avx2,fma")]
 fn dct8(d: [__m256; 8]) -> [__m256; 8] {
     let c = _mm256_set1_ps;
     let t0 = _mm256_add_ps(d[0], d[7]);
@@ -548,7 +544,6 @@ fn dct8(d: [__m256; 8]) -> [__m256; 8] {
 }
 
 #[inline]
-#[target_feature(enable = "avx2")]
 fn transpose8(r: [__m256; 8]) -> [__m256; 8] {
     let t0 = _mm256_unpacklo_ps(r[0], r[1]);
     let t1 = _mm256_unpackhi_ps(r[0], r[1]);
@@ -581,7 +576,6 @@ fn transpose8(r: [__m256; 8]) -> [__m256; 8] {
 /// DCT + quantisation of the 8x8 block at `src` (row stride `stride` floats); `buf` receives the packed `i16`
 /// coefficients, the result the mask of its non-zero slots.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
 unsafe fn dct_quant(src: *const f32, stride: usize, recip: &Recip, buf: &mut [i16; 64]) -> u64 {
     unsafe {
         let mut r = [_mm256_setzero_ps(); 8];
@@ -625,7 +619,6 @@ unsafe fn dct_quant(src: *const f32, stride: usize, recip: &Recip, buf: &mut [i1
 
 /// Converts eight pixels at `p` and stores Y (and Cb, Cr for colour formats) at index 0 of each output.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
 unsafe fn group<const F: u8>(p: *const u8, y: *mut f32, cb: *mut f32, cr: *mut f32) {
     unsafe {
         let c = _mm256_set1_ps;
@@ -673,7 +666,6 @@ unsafe fn group<const F: u8>(p: *const u8, y: *mut f32, cb: *mut f32, cr: *mut f
 /// One pixel row `row` of the image into `y` (and `cb`, `cr` for colour formats): `pw` samples, the last pixel
 /// replicated past `w`.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
 unsafe fn convert_row<const F: u8>(
     pixels: &[u8],
     row: usize,
@@ -717,7 +709,6 @@ unsafe fn convert_row<const F: u8>(
 
 /// `out[x] = mean of the 2x2 samples (a, b rows) at 2x, 2x + 1`, for `x < cw` (a multiple of 8).
 #[inline]
-#[target_feature(enable = "avx2,fma")]
 unsafe fn halve(a: *const f32, b: *const f32, out: *mut f32, cw: usize) {
     unsafe {
         let q = _mm256_set1_ps(0.25);
@@ -741,7 +732,6 @@ unsafe fn halve(a: *const f32, b: *const f32, out: *mut f32, cw: usize) {
 // ---- driver -----------------------------------------------------------------------------------------------
 
 /// `mode`: 0 grayscale, 1 4:4:4, 2 4:2:0. `pixels` holds at least `w * h` pixels of format `F`.
-#[target_feature(enable = "avx2,fma")]
 unsafe fn run<const F: u8, const M: u8>(w: usize, h: usize, pixels: &[u8]) -> Vec<u8> {
     unsafe {
         let mcu = if M == 2 { 16 } else { 8 };

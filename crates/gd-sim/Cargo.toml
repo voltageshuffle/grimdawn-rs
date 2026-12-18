@@ -1,24 +1,27 @@
-lints.workspace = true
-
-[lib]
-doctest = false
-
 [package]
 name = "gd-sim"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Grim Dawn game rules, independent of rendering and the engine: stats, combat, skills, items, nav"
-license = "MIT"
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 # Data-test fixtures (`testdata`), for this crate's and dependents' tests.
 testdata = ["gd-formats/testdata"]
 
 [dependencies]
-gd-formats = { path = "../gd-formats" }
-gd-rules = { path = "../gd-rules" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
 anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
+gd-formats = { path = "../gd-formats" }
+gd-rules = { path = "../gd-rules" }
 
 [dev-dependencies]
 gd-sim = { path = ".", features = ["testdata"] }
+
+[lints]
+workspace = true

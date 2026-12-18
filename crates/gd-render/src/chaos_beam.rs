@@ -225,7 +225,7 @@ fn draw_synergy(
     have.clear();
     for (root, mut beam, owner) in &mut drawn {
         let w = owner.and_then(|o| {
-            let i = wanted.binary_search_by_key(&o.0, |w| w.0).ok()?;
+            let i = wanted.search_by_key(&o.0, |w| w.0).ok()?;
             Some(wanted[i])
         });
         let Some((member, leader, charge)) = w else {
@@ -252,9 +252,9 @@ fn draw_synergy(
             );
         }
     }
-    have.sort_unstable();
+    have.unstable_sort();
     for &(member, leader, charge) in wanted.iter() {
-        if have.binary_search(&member).is_ok() {
+        if have.search(&member).is_ok() {
             continue;
         }
         let (mut at_member, mut at_leader) = (BodyPoint::new("Target"), BodyPoint::new("Target"));
@@ -671,20 +671,14 @@ fn draw_drain(
                 if links.as_ref().is_some_and(|l| l.is_changed())
                     || loadout.as_ref().is_some_and(|l| l.is_changed())
                 {
-                    let rec = data
-                        .db
-                        .get_sym(ch.skill)
-                        .expect("a channelled skill is a record");
+                    let rec = data.db.get_sym(ch.skill).unwrap();
                     g.beam =
                         drain_beam(data.db, links.as_deref(), loadout.as_deref(), ch.skill, rec);
                 }
                 &mut **g
             }
             None => {
-                let rec = data
-                    .db
-                    .get_sym(ch.skill)
-                    .expect("a channelled skill is a record");
+                let rec = data.db.get_sym(ch.skill).unwrap();
                 let root = spawn_root(&mut commands);
                 fresh.push((
                     root,

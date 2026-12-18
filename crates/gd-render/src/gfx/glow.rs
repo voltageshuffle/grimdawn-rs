@@ -185,7 +185,7 @@ pub struct CompositeDraw {
     pub scene: bool,
 }
 
-/// Collect the visible composites (`extract_composite`): every `GlowComposite` mesh whose
+/// Collect the visible composites: every `GlowComposite` mesh whose
 /// inherited visibility is set and whose blur target exists (`sync_glow_blur`).
 pub fn collect_composites(
     meshes: &Query<(
@@ -230,7 +230,7 @@ pub(super) struct BlurParams {
     pub(super) outline3: Vec4,
 }
 
-anvil_base::unsafe_pod!(BlurParams);
+anvil_platform::unsafe_pod!(BlurParams);
 
 /// The push constants of `gd_glow_blur.slang`: the parameters inline, then the bindless
 /// indices (`src_a` / `src_b` the sources, `glow_depth` / `scene_depth` for the occluded pass).
@@ -246,7 +246,7 @@ pub(super) struct BlurPush {
     pub(super) _pad: [u32; 3],
 }
 
-anvil_base::unsafe_pod!(BlurPush);
+anvil_platform::unsafe_pod!(BlurPush);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -257,7 +257,7 @@ pub(super) struct CompositePush {
     pub(super) _pad: u32,
 }
 
-anvil_base::unsafe_pod!(CompositePush);
+anvil_platform::unsafe_pod!(CompositePush);
 
 impl From<crate::render::post::GlowParams> for BlurParams {
     fn from(p: crate::render::post::GlowParams) -> Self {
@@ -383,11 +383,11 @@ impl GlowPass {
                 view,
             });
         }
-        let depth_view = self.glow_depth.as_ref().expect("just built").view;
+        let depth_view = self.glow_depth.as_ref().unwrap().view;
         super::world::upload_draw_bones(arena, &mut glow.draws, &glow.skins, &glow.bones);
         let addrs = ViewAddrs::push(arena, &glow.view.uniform, &Globals::new(time));
-        let world_pipelines = self.world_pipelines.as_mut().expect("just built");
-        let shadow_views = self.shadow_views.as_ref().expect("just built");
+        let world_pipelines = self.world_pipelines.as_mut().unwrap();
+        let shadow_views = self.shadow_views.as_ref().unwrap();
         self.world_frame.prepare(
             gfx,
             world_pipelines,
@@ -429,7 +429,7 @@ impl GlowPass {
         if fx_ready {
             self.fx_frame.prepare(
                 gfx,
-                self.fx_pipelines.as_mut().expect("checked"),
+                self.fx_pipelines.as_mut().unwrap(),
                 format,
                 gpu::TextureFormat::Depth32Float,
                 addrs,
@@ -470,7 +470,7 @@ impl GlowPass {
                 encoder,
                 target.view,
                 depth_view,
-                self.fx_pipelines.as_ref().expect("checked"),
+                self.fx_pipelines.as_ref().unwrap(),
                 meshes,
                 gpu::Load::Load,
             );
@@ -518,7 +518,7 @@ impl GlowPass {
             };
             self.blur_pipelines = Some(p);
         }
-        let p = self.blur_pipelines.as_ref().expect("just built");
+        let p = self.blur_pipelines.as_ref().unwrap();
         let (w, h) = (src.size.width.max(1), src.size.height.max(1));
         let vh = h.div_ceil(2);
         let targets = match self.blurs.get_mut(&composite.glow) {
@@ -558,7 +558,7 @@ impl GlowPass {
                         self.blurs.insert(composite.glow, t);
                     }
                 }
-                self.blurs.get_mut(&composite.glow).expect("just inserted")
+                self.blurs.get_mut(&composite.glow).unwrap()
             }
         };
         let params = BlurParams::from(composite.params);
@@ -674,7 +674,7 @@ impl GlowPass {
             };
             self.composites.insert(format, pipe);
         }
-        let pipe = *self.composites.get(&format).expect("just built");
+        let pipe = *self.composites.get(&format).unwrap();
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[src.texture, blur.texture],
             colors: &[gpu::Attachment {
@@ -723,7 +723,7 @@ impl GlowPass {
             };
             self.scene_composite = Some(pipe);
         }
-        pass.set_pipeline(self.scene_composite.expect("just built"));
+        pass.set_pipeline(self.scene_composite.unwrap());
         pass.push(
             0,
             &CompositePush {

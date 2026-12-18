@@ -7,7 +7,7 @@
 //! Layout: one file per batch (a model's parts) in `<`[`cache_dir`]`>/meshes/`, named by its key
 //! as 32 hex digits + `.bin`. One file per batch rather than one pack: nothing to index, lock or compact, and
 //! concurrent loaders (threads or game processes) never share a write; a batch file is one open and one read per
-//! model load (tens of microseconds, against milliseconds of passes).
+//! model load.
 //!
 //! Key: a 128-bit `KeyHasher` content hash of [`FILE_VERSION`], the mesh count and each mesh's `Mesh::prepare_key`,
 //! which covers `ALGO_VERSION`, the passes' parameters (triangle order free, shadow bound or none) and the exact
@@ -28,9 +28,9 @@
 //! prunes the folder (entries of an updated game or a removed mod stay); deleting it is always safe
 //! (`docs/running.md`).
 
-use anvil_base::sync::LazyLock;
 use anvil_platform::fmt::Hex;
 use anvil_platform::string::String;
+use anvil_platform::sync::LazyLock;
 use anvil_platform::{fs, path};
 use anvil_scene::mesh::{KeyHasher, Mesh, MeshScratch, Prepare};
 use gd_game_core::session::cache_dir;
@@ -104,7 +104,7 @@ fn entry_path(dir: &str, key: [u64; 2]) -> String {
         *d = HEX[(word >> (60 - 4 * (i % 16))) as usize & 15];
     }
     // SAFETY: hex digits and ".bin" are ASCII.
-    path::join(dir, unsafe { core::str::from_utf8_unchecked(&name) })
+    path::join(dir, unsafe { anvil_platform::utf8::unchecked(&name) })
 }
 
 /// The payload of a cache file when its header is intact and names `key` with `count` meshes (module doc).
@@ -149,7 +149,7 @@ fn write(dir: &str, file: &str, key: [u64; 2], count: usize, bytes: &mut [u8]) {
         ".",
         Hex(anvil_platform::thread::index()),
         "-",
-        Hex(anvil_platform::time::unix_now().as_nanos() as u64),
+        Hex(anvil_platform::time::unix_now().as_nanos()),
         ".tmp"
     );
     if fs::write(&tmp, &*bytes)

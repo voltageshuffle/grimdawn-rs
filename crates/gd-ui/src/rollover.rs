@@ -52,7 +52,7 @@
 //! - the market window's search box shows `marketSearchRollover`
 //!   (`tagVendorSearchBoxInfo`, a `RolloverLine1` shown as above; PORT:
 //!   placement mode 2, the handler `MarketWindow::HandleMouseEvent`'s own is not read);
-//! - the local map's legend buttons (`localmap.rs`, `LocalMap::HandleMouseEvent`) show
+//! - the local map's legend buttons (the binary's `localmap`, `LocalMap::HandleMouseEvent`) show
 //!   their `iconbutton_<kind>rollover` records the same way (mode 2).
 //! - the caravan window's buy tab: "Expand Stash" and the next page's cost
 //!   (PORT; mode 2).
@@ -624,7 +624,7 @@ fn skill_lines(
 ) -> Option<Vec<(String, String, bool)>> {
     use gd_sim::attributes::CombatType as T;
     use gd_sim::items::tooltip::Arg;
-    let n: usize = key.strip_prefix("list.Skill")?.parse().ok()?;
+    let n: usize = key.strip_prefix("list.Skill")?.parse_as()?;
     let st = rec.str("defaultTextStyle").unwrap_or("").to_owned();
     let title = ui
         .fonts
@@ -701,7 +701,7 @@ fn row_numbers(text: &str) -> Vec<f32> {
             while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
                 i += 1;
             }
-            if let Ok(v) = c[start..i].iter().collect::<String>().parse() {
+            if let Some(v) = c[start..i].iter().collect::<String>().parse_as() {
                 out.push(v);
             }
         } else {

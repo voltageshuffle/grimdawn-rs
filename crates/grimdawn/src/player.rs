@@ -1,5 +1,5 @@
 //! Player control: hold the left mouse button to move to the point under the
-//! cursor along a nav path. The body is assembled by `character.rs` from the
+//! cursor along a nav path. The body is assembled by `gd_render::character` from the
 //! loaded save's equipment (or the record's starting gear for a new
 //! character); movement speed comes from the run animation's root motion, as
 //! in the engine.
@@ -156,7 +156,7 @@ fn spawn_player(
     }
 }
 
-/// `GD_WALK_TO` (hooks.rs), later half: the route's next point is walked to as soon as the player stands idle
+/// `GD_WALK_TO` (`gd_game_core::hooks`): the route's next point is walked to as soon as the player stands idle
 /// within 60 m of it; a point within 3 m is passed. The route's last point is walked to once (e.g. teleported into
 /// the Shattered Realm's treasure room, whose reward trigger is ~25 m from the portal's exit), the ones before it
 /// every second until reached (a monster in the way stops a walk). Not while a teleport runs: the player is frozen

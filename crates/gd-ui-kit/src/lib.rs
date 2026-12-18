@@ -26,7 +26,6 @@ pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::ui::{
         BackgroundColor, BackgroundGradient, BorderColor, ComputedNode, Display, GlobalZIndex,
@@ -35,6 +34,7 @@ pub mod prelude {
     };
     pub use anvil_platform::log::{debug, error, info, trace, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
@@ -79,19 +79,16 @@ pub fn classic(options: Option<&gd_game_core::options::GameOptions>) -> bool {
 
 /// Window input systems: before the player's click-to-move and world clicks, so a click on a window
 /// never reaches the world.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UiInputSet;
 anvil_ecs::system_sets!(UiInputSet);
 
 /// Everything that shows or reads the playing session (`AppState::InGame`); [`UiInputSet`] and
 /// [`HudSet`] are inside it.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UiPlaySet;
 anvil_ecs::system_sets!(UiPlaySet);
 
 /// The HUD chain, after [`gd_game_core::inventory::InventorySet`] so a click's result is applied
 /// before the rebuild reads it. What reads or extends the built HUD runs `.after(HudSet)`.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HudSet;
 anvil_ecs::system_sets!(HudSet);
 
@@ -742,15 +739,7 @@ impl<'a> Ui<'a, '_, '_> {
     /// (x − ulw, y + h), (x + w, y + h); the top / bottom edges span `w` at
     /// y − ulh / y + h; the left / right edges span `h` at x − ulw / x + w.
     pub fn border(&mut self, rec: &gd_formats::arz::Record, prefix: &str, r: URect, alpha: f32) {
-        let key = |k: &str| {
-            let v = if prefix.is_empty() {
-                rec.str(k)
-            } else {
-                rec.str(&text!(prefix, k[..1].to_uppercase(), &k[1..]))
-            };
-            v.unwrap_or("")
-        };
-        let keys = [
+        const KEYS: [&str; 8] = [
             "upperLeftTexture",
             "upperRightTexture",
             "lowerLeftTexture",
@@ -760,7 +749,23 @@ impl<'a> Ui<'a, '_, '_> {
             "leftTexture",
             "rightTexture",
         ];
-        self.border_paths(&keys.map(key), r, alpha);
+        // The same keys capitalised, after a prefix.
+        const PREFIXED: [&str; 8] = [
+            "UpperLeftTexture",
+            "UpperRightTexture",
+            "LowerLeftTexture",
+            "LowerRightTexture",
+            "TopTexture",
+            "BottomTexture",
+            "LeftTexture",
+            "RightTexture",
+        ];
+        let paths = if prefix.is_empty() {
+            KEYS.map(|k| rec.str(k).unwrap_or(""))
+        } else {
+            PREFIXED.map(|k| rec.str(&text!(prefix, k)).unwrap_or(""))
+        };
+        self.border_paths(&paths, r, alpha);
     }
 
     pub fn border_paths(&mut self, paths: &[&str; 8], r: URect, alpha: f32) {

@@ -1,31 +1,33 @@
-lints.workspace = true
-
-[lib]
-doctest = false
-
 [package]
 name = "gd-audio"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Grim Dawn's sound on the engine: area music and ambience, sound paks, emitters, voices and the port's own mixer"
-license = "MIT"
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 # Dev builds: the memory audit's sound footprint (`Sounds::footprint`).
 dev = []
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-tasks = { workspace = true }
-anvil-base = { workspace = true }
-anvil-app = { workspace = true }
+anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
+anvil-sound = { workspace = true, features = ["wav", "vorbis"] }
+anvil-tasks = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
 gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
-anvil-sound = { workspace = true, features = ["wav", "vorbis"] }
-anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

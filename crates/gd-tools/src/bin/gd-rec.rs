@@ -10,6 +10,7 @@
 
 use anvil_platform::borrow::ToOwned;
 use anvil_platform::format;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::StrExt;
 use anvil_platform::string::String;
 use anvil_platform::vec::Vec;
@@ -58,15 +59,9 @@ fn tool() -> Result<()> {
         db.initialize_mod(&root, m)?;
     }
     if args.first().is_some_and(|a| a == "--classes") {
-        let prefix = args
-            .get(1)
-            .map(|p| p.to_ascii_lowercase())
-            .unwrap_or_default();
+        let prefix = args.get(1).map_or("", String::as_str);
         let mut counts = anvil_platform::collections::SortedMap::<&str, (usize, String)>::new();
-        for n in db
-            .names()
-            .filter(|n| n.to_ascii_lowercase().starts_with(&prefix))
-        {
+        for n in db.names().filter(|n| under(prefix, n)) {
             if let Some(r) = db.get(n) {
                 let e = counts.entry(r.class).or_insert((0, n.to_owned()));
                 e.0 += 1;
@@ -94,12 +89,16 @@ fn tool() -> Result<()> {
         };
         let prefix = args
             .get(if old_dir.is_some() { 2 } else { 1 })
-            .map(|p| p.to_ascii_lowercase())
-            .unwrap_or_default();
-        let under = |n: &&str| n.to_ascii_lowercase().starts_with(&prefix);
-        let mut names: Vec<&str> = db.names().filter(under).collect();
-        names.extend(old.names().filter(under).filter(|n| db.get(n).is_none()));
-        names.sort_unstable_by_key(|n| n.to_ascii_lowercase());
+            .map_or("", String::as_str);
+        let mut names: Vec<&str> = db.names().filter(|n| under(prefix, n)).collect();
+        names.extend(
+            old.names()
+                .filter(|n| under(prefix, n) && db.get(n).is_none()),
+        );
+        names.unstable_sort_by(|a, b| {
+            let lower = |c: u8| c.to_ascii_lowercase();
+            a.bytes().map(lower).cmp(b.bytes().map(lower))
+        });
         for n in names {
             match (old.get(n), db.get(n)) {
                 (None, Some(r)) => println!("+ ", n, " (", r.class, ")"),
@@ -166,4 +165,11 @@ fn tool() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether record name `n` starts with `prefix`, ASCII case ignored.
+fn under(prefix: &str, n: &str) -> bool {
+    n.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(prefix.as_bytes()))
 }

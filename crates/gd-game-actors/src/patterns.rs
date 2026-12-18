@@ -118,7 +118,7 @@ fn fire(
         let fx = gd_game_core::skill_fx::name(rec, gd_game_core::skill_fx::One::GroundEffect);
         debug!(
             "pattern ",
-            crate::leaf(m.skill.as_str()),
+            gd_game_core::leaf(m.skill.as_str()),
             ": ",
             offsets.len(),
             " spots"

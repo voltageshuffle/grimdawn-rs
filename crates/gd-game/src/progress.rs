@@ -127,10 +127,7 @@ pub fn kill_experience(
         // + round(xp × `GetAscendantExperienceMod`), 0 in the Shattered Realm's dungeon and treasure rooms.
         let xp = gd_sim::ascendant::apply_bonus(xp as u64, session.ascendant().experience) as _;
         if xp > 0 {
-            info!(
-                ev.record.as_str().rsplit('/').next().unwrap_or(""),
-                ": ", xp, " xp"
-            );
+            info!(gd_game_core::leaf(ev.record.as_str()), ": ", xp, " xp");
         }
         if let Some((p, tf)) = spots.single()
             && let Some(t) = gd_game_actors::floating::FloatingText::experience(

@@ -187,7 +187,7 @@ fn nemesis_kills(
         }
         debug!(
             "nemesis ",
-            kp.name.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(kp.name),
             ": ",
             s.counter,
             "/",
@@ -254,7 +254,7 @@ fn nemesis_kills(
         ));
         info!(
             "nemesis ",
-            record.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(record),
             " (",
             nrec.str("description").unwrap_or(""),
             ") spawned at level ",

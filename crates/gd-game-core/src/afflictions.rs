@@ -79,7 +79,6 @@ pub fn sick_profile(rec: &gd_formats::arz::Record) -> (f32, f32, f32) {
 }
 
 /// What reacts to a status running out orders after `Tick`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AfflictionStage {
     Tick,
 }

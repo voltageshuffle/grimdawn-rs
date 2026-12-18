@@ -2,6 +2,7 @@
 //! (decimal as `strtod` reads it, `0x` hex as `strtoul`).
 use crate::prelude::*;
 use anvil_platform::fmt::float;
+use anvil_platform::string::StrExt as _;
 
 /// Appends `n` as C's `printf("%.14g", n)` writes it (glibc spellings of infinities and NaNs).
 pub fn fmt_num<S: Sink + ?Sized>(n: f64, out: &mut S) {
@@ -34,7 +35,7 @@ pub fn fmt_num<S: Sink + ?Sized>(n: f64, out: &mut S) {
     let exp = dg.exp - 1;
     fn ds(d: &[u8]) -> &str {
         // SAFETY: the digits are ASCII.
-        unsafe { core::str::from_utf8_unchecked(d) }
+        unsafe { anvil_platform::utf8::unchecked(d) }
     }
     if n.is_sign_negative() {
         out.put_char('-');
@@ -74,7 +75,7 @@ pub fn fmt_num<S: Sink + ?Sized>(n: f64, out: &mut S) {
 /// Lua's coercion of a string to a number: surrounding whitespace allowed, decimal (`strtod`'s forms) or `0x` hex.
 pub fn parse_num(s: &[u8]) -> Option<f64> {
     let s = s.trim_ascii();
-    let t = core::str::from_utf8(s).ok()?;
+    let t = anvil_platform::utf8::str(s)?;
     let (neg, body) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),
         Some(b'+') => (false, &t[1..]),
@@ -97,5 +98,5 @@ pub fn parse_num(s: &[u8]) -> Option<f64> {
     if t.is_empty() || t.ends_with(['e', 'E', '+', '-']) {
         return None;
     }
-    t.parse().ok()
+    t.parse_as()
 }

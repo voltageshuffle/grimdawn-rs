@@ -67,7 +67,7 @@
 //!   (`AmbianceManager::GetSky/GroundAmbientColor`,
 //!   `GraphicsMTRenderer::RenderBackground`).
 //!
-//! Port: the portrait is a camera on its own render layer ([`PORTRAIT_LAYER`], on the NPC's meshes and its
+//! PORT: the portrait is a camera on its own render layer ([`PORTRAIT_LAYER`], on the NPC's meshes and its
 //! attached effects' emitter meshes while the window is open) rendering into an image drawn by the doll's
 //! material; its nodes stay hidden until the camera has run two frames ([`Portrait::warm`]).
 //! The background is a quad behind the NPC with the gradient as an unlit texture ([`background_assets`]).
@@ -936,7 +936,7 @@ fn portrait_glow(
 ) {
     use anvil_scene::camera::Exposure;
     if p.glow.as_ref().is_some_and(|g| g.size != size) {
-        let g = p.glow.take().expect("checked");
+        let g = p.glow.take().unwrap();
         commands.entity(g.camera).try_despawn();
         commands.entity(g.composite).try_despawn();
     }

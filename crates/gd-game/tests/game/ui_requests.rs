@@ -41,7 +41,7 @@ fn sword_size(g: &mut TestGame) -> Footprint {
         .world_mut()
         .resource_mut::<Inventory>()
         .info(&sword(1))
-        .expect("sword")
+        .unwrap()
         .size
 }
 
@@ -119,7 +119,7 @@ fn buy_and_sell_requests() {
             .items
             .iter()
             .find(|q| q.item.seed == 4242)
-            .expect("bought sword in the main bag");
+            .unwrap();
         (p.x, p.y)
     };
     g.app.world_mut().write_message(SellRequest {
@@ -349,7 +349,7 @@ fn pick_up_drop_and_equip_requests() {
             .iter()
             .flat_map(|b| &b.items)
             .find(|q| q.item.seed == 9001)
-            .expect("the sword is in a bag");
+            .unwrap();
         (p.x, p.y)
     };
     let bag = inv

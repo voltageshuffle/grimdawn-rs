@@ -7,7 +7,7 @@
 //! alpha `colour.a * tri`, `tri` a triangle between `minNewItemAlpha` and the midpoint of min / max
 //! (`maxNewItemAlpha`) with the period `newItemPeriod` s (`inventory_grid0.dbr`: 0.25, 0.75, 2 s); it ends as soon
 //! as the cursor is over the item.
-//! The highlight is drawn with the `"additive"` style (`ui/additive.rs`). `GameEngine::GetItemHighlightColor`
+//! The highlight is drawn with the `"additive"` style (`gd_ui_kit::additive`). `GameEngine::GetItemHighlightColor`
 //! (Game.dll) reads the class map `GameEngine::LoadFromDatabase` fills with each class's
 //! `<class>ItemHighlightColor` (`artifact` / `artifactFormula`: `<class>HighlightColor`) next to its `ItemColor`, so
 //! the class is the plate's ([`super::character::rarity_key`]); a class without an entry gives (1, 1, 1, 0).

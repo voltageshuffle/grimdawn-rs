@@ -254,7 +254,7 @@ pub fn stream_story_objects(
         None => true,
     });
     // Region order: the `onAddToWorld` hooks run in the same order every run.
-    done.sort_unstable_by_key(|d| d.0);
+    done.unstable_sort_by_key(|d| d.0);
     for (i, mut objs) in done {
         // A `ScriptEntity` its unique-entity group leaves out loads without its hooks (`crate::unique`).
         // PORT: it is not registered at all.
@@ -316,7 +316,7 @@ fn scan_regions(
             .is_some_and(|r| region_distance(r, p) > UNLOAD_RADIUS)
     };
     let mut gone: Vec<usize> = sw.regions.keys().filter(|&i| far(i)).collect();
-    gone.sort_unstable();
+    gone.unstable_sort();
     for &i in &gone {
         let Some(ids) = sw.regions.remove(&i) else {
             continue;
@@ -907,10 +907,11 @@ pub fn hooked_characters(
 ///   `Inventory::AddItemToInventory` fires `onPickUp` when an item enters a character's item list unless the
 ///   caller passed its second (silent) argument and the character is the main player; its callers include
 ///   `Player::GiveItemToCharacter`, `ControllerCharacter::CreateItemInInventory`, `Character::DetachItemAction`
-///   and `Character::SetInventoryReplica`; `Inventory::RemoveItemFromInventory`
-///   fires `onDrop` whenever one leaves it, for any character (taken, used, equipped, sold, dropped). PORT: fired
-///   only for a picked-up ground item and an item the player dropped on the ground, so items that reach the inventory any other way fire no `onPickUp` and others leaving it no `onDrop`; the item
-///   id is 0 (no object ids). Every call site's silent flag was not traced.
+///   and `Character::SetInventoryReplica`; `Inventory::RemoveItemFromInventory` fires `onDrop` whenever one leaves
+///   it, for any character (taken, used, equipped, sold, dropped). PORT: fired only for a picked-up ground item and
+///   an item the player dropped on the ground, so items that reach the inventory any other way fire no `onPickUp`
+///   and others leaving it no `onDrop`; the item id is 0 (no object ids). Every call site's silent flag was not
+///   traced.
 #[inline(never)]
 pub fn record_hooks(
     rt: Option<NonSendMut<StoryRuntime>>,

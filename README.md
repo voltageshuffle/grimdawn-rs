@@ -17,8 +17,7 @@ Playable single-player end to end: campaign, all three expansions, the Crucible 
 Out of scope: gamepad, multiplayer, voice chat, Steam achievements, cloud saves.
 Saves use the original encodings (`.gdc`, `.gdd`, `.fow`, `.gst`, `map.dat`), so characters move between the port and the real game.
 
-## Features beyond the engine
-- `showFPS` overlay and `maxFPS` frame limiter.
+## Features beyond the original game
 - [Item styles](#item-styles): user rules (Grim Raynbow-like) that recolour, tag or hide item names.
 
 ## Playing
@@ -45,7 +44,7 @@ writes into the game's folder.
    If neither holds the game it exits with "no Grim Dawn install found", naming the folders it tried.
 
 Windows: the build is unsigned, so SmartScreen may warn ("More info" → "Run anyway"). Linux: the build needs
-glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, any current Arch) and runs on Wayland or X11; if the file lost its
+glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, any current Arch) and runs on Wayland or X11; if the file lost its
 execute bit, `chmod +x grimdawn`.
 
 ### Where the game usually is
@@ -88,15 +87,16 @@ nothing. A hide rule only hides more than the loot filter's checkboxes, and
 holding "Show Items (No Filter)" still shows everything.
 
 ### Building it yourself
-The workspace needs nightly Rust (the root `Cargo.toml` enables `panic-immediate-abort`), and targets
-`x86-64-v3` (AVX2). Profiles, flags and the `cargo dist` / `cargo dist-windows` commands that build the release
-downloads are in [`.cargo/config.toml`](.cargo/config.toml).
-1. Install Rust with [rustup](https://rustup.rs) and the nightly toolchain with `rust-src`
-   (`rustup toolchain install nightly --component rust-src`, then `rustup default nightly`).
-   - Windows: rustup asks for the Visual Studio C++ Build Tools; install them when it does.
+The workspace needs nightly Rust (the engine brings its own `core`), and targets
+`x86-64-v3` (AVX2). Profiles, flags and the `cargo linux-dist` / `cargo windows-dist` commands that build the
+release downloads are in [`.cargo/config.toml`](.cargo/config.toml).
+1. Install Rust with [rustup](https://rustup.rs) and the nightly toolchain
+   (`rustup toolchain install nightly`, then `rustup default nightly`).
+   - Windows: nothing else; rustup offers the Visual Studio C++ Build Tools, but every link goes through
+     `rust-lld`, which ships with Rust, so they are not needed.
    - Linux: a C compiler driver and linker (e.g. `build-essential`, or `base-devel` on Arch). No development
-     packages are needed: the window, audio and Vulkan libraries are opened at runtime. `cargo dist` also
-     needs `mold`.
+     packages are needed: the window, audio and Vulkan libraries are opened at runtime. Every Linux build
+     links with `mold`; install it too.
    - The shaders are Slang: install `slangc` 2026.18 or newer ([releases](https://github.com/shader-slang/slang/releases))
      and put it on `PATH`, or set `SLANGC` to its path (see `local.env.example`).
 2. Build and run:
@@ -105,9 +105,10 @@ downloads are in [`.cargo/config.toml`](.cargo/config.toml).
    cd grimdawn-rs
    cargo run -p grimdawn --release -- --game-dir "/path/to/Grim Dawn"
    ```
-   The finished program is `target/<host triple>/release/grimdawn` (`grimdawn.exe` on Windows); copy it like a
-   release download above. `cargo dist` (`cargo dist-windows`) builds exactly what the release downloads are, into
-   `target/<host triple>/dist/` (`dist-windows/`).
+   The finished program is `target/release/grimdawn`; copy it like a release download above. On Windows, build
+   with `cargo windows --release` instead and run `target\x86_64-anvil-windows-msvc\release\grimdawn.exe`.
+   `cargo linux-dist` and `cargo windows-dist` build exactly the downloads, into
+   `target/x86_64-anvil-linux-gnu/release/` and `target/x86_64-anvil-windows-msvc/release/`.
 
 ## Development
 ```sh
@@ -123,7 +124,6 @@ Tests: `scripts/with-env cargo test --workspace` (`GD_SKIP_DATA_TESTS=1` skips t
 - [`docs/running.md`](docs/running.md): running the game, mods, test hooks, tests, releases
 - [`docs/reverse-engineering.md`](docs/reverse-engineering.md): decompiling the original game
 - [`docs/updating.md`](docs/updating.md): porting to a new game version
-- [`docs/known-differences.md`](docs/known-differences.md): known differences from the original game
 
 ## AI notice
 This port is developed primarily by AI coding agents (large language models) under human direction: the

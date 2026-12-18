@@ -33,7 +33,7 @@ fn summon(g: &mut TestGame, owner: Entity, skill: &str) -> Entity {
         .filter(|(_, p)| p.owner == owner && p.summon == Sym::new(skill))
         .map(|(e, _)| e)
         .last()
-        .expect("the pet spawned")
+        .unwrap()
 }
 
 fn has_buff(w: &World, e: Entity, buff: &str) -> bool {

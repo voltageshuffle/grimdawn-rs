@@ -182,6 +182,8 @@ struct FrameDraws {
     decal_late: Vec<DecalDraw>,
     water: Vec<WaterDraw>,
     fx: Vec<FxDraw>,
+    /// [`collect_fx_draws`]' sort scratch.
+    fx_scratch: Vec<FxDraw>,
     envmap: Vec<EnvmapDraw>,
     /// The frame's weather draws with their material `order` (sorted by it, stably).
     weather: Vec<(u32, WeatherRibbonDraw)>,
@@ -418,6 +420,7 @@ fn drive_main_window(
         decal_late,
         water: water_draws,
         fx: fx_draws,
+        fx_scratch,
         envmap: envmap_draws,
         weather: weather_draws,
         weather_ribbon: weather_ribbon_draws,
@@ -457,6 +460,7 @@ fn drive_main_window(
             .as_deref()
             .is_none_or(|o| o.flag(Opt::SoftParticles)),
         fx_draws,
+        fx_scratch,
     );
     // Weather's engine pass sorts at 6200: the ribbons (query order) draw first, then the weather by `order`.
     weather_draws.clear();

@@ -729,7 +729,7 @@ pub fn init_inventory(
     {
         let (rec, n) = g
             .split_once('*')
-            .map_or((g, 1), |(r, n)| (r, n.parse().unwrap_or(1)));
+            .map_or((g, 1), |(r, n)| (r, n.parse_as().unwrap_or(1)));
         for _ in 0..n {
             inv.add_to_bags(gd_formats::save::item::Item {
                 base_name: rec.into(),

@@ -202,13 +202,11 @@ fn cursor_records(
 }
 
 /// The hotbar's cursor readers: before the game's input writers that read the cursor record and [`HotbarSet`].
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HotbarCursorSet;
 anvil_ecs::system_sets!(HotbarCursorSet);
 
 /// The hotbar's request chain: after the frame's input writers and before `CastingSet`, so a key press or a
 /// right-click option becomes its request the same frame.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HotbarSet;
 anvil_ecs::system_sets!(HotbarSet);
 
@@ -681,7 +679,8 @@ pub fn choices(
             .filter(|n| db.get(n).is_some_and(|r| r.class == "OneShot_Scroll"))
             .copied()
             .collect();
-        scrolls.sort();
+        // Equal names are indistinguishable (deduped next).
+        scrolls.unstable_sort();
         scrolls.dedup();
         out.extend(scrolls.into_iter().map(|s| Some(s.sym())));
     }
@@ -713,7 +712,7 @@ fn bind_slots(
             "hotbar slot ",
             req.slot,
             ": ",
-            req.option.map_or("-", |s| crate::leaf(s.as_str()))
+            req.option.map_or("-", |s| gd_game_core::leaf(s.as_str()))
         );
         caster.slots[req.slot] = req.option;
     }

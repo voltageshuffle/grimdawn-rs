@@ -144,7 +144,7 @@ pub struct GdParams {
     pub dissolve: Vec4,
 }
 
-anvil_base::unsafe_pod!(GdParams);
+anvil_platform::unsafe_pod!(GdParams);
 
 impl Default for GdParams {
     /// A lit opaque material with no textured extras: diffuse 0.5, specular power 1, opacity 1, test reference 0.5.

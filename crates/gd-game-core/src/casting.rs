@@ -365,7 +365,7 @@ impl Cooldowns {
         let Some(&k) = names.iter().find(|n| self.0.contains_key(*n)) else {
             return false;
         };
-        let c = self.0.get_mut(&k).expect("found above");
+        let c = self.0.get_mut(&k).unwrap();
         c.left -= secs;
         Self::end(&mut self.0, k);
         true
@@ -846,7 +846,7 @@ fn with_suffix<R>(k: &str, suffix: &str, f: impl FnOnce(&str) -> R) -> R {
     debug_assert!(n <= buf.len());
     buf[..k.len()].copy_from_slice(k.as_bytes());
     buf[k.len()..n].copy_from_slice(suffix.as_bytes());
-    f(core::str::from_utf8(&buf[..n]).unwrap_or_default())
+    f(anvil_platform::utf8::str(&buf[..n]).unwrap_or_default())
 }
 
 /// A skill's own part of `Skill::GetTotalSkillAttribute`: `k` over its record and modifiers (each gated by its
@@ -1342,10 +1342,9 @@ pub fn qualifying_types(rec: &Record) -> u64 {
 /// `Skill_PotionModifier` adds its own fields the same way, scaled by the potency 1 + (`modifierPotency` +
 /// `potionTransfusion`) %. `potionInfusion` % moves the instant parts into the pool, raised by that %;
 /// `potionTransfusion` drops the potion's own restore. `absorbShieldPercentHealth` % × potency of the user's
-/// current life (before the restore lands) is an
-/// absorb shield for the qualifying types until used up. The pools drain at max / `healthFeedRate` s and
-/// (max − reserved) / `manaFeedRate` s, held to `…OverStorageLimit` × that max. `cooldownCharges` follow the
-/// [`Cooldowns`] charge rule.
+/// current life (before the restore lands) is an absorb shield for the qualifying types until used up. The
+/// pools drain at max / `healthFeedRate` s and (max − reserved) / `manaFeedRate` s, held to
+/// `…OverStorageLimit` × that max. `cooldownCharges` follow the [`Cooldowns`] charge rule.
 pub const HEALTH_POTION: &str = "records/skills/default/defaulthealthpotion.dbr";
 pub const ENERGY_POTION: &str = "records/skills/default/defaultmanapotion.dbr";
 

@@ -114,7 +114,7 @@ pub struct CustomMap {
 
 impl CustomMap {
     pub fn file_name(&self) -> &str {
-        self.level.rsplit('/').next().unwrap_or(&self.level)
+        crate::leaf(&self.level)
     }
 
     /// The list row, "`<mod> ~ <file name>`" (`GameModeWindow::FormatCustomMapRow`).

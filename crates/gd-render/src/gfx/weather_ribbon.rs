@@ -81,7 +81,7 @@ pub(super) struct WeatherPush {
     pub(super) _pad: u32,
 }
 
-anvil_base::unsafe_pod!(WeatherPush);
+anvil_platform::unsafe_pod!(WeatherPush);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -95,7 +95,7 @@ pub(super) struct WeatherDraw {
     pub(super) smp: u32,
 }
 
-anvil_base::unsafe_pod!(WeatherDraw);
+anvil_platform::unsafe_pod!(WeatherDraw);
 
 /// All blend, weather/ribbon, soft and depth-convention variants.
 pub struct Pipelines {
@@ -199,10 +199,7 @@ impl Frame {
             ) else {
                 continue;
             };
-            let sampler_index = textures
-                .get(draw.texture)
-                .expect("first_layer_view found it")
-                .sampler_index;
+            let sampler_index = textures.get(draw.texture).unwrap().sampler_index;
             let (particles, count) = if let Some(weather) = draw.weather {
                 let Some(data) = buffers
                     .get(weather.particles)

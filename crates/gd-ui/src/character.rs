@@ -717,7 +717,7 @@ fn tag_value<'a>(
     value: &'a str,
 ) -> anvil_platform::borrow::Cow<'a, str> {
     use gd_sim::items::tooltip::{Arg, format};
-    let num = |v: &str| v.parse::<f32>().ok();
+    let num = |v: &str| v.parse_as::<f32>();
     let with = |tag: &str, n: f32| {
         let f = fonts.tag(tag);
         if f.contains('%') {
@@ -752,7 +752,7 @@ fn tag_value<'a>(
 /// Page I's rows with a rollover (the page's mouse handler
 /// `CharacterSheetPage1::HandleMouseEvent`: each tests a row's number and its text / bitmap widget):
 /// Health, Energy, Physique, Cunning, Spirit, Offensive / Defensive Ability
-/// and the resistances (`tab1<Row>Rollover`; their values: `ui/rollover.rs`).
+/// and the resistances (`tab1<Row>Rollover`; their values: `crate::rollover`).
 /// The DPS row's rollover (`tab1DPSRollover`); the armour row's (`tab1CombinedArmorRollover`) is the
 /// breakdown window.
 fn sheet_rollover(t: &gd_formats::arz::Record, k: &str, r: URect, layout: &mut InvLayout) {

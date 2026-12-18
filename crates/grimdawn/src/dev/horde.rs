@@ -64,7 +64,7 @@ const SEED: u32 = 0x5EED_0001;
 pub fn size(scene: &str) -> Option<u32> {
     match scene.strip_prefix("horde")? {
         "" => Some(DEFAULT_N),
-        rest => rest.strip_prefix('-')?.parse().ok(),
+        rest => rest.strip_prefix('-')?.parse_as(),
     }
 }
 

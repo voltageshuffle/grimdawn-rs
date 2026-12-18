@@ -266,10 +266,7 @@ fn ask_use(
     }
     for (a, ok) in decided {
         if !ok {
-            info!(
-                a.record.rsplit('/').next().unwrap_or(""),
-                " refused (AllowUse)"
-            );
+            info!(gd_game_core::leaf(&a.record), " refused (AllowUse)");
             inv.sounds.extend(gd_game_core::stash::error_sound(&data));
             continue;
         }
@@ -493,7 +490,7 @@ pub fn potion_select_hook(
 ) {
     for s in &hooks.gameplay.potion_select {
         match gd_sim::potions::select(db, book, Sym::new(s)) {
-            Ok(()) => info!("potion: chose ", s.rsplit('/').next().unwrap_or(s)),
+            Ok(()) => info!("potion: chose ", gd_game_core::leaf(s)),
             Err(e) => info!("potion: cannot choose ", s, ": ", e),
         }
     }
@@ -637,10 +634,7 @@ pub(crate) fn use_items(
                 let key = scroll_key(rec, Sym::new(&item.base_name));
                 if scroll && caster.cooldowns.contains_key(key) {
                     // Refused: back to its source cell.
-                    info!(
-                        item.base_name.rsplit('/').next().unwrap_or(""),
-                        " is cooling down"
-                    );
+                    info!(gd_game_core::leaf(&item.base_name), " is cooling down");
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
@@ -676,9 +670,9 @@ pub(crate) fn use_items(
                 }
                 info!(
                     "used ",
-                    item.base_name.rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(&item.base_name),
                     " → ",
-                    cast.as_str().rsplit('/').next().unwrap_or("")
+                    gd_game_core::leaf(cast.as_str())
                 );
                 // `OneShot_Scroll` / `ItemUsableSkill_Use`: the skill on the user at its own position;
                 // `ItemUsableSkill` plays its `useSound`.
@@ -713,7 +707,7 @@ pub(crate) fn use_items(
                 if !gd_sim::potions::can_unlock(data.db, &loadout.skills, rec) {
                     info!(
                         "nothing to unlock with ",
-                        item.base_name.rsplit('/').next().unwrap_or("")
+                        gd_game_core::leaf(&item.base_name)
                     );
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
@@ -725,7 +719,7 @@ pub(crate) fn use_items(
                 } else {
                     "potion container upgraded"
                 };
-                info!(tag, ": ", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!(tag, ": ", gd_game_core::leaf(&item.base_name));
             }
             // `ItemDifficultyUnlock::AllowUse` / `Use`: a Survival (Merit) item in the Crucible when its difficulty is
             // above the greatest survival difficulty (`CompleteSurvivalDifficulty`); a Campaign item outside the
@@ -767,10 +761,7 @@ pub(crate) fn use_items(
             c if is_potion(c) => {
                 let key = scroll_key(rec, Sym::new(&item.base_name));
                 if caster.cooldowns.contains_key(key) {
-                    info!(
-                        item.base_name.rsplit('/').next().unwrap_or(""),
-                        " is cooling down"
-                    );
+                    info!(gd_game_core::leaf(&item.base_name), " is cooling down");
                     give_back(&mut commands, &mut inv, &data, at, item, from);
                     continue;
                 }
@@ -798,7 +789,7 @@ pub(crate) fn use_items(
                         f("bonusManaPercent"),
                     ),
                 );
-                info!("drank ", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!("drank ", gd_game_core::leaf(&item.base_name));
                 stats.write(crate::play_stats::PlayStat::PotionUsed(c));
             }
             // `OneShot_Dye::Use`: a player's base texture becomes `maleTexture` or
@@ -807,10 +798,7 @@ pub(crate) fn use_items(
             // saved player texture (gdc `texture`, which the port rewrites from `playerTextures` and ignores on
             // load) the character render reads.
             "OneShot_Dye" => {
-                info!(
-                    "dyed with ",
-                    item.base_name.rsplit('/').next().unwrap_or("")
-                );
+                info!("dyed with ", gd_game_core::leaf(&item.base_name));
             }
             "OneShot_Food" => {
                 let Some((mut cb, pools, constitution)) = bodies.single_mut() else {
@@ -844,7 +832,7 @@ pub(crate) fn use_items(
                         commands.entity(e).try_put(c);
                     }
                 }
-                info!("ate ", item.base_name.rsplit('/').next().unwrap_or(""));
+                info!("ate ", gd_game_core::leaf(&item.base_name));
             }
             "ItemDevotionReset" => {
                 let Some(d) = devotion.as_mut() else {
@@ -944,7 +932,6 @@ fn reset_devotion(
 }
 
 /// Items used: what reacts to a used item orders after `Use`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConsumableStage {
     Use,
 }

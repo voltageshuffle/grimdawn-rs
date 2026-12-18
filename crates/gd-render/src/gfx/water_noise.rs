@@ -18,7 +18,7 @@ pub(super) struct NoiseState {
     pub(super) rows: [[f32; 4]; 5],
 }
 
-anvil_base::unsafe_pod!(NoiseState);
+anvil_platform::unsafe_pod!(NoiseState);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -28,7 +28,7 @@ pub(super) struct NoisePush {
     pub(super) smp: u32,
 }
 
-anvil_base::unsafe_pod!(NoisePush);
+anvil_platform::unsafe_pod!(NoisePush);
 
 pub struct WaterNoisePass {
     pipeline: gpu::RenderPipeline,
@@ -71,9 +71,7 @@ impl WaterNoisePass {
         target: &GpuTexture,
         state: &[[f32; 4]],
     ) {
-        let rows: [[f32; 4]; 5] = state
-            .try_into()
-            .expect("water noise state must contain five vec4 rows");
+        let rows: [[f32; 4]; 5] = state.try_into().unwrap();
         let state = arena.push(&NoiseState { rows });
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[],

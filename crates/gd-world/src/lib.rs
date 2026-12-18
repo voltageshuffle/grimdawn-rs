@@ -37,11 +37,11 @@ pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_platform::log::{debug, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;
@@ -52,11 +52,11 @@ pub mod decoration_anim;
 use crate::prelude::*;
 use anvil_platform::collections::ArrayVec;
 use anvil_platform::collections::{DenseMap, HashSet, IdSet};
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
 use anvil_scene::assets::AssetId;
 use anvil_scene::math::Affine3A;
 use anvil_tasks::Job;
-use core::time::Duration;
 use gd_formats::map::{Level, MapFile, RegionInfo};
 use gd_formats::msh::Mesh as Msh;
 use gd_formats::sym::Sym;
@@ -255,9 +255,8 @@ pub fn open_world(world: &mut World) {
     #[cfg(not(feature = "dev"))]
     let gd_map: Option<String> = None;
     let choice = world.resource::<gd_game_core::session::Choice>();
-    let map = open_world_map(world.resource::<GameData>(), gd_map.as_deref(), choice)
-        .ok()
-        .expect("open world map");
+    // The install's (or a mod's) map file: missing or corrupt ends the process in every build.
+    let map = open_world_map(world.resource::<GameData>(), gd_map.as_deref(), choice).or_abort();
     install_world(world, map);
 }
 
@@ -395,7 +394,7 @@ fn stream_levels(
         .copied()
         .filter(|&i| dist(i) > UNLOAD_RADIUS)
         .collect();
-    far.sort_unstable();
+    far.unstable_sort();
     for i in far {
         if let Some(e) = levels.remove(i) {
             // Despawned in `Last`.
@@ -1346,7 +1345,7 @@ fn spawn_level_objects(
             model::Ready::Loading => return,
             model::Ready::Failed => {}
             model::Ready::Done(m) => {
-                let asset = models.get(&m).expect("a held model is stored");
+                let asset = models.get(&m).unwrap();
                 // This check's holds replace the last one's only after it took them again.
                 let mut now = Vec::new();
                 let ready = retex_ready(s, asset, msh_assets, data, mats, textures, &mut now);
@@ -1430,8 +1429,8 @@ fn spawn_object(
     terrain: Option<(&Handle<TerrainMaterial>, Vec3)>,
     terrain_mats: &mut Assets<TerrainMaterial>,
 ) {
-    let asset = models.get(m).expect("a held model is stored");
-    let msh = msh_assets.get(&asset.msh).expect("a model holds its mesh");
+    let asset = models.get(m).unwrap();
+    let msh = msh_assets.get(&asset.msh).unwrap();
     acc.nobj += 1;
     acc.los.push((asset.msh.clone(), o.transform));
     if s.solid {
@@ -1708,7 +1707,7 @@ fn spawn_levels(
     }
     keys.clear();
     keys.extend(world.spawning.keys());
-    keys.sort_unstable();
+    keys.unstable_sort();
     let budget = if fast.is_some_and(|f| f.0) {
         Duration::from_millis(12)
     } else {

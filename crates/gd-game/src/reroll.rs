@@ -169,14 +169,7 @@ pub fn shortfall(
     crate::crafting::summed_reagents(plan.reagents.iter().map(|(r, q)| (r, *q)))
         .into_iter()
         .find(|(r, q)| gd_game_core::stash::count(core::slice::from_ref(*r), inv, stash) < *q)
-        .map(|(r, q)| {
-            format!(
-                "Rerolling needs ",
-                q,
-                " x ",
-                r.rsplit('/').next().unwrap_or("")
-            )
-        })
+        .map(|(r, q)| format!("Rerolling needs ", q, " x ", gd_game_core::leaf(r)))
 }
 
 /// Rerolls `item` (`kind`) when the rules allow it: pays the plan's gold and reagents; `Ok` / `Err` is the notice.
@@ -298,7 +291,7 @@ pub fn reroll_item(
         ") for ",
         plan.cost,
         " iron bits: ",
-        affix.rsplit('/').next().unwrap_or("")
+        gd_game_core::leaf(&affix)
     ))
 }
 

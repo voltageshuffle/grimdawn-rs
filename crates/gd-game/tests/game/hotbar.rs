@@ -109,19 +109,15 @@ fn pick_list_bind_use_and_save() {
     assert!((g.app.world().resource::<Inventory>().count_by_record(OIL)) == before - 1);
 
     let written = g.save_now();
-    let saved = Gdc::parse(
-        &anvil_platform::fs::read(&written)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .unwrap();
+    let saved = Gdc::parse(&anvil_platform::fs::read(&written).ok().unwrap())
+        .ok()
+        .unwrap();
     let bar = &saved.ui.bars[0].slots;
     assert!(bar[3] == HotSlot::Plain(2));
     assert!(matches!(&bar[4], HotSlot::Scroll { a, .. } if a == OIL));
     assert!(bar[5] == HotSlot::Empty);
 
-    let mut g2 = TestGame::with_save(&written).expect("loads");
+    let mut g2 = TestGame::with_save(&written).unwrap();
     let p2 = g2.spawn_player();
     g2.steps(2);
     assert!((g2.get::<Caster>(p2).slots[3].map(Sym::as_str)) == Some(HEALTH_POTION));

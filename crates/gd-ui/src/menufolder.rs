@@ -4,7 +4,7 @@
 //! - the listener `UIPlayerHud::OnToolbarButton`: any event of the folder button (`UIPlayerHud.menuFolderButton`) flips
 //!   the folder flag (`UIPlayerHud.menuFolderOpen`) and the visible flag (`UIWidget.visible`) of the map, achievements,
 //!   faction, journal, character, skills and group buttons; only the orb
-//!   table (`standardHUD` off) has the folder. The folder's buttons do what the classic HUD's do (`hud::menu_buttons`);
+//!   table (`standardHUD` off) has the folder. The folder's buttons do what the classic HUD's do (`hud::buttons`);
 //!   pressing one leaves the folder open.
 //! - the folder origin (the update `UIPlayerHud::Update`, orb only): the loader (`UIPlayerHud::Load` →
 //!   `UIPlayerHud::PlaceMenuFolder`) places the background at the toolbar origin + its `bitmapPosition` × scale, like

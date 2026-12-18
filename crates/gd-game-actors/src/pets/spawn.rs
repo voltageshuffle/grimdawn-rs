@@ -414,7 +414,7 @@ pub(super) fn spawn_pets(
             }
             info!(
                 "pet ",
-                crate::leaf(pet_rec),
+                gd_game_core::leaf(pet_rec),
                 " level ",
                 level,
                 ": life ",
@@ -432,8 +432,7 @@ pub(super) fn spawn_pets(
             let (ctl, stance) = match PetController::of_stance(&assets.data, prec, stored) {
                 Some(c) => (c, stored),
                 None => (
-                    PetController::of_stance(&assets.data, prec, Stance::Normal)
-                        .expect("Normal always resolves"),
+                    PetController::of_stance(&assets.data, prec, Stance::Normal).unwrap(),
                     Stance::Normal,
                 ),
             };

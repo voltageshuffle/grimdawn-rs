@@ -43,6 +43,7 @@ use crate::attributes::AttrFamily;
 use crate::prelude::*;
 use anvil_platform::fmt::StrBuf;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::text;
 use gd_formats::text::TagTable;
 
@@ -252,7 +253,7 @@ impl Fmt for Num {
 
 fn class_tag(class: &str) -> Option<&'static str> {
     DISPLAY_TAGS
-        .binary_search_by(|(c, _)| (*c).cmp(class))
+        .search_by(|(c, _)| (*c).cmp(class))
         .ok()
         .map(|i| DISPLAY_TAGS[i].1)
 }

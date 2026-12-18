@@ -325,6 +325,10 @@ fn xpcall(lua: &mut Lua, a: Args) -> Result<usize> {
     let f = check_any(lua, a, 0, "xpcall")?;
     let h = lua.arg(a, 1);
     let at = lua.top;
+    // `top` follows the arguments, which a call with many of them puts near the end of the stack.
+    if at + 2 >= lua.stack.len() {
+        return Err(Error::runtime("stack overflow"));
+    }
     lua.stack[at] = Val::TRUE;
     lua.stack[at + 1] = f;
     lua.top = at + 2;
@@ -409,9 +413,7 @@ fn tonumber(lua: &mut Lua, a: Args) -> Result<usize> {
         return Err(arg_error(0, "tonumber", "string", v));
     };
     let t = bytes.trim_ascii();
-    let r = (!t.is_empty())
-        .then(|| u64::from_str_radix(core::str::from_utf8(t).ok()?, base).ok())
-        .flatten();
+    let r = anvil_platform::parse::radix_u64(t, base);
     ret(lua, r.map_or(Val::NIL, |n| Val::num(n as f64)))
 }
 

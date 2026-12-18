@@ -19,7 +19,7 @@ fn a_defense_is_built_and_upgraded_twice() {
         let point = objs
             .iter()
             .find(|o| o.1.ends_with("defensepoint_01.dbr"))
-            .expect("defense point 1")
+            .unwrap()
             .2
             .origin;
         let npcs = |rt: &StoryRuntime| -> Vec<String> {

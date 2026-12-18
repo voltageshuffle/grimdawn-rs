@@ -12,12 +12,17 @@ pub(super) struct SightLists {
     seen: Vec<(Entity, Vec3, f32)>,
     packs: Vec<Option<gd_game_core::monsters::FactionPack>>,
     rivals: Vec<(Entity, Vec3, f32, Option<usize>)>,
-    rival_of: anvil_ecs::entity::EntityHashMap<usize>,
+    rival_of: anvil_platform::collections::IdMap<Entity, usize>,
     index: gd_sim::grid::Grid,
     near: Vec<usize>,
     mine: Vec<(Entity, Vec3, f32)>,
     batch: super::ai::AngerBatch,
 }
+
+/// From this many anger entries plus sight candidates on, a tick's gains go through [`super::ai::AngerBatch`];
+/// below it [`super::ai::add_anger`]'s rescans are cheaper (a monster's list is the player and a few pets; the
+/// batch pays a map and a heap per tick).
+const BATCH_FROM: usize = 40;
 
 pub(super) fn sight_anger(
     time: Res<Time>,
@@ -155,7 +160,9 @@ pub(super) fn sight_anger(
                         .map(|r| (r.0, r.1, r.2)),
                 );
             }
-            batch.begin(&ai.anger);
+            let direct = ai.anger.len() + players.len() + mine.len() < BATCH_FROM;
+            // Started at the first gain: a monster that sees no one keeps its list untouched.
+            let mut batched = false;
             for (e, p, m) in players.iter().chain(mine.iter()) {
                 if (skip_pets && pets.contains(*e))
                     || (ignore_sleeping && super::ai::asleep(&sleepers, *e))
@@ -186,9 +193,19 @@ pub(super) fn sight_anger(
                 } else {
                     (1.0 - d / ai.view * 0.1) * rate
                 };
+                if direct {
+                    ai.add_anger(*e, r * secs * m);
+                    continue;
+                }
+                if !batched {
+                    batch.begin(&ai.anger);
+                    batched = true;
+                }
                 batch.add(*e, r * secs * m);
             }
-            batch.finish(&mut ai.anger);
+            if batched {
+                batch.finish(&mut ai.anger);
+            }
         }
         ai.anger_ticked(forgive);
     }

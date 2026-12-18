@@ -45,7 +45,7 @@ fn summon(g: &mut TestGame, owner: Entity) -> Entity {
         .map(|(e, p)| (e, p.spawned_at))
         .collect();
     pets.sort_by(|a, b| a.1.total_cmp(&b.1));
-    pets.last().expect("the hound spawned").0
+    pets.last().unwrap().0
 }
 
 fn pos(g: &TestGame, e: Entity) -> Vec3 {

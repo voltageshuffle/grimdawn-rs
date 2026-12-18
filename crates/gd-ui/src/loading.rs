@@ -22,7 +22,7 @@
 //! PORT: a background missing from the install's archives is left out of the pick; the session's loading cover
 //! shows at once (no 1500 ms fade-in); the hourglass never fades out and its fan is composited on the CPU (texels
 //! outside the colour texture are left transparent). The model, texture, animation and effect caches survive an
-//! Exit to Main Menu (`exit.rs`, its `KEEP` list).
+//! Exit to Main Menu (the binary's `exit` module, its `KEEP` list).
 use super::{Built, UiAssets, UiRoot};
 use crate::prelude::*;
 use crate::state::session::AppState;

@@ -56,7 +56,7 @@ fn both_sets_save_and_load() {
         .unwrap();
     let left = slot_skill(&src, SLOT_LEFT);
 
-    let mut g = TestGame::with_save(&path).expect("the game is installed");
+    let mut g = TestGame::with_save(&path).unwrap();
     g.spawn_player();
     g.steps(2);
     g.app
@@ -65,13 +65,9 @@ fn both_sets_save_and_load() {
     g.steps(3);
     assert!(g.app.world().resource::<Inventory>().alternate);
     let written = g.save_now();
-    let saved = Gdc::parse(
-        &anvil_platform::fs::read(&written)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .unwrap();
+    let saved = Gdc::parse(&anvil_platform::fs::read(&written).ok().unwrap())
+        .ok()
+        .unwrap();
     let d = saved.inventory.data.as_ref().unwrap();
     assert!(d.use_alternate == 1);
     assert!(
@@ -91,7 +87,7 @@ fn both_sets_save_and_load() {
     assert!(slot_skill(&saved, SLOT_LEFT + 1).as_deref() == Some(DEFAULT_ATTACK));
 
     // Loading it back: set II worn, set I kept aside, set II's mouse slots shown.
-    let mut g2 = TestGame::with_save(&written).expect("loads");
+    let mut g2 = TestGame::with_save(&written).unwrap();
     let p2 = g2.spawn_player();
     g2.steps(2);
     let inv = g2.app.world().resource::<Inventory>();

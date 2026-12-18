@@ -48,7 +48,6 @@ use gd_formats::name::Name;
 use gd_formats::save::item::Item;
 
 /// The inventory's systems: the game's inventory input runs between `init_inventory` and `sync_equipment`.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct InventorySet;
 anvil_ecs::system_sets!(InventorySet);
 
@@ -1530,7 +1529,6 @@ pub struct Requirements {
 }
 anvil_ecs::components!(Requirements);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InventoryStage {
     Init,
     Requirements,

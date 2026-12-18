@@ -23,7 +23,7 @@
 //! `ButtonStatic::Render`). The edit box (`stack_editbox.dbr`, `NumericOnly`, 4
 //! characters, `StackWindow::Load`) is the engine edit box (`gd_sim::edit`: caret,
 //! selection, Delete, key repeat, Ctrl+A/C/V with the vendor search box's
-//! clipboard, `trade::Clipboard`) taking digits only; Enter is OK, Esc
+//! clipboard, `crate::state::trade::Clipboard`) taking digits only; Enter is OK, Esc
 //! hides the window (`StackWindow::OnEscape`). OK (`StackWindow::OnOk`) sends the split and
 //! hides the window; Cancel hides it (`StackWindow::OnCancel`). PORT: the 4-character
 //! limit cuts the text's end instead of refusing the key; the buttons have no down bitmap. The edit box ticks on
@@ -437,7 +437,7 @@ fn clicks(
 }
 
 /// The focused edit box takes the keyboard; the game's keys see nothing while the window is up (Escape stays
-/// for `ui::esc_dispatcher`). The game menu or Options hides it.
+/// for `crate::esc_dispatcher`). The game menu or Options hides it.
 /// PORT: the engine's modal menu leaves the window up, untouched.
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 fn keys(
@@ -496,7 +496,7 @@ fn keys(
                     ok = true;
                     continue;
                 }
-                // Esc hides the window through the shared dispatcher (`ui::esc_dispatcher`).
+                // Esc hides the window through the shared dispatcher (`crate::esc_dispatcher`).
                 _ => {
                     let Some(k) = super::widgets::edit_key(&ev.logical_key, ev.key_code, ctrl)
                     else {

@@ -32,8 +32,7 @@
 //! (values in [0, 1]) from an owned temporary of the swapchain's format (the engine's format-2 frame copy, which
 //! the tonemap writes directly: [`PostChain::record_tonemap`]), and work on gamma bytes there. The engine's 512²
 //! bloom frame copy is skipped (the extract taps sample the frame copy at the same points with the same bilinear
-//! filter). The fullscreen gamma ramp (`GammaOut::gamma_ramp`,
-//! exclusive fullscreen only) stays in the render layer's final `ui_to_linear` pass, after the UI.
+//! filter). No pass applies the fullscreen gamma ramp (`GammaOut::gamma_ramp`, exclusive fullscreen only).
 //!
 //! The distortion step is [`gfx::distort`](super::distort): it draws into the HDR frame itself, no pass here.
 //!
@@ -72,7 +71,7 @@ pub struct PostSettings {
     pub remap_b: [f32; 4],
 }
 
-anvil_base::unsafe_pod!(PostSettings);
+anvil_platform::unsafe_pod!(PostSettings);
 
 impl PostSettings {
     /// Pack from the option-gated [`GammaOut`](crate::render::post::GammaOut) and the view's `clip_from_view`
@@ -105,7 +104,7 @@ pub struct SceneEffects {
     pub depth_scale: [f32; 4],
 }
 
-anvil_base::unsafe_pod!(SceneEffects);
+anvil_platform::unsafe_pod!(SceneEffects);
 
 impl SceneEffects {
     pub fn ao_on(&self) -> bool {
@@ -182,7 +181,7 @@ pub(super) struct PostPush {
     pub(super) tonemap: u32,
 }
 
-anvil_base::unsafe_pod!(PostPush);
+anvil_platform::unsafe_pod!(PostPush);
 
 impl PostPush {
     fn new() -> Self {
@@ -442,6 +441,7 @@ impl PostChain {
         }
         debug_assert!(scene != 0);
         let t = sized_targets(&mut self.targets, gfx, self.ldr_format, width, height);
+        super::driver::gpu_section(marks, encoder, c"ao_create");
         draw_pass(
             encoder,
             self.ao_create,
@@ -453,7 +453,7 @@ impl PostChain {
             &[gfx.view_texture(depth)],
             t.ao.view,
         );
-        super::driver::gpu_mark(marks, encoder, "ao_create");
+        super::driver::gpu_section(marks, encoder, c"ao_blur");
         draw_pass(
             encoder,
             self.ao_blur_v,
@@ -461,7 +461,7 @@ impl PostChain {
             &[t.ao.texture],
             t.ao_v.view,
         );
-        super::driver::gpu_mark(marks, encoder, "ao_blur");
+        super::driver::gpu_section(marks, encoder, c"ao_apply");
         blend_pass(
             encoder,
             self.ao_apply,
@@ -615,6 +615,7 @@ impl PostChain {
             #[cfg(feature = "post-merged")]
             let (src_view, src_texture) = (frame.hdr_view, gfx.view_texture(frame.hdr_view));
             if bloom_on {
+                super::driver::gpu_section(marks, encoder, c"bloom");
                 draw_pass(
                     encoder,
                     self.extract,
@@ -636,7 +637,6 @@ impl PostChain {
                     &[t.bloom_v.texture],
                     t.bloom_h.view,
                 );
-                super::driver::gpu_mark(marks, encoder, "bloom");
             }
             // The composite's source when bloom ran; any texture otherwise (the branch is off in the shader).
             let aux = &t.bloom_h;
@@ -663,6 +663,7 @@ impl PostChain {
                 ..with(src_view)
             };
             if let Some(depth) = frame.depth_view.filter(|_| dof_on) {
+                super::driver::gpu_section(marks, encoder, c"dof");
                 draw_pass(
                     encoder,
                     self.downsample,
@@ -686,14 +687,14 @@ impl PostChain {
                     ],
                     dst,
                 );
-                super::driver::gpu_mark(marks, encoder, "dof");
             } else if grade_on {
+                super::driver::gpu_section(marks, encoder, c"grade");
                 draw_pass(encoder, finish, &grade, &[src_texture, aux.texture], dst);
-                super::driver::gpu_mark(marks, encoder, "grade");
             }
         }
         #[cfg(not(feature = "aa-none"))]
         if fxaa {
+            super::driver::gpu_section(marks, encoder, c"fxaa");
             draw_pass(
                 encoder,
                 self.fxaa,

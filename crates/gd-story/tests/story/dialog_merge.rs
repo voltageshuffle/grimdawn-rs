@@ -113,7 +113,7 @@ fn story() -> Story {
 fn merged_speeches_run_actions_and_add_responses() {
     let mut s = story();
     let m0 = s.player.money;
-    let v = s.talk(NPC).expect("speech");
+    let v = s.talk(NPC).unwrap();
     assert!(v.text == "A");
     // A, then B and D (bit 1); C (no bit) is skipped.
     assert!(s.player.money - m0 == 1 + 10 + 10000);
@@ -130,7 +130,7 @@ fn merged_speeches_run_actions_and_add_responses() {
 
     // A link in speech position: its target's text, actions and responses,
     // recorded under the link's own index.
-    let v = s.choose(2).expect("linked speech");
+    let v = s.choose(2).unwrap();
     assert!(v.text == "C");
     assert!(s.player.money - m0 == 1 + 10 + 10000 + 1000);
     assert!((v.responses.iter().map(|r| r.0).collect::<Vec<_>>()) == [7]);

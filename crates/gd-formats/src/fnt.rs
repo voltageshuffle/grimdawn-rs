@@ -129,6 +129,14 @@ impl Font {
                 ensure!(r.u32()? == 2, "FNTX version != 2");
                 let atlas_width = r.u32()?;
                 let atlas_height = r.u32()?;
+                // The texture cap ([`crate::tex`]): keeps `w * h * 4` and the block math in range.
+                ensure!(
+                    (1..=16384).contains(&atlas_width) && (1..=16384).contains(&atlas_height),
+                    "FNTX atlas ",
+                    atlas_width,
+                    "x",
+                    atlas_height
+                );
                 let atlas_format_code = r.u32()?;
                 let atlas_size_field = r.u32()?;
                 let nstyles = r.u32()?;
@@ -166,8 +174,12 @@ impl Font {
                         let first = r.u16()?;
                         kerning.push((first, second, r.i32()?));
                     }
-                    glyphs.sort_by_key(|g| g.code);
-                    kerning.sort_by_key(|k| (k.0, k.1));
+                    // u16 codes, hundreds of glyphs per style.
+                    glyphs.radix_sort_by_key(&mut Vec::new(), |g| g.code);
+                    // (first, second) u16 pair packed into a u32.
+                    kerning.radix_sort_by_key(&mut Vec::new(), |k| {
+                        u32::from(k.0) << 16 | u32::from(k.1)
+                    });
                     styles.push(Style {
                         size,
                         flags,

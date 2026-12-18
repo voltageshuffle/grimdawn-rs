@@ -1,22 +1,25 @@
-lints.workspace = true
+[package]
+name = "gd-formats"
+version.workspace = true
+edition.workspace = true
+description = "Readers for Grim Dawn data formats"
+license.workspace = true
 
 [lib]
 doctest = false
 
-[package]
-name = "gd-formats"
-version.workspace = true
-edition = "2024"
-description = "Readers for Grim Dawn data formats"
-license = "MIT"
-
 [features]
-# Test support (`testdata`): data-test paths and temp dirs, and error text for failing tests; std-free, never in a runtime build.
+# Test support: data-test paths, temp dirs, error text. Never in a runtime build.
 testdata = ["anvil-platform/error-text"]
 
 [dependencies]
-anvil-platform = { workspace = true }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
 anvil-codec = { workspace = true }
+anvil-platform = { workspace = true }
 
 [dev-dependencies]
 gd-formats = { path = ".", features = ["testdata"] }
+
+[lints]
+workspace = true

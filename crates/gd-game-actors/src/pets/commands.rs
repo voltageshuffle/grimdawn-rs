@@ -769,7 +769,8 @@ impl Pet {
         names.extend(self.buff_self.iter().map(|b| b.0));
         names.extend(self.buff_other.iter().map(|b| b.0));
         names.extend(self.initial_casts.iter().map(|b| b.0));
-        names.sort();
+        // Equal syms are indistinguishable (deduped next).
+        names.unstable_sort();
         names.dedup();
         for n in names {
             if db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {

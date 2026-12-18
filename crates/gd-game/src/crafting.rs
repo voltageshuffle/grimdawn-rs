@@ -284,7 +284,7 @@ pub fn dismantle_item(
     for o in out.scrap.iter().chain(&out.bonus) {
         info!(
             "dismantle: got ",
-            o.base_name.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(&o.base_name),
             " x",
             o.stack_count
         );
@@ -385,10 +385,7 @@ pub fn salvage_item(
     }
     let mut left = Vec::new();
     for o in out {
-        info!(
-            "salvage: gave back ",
-            o.base_name.rsplit('/').next().unwrap_or("")
-        );
+        info!("salvage: gave back ", gd_game_core::leaf(&o.base_name));
         if inv.give(o.clone(), false, req).is_err() {
             left.push(o);
         }
@@ -582,9 +579,9 @@ pub fn convert_item(
     };
     info!(
         "convert: ",
-        item.base_name.rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(&item.base_name),
         " -> ",
-        made.base_name.rsplit('/').next().unwrap_or("")
+        gd_game_core::leaf(&made.base_name)
     );
     inv.changed();
     Ok((cost, made))
@@ -764,9 +761,9 @@ fn apply_inventor(
                     "crafting: made ",
                     Join(
                         items.iter().map(|i| format!(
-                            i.base_name.rsplit('/').next().unwrap_or(""),
+                            gd_game_core::leaf(&i.base_name),
                             " [",
-                            i.modifier_name.rsplit('/').next().unwrap_or(""),
+                            gd_game_core::leaf(&i.modifier_name),
                             "]"
                         )),
                         ", "
@@ -777,7 +774,7 @@ fn apply_inventor(
             }
             Err(e) => info!(
                 "crafting: cannot craft ",
-                r.record.rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(&r.record),
                 ": ",
                 e
             ),

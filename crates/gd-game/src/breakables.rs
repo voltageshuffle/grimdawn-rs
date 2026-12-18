@@ -220,7 +220,7 @@ pub fn break_objects(
         };
         debug!(
             "broke ",
-            b.record.as_str().rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(b.record.as_str()),
             " at ",
             at.x,
             ",",
@@ -298,7 +298,6 @@ pub fn test_break(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BreakableStage {
     Break,
 }

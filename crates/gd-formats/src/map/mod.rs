@@ -30,7 +30,7 @@ use anvil_platform::fs::File;
 use anvil_platform::sync::Mutex;
 use anvil_platform::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use anvil_platform::sync::atomic::{AtomicU32, Ordering};
 
 pub use level::Level;
 

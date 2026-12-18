@@ -35,7 +35,7 @@ use anvil_gfx::pipeline;
 use anvil_gfx::texture::GpuTextures;
 use anvil_gfx::view::{ViewAddrs, ViewUniform};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct FxDraw {
     pub mesh: AssetId<anvil_scene::mesh::Mesh>,
     pub material: AssetId<ParticleMaterial>,
@@ -92,7 +92,7 @@ pub(super) struct FxPush {
     pub(super) record: u32,
 }
 
-anvil_base::unsafe_pod!(FxPush);
+anvil_platform::unsafe_pod!(FxPush);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -107,7 +107,7 @@ pub(super) struct FxRecord {
     pub(super) smp: u32,
 }
 
-anvil_base::unsafe_pod!(FxRecord);
+anvil_platform::unsafe_pod!(FxRecord);
 
 /// The pipeline variant: blend × entry pair × soft × depth test.
 #[derive(Clone, Copy)]

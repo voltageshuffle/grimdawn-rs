@@ -35,7 +35,7 @@ pub(super) struct ReceiverDepthPush {
     pub(super) blocks_x: u32,
 }
 
-anvil_base::unsafe_pod!(ReceiverDepthPush);
+anvil_platform::unsafe_pod!(ReceiverDepthPush);
 
 struct Slot {
     buffer: gpu::Buffer,

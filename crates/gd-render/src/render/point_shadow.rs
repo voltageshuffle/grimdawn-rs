@@ -130,7 +130,7 @@ pub fn scissor_area(c: Vec3, r: f32, fov: f32, w: f32, h: f32) -> f32 {
 pub fn assign(areas: &mut [(i64, usize)], quality: u32) -> impl Iterator<Item = (usize, u32)> + '_ {
     let (size, full, half) = pools(quality);
     // Largest area first, ties in key order: stable like the engine's insertion sort for ≤ 32.
-    areas.sort_unstable_by_key(|&(a, k)| (core::cmp::Reverse(a), k));
+    areas.unstable_sort_by_key(|&(a, k)| (core::cmp::Reverse(a), k));
     areas
         .iter()
         .take_while(|(a, _)| *a > 0)

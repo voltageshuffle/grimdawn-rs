@@ -17,14 +17,15 @@ use anvil_platform::hash::FixedState;
 use anvil_platform::heap::alloc_zeroed;
 use anvil_platform::string::String;
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::atomic::{
+    AtomicPtr, AtomicU32, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+    Store,
+};
 use anvil_platform::vec;
 use core::alloc::Layout;
 use core::hash::{BuildHasher, Hasher};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{
-    AtomicPtr, AtomicU32, AtomicU64,
-    Ordering::{self, Acquire, Relaxed, Release},
-};
 
 pub(crate) const CHUNK_SHIFT: u32 = 10;
 pub(crate) const CHUNK_LEN: usize = 1 << CHUNK_SHIFT;
@@ -147,7 +148,7 @@ fn slots(t: *mut AtomicU64) -> &'static [AtomicU64] {
 }
 
 /// Writes `hash << 32 | id + 1` into the first empty slot of the probe sequence of `hash`; one stays empty.
-fn place(slots: &[AtomicU64], hash: u32, id: u32, order: Ordering) {
+fn place<O: Store>(slots: &[AtomicU64], hash: u32, id: u32, order: O) {
     let mask = slots.len() - 1;
     let mut i = hash as usize & mask;
     while slots[i].load(Relaxed) != 0 {
@@ -182,7 +183,7 @@ pub(crate) fn with_normalized<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
         name
     } else if let Some(key) = normalize_into(name, &mut buf) {
         // SAFETY: `normalize_into` changes only ASCII bytes of the `&str`, to ASCII.
-        unsafe { core::str::from_utf8_unchecked(key) }
+        unsafe { anvil_platform::utf8::unchecked(key) }
     } else {
         heap = normalized(name);
         &heap
@@ -382,10 +383,13 @@ fn insert(key: &[u8], hash: u32) -> Sym {
         return sym;
     }
     // SAFETY: `key` is UTF-8: `with_key` maps whole characters of a `&str` byte for byte on ASCII.
-    let text: &'static str = String::from(unsafe { core::str::from_utf8_unchecked(key) }).leak();
+    let text: &'static str = String::from(unsafe { anvil_platform::utf8::unchecked(key) }).leak();
     let id = TABLE.len.load(Relaxed);
     let chunk = (id >> CHUNK_SHIFT) as usize;
-    assert!(chunk < MAX_CHUNKS);
+    // The data (install and mods) decides how many names there are.
+    if chunk >= MAX_CHUNKS {
+        anvil_platform::process::abort();
+    }
     let mut base = TABLE.chunks[chunk].load(Relaxed);
     if base.is_null() {
         base = vec![""; CHUNK_LEN].leak().as_mut_ptr();

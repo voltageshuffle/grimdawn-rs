@@ -12,12 +12,12 @@ use crate::sym::{Index, Sym, hash};
 use anvil_platform::fmt::{Fmt, Sink};
 use anvil_platform::string::String;
 use anvil_platform::sync::Mutex;
-use anvil_platform::vec;
-use core::ops::Deref;
-use core::sync::atomic::{
+use anvil_platform::sync::atomic::{
     AtomicPtr,
     Ordering::{Acquire, Release},
 };
+use anvil_platform::vec;
+use core::ops::Deref;
 
 const CHUNK_SHIFT: u32 = 10;
 const CHUNK_LEN: usize = 1 << CHUNK_SHIFT;
@@ -120,7 +120,10 @@ fn intern(text: &str, hash: u32, sym: Sym) -> Name {
     *count += 1;
     let id = *count;
     let chunk = (id >> CHUNK_SHIFT) as usize;
-    assert!(chunk < MAX_CHUNKS);
+    // The data (saves, install and mods) decides how many names there are.
+    if chunk >= MAX_CHUNKS {
+        anvil_platform::process::abort();
+    }
     let mut base = TABLE.chunks[chunk].load(Acquire);
     if base.is_null() {
         base = vec![Entry { text: "", sym }; CHUNK_LEN].leak().as_mut_ptr();

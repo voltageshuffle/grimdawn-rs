@@ -55,7 +55,7 @@ fn sell_then_buy_back(g: &mut TestGame) {
                 &mut gold,
                 &mut inv,
             )
-            .expect("the merchant pays for a sword");
+            .unwrap();
             let cell = markets.0[&Sym::new("npc")][BUYBACK_TAB].items[0].clone();
             let have = inv.count_by_record(SWORD);
             let bought = buy_item(
@@ -85,7 +85,7 @@ fn sell_then_buy_back(g: &mut TestGame) {
 fn restock_on_refresh(g: &mut TestGame) {
     use gd_game::trade::{MarketTimers, stock_market};
     let data = g.data();
-    let mrec = data.db.get(MARKET).expect("market");
+    let mrec = data.db.get(MARKET).unwrap();
     let params = gd_sim::items::LootParams::at_level(30);
     let w = g.app.world_mut();
     w.resource_scope(|w, mut markets: Mut<Markets>| {
@@ -149,7 +149,7 @@ fn faction_market_lists_each_tier_item_once(g: &mut TestGame) {
     let mrec = data
         .db
         .get("records/creatures/npcs/merchants/factiontables/_merchanttbl_faction_coven.dbr")
-        .expect("faction market");
+        .unwrap();
     let tier = data
         .db
         .get(mrec.str("friendlyNormalTable").unwrap())

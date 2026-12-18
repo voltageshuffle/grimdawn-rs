@@ -539,7 +539,7 @@ fn request_gates(
         && !l.weapons_allow(data.db, rec, skill)
     {
         info!(
-            crate::leaf(skill.as_str()),
+            gd_game_core::leaf(skill.as_str()),
             " cannot be used with these weapons"
         );
         return None;
@@ -702,7 +702,7 @@ pub(crate) fn try_cast(
             caster.cooldowns.start(skill, cd, charges);
             info!(
                 "charge ",
-                crate::leaf(skill.as_str()),
+                gd_game_core::leaf(skill.as_str()),
                 " L",
                 level,
                 " for ",
@@ -765,7 +765,7 @@ pub(crate) fn try_cast(
     }
     info!(
         "cast ",
-        crate::leaf(skill.as_str()),
+        gd_game_core::leaf(skill.as_str()),
         " L",
         level,
         " at ",

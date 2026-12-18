@@ -3,8 +3,8 @@
 //! - Textures are sampled as UNORM (no sRGB decode) and every shader computes the D3D11 deferred renderer's result
 //!   directly in gamma space (ambient + sun + point lights + glow, clamped to `[0,1]` like the game's UNORM targets).
 //! - The scene renders into an HDR (float) target; blending happens on the raw gamma values as on the game's back
-//!   buffer. The final passes ([`post::GammaOut`] data → `gfx::post`) run the engine's post chain, the UI blends over
-//!   the gamma values, then the frame is converted gamma → linear for the sRGB swapchain.
+//!   buffer. The final passes ([`post::GammaOut`] data → `gfx::post`) run the engine's post chain into the UNORM
+//!   swapchain, and the UI blends over the gamma values there.
 pub mod distort;
 pub mod env;
 pub mod envmap;

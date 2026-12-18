@@ -681,7 +681,7 @@ impl Compiler<'_, '_> {
             self.lex.tok_end = e;
             self.lex.prev_line = pl;
         }
-        Ok(self.lex.ahead.expect("set above").0)
+        Ok(self.lex.ahead.unwrap().0)
     }
 
     fn tok_display(&self) -> String {
@@ -759,11 +759,11 @@ impl Compiler<'_, '_> {
     // ---- function state ----
 
     fn fs(&self) -> &Fs {
-        self.fs.last().expect("a function is open")
+        self.fs.last().unwrap()
     }
 
     fn fs_mut(&mut self) -> &mut Fs {
-        self.fs.last_mut().expect("a function is open")
+        self.fs.last_mut().unwrap()
     }
 
     fn open_func(&mut self) {
@@ -787,7 +787,7 @@ impl Compiler<'_, '_> {
         self.line = self.lex.tok_line;
         self.emit(abc(Op::RETURN, 0, 1, 0));
         let pc = self.fs().code.len() as u32;
-        let mut fs = self.fs.pop().expect("a function is open");
+        let mut fs = self.fs.pop().unwrap();
         for a in &fs.actives {
             fs.locvars[a.locvar as usize].end = pc;
         }
@@ -855,8 +855,8 @@ impl Compiler<'_, '_> {
 
     /// Ends the innermost block: its locals go out of scope (closed if captured).
     fn leave_block(&mut self) -> Block {
-        let fs = self.fs.last_mut().expect("a function is open");
-        let b = fs.blocks.pop().expect("a block is open");
+        let fs = self.fs.last_mut().unwrap();
+        let b = fs.blocks.pop().unwrap();
         let pc = fs.code.len() as u32;
         for a in &fs.actives[b.nactive..] {
             fs.locvars[a.locvar as usize].end = pc;
@@ -1939,7 +1939,7 @@ impl Compiler<'_, '_> {
             Tok::Break => self.break_stat()?,
             _ => self.expr_stat()?,
         }
-        let fs = self.fs.last().expect("a function is open");
+        let fs = self.fs.last().unwrap();
         debug_assert!(fs.free == fs.actives.len());
         let (m, ml) = (fs.ex_mark, fs.exl_mark);
         self.ex.truncate(m);

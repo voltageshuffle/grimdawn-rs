@@ -1,7 +1,7 @@
 //! The final image chain's data half and the scene glow's main-world setup: the camera
 //! components, options and glow view the gfx render layer (`crate::gfx`) reads. The passes
 //! themselves (fog, tone map, bloom, enhancement, depth of field, FXAA, the UI over the
-//! gamma values, gamma → linear) run in [`crate::gfx::post`] and [`crate::gfx::glow`];
+//! gamma values) run in [`crate::gfx::post`] and [`crate::gfx::glow`];
 //! this module keeps the engine's option → parameter mapping and the glow camera's life cycle.
 //!
 //! [`GammaOut`] packs the outdoor Ambiance slot's post values ([`super::env::Ambiance`],
@@ -21,9 +21,8 @@
 //! `RenderDevice::GetDxgiFormat`: format 2, textures UNORM, no sRGB conversion on read or
 //! write), so every blend (colour alphas, fades, textures' own alpha: glows, soft shadows,
 //! glyph edges) mixes gamma values. The gfx chain keeps that convention: its last passes
-//! leave gamma values in the frame, the UI pass ([`anvil_gfx::ui_draw`]) draws over them
-//! sampling every texture through a raw UNORM view, and the final gamma → linear step
-//! (which also applies the gamma ramp) feeds the sRGB swapchain, which encodes it back.
+//! leave gamma values in the frame, and the UI pass ([`anvil_gfx::ui_draw`]) draws over them
+//! on the UNORM swapchain, sampling every texture through a raw UNORM view.
 //!
 //! Multisampling (`antiAliasing`): with `deferredrendering` on a generation 7 / 8 (D3D11)
 //! device the engine forces the sample count to 0 (`GraphicsEngine::BuildDeviceSettings`),
@@ -105,8 +104,8 @@ impl GammaOut {
     /// 0.75, `contrast`) to `RenderDevice::SetBrightnessContrastGamma` (Direct3D11.dll), which in
     /// exclusive fullscreen writes the 256-entry ramp of `RenderDevice::UpdateGammaRamp`,
     /// `out = sat(((x − ½)·2c + ½ + 2b − 1)^(1/g))` per channel, into `IDXGIOutput::SetGammaControl`; windowed
-    /// it restores the default ramp. The ramp acts on the whole output (the UI too): the gfx chain's
-    /// final gamma → linear step applies it to the gamma values. PORT: the curve itself, not a 256-step table.
+    /// it restores the default ramp. The ramp acts on the whole output (the UI too). PORT: the curve itself, not a
+    /// 256-step table. No gfx pass applies it.
     pub fn with_gamma_ramp(
         mut self,
         fullscreen: bool,

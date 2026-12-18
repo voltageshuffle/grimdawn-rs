@@ -32,7 +32,7 @@
 //! Δx · 0.01 per pixel; the wheel over the view: angle −= wheel · 0.1.
 //! The main menu's character turns by [`menu_drag`].
 //!
-//! Port: a second camera per view renders the doll's render layer into an
+//! PORT: a second camera per view renders the doll's render layer into an
 //! image ([`DollView::layer`]) drawn by the UI pass's over pipeline (the target
 //! is UNORM, so its gamma-space colours pass through as they are). The light
 //! rig rides in that camera's `DollRig` (read by `gd_world.slang` `shade_doll`).
@@ -509,7 +509,7 @@ fn keep_layers(
 /// The doll loops its hand state's long idle (`Paperdoll::UpdateIdleAnimation`:
 /// the set's `LongIdle` slot, 16 + 8 · type), not the world's attack idle. One
 /// variant is picked (`AnimationSlot::PickVariant`) when the hand state changes
-/// and played looped. Port: started as a scripted animation and switched to
+/// and played looped. PORT: started as a scripted animation and switched to
 /// looping; its first wrap ends the scripted state.
 fn long_idle(mut dolls: Query<(&DollBody, &mut gd_render::character::Character)>) {
     for (body, mut c) in &mut dolls {

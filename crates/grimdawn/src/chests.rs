@@ -80,7 +80,7 @@ fn dress_chests(
             .and_then(|p| a.anims.anim(&a.data, gd_formats::sym::Sym::new(p)))
         {
             let time = if chest.opened {
-                let clip = a.anims.store.get(&an).expect("a held clip is stored");
+                let clip = a.anims.store.get(&an).unwrap();
                 clip.num_frames as f32 / clip.frame_rate.max(1) as f32
             } else {
                 0.0

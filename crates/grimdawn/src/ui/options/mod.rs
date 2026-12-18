@@ -45,9 +45,6 @@
 //! quality clamped to the entries (the stored value stays until a pick). `reflectionQuality` (tagVideoOption04)
 //! is a Low..Very High dropdown driving the water's planar reflection. PORT: the Video rows the port does not use
 //! (`tripleBuffer`, `alphatocoverage`, `deferredrendering`) are absent; the options file keeps their lines.
-//! PORT: the port's own FPS controls have literal English labels and are read live each frame, so Apply only
-//! stores them: "Show FPS" (`showFPS`) on the Interface tab, "FPS Limit" (`maxFPS`; Off = 0, uncapped) on the
-//! Video tab.
 //!
 //! Hover, slider drags, list scrolls and the draft's values never rebuild: [`mod@live`] updates them in place, so the
 //! hits of what moves (knobs, list rows, the key list's thumb) are stored at value / scroll 0 and [`hit_at`]
@@ -295,8 +292,6 @@ enum Shown {
     Shadows,
     ColorBlind,
     Movement,
-    /// PORT: the `maxFPS` frame-limiter cap (Off = 0, uncapped).
-    MaxFps,
 }
 
 /// "Evade To Cursor" (`tagGameplayOption36`) is greyed out when the movement type is Keyboard Only

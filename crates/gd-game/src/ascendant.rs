@@ -163,7 +163,7 @@ pub fn dread(
     *count = DreadCount(0, Some(e));
     info!(
         "ascendant: ",
-        record.rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(&record),
         " (",
         rec.str("description").unwrap_or(""),
         ") has come, level ",
@@ -200,7 +200,7 @@ pub fn activate_altar(
         .iter()
         .find(|(r, q)| gd_game_core::stash::held(r, inv, stash.as_deref()) < *q)
     {
-        return Err(format!("not enough ", r.rsplit('/').next().unwrap_or("")));
+        return Err(format!("not enough ", gd_game_core::leaf(r)));
     }
     for (r, q) in &need {
         match stash.as_deref_mut() {
@@ -220,7 +220,7 @@ pub fn activate_altar(
         Join(
             levels
                 .iter()
-                .map(|(f, l)| format!(f.rsplit('/').next().unwrap_or(""), " L", l)),
+                .map(|(f, l)| format!(gd_game_core::leaf(f), " L", l)),
             ", "
         ),
         "; gold +",
@@ -529,7 +529,6 @@ pub fn apply_altar(
 }
 
 /// `Use` uses the clicked altar, `Altar` applies its offerings.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AscendantStage {
     Use,
     Altar,

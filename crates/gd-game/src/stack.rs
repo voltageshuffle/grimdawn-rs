@@ -63,7 +63,7 @@ fn apply_splits(
             "stack: split ",
             n,
             " of ",
-            part.base_name.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(&part.base_name),
             " off (left ",
             src.stack_count,
             ")"

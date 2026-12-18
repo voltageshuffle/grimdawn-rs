@@ -1,29 +1,31 @@
-lints.workspace = true
-
-[lib]
-doctest = false
-
 [package]
 name = "gd-game-core"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Grim Dawn's gameplay data leaf: components, resources, messages, pure resolvers and system sets shared by gd-game and gd-render"
-license = "MIT"
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 # The `hooks` module (`GD_*` test hooks).
 dev = []
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true }
-anvil-utils = { workspace = true }
-anvil-tasks = { workspace = true }
-anvil-app = { workspace = true }
-gd-formats = { path = "../gd-formats" }
 anvil-platform = { workspace = true }
-gd-rules = { path = "../gd-rules" }
 anvil-scene = { workspace = true }
+anvil-tasks = { workspace = true }
+anvil-utils = { workspace = true }
+gd-formats = { path = "../gd-formats" }
+gd-rules = { path = "../gd-rules" }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
+
+[lints]
+workspace = true

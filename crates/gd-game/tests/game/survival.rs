@@ -77,7 +77,7 @@ fn crucible_story_state_saves_into_the_arena_folder() {
         "maps_survivalworld_a.map/Normal/quests.gdd",
     ))
     .ok()
-    .expect("quests.gdd in the arena folder");
+    .unwrap();
     let q = Quests::parse(&q).ok().unwrap();
     // The tokens are the character's (`player.gdc` survival vector), not the arena file's.
     assert!(q.tokens.is_empty());

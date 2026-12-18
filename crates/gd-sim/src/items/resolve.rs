@@ -1550,7 +1550,7 @@ pub fn record_attrs_at(r: &Record, source: Source, level_index: usize) -> Vec<At
                 values.push((sym, x));
             }
         }
-        // ranges: report max as given
+        // Values as written (a max stays a max, not the stores' range); a chance alone is no attribute.
         if !values.is_empty() && !values.iter().all(|(k, _)| Some(*k) == s.chance) {
             let store = match def.family {
                 AttrFamily::CharacterValue
@@ -1794,7 +1794,7 @@ fn join_key<'a>(buf: &'a mut [u8], parts: &[&str]) -> Option<&'a str> {
         buf.get_mut(n..n + p.len())?.copy_from_slice(p.as_bytes());
         n += p.len();
     }
-    core::str::from_utf8(&buf[..n]).ok()
+    anvil_platform::utf8::str(&buf[..n])
 }
 
 /// The item's requirements; the level one is raised to its component's and

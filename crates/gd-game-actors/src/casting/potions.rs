@@ -211,7 +211,7 @@ pub fn potions(
         });
     }
     info!(
-        crate::leaf(skill.as_str()),
+        gd_game_core::leaf(skill.as_str()),
         ": +",
         Fixed(heal, 0),
         " life, +",

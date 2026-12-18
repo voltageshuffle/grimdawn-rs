@@ -52,7 +52,6 @@ pub fn fixed_use_range(
     )
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CombatSet;
 anvil_ecs::system_sets!(CombatSet);
 

@@ -1,4 +1,4 @@
-//! The hover target the world mouse handler picks (`hover.rs`) and the cursor mark it carries:
+//! The hover target the world mouse handler picks (the binary's `hover` module) and the cursor mark it carries:
 //! `gd_ui::cursor` reads them, the binary's hover system writes them.
 use crate::prelude::*;
 
@@ -22,7 +22,7 @@ pub enum Kind {
 /// the whole list (`PickObjectUnderCursor`) and, when there is one, sets the combat enemy from the enemy list's pick
 /// (the touched enemy / targetable breakable nearest to the player). So a container, door or non-interest NPC that
 /// wins the hover over an enemy still gets `Attack`, while an NPC's merchant / dialog marks outrank it in
-/// `ui::cursor::select`. While an enemy-target skill runs (target type 2), an ally under the cursor drops the object:
+/// `crate::cursor::select`. While an enemy-target skill runs (target type 2), an ally under the cursor drops the object:
 /// no hover target, no mark. With `targetLock` the held button keeps the object.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Interact {

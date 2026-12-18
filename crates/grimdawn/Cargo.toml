@@ -1,11 +1,9 @@
-lints.workspace = true
-
 [package]
 name = "grimdawn"
 version.workspace = true
-edition = "2024"
-description = "Grim Dawn reimplementation on the engine: UI, input, audio and world streaming over gd-game and gd-render"
-license = "MIT"
+edition.workspace = true
+description = "The Grim Dawn port's binary: cursor and input, the menu scene, windows coupled to audio, world or menu, and model and effect dressing over gd-game, gd-render and gd-ui"
+license.workspace = true
 
 # The game is the library; the binary (`src/main.rs`) is only the entry point and holds no tests.
 [lib]
@@ -22,18 +20,19 @@ audit = ["anvil-ecs/debug", "dev"]
 dev = ["anvil-ecs/systime", "anvil-platform/error-text", "anvil-platform/log", "gd-audio/dev", "gd-game/dev", "gd-render/dev", "gd-ui/dev", "gd-world/dev"]
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true, features = ["shell", "wayland", "x11"] }
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true }
-anvil-utils = { workspace = true }
-anvil-tasks = { workspace = true }
-anvil-app = { workspace = true, features = ["shell", "wayland", "x11"] }
-gd-audio = { path = "../gd-audio" }
 anvil-gfx = { workspace = true, features = ["ui", "wayland", "x11"] }
-gd-formats = { path = "../gd-formats" }
-anvil-sound = { workspace = true, features = ["pipewire", "alsa", "wasapi"] }
 anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
+anvil-sound = { workspace = true, features = ["pipewire", "alsa", "wasapi"] }
+anvil-tasks = { workspace = true }
+anvil-utils = { workspace = true }
+gd-audio = { path = "../gd-audio" }
+gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
 gd-game-actors = { path = "../gd-game-actors" }
 gd-game-core = { path = "../gd-game-core" }
@@ -44,3 +43,6 @@ gd-story = { path = "../gd-story" }
 gd-ui = { path = "../gd-ui" }
 gd-ui-kit = { path = "../gd-ui-kit" }
 gd-world = { path = "../gd-world" }
+
+[lints]
+workspace = true

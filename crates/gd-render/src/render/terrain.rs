@@ -44,7 +44,7 @@
 //! canvas's primary surface's depth texture, i.e. the swap-chain surface's (`GraphicsEngine.primarySurface`).
 //! `GraphicsDeferredRenderer::RenderFinalScene` points the canvas target / depth at the G-buffer and the scene
 //! surfaces and never touches `primarySurface`, so the deferred scene never writes the depth the terrain reads:
-//! |dz| > 0.35 m and `soft` = 1 everywhere, i.e. quality 3 looks like quality 2. Port: the material keeps
+//! |dz| > 0.35 m and `soft` = 1 everywhere, i.e. quality 3 looks like quality 2. PORT: the material keeps
 //! [`GdDefaults::depth`] (depth 0, reverse-Z far), for which `ultra_soft` returns 1. PORT: the face normal is
 //! turned to face the camera.
 //!
@@ -92,7 +92,7 @@ pub struct TerrainParams {
     pub layers: [Vec4; MAX_LAYERS],
 }
 
-anvil_base::unsafe_pod!(TerrainParams);
+anvil_platform::unsafe_pod!(TerrainParams);
 
 #[derive(Clone)]
 pub struct GdTerrainMaterial {

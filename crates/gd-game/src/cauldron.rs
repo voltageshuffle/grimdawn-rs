@@ -212,7 +212,7 @@ pub fn run_window(
                     Ok(()) => {
                         info!(
                             "potions window: container ",
-                            skill.as_str().rsplit('/').next().unwrap_or("")
+                            gd_game_core::leaf(skill.as_str())
                         );
                         wipe_switched_off(
                             &mut commands,
@@ -240,7 +240,7 @@ pub fn run_window(
                     Ok(()) => {
                         info!(
                             "potions window: modifier ",
-                            skill.as_str().rsplit('/').next().unwrap_or(""),
+                            gd_game_core::leaf(skill.as_str()),
                             " in slot ",
                             slot
                         );

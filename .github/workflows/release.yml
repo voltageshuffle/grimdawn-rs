@@ -1,6 +1,4 @@
-# Builds x86-64 Linux and Windows and publishes a GitHub release when a `v*` tag is pushed; titled and described
-# by scripts/release-notes.
-
+# On a `v*` tag: builds Linux and Windows, publishes a release with notes from scripts/release-notes.
 name: Release
 
 on:
@@ -19,15 +17,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # `profile` is the cargo alias and profile of `.cargo/config.toml`, which hold every flag.
           - os: ubuntu-latest
             archive: grimdawn-rs-linux-x86_64.tar.gz
-            target: x86_64-unknown-linux-gnu
-            profile: dist
+            alias: linux-dist
+            out: target/x86_64-anvil-linux-gnu/release
           - os: windows-latest
             archive: grimdawn-rs-windows-x86_64.zip
-            target: x86_64-pc-windows-msvc
-            profile: dist-windows
+            alias: windows-dist
+            out: target/x86_64-anvil-windows-msvc/release
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -42,11 +39,9 @@ jobs:
 
       - name: Toolchain
         run: |
-          # rust-src: the minimal profile lacks it and -Zbuild-std rebuilds core / alloc from it.
-          rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
+          rustup toolchain install nightly --profile minimal --no-self-update
           rustup default nightly
 
-      # The shader build runs slangc (2026.18 or newer; build.rs checks the version).
       - name: Slang
         shell: pwsh
         run: |
@@ -60,13 +55,13 @@ jobs:
           "SLANGC=$slangc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Build
-        run: cargo ${{ matrix.profile }}
+        run: cargo ${{ matrix.alias }}
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/${{ matrix.profile }}/grimdawn README.md LICENSE dist/
+          cp ${{ matrix.out }}/grimdawn README.md LICENSE dist/
           tar -czf ${{ matrix.archive }} -C dist .
 
       - name: Package (Windows)
@@ -74,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/${{ matrix.profile }}/grimdawn.exe, README.md, LICENSE dist/
+          Copy-Item ${{ matrix.out }}/grimdawn.exe, README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }}
 
       - uses: actions/upload-artifact@v7

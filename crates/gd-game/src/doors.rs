@@ -259,7 +259,7 @@ fn set_anim(
         ("closeAnimation", "closeAnimationSpeed")
     };
     if let Some(h) = rec.str(k).and_then(|p| anims.anim(data, Sym::new(p))) {
-        let an = anims.store.get(&h).expect("a held clip is stored");
+        let an = anims.store.get(&h).unwrap();
         let (frame_rate, num_frames) = (an.frame_rate, an.num_frames);
         let time = if at_end {
             num_frames as f32 / frame_rate.max(1) as f32
@@ -324,10 +324,7 @@ pub fn spawn_door(
     } else {
         None
     };
-    let obstacles = match close_anim
-        .as_ref()
-        .map(|h| anims.store.get(h).expect("a held clip is stored"))
-    {
+    let obstacles = match close_anim.as_ref().map(|h| anims.store.get(h).unwrap()) {
         Some(an) => posed_obstacles(mesh_of(meshes, &msh), &tf, an, last_frame(an)),
         None => gd_game_actors::obstacles::hit_box_obstacles(mesh_of(meshes, &msh), &tf),
     };
@@ -450,7 +447,7 @@ pub fn set_open(
                 anims
                     .store
                     .get(&a.anim)
-                    .expect("a held clip is stored")
+                    .unwrap()
                     .events()
                     .iter()
                     .any(is_obstacle)
@@ -558,7 +555,7 @@ pub fn advance_doors(
             continue;
         };
         let frame = a.frame();
-        let anim = anims.store.get(&a.anim).expect("a held clip is stored");
+        let anim = anims.store.get(&a.anim).unwrap();
         let last = last_frame(anim);
         // Every point crossed this step puts the obstacles at its frame in turn: the last one stands.
         let latest = anim
@@ -589,7 +586,7 @@ pub fn advance_doors(
             let o = posed_obstacles(mesh_of(&meshes, &door.msh), tf, anim, last);
             info!(
                 "doors: ",
-                door.record.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(door.record.as_str()),
                 " obstacles rebuilt (",
                 if open { "open" } else { "closed" },
                 " pose, ",
@@ -623,7 +620,7 @@ pub fn auto_close(
         {
             info!(
                 "doors: ",
-                door.record.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(door.record.as_str()),
                 " closes by itself"
             );
             set_open(&mut commands, &mut anims, &data, e, &mut door, rec, false);
@@ -661,7 +658,7 @@ pub fn story_doors(
             {
                 debug!(
                     "doors: ",
-                    d.record.as_str().rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(d.record.as_str()),
                     " spawns ",
                     if open { "opening" } else { "closing" }
                 );
@@ -811,10 +808,7 @@ pub fn use_door(
     {
         match destination(&groups.0, &layout.0.regions, &mut exits, uid) {
             Some(dest) => {
-                info!(
-                    "doors: ",
-                    door.record.as_str().rsplit('/').next().unwrap_or("")
-                );
+                info!("doors: ", gd_game_core::leaf(door.record.as_str()));
                 pending.0.get_or_insert(dest);
             }
             None => debug!("doors: ", door.record, " leads nowhere"),
@@ -828,7 +822,7 @@ pub fn use_door(
     {
         info!(
             "doors: ",
-            door.record.as_str().rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(door.record.as_str()),
             " used (onInteract)"
         );
         let rt: &mut StoryRuntime = rt;
@@ -860,7 +854,7 @@ pub fn use_door(
     let open = !door.open;
     info!(
         "doors: ",
-        door.record.as_str().rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(door.record.as_str()),
         " ",
         if open { "opened" } else { "closed" }
     );
@@ -928,7 +922,6 @@ pub fn destination(
 }
 
 /// The game's door pick runs before `Use`, the teleport activity after it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DoorStage {
     Advance,
     Use,

@@ -51,7 +51,7 @@ fn boss(g: &TestGame) -> String {
                     && r.f32("giveXP").is_none_or(|v| v != 0.0)
             })
         })
-        .expect("a boss")
+        .unwrap()
         .to_owned()
 }
 
@@ -80,9 +80,7 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
     g.step();
     assert!(counts(&g).boss_kills[difficulty] == 1);
     assert!(counts(&g).experience_from_kills > 0);
-    let greatest = counts(&g).greatest[difficulty]
-        .clone()
-        .expect("a level 100 boss beats the stored greatest monster");
+    let greatest = counts(&g).greatest[difficulty].clone().unwrap();
     assert!(greatest.level == 100);
 
     // A one-shot chest.
@@ -98,7 +96,7 @@ fn boss_chest_and_potion_count_and_survive_save_and_load() {
             30,
             false,
         )
-        .expect("chest");
+        .unwrap();
         world.flush();
         // Its guards' lock (`LockedRadius`) is not what is tested.
         world.get_mut::<gd_game::chests::Chest>(e).unwrap().locked = false;

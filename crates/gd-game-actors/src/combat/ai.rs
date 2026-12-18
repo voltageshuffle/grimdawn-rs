@@ -367,7 +367,7 @@ impl<'a> FoeLists<'a> {
 #[derive(Default)]
 pub(super) struct Foes {
     list: Vec<(Entity, Vec3, f32)>,
-    by_entity: anvil_ecs::entity::EntityHashMap<usize>,
+    by_entity: anvil_platform::collections::IdMap<Entity, usize>,
     grid: gd_sim::grid::Grid,
     grid_ready: bool,
 }
@@ -1309,7 +1309,7 @@ pub fn pace_speed(
 pub struct AngerBatch {
     /// (entity, stored value, in the list), in list order; a re-added entry gets a new slot at the end.
     slots: Vec<(Entity, f32, bool)>,
-    at: anvil_ecs::entity::EntityHashMap<u32>,
+    at: anvil_platform::collections::IdMap<Entity, u32>,
     heap: Vec<(f32, u32)>,
     debt: f32,
     live: u32,

@@ -23,9 +23,8 @@
 //!
 //! [`PickUpNearest`], key action 55 "Pickup" (`tagPickup`, no default key), GrimDawn.exe
 //! `UIPlayerHud::PickUpNearest` (HUD key handler `UIPlayerHud::HandleKeyAction`): of the items within the 10 m
-//! sphere around the
-//! player, the nearest whose distance is at most the player's radius + the item's radius + 2 m and
-//! which passes the filter in the pick mode; the player controller is ordered to pick it up (walks
+//! sphere around the player, the nearest whose distance is at most the player's radius + the item's radius + 2 m
+//! and which passes the filter in the pick mode; the player controller is ordered to pick it up (walks
 //! over: [`gd_game_core::player_orders::InteractTarget`]). The item's radius is `Actor::GetRadius`: the length of
 //! its scale vector (`Actor::Load` passes the record's `scale` three times to `SetScale`) x `actorRadius`
 //! ([`item_radius`]). The engine also skips an item that is not of interest (`Item::IsOfInterest`:
@@ -330,7 +329,6 @@ impl Plugin for LootFilterPlugin {
 }
 
 /// Loot filter requests applied: what reads the filter orders after `Apply`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LootFilterStage {
     Apply,
 }

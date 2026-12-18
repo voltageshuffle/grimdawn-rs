@@ -117,7 +117,6 @@ const SPIN_LEVER: f32 = 0.5;
 const WATER: u32 = gd_sim::surface::Surface::Water as u32;
 
 /// What reads a hit's stored motion orders after `Motion`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RagdollStage {
     Motion,
     Throw,

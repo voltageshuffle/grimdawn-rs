@@ -103,7 +103,8 @@ pub struct Spawner<'w> {
 pub const SPAWNS_PER_FRAME: usize = 8;
 
 /// How long a deferred spawner works out new records' clip lists a frame.
-pub const CLIPS_BUDGET: core::time::Duration = core::time::Duration::from_millis(3);
+pub const CLIPS_BUDGET: anvil_platform::time::Duration =
+    anvil_platform::time::Duration::from_millis(3);
 
 /// Each record's clip paths by variant ([`gd_game_core::character::creature_clips`]).
 pub type ClipLists = anvil_platform::collections::HashMap<(Sym, u32), Vec<Sym>>;

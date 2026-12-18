@@ -124,7 +124,6 @@ anvil_ecs::resources!(FxStats);
 
 /// The effect start-up and simulation systems (PostUpdate, after transform
 /// propagation): systems that place effects by hand run before them.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FxSystems;
 anvil_ecs::system_sets!(FxSystems);
 
@@ -412,7 +411,7 @@ fn warm_pfx(
     let Some(pfx) = assets.pfx(pfxs, data, path) else {
         return;
     };
-    for d in &pfxs.get(&pfx).expect("just loaded").emitters {
+    for d in &pfxs.get(&pfx).unwrap().emitters {
         if let Some(tex) = d.texture
             && let Some((h, _)) = assets.texture(data, tex, images)
         {
@@ -691,7 +690,7 @@ fn init_effects(
                 continue;
             }
         };
-        let file = pfxs.get(&pfx).expect("a held file is stored");
+        let file = pfxs.get(&pfx).unwrap();
         // This frame's holds go into `taken` and swap with last frame's, which are dropped only after: a flipbook
         // the caches already let go of stays alive in between.
         let mut ready = true;
@@ -968,9 +967,7 @@ fn update_effects(
             if !simulated(coords.pos, inherited, other_view, focus) {
                 return;
             }
-            let pfx = pfxs
-                .get(&effect.pfx)
-                .expect("a running effect holds its file");
+            let pfx = pfxs.get(&effect.pfx).unwrap();
             for (d, em) in pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
                 // `EffectEntity::UpdateSelf`: a `SetAnchored` effect hands its
                 // anchors to every emitter before the update.
@@ -1044,9 +1041,7 @@ fn update_effects(
             continue;
         }
         let mut complete = true;
-        let pfx = pfxs
-            .get(&effect.pfx)
-            .expect("a running effect holds its file");
+        let pfx = pfxs.get(&effect.pfx).unwrap();
         for (d, em) in pfx.emitters.iter().zip(effect.emitters.iter_mut()) {
             // Dead particles' drop decals (sim space → world: local emitters
             // live in the effect's coords). Only an emitter with a drop decal fills `dropped`.

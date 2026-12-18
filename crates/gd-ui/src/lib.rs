@@ -28,7 +28,6 @@ pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_gfx::ui::{
@@ -38,6 +37,7 @@ pub mod prelude {
     pub use anvil_platform::collections::ArrayVec;
     pub use anvil_platform::log::{debug, error, info, trace, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
@@ -620,7 +620,6 @@ impl DevotionSig {
 }
 
 /// The HUD rebuild chain, inside [`HudSet`]; the binary's `view::collect` runs before it.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HudBuildSet;
 anvil_ecs::system_sets!(HudBuildSet);
 
@@ -758,7 +757,7 @@ impl Plugin for UiPlugin {
                     status::hotbar_tooltip,
                     status::buff_tooltip,
                     skills::tooltip,
-                    hud::clock_and_fps,
+                    hud::clock,
                 )
                     .chain()
                     .in_set(HudSet),

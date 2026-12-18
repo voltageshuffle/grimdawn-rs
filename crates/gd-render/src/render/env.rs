@@ -17,7 +17,6 @@ use gd_formats::options::Opt;
 use gd_game_core::day_clock::{DayNightCycle, TimeOfDay};
 use gd_game_core::save::MapLayout;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EnvSystems;
 anvil_ecs::system_sets!(EnvSystems);
 
@@ -889,7 +888,7 @@ fn update_env(
     );
     // The nearest MAX_LIGHTS without sorting all of them, then in position order.
     if ls.len() > MAX_LIGHTS {
-        ls.select_nth_unstable_by(MAX_LIGHTS, |a, b| a.0.total_cmp(&b.0));
+        ls.select_nth_by(MAX_LIGHTS, |a, b| a.0.total_cmp(&b.0));
         ls.truncate(MAX_LIGHTS);
     }
     ls.sort_by(|a, b| {

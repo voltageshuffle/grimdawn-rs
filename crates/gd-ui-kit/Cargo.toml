@@ -1,26 +1,28 @@
-lints.workspace = true
+[package]
+name = "gd-ui-kit"
+version.workspace = true
+edition.workspace = true
+description = "Grim Dawn's shared UI kit: the record-driven widget builder, fonts, chrome, scroll bars, confirm boxes, key bindings and the additive / masked UI materials over gd-game-core and gd-render"
+license.workspace = true
 
 [lib]
 doctest = false
 
-[package]
-name = "gd-ui-kit"
-version.workspace = true
-edition = "2024"
-description = "Grim Dawn's shared UI kit: the record-driven widget builder, fonts, chrome, scroll bars, confirm boxes, key bindings and the additive / masked UI materials over gd-game-core and gd-render"
-license = "MIT"
-
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
 # No gd-game: the kit compiles in parallel with the gameplay systems.
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true }
-anvil-utils = { workspace = true }
-anvil-app = { workspace = true }
-anvil-scene = { workspace = true }
 anvil-gfx = { workspace = true, features = ["ui"] }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
+anvil-utils = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game-core = { path = "../gd-game-core" }
 gd-render = { path = "../gd-render" }
 gd-sim = { path = "../gd-sim" }
-anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

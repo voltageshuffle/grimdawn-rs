@@ -25,9 +25,11 @@ use crate::util::{Reader, latin1_static, lz4_block};
 use anvil_platform::bail;
 use anvil_platform::error::{Context, Result};
 use anvil_platform::fmt::Hex;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::{format, vec::Vec};
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use anvil_platform::sync::atomic::{AtomicU32, Ordering};
 
 /// Most database layers (the install's and each mod's) one process mounts; every [`Side`] has a table
 /// of this many layers, each allocated on first use.
@@ -40,7 +42,10 @@ static LAYER_LEN: [AtomicU32; MAX_LAYERS] = [const { AtomicU32::new(0) }; MAX_LA
 /// A new layer id; its records are counted by [`set_layer_len`].
 pub(crate) fn alloc_layer() -> u32 {
     let l = LAYERS.fetch_add(1, Ordering::Relaxed);
-    assert!((l as usize) < MAX_LAYERS);
+    // One layer per distinct mod mounted: the player's mod count, not ours.
+    if l as usize >= MAX_LAYERS {
+        anvil_platform::process::abort();
+    }
     l
 }
 
@@ -120,6 +125,9 @@ impl<T> core::ops::Deref for Derived<'_, T> {
 
 /// The most decoded bytes of one record (a hundredfold the largest known one).
 pub const MAX_RECORD: u32 = 4 << 20;
+
+/// The most records of one database (the install has under 100k); the vfs packs a record index into this many bits.
+pub const MAX_RECORDS: usize = 1 << 26;
 
 #[derive(Clone, Copy)]
 pub struct RecordHeader {
@@ -240,6 +248,9 @@ impl Arz {
         let rec_start = r.u32()? as usize;
         let _rec_size = r.u32()?;
         let rec_count = r.u32()? as usize;
+        if rec_count > MAX_RECORDS {
+            bail!("database of ", rec_count, " records exceeds ", MAX_RECORDS);
+        }
         let str_start = r.u32()? as usize;
         let str_size = r.u32()? as usize;
 
@@ -357,7 +368,7 @@ impl Arz {
             keys.push(u64::from(self.hashes[key as usize]) << 32 | fields.len() as u64);
             fields.push((k, vals));
         }
-        keys.sort_unstable();
+        keys.unstable_sort();
         Ok(Record::with_keys(
             self.record_name(h),
             h.class,
@@ -379,7 +390,7 @@ fn index_of(fields: &[(&str, Values)]) -> Vec<u64> {
         .enumerate()
         .map(|(i, (k, _))| u64::from(key_hash(k)) << 32 | i as u64)
         .collect();
-    keys.sort_unstable();
+    keys.unstable_sort();
     keys
 }
 
@@ -526,7 +537,7 @@ impl RawValue {
             RawValue::Int(i) => Some(*i as f32),
             RawValue::Float(f) => Some(*f),
             RawValue::Bool(b) => Some(*b as i32 as f32),
-            RawValue::Str(s) => s.parse().ok(),
+            RawValue::Str(s) => s.parse_as(),
         }
     }
 }

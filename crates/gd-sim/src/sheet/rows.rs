@@ -1,5 +1,7 @@
 //! The sheet rows' names: the keys of the character window's value maps ([`Rows`]).
 
+use anvil_platform::slice::SliceSort as _;
+
 /// Declares [`Row`] with its `name` (the key the UI records spell) and the inverse `parse`.
 macro_rules! rows {
     ($($variant:ident = $name:literal,)*) => {
@@ -212,7 +214,7 @@ impl<V> Default for Rows<V> {
 impl<V> Rows<V> {
     pub fn get(&self, row: Row) -> Option<&V> {
         self.0
-            .binary_search_by_key(&row, |e| e.0)
+            .search_by_key(&row, |e| e.0)
             .ok()
             .map(|i| &self.0[i].1)
     }
@@ -223,7 +225,7 @@ impl<V> Rows<V> {
     }
 
     pub fn get_mut(&mut self, row: Row) -> Option<&mut V> {
-        let i = self.0.binary_search_by_key(&row, |e| e.0).ok()?;
+        let i = self.0.search_by_key(&row, |e| e.0).ok()?;
         Some(&mut self.0[i].1)
     }
 
@@ -232,7 +234,7 @@ impl<V> Rows<V> {
     }
 
     pub fn insert(&mut self, row: Row, v: V) {
-        match self.0.binary_search_by_key(&row, |e| e.0) {
+        match self.0.search_by_key(&row, |e| e.0) {
             Ok(i) => self.0[i].1 = v,
             Err(i) => self.0.insert(i, (row, v)),
         }

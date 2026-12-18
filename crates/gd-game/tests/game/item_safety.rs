@@ -35,18 +35,14 @@ fn inv(g: &mut TestGame) -> Mut<'_, Inventory> {
 /// Saves the character: where its `player.gdc` is, and what it holds.
 fn save(g: &mut TestGame) -> (String, Gdc) {
     let path = g.save_now();
-    let saved = Gdc::parse(
-        &anvil_platform::fs::read(&path)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .expect("the save parses");
+    let saved = Gdc::parse(&anvil_platform::fs::read(&path).ok().unwrap())
+        .ok()
+        .unwrap();
     (path, saved)
 }
 
 fn sack_seeds(saved: &Gdc) -> Vec<Vec<u32>> {
-    let data = saved.inventory.data.as_ref().expect("inventory block");
+    let data = saved.inventory.data.as_ref().unwrap();
     data.sacks
         .iter()
         .map(|s| s.items.iter().map(|i| i.item.seed).collect())
@@ -126,7 +122,7 @@ fn load_keeps_items_whose_saved_cell_is_unusable() {
     let Some(mut g) = game("Collide Test") else {
         return;
     };
-    let size = inv(&mut g).info(&item(1)).expect("the sword resolves").size;
+    let size = inv(&mut g).info(&item(1)).unwrap().size;
     // The main bag tiled with swords: nothing more fits.
     let mut full = Sack::new(12, 8, true);
     let mut seed = 0;
@@ -244,5 +240,5 @@ fn unreadable_shared_file_is_not_replaced() {
             .unwrap(),
     )
     .ok()
-    .expect("the new transfer.gst parses");
+    .unwrap();
 }

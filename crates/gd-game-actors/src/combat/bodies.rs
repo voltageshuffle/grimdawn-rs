@@ -99,7 +99,7 @@ pub(super) fn death_notice(
         Some(m) => {
             info!(
                 "killed ",
-                crate::leaf(m.record.as_str()),
+                gd_game_core::leaf(m.record.as_str()),
                 " (level ",
                 m.level,
                 ")"

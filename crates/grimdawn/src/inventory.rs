@@ -1,7 +1,7 @@
-//! The player's inventory and equipment for this session.
+//! The player's inventory and equipment.
 //!
-//! Loaded read-only from the save (or the starting gear), changed by pickups and the character window; never
-//! written back to disk. Grid rules are `gd_formats::inventory`.
+//! Loaded from the save (or the starting gear), changed by pickups and the character window, written by
+//! `gd_game::save`. Grid rules are `gd_formats::inventory`.
 //! - Left click picks up / places / swaps with the item on the cursor (`BagWidget_HandleMouseEvent` /
 //!   `EquipSlotWidget::HandleMouseEvent` hand the item to its cursor handler, `Item::GetCursorHandler`).
 //! - Right click on a bag item sells it to an open merchant (only with `quickBuy`, else nothing) or equips it

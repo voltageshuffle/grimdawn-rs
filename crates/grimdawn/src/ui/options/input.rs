@@ -331,9 +331,9 @@ pub(super) fn option_hook(
         *fired += 1;
         let opt = Opt::from_name(name);
         let value = match opt.map(|o| options.get(o)) {
-            Some(Value::Bool(_)) => raw.parse().ok().map(Value::Bool),
-            Some(Value::Int(_)) => raw.parse().ok().map(Value::Int),
-            Some(Value::Float(_)) => raw.parse().ok().map(Value::Float),
+            Some(Value::Bool(_)) => raw.parse_as().map(Value::Bool),
+            Some(Value::Int(_)) => raw.parse_as().map(Value::Int),
+            Some(Value::Float(_)) => raw.parse_as().map(Value::Float),
             Some(Value::Str(_)) => Some(Value::Str(raw.clone())),
             _ => None,
         };

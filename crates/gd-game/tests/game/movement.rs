@@ -24,11 +24,11 @@ fn walks_a_path() {
         .resource::<Nav>()
         .0
         .find_path(&mut scratch, [0.0, 0.0, 0.0], [10.0, 0.0, 6.0], 60_000)
-        .expect("a path on flat ground");
+        .unwrap();
     g.get_mut::<MovePath>(p).points = path.into_iter().skip(1).map(Vec3::from).collect();
     let frames = g
         .run_until(1000, |w| w.get::<MovePath>(p).unwrap().points.is_empty())
-        .expect("arrives");
+        .unwrap();
     let at = g.get::<Transform>(p).translation;
     assert!(at.distance(Vec3::new(10.0, 0.0, 6.0)) < 0.6);
     let secs = frames as f32 * FRAME.as_secs_f32();

@@ -118,7 +118,7 @@ struct Noise1 {
     grad: [f32; 514],
 }
 
-static NOISE1: anvil_base::sync::LazyLock<Noise1> = anvil_base::sync::LazyLock::new(|| {
+static NOISE1: anvil_platform::sync::LazyLock<Noise1> = anvil_platform::sync::LazyLock::new(|| {
     let mut r = MsvcRand(1);
     let mut perm = [0usize; 514];
     let mut grad = [0f32; 514];

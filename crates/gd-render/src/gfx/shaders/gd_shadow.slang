@@ -16,7 +16,7 @@
 // bias is smaller.
 // GD_SHADOW_CSM: the sun map is a stack of cascades (layers of the sun texture, each its own orthographic map). The
 // receiver takes the first cascade whose end lies beyond its view depth; the world, terrain and decal shaders call
-// `sun_shadow` as before, the view depth comes from the record. A cascade with a zero matrix has no map and reads lit.
+// `sun_shadow` either way, the view depth comes from the record. A cascade with a zero matrix has no map and reads lit.
 //
 // The shadow record (a float4 array, `shadow`):
 //   [0] = (enabled, texel_size, unused, unused) - enabled 0 when no sun map this frame.

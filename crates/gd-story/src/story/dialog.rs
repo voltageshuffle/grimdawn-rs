@@ -53,6 +53,7 @@ use super::Story;
 use super::quest::{Csr, LuaConds, PathIndex};
 use crate::prelude::*;
 use anvil_platform::collections::{HashSet, IdMap};
+use anvil_platform::slice::SliceSort as _;
 use gd_formats::cnv::{Conversation, Step, StepType};
 
 /// The loaded conversations, immutable once built: indexed by position in path order.
@@ -81,7 +82,7 @@ pub struct Dialogs {
 impl Dialogs {
     /// `files`: (normalised path, conversation).
     pub fn new(mut files: Vec<(String, Conversation)>) -> Self {
-        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        files.unstable_sort_by(|a, b| a.0.cmp(&b.0));
         let mut convs = Convs {
             by_id: IdMap::with_capacity(files.len()),
             ..Convs::default()

@@ -1,8 +1,8 @@
 //! `GD_EXIT_CYCLES` plays `n + 1` sessions in a row, each
 //! `GD_EXIT_SECS` seconds in game, exiting to the menu ([`crate::exit`]) and starting the same character again
 //! in between; logs the resident memory and the entity count at each stop (`exit-cycle:`), and with the `audit`
-//! feature, at each menu stop the biggest archetypes (component names need the `audit` feature). Quits at the end of the
-//! last session.
+//! feature the biggest archetypes with their component names at each menu stop. Quits at the end of the last
+//! session.
 use crate::prelude::*;
 use gd_game_core::hooks::Hooks;
 use gd_ui::state::exit::ExitToMenu;
@@ -78,7 +78,7 @@ fn exit_cycles(
     let stop = |what: &str, done: u32| {
         let rss_mb = anvil_platform::fs::read_to_string("/proc/self/statm")
             .ok()
-            .and_then(|s| s.split_whitespace().nth(1)?.parse::<f32>().ok())
+            .and_then(|s| s.split_whitespace().nth(1)?.parse_as::<f32>())
             .map_or(0.0, |pages| pages * 4096.0 / 1.0e6);
         info!(
             "exit-cycle: ",

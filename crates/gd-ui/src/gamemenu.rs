@@ -657,7 +657,7 @@ fn live(
         Some(Part::Close) => Some(Hit::Close),
         _ => None,
     };
-    // Only the close button has a down look (`confirm::close_slot`).
+    // Only the close button has a down look.
     let look = (hit, hit == Some(Hit::Close) && *pressed);
     for (l, mut vis) in &mut layers {
         let shown = match *l {
@@ -672,6 +672,5 @@ fn live(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GameMenuInputSet;
 anvil_ecs::system_sets!(GameMenuInputSet);

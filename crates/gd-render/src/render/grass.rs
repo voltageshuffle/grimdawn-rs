@@ -159,7 +159,7 @@ impl GrassType {
             rec.str(k)
                 .map(|s| {
                     s.split(';')
-                        .filter_map(|v| v.trim().parse::<f32>().ok())
+                        .filter_map(|v| v.trim().parse_as::<f32>())
                         .map(|f| f as i32)
                         .collect()
                 })
@@ -829,8 +829,8 @@ const POINT_BYTES: u64 = 16;
 /// `f32` in `UV_1`, exact below 2^24 points.
 const FIRST_CAPACITY: u32 = 1 << 16;
 
-/// The offset fields of every loaded terrain in one storage buffer that every grass material reads (binding 14 of
-/// [`super::GdMaterial`]): a blade vertex's `UV_1` is (its point's index in the buffer, 1 when its
+/// The offset fields of every loaded terrain in one storage buffer that every grass draw reads (the grass address
+/// of the world pass's push constants): a blade vertex's `UV_1` is (its point's index in the buffer, 1 when its
 /// layer is `affectedByWind`). Each field holds a range ([`GrassField::base`]); `writes` are the frame's changed
 /// points, which the gfx driver uploads into the GPU buffer. A despawned field's range is
 /// released by [`release_field`].
@@ -957,7 +957,7 @@ pub fn grass_offsets(
             None => {
                 offsets.grow(len, &mut buffers);
                 grown = true;
-                offsets.alloc(len).expect("grown to fit")
+                offsets.alloc(len).unwrap()
             }
         };
         f.base = Some(base);
@@ -1018,8 +1018,7 @@ pub fn grass_offsets(
                 f.active.len(),
                 " blocks animated, peak wind offset ",
                 Fixed(peak(|p| p.woff.length()), 3),
-                ", \
-                 disturbance offset ",
+                ", disturbance offset ",
                 Fixed(peak(|p| p.off.length()), 3)
             );
         }

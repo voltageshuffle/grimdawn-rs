@@ -168,6 +168,10 @@ pub fn decode_rgba8(
     if out.len() < w * h * 4 {
         return Err("output buffer too small");
     }
+    if w == 0 {
+        // No blocks per row: `run`'s row chunks would be empty.
+        return Ok(());
+    }
     match fmt {
         Format::Bc1 => run::<0>(src, w, h, bb, out),
         Format::Bc2 => run::<1>(src, w, h, bb, out),

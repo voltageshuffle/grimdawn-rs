@@ -261,7 +261,7 @@ pub fn on_created(
     if let Some(pak) = crate::combat_sounds::buff_cast(data, b.buff, true) {
         debug!(
             "buff ",
-            crate::leaf(b.buff.as_str()),
+            gd_game_core::leaf(b.buff.as_str()),
             " (level ",
             b.level_index + 1,
             ") on ",
@@ -600,7 +600,7 @@ fn land(
     }
     debug!(
         "debuff ",
-        crate::leaf(d.buff.as_str()),
+        gd_game_core::leaf(d.buff.as_str()),
         " L",
         d.level_index + 1,
         " from ",
@@ -1117,7 +1117,7 @@ fn auto_toggles(
                     .iter()
                     .position(|t| t.0 == s)
                     .map(|i| ranks[i])
-                    .expect("a listed toggle")
+                    .unwrap()
             };
             // The exclusive skill on (several only from a load: the best stays).
             let mut current: Option<(Sym, gd_sim::skills::ExclusiveRank)> = None;

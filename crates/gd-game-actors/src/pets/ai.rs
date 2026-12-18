@@ -472,7 +472,12 @@ pub(super) fn pet_ai(
         if !pet.initial_casts.is_empty() {
             let (s, li) = pet.initial_casts.remove(0);
             if let Some(r) = data.db.get_sym(s) {
-                debug!("pet ", e, ": initial skill ", crate::leaf(s.as_str()));
+                debug!(
+                    "pet ",
+                    e,
+                    ": initial skill ",
+                    gd_game_core::leaf(s.as_str())
+                );
                 let a = PetAttack::of(r, s, li, kind_of(r), 0.0);
                 pet.used(&profiles, &data, &cb, s, li);
                 let here = tf.translation;
@@ -500,7 +505,7 @@ pub(super) fn pet_ai(
             };
             pet.used(&profiles, &data, &cb, s, li);
             if toggle {
-                debug!("pet ", e, ": toggles ", crate::leaf(s.as_str()));
+                debug!("pet ", e, ": toggles ", gd_game_core::leaf(s.as_str()));
                 pet.toggled.push((s, li));
                 pet.dirty = true;
                 // `ControllerMonsterStateUseSkillOnAlly` → `UseSkill` → `AttackAction`: the cast animation plays
@@ -513,7 +518,7 @@ pub(super) fn pet_ai(
                     continue;
                 }
             } else {
-                debug!("pet ", e, ": casts ", crate::leaf(s.as_str()));
+                debug!("pet ", e, ": casts ", gd_game_core::leaf(s.as_str()));
                 let a = PetAttack::of(r, s, li, Kind::Buff, 0.0);
                 let here = tf.translation;
                 pet.path.clear();
@@ -548,7 +553,14 @@ pub(super) fn pet_ai(
                 _ => cands.max_by(|a, b| a.2.total_cmp(&b.2)),
             };
             if let Some(t) = pick {
-                debug!("pet ", e, ": ", crate::leaf(skill.as_str()), " on ", t.0);
+                debug!(
+                    "pet ",
+                    e,
+                    ": ",
+                    gd_game_core::leaf(skill.as_str()),
+                    " on ",
+                    t.0
+                );
                 pet.used(&profiles, &data, &cb, skill, li);
                 ch.turn.look_at(t.1);
                 let cast = crate::monster_skills::AllyCast {

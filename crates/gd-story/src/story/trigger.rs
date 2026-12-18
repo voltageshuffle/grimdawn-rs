@@ -30,6 +30,7 @@
 //! axes (OBB test `OBBox::ContainsPoint`).
 use super::state::Coords;
 use crate::prelude::*;
+use anvil_platform::string::StrExt as _;
 use gd_formats::sym::Sym;
 
 #[derive(Clone)]
@@ -90,7 +91,7 @@ impl AreaTrigger {
         get: impl Fn(&str) -> Option<String>,
         intern: &mut impl FnMut(&str) -> u32,
     ) -> Self {
-        let f = |k: &str| get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        let f = |k: &str| get(k).and_then(|v| v.parse_as::<f32>()).unwrap_or(0.0);
         let mut s = |k: &str| get(k).filter(|v| !v.is_empty()).map(|v| intern(&v));
         let enabled = get("enabled").is_some_and(|v| v != "0");
         Self {

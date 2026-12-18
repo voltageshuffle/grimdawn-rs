@@ -484,7 +484,7 @@ struct Seen {
 
 /// The index of `owner` in `v`, sorted by entity ([`Result::Err`]: where it would go).
 fn find<T>(v: &[(Entity, T)], owner: Entity) -> Result<usize, usize> {
-    v.binary_search_by_key(&owner.to_bits(), |(e, _)| e.to_bits())
+    v.search_by_key(&owner.to_bits(), |(e, _)| e.to_bits())
 }
 
 struct Drawn {
@@ -655,7 +655,7 @@ fn monster_bars(
             },
         ));
     }
-    live.sort_unstable_by_key(|(e, _)| e.to_bits());
+    live.unstable_sort_by_key(|(e, _)| e.to_bits());
     for (e, b, _) in &bars {
         let alive = find(&live, b.owner).is_ok();
         let current = alive && find(&shown, b.owner).is_ok_and(|i| shown[i].1.root == e);

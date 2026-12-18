@@ -414,8 +414,8 @@ fn fix_reflex(text: String) -> String {
     };
     let head = &text[..p];
     let start = head.rfind(' ').map_or(0, |x| x + 1);
-    match head[start..].parse::<f32>() {
-        Ok(n) if text[p + 4..].contains("Retaliation") => {
+    match head[start..].parse_as::<f32>() {
+        Some(n) if text[p + 4..].contains("Retaliation") => {
             let unit = if (n - 1.0).abs() < 0.05 {
                 "Second"
             } else {

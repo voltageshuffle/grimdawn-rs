@@ -317,7 +317,7 @@ pub fn collect(
         let draw = FxDraw::offscreen(mesh3d.0.id(), mat.0.id(), gt.to_matrix(), fx_materials);
         for v in views.iter_mut() {
             if v.layers.intersects(&layers) {
-                v.fx.push(draw.clone());
+                v.fx.push(draw);
             }
         }
     }
@@ -551,7 +551,7 @@ impl OffscreenViews {
                             depths.insert(v.target, d);
                         }
                     }
-                    depths.get_mut(&v.target).expect("just inserted")
+                    depths.get_mut(&v.target).unwrap()
                 }
             };
             super::world::upload_draw_bones(arena, &mut v.draws, &v.skins, &v.bones);
@@ -579,7 +579,7 @@ impl OffscreenViews {
             if fx_ready {
                 drawer.fx_frame.prepare(
                     gfx,
-                    drawer.fx_pipelines.as_mut().expect("checked"),
+                    drawer.fx_pipelines.as_mut().unwrap(),
                     format,
                     gpu::TextureFormat::Depth32Float,
                     addrs,
@@ -617,7 +617,7 @@ impl OffscreenViews {
                     encoder,
                     target.view,
                     depth.view,
-                    drawer.fx_pipelines.as_ref().expect("checked"),
+                    drawer.fx_pipelines.as_ref().unwrap(),
                     meshes,
                     gpu::Load::Load,
                 );

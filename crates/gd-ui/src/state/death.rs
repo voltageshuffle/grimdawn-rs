@@ -9,7 +9,7 @@ pub struct GameOverBox {
 anvil_ecs::resources!(GameOverBox);
 
 impl GameOverBox {
-    /// The box is up (open, or its rects still drawn): a modal, so Esc answers it (`ui::esc_dispatcher`).
+    /// The box is up (open, or its rects still drawn): a modal, so Esc answers it (`crate::esc_dispatcher`).
     pub fn is_open(&self) -> bool {
         self.open || self.rects.is_some()
     }

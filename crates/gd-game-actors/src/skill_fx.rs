@@ -38,7 +38,7 @@
 //! buffs and the aura buffs others keep on it; a pet's or monster's switched-on toggles, timed buffs and
 //! aura buffs. The enchantment list keeps the engine's order. The toggles' own effect paks are spawned
 //! here as [`BuffFx`] with a [`ToggleFx`] marker; timed buffs' and other characters' aura effects stay
-//! with `casting.rs` / `auras.rs`. PORT: the sources are re-read only when the character's buff names,
+//! with `casting` / `auras`. PORT: the sources are re-read only when the character's buff names,
 //! toggles or loadout change.
 //!
 //! Modifier visual overrides ([`gd_game_core::skill_fx::override_mods`] and the resolvers there):
@@ -361,7 +361,7 @@ pub fn sync_skill_fx(
                     debug!(
                         e,
                         ": weapon enchantments ",
-                        Join(list.iter().map(|x| crate::leaf(x.1.as_str())), ", ")
+                        Join(list.iter().map(|x| gd_game_core::leaf(x.1.as_str())), ", ")
                     );
                     w.list = list;
                 }

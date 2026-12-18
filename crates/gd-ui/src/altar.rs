@@ -230,7 +230,7 @@ pub fn loot_lines(
             .filter_map(|(f, _)| db.get(f)?.str("reagentHeaderTag"))
             .filter(|t| !t.is_empty())
             .collect();
-        heads.sort_unstable();
+        heads.unstable_sort();
         heads.dedup();
         out.extend(heads.into_iter().map(|t| tag(tags, t)));
     }

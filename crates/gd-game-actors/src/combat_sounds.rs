@@ -99,7 +99,6 @@ pub struct CombatSoundsPlugin;
 /// The combat sound writers that run after the frame's combat and casting; `play_requests`
 /// orders after it. `swipe_sounds` stays out: it must read the swipe callbacks before
 /// `CastingSet` advances them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CombatSoundsSet;
 anvil_ecs::system_sets!(CombatSoundsSet);
 

@@ -46,7 +46,6 @@ use gd_formats::sym::Sym;
 use gd_formats::vfs::Database;
 use gd_sim::skills::{SkillBook, SkillTrees};
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PlayerSet;
 anvil_ecs::system_sets!(PlayerSet);
 

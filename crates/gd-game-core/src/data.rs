@@ -15,7 +15,6 @@ use gd_sim::skills::SkillTrees;
 
 /// `First`: the mounted-mod change is applied and the data-derived caches dropped. Readers of
 /// [`ModChanged`] run after this set so they see the new mod in the same frame.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DataReloadSet;
 anvil_ecs::system_sets!(DataReloadSet);
 
@@ -84,7 +83,7 @@ impl<T> Memo<T> {
                         Box::leak(Box::new(Node {
                             mount: mount.map(str::to_owned),
                             language,
-                            value: make.take().expect("made once")(),
+                            value: make.take().unwrap()(),
                             next: Once::new(),
                         }))
                     });

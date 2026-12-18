@@ -1,5 +1,5 @@
 //! The UI notification queue (`GameEngine::AddUINotification` / `TakeTopNotification`) and the timing of the
-//! HUD widget that shows it (`NotificationWidget::Update`; drawn by `ui/notify.rs`).
+//! HUD widget that shows it (`NotificationWidget::Update`; drawn by gd-ui's `notify`).
 //!
 //! - the queue is FIFO; `AddUINotification(type, text, clear)` empties it first when `clear` is set. Every
 //!   reversed error sender passes `clear` (`tagTransferStashError`, `tagAscensionAltarFull`,

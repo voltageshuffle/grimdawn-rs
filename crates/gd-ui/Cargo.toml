@@ -1,28 +1,28 @@
-lints.workspace = true
+[package]
+name = "gd-ui"
+version.workspace = true
+edition.workspace = true
+description = "Grim Dawn's in-game UI windows and HUD over gd-ui-kit, gd-game and gd-render: the record-driven window clusters, the rebuild hub, the Esc dispatcher and the presentation state the binary's input systems share"
+license.workspace = true
 
 [lib]
 doctest = false
 
-[package]
-name = "gd-ui"
-version.workspace = true
-edition = "2024"
-description = "Grim Dawn's in-game UI windows and HUD over gd-ui-kit, gd-game and gd-render: the record-driven window clusters, the rebuild hub, the Esc dispatcher and the presentation state the binary's input systems share"
-license = "MIT"
-
 [features]
+# Set by grimdawn's `dev`: the `GD_*` hook reads.
 dev = ["gd-game-core/dev"]
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
 anvil-appcore = { workspace = true }
 anvil-ecs = { workspace = true }
-anvil-base = { workspace = true }
-anvil-utils = { workspace = true }
-anvil-tasks = { workspace = true }
-anvil-app = { workspace = true }
+anvil-gfx = { workspace = true, features = ["ui"] }
 anvil-platform = { workspace = true }
 anvil-scene = { workspace = true }
-anvil-gfx = { workspace = true, features = ["ui"] }
+anvil-tasks = { workspace = true }
+anvil-utils = { workspace = true }
 gd-formats = { path = "../gd-formats" }
 gd-game = { path = "../gd-game" }
 gd-game-actors = { path = "../gd-game-actors" }
@@ -32,3 +32,6 @@ gd-rules = { path = "../gd-rules" }
 gd-sim = { path = "../gd-sim" }
 gd-story = { path = "../gd-story" }
 gd-ui-kit = { path = "../gd-ui-kit" }
+
+[lints]
+workspace = true

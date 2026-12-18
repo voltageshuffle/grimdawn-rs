@@ -690,7 +690,7 @@ impl CharPose {
 
 /// The mesh `body` names in `meshes`: a held handle always names a stored mesh.
 pub fn mesh_of<'a>(meshes: &'a Assets<Msh>, body: &Handle<Msh>) -> &'a Msh {
-    meshes.get(body).expect("a held body is stored")
+    meshes.get(body).unwrap()
 }
 
 /// The centre of `body`'s bind-pose bounding box, the origin without one.
@@ -1034,7 +1034,7 @@ impl Character {
                     let Some(h) = resolve_clip(&mut cold.clips, data, cache, e) else {
                         return 0.0;
                     };
-                    let a = cache.store.get(&h).expect("a held clip is stored");
+                    let a = cache.store.get(&h).unwrap();
                     let (n, fps) = (a.num_frames as f32, a.frame_rate as f32);
                     let track = a.tracks.iter().find(|t| t.bone.eq_ignore_ascii_case(root));
                     match track.and_then(|t| Some((t.keys.first()?, t.keys.last()?))) {
@@ -1534,7 +1534,6 @@ fn wanted_type(s: CharState, anims: &AnimSet) -> &'static [AnimType] {
 
 /// `Animate` advances the animations and dispatches their callbacks before the gameplay readers (hit point
 /// → damage in one tick); `Drive` runs after the frame's requesters.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CharacterStage {
     Drive,
     Animate,

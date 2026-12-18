@@ -28,7 +28,7 @@ pub(super) struct RipplePush {
     pub(super) _pad: [u32; 2],
 }
 
-anvil_base::unsafe_pod!(RipplePush);
+anvil_platform::unsafe_pod!(RipplePush);
 
 pub struct RipplePipelines {
     pipeline: gpu::RenderPipeline,

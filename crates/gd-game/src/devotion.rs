@@ -15,11 +15,11 @@
 //!   (`SkillManager::ReadProperties`), must be a skill with a level, and the profile needs more than one
 //!   `skillExperienceLevels` entry; an unbound power gains none).
 //!
-//! A shrine counts as discovered within 50 m of the player (`StaticShrine::UpdateSelf`, not `bindRadius`; there it also
-//! unlocks tutorial page [`SHRINE_TUTORIAL`]); a
-//! `<difficulty>Locked` shrine stays locked until a quest script calls `shrine:SetLocked(false)`
-//! ([`story_devotion`]); the XP reward goes through `Character::ReceiveExperience` (source 2, as quest XP); the
-//! loot is thrown one item at a time from the shrine's drop point (`StaticShrine::GetLootDropCoords`).
+//! A shrine counts as discovered within 50 m of the player (`StaticShrine::UpdateSelf`, not `bindRadius`; there it
+//! also unlocks tutorial page [`SHRINE_TUTORIAL`]); a `<difficulty>Locked` shrine stays locked until a quest script
+//! calls `shrine:SetLocked(false)` ([`story_devotion`]); the XP reward goes through `Character::ReceiveExperience`
+//! (source 2, as quest XP); the loot is thrown one item at a time from the shrine's drop point
+//! (`StaticShrine::GetLootDropCoords`).
 //!
 //! Shrine window:
 //! * Using an unrestored shrine sends `EngageShrineRequest`: a locked shrine answers `tagShrineLocked`, one
@@ -850,7 +850,7 @@ pub fn story_devotion(
             });
             info!(
                 "devotion: shrine ",
-                sh.record.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(sh.record.as_str()),
                 " ",
                 if locked { "locked" } else { "unlocked" }
             );
@@ -902,7 +902,7 @@ pub fn power_experience(
         if e.0 != before {
             info!(
                 "devotion: ",
-                power.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(power.as_str()),
                 " reached level ",
                 e.0
             );

@@ -10,7 +10,7 @@ fn kill_condition(g: &TestGame, quest: &str, kind: u32) -> (usize, usize, usize,
     let rt = g.app.world().non_send::<StoryRuntime>();
     let story = &rt.story;
     let defs = &story.quests.defs;
-    let qi = defs.by_path(quest).expect(quest);
+    let qi = defs.by_path(quest).unwrap();
     for (ti, t) in defs.list[qi].quest.tasks.iter().enumerate() {
         for (oi, o) in t.objectives.iter().enumerate() {
             for (ci, c) in o.conditions.iter().flat_map(|c| c.list.iter().enumerate()) {
@@ -47,7 +47,7 @@ fn creature(g: &TestGame, want: impl Fn(&Kill) -> bool) -> String {
     names
         .into_iter()
         .find(|n| want(&Kill::of_record(db, gd_formats::sym::Sym::new(n))))
-        .expect("a matching creature")
+        .unwrap()
         .to_owned()
 }
 

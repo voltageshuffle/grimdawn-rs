@@ -6,7 +6,6 @@ use crate::prelude::*;
 pub struct PetSelection(pub Vec<Entity>);
 anvil_ecs::resources!(PetSelection);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PetInputSet;
 anvil_ecs::system_sets!(PetInputSet);
 

@@ -53,14 +53,14 @@
 //! on key 16 and otherwise forwards to it; the pane's and the buttons' (`UIWidget::HandleKeyEvent`) only forward keys
 //! 21 / 22 to their parent. The window never binds a hot slot: `PlayerHotSlotCtrl::SetHotSlot` / `SetPrimarySlot` /
 //! `SetSecondarySlot` are called from `HotSlotButton::SetOption` alone, whose callers are the HUD's slot pick list
-//! (`ui::hotbar_pick`, `gd_game_actors::hotbar`). Reclamation mode (at a spirit guide, `ui::reclamation`, rules
+//! (`crate::hotbar_pick`, `gd_game_actors::hotbar`). Reclamation mode (at a spirit guide, `crate::reclamation`, rules
 //! `gd_sim::reclamation`): the reallocation background without the class image, red / green frames, the money and price
 //! texts, a click refunds a point and the tooltip ends in the reclaim line.
 //!
 //! Stacking: the local map and the quest journal can open over this window (their policy rows don't close it)
 //! and draw above it, so [`clicks`] and [`tooltip`] ignore a cursor inside either ([`Above`]).
 //!
-//! Sounds: the close, tab, devotion, undo, mastery and skill buttons register their `soundNameDown` (`ui/widgets.rs`).
+//! Sounds: the close, tab, devotion, undo, mastery and skill buttons register their `soundNameDown` (`gd_ui_kit::widgets`).
 //!
 //! PORT: the tab segments size to their (localised) titles (`gd_ui_kit::layout::tab_strip`,
 //! contiguous, centred on the stock strip's centre) and the undo button auto-sizes to its

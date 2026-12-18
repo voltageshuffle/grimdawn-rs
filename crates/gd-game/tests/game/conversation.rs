@@ -16,7 +16,7 @@ fn setup() -> Option<(TestGame, Entity)> {
         let story = &mut rt.story;
         let conv = (0..story.dialogs.len() as u32)
             .find(|&c| story.has_speech(c))
-            .expect("some conversation has something to say for a new character");
+            .unwrap();
         story.entities.insert(
             NPC,
             ObjClass::Npc,
@@ -58,7 +58,7 @@ fn talking_opens_and_walking_away_or_close_ends_it() {
         .world_mut()
         .write_message(ConversationRequest::Talk(NPC));
     g.step();
-    let v = view(&g).expect("the conversation opens");
+    let v = view(&g).unwrap();
     assert!(v.npc == NPC);
     // The name line's faction icon: the merchant's `faction_survivors.dbr`.
     let icon = |g: &TestGame| {

@@ -32,7 +32,6 @@ pub struct OptionsWindow {
 }
 anvil_ecs::resources!(OptionsWindow);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionsInputSet;
 anvil_ecs::system_sets!(OptionsInputSet);
 
@@ -63,7 +62,7 @@ impl Tab {
 }
 
 impl OptionsWindow {
-    /// The shared Esc dispatcher's close (`ui::esc_dispatcher`): the waiting rebind cell first,
+    /// The shared Esc dispatcher's close (`crate::esc_dispatcher`): the waiting rebind cell first,
     /// then an open list, then the window itself. Whether something closed.
     pub fn escape(&mut self) -> bool {
         if !self.open {

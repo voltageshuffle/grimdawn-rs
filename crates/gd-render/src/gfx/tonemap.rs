@@ -28,7 +28,7 @@ pub(super) struct TonemapPush {
     pub(super) enabled: u32,
 }
 
-anvil_base::unsafe_pod!(TonemapPush);
+anvil_platform::unsafe_pod!(TonemapPush);
 
 pub struct TonemapPass {
     pipeline: gpu::RenderPipeline,

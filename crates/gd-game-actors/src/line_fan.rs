@@ -385,7 +385,7 @@ fn update(
         if let Some(fan) = create(&mut commands, &data, &nav, &coll, l, (tf, body), alternate) {
             debug!(
                 "line fan ",
-                crate::leaf(l.skill.as_str()),
+                gd_game_core::leaf(l.skill.as_str()),
                 ": ",
                 fan.lines.len(),
                 " lines, ",
@@ -499,7 +499,7 @@ fn update(
                 if !new.is_empty() {
                     debug!(
                         "line fan ",
-                        crate::leaf(fan.skill.as_str()),
+                        gd_game_core::leaf(fan.skill.as_str()),
                         " line ",
                         i,
                         " hits ",
@@ -539,7 +539,7 @@ fn update(
                 if !burst.is_empty() {
                     debug!(
                         "line fan ",
-                        crate::leaf(fan.skill.as_str()),
+                        gd_game_core::leaf(fan.skill.as_str()),
                         " line ",
                         i,
                         " bursts on ",

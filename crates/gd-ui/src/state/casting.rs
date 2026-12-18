@@ -16,7 +16,6 @@ pub struct ClickKeys<'w> {
 }
 
 /// The world-click input of casting, in order: `Cursor` records the world point, `Armed` handles an armed slot's click, `Cast` the key / button casts. The UI systems that must see the mouse first order before these.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CastInputStage {
     Cursor,
     Armed,

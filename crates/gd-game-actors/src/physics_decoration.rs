@@ -182,7 +182,6 @@ fn toss_objects(
 }
 
 /// What reacts to a toss orders after `Toss`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PhysicsDecorationStage {
     Toss,
 }

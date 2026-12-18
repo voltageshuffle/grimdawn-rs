@@ -89,12 +89,12 @@ fn mod_id(db: &Database) -> usize {
 }
 
 /// The identities of the mods seen, by first use; slot 0 stays free for the install.
-static MOUNTED: [core::sync::atomic::AtomicUsize; MOUNTS] =
-    [const { core::sync::atomic::AtomicUsize::new(0) }; MOUNTS];
+static MOUNTED: [anvil_platform::sync::atomic::AtomicUsize; MOUNTS] =
+    [const { anvil_platform::sync::atomic::AtomicUsize::new(0) }; MOUNTS];
 
 /// A small index for the active mod: 0 for the install, `MOUNTS` when the table is full.
 fn mount_index(db: &Database) -> usize {
-    use core::sync::atomic::Ordering::Relaxed;
+    use anvil_platform::sync::atomic::Ordering::Relaxed;
     let id = mod_id(db);
     if id == 0 {
         return 0;

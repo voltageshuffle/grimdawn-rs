@@ -1,15 +1,18 @@
-lints.workspace = true
+[package]
+name = "gd-rules"
+version.workspace = true
+edition.workspace = true
+description = "Grim Dawn's pure rules leaf: equations, game mode, factions and the engine RNG, shared by gd-sim and gd-story"
+license.workspace = true
 
 [lib]
 doctest = false
 
-[package]
-name = "gd-rules"
-version.workspace = true
-edition = "2024"
-description = "Grim Dawn's pure rules leaf: equations, game mode, factions and the engine RNG, shared by gd-sim and gd-story"
-license = "MIT"
-
 [dependencies]
-gd-formats = { path = "../gd-formats" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
 anvil-platform = { workspace = true }
+gd-formats = { path = "../gd-formats" }
+
+[lints]
+workspace = true

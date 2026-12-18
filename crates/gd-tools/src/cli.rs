@@ -9,10 +9,11 @@
 use anvil_platform::borrow::ToOwned;
 use anvil_platform::error::{Context, Result};
 use anvil_platform::format;
+use anvil_platform::parse::Parse;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::string::String;
 use anvil_platform::vec::Vec;
 use anvil_platform::{bail, println, text};
-use core::str::FromStr;
 
 pub struct Args {
     rest: Vec<String>,
@@ -46,13 +47,12 @@ impl Args {
     }
 
     /// The value of `--name <value>` or `--name=<value>` (removed), parsed.
-    pub fn opt<T: FromStr>(&mut self, name: &str) -> Result<Option<T>> {
+    pub fn opt<T: Parse>(&mut self, name: &str) -> Result<Option<T>> {
         let Some(value) = self.opt_str(name)? else {
             return Ok(None);
         };
         value
-            .parse()
-            .ok()
+            .parse_as()
             .with_context(|| text!(name, " ", value, ": not a valid value"))
             .map(Some)
     }
@@ -82,32 +82,27 @@ impl Args {
         Ok(Some(value))
     }
 
-    fn next(&mut self) -> Option<String> {
+    /// The next positional, if any.
+    pub fn optional(&mut self) -> Option<String> {
         let i = self.rest.iter().position(|a| !a.starts_with("--"))?;
         Some(self.rest.remove(i))
     }
 
     /// The sub-command: the first positional.
     pub fn command(&mut self) -> Result<String> {
-        self.next().context("missing command (see --help)")
-    }
-
-    /// The next positional, if any.
-    pub fn optional(&mut self) -> Option<String> {
-        self.next()
+        self.optional().context("missing command (see --help)")
     }
 
     /// The next positional, named `what` in the error.
     pub fn arg(&mut self, what: &str) -> Result<String> {
-        self.next()
+        self.optional()
             .with_context(|| format!("missing <", what, "> (see --help)"))
     }
 
     /// Like [`Args::arg`], parsed.
-    pub fn parse<T: FromStr>(&mut self, what: &str) -> Result<T> {
+    pub fn parse<T: Parse>(&mut self, what: &str) -> Result<T> {
         let s = self.arg(what)?;
-        s.parse()
-            .ok()
+        s.parse_as()
             .with_context(|| text!("<", what, "> ", s, ": not a valid value"))
     }
 

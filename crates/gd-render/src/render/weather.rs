@@ -4,7 +4,6 @@ use crate::prelude::*;
 use gd_sim::weather::{Adjust, Weather};
 
 /// The weather driver's system set: `water::update_ripples` runs after it.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WeatherSet;
 anvil_ecs::system_sets!(WeatherSet);
 

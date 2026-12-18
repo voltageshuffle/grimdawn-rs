@@ -10,7 +10,7 @@
 
 use super::Geom;
 use super::tables::RFI;
-use core::arch::x86_64::*;
+use anvil_platform::arch::*;
 
 /// One packet's reconstruction inputs. All pointers are live for the job; `cur` is a buffer distinct from `prev`
 /// and `gold`; `coded`, `mode`, `mv`, `ncoef` have an entry per block id and `coef` 64 per block id.
@@ -31,20 +31,17 @@ pub struct Job {
 }
 
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn load8(p: *const u8) -> __m128i {
     unsafe { _mm_loadl_epi64(p.cast()) }
 }
 
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn store8(p: *mut u8, v: __m128i) {
     unsafe { _mm_storel_epi64(p.cast(), v) }
 }
 
 /// `x * C >> 16` for the unsigned constant `C`.
 #[inline]
-#[target_feature(enable = "avx2")]
 fn mulc<const C: i32>(x: __m128i) -> __m128i {
     if C < 32768 {
         _mm_mulhi_epi16(x, _mm_set1_epi16(C as i16))
@@ -56,7 +53,6 @@ fn mulc<const C: i32>(x: __m128i) -> __m128i {
 
 /// The 1D inverse DCT of section 7.9.3.1 on eight lanes at once: `y[i]` holds coefficient `i` of each lane.
 #[inline]
-#[target_feature(enable = "avx2")]
 fn idct8(y: [__m128i; 8]) -> [__m128i; 8] {
     const C1: i32 = 64277;
     const C2: i32 = 60547;
@@ -103,7 +99,6 @@ fn idct8(y: [__m128i; 8]) -> [__m128i; 8] {
 }
 
 #[inline]
-#[target_feature(enable = "avx2")]
 fn transpose8(r: [__m128i; 8]) -> [__m128i; 8] {
     let a0 = _mm_unpacklo_epi16(r[0], r[1]);
     let a1 = _mm_unpackhi_epi16(r[0], r[1]);
@@ -136,7 +131,6 @@ fn transpose8(r: [__m128i; 8]) -> [__m128i; 8] {
 /// The residual rows (row `r` counted from the bottom of the block) of the block whose transposed dequantised
 /// AC coefficients are at `coef` (slot 0 holds zero and takes `dc`), and zeroes the coefficients.
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn idct_block(coef: *mut i16, dc: i16) -> [__m128i; 8] {
     let z = _mm_setzero_si128();
     let mut v = [z; 8];
@@ -159,7 +153,6 @@ unsafe fn idct_block(coef: *mut i16, dc: i16) -> [__m128i; 8] {
 /// `pred + res` clamped to a byte, row by row; stored row `j` (top first) takes residual row `7 - j`. `M`: 0 the
 /// constant 128, 1 the block at `p1`, 2 the floor average of the blocks at `p1` and `p2` (row stride `ps`).
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn store<const M: u8>(
     dst: *mut u8,
     stride: usize,
@@ -231,7 +224,6 @@ impl Job {
     ///
     /// # Safety
     /// The pointers of the job are valid for the whole frame.
-    #[target_feature(enable = "avx2")]
     pub unsafe fn run(&self, pli: usize) {
         let g = &self.planes[pli];
         let stride = g.w;
@@ -264,7 +256,6 @@ impl Job {
     }
 
     #[inline]
-    #[target_feature(enable = "avx2")]
     unsafe fn block(&self, pli: usize, bx: usize, top: usize, f: usize, dst: *mut u8) {
         let g = &self.planes[pli];
         let stride = g.w;

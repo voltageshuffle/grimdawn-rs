@@ -66,6 +66,9 @@
 
 use anvil_ecs::entity::Entity;
 use anvil_platform::collections::HashMap;
+#[cfg(not(feature = "world-instanced"))]
+use anvil_platform::slice::SliceExt as _;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 use anvil_scene::assets::AssetId;
 use anvil_scene::math::Mat4;
@@ -112,9 +115,8 @@ impl WorldVariant {
 }
 
 /// The opaque draws' distance band: the bits of the squared distance above this shift, i.e. two bands per doubling
-/// (a factor 1.19 of the distance). Within a band the draws go by pipeline. Measured at Kurnhold (1080p, ultra):
-/// 5.6 → 5.1 ms GPU inside a building against the pipeline-first order, 5.2 → 4.9 at the spawn; one band per
-/// doubling and the plain distance order are both slower.
+/// (a factor 1.19 of the distance). Within a band the draws go by pipeline. Faster on the GPU than the
+/// pipeline-first order, one band per doubling, or the plain distance order.
 #[cfg(not(feature = "world-instanced"))]
 const ORDER_BAND_SHIFT: u32 = 22;
 
@@ -356,7 +358,7 @@ fn build_variant(
         Some("fragment")
     };
     let mut target = state::target(format, blend);
-    target[0].as_mut().expect("one target").write_mask = write_mask;
+    target[0].as_mut().unwrap().write_mask = write_mask;
     let depth = state::depth(depth_format, v.depth_compare, v.depth_write);
     Ok(pipeline::create(
         gfx,
@@ -408,7 +410,7 @@ pub(super) struct CullRecord {
 }
 
 #[cfg(feature = "world-gpu-driven")]
-anvil_base::unsafe_pod!(CullRecord);
+anvil_platform::unsafe_pod!(CullRecord);
 
 #[cfg(feature = "world-gpu-driven")]
 const NO_BATCH: u32 = u32::MAX;
@@ -450,7 +452,7 @@ pub(super) struct CullPush {
 }
 
 #[cfg(feature = "world-gpu-driven")]
-anvil_base::unsafe_pod!(CullPush);
+anvil_platform::unsafe_pod!(CullPush);
 
 /// The buffers of one frame slot, grown when a frame needs more.
 #[cfg(feature = "world-gpu-driven")]
@@ -543,7 +545,7 @@ pub(super) struct WorldPush {
     pub(super) _pad: u32,
 }
 
-anvil_base::unsafe_pod!(WorldPush);
+anvil_platform::unsafe_pod!(WorldPush);
 
 /// One material's record (`WorldMaterial` of gd_world.slang): its params and the bindless indices of its
 /// textures and samplers, in the order base, bump, glow, detail, snow base, snow normal.
@@ -555,7 +557,7 @@ pub(super) struct WorldMaterial {
     pub(super) smp: [u32; 6],
 }
 
-anvil_base::unsafe_pod!(WorldMaterial);
+anvil_platform::unsafe_pod!(WorldMaterial);
 
 #[derive(Default)]
 pub struct WorldFrame {
@@ -563,6 +565,9 @@ pub struct WorldFrame {
     draws: Vec<RecordedDraw>,
     /// The transparent draws of [`Self::prepare`]'s sort, kept for their capacity.
     transparent: Vec<RecordedDraw>,
+    /// [`Self::prepare`]'s radix sort scratch, kept for its capacity.
+    #[cfg(not(feature = "world-instanced"))]
+    sort_scratch: Vec<RecordedDraw>,
     /// [`Self::prepare`]'s per-draw records in collection order (the arena copy is `push.draws`); a draw's slot is
     /// its record's index (`world-instanced`: its index in `draws`).
     records: Vec<DrawData>,
@@ -631,20 +636,18 @@ struct RecordedDraw {
 }
 
 impl RecordedDraw {
+    /// Depth-writing first, then distance band, pipeline and distance, packed for a stable radix sort (equal keys
+    /// stay in slot order). The band is the distance's top bits, so its low [`ORDER_BAND_SHIFT`] bits finish it.
     #[cfg(not(feature = "world-instanced"))]
-    fn order_key(&self) -> (bool, u32, u32, u32, usize) {
+    fn order_key(&self) -> u64 {
         if self.variant.depth_write {
-            // A squared distance is >= 0: its bit pattern orders like the value.
+            // A squared distance is >= 0: its bit pattern orders like the value, bit 31 clear (63 key bits).
             let distance = self.distance.to_bits();
-            (
-                false,
-                distance >> ORDER_BAND_SHIFT,
-                self.pipeline.unwrap_or(u32::MAX),
-                distance,
-                self.slot,
-            )
+            (u64::from(distance >> ORDER_BAND_SHIFT) << (32 + ORDER_BAND_SHIFT))
+                | (u64::from(self.pipeline.unwrap_or(u32::MAX)) << ORDER_BAND_SHIFT)
+                | u64::from(distance & ((1 << ORDER_BAND_SHIFT) - 1))
         } else {
-            (true, 0, 0, 0, self.slot)
+            1 << 63
         }
     }
 
@@ -749,7 +752,7 @@ impl WorldFrame {
         if total > 0 {
             let size = total as usize * core::mem::size_of::<Bone>();
             let (bytes, range) = arena.alloc(size);
-            let block: &mut [Bone] = anvil_base::pod::cast_slice_mut(&mut bytes[..size]);
+            let block: &mut [Bone] = anvil_platform::pod::cast_slice_mut(&mut bytes[..size]);
             let (starts, palettes) = (&self.skin_starts, &skins.palettes);
             ComputeTaskPool::get_or_init(TaskPool::default).par_chunks_mut(
                 block,
@@ -1063,7 +1066,7 @@ impl WorldFrame {
             }
             !transparent
         });
-        tail.sort_unstable_by(|a, b| {
+        tail.unstable_sort_by(|a, b| {
             b.distance
                 .total_cmp(&a.distance)
                 .then_with(|| {
@@ -1075,7 +1078,12 @@ impl WorldFrame {
                 })
                 .then(a.slot.cmp(&b.slot))
         });
-        self.draws.sort_unstable_by_key(RecordedDraw::order_key);
+        // u64 keys, thousands of draws a frame.
+        #[cfg(not(feature = "world-instanced"))]
+        self.draws
+            .radix_sort_by_key(&mut self.sort_scratch, RecordedDraw::order_key);
+        #[cfg(feature = "world-instanced")]
+        self.draws.unstable_sort_by_key(RecordedDraw::order_key);
         self.draws.extend_from_slice(&tail);
         self.transparent = tail;
         // Records and masks in draw order: a draw's slot is its index, so equal consecutive draws are one run.
@@ -1128,10 +1136,7 @@ impl WorldFrame {
             }
             let batch = cull.commands.len() as u32;
             cull.commands.push(gpu::DrawIndexedIndirectCommand {
-                index_count: meshes
-                    .get(draws[start].mesh)
-                    .expect("a recorded draw has its mesh")
-                    .index_count,
+                index_count: meshes.get(draws[start].mesh).unwrap().index_count,
                 instance_count: 0,
                 first_index: 0,
                 vertex_offset: 0,
@@ -1160,7 +1165,7 @@ impl WorldFrame {
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::INDIRECT | gpu::BufferUsages::COPY_DST,
             "gd_world_cull_commands",
         );
-        gfx.write_buffer(commands, 0, anvil_base::pod::cast_slice(&cull.commands));
+        gfx.write_buffer(commands, 0, anvil_platform::pod::cast_slice(&cull.commands));
         let draws_out = grown(
             gfx,
             &mut buffers.draws,
@@ -1347,7 +1352,7 @@ impl WorldFrame {
             }
             if cur_pipeline != Some(index) {
                 #[cfg(feature = "dev")]
-                mark_group(_marks, pass, &mut group, Some(&draw.variant));
+                mark_group(_marks, pass, &mut group, &draw.variant);
                 pass.set_pipeline(p.pipelines[index as usize]);
                 cur_pipeline = Some(index);
                 // The whole push after a pipeline change: another drawer recording into the pass may have changed it.
@@ -1364,7 +1369,7 @@ impl WorldFrame {
                 while i < end && draws[i].batch == draw.batch {
                     i += 1;
                 }
-                let commands = self.cull.command_buffer.expect("opaque draws have a batch");
+                let commands = self.cull.command_buffer.unwrap();
                 pass.draw_indexed_indirect(
                     commands.range(
                         u64::from(draw.batch) * u64::from(gpu::DrawIndexedIndirectCommand::STRIDE),
@@ -1388,32 +1393,24 @@ impl WorldFrame {
             }
             pass.draw_indexed(0..gpu.index_count, 0, slot..slot + count);
         }
-        #[cfg(feature = "dev")]
-        mark_group(_marks, pass, &mut group, None);
     }
 }
 
-/// Ends the running group's GPU time with its mark when `next` (`None`: the pass's end) starts another.
-/// Groups: the depth-writing opaque draws, and the blended / non-depth-writing ones.
+/// Starts `next`'s group ([`super::driver::gpu_section_pass`]: its GPU time and profiler label) when it differs
+/// from the running one. Groups: the depth-writing opaque draws, and the blended / non-depth-writing ones.
 #[cfg(feature = "dev")]
 fn mark_group(
     marks: &mut super::driver::GpuMarks<'_>,
     pass: &mut gpu::RenderPass<'_>,
     group: &mut Option<usize>,
-    next: Option<&WorldVariant>,
+    next: &WorldVariant,
 ) {
-    const LABELS: [&str; 2] = ["w_opaque", "w_blend"];
-    let Some(times) = marks.as_deref_mut() else {
-        return;
-    };
-    let next = next.map(|v| usize::from(!v.depth_write || v.blend.is_some() || v.fade.is_some()));
-    if next == *group {
-        return;
+    const LABELS: [&core::ffi::CStr; 2] = [c"w_opaque", c"w_blend"];
+    let next = usize::from(!next.depth_write || next.blend.is_some() || next.fade.is_some());
+    if *group != Some(next) {
+        super::driver::gpu_section_pass(marks, pass, LABELS[next]);
+        *group = Some(next);
     }
-    if let Some(g) = *group {
-        times.mark_pass(pass, LABELS[g]);
-    }
-    *group = next;
 }
 
 /// The material's six textures in the record's order (base, bump, glow, detail, snow base, snow normal); a

@@ -464,7 +464,7 @@ impl SkillKit {
             .get(rec, || anvil_platform::sync::Mutex::new(Vec::new()))
             .unwrap();
         let mut kits = kits.lock();
-        match kits.binary_search_by_key(&level, |k| k.0) {
+        match kits.search_by_key(&level, |k| k.0) {
             Ok(i) => kits[i].1,
             Err(i) => {
                 let kit: &'static Self = Box::leak(Box::new(Self::bake(data, rec, level)));
@@ -1166,7 +1166,6 @@ impl MonsterSkills {
 }
 
 /// The monster skill pipeline's stages: `Init` creates a monster's skills, `Choose` picks what it casts.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MonsterSkillStage {
     Init,
     Choose,
@@ -1398,7 +1397,7 @@ pub fn start(
         );
     }
     crate::casting::begin_pfx(commands, e, skill, rec, &[]);
-    debug!("monster ", e, ": ", crate::leaf(skill.as_str()));
+    debug!("monster ", e, ": ", gd_game_core::leaf(skill.as_str()));
 }
 
 /// A toggle switches on with the cast animation, a timed buff is cast.
@@ -1424,7 +1423,7 @@ fn use_self_buff(
         );
         ms.toggle_on(r, s, li);
         sync_damage_auras(commands, data, e, ms);
-        debug!("monster ", e, ": toggles ", crate::leaf(s.as_str()));
+        debug!("monster ", e, ": toggles ", gd_game_core::leaf(s.as_str()));
     } else {
         let here = tf.translation;
         start(commands, data, e, tf, ch, s, li, Kind::Buff, here, None);
@@ -1527,7 +1526,7 @@ pub(crate) fn choose_skills(
     mut commands: Commands,
     (mut scratch, mut monster_targets): (
         Local<gd_sim::nav::PathScratch>,
-        Local<anvil_ecs::entity::EntityHashMap<(Transform, f32)>>,
+        Local<anvil_platform::collections::IdMap<Entity, (Transform, f32)>>,
     ),
     time: Res<Time>,
     data: Res<GameData>,
@@ -2263,7 +2262,12 @@ fn buff_allies(
         };
         let Some(t) = pick.map(|a| a.e) else { continue };
         ms.used(&profiles, &data, cb, skill, li);
-        debug!("monster buff ", crate::leaf(inner.as_str()), " on ", t);
+        debug!(
+            "monster buff ",
+            gd_game_core::leaf(inner.as_str()),
+            " on ",
+            t
+        );
         let cast = AllyCast {
             caster: e,
             target: t,
@@ -2332,7 +2336,7 @@ fn ally_casts_land(
             {
                 debug!(
                     "ally buff ",
-                    crate::leaf(c.skill.as_str()),
+                    gd_game_core::leaf(c.skill.as_str()),
                     " on ",
                     c.caster
                 );
@@ -2346,7 +2350,7 @@ fn ally_casts_land(
         };
         match c.buff {
             Some((name, secs)) => {
-                debug!("ally buff ", crate::leaf(name.as_str()), " on ", on);
+                debug!("ally buff ", gd_game_core::leaf(name.as_str()), " on ", on);
                 // `Skill_BuffOther::TargetResult`: the buff, then the profile's bonus.
                 if let Some(brec) = data.db.get_sym(name) {
                     crate::casting::Bonus::of_record(data.db, brec, c.level_index, &[])
@@ -2372,7 +2376,7 @@ fn ally_casts_land(
                     .queue(&mut commands, on);
                 debug!(
                     "monster heal ",
-                    crate::leaf(c.skill.as_str()),
+                    gd_game_core::leaf(c.skill.as_str()),
                     " on ",
                     c.target
                 );

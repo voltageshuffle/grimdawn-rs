@@ -65,7 +65,6 @@ use super::text::FontCache;
 use super::window::{Bar, BarHold, ScrollOwner, ScrollThumb, bar_held, pane, scrollbar_live};
 use crate::prelude::*;
 use crate::state::inventory::UiCapture;
-use core::hash::Hash;
 use gd_formats::options::Opt;
 use gd_formats::save::item::Item;
 use gd_formats::ui::{Rect as URect, TextBox, WindowDef};
@@ -79,7 +78,6 @@ use tracker::*;
 pub const TRACKER: &str = "records/ui/quest/questwidget.dbr";
 pub const JOURNAL: &str = "records/ingameui/questwindow/questwindow.dbr";
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct QuestSet;
 anvil_ecs::system_sets!(QuestSet);
 

@@ -56,8 +56,6 @@ pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
                 check(Opt::AutoItemTooltips, "tagGameplayOption03"),
                 check(Opt::SortConfirmBypass, "tagHUDOption09"),
                 check(Opt::NewItemHighlight, "tagHUDOption22"),
-                // PORT: the HUD FPS counter lives with the other interface toggles (the engine has no tag for it).
-                check(Opt::ShowFPS, "Show FPS"),
             ],
             vec![
                 check(Opt::TargetOutline, "tagGameplayOption14"),
@@ -127,8 +125,6 @@ pub(super) fn page(tab: Tab) -> Vec<Vec<Ctl>> {
                 check(Opt::SyncToRefresh, "tagVideoOption11"),
                 check(Opt::DetailObjects, "tagVideoOption09"),
                 check(Opt::Ambientocclusion, "tagVideoOption15"),
-                // PORT: the frame limiter (literal English label; the engine has no tag for it).
-                drop(Shown::MaxFps, "FPS Limit"),
             ],
             vec![
                 check(Opt::AdvancedEffects, "tagVideoOption08"),
@@ -176,7 +172,6 @@ const DROP_MIN: f32 = 60.0;
 fn drop_bw(s: Shown, f: f32) -> f32 {
     let nat = match s {
         Shown::OutputDevice | Shown::InputDevice => return 400.0,
-        Shown::MaxFps => 110.0,
         _ => 200.0,
     };
     DROP_MIN + (nat - DROP_MIN) * f
@@ -566,15 +561,6 @@ pub(super) fn shown_text(s: Shown, o: &GameOptions, ctx: &ChoiceCtx) -> String {
             let (tag, en) = MOVEMENT[o.int(Opt::MovementType).clamp(0, 2) as usize];
             label(ctx, tag, en)
         }
-        // PORT: the frame-limiter cap; a value no row carries shows as its number (like a resolution).
-        Shown::MaxFps => {
-            let n = o.int(Opt::MaxFPS);
-            if n <= 0 {
-                label(ctx, "tagOptionOff", "Off")
-            } else {
-                format!(n)
-            }
-        }
     }
 }
 
@@ -586,9 +572,6 @@ pub(super) const QUALITY: [(&str, &str); 5] = [
     ("tagVideoLevel04", "very high"),
     ("tagVideoLevel06", "ultra"),
 ];
-
-/// PORT: the `maxFPS` dropdown's caps, after the leading Off (0, uncapped).
-const FPS_CAPS: [i32; 5] = [30, 60, 120, 144, 240];
 
 /// The English quality names: the fallback when a tag is missing (an unknown tag keeps medium).
 fn quality_english(tag: &str) -> &'static str {
@@ -631,10 +614,6 @@ pub(super) fn quality_level(o: &GameOptions, k: Opt) -> usize {
 pub(super) fn selected(s: Shown, o: &GameOptions) -> usize {
     let max = level_count(s) - 1;
     match s {
-        Shown::MaxFps => FPS_CAPS
-            .iter()
-            .position(|&n| n == o.int(Opt::MaxFPS))
-            .map_or(0, |i| i + 1),
         Shown::Quality(k) => quality_level(o, k).min(max),
         Shown::Weather if !o.flag(Opt::WeatherEnabled) => 0,
         Shown::Weather => quality_level(o, Opt::WeatherQuality).min(max) + 1,
@@ -679,16 +658,6 @@ pub(super) fn choices(
         Shown::WindowMode => tagged_ints(Opt::ScreenMode, &WINDOW_MODE),
         Shown::ColorBlind => tagged_ints(Opt::Colorblind, &COLOR_BLIND),
         Shown::Movement => tagged_ints(Opt::MovementType, &MOVEMENT),
-        Shown::MaxFps => core::iter::once((
-            label(ctx, "tagOptionOff", "Off"),
-            vec![(Opt::MaxFPS, Value::Int(0))],
-        ))
-        .chain(
-            FPS_CAPS
-                .iter()
-                .map(|&n| (format!(n), vec![(Opt::MaxFPS, Value::Int(n))])),
-        )
-        .collect(),
         Shown::Aniso => [1, 2, 4, 8, 16]
             .into_iter()
             .map(|n| {

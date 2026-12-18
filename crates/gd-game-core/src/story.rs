@@ -112,7 +112,6 @@ pub fn owner_skill_level(data: &GameData, record: &str, skill: &str) -> Option<u
 
 /// `Sync` (the inventory's items into the scripts' state), `Tick` (the scripts run), `Arm` (the story
 /// characters get their fighting state).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoryStage {
     Sync,
     Tick,

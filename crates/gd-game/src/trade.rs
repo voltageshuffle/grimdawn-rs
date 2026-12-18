@@ -267,7 +267,7 @@ pub fn sell_item(
     }
     info!(
         "trade: sold ",
-        item.base_name.rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(&item.base_name),
         " for ",
         sell
     );
@@ -308,7 +308,7 @@ pub fn buy_item(
     if *gold < buy {
         info!(
             "trade: cannot afford ",
-            item.base_name.rsplit('/').next().unwrap_or(""),
+            gd_game_core::leaf(&item.base_name),
             " (",
             buy,
             ")"
@@ -348,7 +348,7 @@ pub fn buy_item(
     }
     info!(
         "trade: bought ",
-        item.base_name.rsplit('/').next().unwrap_or(""),
+        gd_game_core::leaf(&item.base_name),
         " for ",
         buy
     );

@@ -656,20 +656,10 @@ fn sweep_handle(
         .clone()
 }
 
-/// The icon's number as decimal text in `buf` (`""` without one).
-fn icon_text<'a>(i: &StatusIcon, buf: &'a mut [u8; 10]) -> &'a str {
-    let Some((mut n, _)) = i.text else { return "" };
-    let mut at = buf.len();
-    loop {
-        at -= 1;
-        buf[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    // SAFETY: only ASCII digits were written to `buf[at..]`.
-    unsafe { core::str::from_utf8_unchecked(&buf[at..]) }
+/// The icon's number as text (empty without one).
+fn icon_text(i: &StatusIcon) -> anvil_platform::fmt::StrBuf {
+    i.text
+        .map_or_else(anvil_platform::fmt::StrBuf::new, |(n, _)| text!(n))
 }
 
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
@@ -696,7 +686,7 @@ pub fn draw(
         *last = None;
         sweeps.clear();
     }
-    // A resolution / UI-scale change mints a fresh full set (`AdditiveCache`'s rule).
+    // Each resolution / UI scale mints a fresh full set: past the cap the cache starts over.
     if sweeps.len() > 4096 {
         sweeps.clear();
     }
@@ -749,13 +739,7 @@ pub fn draw(
             if let Some(icon) = icons.get(t.0)
                 && parents.get(e).is_ok_and(|p| kept == Some(p.parent()))
             {
-                live.set(
-                    e,
-                    icon_text(icon, &mut [0; 10]),
-                    &mut commands,
-                    &data,
-                    &mut assets,
-                );
+                live.set(e, &icon_text(icon), &mut commands, &data, &mut assets);
             }
         }
         return;
@@ -827,7 +811,7 @@ pub fn draw(
             centre: false,
             tint,
         };
-        let e = ui.live_text(at, icon_text(icon, &mut [0; 10]));
+        let e = ui.live_text(at, &icon_text(icon));
         ui.commands.entity(e).put(IconText(index));
     }
 }

@@ -69,7 +69,7 @@ pub struct DistortFrame {
 }
 
 /// Collect the scene's distortion draws: the `DistortMaterial` meshes (split by
-/// [`PostObjectStyle`], as `hold_distortion`) and the `Blend::Distort` emitters
+/// [`PostObjectStyle`]) and the `Blend::Distort` emitters
 /// (`postRenderStyle`). Meshes keep their query order (the engine's sorted phase);
 /// emitters follow, sorted by shader queue order then emitter index.
 pub fn collect(
@@ -202,7 +202,7 @@ pub(super) struct DistortPush {
     pub(super) frame_smp: u32,
 }
 
-anvil_base::unsafe_pod!(DistortPush);
+anvil_platform::unsafe_pod!(DistortPush);
 
 /// `MeshParams` (`gd_distort_mesh.slang`, six vec4 rows — the material's uniform is
 /// plain data, not Pod, so repacked).
@@ -217,7 +217,7 @@ pub(super) struct MeshParams {
     pub(super) ripple_amplitude: Vec4,
 }
 
-anvil_base::unsafe_pod!(MeshParams);
+anvil_platform::unsafe_pod!(MeshParams);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -229,7 +229,7 @@ pub(super) struct DistortMeshMaterial {
     pub(super) bump_smp: u32,
 }
 
-anvil_base::unsafe_pod!(DistortMeshMaterial);
+anvil_platform::unsafe_pod!(DistortMeshMaterial);
 
 /// One particle draw's record in the frame arena. `params` is the emitter material's FxParams
 /// (x orientVertically, y screenTextureScale, z 1 = additive); `particles` the emitter's data.
@@ -243,7 +243,7 @@ pub(super) struct DistortParticleDraw {
     pub(super) smp: u32,
 }
 
-anvil_base::unsafe_pod!(DistortParticleDraw);
+anvil_platform::unsafe_pod!(DistortParticleDraw);
 
 struct RecordedDraw {
     mesh: AssetId<anvil_scene::mesh::Mesh>,
@@ -307,7 +307,7 @@ impl DistortPass {
                 sample: make(gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST),
             });
         }
-        let frame_index = gfx.view_index(self.frame.as_ref().expect("just built").sample.view);
+        let frame_index = gfx.view_index(self.frame.as_ref().unwrap().sample.view);
         let reverse_z = view.clip_from_view.z_axis.z == 0.0;
         let depth_compare = if reverse_z {
             gpu::vk::CompareOp::GREATER_OR_EQUAL
@@ -441,7 +441,7 @@ impl DistortPass {
                     });
                     let record = self.particle_records.len() as u32 - 1;
                     (
-                        self.particle_pipeline.expect("just built"),
+                        self.particle_pipeline.unwrap(),
                         true,
                         record,
                         // The strip's record index rides in the push constants.
@@ -473,7 +473,7 @@ impl DistortPass {
         } else {
             arena.push_slice(&self.particle_records).address
         };
-        let frame = self.frame.as_ref().expect("just built");
+        let frame = self.frame.as_ref().unwrap();
         let mut any = false;
         for group in &self.groups {
             if group.is_empty() {

@@ -38,7 +38,7 @@ fn setup() -> Option<(TestGame, Entity, Entity)> {
         .db
         .get(POWERUPS)
         .and_then(|r| r.str("conversation").map(str::to_owned))
-        .expect("the Crucible's power-ups NPC (overlay record)");
+        .unwrap();
     g.with_story(|rt| {
         let story = &mut rt.story;
         let conversation = story.dialogs.index_of(&conversation);
@@ -79,7 +79,7 @@ fn setup() -> Option<(TestGame, Entity, Entity)> {
         .app
         .world_mut()
         .query::<(Entity, &gd_game_actors::pets::Pet)>();
-    let hound = q.iter(g.app.world()).next().expect("the hound").0;
+    let hound = q.iter(g.app.world()).next().unwrap().0;
     Some((g, p, hound))
 }
 
@@ -106,7 +106,7 @@ fn click(g: &mut TestGame, rows: &[&str]) {
             .resource::<Conversation>()
             .view
             .clone()
-            .expect("the conversation is open");
+            .unwrap();
         let row = v
             .responses
             .iter()

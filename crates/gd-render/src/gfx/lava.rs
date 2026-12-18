@@ -55,7 +55,7 @@ pub(super) struct LavaParams {
     pub(super) scroll_time: [f32; 4],
 }
 
-anvil_base::unsafe_pod!(LavaParams);
+anvil_platform::unsafe_pod!(LavaParams);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -67,7 +67,7 @@ pub(super) struct LavaPush {
     pub(super) material: u64,
 }
 
-anvil_base::unsafe_pod!(LavaPush);
+anvil_platform::unsafe_pod!(LavaPush);
 
 /// The shader's `LavaMaterial`: params, the bindless indices of the noise, lava, lava normal, ash and ash normal
 /// textures, and their sampler indices in the same order.
@@ -84,7 +84,7 @@ pub(super) struct LavaMaterialRecord {
     pub(super) _pad: [u32; 2],
 }
 
-anvil_base::unsafe_pod!(LavaMaterialRecord);
+anvil_platform::unsafe_pod!(LavaMaterialRecord);
 
 #[derive(Default)]
 pub struct LavaFrame {

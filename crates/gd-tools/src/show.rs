@@ -2,7 +2,6 @@
 //! tuples as `(a, b)`, `Option` as the value or `None`, numbers exactly. Tool-only; the engine types print through
 //! their own `Fmt` / `name()`.
 
-use anvil_platform::borrow::Cow;
 use anvil_platform::fmt::{Fmt, Sink};
 use anvil_platform::string::String;
 use anvil_platform::vec::Vec;
@@ -22,10 +21,7 @@ impl<T: Show> Fmt for Dbg<T> {
 }
 
 /// Shows `items` as `[a, b, c]`.
-pub fn list<'a, T: Show + 'a, S: Sink + ?Sized>(
-    items: impl IntoIterator<Item = &'a T>,
-    out: &mut S,
-) {
+fn list<'a, T: Show + 'a, S: Sink + ?Sized>(items: impl IntoIterator<Item = &'a T>, out: &mut S) {
     out.put_char('[');
     for (i, x) in items.into_iter().enumerate() {
         if i > 0 {
@@ -68,11 +64,6 @@ impl Show for String {
         self.as_str().show(out);
     }
 }
-impl Show for Cow<'_, str> {
-    fn show<S: Sink + ?Sized>(&self, out: &mut S) {
-        (**self).show(out);
-    }
-}
 impl<T: Show + ?Sized> Show for &T {
     fn show<S: Sink + ?Sized>(&self, out: &mut S) {
         (**self).show(out);
@@ -107,17 +98,6 @@ impl<A: Show, B: Show> Show for (A, B) {
         self.0.show(out);
         out.put(", ");
         self.1.show(out);
-        out.put_char(')');
-    }
-}
-impl<A: Show, B: Show, C: Show> Show for (A, B, C) {
-    fn show<S: Sink + ?Sized>(&self, out: &mut S) {
-        out.put_char('(');
-        self.0.show(out);
-        out.put(", ");
-        self.1.show(out);
-        out.put(", ");
-        self.2.show(out);
         out.put_char(')');
     }
 }
@@ -248,11 +228,6 @@ impl Show for gd_formats::anm::TrailerEvent {
     }
 }
 
-impl Show for gd_formats::name::Name {
-    fn show<S: Sink + ?Sized>(&self, out: &mut S) {
-        self.as_str().show(out);
-    }
-}
 impl Show for gd_formats::arz::RawValue {
     fn show<S: Sink + ?Sized>(&self, out: &mut S) {
         use gd_formats::arz::RawValue as V;

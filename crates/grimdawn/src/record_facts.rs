@@ -137,7 +137,7 @@ fn resolve(data: &GameData, fonts: &FontCache, record: &str) -> RecordFact {
         .map(|x| {
             let known = x
                 .strip_prefix("Race")
-                .and_then(|n| n.parse::<i32>().ok())
+                .and_then(|n| n.parse_as::<i32>())
                 .is_some_and(|n| (1..=races).contains(&n));
             tag(&if known {
                 format!("tag", x)

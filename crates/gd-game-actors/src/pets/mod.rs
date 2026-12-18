@@ -32,7 +32,7 @@
 //!
 //! `PetPlayerScaling` pets (totems, turrets, ...; `Skill::CollectCombatParameters`): when the
 //! attacker's leader is a `Player`, that player's accumulator, racial bonuses and skill manager stand
-//! in for the attacker. Port: [`Pet::player_scaling`] makes `combat::apply_hits` attack with the
+//! in for the attacker. PORT: [`Pet::player_scaling`] makes `combat::apply_hits` attack with the
 //! owner's profile; what the pet takes back is defended by its own profile.
 //!
 //! Pet bonus effects ([`PetBonusFx`]): a bonus record's `charFxPakPetNames` (per level) is a

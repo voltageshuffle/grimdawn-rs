@@ -9,6 +9,7 @@
     reexport_test_harness_main = "test_main"
 )]
 
+use anvil_platform::string::StrExt as _;
 use anvil_platform::vec;
 use anvil_platform::vec::Vec;
 use anvil_platform::{fs, println};
@@ -39,7 +40,7 @@ fn tool() -> Result<()> {
     let out = args.arg("out.jpg")?;
     let (tx, tz): (f32, f32) = (args.parse("target_x")?, args.parse("target_z")?);
     let radius: f32 = match args.optional() {
-        Some(s) => s.parse().ok().context("radius: not a number")?,
+        Some(s) => s.parse_as().context("radius: not a number")?,
         None => 150.0,
     };
     args.finish()?;

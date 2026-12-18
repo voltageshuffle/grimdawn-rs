@@ -41,7 +41,7 @@
 //! `timeBetweenAttacks` ms / spell cast speed for `tetherDuration` s from the activation while the
 //! target stays within `maxRange`; each hit lands on the foes within `tetherThickness` of the beam,
 //! the tethered one only with `hurtsTarget` ([`beam_targets`]); the beam shows after the delay.
-//! `PetModifier` is `pets.rs`'s.
+//! `PetModifier` is the pets' (`crate::pets::spawn`).
 use crate::combat::side_of;
 use crate::combat::{HitLanded, MonsterKilled};
 use crate::prelude::*;
@@ -92,7 +92,6 @@ fn kill_and_hit_procs(
 
 /// After the frame's combat / casting writers; `casting::fire_late_procs` fires their procs the
 /// same frame.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SecondarySet;
 anvil_ecs::system_sets!(SecondarySet);
 
@@ -445,7 +444,7 @@ fn activate(
                 }
                 debug!(
                     "tether ",
-                    crate::leaf(sec.as_str()),
+                    gd_game_core::leaf(sec.as_str()),
                     " to ",
                     new.len(),
                     " foes"
@@ -479,9 +478,9 @@ fn activate(
             }
             debug!(
                 "secondary ",
-                crate::leaf(sec.as_str()),
+                gd_game_core::leaf(sec.as_str()),
                 " of ",
-                crate::leaf(m.skill.as_str())
+                gd_game_core::leaf(m.skill.as_str())
             );
             let skill = cast_record(rec, *sec);
             // `AttackRadius` and the chains at the first target, the rest at the coordinates.

@@ -1,36 +1,35 @@
 [alias]
 dev = "run -p grimdawn --features dev"
 dev-build = "build -p grimdawn --features dev"
-# The shipped build, the exact command of the release workflow.
-dist = "build -p grimdawn --profile dist --locked"
-dist-windows = "build -p grimdawn --profile dist-windows --locked"
+# Shipped builds on Anvil's target specs (`engine/targets/`), into `target/<spec>/<profile>/`. Build scripts take the
+# `[host.*]` flags. Development builds stay on the built-in target.
+linux = [
+  "build", "-p", "grimdawn", "--target", "engine/targets/x86_64-anvil-linux-gnu.json", "-Zjson-target-spec",
+  "-Zhost-config", "-Ztarget-applies-to-host", "--config", "target-applies-to-host = false",
+]
+windows = [
+  "build", "-p", "grimdawn", "--target", "engine/targets/x86_64-anvil-windows-msvc.json", "-Zjson-target-spec",
+  "-Zhost-config", "-Ztarget-applies-to-host", "--config", "target-applies-to-host = false",
+]
+# The release workflow's commands.
+linux-dist = "linux --release --locked"
+windows-dist = "windows --release --locked"
 
-# Every build cross-compiles to the host triple, so core is rebuilt for `immediate-abort` (`-Zbuild-std` needs a
-# `--target`) and `[target]` flags skip build scripts, which take `[host]` flags instead.
-# Output: `target/<host triple>/<profile>/`.
-[build]
-target = "host-tuple"
-
-# Every profile: panics abort at once, no message, no location.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
-panic = "immediate-abort"
 
-# Build scripts (the shader build's slangc driver and layout check) run on every shader change.
 [profile.dev.build-override]
 opt-level = 3
-debug = false
 
-# Dependencies, the engine (not a workspace member), `core` and `compiler_builtins` included, run optimised without
-# debug assertions.
+# Dependencies, including the engine, run optimised without debug assertions.
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
 debug-assertions = false
 overflow-checks = false
 
-# The hot game crates, optimised but with their debug assertions.
+# Hot game crates: optimised, debug assertions kept.
 [profile.dev.package.gd-audio]
 opt-level = 3
 
@@ -46,101 +45,49 @@ opt-level = 3
 [profile.dev.package.gd-sim]
 opt-level = 3
 
-# `--release`: shipped optimisation without the shipped flags (tools, quick runs).
-# Fat LTO and one codegen unit: identical generic instantiations (ECS systems) from different crates merge, dead code goes.
 [profile.release]
 strip = "symbols"
 lto = "fat"
-panic = "immediate-abort"
 codegen-units = 1
 
 [profile.release.build-override]
 opt-level = 3
-debug = false
 
-# The shipped Linux build (`cargo dist`): no unwind tables (call-frame info for profilers stays in `.debug_frame` when
-# there is debug info). Static code linked by mold, identical functions folded, no PIE / RELRO / build id /
-# `.eh_frame_hdr`.
-[profile.dist]
-inherits = "release"
-rustflags = [
-  "-Cforce-unwind-tables=no",
-  "-Zmerge-functions=aliases",
-  "-Crelocation-model=static",
-  "-Clink-arg=-fuse-ld=mold",
-  "-Clink-arg=-no-pie",
-  "-Clink-arg=-Wl,-z,pack-relative-relocs",
-  "-Clink-arg=-Wl,--no-eh-frame-hdr",
-  "-Clink-arg=-Wl,--icf=all",
-  "-Clink-arg=-Wl,-z,norelro",
-  "-Clink-arg=-Wl,--build-id=none",
-  "-Clink-arg=-Wl,--hash-style=gnu",
-]
-
-# The shipped Windows build (`cargo dist-windows`): the target requires unwind tables, and the linker is lld-link, so
-# the `dist` flags do not apply.
-[profile.dist-windows]
-inherits = "release"
-
-# `perf record` build (Linux; `scripts/bench`): shipped code and flags, symbols kept; thin LTO and 16 units keep
-# rebuilds quick. Logs come from the `dev` feature.
+# `perf record` build (`scripts/bench`): shipped code with symbols, quick to rebuild.
 [profile.profiling]
-inherits = "dist"
+inherits = "release"
 debug = "line-tables-only"
 strip = "none"
 lto = "thin"
 codegen-units = 16
 
-# rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
-# `/NODEFAULTLIB`: no C runtime; binaries and tests enter at `anvil_platform::entry!`'s own `mainCRTStartup`.
-[target.x86_64-pc-windows-msvc]
-linker = "rust-lld.exe"
-rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=/NODEFAULTLIB"]
-
-# The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+),
-# one binary, so float results match on every machine. Every profile: no panic locations, and `core`'s own Debug
-# impls stay empty (our code has none: `anvil_platform::fmt`).
-# `-nostartfiles`: binaries and tests enter at `anvil_platform::entry`'s own `_start`, not glibc's start files.
+# `-Cpanic=abort` is here, not in a profile, so build scripts and tests get it too. `-nostartfiles`: entry is
+# `anvil_platform::entry`'s `_start`. `--jobs-frontend` is set only here: rustc refuses it twice and Cargo joins this
+# list with the engine's.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=-nostartfiles"]
+rustflags = [
+  "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Zpanic-abort-tests", "-Clink-arg=-nostartfiles",
+  "-Clink-arg=-fuse-ld=mold", "-Zunstable-options", "--jobs-frontend=8",
+]
 
-# Build scripts run only here: the native CPU and the shipped flags. Cargo builds them with `panic = "unwind"`
-# whatever the profile says, so the strategy goes in here. Host units link the prebuilt core (`-Zbuild-std` does not
-# reach them), which refuses `immediate-abort`; build-std's own build scripts use std, so no `-nostartfiles` /
-# `/NODEFAULTLIB`.
+# `anvil_unchecked`: failed checks become assumptions (`anvil-core`'s `panicking`).
+[target.x86_64-anvil-linux-gnu]
+rustflags = ["-Zunstable-options", "--jobs-frontend=8", "--cfg", "anvil_unchecked"]
+
+[target.x86_64-anvil-windows-msvc]
+rustflags = ["-Zunstable-options", "--jobs-frontend=8", "--cfg", "anvil_unchecked"]
+
 [host.x86_64-unknown-linux-gnu]
 rustflags = [
-  "-Ctarget-cpu=native",
-  "-Cpanic=abort",
-  "-Zlocation-detail=none",
-  "-Zfmt-debug=none",
-  "-Cforce-unwind-tables=no",
-  "-Zmerge-functions=aliases",
-  "-Crelocation-model=static",
-  "-Clink-arg=-fuse-ld=mold",
-  "-Clink-arg=-no-pie",
-  "-Clink-arg=-Wl,-z,pack-relative-relocs",
-  "-Clink-arg=-Wl,--no-eh-frame-hdr",
-  "-Clink-arg=-Wl,--icf=all",
-  "-Clink-arg=-Wl,-z,norelro",
-  "-Clink-arg=-Wl,--build-id=none",
-  "-Clink-arg=-Wl,--hash-style=gnu",
+  "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Clink-arg=-nostartfiles", "-Clink-arg=-fuse-ld=mold",
+  "-Zunstable-options", "--jobs-frontend=8",
 ]
 
 [host.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
-rustflags = ["-Ctarget-cpu=native", "-Cpanic=abort", "-Zlocation-detail=none", "-Zfmt-debug=none"]
+rustflags = [
+  "-Ctarget-cpu=x86-64-v3", "-Cpanic=abort", "-Clink-arg=/NODEFAULTLIB", "-Zunstable-options", "--jobs-frontend=8",
+]
 
-# Nightly Cargo features:
-# - `build-std`: core rebuilt with the profile's panic strategy; nothing links `alloc`.
-# - `host-config` (needs `target-applies-to-host`): the `[host]` tables below.
-# - `profile-rustflags`: compiler flags per profile (the shipped flags live in `dist` / `dist-windows` below).
-# - `embed-metadata = false`: libraries write their metadata once, to `.rmeta`, instead of also into the `.rlib`.
-# - `panic-abort-tests`: test binaries keep the profile's panic strategy (Cargo forces `unwind` on them otherwise).
 [unstable]
-build-std = ["core", "compiler_builtins"]
 embed-metadata = false
-host-config = true
-panic-abort-tests = true
-profile-rustflags = true
-target-applies-to-host = true

@@ -35,14 +35,15 @@ impl Rng {
         (self.next_u64() >> 40) as f32 * (1.0 / (1u32 << 24) as f32)
     }
 
-    /// Uniform in `[0, span)`; `span` is 1 to 2^32.
+    /// Uniform in `[0, span)`, `span` ≥ 1.
     #[inline(always)]
     fn below(&mut self, span: u64) -> u64 {
         ((self.next_u64() as u128 * span as u128) >> 64) as u64
     }
 }
 
-/// The inclusive start and the number of values of a non-empty range of `$t` (`..` is the whole type).
+/// `pub fn $name(range)`: a uniform draw from a non-empty range of `$t`, its bounds widened to `i64` (`..` is the
+/// whole type for the 32-bit and smaller types; a `usize` range must fit in an `i64`).
 macro_rules! draw {
     ($name:ident, $t:ty) => {
         #[inline]

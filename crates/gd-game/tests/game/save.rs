@@ -43,9 +43,7 @@ fn unchanged_character_round_trips() {
     g.spawn_player();
     g.steps(3);
     let out = g.save_now();
-    let written = anvil_platform::fs::read(&out)
-        .ok()
-        .expect("player.gdc written");
+    let written = anvil_platform::fs::read(&out).ok().unwrap();
     // Saving again writes the same bytes.
     let again = anvil_platform::fs::read(&g.save_now()).ok().unwrap();
     assert!(written == again);
@@ -152,7 +150,7 @@ fn saves_write_map_dat() {
             &anvil_platform::path::join(&sibling(&g.save_now(), folder), DIFFICULTY_DIRS[d]),
             "map.dat",
         );
-        MapDat::parse(&anvil_platform::fs::read(&p).ok().expect("map.dat written"))
+        MapDat::parse(&anvil_platform::fs::read(&p).ok().unwrap())
             .ok()
             .unwrap()
     };
@@ -189,7 +187,7 @@ fn unreadable_map_files_are_set_aside_not_overwritten() {
     let fow = anvil_platform::path::join(&map_dir, "map.fow");
     // Truncate both so the load's parse fails.
     let corrupt = |p: &str| {
-        let b = anvil_platform::fs::read(p).ok().expect("map file written");
+        let b = anvil_platform::fs::read(p).ok().unwrap();
         let cut = b[..b.len() / 2].to_vec();
         anvil_platform::fs::write(p, &cut).ok().unwrap();
         cut

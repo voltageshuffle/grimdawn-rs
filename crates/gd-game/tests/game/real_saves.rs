@@ -10,6 +10,8 @@ use anvil_platform::fmt::{HexW, Join};
 use anvil_platform::format;
 use anvil_platform::math::Float;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::string::{String, ToString};
 use anvil_platform::vec::Vec;
 use anvil_platform::{env, fmt, fmtln, fs, path, println};
@@ -40,10 +42,10 @@ fn parse(text: &str) -> Vec<Spec> {
         match f[0] {
             "SAVE" => v.push(Spec {
                 id: f[1].into(),
-                level: f[2].parse().unwrap(),
-                phys: f[3].parse().unwrap(),
-                cun: f[4].parse().unwrap(),
-                spi: f[5].parse().unwrap(),
+                level: f[2].parse_as().unwrap(),
+                phys: f[3].parse_as().unwrap(),
+                cun: f[4].parse_as().unwrap(),
+                spi: f[5].parse_as().unwrap(),
                 diff: 2,
                 ..Default::default()
             }),
@@ -55,9 +57,9 @@ fn parse(text: &str) -> Vec<Spec> {
                 .last_mut()
                 .unwrap()
                 .sk
-                .push((f[1].into(), f[2].parse().unwrap())),
+                .push((f[1].into(), f[2].parse_as().unwrap())),
             "DEV" => v.last_mut().unwrap().dev.push(f[1].into()),
-            "DIFF" => v.last_mut().unwrap().diff = f[1].parse().unwrap(),
+            "DIFF" => v.last_mut().unwrap().diff = f[1].parse_as().unwrap(),
             _ => {}
         }
     }
@@ -161,8 +163,8 @@ anvil_platform::ignored_test! {
 /// Tool (docs/parity.md). `GD_GEN=<spec.txt> GD_GEN_OUT=<dir> [GD_GEN_ONLY=<id prefix>]`: each SAVE of the spec as
 /// `<dir>/_<id>/player.gdc` (weapon set I active) and our sheet for it as `<dir>/<id>.json`.
 fn generate() {
-    let spec_path = env::var(c"GD_GEN").expect("GD_GEN=<spec.txt>");
-    let out = env::var(c"GD_GEN_OUT").expect("GD_GEN_OUT=<dir>");
+    let spec_path = env::var(c"GD_GEN").unwrap();
+    let out = env::var(c"GD_GEN_OUT").unwrap();
     let only = env::var(c"GD_GEN_ONLY");
     let specs = parse(&fs::read_to_string(&spec_path).ok().unwrap());
     let Some(data) = data() else { return };
@@ -252,7 +254,7 @@ fn generate() {
                     db.get(comp)
                         .map_or(0, gd_sim::items::components::shards_needed)
                 },
-                seed: seed.parse().unwrap(),
+                seed: seed.parse_as().unwrap(),
                 stack_count: 1,
                 ..Default::default()
             };
@@ -276,7 +278,7 @@ fn generate() {
     let load = |g: &Gdc, name: &str, diff: usize| -> TestGame {
         let p = format!(tmp.path(), "/", name, ".gdc");
         fs::write(&p, &g.encode().ok().unwrap()).ok().unwrap();
-        TestGame::with_save_mode(&p, diff, false).expect("game")
+        TestGame::with_save_mode(&p, diff, false).unwrap()
     };
     for sp in &specs {
         if only
@@ -359,7 +361,7 @@ anvil_platform::ignored_test! {
 /// Tool (docs/parity.md). `GD_GEN_EXPORT=<dir>`: item / affix / skill / devotion / sheet label tables for the spec
 /// author (`re/harness/mk.py`).
 fn export_tables() {
-    let dir = env::var(c"GD_GEN_EXPORT").expect("GD_GEN_EXPORT=<dir>");
+    let dir = env::var(c"GD_GEN_EXPORT").unwrap();
     let Some(data) = data() else { return };
     let db = &data.db;
     fs::create_dir_all(&dir).ok().unwrap();
@@ -376,7 +378,7 @@ fn export_tables() {
                 || n.starts_with("records/items/faction")
         })
         .collect();
-    names.sort_unstable();
+    names.unstable_sort();
     let mut s = String::new();
     for n in names {
         let r = db.get(n).unwrap();
@@ -422,7 +424,7 @@ fn export_tables() {
         .names()
         .filter(|n| n.starts_with("records/skills/playerclass"))
         .collect();
-    names.sort_unstable();
+    names.unstable_sort();
     for n in names {
         let r = db.get(n).unwrap();
         let fl: Vec<&str> = [
@@ -484,7 +486,7 @@ anvil_platform::ignored_test! {
 /// fixed).
 fn expected() {
     use super::real_parity::{mismatches, parse};
-    let cases_path = env::var(c"GD_PARITY_CASES").expect("GD_PARITY_CASES=<cases.tsv>");
+    let cases_path = env::var(c"GD_PARITY_CASES").unwrap();
     let cases_text = fs::read_to_string(&cases_path).ok().unwrap();
     let cases = parse(&cases_text);
     assert!(!cases.is_empty());

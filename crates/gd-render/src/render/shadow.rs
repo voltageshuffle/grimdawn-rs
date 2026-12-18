@@ -213,7 +213,7 @@ impl Plane {
 
 /// The inside planes of a frustum from its corners (near: bottom-right,
 /// top-right, top-left, bottom-left, then the same for the far plane, as
-/// `Projection::get_frustum_corners` returns them).
+/// `gfx::shadow_cast`'s `frustum_corners` returns them).
 ///
 /// No plane is spanned by two near corners: a near plane 1 mm from the eye puts them 0.3 mm apart, below the `f32`
 /// step of a world position a few km from the origin. A side is spanned by its far edge and a near-to-far edge;
@@ -287,7 +287,7 @@ pub fn polytope_vertices(planes: &[Plane], soa: &mut Vec<f32>, out: &mut Vec<Vec
 
 #[target_feature(enable = "avx,avx2")]
 fn polytope_vertices_avx2(planes: &[Plane], soa: &mut Vec<f32>, out: &mut Vec<Vec3>) {
-    use core::arch::x86_64::*;
+    use anvil_platform::arch::*;
     let n = planes.len();
     // `n` rounded up to whole lanes: the padding lanes are masked off.
     let stride = n.div_ceil(8) * 8;

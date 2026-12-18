@@ -63,7 +63,7 @@ fn transmute_set_unlocks_saves_and_reloads() {
                     .find(|q| q.item.base_name == SET)
                     .map(|q| (b, (q.x, q.y)))
             })
-            .expect("the set is in a bag")
+            .unwrap()
     };
     let mut cursor = g
         .app
@@ -93,7 +93,7 @@ fn transmute_set_unlocks_saves_and_reloads() {
     let file = gd_formats::save::gst::Transmutes::parse(
         &anvil_platform::fs::read(&anvil_platform::path::join(&g.save_dir(), "transmutes.gst"))
             .ok()
-            .expect("transmutes.gst written"),
+            .unwrap(),
     )
     .ok()
     .unwrap();

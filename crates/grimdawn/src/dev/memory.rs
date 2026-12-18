@@ -27,7 +27,7 @@ pub(super) fn plugin(app: &mut App) {
 pub(super) fn rss_mb() -> f64 {
     anvil_platform::fs::read_to_string("/proc/self/statm")
         .ok()
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
+        .and_then(|s| s.split_whitespace().nth(1)?.parse_as::<f64>())
         .map_or(0.0, |pages| pages * 4096.0 / 1.0e6)
 }
 

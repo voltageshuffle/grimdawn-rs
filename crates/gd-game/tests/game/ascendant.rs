@@ -16,14 +16,12 @@ fn altar_takes_reagents_and_installs() {
     g.spawn_player();
     g.steps(2);
     let db = g.data().db;
-    let ga = db
-        .get(gd_sim::ascendant::GAME_ASCENDANT)
-        .expect("gameascendant");
+    let ga = db.get(gd_sim::ascendant::GAME_ASCENDANT).unwrap();
     let formula = ga
         .strs("altarInclusiveRecipes")
         .first()
         .map(|s| s.to_string())
-        .expect("a formula");
+        .unwrap();
     let f = db.get(&formula).unwrap();
     let reagent = f.str("reagentBaseBaseName").unwrap().to_owned();
     let q = f.i32("reagentBaseQuantity").unwrap_or(1).max(1) as u32;
@@ -66,7 +64,7 @@ fn altar_takes_reagents_and_installs() {
             &mut state,
         )
         .ok()
-        .expect("activates");
+        .unwrap();
         assert!(levels == vec![(formula.clone(), 1)]);
         assert!(state.activated);
         assert!(state.reagents.placed() == vec![reagent.clone()]);

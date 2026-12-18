@@ -71,13 +71,9 @@ fn discovered_riftgates_load_and_save() {
     let new = [0x1234, 0x5678, 0x9abc, 0xdef0];
     gate(&mut g, new);
     let written = g.save_now();
-    let saved = Gdc::parse(
-        &anvil_platform::fs::read(&written)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .unwrap();
+    let saved = Gdc::parse(&anvil_platform::fs::read(&written).ok().unwrap())
+        .ok()
+        .unwrap();
     let list: Vec<_> = saved.teleports.lists[d]
         .iter()
         .map(gd_formats::map::uid_words)
@@ -174,7 +170,7 @@ fn travel_away_from_the_gate_opens_a_portal_and_it_brings_back() {
     // ... but a gate is: a portal opens about 2 m from the player, and the travel goes on.
     request(&mut g, RiftgateRequest::Travel(Rift::Gate(there)));
     assert!(travels(&g) == [far]);
-    let (id, at) = portal(&g).expect("a personal portal");
+    let (id, at) = portal(&g).unwrap();
     // `GetNearSpawnCoords`: on the 4.1 m ring around the player.
     assert!((at.xz().distance(away.xz()) - 4.1).abs() < 1e-3);
     let ents = portal_entities(&mut g);

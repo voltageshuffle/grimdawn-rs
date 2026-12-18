@@ -154,8 +154,9 @@ impl Story {
     /// `max < min`, e.g. a full `0..u32::MAX` read as `0..-1`, is empty), shuffled with CRT `rand()` after
     /// `srand(FNV-1a of the name followed by the engine value `GameEngine.randomSeed`)`; the index
     /// starts at -1 and each execution steps it to the next entry, wrapping to 0, so no value repeats until the
-    /// list is used up. `CheckRandomValue` reads the entry at the index (none for an empty list). PORT: the list is built on the first execution, not at quest load, and shuffled
-    /// (Fisher–Yates) with [`Self::rng`].
+    /// list is used up. `CheckRandomValue` reads the entry at the index (none for an empty list).
+    /// PORT: the list is built on the first execution, not at quest load, and shuffled (Fisher–Yates) with
+    /// [`Self::rng`].
     pub fn random_value(&mut self, name: &str, min: u32, max: u32) {
         let rng = &mut self.rng;
         let l = self

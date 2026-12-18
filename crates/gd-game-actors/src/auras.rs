@@ -171,7 +171,6 @@ pub struct CachedEmissions {
 anvil_ecs::components!(CachedEmissions);
 
 /// What adds buffs to be counted by the profile rebuilds runs `.before`, what reads them `.after`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AurasSet;
 anvil_ecs::system_sets!(AurasSet);
 
@@ -184,7 +183,7 @@ pub struct AuraScratch {
     now: Vec<Emission>,
     ids: Vec<Entity>,
     /// Entity → index into [`Self::ids`] / the grid's bodies (the targets' query order).
-    index: anvil_ecs::entity::EntityHashMap<usize>,
+    index: anvil_platform::collections::IdMap<Entity, usize>,
     grid: crate::combat::grid::BodyGrid,
     near: Vec<usize>,
 }
@@ -270,7 +269,7 @@ pub fn pulse_auras(
                     }
                     &computed
                 } else {
-                    &cache.as_deref().expect("a present cache when fresh").list
+                    &cache.as_deref().unwrap().list
                 }
             }
             (None, ..) => {
@@ -344,7 +343,7 @@ pub fn pulse_auras(
                 }
                 None => {
                     pulse.0.push((em.skill, 0.0));
-                    &mut pulse.0.last_mut().expect("just pushed").1
+                    &mut pulse.0.last_mut().unwrap().1
                 }
             };
             if *t > 0.0 {
@@ -389,14 +388,14 @@ pub fn pulse_auras(
             .map_or_else(Bonus::default, |r| {
                 Bonus::of_record(data.db, r, em.level_index, em.mods)
             });
-        let grid = grid.expect("built for the passes");
+        let grid = grid.unwrap();
         // `Skill_BuffRadius::TargetResult` → `SkillActivated::ApplyBuffOnTarget` per target: the caster's
         // `CastBuff` / `CastDebuf` trigger ([`crate::autocast::BuffApplied`]); only the player has item or
         // devotion controllers.
         let from_player = targets.get(from).is_ok_and(|x| x.4);
         grid.near(at, em.radius, &mut sc.near);
         if let Some(&i) = sc.index.get(&from)
-            && let Err(k) = sc.near.binary_search(&i)
+            && let Err(k) = sc.near.search(&i)
         {
             sc.near.insert(k, i);
         }
@@ -471,7 +470,7 @@ pub fn pulse_auras(
                 None => {
                     debug!(
                         "aura ",
-                        crate::leaf(em.skill.as_str()),
+                        gd_game_core::leaf(em.skill.as_str()),
                         ": ",
                         t,
                         " gets a buff"

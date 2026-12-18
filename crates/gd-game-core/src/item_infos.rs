@@ -3,9 +3,9 @@
 use anvil_platform::borrow::Cow;
 use anvil_platform::boxed::Box;
 use anvil_platform::hash::FixedState;
+use anvil_platform::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use anvil_platform::vec::Vec;
 use core::hash::BuildHasher;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use gd_formats::inventory::{Footprint, bitmap_footprint};
 use gd_formats::save::item::Item;
 use gd_formats::vfs::{Database, Vfs};

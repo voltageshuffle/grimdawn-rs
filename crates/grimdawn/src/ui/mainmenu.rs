@@ -35,7 +35,7 @@
 //!   (`toggleButton`): held down while their window is open (not decompiled).
 //!
 //! Behind the screens: the menu record's 3D scene with the selected character
-//! standing in it (`render/menu.rs`, `gd_ui::doll::menu_character`), the
+//! standing in it (`crate::menu_scene`, `gd_ui::doll::menu_character`), the
 //! record's vignette frame (`mmVignetteBitmap`, e.g.
 //! `mainmenu_vignetteframe_gdx3.tex`, a black shade) and its logo record
 //! (`mmLogo`, e.g. `gdx3_menulogo.dbr`: `x`, `y`, `width`, `height` as screen

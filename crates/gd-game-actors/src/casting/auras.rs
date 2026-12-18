@@ -272,7 +272,7 @@ impl Bonus {
             &mut life,
             energy.as_mut(),
         );
-        w.get_mut::<Combatant>(who).expect("read above").life = life;
+        w.get_mut::<Combatant>(who).unwrap().life = life;
         debug!("bonus on ", who, " -> life ", Fixed(life, 0));
         if let Some(e) = energy {
             if let Some(mut k) = w.get_mut::<Caster>(who) {
@@ -452,7 +452,7 @@ pub(super) fn self_buff_heals(
                 }
                 None => {
                     heals.0.push((s, 0.0));
-                    &mut heals.0.last_mut().expect("just pushed").1
+                    &mut heals.0.last_mut().unwrap().1
                 }
             };
             if *t > 0.0 {

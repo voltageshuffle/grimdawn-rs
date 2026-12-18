@@ -197,7 +197,7 @@ pub(super) fn init_caster(
                 caster
                     .slots
                     .iter()
-                    .map(|s| s.map(|p| p.as_str()).map_or("-", crate::leaf)),
+                    .map(|s| s.map(|p| p.as_str()).map_or("-", gd_game_core::leaf)),
                 ", "
             )
         );

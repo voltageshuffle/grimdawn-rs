@@ -41,7 +41,7 @@ anvil_ecs::resources!(UiCapture);
 
 impl SheetList {
     /// How far the content is scrolled up (physical px) at `scroll` (UI units): the list scrolls in place
-    /// (`ui::character::scroll_sheet`), so the rects below are kept at scroll 0.
+    /// (`crate::character::scroll_sheet`), so the rects below are kept at scroll 0.
     pub fn shift(&self, scroll: f32) -> f32 {
         gd_formats::ui::round_px(scroll.clamp(0.0, self.max) * self.s)
     }

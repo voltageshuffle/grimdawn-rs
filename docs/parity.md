@@ -10,7 +10,7 @@ The game runs under Proton with `re/harness/gdhook` (a `winmm.dll` proxy, inert 
 3. focuses the window briefly (toggled auras are cast only by the focus-driven player controller);
 4. reads `raw` (exact attribute/life/energy/OA/DA floats) and `sheet` (all values of the three sheet pages), then quits.
 
-Windows use a separate Hyprland workspace; two instances run side by side (~12 s per save). Only weapon set I is generated and read. P00 (level 1, nothing equipped) shows Average Item Level 1 in the game because the story's starting necklace is equipped at start.
+Windows use a separate Hyprland workspace; two instances run side by side. Only weapon set I is generated and read. P00 (level 1, nothing equipped) shows Average Item Level 1 in the game because the story's starting necklace is equipped at start.
 
 ## Setup
 - Linux + Hyprland, Python 3, Rust target `x86_64-pc-windows-msvc`.

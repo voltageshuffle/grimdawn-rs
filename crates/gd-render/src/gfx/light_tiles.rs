@@ -120,9 +120,10 @@ impl LightTiles {
         header[3] = f32::from_bits(TILE_SHIFT << 24 | tiles_x);
         let (bytes, range) = arena.alloc(size_of_val(env));
         let (head, tail) = bytes.split_at_mut(4 * 16);
-        head.copy_from_slice(anvil_base::pod::cast_slice(&env[..4]));
-        tail[..16].copy_from_slice(anvil_base::pod::bytes_of(&header));
-        tail[16..size_of_val(env) - 4 * 16].copy_from_slice(anvil_base::pod::cast_slice(&env[5..]));
+        head.copy_from_slice(anvil_platform::pod::cast_slice(&env[..4]));
+        tail[..16].copy_from_slice(anvil_platform::pod::bytes_of(&header));
+        tail[16..size_of_val(env) - 4 * 16]
+            .copy_from_slice(anvil_platform::pod::cast_slice(&env[5..]));
         range.address
     }
 }

@@ -180,7 +180,7 @@ fn pulse_alpha(ms: f32) -> f32 {
     }
 }
 
-fn warning_alpha(ms: u128) -> f32 {
+fn warning_alpha(ms: u64) -> f32 {
     let mut x = (ms % 1750) as f32 / 1750.0 * 0.85 + 0.35;
     if x > 0.775 {
         x = 1.55 - x;
@@ -189,7 +189,7 @@ fn warning_alpha(ms: u128) -> f32 {
 }
 
 /// The endless pane's wider triangle (`UIEndlessHud::Update`): `* 1.25`, folded at 0.975.
-fn warning_alpha_endless(ms: u128) -> f32 {
+fn warning_alpha_endless(ms: u64) -> f32 {
     let mut x = (ms % 1750) as f32 / 1750.0 * 1.25 + 0.35;
     if x > 0.975 {
         x = 1.95 - x;

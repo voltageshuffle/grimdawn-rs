@@ -253,7 +253,8 @@ impl Autocasts {
     /// `secs` unless they already do for longer.
     pub(crate) fn disrupt(&mut self, db: &gd_formats::vfs::Database, secs: f32) {
         let mut names: Vec<Sym> = self.list.iter().map(|a| a.skill).collect();
-        names.sort();
+        // Equal syms are indistinguishable (deduped next).
+        names.unstable_sort();
         names.dedup();
         for n in names {
             if db.get_sym(n).is_some_and(gd_sim::skills::disruptable) {
@@ -453,7 +454,10 @@ fn collect_autocasts(
         "autocast: ",
         list.len(),
         " procs (",
-        Join(list.iter().map(|a| crate::leaf(a.skill.as_str())), ", "),
+        Join(
+            list.iter().map(|a| gd_game_core::leaf(a.skill.as_str())),
+            ", "
+        ),
         ")"
     );
     let chance_eq = chance_equation(&data);
@@ -1371,7 +1375,6 @@ pub(crate) fn trigger_skill_autocasts(
 }
 
 /// Autocasts triggered: what reacts orders after `Trigger`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AutocastStage {
     Trigger,
 }

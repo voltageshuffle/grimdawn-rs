@@ -200,7 +200,7 @@ impl FactionsLayout {
 
     #[cfg(feature = "dev")]
     fn named(&self, name: &str, scroll: f32) -> Option<(Part, Vec2)> {
-        let n = |k: &str| name.strip_prefix(k).and_then(|v| v.parse::<usize>().ok());
+        let n = |k: &str| name.strip_prefix(k).and_then(|v| v.parse_as::<usize>());
         let want = match name {
             "bar" => Part::LargeBar,
             _ if n("tier").is_some() => Part::Tier(n("tier")? as u8),

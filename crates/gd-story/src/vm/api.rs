@@ -233,25 +233,12 @@ macro_rules! tuples {
     };
 }
 
-tuples!(A a 0);
 tuples!(A a 0, B b 1);
 tuples!(A a 0, B b 1, C c 2);
 
 #[cold]
 fn type_error(what: &str, v: Val) -> Error {
     Error::Runtime(format!(what, " expected, got ", v.type_name()))
-}
-
-impl FromLua for Val {
-    fn from_lua(v: Val, _: &Lua) -> Result<Self> {
-        Ok(v)
-    }
-}
-
-impl IntoLua for Val {
-    fn into_lua(self, _: &mut Lua) -> Result<Val> {
-        Ok(self)
-    }
 }
 
 impl FromLua for Value {
@@ -261,12 +248,6 @@ impl FromLua for Value {
 }
 
 impl IntoLua for Value {
-    fn into_lua(self, _: &mut Lua) -> Result<Val> {
-        Ok(self.to_val())
-    }
-}
-
-impl IntoLua for &Value {
     fn into_lua(self, _: &mut Lua) -> Result<Val> {
         Ok(self.to_val())
     }
@@ -288,19 +269,8 @@ macro_rules! handles {
 
 handles!(
     Table T_TABLE "table" |v: Val| Table(v.handle()),
-    LuaString T_STR "string" |v: Val| LuaString(v.handle()),
-    Obj T_OBJ "userdata" |v: Val| Obj { id: v.handle() }
+    LuaString T_STR "string" |v: Val| LuaString(v.handle())
 );
-
-impl FromLua for Function {
-    fn from_lua(v: Val, _: &Lua) -> Result<Self> {
-        if !v.is_num() && matches!(v.tag(), T_FUNC | T_NATIVE) {
-            Ok(Function(v))
-        } else {
-            Err(type_error("function", v))
-        }
-    }
-}
 
 impl IntoLua for Table {
     fn into_lua(self, _: &mut Lua) -> Result<Val> {
@@ -317,12 +287,6 @@ impl IntoLua for Function {
 impl IntoLua for LuaString {
     fn into_lua(self, _: &mut Lua) -> Result<Val> {
         Ok(Val::str(self.0))
-    }
-}
-
-impl IntoLua for Obj {
-    fn into_lua(self, _: &mut Lua) -> Result<Val> {
-        Ok(Val::obj(self.id))
     }
 }
 
@@ -368,7 +332,7 @@ macro_rules! numbers {
     )+};
 }
 
-numbers!(f32, i32, i64, u32, u64, usize);
+numbers!(f32, i32, i64, u32, usize);
 
 impl FromLua for String {
     /// A string, or a number (as Lua's coercion prints it).
@@ -403,15 +367,6 @@ impl<T: FromLua> FromLua for Option<T> {
             Ok(None)
         } else {
             T::from_lua(v, lua).map(Some)
-        }
-    }
-}
-
-impl<T: IntoLua> IntoLua for Option<T> {
-    fn into_lua(self, lua: &mut Lua) -> Result<Val> {
-        match self {
-            Some(v) => v.into_lua(lua),
-            None => Ok(Val::NIL),
         }
     }
 }
@@ -469,8 +424,8 @@ impl Function {
 
 impl LuaString {
     pub fn to_str(self, lua: &Lua) -> Result<&str> {
-        core::str::from_utf8(lua.heap.str(self.0))
-            .map_err(|_utf8| Error::runtime("invalid UTF-8 string"))
+        anvil_platform::utf8::str(lua.heap.str(self.0))
+            .ok_or_else(|| Error::runtime("invalid UTF-8 string"))
     }
 
     pub fn to_string_lossy(self, lua: &Lua) -> String {

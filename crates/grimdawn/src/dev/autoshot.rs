@@ -38,7 +38,7 @@ impl Plugin for AutoShotPlugin {
             return;
         };
         let (at, secs) = (hooks.frames, hooks.secs);
-        let deadline = core::time::Duration::from_secs_f32(secs + 60.0);
+        let deadline = anvil_platform::time::Duration::from_secs_f32(secs + 60.0);
         let watchdog = anvil_platform::thread::spawn("shot-watchdog", move || {
             anvil_platform::time::sleep(deadline);
             let mut err = anvil_platform::io::Stderr;

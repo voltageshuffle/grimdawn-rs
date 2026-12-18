@@ -98,7 +98,7 @@ pub struct Dolls(pub HashMap<DollView, Doll>);
 anvil_ecs::resources!(Dolls);
 
 impl Dolls {
-    /// Despawned by `exit.rs` before the resource is reset: they may predate the session.
+    /// Despawned by the binary's `exit` module before the resource is reset: they may predate the session.
     pub fn entities(&self) -> Vec<Entity> {
         self.0
             .values()

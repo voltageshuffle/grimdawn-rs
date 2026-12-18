@@ -8,11 +8,11 @@ use gd_formats::vfs::{Database, Vfs};
 pub fn db() -> Option<&'static Database> {
     static DB: Once<Database> = Once::new();
     let dir = game()?;
-    Some(DB.call_once(|| Database::open(&dir).ok().expect("open the game database")))
+    Some(DB.call_once(|| Database::open(&dir).ok().unwrap()))
 }
 
 pub fn vfs() -> Option<&'static Vfs> {
     static VFS: Once<Vfs> = Once::new();
     let dir = game()?;
-    Some(VFS.call_once(|| Vfs::open(&dir).ok().expect("open the game archives")))
+    Some(VFS.call_once(|| Vfs::open(&dir).ok().unwrap()))
 }

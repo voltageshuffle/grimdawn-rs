@@ -39,7 +39,7 @@ fn game() -> Option<(TestGame, gd_game::prelude::Entity)> {
                     && r.str("itemClassification") == Some("Common")
             }) && inv.usable(it, &req)
         })
-        .expect("a usable amulet");
+        .unwrap();
     inv.give(amulet, false, &req).ok().unwrap();
     g.step();
     Some((g, p))
@@ -64,7 +64,7 @@ fn unequip_updates_the_same_player() {
     let removed = {
         let mut inv = g.app.world_mut().resource_mut::<Inventory>();
         let i = slot_index(EquipSlot::Amulet);
-        let it = inv.equipped[i].take().expect("the amulet is worn");
+        let it = inv.equipped[i].take().unwrap();
         inv.mark_equipment_dirty();
         it
     };

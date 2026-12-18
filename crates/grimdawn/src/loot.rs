@@ -165,7 +165,8 @@ fn label_mode(
 struct Unfiltered;
 anvil_ecs::components!(Unfiltered);
 
-const FILTER_BUDGET: core::time::Duration = core::time::Duration::from_millis(2);
+const FILTER_BUDGET: anvil_platform::time::Duration =
+    anvil_platform::time::Duration::from_millis(2);
 
 #[inline(never)]
 fn filter_toss_beams(
@@ -697,8 +698,9 @@ fn label_box(
         (Some(style), Some(font)) => {
             let size = style.scaled_size(s);
             let v = fonts.loaded_mut(font).bitmap(size, style.flags, text);
-            // The box hugs the visible pixels: the layout extent and the glyph quads both carry empty space (the
-            // line's leading, the atlas cells' margins), which left the text low and right in the padded box.
+            // The box hugs the visible pixels: the layout extent and the glyph quads both carry empty space
+            // (the line's leading, the atlas cells' margins), which would leave the text low and right in the
+            // padded box.
             // Vertically the ink is widened to the style's cap-to-descender band (the ink of "Hg", in layout
             // coordinates), so every label of one style is equally tall whatever its letters.
             let ink_y = |t: &gd_ui_kit::text::TextImage| {
@@ -979,6 +981,7 @@ fn place_labels(
 ) {
     let LabelScratch {
         shown,
+        shown_scratch,
         placed,
         drawn,
         want,
@@ -1020,7 +1023,8 @@ fn place_labels(
             }
         }
     }
-    shown.sort_by_key(|(owner, _, _)| owner.index());
+    // u32 index key, every frame.
+    shown.radix_sort_by_key(shown_scratch, |(owner, _, _)| owner.index_u32());
     // Write only on change: an unconditional rewrite marks `ListedLabels` changed every frame and
     // re-triggers its readers (the hover outline).
     if listed.0.len() != shown.len() || listed.0.iter().zip(shown.iter()).any(|(a, s)| *a != s.0) {
@@ -1096,6 +1100,8 @@ fn place_labels(
 #[derive(Default)]
 struct LabelScratch {
     shown: Vec<(Entity, Entity, LabelRect)>,
+    /// `shown`'s sort scratch.
+    shown_scratch: Vec<(Entity, Entity, LabelRect)>,
     placed: Vec<LabelRect>,
     drawn: Vec<(Entity, LabelRect)>,
     want: Vec<Entity>,
@@ -1111,15 +1117,15 @@ fn sync_label_glow(
 ) {
     want.clear();
     want.extend(listed.0.iter().chain(listed.1.iter()).copied());
-    want.sort_unstable();
+    want.unstable_sort();
     want.dedup();
     cur.clear();
     cur.extend(glow.iter());
-    cur.sort_unstable();
-    for e in cur.iter().filter(|e| want.binary_search(e).is_err()) {
+    cur.unstable_sort();
+    for e in cur.iter().filter(|e| want.search(e).is_err()) {
         commands.entity(*e).try_strip::<LabelGlow>();
     }
-    for e in want.iter().filter(|e| cur.binary_search(e).is_err()) {
+    for e in want.iter().filter(|e| cur.search(e).is_err()) {
         commands.entity(*e).try_put(LabelGlow);
     }
 }

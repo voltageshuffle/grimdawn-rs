@@ -25,9 +25,8 @@
 //!   methods are one table ([`Lua::set_object_methods`]); no allocation per object handle.
 //!
 //! Differences from the C VM: `pairs`/`next` order; `tostring` of tables and functions prints no address
-//! (`table: 0x..` becomes `table: #<handle>`); `math.random` draws from a [`gd_rules::Rng`] seeded by
-//! `math.randomseed` (the C VM used the CRT's `rand()`, so sequences differ); `__gc`, `__mode` (weak tables) and
-//! `setfenv`/`getfenv` are not supported; an error value is always text.
+//! (`table: 0x..` becomes `table: #<handle>`); `math.random` sequences (see `stdlib`); `__gc`, `__mode` (weak
+//! tables) and `setfenv`/`getfenv` are not supported; an error value is always text.
 mod api;
 mod compile;
 mod exec;

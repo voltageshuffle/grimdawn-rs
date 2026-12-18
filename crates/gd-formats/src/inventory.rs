@@ -32,8 +32,8 @@ use crate::save::item::Item;
 use crate::tex::Tex;
 use crate::vfs::Vfs;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::sync::atomic::Ordering;
 use anvil_platform::{string::String, vec, vec::Vec};
-use core::sync::atomic::Ordering;
 
 pub const CELL_PX: u32 = 32;
 pub const MAX_SACKS: usize = 6;

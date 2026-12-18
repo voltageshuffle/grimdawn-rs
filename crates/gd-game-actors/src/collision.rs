@@ -112,7 +112,7 @@ impl BakedMesh {
             t[0][axis] + t[1][axis] + t[2][axis]
         };
         let mid = faces.len() / 2;
-        faces.select_nth_unstable_by(mid, |&a, &b| centre(a).total_cmp(&centre(b)));
+        faces.select_nth_by(mid, |&a, &b| centre(a).total_cmp(&centre(b)));
         let (near, far) = faces.split_at_mut(mid);
         Self::split(nodes, near, first, tris);
         let second = nodes.len() as u32;
@@ -519,7 +519,7 @@ impl Bins {
         } else {
             &mut heap[..]
         };
-        ids.sort_unstable();
+        ids.unstable_sort();
         let mut last = u32::MAX;
         for &i in ids.iter() {
             // An object in several of the bins is listed once per bin.
@@ -824,7 +824,7 @@ impl WorldCollision {
     }
 
     fn level_mut(&mut self, index: usize) -> Option<&mut LevelCollision> {
-        let i = self.levels.binary_search_by_key(&index, |l| l.0).ok()?;
+        let i = self.levels.search_by_key(&index, |l| l.0).ok()?;
         Some(&mut self.levels[i].1)
     }
 
@@ -868,7 +868,7 @@ impl WorldCollision {
             los: Bins::default(),
             ground: None,
         };
-        match self.levels.binary_search_by_key(&index, |l| l.0) {
+        match self.levels.search_by_key(&index, |l| l.0) {
             Ok(i) => self.levels[i].1 = level,
             Err(i) => self.levels.insert(i, (index, level)),
         }
@@ -1120,7 +1120,7 @@ impl WorldCollision {
     }
 
     pub fn remove_level(&mut self, index: usize) {
-        if let Ok(i) = self.levels.binary_search_by_key(&index, |l| l.0) {
+        if let Ok(i) = self.levels.search_by_key(&index, |l| l.0) {
             self.levels.remove(i);
         }
     }
@@ -1181,7 +1181,8 @@ impl WorldCollision {
     /// The terrain and solid scenery triangles that may touch `min ..= max`, appended to `out`:
     /// what a rigid body collides with. The terrain is two triangles per 1 m cell, split along the
     /// (x + 1, z) – (x, z + 1) diagonal (Bullet's `btHeightfieldTerrainShape`). Each triangle
-    /// carries its object, as Bullet keeps contacts per object pair.
+    /// carries its object, as Bullet keeps contacts per object pair; they come in ascending object order (levels by
+    /// index, the terrain first, then the objects by index).
     pub fn triangles_near(&self, min: Vec3, max: Vec3, out: &mut Vec<gd_sim::drop_body::Tri>) {
         let overlaps = |lo: Vec3, hi: Vec3| lo.cmple(max).all() && hi.cmpge(min).all();
         let tri = |v, owner| gd_sim::drop_body::Tri { v, owner };

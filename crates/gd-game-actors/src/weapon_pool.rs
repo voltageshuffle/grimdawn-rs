@@ -102,7 +102,7 @@ fn toggles_need_weapons(
         }
         for s in off {
             info!(
-                crate::leaf(s.as_str()),
+                gd_game_core::leaf(s.as_str()),
                 " switched off: needs other weapons"
             );
             loadout.skills.inactive.insert(s);
@@ -136,9 +136,11 @@ pub fn pick_cast(
     let kind = pool_kind(data.db.get_sym(skill)?);
     debug!(
         "weapon pool: ",
-        crate::leaf(skill.as_str()),
+        gd_game_core::leaf(skill.as_str()),
         " (parent ",
-        parent.as_ref().map_or("-", |p| crate::leaf(p.0.as_str())),
+        parent
+            .as_ref()
+            .map_or("-", |p| gd_game_core::leaf(p.0.as_str())),
         ")"
     );
     Some(Casting {
@@ -374,10 +376,10 @@ fn charged_profiles(
                 })
                 .map(|(s, _)| s),
         );
-        now.sort_unstable();
+        now.unstable_sort();
         built.clear();
         built.extend(profiles[cb.profile].charged.iter().map(|c| c.0));
-        built.sort_unstable();
+        built.unstable_sort();
         if now != built {
             commands
                 .entity(e)
@@ -712,7 +714,10 @@ fn rebuild_links(
     let links = build_links(&data, trees, &loadout, &gear, (wtype(12), wtype(13)));
     debug!(
         "skill links: pool ",
-        Join(links.pool.iter().map(|p| crate::leaf(p.0.as_str())), ", "),
+        Join(
+            links.pool.iter().map(|p| gd_game_core::leaf(p.0.as_str())),
+            ", "
+        ),
         ", ",
         links.mods.len(),
         " modified skills"

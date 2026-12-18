@@ -1352,7 +1352,6 @@ mod tests {
         let mut a = CharAttrAccumulator::default();
         a.add_value(CharAttr::Life, 250.0);
         a.add_modifier(CharAttr::Life, 10.0);
-        // ((10*0.01+1)*250*100)*0.01
         assert!(a.get(CharAttr::Life) == ((10.0f32 * 0.01 + 1.0) * 250.0 * 100.0) * 0.01);
         a.add_multiplier(CharAttr::Life, 50.0);
         assert!(a.get(CharAttr::Life) == ((10.0f32 * 0.01 + 1.0) * 250.0 * 150.0) * 0.01);
@@ -1360,7 +1359,7 @@ mod tests {
         assert!(a.get(CharAttr::Life) == 0.0);
         let mut b = CharAttrAccumulator::default();
         b.add_value(CharAttr::RunSpeed, -20.0);
-        b.add_modifier(CharAttr::RunSpeed, 50.0); // negative values move toward 0... by + |v|*mod
+        b.add_modifier(CharAttr::RunSpeed, 50.0); // a negative value gains |v| × mod %, toward 0
         assert!(b.get(CharAttr::RunSpeed) == (((20.0f32 * 50.0) * 0.01) + -20.0) * 100.0 * 0.01);
     }
 

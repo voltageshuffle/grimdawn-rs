@@ -26,7 +26,7 @@
 //! controller's target object, and no setter of action state 16 exists in the Character, Action, Controller,
 //! Skill, Monster and Player code.
 use crate::prelude::*;
-use anvil_ecs::entity::EntityHashMap;
+use anvil_platform::collections::IdMap;
 use gd_formats::anm::Callback;
 use gd_game_core::character::{AnimCallback, CharState, Character};
 use gd_game_core::combat::Dead;
@@ -49,7 +49,7 @@ pub fn turn_characters(
         )>,
         Query<(Entity, &Transform), Without<Dead>>,
     )>,
-    mut targets: Local<EntityHashMap<Vec3>>,
+    mut targets: Local<IdMap<Entity, Vec3>>,
 ) {
     {
         let mut chars = qs.p0();
@@ -78,7 +78,7 @@ pub fn turn_characters(
     }
     {
         let alive = qs.p1();
-        targets.retain(|e, p| match alive.get(*e) {
+        targets.retain(|e, p| match alive.get(e) {
             Ok((_, tf)) => {
                 *p = tf.translation;
                 true

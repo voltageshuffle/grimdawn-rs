@@ -222,7 +222,7 @@ fn open_map(path: &str) -> Result<MapFile> {
 }
 
 fn pick(m: &MapFile, s: &str) -> Result<usize> {
-    if let Ok(i) = s.parse::<usize>()
+    if let Some(i) = s.parse_as::<usize>()
         && i < m.regions.len()
     {
         return Ok(i);
@@ -1083,7 +1083,7 @@ fn find_uid(path: &str, uids: &[String]) -> Result<()> {
     let want = uids
         .iter()
         .map(|s| {
-            let b: Vec<u8> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let b: Vec<u8> = s.split(',').filter_map(|x| x.trim().parse_as()).collect();
             let b: [u8; 16] = <[u8; 16]>::try_from(&b[..]).ok().with_context(|| {
                 anvil_platform::text!("uid ", Dbg(s), ": ", b.len(), " bytes, want 16")
             })?;

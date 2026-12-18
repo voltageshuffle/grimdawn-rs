@@ -16,14 +16,15 @@
 //! (the parallelogram of its first axis and the sum of the other two) from
 //! twice its vertical half extent below its centre to one above.
 //! Path search ([`NavWorld::find_path`]) is A* over cells. PORT:
-//! Detour searches polygons, a few hundred for a long path; a cell search of a long detour expands over 100k cells,
-//! so the search goes coarse to fine. [`NavWorld::settle`] splits each layer into block nodes (the cells of an
-//! 8 × 8 block joined within it); A* over block nodes gives a corridor (the path's nodes and their neighbours) and
-//! the cell search stays inside it. The block nodes do not see dynamic obstacles: a corridor that does not
-//! reach the goal falls back to the whole nav, unless (strict) an obstacle covers the goal cell or the obstacles
-//! shut the goal in (a flood from it within a quarter of the budget, `NavWorld::enclosed`; the static connections
-//! are symmetric). A strict search toward another component fails at once ([`NavWorld::connected`]); the
-//! components see the dynamic obstacles, so a goal a closed door shuts off is in another one.
+//! Detour searches polygons, a few hundred for a long path; a cell search of a long detour expands orders of
+//! magnitude more nodes, so the search goes coarse to fine. [`NavWorld::settle`] splits each layer into block
+//! nodes (the cells of an 8 × 8 block joined within it); A* over block nodes gives a corridor (the path's nodes
+//! and their neighbours) and the cell search stays inside it. The block nodes do not see dynamic obstacles: a
+//! corridor that does not reach the goal falls back to the whole nav, unless (strict) an obstacle covers the goal
+//! cell or the obstacles shut the goal in (a flood from it within a quarter of the budget, `NavWorld::enclosed`;
+//! the static connections are symmetric). A strict search toward another component fails at once
+//! ([`NavWorld::connected`]); the components see the dynamic obstacles, so a goal a closed door shuts off is in
+//! another one.
 //! A search keeps its per-cell and per-block-node state in dense per-layer ranges stamped per search
 //! ([`PathScratch`]): nothing is hashed or cleared per node. Each obstacle's test values are derived once
 //! (`Shape`) and each layer lists the obstacles over it, so a step tests only its own layer's few, with the same
@@ -613,8 +614,9 @@ impl Default for Version {
 
 impl Version {
     fn next() -> Self {
-        static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-        Self(NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
+        static NEXT: anvil_platform::sync::atomic::AtomicU64 =
+            anvil_platform::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, anvil_platform::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -715,7 +717,7 @@ impl NavWorld {
     /// components it shuts off. PORT: Detour's polygon search fails an unreachable goal after a few hundred
     /// polygons; the cell search here would expand its whole budget, so [`Self::find_path_strict`] rejects it up
     /// front ([`Self::connected`]).
-    pub fn settle(&mut self, budget: core::time::Duration) {
+    pub fn settle(&mut self, budget: anvil_platform::time::Duration) {
         if self.settled() {
             return;
         }
@@ -827,9 +829,11 @@ impl NavWorld {
             }
         }
         // Both directions of each pair were seen (the test is symmetric); sorted, they make each node's range.
-        pairs.sort_unstable();
+        // u16 node pairs packed into a u32, thousands per layer.
+        pairs.radix_sort_by_key(&mut Vec::new(), |p| u32::from(p.0) << 16 | u32::from(p.1));
         pairs.dedup();
-        exits.sort_by_key(|e| e.node);
+        // u16 node keys, a layer's edge cells and portals.
+        exits.radix_sort_by_key(&mut Vec::new(), |e| e.node);
         let adj: Vec<u16> = pairs.iter().map(|p| p.1).collect();
         let (mut pi, mut ei) = (0, 0);
         for (n, node) in nodes.iter_mut().enumerate() {
@@ -959,11 +963,7 @@ impl NavWorld {
             };
             found.push((lc.nodes[ex.node as usize].comp, o, *og, oc.comp(oi)));
         }
-        let links = &mut self.conn.slots[slot as usize]
-            .1
-            .as_mut()
-            .expect("checked above")
-            .links;
+        let links = &mut self.conn.slots[slot as usize].1.as_mut().unwrap().links;
         for f in found {
             if !links.contains(&f) {
                 links.push(f);
@@ -1281,9 +1281,7 @@ impl NavWorld {
     }
 
     fn layer(&self, slot: u32) -> &NavLayer {
-        self.layers[slot as usize]
-            .as_ref()
-            .expect("a cell or by_tile slot names a loaded layer")
+        self.layers[slot as usize].as_ref().unwrap()
     }
 
     pub fn cell_size(&self, c: Cell<'_>) -> f32 {
@@ -1734,10 +1732,7 @@ impl NavWorld {
     /// Block node `k`'s entry of a coarse search.
     #[inline]
     fn block_seen<'s>(&self, seen: &'s mut Stamped<BlockSeen>, k: BlockKey) -> &'s mut BlockSeen {
-        let lc = self.conn.slots[k.0 as usize]
-            .1
-            .as_ref()
-            .expect("a block key names a labelled layer");
+        let lc = self.conn.slots[k.0 as usize].1.as_ref().unwrap();
         seen.entry(k.0, lc.nodes.len(), k.1 as usize)
     }
 
@@ -1748,11 +1743,7 @@ impl NavWorld {
     }
 
     fn block_node(&self, k: BlockKey) -> &BlockNode {
-        &self.conn.slots[k.0 as usize]
-            .1
-            .as_ref()
-            .expect("a block key names a labelled layer")
-            .nodes[k.1 as usize]
+        &self.conn.slots[k.0 as usize].1.as_ref().unwrap().nodes[k.1 as usize]
     }
 
     /// The block nodes one move leads to from `k`: the nodes of its layer it borders (by the cells' connection
@@ -2163,7 +2154,7 @@ mod tests {
         let mut scratch = PathScratch::default();
         let p = nav
             .find_path(&mut scratch, [2.0, 0.0, 2.0], [40.0, 0.0, 2.0], 200_000)
-            .expect("path");
+            .unwrap();
         // Must detour around the wall's open end near z = 30..32.
         assert!(p.iter().any(|q| q[2] > 29.5));
         let last = p.last().unwrap();

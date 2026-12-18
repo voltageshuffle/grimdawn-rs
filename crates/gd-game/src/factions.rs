@@ -2,12 +2,12 @@
 //! `AdjustValue` / `SetValue`).
 //!
 //! - Values come from the character file and are written back.
-//! - Kills: only the player's or his pets' ([`gd_game_actors::combat::KillCredit`]), never a monster flagged `inEndlessDungeon`
-//!   ([`gd_game_core::monsters::InEndlessDungeon`], a Shattered Realm dungeon region), and only when the monster's experience reward for the player is above 0
-//!   ([`gd_sim::progress::experience_reward`]). The victim's `myFaction` pack gives its `killPenalty<Class>` to
-//!   that faction and `killBonus1..3<Class>` to the `killBonusNFaction` factions (bonuses only to unlocked or
-//!   starting factions; the penalty skipped for a locked `noRepGainIfNegativeFactions` one; the bonus slots end at
-//!   the first without a faction). Class keys:
+//! - Kills: only the player's or his pets' ([`gd_game_actors::combat::KillCredit`]), never a monster flagged
+//!   `inEndlessDungeon` ([`gd_game_core::monsters::InEndlessDungeon`], a Shattered Realm dungeon region), and only
+//!   when the monster's experience reward for the player is above 0 ([`gd_sim::progress::experience_reward`]). The
+//!   victim's `myFaction` pack gives its `killPenalty<Class>` to that faction and `killBonus1..3<Class>` to the
+//!   `killBonusNFaction` factions (bonuses only to unlocked or starting factions; the penalty skipped for a locked
+//!   `noRepGainIfNegativeFactions` one; the bonus slots end at the first without a faction). Class keys:
 //!   Common / Champion / Hero, Boss for Boss / Quest / SuperBoss. A gain scales by the positive boost, a loss
 //!   by the negative one, then × (1 + the altar's reputation modifier); gains are dropped for
 //!   `noRepGainFactions` and, below 0, `noRepGainIfNegativeFactions`. Past a class's reduction start rank the
@@ -698,7 +698,6 @@ fn story_factions(
 }
 
 /// `Story` applies the scripts' reputation changes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FactionStage {
     Story,
 }

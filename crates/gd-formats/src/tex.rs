@@ -6,6 +6,9 @@
 //! Loader: `GraphicsTexture::Initialize` (Engine.dll) splits
 //! frames; `Direct3DTexture` ctor (Direct3D11.dll) maps the pixel
 //! format. All formats are created as UNORM/SNORM, never `_SRGB`.
+//!
+//! A frame with a zero or over-16384 extent, or a header mip count past its full chain, is refused (D3D11 refuses
+//! to create it too), so a parsed [`Dds`] always describes a valid image.
 use anvil_platform::fmt::Hex;
 use anvil_platform::{vec, vec::Vec};
 
@@ -168,15 +171,20 @@ impl Dds {
         let width = r.u32()?;
         r.skip(8)?; // pitch, depth
         let mip_count = r.u32()?;
-        // `width >> l` below: a shift of 32 or more panics.
-        ensure!(mip_count <= 32, "DDS mip count ", mip_count);
-        // A crafted header can claim u32::MAX dims; the level-size math would overflow.
+        // A crafted header can claim u32::MAX dims; the level-size math would overflow. A zero extent or more
+        // mips than the full chain is no image the GPU (or `anvil_scene::Image`) takes; the chain check also
+        // keeps `width >> l` below 32.
         ensure!(
-            width <= 16384 && height <= 16384,
+            (1..=16384).contains(&width) && (1..=16384).contains(&height),
             "DDS dimensions ",
             width,
             "x",
             height
+        );
+        ensure!(
+            mip_count <= full_chain(width, height),
+            "DDS mip count ",
+            mip_count
         );
         ensure!(flags & 0x1000 != 0, "DDSD_PIXELFORMAT not set");
         let format = Self::pixel_format(b)?;
@@ -398,6 +406,11 @@ impl Dds {
     }
 }
 
+/// The levels of a full mip chain of a `width` x `height` (both non-zero) top level.
+fn full_chain(width: u32, height: u32) -> u32 {
+    u32::BITS - width.max(height).leading_zeros()
+}
+
 #[derive(Clone)]
 pub struct Tex {
     /// Byte 3 of the magic (stock files: 2). The engine only checks `"TEX"`.
@@ -483,7 +496,11 @@ impl Tex {
         let width = r.u32().ok()?;
         r.skip(8).ok()?; // pitch, depth
         let mip_count = r.u32().ok()?;
-        if mip_count > 32 || width > 16384 || height > 16384 || flags & 0x1000 == 0 {
+        if !(1..=16384).contains(&width)
+            || !(1..=16384).contains(&height)
+            || mip_count > full_chain(width, height)
+            || flags & 0x1000 == 0
+        {
             return None;
         }
         let format = Dds::pixel_format(dds).ok()?;

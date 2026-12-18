@@ -154,6 +154,6 @@ pub fn settle_connectivity(mut nav: ResMut<Nav>) {
     if !nav.0.settled() {
         nav.bypass_change_detection()
             .0
-            .settle(core::time::Duration::from_micros(500));
+            .settle(anvil_platform::time::Duration::from_micros(500));
     }
 }

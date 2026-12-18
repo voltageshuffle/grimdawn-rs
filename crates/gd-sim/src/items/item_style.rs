@@ -36,6 +36,7 @@ use super::illusion::item_type;
 use super::loot_filter::{is_accessory, is_armor};
 use super::resolve::{Classification, ResolvedItem};
 use crate::prelude::*;
+use anvil_platform::string::StrExt as _;
 use gd_formats::text::TagTable;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -543,7 +544,8 @@ pub fn parse_color(s: &str) -> Option<[u8; 3]> {
     if h.len() != 6 || !h.is_ascii() {
         return None;
     }
-    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    let b =
+        |i: usize| anvil_platform::parse::radix_u64(&h.as_bytes()[i..i + 2], 16).map(|v| v as u8);
     Some([b(0)?, b(2)?, b(4)?])
 }
 
@@ -553,7 +555,7 @@ pub fn parse_level(s: &str) -> Option<(Option<u32>, Option<u32>)> {
         if t.is_empty() {
             Some(None)
         } else {
-            t.parse().ok().map(Some)
+            t.parse_as().map(Some)
         }
     };
     match s.split_once('-') {

@@ -1,5 +1,5 @@
-//! The Illusionist's window, input side (drawn by `ui/trade.rs`
-//! `illusionist_window`; rules in `gd_game::illusion`).
+//! The Illusionist's window, input side (drawn by `gd_ui::trade::illusionist_window`; rules in
+//! `gd_game::illusion`).
 //!
 //! `TransmuteWindow::Load` / `BuildPage` / `Apply`: clicking one of the
 //! nine equipment boxes (`equipHead` … `equipHandLeft`) selects that worn

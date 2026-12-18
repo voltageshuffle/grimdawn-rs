@@ -277,6 +277,7 @@ fn fly_debris(
     coll: Res<crate::collision::WorldCollision>,
     nav: Res<gd_game_actors::nav::Nav>,
     mut tris: Local<Vec<drop_body::Tri>>,
+    mut tri_scratch: Local<Vec<drop_body::Tri>>,
 ) {
     let dt = time.delta_secs();
     for (e, root, mut d, skel) in &mut q {
@@ -309,7 +310,8 @@ fn fly_debris(
             let (lo, hi) = (Vec3::from(lo) - reach, Vec3::from(hi) + reach);
             tris.clear();
             coll.triangles_near(lo, hi, &mut tris);
-            tris.sort_by_key(|t| t.owner);
+            // u64 owners packing (level, instance): high bytes shared.
+            tris.radix_sort_by_key(&mut tri_scratch, |t| t.owner);
             let c = Vec3::from(body.pos);
             if tris.is_empty()
                 && let Some(y) = nav.0.ground([c.x, c.y + 0.5, c.z])

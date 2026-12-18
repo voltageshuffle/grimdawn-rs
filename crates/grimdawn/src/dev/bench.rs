@@ -121,7 +121,7 @@ fn census(world: &mut World) {
         .filter_map(|i| archetypes.get(ArchetypeId::new(i)).map(|a| (a.len(), i)))
         .filter(|&(n, _)| n > 0)
         .collect();
-    top.sort_unstable_by_key(|a| core::cmp::Reverse(a.0));
+    top.unstable_sort_by_key(|a| core::cmp::Reverse(a.0));
     info!("bench: census: ", top.len(), " archetypes in use");
     let mut line = String::new();
     for &(n, i) in top.iter().take(10) {
@@ -417,7 +417,7 @@ fn measure(
     if s.start.is_none() {
         s.start = Some(Snapshot::take(all.iter().len()));
     }
-    let ms = |d: core::time::Duration| d.as_secs_f32() * 1000.0;
+    let ms = |d: anvil_platform::time::Duration| d.as_secs_f32() * 1000.0;
     s.wall.push(ms(wall));
     s.cpu.push(ms(wall.saturating_sub(blocked)));
     if let Some(g) = gpu {
@@ -525,7 +525,7 @@ fn stats(v: &mut [f32]) -> String {
     if v.is_empty() {
         return "null".into();
     }
-    v.sort_unstable_by(f32::total_cmp);
+    v.unstable_sort_by(f32::total_cmp);
     let rank = |q: f32| v[((q * v.len() as f32).ceil() as usize).clamp(1, v.len()) - 1];
     let mean = v.iter().sum::<f32>() / v.len() as f32;
     format!(

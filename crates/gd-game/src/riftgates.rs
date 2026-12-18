@@ -751,7 +751,6 @@ impl Plugin for RiftgatesPlugin {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RiftgateStage {
     Bind,
     Travel,

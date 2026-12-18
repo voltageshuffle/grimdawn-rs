@@ -55,7 +55,7 @@ fn skill_points_raise_a_skill() {
         .flat_map(|t| t.skills.iter().map(move |s| (t, *s)))
         .find(|(t, s)| book.cannot_raise(db, trees, t, *s, level).is_none())
         .map(|(t, s)| (t.path.clone(), s))
-        .expect("a new character can raise a mastery");
+        .unwrap();
     let base = book.level(skill);
     points(&mut g, 0, 0);
     g.app.world_mut().write_message(RaiseSkill {

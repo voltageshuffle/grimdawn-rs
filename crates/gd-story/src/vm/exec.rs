@@ -56,10 +56,7 @@ impl Lua {
         }
         match self.precall(fslot, nargs, -1) {
             Ok(true) => {
-                self.frames
-                    .last_mut()
-                    .expect("precall pushed a frame")
-                    .entry = true;
+                self.frames.last_mut().unwrap().entry = true;
                 self.depth += 1;
                 let r = self.run();
                 self.depth -= 1;
@@ -80,11 +77,7 @@ impl Lua {
     /// Pops the frames of the failed Rust entry, closing their upvalues.
     #[cold]
     fn unwind(&mut self) {
-        let i = self
-            .frames
-            .iter()
-            .rposition(|f| f.entry)
-            .expect("an entry frame below a running frame");
+        let i = self.frames.iter().rposition(|f| f.entry).unwrap();
         let func = self.frames[i].func as usize;
         self.close_upvals(func);
         self.frames.truncate(i);
@@ -505,6 +498,10 @@ impl Lua {
                 T_NIL => return self.rawset(h, k, v),
                 T_FUNC | T_NATIVE => {
                     let fslot = self.top;
+                    // A native may run with `top` near the end (a call with many arguments).
+                    if fslot + 4 + EXTRA > STACK_SIZE {
+                        return Err(self.err_here("stack overflow"));
+                    }
                     self.stack[fslot..fslot + 4].copy_from_slice(&[mm, o, k, v]);
                     self.call_at(fslot, 3)?;
                     self.top = fslot;
@@ -623,7 +620,7 @@ impl Lua {
             self.concat_buf = bytes;
             return Ok(Val::str(r?));
         }
-        let mut acc = *vals.last().expect("a concat has operands");
+        let mut acc = *vals.last().unwrap();
         for (j, &left) in vals.iter().enumerate().rev().skip(1) {
             if plain(left) && plain(acc) {
                 acc = self.concat(&[left, acc], regs)?;

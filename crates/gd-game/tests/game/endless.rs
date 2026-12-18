@@ -216,9 +216,7 @@ fn a_run_is_not_saved_and_a_reload_starts_without_a_dungeon() {
     let shrine = use_buff_shrine(&mut g, player, 2);
 
     let written = g.save_now();
-    let bytes = anvil_platform::fs::read(&written)
-        .ok()
-        .expect("player.gdc written");
+    let bytes = anvil_platform::fs::read(&written).ok().unwrap();
     let saved = gd_formats::save::gdc::Gdc::parse(&bytes).ok().unwrap();
     // The endless counters are the new character's: no essence buff landed (shrine buffs do not count).
     assert!((saved.stats.endless_souls, saved.stats.endless_essence) == (0, 0));

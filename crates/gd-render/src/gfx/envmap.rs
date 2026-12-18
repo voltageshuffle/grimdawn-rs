@@ -75,7 +75,7 @@ pub(super) struct EnvmapPush {
     pub(super) material: u64,
 }
 
-anvil_base::unsafe_pod!(EnvmapPush);
+anvil_platform::unsafe_pod!(EnvmapPush);
 
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq)]
@@ -86,7 +86,7 @@ pub(super) struct EnvmapGpuMaterial {
     pub(super) env_smp: u32,
 }
 
-anvil_base::unsafe_pod!(EnvmapGpuMaterial);
+anvil_platform::unsafe_pod!(EnvmapGpuMaterial);
 
 pub struct EnvmapPipelines {
     pipeline: gpu::RenderPipeline,

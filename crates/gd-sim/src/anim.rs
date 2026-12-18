@@ -968,7 +968,7 @@ impl AnimChannel {
                 (num_frames as f32 - 1.0).max(0.0) * 1000.0 / fps
             }
         };
-        let clip = anims.get(&anim).expect("a held clip is stored");
+        let clip = anims.get(&anim).unwrap();
         let (frame_rate, num_frames) = (clip.frame_rate, clip.num_frames);
         let carry = self.current.as_ref().map_or(0.0, |c| {
             if c.looped || !c.at_end || c.frame_rate == 0 {
@@ -1064,7 +1064,7 @@ impl AnimChannel {
             return;
         };
         let t_new = cur.time_ms + dt_ms * cur.speed;
-        let anim = anims.get(&cur.anim).expect("a held clip is stored");
+        let anim = anims.get(&cur.anim).unwrap();
         report_advance(cur, anim, t_new, ev);
         cur.time_ms = t_new;
         for f in &mut self.fading {
@@ -1115,7 +1115,7 @@ fn advance(
     pose: &mut Pose,
     mesh: &Mesh,
 ) -> [f32; 3] {
-    let anim = anims.get(&c.anim).expect("a held clip is stored");
+    let anim = anims.get(&c.anim).unwrap();
     let step = dt_ms * c.speed;
     let fps = c.frame_rate as f32;
     let t_new = c.time_ms + step;

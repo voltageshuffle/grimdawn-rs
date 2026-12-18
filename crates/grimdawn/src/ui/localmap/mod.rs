@@ -93,7 +93,7 @@
 //!   right of it, 5 px below its top; no background (the widget's background
 //!   pointer, `DetailMapWidget.background`, is never set);
 //! - legend buttons (`ButtonStatic`, round): `bitmapNameInFocus` under the
-//!   mouse, their `iconbutton_<kind>rollover` (`ui/rollover.rs`); a click
+//!   mouse, their `iconbutton_<kind>rollover` (`gd_ui::rollover`); a click
 //!   makes that type's icons blink for 1000 ms on the local map
 //!   (`LocalMap::OnLegendButton`: their `...over` bitmap, grown by ms left / 1000 × 20 × s);
 //! - the local map's window: `backgroundImage` over the map pane
@@ -104,7 +104,7 @@
 //!   ("Local Map", `tagMapWindowName`) and close buttons. The switch toggles
 //!   to the world map (`riftmap.rs`) and back (`UIWorldMap::OnButtonClick`); `M` (port key)
 //!   opens the window on the page shown last. Every button plays its record's
-//!   `soundNameDown` on press (the shared `ButtonSound`, `ui/widgets.rs`).
+//!   `soundNameDown` on press (the shared `ButtonSound`, `gd_ui_kit::widgets`).
 //!
 //! PORT: the minimap is composited on the CPU ([`gd_sim::minimap_raster`])
 //! with an analytic disc for `circlemask.tex`; NPCs without a story object count as visible; party members'
@@ -403,8 +403,8 @@ fn axes(cam: &Transform) -> Axes {
 
 /// The axes of both maps: `lockMapRotation` fixes them to the default 45 degree camera's basis, else they follow
 /// the camera's yaw (`DetailMapWidget::DrawMapPass`). PORT: the yaw is quantized to 1/256 of a turn — the map
-/// image is redrawn whole on any axis change, so an unquantized yaw rebuilt and re-uploaded it every frame the
-/// camera turned; at 1/256 turn the worst corner drift on a 512 px map is ~1 px, under the whole-pixel cut.
+/// image is redrawn whole on any axis change, so an unquantized yaw would rebuild and re-upload it every frame the
+/// camera turns; at 1/256 turn the worst corner drift on a 512 px map is ~1 px, under the whole-pixel cut.
 fn map_axes(cam: &Transform, options: &gd_game_core::options::GameOptions) -> Axes {
     if options.flag(Opt::LockMapRotation) {
         let up = Vec2::new(-1.0, -1.0).normalize();

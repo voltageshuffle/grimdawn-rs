@@ -34,9 +34,9 @@ use anvil_platform::error::{Context, Result};
 use anvil_platform::path;
 use anvil_platform::slice::SliceExt;
 use anvil_platform::string::StrExt;
+use anvil_platform::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use anvil_platform::sync::{Mutex, Once};
 use anvil_platform::{boxed::Box, format, string::String, vec, vec::Vec};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub const LAYERS: [&str; 4] = ["", "gdx1", "gdx2", "gdx3"];
 
@@ -369,6 +369,7 @@ type RecordSlots = Vec<Once<Option<Box<Record>>>>;
 struct SymSlots(Vec<Once<Vec<AtomicU32>>>);
 
 const RECORD_BITS: u32 = 26;
+const _: () = assert!(arz::MAX_RECORDS <= 1 << RECORD_BITS);
 
 impl Default for SymSlots {
     fn default() -> Self {

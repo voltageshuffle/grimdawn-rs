@@ -209,7 +209,7 @@ pub(crate) fn wear_forms(
         commands.entity(e).put(ExternalPose);
         // The form mesh's own `CreateEntity` effects (`SetOverrideMesh` makes
         // the new mesh's attachments), on its bones; they go with the part.
-        let asset = a.models.get(&model).expect("held above");
+        let asset = a.models.get(&model).unwrap();
         crate::fx::items::attach_armour(&mut commands, asset, &a.msh, &c.body, root, e);
         let hidden = core::mem::take(&mut body.parts);
         body.parts.push(e);
@@ -289,7 +289,7 @@ impl CharAssets<'_> {
 
     /// The built model `h` names.
     pub fn asset(&self, h: &Handle<ModelAsset>) -> &ModelAsset {
-        self.models.get(h).expect("a held model is stored")
+        self.models.get(h).unwrap()
     }
 
     /// [`crate::model::spawn_model`].
@@ -363,7 +363,7 @@ impl CharAssets<'_> {
     ) -> Option<Vec<Entity>> {
         let mesh = rec.str("mesh")?;
         let model = self.model(mesh)?;
-        let asset = self.models.get(&model).expect("just built");
+        let asset = self.models.get(&model).unwrap();
         let tex = TexOverride::from_record(rec);
         let mut mats: IdMap<u32, PartMaterial> = IdMap::default();
         for (mi, (_, def)) in asset.part_materials.iter().zip(&asset.parts) {
@@ -436,7 +436,7 @@ impl CharAssets<'_> {
             &self.models,
             &self.msh,
         );
-        let asset = models.get(model).expect("a held model is stored");
+        let asset = models.get(model).unwrap();
         let mut choose = |mi: u32, def: &PartMaterial| -> PartMaterial {
             let ov = tex.reshade(mi as usize);
             let reshaded = ov.shader.is_some() || ov.glow.is_some();
@@ -1371,7 +1371,6 @@ pub(crate) fn pose_bodies(
 
 /// The character's render steps: `Pose` poses the bodies, `WearForms` swaps bodies for shape changes; what draws on
 /// them orders after.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CharacterRenderStage {
     Pose,
     WearForms,

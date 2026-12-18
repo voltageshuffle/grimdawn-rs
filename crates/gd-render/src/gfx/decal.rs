@@ -49,7 +49,7 @@ pub(super) struct DecalPush {
     pub(super) light_masks: u64,
 }
 
-anvil_base::unsafe_pod!(DecalPush);
+anvil_platform::unsafe_pod!(DecalPush);
 
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq)]
@@ -62,7 +62,7 @@ pub(super) struct DecalGpuParams {
     pub(super) _pad: [f32; 3],
 }
 
-anvil_base::unsafe_pod!(DecalGpuParams);
+anvil_platform::unsafe_pod!(DecalGpuParams);
 
 impl From<&crate::decal::DecalParams> for DecalGpuParams {
     fn from(p: &crate::decal::DecalParams) -> Self {
@@ -87,7 +87,7 @@ pub(super) struct DecalGpuMaterial {
     pub(super) bump_smp: u32,
 }
 
-anvil_base::unsafe_pod!(DecalGpuMaterial);
+anvil_platform::unsafe_pod!(DecalGpuMaterial);
 
 /// The pipelines by variant: `[false]` = the lit base (alpha blend), `[true]` = the additive premultiplied
 /// layers (decal_glow / decal_selfillum).
@@ -138,7 +138,7 @@ impl DecalPipelines {
             variants[usize::from(additive)] = Some(p);
         }
         Ok(Self {
-            variants: variants.map(|p| p.expect("both variants built")),
+            variants: variants.map(|p| p.unwrap()),
         })
     }
 }

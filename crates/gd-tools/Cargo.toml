@@ -1,11 +1,9 @@
-lints.workspace = true
-
 [package]
 name = "gd-tools"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Command-line tools to list, extract and inspect Grim Dawn archives, records, maps, meshes and saves"
-license = "MIT"
+license.workspace = true
 
 [lib]
 doctest = false
@@ -47,6 +45,11 @@ name = "gd-tex"
 test = false
 
 [dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
 anvil-platform = { workspace = true, features = ["error-text"] }
 gd-formats = { path = "../gd-formats" }
 gd-sim = { path = "../gd-sim" }
+
+[lints]
+workspace = true

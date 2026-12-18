@@ -137,7 +137,7 @@ pub fn half_extents(particles: &[Particle], anchor: Vec3) -> Vec3 {
 /// size / format / mip count on, the frames are dropped.
 pub fn flipbook_image(tex: gd_formats::tex::Tex) -> anvil_platform::error::Result<(Image, u32)> {
     let mut frames = tex.frames.into_iter();
-    let mut first = crate::textures::dds_to_image(frames.next().expect("a TEX has a frame"))?;
+    let mut first = crate::textures::dds_to_image(frames.next().unwrap())?;
     let mut data = first.data.take().unwrap_or_default();
     let mut layers = 1;
     for f in frames {

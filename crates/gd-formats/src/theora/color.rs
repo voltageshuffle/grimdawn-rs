@@ -11,7 +11,7 @@
 )]
 
 use super::Planes;
-use core::arch::x86_64::*;
+use anvil_platform::arch::*;
 
 // Fixed-point constants (x 2^16 for `mulhi`); see the module doc for the scalings.
 const K_Y: i32 = 10773; // 255 / 219 - 1
@@ -42,7 +42,6 @@ fn pixel(y: u8, cb: u8, cr: u8) -> [u8; 4] {
 
 /// Chroma lanes of 16 pixels from eight samples: `(u, v)` scaled `<< 8`, each sample twice.
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn chroma16(cb: *const u8, cr: *const u8) -> (__m256i, __m256i) {
     let c128 = _mm256_set1_epi16(128);
     let up = |p: *const u8| {
@@ -55,7 +54,6 @@ unsafe fn chroma16(cb: *const u8, cr: *const u8) -> (__m256i, __m256i) {
 
 /// Eight packed pixels' worth of a channel to 16 bytes.
 #[inline]
-#[target_feature(enable = "avx2")]
 fn pack16(v: __m256i) -> __m128i {
     let p = _mm256_packus_epi16(v, v);
     _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0x08>(p))
@@ -63,7 +61,6 @@ fn pack16(v: __m256i) -> __m128i {
 
 /// Sixteen pixels of one row: `y` 16 luma samples, the chroma terms, `out` 64 bytes.
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn row16(y: *const u8, rv: __m256i, gs: __m256i, bu: __m256i, out: *mut u8) {
     unsafe {
         let ys = _mm256_slli_epi16::<6>(_mm256_sub_epi16(
@@ -97,7 +94,6 @@ unsafe fn row16(y: *const u8, rv: __m256i, gs: __m256i, bu: __m256i, out: *mut u
 /// Every pointer is valid for its row (`w` luma samples, `(w + odd + 1) / 2` chroma samples, `4 * w` output
 /// bytes).
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn convert<const N: usize>(
     y: [*const u8; N],
     cb: *const u8,

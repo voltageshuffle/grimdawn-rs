@@ -97,7 +97,6 @@ fn point_requests(
 }
 
 /// Where the player's point-spending requests are applied; their senders run before it.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PlayerRequests;
 anvil_ecs::system_sets!(PlayerRequests);
 

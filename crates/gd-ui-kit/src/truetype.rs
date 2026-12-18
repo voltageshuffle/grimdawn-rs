@@ -221,7 +221,7 @@ impl Font {
         let d = &data[..];
         let base = match d.get(..4)? {
             b"ttcf" => {
-                if be32(d, 8) == 0 {
+                if d.len() < 16 || be32(d, 8) == 0 {
                     return None;
                 }
                 be32(d, 12) as usize

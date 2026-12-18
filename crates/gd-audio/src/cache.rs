@@ -323,7 +323,7 @@ impl Sounds {
     /// a background task (one read per file however many owners wait for it); [`collect_preload`] hands `owner` the
     /// whole set ([`HeldSounds`]), replacing its older one.
     fn warm(&mut self, data: &GameData, owner: Entity, ids: &mut Vec<u32>) {
-        ids.sort_unstable();
+        ids.unstable_sort();
         ids.dedup();
         let mut hold = Hold {
             owner,
@@ -605,7 +605,7 @@ pub(super) fn preload_sounds(
     if owners.is_empty() {
         return;
     }
-    owners.sort_unstable();
+    owners.unstable_sort();
     owners.dedup();
     let mut paks: Vec<&'static str> = Vec::new();
     let mut ids: Vec<u32> = Vec::new();

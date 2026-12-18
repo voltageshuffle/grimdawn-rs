@@ -37,7 +37,7 @@ fn inv(g: &mut TestGame) -> Mut<'_, Inventory> {
 }
 
 /// [`Inventory::give`] with the player's requirements.
-#[allow(clippy::result_large_err)] // cold crafting path; the error carries the item
+#[allow(clippy::result_large_err)] // `Inventory::give` hands a refused item back
 fn give(g: &mut TestGame, it: Item) -> Result<(), Item> {
     let p = g.player();
     let req = *g.get::<Requirements>(p);

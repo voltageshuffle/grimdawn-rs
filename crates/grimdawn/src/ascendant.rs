@@ -3,8 +3,8 @@
 //!
 //! The altar (`gd_game::ascendant::Altar`, level object) is spawned by gd-game and dressed here once its model is
 //! built (it loads in the background, `CharAssets::model_ready`; [`dress_altars`]). A click (or the Interact key on
-//! it) is the player's interact order (`gd_game::player_orders`),
-//! which walks there; in reach gd-game answers with `AltarOpen`, which opens the altar window at that altar ([`AltarMenu`]). The window's offering in
+//! it) is the player's interact order (`gd_game::player_orders`), which walks there; in reach gd-game answers with
+//! `AltarOpen`, which opens the altar window at that altar ([`AltarMenu`]). The window's offering in
 //! progress is window state, as in the engine (the boxes are the window's item boxes until the activate button
 //! sends `ControllerCharacter::SendAltarOfferCmd`, Grim Dawn.exe `AltarWindow::OnActivate`): the window sends that
 //! offer as `gd_game::ascendant::AltarOffer`. The Altar Window key opens the window anywhere as a view of the boxes

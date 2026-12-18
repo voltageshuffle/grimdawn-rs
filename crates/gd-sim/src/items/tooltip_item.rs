@@ -49,6 +49,7 @@ use super::tooltip::{
 };
 use crate::prelude::*;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::StrExt;
 use anvil_platform::text;
 use gd_formats::arz::Record;
@@ -937,7 +938,7 @@ fn modifier_blocks(ctx: &TipCtx, recs: &[&Record]) -> Vec<Line> {
             ) else {
                 continue;
             };
-            let i = match map.binary_search_by_key(&target, |e| e.0) {
+            let i = match map.search_by_key(&target, |e| e.0) {
                 Ok(i) => i,
                 Err(i) => {
                     map.insert(i, (target, Vec::new()));
@@ -1469,7 +1470,7 @@ pub fn faction_tag(name: &str) -> Option<String> {
     if let Some(n) = NAMED.iter().find(|n| n.eq_ignore_ascii_case(name)) {
         return Some(format!("tagFaction", n));
     }
-    let n: u32 = low.strip_prefix("user")?.parse().ok()?;
+    let n: u32 = low.strip_prefix("user")?.parse_as()?;
     (n <= 40 && low == format!("user", n)).then(|| format!("tagFactionUser", n))
 }
 

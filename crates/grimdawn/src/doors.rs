@@ -184,10 +184,10 @@ fn test_use(
     let Some(want) = list.split(',').nth(*done) else {
         return;
     };
-    let (want, after) = match want.rsplit_once('@') {
-        Some((w, s)) if s.parse::<f32>().is_ok() => (w, s.parse::<f32>().unwrap_or(0.0)),
-        _ => (want, 0.0),
-    };
+    let (want, after) = want
+        .rsplit_once('@')
+        .and_then(|(w, s)| Some((w, s.parse_as::<f32>()?)))
+        .unwrap_or((want, 0.0));
     if time.elapsed_secs() < after {
         return;
     }

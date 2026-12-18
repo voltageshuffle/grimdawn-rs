@@ -305,7 +305,7 @@ fn convert_makes_another_set_piece(g: &mut TestGame) {
         (none, same, random, sword)
     });
     assert!(none == Err(Refusal::Cost(120_000)));
-    let ((paid, fitted), made) = same.ok().expect("same-set convert");
+    let ((paid, fitted), made) = same.ok().unwrap();
     assert!(paid == 120_000);
     assert!(fitted && made.is_some_and(|m| m != head));
     assert!(random.is_ok());

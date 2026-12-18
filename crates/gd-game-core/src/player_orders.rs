@@ -2,7 +2,6 @@
 //! use ranges. gd-game's `player_orders` applies the orders.
 use crate::prelude::*;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PlayerInputSet;
 anvil_ecs::system_sets!(PlayerInputSet);
 

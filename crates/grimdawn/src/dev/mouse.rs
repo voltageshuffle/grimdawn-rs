@@ -63,7 +63,7 @@ pub(super) fn scripted_mouse(
             }
             xy => match xy
                 .split_once(',')
-                .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+                .and_then(|(x, y)| Some((x.trim().parse_as()?, y.trim().parse_as()?)))
             {
                 Some((x, y)) => {
                     win.set_physical_cursor_position(Some(anvil_scene::math::DVec2::new(x, y)))

@@ -22,9 +22,6 @@
 //!
 //! While the skills, devotion, trade, stack, potions, options or game menu window is open every hot slot is disabled
 //! ([`HotSlotsGate`]): its icon is dimmed ([`hot_slot_dim`]) and the hot slot, potion and evade keys do nothing.
-//!
-//! PORT: `showFPS` (a port-only option, the engine has no FPS display) draws a smoothed FPS counter in the
-//! top-left corner ([`fps_overlay`]); the frame limiter is `grimdawn::fps_limit` (`maxFPS`).
 use super::window::Rebuild;
 use super::{HudValues, Ui};
 use crate::prelude::*;
@@ -1146,64 +1143,6 @@ fn local_time() -> String {
 
 const CLOCK_ROOT: RootTag = RootTag("clock");
 
-#[inline(never)]
-pub fn clock_and_fps(
-    mut assets: gd_ui_kit::UiAssets,
-    a: (
-        gd_game_core::session::NewSession,
-        Commands,
-        Res<Window>,
-        Res<GameData>,
-        Res<gd_game_core::options::GameOptions>,
-        Res<HudValues>,
-        Roots,
-        Res<RealTime>,
-        Local<Rebuild<(UVec2, Option<i64>, bool, bool)>>,
-        Local<(i64, String)>,
-    ),
-    b: (
-        gd_game_core::session::NewSession,
-        Commands,
-        Res<Window>,
-        Res<GameData>,
-        Res<gd_game_core::options::GameOptions>,
-        Roots,
-        Res<RealTime>,
-        Query<(Entity, &mut gd_ui_kit::LiveText), With<FpsText>>,
-        Local<Rebuild<(UVec2, bool, u64)>>,
-        Local<f32>,
-        Local<i64>,
-    ),
-) {
-    clock(
-        a.0,
-        a.1,
-        a.2,
-        a.3,
-        a.4,
-        a.5,
-        a.6,
-        a.7,
-        a.8,
-        a.9,
-        &mut assets,
-    );
-    fps_overlay(
-        b.0,
-        b.1,
-        b.2,
-        b.3,
-        b.4,
-        b.5,
-        b.6,
-        b.7,
-        b.8,
-        b.9,
-        b.10,
-        &mut assets,
-    );
-}
-
 /// "Display Time" (`showTime`, an `Options` bool): the HUD draws
 /// `hudClockText` (`hud_clocklabel.dbr`, `style_clock_mono`) with
 /// `LocalizationManager::GetFormattedTime` (Engine.dll:
@@ -1212,7 +1151,9 @@ pub fn clock_and_fps(
 /// label's place (`UIPlayerHud::GetGameModeText`). PORT: the en-US format; the HUD's other
 /// widgets do not move down for it (`UIPlayerHud::Update` offsets one by its height).
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
+#[inline(never)]
 pub fn clock(
+    mut assets: gd_ui_kit::UiAssets,
     mut fresh: gd_game_core::session::NewSession,
     mut commands: Commands,
     window: Res<Window>,
@@ -1225,7 +1166,6 @@ pub fn clock(
     mut built: Local<Rebuild<(UVec2, Option<i64>, bool, bool)>>,
     // (the last second read, its text).
     mut tick: Local<(i64, String)>,
-    assets: &mut gd_ui_kit::UiAssets,
 ) {
     if fresh.begun() {
         built.reset();
@@ -1279,101 +1219,6 @@ pub fn clock(
     let tb = TextBox::from_record(if labelled { r } else { label });
     let at = Vec2::new(ui.sc(tb.rect.x), ui.sc(tb.rect.y));
     ui.text_line(&style, at, text, 1.0);
-}
-
-const FPS_ROOT: RootTag = RootTag("fps");
-
-pub struct FpsText;
-anvil_ecs::components!(FpsText);
-
-/// PORT: "Show FPS" (`showFPS`, a port-only option): a live FPS counter in the top-left corner, in the
-/// clock's mono style. The rate is an exponential moving average of `RealTime` deltas (0.5 s time
-/// constant); the text redraws at most 4 times a second.
-#[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
-pub fn fps_overlay(
-    mut fresh: gd_game_core::session::NewSession,
-    mut commands: Commands,
-    window: Res<Window>,
-    data: Res<GameData>,
-    options: Res<gd_game_core::options::GameOptions>,
-    roots: Roots,
-    real: Res<RealTime>,
-    mut texts: Query<(Entity, &mut gd_ui_kit::LiveText), With<FpsText>>,
-    mut built: Local<Rebuild<(UVec2, bool, u64)>>,
-    mut ema: Local<f32>,
-    mut tick: Local<i64>,
-    assets: &mut gd_ui_kit::UiAssets,
-) {
-    if fresh.begun() {
-        built.reset();
-        *ema = 0.0;
-        *tick = -1;
-    }
-    let dt = real.delta_secs();
-    if dt > 0.0 {
-        let inst = 1.0 / dt;
-        let a = 1.0 - (-dt / 0.5).exp();
-        *ema = if *ema == 0.0 {
-            inst
-        } else {
-            *ema + (inst - *ema) * a
-        };
-    }
-    let win = &*window;
-    let size = win.physical_size();
-    if size.x == 0 {
-        return;
-    }
-    let shown = options.flag(Opt::ShowFPS);
-    let bucket = (real.elapsed_secs() * 4.0) as i64;
-    if built.changed((size, shown, assets.fonts.generation)) {
-        roots.despawn(&mut commands, FPS_ROOT);
-        if shown {
-            let root = super::spawn_hud_overlay(&mut commands, FPS_ROOT, &mut assets.seq);
-            let mut ui = assets.ui(
-                &mut commands,
-                &data,
-                root,
-                assets.scale(size),
-                1.0 / win.scale_factor(),
-                Vec2::new(size.x as f32, size.y as f32),
-            );
-            // The clock's mono style (`hudClockText`), so the digits do not jitter.
-            let Some(m) = ui.record(ui.hud_master()) else {
-                return;
-            };
-            let clock = m.str("hudClockText").unwrap_or("").to_string();
-            let Some(style) = ui.record(&clock).and_then(|r| r.str("style")) else {
-                return;
-            };
-            let text = text!(Fixed(*ema, 0), " FPS");
-            let e = ui.live_text(
-                gd_ui_kit::TextAt::Line {
-                    style,
-                    at: Vec2::new(ui.sc(12.0), ui.sc(8.0)),
-                    centre: false,
-                    tint: Color::WHITE,
-                },
-                &text,
-            );
-            commands.entity(e).put(FpsText);
-            *tick = bucket;
-        }
-        return;
-    }
-    if !shown || bucket == *tick {
-        return;
-    }
-    *tick = bucket;
-    if let Some((e, mut t)) = texts.single_mut() {
-        t.set(
-            e,
-            &text!(Fixed(*ema, 0), " FPS"),
-            &mut commands,
-            &data,
-            assets,
-        );
-    }
 }
 
 pub fn teleport_slot(t: gd_game::riftgates::PortalButton) -> HudSlot {
@@ -2364,7 +2209,7 @@ pub fn bar_rect(ui: &mut Ui, field: &str) -> Option<URect> {
     Some(bar_widget_rect(ui, &bar, origin, empty, full))
 }
 
-/// The floating minimap's area name (`UIPlayerHud::ToggleCompass` mode 3; the map itself is `localmap.rs`): the
+/// The floating minimap's area name (`UIPlayerHud::ToggleCompass` mode 3; the map itself is the binary's `localmap`): the
 /// `TextString` of `map_regionnamedisplaycompass.dbr` (`DetailMapWidget::Load`; text = localised
 /// `Engine::GetAreaNameTag`), right / top aligned at x = W − (width + 20), y = the HUD master's `floatingAreaNameY`
 /// (unscaled), width = round(`textBoxXSize` × scale).

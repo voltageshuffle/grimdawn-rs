@@ -11,7 +11,7 @@
 )]
 
 use super::Geom;
-use core::arch::x86_64::*;
+use anvil_platform::arch::*;
 
 /// The planes' geometry and pointers; `coded` has an entry per block id, `plane` is `g.w * g.h` bytes.
 pub struct Job {
@@ -24,7 +24,6 @@ pub struct Job {
 
 /// The loop filter response `lflim(r, l)` of section 7.10 for eight `i16` lanes: `sign(r) * max(0, l - ||r| - l|)`.
 #[inline]
-#[target_feature(enable = "avx2")]
 fn lflim16(r: __m128i, l: __m128i) -> __m128i {
     let a = _mm_abs_epi16(r);
     let t = _mm_max_epi16(
@@ -35,7 +34,6 @@ fn lflim16(r: __m128i, l: __m128i) -> __m128i {
 }
 
 #[inline]
-#[target_feature(enable = "avx2")]
 fn lflim32(r: __m256i, l: __m256i) -> __m256i {
     let a = _mm256_abs_epi32(r);
     let t = _mm256_max_epi32(
@@ -48,14 +46,13 @@ fn lflim32(r: __m256i, l: __m256i) -> __m256i {
 /// An edge between rows: eight columns from `col`, the taps at rows `e + 1, e, e - 1, e - 2`; `e` and `e - 1`
 /// change.
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn hedge(col: *mut u8, stride: usize, e: usize, l: __m128i) {
     unsafe {
         let row = |r: usize| _mm_cvtepu8_epi16(_mm_loadl_epi64(col.add(r * stride).cast()));
         let (p0, p1, p2, p3) = (row(e + 1), row(e), row(e - 1), row(e - 2));
         let d = _mm_sub_epi16(p2, p1);
         let s = _mm_add_epi16(_mm_sub_epi16(p0, p3), _mm_add_epi16(d, _mm_add_epi16(d, d)));
-        let r = _mm_srai_epi16(_mm_add_epi16(s, _mm_set1_epi16(4)), 3);
+        let r = _mm_srai_epi16::<3>(_mm_add_epi16(s, _mm_set1_epi16(4)));
         let f = lflim16(r, l);
         let n1 = _mm_packus_epi16(_mm_add_epi16(p1, f), p1);
         let n2 = _mm_packus_epi16(_mm_sub_epi16(p2, f), p2);
@@ -66,7 +63,6 @@ unsafe fn hedge(col: *mut u8, stride: usize, e: usize, l: __m128i) {
 
 /// An edge between columns: eight rows from `p`, which points at the tap `p0`; `p1` and `p2` change.
 #[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn vedge(p: *mut u8, stride: usize, l: __m256i) {
     unsafe {
         let ld = |r: usize| p.add(r * stride).cast::<i32>().read_unaligned();
@@ -102,7 +98,6 @@ unsafe fn vedge(p: *mut u8, stride: usize, l: __m256i) {
 impl Job {
     /// # Safety
     /// The pointers of the job are valid.
-    #[target_feature(enable = "avx2")]
     pub unsafe fn run(&self) {
         let g = &self.g;
         let stride = g.w;

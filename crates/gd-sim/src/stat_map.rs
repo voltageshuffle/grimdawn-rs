@@ -7,6 +7,7 @@
 
 use crate::attributes::FieldDef;
 use crate::prelude::*;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::sync::LazyLock;
 pub use gd_formats::sym::Sym;
 use gd_formats::sym::SymMap;
@@ -173,7 +174,7 @@ pub(crate) fn add_gated(list: &mut Vec<Gated>, g: Gated) {
 
 /// Puts `list` in roll order (catalog order, then chance).
 pub(crate) fn sort_gated(list: &mut [Gated]) {
-    list.sort_unstable_by(|a, b| a.order.cmp(&b.order).then(a.chance.total_cmp(&b.chance)));
+    list.unstable_sort_by(|a, b| a.order.cmp(&b.order).then(a.chance.total_cmp(&b.chance)));
 }
 
 /// The catalog entry that loads the field `k` ([`crate::attributes::lookup`] without the string hash).

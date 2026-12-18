@@ -2,6 +2,7 @@
 use crate::prelude::*;
 use anvil_platform::collections::{DenseSet, HashSet, IdMap, IdSet, InsertMap};
 use anvil_platform::collections::{SortedMap, SortedSet};
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::StrExt;
 use gd_formats::sym::Sym;
 
@@ -734,7 +735,7 @@ impl Entities {
     pub const SCRIPT_ID_BASE: u32 = 0x4000_0000;
 
     fn index(&self, id: u32) -> Option<usize> {
-        self.hot.binary_search_by_key(&id, |h| h.id).ok()
+        self.hot.search_by_key(&id, |h| h.id).ok()
     }
     fn at(&self, i: usize) -> ObjRef<'_> {
         let h = &self.hot[i];
@@ -779,7 +780,7 @@ impl Entities {
             in_world,
             alive: true,
         };
-        match self.hot.binary_search_by_key(&id, |h| h.id) {
+        match self.hot.search_by_key(&id, |h| h.id) {
             Ok(i) => {
                 self.hot[i] = hot;
                 self.axes[i] = coords.axes;

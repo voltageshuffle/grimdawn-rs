@@ -31,7 +31,6 @@ pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_gfx::material::MeshMaterial3d;
     pub use anvil_gfx::ui::{
@@ -40,6 +39,7 @@ pub mod prelude {
     };
     pub use anvil_platform::log::{debug, error, info, trace, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle};
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
@@ -73,7 +73,6 @@ mod endless_shrine;
 mod evade;
 mod exit;
 mod fade;
-mod fps_limit;
 mod gibs;
 mod heap;
 mod hover;
@@ -235,7 +234,6 @@ pub fn run() -> i32 {
         pets::PetInputPlugin,
         ascendant::AscendantPlugin,
         settings::SettingsPlugin,
-        fps_limit::FpsLimitPlugin,
     ))
     .add_systems(Startup, setup_lighting)
     .add_systems(PostStartup, place_camera)

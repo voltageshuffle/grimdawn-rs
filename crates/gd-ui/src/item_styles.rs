@@ -744,7 +744,7 @@ pub fn build(ui: &mut Ui, page: &mut StylesPage, styles: &ItemStyles, look: &Loo
 /// The keyboard goes to the open field (module doc): `gd_sim::edit` edits the text (as the devotion search box),
 /// Enter commits it ([`ItemStyleRequest::Set`]); Esc is the shared dispatcher's. Runs in `PreUpdate` ahead of every
 /// hotkey reader and resets the `ButtonInput` (Escape stays for the dispatcher), so the game's keys see nothing
-/// typed. PORT: the clipboard is the process's own (`trade::Clipboard`).
+/// typed. PORT: the clipboard is the process's own (`crate::state::trade::Clipboard`).
 #[allow(clippy::too_many_arguments, reason = "flat ECS/draw params")]
 pub fn typing(
     mut view: ResMut<LootFilterView>,
@@ -802,7 +802,7 @@ pub fn typing(
                 enter = true;
                 continue;
             }
-            // Esc cancels through the shared dispatcher (`ui::esc_dispatcher`).
+            // Esc cancels through the shared dispatcher (`crate::esc_dispatcher`).
             _ => match super::widgets::edit_key(&e.logical_key, e.key_code, ctrl) {
                 Some(k) => k,
                 None => continue,

@@ -54,7 +54,6 @@ pub fn despawn_all(
 
 /// The `clicks` systems of [`add_window`] windows: they see Escape before the shared dispatcher, so a
 /// modal box answers it instead of the game menu opening.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WindowClicks;
 anvil_ecs::system_sets!(WindowClicks);
 
@@ -591,7 +590,7 @@ impl Windows<'_> {
                 self.out.1.write(gd_game::cauldron::PotionRequest::Close);
             }
             Window::Trade if !open && self.trade.open.is_some() => {
-                // `gd_game::trade::service_answers` resets the window on this request.
+                // The binary's `trade::service_answers` resets the window on this request.
                 self.out.2.write(gd_game::trade::ServiceRequest::Close);
             }
             Window::Conversation if !open && self.conv.view.is_some() => {

@@ -36,7 +36,7 @@ fn chest(g: &mut TestGame, key: ChestKey, locked: bool) -> Entity {
         30,
         false,
     )
-    .expect("chest");
+    .unwrap();
     world.flush();
     world.get_mut::<Chest>(e).unwrap().locked = locked;
     e

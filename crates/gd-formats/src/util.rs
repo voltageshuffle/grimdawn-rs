@@ -2,6 +2,7 @@ use anvil_platform::bail;
 use anvil_platform::error::{Context, Result};
 use anvil_platform::fmt::{Hex, HexW};
 use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::{
     format,
     string::{String, ToString},
@@ -103,17 +104,17 @@ pub fn latin1(b: &[u8]) -> String {
 
 /// [`latin1`], borrowing UTF-8 bytes.
 pub fn latin1_cow(b: &[u8]) -> anvil_platform::borrow::Cow<'_, str> {
-    match core::str::from_utf8(b) {
-        Ok(s) => anvil_platform::borrow::Cow::Borrowed(s),
-        Err(_) => anvil_platform::borrow::Cow::Owned(b.iter().map(|&c| c as char).collect()),
+    match anvil_platform::utf8::str(b) {
+        Some(s) => anvil_platform::borrow::Cow::Borrowed(s),
+        None => anvil_platform::borrow::Cow::Owned(b.iter().map(|&c| c as char).collect()),
     }
 }
 
 /// [`latin1`] of bytes that live for the process: borrowed when UTF-8, else converted once and leaked.
 pub fn latin1_static(b: &'static [u8]) -> &'static str {
-    match core::str::from_utf8(b) {
-        Ok(s) => s,
-        Err(_) => latin1(b).leak(),
+    match anvil_platform::utf8::str(b) {
+        Some(s) => s,
+        None => latin1(b).leak(),
     }
 }
 
@@ -145,7 +146,7 @@ pub fn atof(s: &str) -> f64 {
             end += 1 + sign + exp;
         }
     }
-    s[..end].parse().unwrap_or(0.0)
+    s[..end].parse_as().unwrap_or(0.0)
 }
 
 /// The most bytes an LZ4 block of `compressed` bytes can decode to: a match run grows by at

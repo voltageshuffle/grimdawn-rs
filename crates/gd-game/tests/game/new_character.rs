@@ -8,13 +8,9 @@ use gd_game::testing::TestGame;
 use gd_game_core::casting::{DEFAULT_ATTACK, SLOT_LEFT};
 
 fn read_gdc(path: &str) -> Gdc {
-    Gdc::parse(
-        &anvil_platform::fs::read(path)
-            .ok()
-            .expect("player.gdc written"),
-    )
-    .ok()
-    .expect("parses")
+    Gdc::parse(&anvil_platform::fs::read(path).ok().unwrap())
+        .ok()
+        .unwrap()
 }
 
 /// A new character is written as soon as it plays (`Player::ForceSave` on creation, no request), and every
@@ -88,7 +84,7 @@ fn created_character_saves_and_loads() {
     let attack = |i: usize| matches!(saved.ui.bars.first().and_then(|b| b.slots.get(i)), Some(HotSlot::Skill { skill, .. }) if skill == DEFAULT_ATTACK);
     assert!(attack(SLOT_LEFT) && attack(SLOT_LEFT + 1) && attack(26));
     // It plays again from the file, as the menu's Play does.
-    let again = TestGame::with_save(&path).expect("loads");
+    let again = TestGame::with_save(&path).unwrap();
     let loaded = &again
         .app
         .world()

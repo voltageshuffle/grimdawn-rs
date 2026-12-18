@@ -211,7 +211,7 @@ impl FontCache {
         self.rasterize_lane(images, font, style, size, text, false)
     }
 
-    /// [`rasterize`] through the transient LRU: one-shot strings (floating damage numbers) whose reuse
+    /// [`rasterize`] through the transient lane: one-shot strings (floating damage numbers) whose reuse
     /// is brief; kept apart from the persistent entries so they cannot evict them.
     pub fn rasterize_transient(
         &mut self,
@@ -328,6 +328,11 @@ impl FontCache {
         };
         let loaded = bytes.and_then(GdFont::parse).and_then(|f| match f {
             GdFont::Bitmap(font) => {
+                // `rasterize` samples texels clamped into the atlas: an empty one has none.
+                anvil_platform::ensure!(
+                    font.atlas_width > 0 && font.atlas_height > 0,
+                    "empty atlas"
+                );
                 let atlas = font.atlas_rgba8()?;
                 Ok(Some(LoadedFont::Bitmap { font, atlas }))
             }
@@ -449,14 +454,20 @@ pub fn rasterize(
         .map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
         .collect();
     let (mut ix0, mut iy0, mut ix1, mut iy1) = (w, h, 0, 0);
-    for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        if p[3] > INK_ALPHA {
-            let (x, y) = (i as u32 % w, i as u32 / w);
-            ix0 = ix0.min(x);
-            iy0 = iy0.min(y);
-            ix1 = ix1.max(x + 1);
-            iy1 = iy1.max(y + 1);
-        }
+    for (y, row) in bytes
+        .as_chunks::<4>()
+        .0
+        .chunks_exact(w as usize)
+        .enumerate()
+    {
+        let Some(l) = row.iter().position(|p| p[3] > INK_ALPHA) else {
+            continue;
+        };
+        let r = row.iter().rposition(|p| p[3] > INK_ALPHA).unwrap_or(l);
+        ix0 = ix0.min(l as u32);
+        iy0 = iy0.min(y as u32);
+        ix1 = ix1.max(r as u32 + 1);
+        iy1 = y as u32 + 1;
     }
     if ix1 == 0 {
         (ix0, iy0) = (0, 0);

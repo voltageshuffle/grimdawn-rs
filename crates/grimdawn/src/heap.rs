@@ -7,7 +7,7 @@
 use crate::prelude::*;
 
 /// How long after a free event, with streaming idle, the trim runs.
-const SETTLE: core::time::Duration = core::time::Duration::from_secs(10);
+const SETTLE: anvil_platform::time::Duration = anvil_platform::time::Duration::from_secs(10);
 
 pub struct HeapPlugin;
 
@@ -24,7 +24,7 @@ impl Plugin for HeapPlugin {
 struct Trim {
     levels: usize,
     released: u64,
-    due: Option<core::time::Duration>,
+    due: Option<anvil_platform::time::Duration>,
     running: Option<anvil_tasks::Job<()>>,
 }
 

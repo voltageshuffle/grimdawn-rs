@@ -102,6 +102,7 @@
 //! The dissolve cut applies to the point maps only, as the engine's `lightShadowPS`.
 
 use anvil_platform::math::Float as _;
+use anvil_platform::slice::{SliceExt as _, SliceSort as _};
 use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
@@ -458,7 +459,7 @@ impl StaticCasters {
             self.meshes.extend(scan.meshes.drain(..));
             self.missing_material |= core::mem::take(&mut scan.missing);
         }
-        self.casters.sort_unstable_by_key(|c| cell_key(c.center));
+        self.casters.unstable_sort_by_key(|c| cell_key(c.center));
         self.cull.clear();
         self.cull.extend(self.casters.iter().map(|c| CullBox {
             center: c.center,
@@ -466,7 +467,7 @@ impl StaticCasters {
             sun_half: c.sun_half,
         }));
         self.boxes
-            .sort_unstable_by_key(|(lo, hi)| cell_key((*lo + *hi) * 0.5));
+            .unstable_sort_by_key(|(lo, hi)| cell_key((*lo + *hi) * 0.5));
         // The cells: one sweep over both key-sorted lists.
         self.cells.clear();
         self.cell_of.clear();
@@ -688,7 +689,7 @@ impl StaticCasters {
             item.order = sun_order(cull[item.caster as usize].center, light);
         }
         self.items
-            .sort_unstable_by_key(|d| (d.shape.cuts(), d.order, d.shape.0, d.material, d.mesh));
+            .unstable_sort_by_key(|d| (d.shape.cuts(), d.order, d.shape.0, d.material, d.mesh));
     }
 }
 
@@ -781,7 +782,7 @@ fn palette_slice<'p>(
 fn main_skin<'f>(frame: &'f SkinFrame<'_>, entity: Entity) -> Option<&'f SkinDraw> {
     let i = frame
         .draws
-        .binary_search_by_key(&entity.to_bits(), |d| d.entity.to_bits())
+        .search_by_key(&entity.to_bits(), |d| d.entity.to_bits())
         .ok()?;
     frame.draws.get(i)
 }
@@ -805,6 +806,8 @@ pub struct CastScratch {
     skin_boxes: AssetTable<Mesh, Option<SkinBounds>>,
     /// The frame's caster boxes as (model root's `Entity::to_bits`, lo, hi), sorted by root so each root is one run.
     actors: Vec<(u64, Vec3, Vec3)>,
+    /// `actors`' sort scratch.
+    actors_scratch: Vec<(u64, Vec3, Vec3)>,
     /// Per model root, (centre, half) of its casters' boxes, then the static roots'.
     actor_list: Vec<(Vec3, Vec3)>,
     areas: Vec<(i64, usize)>,
@@ -1061,9 +1064,8 @@ fn extend_bounds(bounds: &mut Option<(Vec3, Vec3)>, lo: Vec3, hi: Vec3) {
     });
 }
 
-/// The camera frustum corners at the shadow cut (near −0.001, far −`far`), in
-/// `Projection::get_frustum_corners` order (bottom-right, top-right, top-left, bottom-left,
-/// near then far), world space.
+/// The camera frustum corners at the shadow cut (near −0.001, far −`far`) in the order
+/// bottom-right, top-right, top-left, bottom-left, near then far; world space.
 fn frustum_corners(world_from_view: Mat4, fov: f32, aspect: f32, far: f32) -> [Vec3; 8] {
     let t = (fov * 0.5).tan();
     let a = 0.001 * t;
@@ -1272,7 +1274,10 @@ pub fn collect<'a>(
                 .filter(|c| c.center.is_finite() && c.half.is_finite())
                 .map(|c| (c.actor.to_bits(), c.center - c.half, c.center + c.half)),
         );
-        scratch.actors.sort_unstable_by_key(|a| a.0);
+        // u64 entity bits, high bytes mostly shared; hundreds of casters a frame.
+        scratch
+            .actors
+            .radix_sort_by_key(&mut scratch.actors_scratch, |a| a.0);
         scratch.actor_list.clear();
         for run in scratch.actors.chunk_by(|a, b| a.0 == b.0) {
             let (_, mut lo, mut hi) = run[0];
@@ -1339,7 +1344,7 @@ pub fn collect<'a>(
             }
         }
     }
-    // The point lights' map assignment (`assign_point_shadows`):
+    // The point lights' map assignment (`render::point_shadow::assign`):
     // the flagged in-view lights by scissor area, the quality's full then half pools.
     if lights_cast(options) {
         let (w, h) = (view.viewport_size.x, view.viewport_size.y);
@@ -1729,7 +1734,7 @@ pub(super) struct CastPush {
     pub(super) indices: u64,
 }
 
-anvil_base::unsafe_pod!(CastPush);
+anvil_platform::unsafe_pod!(CastPush);
 
 /// One caster's record (in the frame arena, or the static casters' persistent buffer), read by the vertex shader
 /// through the frame's caster index list. `bones` is the palette's address (unused by an unskinned caster).
@@ -1742,7 +1747,7 @@ pub(super) struct CastDraw {
     pub(super) _pad: u32,
 }
 
-anvil_base::unsafe_pod!(CastDraw);
+anvil_platform::unsafe_pod!(CastDraw);
 
 /// A material's persistent record: its params, the base texture (alpha test) and the detail texture (dissolve cut),
 /// each with its bindless texture and sampler index.
@@ -1756,7 +1761,7 @@ pub(super) struct CastMaterial {
     pub(super) detail_smp: u32,
 }
 
-anvil_base::unsafe_pod!(CastMaterial);
+anvil_platform::unsafe_pod!(CastMaterial);
 
 #[derive(Clone, Copy)]
 struct CastItem {
@@ -2054,7 +2059,7 @@ impl ShadowCaster {
         self.own_palettes.resize(scene.own.len(), (0, 0));
         self.records.clear();
         self.records
-            .resize(scene.casters.len(), anvil_base::pod::zeroed());
+            .resize(scene.casters.len(), anvil_platform::pod::zeroed());
         let mut last_material: Option<(AssetId<GdMaterial>, Option<u64>)> = None;
         for (index, c) in scene.casters.iter().enumerate() {
             if meshes.get(c.mesh).is_none() {
@@ -2128,7 +2133,7 @@ impl ShadowCaster {
                 stable: false,
             });
         }
-        self.dynamic.sort_unstable_by_key(CastItem::key);
+        self.dynamic.unstable_sort_by_key(CastItem::key);
         // The static layers can be cached only when every static draw of the frame is complete.
         #[cfg(feature = "shadow-point-cache")]
         let mut complete = true;
@@ -2457,7 +2462,7 @@ impl ShadowCaster {
                 }
                 // Within a pipeline and material run, the batches nearest the sun first: the early depth test
                 // rejects the ones behind. The run leads the key, so the runs stay where they are.
-                batches.sort_unstable_by_key(|b| (b.run, b.order));
+                batches.unstable_sort_by_key(|b| (b.run, b.order));
             }
         });
         self.batches.clear();
@@ -2498,7 +2503,7 @@ impl ShadowCaster {
             }));
         let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_shadow_statics"),
-            contents: anvil_base::pod::cast_slice(&self.static_staging),
+            contents: anvil_platform::pod::cast_slice(&self.static_staging),
             usage: gpu::BufferUsages::COPY_DST,
         });
         self.static_records = Some((buffer, st.generation));

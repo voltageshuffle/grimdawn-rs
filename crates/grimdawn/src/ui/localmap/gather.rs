@@ -109,7 +109,8 @@ pub(super) struct RecIcon {
 
 /// [`RecIcon`] per record (`arz::Side`); `id`s are dense from 0.
 static ICONS: gd_formats::arz::Side<RecIcon> = gd_formats::arz::Side::new();
-static NEXT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static NEXT_ID: anvil_platform::sync::atomic::AtomicU32 =
+    anvil_platform::sync::atomic::AtomicU32::new(0);
 
 /// The `questFileN` / `taskUidN` fields a marker record has.
 const QUESTS: usize = 10;
@@ -176,7 +177,7 @@ impl RecIcon {
                 }
             });
         Self {
-            id: NEXT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            id: NEXT_ID.fetch_add(1, anvil_platform::sync::atomic::Ordering::Relaxed),
             nugget,
             custom,
             npc: npc_kind(rec),

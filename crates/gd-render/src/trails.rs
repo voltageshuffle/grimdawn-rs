@@ -48,12 +48,14 @@ pub struct TrailsPlugin;
 
 impl Plugin for TrailsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dress_trails).add_systems(
-            PostUpdate,
-            update_trails
-                .after(TransformSystems::Propagate)
-                .after(crate::character::CharacterRenderStage::Pose),
-        );
+        app.register_required_components::<Trail, Visibility>()
+            .add_systems(Update, dress_trails)
+            .add_systems(
+                PostUpdate,
+                update_trails
+                    .after(TransformSystems::Propagate)
+                    .after(crate::character::CharacterRenderStage::Pose),
+            );
     }
 }
 
@@ -80,14 +82,7 @@ pub struct Trail {
     segments: Deque<Segment>,
     state: Option<TrailState>,
 }
-impl anvil_ecs::component::Component for Trail {
-    fn register_required_components(
-        _requiree: anvil_ecs::component::ComponentId,
-        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
-    ) {
-        r.register_required::<Visibility>(<Visibility as ::core::default::Default>::default);
-    }
-}
+anvil_ecs::components!(Trail);
 
 /// A trail's [`Trail::points`] as indices into the attach points of the body mesh they were resolved on;
 /// re-read (by name) when a form swap replaces the mesh.

@@ -2,13 +2,12 @@
 //! [`super::KEEP`]. The engine's own resources (`anvil_*`) are not checked: the engine has no session.
 //!
 //! The resources are the types declared by `resources!(...)` or `impl Resource for ...`, plus whatever a plugin
-//! registers by type (the
-//! `init_resource` / `init_default` / `insert_resource` families and the non-send forms; the engine's generic ones are skipped). A
-//! reset is a call site inside one of the teardown functions ([`HANDLERS`]): the `remove_resource`,
-//! `remove`, `reset` and `insert_resource` families. A mention anywhere else (a registration, a system
-//! parameter, a comment) does not count, and neither does a partial reset through `resource_mut`: such a
-//! resource goes in `KEEP` with the reason. `KEEP` is checked both ways: no entry that is also reset, none
-//! that names no resource.
+//! registers by type (the `init_resource` / `init_default` / `insert_resource` families and the non-send forms; the
+//! engine's generic ones are skipped). A reset is a call site inside one of the teardown functions ([`HANDLERS`]):
+//! the `remove_resource`, `remove`, `reset` and `insert_resource` families. A mention anywhere else (a
+//! registration, a system parameter, a comment) does not count, and neither does a partial reset through
+//! `resource_mut`: such a resource goes in `KEEP` with the reason. `KEEP` is checked both ways: no entry that is
+//! also reset, none that names no resource.
 //!
 //! Not seen here: a system `Local` that holds session data (it takes `NewSession`, module docs).
 
@@ -186,7 +185,6 @@ const CRATES: &[&str] = &[
     "grimdawn",
     "anvil_appcore",
     "anvil_ecs",
-    "anvil_base",
     "anvil_tasks",
     "anvil_utils",
     "std",

@@ -303,11 +303,7 @@ fn start_meshes(
         if let Some((Some(path), speed, _)) = &pick
             && let Some(anim) = assets.anims.anim(&assets.data, *path)
         {
-            let clip = assets
-                .anims
-                .store
-                .get(&anim)
-                .expect("a held clip is stored");
+            let clip = assets.anims.store.get(&anim).unwrap();
             let len = clip.num_frames as f32 / clip.frame_rate.max(1) as f32 / speed.max(0.01);
             life = if looped && (buff || item) {
                 // A character effect pak's mesh runs until the buff removes it, a worn item's while it is worn.

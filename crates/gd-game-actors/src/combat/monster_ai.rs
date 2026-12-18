@@ -41,7 +41,7 @@ pub(super) struct AiScratch {
     foes: Vec<(Entity, Vec3, f32)>,
     pets: Vec<Entity>,
     near: Vec<usize>,
-    leaders: anvil_ecs::entity::EntityHashMap<crate::patrol::Leader>,
+    leaders: anvil_platform::collections::IdMap<Entity, crate::patrol::Leader>,
     sides: super::ai::FoeSides,
     /// Each monster's [`FoeLists::side`], in query order: the second pass reads the first's.
     side_of: Vec<usize>,
@@ -139,8 +139,7 @@ pub(super) fn monster_ai(
     }
     let mut slots = crate::melee::Slots::new(&mut slot_q, &mut scratch);
     // Every living `targetable` monster is a possible enemy of foe-faction monsters (stunned,
-    // charging or walking ones too). Packs are shared `Arc`s, so `same` is a pointer compare; a
-    // rival names its pack by index.
+    // charging or walking ones too). A rival names its pack by index into `packs`.
     let AiScratch {
         packs,
         rivals,

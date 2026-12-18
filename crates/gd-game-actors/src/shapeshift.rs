@@ -212,7 +212,7 @@ fn toggle(
         };
         info!(
             "shapeshift: ",
-            crate::leaf(m.skill.as_str()),
+            gd_game_core::leaf(m.skill.as_str()),
             " on (",
             granted.len(),
             " granted skills, mesh ",
@@ -322,7 +322,7 @@ fn toggle_monster(
         commands.entity(m.caster).try_strip::<DeferredSwap>();
         info!(
             "monster shapeshift: ",
-            crate::leaf(m.skill.as_str()),
+            gd_game_core::leaf(m.skill.as_str()),
             " for ",
             secs,
             " s"
@@ -392,7 +392,7 @@ fn expire_monster_forms(
         ms.set_form_stats(None);
         info!(
             "monster shapeshift: ",
-            crate::leaf(s.skill.as_str()),
+            gd_game_core::leaf(s.skill.as_str()),
             " off"
         );
         commands.entity(e).try_strip::<TimedForm>();
@@ -480,7 +480,7 @@ fn revert(
     loadout.granted.retain(|(g, _)| !s.granted.contains(g));
     loadout.form = None;
     loadout.buffs.stop_where(|b| b == s.skill);
-    info!("shapeshift: ", crate::leaf(s.skill.as_str()), " off");
+    info!("shapeshift: ", gd_game_core::leaf(s.skill.as_str()), " off");
     commands
         .entity(e)
         .try_strip::<Shapeshifted>()

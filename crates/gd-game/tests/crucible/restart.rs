@@ -14,9 +14,8 @@ fn collect(mut seen: ResMut<Seen>, mut ev: MessageReader<gd_game_core::story::St
 
 fn lua(g: &mut TestGame, code: &str) {
     g.with_story(|rt| {
-        rt.host.with_lua(&mut rt.story, |lua| {
-            lua.load(code).exec().ok().expect("lua")
-        });
+        rt.host
+            .with_lua(&mut rt.story, |lua| lua.load(code).exec().ok().unwrap());
     });
 }
 
@@ -34,7 +33,7 @@ fn event_npc(g: &mut TestGame) -> (u32, String) {
             .entities
             .iter()
             .find(|o| o.record.as_str().contains("/npc_event_") && o.in_world && o.alive)
-            .expect("an event NPC");
+            .unwrap();
         (o.id, o.record.as_str().to_owned())
     };
     // A new body spawns next update and its mesh loads in the background: wait a few frames.
@@ -54,7 +53,7 @@ fn event_npc(g: &mut TestGame) -> (u32, String) {
             return (id, rec);
         }
         if i >= 2 {
-            anvil_platform::time::sleep(core::time::Duration::from_millis(5));
+            anvil_platform::time::sleep(anvil_platform::time::Duration::from_millis(5));
         }
         g.step();
     }
@@ -71,7 +70,7 @@ fn talk(g: &mut TestGame, rows: &[&str]) {
     g.step();
     for want in rows {
         let v = g.app.world().resource::<Conversation>().view.clone();
-        let v = v.expect("the conversation is open");
+        let v = v.unwrap();
         let row = v
             .responses
             .iter()

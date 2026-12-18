@@ -122,7 +122,7 @@ fn opening_of_the_main_quest() {
             Effect::Spawn { id, record, .. } if record.contains("npc_johnbourbon_01") => Some(*id),
             _ => None,
         })
-        .expect("Bourbon spawned by introOnAddToWorld");
+        .unwrap();
     // The host would now register the spawned NPC with its record data.
     let coords = story.entities.get(bourbon).unwrap().coords();
     host.add_object(

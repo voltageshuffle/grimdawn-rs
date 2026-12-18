@@ -37,10 +37,11 @@ fn angle_sin_cos(angle: f32) -> (f32, f32) {
 /// The `fxQuality` option's particle density (`Engine::SetFxQualityModifier`:
 /// low 0.33, medium 0.66, high and above 1.0), read by each emitter when it is created. PORT: a display
 /// setting kept here; emitters already running keep theirs.
-static DENSITY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3f80_0000);
+static DENSITY: anvil_platform::sync::atomic::AtomicU32 =
+    anvil_platform::sync::atomic::AtomicU32::new(0x3f80_0000);
 
 pub fn fx_density() -> f32 {
-    f32::from_bits(DENSITY.load(core::sync::atomic::Ordering::Relaxed))
+    f32::from_bits(DENSITY.load(anvil_platform::sync::atomic::Ordering::Relaxed))
 }
 
 /// Sets the density for the `fxQuality` value `quality` (`low`, `medium`, `high`, ...).
@@ -50,7 +51,7 @@ pub fn set_fx_quality(quality: &str) {
         "medium" => 0.66,
         _ => 1.0,
     };
-    DENSITY.store(d.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    DENSITY.store(d.to_bits(), anvil_platform::sync::atomic::Ordering::Relaxed);
 }
 
 /// Particle cap per emitter (`AllocateParticleArray`).

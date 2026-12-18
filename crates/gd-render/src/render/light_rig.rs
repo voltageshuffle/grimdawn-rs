@@ -194,7 +194,7 @@ fn highlight_objects(
     let [last, now] = &mut *lists;
     now.clear();
     now.extend(glow.iter().filter(|e| !chars.contains(*e)));
-    now.sort_unstable();
+    now.unstable_sort();
     let on = mesh_tag(0.0, true);
     let mut set = |root: Entity, from: u32, to: u32| {
         children.for_each_in_tree(root, |e| {
@@ -206,7 +206,7 @@ fn highlight_objects(
         });
     };
     // Only meshes still carrying the highlight are cleared (an old entity may be gone or reused).
-    for old in last.iter().filter(|e| now.binary_search(e).is_err()) {
+    for old in last.iter().filter(|e| now.search(e).is_err()) {
         set(*old, on, 0);
     }
     for new in now.iter() {

@@ -6,7 +6,7 @@ pub fn arena_objects(g: &TestGame, map: &str) -> Vec<(u32, String, Coords)> {
     let data = g.data();
     let m = gd_formats::map::MapFile::open_resource(data.vfs, map)
         .ok()
-        .expect("the arena map");
+        .unwrap();
     let mut out = Vec::new();
     for (index, r) in m.regions.iter().enumerate() {
         let Ok(level) = m.level(index) else { continue };

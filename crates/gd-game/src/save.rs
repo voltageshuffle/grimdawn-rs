@@ -9,19 +9,21 @@
 //! mastery slot count (never lowered), the skill refund count, riftgates and respawn points, the lore codex,
 //! the tutorial pages, devotions, factions, play stats, the class name tag and the story state; the rest of the
 //! template is written back unchanged (the camera distance, the wheel zoom, is the exception: block 14 holds the
-//! wanted distance, restored when the character is loaded). The account-wide files (`transfer.gst`, `reagents.gst`, `formulas.gst`,
-//! `transmutes.gst`) go to the session's shared folder (`Choice::shared_file`; `.gsh` twins for hardcore).
+//! wanted distance, restored when the character is loaded). The account-wide files (`transfer.gst`,
+//! `reagents.gst`, `formulas.gst`, `transmutes.gst`) go to the session's shared folder (`Choice::shared_file`;
+//! `.gsh` twins for hardcore).
 //! When: F5, the menu's Exit / Quit, closing the window, a hardcore death, the shrine / potion / reclamation
 //! windows, and the engine's autosave ([`AutoSave`]).
 //!
 //! Items outside every grid: the cursor item (`Inventory::held`) and the window item boxes ([`BoxedItems`]).
 //! The engine's `UIPlayerHud::CloseAllWindows` cancels the cursor handler (`CursorHandlerItemMove::Cancel`: back
-//! to its source cell, else `GiveItemToPlayer`) and returns the boxes (`ItemBox_ReturnItemToPlayer`). `Game::SaveCharacter`
-//! (the one writer behind F5, autosave and quit: `Player::WriteNewFormatHeader` / `Player::SaveNewFormatData`)
-//! never calls it (what `Player::SaveNewFormatData` does with a cursor or boxed item is not traced). PORT: whether the quit path closes the windows first is not traced; every save writes those
-//! items where the give-back's bag step would put them (main bag, selected bag, the others; then a personal stash
-//! page) without touching the session's state. An item no grid has room for is written into the main bag's sack at cell 0,0; the next
-//! load places or keeps it (`Inventory::unplaced`), so no save path loses an item.
+//! to its source cell, else `GiveItemToPlayer`) and returns the boxes (`ItemBox_ReturnItemToPlayer`).
+//! `Game::SaveCharacter` (the one writer behind F5, autosave and quit: `Player::WriteNewFormatHeader` /
+//! `Player::SaveNewFormatData`) never calls it (what `Player::SaveNewFormatData` does with a cursor or boxed item is
+//! not traced). PORT: whether the quit path closes the windows first is not traced; every save writes those items
+//! where the give-back's bag step would put them (main bag, selected bag, the others; then a personal stash page)
+//! without touching the session's state. An item no grid has room for is written into the main bag's sack at cell
+//! 0,0; the next load places or keeps it (`Inventory::unplaced`), so no save path loses an item.
 //!
 //! A shared file that could not be read is never written over ([`write_shared`]), and its store takes no
 //! deposits that session. A per-character map file (`quests.gdd`, `conversations.gdd`, `map.fow`) the load
@@ -1152,7 +1154,6 @@ pub fn save_game(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveStage {
     Save,
 }

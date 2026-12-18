@@ -102,7 +102,7 @@ fn targeted_item_goes_to_the_bags() {
         .resource::<Nav>()
         .0
         .find_path(&mut scratch, [0.0, 0.0, 0.0], at.to_array(), 60_000)
-        .expect("path");
+        .unwrap();
     g.get_mut::<InteractTarget>(p).0 = Some(e);
     g.get_mut::<MovePath>(p).points = path.into_iter().skip(1).map(Vec3::from).collect();
     let done = g.run_until(600, |w| w.get_entity(e).is_err());

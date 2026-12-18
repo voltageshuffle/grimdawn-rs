@@ -402,8 +402,7 @@ pub fn collect(
         .clamp(0.0, 1.0);
         vitals.constitution_max = profiles[cb.profile].sheet.constitution;
         vitals.constitution = constitution.single().map_or(0.0, |c| c.current);
-        // The sheet rows feed only the character window: with it closed `cache.0` keeps the old inputs, so the
-        // rows rebuild on the frame the window opens.
+        // The sheet rows only while the character window is open (module doc).
         if let Some(rules) = &rules
             && panels.character
         {

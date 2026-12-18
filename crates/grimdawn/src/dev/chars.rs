@@ -98,7 +98,7 @@ fn scene(
                     &mut a.msh,
                     tf,
                     rec,
-                    v.and_then(|v| v.parse().ok()).unwrap_or(0),
+                    v.and_then(|v| v.parse_as()).unwrap_or(0),
                     None,
                 );
             }

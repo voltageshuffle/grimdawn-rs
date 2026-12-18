@@ -161,9 +161,9 @@ fn on(feature: &CStr) -> bool {
 }
 
 fn run() -> i32 {
-    let manifest = env::var(c"CARGO_MANIFEST_DIR").expect("manifest dir");
+    let manifest = env::var(c"CARGO_MANIFEST_DIR").unwrap();
     let shaders = format!(manifest, "/src/gfx/shaders");
-    let gfx = env::var(c"DEP_ANVIL_GFX_SHADERS").expect("anvil-gfx shader directory");
+    let gfx = env::var(c"DEP_ANVIL_GFX_SHADERS").unwrap();
     println!("cargo:rerun-if-changed=build.rs");
     let copy = |e: &Entry| Entry {
         name: e.name,

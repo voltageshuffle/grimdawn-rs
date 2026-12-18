@@ -79,7 +79,7 @@ impl CraftList {
             .as_ref()
             .map(|w| w.strs("craftingDefaultRecipes"))
             .unwrap_or_default();
-        // CraftList::build (exe `CraftList::Build`): own recipes, awakened recipes (gameascendant.dbr
+        // exe `CraftList::Build`: own recipes, awakened recipes (gameascendant.dbr
         // `awakenedRecipes`) when the crafter has `awakenedRecipes`, learned blueprints, window defaults.
         let awakened_rec = data.db.get(gd_sim::ascendant::GAME_ASCENDANT);
         let awakened = awakened_rec

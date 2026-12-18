@@ -48,7 +48,7 @@ pub(super) struct TerrainPush {
     pub(super) shadow_points: u32,
 }
 
-anvil_base::unsafe_pod!(TerrainPush);
+anvil_platform::unsafe_pod!(TerrainPush);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -61,7 +61,7 @@ pub(super) struct TerrainMaterial {
     pub(super) _pad: [u32; 2],
 }
 
-anvil_base::unsafe_pod!(TerrainMaterial);
+anvil_platform::unsafe_pod!(TerrainMaterial);
 
 type TerrainVariant = (
     gpu::TextureFormat,

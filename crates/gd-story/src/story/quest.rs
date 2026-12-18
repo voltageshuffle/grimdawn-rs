@@ -28,6 +28,7 @@ use super::Story;
 use super::state::{DIFFICULTIES, Effect, MAX_TRIBUTE};
 use crate::prelude::*;
 use anvil_platform::collections::{HashMap, IdMap};
+use anvil_platform::string::StrExt as _;
 use gd_formats::arz::Side;
 use gd_formats::qst::{Action, Comparator, Condition, ConditionEntry, Conditions, LuaArg, Quest};
 use gd_formats::sym::{Sym, SymMap};
@@ -67,9 +68,8 @@ fn norm_bytes(p: &str) -> impl Iterator<Item = u8> + '_ {
 }
 
 pub fn normalize_path(p: &str) -> String {
-    String::from_utf8(norm_bytes(p).collect())
-        .ok()
-        .expect("ASCII mapping keeps UTF-8")
+    // SAFETY: `norm_bytes` only rewrites ASCII bytes to ASCII bytes, so UTF-8 stays UTF-8.
+    unsafe { String::from_utf8_unchecked(norm_bytes(p).collect()) }
 }
 
 /// Interned resource path → index.
@@ -175,7 +175,7 @@ fn pack_faction(db: &gd_formats::vfs::Database, pack: Sym) -> Option<u32> {
                 .and_then(gd_rules::faction::type_of)
                 .map(|f| f as u32)
         })
-        .expect("a faction pack record has a slot")
+        .unwrap()
 }
 
 /// `GameEngine::ResolveMonsterClassificationEnum`: exact, case-sensitive names; Common 0, Champion 1,
@@ -212,7 +212,7 @@ impl Kill {
                         give_xp: rec.f32("giveXP").is_none_or(|v| v != 0.0),
                         pack: rec.str("factions").map(Sym::new),
                     })
-                    .expect("a creature record has a slot")
+                    .unwrap()
             },
         );
         Self {
@@ -622,8 +622,8 @@ impl Story {
         let defs = self.quests.defs_detached();
         let task = &defs.list[qi].quest.tasks[ti];
         if state == STATE_AVAILABLE {
-            // `Quest2Task::Start`: a repeatable quest's task (the bounties) unlocks tutorial page 55
-            // (`tutorial_p56_bounty`), shown, before the incentives run.
+            // `Quest2Task::Start`: a repeatable quest's task unlocks the bounty tutorial page before the
+            // incentives run.
             if defs.list[qi].quest.repeatable() {
                 self.effects
                     .push(Effect::UnlockTutorial(BOUNTY_TUTORIAL_PAGE));
@@ -1124,7 +1124,7 @@ impl Story {
                     1 => {
                         let n = match ret {
                             LuaRet::Number(n) => *n as f32,
-                            LuaRet::Str(s) => s.trim().parse::<f64>().map_or(0.0, |n| n as f32),
+                            LuaRet::Str(s) => s.trim().parse_as::<f64>().map_or(0.0, |n| n as f32),
                             LuaRet::Bool(_) | LuaRet::Nil => 0.0,
                         };
                         cmp.compare(n, f32::from_bits(*want_int))

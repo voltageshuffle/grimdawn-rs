@@ -106,7 +106,6 @@ impl Plugin for CastingPlugin {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CastingSet;
 anvil_ecs::system_sets!(CastingSet);
 

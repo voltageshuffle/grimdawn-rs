@@ -1023,7 +1023,7 @@ pub(super) fn fly_projectiles(
             if let Some((at, what)) = wall {
                 debug!(
                     "projectile ",
-                    crate::leaf(p.skill.as_str()),
+                    gd_game_core::leaf(p.skill.as_str()),
                     " stopped by ",
                     what,
                     " at ",

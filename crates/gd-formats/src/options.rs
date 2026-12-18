@@ -16,8 +16,6 @@
 //! `blood` is int 4, left at the fill's 1). So map zoom, brightness, contrast,
 //! gamma and UI scale are 0.5, resolution (0, 0), and all seven qualities
 //! Medium, straight from the fills.
-//! PORT: `showFPS` (default off) and `maxFPS` (default 0, uncapped) are the port's own options — the FPS overlay
-//! and the frame limiter; the engine's table has neither.
 //! PORT: `mapZoom` is stored as the engine's 0.5; the local map reads it in
 //! its own 40..135 zoom units. The Default button's per-group overrides
 //! (`Options::SetToDefaults`: corpse persistence 0.0 on Gameplay, music
@@ -34,6 +32,8 @@
 //! written back) and written in action order.
 use anvil_platform::fmt::Left;
 use anvil_platform::fmtln;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::{
     borrow::ToOwned,
     format,
@@ -61,11 +61,11 @@ impl Value {
                 "false" | "0" => false,
                 _ => return None,
             }),
-            Value::Int(_) => Value::Int(s.split_whitespace().next()?.parse().ok()?),
-            Value::Float(_) => Value::Float(s.parse().ok()?),
+            Value::Int(_) => Value::Int(s.split_whitespace().next()?.parse_as()?),
+            Value::Float(_) => Value::Float(s.parse_as()?),
             Value::Quality(_) => Value::Quality(s.to_owned()),
             Value::Vec2(..) => {
-                let mut it = s.split_whitespace().map(|v| v.parse::<i32>().ok());
+                let mut it = s.split_whitespace().map(|v| v.parse_as::<i32>());
                 Value::Vec2(it.next()??, it.next().flatten().unwrap_or(0))
             }
             Value::Str(_) => Value::Str(s.trim_matches('"').to_owned()),
@@ -200,8 +200,6 @@ options! {
     ScreenMode "screenMode" I(0), // int 5
     Device "device" I(0), // int 7; the Vulkan adapter index, applied at next launch
     SyncToRefresh "syncToRefresh" B(true), // bool 6
-    ShowFPS "showFPS" B(false),
-    MaxFPS "maxFPS" I(0),
     DetailObjects "detailObjects" B(true), // bool 9
     AdvancedEffects "advancedEffects" B(true), // bool 10
     FxQuality "fxQuality" q("medium"),
@@ -392,7 +390,7 @@ impl KeyMap {
     #[cold]
     fn get_extra(&self, action: u32) -> [u32; 2] {
         self.extra
-            .binary_search_by_key(&action, |e| e.0)
+            .search_by_key(&action, |e| e.0)
             .map_or([0, 0], |i| self.extra[i].1)
     }
 
@@ -406,7 +404,7 @@ impl KeyMap {
             self.present |= 1u128 << action;
             return v;
         }
-        let i = match self.extra.binary_search_by_key(&action, |e| e.0) {
+        let i = match self.extra.search_by_key(&action, |e| e.0) {
             Ok(i) => i,
             Err(i) => {
                 self.extra.insert(i, (action, [0, 0]));
@@ -440,12 +438,12 @@ pub fn parse_keybindings(text: &str, map: &mut KeyMap) {
         let Some((a, rest)) = line.split_once(':') else {
             continue;
         };
-        let Ok(a) = a.trim().parse::<u32>() else {
+        let Some(a) = a.trim().parse_as::<u32>() else {
             continue;
         };
         let mut it = rest
             .split_whitespace()
-            .map(|v| v.parse::<u32>().unwrap_or(0));
+            .map(|v| v.parse_as::<u32>().unwrap_or(0));
         map.insert(a, [it.next().unwrap_or(0), it.next().unwrap_or(0)]);
     }
 }

@@ -96,7 +96,7 @@
 //! reactions are (≤ 0.1 s × the speed per step), which the cap bounds.
 use crate::nav::Nav;
 use crate::prelude::*;
-use core::time::Duration;
+use anvil_platform::time::Duration;
 use gd_game_core::character::{CharCold, CharState, Character, MoveOrder, QueuedAction};
 use gd_game_core::player::{Player, PlayerSet};
 
@@ -279,7 +279,7 @@ pub fn pending_moves(
         if plain.pending.is_none() || plain.dest.distance(from) >= 2.5 {
             continue;
         }
-        let (to, rules) = plain.pending.take().expect("checked");
+        let (to, rules) = plain.pending.take().unwrap();
         default_move_request(&mut path, &nav.0, &mut scratch, from, to, rules);
     }
 }
@@ -1096,8 +1096,7 @@ pub fn crowd_update(
         let moving = crowd_moving(ch);
         // `Monster::CrowdAgentDepenetrate`: never a `forceCollision` monster, nor one whose Spawn
         // animation (`EnableSpawnAnimation`, `Character.spawnAnimation`) still plays (the current entry's type 19,
-        // the Spawn
-        // animation type; the flag clears once it is something else).
+        // the Spawn animation type; the flag clears once it is something else).
         let spawning =
             ch.state == CharState::Scripted && ch.scripted == gd_sim::anim::AnimType::Spawn;
         s.infos.push(Info {
@@ -1304,7 +1303,6 @@ impl MouseCommand {
 }
 
 /// Path following: what steers a path orders before `Follow`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MovementStage {
     Follow,
 }

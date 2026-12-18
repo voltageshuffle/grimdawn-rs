@@ -24,7 +24,7 @@ if [ -n "${SYS:-}" ]; then
   log+=,anvil_ecs::schedule::systime=info
   sys=(GD_SYS_TIMES=1)
 fi
-scripts/with-env cargo build -q --profile profiling -p grimdawn --features "dev${FEATURES:+,$FEATURES}"
+scripts/with-env cargo linux -q --profile profiling --features "dev${FEATURES:+,$FEATURES}"
 mkdir -p target/bench
 # Fullscreens the bench window once it maps (Hyprland only, Lua dispatch of 0.56+, without taking focus); fails the
 # run if it never does.
@@ -53,7 +53,7 @@ for scene in "${scenes[@]}"; do
     fi
     env "${sys[@]}" "${save[@]}" GD_BENCH="$scene@$out" GD_OPTIONS="$root/scripts/bench.options" GD_GOD=1 \
       GD_SAVE_DIR="$root/target/bench/save" RUST_LOG="$log" \
-      timeout "${TIMEOUT:-300}" scripts/with-env "target/$(rustc --print host-tuple)/profiling/grimdawn" > "target/bench/$scene-$run.log" 2>&1 &
+      timeout "${TIMEOUT:-300}" scripts/with-env "target/x86_64-anvil-linux-gnu/profiling/grimdawn" > "target/bench/$scene-$run.log" 2>&1 &
     game=$!
     fullscreen || { kill "$game"; exit 1; }
     wait "$game" || true

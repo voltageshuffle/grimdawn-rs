@@ -169,7 +169,7 @@ impl<M, R> Default for MaterialTable<M, R> {
     }
 }
 
-impl<M, R: anvil_base::pod::Pod> MaterialTable<M, R> {
+impl<M, R: anvil_platform::pod::Pod> MaterialTable<M, R> {
     /// Destroys the buffers of the materials `live` denies. Before the frame's first [`Self::upload`]: a removed
     /// asset's slot may be reused.
     pub(super) fn prune(&mut self, gfx: &gpu::Device, live: impl Fn(AssetId<M>) -> bool) {
@@ -215,8 +215,10 @@ impl<M, R: anvil_base::pod::Pod> MaterialTable<M, R> {
         checked: u64,
     ) -> u64 {
         if let Some(cached) = self.table.get_mut(id) {
-            if anvil_base::pod::bytes_of(&cached.record) != anvil_base::pod::bytes_of(&record) {
-                gfx.write_buffer(cached.buffer, 0, anvil_base::pod::bytes_of(&record));
+            if anvil_platform::pod::bytes_of(&cached.record)
+                != anvil_platform::pod::bytes_of(&record)
+            {
+                gfx.write_buffer(cached.buffer, 0, anvil_platform::pod::bytes_of(&record));
                 cached.record = record;
             }
             cached.checked = checked;
@@ -224,7 +226,7 @@ impl<M, R: anvil_base::pod::Pod> MaterialTable<M, R> {
         }
         let buffer = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some(label),
-            contents: anvil_base::pod::bytes_of(&record),
+            contents: anvil_platform::pod::bytes_of(&record),
             usage: gpu::BufferUsages::COPY_DST,
         });
         let address = gfx.buffer_address(buffer);

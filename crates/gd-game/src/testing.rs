@@ -16,7 +16,7 @@
 //! return None under `GD_SKIP_DATA_TESTS=1`.
 use crate::prelude::*;
 use crate::session;
-use core::time::Duration;
+use anvil_platform::time::Duration;
 use gd_formats::msh::Mesh as Msh;
 use gd_formats::save::gdc::Gdc;
 use gd_game_core::character::{CharCold, Character, CharacterParts, character_for};
@@ -66,7 +66,7 @@ pub fn headless_app(data: GameData, seed: u64) -> App {
 pub fn data() -> Option<GameData> {
     static DATA: anvil_platform::sync::Once<GameData> = anvil_platform::sync::Once::new();
     let root = gd_formats::testdata::game()?;
-    Some(*DATA.call_once(|| GameData::open(&root).ok().expect("open the game data")))
+    Some(*DATA.call_once(|| GameData::open(&root).ok().unwrap()))
 }
 
 /// The first inventor blueprint by record name with reagents, each naming at least one item. Sorted: the
@@ -77,7 +77,7 @@ pub fn first_blueprint(db: &gd_formats::vfs::Database) -> gd_sim::items::craftin
         .names()
         .filter(|n| n.contains("/crafting/blueprints/"))
         .collect();
-    names.sort_unstable();
+    names.unstable_sort();
     names
         .into_iter()
         .filter_map(|n| {
@@ -88,7 +88,7 @@ pub fn first_blueprint(db: &gd_formats::vfs::Database) -> gd_sim::items::craftin
         .find(|bp| {
             !bp.reagents.is_empty() && bp.reagents.iter().all(|(names, _)| !names.is_empty())
         })
-        .expect("a blueprint")
+        .unwrap()
 }
 
 /// Keeps a [`TestGame`]'s save folder alive.
@@ -168,8 +168,7 @@ impl TestGame {
     fn start(save: Option<&str>, start: Start) -> Option<Self> {
         let data = data()?;
         let gdc = save.map(|path| {
-            Gdc::parse(&anvil_platform::fs::read(path).ok().expect("read the save"))
-                .unwrap_or_else(|_| panic!())
+            Gdc::parse(&anvil_platform::fs::read(path).ok().unwrap()).unwrap_or_else(|_| panic!())
         });
         let Start {
             seed,
@@ -265,7 +264,7 @@ impl TestGame {
             female,
             |_| {},
         )
-        .expect("player profile");
+        .unwrap();
         let character =
             world.resource_scope(|_, mut meshes: Mut<anvil_scene::assets::Assets<Msh>>| {
                 player_character(&data, &mut meshes, gdc.as_ref(), spawn.female)
@@ -345,7 +344,7 @@ impl TestGame {
         });
         // Applied outside the resource scopes: the insert observers read `Assets<Msh>`.
         world.flush();
-        let e = e.expect("monster spawns");
+        let e = e.unwrap();
         self.step();
         e
     }
@@ -356,7 +355,7 @@ impl TestGame {
             .query_filtered::<Entity, With<Player>>()
             .iter(self.app.world())
             .next()
-            .expect("one player")
+            .unwrap()
     }
 
     /// Clicks `target`: the `PlayerOrder::Interact` a click sends, applied on the next step.
@@ -397,7 +396,7 @@ impl TestGame {
         let world = self.app.world_mut();
         let mut rt = world
             .remove_non_send::<gd_game_core::story::StoryRuntime>()
-            .expect("a story runtime");
+            .unwrap();
         let r = f(&mut rt);
         world.insert_non_send(rt);
         r
@@ -475,18 +474,18 @@ fn player_character(
     female: bool,
 ) -> CharacterParts {
     let record = gd_game_core::player::player_record(female);
-    let rec = data.db.get(record).expect("player record");
-    let mesh = rec.str("mesh").expect("player mesh");
+    let rec = data.db.get(record).unwrap();
+    let mesh = rec.str("mesh").unwrap();
     let body = meshes.add(
         Msh::parse(
             &data
                 .vfs
                 .read(&gd_formats::vfs::normalize(mesh))
                 .ok()
-                .expect("player mesh file"),
+                .unwrap(),
         )
         .ok()
-        .expect("player mesh parses"),
+        .unwrap(),
     );
     let weapon = |k: usize| {
         let inv = gdc?.inventory.data.as_ref()?;
@@ -543,7 +542,7 @@ fn rearm_player(
         .and_then(WeaponType::from_class);
     let hand = gd_sim::equip::HandState::from_weapons(right, left);
     if hand != c.hand {
-        let rec = data.db.get_sym(c.record).expect("player record");
+        let rec = data.db.get_sym(c.record).unwrap();
         let set = gd_game_core::character::anim_set_for(&data, rec, hand);
         c.rearm(&mut cold, hand, set);
     }

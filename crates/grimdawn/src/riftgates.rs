@@ -388,7 +388,7 @@ fn test_portal(
         Some((s, "open")) => (s, true),
         _ => (v, false),
     };
-    let times: Vec<f32> = secs.split(',').filter_map(|s| s.parse().ok()).collect();
+    let times: Vec<f32> = secs.split(',').filter_map(|s| s.parse_as()).collect();
     if open_only {
         if times
             .get(*state as usize)

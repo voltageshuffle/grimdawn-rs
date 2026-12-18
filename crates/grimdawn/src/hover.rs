@@ -519,7 +519,7 @@ fn pick(
             _ => {
                 let (rel, v) = v.strip_prefix('@').map_or((false, v), |r| (true, r));
                 let (x, y) = v.split_once(',')?;
-                let p = Vec2::new(x.parse().ok()?, y.parse().ok()?);
+                let p = Vec2::new(x.parse_as()?, y.parse_as()?);
                 Some(if rel { p + win.size() / 2.0 } else { p })
             }
         }
@@ -1297,7 +1297,7 @@ fn debuff_strip(
         if let Some(secs) = icon.secs {
             debug_assert!(secs < 10);
             let digit = [b'0' + secs];
-            let text = core::str::from_utf8(&digit).unwrap_or_default();
+            let text = anvil_platform::utf8::str(&digit).unwrap_or_default();
             let lh = ui.line_height(&style);
             ui.text_line_tinted(
                 &style,

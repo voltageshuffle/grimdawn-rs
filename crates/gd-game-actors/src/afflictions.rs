@@ -69,7 +69,7 @@
 //!   its timer; `Update` while active: timer -= frame ms, at ≤ 0 a `rand() / 32767 < chance` stuns a
 //!   player holder (`ControllerAI::StunMe`) for `stunDuration`, timer = `stunPeriod` ([`Sickness`],
 //!   [`sick_stuns`]). PORT: the stun is the afflictions' stun entry ([`Afflictions::hold`]).
-//! - Icy look ([`Icy`], drawn by grimdawn `icy.rs`): `BeginFreeze` / `BeginPetrify` enable the
+//! - Icy look ([`Icy`], drawn by `gd_render::icy`): `BeginFreeze` / `BeginPetrify` enable the
 //!   `freezeDamageHandler` / `petrifyDamageHandler` (`SpecialCharHandler_IcyCharacter`), `EndFreeze` /
 //!   `EndPetrify` disable it. `Start` plays `freezeSound` and gives the mesh and attached items the
 //!   `icyEffectName` texture; `End` plays `shatterSound` when dead, else `thawSound`. On a death the look

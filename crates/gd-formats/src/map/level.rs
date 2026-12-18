@@ -59,10 +59,11 @@ impl Entity {
         }
         let version = r.u32().ok()?;
         let (width, depth) = (r.i32().ok()?, r.i32().ok()?);
-        let cells = usize::try_from(width.checked_mul(depth)?).ok()?;
-        if cells == 0 {
+        // Two negative sides multiply to a positive count but are no size: refused with the empty ones.
+        if width <= 0 || depth <= 0 {
             return None;
         }
+        let cells = usize::try_from(width.checked_mul(depth)?).ok()?;
         let n = r.u32().ok()? as usize;
         let mut layers = Vec::with_capacity(r.capacity(n, 4));
         for _ in 0..n {

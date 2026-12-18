@@ -24,7 +24,7 @@ fn kill_record(g: &TestGame, id: &str) -> String {
         .flat_map(|g| &g.achievements)
         .find(|a| a.id == id)
         .and_then(|a| a.kill_dbrs.first().cloned())
-        .expect(id)
+        .unwrap()
 }
 
 /// A `Kill` achievement: the player's kill of its record unlocks it; a kill without credit does not, and the

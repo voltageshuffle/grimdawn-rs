@@ -9,7 +9,7 @@ const ED: &str = "records/endlessdungeon/";
 /// The expected stock of a market record: each category's single item, once per category, as
 /// `MarketMiniMart::Refresh` rolls it.
 fn expected_stock(db: &gd_formats::vfs::Database, market: &str) -> Vec<String> {
-    let m = db.get(market).expect("market record");
+    let m = db.get(market).unwrap();
     let mut want = Vec::new();
     for (field, num) in gd_sim::items::market::CATEGORIES {
         let Some(table) = m.str(field).filter(|s| !s.is_empty()) else {
@@ -21,9 +21,9 @@ fn expected_stock(db: &gd_formats::vfs::Database, market: &str) -> Vec<String> {
             m.i32(&format!("marketNum", num, "Max")).unwrap_or(0),
         );
         assert!((lo, hi) == (1, 1));
-        let level = db.get(table).expect("level table");
+        let level = db.get(table).unwrap();
         assert!(level.class == "LevelTable");
-        let dynw = db.get(level.strs("records")[0]).expect("item table");
+        let dynw = db.get(level.strs("records")[0]).unwrap();
         assert!(dynw.str("lootName2").is_none_or(str::is_empty));
         want.push(dynw.str("lootName1").unwrap().to_owned());
     }
@@ -72,9 +72,9 @@ fn the_splendor_merchants_sell_their_ultimate_tables() {
         let npc = data
             .db
             .get(&format!(ED, "creatures/npcs/merchant_reward_0", n, ".dbr"))
-            .expect("merchant");
+            .unwrap();
         assert!(npc.class == "NpcMerchant");
-        let market = market_file(npc, difficulty).expect("a market").to_owned();
+        let market = market_file(npc, difficulty).unwrap().to_owned();
         assert!(market == format!(ED, "creatures/npcs/merchanttbl_reward_0", n, "u.dbr"));
         let want = expected_stock(data.db, &market);
         assert!(want.len() >= 5);

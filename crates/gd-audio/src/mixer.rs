@@ -286,8 +286,9 @@ pub(super) fn mix(
     }
 }
 
-/// A 2D voice of pushed samples ([`LiveInput`] of an `anvil_sound::mix::LiveAudio`), kept when it ends like [`spawn_2d`]'s. It plays while the game is
-/// paused ([`PlaysWhilePaused`]): the video it belongs to is what pauses the game.
+/// A 2D voice of pushed samples ([`LiveInput`] of an `anvil_sound::mix::LiveAudio`), kept when it ends like
+/// [`spawn_2d`]'s. It plays while the game is paused ([`PlaysWhilePaused`]): the video it belongs to is what pauses
+/// the game.
 pub fn spawn_live(
     commands: &mut Commands,
     class: SoundClass,

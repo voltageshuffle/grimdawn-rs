@@ -387,8 +387,8 @@ impl StackHook {
         };
         let (a, t) = v.split_once('@')?;
         Some(Self {
-            amount: a.trim().parse().ok()?,
-            secs: t.trim().parse().ok()?,
+            amount: a.trim().parse_as()?,
+            secs: t.trim().parse_as()?,
             ok,
         })
     }
@@ -425,8 +425,8 @@ impl Hooks {
         let s = |k: &str| get(k);
         let has = |k: &str| get(k).is_some();
         let p = |k: &str| -> Option<Vec2> { get(k).and_then(|v| point(&v)) };
-        let n = |k: &str| -> Option<usize> { get(k).and_then(|v| v.parse().ok()) };
-        let f = |k: &str| -> Option<f32> { get(k).and_then(|v| v.parse().ok()) };
+        let n = |k: &str| -> Option<usize> { get(k).and_then(|v| v.parse_as()) };
+        let f = |k: &str| -> Option<f32> { get(k).and_then(|v| v.parse_as()) };
         let list = |k: &str| -> Vec<String> {
             get(k)
                 .map(|v| {
@@ -460,7 +460,7 @@ impl Hooks {
             veteran: s("GD_VETERAN").map(|v| v != "0"),
             start: s("GD_START").map(|v| {
                 v.split(',')
-                    .filter_map(|x| x.trim().parse::<f32>().ok())
+                    .filter_map(|x| x.trim().parse_as::<f32>())
                     .collect()
             }),
             video: s("GD_VIDEO"),
@@ -481,7 +481,7 @@ impl Hooks {
                 .iter()
                 .map(|g| {
                     g.split_once('*')
-                        .map_or((g.as_str(), 1), |(r, c)| (r, c.parse().unwrap_or(1)))
+                        .map_or((g.as_str(), 1), |(r, c)| (r, c.parse_as().unwrap_or(1)))
                 })
                 .map(|(r, c)| (r.to_owned(), c))
                 .collect(),
@@ -491,7 +491,7 @@ impl Hooks {
             hover: s("GD_HOVER"),
             hover_px: p("GD_HOVER"),
             open: s("GD_UI_OPEN"),
-            tab: get("GD_UI_TAB").and_then(|t| t.parse().ok()),
+            tab: get("GD_UI_TAB").and_then(|t| t.parse_as()),
             sheet_scroll: f("GD_SHEET_SCROLL").unwrap_or(0.0),
             sheet_collapse: get("GD_SHEET_COLLAPSE")
                 .map(|v| {
@@ -510,21 +510,21 @@ impl Hooks {
                 .filter_map(|e| {
                     let (t, kv) = e.split_once(':')?;
                     let (k, v) = kv.split_once('=')?;
-                    Some((t.parse().ok()?, k.to_owned(), v.to_owned()))
+                    Some((t.parse_as()?, k.to_owned(), v.to_owned()))
                 })
                 .collect(),
             hud_click: list("GD_HUD_CLICK")
                 .iter()
                 .filter_map(|e| {
                     let (t, f) = e.split_once(':')?;
-                    Some((t.parse().ok()?, f.to_owned()))
+                    Some((t.parse_as()?, f.to_owned()))
                 })
                 .collect(),
             mouse: list("GD_MOUSE")
                 .iter()
                 .filter_map(|e| {
                     let (t, f) = e.split_once(':')?;
-                    Some((t.parse().ok()?, f.to_owned()))
+                    Some((t.parse_as()?, f.to_owned()))
                 })
                 .collect(),
             hud_hover: s("GD_HUD_HOVER"),
@@ -545,7 +545,7 @@ impl Hooks {
             help_select: s("GD_HELP_SELECT"),
             tutorial_tip: s("GD_TUTORIAL_TIP").and_then(|v| {
                 let (p, t) = v.split_once('@').unwrap_or((&v, "1"));
-                Some((p.parse().ok()?, t.parse().ok()?))
+                Some((p.parse_as()?, t.parse_as()?))
             }),
             lore_select: s("GD_LORE_SELECT"),
             quest_select: s("GD_QUEST_SELECT"),
@@ -561,7 +561,7 @@ impl Hooks {
             options_drop: n("GD_OPTIONS_DROP"),
             options_rebind: get("GD_OPTIONS_REBIND").and_then(|v| {
                 v.split_once(':')
-                    .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+                    .and_then(|(a, b)| Some((a.parse_as()?, b.parse_as()?)))
             }),
             game_menu: f("GD_GAME_MENU"),
             game_menu_confirm: s("GD_GAME_MENU_CONFIRM"),
@@ -569,14 +569,14 @@ impl Hooks {
             pause: f("GD_PAUSE"),
             dialog_click: get("GD_DIALOG_CLICK").and_then(|v| {
                 v.split_once('@').and_then(|(r, t)| {
-                    let rows: Vec<usize> = r.split(',').filter_map(|x| x.parse().ok()).collect();
-                    (!rows.is_empty()).then_some((rows, t.parse().ok()?))
+                    let rows: Vec<usize> = r.split(',').filter_map(|x| x.parse_as()).collect();
+                    (!rows.is_empty()).then_some((rows, t.parse_as()?))
                 })
             }),
             shrine_accept: f("GD_SHRINE_ACCEPT"),
             rift_pick: n("GD_RIFT_PICK"),
             weapon_swap: get("GD_WEAPON_SWAP")
-                .map(|v| v.split(',').filter_map(|t| t.parse().ok()).collect())
+                .map(|v| v.split(',').filter_map(|t| t.parse_as()).collect())
                 .unwrap_or_default(),
             pet_select: f("GD_PET_SELECT"),
             pet_menu: f("GD_PET_MENU"),
@@ -589,17 +589,17 @@ impl Hooks {
                         "monster" => None,
                         xz => {
                             let (x, z) = xz.split_once(',')?;
-                            Some(Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+                            Some(Vec2::new(x.trim().parse_as()?, z.trim().parse_as()?))
                         }
                     };
-                    Some((t.trim().parse().ok()?, at))
+                    Some((t.trim().parse_as()?, at))
                 })
                 .collect(),
             menu_open: s("GD_MENU_OPEN"),
             menu_name: s("GD_MENU_NAME"),
             menu_accept: has("GD_MENU_ACCEPT"),
             menu_pick: get("GD_MENU_PICK").and_then(|v| {
-                let mut it = v.split(',').map(|x| x.trim().parse::<usize>().ok());
+                let mut it = v.split(',').map(|x| x.trim().parse_as::<usize>());
                 Some((it.next()??, it.next().flatten()))
             }),
             menu_pick_after: f("GD_MENU_PICK_AFTER"),
@@ -609,7 +609,7 @@ impl Hooks {
         let render = RenderHooks {
             res: get("GD_RES").and_then(|r| {
                 r.split_once('x')
-                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .and_then(|(w, h)| Some((w.parse_as()?, h.parse_as()?)))
             }),
             time: f("GD_TIME"),
             cam_yaw: f("GD_CAM_YAW"),
@@ -647,7 +647,7 @@ impl Hooks {
         let shot = ShotHooks {
             path: s("GD_SHOT"),
             frames: get("GD_SHOT_FRAMES")
-                .and_then(|v| v.parse().ok())
+                .and_then(|v| v.parse_as())
                 .unwrap_or(120),
             secs: f("GD_SHOT_SECS").unwrap_or(90.0),
             on: s("GD_SHOT_ON"),
@@ -656,31 +656,31 @@ impl Hooks {
                     .as_deref()
                     .unwrap_or("0.3")
                     .split(',')
-                    .filter_map(|d| d.trim().parse().ok())
+                    .filter_map(|d| d.trim().parse_as())
                     .collect()
             } else {
                 Vec::new()
             },
         };
         let gameplay = GameplayHooks {
-            xp: get("GD_XP").and_then(|v| v.parse().ok()),
-            nemesis_kills: get("GD_NEMESIS_KILLS").and_then(|v| v.parse().ok()),
-            dread_kills: get("GD_DREAD_KILLS").and_then(|v| v.parse().ok()),
+            xp: get("GD_XP").and_then(|v| v.parse_as()),
+            nemesis_kills: get("GD_NEMESIS_KILLS").and_then(|v| v.parse_as()),
+            dread_kills: get("GD_DREAD_KILLS").and_then(|v| v.parse_as()),
             learn: list("GD_LEARN")
                 .iter()
                 .filter_map(|x| x.rsplit_once(':'))
-                .filter_map(|(r, lv)| Some((r.to_owned(), lv.parse().ok()?)))
+                .filter_map(|(r, lv)| Some((r.to_owned(), lv.parse_as()?)))
                 .collect(),
             slot: list("GD_SLOT")
                 .iter()
                 .filter_map(|x| x.split_once(':'))
-                .filter_map(|(n, r)| Some((n.parse().ok()?, r.to_owned())))
+                .filter_map(|(n, r)| Some((n.parse_as()?, r.to_owned())))
                 .collect(),
             cast: list("GD_CAST")
                 .iter()
                 .filter_map(|c| {
                     let (s, t) = c.split_once('@')?;
-                    Some((t.parse().ok()?, s.parse().ok()?))
+                    Some((t.parse_as()?, s.parse_as()?))
                 })
                 .collect(),
             cast_at: p("GD_CAST_AT"),
@@ -691,14 +691,10 @@ impl Hooks {
                 .filter_map(|g| {
                     let (rec, at) = g.split_once('@')?;
                     let (x, z) = at.split_once(',')?;
-                    Some((
-                        rec.to_owned(),
-                        x.trim().parse().ok()?,
-                        z.trim().parse().ok()?,
-                    ))
+                    Some((rec.to_owned(), x.trim().parse_as()?, z.trim().parse_as()?))
                 })
                 .collect(),
-            stress: get("GD_STRESS").and_then(|v| v.parse().ok()),
+            stress: get("GD_STRESS").and_then(|v| v.parse_as()),
             evade: f("GD_EVADE"),
             die: f("GD_DIE"),
             move_key: f("GD_MOVE_KEY"),
@@ -708,7 +704,7 @@ impl Hooks {
             faction: list("GD_FACTION")
                 .iter()
                 .filter_map(|x| x.split_once('='))
-                .filter_map(|(n, v)| Some((n.to_owned(), v.parse().ok()?)))
+                .filter_map(|(n, v)| Some((n.to_owned(), v.parse_as()?)))
                 .collect(),
             tokens: get("GD_TOKENS")
                 .map(|v| {
@@ -756,14 +752,14 @@ impl Hooks {
             potion: list("GD_POTION")
                 .iter()
                 .filter_map(|c| c.split_once('@'))
-                .filter_map(|(k, t)| Some((t.parse().ok()?, k == "h")))
+                .filter_map(|(k, t)| Some((t.parse_as()?, k == "h")))
                 .collect(),
             potion_select: list("GD_POTION_SELECT"),
             use_item: list("GD_USE_ITEM"),
         };
         let items = ItemHooks {
             hover_item: s("GD_HOVER_ITEM"),
-            hover_price: get("GD_HOVER_PRICE").and_then(|v| v.parse().ok()),
+            hover_price: get("GD_HOVER_PRICE").and_then(|v| v.parse_as()),
             hover_spot: s("GD_HOVER_SPOT"),
             trade: s("GD_TRADE"),
             trade_buy: has("GD_TRADE_BUY"),
@@ -776,7 +772,7 @@ impl Hooks {
             salvage_pick: s("GD_SALVAGE_PICK"),
             convert: s("GD_CONVERT"),
             reroll: s("GD_REROLL"),
-            illusion: s("GD_ILLUSION").map(|v| v.parse().unwrap_or(0)),
+            illusion: s("GD_ILLUSION").map(|v| v.parse_as().unwrap_or(0)),
             illusion_apply: has("GD_ILLUSION_APPLY"),
             altar_offer: s("GD_ALTAR_OFFER"),
             equip: s("GD_EQUIP"),
@@ -792,13 +788,13 @@ impl Hooks {
         let audit = AuditHooks {
             census: s("GD_CENSUS"),
             census_secs: f("GD_CENSUS_SECS").unwrap_or(25.0),
-            exit_cycles: get("GD_EXIT_CYCLES").and_then(|v| v.parse().ok()),
+            exit_cycles: get("GD_EXIT_CYCLES").and_then(|v| v.parse_as()),
             exit_secs: f("GD_EXIT_SECS").unwrap_or(12.0),
             mem_log: f("GD_MEM_LOG"),
             mem_trim: has("GD_MEM_TRIM"),
             mem_tour: get("GD_MEM_TOUR").and_then(|v| {
                 let (n, secs) = v.split_once('@')?;
-                Some((n.parse().ok()?, secs.parse().ok()?))
+                Some((n.parse_as()?, secs.parse_as()?))
             }),
             mem_exit: f("GD_MEM_EXIT"),
         };
@@ -817,7 +813,7 @@ impl Hooks {
 /// `x,y` as a point (no whitespace).
 fn point(v: &str) -> Option<Vec2> {
     let (x, y) = v.split_once(',')?;
-    Some(Vec2::new(x.parse().ok()?, y.parse().ok()?))
+    Some(Vec2::new(x.parse_as()?, y.parse_as()?))
 }
 
 /// A scripted click list, `[l:|r:]x,y@secs;...` (physical px, seconds since the app started; `r:` is the right
@@ -835,9 +831,9 @@ fn clicks(v: Option<String>) -> Vec<Click> {
             let (xy, t) = rest.split_once('@')?;
             let (x, y) = xy.split_once(',')?;
             Some(Click {
-                secs: t.trim().parse().ok()?,
+                secs: t.trim().parse_as()?,
                 right,
-                at: Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?),
+                at: Vec2::new(x.trim().parse_as()?, y.trim().parse_as()?),
             })
         })
         .collect()

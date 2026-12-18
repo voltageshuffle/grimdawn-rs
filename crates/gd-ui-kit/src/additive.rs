@@ -2,10 +2,10 @@
 //! (constellations, stars, nebulae, glows) with the `additive` blend style
 //! (`GraphicsCanvas::RenderStyledRect`, name "additive" in `DevotionStar::Render`,
 //! `DevotionConstellation::Render`, `DevotionWindow::Render`'s render `DevotionWindow::RenderMap`) and the bag grids'
-//! new-item glow (`BagWidget::Render`, `ui/newitems.rs`). The port's UI pass has an additive pipeline
+//! new-item glow (`BagWidget::Render`, `gd_ui::newitems`). The port's UI pass has an additive pipeline
 //! (source-alpha + one); this attaches a [`UiMaterialQuad`] with that kind.
 //! PORT: source-alpha / one is the blend assumed for the engine's "additive" style (the
-//! particle additive state in `fx/render.rs` is the same).
+//! particle additive state in `gd_render::fx::render` is the same).
 use crate::prelude::*;
 use anvil_gfx::ui::pass::{QuadKind, UiMaterialQuad};
 

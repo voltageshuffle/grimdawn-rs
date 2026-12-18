@@ -436,9 +436,9 @@ pub fn on_kill(
             ) {
                 debug!(
                     "ascended drop ",
-                    it.base_name.rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(&it.base_name),
                     " + ",
-                    a.rsplit('/').next().unwrap_or("")
+                    gd_game_core::leaf(&a)
                 );
                 it.ascendant_name = a.into();
             }
@@ -452,7 +452,7 @@ pub fn on_kill(
             if gd_sim::ascendant::roll_float(rng, chance) && !prevented(&item) {
                 debug!(
                     "ascension reagent ",
-                    item.rsplit('/').next().unwrap_or(""),
+                    gd_game_core::leaf(&item),
                     " (",
                     Fixed(chance, 1),
                     " %)"
@@ -467,7 +467,7 @@ pub fn on_kill(
         }
         if !drops.is_empty() {
             info!(
-                ev.record.as_str().rsplit('/').next().unwrap_or(""),
+                gd_game_core::leaf(ev.record.as_str()),
                 ": ",
                 drops.len(),
                 " items"
@@ -831,8 +831,9 @@ pub fn toss_flight(
             + Vec3::Y * (gd_sim::drop_body::GRAVITY * (n as f32 * gd_sim::drop_body::STEP).powi(2));
         tris.clear();
         coll.triangles_near(Vec3::from(lo) - reach, Vec3::from(hi) + reach, &mut tris);
-        // The levels come in map order: by object, for a deterministic solve.
-        tris.sort_by_key(|t| t.owner);
+        // By object, for a deterministic solve: `triangles_near` appends levels by index, each one's objects
+        // ascending.
+        debug_assert!(tris.windows(2).all(|w| w[0].owner <= w[1].owner));
         // A contact in any step lands it; the frame's later steps still run.
         let mut landed = false;
         for _ in 0..n {

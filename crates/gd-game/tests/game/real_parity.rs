@@ -11,6 +11,7 @@ use anvil_platform::borrow::ToOwned;
 use anvil_platform::collections::SortedMap;
 use anvil_platform::format;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::string::String;
 use anvil_platform::string::ToString;
 use anvil_platform::vec;
@@ -53,12 +54,12 @@ pub(crate) fn parse(text: &str) -> Vec<Case> {
         match f[0] {
             "CASE" => cases.push(Case {
                 id: f[1].into(),
-                level: f[2].parse().unwrap(),
-                difficulty: f[3].parse().unwrap(),
+                level: f[2].parse_as().unwrap(),
+                difficulty: f[3].parse_as().unwrap(),
                 attrs: [
-                    f[4].parse().unwrap(),
-                    f[5].parse().unwrap(),
-                    f[6].parse().unwrap(),
+                    f[4].parse_as().unwrap(),
+                    f[5].parse_as().unwrap(),
+                    f[6].parse_as().unwrap(),
                 ],
                 ..Default::default()
             }),
@@ -71,7 +72,7 @@ pub(crate) fn parse(text: &str) -> Vec<Case> {
                 .last_mut()
                 .unwrap()
                 .skills
-                .push((f[1].into(), f[2].parse().unwrap())),
+                .push((f[1].into(), f[2].parse_as().unwrap())),
             "EXPECT" => cases
                 .last_mut()
                 .unwrap()
@@ -81,7 +82,7 @@ pub(crate) fn parse(text: &str) -> Vec<Case> {
                 .last_mut()
                 .unwrap()
                 .exact
-                .push((f[1].into(), f[2].parse().unwrap())),
+                .push((f[1].into(), f[2].parse_as().unwrap())),
             _ => {}
         }
     }
@@ -183,7 +184,7 @@ pub(crate) fn compute(
                 db.get(comp)
                     .map_or(0, gd_sim::items::components::shards_needed)
             },
-            seed: seed.parse().unwrap(),
+            seed: seed.parse_as().unwrap(),
             stack_count: 1,
             ..Default::default()
         })

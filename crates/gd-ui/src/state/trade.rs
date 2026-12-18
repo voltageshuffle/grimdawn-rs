@@ -13,8 +13,7 @@ pub struct Clipboard(pub String);
 anvil_ecs::resources!(Clipboard);
 
 /// The NPC windows' input (merchant, stash, crafting panels): the systems that
-/// take only the clicks no window took order after it (`ui/apply.rs` `world_click`).
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// take only the clicks no window took order after it (`crate::apply::world_click`).
 pub struct TradeInputSet;
 anvil_ecs::system_sets!(TradeInputSet);
 
@@ -73,7 +72,7 @@ pub struct Trade {
     /// returned component), filled by `gd_game::crafting::receive_dismantled` (`crafting::dismantle_results`).
     pub results: [Option<Item>; 2],
     pub kind: Option<gd_game::reroll::Kind>,
-    /// The dismantle warning prompt is showing (`ui/confirm.rs`'s box) and what it shows of the mouse (the
+    /// The dismantle warning prompt is showing (`gd_ui_kit::confirm`'s box) and what it shows of the mouse (the
     /// look of [`Trade::prompt`]'s box too).
     pub confirm: bool,
     pub confirm_look: gd_ui_kit::confirm::Look,
@@ -120,7 +119,7 @@ impl TradeSearch {
 pub struct DismissPrompt;
 anvil_ecs::messages!(DismissPrompt);
 
-/// The dialog manager's box over the vendor / caravan window (`ui/confirm.rs`); it takes every click while up,
+/// The dialog manager's box over the vendor / caravan window (`gd_ui_kit::confirm`); it takes every click while up,
 /// Esc and its close button answer No (the binary's `trade_clicks`). `BuyPage`: the caravan's buy tab question
 /// `tagTransferPurchase01` with the cost (`gd_game_core::stash::StashRequest::BuyPage`, sent on Yes); `Message`: an
 /// Ok box, a refusal of gd-game ([`gd_game::trade::TradeRefused`]) or the buy tab's short-of-gold box.

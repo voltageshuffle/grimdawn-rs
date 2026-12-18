@@ -26,14 +26,20 @@ macro_rules! fixed_sym {
     }};
 }
 
+/// The last `/` segment of a record or resource path.
+#[inline]
+pub fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 pub mod prelude {
     pub use anvil_app::time::{RealTime, Time};
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_platform::log::{debug, error, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_utils::prelude::*;

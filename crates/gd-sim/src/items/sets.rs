@@ -35,6 +35,7 @@ use crate::equip::WORN_SLOTS;
 use crate::prelude::*;
 use anvil_platform::borrow::Cow;
 use anvil_platform::collections::ArrayVec;
+use anvil_platform::slice::SliceSort as _;
 use gd_formats::arz::Record;
 use gd_formats::save::item::Item;
 use gd_formats::sym::Sym;
@@ -63,7 +64,8 @@ pub fn worn_sets(db: &Database, items: &[Item]) -> WornSets {
 fn count_members<S: Ord>(
     mut pairs: ArrayVec<(S, Cow<'_, str>), WORN_SLOTS>,
 ) -> ArrayVec<(S, u32), WORN_SLOTS> {
-    pairs.sort_unstable();
+    // <= WORN_SLOTS (14) pairs.
+    pairs.sort_small();
     // Dedup of the sorted pairs: the first of each run moves to the front.
     let mut kept = 0;
     for i in 0..pairs.len() {

@@ -254,7 +254,6 @@ fn evading(
 }
 
 /// What can cancel or block an evade orders before `Start`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EvadeStage {
     Start,
 }

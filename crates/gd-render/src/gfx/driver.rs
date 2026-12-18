@@ -2,7 +2,10 @@
 //!
 //! Runs as a main-world system in `Last` (after `PostUpdate`); pass order is in the [`super`] module doc.
 
+use core::ffi::CStr;
+
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 
 use anvil_ecs::prelude::*;
@@ -37,25 +40,24 @@ pub type GpuMarks<'a> = Option<&'a mut anvil_gfx::gputime::GpuTimes>;
 #[cfg(not(feature = "dev"))]
 pub type GpuMarks<'a> = core::marker::PhantomData<&'a ()>;
 
-/// [`gpu_mark`] inside a render pass.
+/// [`gpu_section`] inside a render pass, nested in the section that began it.
 #[inline]
-fn gpu_mark_pass(_marks: &mut GpuMarks<'_>, _pass: &mut gpu::RenderPass<'_>, _label: &'static str) {
+pub fn gpu_section_pass(_marks: &mut GpuMarks<'_>, pass: &mut gpu::RenderPass<'_>, name: &'static CStr) {
+    pass.section(name);
     #[cfg(feature = "dev")]
     if let Some(t) = _marks.as_deref_mut() {
-        t.mark_pass(_pass, _label);
+        t.mark_pass(pass, name);
     }
 }
 
-/// Writes the `label` mark when GPU times are on.
+/// Starts the frame section `name`, which runs until the next one: a GPU profiler label in dev builds
+/// ([`gpu::CommandEncoder::section`]) and, with GPU times on, its timestamp.
 #[inline]
-pub fn gpu_mark(
-    _marks: &mut GpuMarks<'_>,
-    _encoder: &mut gpu::CommandEncoder,
-    _label: &'static str,
-) {
+pub fn gpu_section(_marks: &mut GpuMarks<'_>, encoder: &mut gpu::CommandEncoder, name: &'static CStr) {
+    encoder.section(name);
     #[cfg(feature = "dev")]
     if let Some(t) = _marks.as_deref_mut() {
-        t.mark(_encoder, _label);
+        t.mark(encoder, name);
     }
 }
 
@@ -204,7 +206,7 @@ impl GfxRenderer {
         let null_shadow_views = super::shadow::ShadowViews::null(&gfx);
         let default_bones = gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some("anvil_gfx_default_bones"),
-            contents: anvil_base::pod::bytes_of(&anvil_gfx::view::bone_of(Mat4::IDENTITY)),
+            contents: anvil_platform::pod::bytes_of(&anvil_gfx::view::bone_of(Mat4::IDENTITY)),
             usage: gpu::BufferUsages::COPY_DST,
         });
         let (depth, depth_view) = depth_target(&gfx, width, height);
@@ -283,7 +285,7 @@ impl GfxRenderer {
     /// `None` without `GD_GPU_TIMES` or before the first readback) and the CPU time spent blocked on the GPU
     /// or presentation since the last call.
     #[cfg(feature = "dev")]
-    pub fn frame_timing(&mut self) -> (Option<f32>, core::time::Duration) {
+    pub fn frame_timing(&mut self) -> (Option<f32>, anvil_platform::time::Duration) {
         (
             self.gpu_times.as_ref().and_then(|t| t.last_total_ms),
             self.surface.take_blocked(),
@@ -297,14 +299,17 @@ impl GfxRenderer {
             t.collect(_frame);
             t.begin(_frame);
         }
+        self.gpu_section(&mut _frame.encoder, c"start");
     }
 
+    /// [`gpu_section`] with the renderer's GPU times.
     #[inline]
-    fn gpu_mark(&mut self, _encoder: &mut gpu::CommandEncoder, _label: &'static str) {
+    fn gpu_section(&mut self, encoder: &mut gpu::CommandEncoder, name: &'static CStr) {
         #[cfg(feature = "dev")]
-        if let Some(t) = self.gpu_times.as_mut() {
-            t.mark(_encoder, _label);
-        }
+        let mut marks: GpuMarks<'_> = self.gpu_times.as_mut();
+        #[cfg(not(feature = "dev"))]
+        let mut marks = GpuMarks::default();
+        gpu_section(&mut marks, encoder, name);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -368,7 +373,7 @@ impl GfxRenderer {
                         self.gfx.write_buffer(
                             self.grass_buffer,
                             u64::from(base) * 16,
-                            anvil_base::pod::cast_slice(&values),
+                            anvil_platform::pod::cast_slice(&values),
                         );
                     }
                 }
@@ -380,7 +385,7 @@ impl GfxRenderer {
             self.gfx.write_buffer(
                 self.grass_buffer,
                 u64::from(point) * 16,
-                anvil_base::pod::cast_slice(&offsets.writes.values[start..end]),
+                anvil_platform::pod::cast_slice(&offsets.writes.values[start..end]),
             );
             start = end;
         }
@@ -715,6 +720,7 @@ impl GfxRenderer {
             &mut frame.arena,
             &self.textures,
         );
+        self.gpu_section(&mut frame.encoder, c"noise");
         self.record_water_noise(
             water_draws,
             water_material_assets,
@@ -722,10 +728,10 @@ impl GfxRenderer {
             &mut frame.encoder,
             &mut frame.arena,
         );
-        self.gpu_mark(&mut frame.encoder, "noise");
         // The shadow maps first: the receivers below sample the textures this pass fills.
+        self.gpu_section(&mut frame.encoder, c"shadow");
         self.shadow_caster.draw(&mut frame.encoder, &self.meshes);
-        self.gpu_mark(&mut frame.encoder, "shadow");
+        self.gpu_section(&mut frame.encoder, c"reflect");
         if reflection_view.is_none() && (reflection.is_none() || reflection_due) {
             self.reflection_target.clear(&mut frame.encoder);
         }
@@ -756,7 +762,6 @@ impl GfxRenderer {
                 &mut GpuMarks::default(),
             );
         }
-        self.gpu_mark(&mut frame.encoder, "reflect");
         self.reflection_plane = if reflection_due && reflection_view.is_none() {
             None
         } else {
@@ -764,6 +769,7 @@ impl GfxRenderer {
         };
         self.rendered_frames = self.rendered_frames.wrapping_add(1);
         // The offscreen views (dolls, portraits) first: the UI pass samples their targets.
+        self.gpu_section(&mut frame.encoder, c"offscreen");
         self.offscreen.render(
             &self.gfx,
             &self.meshes,
@@ -782,7 +788,7 @@ impl GfxRenderer {
             &mut self.shader_buffers,
             &mut frame.encoder,
         );
-        self.gpu_mark(&mut frame.encoder, "offscreen");
+        self.gpu_section(&mut frame.encoder, c"glow_portrait");
         for c in composites.iter().filter(|c| !c.scene) {
             let Some(off) = offscreen.iter().find(|v| v.draws_composite(c.glow)) else {
                 continue;
@@ -818,7 +824,7 @@ impl GfxRenderer {
             self.default_bones,
             &mut frame.encoder,
         );
-        self.gpu_mark(&mut frame.encoder, "glow_portrait");
+        self.gpu_section(&mut frame.encoder, c"glow_scene");
         // The offscreen, portrait-glow and water-noise targets are sampled below (UI, water) by drawers that do
         // not list them in their `reads`: move them all to the sampled layout once.
         frame.encoder.read_barrier(self.textures.targets());
@@ -843,13 +849,12 @@ impl GfxRenderer {
                 &mut frame.encoder,
             );
         }
-        self.gpu_mark(&mut frame.encoder, "glow_scene");
         // The window frame's opaque draws are culled and batched on the GPU before the pass that draws them.
         #[cfg(feature = "world-gpu-driven")]
         {
+            self.gpu_section(&mut frame.encoder, c"cull");
             self.world_frame
                 .cull(&mut frame.encoder, &self.world_pipelines);
-            self.gpu_mark(&mut frame.encoder, "cull");
         }
         // One pass over the float HDR frame (lit values exceed 1; the UNORM swapchain would clamp them to white)
         // and its depth, which nothing reads between the parts: the world's opaque meshes first (nearest first, so
@@ -859,6 +864,7 @@ impl GfxRenderer {
             let mut marks: GpuMarks<'_> = self.gpu_times.as_mut();
             #[cfg(not(feature = "dev"))]
             let mut marks = GpuMarks::default();
+            gpu_section(&mut marks, &mut frame.encoder, c"scene");
             let mut pass = super::state::begin_scene(
                 &mut frame.encoder,
                 &shadow_reads,
@@ -867,6 +873,7 @@ impl GfxRenderer {
                 self.depth_view,
                 gpu::Load::Clear(self.terrain_frame.depth_clear()),
             );
+            gpu_section_pass(&mut marks, &mut pass, c"world");
             self.world_frame.record(
                 &mut pass,
                 &self.world_pipelines,
@@ -874,9 +881,9 @@ impl GfxRenderer {
                 super::world::WorldPart::Opaque,
                 &mut marks,
             );
-            gpu_mark_pass(&mut marks, &mut pass, "world");
+            gpu_section_pass(&mut marks, &mut pass, c"terrain");
             self.terrain_frame.record(&mut pass);
-            gpu_mark_pass(&mut marks, &mut pass, "terrain");
+            gpu_section_pass(&mut marks, &mut pass, c"world_rest");
             self.world_frame.record(
                 &mut pass,
                 &self.world_pipelines,
@@ -884,10 +891,10 @@ impl GfxRenderer {
                 super::world::WorldPart::Rest,
                 &mut marks,
             );
-            gpu_mark_pass(&mut marks, &mut pass, "world_rest");
         }
         // The passes after the opaques never write depth (they hold it as a read-only attachment), so the opaque
         // depth is sampled in place: the receiver reduction, SSAO, soft edges, fog and the glow blur read it.
+        self.gpu_section(&mut frame.encoder, c"receiver");
         if scene.sun.is_some() {
             self.receiver_depth.record(
                 &self.gfx,
@@ -900,7 +907,6 @@ impl GfxRenderer {
         } else {
             self.receiver_depth.invalidate();
         }
-        self.gpu_mark(&mut frame.encoder, "receiver");
         self.post.record_ao(
             &self.gfx,
             &mut frame.encoder,
@@ -915,9 +921,9 @@ impl GfxRenderer {
             #[cfg(not(feature = "dev"))]
             &mut GpuMarks::default(),
         );
-        self.gpu_mark(&mut frame.encoder, "ao");
         // The engine's RenderSceneGlow: blur the scene glow (the main view's depth hides covered texels). The blur
         // reads only the glow view and the opaque depth, so it runs before the overlay pass.
+        self.gpu_section(&mut frame.encoder, c"glow_blur");
         for c in composites.iter().filter(|c| c.scene) {
             self.glow.blur(
                 &self.gfx,
@@ -964,6 +970,7 @@ impl GfxRenderer {
                     reads.push(source.blur);
                 }
             }
+            gpu_section(&mut marks, &mut frame.encoder, c"overlay");
             let mut pass = super::state::begin_overlay(
                 &mut frame.encoder,
                 reads,
@@ -971,25 +978,26 @@ impl GfxRenderer {
                 gpu::Load::Load,
                 self.depth_view,
             );
+            gpu_section_pass(&mut marks, &mut pass, c"decal");
             self.decal_frame
                 .record(&mut pass, &self.decal_pipelines, &self.meshes);
-            gpu_mark_pass(&mut marks, &mut pass, "decal");
+            gpu_section_pass(&mut marks, &mut pass, c"water");
             self.water_frame.record(&mut pass, &self.water_pipelines);
-            gpu_mark_pass(&mut marks, &mut pass, "water");
+            gpu_section_pass(&mut marks, &mut pass, c"lava");
             self.lava_frame
                 .record(&mut pass, &self.lava_pipelines, &self.meshes);
-            gpu_mark_pass(&mut marks, &mut pass, "lava");
+            gpu_section_pass(&mut marks, &mut pass, c"ripple");
             self.ripple_frame.record(&mut pass, &self.ripple_pipelines);
-            gpu_mark_pass(&mut marks, &mut pass, "ripple");
+            gpu_section_pass(&mut marks, &mut pass, c"envmap");
             self.envmap_frame
                 .record(&mut pass, &self.envmap_pipelines, &self.meshes);
-            gpu_mark_pass(&mut marks, &mut pass, "envmap");
+            gpu_section_pass(&mut marks, &mut pass, c"weather");
             self.weather_frame
                 .record(&mut pass, &self.weather_pipelines, &self.meshes);
-            gpu_mark_pass(&mut marks, &mut pass, "weather");
+            gpu_section_pass(&mut marks, &mut pass, c"fx");
             self.fx_frame
                 .record(&mut pass, &self.fx_pipelines, &self.meshes);
-            gpu_mark_pass(&mut marks, &mut pass, "fx");
+            gpu_section_pass(&mut marks, &mut pass, c"fog_glow");
             let mut fog_due = fog_on;
             for c in composites.iter().filter(|c| c.scene) {
                 if fog_due && let Some(source) = self.glow.source(&self.textures, c) {
@@ -1010,10 +1018,10 @@ impl GfxRenderer {
                 self.post
                     .record_fog(&self.gfx, &mut pass, self.depth_view, scene_addr, None);
             }
-            gpu_mark_pass(&mut marks, &mut pass, "fog_glow");
         }
         // The engine's pre-tonemap distortion (RenderPostObjects): the two style groups
         // refract frame copies and draw into the HDR frame before the tonemap.
+        self.gpu_section(&mut frame.encoder, c"distort");
         self.distort.record(
             &self.gfx,
             &self.meshes,
@@ -1034,7 +1042,6 @@ impl GfxRenderer {
             self.depth_view,
             &mut frame.encoder,
         );
-        self.gpu_mark(&mut frame.encoder, "distort");
         // The engine's post chain on the finished 8-bit frame (bloom → enhance → DoF → FXAA), before the UI: the
         // extractHot threshold and FXAA's gamma luma need it. The tonemap writes the chain's frame copy when the
         // chain runs.
@@ -1048,9 +1055,9 @@ impl GfxRenderer {
             hdr_view: self.hdr_view,
             hdr_lighting,
         };
+        self.gpu_section(&mut frame.encoder, c"tonemap");
         self.post
             .record_tonemap(&self.gfx, &self.tonemap, &mut frame.encoder, &post_frame);
-        self.gpu_mark(&mut frame.encoder, "tonemap");
         self.post.record(
             &self.gfx,
             &mut frame.encoder,
@@ -1061,7 +1068,7 @@ impl GfxRenderer {
             #[cfg(not(feature = "dev"))]
             &mut GpuMarks::default(),
         );
-        self.gpu_mark(&mut frame.encoder, "post");
+        self.gpu_section(&mut frame.encoder, c"ui");
         self.ui_frame
             .prepare(&mut frame.arena, ui_quads, &self.textures);
         self.ui_frame.draw(
@@ -1070,7 +1077,10 @@ impl GfxRenderer {
             &self.ui_pipelines,
             &self.textures,
         );
-        self.gpu_mark(&mut frame.encoder, "ui");
+        #[cfg(feature = "dev")]
+        if let Some(t) = self.gpu_times.as_mut() {
+            t.end(&mut frame.encoder);
+        }
         #[cfg(not(feature = "dev"))]
         {
             self.surface.end_frame(frame);
@@ -1352,7 +1362,7 @@ pub fn collect_draws<'a>(
     let lists = &lists;
     let candidate =
         |key: u64| &lists[(key >> 24) as u8 as usize][(key as u32 as usize & 0xff_ffff) >> 1];
-    order.sort_unstable();
+    order.unstable_sort();
     let mut built = Vec::new();
     // SAFETY: the skins grouped above are rows of `meshes`.
     unsafe { groups.palettes(skeletons, bindposes, &mut built) };
@@ -1614,7 +1624,7 @@ impl StaticDraws {
             }
             lists[l] = list;
         }
-        self.keys.sort_unstable();
+        self.keys.unstable_sort();
         self.entities.clear();
         self.draws.clear();
         self.cull.clear();
@@ -1636,7 +1646,7 @@ impl StaticDraws {
         let entity = row.0;
         let Ok(i) = self
             .entities
-            .binary_search_by_key(&entity.index_u32(), |e| e.index_u32())
+            .search_by_key(&entity.index_u32(), |e| e.index_u32())
         else {
             return false;
         };
@@ -1838,6 +1848,7 @@ pub fn collect_fx_draws(
     materials: &Assets<crate::fx::render::ParticleMaterial>,
     soft_particles: bool,
     out: &mut Vec<super::fx::FxDraw>,
+    scratch: &mut Vec<super::fx::FxDraw>,
 ) {
     out.clear();
     for (_e, mesh3d, gt, mat, vis, inherited, layers, aabb) in meshes.iter() {
@@ -1858,5 +1869,8 @@ pub fn collect_fx_draws(
             queue: material.map_or((u32::MAX, u32::MAX), |m| (m.sort, m.order)),
         });
     }
-    out.sort_by_key(|d| d.queue);
+    // (u32, u32) queue packed in a u64, hundreds of emitters a frame.
+    out.radix_sort_by_key(scratch, |d| {
+        (u64::from(d.queue.0) << 32) | u64::from(d.queue.1)
+    });
 }

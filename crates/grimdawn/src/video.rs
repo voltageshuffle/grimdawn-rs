@@ -25,9 +25,9 @@ use crate::prelude::*;
 use anvil_app::input::InputSystems;
 use anvil_platform::collections::Deque;
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use anvil_scene::image::TextureFormat;
 use anvil_sound::mix::LiveAudio;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use gd_audio::SoundClass;
 use gd_formats::video::{Event, Video};
 use gd_game_core::data::GameData;
@@ -351,7 +351,7 @@ fn decode(file: &str, epoch: u32) {
                         if stopped() {
                             return Ok(());
                         }
-                        anvil_platform::time::sleep(core::time::Duration::from_millis(4));
+                        anvil_platform::time::sleep(anvil_platform::time::Duration::from_millis(4));
                     }
                     let mut rgba = SHARED.queue.lock().spare.pop().unwrap_or_default();
                     if rgba.len() != picture_bytes {

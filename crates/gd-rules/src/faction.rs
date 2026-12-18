@@ -18,6 +18,7 @@
 //! the highest level at or below the value.
 use anvil_platform::collections::ArrayVec;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt as _;
 use anvil_platform::vec::Vec;
 
 #[cfg_attr(test, allow(unused_imports))]
@@ -179,7 +180,7 @@ pub fn type_of(name: &str) -> Option<usize> {
     {
         return None;
     }
-    let n: usize = digits.parse().ok()?;
+    let n: usize = digits.parse_as()?;
     (n <= 40).then_some(6 + n)
 }
 
